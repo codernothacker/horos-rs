@@ -235,12 +235,7 @@ pub(crate) fn display_order(items: &[Placed]) -> Vec<usize> {
         // Stable, and a missing number comes last.
         let key = |i: usize| {
             let (series, image) = items[i].number;
-            (
-                series.is_none(),
-                series,
-                image.is_none(),
-                image,
-            )
+            (series.is_none(), series, image.is_none(), image)
         };
         order.sort_by_key(|i| key(*i));
     }
@@ -285,33 +280,70 @@ mod tests {
     fn echoes_phases_and_numbers_are_separate() {
         let base = group(&traits());
         assert_eq!(base.label, "");
-        let te = |t| group(&Traits { echo_time: Some(t), ..traits() });
+        let te = |t| {
+            group(&Traits {
+                echo_time: Some(t),
+                ..traits()
+            })
+        };
         assert_ne!(te(10.0).key, te(20.5).key);
         assert_eq!(te(20.5).label, "TE 20.5");
-        let phase = |o| group(&Traits { scan_options: o, ..traits() });
+        let phase = |o| {
+            group(&Traits {
+                scan_options: o,
+                ..traits()
+            })
+        };
         assert_ne!(phase("TP05").key, phase("TP10\\X").key);
         assert_eq!(phase("TP5X").label, "Phase 05");
         for none in ["TP5", "TPX1", "XTP5", "TPéé"] {
             assert_eq!(phase(none).key, base.key);
         }
-        let other = group(&Traits { series_number: Some(4), ..traits() });
+        let other = group(&Traits {
+            series_number: Some(4),
+            ..traits()
+        });
         assert_ne!(other.key, base.key);
     }
 
     #[test]
     fn localizers_projections_loops_and_reports() {
-        let localizer = Traits { image_type: "ORIGINAL\\PRIMARY\\LOCALIZER", ..traits() };
-        let scout = Traits { description: "3-plane SCOUT", series_uid: Some("7"), ..traits() };
+        let localizer = Traits {
+            image_type: "ORIGINAL\\PRIMARY\\LOCALIZER",
+            ..traits()
+        };
+        let scout = Traits {
+            description: "3-plane SCOUT",
+            series_uid: Some("7"),
+            ..traits()
+        };
         assert_eq!(group(&localizer), group(&scout));
         assert!(group(&scout).is_localizers());
         // A multi-frame scout stays on its own.
         assert!(!group(&Traits { frames: 5, ..scout }).is_localizers());
 
-        let xray = |n| group(&Traits { modality: "DX", instance_number: Some(n), ..traits() });
+        let xray = |n| {
+            group(&Traits {
+                modality: "DX",
+                instance_number: Some(n),
+                ..traits()
+            })
+        };
         assert_ne!(xray(1).key, xray(2).key);
-        let looped = |uid| group(&Traits { frames: 30, sop_instance_uid: uid, instance_number: Some(1), ..traits() });
+        let looped = |uid| {
+            group(&Traits {
+                frames: 30,
+                sop_instance_uid: uid,
+                instance_number: Some(1),
+                ..traits()
+            })
+        };
         assert_ne!(looped("1").key, looped("2").key);
-        let report = group(&Traits { frames: 0, sop_class_uid: "sr", ..traits() });
+        let report = group(&Traits {
+            frames: 0,
+            sop_class_uid: "sr",
+            ..traits()
+        });
         assert_ne!(report.key, group(&traits()).key);
     }
 
@@ -321,7 +353,10 @@ mod tests {
         assert_eq!(parts(&stack), [0; 4]);
         stack.push(shape(90.0, 0.0));
         assert_eq!(parts(&stack), [0, 0, 0, 0, 1]);
-        stack.push(Shape { rows: 5, ..shape(0.0, 9.0) });
+        stack.push(Shape {
+            rows: 5,
+            ..shape(0.0, 9.0)
+        });
         assert_eq!(parts(&stack), [0, 0, 0, 0, 1, 2]);
         // Noise in the orientation does not split.
         assert_eq!(parts(&[shape(0.0, 0.0), shape(0.2, 1.0)]), [0, 0]);
@@ -330,7 +365,14 @@ mod tests {
         assert_eq!(parts(&radial), [0; 12]);
         // A radial series with a scout of another size.
         let mut mixed = radial.clone();
-        mixed.insert(3, Shape { rows: 9, columns: 9, plane: None });
+        mixed.insert(
+            3,
+            Shape {
+                rows: 9,
+                columns: 9,
+                plane: None,
+            },
+        );
         let got = parts(&mixed);
         assert_eq!((got[0], got[3], got[12]), (0, 1, 0));
         assert!(parts(&[]).is_empty());
@@ -342,7 +384,11 @@ mod tests {
             plane: z.map(|z| plane(0.0, z)),
             number: (Some(1), n),
         };
-        let stack = [at(Some(5.0), Some(1)), at(Some(-5.0), Some(2)), at(Some(0.0), Some(3))];
+        let stack = [
+            at(Some(5.0), Some(1)),
+            at(Some(-5.0), Some(2)),
+            at(Some(0.0), Some(3)),
+        ];
         assert_eq!(display_order(&stack), [1, 2, 0]);
         // Two time points at two positions.
         let time = [

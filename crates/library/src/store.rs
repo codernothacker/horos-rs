@@ -155,12 +155,7 @@ fn patient_row(db: &Connection, file: &Parsed) -> Result<PatientId> {
     Ok(PatientId(db.last_insert_rowid()))
 }
 
-fn study_row(
-    db: &Connection,
-    patient: PatientId,
-    file: &Parsed,
-    now: UnixTime,
-) -> Result<StudyId> {
+fn study_row(db: &Connection, patient: PatientId, file: &Parsed, now: UnixTime) -> Result<StudyId> {
     let key = file.study_key();
     let found: Option<StudyId> = db
         .prepare_cached("SELECT id FROM study WHERE key = ?1 AND patient = ?2")?

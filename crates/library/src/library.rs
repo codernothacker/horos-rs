@@ -64,9 +64,8 @@ impl Library {
 
     pub fn quarantined(&self) -> Result<Vec<QuarantineEntry>> {
         let db = self.inner.read();
-        let mut query = db.prepare_cached(
-            "SELECT id, original_name, reason, date FROM quarantine ORDER BY id",
-        )?;
+        let mut query = db
+            .prepare_cached("SELECT id, original_name, reason, date FROM quarantine ORDER BY id")?;
         let rows = query.query_map([], |r| {
             let id = r.get(0)?;
             Ok(QuarantineEntry {
@@ -117,7 +116,11 @@ impl Library {
 
     /// Display series by series number.
     pub fn series(&self, study: StudyId) -> Result<Vec<SeriesRow>> {
-        Ok(self.series_with_frames(study)?.into_iter().map(|s| s.0).collect())
+        Ok(self
+            .series_with_frames(study)?
+            .into_iter()
+            .map(|s| s.0)
+            .collect())
     }
 
     /// Frames in display order: by position along the slice normal when every
@@ -438,5 +441,48 @@ fn expect_album(db: &Connection, album: AlbumId, smart: bool) -> Result<()> {
         None => Err(Error::NotFound("album")),
         Some(found) if found != smart => Err(Error::WrongAlbumKind),
         Some(_) => Ok(()),
+    }
+}
+
+#[cfg(test)]
+impl Library {
+    /// SQLite then reports a full disk.
+    pub(crate) fn limit_database_pages(&self, pages: u32) {
+        self.inner.limit_database_pages(pages);
+    }
+
+    /// Rows without files: `(study, image)` numbers.
+    pub(crate) fn insert_generated_rows(&self, images: impl Iterator<Item = (u32, u32)>) {
+        self.inner
+            .write(|tx| {
+                let mut touched = store::Touched::default();
+                for (study, image) in images {
+                    let file = parse::Parsed {
+                        patient_name: format!("Patient^Nummer{study}"),
+                        patient_id: format!("ID{study}"),
+                        study_uid: Some(format!("1.{study}")),
+                        study_date: format!("2024{:02}{:02}", study % 12 + 1, study % 28 + 1),
+                        series_uid: Some(format!("1.{study}.1")),
+                        modality: "CT".into(),
+                        sop_uid: format!("1.{study}.1.{image}"),
+                        instance_number: Some(image as i32),
+                        frames: 1,
+                        rows: 512,
+                        columns: 512,
+                        plane: Some(viewer_types::PlaneGeometry {
+                            origin: [0.0, 0.0, -f64::from(image)],
+                            row_dir: [1.0, 0.0, 0.0],
+                            col_dir: [0.0, 1.0, 0.0],
+                            col_spacing: 1.0,
+                            row_spacing: 1.0,
+                        }),
+                        ..Default::default()
+                    };
+                    let id = ImageId(i64::from(image));
+                    store::insert_image(tx, id, &file, None, 1, now(), &mut touched)?;
+                }
+                store::regroup(tx, &touched)
+            })
+            .unwrap();
     }
 }

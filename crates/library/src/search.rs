@@ -75,7 +75,8 @@ impl Conditions {
                     if let Some(end) = end {
                         // An invalid date matches nothing rather than all.
                         let arg = self.arg(date(end));
-                        self.sql.push(format!("({arg} <> '' AND s.date {op} {arg})"));
+                        self.sql
+                            .push(format!("({arg} <> '' AND s.date {op} {arg})"));
                     }
                 }
             }
@@ -148,10 +149,7 @@ fn sort_key(sort: StudySort) -> (&'static str, bool) {
         StudySort::Status => ("s.status", false),
         StudySort::DateAdded => ("s.date_added", false),
         StudySort::DateOpened => ("s.date_opened", false),
-        StudySort::ImageCount => (
-            "(SELECT count(*) FROM image i WHERE i.study = s.id)",
-            false,
-        ),
+        StudySort::ImageCount => ("(SELECT count(*) FROM image i WHERE i.study = s.id)", false),
     }
 }
 
@@ -258,7 +256,7 @@ pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
 
 fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
     let modalities: String = r.get(13)?;
-    let status: usize = r.get(16)?;
+    let status: u32 = r.get(16)?;
     Ok(StudyRow {
         id: r.get(0)?,
         study_instance_uid: r.get(1)?,
@@ -280,7 +278,10 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
             .collect(),
         date_added: r.get(14)?,
         date_opened: r.get(15)?,
-        status: StudyStatus::ALL.get(status).copied().unwrap_or_default(),
+        status: StudyStatus::ALL
+            .get(status as usize)
+            .copied()
+            .unwrap_or_default(),
         comment: r.get(17)?,
         locked: r.get(18)?,
         series_count: r.get(19)?,

@@ -200,7 +200,11 @@ pub(crate) fn propose(library: &Inner, policy: &AutocleanPolicy) -> Result<Vec<C
     // counts as recent, because its age is not known.
     let mut patients: HashMap<PatientId, (&str, UnixTime)> = HashMap::new();
     for s in &studies {
-        let date = if s.date.is_empty() { "99999999" } else { &s.date };
+        let date = if s.date.is_empty() {
+            "99999999"
+        } else {
+            &s.date
+        };
         let latest = patients.entry(s.patient).or_insert((date, s.last_used));
         *latest = (latest.0.max(date), latest.1.max(s.last_used));
     }
@@ -222,7 +226,9 @@ pub(crate) fn propose(library: &Inner, policy: &AutocleanPolicy) -> Result<Vec<C
             return false;
         };
         (date_limit.is_some() || use_limit.is_some())
-            && date_limit.as_ref().is_none_or(|limit| *date < limit.as_str())
+            && date_limit
+                .as_ref()
+                .is_none_or(|limit| *date < limit.as_str())
             && use_limit.is_none_or(|limit| *used < limit)
     };
     let mut missing = match policy.min_free_bytes {

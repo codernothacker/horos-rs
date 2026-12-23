@@ -157,8 +157,14 @@ impl ImportSummary {
 /// Outcome of [`crate::Library::import_received`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Received {
-    Imported { image: ImageId, study: StudyId },
-    Duplicate { image: ImageId, study: StudyId },
+    Imported {
+        image: ImageId,
+        study: StudyId,
+    },
+    Duplicate {
+        image: ImageId,
+        study: StudyId,
+    },
     /// Moved to the quarantine folder.
     Quarantined(FileProblem),
     /// The watch of the incoming folder has dealt with the file.

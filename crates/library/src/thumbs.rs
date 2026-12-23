@@ -55,8 +55,14 @@ fn shrink(frame: &Frame, size: u32) -> Option<Thumbnail> {
     if w == 0 || h == 0 {
         return None;
     }
-    let aspect = frame.geometry.map_or(1.0, |g| g.row_spacing / g.col_spacing);
-    let aspect = if (0.05..=20.0).contains(&aspect) { aspect } else { 1.0 };
+    let aspect = frame
+        .geometry
+        .map_or(1.0, |g| g.row_spacing / g.col_spacing);
+    let aspect = if (0.05..=20.0).contains(&aspect) {
+        aspect
+    } else {
+        1.0
+    };
     let (width, height) = (w as f64, h as f64 * aspect);
     let scale = f64::from(size) / width.max(height);
     // Small images are not enlarged, but keep their aspect ratio.
@@ -139,7 +145,9 @@ fn write_png(t: &Thumbnail) -> Option<Vec<u8>> {
 }
 
 fn read_png(bytes: &[u8], size: u32) -> Option<Thumbnail> {
-    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes)).read_info().ok()?;
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .ok()?;
     let info = reader.info();
     let (width, height) = (info.width, info.height);
     let plain = info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight;

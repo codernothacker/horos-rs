@@ -1,0 +1,467 @@
+//! Lists, albums, deletion and thumbnails.
+
+use super::*;
+
+fn find(library: &Library, filter: StudyFilter) -> u32 {
+    let query = StudyQuery {
+        filter,
+        ..Default::default()
+    };
+    library.studies(&query).unwrap().total
+}
+
+fn text(s: &str) -> StudyFilter {
+    StudyFilter {
+        text: s.into(),
+        ..Default::default()
+    }
+}
+
+/// Three studies with names in different scripts.
+fn three() -> Setup {
+    let t = Setup::new();
+    let utf8 = |d: Dicom| d.set(0x0008, 0x0005, "CS", "ISO_IR 192");
+    t.add(
+        "1",
+        &utf8(Dicom::new(1, 1, 1))
+            .set(0x0010, 0x0010, "PN", "Müller^Jürgen")
+            .set(0x0008, 0x1030, "LO", "Schädel 100%"),
+    );
+    t.add(
+        "2",
+        &utf8(Dicom::new(2, 1, 1))
+            .set(0x0010, 0x0010, "PN", "Yamada^Tarou=山田^太郎=やまだ^たろう")
+            .set(0x0008, 0x0060, "CS", "MR")
+            .set(0x0008, 0x0050, "SH", "ACC-7")
+            .set(0x0008, 0x0020, "DA", "20200301"),
+    );
+    t.add(
+        "3",
+        &utf8(Dicom::new(3, 1, 1))
+            .set(0x0010, 0x0010, "PN", "ПЕТРОВ^Пётр")
+            .set(0x0008, 0x0020, "DA", ""),
+    );
+    assert_eq!(t.import().imported, 3);
+    t
+}
+
+#[test]
+fn search_ignores_case_and_accents_in_all_scripts() {
+    let t = three();
+    for (words, count) in [
+        ("", 3),
+        ("muller", 1),
+        ("JÜRGEN müll", 1),
+        ("山田", 1),
+        ("やまだ", 1),
+        ("петр", 1),
+        ("Петр Петров", 1),
+        ("id", 3),
+        ("acc-7", 1),
+        ("schadel", 1),
+        ("100%", 1),
+        ("%", 1),
+        ("_", 0),
+        ("' OR 1=1", 0),
+        ("muller 山田", 0),
+    ] {
+        assert_eq!(find(&t.library, text(words)), count, "{words}");
+    }
+    let f = StudyFilter {
+        modalities: vec!["mr".into(), "PT".into()],
+        ..Default::default()
+    };
+    assert_eq!(find(&t.library, f), 1);
+    let dates = |from: Option<&str>, to: Option<&str>| StudyFilter {
+        study_date: Some(DateRange::Between {
+            from: from.map(Into::into),
+            to: to.map(Into::into),
+        }),
+        ..Default::default()
+    };
+    assert_eq!(find(&t.library, dates(None, None)), 2);
+    assert_eq!(
+        find(&t.library, dates(Some("20200301"), Some("20200301"))),
+        1
+    );
+    assert_eq!(find(&t.library, dates(Some("20210101"), None)), 1);
+    assert_eq!(find(&t.library, dates(Some("rubbish"), None)), 0);
+    let recent = StudyFilter {
+        study_date: Some(DateRange::LastDays(30)),
+        ..Default::default()
+    };
+    assert_eq!(find(&t.library, recent), 0);
+    let added = StudyFilter {
+        added_within_days: Some(1),
+        opened_within_days: None,
+        locked: Some(false),
+        ..Default::default()
+    };
+    assert_eq!(find(&t.library, added), 3);
+}
+
+#[test]
+fn sorting_and_paging() {
+    let t = three();
+    let ids = |sort, descending| {
+        let query = StudyQuery {
+            sort,
+            descending,
+            ..Default::default()
+        };
+        let rows = t.library.studies(&query).unwrap().rows;
+        rows.into_iter().map(|r| r.patient_id).collect::<Vec<_>>()
+    };
+    assert_eq!(ids(StudySort::PatientName, false), ["ID1", "ID2", "ID3"]);
+    // Without a date last, both ways.
+    assert_eq!(ids(StudySort::StudyDate, true), ["ID1", "ID2", "ID3"]);
+    assert_eq!(ids(StudySort::StudyDate, false), ["ID2", "ID1", "ID3"]);
+    for sort in [
+        StudySort::PatientId,
+        StudySort::BirthDate,
+        StudySort::Description,
+        StudySort::Modality,
+        StudySort::AccessionNumber,
+        StudySort::Status,
+        StudySort::Comment,
+        StudySort::DateAdded,
+        StudySort::DateOpened,
+        StudySort::ImageCount,
+    ] {
+        assert_eq!(ids(sort, true).len(), 3);
+    }
+    let page = t
+        .library
+        .studies(&StudyQuery {
+            sort: StudySort::PatientId,
+            descending: false,
+            offset: 1,
+            limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!((page.total, page.rows.len()), (3, 1));
+    assert_eq!(page.rows[0].patient_id, "ID2");
+    assert_eq!(t.library.modalities().unwrap(), ["CT", "MR"]);
+}
+
+#[test]
+fn studies_belong_to_a_patient() {
+    let t = Setup::new();
+    // One UID for two people, and one person written in two ways.
+    t.add("1", &Dicom::new(1, 1, 1));
+    t.add(
+        "2",
+        &Dicom::new(1, 1, 2).set(0x0010, 0x0010, "PN", "TEST PATIENT1"),
+    );
+    t.add("3", &Dicom::new(1, 1, 3).set(0x0010, 0x0010, "PN", "Other"));
+    t.add(
+        "4",
+        &Dicom::new(9, 1, 1)
+            .set(0x0010, 0x0010, "PN", "Other")
+            .set(0x0010, 0x0020, "LO", "ID1"),
+    );
+    t.import();
+    let mut rows = t.library.studies(&StudyQuery::default()).unwrap().rows;
+    rows.sort_by_key(|r| (r.patient, r.image_count));
+    assert_eq!(rows.len(), 3);
+    let others = rows.iter().filter(|r| r.patient_name == "Other");
+    let patients: Vec<_> = others.map(|r| r.patient).collect();
+    assert_eq!(patients.len(), 2);
+    assert_eq!(patients[0], patients[1]);
+}
+
+#[test]
+fn series_are_grouped_for_display() {
+    let t = Setup::new();
+    let echo = |n: u32, te: &str| Dicom::new(1, 1, n).set(0x0018, 0x0081, "DS", te);
+    for n in 0..3 {
+        t.add(&format!("a{n}"), &echo(n + 1, "10"));
+        t.add(&format!("b{n}"), &echo(n + 11, "20.50"));
+    }
+    let scout = |series, n| Dicom::new(1, series, n).set(0x0008, 0x103E, "LO", "Scout");
+    t.add("c1", &scout(2, 1));
+    t.add("c2", &scout(3, 1));
+    // One series with another matrix.
+    t.add("d1", &Dicom::new(1, 4, 1));
+    t.add("d2", &Dicom::new(1, 4, 2).size(8, 8));
+    t.add("e1", &Dicom::new(1, 5, 1).frames(3));
+    t.add("e2", &Dicom::new(1, 5, 2).frames(2));
+    t.add(
+        "r",
+        &Dicom::new(1, 6, 1)
+            .set(0x0008, 0x0060, "CS", "SR")
+            .without(0x7FE0, 0x0010),
+    );
+    assert_eq!(t.import().imported, 13);
+    let study = t.only_study();
+    assert_eq!(study.modalities, ["CT", "SR"]);
+    let series = t.library.series(study.id).unwrap();
+    let seen: Vec<_> = series
+        .iter()
+        .map(|s| (s.split_label.as_str(), s.image_count, s.frame_count))
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            ("TE 10", 3, 3),
+            ("TE 20.5", 3, 3),
+            ("Localizers", 2, 2),
+            ("Part 1", 1, 1),
+            ("Part 2", 1, 1),
+            ("Image 1", 1, 3),
+            ("Image 2", 1, 2),
+            ("", 1, 0),
+        ]
+    );
+    // The real UIDs stay visible.
+    assert_eq!(
+        series[0].series_instance_uids,
+        series[1].series_instance_uids
+    );
+    assert_eq!(series[2].series_instance_uids, ["1.1.2", "1.1.3"]);
+    assert_eq!(series[2].description, "Localizers");
+    assert_eq!(series[7].representative, None);
+    assert_eq!((study.series_count, study.image_count), (8, 13));
+    assert_consistent(&t.library);
+}
+
+#[test]
+fn a_group_is_split_when_later_images_differ() {
+    let t = Setup::new();
+    t.add("1", &Dicom::new(1, 1, 1));
+    t.add("2", &Dicom::new(1, 1, 2));
+    t.import();
+    let study = t.only_study().id;
+    let before = t.library.series(study).unwrap();
+    assert_eq!(before.len(), 1);
+    t.library.set_series_comment(before[0].id, "first").unwrap();
+    let sagittal = |n| Dicom::new(1, 1, n).set(0x0020, 0x0037, "DS", "0\\1\\0\\0\\0\\-1");
+    t.add("3", &sagittal(3));
+    t.add("4", &sagittal(4));
+    t.import();
+    let after = t.library.series(study).unwrap();
+    assert_eq!(after.len(), 2);
+    assert_eq!(
+        (after[0].id, after[0].comment.as_str()),
+        (before[0].id, "first")
+    );
+    assert_eq!((after[0].image_count, after[1].image_count), (2, 2));
+}
+
+#[test]
+fn frames_are_in_display_order() {
+    let t = Setup::new();
+    for (n, z) in [(1, 5.0), (2, 0.0), (3, -2.5)] {
+        t.add(&n.to_string(), &Dicom::new(1, 1, n).position(z));
+    }
+    t.import();
+    let study = t.only_study().id;
+    let series = &t.library.series(study).unwrap()[0];
+    let entries = t.library.frame_entries(series.id).unwrap();
+    let numbers: Vec<_> = entries.iter().map(|e| e.instance_number).collect();
+    assert_eq!(numbers, [Some(3), Some(2), Some(1)]);
+    assert_eq!(series.representative.as_ref(), Some(&entries[1]));
+
+    t.library.set_key_image(entries[0].image, 0, true).unwrap();
+    t.library.set_key_image(entries[0].image, 0, true).unwrap();
+    let missing = t.library.set_key_image(entries[0].image, 1, true);
+    assert!(matches!(missing, Err(Error::NotFound(_))));
+    let keys = t.library.key_images(study).unwrap();
+    assert_eq!(keys.len(), 1);
+    assert!(keys[0].key_image && keys[0].image == entries[0].image);
+    assert_eq!(t.only_study().key_image_count, 1);
+    t.library.set_key_image(entries[0].image, 0, false).unwrap();
+    assert!(t.library.key_images(study).unwrap().is_empty());
+}
+
+#[test]
+fn files_without_identifiers() {
+    let t = Setup::new();
+    let bare = |n| {
+        let d = Dicom::new(1, 1, n).without(0x0008, 0x0018);
+        d.without(0x0020, 0x000D).without(0x0020, 0x000E)
+    };
+    t.add("1", &bare(1));
+    t.add("2", &bare(2));
+    assert_eq!(t.import().imported, 2);
+    assert_eq!(t.import().duplicates, 2);
+    let study = t.only_study();
+    assert_eq!(study.study_instance_uid, None);
+    let series = t.library.series(study.id).unwrap();
+    assert_eq!((series.len(), series[0].series_instance_uids.len()), (1, 0));
+}
+
+#[test]
+fn albums() {
+    let t = three();
+    let rows = t.library.studies(&StudyQuery::default()).unwrap().rows;
+    let manual = t.library.create_album("Teaching").unwrap();
+    t.library
+        .add_to_album(manual, &[rows[0].id, rows[1].id])
+        .unwrap();
+    t.library.add_to_album(manual, &[rows[0].id]).unwrap();
+    t.library.remove_from_album(manual, &[rows[1].id]).unwrap();
+    let filter = StudyFilter {
+        modalities: vec!["MR".into()],
+        ..Default::default()
+    };
+    let smart = t.library.create_smart_album("MR", &filter).unwrap();
+    let albums = t.library.albums().unwrap();
+    assert_eq!((albums[0].study_count, albums[1].study_count), (1, 1));
+    assert_eq!(albums[1].kind, AlbumKind::Smart(filter));
+    let in_album = |album| {
+        let query = StudyQuery {
+            album: Some(album),
+            ..Default::default()
+        };
+        t.library.studies(&query).unwrap().rows
+    };
+    assert_eq!(in_album(smart)[0].patient_id, "ID2");
+    assert_eq!(in_album(manual)[0].id, rows[0].id);
+    let wrong = t.library.add_to_album(smart, &[rows[0].id]);
+    assert!(matches!(wrong, Err(Error::WrongAlbumKind)));
+    // A condition from a newer version must not widen the album.
+    let db = rusqlite::Connection::open(t.library.root().join("library.sqlite")).unwrap();
+    db.execute(
+        "UPDATE album SET filter = '{\"new\":1}' WHERE id = ?1",
+        [smart],
+    )
+    .unwrap();
+    assert_eq!(t.library.albums().unwrap()[1].kind, AlbumKind::Unreadable);
+    assert!(in_album(smart).is_empty());
+    t.library.delete_album(manual).unwrap();
+    t.library.rename_album(smart, "Other").unwrap();
+    assert_eq!(t.library.albums().unwrap()[0].name, "Other");
+    assert_eq!(find(&t.library, StudyFilter::default()), 3);
+}
+
+#[test]
+fn deletion_spares_locked_studies() {
+    let t = three();
+    let rows = t.library.studies(&StudyQuery::default()).unwrap().rows;
+    let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
+    t.library.set_locked(ids[1], true).unwrap();
+    let refused = t.library.delete_studies(&ids);
+    assert!(matches!(refused, Err(Error::Locked(l)) if l == [ids[1]]));
+    let series = t.library.series(ids[1]).unwrap()[0].id;
+    assert!(matches!(
+        t.library.delete_series(&[series]),
+        Err(Error::Locked(_))
+    ));
+    assert_eq!(find(&t.library, StudyFilter::default()), 3);
+
+    let entry = t.library.series(ids[0]).unwrap()[0]
+        .representative
+        .clone()
+        .unwrap();
+    let picture = t.library.thumbnail(entry.image, 0).unwrap();
+    assert_eq!((picture.width, picture.height), (4, 4));
+    assert_eq!(files_in(&t.library.root().join("thumbs")).len(), 1);
+    // From the cache, without the file.
+    std::fs::rename(&entry.source.path, t.dir.path().join("aside")).unwrap();
+    assert_eq!(t.library.thumbnail(entry.image, 0).unwrap(), picture);
+    std::fs::rename(t.dir.path().join("aside"), &entry.source.path).unwrap();
+    assert!(matches!(
+        t.library.thumbnail(entry.image, 1),
+        Err(Error::NotFound(_))
+    ));
+
+    let report = t.library.delete_studies(&[ids[0]]).unwrap();
+    assert_eq!(
+        (report.studies, report.images, report.files_removed),
+        (1, 1, 1)
+    );
+    assert!(files_in(&t.library.root().join("thumbs")).is_empty());
+    let series = t.library.series(ids[2]).unwrap()[0].id;
+    assert_eq!(t.library.delete_series(&[series]).unwrap().studies, 1);
+    assert_eq!(find(&t.library, StudyFilter::default()), 1);
+    assert_consistent(&t.library);
+}
+
+#[test]
+fn autoclean_only_proposes() {
+    let t = Setup::new();
+    for n in 1..=5 {
+        t.add(&n.to_string(), &Dicom::new(n, 1, 1));
+    }
+    // A recent examination of the patient of study 1.
+    let recent = Dicom::new(6, 1, 1).set(0x0010, 0x0010, "PN", "Test^Patient1");
+    t.add(
+        "6",
+        &recent
+            .set(0x0010, 0x0020, "LO", "ID1")
+            .set(0x0008, 0x0020, "DA", "20990101"),
+    );
+    t.import();
+    let mut rows = t.library.studies(&StudyQuery::default()).unwrap().rows;
+    rows.sort_by_key(|r| r.study_instance_uid.clone());
+    let id = |n: usize| rows[n - 1].id;
+    let policy = AutocleanPolicy {
+        study_older_than_days: Some(30),
+        ..Default::default()
+    };
+    // All were added just now.
+    assert!(t.library.propose_autoclean(&policy).unwrap().is_empty());
+    let db = rusqlite::Connection::open(t.library.root().join("library.sqlite")).unwrap();
+    db.execute("UPDATE study SET date_added = 1000 + id", [])
+        .unwrap();
+    t.library.set_locked(id(2), true).unwrap();
+    let album = t.library.create_album("Keep").unwrap();
+    t.library.add_to_album(album, &[id(3)]).unwrap();
+    t.library.set_study_comment(id(4), "interesting").unwrap();
+    let proposed = |p: &AutocleanPolicy| -> Vec<StudyId> {
+        let list = t.library.propose_autoclean(p).unwrap();
+        list.into_iter().map(|c| c.study).collect()
+    };
+    assert_eq!(proposed(&policy), [id(5)]);
+    let all = AutocleanPolicy {
+        keep_commented: false,
+        ..policy.clone()
+    };
+    assert_eq!(proposed(&all).len(), 2);
+    assert!(proposed(&AutocleanPolicy::default()).is_empty());
+    let space = AutocleanPolicy {
+        min_free_bytes: Some(u64::MAX),
+        ..Default::default()
+    };
+    assert_eq!(proposed(&space).len(), 3);
+    assert_eq!(rows.len(), 6);
+
+    let report = t.library.apply_autoclean(&[id(2), id(3), id(5)]).unwrap();
+    assert_eq!(report.skipped, [id(2), id(3)]);
+    assert_eq!(report.deleted.studies, 1);
+    assert_eq!(find(&t.library, StudyFilter::default()), 5);
+    assert_consistent(&t.library);
+}
+
+#[test]
+fn study_fields() {
+    let t = Setup::new();
+    t.add("1", &Dicom::new(1, 1, 1));
+    t.import();
+    let id = t.only_study().id;
+    t.library.set_status(id, StudyStatus::Dictated).unwrap();
+    t.library.set_study_comment(id, "Größe prüfen").unwrap();
+    t.library.mark_opened(id).unwrap();
+    let study = t.library.study(id).unwrap().unwrap();
+    assert_eq!(
+        (study.status, study.comment.as_str()),
+        (StudyStatus::Dictated, "Größe prüfen")
+    );
+    assert!(study.date_opened.unwrap() >= study.date_added);
+    assert_eq!(display_name(&study.patient_name), "Test Patient1");
+    let filter = StudyFilter {
+        comment: "GROSSE".into(),
+        statuses: vec![StudyStatus::Dictated],
+        opened_within_days: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(find(&t.library, filter), 1);
+    let gone = StudyId(999);
+    assert_eq!(t.library.study(gone).unwrap(), None);
+    assert!(matches!(
+        t.library.mark_opened(gone),
+        Err(Error::NotFound("study"))
+    ));
+}

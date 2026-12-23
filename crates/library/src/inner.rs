@@ -360,12 +360,10 @@ impl Inner {
 
     /// `None` when somebody else is importing the file.
     pub fn claim<'a>(&'a self, path: &'a Path) -> Option<Claim<'a>> {
-        lock(&self.claims)
-            .insert(path.to_owned())
-            .then_some(Claim {
-                library: self,
-                path,
-            })
+        lock(&self.claims).insert(path.to_owned()).then_some(Claim {
+            library: self,
+            path,
+        })
     }
 
     fn is_intact(&self, e: &Existing) -> bool {
@@ -469,8 +467,15 @@ impl Inner {
                 // Another import may have been faster.
                 let Some(e) = store::find_image(tx, &item.file)? else {
                     let path = item.path.as_deref();
-                    let study =
-                        store::insert_image(tx, item.id, &item.file, path, size, now, &mut touched)?;
+                    let study = store::insert_image(
+                        tx,
+                        item.id,
+                        &item.file,
+                        path,
+                        size,
+                        now,
+                        &mut touched,
+                    )?;
                     tx.prepare_cached("DELETE FROM pending WHERE id = ?1")?
                         .execute([item.id])?;
                     out.push((Recorded::Imported, item.id, study));
@@ -553,6 +558,15 @@ impl Inner {
     pub fn available_space(&self) -> Result<u64> {
         let free = self.fs.available_space(&self.root);
         free.map_err(Error::io("measure the free disk space"))
+    }
+}
+
+#[cfg(test)]
+impl Inner {
+    pub fn limit_database_pages(&self, pages: u32) {
+        let db = lock(&self.db);
+        db.pragma_update_and_check(None, "max_page_count", pages, |_| Ok(()))
+            .unwrap();
     }
 }
 

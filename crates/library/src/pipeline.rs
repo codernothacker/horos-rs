@@ -49,7 +49,9 @@ impl Limits {
     }
 }
 
-fn start(run: impl FnOnce(&AtomicBool, &Sender<ImportEvent>) + Send + 'static) -> Result<ImportJob> {
+fn start(
+    run: impl FnOnce(&AtomicBool, &Sender<ImportEvent>) + Send + 'static,
+) -> Result<ImportJob> {
     let (sender, events) = channel();
     let cancel = Arc::new(AtomicBool::new(false));
     let flag = Arc::clone(&cancel);
@@ -87,7 +89,10 @@ pub(crate) fn watch(library: Arc<Inner>, options: WatchOptions) -> Result<Import
             let ready = settled(&library.root.join("incoming"), &mut seen, options.settle);
             if !ready.is_empty() {
                 let summary = run(&library, ready.clone(), limits, cancel, events);
-                if matches!(summary.stopped, Some(StopReason::DiskFull | StopReason::Failed(_))) {
+                if matches!(
+                    summary.stopped,
+                    Some(StopReason::DiskFull | StopReason::Failed(_))
+                ) {
                     return;
                 }
                 // Whatever is still there could not be read or removed.
@@ -135,7 +140,10 @@ fn settled(
                         _ => now,
                     };
                     // `since` can lie in the future, see RETRY.
-                    if now.checked_duration_since(since).is_some_and(|d| d >= settle) {
+                    if now
+                        .checked_duration_since(since)
+                        .is_some_and(|d| d >= settle)
+                    {
                         ready.push(path.clone());
                     }
                     found.insert(path, (stamp, since));
@@ -347,15 +355,15 @@ fn work(shared: &Shared, queue: &Mutex<Receiver<Found>>, messages: &SyncSender<M
 fn handle(shared: &Shared, found: Found) -> Message {
     let Limits { mode, min_free, .. } = shared.limits;
     let library = shared.library;
-    let path = found.path;
-    let Some(_claim) = library.claim(&path) else {
+    let path = &found.path;
+    let Some(_claim) = library.claim(path) else {
         return Message::Skipped;
     };
-    let problem = match library.prepare(&path, mode, min_free) {
+    let problem = match library.prepare(path, mode, min_free) {
         Ok(Step::Ready(item)) => return Message::Ready(item),
         Ok(Step::Duplicate { stamp, .. }) => {
             if mode == Mode::Take && !shared.full.load(Ordering::SeqCst) {
-                library.remove_source(&path, stamp);
+                library.remove_source(path, stamp);
             }
             return Message::Duplicate;
         }
@@ -368,7 +376,7 @@ fn handle(shared: &Shared, found: Found) -> Message {
             return Message::Skipped;
         }
         if problem.is_final() {
-            match library.quarantine(&path, problem) {
+            match library.quarantine(path, problem) {
                 Err(e @ (Error::DiskFull | Error::Database(_))) => return Message::Stop(e),
                 // It stays and is tried again.
                 Err(_) | Ok(()) => {}
@@ -377,7 +385,10 @@ fn handle(shared: &Shared, found: Found) -> Message {
     } else if problem == FileProblem::NotDicom && !found.named {
         return Message::NotDicom;
     }
-    Message::Failed(FileIssue { path, problem })
+    Message::Failed(FileIssue {
+        path: path.clone(),
+        problem,
+    })
 }
 
 /// Take in what the workers have done, until all of them have ended.

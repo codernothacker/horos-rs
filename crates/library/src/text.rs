@@ -54,12 +54,19 @@ pub(crate) fn patient_key(name: &str, id: &str, birth_date: &str) -> String {
 
 /// `YYYYMMDD`, also from the old `YYYY.MM.DD`; empty when it is not a date.
 pub(crate) fn date(s: &str) -> String {
-    let digits: String = s.chars().filter(|c| !matches!(c, '.' | '-' | ' ')).collect();
+    let digits: String = s
+        .chars()
+        .filter(|c| !matches!(c, '.' | '-' | ' '))
+        .collect();
     let valid = digits.len() >= 8
         && digits.as_bytes()[..8].iter().all(u8::is_ascii_digit)
         && matches!(digits[4..6].parse(), Ok(1..=12))
         && matches!(digits[6..8].parse(), Ok(1..=31));
-    if valid { digits[..8].to_owned() } else { String::new() }
+    if valid {
+        digits[..8].to_owned()
+    } else {
+        String::new()
+    }
 }
 
 /// `HHMMSS`, also from `HH:MM:SS` or shortened times; empty when invalid.
