@@ -183,6 +183,7 @@ impl ResliceTarget {
                 tiles_x: 1,
                 color: false,
                 inverted: false,
+                voi_lut: None,
             },
             attachment: texture.create_view(&wgpu::TextureViewDescriptor::default()),
             params: device.create_buffer(&wgpu::BufferDescriptor {

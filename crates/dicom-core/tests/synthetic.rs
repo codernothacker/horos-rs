@@ -217,13 +217,169 @@ fn window_and_function() {
         (f.default_window, f.voi_function),
         (first, VoiFunction::LinearExact)
     );
-    let sigmoid = open(&base.text(0x0028_1056, "CS", "SIGMOID"), EXPLICIT);
-    let info = sigmoid.frame_info(0).unwrap();
+    let f = decode(&base.clone().text(0x0028_1056, "CS", "SIGMOID"), EXPLICIT);
+    assert_eq!(
+        (f.default_window, f.voi_function),
+        (first, VoiFunction::Sigmoid)
+    );
+    let unknown = open(&base.text(0x0028_1056, "CS", "OTHER"), EXPLICIT);
+    let info = unknown.frame_info(0).unwrap();
     assert_eq!(
         info.voi_function,
-        VoiLutFunction::Unsupported("SIGMOID".into())
+        VoiLutFunction::Unsupported("OTHER".into())
     );
-    assert_eq!(sigmoid.decode_frame(0).unwrap().default_window, None);
+    assert_eq!(unknown.decode_frame(0).unwrap().default_window, None);
+}
+
+fn voi_lut(descriptor: [u16; 3], entries: &[u16]) -> DataSet {
+    DataSet::default()
+        .put(0x0028_3002, "US", words(&descriptor))
+        .text(0x0028_3003, "LO", "BY HAND")
+        .put(0x0028_3006, "OW", words(entries))
+}
+
+/// Stored values -3 to 3, in a signed image without rescale.
+fn signed_image() -> DataSet {
+    let stored = [-3i16, -2, -1, 0, 1, 2, 3].map(|v| v as u16);
+    gray16(1, 7, 16, true).put(PIXELS, "OW", words(&stored))
+}
+
+fn shown(frame: &Frame) -> Vec<f64> {
+    let lut = frame.voi_lut.as_ref().unwrap();
+    gray(frame)
+        .iter()
+        .map(|v| lut.fraction((*v).into()))
+        .collect()
+}
+
+#[test]
+fn voi_lut_with_negative_first_value() {
+    let lut = voi_lut([4, -2i16 as u16, 8], &[0, 51, 255, 102]);
+    for ts in [EXPLICIT, IMPLICIT, BIG_ENDIAN, DEFLATED] {
+        let f = decode(&signed_image().seq(0x0028_3010, vec![lut.clone()]), ts);
+        assert_eq!(shown(&f), [0.0, 0.0, 0.2, 1.0, 0.4, 0.4, 0.4], "{ts}");
+        // Without a window the file starts with its LUT.
+        assert_eq!((f.default_window, f.voi_function), (None, VoiFunction::Lut));
+        let lut = f.voi_lut.as_ref().unwrap();
+        assert_eq!((lut.first(), lut.bits()), (-2, 8));
+        assert_eq!(lut.explanation(), Some("BY HAND"));
+        // The pixel values stay as they are.
+        assert_eq!(gray(&f), [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0]);
+    }
+}
+
+/// 0xFFFE is -2 or 65534, depending on what the values before the LUT can be.
+#[test]
+fn sign_of_the_first_mapped_value() {
+    let sequence = |set: DataSet| set.seq(0x0028_3010, vec![voi_lut([1, 0xFFFE, 16], &[0])]);
+    let first = |set: DataSet| {
+        let info = open(&sequence(set), EXPLICIT).frame_info(0).unwrap();
+        info.voi_luts[0].first()
+    };
+    let image = |signed| gray16(1, 1, 12, signed).put(PIXELS, "OW", words(&[0]));
+    let rescaled = |signed, slope: &str, intercept: &str| {
+        image(signed)
+            .text(0x0028_1052, "DS", intercept)
+            .text(0x0028_1053, "DS", slope)
+    };
+    assert_eq!(first(image(true)), -2);
+    assert_eq!(first(image(false)), 65_534);
+    assert_eq!(first(rescaled(false, "1", "-1024")), -2);
+    assert_eq!(first(rescaled(false, "-1", "0")), -2);
+    assert_eq!(first(rescaled(true, "1", "2048")), 65_534);
+    assert_eq!(first(rescaled(true, "1", "2047")), -2);
+    // The output of a modality LUT is unsigned.
+    let modality = DataSet::default()
+        .put(0x0028_3002, "US", words(&[1, 0, 16]))
+        .put(0x0028_3006, "OW", words(&[7]));
+    assert_eq!(first(image(true).seq(0x0028_3000, vec![modality])), 65_534);
+}
+
+#[test]
+fn voi_lut_beside_a_window() {
+    let luts = vec![
+        voi_lut([1, 0, 7], &[1]),
+        voi_lut([2, 0, 8], &[0, 255]),
+        voi_lut([2, 0, 16], &[0xFFFF, 0]),
+    ];
+    let set = signed_image()
+        .seq(0x0028_3010, luts)
+        .text(0x0028_1050, "DS", "1")
+        .text(0x0028_1051, "DS", "4");
+    let file = open(&set, EXPLICIT);
+    let f = file.decode_frame(0).unwrap();
+    // The window comes first, but the first usable LUT can be chosen.
+    assert_eq!(f.voi_function, VoiFunction::Linear);
+    assert_eq!(f.default_window.unwrap().width, 4.0);
+    assert_eq!(f.voi_lut.as_ref().unwrap().entries(), [0, 255]);
+    let info = file.frame_info(0).unwrap();
+    assert_eq!(info.voi_luts.len(), 2);
+    assert_eq!(info.voi_luts[1].fraction(0.0), 1.0);
+    assert_eq!(info.voi_lut_errors.len(), 1);
+
+    // An unknown function hides the window, so the LUT is next.
+    let f = decode(&set.clone().text(0x0028_1056, "CS", "OTHER"), EXPLICIT);
+    assert_eq!((f.default_window, f.voi_function), (None, VoiFunction::Lut));
+
+    // A LUT in the functional groups goes before a window of the whole file.
+    let item = DataSet::default().seq(0x0028_3010, vec![voi_lut([1, 0, 8], &[255])]);
+    let groups = DataSet::default().seq(0x0028_9132, vec![item]);
+    let set = set.without(0x0028_3010).seq(0x5200_9229, vec![groups]);
+    let f = decode(&set, EXPLICIT);
+    assert_eq!((f.default_window, f.voi_function), (None, VoiFunction::Lut));
+
+    // Neither means anything for colour.
+    let colour = color8(1, 1, "RGB", 0)
+        .seq(0x0028_3010, vec![voi_lut([1, 0, 8], &[255])])
+        .put(PIXELS, "OB", Value::Bytes(vec![1, 2, 3]));
+    assert!(decode(&colour, EXPLICIT).voi_lut.is_none());
+}
+
+#[test]
+fn full_and_padded_voi_luts() {
+    // 0 entries means 65536.
+    let entries: Vec<u16> = (0..=u16::MAX).rev().collect();
+    let set = signed_image().seq(0x0028_3010, vec![voi_lut([0, 0x8000, 16], &entries)]);
+    let lut = decode(&set, EXPLICIT).voi_lut.unwrap();
+    assert_eq!((lut.first(), lut.entries().len()), (-32_768, 65_536));
+    assert_eq!(
+        (lut.fraction(-32_768.0), lut.fraction(32_767.0)),
+        (1.0, 0.0)
+    );
+    // 8-bit entries stored as bytes. The other tests have them in words.
+    let mut packed = voi_lut([3, 0, 8], &[]);
+    packed = packed.put(0x0028_3006, "OW", Value::Bytes(vec![0, 51, 255]));
+    let f = decode(&signed_image().seq(0x0028_3010, vec![packed]), EXPLICIT);
+    assert_eq!(f.voi_lut.unwrap().entries(), [0, 51, 255]);
+}
+
+#[test]
+fn damaged_voi_luts_are_dropped_with_a_reason() {
+    let good = voi_lut([4, 0, 16], &[0, 1, 2, 3]);
+    for bad in [
+        DataSet::default(),
+        good.clone().without(0x0028_3002),
+        good.clone().without(0x0028_3006),
+        // Claims 65536 entries but holds four.
+        voi_lut([0, 0, 16], &[0, 1, 2, 3]),
+        voi_lut([5, 0, 16], &[0, 1, 2, 3]),
+        voi_lut([4, 0, 0], &[0, 1, 2, 3]),
+        voi_lut([4, 0, 17], &[0, 1, 2, 3]),
+        voi_lut([4, 0, 0xFFFF], &[0, 1, 2, 3]),
+        good.clone().put(0x0028_3002, "US", words(&[4, 0])),
+        good.clone().put(0x0028_3002, "US", words(&[])),
+        good.clone().text(0x0028_3002, "LO", "x\\y\\z"),
+    ] {
+        let file = open(&signed_image().seq(0x0028_3010, vec![bad]), EXPLICIT);
+        let info = file.frame_info(0).unwrap();
+        assert_eq!((info.voi_luts.len(), info.voi_lut_errors.len()), (0, 1));
+        let f = file.decode_frame(0).unwrap();
+        assert_eq!(
+            (f.default_window, f.voi_function),
+            (None, VoiFunction::Linear)
+        );
+        assert_eq!(f.voi_lut, None);
+    }
 }
 
 fn group(sequence: u32, item: DataSet) -> DataSet {

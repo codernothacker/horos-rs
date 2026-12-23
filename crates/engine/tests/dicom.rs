@@ -199,6 +199,7 @@ fn pet_as_suv_and_as_stored() {
         let shade = |f: &LoadedFrame| {
             let w = f.frame.default_window.unwrap();
             w.apply(f.frame.voi_function, f64::from(gray(f)[i]))
+                .unwrap()
         };
         assert!((shade(&suv) - shade(&stored)).abs() < 1e-6);
     }

@@ -38,6 +38,7 @@ attrs! {
     RESCALE_SLOPE = (0x0028, 0x1053) "RescaleSlope";
     RESCALE_TYPE = (0x0028, 0x1054) "RescaleType";
     MODALITY_LUT = (0x0028, 0x3000) "ModalityLUTSequence";
+    VOI_LUT = (0x0028, 0x3010) "VOILUTSequence";
     WINDOW_CENTER = (0x0028, 0x1050) "WindowCenter";
     WINDOW_WIDTH = (0x0028, 0x1051) "WindowWidth";
     VOI_LUT_FUNCTION = (0x0028, 0x1056) "VOILUTFunction";

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 use viewer_dicom_core::{DicomError, DicomFile, build_volume, us_region_at};
-use viewer_types::Pixels;
+use viewer_types::{Pixels, VoiFunction};
 
 /// Files that must fail with exactly this message, after all other checks.
 const EXPECTED_DIFFERENCES: &[(&str, &str)] = &[
@@ -469,4 +469,107 @@ fn ultrasound_regions() {
     }
     assert_eq!(checked, expected.len());
     eprintln!("ultrasound | regions | {checked}");
+}
+
+/// Hashes made by voi_lut_expected.py with pydicom's `apply_voi_lut`: file,
+/// item of the VOI LUT Sequence, output as 16-bit little-endian words.
+const VOI_LUTS: &[(&str, usize, &str)] = &[
+    (
+        "data/synth/voi/voilut_s12_negative_first.dcm",
+        0,
+        "9709b6b67bbeb65087460a4b2f1fb7ca2b8dd8f633cbe67b792ef8ab92d76f1b",
+    ),
+    (
+        "data/synth/voi/voilut_u12_gamma.dcm",
+        0,
+        "697b9a2ed06eea392e6d2847515290f64697a1593d7bfe0b0fd55a1079275f75",
+    ),
+    (
+        "data/synth/voi/voilut_u12_gamma.dcm",
+        1,
+        "0c30f9b766f1529084b135879eed21b330df9bbbf752bff9f63ff55e7b3ceacc",
+    ),
+    (
+        "data/pydicom-data/vlut_04.dcm",
+        0,
+        "a38b81c9af81a33858cdbfb48bb744b2f500dc450dc2d05f60a1e129e7377e86",
+    ),
+];
+
+#[test]
+fn voi_luts_match_pydicom() {
+    let Some((root, manifest)) = corpus() else {
+        return;
+    };
+    let mut in_manifest = 0;
+    for e in manifest["files"].as_array().expect("files") {
+        let luts = e["voi_luts"].as_array().map_or(&[][..], Vec::as_slice);
+        in_manifest += luts.len();
+        let name = e["path"].as_str().expect("path");
+        for (i, expected) in luts.iter().enumerate() {
+            let file = DicomFile::open(root.join(name)).expect("file");
+            let info = file.frame_info(0).expect("frame info");
+            assert_eq!(info.voi_lut_errors, [""; 0], "{name}");
+            let lut = &info.voi_luts[i];
+            let frame = file.decode_frame(0).expect("frame");
+            assert_eq!(
+                (frame.default_window, frame.voi_function),
+                (None, VoiFunction::Lut)
+            );
+            let Pixels::Gray(values) = &frame.pixels else {
+                panic!("{name} is in colour");
+            };
+            let full = f64::from((1u32 << lut.bits()) - 1);
+            let shown = values.iter().map(|v| lut.fraction(f64::from(*v)));
+            let words: Vec<u8> = shown
+                .clone()
+                .flat_map(|f| ((f * full).round() as u16).to_le_bytes())
+                .collect();
+            let wanted = VOI_LUTS.iter().find(|l| (l.0, l.1) == (name, i));
+            assert_eq!(sha(&words), wanted.expect("listed").2, "{name} {i}");
+            let bytes: Vec<u8> = shown.map(|f| (f * 255.0 + 0.5).floor() as u8).collect();
+            assert_eq!(expected["u8_sha256"], sha(&bytes), "{name} {i}");
+        }
+    }
+    assert_eq!(in_manifest, VOI_LUTS.len());
+    eprintln!("VOI LUT | exact | {in_manifest}");
+}
+
+/// Every window in the corpus, with its own function, as 8-bit output.
+#[test]
+fn windows_match_the_manifest() {
+    let Some((root, manifest)) = corpus() else {
+        return;
+    };
+    let mut table: BTreeMap<(String, &str), u32> = BTreeMap::new();
+    for e in manifest["files"].as_array().expect("files") {
+        let w = &e["window"];
+        let name = e["path"].as_str().expect("path");
+        // Near a tie the f32 pixel value can round the other way.
+        if w["hash_comparable"] != true || w["near_rounding_ties"] != 0 {
+            continue;
+        }
+        let function = w["declared_function"].as_str().expect("function");
+        let expected = match function {
+            "LINEAR" => &w["linear_u8_sha256"],
+            _ => &w["declared_function_u8_sha256"],
+        };
+        let file = DicomFile::open(root.join(name)).expect("file");
+        let mut bytes = Vec::new();
+        for i in 0..file.frame_count() {
+            let frame = file.decode_frame(i).expect("frame");
+            let window = frame.default_window.expect("window");
+            let Pixels::Gray(values) = &frame.pixels else {
+                panic!("{name} is in colour");
+            };
+            bytes.extend(values.iter().map(|v| {
+                let shown = window.apply(frame.voi_function, f64::from(*v));
+                (shown.expect("a window") * 255.0 + 0.5).floor() as u8
+            }));
+        }
+        assert_eq!(*expected, sha(&bytes), "{name}");
+        *table.entry((function.to_owned(), "exact")).or_default() += 1;
+    }
+    assert_eq!(table.get(&("SIGMOID".to_owned(), "exact")), Some(&1));
+    report(&table, &[]);
 }

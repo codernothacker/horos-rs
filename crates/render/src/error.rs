@@ -22,6 +22,8 @@ pub enum RenderError {
     InvalidView,
     #[error("window centre and width must be finite")]
     InvalidWindow,
+    #[error("the image has no VOI LUT to show it with")]
+    MissingVoiLut,
     #[error("the GPU ran out of memory allocating {0}")]
     OutOfMemory(&'static str),
     #[error("GPU error: {0}")]

@@ -1,5 +1,5 @@
 use crate::RenderError;
-use viewer_types::{Frame, Pixels, Volume};
+use viewer_types::{Frame, Pixels, VoiLut, Volume};
 
 /// Bytes handed to the queue before flushing, so staging memory does not double a volume.
 const CHUNK_BYTES: usize = 64 << 20;
@@ -31,6 +31,65 @@ pub struct GpuImage {
     pub(crate) tiles_x: u32,
     pub(crate) color: bool,
     pub(crate) inverted: bool,
+    pub(crate) voi_lut: Option<GpuVoiLut>,
+}
+
+/// Entries of a VOI LUT as fractions of the output range, in rows of [`LUT_ROW`].
+#[derive(Clone, Debug)]
+pub(crate) struct GpuVoiLut {
+    pub(crate) view: wgpu::TextureView,
+    pub(crate) first: f32,
+    /// Index of the last entry.
+    pub(crate) last: f32,
+}
+
+/// Also in display.wgsl. The largest table takes 256 rows.
+const LUT_ROW: usize = 256;
+
+impl GpuVoiLut {
+    fn upload(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lut: &VoiLut,
+    ) -> Result<Self, RenderError> {
+        let entries = lut.entries();
+        let mut fractions: Vec<f32> = entries
+            .iter()
+            .map(|&e| lut.entry_fraction(e) as f32)
+            .collect();
+        fractions.resize(entries.len().next_multiple_of(LUT_ROW), 0.0);
+        let size = [LUT_ROW as u32, (fractions.len() / LUT_ROW) as u32, 1];
+        let texture = create_texture(
+            device,
+            &wgpu::TextureDescriptor {
+                label: Some("voi lut"),
+                size: extent(size),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::R32Float,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            },
+        )?;
+        write(
+            queue,
+            &texture,
+            0,
+            bytemuck::cast_slice(&fractions),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(size[0] * 4),
+                rows_per_image: None,
+            },
+            size,
+        );
+        Ok(Self {
+            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            first: lut.first() as f32,
+            last: (entries.len() - 1) as f32,
+        })
+    }
 }
 
 impl GpuImage {
@@ -40,6 +99,19 @@ impl GpuImage {
 
     pub fn tile_count(&self) -> u32 {
         self.tiles_x * self.size[1].div_ceil(self.tile[1])
+    }
+
+    /// The same pixels with another VOI LUT, for files that hold several.
+    pub fn with_voi_lut(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        lut: &VoiLut,
+    ) -> Result<Self, RenderError> {
+        Ok(Self {
+            voi_lut: Some(GpuVoiLut::upload(device, queue, lut)?),
+            ..self.clone()
+        })
     }
 
     pub fn upload(
@@ -128,6 +200,11 @@ impl GpuImage {
             tiles_x: tiles[0],
             color: matches!(frame.pixels, Pixels::Rgba8(_)),
             inverted: frame.inverted,
+            voi_lut: frame
+                .voi_lut
+                .as_ref()
+                .map(|lut| GpuVoiLut::upload(device, queue, lut))
+                .transpose()?,
         })
     }
 }

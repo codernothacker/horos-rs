@@ -181,7 +181,7 @@ impl DicomFile {
     /// Geometry, rescale and window of one frame, without decoding it.
     pub fn frame_info(&self, frame: u32) -> Result<FrameInfo> {
         let image = self.checked_image(frame)?;
-        FrameInfo::read(&self.data_set, frame, image.photometric.is_color())
+        FrameInfo::read(&self.data_set, frame, &image)
     }
 
     /// Read and decode one frame.
@@ -215,6 +215,7 @@ impl DicomFile {
             pixel_spacing: info.spacing.map(|s| [s.column, s.row]),
             default_window,
             voi_function,
+            voi_lut: info.voi_luts.into_iter().next(),
         })
     }
 

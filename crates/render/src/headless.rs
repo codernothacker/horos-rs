@@ -219,6 +219,7 @@ pub fn self_check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<SelfChec
         pixel_spacing: None,
         default_window: None,
         voi_function: VoiFunction::Linear,
+        voi_lut: None,
     };
     let size = [320, 240];
     let mut view = ViewTransform::fit([200, 150], 1.3, size.map(f64::from));
@@ -259,7 +260,7 @@ pub fn self_check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<SelfChec
     let sliced = reslice(device, queue, &gpu_volume, &plane, &slab, 0.0)?;
     let elapsed = started.elapsed();
 
-    let expected = reference::render(&params::<_, Clut>(&frame, view), size);
+    let expected = reference::render(&params::<_, Clut>(&frame, view), size)?;
     let expected_slice = reference::reslice(&volume, &plane, &slab, 0.0)?;
     Ok(SelfCheck {
         display_error: max_error(
