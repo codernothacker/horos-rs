@@ -14,15 +14,19 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
   test:
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      # The GPU tests fail instead of being skipped when there is no adapter. The
+      # machine has the software one of Windows (WARP).
+      VIEWER_REQUIRE_GPU: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --no-run 2>&1 | Tee-Object build.log
       - name: No mixed C runtimes
@@ -39,12 +43,12 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: rustup target add aarch64-pc-windows-msvc
       - run: cargo build --release -p viewer-app --target x86_64-pc-windows-msvc
       - run: cargo build --release -p viewer-app --target aarch64-pc-windows-msvc
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: viewer-app-windows
           retention-days: 14
