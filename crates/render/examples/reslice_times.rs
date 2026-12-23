@@ -42,6 +42,14 @@ fn main() {
         .unwrap();
     let reslicer = Reslicer::new(&device).unwrap();
     let target = ResliceTarget::new(&device, [512; 2]).unwrap();
+    let started = Instant::now();
+    let plane = ReslicePlane {
+        geometry: axial,
+        size: [512; 2],
+    };
+    let job = ResliceJob::new(&bricks, plane, Slab::THIN);
+    reslicer.submit_job(&device, &queue, &job, &target).unwrap();
+    println!("shader for bricks, once: {:.0?}", started.elapsed());
     // The first plane lies inside the volume; the second is mostly outside.
     for (place, half) in [("inside", 100.0), ("mostly outside", 400.0)] {
         let spacing = half / 256.0;

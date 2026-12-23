@@ -389,7 +389,7 @@ pub struct Reslicer {
     format: ScalarFormat,
     whole: Pipeline,
     /// Made when the first volume in several bricks comes.
-    bricked: OnceLock<Result<Pipeline, RenderError>>,
+    bricked: OnceLock<Pipeline>,
     pass_samples: u64,
 }
 
@@ -450,10 +450,10 @@ impl Reslicer {
         job: &ResliceJob,
         target: &ResliceTarget,
     ) -> Result<(), RenderError> {
-        let (chosen, bindings) = self.prepare(device, queue, job, target)?;
+        let prepared = self.prepare(device, queue, job, target)?;
         checked(device, "a reslice", || {
-            for area in areas(target.image.size, chosen.count, self.pass_samples) {
-                self.pass(encoder, job.volume, &bindings, target, area);
+            for area in areas(target.image.size, prepared.chosen.count, self.pass_samples) {
+                prepared.pass(encoder, target, area);
             }
         })
     }
@@ -467,11 +467,11 @@ impl Reslicer {
         job: &ResliceJob,
         target: &ResliceTarget,
     ) -> Result<(), RenderError> {
-        let (chosen, bindings) = self.prepare(device, queue, job, target)?;
+        let prepared = self.prepare(device, queue, job, target)?;
         checked(device, "a reslice", || {
-            for area in areas(target.image.size, chosen.count, self.pass_samples) {
+            for area in areas(target.image.size, prepared.chosen.count, self.pass_samples) {
                 let mut encoder = device.create_command_encoder(&Default::default());
-                self.pass(&mut encoder, job.volume, &bindings, target, area);
+                prepared.pass(&mut encoder, target, area);
                 queue.submit([encoder.finish()]);
             }
         })
@@ -485,10 +485,11 @@ impl Reslicer {
         if volume.brick_count() == 1 {
             return Ok(&self.whole);
         }
-        self.bricked
-            .get_or_init(|| pipeline(device, self.format, MAX_BRICKS))
-            .as_ref()
-            .map_err(Clone::clone)
+        if let Some(made) = self.bricked.get() {
+            return Ok(made);
+        }
+        let made = pipeline(device, self.format, MAX_BRICKS)?;
+        Ok(self.bricked.get_or_init(|| made))
     }
 
     fn prepare(
@@ -497,7 +498,7 @@ impl Reslicer {
         queue: &wgpu::Queue,
         job: &ResliceJob,
         target: &ResliceTarget,
-    ) -> Result<(Chosen, wgpu::BindGroup), RenderError> {
+    ) -> Result<Prepared<'_>, RenderError> {
         let &ResliceJob {
             volume,
             ref plane,
@@ -549,7 +550,7 @@ impl Reslicer {
             },
             pad: [0; 2],
         };
-        let (layout, _) = self.pipeline(device, volume)?;
+        let (layout, pipeline) = self.pipeline(device, volume)?;
         let bindings = if volume.brick_count() == 1 {
             1
         } else {
@@ -577,21 +578,28 @@ impl Reslicer {
                 entries: &entries,
             })
         })?;
-        Ok((chosen, group))
+        Ok(Prepared {
+            chosen,
+            group,
+            pipeline,
+        })
     }
+}
 
+/// Everything that the passes of one reslice have in common.
+struct Prepared<'a> {
+    chosen: Chosen,
+    group: wgpu::BindGroup,
+    pipeline: &'a wgpu::RenderPipeline,
+}
+
+impl Prepared<'_> {
     fn pass(
         &self,
         encoder: &mut wgpu::CommandEncoder,
-        volume: &GpuVolume,
-        bindings: &wgpu::BindGroup,
         target: &ResliceTarget,
         [x, y, width, height]: [u32; 4],
     ) {
-        let pipeline = match self.bricked.get() {
-            Some(Ok(bricked)) if volume.brick_count() > 1 => bricked,
-            _ => &self.whole,
-        };
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("reslice"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
@@ -609,8 +617,8 @@ impl Reslicer {
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&pipeline.1);
-        pass.set_bind_group(0, bindings, &[]);
+        pass.set_pipeline(self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
         pass.set_scissor_rect(x, y, width, height);
         pass.draw(0..3, 0..1);
     }

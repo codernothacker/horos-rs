@@ -837,6 +837,21 @@ fn unsupported_targets_are_typed_errors() {
     }
 }
 
+/// [`headless::reslice`] with one [`Reslicer`] for all calls, because Direct3D compiles the
+/// shader for bricks slowly.
+fn resliced(volume: &GpuVolume, plane: &ReslicePlane, slab: &Slab) -> Vec<f32> {
+    static RESLICER: OnceLock<Reslicer> = OnceLock::new();
+    let (device, queue) = gpu().unwrap();
+    let reslicer = RESLICER.get_or_init(|| Reslicer::new(device).unwrap());
+    let target = ResliceTarget::new(device, plane.size).unwrap();
+    let job = ResliceJob {
+        outside: -2000.0,
+        ..ResliceJob::new(volume, *plane, *slab)
+    };
+    reslicer.submit_job(device, queue, &job, &target).unwrap();
+    headless::read_values(device, queue, target.texture()).unwrap()
+}
+
 /// Different at every voxel, within ±1000.
 fn noise(i: u32) -> f32 {
     (i.wrapping_mul(2_654_435_761) >> 12) as f32 % 2000.0 - 1000.0
@@ -974,7 +989,7 @@ struct Worst {
 impl Worst {
     fn compare(&mut self, data: &Volume, bricks: &GpuVolume, plane: &ReslicePlane, slab: &Slab) {
         let (device, queue) = gpu().unwrap();
-        let slice = |v| headless::reslice(device, queue, v, plane, slab, -2000.0).unwrap();
+        let slice = |v| resliced(v, plane, slab);
         let whole = GpuVolume::upload(device, queue, data, ScalarFormat::R32Float).unwrap();
         assert_eq!(whole.brick_count(), 1);
         let (split, whole) = (slice(bricks), slice(&whole));
@@ -1109,8 +1124,8 @@ fn volume_beyond_the_texture_limit() {
             thickness: 3.0,
             samples: 7,
         };
-        let got = headless::reslice(device, queue, &v, &plane, &slab, 0.0).unwrap();
-        let expected = reference::reslice(&data, &plane, &slab, 0.0).unwrap();
+        let got = resliced(&v, &plane, &slab);
+        let expected = reference::reslice(&data, &plane, &slab, -2000.0).unwrap();
         // Positions near 1000 have fewer digits left than those of the small volumes.
         let e = max_error(got.into_iter().map(f64::from), expected);
         assert!(e <= 10.0 * NOISE_TOLERANCE, "{mode:?}: {e}");
@@ -1216,7 +1231,7 @@ fn limited_passes_change_nothing() {
 /// The longest slab: a good part of it is outside, and clipped.
 #[test]
 fn longest_slab_matches_reference() {
-    let (device, queue) = gpu_or_skip!();
+    gpu_or_skip!();
     let data = noisy([50, 40, 30]);
     let v = in_bricks(&data, bricks_of(26));
     let mut random = Random(13);
@@ -1228,7 +1243,7 @@ fn longest_slab_matches_reference() {
                 samples: MAX_SLAB_SAMPLES,
             };
             let plane = random.plane(patient(&data, [25.0, 20.0, 15.0]), 2.0, [40, 30]);
-            let got = headless::reslice(device, queue, &v, &plane, &slab, -2000.0).unwrap();
+            let got = resliced(&v, &plane, &slab);
             // 512 steps of 20 mm have a rounding error of their own.
             let tolerance = if thickness > 1000.0 {
                 5.0
