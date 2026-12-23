@@ -80,6 +80,11 @@ pub struct TlsIdentity {
 }
 
 /// Another DICOM system.
+///
+/// A sender is taken for this node when it has the same AE title, and by its
+/// address where several nodes share the title. That is a guess for the
+/// activity log and the routing rules, **not authentication**: for that, use
+/// TLS with [`ListenerTls::client_roots`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct NodeConfig {
     /// Shown to the user and in the activity log. Unique.
@@ -147,7 +152,8 @@ pub struct ListenerSettings {
     /// Other computers cannot reach the default, 127.0.0.1.
     pub address: IpAddr,
     pub port: u16,
-    /// Accept only these calling AE titles. `None` accepts all.
+    /// Accept only these calling AE titles. `None` accepts all. This keeps out
+    /// mistakes, not attackers, since any program can claim any title.
     pub allowed_callers: Option<Vec<String>>,
     pub tls: Option<ListenerTls>,
 }

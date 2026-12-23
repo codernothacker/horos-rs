@@ -318,6 +318,70 @@ async fn ae_titles_are_checked() {
 }
 
 #[tokio::test]
+async fn associations_are_reported() {
+    let source = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Recorder::new();
+    let mut config = scp_config(dir.path());
+    config.allowed_calling_aes = Some(vec!["TEST-SCU".into(), "RAW-SCU".into()]);
+    config.shutdown_grace = Duration::from_millis(100);
+    let server = ScpServer::bind(config, recorder.clone()).await.unwrap();
+    let addr = server.local_addr();
+
+    let paths = [write_file(source.path(), CT, 1, ELE, 16)];
+    let sent = client(addr).store(&paths, None, |_| {}, &token()).await;
+    assert!(sent.unwrap().is_complete());
+    let closed = |n| {
+        let events = recorder.events.lock().unwrap();
+        let closed = |e: &&AssociationEvent| !matches!(e.kind, AssociationEventKind::Opened);
+        events.iter().filter(closed).count() == n
+    };
+    wait_until("the first is closed", || closed(1)).await;
+
+    let remote = RemoteNode::new("127.0.0.1", addr.port(), "ANY");
+    let stranger = DicomClient::new(ClientConfig::new("STRANGER"), remote);
+    stranger.echo(&token()).await.unwrap_err();
+    wait_until("the second is rejected", || closed(2)).await;
+
+    let raw = spawn_blocking(move || raw_client(addr, CT)).await.unwrap();
+    raw.abort().unwrap();
+    wait_until("the third is closed", || closed(3)).await;
+    let raw = spawn_blocking(move || raw_client(addr, CT)).await.unwrap();
+    drop(raw);
+    wait_until("the fourth is closed", || closed(4)).await;
+    let _raw = spawn_blocking(move || raw_client(addr, CT)).await.unwrap();
+    server.shutdown().await;
+
+    let events = recorder.events.lock().unwrap();
+    assert!(events.iter().all(|e| e.peer_address.ip() == addr.ip()));
+    let object = &recorder.objects.lock().unwrap()[0].object;
+    assert_eq!(object.peer_address, Some(events[0].peer_address));
+    // Nothing of the object.
+    let text = format!("{events:?}");
+    assert!(!text.contains("SYNTH") && !text.contains(&instance_uid(1)));
+    let seen: Vec<_> = events
+        .iter()
+        .map(|e| (e.association, e.calling_ae.as_str(), e.kind))
+        .collect();
+    use AssociationEventKind::{Closed, Opened, Rejected};
+    let closed = |objects, end| Closed { objects, end };
+    assert_eq!(
+        seen,
+        [
+            (1, "TEST-SCU", Opened),
+            (1, "TEST-SCU", closed(1, AssociationEnd::Released)),
+            (2, "STRANGER", Rejected(Rejection::CallingAeNotRecognized)),
+            (3, "RAW-SCU", Opened),
+            (3, "RAW-SCU", closed(0, AssociationEnd::AbortedByPeer)),
+            (4, "RAW-SCU", Opened),
+            (4, "RAW-SCU", closed(0, AssociationEnd::ConnectionLost)),
+            (5, "RAW-SCU", Opened),
+            (5, "RAW-SCU", closed(0, AssociationEnd::Aborted)),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn associations_are_limited() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = scp_config(dir.path());

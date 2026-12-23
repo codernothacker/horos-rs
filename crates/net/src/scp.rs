@@ -3,7 +3,10 @@
 use crate::assoc::{self, Association, Ctl, Limits, Policy};
 use crate::command::field;
 use crate::error::{Error, Rejection, Result};
-use crate::receive::{Receiver, StorageConfig, StoreHandler, answer_other};
+use crate::receive::{
+    AssociationEnd, AssociationEvent, AssociationEventKind, Receiver, StorageConfig, StoreHandler,
+    answer_other,
+};
 use crate::tls::TlsServer;
 use crate::uid;
 use std::net::{Ipv4Addr, SocketAddr};
@@ -23,8 +26,9 @@ pub struct ScpConfig {
     /// [`ScpConfig::allowed_calling_aes`] and TLS.
     pub bind: SocketAddr,
     pub storage: StorageConfig,
-    /// Accept only these calling AE titles. `None` accepts all. AE titles are
-    /// not authenticated; use mutual TLS where that matters.
+    /// Accept only these calling AE titles. `None` accepts all. This is **not
+    /// authentication**, as any peer can claim any title; use mutual TLS where
+    /// that matters.
     pub allowed_calling_aes: Option<Vec<String>>,
     /// Reject associations which are addressed to another AE title.
     pub require_called_ae: bool,
@@ -191,6 +195,7 @@ async fn run<H: StoreHandler>(listener: TcpListener, service: Arc<Service<H>>) {
     // Connections over the limit get a proper rejection, up to a point.
     let overflow = Arc::new(Semaphore::new(max));
     let mut tasks = JoinSet::new();
+    let mut association = 0;
     loop {
         let accepted = tokio::select! {
             biased;
@@ -215,10 +220,11 @@ async fn run<H: StoreHandler>(listener: TcpListener, service: Arc<Service<H>>) {
                 Err(_) => continue,
             },
         };
+        association += 1;
         let service = service.clone();
         tasks.spawn(async move {
             let _permit = permit;
-            match service.serve(stream, busy).await {
+            match service.serve(stream, peer, association, busy).await {
                 Ok(count) => tracing::info!(%peer, count, "association finished"),
                 Err(e) => tracing::warn!(%peer, "association ended: {e}"),
             }
@@ -241,9 +247,45 @@ async fn run<H: StoreHandler>(listener: TcpListener, service: Arc<Service<H>>) {
     }
 }
 
+/// Reports the end of an open association, whatever way it ends.
+struct Open<'a, H: StoreHandler> {
+    handler: &'a H,
+    event: AssociationEvent,
+    objects: usize,
+    end: AssociationEnd,
+}
+
+impl<'a, H: StoreHandler> Open<'a, H> {
+    fn new(handler: &'a H, event: AssociationEvent) -> Self {
+        handler.association(&event);
+        Self {
+            handler,
+            event,
+            objects: 0,
+            end: AssociationEnd::Aborted,
+        }
+    }
+}
+
+impl<H: StoreHandler> Drop for Open<'_, H> {
+    fn drop(&mut self) {
+        self.event.kind = AssociationEventKind::Closed {
+            objects: self.objects,
+            end: self.end,
+        };
+        self.handler.association(&self.event);
+    }
+}
+
 impl<H: StoreHandler> Service<H> {
     /// Serve one connection and return the number of objects received.
-    async fn serve(&self, stream: TcpStream, busy: bool) -> Result<usize> {
+    async fn serve(
+        &self,
+        stream: TcpStream,
+        peer_address: SocketAddr,
+        association: u64,
+        busy: bool,
+    ) -> Result<usize> {
         let _ = stream.set_nodelay(true);
         let io: Box<dyn assoc::Io> = match &self.config.tls {
             None => Box::new(stream),
@@ -253,17 +295,46 @@ impl<H: StoreHandler> Service<H> {
             },
         };
         let limits = self.config.limits();
-        let mut assoc = Association::accept(io, &self.config, busy, limits, &self.stop).await?;
-        let mut count = 0;
-        match self.messages(&mut assoc, &mut count).await {
-            Ok(()) => assoc.confirm_release().await?,
-            Err(e @ (Error::PeerAborted(_) | Error::ConnectionClosed)) => return Err(e),
+        let handler = self.receiver.handler();
+        let event = |calling_ae, kind| AssociationEvent {
+            association,
+            peer_address,
+            calling_ae,
+            kind,
+        };
+        let accepted =
+            Association::accept(io, peer_address, &self.config, busy, limits, &self.stop).await;
+        let mut assoc = match accepted {
+            Ok(assoc) => assoc,
+            Err((e, calling_ae)) => {
+                if let Error::Rejected(reason) = e {
+                    let kind = AssociationEventKind::Rejected(reason);
+                    handler.association(&event(calling_ae, kind));
+                }
+                return Err(e);
+            }
+        };
+        let opened = event(assoc.peer_ae().to_owned(), AssociationEventKind::Opened);
+        let mut open = Open::new(handler, opened);
+        match self.messages(&mut assoc, &mut open.objects).await {
+            Ok(()) => {
+                open.end = AssociationEnd::Released;
+                assoc.confirm_release().await?;
+            }
+            Err(e @ Error::PeerAborted(_)) => {
+                open.end = AssociationEnd::AbortedByPeer;
+                return Err(e);
+            }
+            Err(e @ Error::ConnectionClosed) => {
+                open.end = AssociationEnd::ConnectionLost;
+                return Err(e);
+            }
             Err(e) => {
                 assoc.abort().await;
                 return Err(e);
             }
         }
-        Ok(count)
+        Ok(open.objects)
     }
 
     async fn messages(&self, assoc: &mut Association, count: &mut usize) -> Result<()> {

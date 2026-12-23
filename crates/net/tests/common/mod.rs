@@ -138,6 +138,7 @@ pub struct Recorder {
     pub verdict: Verdict,
     pub stored: Status,
     pub objects: Mutex<Vec<StoredObject>>,
+    pub events: Mutex<Vec<AssociationEvent>>,
 }
 
 impl Default for Recorder {
@@ -147,6 +148,7 @@ impl Default for Recorder {
             verdict: Verdict::Keep,
             stored: Status::SUCCESS,
             objects: Mutex::default(),
+            events: Mutex::default(),
         }
     }
 }
@@ -183,6 +185,10 @@ impl StoreHandler for Recorder {
         assert!(object.path.is_file());
         self.objects.lock().unwrap().push(object);
         self.stored
+    }
+
+    fn association(&self, event: &AssociationEvent) {
+        self.events.lock().unwrap().push(event.clone());
     }
 }
 

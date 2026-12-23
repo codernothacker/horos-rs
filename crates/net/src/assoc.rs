@@ -17,6 +17,7 @@ use dicom_ul::pdu::{
 };
 use dicom_ul::{Pdu, pdu};
 use std::collections::VecDeque;
+use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::time::{Instant, timeout, timeout_at};
@@ -115,6 +116,7 @@ pub(crate) struct Association {
     /// SOP classes for which the peer granted us the SCP role.
     scp_roles: Vec<String>,
     peer_ae: String,
+    peer_address: Option<SocketAddr>,
     peer_max: u32,
     limits: Limits,
     /// Set while a PDU is partly written: nothing more can be sent.
@@ -122,7 +124,7 @@ pub(crate) struct Association {
 }
 
 impl Association {
-    fn new(io: Box<dyn Io>, mut limits: Limits) -> Self {
+    fn new(io: Box<dyn Io>, peer_address: Option<SocketAddr>, mut limits: Limits) -> Self {
         limits.max_pdu = limits.max_pdu.clamp(MIN_PDU, MAX_PDU);
         Self {
             io,
@@ -132,6 +134,7 @@ impl Association {
             contexts: Vec::new(),
             scp_roles: Vec::new(),
             peer_ae: String::new(),
+            peer_address,
             peer_max: pdu::DEFAULT_MAX_PDU,
             limits,
             broken: false,
@@ -165,11 +168,16 @@ impl Association {
         &self.peer_ae
     }
 
+    pub fn peer_address(&self) -> Option<SocketAddr> {
+        self.peer_address
+    }
+
     // ---- negotiation ----
 
     /// Request an association. `Ok` may come without any accepted context.
     pub async fn request(
         io: Box<dyn Io>,
+        peer_address: Option<SocketAddr>,
         proposal: Proposal,
         limits: Limits,
         token: &CancellationToken,
@@ -181,7 +189,7 @@ impl Association {
                 "between 1 and 128 presentation contexts are required",
             ));
         }
-        let mut this = Self::new(io, limits);
+        let mut this = Self::new(io, peer_address, limits);
         match this.negotiate_request(proposal, token).await {
             Ok(()) => Ok(this),
             Err(e @ (Error::Rejected(_) | Error::PeerAborted(_))) => {
@@ -271,18 +279,21 @@ impl Association {
         self.set_peer_max(&ac.user_variables)
     }
 
-    /// Accept an association, or reject it if `busy` or not allowed.
+    /// Accept an association, or reject it if `busy` or not allowed. An error
+    /// comes with the calling AE title, which is empty if it is not known.
     pub async fn accept(
         io: Box<dyn Io>,
+        peer_address: SocketAddr,
         policy: &impl Policy,
         busy: bool,
         limits: Limits,
         token: &CancellationToken,
-    ) -> Result<Self> {
-        let mut this = Self::new(io, limits);
+    ) -> Result<Self, (Error, String)> {
+        let mut this = Self::new(io, Some(peer_address), limits);
         match this.negotiate_accept(policy, busy, token).await {
             Ok(()) => Ok(this),
             Err(e) => {
+                let calling_ae = this.peer_ae.clone();
                 match e {
                     Error::Rejected(r) => {
                         let _ = this.send(&Pdu::AssociationRJ(r.into()), None).await;
@@ -294,7 +305,7 @@ impl Association {
                     Error::PeerAborted(_) | Error::ConnectionClosed => this.close().await,
                     _ => this.abort().await,
                 }
-                Err(e)
+                Err((e, calling_ae))
             }
         }
     }
@@ -314,15 +325,15 @@ impl Association {
                 _ => return Err(ProtocolError::UnexpectedPdu.into()),
             },
         };
+        self.peer_ae = uid::trim(&rq.calling_ae_title).to_owned();
         if rq.protocol_version & 1 == 0 {
             return Err(Error::Rejected(Rejection::ProtocolVersionNotSupported));
         }
         if uid::trim(&rq.application_context_name) != uid::APPLICATION_CONTEXT {
             return Err(Error::Rejected(Rejection::ApplicationContextNotSupported));
         }
-        let calling_ae = uid::trim(&rq.calling_ae_title).to_owned();
         policy
-            .check(&calling_ae, uid::trim(&rq.called_ae_title))
+            .check(&self.peer_ae, uid::trim(&rq.called_ae_title))
             .map_err(Error::Rejected)?;
         if busy {
             return Err(Error::Rejected(Rejection::LocalLimitExceeded));
@@ -377,7 +388,6 @@ impl Association {
             // Role selection is not answered, which leaves the default roles.
             user_variables: self.own_user_variables(),
         });
-        self.peer_ae = calling_ae;
         self.send(&ac, Some(token)).await
     }
 

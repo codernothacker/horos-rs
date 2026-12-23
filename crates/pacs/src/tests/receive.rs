@@ -158,6 +158,38 @@ fn quarantined_is_cannot_understand() {
     assert_eq!(failed.result, ActivityResult::Failed);
 }
 
+#[test]
+fn nodes_with_the_same_title_are_told_apart_by_address() {
+    use crate::receive::senders;
+    // 192.0.2.0/24 is reserved for examples, and nothing connects to it here.
+    let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
+    let port = side.listen("OURS");
+    let add = |name: &str, host: &str, ae: &str| {
+        let config = NodeConfig::new(name, host, 104, ae);
+        side.service.add_node(&config).unwrap()
+    };
+    let other = add("a other", "192.0.2.1", "CT");
+    let here = add("b here", "127.0.0.1", "CT");
+    store(port, "CT", &write_study(dir.path(), 1, 1));
+    let name = side.activity(ActivityKind::Receive)[0].node.clone();
+    assert_eq!(name.as_deref(), Some("b here"));
+
+    let named = add("c named", "ct.invalid", "CT");
+    let same_host = add("d same host", "127.0.0.1", "MR");
+    let nodes = side.service.nodes().unwrap();
+    let find =
+        |ae: &str, address: Option<&str>| senders(&nodes, ae, address.map(|a| a.parse().unwrap()));
+    assert_eq!(find("CT ", Some("192.0.2.1")), [other]);
+    assert_eq!(find("CT", Some("::ffff:192.0.2.1")), [other]);
+    // The host name may be this one.
+    assert_eq!(find("CT", Some("192.0.2.9")), [named]);
+    assert_eq!(find("CT", None), [other, here, named]);
+    // Moved, but the only one with this title.
+    assert_eq!(find("MR", Some("192.0.2.9")), [same_host]);
+    // An address alone is not enough.
+    assert_eq!(find("US", Some("127.0.0.1")), []);
+}
+
 /// A library that answers as told, once `broken`.
 fn fake(
     import: impl Fn(&Library, &Path) -> viewer_library::Result<Received> + Send + Sync + 'static,

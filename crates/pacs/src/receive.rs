@@ -5,6 +5,7 @@
 //! see it even after a crash in between.
 
 use std::hash::{BuildHasher, RandomState};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -81,6 +82,37 @@ impl UidLocks {
     }
 }
 
+/// The nodes that a sender may be.
+///
+/// They have its AE title. Many devices keep the title they were delivered
+/// with, so when several nodes have it the address decides: first those whose
+/// host is this address, then those with a host name, which is not looked up,
+/// and only then those with another address. A node with several addresses, or
+/// behind a router, is so still found by its title. An address alone does not
+/// count, as several systems often share one.
+///
+/// **This is not authentication.** Anyone can claim an AE title, and an
+/// address proves little more. It only names the sender in the activity log
+/// and keeps rules from sending objects back.
+pub(crate) fn senders(nodes: &[Node], ae_title: &str, address: Option<IpAddr>) -> Vec<NodeId> {
+    let rank = |node: &Node| {
+        let host = node.config.host.trim_matches(['[', ']']);
+        match (address, host.parse::<IpAddr>()) {
+            // An IPv6 socket shows IPv4 addresses in another form.
+            (Some(a), Ok(b)) if a.to_canonical() == b.to_canonical() => 0,
+            (Some(_), Ok(_)) => 2,
+            _ => 1,
+        }
+    };
+    let titled = |n: &&Node| n.config.ae_title.trim() == ae_title.trim();
+    let best = nodes.iter().filter(titled).map(rank).min();
+    let found = nodes.iter().filter(titled);
+    found
+        .filter(|n| Some(rank(n)) == best)
+        .map(|n| n.id)
+        .collect()
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Taken {
     Imported(StudyId),
@@ -110,9 +142,8 @@ impl Shared {
         // The first one names the line in the activity log.
         let mut origins: Vec<NodeId> = Vec::new();
         if matches!(source, Source::Listener) {
-            let peer = object.object.peer_ae.trim();
-            let named = nodes.iter().filter(|n| n.config.ae_title.trim() == peer);
-            origins.extend(named.map(|n| n.id));
+            let address = object.object.peer_address.map(|a| a.ip());
+            origins = senders(&nodes, &object.object.peer_ae, address);
         }
         for tracker in &trackers {
             if !origins.contains(&tracker.node) {

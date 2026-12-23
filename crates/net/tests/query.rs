@@ -341,6 +341,8 @@ async fn get_receives_objects_in_the_scp_role() {
     assert_eq!(outcome.status, Status::SUCCESS);
     assert_eq!(outcome.sub_operations.completed, Some(2));
     assert_eq!(recorder.count(), 2);
+    let peer_address = recorder.objects.lock().unwrap()[0].object.peer_address;
+    assert_eq!(peer_address, Some(addr));
     let sent = tempfile::tempdir().unwrap();
     assert_same(
         &open(&recorder.path_of(2)),
