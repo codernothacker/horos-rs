@@ -1,0 +1,31 @@
+name: Corpus test programs
+# Builds the tests that need the local image set, for a Windows Arm computer.
+# The programs hold code only. The image set is never uploaded.
+on:
+  push:
+    branches: [corpus-exe]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: rustup target add aarch64-pc-windows-msvc
+      - name: Build
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          cargo test --release --target aarch64-pc-windows-msvc -p viewer-dicom-core -p viewer-engine -p viewer-library -p viewer-deid --tests --no-run --message-format=json > build.json
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          Get-Content build.json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.profile.test } | ForEach-Object {
+            $pkg = (Split-Path (Split-Path $_.manifest_path) -Leaf)
+            Copy-Item $_.executable "out/$pkg-$($_.target.name).exe"; echo "$pkg-$($_.target.name).exe" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: corpus-exe
+          path: out
+          retention-days: 7
