@@ -1,0 +1,485 @@
+//! C-FIND on several nodes at once.
+
+use std::collections::HashMap;
+use std::fmt;
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, Sender, channel};
+
+use dicom_core::Tag;
+use dicom_dictionary_std::tags;
+use dicom_object::InMemDicomObject;
+use tokio::task::spawn_blocking;
+use viewer_library::{StudyId, StudyQuery};
+use viewer_net::{CancellationToken, Query, Status, uid};
+
+use crate::compare;
+use crate::error::{Error, Reason, Result};
+use crate::model::*;
+use crate::service::{PacsService, Shared};
+
+/// Conditions that all have to hold. Blank ones do not count.
+///
+/// `*` and `?` stand for any text and any character. Without them the
+/// patient name has to begin with the text, words of the description can be
+/// anywhere, and the two numbers have to be equal.
+#[derive(Clone, Default, PartialEq, Eq)]
+pub struct StudySearch {
+    /// Last name first. Spaces separate the parts of the name.
+    pub patient_name: String,
+    pub patient_id: String,
+    pub accession_number: String,
+    pub description: String,
+    /// `YYYYMMDD`, included.
+    pub date_from: Option<String>,
+    /// `YYYYMMDD`, included.
+    pub date_to: Option<String>,
+    /// Any of these, such as `CT`. Empty for all.
+    pub modalities: Vec<String>,
+    /// Studies from each node. `None` for all.
+    pub limit: Option<u32>,
+}
+
+impl fmt::Debug for StudySearch {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StudySearch { .. }")
+    }
+}
+
+/// The same study in the library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LocalCopy {
+    pub study: StudyId,
+    /// Objects of this study or series in the library.
+    pub images: u32,
+    /// Whether the node has as many. `None` when it did not tell, or when
+    /// the library has mixed the series with others.
+    pub complete: Option<bool>,
+}
+
+/// Missing values are empty strings.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StudyResult {
+    pub study_instance_uid: String,
+    /// `Family^Given`, see [`viewer_library::display_name`].
+    pub patient_name: String,
+    pub patient_id: String,
+    pub patient_birth_date: String,
+    pub patient_sex: String,
+    pub study_date: String,
+    pub study_time: String,
+    pub study_id: String,
+    pub description: String,
+    pub accession_number: String,
+    pub modalities: Vec<String>,
+    pub referring_physician: String,
+    pub institution: String,
+    pub series_count: Option<u32>,
+    pub image_count: Option<u32>,
+    pub local: Option<LocalCopy>,
+}
+
+#[derive(Clone, PartialEq, Eq)]
+pub struct SeriesResult {
+    pub study_instance_uid: String,
+    pub series_instance_uid: String,
+    pub modality: String,
+    pub series_number: Option<i32>,
+    pub description: String,
+    pub date: String,
+    pub time: String,
+    pub image_count: Option<u32>,
+    pub local: Option<LocalCopy>,
+}
+
+macro_rules! no_values {
+    ($($t:ident)*) => {$(
+        impl fmt::Debug for $t {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.debug_struct(stringify!($t))
+                    .field("image_count", &self.image_count)
+                    .field("local", &self.local)
+                    .finish_non_exhaustive()
+            }
+        }
+    )*};
+}
+no_values!(StudyResult SeriesResult);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QueryEnd {
+    Complete,
+    /// The node has more.
+    LimitReached,
+    Cancelled,
+    Failed(Reason),
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum QueryEvent {
+    Study(NodeId, Box<StudyResult>),
+    Series(NodeId, Box<SeriesResult>),
+    /// Once for every node.
+    NodeDone {
+        node: NodeId,
+        /// Rows sent before.
+        rows: u32,
+        /// Matches left out because they had no valid UID.
+        unusable: u32,
+        end: QueryEnd,
+    },
+}
+
+/// A running query. It is cancelled when this is dropped.
+#[derive(Debug)]
+pub struct QueryJob {
+    /// Closed when all nodes are done.
+    pub events: Receiver<QueryEvent>,
+    cancel: CancellationToken,
+}
+
+impl QueryJob {
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+}
+
+impl Drop for QueryJob {
+    fn drop(&mut self) {
+        self.cancel.cancel();
+    }
+}
+
+/// One value for matching: no list separators or control characters.
+fn plain(text: &str) -> String {
+    let text = text.trim().chars();
+    text.map(|c| if c == '\\' || c.is_control() { '?' } else { c })
+        .collect()
+}
+
+fn has_wildcard(text: &str) -> bool {
+    text.contains(['*', '?'])
+}
+
+fn date_range(from: Option<&str>, to: Option<&str>) -> Result<Option<String>> {
+    let check = |date: Option<&str>| match date.map(str::trim) {
+        None | Some("") => Ok(String::new()),
+        Some(d) if d.len() == 8 && d.bytes().all(|b| b.is_ascii_digit()) => Ok(d.to_owned()),
+        Some(_) => Err(Error::Invalid("a date has the form YYYYMMDD")),
+    };
+    let (from, to) = (check(from)?, check(to)?);
+    Ok((!from.is_empty() || !to.is_empty()).then(|| format!("{from}-{to}")))
+}
+
+fn study_query(search: &StudySearch) -> Result<Query> {
+    let mut query = Query::studies();
+    let mut add = |tag, value: String| {
+        if !value.is_empty() {
+            query = std::mem::replace(&mut query, Query::studies()).matching(tag, &value);
+        }
+    };
+    let mut name = plain(&search.patient_name);
+    if !name.is_empty() && !has_wildcard(&name) {
+        // "doe john" is Doe^John on the node.
+        name = name.split_whitespace().collect::<Vec<_>>().join("*") + "*";
+    }
+    let mut description = plain(&search.description);
+    if !description.is_empty() && !has_wildcard(&description) {
+        let words: Vec<_> = description.split_whitespace().collect();
+        description = format!("*{}*", words.join("*"));
+    }
+    add(tags::PATIENT_NAME, name);
+    add(tags::PATIENT_ID, plain(&search.patient_id));
+    add(tags::ACCESSION_NUMBER, plain(&search.accession_number));
+    add(tags::STUDY_DESCRIPTION, description);
+    let dates = date_range(search.date_from.as_deref(), search.date_to.as_deref())?;
+    add(tags::STUDY_DATE, dates.unwrap_or_default());
+    // Only one value can be asked for. The rows are checked here as well.
+    if let [one] = search.modalities.as_slice() {
+        add(tags::MODALITIES_IN_STUDY, plain(one).to_uppercase());
+    }
+    Ok(query)
+}
+
+fn number(object: &InMemDicomObject, tag: Tag) -> Option<u32> {
+    compare::text(object, tag).parse().ok()
+}
+
+fn study_row(object: &InMemDicomObject) -> Option<StudyResult> {
+    let text = |tag| compare::text(object, tag);
+    let study_instance_uid = text(tags::STUDY_INSTANCE_UID);
+    let modalities = object.get(tags::MODALITIES_IN_STUDY);
+    let modalities = modalities.and_then(|e| e.to_multi_str().ok());
+    uid::is_valid(&study_instance_uid).then(|| StudyResult {
+        study_instance_uid,
+        patient_name: text(tags::PATIENT_NAME),
+        patient_id: text(tags::PATIENT_ID),
+        patient_birth_date: text(tags::PATIENT_BIRTH_DATE),
+        patient_sex: text(tags::PATIENT_SEX),
+        study_date: text(tags::STUDY_DATE),
+        study_time: text(tags::STUDY_TIME),
+        study_id: text(tags::STUDY_ID),
+        description: text(tags::STUDY_DESCRIPTION),
+        accession_number: text(tags::ACCESSION_NUMBER),
+        modalities: modalities
+            .iter()
+            .flat_map(|list| list.iter())
+            .map(|m| m.trim_matches([' ', '\0']).to_uppercase())
+            .filter(|m| !m.is_empty())
+            .collect(),
+        referring_physician: text(tags::REFERRING_PHYSICIAN_NAME),
+        institution: text(tags::INSTITUTION_NAME),
+        series_count: number(object, tags::NUMBER_OF_STUDY_RELATED_SERIES),
+        image_count: number(object, tags::NUMBER_OF_STUDY_RELATED_INSTANCES),
+        local: None,
+    })
+}
+
+fn series_row(object: &InMemDicomObject, study_uid: &str) -> Option<SeriesResult> {
+    let text = |tag| compare::text(object, tag);
+    let series_instance_uid = text(tags::SERIES_INSTANCE_UID);
+    uid::is_valid(&series_instance_uid).then(|| SeriesResult {
+        study_instance_uid: study_uid.to_owned(),
+        series_instance_uid,
+        modality: text(tags::MODALITY),
+        series_number: text(tags::SERIES_NUMBER).parse().ok(),
+        description: text(tags::SERIES_DESCRIPTION),
+        date: text(tags::SERIES_DATE),
+        time: text(tags::SERIES_TIME),
+        image_count: number(object, tags::NUMBER_OF_SERIES_RELATED_INSTANCES),
+        local: None,
+    })
+}
+
+/// What the library has, by Study Instance UID or Series Instance UID.
+type Local = HashMap<String, LocalCopy>;
+
+fn compared(local: Option<&LocalCopy>, count: Option<u32>) -> Option<LocalCopy> {
+    local.map(|l| LocalCopy {
+        complete: l.complete.and(count).map(|n| n == l.images),
+        ..*l
+    })
+}
+
+fn local_studies(shared: &Shared) -> viewer_library::Result<Local> {
+    let mut out = Local::new();
+    for row in shared.library.studies(&StudyQuery::default())?.rows {
+        let Some(uid) = row.study_instance_uid else {
+            continue;
+        };
+        let copy = LocalCopy {
+            study: row.id,
+            images: row.image_count,
+            complete: Some(true),
+        };
+        // The same UID with two patients: the larger one.
+        let known = out.entry(uid).or_insert(copy);
+        if copy.images > known.images {
+            *known = copy;
+        }
+    }
+    Ok(out)
+}
+
+fn local_series(shared: &Shared, study_uid: &str) -> viewer_library::Result<Local> {
+    let mut out = Local::new();
+    let Some(study) = local_studies(shared)?.get(study_uid).map(|l| l.study) else {
+        return Ok(out);
+    };
+    for row in shared.library.series(study)? {
+        let mixed = row.series_instance_uids.len() > 1;
+        for uid in row.series_instance_uids {
+            let copy = out.entry(uid).or_insert(LocalCopy {
+                study,
+                images: 0,
+                complete: Some(true),
+            });
+            copy.images += row.image_count;
+            if mixed {
+                copy.complete = None;
+            }
+        }
+    }
+    Ok(out)
+}
+
+pub(crate) fn studies(
+    service: &PacsService,
+    nodes: &[NodeId],
+    search: &StudySearch,
+) -> Result<QueryJob> {
+    let query = study_query(search)?;
+    let mut wanted: Vec<_> = search.modalities.iter().map(|m| plain(m)).collect();
+    wanted.iter_mut().for_each(|m| *m = m.to_uppercase());
+    let shared = service.shared().clone();
+    let read = move || local_studies(&shared);
+    start(
+        service,
+        nodes,
+        query,
+        search.limit,
+        read,
+        move |object, local| {
+            let Some(mut row) = study_row(object) else {
+                return Match::Unusable;
+            };
+            // Some nodes ignore this condition.
+            let any = |m: &String| wanted.contains(m);
+            if !wanted.is_empty() && !row.modalities.is_empty() && !row.modalities.iter().any(any) {
+                return Match::Other;
+            }
+            row.local = compared(local.get(&row.study_instance_uid), row.image_count);
+            Match::Row(Found::Study(Box::new(row)))
+        },
+    )
+}
+
+pub(crate) fn series(service: &PacsService, node: NodeId, study_uid: &str) -> Result<QueryJob> {
+    if !uid::is_valid(study_uid) {
+        return Err(Error::Invalid("this is not a Study Instance UID"));
+    }
+    let query = Query::series(study_uid);
+    let (shared, study) = (service.shared().clone(), study_uid.to_owned());
+    let study_uid = study.clone();
+    let read = move || local_series(&shared, &study);
+    start(service, &[node], query, None, read, move |object, local| {
+        let Some(mut row) = series_row(object, &study_uid) else {
+            return Match::Unusable;
+        };
+        row.local = compared(local.get(&row.series_instance_uid), row.image_count);
+        Match::Row(Found::Series(Box::new(row)))
+    })
+}
+
+enum Found {
+    Study(Box<StudyResult>),
+    Series(Box<SeriesResult>),
+}
+
+enum Match {
+    Row(Found),
+    /// Not asked for.
+    Other,
+    Unusable,
+}
+
+fn start(
+    service: &PacsService,
+    nodes: &[NodeId],
+    query: Query,
+    limit: Option<u32>,
+    read_local: impl FnOnce() -> viewer_library::Result<Local> + Send + 'static,
+    convert: impl Fn(&InMemDicomObject, &Local) -> Match + Send + Sync + 'static,
+) -> Result<QueryJob> {
+    let shared = service.shared();
+    let mut chosen: Vec<Node> = Vec::new();
+    for id in nodes {
+        let node = shared.db.node(*id)?;
+        if !node.config.for_query {
+            return Err(Error::Invalid("this node is not used for queries"));
+        }
+        if chosen.iter().all(|n| n.id != node.id) {
+            chosen.push(node);
+        }
+    }
+    let (sender, events) = channel();
+    let cancel = shared.stop.child_token();
+    let (convert, shared, token) = (Arc::new(convert), shared.clone(), cancel.clone());
+    service.spawn(async move {
+        // Rows without the flag are better than none.
+        let local = spawn_blocking(read_local).await;
+        let local = Arc::new(local.ok().and_then(Result::ok).unwrap_or_default());
+        for node in chosen {
+            let (shared, query) = (shared.clone(), query.clone());
+            let (convert, local) = (convert.clone(), local.clone());
+            let (sender, cancel) = (sender.clone(), token.clone());
+            shared.tasks.clone().spawn(async move {
+                let convert = |object: &InMemDicomObject| convert(object, &local);
+                ask(&shared, &node, &query, limit, &convert, &sender, &cancel).await;
+            });
+        }
+    });
+    Ok(QueryJob { events, cancel })
+}
+
+async fn ask(
+    shared: &Arc<Shared>,
+    node: &Node,
+    query: &Query,
+    limit: Option<u32>,
+    convert: &(dyn Fn(&InMemDicomObject) -> Match + Send + Sync),
+    sender: &Sender<QueryEvent>,
+    cancel: &CancellationToken,
+) {
+    let (mut rows, mut unusable, mut more) = (0u32, 0u32, false);
+    let end = async {
+        let client = shared.client(&node.config).await?;
+        let on_match = |object: InMemDicomObject| {
+            match convert(&object) {
+                Match::Other => {}
+                Match::Unusable => unusable += 1,
+                Match::Row(_) if limit.is_some_and(|l| rows >= l) => {
+                    more = true;
+                    return ControlFlow::Break(());
+                }
+                Match::Row(found) => {
+                    rows += 1;
+                    let event = match found {
+                        Found::Study(row) => QueryEvent::Study(node.id, row),
+                        Found::Series(row) => QueryEvent::Series(node.id, row),
+                    };
+                    if sender.send(event).is_err() {
+                        return ControlFlow::Break(());
+                    }
+                }
+            }
+            ControlFlow::Continue(())
+        };
+        let status = client.find_each(query, on_match, cancel).await;
+        status.map_err(|e| Reason::of(&e))
+    }
+    .await;
+    let end = match end {
+        // Also when the node did not confirm in time.
+        _ if more => QueryEnd::LimitReached,
+        Ok(Status::SUCCESS) => QueryEnd::Complete,
+        Ok(Status::CANCEL) | Err(Reason::Cancelled) => QueryEnd::Cancelled,
+        Ok(status) => QueryEnd::Failed(Reason::Answer(status.code())),
+        Err(_) if cancel.is_cancelled() => QueryEnd::Cancelled,
+        Err(reason) => QueryEnd::Failed(reason),
+    };
+    let reason = match end {
+        QueryEnd::Complete | QueryEnd::LimitReached => None,
+        QueryEnd::Cancelled => Some(Reason::Cancelled),
+        QueryEnd::Failed(reason) => Some(reason),
+    };
+    let counts = ActivityCounts {
+        ok: rows,
+        failed: matches!(end, QueryEnd::Failed(_)).into(),
+        ..Default::default()
+    };
+    let name = Some(node.config.name.as_str());
+    shared.log(name, ActivityKind::Query, counts, reason);
+    let _ = sender.send(QueryEvent::NodeDone {
+        node: node.id,
+        rows,
+        unusable,
+        end,
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn dates() {
+        assert_eq!(date_range(None, Some(" ")).unwrap(), None);
+        let range = date_range(Some("20240101"), None).unwrap();
+        assert_eq!(range.as_deref(), Some("20240101-"));
+        let range = date_range(Some("20240101"), Some("20241231")).unwrap();
+        assert_eq!(range.as_deref(), Some("20240101-20241231"));
+        assert!(date_range(Some("2024"), None).is_err());
+        assert!(date_range(Some("20240101-2025"), None).is_err());
+    }
+}

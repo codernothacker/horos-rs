@@ -1,0 +1,430 @@
+use std::collections::BTreeSet;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::runtime::{Builder, Runtime};
+use tokio::sync::{Notify, watch};
+use tokio::task::spawn_blocking;
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+use viewer_library::{ImageId, Library, StudyId};
+use viewer_net::DicomClient;
+
+use crate::db::{Arrival, Db, FILE_NAME, lock, now};
+use crate::error::{Error, Reason, Result};
+use crate::model::*;
+use crate::query::{QueryJob, StudySearch};
+use crate::receive::{Store, UidLocks};
+use crate::retrieve::{RetrieveJob, RetrieveRequest, Tracker};
+use crate::send::Running;
+use crate::{listener, net, query, retrieve, route, send};
+
+/// State used by all tasks.
+pub(crate) struct Shared {
+    pub library: Library,
+    pub db: Db,
+    pub store: Store,
+    pub stop: CancellationToken,
+    pub listener: Mutex<ListenerState>,
+    /// The library had no space for the last object.
+    pub disk_full: AtomicBool,
+    pub uid_locks: UidLocks,
+    /// C-MOVE under way, whose objects come in through the listener.
+    pub moves: Mutex<Vec<Arc<Tracker>>>,
+    /// Studies with new objects that the rules have not seen.
+    pub changed: Mutex<BTreeSet<StudyId>>,
+    pub route: Notify,
+    pub send: Notify,
+    pub running: Mutex<Vec<Running>>,
+    pub tasks: TaskTracker,
+    events: Mutex<Vec<Sender<Event>>>,
+}
+
+impl Shared {
+    pub fn emit(&self, event: Event) {
+        lock(&self.events).retain(|s| s.send(event).is_ok());
+    }
+
+    /// The log must never stop the work.
+    pub fn log(
+        &self,
+        node: Option<&str>,
+        kind: ActivityKind,
+        counts: ActivityCounts,
+        reason: Option<Reason>,
+    ) {
+        match self.db.log(node, kind, counts, reason) {
+            Ok(()) => self.emit(Event::Activity),
+            Err(e) => tracing::error!("could not write the activity log: {e}"),
+        }
+    }
+
+    pub fn route_soon(&self, study: StudyId) {
+        lock(&self.changed).insert(study);
+        self.route.notify_one();
+    }
+
+    /// Client for a node. Reads its certificate files.
+    pub fn client_now(&self, node: &NodeConfig) -> Result<DicomClient, Reason> {
+        let settings = self.db.settings().map_err(|_| Reason::Internal)?;
+        net::client(&settings.ae_title, node)
+    }
+
+    pub async fn client(self: &Arc<Self>, node: &NodeConfig) -> Result<DicomClient, Reason> {
+        let (shared, node) = (self.clone(), node.clone());
+        let client = spawn_blocking(move || shared.client_now(&node));
+        client.await.map_err(|_| Reason::Internal)?
+    }
+}
+
+/// Nodes, listener, queries, the send queue and routing for one library.
+///
+/// Its state is in `pacs.sqlite` in the library folder. Calls block shortly
+/// for the database and can be made from any thread, except where noted.
+pub struct PacsService {
+    shared: Arc<Shared>,
+    settings: watch::Sender<Settings>,
+    /// `None` only while shutting down.
+    runtime: Option<Runtime>,
+}
+
+impl std::fmt::Debug for PacsService {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PacsService").finish_non_exhaustive()
+    }
+}
+
+impl PacsService {
+    /// Longest time for [`Self::shutdown`].
+    pub const SHUTDOWN_LIMIT: Duration = Duration::from_secs(10);
+
+    /// Read the settings and start the work: the listener if it is switched
+    /// on, and what is left in the send queue.
+    pub fn open(library: Library) -> Result<Self> {
+        let store = Store::new(&library);
+        Self::open_with(library, store)
+    }
+
+    pub(crate) fn open_with(library: Library, store: Store) -> Result<Self> {
+        let db = Db::open(&library.root().join(FILE_NAME))?;
+        let settings = db.settings()?;
+        db.clean_up(settings.keep_activity_days)?;
+        let runtime = Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("viewer-pacs")
+            .enable_all()
+            .build()
+            .map_err(Error::Start)?;
+        let shared = Arc::new(Shared {
+            library,
+            db,
+            store,
+            stop: CancellationToken::new(),
+            listener: Mutex::new(ListenerState::Off),
+            disk_full: AtomicBool::new(false),
+            uid_locks: UidLocks::default(),
+            moves: Mutex::default(),
+            changed: Mutex::default(),
+            route: Notify::new(),
+            send: Notify::new(),
+            running: Mutex::default(),
+            tasks: TaskTracker::new(),
+            events: Mutex::default(),
+        });
+        let (sender, receiver) = watch::channel(settings);
+        let on = runtime.handle();
+        let tasks = &shared.tasks;
+        tasks.spawn_on(listener::run(shared.clone(), receiver.clone()), on);
+        tasks.spawn_on(send::run(shared.clone()), on);
+        tasks.spawn_on(route::run(shared.clone()), on);
+        tasks.spawn_on(clean_up(shared.clone(), receiver), on);
+        Ok(Self {
+            shared,
+            settings: sender,
+            runtime: Some(runtime),
+        })
+    }
+
+    /// Stop everything within [`Self::SHUTDOWN_LIMIT`]. Transfers are broken
+    /// off; files that were not answered are sent again the next time.
+    /// `false` when something did not end in time.
+    pub fn shutdown(mut self) -> bool {
+        let start = Instant::now();
+        self.shared.stop.cancel();
+        self.shared.tasks.close();
+        let Some(runtime) = self.runtime.take() else {
+            return true;
+        };
+        let limit = Self::SHUTDOWN_LIMIT - Duration::from_secs(1);
+        let ended = runtime.block_on(async {
+            let all = self.shared.tasks.wait();
+            tokio::time::timeout(limit, all).await.is_ok()
+        });
+        runtime.shutdown_timeout(Self::SHUTDOWN_LIMIT.saturating_sub(start.elapsed()));
+        ended
+    }
+
+    /// What changes from now on. Every call gives a channel of its own.
+    pub fn events(&self) -> Receiver<Event> {
+        let (sender, receiver) = channel();
+        lock(&self.shared.events).push(sender);
+        receiver
+    }
+
+    // Settings
+
+    pub fn settings(&self) -> Settings {
+        self.settings.borrow().clone()
+    }
+
+    /// Check and store the settings. The listener follows soon, see
+    /// [`Self::listener_state`].
+    pub fn set_settings(&self, settings: &Settings) -> Result<()> {
+        settings.check()?;
+        self.shared.db.set_settings(settings)?;
+        self.settings.send_replace(settings.clone());
+        Ok(())
+    }
+
+    pub fn listener_state(&self) -> ListenerState {
+        *lock(&self.shared.listener)
+    }
+
+    // Nodes
+
+    /// By name.
+    pub fn nodes(&self) -> Result<Vec<Node>> {
+        self.shared.db.nodes()
+    }
+
+    pub fn add_node(&self, config: &NodeConfig) -> Result<NodeId> {
+        config.check()?;
+        self.shared.db.save_node(None, config)
+    }
+
+    /// Files that wait are sent to the new address.
+    pub fn update_node(&self, node: NodeId, config: &NodeConfig) -> Result<()> {
+        config.check()?;
+        self.shared.db.save_node(Some(node), config)?;
+        self.shared.send.notify_one();
+        Ok(())
+    }
+
+    /// Deletes its routing rules and send jobs as well.
+    pub fn remove_node(&self, node: NodeId) -> Result<()> {
+        self.shared.db.delete_node(node)?;
+        self.shared.stop_sending(|r| r.node == node);
+        Ok(())
+    }
+
+    /// C-ECHO. The channel gets one answer.
+    pub fn test_node(&self, config: &NodeConfig) -> Result<Receiver<Result<(), Reason>>> {
+        config.check()?;
+        let (sender, receiver) = channel();
+        let (shared, node) = (self.shared.clone(), config.clone());
+        self.spawn(async move {
+            let result = async {
+                let client = shared.client(&node).await?;
+                let status = client.echo(&shared.stop.child_token()).await;
+                match status.map_err(|e| Reason::of(&e))? {
+                    viewer_net::Status::SUCCESS => Ok(()),
+                    status => Err(Reason::Answer(status.code())),
+                }
+            }
+            .await;
+            let counts = ActivityCounts {
+                ok: result.is_ok().into(),
+                failed: result.is_err().into(),
+                ..Default::default()
+            };
+            let reason = result.err();
+            shared.log(Some(&node.name), ActivityKind::Test, counts, reason);
+            let _ = sender.send(result);
+        });
+        Ok(receiver)
+    }
+
+    // Query and retrieve
+
+    /// Search studies on several nodes at once.
+    pub fn query(&self, nodes: &[NodeId], search: &StudySearch) -> Result<QueryJob> {
+        query::studies(self, nodes, search)
+    }
+
+    /// The series of a study on a node.
+    pub fn query_series(&self, node: NodeId, study_uid: &str) -> Result<QueryJob> {
+        query::series(self, node, study_uid)
+    }
+
+    /// Fetch a study or series into the library, with the method set for the
+    /// node. Fails with [`Error::ListenerOff`] when that is C-MOVE and the
+    /// listener is not running.
+    pub fn retrieve(&self, node: NodeId, what: &RetrieveRequest) -> Result<RetrieveJob> {
+        retrieve::start(self, node, what)
+    }
+
+    // Sending
+
+    /// Queue every object of a study, reports included.
+    pub fn send_study(&self, study: StudyId, node: NodeId, when: Schedule) -> Result<JobId> {
+        let files = self.shared.library.study_files(study)?;
+        let images: Vec<_> = files.iter().map(|f| f.image).collect();
+        self.send_images(&images, node, when)
+    }
+
+    /// Queue objects. For those of a series, see
+    /// [`viewer_library::Library::series_files`].
+    pub fn send_images(&self, images: &[ImageId], node: NodeId, when: Schedule) -> Result<JobId> {
+        if images.is_empty() {
+            return Err(Error::Invalid("there is nothing to send"));
+        }
+        if !self.shared.db.node(node)?.config.for_send {
+            return Err(Error::Invalid("nothing is sent to this node"));
+        }
+        let job = self.shared.db.add_job(node, when, images)?;
+        self.shared.emit(Event::Job(job));
+        self.shared.send.notify_one();
+        Ok(job)
+    }
+
+    /// Latest first.
+    pub fn send_jobs(&self) -> Result<Vec<SendJob>> {
+        self.shared.db.jobs()
+    }
+
+    pub fn send_job(&self, job: JobId) -> Result<SendJob> {
+        let mut jobs = self.send_jobs()?.into_iter();
+        jobs.find(|j| j.id == job)
+            .ok_or(Error::NotFound("send job"))
+    }
+
+    pub fn send_job_files(&self, job: JobId) -> Result<Vec<SendFile>> {
+        self.shared.db.job_files(job)
+    }
+
+    /// Send what has not been sent, now, whatever went wrong before.
+    pub fn retry_send_job(&self, job: JobId) -> Result<()> {
+        self.shared.db.retry_job(job)?;
+        self.shared.emit(Event::Job(job));
+        self.shared.send.notify_one();
+        Ok(())
+    }
+
+    pub fn cancel_send_job(&self, job: JobId) -> Result<()> {
+        self.shared.db.cancel_job(job)?;
+        self.shared.stop_sending(|r| r.jobs.contains(&job));
+        self.shared.emit(Event::Job(job));
+        Ok(())
+    }
+
+    pub fn clear_finished_send_jobs(&self) -> Result<()> {
+        self.shared.db.clear_finished_jobs()
+    }
+
+    // Routing
+
+    /// In the order they were made.
+    pub fn rules(&self) -> Result<Vec<Rule>> {
+        self.shared.db.rules()
+    }
+
+    /// The rule applies to objects that arrive from now on.
+    pub fn add_rule(&self, config: &RuleConfig) -> Result<RuleId> {
+        self.shared.db.save_rule(None, config)
+    }
+
+    /// With another filter, node or trigger, or after being switched on, the
+    /// rule applies to objects that arrive from now on.
+    pub fn update_rule(&self, rule: RuleId, config: &RuleConfig) -> Result<()> {
+        self.shared.db.save_rule(Some(rule), config).map(drop)
+    }
+
+    /// What the rule has queued is still sent.
+    pub fn remove_rule(&self, rule: RuleId) -> Result<()> {
+        self.shared.db.delete_rule(rule)
+    }
+
+    /// Tell the routing rules about imports, with
+    /// [`viewer_library::ImportSummary::studies`]. Objects that came over the
+    /// network are recognised, whoever imported them.
+    ///
+    /// All objects of these studies count as imported now, because the
+    /// library does not tell which ones are new. Takes a while for large
+    /// studies, so call it from a background thread.
+    pub fn note_imported(&self, studies: &[StudyId]) -> Result<()> {
+        for study in studies {
+            let Some(row) = self.shared.library.study(*study)? else {
+                continue;
+            };
+            let study_uid = row.study_instance_uid.unwrap_or_default();
+            let received = self.shared.db.arrivals(&study_uid)?;
+            let received: BTreeSet<&str> = received
+                .iter()
+                .filter(|a| a.origin == Origin::Received)
+                .map(|a| a.sop_uid.as_str())
+                .collect();
+            let time = now();
+            let files = self.shared.library.study_files(*study)?.into_iter();
+            let arrivals: Vec<_> = files
+                .filter_map(|f| f.sop_instance_uid)
+                .filter(|uid| !received.contains(uid.as_str()))
+                .map(|sop_uid| Arrival {
+                    study_uid: study_uid.clone(),
+                    sop_uid,
+                    origin: Origin::Imported,
+                    node: None,
+                    time,
+                })
+                .collect();
+            self.shared.db.add_arrivals(&arrivals)?;
+            self.shared.route_soon(*study);
+        }
+        Ok(())
+    }
+
+    // Activity
+
+    /// Latest first.
+    pub fn activity(&self, limit: u32) -> Result<Vec<Activity>> {
+        self.shared.db.activity(limit)
+    }
+
+    pub(crate) fn shared(&self) -> &Arc<Shared> {
+        &self.shared
+    }
+
+    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        if let Some(runtime) = &self.runtime {
+            self.shared.tasks.spawn_on(task, runtime.handle());
+        }
+    }
+}
+
+impl Drop for PacsService {
+    /// Stops everything without waiting. Use [`Self::shutdown`] to know that
+    /// the library is not used any more.
+    fn drop(&mut self) {
+        self.shared.stop.cancel();
+        if let Some(runtime) = self.runtime.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
+/// Once a day; also done on opening.
+async fn clean_up(shared: Arc<Shared>, settings: watch::Receiver<Settings>) {
+    loop {
+        tokio::select! {
+            () = shared.stop.cancelled() => return,
+            () = tokio::time::sleep(Duration::from_secs(86_400)) => {}
+        }
+        let days = settings.borrow().keep_activity_days;
+        let shared = shared.clone();
+        let done = spawn_blocking(move || shared.db.clean_up(days)).await;
+        if !matches!(done, Ok(Ok(()))) {
+            tracing::warn!("could not remove old activity");
+        }
+    }
+}

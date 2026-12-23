@@ -1,0 +1,32 @@
+[package]
+name = "viewer-pacs"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+viewer-library = { path = "../library" }
+viewer-net = { path = "../net" }
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10"
+dicom-object = "0.10.1"
+fs4 = { version = "1", features = ["sync"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["std"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+
+[dev-dependencies]
+dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }
+dicom-ul = { version = "0.10.1", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+tempfile = "3"
+tokio = { version = "1.38", features = ["io-util", "net", "process"] }
