@@ -1,9 +1,10 @@
 //! Rendering without a window: used by the tests and by the application's `--gpu-info`
 //! report, which has to show that a machine's GPU stack gives correct pixels.
 
+use crate::device::{checked, create_texture, wait};
 use crate::{
     Clut, DisplayParams, GpuImage, GpuVolume, Interpolation, Layer, RenderError, Renderer,
-    ReslicePlane, ResliceTarget, Reslicer, ScalarFormat, Slab, SlabMode, UploadOptions,
+    ResliceJob, ReslicePlane, ResliceTarget, Reslicer, ScalarFormat, Slab, SlabMode, UploadOptions,
     ViewTransform, reference,
 };
 use std::time::{Duration, Instant};
@@ -27,38 +28,39 @@ pub fn read_texture(
         .ok_or_else(|| RenderError::Gpu("format cannot be copied".into()))?;
     let row = texture.width() * texel;
     let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
-    let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("readback"),
-        size: u64::from(stride) * u64::from(texture.height()),
-        usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
-        mapped_at_creation: false,
-    });
-    let mut encoder = device.create_command_encoder(&Default::default());
-    encoder.copy_texture_to_buffer(
-        texture.as_image_copy(),
-        wgpu::TexelCopyBufferInfo {
-            buffer: &buffer,
-            layout: wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(stride),
-                rows_per_image: None,
-            },
-        },
-        wgpu::Extent3d {
-            width: texture.width(),
-            height: texture.height(),
-            depth_or_array_layers: 1,
-        },
-    );
-    queue.submit([encoder.finish()]);
     let (send, receive) = std::sync::mpsc::channel();
-    buffer.map_async(wgpu::MapMode::Read, .., move |r| {
-        // The receiver only goes away if this function already failed.
-        let _ = send.send(r);
-    });
-    device
-        .poll(wgpu::PollType::wait_indefinitely())
-        .map_err(|e| gpu(&e))?;
+    let buffer = checked(device, "a readback", || {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("readback"),
+            size: u64::from(stride) * u64::from(texture.height()),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
+        let mut encoder = device.create_command_encoder(&Default::default());
+        encoder.copy_texture_to_buffer(
+            texture.as_image_copy(),
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buffer,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(stride),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: texture.width(),
+                height: texture.height(),
+                depth_or_array_layers: 1,
+            },
+        );
+        queue.submit([encoder.finish()]);
+        buffer.map_async(wgpu::MapMode::Read, .., move |r| {
+            // The receiver only goes away if this function already failed.
+            let _ = send.send(r);
+        });
+        buffer
+    })?;
+    wait(device, None)?;
     receive.recv().map_err(|e| gpu(&e))?.map_err(|e| gpu(&e))?;
     let mapped = buffer.get_mapped_range(..).map_err(|e| gpu(&e))?;
     Ok(mapped
@@ -78,8 +80,9 @@ pub fn render(
 ) -> Result<Vec<u8>, RenderError> {
     let renderer = Renderer::new(device, queue, format)?;
     let mut slot = renderer.new_slot(device);
-    let texture = crate::upload::create_texture(
+    let (texture, _memory) = create_texture(
         device,
+        "an offscreen image",
         &wgpu::TextureDescriptor {
             label: Some("offscreen"),
             size: wgpu::Extent3d {
@@ -103,21 +106,23 @@ pub fn render(
         [0.0; 2],
         size.map(f64::from),
     )?;
-    let mut encoder = device.create_command_encoder(&Default::default());
-    let view = texture.create_view(&Default::default());
-    renderer.draw(
-        &mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                view: &view,
-                depth_slice: None,
-                resolve_target: None,
-                ops: Default::default(),
-            })],
-            ..Default::default()
-        }),
-        &slot,
-    );
-    queue.submit([encoder.finish()]);
+    checked(device, "an offscreen image", || {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let view = texture.create_view(&Default::default());
+        renderer.draw(
+            &mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: Default::default(),
+                })],
+                ..Default::default()
+            }),
+            &slot,
+        );
+        queue.submit([encoder.finish()]);
+    })?;
     read_texture(device, queue, &texture)
 }
 
@@ -132,18 +137,11 @@ pub fn reslice(
 ) -> Result<Vec<f32>, RenderError> {
     let reslicer = Reslicer::new(device)?;
     let target = ResliceTarget::new(device, plane.size)?;
-    let mut encoder = device.create_command_encoder(&Default::default());
-    reslicer.encode(
-        device,
-        queue,
-        &mut encoder,
-        volume,
-        plane,
-        slab,
+    let job = ResliceJob {
         outside,
-        &target,
-    )?;
-    queue.submit([encoder.finish()]);
+        ..ResliceJob::new(volume, *plane, *slab)
+    };
+    reslicer.submit_job(device, queue, &job, &target)?;
     read_values(device, queue, target.texture())
 }
 

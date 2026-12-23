@@ -107,11 +107,24 @@ pub fn reslice(
     slab: &Slab,
     outside: f32,
 ) -> Result<Vec<f64>, RenderError> {
+    reslice_draft(volume, plane, slab, outside, 1)
+}
+
+/// With [`crate::ResliceJob::every`].
+pub fn reslice_draft(
+    volume: &Volume,
+    plane: &ReslicePlane,
+    slab: &Slab,
+    outside: f32,
+    every: u32,
+) -> Result<Vec<f64>, RenderError> {
+    let chosen = slab.chosen(every)?;
     let map = voxel_mapping(volume, plane, slab)?;
     let mut out = Vec::with_capacity(plane.size[0] as usize * plane.size[1] as usize);
     for row in 0..plane.size[1] {
         for col in 0..plane.size[0] {
-            let samples: Vec<f64> = (0..slab.samples)
+            let samples: Vec<f64> = (0..chosen.count)
+                .map(|j| chosen.first + j * chosen.every)
                 .map(|k| map.at(f64::from(col), f64::from(row), f64::from(k)))
                 .filter(|v| (0..3).all(|i| v[i] >= -0.5 && v[i] <= f64::from(volume.dims[i]) - 0.5))
                 .map(|v| trilinear(volume, v))

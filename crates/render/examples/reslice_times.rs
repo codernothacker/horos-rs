@@ -1,6 +1,7 @@
 //! Prints how long reslices of 512 x 512 pixels take on this machine, from submission to idle.
 //! `cargo run --release -p viewer-render --example reslice_times`
 
+use std::ops::ControlFlow;
 use std::time::Instant;
 use viewer_render::wgpu;
 use viewer_render::*;
@@ -29,6 +30,16 @@ fn main() {
         slice_step: [0.0, 0.0, 1.0],
     };
     let whole = GpuVolume::upload(&device, &queue, &volume, ScalarFormat::R32Float).unwrap();
+    let options = VolumeOptions {
+        max_axis: Some(129),
+        ..Default::default()
+    };
+    let slices = volume.voxels.chunks(256 * 256);
+    let bricks =
+        GpuVolume::from_slices(&device, &queue, &(&volume).into(), options, slices, |_| {
+            ControlFlow::Continue(())
+        })
+        .unwrap();
     let reslicer = Reslicer::new(&device).unwrap();
     let target = ResliceTarget::new(&device, [512; 2]).unwrap();
     // The first plane lies inside the volume; the second is mostly outside.
@@ -40,7 +51,7 @@ fn main() {
                 thickness,
                 samples,
             };
-            let time = |name: &str, volume: &GpuVolume| {
+            let time = |name: &str, volume: &GpuVolume, every: u32| {
                 let mut times: Vec<f64> = (0..60)
                     .map(|i| {
                         let started = Instant::now();
@@ -55,17 +66,12 @@ fn main() {
                             size: [512; 2],
                         };
                         let mut encoder = device.create_command_encoder(&Default::default());
+                        let job = ResliceJob {
+                            every,
+                            ..ResliceJob::new(volume, plane, slab)
+                        };
                         reslicer
-                            .encode(
-                                &device,
-                                &queue,
-                                &mut encoder,
-                                volume,
-                                &plane,
-                                &slab,
-                                0.0,
-                                &target,
-                            )
+                            .encode_job(&device, &queue, &mut encoder, &job, &target)
                             .unwrap();
                         queue.submit([encoder.finish()]);
                         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
@@ -79,7 +85,16 @@ fn main() {
                     times[25], times[0]
                 );
             };
-            time("whole", &whole);
+            time("one texture", &whole, 1);
+            time(&format!("{} bricks", bricks.brick_count()), &bricks, 1);
+            if samples > 1 {
+                time("draft, 1 of 4", &whole, 4);
+            }
         }
     }
+    let started = Instant::now();
+    for _ in 0..1000 {
+        assert!(!is_lost(&device));
+    }
+    println!("is_lost: {:.1} us", started.elapsed().as_secs_f64() * 1e3);
 }
