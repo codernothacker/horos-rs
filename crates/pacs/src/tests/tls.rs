@@ -4,14 +4,22 @@ use super::*;
 
 /// Certificates for 127.0.0.1, as files.
 pub fn certificates(dir: &Path) -> (PathBuf, TlsIdentity) {
-    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    use rcgen::{BasicConstraints, CertificateParams, DistinguishedName, DnType};
+    use rcgen::{IsCa, Issuer, KeyPair};
+    let named = |name: &str| {
+        let mut dn = DistinguishedName::new();
+        dn.push(DnType::CommonName, name);
+        dn
+    };
     let mut params = CertificateParams::new(Vec::new()).unwrap();
+    params.distinguished_name = named("Test CA");
     params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     let ca_key = KeyPair::generate().unwrap();
     let ca = params.self_signed(&ca_key).unwrap();
     let issuer = Issuer::from_params(&params, &ca_key);
     let key = KeyPair::generate().unwrap();
-    let params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+    let mut params = CertificateParams::new(vec!["127.0.0.1".to_owned()]).unwrap();
+    params.distinguished_name = named("Test node");
     let cert = params.signed_by(&key, &issuer).unwrap();
     let save = |name: &str, pem: String| {
         let path = dir.join(name);

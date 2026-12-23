@@ -53,5 +53,5 @@ fn many_objects_over_four_associations() {
     let log = side.activity(ActivityKind::Receive);
     assert_eq!(log.iter().map(|a| a.counts.ok).sum::<u32>(), 2200);
     assert_eq!(log.iter().map(|a| a.counts.duplicates).sum::<u32>(), 200);
-    assert_eq!(side.activity(ActivityKind::KeptFirstDuplicate), []);
+    assert_eq!(side.activity(ActivityKind::Conflict), []);
 }

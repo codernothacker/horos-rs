@@ -52,6 +52,7 @@ mod send;
 mod service;
 #[cfg(test)]
 mod tests;
+mod transcode;
 
 pub use error::{Error, Reason, Result};
 pub use model::*;

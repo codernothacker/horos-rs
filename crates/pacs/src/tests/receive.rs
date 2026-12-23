@@ -54,7 +54,7 @@ fn duplicate_is_success() {
     assert_nothing_incoming(&side);
     let c = counts(&side);
     assert_eq!((c.ok, c.duplicates, c.failed), (4, 2, 0));
-    assert_eq!(side.activity(ActivityKind::KeptFirstDuplicate), []);
+    assert_eq!(side.activity(ActivityKind::Conflict), []);
     let name = side.activity(ActivityKind::Receive)[0].node.clone();
     assert_eq!(name.as_deref(), Some("CT room 1"));
     side.service.remove_node(node).unwrap();
@@ -78,9 +78,9 @@ fn known_uid_with_other_content_keeps_the_first() {
     assert_eq!(statuses(&report), [0, 0]);
     assert_eq!(side.image_count(), 1);
     assert_eq!(side.studies()[0].description, "");
-    let log = side.activity(ActivityKind::KeptFirstDuplicate);
+    let log = side.activity(ActivityKind::Conflict);
     assert_eq!(log.len(), 1);
-    assert_eq!(log[0].counts.duplicates, 2);
+    assert_eq!(log[0].counts.ok, 2);
     assert_eq!(log[0].reason, Some(Reason::KeptFirst));
 }
 

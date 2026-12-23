@@ -13,6 +13,7 @@ mod routing;
 mod send;
 mod settings;
 mod tls;
+mod transcode;
 
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};
@@ -299,7 +300,7 @@ type Answer = Box<dyn Fn(usize) -> Status + Send + Sync>;
 pub struct Sink {
     pub port: u16,
     pub uids: Arc<Mutex<Vec<String>>>,
-    _dir: TempDir,
+    dir: TempDir,
     server: Option<ScpServer>,
     runtime: tokio::runtime::Runtime,
 }
@@ -335,11 +336,33 @@ impl Sink {
         Self::with(free_port(), Duration::ZERO, None, |_| Status::SUCCESS)
     }
 
+    pub fn uncompressed_only() -> Self {
+        let uncompressed = vec![EXPLICIT.to_owned(), IMPLICIT.to_owned()];
+        let answer = |_| Status::SUCCESS;
+        Self::start(
+            free_port(),
+            Duration::ZERO,
+            None,
+            Some(uncompressed),
+            answer,
+        )
+    }
+
     /// `answer` gets the number of objects before this one.
     pub fn with(
         port: u16,
         delay: Duration,
         allowed: Option<Vec<String>>,
+        answer: impl Fn(usize) -> Status + Send + Sync + 'static,
+    ) -> Self {
+        Self::start(port, delay, allowed, None, answer)
+    }
+
+    fn start(
+        port: u16,
+        delay: Duration,
+        allowed: Option<Vec<String>>,
+        transfer_syntaxes: Option<Vec<String>>,
         answer: impl Fn(usize) -> Status + Send + Sync + 'static,
     ) -> Self {
         let dir = tempfile::tempdir().unwrap();
@@ -349,6 +372,9 @@ impl Sink {
         let mut config = ScpConfig::new("SINK", storage);
         config.bind = SocketAddr::from(([127, 0, 0, 1], port));
         config.allowed_calling_aes = allowed;
+        if let Some(list) = transfer_syntaxes {
+            config.transfer_syntaxes = list;
+        }
         config.shutdown_grace = Duration::from_millis(100);
         let handler = SinkHandler {
             uids: uids.clone(),
@@ -361,10 +387,14 @@ impl Sink {
         Self {
             port,
             uids,
-            _dir: dir,
+            dir,
             server: Some(server),
             runtime,
         }
+    }
+
+    pub fn dir(&self) -> &Path {
+        self.dir.path()
     }
 
     pub fn count(&self) -> usize {

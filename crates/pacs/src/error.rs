@@ -115,6 +115,8 @@ reasons! {
     CannotListen = 27, "the address or port cannot be used";
     Library = 28, "the library could not store the object";
     InvalidSettings = 29, "the settings of the node cannot be used";
+    /// Both are in the library, for the user to decide.
+    KeptBoth = 31, "an object with a known UID but other content arrived; both were kept";
     TlsRefused = 30, "the node refused the TLS connection";
 }
 

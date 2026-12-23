@@ -406,8 +406,9 @@ pub struct SendFile {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ActivityKind {
     Receive,
-    /// Objects with a known UID and other content. The first one was kept.
-    KeptFirstDuplicate,
+    /// Objects with a known UID and other content. The reason tells what was
+    /// kept.
+    Conflict,
     Query,
     Retrieve,
     Send,
@@ -419,7 +420,7 @@ pub enum ActivityKind {
 impl ActivityKind {
     const ALL: [Self; 7] = [
         Self::Receive,
-        Self::KeptFirstDuplicate,
+        Self::Conflict,
         Self::Query,
         Self::Retrieve,
         Self::Send,

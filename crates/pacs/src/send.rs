@@ -14,6 +14,7 @@ use crate::db::{Attempt, DueFile, lock, now};
 use crate::error::{Reason, Result};
 use crate::model::*;
 use crate::service::Shared;
+use crate::transcode::Decompress;
 
 /// Files in one association.
 const BATCH: u32 = 100;
@@ -185,8 +186,7 @@ impl Batch<'_> {
             answered += 1;
             recorded &= self.finish(file, attempt, warning);
         };
-        // No transcoder yet: it needs `DicomFile::decode_stored`.
-        let sending = client.store(&paths, None, on_item, cancel);
+        let sending = client.store(&paths, Some(Arc::new(Decompress)), on_item, cancel);
         let report = Handle::current().block_on(sending);
         ok &= recorded;
         match report.map(|r| r.interrupted) {

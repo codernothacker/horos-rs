@@ -233,6 +233,52 @@ fn send_and_query_dcmtk() {
     show("query", &side);
 }
 
+/// Without options dcmqrscp takes uncompressed objects only. The images come
+/// back with C-GET and are compared with the originals.
+#[cfg(target_os = "macos")]
+#[test]
+#[ignore = "needs DCMTK"]
+fn send_compressed_to_dcmtk() {
+    use super::transcode::{RLE, pixels, rle_slice};
+    let (side, node, archive) = with_archive();
+    let dir = tempfile::tempdir().unwrap();
+    let paths: Vec<_> = (1..=3)
+        .map(|n| write(dir.path(), &n.to_string(), &rle_slice(5, n), RLE))
+        .collect();
+    let study = side.import(&paths);
+    let job = side.service.send_study(study, node, Schedule::Now).unwrap();
+    assert!(side.finished(job).counts.is_complete());
+    side.library.delete_studies(&[study]).unwrap();
+    let request = RetrieveRequest {
+        study_instance_uid: study_uid(5),
+        series_instance_uid: None,
+        expected: Some(3),
+    };
+    let report = side
+        .service
+        .retrieve(node, &request)
+        .unwrap()
+        .wait()
+        .unwrap();
+    println!("---- back with C-GET: {report:?}");
+    assert_eq!(report.end, RetrieveEnd::Complete);
+    let study = side.studies().into_iter().find(|s| s.patient_id == "ID5");
+    let files = side.library.study_files(study.unwrap().id).unwrap();
+    assert_eq!(files.len(), 3);
+    for file in files {
+        run(
+            "dcmdump",
+            &["-q", "+P", "0028,0004", file.path.to_str().unwrap()],
+        );
+        assert_eq!(file.transfer_syntax_uid, EXPLICIT);
+        let object = dicom_object::open_file(&file.path).unwrap();
+        let n = crate::compare::text(&object, tags::INSTANCE_NUMBER);
+        assert_eq!(pixels(&object), pixels(&slice(5, 1, n.parse().unwrap())));
+    }
+    show("compressed images", &side);
+    drop(archive);
+}
+
 #[cfg(target_os = "macos")]
 fn retrieve(method: RetrieveMethod) {
     let (side, node, _archive) = with_archive();

@@ -93,7 +93,9 @@ impl UidLocks {
 
 enum Taken {
     Imported(StudyId),
-    Duplicate { study: StudyId, differs: bool },
+    Duplicate(StudyId),
+    /// A known UID with other content, and what became of it.
+    Conflict(StudyId, Reason),
 }
 
 impl Shared {
@@ -138,17 +140,16 @@ impl Shared {
                 counts.ok = 1;
                 let study = match taken {
                     Taken::Imported(study) => study,
-                    Taken::Duplicate { study, differs } => {
+                    Taken::Duplicate(study) => {
                         counts.duplicates = 1;
-                        if *differs {
-                            let kept = ActivityCounts {
-                                ok: 1,
-                                duplicates: 1,
-                                ..Default::default()
-                            };
-                            let kind = ActivityKind::KeptFirstDuplicate;
-                            self.log(node, kind, kept, Some(Reason::KeptFirst));
-                        }
+                        study
+                    }
+                    Taken::Conflict(study, what) => {
+                        let one = ActivityCounts {
+                            ok: 1,
+                            ..Default::default()
+                        };
+                        self.log(node, ActivityKind::Conflict, one, Some(*what));
                         study
                     }
                 };
@@ -235,11 +236,16 @@ impl Shared {
             .collect();
         let start = Instant::now();
         loop {
+            // `Received::Conflict` of LIB-2 becomes one more arm here:
+            // `Taken::Conflict(study, Reason::KeptBoth)`.
             match (self.store.import)(&object.path) {
                 Ok(Received::Imported { study, .. }) => return Ok(Taken::Imported(study)),
                 Ok(Received::Duplicate { image, study }) => {
-                    let differs = differing.contains(&image);
-                    return Ok(Taken::Duplicate { study, differs });
+                    return Ok(if differing.contains(&image) {
+                        Taken::Conflict(study, Reason::KeptFirst)
+                    } else {
+                        Taken::Duplicate(study)
+                    });
                 }
                 Ok(Received::Quarantined(_)) => return Err(Reason::Quarantined),
                 Ok(Received::AlreadyTaken) => {

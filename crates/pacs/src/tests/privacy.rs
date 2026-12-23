@@ -123,7 +123,7 @@ fn nothing_personal_is_written_down() {
     let log = side.service.activity(1000).unwrap();
     for kind in [
         ActivityKind::Receive,
-        ActivityKind::KeptFirstDuplicate,
+        ActivityKind::Conflict,
         ActivityKind::Query,
         ActivityKind::Retrieve,
         ActivityKind::Route,
