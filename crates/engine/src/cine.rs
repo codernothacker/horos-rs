@@ -198,7 +198,9 @@ impl Cine {
     fn phase_of(&self, frame: usize) -> u64 {
         match (self.direction, self.mode) {
             (Direction::Forward, _) => (frame - self.first) as u64,
-            (Direction::Reverse, CineMode::Bounce) => 2 * self.steps() - (frame - self.first) as u64,
+            (Direction::Reverse, CineMode::Bounce) => {
+                2 * self.steps() - (frame - self.first) as u64
+            }
             (Direction::Reverse, _) => (self.last - frame) as u64,
         }
     }

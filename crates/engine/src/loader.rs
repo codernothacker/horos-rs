@@ -79,7 +79,11 @@ impl Focus {
         let base = if visible == 0 { first } else { end - 1 };
         let up = |k: usize| {
             let i = base + k;
-            if i < n { Some(i) } else { self.wrap.then(|| i % n) }
+            if i < n {
+                Some(i)
+            } else {
+                self.wrap.then(|| i % n)
+            }
         };
         let down = |k: usize| match first.checked_sub(k) {
             Some(i) => Some(i),
@@ -589,7 +593,10 @@ impl Shared {
                 return;
             }
             let Some((slot_id, kind)) = state.pick() else {
-                state = self.work.wait(state).unwrap_or_else(PoisonError::into_inner);
+                state = self
+                    .work
+                    .wait(state)
+                    .unwrap_or_else(PoisonError::into_inner);
                 continue;
             };
             let id = state.new_id();

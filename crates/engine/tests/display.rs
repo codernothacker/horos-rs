@@ -91,7 +91,10 @@ fn cine_schedules_the_next_repaint() {
     }
     let mut single = cine(1, 20.0);
     single.play(0, ms(0));
-    assert_eq!((single.frame(ms(999)), single.next_change(ms(999))), (0, None));
+    assert_eq!(
+        (single.frame(ms(999)), single.next_change(ms(999))),
+        (0, None)
+    );
 }
 
 #[test]
@@ -114,7 +117,10 @@ fn cine_changes_without_a_jump() {
 
 #[test]
 fn cine_defaults() {
-    assert_eq!(Cine::new(5, CineTiming::default()).rate(), Cine::DEFAULT_RATE);
+    assert_eq!(
+        Cine::new(5, CineTiming::default()).rate(),
+        Cine::DEFAULT_RATE
+    );
     assert_eq!(cine(5, 1e9).rate(), Cine::MAX_RATE);
     let sweep = CineTiming {
         rate: Some(15.0),
@@ -214,7 +220,10 @@ fn study(modalities: &[&str], description: &str) -> StudySummary {
 fn protocols_are_data_and_the_most_specific_wins() {
     let list: Vec<HangingProtocol> = serde_json::from_str(PROTOCOLS).unwrap();
     let text = serde_json::to_string(&list).unwrap();
-    assert_eq!(serde_json::from_str::<Vec<HangingProtocol>>(&text).unwrap(), list);
+    assert_eq!(
+        serde_json::from_str::<Vec<HangingProtocol>>(&text).unwrap(),
+        list
+    );
     let name = |s| select_protocol(&list, &s).map(|p| p.name.as_str());
     assert_eq!(name(study(&["CT"], "Chest")), Some("CT"));
     assert_eq!(name(study(&["PT", "CT"], "Whole body")), Some("PET/CT"));

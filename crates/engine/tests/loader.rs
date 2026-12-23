@@ -50,9 +50,7 @@ impl Fake {
             }),
             width: SIDE,
             height: SIDE,
-            geometry: Some(
-                slice([0.0, 0.0, f64::from(frame.frame)], AXIAL, [SIDE; 2], 1.0).plane,
-            ),
+            geometry: Some(slice([0.0, 0.0, f64::from(frame.frame)], AXIAL, [SIDE; 2], 1.0).plane),
             ..FrameHeader::default()
         }
     }
@@ -322,10 +320,7 @@ fn a_bad_frame_does_not_break_the_series() {
     until("both failures", || {
         [3, 5].map(|i| matches!(s.get(i), FrameStatus::Failed(_))) == [true; 2]
     });
-    assert!(matches!(
-        s.get(5),
-        FrameStatus::Failed(LoadError::Panicked)
-    ));
+    assert!(matches!(s.get(5), FrameStatus::Failed(LoadError::Panicked)));
     assert!(s.header(3).unwrap().is_err());
     assert_eq!(s.geometry().slices.iter().flatten().count(), 9);
 

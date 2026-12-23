@@ -47,7 +47,12 @@ fn line_is_clipped_to_both_images() {
 fn unequal_spacing_and_oblique_line() {
     // A plane tilted 45 degrees about the y axis: z = x.
     let s = std::f64::consts::FRAC_1_SQRT_2;
-    let tilted = slice([0.0, 0.0, 0.0], ([s, 0.0, s], [0.0, 1.0, 0.0]), [200, 200], 1.0);
+    let tilted = slice(
+        [0.0, 0.0, 0.0],
+        ([s, 0.0, s], [0.0, 1.0, 0.0]),
+        [200, 200],
+        1.0,
+    );
     let mut cor = slice([0.0, 50.0, 60.0], CORONAL, [61, 31], 1.0);
     cor.plane.row_spacing = 2.0;
     let line = reference_line(&cor, &tilted).unwrap();
@@ -71,7 +76,12 @@ fn parallel_planes_have_no_line_whatever_their_direction() {
     // 0.005 rad is still parallel, 0.02 rad is not.
     for (angle, found) in [(0.005f64, false), (0.02, true)] {
         let (s, c) = angle.sin_cos();
-        let b = slice([0.0, 0.0, -50.0 * s], ([c, 0.0, s], [0.0, 1.0, 0.0]), [100, 100], 1.0);
+        let b = slice(
+            [0.0, 0.0, -50.0 * s],
+            ([c, 0.0, s], [0.0, 1.0, 0.0]),
+            [100, 100],
+            1.0,
+        );
         assert_eq!(reference_line(&a, &b).is_some(), found, "{angle}");
     }
 }
@@ -98,8 +108,7 @@ fn random_lines_lie_in_both_planes_and_inside_both_images() {
                 for i in 0..2 {
                     let (low, high) = (-0.5, f64::from(size[i]) - 0.5);
                     assert!(q[i] > low - 1e-6 && q[i] < high + 1e-6);
-                    touches +=
-                        usize::from((q[i] - low).abs() < 1e-6 || (q[i] - high).abs() < 1e-6);
+                    touches += usize::from((q[i] - low).abs() < 1e-6 || (q[i] - high).abs() < 1e-6);
                 }
             }
         }
@@ -118,7 +127,8 @@ fn random_lines_lie_in_both_planes_and_inside_both_images() {
 #[test]
 fn first_and_last_lines_skip_a_localizer() {
     let mut ct = axial(11, 0.0, 10.0);
-    ct.slices.insert(0, Some(slice([0.0, 50.0, 100.0], CORONAL, [100, 100], 1.0)));
+    ct.slices
+        .insert(0, Some(slice([0.0, 50.0, 100.0], CORONAL, [100, 100], 1.0)));
     let sag = series(vec![slice([30.0, 0.0, 100.0], SAGITTAL, [100, 101], 1.0)]);
     let lines = reference_lines(&sag, 0, &ct, 4, &rules()).unwrap();
     close(lines.first.unwrap().from[1], 100.0);
@@ -323,7 +333,10 @@ fn counting_modes() {
     let (a, b) = (axial(11, 0.0, 5.0), axial(21, 0.0, 5.0));
     let go = |mode, i| sync_frame(mode, &rules(), &a, i, &b, 0);
     assert_eq!(go(FrameSync::Index, 7), Ok(7));
-    assert_eq!(sync_frame(FrameSync::Index, &rules(), &b, 18, &a, 0), Ok(10));
+    assert_eq!(
+        sync_frame(FrameSync::Index, &rules(), &b, 18, &a, 0),
+        Ok(10)
+    );
     assert_eq!(go(FrameSync::Proportional, 0), Ok(0));
     assert_eq!(go(FrameSync::Proportional, 5), Ok(10));
     assert_eq!(go(FrameSync::Proportional, 10), Ok(20));
@@ -341,7 +354,10 @@ fn counting_modes() {
     assert_eq!((go(low, 0), go(low, 5)), (Ok(0), Ok(2)));
     assert_eq!(go(FrameSync::Off, 1), Err(Refusal::Off));
     assert_eq!(go(FrameSync::Index, 11), Err(Refusal::Empty));
-    let sag = series(vec![slice([30.0, 0.0, 100.0], SAGITTAL, [100, 101], 1.0); 11]);
+    let sag = series(vec![
+        slice([30.0, 0.0, 100.0], SAGITTAL, [100, 101], 1.0);
+        11
+    ]);
     assert_eq!(
         sync_frame(FrameSync::Index, &rules(), &a, 2, &sag, 0),
         Err(Refusal::NotParallel)
@@ -376,7 +392,10 @@ fn viewports_follow_with_separate_switches() {
     b.set_image(image([200, 200]));
     a.apply(Command::GoTo(7));
     a.apply(Command::SetZoom(Zoom::Scale(3.0)));
-    a.apply(Command::Pan { dx: -30.0, dy: 15.0 });
+    a.apply(Command::Pan {
+        dx: -30.0,
+        dy: 15.0,
+    });
     a.apply(Command::DragWindow { dx: 20.0, dy: 5.0 });
     let (ha, hb) = (
         header("CT", PixelUnit::Hounsfield),
@@ -394,7 +413,10 @@ fn viewports_follow_with_separate_switches() {
     let before = b.clone();
     let done = sync_viewport(&settings, &a, peer_a, &mut b, peer_b);
     assert_eq!(done.frame, Ok(7));
-    assert_eq!((done.window, done.zoom_pan), (Err(Refusal::Off), Err(Refusal::Off)));
+    assert_eq!(
+        (done.window, done.zoom_pan),
+        (Err(Refusal::Off), Err(Refusal::Off))
+    );
     assert_eq!(b.windowing(), before.windowing());
     assert_eq!(b.view(), before.view());
 

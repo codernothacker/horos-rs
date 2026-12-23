@@ -27,8 +27,7 @@ pub fn reference_line(on: &Slice, of: &Slice) -> Option<Line> {
     // The point of the line nearest to the origin of `on`.
     let height = -of.distance(on.plane.origin);
     let side = cross(along, n1);
-    let start: Vec3 =
-        std::array::from_fn(|i| on.plane.origin[i] + side[i] * height / length_sq);
+    let start: Vec3 = std::array::from_fn(|i| on.plane.origin[i] + side[i] * height / length_sq);
     let end: Vec3 = std::array::from_fn(|i| start[i] + along[i] / length_sq.sqrt());
 
     // Each image limits the parameter t of start + t * (end - start) in both directions.

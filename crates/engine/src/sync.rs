@@ -20,7 +20,10 @@ pub enum FrameSync {
     Proportional,
     /// The same number of steps from a pair of frames that correspond. Record the pair when
     /// the mode is switched on.
-    Relative { source: usize, target: usize },
+    Relative {
+        source: usize,
+        target: usize,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]

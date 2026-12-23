@@ -186,7 +186,10 @@ fn pan_and_zoom_track_the_pointer() {
             v.apply(Command::FlipHorizontal);
         }
         let p = v.screen_to_pixel([120.0, 80.0]).unwrap();
-        v.apply(Command::Pan { dx: 33.0, dy: -12.0 });
+        v.apply(Command::Pan {
+            dx: 33.0,
+            dy: -12.0,
+        });
         close2(v.pixel_to_screen(p).unwrap(), [153.0, 68.0]);
         v.apply(Command::ZoomAbout {
             factor: random.range(0.2, 4.0),
@@ -207,7 +210,10 @@ fn flips_mirror_the_screen_also_when_rotated() {
         let before = v.pixel_to_screen(p).unwrap();
         let start = v.view().unwrap();
         v.apply(Command::FlipHorizontal);
-        close2(v.pixel_to_screen(p).unwrap(), [800.0 - before[0], before[1]]);
+        close2(
+            v.pixel_to_screen(p).unwrap(),
+            [800.0 - before[0], before[1]],
+        );
         v.apply(Command::FlipVertical);
         let both = [800.0 - before[0], 600.0 - before[1]];
         close2(v.pixel_to_screen(p).unwrap(), both);

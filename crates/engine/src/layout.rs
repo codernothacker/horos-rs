@@ -95,9 +95,9 @@ impl Grid {
 
     /// The cell at a position, counted in reading order. `None` in a gap or outside.
     pub fn cell_at(&self, area: Rect, gap: f64, x: f64, y: f64) -> Option<usize> {
-        self.split(area, gap).iter().position(|r| {
-            (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y)
-        })
+        self.split(area, gap)
+            .iter()
+            .position(|r| (r.x..r.x + r.width).contains(&x) && (r.y..r.y + r.height).contains(&y))
     }
 }
 

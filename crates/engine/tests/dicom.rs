@@ -159,7 +159,9 @@ fn ct_header_and_pixels() {
     let names: Vec<_> = h.presets.iter().map(|p| p.name.as_str()).collect();
     assert_eq!(names, ["SOFT", "LUNG"]);
     assert_eq!((h.presets[1].center, h.presets[1].width), (-600.0, 1500.0));
-    let f = source.decode(&at(&path, 0), &CancelToken::default()).unwrap();
+    let f = source
+        .decode(&at(&path, 0), &CancelToken::default())
+        .unwrap();
     assert_eq!(gray(&f), [0.0, -1024.0, 40.0, 1024.0]);
     assert_eq!((f.range, f.fractional), (Some([-1024.0, 1024.0]), false));
     assert_eq!(*f.header, h);
@@ -223,7 +225,13 @@ fn cine_attributes_and_pixel_aspect() {
         .text(0x0018_1063, "DS", "33.333")
         .image(bits, &pixels)
         .save("engine_us2.dcm");
-    let rate = source.header(&at(&path, 0)).unwrap().file.cine.rate.unwrap();
+    let rate = source
+        .header(&at(&path, 0))
+        .unwrap()
+        .file
+        .cine
+        .rate
+        .unwrap();
     assert!((rate - 30.0).abs() < 0.01);
 }
 
@@ -295,7 +303,7 @@ fn corpus() {
         v.apply(Command::DragWindow { dx: 9.0, dy: -4.0 });
         v.apply(Command::ZoomAbout {
             factor: 1.5,
-            anchor: [100.0, 100.0],
+            anchor: [310.0, 250.0],
         });
         assert_eq!(v.windowing().is_some(), f.range.is_some(), "{path:?}");
         let middle = v.view().unwrap().center;
@@ -305,7 +313,11 @@ fn corpus() {
             viewport: &v,
             identity: Identity::Hide,
         };
-        assert!(!annotate(&AnnotationLayout::default(), &input).bottom_left.is_empty());
+        assert!(
+            !annotate(&AnnotationLayout::default(), &input)
+                .bottom_left
+                .is_empty()
+        );
         if let Some(plane) = &f.header.geometry {
             let e = edge_labels(plane, &v.view().unwrap());
             assert!(!e.left.is_empty() && !e.top.is_empty(), "{path:?}");

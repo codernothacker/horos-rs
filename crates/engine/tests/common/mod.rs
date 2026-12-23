@@ -45,7 +45,10 @@ impl Random {
                 break c.map(|x| x / length);
             }
         };
-        let size = [self.range(20.0, 300.0) as u32, self.range(20.0, 300.0) as u32];
+        let size = [
+            self.range(20.0, 300.0) as u32,
+            self.range(20.0, 300.0) as u32,
+        ];
         Slice {
             plane: PlaneGeometry {
                 origin: std::array::from_fn(|_| self.range(-80.0, 80.0)),

@@ -74,10 +74,7 @@ impl ViewTransform {
 
     /// Largest zoom that shows a whole image of `[columns, rows]` at this rotation.
     pub fn fit_zoom(&self, image: [u32; 2], viewport: [f64; 2]) -> f64 {
-        let (w, h) = (
-            f64::from(image[0]),
-            f64::from(image[1]) * self.pixel_aspect,
-        );
+        let (w, h) = (f64::from(image[0]), f64::from(image[1]) * self.pixel_aspect);
         let (s, c) = (self.rotation.sin().abs(), self.rotation.cos().abs());
         let zoom = (viewport[0] / (w * c + h * s)).min(viewport[1] / (w * s + h * c));
         if zoom.is_finite() && zoom > 0.0 {
