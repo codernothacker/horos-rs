@@ -216,6 +216,7 @@ pub fn self_check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<SelfChec
         ),
         inverted: true,
         geometry: None,
+        pixel_spacing: None,
         default_window: None,
         voi_function: VoiFunction::Linear,
     };
