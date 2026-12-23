@@ -85,6 +85,9 @@ pub struct Frame {
     /// MONOCHROME1: invert at display time. Pixel values are never negated.
     pub inverted: bool,
     pub geometry: Option<PlaneGeometry>,
+    /// `[between columns, between rows]` in mm, also when `geometry` is absent.
+    /// May be measured at the detector, so not corrected for magnification.
+    pub pixel_spacing: Option<[f64; 2]>,
     pub default_window: Option<Window>,
     pub voi_function: VoiFunction,
 }

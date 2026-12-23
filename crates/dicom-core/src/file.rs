@@ -211,6 +211,7 @@ impl DicomFile {
             pixels,
             inverted: image.photometric == Photometric::Monochrome1,
             geometry: info.geometry.ok(),
+            pixel_spacing: info.spacing.map(|s| [s.column, s.row]),
             default_window,
             voi_function,
         })

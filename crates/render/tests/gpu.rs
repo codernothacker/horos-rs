@@ -47,6 +47,7 @@ fn frame(w: u32, h: u32, f: impl Fn(u32, u32) -> f32) -> Frame {
         pixels: Pixels::Gray((0..w * h).map(|i| f(i % w, i / w)).collect()),
         inverted: false,
         geometry: None,
+        pixel_spacing: None,
         default_window: None,
         voi_function: VoiFunction::Linear,
     }

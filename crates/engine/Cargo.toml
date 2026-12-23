@@ -11,3 +11,8 @@ workspace = true
 [dependencies]
 viewer-types = { path = "../types" }
 viewer-dicom-core = { path = "../dicom-core" }
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"

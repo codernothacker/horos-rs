@@ -176,7 +176,7 @@ fn palette_with_signed_first_value() {
 #[test]
 fn spacing_source_and_order() {
     let base = gray16(1, 1, 16, false).put(PIXELS, "OW", words(&[0]));
-    let imager = base.text(0x0018_1164, "DS", "0.3\\0.4");
+    let imager = base.clone().text(0x0018_1164, "DS", "0.3\\0.4");
     let s = open(&imager, EXPLICIT)
         .frame_info(0)
         .unwrap()
@@ -184,6 +184,10 @@ fn spacing_source_and_order() {
         .unwrap();
     assert_eq!((s.row, s.column), (0.3, 0.4));
     assert_eq!(s.source, SpacingSource::ImagerPixelSpacing);
+    let frame = decode(&imager, EXPLICIT);
+    assert!(frame.geometry.is_none());
+    assert_eq!(frame.pixel_spacing, Some([0.4, 0.3]));
+    assert_eq!(decode(&base, EXPLICIT).pixel_spacing, None);
     let both = plane(imager, "1\\2\\3", AXIAL, "0.5\\0.6");
     let info = open(&both, EXPLICIT).frame_info(0).unwrap();
     assert_eq!(info.spacing.unwrap().source, SpacingSource::PixelSpacing);

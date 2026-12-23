@@ -1,1 +1,53 @@
-//! Series loading, frame cache and everything the 2D viewer computes. No UI.
+//! Everything the 2D viewer computes: series loading and cache, viewport state,
+//! synchronisation, reference lines, cine, layout and annotation text. No UI and no GPU.
+//!
+//! How the parts fit together in a viewer:
+//!
+//! 1. One [`FrameLoader`] for the application, one [`Series`] per open series.
+//! 2. One [`Viewport`] per pane. Input becomes [`Command`]s. After the current frame
+//!    changes, call [`Series::set_focus`], and when [`Series::get`] says
+//!    [`FrameStatus::Ready`], call [`Viewport::set_image`] and draw.
+//! 3. When a viewport changed, call [`sync_viewport`] for each of the others, and
+//!    [`reference_lines`] or [`locate_point`] for what is drawn on top.
+//!
+//! Screen coordinates are physical pixels from the top-left corner of the viewport. Image
+//! coordinates are `(column, row)` with integers at pixel centres, so an image covers
+//! `-0.5..=width - 0.5`. Patient space is DICOM LPS in millimetres.
+
+mod annotation;
+mod cine;
+mod layout;
+mod loader;
+mod protocol;
+mod reference;
+mod source;
+mod spatial;
+mod sync;
+mod view;
+mod viewport;
+
+pub use annotation::{
+    AnnotationField, AnnotationInput, AnnotationLayout, Annotations, EdgeLabels, Identity, Probe,
+    ProbeValue, ScaleBar, annotate, direction_label, edge_labels, probe, scale_bar,
+};
+pub use cine::{Cine, CineMode, CineTiming, Direction};
+pub use layout::{Grid, Rect, Tiling};
+pub use loader::{Focus, FrameLoader, FrameStatus, LoaderConfig, LoaderStats, Series};
+pub use protocol::{
+    Hanging, HangingProtocol, LayoutRule, Placement, PlaneKind, SeriesRule, SeriesSummary,
+    StudySummary, hang, select_protocol,
+};
+pub use reference::{
+    CursorHit, Line, ReferenceLines, locate_point, reference_line, reference_lines,
+};
+pub use source::{
+    CancelToken, DicomSource, FileHeader, FrameHeader, FrameSource, LoadError, LoadedFrame,
+    PixelUnit,
+};
+pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
+pub use sync::{FrameSync, SyncOutcome, SyncPeer, SyncSettings, sync_frame, sync_viewport};
+pub use view::{Affine2, ViewTransform};
+pub use viewport::{
+    Clut, Command, ImageInfo, Interpolation, ViewState, Viewport, WindowChoice, WindowPreset,
+    Windowing, Zoom,
+};
