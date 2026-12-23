@@ -45,7 +45,7 @@ pub use display::{
 pub use error::RenderError;
 pub use reslice::{
     HALF_TOLERANCE, MAX_SLAB_SAMPLES, PASS_SAMPLES, ResliceJob, ReslicePlane, ResliceTarget,
-    Reslicer, Slab, SlabMode,
+    Reslicer, SOFTWARE_PASS_SAMPLES, Slab, SlabMode,
 };
 pub use support::Support;
 pub use upload::{GpuImage, ScalarFormat, UploadOptions};

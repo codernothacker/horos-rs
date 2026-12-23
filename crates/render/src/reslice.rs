@@ -8,9 +8,12 @@ use viewer_types::{PlaneGeometry, Vec3, Volume, cross, dot};
 pub const MAX_SLAB_SAMPLES: u32 = 1024;
 
 /// Slab samples of all pixels in one pass, unless changed by [`Reslicer::with_pass_limit`].
-/// Windows resets a graphics card that is busy with one piece of work for two seconds. The
-/// software adapter of a four-core machine takes about 0.4 s for this many.
-pub const PASS_SAMPLES: u64 = 8 << 20;
+/// Windows resets a graphics card that is busy with one piece of work for two seconds. For
+/// this many, an integrated graphics chip of 2024 takes about 15 ms.
+pub const PASS_SAMPLES: u64 = 64 << 20;
+
+/// The same for software adapters. The one of a four-core Windows machine takes about 0.4 s.
+pub const SOFTWARE_PASS_SAMPLES: u64 = 8 << 20;
 
 /// Where the adapter can only render to R16Float, the largest rounding error that is accepted,
 /// as a part of the range of values in the volume. A quarter of a grey level with a window
@@ -406,7 +409,10 @@ impl Reslicer {
             format,
             whole: pipeline(device, format, 1)?,
             bricked: OnceLock::new(),
-            pass_samples: PASS_SAMPLES,
+            pass_samples: match device.adapter_info().device_type {
+                wgpu::DeviceType::Cpu => SOFTWARE_PASS_SAMPLES,
+                _ => PASS_SAMPLES,
+            },
         })
     }
 
@@ -440,8 +446,8 @@ impl Reslicer {
         self.encode_job(device, queue, encoder, &job, target)
     }
 
-    /// Like [`Self::encode`]. A long slab takes several passes, each of at most
-    /// [`PASS_SAMPLES`], in the one submission of the caller.
+    /// Like [`Self::encode`]. A long slab takes several passes, limited by
+    /// [`Self::with_pass_limit`], in the one submission of the caller.
     pub fn encode_job(
         &self,
         device: &wgpu::Device,
@@ -655,7 +661,7 @@ mod tests {
     #[test]
     fn areas_cover_every_pixel_once() {
         for (size, samples, limit) in [
-            ([512, 512], 64, PASS_SAMPLES),
+            ([512, 512], 64, SOFTWARE_PASS_SAMPLES),
             ([7, 5], 3, 10),
             ([7, 5], 1024, 1),
             ([100, 3], 4, 90),
@@ -671,8 +677,8 @@ mod tests {
             }
             assert!(seen.iter().all(|&n| n == 1), "{size:?} {samples} {limit}");
         }
-        assert_eq!(areas([512, 512], 1, PASS_SAMPLES).count(), 1);
-        assert_eq!(areas([512, 512], 64, PASS_SAMPLES).count(), 2);
+        assert_eq!(areas([512, 512], 64, PASS_SAMPLES).count(), 1);
+        assert_eq!(areas([512, 512], 64, SOFTWARE_PASS_SAMPLES).count(), 2);
     }
 
     /// The promise of `draft_gap`, by trying every sample.
