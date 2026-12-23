@@ -2,7 +2,7 @@
 
 use crate::source::FrameHeader;
 use crate::spatial::{Refusal, SeriesGeometry, SpaceRules, nearest};
-use crate::viewport::{Command, Viewport, WindowChoice, Zoom};
+use crate::viewport::{Command, Viewport, WindowChoice};
 
 /// How the frame of one viewport follows another.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -192,6 +192,6 @@ fn sync_zoom_pan(
         return Err(Refusal::OutsideImage);
     }
     let zoom = view.zoom * b.plane.col_spacing / a.plane.col_spacing;
-    target.follow_view(Zoom::Scale(zoom), [c, r]);
+    target.follow_view(zoom, [c, r], b.size);
     Ok(())
 }
