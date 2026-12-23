@@ -377,7 +377,7 @@ pub fn series_card(
             picture,
             placeholder,
             title: &series_title(series),
-            detail: &format!("{}  {detail}", series.modality),
+            detail: format!("{}  {detail}", series.modality).trim(),
             selected,
         },
     )

@@ -106,14 +106,15 @@ impl StudyView {
 
     /// For the tab. It names the patient, so it must not be used as a window title.
     pub fn title(&self) -> String {
-        match &self.row {
-            Some(row) => format!(
-                "{}  {} {}",
-                display_name(&row.patient_name),
-                row.modalities.join(" "),
-                date(&row.study_date)
-            ),
-            None => "Study".into(),
+        let Some(row) = &self.row else {
+            return "Study".into();
+        };
+        let name = display_name(&row.patient_name);
+        let about = format!("{} {}", row.modalities.join(" "), date(&row.study_date));
+        match (name.trim(), about.trim()) {
+            ("", "") => "Unnamed study".into(),
+            ("", text) | (text, "") => text.into(),
+            (name, about) => format!("{name}  {about}"),
         }
     }
 
