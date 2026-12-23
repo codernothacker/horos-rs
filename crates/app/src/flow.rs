@@ -8,11 +8,12 @@ use crate::app::{App, viewport_id};
 use crate::args::Args;
 use crate::prototype::save_png;
 use crate::tasks::lock;
-use crate::timing::{self, Summary, stalls};
+use crate::timing::{self, Action, Limits, Summary};
 use crate::viewer::{State, ViewId, display, without_gaps};
 use eframe::egui::{self, ColorImage, ViewportCommand, ViewportId, pos2, vec2};
 use serde::Serialize;
 use std::collections::{BTreeMap, VecDeque};
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
@@ -89,10 +90,28 @@ struct StepRecord {
     own_windows: usize,
     /// Milliseconds between frames, all of them, without the time spent on saving pictures.
     gaps_ms: Vec<f64>,
+    /// Milliseconds from each input to the moment the adapter had finished its picture. The
+    /// display adds up to one refresh.
+    input_to_picture_ms: Vec<f64>,
+    /// What the inputs were, which decides about the limit.
+    action: Option<Action>,
+    /// Milliseconds that it took to make each native window, without its first picture.
+    windows_made_ms: Vec<f64>,
     pictures: Vec<String>,
-    /// Largest difference from the CPU reference per tile, of 255.
-    pixel_difference: Vec<u8>,
+    /// Every image at one screen pixel per image pixel against the CPU reference.
+    pixels: Vec<PixelCheck>,
     note: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, Serialize)]
+struct PixelCheck {
+    /// From 1, as are the images.
+    tile: usize,
+    image: usize,
+    size: [u32; 2],
+    compared: usize,
+    /// Of 255.
+    largest_difference: u8,
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -103,6 +122,9 @@ struct Report {
     adapter: String,
     software: bool,
     scale: f32,
+    limits: Option<Limits>,
+    image_input_to_picture: Summary,
+    open_input_to_picture: Summary,
     longest_gap_ms: f64,
     /// The longest frame of the whole run, and the step it was in.
     longest_frame_ms: f64,
@@ -127,6 +149,17 @@ struct Shared {
 }
 
 impl Shared {
+    /// To the output, and to `flow.txt` beside the pictures.
+    fn say(&self, line: &str) {
+        println!("{line}");
+        let mut log = std::fs::File::options();
+        let log = log
+            .create(true)
+            .append(true)
+            .open(self.dir.join("flow.txt"));
+        let _ = log.and_then(|mut f| writeln!(f, "{line}"));
+    }
+
     fn write(&self, error: Option<String>) {
         let mut report = lock(&self.report);
         report.passed = error.is_none();
@@ -168,9 +201,70 @@ pub struct Flow {
     before: Option<viewer_engine::ViewState>,
     round: u32,
     last_tick: Option<Instant>,
+    /// Since the last frame, in milliseconds.
+    gap: f64,
+    drawn: bool,
+    inputs: Inputs,
+    /// Of the whole run, for the limits.
     gaps: Vec<f64>,
+    times: Vec<(Action, f64)>,
+    windows_made: usize,
     studied: bool,
     finished: bool,
+}
+
+/// Follows inputs to their pictures.
+#[derive(Default)]
+struct Inputs {
+    /// Not in a picture yet.
+    given: Vec<Instant>,
+    /// In the frame that is being sent to the adapter.
+    drawn: Vec<Instant>,
+    /// Sent, but the adapter has not finished.
+    sent: Arc<AtomicU64>,
+    done: Arc<Mutex<Vec<f64>>>,
+}
+
+impl Inputs {
+    fn give(&mut self) {
+        self.given.push(Instant::now());
+    }
+
+    /// The main window and all own ones were drawn. `shown` says whether they showed the
+    /// result of all inputs, and not still the state before.
+    fn drawn(&mut self, shown: bool) {
+        if shown {
+            self.drawn.append(&mut self.given);
+        }
+    }
+
+    /// Call when what was drawn has been sent to the adapter.
+    fn sent(&mut self, app: &App) {
+        let Some(gfx) = app.gfx.as_ref().filter(|_| !self.drawn.is_empty()) else {
+            return;
+        };
+        let inputs = std::mem::take(&mut self.drawn);
+        self.sent.fetch_add(1, Ordering::AcqRel);
+        let (sent, done) = (Arc::clone(&self.sent), Arc::clone(&self.done));
+        gfx.when_drawn(move || {
+            let ms = |i: &Instant| (i.elapsed().as_secs_f64() * 1e4).round() / 10.0;
+            lock(&done).extend(inputs.iter().map(ms));
+            sent.fetch_sub(1, Ordering::AcqRel);
+        });
+        // wgpu only calls back when it is asked, and the next frame may be far away.
+        let (gfx, sent) = (Arc::clone(gfx), Arc::clone(&self.sent));
+        let asking = std::thread::Builder::new().name("flow-pictures".into());
+        let _ = asking.spawn(move || {
+            while sent.load(Ordering::Acquire) > 0 {
+                gfx.poll();
+                std::thread::sleep(Duration::from_micros(500));
+            }
+        });
+    }
+
+    fn settled(&self) -> bool {
+        self.given.is_empty() && self.drawn.is_empty() && self.sent.load(Ordering::Acquire) == 0
+    }
 }
 
 /// The outcome, for the exit code.
@@ -191,6 +285,7 @@ impl Outcome {
 impl Flow {
     pub fn new(args: &Args, dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+        let _ = std::fs::remove_file(dir.join("flow.txt"));
         let shared = Arc::new(Shared {
             dir: dir.to_owned(),
             started: Instant::now(),
@@ -258,7 +353,12 @@ impl Flow {
             before: None,
             round: 0,
             last_tick: None,
+            gap: 0.0,
+            drawn: false,
+            inputs: Inputs::default(),
             gaps: Vec::new(),
+            times: Vec::new(),
+            windows_made: 0,
             studied: false,
             finished: false,
         })
@@ -269,13 +369,20 @@ impl Flow {
     }
 
     pub fn set_adapter(&self, name: String, software: bool) {
+        self.shared
+            .say(&format!("adapter: {name}, software: {software}"));
         let mut report = lock(&self.shared.report);
         (report.adapter, report.software) = (name, software);
+        report.limits = Some(Limits::of(software));
     }
 
-    /// The main window was drawn.
-    pub fn drawn(&mut self) {
+    /// All windows were drawn, but not sent to the adapter yet.
+    pub fn drawn(&mut self, app: &App) {
         self.passes += 1;
+        self.drawn = true;
+        let view = self.view.and_then(|v| app.view(v));
+        let shown = view.is_none_or(|v| v.settled()) && app.browser.settled();
+        self.inputs.drawn(shown);
     }
 
     /// Call after the logic of the application, also while its windows are hidden.
@@ -287,8 +394,13 @@ impl Flow {
         self.shared.alive.store(now, Ordering::Relaxed);
         ctx.request_repaint_of(ViewportId::ROOT);
         if let Some(last) = self.last_tick.take() {
-            let ms = last.elapsed().as_secs_f64() * 1e3;
+            self.gap += last.elapsed().as_secs_f64() * 1e3;
+        }
+        // The logic also runs without a frame, for example while the window is covered.
+        if std::mem::take(&mut self.drawn) {
+            let ms = std::mem::take(&mut self.gap);
             self.record.gaps_ms.push((ms * 10.0).round() / 10.0);
+            self.inputs.sent(app);
         }
         let result = self.advance(app, ctx);
         self.last_tick = Some(Instant::now());
@@ -305,6 +417,20 @@ impl Flow {
     fn finish(&mut self, ctx: &egui::Context, error: Option<String>) {
         self.finished = true;
         *lock(&self.shared.finished) = true;
+        {
+            let r = lock(&self.shared.report);
+            for (what, summary) in [
+                ("an image", r.image_input_to_picture),
+                ("a study, layout or window", r.open_input_to_picture),
+            ] {
+                self.shared
+                    .say(&format!("input to picture of {what}: {summary}"));
+            }
+            self.shared.say(&match &error {
+                None => format!("passed, {} images equal the reference", r.images_checked),
+                Some(e) => format!("FAILED: {e}"),
+            });
+        }
         self.shared.write(error);
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
     }
@@ -325,17 +451,22 @@ impl Flow {
                     self.round += 1;
                 }
                 let name = format!("{:02}-{}", self.number, self.name(step));
-                println!("{name}");
+                self.shared.say(&name);
                 *lock(&self.shared.step) = name.clone();
                 self.record = StepRecord {
                     name,
                     gaps_ms: std::mem::take(&mut self.record.gaps_ms),
+                    action: Self::action(step),
                     ..Default::default()
                 };
+                self.windows_made = app.windows_made.len();
                 self.began = Instant::now();
                 self.begin_passes = self.passes;
                 self.begin_window_passes = app.window_passes;
                 timing::take_longest();
+                if self.record.action.is_some() && step != Step::Walk {
+                    self.inputs.give();
+                }
                 self.begin(step, app, ctx)?;
                 self.phase = Phase::Wait;
             }
@@ -356,7 +487,11 @@ impl Flow {
             Phase::Settle(since) => {
                 // A minimised window has no picture.
                 let hidden = step == Step::Minimise;
-                if hidden || (self.passes >= since + SETTLE && app.pictures_ready()) {
+                let ready = app.pictures_ready() && self.inputs.settled();
+                if !ready && self.began.elapsed() > STEP_LIMIT + IMPORT_LIMIT {
+                    return Err("the picture was not finished".into());
+                }
+                if hidden || (ready && self.passes >= since + SETTLE) {
                     self.finish_step(step, app, ctx);
                     if hidden {
                         self.next(step)?;
@@ -390,6 +525,35 @@ impl Flow {
             }
         }
         Ok(self.steps.is_empty())
+    }
+
+    /// Steps whose picture a user waits for.
+    fn action(step: Step) -> Option<Action> {
+        match step {
+            Step::GoTo(_)
+            | Step::Walk
+            | Step::Window
+            | Step::Turn
+            | Step::Zoom
+            | Step::Reset
+            | Step::Pixels
+            | Step::Third => Some(Action::Image),
+            Step::Search
+            | Step::ClearSearch
+            | Step::OpenLargest
+            | Step::Study(_)
+            | Step::Layout(..)
+            | Step::TearOff
+            | Step::Dock
+            | Step::CloseStudy => Some(Action::Open),
+            Step::Library
+            | Step::Import
+            | Step::List
+            | Step::Minimise
+            | Step::Restore
+            | Step::Maximise
+            | Step::Unmaximise => None,
+        }
     }
 
     fn name(&self, step: Step) -> String {
@@ -637,6 +801,7 @@ impl Flow {
                 if at + 1 < count
                     && let Some(view) = self.view.and_then(|v| app.view_mut(v))
                 {
+                    self.inputs.give();
                     view.apply(Command::Scroll(1));
                     // The time limit is for one image, not for all.
                     self.began = Instant::now();
@@ -719,6 +884,8 @@ impl Flow {
         }
         r.studies = app.browser.total();
         r.own_windows = app.own_windows();
+        r.windows_made_ms = app.windows_made[self.windows_made..].to_vec();
+        r.input_to_picture_ms = std::mem::take(&mut *lock(&self.inputs.done));
         if let Some(view) = self.view.and_then(|v| app.view(v)) {
             r.tiles = view
                 .tiles()
@@ -797,11 +964,11 @@ impl Flow {
         let scale = picture.width() as f64 / f64::from(app.width_in_points().max(1.0));
         // Along the edges are the marks for the active tile and the position.
         let border = (5.0 * scale).ceil() as usize;
-        for (tile, place) in view.tiles().iter().zip(view.places()) {
+        for (n, (tile, place)) in view.tiles().iter().zip(view.places()).enumerate() {
             let Some(content) = tile.content() else {
                 continue;
             };
-            let (State::Shown, Some((_, loaded))) = (content.state(), content.shown()) else {
+            let (State::Shown, Some((index, loaded))) = (content.state(), content.shown()) else {
                 continue;
             };
             let frame: Frame = without_gaps(loaded);
@@ -809,22 +976,32 @@ impl Flow {
             let [left, top, width, height] = place.map(|v| v as usize);
             let expected = viewer_render::reference::render(&params, [width as u32, height as u32])
                 .map_err(|e| e.to_string())?;
-            let mut worst = 0;
+            let (mut worst, mut compared) = (0, 0);
             for y in border..height.saturating_sub(border) {
                 for x in border..width.saturating_sub(border) {
                     let shown = picture.pixels()[(top + y) * picture.width() + left + x];
                     let wanted = expected[y * width + x];
+                    compared += 1;
                     for (s, w) in shown.to_array().iter().zip(wanted) {
                         worst = worst.max(s.abs_diff((w * 255.0).round() as u8));
                     }
                 }
             }
-            self.record.pixel_difference.push(worst);
+            let check = PixelCheck {
+                tile: n + 1,
+                image: index + 1,
+                size: [frame.width, frame.height],
+                compared,
+                largest_difference: worst,
+            };
+            self.shared.say(&format!("   {check:?}"));
+            self.record.pixels.push(check);
         }
         let mut report = lock(&self.shared.report);
-        report.images_checked += self.record.pixel_difference.len();
-        match self.record.pixel_difference.iter().max() {
-            Some(worst) if *worst > PIXEL_TOLERANCE => Err(format!(
+        let checks = &self.record.pixels;
+        report.images_checked += checks.len();
+        match checks.iter().map(|c| c.largest_difference).max() {
+            Some(worst) if worst > PIXEL_TOLERANCE => Err(format!(
                 "pixels on screen differ from the reference by up to {worst} of 255"
             )),
             _ => Ok(()),
@@ -840,24 +1017,48 @@ impl Flow {
         let record = std::mem::take(&mut self.record);
         let gaps = &record.gaps_ms;
         let long: Vec<f64> = gaps.iter().copied().filter(|g| *g >= 100.0).collect();
-        println!("   {}", Summary::of(gaps.iter().copied()));
+        let say = |line: String| self.shared.say(&line);
+        say(format!("   gaps: {}", Summary::of(gaps.iter().copied())));
         if !long.is_empty() {
-            println!("   gaps of 100 ms and more: {long:.0?}");
+            say(format!("   gaps of 100 ms and more: {long:.0?}"));
         }
-        // The system itself slows down a program whose window is hidden.
+        let inputs = &record.input_to_picture_ms;
+        if inputs.len() > 1 {
+            let summary = Summary::of(inputs.iter().copied());
+            say(format!("   input to picture: {summary}"));
+        } else if let Some(ms) = inputs.first() {
+            say(format!("   input to picture: {ms:.1} ms"));
+        }
+        for ms in &record.windows_made_ms {
+            say(format!("   native window made in {ms:.0} ms"));
+        }
+        // The system itself slows down a program whose window is hidden. A frame that makes
+        // a window is judged as part of the time until that window has its picture.
+        // REGISTER: steps with a slab, whose frames are slow by nature, are left out here too.
         if step != Step::Minimise {
+            let mut gaps = gaps.clone();
+            for _ in &record.windows_made_ms {
+                let longest = (0..gaps.len()).max_by(|a, b| gaps[*a].total_cmp(&gaps[*b]));
+                longest.map(|i| gaps.swap_remove(i));
+            }
             self.gaps.extend(gaps);
+        }
+        if let Some(action) = record.action {
+            self.times.extend(inputs.iter().map(|ms| (action, *ms)));
         }
         let mut report = lock(&self.shared.report);
         let longest = gaps.iter().copied().fold(0.0, f64::max);
         report.longest_gap_ms = report.longest_gap_ms.max(longest);
         report.steps.push(record);
+        let of = |action| {
+            let times = self.times.iter().filter(move |t| t.0 == action);
+            Summary::of(times.map(|t| t.1))
+        };
+        report.image_input_to_picture = of(Action::Image);
+        report.open_input_to_picture = of(Action::Open);
+        let limits = Limits::of(report.software);
         drop(report);
-        if let Some(n) = stalls(&self.gaps) {
-            return Err(format!(
-                "{n} frames came about 1000 ms after the one before"
-            ));
-        }
+        limits.check(&self.times, &self.gaps)?;
         self.steps.pop_front();
         self.phase = Phase::Begin;
         Ok(())

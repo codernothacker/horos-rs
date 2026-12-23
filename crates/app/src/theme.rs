@@ -11,7 +11,8 @@ use std::sync::Arc;
 pub const IMAGE: Color32 = Color32::BLACK;
 /// Lists and thumbnails.
 pub const WELL: Color32 = Color32::from_rgb(0x12, 0x14, 0x17);
-/// Bars and panels.
+/// Bars and panels. The main window starts with this colour, so nothing there fills an area
+/// with it: each layer over the whole window costs a software adapter tens of milliseconds.
 pub const PANEL: Color32 = Color32::from_rgb(0x1b, 0x1e, 0x22);
 /// Controls on a panel, and hovered rows.
 pub const RAISED: Color32 = Color32::from_rgb(0x27, 0x2b, 0x30);
@@ -118,7 +119,7 @@ pub fn dock_style(ui: &Ui) -> egui_dock::Style {
     s.tab.tab_body.inner_margin = Margin::ZERO;
     s.tab.tab_body.stroke = Stroke::NONE;
     s.tab.tab_body.corner_radius = CornerRadius::ZERO;
-    s.tab.tab_body.bg_fill = PANEL;
+    s.tab.tab_body.bg_fill = Color32::TRANSPARENT;
     let t = &mut s.tab;
     for (look, fill, text) in [
         (&mut t.active, PANEL, TEXT),
@@ -138,10 +139,15 @@ pub fn dock_style(ui: &Ui) -> egui_dock::Style {
     s
 }
 
-/// A bar with controls in one row.
-pub fn bar() -> egui::Frame {
+/// A bar with controls in one row. Own windows start black, not with [`PANEL`].
+pub fn bar(own_window: bool) -> egui::Frame {
+    let fill = if own_window {
+        PANEL
+    } else {
+        Color32::TRANSPARENT
+    };
     egui::Frame::new()
-        .fill(PANEL)
+        .fill(fill)
         .inner_margin(Margin::symmetric(8, 5))
 }
 

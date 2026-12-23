@@ -59,6 +59,11 @@ impl Importing {
         self.job.cancel();
     }
 
+    #[cfg(test)]
+    pub fn done(&self) -> u64 {
+        self.done
+    }
+
     pub fn is_finished(&self) -> bool {
         self.job.is_finished()
     }

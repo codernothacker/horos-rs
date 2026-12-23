@@ -19,11 +19,14 @@ Tests:
                      NAME.ready with a picture of the screen, NAME.screen.png
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
 
+  --bench N          draw the list and the study with the most images N times without a
+                     window, print what the parts of a frame cost, and exit
+
   --prototype        made-up volumes instead of the viewer; these belong to it:
   --volume N         volume of N x N x N/2 voxels (default 512, 16 to 1024)
   --no-vsync         present without waiting for the display
   --immediate        draw torn-off windows together with the main one
-  --bench N          animate N frames in every window, print timings and exit
+  --bench N          here: animate N frames in every window, print timings and exit
   --capture DIR      save each window's own rendering as PNG in DIR and exit
 
 In an image: wheel or arrow keys change the slice, drag to window/level, right-drag to pan,
@@ -57,7 +60,7 @@ pub struct Args {
 impl Args {
     /// Nobody is there to answer a dialog.
     pub fn unattended(&self) -> bool {
-        self.flow.is_some()
+        self.flow.is_some() || self.bench.is_some()
     }
 }
 
@@ -117,8 +120,8 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    if args.mode == Mode::Viewer && (args.bench.is_some() || args.capture.is_some()) {
-        return Err("--bench and --capture need --prototype".into());
+    if args.mode == Mode::Viewer && args.capture.is_some() {
+        return Err("--capture needs --prototype".into());
     }
     Ok(args)
 }
@@ -145,12 +148,14 @@ mod tests {
         assert_eq!(a.import, [PathBuf::from("a"), PathBuf::from("b")]);
         assert_eq!(a.flow_limit, Duration::from_secs(5));
         assert!(a.unattended());
+        let a = run("--bench 5").unwrap();
+        assert_eq!((a.mode, a.bench), (Mode::Viewer, Some(5)));
         for bad in [
             "--backend",
             "--backend dx9",
             "--volume 5",
             "--prototype --bench x",
-            "--bench 5",
+            "--capture d",
             "--library",
             "file.dcm",
         ] {

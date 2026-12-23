@@ -105,8 +105,10 @@ impl Tile {
     }
 
     pub fn ui(&mut self, ui: &mut Ui, rect: Rect, input: &TileInput) -> Response {
-        ui.painter().rect_filled(rect, 0.0, theme::IMAGE);
         let response = ui.interact(rect, ui.scope_id(), Sense::click_and_drag());
+        if !matches!(self, Self::Open(_)) {
+            ui.painter().rect_filled(rect, 0.0, theme::IMAGE);
+        }
         match self {
             Self::Empty => {
                 let text = "Drag a series here";
@@ -267,9 +269,14 @@ impl Content {
             WidgetInfo::labeled(Role::Image, true, text)
         });
 
-        if let Some(o) = &self.on_screen
-            && let (Some(gfx), Some(image)) = (input.gfx, &o.image)
-        {
+        let works = lock(&self.gpu).error().is_none();
+        let image = self.on_screen.as_ref().zip(input.gfx);
+        let image = image.and_then(|(o, gfx)| Some((o, gfx, o.image.as_ref()?)));
+        // An image also draws the black around it.
+        if image.is_none() || !works {
+            ui.painter().rect_filled(rect, 0.0, theme::IMAGE);
+        }
+        if let Some((o, gfx, image)) = image {
             ui.painter()
                 .with_clip_rect(rect)
                 .add(egui_wgpu::Callback::new_paint_callback(

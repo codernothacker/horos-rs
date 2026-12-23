@@ -10,7 +10,7 @@ use crate::browser::{date, series_card};
 use crate::settings::Settings;
 use crate::tasks::{Bus, Message, Tasks, Thumbnails};
 use crate::theme::{self, Icon};
-use eframe::egui::{self, Align, Key, Layout, Modifiers, Ui, pos2, vec2};
+use eframe::egui::{self, Align, Key, Layout, Modifiers, Stroke, Ui, pos2, vec2};
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 use tile::TileInput;
@@ -278,7 +278,7 @@ impl StudyView {
             self.keys(ui);
         }
         let mut request = egui::Panel::top(ui.scope_id().with((salt, "tools")))
-            .frame(theme::bar())
+            .frame(theme::bar(cx.own_window))
             .show_separator_line(true)
             .show(ui, |ui| self.tools(ui, cx))
             .inner;
@@ -287,16 +287,14 @@ impl StudyView {
             .exact_size(theme::CARD.x + 26.0)
             .resizable(false)
             .show(ui, |ui| self.series_list(ui, cx));
-        egui::CentralPanel::no_frame()
-            .frame(egui::Frame::new().fill(theme::LINE))
-            .show(ui, |ui| {
-                if let Some(error) = &self.error {
-                    let rect = ui.max_rect();
-                    theme::notice(ui, rect, "The study cannot be opened", error, theme::ERROR);
-                    return;
-                }
-                self.tile_grid(ui, cx);
-            });
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            if let Some(error) = &self.error {
+                let rect = ui.max_rect();
+                theme::notice(ui, rect, "The study cannot be opened", error, theme::ERROR);
+                return;
+            }
+            self.tile_grid(ui, cx);
+        });
         if self.error.is_some() && request.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
             request = Some(ViewRequest::Close);
         }
@@ -470,6 +468,21 @@ impl StudyView {
         }
     }
 
+    /// Lines between the tiles. The tiles fill the rest.
+    fn gaps(&self, ui: &Ui) {
+        let area = ui.max_rect();
+        let line = Stroke::new(3.0 * TILE_GAP as f32, theme::LINE);
+        let (rows, columns) = (self.grid.rows(), self.grid.columns());
+        for i in 1..columns {
+            let x = area.left() + area.width() * i as f32 / columns as f32;
+            ui.painter().vline(x, area.y_range(), line);
+        }
+        for i in 1..rows {
+            let y = area.top() + area.height() * i as f32 / rows as f32;
+            ui.painter().hline(area.x_range(), y, line);
+        }
+    }
+
     fn tile_grid(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         // Tiles begin and end on whole pixels, so that images are not resampled.
         let scale = f64::from(ui.pixels_per_point());
@@ -484,6 +497,9 @@ impl StudyView {
         let mut dropped = None;
         let mark_active = self.tiles.len() > 1;
         self.places.clear();
+        if self.tiles.len() > 1 {
+            self.gaps(ui);
+        }
         for (i, r) in self.grid.split(area, TILE_GAP).into_iter().enumerate() {
             self.places
                 .push([r.x, r.y, r.width, r.height].map(|v| v as u32));

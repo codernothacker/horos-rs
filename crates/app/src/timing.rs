@@ -58,15 +58,83 @@ pub fn take_longest() -> Vec<(&'static str, f64)> {
     std::mem::take(&mut *LONGEST.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
-/// Gaps of about one second, which is how long wgpu waits for a swap chain that does not
-/// answer. A few of them are no accident.
-pub fn stalls(gaps_ms: &[f64]) -> Option<usize> {
-    let count = gaps_ms.iter().filter(|g| (900.0..1150.0).contains(*g));
-    Some(count.count()).filter(|n| *n >= 3)
+/// What a user expects of the picture after an input.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+pub enum Action {
+    /// Another image, window, zoom or turn in an open series.
+    Image,
+    /// Opens or rearranges something: a study, a layout, a window, a search.
+    Open,
+}
+
+/// Longest times in milliseconds that pass as undisturbed work.
+#[derive(Clone, Copy, Debug, PartialEq, serde::Serialize)]
+pub struct Limits {
+    image_ms: f64,
+    open_ms: f64,
+    gap_ms: f64,
+}
+
+/// More of these in one run are no accident.
+const ACCIDENTS: usize = 2;
+
+impl Limits {
+    pub const HARDWARE: Self = Self {
+        image_ms: 200.0,
+        open_ms: 1000.0,
+        gap_ms: 250.0,
+    };
+
+    /// An allowance for adapters that are programs. On GitHub's Windows machine one frame
+    /// without a slab takes 200 to 300 ms (run 51460875445). An input waits for the two
+    /// frames that the swap chain holds at most, and then for its own. Making a window and
+    /// its first frame takes about a second there. Frames that pile up are still found:
+    /// they add 300 ms with each input.
+    pub const SOFTWARE: Self = Self {
+        image_ms: 1500.0,
+        open_ms: 4000.0,
+        gap_ms: 900.0,
+    };
+
+    pub fn of(software: bool) -> Self {
+        if software {
+            Self::SOFTWARE
+        } else {
+            Self::HARDWARE
+        }
+    }
+
+    /// What a user would notice: pictures that come late after an input, or a program that
+    /// stops again and again. `inputs` are times from an input to its finished picture,
+    /// `gaps` are times between frames of views without a slab.
+    pub fn check(&self, inputs: &[(Action, f64)], gaps: &[f64]) -> Result<(), String> {
+        for (action, limit, what) in [
+            (Action::Image, self.image_ms, "changes of an image"),
+            (Action::Open, self.open_ms, "studies, layouts or windows"),
+        ] {
+            let times = inputs.iter().filter(|i| i.0 == action).map(|i| i.1);
+            let late: Vec<f64> = times.filter(|ms| *ms > limit).collect();
+            if late.len() > ACCIDENTS {
+                return Err(format!(
+                    "{} {what} took more than {limit} ms to appear: {late:.0?}",
+                    late.len()
+                ));
+            }
+        }
+        let long: Vec<f64> = gaps.iter().copied().filter(|g| *g > self.gap_ms).collect();
+        if long.len() > ACCIDENTS {
+            return Err(format!(
+                "{} frames came more than {} ms after the one before: {long:.0?}",
+                long.len(),
+                self.gap_ms
+            ));
+        }
+        Ok(())
+    }
 }
 
 /// Milliseconds.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, serde::Serialize)]
 pub struct Summary {
     pub count: usize,
     /// The least disturbed by other work on the machine.
@@ -105,10 +173,38 @@ impl std::fmt::Display for Summary {
 mod tests {
     use super::*;
 
+    /// Inputs at a steady pace, as when a wheel is turned, on an adapter that needs `frame`
+    /// milliseconds for each picture, with at most `queue` pictures waiting.
+    fn times_of(frame: f64, queue: usize, count: usize) -> Vec<(Action, f64)> {
+        let at = |i: usize| (Action::Image, frame * i.min(queue) as f64 + frame);
+        (0..count).map(at).collect()
+    }
+
     #[test]
-    fn gaps_of_a_second_are_a_stall() {
-        assert_eq!(stalls(&[16.0, 1001.0, 999.0, 1010.0, 5000.0]), Some(3));
-        assert_eq!(stalls(&[16.0, 1001.0, 300.0, 400.0, 999.0, 5000.0]), None);
+    fn late_pictures_are_found() {
+        let (hw, sw) = (Limits::HARDWARE, Limits::SOFTWARE);
+        assert_eq!(hw.check(&times_of(16.0, 2, 60), &[]), Ok(()));
+        // Slow, but in step with the input.
+        assert_eq!(sw.check(&times_of(300.0, 2, 60), &[]), Ok(()));
+        // Not slower per frame, but without a limit for the queue.
+        assert!(sw.check(&times_of(300.0, 60, 60), &[]).is_err());
+        assert!(hw.check(&times_of(16.0, 60, 60), &[]).is_err());
+        // The allowance is for software only.
+        assert!(hw.check(&times_of(300.0, 2, 60), &[]).is_err());
+        let opened = [(Action::Open, 900.0); 5];
+        assert_eq!(hw.check(&opened, &[]), Ok(()));
+        assert!(hw.check(&[(Action::Open, 1100.0); 3], &[]).is_err());
+    }
+
+    #[test]
+    fn repeated_long_gaps_are_found() {
+        let gaps = [16.0, 1001.0, 999.0, 16.0, 1500.0];
+        for limits in [Limits::HARDWARE, Limits::SOFTWARE] {
+            assert!(limits.check(&[], &gaps).is_err());
+            assert_eq!(limits.check(&[], &gaps[..4]), Ok(()));
+        }
+        assert!(Limits::HARDWARE.check(&[], &[300.0; 3]).is_err());
+        assert_eq!(Limits::SOFTWARE.check(&[], &[300.0; 60]), Ok(()));
     }
 
     #[test]

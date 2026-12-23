@@ -27,7 +27,7 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
 
 /// Software adapters: WARP, lavapipe, SwiftShader.
 pub fn is_software(adapter: &wgpu::Adapter) -> bool {
-    adapter.get_info().device_type == wgpu::DeviceType::Cpu
+    crate::adapter::in_use(&adapter.get_info()).software()
 }
 
 pub fn report(args: &Args) -> Result<(), String> {

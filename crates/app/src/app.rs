@@ -7,13 +7,13 @@ use crate::adapter;
 use crate::args::Args;
 use crate::browser::{Browser, Importing, Report, Request};
 use crate::flow::{Flow, Outcome};
-use crate::gpu_info::is_software;
 use crate::settings::{self, Settings};
 use crate::tasks::{Message, Tasks, Thumbnails};
 use crate::theme;
 use crate::timing;
 use crate::viewer::{Gfx, StudyView, ViewContext, ViewId, ViewRequest};
 use eframe::egui::{self, Align, Align2, Layout, Ui, ViewportBuilder, ViewportId};
+use eframe::egui_wgpu::WgpuError;
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
 use std::collections::BTreeMap;
@@ -39,6 +39,9 @@ pub fn run(args: &Args) -> Result<(), String> {
             .with_min_inner_size([480.0, 360.0]),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: adapter::wgpu_options(args.backends, args.software, false),
+        // Only colour gradients gain from it, and there are none. The renderer of the images
+        // does not use it.
+        dithering: false,
         ..Default::default()
     };
     let import = args.import.clone();
@@ -52,7 +55,13 @@ pub fn run(args: &Args) -> Result<(), String> {
         options,
         Box::new(move |cc| Ok(Box::new(Shell::new(cc, folder, import, flow)?))),
     )
-    .map_err(|e| e.to_string())?;
+    .map_err(|e| match e {
+        eframe::Error::Wgpu(WgpuError::CreateSurfaceError(e)) => format!(
+            "This computer offers no graphics that the viewer can use. An update of the \
+             graphics driver may help.\n\n{e}"
+        ),
+        e => e.to_string(),
+    })?;
     outcome.as_ref().map_or(Ok(()), Outcome::result)
 }
 
@@ -80,9 +89,11 @@ impl Shell {
         );
         let mut app = App::new(&cc.egui_ctx, folder, import)?;
         app.gfx = Some(Arc::new(Gfx::new(state, &cc.egui_ctx)?));
-        app.software = is_software(&state.adapter);
+        let adapter = adapter::in_use(&info);
+        app.graphics_note = adapter.note();
         if let Some(flow) = &flow {
-            flow.set_adapter(format!("{} [{}]", info.name, info.backend), app.software);
+            let name = format!("{} [{}]", info.name, info.backend);
+            flow.set_adapter(name, adapter.software());
         }
         Ok(Self { app, flow })
     }
@@ -103,7 +114,7 @@ impl eframe::App for Shell {
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
         timing::timed("ui", || self.app.ui(ui));
         if let Some(flow) = &mut self.flow {
-            flow.drawn();
+            flow.drawn(&self.app);
         }
     }
 
@@ -213,8 +224,8 @@ pub struct App {
     loader: FrameLoader,
     thumbnails: Thumbnails,
     pub gfx: Option<Arc<Gfx>>,
-    /// The graphics adapter is a program, not a device.
-    pub software: bool,
+    /// About an adapter that is not the best kind: a short text and an explanation.
+    pub graphics_note: Option<(String, String)>,
     pub browser: Browser,
     importing: Option<Importing>,
     pub report: Option<Report>,
@@ -228,6 +239,11 @@ pub struct App {
     windows: Windows,
     /// Times that own windows were drawn.
     pub window_passes: u64,
+    /// Milliseconds that it took to make each own window, without its first picture.
+    pub windows_made: Vec<f64>,
+    shown_windows: Vec<ViewId>,
+    /// Asks for a folder. Another one in tests.
+    pub folder_dialog: fn(&Tasks) -> Result<(), String>,
     width: f32,
     // REGISTER: state of other features.
 }
@@ -252,7 +268,7 @@ impl App {
             loader,
             thumbnails: Thumbnails::new(ctx)?,
             gfx: None,
-            software: false,
+            graphics_note: None,
             browser: Browser::new(),
             importing: None,
             report: None,
@@ -263,6 +279,9 @@ impl App {
             next_view: 1,
             windows: Windows::new(),
             window_passes: 0,
+            windows_made: Vec::new(),
+            shown_windows: Vec::new(),
+            folder_dialog,
             width: 0.0,
             folder,
             tasks,
@@ -367,6 +386,16 @@ impl App {
         }
     }
 
+    #[cfg(test)]
+    pub fn importing(&self) -> Option<&Importing> {
+        self.importing.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn send(&self, message: Message) {
+        self.tasks.bus.send(message);
+    }
+
     pub fn library_open(&self) -> bool {
         matches!(self.shelf, Shelf::Open(_))
     }
@@ -462,7 +491,7 @@ impl App {
         self.width = ui.max_rect().width();
         self.take_dropped_files(ui.ctx());
         egui::Panel::bottom("status")
-            .frame(theme::bar())
+            .frame(theme::bar(false))
             .show_separator_line(true)
             .show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.main_window(ui));
@@ -531,6 +560,7 @@ impl App {
     /// window: on Windows, windows that draw on their own freeze the main one.
     fn torn_off_windows(&mut self, ctx: &egui::Context) {
         let ids = self.windows.torn_off.clone();
+        self.shown_windows.retain(|v| ids.contains(v));
         for (n, id) in ids.into_iter().enumerate() {
             let step = 32.0 * n as f32;
             let builder = ViewportBuilder::default()
@@ -538,10 +568,17 @@ impl App {
                 .with_title(format!("Viewer - study {}", id.0))
                 .with_inner_size([820.0 - step, 700.0 - step])
                 .with_min_inner_size([420.0, 320.0]);
+            let started = Instant::now();
             let request = ctx.show_viewport_immediate(viewport_id(id), builder, |ui, _| {
+                // egui makes the window before it asks what is in it.
+                if !self.shown_windows.contains(&id) {
+                    self.shown_windows.push(id);
+                    self.windows_made
+                        .push(started.elapsed().as_secs_f64() * 1e3);
+                }
                 let mut request = None;
                 egui::Panel::bottom("window-status")
-                    .frame(theme::bar())
+                    .frame(theme::bar(true))
                     .show_separator_line(true)
                     .show(ui, |ui| {
                         ui.horizontal(|ui| self.standing_notes(ui));
@@ -614,15 +651,7 @@ impl App {
         if std::mem::replace(&mut self.picking, true) {
             return;
         }
-        // Made on this thread, as macOS demands, and awaited on another one.
-        let dialog = rfd::AsyncFileDialog::new()
-            .set_title("Import a folder")
-            .pick_folder();
-        let started = self.tasks.detached("folder-dialog", move |bus| {
-            let folder = pollster::block_on(dialog);
-            bus.send(Message::Picked(folder.map(|f| f.path().to_owned())));
-        });
-        if let Err(e) = started {
+        if let Err(e) = (self.folder_dialog)(&self.tasks) {
             self.picking = false;
             self.trouble = Some(e);
         }
@@ -633,7 +662,14 @@ impl App {
             let files = i.raw.dropped_files.iter();
             files.map(|f| f.path().to_owned()).collect()
         });
-        if !dropped.is_empty() && self.library_open() {
+        if dropped.is_empty() {
+            return;
+        }
+        if matches!(self.shelf, Shelf::Failed(_)) {
+            let text = "Nothing was imported, because the library is not open.";
+            self.trouble = Some(text.into());
+        } else {
+            // While the library is being opened, they wait.
             self.import(dropped);
         }
     }
@@ -658,9 +694,8 @@ impl App {
     /// What has to be visible in every window.
     fn standing_notes(&self, ui: &mut Ui) {
         theme::chip(ui, "Not for diagnostic use", theme::WARN);
-        if self.software {
-            theme::chip(ui, "Slow software graphics", theme::WARN)
-                .on_hover_text("No usable graphics device was found, so the processor draws.");
+        if let Some((text, why)) = &self.graphics_note {
+            theme::chip(ui, text, theme::WARN).on_hover_text(why);
         }
     }
 
@@ -694,6 +729,18 @@ impl App {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
+}
+
+/// The answer comes as [`Message::Picked`].
+fn folder_dialog(tasks: &Tasks) -> Result<(), String> {
+    // Made on this thread, as macOS demands, and awaited on another one.
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Import a folder")
+        .pick_folder();
+    tasks.detached("folder-dialog", move |bus| {
+        let folder = pollster::block_on(dialog);
+        bus.send(Message::Picked(folder.map(|f| f.path().to_owned())));
+    })
 }
 
 pub fn viewport_id(view: ViewId) -> ViewportId {

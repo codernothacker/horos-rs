@@ -243,7 +243,7 @@ impl Browser {
         requests: &mut Vec<Request>,
     ) {
         egui::Panel::top("list-tools")
-            .frame(theme::bar())
+            .frame(theme::bar(false))
             .show_separator_line(true)
             .show(ui, |ui| self.tools(ui, importing.is_some(), requests));
         egui::Panel::bottom("list-series")

@@ -6,6 +6,7 @@
 mod adapter;
 mod app;
 mod args;
+mod bench;
 mod browser;
 mod flow;
 mod gpu_info;
@@ -37,7 +38,10 @@ fn main() -> ExitCode {
         }
         Mode::GpuInfo => gpu_info::report(&args),
         Mode::Prototype => prototype::run(&args),
-        Mode::Viewer => app::run(&args),
+        Mode::Viewer => match args.bench {
+            Some(frames) => bench::run(&args, frames),
+            None => app::run(&args),
+        },
     };
     match result {
         Ok(()) => ExitCode::SUCCESS,

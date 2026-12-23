@@ -1,19 +1,28 @@
 //! The program without a GPU: clicks, keys and drags against a library of made-up images.
 
 use crate::app::App;
+use crate::browser::Importing;
+use crate::tasks::{Message, Tasks};
 use crate::viewer::{State, StudyView, Tile, ViewId};
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
-use viewer_library::Library;
+use viewer_library::{Library, StopReason};
 
 #[path = "../examples/make_test_data.rs"]
 #[allow(dead_code)]
 mod make_test_data;
 
 const SLICES: u32 = 20;
+
+thread_local! {
+    /// Results wait in the queue while this is set, and frames are drawn all the same.
+    static HOLD: Cell<bool> = const { Cell::new(false) };
+}
 
 type Program = Harness<'static, Option<App>>;
 
@@ -25,7 +34,9 @@ fn start(library: PathBuf, import: Vec<PathBuf>) -> Program {
                 let app = app.get_or_insert_with(|| {
                     App::new(ui.ctx(), library.clone(), import.clone()).expect("threads start")
                 });
-                app.logic(ui.ctx());
+                if !HOLD.get() {
+                    app.logic(ui.ctx());
+                }
                 app.ui(ui);
             },
             None,
@@ -332,4 +343,174 @@ fn a_library_that_cannot_be_opened_is_explained() {
     p.get_by_label_contains("The library cannot be opened");
     p.get_by_label("Try again");
     p.get_by_label("Not for diagnostic use");
+}
+
+/// Files of the made-up studies that can be imported, with this many CT slices.
+fn good_files(slices: u32) -> u64 {
+    u64::from(slices) + 12 + 24 + 3 + 5
+}
+
+fn images_in_list(p: &mut Program) -> u64 {
+    let total = app(p).browser.total().unwrap();
+    let rows = (0..total).map(|i| u64::from(app(p).browser.row(i).unwrap().image_count));
+    rows.sum()
+}
+
+#[test]
+fn cancelling_an_import_keeps_what_was_copied() {
+    const SLICES: u32 = 1500;
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    make_test_data::make(&data, SLICES).unwrap();
+    let mut p = start(folder.path().join("library"), vec![data.clone()]);
+    let copied = |a: &App| a.importing().is_some_and(|i| Importing::done(i) > 0);
+    until(&mut p, "first files", copied);
+    let button = p.get_by_label("Cancel import");
+    assert!(!button.accesskit_node().is_disabled());
+    button.click();
+    p.step();
+    // Drawn without new results, so that the import cannot have ended yet.
+    HOLD.set(true);
+    p.step();
+    assert!(
+        p.get_by_label("Cancel import")
+            .accesskit_node()
+            .is_disabled()
+    );
+    p.get_by_label_contains("Stopping the import");
+    HOLD.set(false);
+
+    until(&mut p, "end", |a| a.report.is_some());
+    p.get_by_label("Import cancelled");
+    assert!(p.query_by_label("Cancel import").is_none());
+    let summary = app(&mut p).report.take().unwrap().summary;
+    assert_eq!(summary.stopped, Some(StopReason::Cancelled));
+    let kept = summary.imported;
+    assert!(0 < kept && kept < good_files(SLICES), "{kept}");
+    until(&mut p, "list", |a| a.browser.total().is_some_and(|n| n > 0));
+    assert_eq!(images_in_list(&mut p), kept);
+
+    app(&mut p).import(vec![data]);
+    until(&mut p, "the rest", |a| a.report.is_some());
+    let summary = app(&mut p).report.take().unwrap().summary;
+    assert_eq!((summary.stopped, summary.failed), (None, 1));
+    assert_eq!(summary.imported + kept, good_files(SLICES));
+    assert_eq!(summary.duplicates, kept);
+    until(&mut p, "list", |a| a.browser.total() == Some(3));
+    assert_eq!(images_in_list(&mut p), good_files(SLICES));
+}
+
+#[derive(Debug)]
+struct Dropped(PathBuf);
+
+impl egui::DroppedFile for Dropped {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+    fn bytes(&self) -> Result<Vec<u8>, String> {
+        unreachable!("only the path is used")
+    }
+}
+
+/// The user lets go of files over the window.
+fn drop_files(p: &mut Program, paths: &[PathBuf]) {
+    for path in paths {
+        let file: egui::DroppedFileHandle = Arc::new(Dropped(path.clone()));
+        p.input_mut().dropped_files.push(file);
+    }
+    p.step();
+}
+
+#[test]
+fn dropped_files_and_folders_are_imported() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    make_test_data::make(&data, SLICES).unwrap();
+    let mut p = start(folder.path().join("library"), Vec::new());
+    until(&mut p, "library", App::library_open);
+    drop_files(&mut p, &[data.join("mixed/colour.dcm"), data.join("mr")]);
+    until(&mut p, "import", |a| a.report.is_some());
+    let summary = app(&mut p).report.take().unwrap().summary;
+    assert_eq!((summary.imported, summary.failed), (1 + 24, 0));
+    until(&mut p, "list", |a| a.browser.total() == Some(2));
+
+    // Nothing is imported twice, because the drop lasts one frame only.
+    p.run_steps(5);
+    assert!(app(&mut p).importing().is_none() && app(&mut p).report.is_none());
+}
+
+#[test]
+fn files_dropped_too_early_are_not_lost() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    make_test_data::make(&data, SLICES).unwrap();
+    // The answer that the library is open stays in the queue.
+    HOLD.set(true);
+    let mut p = start(folder.path().join("library"), Vec::new());
+    p.step();
+    p.get_by_label_contains("Opening the library");
+    drop_files(&mut p, &[data.join("mr")]);
+    assert!(!app(&mut p).library_open());
+    HOLD.set(false);
+    until(&mut p, "import", |a| a.report.is_some());
+    let summary = app(&mut p).report.take().unwrap().summary;
+    assert_eq!(summary.imported, 24);
+
+    let file = folder.path().join("file");
+    std::fs::write(&file, "in the way").unwrap();
+    let mut p = start(file, Vec::new());
+    until(&mut p, "error", |a| a.library_error().is_some());
+    drop_files(&mut p, &[data.join("mr")]);
+    assert!(app(&mut p).trouble.is_some());
+    p.step();
+    p.get_by_label_contains("Nothing was imported");
+}
+
+thread_local! {
+    static DIALOGS: Cell<u32> = const { Cell::new(0) };
+}
+
+#[test]
+fn the_folder_dialog_can_be_used_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    make_test_data::make(&data, SLICES).unwrap();
+    let mut p = start(folder.path().join("library"), Vec::new());
+    until(&mut p, "library", App::library_open);
+    app(&mut p).folder_dialog = |_: &Tasks| {
+        DIALOGS.set(DIALOGS.get() + 1);
+        Ok(())
+    };
+    let click = |p: &mut Program| {
+        p.get_by_label("Import folder").click();
+        p.run_steps(2);
+        DIALOGS.get()
+    };
+    assert_eq!(click(&mut p), 1);
+    // No second dialog while one is open.
+    assert_eq!(click(&mut p), 1);
+
+    app(&mut p).send(Message::Picked(None));
+    p.step();
+    assert!(app(&mut p).importing().is_none() && app(&mut p).trouble.is_none());
+    assert_eq!(click(&mut p), 2);
+
+    app(&mut p).send(Message::Picked(Some(data.join("mr"))));
+    until(&mut p, "import", |a| a.report.is_some());
+    assert_eq!(app(&mut p).report.take().unwrap().summary.imported, 24);
+    p.step();
+    assert_eq!(click(&mut p), 3);
+
+    // A dialog that cannot be shown is explained, and may work the next time.
+    app(&mut p).send(Message::Picked(None));
+    app(&mut p).folder_dialog = |_: &Tasks| Err("no dialog".into());
+    p.step();
+    p.get_by_label("Import folder").click();
+    p.run_steps(2);
+    assert_eq!(app(&mut p).trouble.as_deref(), Some("no dialog"));
+    app(&mut p).folder_dialog = |_: &Tasks| {
+        DIALOGS.set(DIALOGS.get() + 1);
+        Ok(())
+    };
+    assert_eq!(click(&mut p), 4);
 }

@@ -1,7 +1,7 @@
 //! Which graphics adapter to use. wgpu's own choice may be one that cannot do what the
 //! viewer needs.
 
-use crate::gpu_info::{device_descriptor, is_software};
+use crate::gpu_info::device_descriptor;
 use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
 use std::sync::Arc;
 use viewer_render::Support;
@@ -9,6 +9,20 @@ use viewer_render::wgpu::{self, Backend, Backends, DeviceType, Dx12UseFrameLaten
 
 /// How a swap chain of DX12 paces itself. The environment variable
 /// `WGPU_DX12_USE_FRAME_LATENCY_WAITABLE_OBJECT` changes it for a test.
+///
+/// `Wait` keeps the program from running ahead of the graphics adapter, so that input does
+/// not lag behind more and more. Measured on 2026-12-23 with the software adapter of GitHub's
+/// Windows machine, where one frame of the prototype takes about 0.9 s because it always
+/// shows a slab MIP of 64 steps (GitHub run 51459873156), 60 frames:
+///
+/// | Setting  | median gap | longest gap | all 60 frames |
+/// |----------|-----------:|------------:|--------------:|
+/// | Wait     |     902 ms |     1935 ms |    about 60 s |
+/// | None     |       4 ms |     1470 ms |    about 60 s |
+/// | DontWait |       4 ms |     1529 ms |    about 60 s |
+///
+/// So the short gaps of the other two are no faster drawing: the frames wait in a queue, and
+/// a picture appears long after the input it answers.
 const DX12_LATENCY: Dx12UseFrameLatencyWaitableObject = Dx12UseFrameLatencyWaitableObject::Wait;
 
 /// The only place that says how eframe uses wgpu.
@@ -37,8 +51,9 @@ pub fn wgpu_options(backends: Backends, software_only: bool, vsync: bool) -> Wgp
 }
 
 /// What the choice depends on.
-#[derive(Clone, Copy, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Candidate {
+    pub name: String,
     pub backend: Backend,
     pub kind: DeviceType,
     /// Has the formats that `viewer-render` needs to show images.
@@ -48,8 +63,51 @@ pub struct Candidate {
 }
 
 impl Candidate {
-    fn software(&self) -> bool {
+    fn new(info: &wgpu::AdapterInfo, renders: bool, presents: bool) -> Self {
+        Self {
+            name: info.name.clone(),
+            backend: info.backend,
+            kind: info.device_type,
+            renders,
+            presents,
+        }
+    }
+
+    /// Drawn by the processor. OpenGL does not say so, only the name does.
+    pub fn software(&self) -> bool {
+        const NAMES: [&str; 5] = [
+            "basic render",
+            "gdi generic",
+            "llvmpipe",
+            "softpipe",
+            "swiftshader",
+        ];
+        let name = self.name.to_lowercase();
         self.kind == DeviceType::Cpu
+            || (self.backend == Backend::Gl && NAMES.iter().any(|n| name.contains(n)))
+    }
+
+    /// What the user should know about the adapter in use: a short text and an explanation.
+    pub fn note(&self) -> Option<(String, String)> {
+        let (short, why) = match (self.software(), self.backend) {
+            (true, _) => (
+                "Slow software graphics",
+                "No usable graphics device was found, so the processor draws.",
+            ),
+            (false, Backend::Gl) => (
+                "OpenGL graphics",
+                "No device was found, or chosen, that works with DirectX 12 or Vulkan.",
+            ),
+            _ => return None,
+        };
+        let mut name: String = self.name.chars().take(40).collect();
+        if name.len() < self.name.len() {
+            name.push('…');
+        }
+        Some((
+            format!("{short}: {name}"),
+            format!("{why}\n{} [{}]", self.name, self.backend),
+        ))
     }
 
     /// Smaller is better.
@@ -58,8 +116,9 @@ impl Candidate {
             (Backend::Dx12, false) => 0,
             (Backend::Metal, _) => 1,
             (Backend::Vulkan, false) => 2,
-            (Backend::Dx12, true) => 3,
-            (Backend::Gl, _) => 4,
+            // Even through OpenGL a device is much faster than the processor.
+            (Backend::Gl, false) => 3,
+            (Backend::Dx12, true) => 4,
             _ => 5,
         };
         let kind = match self.kind {
@@ -69,6 +128,11 @@ impl Candidate {
         };
         class * 10 + kind
     }
+}
+
+/// The adapter that is in use.
+pub fn in_use(info: &wgpu::AdapterInfo) -> Candidate {
+    Candidate::new(info, true, true)
 }
 
 /// Index of the best usable adapter.
@@ -89,12 +153,11 @@ pub fn select(
 ) -> Result<wgpu::Adapter, String> {
     let candidates: Vec<Candidate> = adapters
         .iter()
-        .map(|a| Candidate {
-            backend: a.get_info().backend,
-            kind: a.get_info().device_type,
+        .map(|a| {
             // Without reslicing, images can still be read.
-            renders: Support::of(a).display.is_ok(),
-            presents: surface.is_none_or(|s| a.is_surface_supported(s)),
+            let renders = Support::of(a).display.is_ok();
+            let presents = surface.is_none_or(|s| a.is_surface_supported(s));
+            Candidate::new(&a.get_info(), renders, presents)
         })
         .collect();
     if let Some(i) = choose(&candidates, software_only) {
@@ -107,14 +170,13 @@ pub fn select(
          driver may help."
             .to_owned()
     };
-    for (a, c) in adapters.iter().zip(&candidates) {
-        let info = a.get_info();
+    for c in &candidates {
         let reason = match c {
-            _ if software_only && !is_software(a) => "not a software adapter",
+            _ if software_only && !c.software() => "not a software adapter",
             Candidate { renders: false, .. } => "lacks the texture formats of images",
             _ => "cannot draw in this window",
         };
-        message += &format!("\n{} [{}]: {reason}", info.name, info.backend);
+        message += &format!("\n{} [{}]: {reason}", c.name, c.backend);
     }
     if adapters.is_empty() {
         message += "\nNone was found.";
@@ -125,9 +187,11 @@ pub fn select(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use DeviceType::*;
 
-    fn adapter(backend: Backend, kind: DeviceType) -> Candidate {
+    fn adapter(backend: Backend, kind: DeviceType, name: &str) -> Candidate {
         Candidate {
+            name: name.into(),
             backend,
             kind,
             renders: true,
@@ -137,49 +201,82 @@ mod tests {
 
     #[test]
     fn order_of_preference() {
-        use DeviceType::*;
         let mut left = vec![
-            adapter(Backend::Gl, Other),
-            adapter(Backend::Dx12, Cpu),
-            adapter(Backend::Vulkan, Cpu),
-            adapter(Backend::Vulkan, DiscreteGpu),
-            adapter(Backend::Dx12, IntegratedGpu),
-            adapter(Backend::Dx12, DiscreteGpu),
+            adapter(Backend::Gl, Other, "GDI Generic"),
+            adapter(Backend::Vulkan, Cpu, "llvmpipe"),
+            adapter(Backend::Dx12, Cpu, "Microsoft Basic Render Driver"),
+            adapter(Backend::Gl, Other, "A card"),
+            adapter(Backend::Vulkan, DiscreteGpu, "A card"),
+            adapter(Backend::Dx12, IntegratedGpu, "A chip"),
+            adapter(Backend::Dx12, DiscreteGpu, "A card"),
         ];
         let mut order = Vec::new();
         while let Some(i) = choose(&left, false) {
             let c = left.remove(i);
-            order.push((c.backend, c.kind));
+            order.push((c.backend, c.kind, c.software()));
         }
         assert_eq!(
             order,
             [
-                (Backend::Dx12, DiscreteGpu),
-                (Backend::Dx12, IntegratedGpu),
-                (Backend::Vulkan, DiscreteGpu),
-                (Backend::Dx12, Cpu),
-                (Backend::Gl, Other),
-                (Backend::Vulkan, Cpu),
+                (Backend::Dx12, DiscreteGpu, false),
+                (Backend::Dx12, IntegratedGpu, false),
+                (Backend::Vulkan, DiscreteGpu, false),
+                (Backend::Gl, Other, false),
+                (Backend::Dx12, Cpu, true),
+                (Backend::Gl, Other, true),
+                (Backend::Vulkan, Cpu, true),
             ]
         );
     }
 
+    /// As in a virtual machine of Parallels: DirectX 12 only in software.
+    #[test]
+    fn a_device_through_opengl_is_better_than_software() {
+        let warp = adapter(Backend::Dx12, Cpu, "Microsoft Basic Render Driver");
+        let gl = adapter(Backend::Gl, Other, "Parallels using Apple M4 (Compat)");
+        assert_eq!(choose(&[warp.clone(), gl.clone()], false), Some(1));
+        assert_eq!(choose(&[warp.clone(), gl.clone()], true), Some(0));
+        let refused = Candidate {
+            renders: false,
+            ..gl
+        };
+        assert_eq!(choose(&[warp, refused], false), Some(0));
+    }
+
     #[test]
     fn unusable_adapters_are_passed_over() {
-        let hardware = adapter(Backend::Dx12, DeviceType::DiscreteGpu);
-        let warp = adapter(Backend::Dx12, DeviceType::Cpu);
+        let hardware = adapter(Backend::Dx12, DiscreteGpu, "A card");
+        let warp = adapter(Backend::Dx12, Cpu, "Microsoft Basic Render Driver");
         let no_format = Candidate {
             renders: false,
-            ..hardware
+            ..hardware.clone()
         };
         let no_window = Candidate {
             presents: false,
-            ..hardware
+            ..hardware.clone()
         };
-        assert_eq!(choose(&[no_format, no_window, warp], false), Some(2));
-        assert_eq!(choose(&[hardware, warp], true), Some(1));
+        let all = [no_format.clone(), no_window.clone(), warp.clone()];
+        assert_eq!(choose(&all, false), Some(2));
+        assert_eq!(choose(&[hardware.clone(), warp], true), Some(1));
         assert_eq!(choose(&[no_format, no_window], false), None);
         assert_eq!(choose(&[hardware], true), None);
         assert_eq!(choose(&[], false), None);
+    }
+
+    #[test]
+    fn only_software_and_opengl_are_worth_a_note() {
+        let note = |b, k, n| adapter(b, k, n).note().map(|n| n.0);
+        assert_eq!(note(Backend::Dx12, DiscreteGpu, "A card"), None);
+        assert_eq!(note(Backend::Metal, IntegratedGpu, "Apple M4"), None);
+        assert_eq!(
+            note(Backend::Dx12, Cpu, "Microsoft Basic Render Driver").as_deref(),
+            Some("Slow software graphics: Microsoft Basic Render Driver")
+        );
+        assert_eq!(
+            note(Backend::Gl, Other, "A card").as_deref(),
+            Some("OpenGL graphics: A card")
+        );
+        let long = note(Backend::Gl, Other, &"é".repeat(60)).unwrap();
+        assert!(long.ends_with("é…") && long.chars().count() < 60, "{long}");
     }
 }
