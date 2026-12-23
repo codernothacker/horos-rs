@@ -25,7 +25,10 @@ fn files(folder: &Path, out: &mut Vec<PathBuf>) {
 fn same(a: &Pixels, b: &Pixels) -> bool {
     match (a, b) {
         (Pixels::Gray(a), Pixels::Gray(b)) => {
-            a.len() == b.len() && a.iter().zip(b.iter()).all(|(a, b)| a.to_bits() == b.to_bits())
+            a.len() == b.len()
+                && a.iter()
+                    .zip(b.iter())
+                    .all(|(a, b)| a.to_bits() == b.to_bits())
         }
         (Pixels::Rgba8(a), Pixels::Rgba8(b)) => a == b,
         _ => false,

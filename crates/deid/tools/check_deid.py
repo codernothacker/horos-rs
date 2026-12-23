@@ -22,6 +22,7 @@ warnings.simplefilter("ignore")
 TEXT = {"AE", "LO", "LT", "PN", "SH", "ST", "UC", "UR", "UT"}
 CODES = {0x00080100, 0x00080102, 0x00080103, 0x00080104, 0x00080119}
 DUMMIES = {"", "REMOVED", "about:blank", "99DEID"}
+UNITS = {("RescaleType", "HU"), ("RescaleType", "US"), ("ModalityLUTType", "US"), ("ImagedNucleus", "1H")}
 PIXELS = {0x7FE00008, 0x7FE00009, 0x7FE00010}
 
 
@@ -72,7 +73,7 @@ def check(source, copy, actions):
         found = values(element)
         if element.VR in TEXT:
             for v in found:
-                safe = v in DUMMIES or v.startswith("DEID-") or re.fullmatch(r"\d{1,3}", v)
+                safe = v in DUMMIES or v.startswith("DEID-") or re.fullmatch(r"\d{1,3}", v) or (element.keyword, v) in UNITS
                 if not safe:
                     problems.append(f"{element.tag} {element.keyword} text of length {len(v)}: {v!r}")
         if element.VR in {"DA", "DT", "TM"}:

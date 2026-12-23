@@ -405,7 +405,7 @@ impl<'s> Cleaner<'s> {
                 };
                 Ok(Some(e))
             }
-            Action::Dummy if e.is_empty() => Ok(Some(e).filter(|_| fits)),
+            Action::Dummy if e.is_empty() => Ok(fits.then_some(e)),
             Action::Dummy | Action::Required => self.dummy(e).map(Some),
             _ if !fits => Ok(None),
             Action::Uid => self.map_uids(e).map(Some),
@@ -483,7 +483,7 @@ impl<'s> Cleaner<'s> {
         let bytes = e.bytes();
         let good = |ok| if ok { Check::Good } else { Check::Bad };
         if !is_text(vr) {
-            let whole = unit(e.vr) > 0 && bytes.len() % unit(e.vr) == 0;
+            let whole = unit(e.vr) > 0 && bytes.len().is_multiple_of(unit(e.vr));
             let samples = matches!(e.vr, VR::OB | VR::OW) && holds_samples(e.tag);
             // In implicit VR a name can stand where numbers belong.
             return good((whole || samples) && !self.contains_identity(bytes, 5));

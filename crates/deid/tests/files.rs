@@ -287,7 +287,10 @@ fn reports_and_documents_are_refused() {
     let sr = "1.2.840.10008.5.1.4.1.1.88.33";
     let pdf = "1.2.840.10008.5.1.4.1.1.104.1";
     assert!(matches!(refused(of_class(sr)), Error::StructuredReport));
-    assert!(matches!(refused(of_class(pdf)), Error::EncapsulatedDocument));
+    assert!(matches!(
+        refused(of_class(pdf)),
+        Error::EncapsulatedDocument
+    ));
     assert!(matches!(
         refused(of_class("1.2.840.10008.1.3.10")),
         Error::Dicomdir
