@@ -70,12 +70,10 @@ fn files_in(folder: &Path) -> Vec<PathBuf> {
 fn assert_consistent(library: &Library) {
     let mut expected = Vec::new();
     for study in library.studies(&StudyQuery::default()).unwrap().rows {
-        for series in library.series(study.id).unwrap() {
-            for frame in library.frames(series.id).unwrap() {
-                viewer_dicom_core::DicomFile::open(&frame.path).unwrap();
-                if frame.path.starts_with(library.root()) && frame.frame == 0 {
-                    expected.push(frame.path);
-                }
+        for file in library.study_files(study.id).unwrap() {
+            viewer_dicom_core::DicomFile::open(&file.path).unwrap();
+            if file.path.starts_with(library.root()) {
+                expected.push(file.path);
             }
         }
     }

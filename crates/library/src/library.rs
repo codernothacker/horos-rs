@@ -442,6 +442,7 @@ impl Library {
                     uids.push(uid.clone());
                 }
             }
+            uids.sort();
             let frames = store::entries(&images, &keys);
             let mut label = Vec::new();
             if uids.len() > 1 || uids.iter().any(|u| spread[u.as_str()].len() > 1) {
