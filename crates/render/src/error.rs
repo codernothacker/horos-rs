@@ -1,0 +1,29 @@
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum RenderError {
+    #[error("empty image or volume ({0:?})")]
+    Empty([u32; 3]),
+    #[error("pixel buffer has {actual} elements, expected {expected}")]
+    BufferSize { expected: u64, actual: u64 },
+    #[error("{what} {dims:?} exceeds this adapter's limit ({limit})")]
+    TooLarge {
+        what: &'static str,
+        dims: [u32; 3],
+        limit: String,
+    },
+    #[error("element {index} is not finite; the caller must decide how to display it")]
+    NonFinite { index: usize },
+    #[error("value {value} at element {index} does not fit R16Float")]
+    OutOfHalfRange { index: usize, value: f32 },
+    #[error("volume axes are degenerate, so patient space cannot be mapped to voxels")]
+    DegenerateGeometry,
+    #[error("invalid slab: {0}")]
+    InvalidSlab(&'static str),
+    #[error("view transform is not usable (zoom, aspect and centre must be finite, scale > 0)")]
+    InvalidView,
+    #[error("window centre and width must be finite")]
+    InvalidWindow,
+    #[error("the GPU ran out of memory allocating {0}")]
+    OutOfMemory(&'static str),
+    #[error("GPU error: {0}")]
+    Gpu(String),
+}
