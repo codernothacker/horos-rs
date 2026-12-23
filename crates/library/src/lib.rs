@@ -28,10 +28,21 @@
 mod clean;
 mod error;
 mod filter;
+mod fs;
 pub mod grouping;
 mod import;
+mod inner;
 mod library;
 mod model;
+mod parse;
+mod pipeline;
+mod schema;
+mod search;
+mod store;
+#[cfg(test)]
+mod tests;
+mod text;
+mod thumbs;
 
 pub use clean::{AutocleanPolicy, CleanCandidate, CleanReason, CleanReport};
 pub use error::{Error, Result};

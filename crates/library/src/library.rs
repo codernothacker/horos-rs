@@ -1,8 +1,14 @@
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use viewer_types::FrameRef;
 
+use crate::fs::{FileSystem, RealFs};
+use crate::inner::{Inner, now};
+use crate::store::ImageRow;
+use crate::text::fold;
 use crate::*;
 
 /// An open study library: a folder with a database and image files.
@@ -11,35 +17,34 @@ pub struct Library {
     inner: Arc<Inner>,
 }
 
-struct Inner {}
-
 impl Library {
+    /// Longest side of a thumbnail in pixels.
+    pub const THUMBNAIL_SIZE: u32 = 160;
+
     /// Open the library in this folder, or create it.
     ///
     /// The folder has to be on a local disk. Work that a crash has cut short
     /// is cleaned up here. Fails with [`Error::InUse`] while another process
     /// has the library open.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
-        let _ = root;
-        todo!()
+        Self::open_with(root.as_ref(), Box::new(RealFs))
     }
 
     pub fn root(&self) -> &Path {
-        todo!()
+        &self.inner.root
     }
 
     /// Files put here are imported by [`Self::watch_incoming`]. The network
     /// receiver should store here too, so that nothing is lost in a crash.
     pub fn incoming_dir(&self) -> PathBuf {
-        todo!()
+        self.inner.root.join("incoming")
     }
 
     // Import
 
     /// Import files and folders with everything inside them.
     pub fn import(&self, sources: Vec<PathBuf>, options: ImportOptions) -> Result<ImportJob> {
-        let _ = (sources, options);
-        todo!()
+        pipeline::import(Arc::clone(&self.inner), sources, &options)
     }
 
     /// Import what appears in [`Self::incoming_dir`] until cancelled. Each
@@ -47,146 +52,252 @@ impl Library {
     /// be read go to the quarantine folder. The watch ends when the disk is
     /// full, leaving all files where they are.
     pub fn watch_incoming(&self, options: WatchOptions) -> Result<ImportJob> {
-        let _ = options;
-        todo!()
+        pipeline::watch(Arc::clone(&self.inner), options)
     }
 
     /// Import one complete file received from the network. The library takes
     /// it over: it is deleted once its copy is safely recorded, or moved to
     /// the quarantine folder. On an error it is still where it was.
     pub fn import_received(&self, path: &Path) -> Result<Received> {
-        let _ = path;
-        todo!()
+        pipeline::receive(&self.inner, path)
     }
 
     pub fn quarantined(&self) -> Result<Vec<QuarantineEntry>> {
-        todo!()
+        let db = self.inner.read();
+        let mut query = db.prepare_cached(
+            "SELECT id, original_name, reason, date FROM quarantine ORDER BY id",
+        )?;
+        let rows = query.query_map([], |r| {
+            let id = r.get(0)?;
+            Ok(QuarantineEntry {
+                id,
+                path: self.inner.quarantine_path(id),
+                original_name: r.get(1)?,
+                reason: r.get(2)?,
+                date: r.get(3)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn delete_quarantined(&self, id: QuarantineId) -> Result<()> {
-        let _ = id;
-        todo!()
+        match self.inner.remove_file(&self.inner.quarantine_path(id)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                return Err(Error::io("delete a quarantined file")(e));
+            }
+            _ => {}
+        }
+        self.change(
+            "quarantined file",
+            "DELETE FROM quarantine WHERE id = ?1",
+            params![id],
+        )
     }
 
     // Queries
 
     pub fn studies(&self, query: &StudyQuery) -> Result<StudyPage> {
-        let _ = query;
-        todo!()
+        search::studies(&self.inner.read(), query, now())
     }
 
     /// `None` when it does not exist.
     pub fn study(&self, study: StudyId) -> Result<Option<StudyRow>> {
-        let _ = study;
-        todo!()
+        search::study(&self.inner.read(), study)
     }
 
     /// Modalities in the library, sorted, for a filter menu.
     pub fn modalities(&self) -> Result<Vec<String>> {
-        todo!()
+        let db = self.inner.read();
+        let mut query = db.prepare_cached(
+            "SELECT DISTINCT modality FROM series WHERE modality <> '' ORDER BY 1",
+        )?;
+        let rows = query.query_map([], |r| r.get(0))?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     /// Display series by series number.
     pub fn series(&self, study: StudyId) -> Result<Vec<SeriesRow>> {
-        let _ = study;
-        todo!()
+        Ok(self.series_with_frames(study)?.into_iter().map(|s| s.0).collect())
     }
 
     /// Frames in display order: by position along the slice normal when every
     /// frame has a different one, else by instance number. Reports and other
     /// objects without pixels are left out.
     pub fn frames(&self, series: SeriesId) -> Result<Vec<FrameRef>> {
-        let _ = series;
-        todo!()
+        let entries = self.frame_entries(series)?;
+        Ok(entries.into_iter().map(|e| e.source).collect())
     }
 
     /// As [`Self::frames`], with what is needed to flag key images.
     pub fn frame_entries(&self, series: SeriesId) -> Result<Vec<FrameEntry>> {
-        let _ = series;
-        todo!()
+        let db = self.inner.read();
+        let study: Option<StudyId> = db
+            .prepare_cached("SELECT study FROM series WHERE id = ?1")?
+            .query_row([series], |r| r.get(0))
+            .optional()?;
+        let keys = store::keys_of(&db, study.ok_or(Error::NotFound("series"))?)?;
+        let images = self.images(&db, "series", series.0)?;
+        Ok(store::entries(&images.iter().collect::<Vec<_>>(), &keys))
     }
 
     /// Key images of a study, by series and display order.
     pub fn key_images(&self, study: StudyId) -> Result<Vec<FrameEntry>> {
-        let _ = study;
-        todo!()
+        let series = self.series_with_frames(study)?;
+        let frames = series.into_iter().flat_map(|s| s.1);
+        Ok(frames.filter(|f| f.key_image).collect())
     }
 
     // Changes
 
     /// Remember that the study was opened now.
     pub fn mark_opened(&self, study: StudyId) -> Result<()> {
-        let _ = study;
-        todo!()
+        self.change(
+            "study",
+            "UPDATE study SET date_opened = ?2 WHERE id = ?1",
+            params![study, now()],
+        )
     }
 
     pub fn set_status(&self, study: StudyId, status: StudyStatus) -> Result<()> {
-        let _ = (study, status);
-        todo!()
+        self.change(
+            "study",
+            "UPDATE study SET status = ?2 WHERE id = ?1",
+            params![study, status as i64],
+        )
     }
 
     pub fn set_study_comment(&self, study: StudyId, comment: &str) -> Result<()> {
-        let _ = (study, comment);
-        todo!()
+        self.change(
+            "study",
+            "UPDATE study SET comment = ?2, comment_fold = ?3 WHERE id = ?1",
+            params![study, comment, fold(comment)],
+        )
     }
 
     pub fn set_series_comment(&self, series: SeriesId, comment: &str) -> Result<()> {
-        let _ = (series, comment);
-        todo!()
+        self.change(
+            "series",
+            "UPDATE series SET comment = ?2 WHERE id = ?1",
+            params![series, comment],
+        )
     }
 
     /// Locked studies cannot be deleted.
     pub fn set_locked(&self, study: StudyId, locked: bool) -> Result<()> {
-        let _ = (study, locked);
-        todo!()
+        self.change(
+            "study",
+            "UPDATE study SET locked = ?2 WHERE id = ?1",
+            params![study, locked],
+        )
     }
 
     pub fn set_key_image(&self, image: ImageId, frame: u32, key: bool) -> Result<()> {
-        let _ = (image, frame, key);
-        todo!()
+        self.inner.write(|tx| {
+            let known: bool = tx.query_row(
+                "SELECT EXISTS (SELECT 1 FROM image WHERE id = ?1 AND frames > ?2)",
+                params![image, frame],
+                |r| r.get(0),
+            )?;
+            if !known {
+                return Err(Error::NotFound("frame"));
+            }
+            let sql = if key {
+                "INSERT OR IGNORE INTO key_image (image, frame) VALUES (?1, ?2)"
+            } else {
+                "DELETE FROM key_image WHERE image = ?1 AND frame = ?2"
+            };
+            tx.execute(sql, params![image, frame])?;
+            Ok(())
+        })
     }
 
     // Albums
 
     /// Albums in the order they were made, with the number of studies.
     pub fn albums(&self) -> Result<Vec<Album>> {
-        todo!()
+        let db = self.inner.read();
+        let mut query = db.prepare_cached("SELECT id, name, filter FROM album ORDER BY id")?;
+        let rows = query.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?;
+        let rows = rows.collect::<rusqlite::Result<Vec<_>>>()?;
+        rows.into_iter()
+            .map(|(id, name, filter)| {
+                let kind = search::album_kind(filter);
+                let study_count = search::count_album(&db, id, &kind, now())?;
+                Ok(Album {
+                    id,
+                    name,
+                    kind,
+                    study_count,
+                })
+            })
+            .collect()
     }
 
     pub fn create_album(&self, name: &str) -> Result<AlbumId> {
-        let _ = name;
-        todo!()
+        self.insert_album(name, None)
     }
 
     pub fn create_smart_album(&self, name: &str, filter: &StudyFilter) -> Result<AlbumId> {
-        let _ = (name, filter);
-        todo!()
+        self.insert_album(name, Some(filter))
     }
 
     pub fn rename_album(&self, album: AlbumId, name: &str) -> Result<()> {
-        let _ = (album, name);
-        todo!()
+        self.change(
+            "album",
+            "UPDATE album SET name = ?2 WHERE id = ?1",
+            params![album, name],
+        )
     }
 
     pub fn set_album_filter(&self, album: AlbumId, filter: &StudyFilter) -> Result<()> {
-        let _ = (album, filter);
-        todo!()
+        let json = serde_json::to_string(filter).map_err(|_| Error::Filter)?;
+        self.inner.write(|tx| {
+            expect_album(tx, album, true)?;
+            tx.execute(
+                "UPDATE album SET filter = ?2 WHERE id = ?1",
+                params![album, json],
+            )?;
+            Ok(())
+        })
     }
 
     /// Deletes the album, not its studies.
     pub fn delete_album(&self, album: AlbumId) -> Result<()> {
-        let _ = album;
-        todo!()
+        self.change("album", "DELETE FROM album WHERE id = ?1", params![album])
     }
 
     pub fn add_to_album(&self, album: AlbumId, studies: &[StudyId]) -> Result<()> {
-        let _ = (album, studies);
-        todo!()
+        self.inner.write(|tx| {
+            expect_album(tx, album, false)?;
+            for study in studies {
+                let known: bool = tx.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM study WHERE id = ?1)",
+                    [study],
+                    |r| r.get(0),
+                )?;
+                if !known {
+                    return Err(Error::NotFound("study"));
+                }
+                tx.execute(
+                    "INSERT OR IGNORE INTO album_study (album, study) VALUES (?1, ?2)",
+                    params![album, study],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     pub fn remove_from_album(&self, album: AlbumId, studies: &[StudyId]) -> Result<()> {
-        let _ = (album, studies);
-        todo!()
+        self.inner.write(|tx| {
+            expect_album(tx, album, false)?;
+            for study in studies {
+                tx.execute(
+                    "DELETE FROM album_study WHERE album = ?1 AND study = ?2",
+                    params![album, study],
+                )?;
+            }
+            Ok(())
+        })
     }
 
     // Deletion
@@ -194,28 +305,24 @@ impl Library {
     /// Delete studies and the copies the library made. Files indexed in place
     /// stay on disk. If any study is locked, nothing is deleted.
     pub fn delete_studies(&self, studies: &[StudyId]) -> Result<DeleteReport> {
-        let _ = studies;
-        todo!()
+        clean::delete_studies(&self.inner, studies)
     }
 
     /// As [`Self::delete_studies`]. A study without series left is deleted.
     pub fn delete_series(&self, series: &[SeriesId]) -> Result<DeleteReport> {
-        let _ = series;
-        todo!()
+        clean::delete_series(&self.inner, series)
     }
 
     /// Studies that the policy allows to delete, longest unused first.
     /// Deletes nothing.
     pub fn propose_autoclean(&self, policy: &AutocleanPolicy) -> Result<Vec<CleanCandidate>> {
-        let _ = policy;
-        todo!()
+        clean::propose(&self.inner, policy)
     }
 
     /// Delete the given studies, except those that are now locked or in a
     /// manual album.
     pub fn apply_autoclean(&self, studies: &[StudyId]) -> Result<CleanReport> {
-        let _ = studies;
-        todo!()
+        clean::apply(&self.inner, studies)
     }
 
     // Thumbnails
@@ -224,9 +331,112 @@ impl Library {
     /// [`Self::THUMBNAIL_SIZE`] pixels wide and high. Kept on disk; the first
     /// call decodes the frame, so call it from a background thread.
     pub fn thumbnail(&self, image: ImageId, frame: u32) -> Result<Thumbnail> {
-        let _ = (image, frame);
-        todo!()
+        thumbs::thumbnail(&self.inner, image, frame, Self::THUMBNAIL_SIZE)
     }
 
-    pub const THUMBNAIL_SIZE: u32 = 160;
+    fn images(&self, db: &Connection, column: &'static str, value: i64) -> Result<Vec<ImageRow>> {
+        store::images_where(db, column, value, &|id| self.inner.file_path(id))
+    }
+
+    fn change(&self, what: &'static str, sql: &str, args: &[&dyn ToSql]) -> Result<()> {
+        self.inner.write(|tx| match tx.execute(sql, args)? {
+            0 => Err(Error::NotFound(what)),
+            _ => Ok(()),
+        })
+    }
+
+    fn insert_album(&self, name: &str, filter: Option<&StudyFilter>) -> Result<AlbumId> {
+        let json = filter.map(serde_json::to_string).transpose();
+        let json = json.map_err(|_| Error::Filter)?;
+        self.inner.write(|tx| {
+            tx.execute(
+                "INSERT INTO album (name, filter) VALUES (?1, ?2)",
+                params![name, json],
+            )?;
+            Ok(AlbumId(tx.last_insert_rowid()))
+        })
+    }
+
+    fn series_with_frames(&self, study: StudyId) -> Result<Vec<(SeriesRow, Vec<FrameEntry>)>> {
+        let db = self.inner.read();
+        // One state for all queries, whatever is imported meanwhile.
+        let db = db.unchecked_transaction()?;
+        let keys = store::keys_of(&db, study)?;
+        let images = self.images(&db, "study", study.0)?;
+        let mut of_series: HashMap<SeriesId, Vec<&ImageRow>> = HashMap::new();
+        // Display series that each real series is spread over.
+        let mut spread: HashMap<&str, HashSet<SeriesId>> = HashMap::new();
+        for image in &images {
+            of_series.entry(image.series).or_default().push(image);
+            if let Some(uid) = &image.series_uid {
+                spread.entry(uid).or_default().insert(image.series);
+            }
+        }
+        let mut query = db.prepare_cached(
+            "SELECT id, label, part, modality, number, description, protocol, date, time, comment,
+                (SELECT count(*) FROM series o WHERE o.study = s.study AND o.key = s.key)
+             FROM series s WHERE study = ?1 ORDER BY number IS NULL, number, id",
+        )?;
+        let mut rows = query.query([study])?;
+        let mut out = Vec::new();
+        while let Some(r) = rows.next()? {
+            let id = r.get(0)?;
+            let images = of_series.remove(&id).unwrap_or_default();
+            let mut uids: Vec<String> = Vec::new();
+            for uid in images.iter().filter_map(|i| i.series_uid.as_ref()) {
+                if !uids.contains(uid) {
+                    uids.push(uid.clone());
+                }
+            }
+            let frames = store::entries(&images, &keys);
+            let mut label = Vec::new();
+            if uids.len() > 1 || uids.iter().any(|u| spread[u.as_str()].len() > 1) {
+                label.push(r.get::<_, String>(1)?);
+            }
+            if r.get::<_, i64>(10)? > 1 {
+                label.push(format!("Part {}", r.get::<_, i64>(2)? + 1));
+            }
+            label.retain(|l| !l.is_empty());
+            let row = SeriesRow {
+                id,
+                study,
+                series_instance_uids: uids,
+                split_label: label.join(", "),
+                modality: r.get(3)?,
+                series_number: r.get(4)?,
+                description: r.get(5)?,
+                protocol: r.get(6)?,
+                date: r.get(7)?,
+                time: r.get(8)?,
+                comment: r.get(9)?,
+                image_count: images.len() as u32,
+                frame_count: frames.len() as u32,
+                key_image_count: frames.iter().filter(|f| f.key_image).count() as u32,
+                representative: frames.get(frames.len() / 2).cloned(),
+            };
+            out.push((row, frames));
+        }
+        Ok(out)
+    }
+
+    /// With replaceable file operations, for tests.
+    pub(crate) fn open_with(root: &Path, fs: Box<dyn FileSystem>) -> Result<Self> {
+        let inner = Arc::new(Inner::open(root, fs)?);
+        Ok(Self { inner })
+    }
+}
+
+fn expect_album(db: &Connection, album: AlbumId, smart: bool) -> Result<()> {
+    let found: Option<bool> = db
+        .query_row(
+            "SELECT filter IS NOT NULL FROM album WHERE id = ?1",
+            [album],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match found {
+        None => Err(Error::NotFound("album")),
+        Some(found) if found != smart => Err(Error::WrongAlbumKind),
+        Some(_) => Ok(()),
+    }
 }
