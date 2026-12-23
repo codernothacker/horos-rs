@@ -699,3 +699,60 @@ async fn read_pdu(io: &mut Box<dyn Io>, inbox: &mut BytesMut, max_pdu: u32) -> R
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every length within a PDU, and every other byte, at its extremes.
+    #[tokio::test]
+    async fn damaged_pdus_do_not_panic() {
+        let rq = Pdu::AssociationRQ(AssociationRQ {
+            protocol_version: 1,
+            calling_ae_title: "A".into(),
+            called_ae_title: "B".into(),
+            application_context_name: uid::APPLICATION_CONTEXT.into(),
+            presentation_contexts: vec![PresentationContextProposed {
+                id: 1,
+                abstract_syntax: "1.2".into(),
+                transfer_syntaxes: vec!["1.3".into()],
+            }],
+            user_variables: vec![
+                UserVariableItem::MaxLength(4096),
+                UserVariableItem::ScuScpRoleSelectionSubItem(
+                    "1.2".into(),
+                    RequestorRoles {
+                        scu: true,
+                        scp: true,
+                    },
+                ),
+                UserVariableItem::SopClassExtendedNegotiationSubItem("1.2".into(), vec![1]),
+            ],
+        });
+        let data = Pdu::PData {
+            data: vec![PDataValue {
+                presentation_context_id: 1,
+                value_type: PDataValueType::Data,
+                is_last: true,
+                data: vec![0; 10],
+            }],
+        };
+        for pdu in [rq, data] {
+            let mut bytes = Vec::new();
+            pdu::write_pdu(&mut bytes, &pdu).unwrap();
+            for i in 0..bytes.len() {
+                for value in [0, 1, 0x7F, 0xFF] {
+                    let mut changed = bytes.clone();
+                    changed[i] = value;
+                    let (mut peer, ours) = tokio::io::duplex(4096);
+                    peer.write_all(&changed).await.unwrap();
+                    drop(peer);
+                    let mut inbox = BytesMut::new();
+                    let mut io: Box<dyn Io> = Box::new(ours);
+                    let _ = read_pdu(&mut io, &mut inbox, MAX_PDU).await;
+                    assert!(inbox.capacity() <= 2 * MAX_PDU as usize);
+                }
+            }
+        }
+    }
+}
