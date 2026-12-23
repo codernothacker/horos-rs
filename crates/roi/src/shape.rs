@@ -1,0 +1,313 @@
+use crate::{Mask, fill::ON_ELLIPSE};
+
+/// Position on an image: `(column, row)`, integers at pixel centres.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Point {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Point {
+    pub const fn new(x: f64, y: f64) -> Self {
+        Point { x, y }
+    }
+
+    pub fn is_finite(&self) -> bool {
+        self.x.is_finite() && self.y.is_finite()
+    }
+
+    fn offset(self, dx: f64, dy: f64) -> Self {
+        Point::new(self.x + dx, self.y + dy)
+    }
+}
+
+/// Geometry of an ROI. Edits return a new shape and never change the variant.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Shape {
+    Length {
+        a: Point,
+        b: Point,
+    },
+    Angle {
+        a: Point,
+        vertex: Point,
+        b: Point,
+    },
+    /// Angle between two separate lines (Horos "dynamic angle").
+    Cobb {
+        first: [Point; 2],
+        second: [Point; 2],
+    },
+    /// Any two opposite corners.
+    Rect {
+        a: Point,
+        b: Point,
+    },
+    Oval {
+        center: Point,
+        rx: f64,
+        ry: f64,
+    },
+    ClosedPolygon(Vec<Point>),
+    OpenPolygon(Vec<Point>),
+    /// Freehand outline, closed.
+    Pencil(Vec<Point>),
+    Point(Point),
+    Text {
+        at: Point,
+        text: String,
+    },
+    Arrow {
+        head: Point,
+        tail: Point,
+    },
+    Brush(Mask),
+}
+
+/// A shape with the properties the user can set.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Roi {
+    pub shape: Shape,
+    pub name: String,
+    pub comments: String,
+    /// RGB, 0..=1.
+    pub color: [f32; 3],
+    pub opacity: f32,
+    pub thickness: f32,
+    pub locked: bool,
+    pub selectable: bool,
+}
+
+impl Roi {
+    pub fn new(shape: Shape) -> Self {
+        Roi {
+            shape,
+            name: String::new(),
+            comments: String::new(),
+            color: [0.0, 1.0, 0.0],
+            opacity: 1.0,
+            thickness: 2.0,
+            locked: false,
+            selectable: true,
+        }
+    }
+}
+
+impl Shape {
+    /// Draggable points. The index is what [`Hit::Handle`] and
+    /// [`Shape::with_handle_moved`] use, and stays the same during a drag, except
+    /// that an oval dragged through its centre is the same oval mirrored.
+    pub fn handles(&self) -> Vec<Point> {
+        match self {
+            Shape::Length { a, b } => vec![*a, *b],
+            Shape::Arrow { head, tail } => vec![*head, *tail],
+            Shape::Angle { a, vertex, b } => vec![*a, *vertex, *b],
+            Shape::Cobb { first, second } => [*first, *second].concat(),
+            Shape::Rect { a, b } => corners(*a, *b).to_vec(),
+            Shape::Oval { center, rx, ry } => {
+                corners(center.offset(-rx, -ry), center.offset(*rx, *ry)).to_vec()
+            }
+            Shape::ClosedPolygon(p) | Shape::OpenPolygon(p) | Shape::Pencil(p) => p.clone(),
+            Shape::Point(p) => vec![*p],
+            Shape::Text { at, .. } => vec![*at],
+            Shape::Brush(_) => Vec::new(),
+        }
+    }
+
+    /// Moves one handle. A rectangle keeps the opposite corner, an oval its centre.
+    /// `None` if there is no such handle or `to` is not finite.
+    pub fn with_handle_moved(&self, index: usize, to: Point) -> Option<Shape> {
+        if !to.is_finite() {
+            return None;
+        }
+        let mut shape = self.clone();
+        match &mut shape {
+            Shape::Rect { a, b } => match index {
+                0 => *a = to,
+                1 => (a.x, b.y) = (to.x, to.y),
+                2 => *b = to,
+                3 => (b.x, a.y) = (to.x, to.y),
+                _ => return None,
+            },
+            Shape::Oval { center, rx, ry } if index < 4 => {
+                (*rx, *ry) = ((to.x - center.x).abs(), (to.y - center.y).abs());
+            }
+            Shape::Oval { .. } => return None,
+            other => **other.points_mut().get_mut(index)? = to,
+        }
+        Some(shape)
+    }
+
+    /// Moves the whole shape. A brush mask moves by whole pixels (rounded).
+    pub fn translated(&self, dx: f64, dy: f64) -> Shape {
+        let mut shape = self.clone();
+        match &mut shape {
+            Shape::Oval { center, .. } => *center = center.offset(dx, dy),
+            Shape::Brush(m) => m.translate(dx.round() as i32, dy.round() as i32),
+            other => other
+                .points_mut()
+                .into_iter()
+                .for_each(|p| *p = p.offset(dx, dy)),
+        }
+        shape
+    }
+
+    /// Adds a vertex after vertex `edge` (see [`Hit::Edge`]) of a polygon or pencil.
+    pub fn with_point_inserted(&self, edge: usize, p: Point) -> Option<Shape> {
+        let mut shape = self.clone();
+        let points = shape
+            .polygon_mut()
+            .filter(|v| edge < v.len() && p.is_finite())?;
+        points.insert(edge + 1, p);
+        Some(shape)
+    }
+
+    /// Removes a vertex of a polygon or pencil. `None` if it is the only one.
+    pub fn with_point_removed(&self, index: usize) -> Option<Shape> {
+        let mut shape = self.clone();
+        let points = shape
+            .polygon_mut()
+            .filter(|v| index < v.len() && v.len() > 1)?;
+        points.remove(index);
+        Some(shape)
+    }
+
+    /// Straight segments that make up the outline. An oval is approximated by 128.
+    /// Empty for point, text and brush.
+    pub fn segments(&self) -> Vec<[Point; 2]> {
+        match self {
+            Shape::Length { a, b } => vec![[*a, *b]],
+            Shape::Arrow { head, tail } => vec![[*head, *tail]],
+            Shape::Angle { a, vertex, b } => vec![[*a, *vertex], [*vertex, *b]],
+            Shape::Cobb { first, second } => vec![*first, *second],
+            Shape::Rect { a, b } => chain(&corners(*a, *b), true),
+            Shape::Oval { center, rx, ry } => {
+                let ring: Vec<Point> = (0..128)
+                    .map(|i| {
+                        let (s, c) = (f64::from(i) * std::f64::consts::TAU / 128.0).sin_cos();
+                        center.offset(rx * c, ry * s)
+                    })
+                    .collect();
+                chain(&ring, true)
+            }
+            Shape::OpenPolygon(p) => chain(p, false),
+            Shape::ClosedPolygon(p) | Shape::Pencil(p) => chain(p, true),
+            Shape::Point(_) | Shape::Text { .. } | Shape::Brush(_) => Vec::new(),
+        }
+    }
+
+    /// Whether a position is inside, by the crate's pixel-inclusion rule applied to a
+    /// position instead of a pixel centre. Always `false` for an open polygon and
+    /// for shapes without area.
+    pub fn contains(&self, p: Point) -> bool {
+        match self {
+            Shape::Rect { a, b } => {
+                (a.x.min(b.x)..a.x.max(b.x)).contains(&p.x)
+                    && (a.y.min(b.y)..a.y.max(b.y)).contains(&p.y)
+            }
+            Shape::Oval { center, rx, ry } => {
+                let (u, v) = ((p.x - center.x) / rx, (p.y - center.y) / ry);
+                u * u + v * v <= ON_ELLIPSE
+            }
+            Shape::ClosedPolygon(_) | Shape::Pencil(_) => {
+                self.segments().iter().fold(false, |inside, &[a, b]| {
+                    let (t, u) = if a.y <= b.y { (a, b) } else { (b, a) };
+                    let crosses = t.y <= p.y
+                        && p.y < u.y
+                        && t.x + (p.y - t.y) * ((u.x - t.x) / (u.y - t.y)) <= p.x;
+                    inside ^ crosses
+                })
+            }
+            Shape::Brush(m) => {
+                p.is_finite() && m.contains((p.x + 0.5).floor() as i64, (p.y + 0.5).floor() as i64)
+            }
+            _ => false,
+        }
+    }
+
+    fn points_mut(&mut self) -> Vec<&mut Point> {
+        match self {
+            Shape::Length { a, b } | Shape::Rect { a, b } => vec![a, b],
+            Shape::Arrow { head, tail } => vec![head, tail],
+            Shape::Angle { a, vertex, b } => vec![a, vertex, b],
+            Shape::Cobb { first, second } => first.iter_mut().chain(second).collect(),
+            Shape::ClosedPolygon(p) | Shape::OpenPolygon(p) | Shape::Pencil(p) => {
+                p.iter_mut().collect()
+            }
+            Shape::Point(p) | Shape::Text { at: p, .. } => vec![p],
+            Shape::Oval { center, .. } => vec![center],
+            Shape::Brush(_) => Vec::new(),
+        }
+    }
+
+    fn polygon_mut(&mut self) -> Option<&mut Vec<Point>> {
+        match self {
+            Shape::ClosedPolygon(p) | Shape::OpenPolygon(p) | Shape::Pencil(p) => Some(p),
+            _ => None,
+        }
+    }
+}
+
+fn corners(a: Point, b: Point) -> [Point; 4] {
+    [a, Point::new(a.x, b.y), b, Point::new(b.x, a.y)]
+}
+
+fn chain(points: &[Point], closed: bool) -> Vec<[Point; 2]> {
+    let mut out: Vec<_> = points.windows(2).map(|w| [w[0], w[1]]).collect();
+    if let (true, [first, _, .., last]) = (closed, points) {
+        out.push([*last, *first]);
+    }
+    out
+}
+
+/// How image pixels map to the screen, and how close counts as a hit.
+#[derive(Clone, Copy, Debug)]
+pub struct HitParams {
+    /// Screen units per image column.
+    pub scale_x: f64,
+    /// Screen units per image row. Differs from `scale_x` when pixels are not square.
+    pub scale_y: f64,
+    /// Hit distance in screen units.
+    pub radius: f64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Hit {
+    /// Index into [`Shape::handles`].
+    Handle(usize),
+    /// Index into [`Shape::segments`]; for polygons also the vertex it starts at.
+    Edge(usize),
+    Inside,
+}
+
+/// What lies at `p`: the nearest handle in reach, else the nearest edge, else inside.
+/// The extent of text is not known here; only its anchor can be hit.
+pub fn hit_test(shape: &Shape, p: Point, params: HitParams) -> Option<Hit> {
+    let screen = |q: Point| ((q.x - p.x) * params.scale_x, (q.y - p.y) * params.scale_y);
+    let nearest = |distances: &mut dyn Iterator<Item = f64>| {
+        distances
+            .enumerate()
+            .filter(|(_, d)| *d <= params.radius)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    };
+    let to_handle = |h: Point| {
+        let (x, y) = screen(h);
+        x.hypot(y)
+    };
+    let to_segment = |[a, b]: [Point; 2]| {
+        let ((ax, ay), (bx, by)) = (screen(a), screen(b));
+        let (dx, dy) = (bx - ax, by - ay);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 {
+            (-(ax * dx + ay * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (ax + t * dx).hypot(ay + t * dy)
+    };
+    nearest(&mut shape.handles().into_iter().map(to_handle))
+        .map(Hit::Handle)
+        .or_else(|| nearest(&mut shape.segments().into_iter().map(to_segment)).map(Hit::Edge))
+        .or_else(|| shape.contains(p).then_some(Hit::Inside))
+}
