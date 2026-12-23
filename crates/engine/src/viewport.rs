@@ -182,6 +182,8 @@ pub struct ImageInfo {
     /// From the file.
     pub window: Option<Window>,
     pub function: VoiFunction,
+    /// First and last input value of the VOI LUT, when the frame has one.
+    pub lut_range: Option<[f64; 2]>,
     /// Smallest and largest value; `None` for colour.
     pub range: Option<[f64; 2]>,
     /// The values are not whole numbers.
@@ -199,6 +201,10 @@ impl ImageInfo {
                 Pixels::Rgba8(_) => None,
             },
             function: frame.voi_function,
+            lut_range: frame.voi_lut.as_ref().map(|lut| {
+                let first = f64::from(lut.first());
+                [first, first + (lut.entries().len() - 1) as f64]
+            }),
             range: loaded.range.map(|r| r.map(f64::from)),
             fractional: loaded.fractional,
         }
@@ -206,6 +212,14 @@ impl ImageInfo {
 
     fn file_window(&self) -> Option<Windowing> {
         self.range?;
+        if self.function == VoiFunction::Lut {
+            // The window has no effect until a drag replaces the LUT by it.
+            let [first, last] = self.lut_range?;
+            return Some(Windowing {
+                function: VoiFunction::Lut,
+                ..Windowing::from_range(first, last, false)
+            });
+        }
         Some(Windowing {
             window: self.window?,
             function: self.function,
@@ -478,6 +492,9 @@ impl Viewport {
     fn dragged_window(&self, dx: f64, dy: f64) -> Option<Windowing> {
         let image = self.image?;
         let mut w = self.windowing()?;
+        if w.function == VoiFunction::Lut {
+            w.function = VoiFunction::Linear;
+        }
         if image.fractional {
             w = w.to_exact();
         }
@@ -562,6 +579,13 @@ impl Viewport {
             WindowChoice::AutoRange => None,
             WindowChoice::Fixed(w) => Some(w),
         }
+        // Another frame of the series may have no VOI LUT.
+        .filter(|w| w.function != VoiFunction::Lut || image.lut_range.is_some())
+        .or_else(|| {
+            image
+                .file_window()
+                .filter(|_| self.state.window != WindowChoice::AutoRange)
+        })
         .or_else(|| image.auto_window())
     }
 

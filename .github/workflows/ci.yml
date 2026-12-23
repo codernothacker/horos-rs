@@ -38,20 +38,23 @@ jobs:
           cargo build --workspace --bins
           target/debug/viewer-app.exe --gpu-info --backend dx12 --software
   # A test build to download. Only when started by hand, to save build minutes.
+  # Each on its own kind of machine: libjpeg-turbo cannot be cross-compiled (LNK1112).
   package:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: x64 }
+          - { os: windows-11-arm, name: arm64 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: rustup target add aarch64-pc-windows-msvc
-      - run: cargo build --release -p viewer-app --target x86_64-pc-windows-msvc
-      - run: cargo build --release -p viewer-app --target aarch64-pc-windows-msvc
+      - run: cargo build --release -p viewer-app
       - uses: actions/upload-artifact@v7
         with:
-          name: viewer-app-windows
+          name: viewer-app-windows-${{ matrix.name }}
           retention-days: 14
-          path: |
-            target/x86_64-pc-windows-msvc/release/viewer-app.exe
-            target/aarch64-pc-windows-msvc/release/viewer-app.exe
+          path: target/release/viewer-app.exe

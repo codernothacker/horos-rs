@@ -89,6 +89,32 @@ fn default_window_comes_from_the_file_or_the_range() {
 }
 
 #[test]
+fn a_file_with_only_a_voi_lut_opens_with_it() {
+    let mut lut = image([10, 10]);
+    lut.window = None;
+    lut.function = VoiFunction::Lut;
+    lut.lut_range = Some([-5.0, 250.0]);
+    let mut v = Viewport::new(3, SIZE);
+    v.set_image(lut);
+    let function = |v: &Viewport| v.windowing().unwrap().function;
+    assert_eq!(function(&v), VoiFunction::Lut);
+
+    // A frame without a LUT, later in the series, gets its own window.
+    v.set_image(image([10, 10]));
+    assert_eq!(function(&v), VoiFunction::Linear);
+    assert_eq!(window(&v).center, 40.0);
+    v.set_image(lut);
+    assert_eq!(function(&v), VoiFunction::Lut);
+
+    // Dragging goes on from a window over the inputs of the LUT.
+    assert!(v.apply(Command::DragWindow { dx: 0.0, dy: -1.0 }));
+    assert_eq!(function(&v), VoiFunction::Linear);
+    assert!((window(&v).width - 256.0).abs() < 1e-9);
+    // A step moves the level by 1/80 of the width.
+    assert!((window(&v).center - (123.0 + 256.0 / 80.0)).abs() < 1e-9);
+}
+
+#[test]
 fn colour_has_no_window() {
     let mut v = viewport();
     let mut color = image([100, 80]);
