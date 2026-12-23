@@ -1,1 +1,45 @@
-//! See the workspace README for this crate's role.
+//! DICOM networking for the viewer: Verification, Storage and Study Root
+//! Query/Retrieve over TCP or TLS.
+//!
+//! * [`DicomClient`] is the SCU side: C-ECHO, C-STORE, C-FIND, C-MOVE and C-GET.
+//! * [`ScpServer`] is the SCP side: C-ECHO and C-STORE, driven by a
+//!   [`StoreHandler`] which decides the status of every received object.
+//!
+//! Every client operation takes a [`CancellationToken`] and is bounded by
+//! [`Timeouts`]. Results carry a structured [`Status`].
+//!
+//! # Privacy
+//!
+//! Nothing in this crate logs attribute values, instance UIDs, credentials or
+//! the content of PDUs, and [`Error`] never embeds them. In particular errors
+//! of the `dicom-ul` crate are translated rather than wrapped, because some of
+//! them print whole PDUs.
+
+mod assoc;
+mod command;
+mod dataset;
+mod error;
+mod query;
+mod receive;
+mod scp;
+mod scu;
+mod status;
+mod store;
+mod tls;
+pub mod uid;
+
+pub use error::{AbortSource, Error, ProtocolError, Rejection, Result, TimeoutKind};
+pub use query::{
+    FindOutcome, GetOptions, Query, QueryLevel, RetrieveOutcome, RetrieveTarget, SubOperations,
+};
+pub use receive::{
+    IncomingObject, ReceivedObject, StorageConfig, StoreHandler, StoredObject, Verdict,
+};
+pub use scp::{ScpConfig, ScpServer};
+pub use scu::{ClientConfig, DicomClient, RemoteNode, Timeouts};
+pub use status::{Status, StatusClass};
+pub use store::{
+    StoreItem, StoreOutcome, StoreReport, TranscodeError, TranscodeRequest, Transcoder,
+};
+pub use tls::{ClientAuth, TlsClient, TlsServer};
+pub use tokio_util::sync::CancellationToken;
