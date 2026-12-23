@@ -19,6 +19,14 @@ const CAPTURE_AFTER: u64 = 30;
 pub fn run(args: &Args) -> Result<(), String> {
     let mut setup = WgpuSetupCreateNew::without_display_handle();
     setup.instance_descriptor.backends = args.backends;
+    // Compared by window-check.yml.
+    let wait = wgpu::Dx12UseFrameLatencyWaitableObject::from_env().unwrap_or_default();
+    println!("frame latency object: {wait:?}");
+    setup
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .latency_waitable_object = wait;
     setup.device_descriptor = Arc::new(device_descriptor);
     if args.software {
         setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {

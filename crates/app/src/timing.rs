@@ -16,7 +16,7 @@ impl FrameTimes {
         if let Some(last) = self.last.replace(now) {
             let gap = now - last;
             // egui sleeps when nothing changes; that is not a slow frame.
-            if gap < Duration::from_millis(500) {
+            if gap < Duration::from_secs(30) {
                 if self.recent.len() == KEEP {
                     self.recent.pop_front();
                 }
