@@ -72,7 +72,8 @@ impl Importing {
                 scanning,
             } => (self.found, self.done, self.scanning) = (found, done, scanning),
             ImportEvent::FileFailed(issue) if self.issues.len() < LISTED => self.issues.push(issue),
-            ImportEvent::FileFailed(_) => {}
+            // Counted in the summary.
+            ImportEvent::FileFailed(_) | ImportEvent::Conflict { .. } => {}
             ImportEvent::Finished(summary) => return Some(summary),
         }
         None
@@ -121,7 +122,9 @@ impl Importing {
 impl Report {
     pub fn title(&self) -> &'static str {
         match self.summary.stopped {
-            None if self.summary.failed > 0 => "Import finished with problems",
+            None if self.summary.failed > 0 || self.summary.conflicts > 0 => {
+                "Import finished with problems"
+            }
             None => "Import finished",
             Some(StopReason::Cancelled) => "Import cancelled",
             Some(_) => "Import stopped",
@@ -135,6 +138,10 @@ impl Report {
         lines.push(format!("{} {} imported", s.imported, files(s.imported)));
         for (n, what) in [
             (s.duplicates, "already in the library"),
+            (
+                s.conflicts,
+                "with the ID of another image but different content: both kept, the first is shown",
+            ),
             (s.restored, "restored"),
             (s.not_dicom, "not DICOM"),
             (s.failed, "could not be imported"),
