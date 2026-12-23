@@ -106,6 +106,7 @@ impl FrameSource for Fake {
             pixel_spacing: None,
             default_window: None,
             voi_function: VoiFunction::Linear,
+            voi_lut: None,
         };
         Ok(LoadedFrame::new(frame, Arc::new(Self::header_of_index(n))))
     }

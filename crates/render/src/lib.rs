@@ -13,6 +13,7 @@ mod error;
 pub mod headless;
 pub mod reference;
 mod reslice;
+mod support;
 mod upload;
 mod view;
 
@@ -20,7 +21,10 @@ pub use display::{
     Clut, DisplayParams, GpuClut, Interpolation, Layer, Overlay, Renderer, ViewSlot,
 };
 pub use error::RenderError;
-pub use reslice::{MAX_SLAB_SAMPLES, ReslicePlane, ResliceTarget, Reslicer, Slab, SlabMode};
+pub use reslice::{
+    HALF_TOLERANCE, MAX_SLAB_SAMPLES, ReslicePlane, ResliceTarget, Reslicer, Slab, SlabMode,
+};
+pub use support::Support;
 pub use upload::{GpuImage, GpuVolume, ScalarFormat, UploadOptions};
 pub use view::{Affine2, ViewTransform, plane_pixel_map};
 

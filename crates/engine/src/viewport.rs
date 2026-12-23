@@ -45,7 +45,8 @@ impl Windowing {
     /// The same mapping written as LINEAR_EXACT.
     pub fn to_exact(self) -> Self {
         match self.function {
-            VoiFunction::LinearExact => self,
+            // SIGMOID and a VOI LUT cannot be written that way.
+            VoiFunction::LinearExact | VoiFunction::Sigmoid | VoiFunction::Lut => self,
             VoiFunction::Linear => Self {
                 window: Window {
                     center: self.window.center - 0.5,
@@ -483,7 +484,9 @@ impl Viewport {
         let span = image.range.map_or(0.0, |[min, max]| max - min);
         let min_width = match w.function {
             VoiFunction::Linear => 1.0,
-            VoiFunction::LinearExact => (span * 1e-5).max(1e-9),
+            VoiFunction::LinearExact | VoiFunction::Sigmoid | VoiFunction::Lut => {
+                (span * 1e-5).max(1e-9)
+            }
         };
         let width = w.window.width.max(min_width);
         // The lower limit keeps the level movable when the window is very narrow.

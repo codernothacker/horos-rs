@@ -14,9 +14,10 @@ use crate::image::{FrameInfo, ImageInfo, Photometric, VoiLutFunction};
 use crate::layout::{Encoding, Fragment, PixelLayout, ReadSeek, SampleKind, Walker};
 use crate::lut::{ModalityLut, Palette};
 use crate::overlay::{self, Overlay};
-use crate::pixel;
+use crate::pixel::{self, StoredFrame};
 use crate::suv::{self, LocalTime, SuvError, SuvFactor};
 use crate::text::{self, CharacterSets};
+use crate::ultrasound::UsRegion;
 
 const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
 /// Largest data set that a deflated file may expand to.
@@ -180,7 +181,7 @@ impl DicomFile {
     /// Geometry, rescale and window of one frame, without decoding it.
     pub fn frame_info(&self, frame: u32) -> Result<FrameInfo> {
         let image = self.checked_image(frame)?;
-        FrameInfo::read(&self.data_set, frame, image.photometric.is_color())
+        FrameInfo::read(&self.data_set, frame, &image)
     }
 
     /// Read and decode one frame.
@@ -214,7 +215,22 @@ impl DicomFile {
             pixel_spacing: info.spacing.map(|s| [s.column, s.row]),
             default_window,
             voi_function,
+            voi_lut: info.voi_luts.into_iter().next(),
         })
+    }
+
+    /// Read and decompress one frame without interpreting the values: no
+    /// rescale, modality LUT, palette, colour conversion or VOI. Floating
+    /// point pixel data is never compressed and gives an error.
+    pub fn decode_stored(&self, frame: u32) -> Result<StoredFrame> {
+        let image = self.checked_image(frame)?;
+        if sample_kind(self.pixels.as_ref()) != Some(SampleKind::Integer) {
+            return Err(DicomError::Unsupported(
+                "floating point pixel data as stored integers".into(),
+            ));
+        }
+        let decoded = self.decode_samples(frame, &image)?;
+        pixel::to_stored(&decoded, &image, overlay::has_embedded(&self.data_set))
     }
 
     /// Overlay planes for one frame. They are never burnt into the pixels.
@@ -231,6 +247,13 @@ impl DicomFile {
             .then(|| self.decode_samples(frame, &image))
             .transpose()?;
         overlay::read(&self.data_set, frame, &image, cells.as_ref())
+    }
+
+    /// Every ultrasound region, in file order; empty for other images. Each has
+    /// its own scale, so none of them is in [`Frame::pixel_spacing`]. Use
+    /// [`crate::us_region_at`] to find the one for a pixel.
+    pub fn us_regions(&self) -> Vec<UsRegion> {
+        UsRegion::read_all(&self.data_set)
     }
 
     /// Factor from modality values to SUVbw, with decay counted to the start

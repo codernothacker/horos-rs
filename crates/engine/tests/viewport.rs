@@ -110,8 +110,8 @@ fn exact_window_shows_the_same() {
     let exact = linear.to_exact();
     for x in -300..400 {
         let x = f64::from(x) * 0.7;
-        let a = linear.window.apply(linear.function, x);
-        close(a, exact.window.apply(exact.function, x));
+        let a = linear.window.apply(linear.function, x).unwrap();
+        close(a, exact.window.apply(exact.function, x).unwrap());
     }
 }
 

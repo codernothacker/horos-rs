@@ -379,6 +379,7 @@ fn loaded(pixels: Pixels, header: FrameHeader) -> LoadedFrame {
         pixel_spacing: None,
         default_window: None,
         voi_function: VoiFunction::Linear,
+        voi_lut: None,
     };
     LoadedFrame::new(frame, Arc::new(header))
 }

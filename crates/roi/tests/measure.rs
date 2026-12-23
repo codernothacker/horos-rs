@@ -23,6 +23,7 @@ fn frame(width: u32, height: u32, f: impl Fn(u32, u32) -> f32) -> Frame {
         pixel_spacing: None,
         default_window: None,
         voi_function: Default::default(),
+        voi_lut: None,
     }
 }
 

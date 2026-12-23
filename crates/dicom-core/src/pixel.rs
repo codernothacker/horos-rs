@@ -135,6 +135,95 @@ impl Cell {
     }
 }
 
+/// One frame of decompressed samples, before the modality LUT or rescale, the
+/// palette, colour conversion and VOI. For writing uncompressed files.
+#[derive(Clone, Debug)]
+pub struct StoredFrame {
+    /// Little-endian samples of `image.bits_allocated` bits, by pixel, without
+    /// padding. The value sits in the low bits, sign- or zero-extended.
+    pub data: Vec<u8>,
+    /// Describes `data`, so it can differ from [`crate::DicomFile::image`]:
+    /// the high bit is always `bits_stored - 1`, colours are never planar,
+    /// chroma is not subsampled (YBR_FULL_422 becomes YBR_FULL), decoded
+    /// JPEG 2000 is RGB, and 1-bit cells become bytes. `frames` still counts
+    /// the frames of the file.
+    pub image: ImageInfo,
+    /// The header places an overlay plane in the unused bits of the pixel
+    /// cells. `data` no longer has it, so a file written with the old header
+    /// would lose the overlay.
+    pub drops_overlay: bool,
+}
+
+pub(crate) fn to_stored(
+    decoded: &Decoded,
+    image: &ImageInfo,
+    drops_overlay: bool,
+) -> Result<StoredFrame> {
+    let photometric = match decoded.photometric {
+        Photometric::YbrFull422 => Photometric::YbrFull,
+        Photometric::YbrJpeg2000 => return Err(jpeg_2000_colour()),
+        other => other,
+    };
+    let bits_allocated = image.bits_allocated.max(8);
+    let cell = Cell {
+        shift: decoded.shift,
+        bits: image.bits_stored,
+        signed: image.signed,
+    };
+    let data = match &decoded.samples {
+        Samples::U8(v) => stored_bytes(v, decoded.planar, cell, image, bits_allocated),
+        Samples::U16(v) => stored_bytes(v, decoded.planar, cell, image, bits_allocated),
+        Samples::U32(v) => stored_bytes(v, decoded.planar, cell, image, bits_allocated),
+    }?;
+    Ok(StoredFrame {
+        data,
+        image: ImageInfo {
+            photometric,
+            planar: false,
+            bits_allocated,
+            high_bit: image.bits_stored - 1,
+            ..*image
+        },
+        drops_overlay,
+    })
+}
+
+fn stored_bytes<T: Copy + Into<u32>>(
+    cells: &[T],
+    planar: bool,
+    cell: Cell,
+    image: &ImageInfo,
+    bits_allocated: u32,
+) -> Result<Vec<u8>> {
+    let pixels = image.pixels() as usize;
+    let components = image.samples_per_pixel as usize;
+    let needed = pixels * components;
+    let cells = checked(cells, needed)?;
+    let size = (bits_allocated / 8) as usize;
+    let mut out = Vec::with_capacity(needed * size);
+    for i in 0..needed {
+        let at = if planar {
+            i / components + i % components * pixels
+        } else {
+            i
+        };
+        let value = cell.value(cells[at].into());
+        out.extend_from_slice(&value.to_le_bytes()[..size]);
+    }
+    Ok(out)
+}
+
+fn checked<T>(cells: &[T], needed: usize) -> Result<&[T]> {
+    cells.get(..needed).ok_or(DicomError::Truncated {
+        needed: needed as u64,
+        available: cells.len() as u64,
+    })
+}
+
+fn jpeg_2000_colour() -> DicomError {
+    DicomError::Unsupported("YBR_ICT and YBR_RCT outside JPEG 2000".into())
+}
+
 /// How stored values become modality values or colours.
 pub(crate) struct Tables {
     pub rescale: Rescale,
@@ -163,13 +252,7 @@ fn convert<T: Copy + Into<u32>>(
         signed: image.signed,
     };
     let pixels = image.pixels() as usize;
-    let needed = pixels * image.samples_per_pixel as usize;
-    if cells.len() < needed {
-        return Err(DicomError::Truncated {
-            needed: needed as u64,
-            available: cells.len() as u64,
-        });
-    }
+    let cells = checked(cells, pixels * image.samples_per_pixel as usize)?;
     let rgb = match decoded.photometric {
         Photometric::Monochrome1 | Photometric::Monochrome2 => {
             if let Some(lut) = &tables.modality {
@@ -197,11 +280,7 @@ fn convert<T: Copy + Into<u32>>(
         }
         Photometric::Rgb => true,
         Photometric::YbrFull | Photometric::YbrFull422 => false,
-        Photometric::YbrJpeg2000 => {
-            return Err(DicomError::Unsupported(
-                "YBR_ICT and YBR_RCT outside JPEG 2000".into(),
-            ));
-        }
+        Photometric::YbrJpeg2000 => return Err(jpeg_2000_colour()),
     };
     let (pixel_step, plane_step) = if decoded.planar { (1, pixels) } else { (3, 1) };
     let mut out = Vec::with_capacity(pixels * 4);

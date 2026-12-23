@@ -20,6 +20,7 @@ mod overlay;
 mod pixel;
 mod suv;
 mod text;
+mod ultrasound;
 mod volume;
 
 pub use dicom_object;
@@ -30,5 +31,7 @@ pub use image::{
     VoiLutFunction,
 };
 pub use overlay::Overlay;
+pub use pixel::StoredFrame;
 pub use suv::{LocalTime, SuvBasis, SuvError, SuvFactor};
+pub use ultrasound::{UsBounds, UsRegion, UsSpatialFormat, UsUnit, us_region_at};
 pub use volume::{SliceStack, VolumeError, build_volume, stack_slices};

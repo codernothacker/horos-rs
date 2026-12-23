@@ -1,9 +1,10 @@
-//! Lookup tables: palette colour (PS3.3 C.7.6.3.1.5, C.7.6.3.1.6, C.7.9.2) and
-//! modality (C.11.1).
+//! Lookup tables: palette colour (PS3.3 C.7.6.3.1.5, C.7.6.3.1.6, C.7.9.2),
+//! modality (C.11.1) and values of interest (C.11.2).
 
 use dicom_core::Tag;
+use viewer_types::VoiLut;
 
-use crate::attrs::{self, Attr, Obj, items, numbers};
+use crate::attrs::{self, Attr, Obj, items, numbers, text};
 use crate::error::Result;
 
 const DESCRIPTORS: [Attr; 3] = [
@@ -93,6 +94,34 @@ fn entries_of(data: &[u8], entries: usize, wide: bool) -> Option<Vec<u16>> {
     }
 }
 
+const LUT_DESCRIPTOR: Attr = Attr(Tag(0x0028, 0x3002), "LUTDescriptor");
+const LUT_EXPLANATION: Attr = Attr(Tag(0x0028, 0x3003), "LUTExplanation");
+const LUT_DATA: Attr = Attr(Tag(0x0028, 0x3006), "LUTData");
+
+/// Descriptor and entries of an item of a modality or VOI LUT sequence. The
+/// entries take at most twice the space of the data in the file.
+fn table(item: &Obj, signed: bool) -> Result<(i64, Vec<u16>, i32)> {
+    let (entries, first, bits) = descriptor(item, LUT_DESCRIPTOR, signed)?;
+    let data = item
+        .get(LUT_DATA.0)
+        .and_then(|e| e.to_bytes().ok())
+        .ok_or_else(|| LUT_DATA.missing())?;
+    let table = entries_of(&data, entries, bits > 8)
+        .ok_or_else(|| LUT_DATA.invalid(format!("{} bytes for {entries} entries", data.len())))?;
+    Ok((first, table, bits))
+}
+
+/// One item of the VOI LUT Sequence. `signed` says whether its input can be
+/// negative, which decides how the first mapped value is read.
+pub(crate) fn voi_lut(item: &Obj, signed: bool) -> Result<VoiLut> {
+    let (first, entries, bits) = table(item, signed)?;
+    let explanation = text(item, LUT_EXPLANATION);
+    u32::try_from(bits)
+        .ok()
+        .and_then(|bits| VoiLut::new(first as i32, entries, bits, explanation))
+        .ok_or_else(|| LUT_DESCRIPTOR.invalid(format!("{bits} bits per entry")))
+}
+
 /// Replaces rescale slope and intercept in some files.
 pub(crate) struct ModalityLut {
     first: i64,
@@ -102,19 +131,10 @@ pub(crate) struct ModalityLut {
 
 impl ModalityLut {
     pub fn read(obj: &Obj, signed: bool) -> Result<Option<Self>> {
-        const DESCRIPTOR: Attr = Attr(Tag(0x0028, 0x3002), "LUTDescriptor");
-        const LUT_DATA: Attr = Attr(Tag(0x0028, 0x3006), "LUTData");
         let Some(item) = items(obj, attrs::MODALITY_LUT).first() else {
             return Ok(None);
         };
-        let (entries, first, bits) = descriptor(item, DESCRIPTOR, signed)?;
-        let data = item
-            .get(LUT_DATA.0)
-            .and_then(|e| e.to_bytes().ok())
-            .ok_or_else(|| LUT_DATA.missing())?;
-        let table = entries_of(&data, entries, bits > 8).ok_or_else(|| {
-            LUT_DATA.invalid(format!("{} bytes for {entries} entries", data.len()))
-        })?;
+        let (first, table, _) = table(item, signed)?;
         Ok(Some(Self {
             first,
             table: table.into_iter().map(f32::from).collect(),

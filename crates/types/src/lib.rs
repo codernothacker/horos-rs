@@ -88,8 +88,15 @@ pub struct Frame {
     /// `[between columns, between rows]` in mm, also when `geometry` is absent.
     /// May be measured at the detector, so not corrected for magnification.
     pub pixel_spacing: Option<[f64; 2]>,
+    /// `None` when the file has no usable window, also when it starts with
+    /// its VOI LUT.
     pub default_window: Option<Window>,
+    /// What to show first. [`VoiFunction::Lut`] only when `voi_lut` is there.
     pub voi_function: VoiFunction,
+    /// First VOI LUT of the file, which can also be chosen when `voi_function`
+    /// is a window. Its input is the pixel value as decoded, so drop it when
+    /// the values are converted, for example to SUV.
+    pub voi_lut: Option<Arc<VoiLut>>,
 }
 
 /// Contiguous scalar volume. Index = `x + dims[0] * (y + dims[1] * z)`.
@@ -104,12 +111,81 @@ pub struct Volume {
     pub slice_step: Vec3,
 }
 
-/// How a window maps values. DICOM VOI LUT Function (0028,1056).
+/// How values are mapped to grey levels: a window with one of the functions of
+/// VOI LUT Function (0028,1056), or a VOI LUT.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum VoiFunction {
     #[default]
     Linear,
     LinearExact,
+    Sigmoid,
+    /// The [`VoiLut`] of the image. It has no use for the window.
+    Lut,
+}
+
+/// One item of the VOI LUT Sequence (0028,3010).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VoiLut {
+    first: i32,
+    entries: Arc<[u16]>,
+    bits: u32,
+    explanation: Option<String>,
+}
+
+impl VoiLut {
+    /// `first` is the input value that maps to the first entry, and `bits` the
+    /// size of the output range. `None` unless there are 1 to 65536 entries
+    /// of 8 to 16 bits.
+    pub fn new(
+        first: i32,
+        entries: impl Into<Arc<[u16]>>,
+        bits: u32,
+        explanation: Option<String>,
+    ) -> Option<Self> {
+        let entries = entries.into();
+        ((1..=65_536).contains(&entries.len()) && (8..=16).contains(&bits)).then_some(Self {
+            first,
+            entries,
+            bits,
+            explanation,
+        })
+    }
+
+    pub fn first(&self) -> i32 {
+        self.first
+    }
+
+    /// Never empty.
+    pub fn entries(&self) -> &[u16] {
+        &self.entries
+    }
+
+    pub fn bits(&self) -> u32 {
+        self.bits
+    }
+
+    /// LUT Explanation (0028,3003).
+    pub fn explanation(&self) -> Option<&str> {
+        self.explanation.as_deref()
+    }
+
+    /// An entry as a fraction in 0..=1 of the output range. Entries above the
+    /// range of `bits` give 1.
+    pub fn entry_fraction(&self, entry: u16) -> f64 {
+        (f64::from(entry) / f64::from((1u32 << self.bits) - 1)).min(1.0)
+    }
+
+    /// Output for a value after the modality LUT or rescale, as a fraction in
+    /// 0..=1. PS3.3 C.11.2.1.1: values outside take the first or last entry.
+    /// Values between two whole numbers, which the standard does not define,
+    /// are interpolated.
+    pub fn fraction(&self, x: f64) -> f64 {
+        let last = self.entries.len() - 1;
+        let at = (x - f64::from(self.first)).clamp(0.0, last as f64);
+        let i = at.floor() as usize; // NaN gives 0
+        let [a, b] = [i, (i + 1).min(last)].map(|i| self.entry_fraction(self.entries[i]));
+        a + (b - a) * (at - at.floor())
+    }
 }
 
 /// DICOM window centre and width.
@@ -146,10 +222,24 @@ impl Window {
         }
     }
 
-    pub fn apply(&self, function: VoiFunction, x: f64) -> f64 {
+    /// PS3.3 C.11.2.1.3.1 SIGMOID function, as a fraction in 0..=1. A width that
+    /// is not positive gives a step at the centre.
+    pub fn sigmoid(&self, x: f64) -> f64 {
+        if self.width > 0.0 {
+            1.0 / (1.0 + (-4.0 * (x - self.center) / self.width).exp())
+        } else {
+            f64::from(u8::from(x > self.center))
+        }
+    }
+
+    /// `None` for [`VoiFunction::Lut`], which is not a function of a window;
+    /// use [`VoiLut::fraction`].
+    pub fn apply(&self, function: VoiFunction, x: f64) -> Option<f64> {
         match function {
-            VoiFunction::Linear => self.linear(x),
-            VoiFunction::LinearExact => self.linear_exact(x),
+            VoiFunction::Linear => Some(self.linear(x)),
+            VoiFunction::LinearExact => Some(self.linear_exact(x)),
+            VoiFunction::Sigmoid => Some(self.sigmoid(x)),
+            VoiFunction::Lut => None,
         }
     }
 }
@@ -200,5 +290,48 @@ mod tests {
             width: 0.0,
         };
         assert_eq!((zero.linear_exact(1.0), zero.linear_exact(1.1)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn sigmoid_is_symmetric_and_never_nan() {
+        let w = Window {
+            center: 100.0,
+            width: 40.0,
+        };
+        assert_eq!(w.sigmoid(100.0), 0.5);
+        // 1 / (1 + e^-2) half a width above the centre.
+        assert!((w.sigmoid(120.0) - 0.880_797_077_977_882_3).abs() < 1e-15);
+        assert!((w.sigmoid(80.0) + w.sigmoid(120.0) - 1.0).abs() < 1e-15);
+        assert_eq!((w.sigmoid(-1e300), w.sigmoid(1e300)), (0.0, 1.0));
+        for width in [0.0, -1.0] {
+            let step = Window { width, ..w };
+            assert_eq!((step.sigmoid(100.0), step.sigmoid(100.1)), (0.0, 1.0));
+        }
+        assert_eq!(w.apply(VoiFunction::Lut, 100.0), None);
+    }
+
+    #[test]
+    fn voi_lut_by_hand() {
+        let lut = VoiLut::new(-2, [0u16, 255, 51, 102], 8, None).unwrap();
+        let expected = [
+            (-1000.0, 0.0),
+            (-2.0, 0.0),
+            (-1.0, 1.0),
+            (-0.5, 0.6),
+            (0.0, 0.2),
+            (1.0, 0.4),
+            (1000.0, 0.4),
+            (f64::INFINITY, 0.4),
+        ];
+        for (x, y) in expected {
+            assert!((lut.fraction(x) - y).abs() < 1e-12, "{x}");
+        }
+        assert!(lut.fraction(f64::NAN).is_nan());
+        // Entries above the declared range.
+        let lut = VoiLut::new(0, [512u16], 8, None).unwrap();
+        assert_eq!(lut.fraction(0.0), 1.0);
+        for (entries, bits) in [(0, 8), (65_537, 16), (1, 7), (1, 17)] {
+            assert_eq!(VoiLut::new(0, vec![0u16; entries], bits, None), None);
+        }
     }
 }
