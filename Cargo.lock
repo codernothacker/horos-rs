@@ -3881,6 +3881,7 @@ dependencies = [
  "bytes",
  "futures-core",
  "futures-sink",
+ "futures-util",
  "pin-project-lite",
  "tokio",
 ]
@@ -4213,6 +4214,32 @@ dependencies = [
  "tracing",
  "uuid",
  "viewer-types",
+]
+
+[[package]]
+name = "viewer-pacs"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "dicom-object",
+ "dicom-transfer-syntax-registry",
+ "dicom-ul",
+ "fs4",
+ "rcgen",
+ "rusqlite",
+ "rustls",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror 2.0.24",
+ "tokio",
+ "tokio-util",
+ "tracing",
+ "viewer-dicom-core",
+ "viewer-library",
+ "viewer-net",
 ]
 
 [[package]]
