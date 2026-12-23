@@ -18,7 +18,7 @@ fn row(study: u32, name: &str, modalities: &str, images: u32) -> InMemDicomObjec
 }
 
 fn text(object: &InMemDicomObject, tag: Tag) -> String {
-    crate::compare::text(object, tag)
+    crate::values::text(object, tag)
 }
 
 /// Node, results, unusable results, and how it ended.

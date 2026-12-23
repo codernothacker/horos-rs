@@ -6,6 +6,7 @@ use crate::error::{Error, Result, TimeoutKind};
 use crate::status::Status;
 use crate::tls::TlsClient;
 use crate::uid;
+use std::net::SocketAddr;
 use std::time::Duration;
 use tokio::net::TcpStream;
 use tokio_util::sync::CancellationToken;
@@ -97,16 +98,18 @@ impl DicomClient {
         Self { config, remote }
     }
 
-    async fn connect(&self) -> Result<Box<dyn Io>> {
+    async fn connect(&self) -> Result<(Box<dyn Io>, Option<SocketAddr>)> {
         let connect = async {
             let tcp = TcpStream::connect((self.remote.host.as_str(), self.remote.port))
                 .await
                 .map_err(Error::Connect)?;
             let _ = tcp.set_nodelay(true);
-            Ok(match &self.remote.tls {
+            let address = tcp.peer_addr().ok();
+            let io = match &self.remote.tls {
                 None => Box::new(tcp) as Box<dyn Io>,
                 Some(tls) => Box::new(tls.connect(&self.remote.host, tcp).await?),
-            })
+            };
+            Ok((io, address))
         };
         tokio::time::timeout(self.config.timeouts.connect, connect)
             .await
@@ -119,7 +122,7 @@ impl DicomClient {
         scp_roles: Vec<String>,
         cancel: &CancellationToken,
     ) -> Result<Association> {
-        let io = tokio::select! {
+        let (io, address) = tokio::select! {
             biased;
             () = cancel.cancelled() => return Err(Error::Cancelled),
             io = self.connect() => io?,
@@ -136,7 +139,7 @@ impl DicomClient {
             read: self.config.timeouts.response,
             write: self.config.timeouts.write,
         };
-        Association::request(io, proposal, limits, cancel).await
+        Association::request(io, address, proposal, limits, cancel).await
     }
 
     /// C-ECHO.

@@ -71,7 +71,7 @@ fn transcode(path: &Path, from: &str) -> Option<[InMemDicomObject; 2]> {
 }
 
 fn text(object: &InMemDicomObject, tag: Tag) -> String {
-    crate::compare::text(object, tag)
+    crate::values::text(object, tag)
 }
 
 pub fn pixels(object: &InMemDicomObject) -> Vec<u8> {

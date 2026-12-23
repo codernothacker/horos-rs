@@ -44,6 +44,10 @@ pub enum Error {
     DatasetTooLarge,
     #[error("data set could not be encoded or decoded")]
     Dataset,
+    /// Not a DICOM file, or its File Meta Information is damaged or larger
+    /// than 64 MiB.
+    #[error("the file has no usable DICOM file header")]
+    FileHeader,
     #[error("storage error: {0}")]
     Storage(#[source] io::Error),
 }

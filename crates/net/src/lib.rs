@@ -8,6 +8,14 @@
 //! Every client operation takes a [`CancellationToken`] and is bounded by
 //! [`Timeouts`]. Results carry a structured [`Status`].
 //!
+//! # Who the peer is
+//!
+//! AE titles and network addresses are passed on as they come. They help to
+//! tell nodes apart and to find mistakes in the settings, but **neither is
+//! authentication**: any program can claim any AE title, and addresses are
+//! shared, reassigned and translated. Where it matters who is connected, use
+//! TLS with client certificates ([`ClientAuth::Required`]).
+//!
 //! # Privacy
 //!
 //! Nothing in this crate logs attribute values, instance UIDs, credentials or
@@ -33,7 +41,8 @@ pub use query::{
     FindOutcome, GetOptions, Query, QueryLevel, RetrieveOutcome, RetrieveTarget, SubOperations,
 };
 pub use receive::{
-    IncomingObject, ReceivedObject, StorageConfig, StoreHandler, StoredObject, Verdict,
+    AssociationEnd, AssociationEvent, AssociationEventKind, IncomingObject, ReceivedObject,
+    StorageConfig, StoreHandler, StoredObject, Verdict,
 };
 pub use scp::{ScpConfig, ScpServer};
 pub use scu::{ClientConfig, DicomClient, RemoteNode, Timeouts};

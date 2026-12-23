@@ -1,6 +1,6 @@
 //! C-STORE SCU.
 
-use crate::assoc::{Association, Ctl, MAX_CONTEXTS};
+use crate::assoc::{Association, Context, Ctl, MAX_CONTEXTS};
 use crate::command::{Command, elem, field};
 use crate::dataset::{self, FileInfo};
 use crate::error::{Error, Result};
@@ -231,19 +231,23 @@ async fn send_file(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    let usable = |ts: &dyn Fn(&str) -> bool| {
-        assoc
-            .contexts()
-            .iter()
-            .find(|c| c.abstract_syntax == info.sop_class && ts(&c.transfer_syntax))
-            .cloned()
-    };
+    // Found first: a reference to the association must not live across an
+    // await, or the future could not move between threads.
+    let of_class = |c: &&Context| c.abstract_syntax == info.sop_class;
+    let mut usable = assoc.contexts().iter().filter(of_class);
+    let unchanged = usable
+        .clone()
+        .find(|c| c.transfer_syntax == info.transfer_syntax)
+        .cloned();
+    let uncompressed = usable
+        .find(|c| uid::UNCOMPRESSED.contains(&c.transfer_syntax.as_str()))
+        .cloned();
     let request = Command::request(field::C_STORE_RQ, message_id, &info.sop_class)
         .uid(elem::AFFECTED_SOP_INSTANCE, &info.sop_instance)
         .u16(elem::PRIORITY, 0)
         .with_data_set();
 
-    let context = if let Some(context) = usable(&|ts| ts == info.transfer_syntax) {
+    let context = if let Some(context) = unchanged {
         // The bytes of the file are sent unchanged.
         let mut file = tokio::fs::File::open(path).await.map_err(Error::Storage)?;
         file.seek(SeekFrom::Start(info.offset))
@@ -254,7 +258,7 @@ async fn send_file(
             .send_dataset(context.id, &mut file, info.len, Some(cancel))
             .await?;
         context
-    } else if let Some(context) = usable(&|ts| uid::UNCOMPRESSED.contains(&ts)) {
+    } else if let Some(context) = uncompressed {
         let target = context.transfer_syntax.clone();
         let source = path.to_owned();
         let encoded = if dataset::is_uncompressed(&info.transfer_syntax) {

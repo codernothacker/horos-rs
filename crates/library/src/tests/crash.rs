@@ -273,6 +273,50 @@ fn free_space_is_kept() {
     assert_eq!(job.wait().unwrap().imported, 1);
 }
 
+/// The watch finishes while the network receiver works on the same file: its
+/// claim ends before it has written to the database and removed the file.
+#[test]
+fn a_file_that_the_watch_removes_meanwhile_is_taken() {
+    struct Race {
+        before: bool,
+    }
+    impl FileSystem for Race {
+        fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+            if self.before {
+                std::fs::remove_file(from)?;
+            }
+            let done = RealFs.copy(from, to)?;
+            std::fs::remove_file(from)?;
+            Ok(done)
+        }
+        fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
+            RealFs.rename(from, to)
+        }
+        fn remove(&self, path: &Path) -> io::Result<()> {
+            RealFs.remove(path)
+        }
+        fn create_dir(&self, path: &Path) -> io::Result<()> {
+            RealFs.create_dir(path)
+        }
+        fn sync_dir(&self, path: &Path) -> io::Result<()> {
+            RealFs.sync_dir(path)
+        }
+        fn available_space(&self, path: &Path) -> io::Result<u64> {
+            RealFs.available_space(path)
+        }
+    }
+    for before in [true, false] {
+        let dir = tempfile::tempdir().unwrap();
+        let library =
+            Library::open_with(&dir.path().join("library"), Box::new(Race { before })).unwrap();
+        let path = library.incoming_dir().join("1.dcm");
+        Dicom::new(1, 1, 1).write(&path);
+        let received = library.import_received(&path);
+        assert_eq!(received.unwrap(), Received::AlreadyTaken, "{before}");
+        assert_consistent(&library);
+    }
+}
+
 #[test]
 fn a_full_database_stops_the_import() {
     let t = Setup::new();

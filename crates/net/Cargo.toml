@@ -17,6 +17,7 @@ dicom-core = "0.10.1"
 dicom-dictionary-std = "0.10"
 dicom-encoding = "0.10.1"
 dicom-object = "0.10.1"
+dicom-parser = "0.10.1"
 dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = "0.8"

@@ -8,13 +8,14 @@
 use crate::assoc::{Association, Ctl};
 use crate::command::{Command, elem};
 use crate::dataset::{Identity, scan_identity};
-use crate::error::{Error, ProtocolError, Result};
+use crate::error::{Error, ProtocolError, Rejection, Result};
 use crate::status::Status;
 use crate::uid;
 use dicom_object::meta::FileMetaTableBuilder;
 use std::fs::{self, File, OpenOptions};
 use std::future::{Future, ready};
 use std::io::{self, BufWriter, Seek, SeekFrom, Write};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -73,6 +74,13 @@ impl StorageConfig {
 pub struct IncomingObject {
     /// AE title of the sender. For C-GET, of the queried node.
     pub peer_ae: String,
+    /// Address of the other end of the connection, or `None` when the system
+    /// could not tell. It may be that of a NAT router or a proxy, and the port
+    /// is usually a temporary one.
+    ///
+    /// Like the AE title it is only a hint about who the sender is, and
+    /// **never authentication**; use mutual TLS for that.
+    pub peer_address: Option<SocketAddr>,
     pub sop_class_uid: String,
     pub sop_instance_uid: String,
     pub transfer_syntax: String,
@@ -106,6 +114,46 @@ pub enum Verdict {
     Discard(Status),
 }
 
+/// What happened to an association with an [`crate::ScpServer`].
+///
+/// Has nothing from the objects that were transferred. The AE title is a claim
+/// of the peer and, like the address, no authentication; a peer can put any
+/// text of 16 characters there, so think before writing it to a log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AssociationEvent {
+    /// The same for the events of one association, and not used again by this
+    /// server.
+    pub association: u64,
+    pub peer_address: SocketAddr,
+    pub calling_ae: String,
+    pub kind: AssociationEventKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssociationEventKind {
+    Opened,
+    /// Was never open. The only event of this association.
+    Rejected(Rejection),
+    /// The last event of an association that was open.
+    Closed {
+        /// Objects that were accepted.
+        objects: usize,
+        end: AssociationEnd,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum AssociationEnd {
+    /// The peer was done.
+    Released,
+    AbortedByPeer,
+    ConnectionLost,
+    /// By this side, after an error or a timeout, or as the server stops.
+    Aborted,
+}
+
 /// Decides what happens to received objects. Called concurrently for
 /// different associations.
 pub trait StoreHandler: Send + Sync + 'static {
@@ -124,8 +172,17 @@ pub trait StoreHandler: Send + Sync + 'static {
     }
 
     /// Called when the file has its final name, before the peer gets the
-    /// returned status. The file is deleted again if that is a failure.
+    /// returned status. The file is the handler's now: it may move or delete
+    /// it. If the status is a failure and the file is still there, it is
+    /// deleted. The peer gets the status in any case.
     fn stored(&self, object: StoredObject) -> impl Future<Output = Status> + Send;
+
+    /// Called by an [`crate::ScpServer`] when an association was opened,
+    /// rejected or closed; not for C-GET. Must return at once.
+    ///
+    /// Connections that end before that, for example during the TLS handshake,
+    /// or that are dropped because far too many are open, have no events.
+    fn association(&self, _event: &AssociationEvent) {}
 }
 
 impl<H: StoreHandler> StoreHandler for Arc<H> {
@@ -142,6 +199,10 @@ impl<H: StoreHandler> StoreHandler for Arc<H> {
 
     fn stored(&self, object: StoredObject) -> impl Future<Output = Status> + Send {
         (**self).stored(object)
+    }
+
+    fn association(&self, event: &AssociationEvent) {
+        (**self).association(event);
     }
 }
 
@@ -291,6 +352,10 @@ impl<H: StoreHandler> Receiver<H> {
         Self { config, handler }
     }
 
+    pub fn handler(&self) -> &H {
+        &self.handler
+    }
+
     /// Receive the data set of a C-STORE request and send the response.
     /// After an error no file is left and the association must be aborted.
     pub async fn receive(
@@ -305,6 +370,7 @@ impl<H: StoreHandler> Receiver<H> {
         let context = assoc.context(context_id)?.clone();
         let object = IncomingObject {
             peer_ae: assoc.peer_ae().to_owned(),
+            peer_address: assoc.peer_address(),
             sop_class_uid: request
                 .get_uid(elem::AFFECTED_SOP_CLASS)
                 .unwrap_or_default()
@@ -410,7 +476,12 @@ impl<H: StoreHandler> Receiver<H> {
             })
             .await;
         if !status.is_accepted() {
-            blocking(move || fs::remove_file(path)).await?;
+            let removed = spawn_blocking(move || fs::remove_file(path)).await;
+            if let Ok(Err(e)) = removed
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!("could not remove a refused object: {}", e.kind());
+            }
         }
         Ok(status)
     }
