@@ -479,6 +479,7 @@ fn commit(
 ) -> Result<()> {
     let recorded = shared.library.record(items)?;
     let mut stop = None;
+    let mut new = Vec::new();
     for (item, result) in items.iter().zip(recorded) {
         let (outcome, image, study) = match result {
             Ok(done) => done,
@@ -500,6 +501,7 @@ fn commit(
             Recorded::Imported => {
                 summary.imported += 1;
                 studies.insert(study);
+                new.push((image, study));
             }
             Recorded::Duplicate => summary.duplicates += 1,
             Recorded::Restored => summary.restored += 1,
@@ -515,6 +517,9 @@ fn commit(
         if shared.limits.mode == Mode::Take && !shared.full.load(Ordering::SeqCst) {
             shared.library.finish_source(item);
         }
+    }
+    if !new.is_empty() {
+        let _ = events.send(ImportEvent::Imported(new));
     }
     stop.map_or(Ok(()), Err)
 }

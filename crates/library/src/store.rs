@@ -475,8 +475,8 @@ pub(crate) fn files_where(
 ) -> Result<Vec<StoredFile>> {
     let mut query = db.prepare_cached(&format!(
         "SELECT i.id, i.series, i.study, i.path, i.sop_class_uid, i.sop_uid, i.transfer_syntax,
-            ifnull(i.file, i.id)
-         FROM image i WHERE {condition} = ?1
+            ifnull(i.file, i.id), s.uid, i.frames > 0
+         FROM image i JOIN study s ON s.id = i.study WHERE {condition} = ?1
          ORDER BY i.study, i.series_number IS NULL, i.series_number, i.series,
             i.instance_number IS NULL, i.instance_number, i.id"
     ))?;
@@ -494,6 +494,8 @@ pub(crate) fn files_where(
             sop_class_uid: Some(class).filter(|c| !c.is_empty()),
             sop_instance_uid: Some(instance).filter(|i| !i.starts_with(CONTENT_ID)),
             transfer_syntax_uid: r.get(6)?,
+            study_instance_uid: r.get(8)?,
+            has_pixels: r.get(9)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

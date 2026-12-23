@@ -171,6 +171,10 @@ pub struct StoredFile {
     /// `None` when the file has none.
     pub sop_instance_uid: Option<String>,
     pub transfer_syntax_uid: String,
+    /// `None` when the file has none.
+    pub study_instance_uid: Option<String>,
+    /// False for reports, documents, presentation states and the like.
+    pub has_pixels: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

@@ -560,6 +560,41 @@ fn conflicting_files_at_the_same_time() {
     }
 }
 
+#[test]
+fn events_name_new_images_and_conflicts() {
+    let t = Setup::new();
+    for i in 1..=250 {
+        t.add(&format!("a{i:03}"), &Dicom::new(1, 1, i));
+    }
+    t.add("b", &Dicom::new(1, 1, 1).pixel(0, 9));
+    t.add("c", &Dicom::new(1, 1, 2));
+    let job = t.library.import(
+        vec![t.source()],
+        ImportOptions {
+            min_free_bytes: 0,
+            ..Default::default()
+        },
+    );
+    let (mut new, mut conflicts) = (Vec::new(), Vec::new());
+    for event in job.unwrap().events {
+        match event {
+            ImportEvent::Imported(images) => {
+                assert!(!images.is_empty() && images.len() <= 100);
+                new.extend(images);
+            }
+            ImportEvent::Conflict { conflict, .. } => conflicts.push(conflict),
+            _ => {}
+        }
+    }
+    new.sort();
+    let study = t.only_study().id;
+    let mut files: Vec<_> = t.library.study_files(study).unwrap();
+    files.sort_by_key(|f| f.image);
+    assert_eq!(files.len(), 250);
+    assert!(files.iter().map(|f| (f.image, study)).eq(new));
+    assert_eq!(conflicts, [t.library.conflicts().unwrap()[0].id]);
+}
+
 /// Fails every write from the one given on, as a full disk does.
 struct FullFrom {
     done: std::sync::Arc<AtomicU32>,

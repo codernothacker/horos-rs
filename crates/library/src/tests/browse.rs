@@ -536,6 +536,18 @@ fn one_sop_instance_uid_in_several_studies() {
     let files = t.library.files_by_sop_instance_uid(uid).unwrap();
     let studies: Vec<_> = files.iter().map(|f| f.study).collect();
     assert_eq!(studies.len(), 3);
+    assert!(files.iter().all(|f| !f.has_pixels));
+    // By study UID: two patients.
+    let by_uid = |uid| t.library.studies_by_study_instance_uid(uid).unwrap();
+    let found = by_uid("1.1");
+    assert_eq!(found.len(), 2);
+    for study in &found {
+        let file = files.iter().find(|f| f.study == study.id).unwrap();
+        assert_eq!(file.study_instance_uid.as_deref(), Some("1.1"));
+        assert_eq!(study.study_instance_uid.as_deref(), Some("1.1"));
+    }
+    assert_eq!(by_uid("1.88").len(), 1);
+    assert!(by_uid("1.99").is_empty() && by_uid("").is_empty());
     assert!(studies.is_sorted_by(|a, b| a < b));
     assert!(
         files
@@ -548,6 +560,7 @@ fn one_sop_instance_uid_in_several_studies() {
         ..Default::default()
     };
     let bare = t.library.studies(&query).unwrap().rows.remove(0).id;
+    assert!(t.library.study_files(bare).unwrap()[0].has_pixels);
     assert_eq!(
         t.library.study_files(bare).unwrap()[0].sop_instance_uid,
         None

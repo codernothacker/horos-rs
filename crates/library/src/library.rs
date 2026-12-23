@@ -139,6 +139,15 @@ impl Library {
         search::study(&self.inner.read(), study)
     }
 
+    /// Studies with this Study Instance UID; empty when there are none.
+    ///
+    /// Normally there is one. There are several when files with one UID name
+    /// different patients. All are returned, oldest first; compare the patient
+    /// before choosing.
+    pub fn studies_by_study_instance_uid(&self, uid: &str) -> Result<Vec<StudyRow>> {
+        search::studies_by_uid(&self.inner.read(), uid)
+    }
+
     /// Modalities in the library, sorted, for a filter menu.
     pub fn modalities(&self) -> Result<Vec<String>> {
         let db = self.inner.read();

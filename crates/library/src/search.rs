@@ -255,6 +255,20 @@ pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
     Ok(query.query_row([id], study_row).optional()?)
 }
 
+/// Oldest first.
+pub(crate) fn studies_by_uid(db: &Connection, uid: &str) -> Result<Vec<StudyRow>> {
+    // The key is the UID when there is one, and it has an index.
+    let mut query =
+        db.prepare_cached("SELECT id FROM study WHERE key = ?1 AND uid = ?1 ORDER BY id")?;
+    let ids = query.query_map([uid], |r| r.get(0))?;
+    let ids: Vec<StudyId> = ids.collect::<rusqlite::Result<_>>()?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        rows.extend(study(db, id)?);
+    }
+    Ok(rows)
+}
+
 fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
     let modalities: String = r.get(13)?;
     let status: u32 = r.get(16)?;
