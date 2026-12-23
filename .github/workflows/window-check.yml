@@ -17,6 +17,9 @@ jobs:
         shell: pwsh
         run: |
           Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Add-Type -Name W -Namespace U -MemberDefinition '
+            [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindow(string c, string t);
+            [DllImport("user32.dll")] public static extern bool MoveWindow(IntPtr h, int x, int y, int w, int t, bool r);'
           New-Item -ItemType Directory out | Out-Null
           $exe = "target/release/viewer-app.exe"
           $failed = $false
@@ -24,21 +27,26 @@ jobs:
             $extra = @(); if ($mode -eq "immediate") { $extra = @("--immediate") }
             foreach ($kind in "bench", "capture") {
               $a = @("--backend", "dx12", "--software", "--volume", "64")
-              if ($kind -eq "bench") { $a += @("--bench", "300") }
+              if ($kind -eq "bench") { $a += @("--bench", "60") }
               else { New-Item -ItemType Directory "out/$mode" | Out-Null; $a += @("--capture", "out/$mode") }
               $a += $extra
               $p = Start-Process $exe -ArgumentList $a -PassThru -NoNewWindow -RedirectStandardOutput "out/$mode-$kind.txt" -RedirectStandardError "out/$mode-$kind.err.txt"
               $null = $p.Handle
               if ($kind -eq "bench") {
+                Start-Sleep 3
+                foreach ($w in @("Viewer prototype", 0), @("Oblique MIP", 512)) {
+                  $h = [U.W]::FindWindow([NullString]::Value, $w[0])
+                  echo "$mode window '$($w[0])' found: $($h -ne 0), moved: $([U.W]::MoveWindow($h, $w[1], 0, 512, 700, $true))"
+                }
                 foreach ($n in 1, 2) {
-                  Start-Sleep 3
+                  Start-Sleep 4
                   $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
                   $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
                   [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
                   $i.Save("$PWD/out/$mode-screen$n.png")
                 }
               }
-              if (-not $p.WaitForExit(150000)) { $p.Kill(); $failed = $true; echo "$mode ${kind}: TIME LIMIT" }
+              if (-not $p.WaitForExit(80000)) { $p.Kill(); $failed = $true; echo "$mode ${kind}: TIME LIMIT" }
               else { echo "$mode ${kind}: exit code $($p.ExitCode)"; if ($p.ExitCode -ne 0) { $failed = $true } }
               Get-Content "out/$mode-$kind.txt", "out/$mode-$kind.err.txt"
             }
