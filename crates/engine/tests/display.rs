@@ -256,7 +256,7 @@ fn series_are_hung_by_rule_and_then_by_number() {
     brain.layout = LayoutRule::Grid(Grid::new(1, 1));
     assert_eq!(hang(&brain, &series, 1.6).unplaced, [1, 3, 4, 0]);
     brain.layout = LayoutRule::AllSeries { max: 3 };
-    assert_eq!(hang(&brain, &[], 1.6).grid.cells(), 4);
+    assert_eq!(hang(&brain, &[], 1.6).grid, Grid::new(1, 3));
     assert_eq!(PlaneKind::of([0.0, 0.7, 0.7]), None);
     assert_eq!(PlaneKind::of([0.0, 0.0, 0.0]), None);
 }

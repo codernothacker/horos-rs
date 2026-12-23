@@ -352,7 +352,8 @@ fn a_dead_disk_does_not_hold_up_other_series() {
         &fake,
         LoaderConfig {
             stall_after: Duration::from_millis(50),
-            ..config(2, 100)
+            // Room for a frame of unknown size on the dead disk.
+            ..config(2, 10_000)
         },
     );
     let dead = l.open(files("dead", 20));

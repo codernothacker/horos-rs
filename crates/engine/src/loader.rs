@@ -88,27 +88,24 @@ impl Focus {
         if visible == 0 {
             order.push(first);
         }
-        // Against the direction one step counts as three.
-        let (up_cost, down_cost) = match self.direction.signum() {
-            1 => (1, 3),
-            -1 => (3, 1),
-            _ => (1, 1),
+        // Against the direction one step counts as three; the direction wins a tie.
+        let up_first = |u: usize, d: usize| match self.direction.signum() {
+            1 => u <= 3 * d,
+            -1 => 3 * u < d,
+            _ => u <= d,
         };
         let (mut u, mut d) = (1, 1);
         while order.len() < n {
-            let next = match (up(u), down(d)) {
-                (Some(a), Some(b)) if u * up_cost <= d * down_cost => (a, b, true),
-                (Some(a), None) => (a, a, true),
-                (Some(a), Some(b)) => (a, b, false),
-                (None, Some(b)) => (b, b, false),
-                (None, None) => break,
-            };
-            if next.2 {
-                order.push(next.0);
-                u += 1;
-            } else {
-                order.push(next.1);
-                d += 1;
+            match (up(u), down(d)) {
+                (Some(i), other) if other.is_none() || up_first(u, d) => {
+                    order.push(i);
+                    u += 1;
+                }
+                (_, Some(i)) => {
+                    order.push(i);
+                    d += 1;
+                }
+                (_, None) => break,
             }
         }
         (order, visible)
@@ -244,7 +241,7 @@ struct Shared {
     state: Mutex<State>,
     /// There may be something to do for a worker.
     work: Condvar,
-    /// The first job started, or the loader shuts down.
+    /// A job started while no other one was being watched, or the loader shuts down.
     watch: Condvar,
     stall_after: Duration,
     wake: Box<dyn Fn() + Send + Sync>,
@@ -612,7 +609,8 @@ impl Shared {
                 stalled: false,
                 cancel: cancel.clone(),
             };
-            if state.jobs.is_empty() {
+            // Otherwise the watcher already waits for an older job.
+            if state.jobs.values().all(|j| j.stalled) {
                 self.watch.notify_all();
             }
             state.jobs.insert(id, job);
