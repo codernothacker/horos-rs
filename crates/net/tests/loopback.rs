@@ -472,6 +472,51 @@ async fn handler_decides_the_status() {
     }
 }
 
+/// Takes the file away, and then says no.
+struct Mover(std::path::PathBuf);
+
+impl StoreHandler for Mover {
+    async fn stored(&self, object: StoredObject) -> Status {
+        if object.object.sop_instance_uid == instance_uid(1) {
+            std::fs::rename(&object.path, &self.0).unwrap();
+        } else {
+            std::fs::remove_file(&object.path).unwrap();
+        }
+        Status::CANNOT_UNDERSTAND
+    }
+}
+
+#[tokio::test]
+async fn handler_may_take_the_file_and_refuse_it() {
+    let source = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [
+        write_file(source.path(), CT, 1, ELE, 16),
+        write_file(source.path(), CT, 2, ELE, 16),
+    ];
+    let moved = source.path().join("moved");
+    let server = ScpServer::bind(scp_config(dir.path()), Mover(moved.clone()))
+        .await
+        .unwrap();
+    let report = client(server.local_addr())
+        .store(&paths, None, |_| {}, &token())
+        .await
+        .unwrap();
+    assert!(report.interrupted.is_none(), "{report:?}");
+    for item in &report.items {
+        assert!(matches!(
+            item.outcome,
+            StoreOutcome::Answered {
+                status: Status::CANNOT_UNDERSTAND,
+                ..
+            }
+        ));
+    }
+    server.shutdown().await;
+    assert!(moved.is_file());
+    assert!(files(dir.path()).is_empty());
+}
+
 #[tokio::test]
 async fn storage_failure_is_reported() {
     let source = tempfile::tempdir().unwrap();

@@ -4,7 +4,6 @@
 //! the object. Before that its origin is written down, so that routing rules
 //! see it even after a crash in between.
 
-use std::fs::File;
 use std::hash::{BuildHasher, RandomState};
 use std::path::Path;
 use std::sync::atomic::Ordering;
@@ -55,16 +54,7 @@ impl StoreHandler for Intake {
 
     async fn stored(&self, object: StoredObject) -> Status {
         let (shared, source) = (self.shared.clone(), self.source.clone());
-        let done = spawn_blocking(move || {
-            let status = shared.take_in(&object, &source);
-            // The file is ours no more once the library has moved it, but
-            // after a failure `viewer_net` wants to delete it, and breaks off
-            // the association without an answer when it cannot.
-            if !status.is_accepted() && !object.path.exists() {
-                let _ = File::create_new(&object.path);
-            }
-            status
-        });
+        let done = spawn_blocking(move || shared.take_in(&object, &source));
         done.await.unwrap_or(Status::PROCESSING_FAILURE)
     }
 }

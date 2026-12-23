@@ -124,7 +124,9 @@ pub trait StoreHandler: Send + Sync + 'static {
     }
 
     /// Called when the file has its final name, before the peer gets the
-    /// returned status. The file is deleted again if that is a failure.
+    /// returned status. The file is the handler's now: it may move or delete
+    /// it. If the status is a failure and the file is still there, it is
+    /// deleted. The peer gets the status in any case.
     fn stored(&self, object: StoredObject) -> impl Future<Output = Status> + Send;
 }
 
@@ -410,7 +412,12 @@ impl<H: StoreHandler> Receiver<H> {
             })
             .await;
         if !status.is_accepted() {
-            blocking(move || fs::remove_file(path)).await?;
+            let removed = spawn_blocking(move || fs::remove_file(path)).await;
+            if let Ok(Err(e)) = removed
+                && e.kind() != io::ErrorKind::NotFound
+            {
+                tracing::warn!("could not remove a refused object: {}", e.kind());
+            }
         }
         Ok(status)
     }
