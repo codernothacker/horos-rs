@@ -217,13 +217,169 @@ fn window_and_function() {
         (f.default_window, f.voi_function),
         (first, VoiFunction::LinearExact)
     );
-    let sigmoid = open(&base.text(0x0028_1056, "CS", "SIGMOID"), EXPLICIT);
-    let info = sigmoid.frame_info(0).unwrap();
+    let f = decode(&base.clone().text(0x0028_1056, "CS", "SIGMOID"), EXPLICIT);
+    assert_eq!(
+        (f.default_window, f.voi_function),
+        (first, VoiFunction::Sigmoid)
+    );
+    let unknown = open(&base.text(0x0028_1056, "CS", "OTHER"), EXPLICIT);
+    let info = unknown.frame_info(0).unwrap();
     assert_eq!(
         info.voi_function,
-        VoiLutFunction::Unsupported("SIGMOID".into())
+        VoiLutFunction::Unsupported("OTHER".into())
     );
-    assert_eq!(sigmoid.decode_frame(0).unwrap().default_window, None);
+    assert_eq!(unknown.decode_frame(0).unwrap().default_window, None);
+}
+
+fn voi_lut(descriptor: [u16; 3], entries: &[u16]) -> DataSet {
+    DataSet::default()
+        .put(0x0028_3002, "US", words(&descriptor))
+        .text(0x0028_3003, "LO", "BY HAND")
+        .put(0x0028_3006, "OW", words(entries))
+}
+
+/// Stored values -3 to 3, in a signed image without rescale.
+fn signed_image() -> DataSet {
+    let stored = [-3i16, -2, -1, 0, 1, 2, 3].map(|v| v as u16);
+    gray16(1, 7, 16, true).put(PIXELS, "OW", words(&stored))
+}
+
+fn shown(frame: &Frame) -> Vec<f64> {
+    let lut = frame.voi_lut.as_ref().unwrap();
+    gray(frame)
+        .iter()
+        .map(|v| lut.fraction((*v).into()))
+        .collect()
+}
+
+#[test]
+fn voi_lut_with_negative_first_value() {
+    let lut = voi_lut([4, -2i16 as u16, 8], &[0, 51, 255, 102]);
+    for ts in [EXPLICIT, IMPLICIT, BIG_ENDIAN, DEFLATED] {
+        let f = decode(&signed_image().seq(0x0028_3010, vec![lut.clone()]), ts);
+        assert_eq!(shown(&f), [0.0, 0.0, 0.2, 1.0, 0.4, 0.4, 0.4], "{ts}");
+        // Without a window the file starts with its LUT.
+        assert_eq!((f.default_window, f.voi_function), (None, VoiFunction::Lut));
+        let lut = f.voi_lut.as_ref().unwrap();
+        assert_eq!((lut.first(), lut.bits()), (-2, 8));
+        assert_eq!(lut.explanation(), Some("BY HAND"));
+        // The pixel values stay as they are.
+        assert_eq!(gray(&f), [-3.0, -2.0, -1.0, 0.0, 1.0, 2.0, 3.0]);
+    }
+}
+
+/// 0xFFFE is -2 or 65534, depending on what the values before the LUT can be.
+#[test]
+fn sign_of_the_first_mapped_value() {
+    let sequence = |set: DataSet| set.seq(0x0028_3010, vec![voi_lut([1, 0xFFFE, 16], &[0])]);
+    let first = |set: DataSet| {
+        let info = open(&sequence(set), EXPLICIT).frame_info(0).unwrap();
+        info.voi_luts[0].first()
+    };
+    let image = |signed| gray16(1, 1, 12, signed).put(PIXELS, "OW", words(&[0]));
+    let rescaled = |signed, slope: &str, intercept: &str| {
+        image(signed)
+            .text(0x0028_1052, "DS", intercept)
+            .text(0x0028_1053, "DS", slope)
+    };
+    assert_eq!(first(image(true)), -2);
+    assert_eq!(first(image(false)), 65_534);
+    assert_eq!(first(rescaled(false, "1", "-1024")), -2);
+    assert_eq!(first(rescaled(false, "-1", "0")), -2);
+    assert_eq!(first(rescaled(true, "1", "2048")), 65_534);
+    assert_eq!(first(rescaled(true, "1", "2047")), -2);
+    // The output of a modality LUT is unsigned.
+    let modality = DataSet::default()
+        .put(0x0028_3002, "US", words(&[1, 0, 16]))
+        .put(0x0028_3006, "OW", words(&[7]));
+    assert_eq!(first(image(true).seq(0x0028_3000, vec![modality])), 65_534);
+}
+
+#[test]
+fn voi_lut_beside_a_window() {
+    let luts = vec![
+        voi_lut([1, 0, 7], &[1]),
+        voi_lut([2, 0, 8], &[0, 255]),
+        voi_lut([2, 0, 16], &[0xFFFF, 0]),
+    ];
+    let set = signed_image()
+        .seq(0x0028_3010, luts)
+        .text(0x0028_1050, "DS", "1")
+        .text(0x0028_1051, "DS", "4");
+    let file = open(&set, EXPLICIT);
+    let f = file.decode_frame(0).unwrap();
+    // The window comes first, but the first usable LUT can be chosen.
+    assert_eq!(f.voi_function, VoiFunction::Linear);
+    assert_eq!(f.default_window.unwrap().width, 4.0);
+    assert_eq!(f.voi_lut.as_ref().unwrap().entries(), [0, 255]);
+    let info = file.frame_info(0).unwrap();
+    assert_eq!(info.voi_luts.len(), 2);
+    assert_eq!(info.voi_luts[1].fraction(0.0), 1.0);
+    assert_eq!(info.voi_lut_errors.len(), 1);
+
+    // An unknown function hides the window, so the LUT is next.
+    let f = decode(&set.clone().text(0x0028_1056, "CS", "OTHER"), EXPLICIT);
+    assert_eq!((f.default_window, f.voi_function), (None, VoiFunction::Lut));
+
+    // A LUT in the functional groups goes before a window of the whole file.
+    let item = DataSet::default().seq(0x0028_3010, vec![voi_lut([1, 0, 8], &[255])]);
+    let groups = DataSet::default().seq(0x0028_9132, vec![item]);
+    let set = set.without(0x0028_3010).seq(0x5200_9229, vec![groups]);
+    let f = decode(&set, EXPLICIT);
+    assert_eq!((f.default_window, f.voi_function), (None, VoiFunction::Lut));
+
+    // Neither means anything for colour.
+    let colour = color8(1, 1, "RGB", 0)
+        .seq(0x0028_3010, vec![voi_lut([1, 0, 8], &[255])])
+        .put(PIXELS, "OB", Value::Bytes(vec![1, 2, 3]));
+    assert!(decode(&colour, EXPLICIT).voi_lut.is_none());
+}
+
+#[test]
+fn full_and_padded_voi_luts() {
+    // 0 entries means 65536.
+    let entries: Vec<u16> = (0..=u16::MAX).rev().collect();
+    let set = signed_image().seq(0x0028_3010, vec![voi_lut([0, 0x8000, 16], &entries)]);
+    let lut = decode(&set, EXPLICIT).voi_lut.unwrap();
+    assert_eq!((lut.first(), lut.entries().len()), (-32_768, 65_536));
+    assert_eq!(
+        (lut.fraction(-32_768.0), lut.fraction(32_767.0)),
+        (1.0, 0.0)
+    );
+    // 8-bit entries stored as bytes. The other tests have them in words.
+    let mut packed = voi_lut([3, 0, 8], &[]);
+    packed = packed.put(0x0028_3006, "OW", Value::Bytes(vec![0, 51, 255]));
+    let f = decode(&signed_image().seq(0x0028_3010, vec![packed]), EXPLICIT);
+    assert_eq!(f.voi_lut.unwrap().entries(), [0, 51, 255]);
+}
+
+#[test]
+fn damaged_voi_luts_are_dropped_with_a_reason() {
+    let good = voi_lut([4, 0, 16], &[0, 1, 2, 3]);
+    for bad in [
+        DataSet::default(),
+        good.clone().without(0x0028_3002),
+        good.clone().without(0x0028_3006),
+        // Claims 65536 entries but holds four.
+        voi_lut([0, 0, 16], &[0, 1, 2, 3]),
+        voi_lut([5, 0, 16], &[0, 1, 2, 3]),
+        voi_lut([4, 0, 0], &[0, 1, 2, 3]),
+        voi_lut([4, 0, 17], &[0, 1, 2, 3]),
+        voi_lut([4, 0, 0xFFFF], &[0, 1, 2, 3]),
+        good.clone().put(0x0028_3002, "US", words(&[4, 0])),
+        good.clone().put(0x0028_3002, "US", words(&[])),
+        good.clone().text(0x0028_3002, "LO", "x\\y\\z"),
+    ] {
+        let file = open(&signed_image().seq(0x0028_3010, vec![bad]), EXPLICIT);
+        let info = file.frame_info(0).unwrap();
+        assert_eq!((info.voi_luts.len(), info.voi_lut_errors.len()), (0, 1));
+        let f = file.decode_frame(0).unwrap();
+        assert_eq!(
+            (f.default_window, f.voi_function),
+            (None, VoiFunction::Linear)
+        );
+        assert_eq!(f.voi_lut, None);
+    }
 }
 
 fn group(sequence: u32, item: DataSet) -> DataSet {
@@ -790,7 +946,9 @@ fn exercise(bytes: Vec<u8>) {
             let _ = file.frame_info(frame);
             let _ = file.overlays(frame);
             let _ = file.decode_frame(frame);
+            let _ = file.decode_stored(frame);
         }
+        let _ = file.us_regions();
         let _ = file.suv_factor();
         let _ = file.acquisition_time();
     }
@@ -919,4 +1077,269 @@ fn jpeg_2000_cut_short_is_an_error() {
         let ds = gray16(64, 64, 16, false).fragments(vec![], vec![stream[..keep].to_vec()]);
         assert!(open(&ds, JPEG_2000).decode_frame(0).is_err(), "{keep}");
     }
+}
+
+// ------------------------------------------------------ stored samples
+
+/// Write what `decode_stored` returns into an uncompressed file.
+fn transcode(set: &DataSet, ts: &str) -> (StoredFrame, DicomFile) {
+    let stored = open(set, ts).decode_stored(0).unwrap();
+    let i = stored.image;
+    let term = i.photometric.defined_term().unwrap();
+    let vr = if i.bits_allocated == 8 { "OB" } else { "OW" };
+    let out = set
+        .clone()
+        .text(0x0028_0004, "CS", term)
+        .us(0x0028_0006, u16::from(i.planar))
+        .us(0x0028_0100, i.bits_allocated as u16)
+        .us(0x0028_0101, i.bits_stored as u16)
+        .us(0x0028_0102, i.high_bit as u16)
+        .us(0x0028_0103, u16::from(i.signed))
+        .put(PIXELS, vr, Value::Bytes(stored.data.clone()));
+    let file = open(&out, EXPLICIT);
+    (stored, file)
+}
+
+#[test]
+fn stored_samples_are_neither_rescaled_nor_dirty() {
+    // 12 bits at bits 2..=13 with rubbish around them; -1, -2048 and 2047.
+    let set = gray16(1, 3, 12, true)
+        .us(0x0028_0102, 13)
+        .text(0x0028_1052, "DS", "-10")
+        .text(0x0028_1053, "DS", "2")
+        .put(PIXELS, "OW", words(&[0xFFFF, 0xE001, 0x1FFC]));
+    for ts in [EXPLICIT, IMPLICIT, BIG_ENDIAN, DEFLATED] {
+        let (stored, again) = transcode(&set, ts);
+        assert_eq!(stored.data, [0xFF, 0xFF, 0x00, 0xF8, 0xFF, 0x07], "{ts}");
+        assert_eq!((stored.image.bits_stored, stored.image.high_bit), (12, 11));
+        assert!(stored.image.signed && !stored.drops_overlay);
+        assert_eq!(
+            gray(&again.decode_frame(0).unwrap()),
+            [-12.0, -4106.0, 4084.0]
+        );
+    }
+}
+
+#[test]
+fn stored_samples_of_other_cells() {
+    let bits = gray16(1, 5, 1, false).us(0x0028_0100, 1).put(
+        PIXELS,
+        "OB",
+        Value::Bytes(vec![0b0001_0011]),
+    );
+    let (stored, _) = transcode(&bits, EXPLICIT);
+    assert_eq!(stored.data, [1, 1, 0, 0, 1]);
+    assert_eq!(
+        (stored.image.bits_allocated, stored.image.bits_stored),
+        (8, 1)
+    );
+
+    let wide = gray16(1, 1, 32, true).us(0x0028_0100, 32).put(
+        PIXELS,
+        "OW",
+        Value::Bytes(vec![1, 2, 3, 0x84]),
+    );
+    assert_eq!(transcode(&wide, EXPLICIT).0.data, [1, 2, 3, 0x84]);
+
+    let float = gray16(1, 1, 32, true).us(0x0028_0100, 32).put(
+        0x7FE0_0008,
+        "OF",
+        Value::Bytes(1f32.to_le_bytes().to_vec()),
+    );
+    assert!(matches!(
+        open(&float, EXPLICIT).decode_stored(0),
+        Err(DicomError::Unsupported(_))
+    ));
+
+    // An overlay in bit 15 of the cells is announced.
+    let overlay = gray16(1, 1, 12, false)
+        .us(0x6000_0010, 1)
+        .us(0x6000_0011, 1)
+        .us(0x6000_0100, 16)
+        .us(0x6000_0102, 15)
+        .put(PIXELS, "OW", words(&[0x8001]));
+    let (stored, _) = transcode(&overlay, EXPLICIT);
+    assert_eq!(stored.data, [1, 0]);
+    assert!(stored.drops_overlay);
+}
+
+#[test]
+fn stored_colour_is_by_pixel_and_not_converted() {
+    let planar = color8(1, 2, "RGB", 1).put(PIXELS, "OB", Value::Bytes(vec![1, 4, 2, 5, 3, 6]));
+    let (stored, _) = transcode(&planar, EXPLICIT);
+    assert_eq!(stored.data, [1, 2, 3, 4, 5, 6]);
+    assert!(!stored.image.planar);
+
+    let sub = color8(1, 2, "YBR_FULL_422", 0).put(PIXELS, "OB", Value::Bytes(vec![76, 0, 85, 255]));
+    let (stored, again) = transcode(&sub, EXPLICIT);
+    assert_eq!(stored.data, [76, 85, 255, 0, 85, 255]);
+    assert_eq!(stored.image.photometric, Photometric::YbrFull);
+    let expected = decode(&sub, EXPLICIT);
+    assert_eq!(rgba(&again.decode_frame(0).unwrap()), rgba(&expected));
+
+    // The palette index is kept, not the colour.
+    let palette = gray16(1, 2, 8, false)
+        .us(0x0028_0100, 8)
+        .text(0x0028_0004, "CS", "PALETTE COLOR")
+        .put(PIXELS, "OB", Value::Bytes(vec![7, 200]));
+    let (stored, _) = transcode(&palette, EXPLICIT);
+    assert_eq!(stored.data, [7, 200]);
+    assert_eq!(stored.image.photometric, Photometric::Palette);
+}
+
+#[test]
+fn compressed_files_transcode_to_the_same_image() {
+    let samples = ramp(16, 8, 255);
+    let rgb: Vec<u16> = samples.iter().flat_map(|v| [*v, 255 - *v, 7]).collect();
+    let jpeg_colour = color8(8, 16, "YBR_FULL_422", 0)
+        .fragments(vec![], vec![jpeg(&rgb, 16, 3, 8, JpegKind::Lossy(90))]);
+    let bytes: Vec<u8> = samples.iter().map(|v| *v as u8).collect();
+    let rle_colour = color8(8, 16, "RGB", 0).fragments(
+        vec![],
+        vec![rle_frame(&[bytes.clone(), vec![9; 128], bytes])],
+    );
+    let lossless = gray16(8, 16, 12, true)
+        .text(0x0028_1052, "DS", "-1024")
+        .text(0x0028_1053, "DS", "1")
+        .fragments(
+            vec![],
+            vec![jpeg(&ramp(16, 8, 4095), 16, 1, 12, JpegKind::Lossless(1))],
+        );
+    for (set, ts) in [
+        (jpeg_colour, JPEG_BASELINE),
+        (rle_colour, RLE),
+        (lossless, JPEG_LOSSLESS),
+    ] {
+        let expected = decode(&set, ts);
+        let (_, again) = transcode(&set, ts);
+        assert_eq!(
+            again.decode_frame(0).unwrap().pixels,
+            expected.pixels,
+            "{ts}"
+        );
+    }
+}
+
+// --------------------------------------------------------- ultrasound
+
+/// A region; `units` and `deltas` are `[x, y]`.
+fn region(format: u16, bounds: [u32; 4], flags: u32, units: [u16; 2], deltas: [f64; 2]) -> DataSet {
+    let ul = |v: u32| Value::U16(vec![v as u16, (v >> 16) as u16]);
+    let fd = |v: f64| Value::Bytes(v.to_le_bytes().to_vec());
+    let mut set = DataSet::default()
+        .us(0x0018_6012, format)
+        .us(0x0018_6014, 1)
+        .put(0x0018_6016, "UL", ul(flags))
+        .us(0x0018_6024, units[0])
+        .us(0x0018_6026, units[1])
+        .put(0x0018_602C, "FD", fd(deltas[0]))
+        .put(0x0018_602E, "FD", fd(deltas[1]));
+    for (tag, v) in (0x0018_6018..).step_by(2).zip(bounds) {
+        set = set.put(tag, "UL", ul(v));
+    }
+    set
+}
+
+fn regions(items: Vec<DataSet>) -> Vec<UsRegion> {
+    let set = gray16(1, 1, 16, false)
+        .seq(0x0018_6011, items)
+        .put(PIXELS, "OW", words(&[0]));
+    let file = open(&set, EXPLICIT);
+    // The calibration must not leak into the frame.
+    assert_eq!(file.decode_frame(0).unwrap().pixel_spacing, None);
+    file.us_regions()
+}
+
+#[test]
+fn ultrasound_regions_keep_their_own_scale() {
+    let doppler_reference = region(3, [10, 60, 99, 89], 4, [4, 7], [0.01, -0.5])
+        .put(
+            0x0018_6020,
+            "SL",
+            Value::Bytes((-5i32).to_le_bytes().to_vec()),
+        )
+        .put(
+            0x0018_6022,
+            "SL",
+            Value::Bytes(15i32.to_le_bytes().to_vec()),
+        )
+        .put(0x0018_6028, "FD", Value::Bytes(0f64.to_le_bytes().to_vec()))
+        .put(
+            0x0018_602A,
+            "FD",
+            Value::Bytes(1.5f64.to_le_bytes().to_vec()),
+        );
+    let found = regions(vec![
+        region(1, [10, 5, 49, 44], 0, [3, 3], [0.02, -0.03]),
+        region(1, [50, 5, 99, 44], 0, [3, 3], [0.05, 0.05]),
+        doppler_reference,
+    ]);
+    let at = |c, r| us_region_at(&found, c, r);
+    let near = |found: Option<[f64; 2]>, expected: [f64; 2]| {
+        found.is_some_and(|f| (0..2).all(|i| (f[i] - expected[i]).abs() < 1e-12))
+    };
+    // Both corners belong to a region.
+    for (c, r) in [(10, 5), (49, 44)] {
+        let (region, mm) = at(c, r).unwrap();
+        assert_eq!(region, &found[0]);
+        assert!(near(mm, [0.2, 0.3]), "{mm:?}");
+    }
+    assert!(near(at(50, 5).unwrap().1, [0.5, 0.5]));
+    assert_eq!(at(9, 5), None);
+    assert_eq!(at(10, 45), None);
+
+    let (doppler, mm) = at(10, 60).unwrap();
+    assert_eq!(mm, None);
+    assert_eq!(doppler.spatial_format, UsSpatialFormat::Spectral);
+    assert_eq!(doppler.units, [UsUnit::Second, UsUnit::CentimetrePerSecond]);
+    assert_eq!(doppler.deltas, [Some(0.01), Some(-0.5)]);
+    assert_eq!(doppler.reference_pixel, Some([-5, 15]));
+    assert_eq!(doppler.reference_values, [Some(0.0), Some(1.5)]);
+    assert_eq!((doppler.data_type, doppler.flags), (Some(1), Some(4)));
+}
+
+#[test]
+fn ultrasound_regions_without_millimetres() {
+    let all = [0, 0, 9, 9];
+    let good = region(1, all, 0, [3, 3], [0.1, 0.1]);
+    for bad in [
+        good.clone().without(0x0018_602C),
+        good.clone().without(0x0018_6024),
+        good.clone().without(0x0018_6012),
+        region(1, all, 0, [3, 4], [0.1, 0.1]),
+        region(2, all, 0, [3, 3], [0.1, 0.1]),
+        region(1, all, 0, [3, 3], [0.0, 0.1]),
+        region(1, all, 0, [3, 3], [0.1, f64::NAN]),
+        region(1, all, 0, [3, 3], [f64::MAX, 0.1]),
+    ] {
+        let found = regions(vec![bad]);
+        let (_, mm) = us_region_at(&found, 5, 5).unwrap();
+        assert_eq!(mm, None, "{found:?}");
+    }
+    // Without usable bounds a region covers nothing, but is still listed.
+    for bad in [
+        good.clone().without(0x0018_601E),
+        region(1, [5, 0, 4, 9], 0, [3, 3], [0.1, 0.1]),
+        DataSet::default(),
+    ] {
+        let found = regions(vec![bad]);
+        assert_eq!((found.len(), found[0].bounds), (1, None));
+        assert_eq!(us_region_at(&found, 5, 5), None);
+    }
+}
+
+#[test]
+fn overlapping_ultrasound_regions() {
+    let of = |flags, mm| region(1, [0, 0, 9, 9], flags, [3, 3], [mm, mm]);
+    let mm = |items| {
+        let found = regions(items);
+        let (region, mm) = us_region_at(&found, 5, 5).unwrap();
+        (region.flags.unwrap(), mm)
+    };
+    // Bit 0 set means low priority.
+    assert_eq!(mm(vec![of(1, 0.1), of(0, 0.2)]), (0, Some([2.0, 2.0])));
+    assert_eq!(mm(vec![of(0, 0.2), of(1, 0.1)]), (0, Some([2.0, 2.0])));
+    // The same priority and scale is no conflict, another scale is.
+    assert_eq!(mm(vec![of(2, 0.2), of(0, 0.2)]), (2, Some([2.0, 2.0])));
+    assert_eq!(mm(vec![of(2, 0.2), of(0, 0.1)]), (2, None));
 }

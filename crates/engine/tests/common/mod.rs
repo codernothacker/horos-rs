@@ -113,6 +113,7 @@ pub fn image(size: [u32; 2]) -> ImageInfo {
             width: 400.0,
         }),
         function: VoiFunction::Linear,
+        lut_range: None,
         range: Some([-1000.0, 3000.0]),
         fractional: false,
     }

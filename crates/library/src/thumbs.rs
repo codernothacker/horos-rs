@@ -80,7 +80,10 @@ fn shrink(frame: &Frame, size: u32) -> Option<Thumbnail> {
     let pixel = |i: usize| -> Option<[f64; 4]> {
         match &frame.pixels {
             Pixels::Gray(values) => {
-                let v = window.apply(frame.voi_function, f64::from(*values.get(i)?));
+                let v = f64::from(*values.get(i)?);
+                let v = window
+                    .apply(frame.voi_function, v)
+                    .or_else(|| Some(frame.voi_lut.as_ref()?.fraction(v)))?;
                 let v = if frame.inverted { 1.0 - v } else { v };
                 Some([v * 255.0, v * 255.0, v * 255.0, 255.0])
             }
@@ -175,6 +178,7 @@ mod tests {
             .collect();
         let mut frame = Frame {
             pixel_spacing: None,
+            voi_lut: None,
             width: 400,
             height: 200,
             pixels: Pixels::Gray(values.into()),
@@ -188,6 +192,15 @@ mod tests {
         assert_eq!(small.rgba[..4], [0, 0, 0, 255]);
         assert_eq!(small.rgba[396..400], [255; 4]);
         assert_eq!(read_png(&write_png(&small).unwrap(), 100), Some(small));
+        let lut = viewer_types::VoiLut::new(0, vec![255u16, 0], 8, None).unwrap();
+        let by_lut = Frame {
+            voi_function: viewer_types::VoiFunction::Lut,
+            voi_lut: Some(lut.into()),
+            ..frame.clone()
+        };
+        let reversed = shrink(&by_lut, 100).unwrap();
+        assert_eq!(reversed.rgba[..4], [255; 4]);
+        assert_eq!(reversed.rgba[396..400], [0, 0, 0, 255]);
         frame.inverted = true;
         assert_eq!(shrink(&frame, 100).unwrap().rgba[..4], [255; 4]);
         frame.pixels = Pixels::Rgba8(vec![7; 4 * 400 * 200].into());

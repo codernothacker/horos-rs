@@ -76,7 +76,7 @@ pub fn render(
     size: [u32; 2],
     format: wgpu::TextureFormat,
 ) -> Result<Vec<u8>, RenderError> {
-    let renderer = Renderer::new(device, queue, format);
+    let renderer = Renderer::new(device, queue, format)?;
     let mut slot = renderer.new_slot(device);
     let texture = crate::upload::create_texture(
         device,
@@ -121,7 +121,7 @@ pub fn render(
     read_texture(device, queue, &texture)
 }
 
-/// Runs one reslice and reads the result back.
+/// Runs one reslice and reads the result back. Uses the best format of the device.
 pub fn reslice(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -130,9 +130,10 @@ pub fn reslice(
     slab: &Slab,
     outside: f32,
 ) -> Result<Vec<f32>, RenderError> {
+    let reslicer = Reslicer::new(device)?;
     let target = ResliceTarget::new(device, plane.size)?;
     let mut encoder = device.create_command_encoder(&Default::default());
-    Reslicer::new(device).encode(
+    reslicer.encode(
         device,
         queue,
         &mut encoder,
@@ -143,7 +144,28 @@ pub fn reslice(
         &target,
     )?;
     queue.submit([encoder.finish()]);
-    Ok(floats(&read_texture(device, queue, target.texture())?))
+    read_values(device, queue, target.texture())
+}
+
+/// The values of an R32Float or R16Float texture, such as [`ResliceTarget::texture`].
+pub fn read_values(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    texture: &wgpu::Texture,
+) -> Result<Vec<f32>, RenderError> {
+    let bytes = read_texture(device, queue, texture)?;
+    match texture.format() {
+        wgpu::TextureFormat::R32Float => Ok(floats(&bytes)),
+        wgpu::TextureFormat::R16Float => Ok(bytes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| half::f16::from_ne_bytes(*b).to_f32())
+            .collect()),
+        _ => Err(RenderError::Unsupported {
+            what: "reading this format as numbers",
+        }),
+    }
 }
 
 /// Native-endian f32 values from raw texels.
@@ -170,24 +192,78 @@ pub fn max_error(gpu: impl IntoIterator<Item = f64>, cpu: impl IntoIterator<Item
         })
 }
 
-#[derive(Clone, Copy, Debug)]
+/// Worst difference from the CPU reference, and how large it may be.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Accuracy {
+    pub error: f64,
+    pub tolerance: f64,
+}
+
+impl std::fmt::Display for Accuracy {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let verdict = if self.error <= self.tolerance {
+            "PASS"
+        } else {
+            "FAIL"
+        };
+        let Self { error, tolerance } = self;
+        write!(
+            f,
+            "{verdict} (error {error:.1e}, tolerance {tolerance:.1e})"
+        )
+    }
+}
+
+#[derive(Clone, Debug)]
 pub struct SelfCheck {
-    /// Worst difference in displayed fraction; compare with [`DISPLAY_TOLERANCE`].
-    pub display_error: f64,
-    /// Worst relative difference of an oblique slab maximum.
-    pub reslice_error: f64,
+    /// Displayed fraction of a rotated image.
+    pub display: Result<Accuracy, RenderError>,
+    /// An oblique slab maximum, relative to the largest voxel.
+    pub reslice: Result<Accuracy, RenderError>,
     /// Both passes with pipeline creation and readback.
     pub elapsed: Duration,
 }
 
 impl SelfCheck {
+    /// Whether images are shown correctly and nothing gives wrong values. A reslice that the
+    /// adapter does not support is no failure.
     pub fn passed(&self) -> bool {
-        self.display_error <= DISPLAY_TOLERANCE && self.reslice_error <= DISPLAY_TOLERANCE
+        let good = |a: &Accuracy| a.error <= a.tolerance;
+        self.display.as_ref().is_ok_and(good)
+            && match &self.reslice {
+                Ok(a) => good(a),
+                Err(e) => matches!(e, RenderError::Unsupported { .. }),
+            }
+    }
+}
+
+/// One line for each part, "not supported" where the adapter cannot do it.
+impl std::fmt::Display for SelfCheck {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        for (name, part) in [("display", &self.display), ("reslice", &self.reslice)] {
+            match part {
+                Ok(accuracy) => writeln!(f, "{name}: {accuracy}")?,
+                Err(e @ RenderError::Unsupported { .. }) => {
+                    writeln!(f, "{name}: not supported ({e})")?;
+                }
+                Err(e) => writeln!(f, "{name}: FAIL ({e})")?,
+            }
+        }
+        write!(f, "time: {:.0?}", self.elapsed)
     }
 }
 
 /// Compares a rotated greyscale image and an oblique slab with the CPU reference.
-pub fn self_check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<SelfCheck, RenderError> {
+pub fn self_check(device: &wgpu::Device, queue: &wgpu::Queue) -> SelfCheck {
+    let started = Instant::now();
+    SelfCheck {
+        display: check_display(device, queue),
+        reslice: check_reslice(device, queue),
+        elapsed: started.elapsed(),
+    }
+}
+
+fn check_display(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Accuracy, RenderError> {
     fn params<I, C>(image: &I, view: ViewTransform) -> DisplayParams<'_, I, C> {
         DisplayParams {
             base: Layer {
@@ -219,11 +295,55 @@ pub fn self_check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<SelfChec
         pixel_spacing: None,
         default_window: None,
         voi_function: VoiFunction::Linear,
+        voi_lut: None,
     };
     let size = [320, 240];
     let mut view = ViewTransform::fit([200, 150], 1.3, size.map(f64::from));
     view.rotation = 0.4;
 
+    let image = GpuImage::upload(device, queue, &frame, UploadOptions::default())?;
+    let expected = reference::render(&params::<_, Clut>(&frame, view), size)?;
+    let on_gpu = params(&image, view);
+    let error = |shown: Vec<f64>| max_error(shown, expected.iter().map(|p| p[0]));
+    match render(
+        device,
+        queue,
+        &on_gpu,
+        size,
+        wgpu::TextureFormat::Rgba32Float,
+    ) {
+        Ok(texels) => Ok(Accuracy {
+            error: error(
+                floats(&texels)
+                    .iter()
+                    .step_by(4)
+                    .map(|v| f64::from(*v))
+                    .collect(),
+            ),
+            tolerance: DISPLAY_TOLERANCE,
+        }),
+        // OpenGL often has no float targets, but the window does not need them either.
+        Err(RenderError::Unsupported { .. }) => {
+            let texels = render(
+                device,
+                queue,
+                &on_gpu,
+                size,
+                wgpu::TextureFormat::Rgba8Unorm,
+            )?;
+            let shown = texels.iter().step_by(4).map(|v| f64::from(*v) / 255.0);
+            Ok(Accuracy {
+                error: error(shown.collect()),
+                // Rounding to 8 bits, with what the GPU may add to it.
+                tolerance: DISPLAY_TOLERANCE + 0.55 / 255.0,
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+fn check_reslice(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Accuracy, RenderError> {
+    let format = crate::support::reslice_format(device)?;
     let axial = PlaneGeometry {
         origin: [0.0; 3],
         row_dir: [1.0, 0.0, 0.0],
@@ -251,22 +371,15 @@ pub fn self_check(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<SelfChec
         samples: 9,
     };
 
-    let started = Instant::now();
-    let image = GpuImage::upload(device, queue, &frame, UploadOptions::default())?;
-    let format = wgpu::TextureFormat::Rgba32Float;
-    let shown = floats(&render(device, queue, &params(&image, view), size, format)?);
     let gpu_volume = GpuVolume::upload(device, queue, &volume, ScalarFormat::default())?;
     let sliced = reslice(device, queue, &gpu_volume, &plane, &slab, 0.0)?;
-    let elapsed = started.elapsed();
-
-    let expected = reference::render(&params::<_, Clut>(&frame, view), size);
-    let expected_slice = reference::reslice(&volume, &plane, &slab, 0.0)?;
-    Ok(SelfCheck {
-        display_error: max_error(
-            shown.as_chunks::<4>().0.iter().map(|p| p[0].into()),
-            expected.iter().map(|p| p[0]),
-        ),
-        reslice_error: max_error(sliced.into_iter().map(f64::from), expected_slice) / 1000.0,
-        elapsed,
+    let expected = reference::reslice(&volume, &plane, &slab, 0.0)?;
+    Ok(Accuracy {
+        error: max_error(sliced.into_iter().map(f64::from), expected) / 1000.0,
+        tolerance: DISPLAY_TOLERANCE
+            + match format {
+                ScalarFormat::R32Float => 0.0,
+                ScalarFormat::R16Float => crate::HALF_TOLERANCE,
+            },
     })
 }
