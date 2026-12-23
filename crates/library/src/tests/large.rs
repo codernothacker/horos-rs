@@ -106,7 +106,20 @@ fn corpus() {
     let again = import(&t.library, corpus.into(), ImportMode::Copy);
     println!("again in {:.2} s", start.elapsed().as_secs_f64());
     assert_eq!((again.imported, again.restored), (0, 0));
-    assert_eq!(again.duplicates, summary.imported + summary.duplicates);
+    assert_eq!(again.conflicts, 0);
+    assert_eq!(
+        again.duplicates,
+        summary.imported + summary.duplicates + summary.conflicts
+    );
+    let mut kinds = std::collections::BTreeMap::new();
+    for conflict in t.library.conflicts().unwrap() {
+        let found = t.library.differences(conflict.id).unwrap();
+        let names: Vec<_> = found.attributes.into_iter().map(|a| a.tag).collect();
+        let kind = format!("{:?}, same pixels: {:?}", conflict.kind, found.same_pixels);
+        println!("{kind}: {} attributes", names.len());
+        *kinds.entry(kind).or_insert(0) += 1;
+    }
+    println!("conflicts: {kinds:#?}");
 }
 
 #[test]
@@ -129,4 +142,39 @@ fn receiving_one_by_one() {
         start.elapsed().as_secs_f64()
     );
     assert_eq!(t.only_study().image_count, 100);
+}
+
+/// Side length of the images in `VIEWER_TEST_SIZE`, 64 when it is not set.
+#[test]
+#[ignore = "only prints times"]
+fn known_files_again() {
+    let size = std::env::var("VIEWER_TEST_SIZE").map_or(64, |s| s.parse().unwrap());
+    let t = Setup::new();
+    for i in 1..=2000 {
+        t.add(&format!("{i}"), &Dicom::new(1, 1, i).size(size, size));
+    }
+    assert_eq!(t.import().imported, 2000);
+    for _ in 0..3 {
+        let start = Instant::now();
+        assert_eq!(t.import().duplicates, 2000);
+        println!(
+            "2,000 known files of {size} x {size} again in {:.2} s",
+            start.elapsed().as_secs_f64()
+        );
+    }
+    let incoming = t.library.incoming_dir();
+    for i in 1..=200 {
+        Dicom::new(1, 1, i)
+            .size(size, size)
+            .write(&incoming.join(i.to_string()));
+    }
+    let start = Instant::now();
+    for path in files_in(&incoming) {
+        let got = t.library.import_received(&path).unwrap();
+        assert!(matches!(got, Received::Duplicate { .. }));
+    }
+    println!(
+        "200 known files received again in {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
 }

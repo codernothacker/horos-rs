@@ -20,17 +20,32 @@ use crate::parse::{CONTENT_ID, Parsed};
 use crate::text::{fold, fold_words};
 
 /// An image that is already recorded.
+#[derive(PartialEq)]
 pub(crate) struct Existing {
     pub image: ImageId,
     pub study: StudyId,
+    pub file: FileId,
     /// `None` for a copy in the library folder.
     pub path: Option<String>,
     pub size: u64,
+    pub hash: Option<Vec<u8>>,
+    pub modified: Option<i64>,
+}
+
+/// The file of an image.
+pub(crate) struct Stored<'a> {
+    pub file: FileId,
+    /// `None` for a copy in the library folder.
+    pub path: Option<&'a str>,
+    pub size: u64,
+    pub hash: Option<&'a [u8]>,
+    pub modified: Option<i64>,
 }
 
 pub(crate) fn find_image(db: &Connection, file: &Parsed) -> Result<Option<Existing>> {
     let mut query = db.prepare_cached(
-        "SELECT i.id, i.study, i.path, i.size FROM image i
+        "SELECT i.id, i.study, ifnull(i.file, i.id), i.path, i.size, i.hash, i.modified
+         FROM image i
          JOIN study s ON s.id = i.study JOIN patient p ON p.id = s.patient
          WHERE p.key = ?1 AND s.key = ?2 AND i.sop_uid = ?3",
     )?;
@@ -41,8 +56,11 @@ pub(crate) fn find_image(db: &Connection, file: &Parsed) -> Result<Option<Existi
                 Ok(Existing {
                     image: r.get(0)?,
                     study: r.get(1)?,
-                    path: r.get(2)?,
-                    size: r.get::<_, i64>(3)? as u64,
+                    file: r.get(2)?,
+                    path: r.get(3)?,
+                    size: r.get::<_, i64>(4)? as u64,
+                    hash: r.get(5)?,
+                    modified: r.get(6)?,
                 })
             },
         )
@@ -55,24 +73,111 @@ pub(crate) struct Touched {
     groups: BTreeSet<(StudyId, String)>,
 }
 
-/// The caller has checked that the image is not there yet.
+/// The caller has checked that the image is not there yet. It gets the id of
+/// its file.
 pub(crate) fn insert_image(
     db: &Connection,
-    id: ImageId,
     file: &Parsed,
-    path: Option<&str>,
-    size: u64,
+    stored: &Stored,
     now: UnixTime,
     touched: &mut Touched,
 ) -> Result<StudyId> {
     let patient = patient_row(db, file)?;
     let study = study_row(db, patient, file, now)?;
+    let series = series_row(db, study, file, touched)?;
+    db.prepare_cached(
+        "INSERT INTO image (id, study, series, sop_uid, sop_class_uid, series_uid, series_number,
+         instance_number, transfer_syntax, frames, rows, columns, size, path, plane, frame_order,
+         hash, modified)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+    )?
+    .execute(params![
+        stored.file,
+        study,
+        series,
+        file.sop_uid,
+        file.sop_class_uid,
+        file.series_uid,
+        file.series_number,
+        file.instance_number,
+        file.transfer_syntax,
+        file.frames,
+        file.rows,
+        file.columns,
+        stored.size as i64,
+        stored.path,
+        file.plane.as_ref().map(plane_to_bytes),
+        file.frame_order.as_deref().map(order_to_bytes),
+        stored.hash,
+        stored.modified,
+    ])?;
+    Ok(study)
+}
+
+/// Give an image another file and bring its row up to date. The old file goes
+/// to the journal. Gives the number of key frames that are no longer there.
+pub(crate) fn replace_file(
+    db: &Connection,
+    old: &Existing,
+    file: &Parsed,
+    stored: &Stored,
+    touched: &mut Touched,
+) -> Result<u32> {
+    let group: String = db.query_row(
+        "SELECT s.key FROM series s JOIN image i ON i.series = s.id WHERE i.id = ?1",
+        [old.image],
+        |r| r.get(0),
+    )?;
+    touched.groups.insert((old.study, group));
+    let series = series_row(db, old.study, file, touched)?;
+    db.prepare_cached(
+        "UPDATE image SET file = ?2, series = ?3, sop_class_uid = ?4, series_uid = ?5,
+            series_number = ?6, instance_number = ?7, transfer_syntax = ?8, frames = ?9,
+            rows = ?10, columns = ?11, size = ?12, path = ?13, plane = ?14, frame_order = ?15,
+            hash = ?16, modified = ?17
+         WHERE id = ?1",
+    )?
+    .execute(params![
+        old.image,
+        stored.file,
+        series,
+        file.sop_class_uid,
+        file.series_uid,
+        file.series_number,
+        file.instance_number,
+        file.transfer_syntax,
+        file.frames,
+        file.rows,
+        file.columns,
+        stored.size as i64,
+        stored.path,
+        file.plane.as_ref().map(plane_to_bytes),
+        file.frame_order.as_deref().map(order_to_bytes),
+        stored.hash,
+        stored.modified,
+    ])?;
+    db.execute("INSERT OR IGNORE INTO pending (id) VALUES (?1)", [old.file])?;
+    let dropped = db.execute(
+        "DELETE FROM key_image WHERE image = ?1 AND frame >= ?2",
+        params![old.image, file.frames],
+    )?;
+    Ok(dropped as u32)
+}
+
+/// The first part of the display series a file belongs to; `regroup` decides
+/// about the part.
+fn series_row(
+    db: &Connection,
+    study: StudyId,
+    file: &Parsed,
+    touched: &mut Touched,
+) -> Result<SeriesId> {
     let group = file.group();
-    let series: Option<SeriesId> = db
+    let found: Option<SeriesId> = db
         .prepare_cached("SELECT id FROM series WHERE study = ?1 AND key = ?2 AND part = 0")?
         .query_row(params![study, group.key], |r| r.get(0))
         .optional()?;
-    let series = match series {
+    let series = match found {
         Some(id) => id,
         None => {
             let description = if group.is_localizers() {
@@ -98,34 +203,12 @@ pub(crate) fn insert_image(
             SeriesId(db.last_insert_rowid())
         }
     };
-    db.prepare_cached(
-        "INSERT INTO image (id, study, series, sop_uid, sop_class_uid, series_uid, series_number,
-         instance_number, transfer_syntax, frames, rows, columns, size, path, plane, frame_order)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)",
-    )?
-    .execute(params![
-        id,
-        study,
-        series,
-        file.sop_uid,
-        file.sop_class_uid,
-        file.series_uid,
-        file.series_number,
-        file.instance_number,
-        file.transfer_syntax,
-        file.frames,
-        file.rows,
-        file.columns,
-        size as i64,
-        path,
-        file.plane.as_ref().map(plane_to_bytes),
-        file.frame_order.as_ref().map(|order| {
-            let bytes = order.iter().flat_map(|f| f.to_le_bytes());
-            bytes.collect::<Vec<u8>>()
-        }),
-    ])?;
     touched.groups.insert((study, group.key));
-    Ok(study)
+    Ok(series)
+}
+
+fn order_to_bytes(order: &[u32]) -> Vec<u8> {
+    order.iter().flat_map(|f| f.to_le_bytes()).collect()
 }
 
 fn patient_row(db: &Connection, file: &Parsed) -> Result<PatientId> {
@@ -217,6 +300,12 @@ pub(crate) fn regroup(db: &Connection, touched: &Touched) -> Result<()> {
     for (study, key) in &touched.groups {
         if grouping::splits_by_shape(key) {
             split_group(db, *study, key)?;
+        } else {
+            db.prepare_cached(
+                "DELETE FROM series WHERE study = ?1 AND key = ?2
+                 AND NOT EXISTS (SELECT 1 FROM image i WHERE i.series = series.id)",
+            )?
+            .execute(params![study, key])?;
         }
     }
     let studies: BTreeSet<StudyId> = touched.groups.iter().map(|g| g.0).collect();
@@ -347,22 +436,21 @@ pub(crate) fn images_where(
     db: &Connection,
     column: &'static str,
     value: i64,
-    managed_path: &dyn Fn(ImageId) -> PathBuf,
+    managed_path: &dyn Fn(FileId) -> PathBuf,
 ) -> Result<Vec<ImageRow>> {
     let mut query = db.prepare_cached(&format!(
         "SELECT id, series, series_uid, path, frames, frame_order, plane, series_number,
-         instance_number FROM image WHERE {column} = ?1 ORDER BY id"
+         instance_number, ifnull(file, id) FROM image WHERE {column} = ?1 ORDER BY id"
     ))?;
     let rows = query.query_map([value], |r| {
-        let id = r.get(0)?;
         let order = r.get_ref(5)?.as_blob_or_null()?;
         Ok(ImageRow {
-            id,
+            id: r.get(0)?,
             series: r.get(1)?,
             series_uid: r.get(2)?,
             path: match r.get::<_, Option<String>>(3)? {
                 Some(path) => path.into(),
-                None => managed_path(id),
+                None => managed_path(r.get(9)?),
             },
             frames: r.get(4)?,
             frame_order: order.map(|b| {
@@ -383,25 +471,25 @@ pub(crate) fn files_where(
     db: &Connection,
     condition: &'static str,
     value: &dyn rusqlite::ToSql,
-    managed_path: &dyn Fn(ImageId) -> PathBuf,
+    managed_path: &dyn Fn(FileId) -> PathBuf,
 ) -> Result<Vec<StoredFile>> {
     let mut query = db.prepare_cached(&format!(
-        "SELECT i.id, i.series, i.study, i.path, i.sop_class_uid, i.sop_uid, i.transfer_syntax
+        "SELECT i.id, i.series, i.study, i.path, i.sop_class_uid, i.sop_uid, i.transfer_syntax,
+            ifnull(i.file, i.id)
          FROM image i WHERE {condition} = ?1
          ORDER BY i.study, i.series_number IS NULL, i.series_number, i.series,
             i.instance_number IS NULL, i.instance_number, i.id"
     ))?;
     let rows = query.query_map([value], |r| {
-        let id = r.get(0)?;
         let class: String = r.get(4)?;
         let instance: String = r.get(5)?;
         Ok(StoredFile {
-            image: id,
+            image: r.get(0)?,
             series: r.get(1)?,
             study: r.get(2)?,
             path: match r.get::<_, Option<String>>(3)? {
                 Some(path) => path.into(),
-                None => managed_path(id),
+                None => managed_path(r.get(7)?),
             },
             sop_class_uid: Some(class).filter(|c| !c.is_empty()),
             sop_instance_uid: Some(instance).filter(|i| !i.starts_with(CONTENT_ID)),

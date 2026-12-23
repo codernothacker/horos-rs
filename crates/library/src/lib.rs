@@ -26,6 +26,9 @@
 //! ```
 
 mod clean;
+mod compare;
+mod conflict;
+mod content;
 mod error;
 mod filter;
 mod fs;

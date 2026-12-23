@@ -524,7 +524,7 @@ fn one_sop_instance_uid_in_several_studies() {
     let t = Setup::new();
     let uid = "1.1.3.1";
     t.add("1", &report());
-    // Within a study only the first file is kept, even if it differs.
+    // Within a study only the first file is in use.
     t.add("2", &report().set(0x0020, 0x000E, "UI", "1.1.77"));
     // The same study UID for another patient, and another study.
     t.add("3", &report().set(0x0010, 0x0020, "LO", "OTHER"));
@@ -532,7 +532,7 @@ fn one_sop_instance_uid_in_several_studies() {
     // No UID of its own: listed, but not found by its stand-in.
     t.add("5", &Dicom::new(5, 1, 1).without(0x0008, 0x0018));
     let summary = t.import();
-    assert_eq!((summary.imported, summary.duplicates), (4, 1));
+    assert_eq!((summary.imported, summary.conflicts), (4, 1));
     let files = t.library.files_by_sop_instance_uid(uid).unwrap();
     let studies: Vec<_> = files.iter().map(|f| f.study).collect();
     assert_eq!(studies.len(), 3);

@@ -245,7 +245,8 @@ pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
             s.date_opened, s.status, s.comment, s.locked,
             (SELECT count(*) FROM series WHERE study = s.id),
             c.images, c.frames,
-            (SELECT count(*) FROM key_image k JOIN image i ON i.id = k.image WHERE i.study = s.id)
+            (SELECT count(*) FROM key_image k JOIN image i ON i.id = k.image WHERE i.study = s.id),
+            (SELECT count(*) FROM conflict c JOIN image i ON i.id = c.image WHERE i.study = s.id)
          FROM study s JOIN patient p ON p.id = s.patient,
             (SELECT count(*) AS images, ifnull(sum(frames), 0) AS frames
              FROM image WHERE study = ?1) c
@@ -288,6 +289,6 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         image_count: r.get(20)?,
         frame_count: r.get(21)?,
         key_image_count: r.get(22)?,
-        conflict_count: 0,
+        conflict_count: r.get(23)?,
     })
 }

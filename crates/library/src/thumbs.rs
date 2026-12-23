@@ -3,19 +3,27 @@
 //! Adapted from Ruthos64 (https://github.com/Ruthos/Ruthos64), commit
 //! 2f9aaa5f5406aaca946a7130a56982a9808f4305, crates/ruthos-core/src/thumbs.rs,
 //! Copyright The Ruthos contributors, LGPL-3.0-only. Changed: named by image
-//! and frame, so a cached picture never goes stale; pixel aspect ratio;
+//! file and frame, so a cached picture never goes stale; pixel aspect ratio;
 //! caller's thread instead of a worker pool; no colour flow marks.
 
+use rusqlite::OptionalExtension;
 use viewer_dicom_core::DicomFile;
 use viewer_types::{Frame, Pixels, Window};
 
 use crate::error::{Error, Result};
 use crate::inner::Inner;
-use crate::model::{ImageId, Thumbnail};
+use crate::model::{FileId, ImageId, Thumbnail};
 use crate::store;
 
 pub(crate) fn thumbnail(library: &Inner, id: ImageId, frame: u32, size: u32) -> Result<Thumbnail> {
-    let cached = library.thumbnail_path(id, frame);
+    let file_sql = "SELECT ifnull(file, id) FROM image WHERE id = ?1";
+    let file: Option<FileId> = library
+        .read()
+        .prepare_cached(file_sql)?
+        .query_row([id], |r| r.get(0))
+        .optional()?;
+    let file = file.ok_or(Error::NotFound("frame"))?;
+    let cached = library.thumbnail_path(file, frame);
     if let Some(picture) = std::fs::read(&cached).ok().and_then(|b| read_png(&b, size)) {
         return Ok(picture);
     }
@@ -36,13 +44,12 @@ pub(crate) fn thumbnail(library: &Inner, id: ImageId, frame: u32, size: u32) -> 
     if let Some(png) = write_png(&picture) {
         // Only a cache: made again next time if this fails.
         let _ = library.write_cache(&cached, &png);
-        // The image may have been deleted meanwhile.
-        let known: rusqlite::Result<bool> = library.read().query_row(
-            "SELECT EXISTS (SELECT 1 FROM image WHERE id = ?1)",
-            [id],
-            |r| r.get(0),
-        );
-        if let Ok(false) = known {
+        // The image may have been deleted or got another file meanwhile.
+        let now: rusqlite::Result<Option<FileId>> = library
+            .read()
+            .query_row(file_sql, [id], |r| r.get(0))
+            .optional();
+        if now.is_ok_and(|now| now != Some(file)) {
             let _ = library.remove_file(&cached);
         }
     }
