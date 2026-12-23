@@ -792,6 +792,7 @@ fn exercise(bytes: Vec<u8>) {
             let _ = file.decode_frame(frame);
             let _ = file.decode_stored(frame);
         }
+        let _ = file.us_regions();
         let _ = file.suv_factor();
         let _ = file.acquisition_time();
     }
@@ -1061,4 +1062,128 @@ fn compressed_files_transcode_to_the_same_image() {
             "{ts}"
         );
     }
+}
+
+// --------------------------------------------------------- ultrasound
+
+/// A region; `units` and `deltas` are `[x, y]`.
+fn region(format: u16, bounds: [u32; 4], flags: u32, units: [u16; 2], deltas: [f64; 2]) -> DataSet {
+    let ul = |v: u32| Value::U16(vec![v as u16, (v >> 16) as u16]);
+    let fd = |v: f64| Value::Bytes(v.to_le_bytes().to_vec());
+    let mut set = DataSet::default()
+        .us(0x0018_6012, format)
+        .us(0x0018_6014, 1)
+        .put(0x0018_6016, "UL", ul(flags))
+        .us(0x0018_6024, units[0])
+        .us(0x0018_6026, units[1])
+        .put(0x0018_602C, "FD", fd(deltas[0]))
+        .put(0x0018_602E, "FD", fd(deltas[1]));
+    for (tag, v) in (0x0018_6018..).step_by(2).zip(bounds) {
+        set = set.put(tag, "UL", ul(v));
+    }
+    set
+}
+
+fn regions(items: Vec<DataSet>) -> Vec<UsRegion> {
+    let set = gray16(1, 1, 16, false)
+        .seq(0x0018_6011, items)
+        .put(PIXELS, "OW", words(&[0]));
+    let file = open(&set, EXPLICIT);
+    // The calibration must not leak into the frame.
+    assert_eq!(file.decode_frame(0).unwrap().pixel_spacing, None);
+    file.us_regions()
+}
+
+#[test]
+fn ultrasound_regions_keep_their_own_scale() {
+    let doppler_reference = region(3, [10, 60, 99, 89], 4, [4, 7], [0.01, -0.5])
+        .put(
+            0x0018_6020,
+            "SL",
+            Value::Bytes((-5i32).to_le_bytes().to_vec()),
+        )
+        .put(
+            0x0018_6022,
+            "SL",
+            Value::Bytes(15i32.to_le_bytes().to_vec()),
+        )
+        .put(0x0018_6028, "FD", Value::Bytes(0f64.to_le_bytes().to_vec()))
+        .put(
+            0x0018_602A,
+            "FD",
+            Value::Bytes(1.5f64.to_le_bytes().to_vec()),
+        );
+    let found = regions(vec![
+        region(1, [10, 5, 49, 44], 0, [3, 3], [0.02, -0.03]),
+        region(1, [50, 5, 99, 44], 0, [3, 3], [0.05, 0.05]),
+        doppler_reference,
+    ]);
+    let at = |c, r| us_region_at(&found, c, r);
+    let near = |found: Option<[f64; 2]>, expected: [f64; 2]| {
+        found.is_some_and(|f| (0..2).all(|i| (f[i] - expected[i]).abs() < 1e-12))
+    };
+    // Both corners belong to a region.
+    for (c, r) in [(10, 5), (49, 44)] {
+        let (region, mm) = at(c, r).unwrap();
+        assert_eq!(region, &found[0]);
+        assert!(near(mm, [0.2, 0.3]), "{mm:?}");
+    }
+    assert!(near(at(50, 5).unwrap().1, [0.5, 0.5]));
+    assert_eq!(at(9, 5), None);
+    assert_eq!(at(10, 45), None);
+
+    let (doppler, mm) = at(10, 60).unwrap();
+    assert_eq!(mm, None);
+    assert_eq!(doppler.spatial_format, UsSpatialFormat::Spectral);
+    assert_eq!(doppler.units, [UsUnit::Second, UsUnit::CentimetrePerSecond]);
+    assert_eq!(doppler.deltas, [Some(0.01), Some(-0.5)]);
+    assert_eq!(doppler.reference_pixel, Some([-5, 15]));
+    assert_eq!(doppler.reference_values, [Some(0.0), Some(1.5)]);
+    assert_eq!((doppler.data_type, doppler.flags), (Some(1), Some(4)));
+}
+
+#[test]
+fn ultrasound_regions_without_millimetres() {
+    let all = [0, 0, 9, 9];
+    let good = region(1, all, 0, [3, 3], [0.1, 0.1]);
+    for bad in [
+        good.clone().without(0x0018_602C),
+        good.clone().without(0x0018_6024),
+        good.clone().without(0x0018_6012),
+        region(1, all, 0, [3, 4], [0.1, 0.1]),
+        region(2, all, 0, [3, 3], [0.1, 0.1]),
+        region(1, all, 0, [3, 3], [0.0, 0.1]),
+        region(1, all, 0, [3, 3], [0.1, f64::NAN]),
+        region(1, all, 0, [3, 3], [f64::MAX, 0.1]),
+    ] {
+        let found = regions(vec![bad]);
+        let (_, mm) = us_region_at(&found, 5, 5).unwrap();
+        assert_eq!(mm, None, "{found:?}");
+    }
+    // Without usable bounds a region covers nothing, but is still listed.
+    for bad in [
+        good.clone().without(0x0018_601E),
+        region(1, [5, 0, 4, 9], 0, [3, 3], [0.1, 0.1]),
+        DataSet::default(),
+    ] {
+        let found = regions(vec![bad]);
+        assert_eq!((found.len(), found[0].bounds), (1, None));
+        assert_eq!(us_region_at(&found, 5, 5), None);
+    }
+}
+
+#[test]
+fn overlapping_ultrasound_regions() {
+    let of = |flags, mm| region(1, [0, 0, 9, 9], flags, [3, 3], [mm, mm]);
+    let mm = |items| {
+        let found = regions(items);
+        let (region, mm) = us_region_at(&found, 5, 5).unwrap();
+        (region.flags.unwrap(), mm)
+    };
+    // Bit 0 set means low priority.
+    assert_eq!(mm(vec![of(1, 0.1), of(0, 0.2)]), (0, Some([2.0, 2.0])));
+    assert_eq!(mm(vec![of(0, 0.2), of(1, 0.1)]), (0, Some([2.0, 2.0])));
+    // The same priority and scale is no conflict, another scale is.
+    assert_eq!(mm(vec![of(2, 0.2), of(0, 0.2)]), (2, Some([2.0, 2.0])));
+    assert_eq!(mm(vec![of(2, 0.2), of(0, 0.1)]), (2, None));
 }

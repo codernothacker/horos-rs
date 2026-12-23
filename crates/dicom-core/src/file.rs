@@ -17,6 +17,7 @@ use crate::overlay::{self, Overlay};
 use crate::pixel::{self, StoredFrame};
 use crate::suv::{self, LocalTime, SuvError, SuvFactor};
 use crate::text::{self, CharacterSets};
+use crate::ultrasound::UsRegion;
 
 const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
 /// Largest data set that a deflated file may expand to.
@@ -245,6 +246,13 @@ impl DicomFile {
             .then(|| self.decode_samples(frame, &image))
             .transpose()?;
         overlay::read(&self.data_set, frame, &image, cells.as_ref())
+    }
+
+    /// Every ultrasound region, in file order; empty for other images. Each has
+    /// its own scale, so none of them is in [`Frame::pixel_spacing`]. Use
+    /// [`crate::us_region_at`] to find the one for a pixel.
+    pub fn us_regions(&self) -> Vec<UsRegion> {
+        UsRegion::read_all(&self.data_set)
     }
 
     /// Factor from modality values to SUVbw, with decay counted to the start

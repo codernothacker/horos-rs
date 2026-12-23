@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use viewer_dicom_core::{DicomError, DicomFile, build_volume};
+use viewer_dicom_core::{DicomError, DicomFile, build_volume, us_region_at};
 use viewer_types::Pixels;
 
 /// Files that must fail with exactly this message, after all other checks.
@@ -404,4 +404,69 @@ fn series_become_volumes() {
     }
 
     report(&table, &failures);
+}
+
+/// Last pixel of an ultrasound region and its millimetres per pixel.
+type Region = ([u32; 2], Option<f64>);
+
+/// Expected values were read from the files with pydicom.
+#[test]
+fn ultrasound_regions() {
+    const ALOKA: &[Region] = &[
+        ([335, 415], Some(0.3826530650258064)),
+        ([639, 415], Some(0.3826530650258064)),
+        ([63, 103], None),
+    ];
+    const DOPPLER: &[Region] = &[([800, 518], Some(0.2622878766196998)), ([743, 576], None)];
+    let expected: &[(&str, &[Region])] = &[
+        (
+            "pydicom-data/JPGLosslessP14SV1_1s_1f_8b.dcm",
+            &[([1010, 758], Some(0.25476696592378157))],
+        ),
+        ("pydicom-data/OBXXXX1A_2frame.dcm", DOPPLER),
+        ("pydicom-data/OBXXXX1A_expb.dcm", DOPPLER),
+        ("pydicom-data/OBXXXX1A_rle_2frame.dcm", DOPPLER),
+        ("pydicom-data/gdcm-US-ALOKA-16.dcm", ALOKA),
+        ("pydicom-data/gdcm-US-ALOKA-16_big.dcm", ALOKA),
+        ("pydicom/examples_palette.dcm", DOPPLER),
+        (
+            "pydicom/examples_ybr_color.dcm",
+            &[([595, 414], Some(0.5104970559477806))],
+        ),
+    ];
+    let Some((root, manifest)) = corpus() else {
+        return;
+    };
+    let mut checked = 0;
+    for e in manifest["files"].as_array().expect("files") {
+        let path = e["path"].as_str().expect("path");
+        let Ok(file) = DicomFile::open(root.join(path)) else {
+            continue; // reported by the other tests
+        };
+        let regions = file.us_regions();
+        let wanted = expected
+            .iter()
+            .find(|(name, _)| path == format!("data/{name}"))
+            .map_or(&[][..], |e| e.1);
+        assert_eq!(regions.len(), wanted.len(), "{path}");
+        for (r, (last, mm)) in regions.iter().zip(wanted) {
+            let b = r.bounds.expect("bounds");
+            assert_eq!([b.max_column, b.max_row], *last, "{path}");
+            // The gray bar of the ALOKA files lies in the first picture.
+            let found = us_region_at(&regions, b.max_column, b.max_row);
+            let (at, spacing) = found.expect("region");
+            if at == r {
+                assert_eq!(spacing.is_some(), mm.is_some(), "{path}");
+            }
+            let near_mm = match (r.mm_spacing(), mm) {
+                (Some(found), Some(mm)) => found.iter().all(|v| near(*v, *mm, 1e-12)),
+                (None, None) => true,
+                _ => false,
+            };
+            assert!(near_mm, "{path}: {r:?}");
+        }
+        checked += usize::from(!wanted.is_empty());
+    }
+    assert_eq!(checked, expected.len());
+    eprintln!("ultrasound | regions | {checked}");
 }
