@@ -6,8 +6,10 @@
 //! library.lock          held while the library is open
 //! files/<shard>/<id>.dcm    copies made by the library
 //! thumbs/<shard>/<id>-<frame>.png
+//! thumbs/<shard>/<id>-<frame>.none  could not be decoded
 //! tmp/                  copies in progress, emptied on opening
 //! incoming/             watched
+//! conflicts/<shard>/<id>.dcm  files that differ from the image in use
 //! quarantine/<id>.dcm   files that could not be imported
 //! ```
 
@@ -25,11 +27,17 @@ use crate::fs::FileSystem;
 use crate::import::FileProblem;
 use crate::model::*;
 use crate::parse::Parsed;
-use crate::store::{self, Existing, Touched};
-use crate::{parse, schema};
+use crate::store::{self, Existing, Stored, Touched};
+use crate::{compare, conflict, content, parse, schema};
 
 /// Ids written to the journal at once, to save a commit per file.
 const RESERVE: usize = 64;
+/// How often a file is looked at again because others change the same image.
+const TRIES: usize = 5;
+
+/// Folders with a file for each id.
+pub(crate) const IMAGES: &str = "files";
+pub(crate) const CONFLICTS: &str = "conflicts";
 
 /// A panic elsewhere rolls its transaction back, so the state is sound.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -70,6 +78,11 @@ impl Stamp {
             modified: meta.modified().ok(),
         })
     }
+
+    fn micros(&self) -> Option<i64> {
+        let since = self.modified?.duration_since(UNIX_EPOCH).ok()?;
+        i64::try_from(since.as_micros()).ok()
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -80,14 +93,32 @@ pub(crate) enum Mode {
     Take,
 }
 
+/// What becomes of a file.
+enum Target {
+    New,
+    /// The file of a known image is gone, damaged, or indexed in place and
+    /// changed. Holds the row as it was.
+    Replace(Existing),
+    Conflict {
+        image: ImageId,
+        kind: ConflictKind,
+        /// A row about the same file that is out of date.
+        instead_of: Option<ConflictId>,
+    },
+}
+
 /// A file that is parsed and, unless indexed, copied.
 pub(crate) struct Prepared {
     pub source: PathBuf,
     stamp: Stamp,
     file: Box<Parsed>,
-    id: ImageId,
+    target: Target,
+    mode: Mode,
+    min_free: u64,
+    id: FileId,
     /// For files indexed in place.
     path: Option<String>,
+    hash: Option<Vec<u8>>,
 }
 
 pub(crate) enum Step {
@@ -115,13 +146,17 @@ pub(crate) enum Recorded {
     Imported,
     Duplicate,
     Restored,
+    Conflict(ConflictId),
 }
+
+/// Unless refused, the file is safely kept and its source may be deleted.
+pub(crate) type Outcome = Result<(Recorded, ImageId, StudyId), Refusal>;
 
 #[derive(Default)]
 struct Ids {
-    free: Vec<ImageId>,
+    free: Vec<FileId>,
     /// In the journal, but not to be cleaned up: free or being imported.
-    active: HashSet<ImageId>,
+    active: HashSet<FileId>,
 }
 
 pub(crate) struct Inner {
@@ -154,7 +189,7 @@ impl Inner {
         let action = "create the library folder";
         fs.create_dir(root).map_err(Error::io(action))?;
         let root = full_path(root).map_err(Error::io(action))?;
-        for folder in ["files", "thumbs", "tmp", "incoming", "quarantine"] {
+        for folder in [IMAGES, CONFLICTS, "thumbs", "tmp", "incoming", "quarantine"] {
             fs.create_dir(&root.join(folder))
                 .map_err(Error::io(action))?;
         }
@@ -230,17 +265,31 @@ impl Inner {
         Ok(out)
     }
 
-    fn shard(&self, kind: &str, id: ImageId) -> PathBuf {
+    fn shard(&self, kind: &str, id: FileId) -> PathBuf {
         self.root.join(kind).join(format!("{:04x}", id.0 >> 10))
     }
 
-    pub fn file_path(&self, id: ImageId) -> PathBuf {
-        self.shard("files", id).join(format!("{:010x}.dcm", id.0))
+    fn stored_path(&self, kind: &str, id: FileId) -> PathBuf {
+        self.shard(kind, id).join(format!("{:010x}.dcm", id.0))
     }
 
-    pub fn thumbnail_path(&self, id: ImageId, frame: u32) -> PathBuf {
+    /// Of an image.
+    pub fn file_path(&self, id: FileId) -> PathBuf {
+        self.stored_path(IMAGES, id)
+    }
+
+    pub fn conflict_path(&self, id: ConflictId) -> PathBuf {
+        self.stored_path(CONFLICTS, FileId(id.0))
+    }
+
+    pub fn thumbnail_path(&self, id: FileId, frame: u32) -> PathBuf {
         self.shard("thumbs", id)
             .join(format!("{:010x}-{frame}.png", id.0))
+    }
+
+    /// Notes that a frame could not be decoded. Goes with the thumbnails.
+    pub fn no_thumbnail_path(&self, id: FileId, frame: u32) -> PathBuf {
+        self.thumbnail_path(id, frame).with_extension("none")
     }
 
     pub fn quarantine_path(&self, id: QuarantineId) -> PathBuf {
@@ -254,7 +303,7 @@ impl Inner {
     }
 
     /// A copy in progress.
-    fn part_path(&self, id: ImageId) -> PathBuf {
+    fn part_path(&self, id: FileId) -> PathBuf {
         self.temp_path(&format!("{:010x}.part", id.0))
     }
 
@@ -272,30 +321,30 @@ impl Inner {
 
     // Journal
 
-    fn take_id(&self) -> Result<ImageId> {
+    pub fn take_id(&self) -> Result<FileId> {
         // `ids` before `db`, here and everywhere.
         let mut ids = lock(&self.ids);
         if ids.free.is_empty() {
             let new = self.write(|tx| {
                 let mut insert = tx.prepare_cached("INSERT INTO pending DEFAULT VALUES")?;
                 (0..RESERVE)
-                    .map(|_| Ok(ImageId(insert.insert([])?)))
+                    .map(|_| Ok(FileId(insert.insert([])?)))
                     .collect::<Result<Vec<_>>>()
             })?;
             ids.active.extend(&new);
             ids.free.extend(new.into_iter().rev());
         }
-        ids.free.pop().ok_or(Error::NotFound("image id"))
+        ids.free.pop().ok_or(Error::NotFound("file id"))
     }
 
-    fn release(&self, id: ImageId) {
+    pub fn release(&self, id: FileId) {
         lock(&self.ids).active.remove(&id);
     }
 
     /// Remove the files of all journal entries that nobody is working on.
     /// Entries whose files are held open elsewhere stay for the next time.
     pub fn sweep(&self) -> Result<Sweep> {
-        let mut pending: Vec<ImageId> = {
+        let mut pending: Vec<FileId> = {
             let db = lock(&self.db);
             let mut ids = db.prepare_cached("SELECT id FROM pending")?;
             let ids = ids.query_map([], |r| r.get(0))?;
@@ -313,7 +362,11 @@ impl Inner {
         let mut orphans = Vec::new();
         for id in &pending {
             let known: bool = lock(&self.db)
-                .prepare_cached("SELECT EXISTS (SELECT 1 FROM image WHERE id = ?1)")?
+                .prepare_cached(
+                    "SELECT EXISTS (SELECT 1 FROM image WHERE id = ?1 AND file IS NULL)
+                        OR EXISTS (SELECT 1 FROM image WHERE file = ?1)
+                        OR EXISTS (SELECT 1 FROM conflict WHERE id = ?1)",
+                )?
                 .query_row([id], |r| r.get(0))?;
             if !known {
                 orphans.push(*id);
@@ -322,12 +375,18 @@ impl Inner {
         let mut stuck = self.remove_thumbnails(&orphans);
         for id in orphans {
             let _ = self.fs.remove(&self.part_path(id));
-            match self.fs.remove(&self.file_path(id)) {
-                Ok(()) => sweep.removed += 1,
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
-                Err(_) => {
-                    sweep.stuck += 1;
-                    stuck.insert(id);
+            for kind in [IMAGES, CONFLICTS] {
+                let path = self.stored_path(kind, id);
+                if let Ok(false) = path.try_exists() {
+                    continue;
+                }
+                match self.fs.remove(&path) {
+                    Ok(()) => sweep.removed += 1,
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                    Err(_) => {
+                        sweep.stuck += 1;
+                        stuck.insert(id);
+                    }
                 }
             }
         }
@@ -341,10 +400,10 @@ impl Inner {
         Ok(sweep)
     }
 
-    /// Gives the images with thumbnails that could not be removed.
-    fn remove_thumbnails(&self, images: &[ImageId]) -> HashSet<ImageId> {
-        let names: HashSet<String> = images.iter().map(|i| format!("{:010x}", i.0)).collect();
-        let folders: BTreeSet<PathBuf> = images.iter().map(|i| self.shard("thumbs", *i)).collect();
+    /// Gives those with thumbnails that could not be removed.
+    fn remove_thumbnails(&self, files: &[FileId]) -> HashSet<FileId> {
+        let names: HashSet<String> = files.iter().map(|i| format!("{:010x}", i.0)).collect();
+        let folders: BTreeSet<PathBuf> = files.iter().map(|i| self.shard("thumbs", *i)).collect();
         let mut stuck = HashSet::new();
         for file in folders
             .iter()
@@ -356,7 +415,7 @@ impl Inner {
                 continue;
             };
             if names.contains(id) && self.fs.remove(&file.path()).is_err() {
-                stuck.extend(i64::from_str_radix(id, 16).map(ImageId));
+                stuck.extend(i64::from_str_radix(id, 16).map(FileId));
             }
         }
         stuck
@@ -366,21 +425,83 @@ impl Inner {
 
     /// `None` when somebody else is importing the file.
     pub fn claim<'a>(&'a self, path: &'a Path) -> Option<Claim<'a>> {
-        lock(&self.claims).insert(path.to_owned()).then_some(Claim {
+        // A `Claim` must exist only when it is granted: dropping it takes the
+        // lock and gives the path free.
+        lock(&self.claims).insert(path.to_owned()).then(|| Claim {
             library: self,
             path,
         })
     }
 
-    fn is_intact(&self, e: &Existing) -> bool {
-        let missing = |e: io::Error| e.kind() == io::ErrorKind::NotFound;
+    pub fn existing_path(&self, e: &Existing) -> PathBuf {
         match &e.path {
-            Some(path) => !Path::new(path).metadata().is_err_and(missing),
-            None => match self.file_path(e.image).metadata() {
-                Ok(meta) => meta.len() == e.size,
-                Err(e) => !missing(e),
-            },
+            Some(path) => path.into(),
+            None => self.file_path(e.file),
         }
+    }
+
+    /// Whether the file is there and, for a copy, still has its size.
+    fn is_intact(&self, e: &Existing) -> bool {
+        match self.existing_path(e).metadata() {
+            Ok(meta) => e.path.is_some() || meta.len() == e.size,
+            Err(e) => e.kind() != io::ErrorKind::NotFound,
+        }
+    }
+
+    /// Whether a known image has the data of the source already. `None` means
+    /// yes. The source may be deleted after that, so the stored file is read
+    /// to its end, not only looked up.
+    fn compare(
+        &self,
+        e: Existing,
+        source: &Path,
+        stamp: Stamp,
+        mode: Mode,
+    ) -> Result<Option<Target>, Refusal> {
+        let file_error = |e: io::Error| Refusal::File(FileProblem::Io(e.kind()));
+        let own = |path: &Option<String>| path.as_deref().is_some_and(|p| Path::new(p) == source);
+        if own(&e.path) {
+            // Nothing to compare with, but the row may be out of date. When
+            // the source is to be taken, the library needs its own copy.
+            let current = e.size == stamp.size && e.modified.is_some();
+            let current = current && e.modified == stamp.micros() && mode != Mode::Take;
+            return Ok((!current).then_some(Target::Replace(e)));
+        }
+        let stored = self.existing_path(&e);
+        let intact = self.is_intact(&e);
+        if intact && content::same(&stored, source).unwrap_or(false) {
+            return Ok(None);
+        }
+        let hash = content::hash(source).map_err(file_error)?;
+        let as_recorded = e.hash.as_ref() == Some(&hash);
+        if as_recorded || (!intact && e.hash.is_none()) {
+            return Ok(Some(Target::Replace(e)));
+        }
+        let kind = if intact {
+            match compare::difference(&stored, source) {
+                None => return Ok(None),
+                Some(kind) => kind,
+            }
+        } else {
+            ConflictKind::Unknown
+        };
+        // The sender may repeat itself.
+        let known = conflict::find(&self.read(), e.image, &hash, source)?;
+        if let Some((id, path, known_hash)) = &known {
+            let stored = match path {
+                Some(path) => path.into(),
+                None => self.conflict_path(*id),
+            };
+            let lost = own(path) && mode == Mode::Take;
+            if !lost && *known_hash == hash && content::same(&stored, source).unwrap_or(false) {
+                return Ok(None);
+            }
+        }
+        Ok(Some(Target::Conflict {
+            image: e.image,
+            kind,
+            instead_of: known.map(|k| k.0),
+        }))
     }
 
     /// Parse a file and copy it into place. It is not in the database yet,
@@ -390,45 +511,75 @@ impl Inner {
         let stamp = Stamp::of(source).map_err(file_error)?;
         let file = Box::new(parse::parse(source).map_err(Refusal::File)?);
         let known = store::find_image(&self.read(), &file)?;
-        if let Some(e) = known.filter(|e| self.is_intact(e)) {
-            return Ok(Step::Duplicate {
-                image: e.image,
-                study: e.study,
-                stamp,
-            });
-        }
-        let path = match mode {
-            Mode::Index => {
-                let path = source.to_str().map(ToOwned::to_owned);
-                Some(path.ok_or(Refusal::File(FileProblem::PathNotUnicode))?)
-            }
-            Mode::Copy | Mode::Take => {
-                let free = self.fs.available_space(&self.root);
-                if free.is_ok_and(|free| free < min_free.saturating_add(stamp.size)) {
-                    return Err(Error::DiskFull.into());
+        let mut in_place = mode == Mode::Index;
+        let target = match known {
+            None => Target::New,
+            Some(e) => {
+                let (image, study) = (e.image, e.study);
+                match self.compare(e, source, stamp, mode)? {
+                    None => {
+                        return Ok(Step::Duplicate {
+                            image,
+                            study,
+                            stamp,
+                        });
+                    }
+                    Some(target) => target,
                 }
-                None
             }
         };
-        let id = self.take_id()?;
-        if path.is_none() {
-            self.copy_in(source, stamp, id).inspect_err(|_| {
-                // The next sweep removes what is left.
-                self.release(id);
-            })?;
+        if let Target::Replace(e) = &target {
+            let own = e.path.as_deref().is_some_and(|p| Path::new(p) == source);
+            in_place |= own && mode != Mode::Take;
         }
+        let path = if in_place {
+            let path = source.to_str().map(ToOwned::to_owned);
+            Some(path.ok_or(Refusal::File(FileProblem::PathNotUnicode))?)
+        } else {
+            let free = self.fs.available_space(&self.root);
+            if free.is_ok_and(|free| free < min_free.saturating_add(stamp.size)) {
+                return Err(Error::DiskFull.into());
+            }
+            None
+        };
+        let folder = match target {
+            Target::Conflict { .. } => CONFLICTS,
+            _ => IMAGES,
+        };
+        let id = self.take_id()?;
+        let hash = match (&path, &target) {
+            (None, _) => self.copy_in(source, stamp, folder, id).map(Some),
+            // Indexing reads no more than the header, unless it has to.
+            (Some(_), Target::Conflict { .. }) => {
+                content::hash(source).map(Some).map_err(file_error)
+            }
+            (Some(_), _) => Ok(None),
+        };
+        // The next sweep removes what is left.
+        let hash = hash.inspect_err(|_| self.release(id))?;
         Ok(Step::Ready(Prepared {
             source: source.to_owned(),
             stamp,
             file,
+            target,
+            mode,
+            min_free,
             id,
             path,
+            hash,
         }))
     }
 
-    fn copy_in(&self, source: &Path, stamp: Stamp, id: ImageId) -> Result<(), Refusal> {
+    /// Gives the hash.
+    fn copy_in(
+        &self,
+        source: &Path,
+        stamp: Stamp,
+        folder: &str,
+        id: FileId,
+    ) -> Result<Vec<u8>, Refusal> {
         let temp = self.part_path(id);
-        let size = self.fs.copy(source, &temp).map_err(|e| {
+        let (size, hash) = self.fs.copy(source, &temp).map_err(|e| {
             if is_disk_full(&e) {
                 Refusal::Stop(Error::DiskFull)
             } else {
@@ -439,75 +590,156 @@ impl Inner {
             let _ = self.fs.remove(&temp);
             return Err(Refusal::File(FileProblem::Changed));
         }
-        Ok(self.move_in(&temp, id)?)
+        self.move_in(&temp, folder, id)?;
+        Ok(hash)
     }
 
-    fn move_in(&self, from: &Path, id: ImageId) -> Result<()> {
-        let folder = self.shard("files", id);
+    /// Copy a file of the library to another id. Gives size and hash.
+    pub fn duplicate(&self, from: &Path, folder: &str, id: FileId) -> Result<(u64, Vec<u8>)> {
+        let temp = self.part_path(id);
+        let copied = self.fs.copy(from, &temp);
+        let copied = copied.map_err(Error::io("copy a stored file"))?;
+        self.move_in(&temp, folder, id)?;
+        Ok(copied)
+    }
+
+    fn move_in(&self, from: &Path, kind: &str, id: FileId) -> Result<()> {
+        let folder = self.shard(kind, id);
         let store = |f: &dyn Fn() -> io::Result<()>| f().map_err(Error::io("store a file"));
         if !folder.is_dir() {
             store(&|| self.fs.create_dir(&folder))?;
-            store(&|| self.fs.sync_dir(&self.root.join("files")))?;
+            store(&|| self.fs.sync_dir(&self.root.join(kind)))?;
         }
-        store(&|| self.fs.rename(from, &self.file_path(id)))?;
+        store(&|| self.fs.rename(from, &self.stored_path(kind, id)))?;
         store(&|| self.fs.sync_dir(&folder))
     }
 
-    /// Write prepared files to the database in one transaction.
-    pub fn record(&self, batch: &[Prepared]) -> Result<Vec<(Recorded, ImageId, StudyId)>> {
+    /// Write prepared files to the database in one transaction. A file whose
+    /// image was changed by somebody else since it was prepared, for example
+    /// by another file of the same batch, is looked at again.
+    pub fn record(&self, batch: &[Prepared]) -> Result<Vec<Outcome>> {
         let result = self.try_record(batch);
         for item in batch {
             self.release(item.id);
         }
-        result
+        let outcomes = result?.into_iter().zip(batch);
+        Ok(outcomes
+            .map(|(outcome, item)| match outcome {
+                Some(done) => Ok(done),
+                None => self.record_again(item),
+            })
+            .collect())
     }
 
-    fn try_record(&self, batch: &[Prepared]) -> Result<Vec<(Recorded, ImageId, StudyId)>> {
-        let mut out = Vec::with_capacity(batch.len());
-        let mut replace = Vec::new();
+    fn record_again(&self, item: &Prepared) -> Outcome {
+        for _ in 0..TRIES {
+            let again = match self.prepare(&item.source, item.mode, item.min_free)? {
+                Step::Ready(again) => again,
+                Step::Duplicate { image, study, .. } => {
+                    return Ok((Recorded::Duplicate, image, study));
+                }
+            };
+            let result = self.try_record(std::slice::from_ref(&again));
+            self.release(again.id);
+            if let Some(Some(done)) = result?.pop() {
+                return Ok(done);
+            }
+        }
+        Err(Refusal::File(FileProblem::Changed))
+    }
+
+    /// `None` for those whose target has changed.
+    fn try_record(&self, batch: &[Prepared]) -> Result<Vec<Option<(Recorded, ImageId, StudyId)>>> {
         let now = now();
         self.write(|tx| {
             let mut touched = Touched::default();
+            let mut out = Vec::with_capacity(batch.len());
             for item in batch {
-                let size = item.stamp.size;
-                // Another import may have been faster.
-                let Some(e) = store::find_image(tx, &item.file)? else {
-                    let path = item.path.as_deref();
-                    let study = store::insert_image(
-                        tx,
-                        item.id,
-                        &item.file,
-                        path,
-                        size,
-                        now,
-                        &mut touched,
-                    )?;
+                let done = self.record_one(tx, item, now, &mut touched)?;
+                if done.is_some() {
                     tx.prepare_cached("DELETE FROM pending WHERE id = ?1")?
                         .execute([item.id])?;
-                    out.push((Recorded::Imported, item.id, study));
-                    continue;
-                };
-                if self.is_intact(&e) {
-                    out.push((Recorded::Duplicate, e.image, e.study));
-                    continue;
                 }
-                tx.execute(
-                    "UPDATE image SET path = ?2, size = ?3 WHERE id = ?1",
-                    params![e.image, item.path, size as i64],
-                )?;
-                if item.path.is_none() {
-                    replace.push((self.file_path(item.id), e.image));
-                }
-                out.push((Recorded::Restored, e.image, e.study));
+                out.push(done);
             }
-            store::regroup(tx, &touched)
-        })?;
-        // After a crash here the file is missing as before, and the source is
-        // still there to be imported again.
-        for (from, image) in replace {
-            self.move_in(&from, image)?;
-        }
-        Ok(out)
+            store::regroup(tx, &touched)?;
+            Ok(out)
+        })
+    }
+
+    fn record_one(
+        &self,
+        tx: &Transaction,
+        item: &Prepared,
+        now: UnixTime,
+        touched: &mut Touched,
+    ) -> Result<Option<(Recorded, ImageId, StudyId)>> {
+        let stored = Stored {
+            file: item.id,
+            path: item.path.as_deref(),
+            size: item.stamp.size,
+            hash: item.hash.as_deref(),
+            modified: item.path.as_ref().and_then(|_| item.stamp.micros()),
+        };
+        let found = store::find_image(tx, &item.file)?;
+        Ok(match (&item.target, found) {
+            (Target::New, None) => {
+                let study = store::insert_image(tx, &item.file, &stored, now, touched)?;
+                Some((Recorded::Imported, ImageId(item.id.0), study))
+            }
+            (Target::Replace(old), Some(e)) if *old == e => {
+                store::replace_file(tx, &e, &item.file, &stored, touched)?;
+                // Rows from before version 2 lack the date: not a change.
+                let completed = e.path == item.path
+                    && item.path.is_some()
+                    && e.modified.is_none()
+                    && e.size == item.stamp.size;
+                let outcome = if completed {
+                    Recorded::Duplicate
+                } else {
+                    Recorded::Restored
+                };
+                Some((outcome, e.image, e.study))
+            }
+            (
+                Target::Conflict {
+                    image,
+                    kind,
+                    instead_of,
+                },
+                Some(e),
+            ) if *image == e.image => {
+                let hash = item.hash.as_deref().unwrap_or_default();
+                let known = conflict::find(tx, e.image, hash, &item.source)?;
+                if known.map(|k| k.0) != *instead_of {
+                    return Ok(None);
+                }
+                if let Some(old) = instead_of {
+                    conflict::forget(tx, *old)?;
+                }
+                let name = item.source.file_name().unwrap_or_default();
+                let id = ConflictId(item.id.0);
+                conflict::insert(
+                    tx,
+                    &conflict::Row {
+                        id,
+                        image: e.image,
+                        path: item.path.clone(),
+                        original_name: name.to_string_lossy().into_owned(),
+                        origin: match item.mode {
+                            Mode::Take => ConflictOrigin::Received,
+                            Mode::Copy | Mode::Index => ConflictOrigin::Import,
+                        },
+                        kind: *kind,
+                        date: now,
+                        size: item.stamp.size,
+                        hash: hash.to_vec(),
+                    },
+                )?;
+                Some((Recorded::Conflict(id), e.image, e.study))
+            }
+            _ => None,
+        })
     }
 
     /// Delete a source that is safely recorded, unless it has changed. When

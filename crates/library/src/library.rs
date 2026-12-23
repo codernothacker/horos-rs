@@ -106,26 +106,26 @@ impl Library {
     /// same study, oldest first. The image stays in use until [`Self::use_new`]
     /// is called.
     pub fn conflicts(&self) -> Result<Vec<Conflict>> {
-        Ok(Vec::new())
+        conflict::list(&self.inner)
     }
 
     /// Compare the image in use with a conflicting file. Reads both files and
     /// may decode all their frames, so call it from a background thread.
-    pub fn differences(&self, _conflict: ConflictId) -> Result<Differences> {
-        Err(Error::NotFound("conflict"))
+    pub fn differences(&self, conflict: ConflictId) -> Result<Differences> {
+        conflict::differences(&self.inner, conflict)
     }
 
     /// Use the conflicting file instead of the image. The two change places:
     /// the old file becomes a conflict, so this can be undone. Key images,
-    /// comments and albums are kept.
-    pub fn use_new(&self, _conflict: ConflictId) -> Result<Replaced> {
-        Err(Error::NotFound("conflict"))
+    /// comments and albums are kept. If anything fails, nothing has changed.
+    pub fn use_new(&self, conflict: ConflictId) -> Result<Replaced> {
+        conflict::use_new(&self.inner, conflict)
     }
 
     /// Delete a conflicting file for good. One indexed in place is only
     /// forgotten.
-    pub fn discard(&self, _conflict: ConflictId) -> Result<()> {
-        Err(Error::NotFound("conflict"))
+    pub fn discard(&self, conflict: ConflictId) -> Result<()> {
+        conflict::discard(&self.inner, conflict)
     }
 
     // Queries
@@ -137,6 +137,15 @@ impl Library {
     /// `None` when it does not exist.
     pub fn study(&self, study: StudyId) -> Result<Option<StudyRow>> {
         search::study(&self.inner.read(), study)
+    }
+
+    /// Studies with this Study Instance UID; empty when there are none.
+    ///
+    /// Normally there is one. There are several when files with one UID name
+    /// different patients. All are returned, oldest first; compare the patient
+    /// before choosing.
+    pub fn studies_by_study_instance_uid(&self, uid: &str) -> Result<Vec<StudyRow>> {
+        search::studies_by_uid(&self.inner.read(), uid)
     }
 
     /// Modalities in the library, sorted, for a filter menu.
@@ -373,7 +382,8 @@ impl Library {
 
     // Deletion
 
-    /// Delete studies and the copies the library made. Files indexed in place
+    /// Delete studies and the copies the library made, also the conflicts with
+    /// their images. Files indexed in place
     /// stay on disk. If any study is locked, nothing is deleted.
     pub fn delete_studies(&self, studies: &[StudyId]) -> Result<DeleteReport> {
         clean::delete_studies(&self.inner, studies)
@@ -390,8 +400,8 @@ impl Library {
         clean::propose(&self.inner, policy)
     }
 
-    /// Delete the given studies, except those that are now locked or in a
-    /// manual album.
+    /// Delete the given studies, except those that are now locked, in a manual
+    /// album, or have conflicts.
     pub fn apply_autoclean(&self, studies: &[StudyId]) -> Result<CleanReport> {
         clean::apply(&self.inner, studies)
     }
@@ -403,6 +413,16 @@ impl Library {
     /// call decodes the frame, so call it from a background thread.
     pub fn thumbnail(&self, image: ImageId, frame: u32) -> Result<Thumbnail> {
         thumbs::thumbnail(&self.inner, image, frame, Self::THUMBNAIL_SIZE)
+    }
+
+    /// Picture for a whole series, made as by [`Self::thumbnail`]: its middle
+    /// frame, or when that cannot be decoded the nearest one that can, of at
+    /// most five. Frames that failed are remembered for a day, so asking again
+    /// is cheap. [`Error::Decode`] when all of them failed, and
+    /// [`Error::NotFound`] when there are no pixels.
+    pub fn series_thumbnail(&self, series: SeriesId) -> Result<SeriesThumbnail> {
+        let frames = self.frame_entries(series)?;
+        thumbs::series_thumbnail(&self.inner, &frames, Self::THUMBNAIL_SIZE)
     }
 
     fn files(
@@ -568,8 +588,14 @@ impl Library {
                         }),
                         ..Default::default()
                     };
-                    let id = ImageId(i64::from(image));
-                    store::insert_image(tx, id, &file, None, 1, now(), &mut touched)?;
+                    let stored = store::Stored {
+                        file: FileId(i64::from(image)),
+                        path: None,
+                        size: 1,
+                        hash: None,
+                        modified: None,
+                    };
+                    store::insert_image(tx, &file, &stored, now(), &mut touched)?;
                 }
                 store::regroup(tx, &touched)
             })

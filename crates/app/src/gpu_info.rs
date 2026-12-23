@@ -1,7 +1,7 @@
 //! `--gpu-info`: what the GPU stack offers and whether it renders correctly.
 
 use crate::args::Args;
-use crate::synthetic;
+use crate::prototype::synthetic;
 use crate::timing::Summary;
 use std::time::Instant;
 use viewer_render::wgpu::{self, Features, TextureFormat, TextureUsages};

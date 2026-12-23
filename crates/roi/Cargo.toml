@@ -10,3 +10,9 @@ workspace = true
 
 [dependencies]
 viewer-types = { path = "../types" }
+# Only for the plain data types of ultrasound regions and pixel spacing. This crate
+# opens no files.
+viewer-dicom-core = { path = "../dicom-core" }
+
+[dev-dependencies]
+serde_json = "1"

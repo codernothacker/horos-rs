@@ -1,12 +1,34 @@
-use crate::{Point, Shape, fill};
+use crate::{Point, Shape};
 use std::f64::consts::PI;
-use viewer_types::{Frame, Pixels, PlaneGeometry};
+use viewer_dicom_core::{PixelSpacing, SpacingSource};
+use viewer_types::{Frame, PlaneGeometry};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LengthUnit {
     Millimetre,
     /// The image has no usable pixel spacing.
     Pixel,
+}
+
+/// Where a [`Spacing`] comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum SpacingOrigin {
+    /// Image without calibration.
+    None,
+    /// Given as numbers, by the caller or the user.
+    Given,
+    /// Position of the image in the patient.
+    Plane,
+    /// [`Frame::pixel_spacing`], which does not say whether it was measured in the
+    /// patient or at the detector.
+    Frame,
+    /// Pixel Spacing (0028,0030).
+    PixelSpacing,
+    /// Imager Pixel Spacing (0018,1164), measured at the detector.
+    Detector,
+    /// A region of (0018,6011).
+    Ultrasound,
 }
 
 /// Pixel size used by the measurements. Results are in `unit` (areas in its square).
@@ -17,6 +39,7 @@ pub struct Spacing {
     /// Distance between rows (y).
     row: f64,
     unit: LengthUnit,
+    origin: SpacingOrigin,
 }
 
 impl Spacing {
@@ -25,29 +48,60 @@ impl Spacing {
         col: 1.0,
         row: 1.0,
         unit: LengthUnit::Pixel,
+        origin: SpacingOrigin::None,
     };
 
     /// `None` unless both values are finite and positive.
     pub fn millimetres(col: f64, row: f64) -> Option<Self> {
+        Self::from_origin(col, row, SpacingOrigin::Given)
+    }
+
+    pub(crate) fn from_origin(col: f64, row: f64, origin: SpacingOrigin) -> Option<Self> {
         let ok = |v: f64| v.is_finite() && v > 0.0;
         (ok(col) && ok(row)).then_some(Spacing {
             col,
             row,
             unit: LengthUnit::Millimetre,
+            origin,
         })
     }
 
-    /// Falls back to [`Spacing::PIXELS`]; check [`Spacing::unit`] before showing mm.
+    /// Spacing of the geometry, else [`Frame::pixel_spacing`], else
+    /// [`Spacing::PIXELS`]. Check [`Spacing::unit`] before showing mm and
+    /// [`Spacing::may_be_magnified`] before calling it a size in the patient. For an
+    /// image with ultrasound regions use [`Spacing::of_us_regions`] instead.
     pub fn of_frame(frame: &Frame) -> Self {
-        frame
-            .geometry
-            .as_ref()
-            .and_then(Self::of_plane)
-            .unwrap_or(Self::PIXELS)
+        let plane = frame.geometry.as_ref().and_then(Self::of_plane);
+        let other = || {
+            let [col, row] = frame.pixel_spacing?;
+            Self::from_origin(col, row, SpacingOrigin::Frame)
+        };
+        plane.or_else(other).unwrap_or(Self::PIXELS)
     }
 
     pub fn of_plane(g: &PlaneGeometry) -> Option<Self> {
-        Self::millimetres(g.col_spacing, g.row_spacing)
+        Self::from_origin(g.col_spacing, g.row_spacing, SpacingOrigin::Plane)
+    }
+
+    /// From the header of the file, which knows more than the frame: where the
+    /// spacing was measured.
+    pub fn of_header(spacing: &PixelSpacing) -> Option<Self> {
+        let origin = match spacing.source {
+            SpacingSource::PixelSpacing => SpacingOrigin::PixelSpacing,
+            SpacingSource::ImagerPixelSpacing => SpacingOrigin::Detector,
+        };
+        Self::from_origin(spacing.column, spacing.row, origin)
+    }
+
+    pub fn origin(&self) -> SpacingOrigin {
+        self.origin
+    }
+
+    /// `true` if the spacing was, or may have been, measured at the detector. Lengths
+    /// in the patient are then smaller, by the unknown magnification of the X-ray
+    /// beam. Say so beside the value.
+    pub fn may_be_magnified(&self) -> bool {
+        matches!(self.origin, SpacingOrigin::Frame | SpacingOrigin::Detector)
     }
 
     pub fn unit(&self) -> LengthUnit {
@@ -58,7 +112,7 @@ impl Spacing {
         ((b.x - a.x) * self.col, (b.y - a.y) * self.row)
     }
 
-    fn distance(&self, segment: [Point; 2]) -> f64 {
+    pub(crate) fn distance(&self, segment: [Point; 2]) -> f64 {
         let (x, y) = self.vector(segment);
         x.hypot(y)
     }
@@ -194,96 +248,4 @@ fn ellipse_perimeter(rx: f64, ry: f64) -> f64 {
         (a, b) = ((a + b) / 2.0, (a * b).sqrt());
     }
     2.0 * PI * sum / a
-}
-
-/// Statistics of the pixels inside an ROI.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Stats {
-    /// Pixels used. Pixels with a NaN or infinite value are not used.
-    pub count: usize,
-    pub mean: f64,
-    /// Sample standard deviation (divisor `count - 1`, as Horos). `None` for one pixel.
-    pub sd: Option<f64>,
-    pub min: f64,
-    pub max: f64,
-    pub sum: f64,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StatsError {
-    /// Length, angle, Cobb, arrow and text have no pixels.
-    NoArea,
-    /// No usable pixel: outside the frame, or smaller than a pixel.
-    NoPixels,
-    /// The pixel buffer does not match the frame size.
-    BadFrame,
-}
-
-impl std::fmt::Display for StatsError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            StatsError::NoArea => "this kind of ROI has no area",
-            StatsError::NoPixels => "no pixel centre lies inside the ROI",
-            StatsError::BadFrame => "pixel buffer does not match the frame size",
-        })
-    }
-}
-
-impl std::error::Error for StatsError {}
-
-/// Statistics over the pixels chosen by the crate's inclusion rule. For colour
-/// frames the value of a pixel is the mean of R, G and B.
-pub fn statistics(shape: &Shape, frame: &Frame) -> Result<Stats, StatsError> {
-    let len = (frame.width as usize).checked_mul(frame.height as usize);
-    let have = match &frame.pixels {
-        Pixels::Gray(p) => Some(p.len()),
-        Pixels::Rgba8(p) => (p.len() % 4 == 0).then_some(p.len() / 4),
-    };
-    if len.is_none() || len != have {
-        return Err(StatsError::BadFrame);
-    }
-    let value = |i: usize| match &frame.pixels {
-        Pixels::Gray(p) => f64::from(p[i]),
-        Pixels::Rgba8(p) => {
-            p[4 * i..4 * i + 3]
-                .iter()
-                .map(|&v| f64::from(v))
-                .sum::<f64>()
-                / 3.0
-        }
-    };
-
-    // Welford's method: stable, and one pass.
-    let (mut count, mut mean, mut m2, mut sum) = (0usize, 0.0, 0.0, 0.0);
-    let (mut min, mut max) = (f64::INFINITY, f64::NEG_INFINITY);
-    let has_area = fill::for_each_run(shape, frame.width, frame.height, |row, cols| {
-        let start = row as usize * frame.width as usize;
-        for v in cols
-            .map(|c| value(start + c as usize))
-            .filter(|v| v.is_finite())
-        {
-            count += 1;
-            let d = v - mean;
-            mean += d / count as f64;
-            m2 += d * (v - mean);
-            sum += v;
-            min = min.min(v);
-            max = max.max(v);
-        }
-    });
-    match (has_area, count) {
-        (false, _) => Err(StatsError::NoArea),
-        (true, 0) => Err(StatsError::NoPixels),
-        _ => {
-            let sd = (count > 1).then(|| (m2 / (count - 1) as f64).sqrt());
-            Ok(Stats {
-                count,
-                mean,
-                sd,
-                min,
-                max,
-                sum,
-            })
-        }
-    }
 }

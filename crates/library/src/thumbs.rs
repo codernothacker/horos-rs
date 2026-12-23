@@ -3,19 +3,82 @@
 //! Adapted from Ruthos64 (https://github.com/Ruthos/Ruthos64), commit
 //! 2f9aaa5f5406aaca946a7130a56982a9808f4305, crates/ruthos-core/src/thumbs.rs,
 //! Copyright The Ruthos contributors, LGPL-3.0-only. Changed: named by image
-//! and frame, so a cached picture never goes stale; pixel aspect ratio;
+//! file and frame, so a cached picture never goes stale; pixel aspect ratio;
 //! caller's thread instead of a worker pool; no colour flow marks.
 
+use std::path::Path;
+use std::time::Duration;
+
+use rusqlite::OptionalExtension;
 use viewer_dicom_core::DicomFile;
 use viewer_types::{Frame, Pixels, Window};
 
 use crate::error::{Error, Result};
+use crate::import::FileProblem;
 use crate::inner::Inner;
-use crate::model::{ImageId, Thumbnail};
-use crate::store;
+use crate::model::{FileId, FrameEntry, ImageId, SeriesThumbnail, Thumbnail};
+use crate::{parse, store};
+
+/// How many frames of a series are tried.
+const TRIES: usize = 5;
+/// After this a frame that failed is tried again: a newer version of the
+/// program may read it.
+const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// `frames` are those of the series, in display order.
+pub(crate) fn series_thumbnail(
+    library: &Inner,
+    frames: &[FrameEntry],
+    size: u32,
+) -> Result<SeriesThumbnail> {
+    if frames.is_empty() {
+        return Err(Error::NotFound("frame"));
+    }
+    let middle = frames.len() / 2;
+    // The middle, then one after, one before, two after and so on.
+    let outwards = (0..frames.len()).flat_map(|n| {
+        let before = middle.checked_sub(n).filter(|_| n > 0);
+        [Some(middle + n), before]
+    });
+    let tried = outwards.flatten().filter(|i| *i < frames.len());
+    for index in tried.take(TRIES) {
+        let (image, frame) = (frames[index].image, frames[index].source.frame);
+        let known = file_of(library, image)?;
+        if known.is_none_or(|file| failed_lately(library, file, frame)) {
+            continue;
+        }
+        match thumbnail(library, image, frame, size) {
+            Ok(picture) => {
+                return Ok(SeriesThumbnail {
+                    picture,
+                    image,
+                    frame,
+                    is_middle: index == middle,
+                });
+            }
+            // Deleted meanwhile, or damaged.
+            Err(Error::NotFound(_) | Error::Decode) => {}
+            Err(e) => return Err(e),
+        }
+    }
+    Err(Error::Decode)
+}
+
+fn failed_lately(library: &Inner, file: FileId, frame: u32) -> bool {
+    let note = library.no_thumbnail_path(file, frame).metadata();
+    let age = note.and_then(|m| m.modified()).map(|t| t.elapsed());
+    matches!(age, Ok(Ok(age)) if age < REMEMBERED)
+}
+
+fn file_of(library: &Inner, id: ImageId) -> Result<Option<FileId>> {
+    let db = library.read();
+    let mut query = db.prepare_cached("SELECT ifnull(file, id) FROM image WHERE id = ?1")?;
+    Ok(query.query_row([id], |r| r.get(0)).optional()?)
+}
 
 pub(crate) fn thumbnail(library: &Inner, id: ImageId, frame: u32, size: u32) -> Result<Thumbnail> {
-    let cached = library.thumbnail_path(id, frame);
+    let file = file_of(library, id)?.ok_or(Error::NotFound("frame"))?;
+    let cached = library.thumbnail_path(file, frame);
     if let Some(picture) = std::fs::read(&cached).ok().and_then(|b| read_png(&b, size)) {
         return Ok(picture);
     }
@@ -28,23 +91,25 @@ pub(crate) fn thumbnail(library: &Inner, id: ImageId, frame: u32, size: u32) -> 
         let found = frames.find(|f| f.source.frame == frame);
         found.ok_or(Error::NotFound("frame"))?.source
     };
-    let picture = DicomFile::open(&source.path)
-        .and_then(|f| f.decode_frame(frame))
-        .ok()
-        .and_then(|f| shrink(&f, size))
-        .ok_or(Error::Decode)?;
-    if let Some(png) = write_png(&picture) {
-        // Only a cache: made again next time if this fails.
-        let _ = library.write_cache(&cached, &png);
-        // The image may have been deleted meanwhile.
-        let known: rusqlite::Result<bool> = library.read().query_row(
-            "SELECT EXISTS (SELECT 1 FROM image WHERE id = ?1)",
-            [id],
-            |r| r.get(0),
-        );
-        if let Ok(false) = known {
-            let _ = library.remove_file(&cached);
+    let decoded = DicomFile::open(&source.path).and_then(|f| f.decode_frame(frame));
+    // Only a cache: made again next time if writing fails.
+    let keep = |path: &Path, bytes: &[u8]| {
+        let _ = library.write_cache(path, bytes);
+        // The image may have been deleted or got another file meanwhile.
+        if file_of(library, id).is_ok_and(|now| now != Some(file)) {
+            let _ = library.remove_file(path);
         }
+    };
+    // A file that is not there or in use may be readable later.
+    let for_now = matches!(&decoded, Err(e) if matches!(parse::problem(e), FileProblem::Io(_)));
+    let Some(picture) = decoded.ok().and_then(|f| shrink(&f, size)) else {
+        if !for_now {
+            keep(&library.no_thumbnail_path(file, frame), b"");
+        }
+        return Err(Error::Decode);
+    };
+    if let Some(png) = write_png(&picture) {
+        keep(&cached, &png);
     }
     Ok(picture)
 }

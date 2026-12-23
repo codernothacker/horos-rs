@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use viewer_types::FrameRef;
 
 macro_rules! id {
-    ($(#[$doc:meta])* $name:ident) => {
+    ($(#[$doc:meta])* $vis:vis $name:ident) => {
         $(#[$doc])*
         #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
-        pub struct $name(pub i64);
+        $vis struct $name(pub i64);
 
         impl rusqlite::ToSql for $name {
             fn to_sql(&self) -> rusqlite::Result<rusqlite::types::ToSqlOutput<'_>> {
@@ -28,21 +28,26 @@ macro_rules! id {
     };
 }
 
-id!(PatientId);
-id!(StudyId);
+id!(pub PatientId);
+id!(pub StudyId);
 id!(
     /// A display series, see [`crate::grouping`]. Not a Series Instance UID.
-    SeriesId
+    pub SeriesId
 );
 id!(
     /// One file. Never used again after the image is deleted.
-    ImageId
+    pub ImageId
 );
-id!(AlbumId);
-id!(QuarantineId);
+id!(pub AlbumId);
+id!(pub QuarantineId);
+id!(
+    /// Names a file in the library folder and its thumbnails. Taken from
+    /// `pending`, as image and conflict ids are.
+    pub(crate) FileId
+);
 id!(
     /// A file kept next to an image with the same SOP Instance UID.
-    ConflictId
+    pub ConflictId
 );
 
 /// Seconds since 1970-01-01 UTC.
@@ -166,6 +171,10 @@ pub struct StoredFile {
     /// `None` when the file has none.
     pub sop_instance_uid: Option<String>,
     pub transfer_syntax_uid: String,
+    /// `None` when the file has none.
+    pub study_instance_uid: Option<String>,
+    /// False for reports, documents, presentation states and the like.
+    pub has_pixels: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -236,7 +245,7 @@ pub struct Conflict {
     /// The image in use.
     pub image: ImageId,
     pub path: std::path::PathBuf,
-    /// Name when it arrived. May identify a patient.
+    /// Name when it arrived, empty when not known. May identify a patient.
     pub original_name: String,
     pub origin: ConflictOrigin,
     pub kind: ConflictKind,
@@ -276,7 +285,7 @@ pub struct AttributeDifference {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Replaced {
     pub study: StudyId,
-    /// The image now in use. It has a new id and path; the old ones are gone.
+    /// The image in use. It keeps its id, but the file has another path.
     pub image: ImageId,
     /// The file that was in use before. `None` when it was missing.
     pub conflict: Option<ConflictId>,
@@ -293,6 +302,18 @@ pub struct Thumbnail {
     pub width: u32,
     pub height: u32,
     pub rgba: Vec<u8>,
+}
+
+/// What [`crate::Library::series_thumbnail`] has found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeriesThumbnail {
+    pub picture: Thumbnail,
+    /// The image and frame it shows.
+    pub image: ImageId,
+    pub frame: u32,
+    /// False when the middle of the series could not be decoded, and this is
+    /// one of the frames next to it.
+    pub is_middle: bool,
 }
 
 macro_rules! debug_id {

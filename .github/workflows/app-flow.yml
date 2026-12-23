@@ -1,0 +1,61 @@
+# Goes through the viewer on Windows without a person, on made-up images only.
+name: App flow
+on:
+  push:
+    branches: [app1]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
+      - run: target/release/examples/make_test_data.exe data
+      - name: Flow with software DX12
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory out/flow | Out-Null
+          function Save-Screen($path) {
+            $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+            $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+            $g = [System.Drawing.Graphics]::FromImage($i)
+            $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+            $g.Dispose()
+            # The viewer goes on as soon as the file has its final name.
+            $i.Save("$path.part", [System.Drawing.Imaging.ImageFormat]::Png)
+            $i.Dispose()
+            Move-Item -Force "$path.part" $path
+          }
+          $a = @("--library", "library", "--import", "data", "--flow", "out/flow",
+                 "--flow-screens", "--flow-limit", "1200", "--backend", "dx12", "--software")
+          $p = Start-Process target/release/viewer-app.exe -ArgumentList $a -PassThru -NoNewWindow `
+            -RedirectStandardOutput out/flow.txt -RedirectStandardError out/flow.err.txt
+          $null = $p.Handle
+          $until = (Get-Date).AddMinutes(22)
+          while (-not $p.HasExited -and (Get-Date) -lt $until) {
+            foreach ($ready in Get-ChildItem out/flow -Filter *.ready) {
+              Save-Screen "$PWD/out/flow/$($ready.BaseName).screen.png"
+              Remove-Item $ready.FullName
+            }
+            Start-Sleep -Milliseconds 100
+          }
+          $code = 1
+          if ($p.HasExited) { $code = $p.ExitCode; echo "exit code $code" }
+          else { Save-Screen "$PWD/out/time-limit.png"; $p.Kill(); echo "TIME LIMIT" }
+          Get-Content out/flow.txt, out/flow.err.txt
+          if (Test-Path out/flow/flow.json) {
+            $r = Get-Content out/flow/flow.json -Raw | ConvertFrom-Json
+            echo "passed $($r.passed), error '$($r.error)', $($r.adapter), longest frame $($r.longest_frame_ms) ms in $($r.longest_frame_step)"
+          } else { echo "flow.json is missing"; $code = 1 }
+          if ($code -ne 0) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: app-flow
+          path: out
+          retention-days: 14

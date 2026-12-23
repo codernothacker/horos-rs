@@ -1,0 +1,6 @@
+viewer-roi
+Licensed under LGPL-3.0-only.
+
+The behaviour of Horos (https://github.com/horosproject/horos) was studied as a
+reference: the smoothing of outlines, the pixels that an ROI covers, and the ROI
+archives. The code here was written anew. No code was copied from Horos.

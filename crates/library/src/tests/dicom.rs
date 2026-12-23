@@ -79,25 +79,69 @@ impl Dicom {
         self.set(0x0028, 0x0008, "IS", &n.to_string())
     }
 
+    /// Any value, for private attributes and the like.
+    pub fn raw(mut self, group: u16, element: u16, vr: &'static str, value: &[u8]) -> Self {
+        self.fields.insert((group, element), (vr, value.to_vec()));
+        self
+    }
+
+    /// Change one stored pixel.
+    pub fn pixel(mut self, at: usize, value: u16) -> Self {
+        let pixels = &mut self.fields.get_mut(&(0x7FE0, 0x0010)).unwrap().1;
+        pixels[at * 2..at * 2 + 2].copy_from_slice(&value.to_le_bytes());
+        self
+    }
+
     pub fn bytes(&self) -> Vec<u8> {
+        self.encoded("1.2.840.10008.1.2.1", &[])
+    }
+
+    /// Single-frame 16-bit images can also be written with RLE or, with
+    /// rubbish as pixel data, any other compression.
+    pub fn encoded(&self, syntax: &str, more_meta: &[u8]) -> Vec<u8> {
         let mut out = vec![0; 128];
         out.extend(b"DICM");
+        let mut uid = syntax.as_bytes().to_vec();
+        uid.resize(uid.len().next_multiple_of(2), 0);
         out.extend([2, 0, 0x10, 0]);
         out.extend(b"UI");
-        out.extend(20u16.to_le_bytes());
-        out.extend(b"1.2.840.10008.1.2.1\0");
+        out.extend((uid.len() as u16).to_le_bytes());
+        out.extend(uid);
+        out.extend(more_meta);
+        let mut set = Vec::new();
         for ((group, element), (vr, value)) in &self.fields {
-            out.extend(group.to_le_bytes());
-            out.extend(element.to_le_bytes());
-            out.extend(vr.as_bytes());
-            if *vr == "OW" {
-                out.extend([0, 0]);
-                out.extend((value.len() as u32).to_le_bytes());
-            } else {
-                out.extend((value.len() as u16).to_le_bytes());
+            let pixels = (*group, *element) == (0x7FE0, 0x0010);
+            match syntax {
+                "1.2.840.10008.1.2" => implicit(&mut set, *group, *element, value),
+                "1.2.840.10008.1.2.2" => big_endian(&mut set, *group, *element, vr, value),
+                "1.2.840.10008.1.2.1" | "1.2.840.10008.1.2.1.99" => {
+                    explicit(&mut set, *group, *element, vr, value);
+                }
+                _ if pixels => {
+                    let frame = if syntax == "1.2.840.10008.1.2.5" {
+                        rle(value)
+                    } else {
+                        vec![0xFF, 0xD8, 0xFF, 0xE0]
+                    };
+                    set.extend([0xE0, 0x7F, 0x10, 0, b'O', b'B', 0, 0]);
+                    set.extend([0xFF; 4]);
+                    set.extend([0xFE, 0xFF, 0x00, 0xE0, 0, 0, 0, 0]);
+                    set.extend([0xFE, 0xFF, 0x00, 0xE0]);
+                    set.extend((frame.len() as u32).to_le_bytes());
+                    set.extend(frame);
+                    set.extend([0xFE, 0xFF, 0xDD, 0xE0, 0, 0, 0, 0]);
+                }
+                _ => explicit(&mut set, *group, *element, vr, value),
             }
-            out.extend(value);
         }
+        if syntax == "1.2.840.10008.1.2.1.99" {
+            use std::io::Write;
+            let level = flate2::Compression::default();
+            let mut deflate = flate2::write::DeflateEncoder::new(Vec::new(), level);
+            deflate.write_all(&set).unwrap();
+            set = deflate.finish().unwrap();
+        }
+        out.extend(set);
         out
     }
 
@@ -105,4 +149,69 @@ impl Dicom {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, self.bytes()).unwrap();
     }
+}
+
+fn is_long(vr: &str) -> bool {
+    matches!(vr, "OB" | "OW" | "UN" | "SQ" | "UT")
+}
+
+fn explicit(out: &mut Vec<u8>, group: u16, element: u16, vr: &str, value: &[u8]) {
+    out.extend(group.to_le_bytes());
+    out.extend(element.to_le_bytes());
+    out.extend(vr.as_bytes());
+    if is_long(vr) {
+        out.extend([0, 0]);
+        out.extend((value.len() as u32).to_le_bytes());
+    } else {
+        out.extend((value.len() as u16).to_le_bytes());
+    }
+    out.extend(value);
+}
+
+fn implicit(out: &mut Vec<u8>, group: u16, element: u16, value: &[u8]) {
+    out.extend(group.to_le_bytes());
+    out.extend(element.to_le_bytes());
+    out.extend((value.len() as u32).to_le_bytes());
+    out.extend(value);
+}
+
+fn big_endian(out: &mut Vec<u8>, group: u16, element: u16, vr: &str, value: &[u8]) {
+    out.extend(group.to_be_bytes());
+    out.extend(element.to_be_bytes());
+    out.extend(vr.as_bytes());
+    if is_long(vr) {
+        out.extend([0, 0]);
+        out.extend((value.len() as u32).to_be_bytes());
+    } else {
+        out.extend((value.len() as u16).to_be_bytes());
+    }
+    if matches!(vr, "US" | "OW") {
+        out.extend(value.chunks(2).flat_map(|c| [c[1], c[0]]));
+    } else {
+        out.extend(value);
+    }
+}
+
+/// PS3.5 annex G: a segment for the high bytes and one for the low bytes, all
+/// in literal runs.
+fn rle(pixels: &[u8]) -> Vec<u8> {
+    let segment = |offset: usize| {
+        let plane: Vec<u8> = pixels.iter().skip(offset).step_by(2).copied().collect();
+        let mut out = Vec::new();
+        for run in plane.chunks(128) {
+            out.push(run.len() as u8 - 1);
+            out.extend(run);
+        }
+        out.resize(out.len().next_multiple_of(2), 0);
+        out
+    };
+    let (high, low) = (segment(1), segment(0));
+    let mut out = Vec::new();
+    for word in [2, 64, 64 + high.len() as u32] {
+        out.extend(word.to_le_bytes());
+    }
+    out.resize(64, 0);
+    out.extend(high);
+    out.extend(low);
+    out
 }

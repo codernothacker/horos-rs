@@ -1,342 +1,769 @@
-//! Main window: a dock with two viewports, and native windows for torn-off ones.
+//! The application: windows, tabs, and what connects the study list with the viewers.
+//!
+//! Later features live in `src/<feature>/` and are added at the places marked
+//! `REGISTER:` only.
 
+use crate::adapter;
 use crate::args::Args;
-use crate::gpu_info::{device_descriptor, is_software};
-use crate::pane::{Orientation, Pane, Scene, lock};
-use crate::synthetic;
-use eframe::egui::{self, ViewportBuilder, ViewportCommand, ViewportId};
-use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
-use egui_dock::{DockArea, DockState, NodeIndex, SurfaceIndex};
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
-use viewer_render::wgpu;
-use viewer_render::{Clut, GpuClut, GpuVolume, Renderer, Reslicer, ScalarFormat, Slab, SlabMode};
+use crate::browser::{Browser, Importing, Report, Request};
+use crate::flow::{Flow, Outcome};
+use crate::gpu_info::is_software;
+use crate::settings::{self, Settings};
+use crate::tasks::{Message, Tasks, Thumbnails};
+use crate::theme;
+use crate::timing;
+use crate::viewer::{Gfx, StudyView, ViewContext, ViewId, ViewRequest};
+use eframe::egui::{self, Align, Align2, Layout, Ui, ViewportBuilder, ViewportId};
+use egui_dock::tab_viewer::OnCloseResponse;
+use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use viewer_engine::{DicomSource, FrameLoader, LoaderConfig};
+use viewer_library::{Library, SeriesId, StudyId};
 
-/// Frames drawn before a capture, so every window has settled.
-const CAPTURE_AFTER: u64 = 30;
+/// How long closing the program waits for a running import. What is cut off then is cleaned
+/// up at the next start.
+const IMPORT_GRACE: Duration = Duration::from_secs(3);
 
 pub fn run(args: &Args) -> Result<(), String> {
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = args.backends;
-    setup.device_descriptor = Arc::new(device_descriptor);
-    if args.software {
-        setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
-            adapters
-                .iter()
-                .find(|a| is_software(a) && surface.is_none_or(|s| a.is_surface_supported(s)))
-                .cloned()
-                .ok_or_else(|| "no software adapter that can present to a window".to_owned())
-        }));
-    }
-    let mut options = eframe::NativeOptions {
+    let folder = match &args.library {
+        Some(folder) => folder.clone(),
+        None => settings::default_library()?,
+    };
+    let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
-            .with_title("Viewer prototype")
-            .with_inner_size([1200.0, 700.0]),
+            .with_title("Viewer")
+            .with_inner_size([1280.0, 800.0])
+            .with_min_inner_size([480.0, 360.0]),
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: adapter::wgpu_options(args.backends, args.software, false),
         ..Default::default()
     };
-    options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
-    if !args.vsync {
-        options.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
-    }
-    if let Some(dir) = &args.capture {
-        std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-    }
-    let args = args.clone();
+    let import = args.import.clone();
+    let flow = match &args.flow {
+        Some(dir) => Some(Flow::new(args, dir)?),
+        None => None,
+    };
+    let outcome = flow.as_ref().map(Flow::outcome);
     eframe::run_native(
-        "horos-rs-viewer-prototype",
+        "viewer",
         options,
-        Box::new(move |cc| Ok(Box::new(App::new(cc, args)?))),
+        Box::new(move |cc| Ok(Box::new(Shell::new(cc, folder, import, flow)?))),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    outcome.as_ref().map_or(Ok(()), Outcome::result)
 }
 
-type SharedPane = Arc<Mutex<Pane>>;
-
-/// Which panes are docked and which have a native window. Every pane is in exactly one place.
-struct Layout {
-    dock: DockState<usize>,
-    torn_off: Vec<usize>,
+/// What eframe drives.
+struct Shell {
+    app: App,
+    flow: Option<Flow>,
 }
 
-impl Layout {
-    /// Gives a native window to the requested panes and to any the user dragged out of the
-    /// dock, which egui_dock itself can only float inside the main window.
-    fn tear_off(&mut self, requested: &[usize]) {
-        let leaving: Vec<usize> = self
-            .dock
-            .iter_all_tabs()
-            .filter(|(path, tab)| path.surface != SurfaceIndex::main() || requested.contains(tab))
-            .map(|(_, &tab)| tab)
-            .collect();
-        for tab in leaving {
-            if let Some(path) = self.dock.find_tab(&tab) {
-                self.dock.remove_tab(path);
-                self.torn_off.push(tab);
-            }
-        }
-    }
-}
-
-struct App {
-    args: Args,
-    adapter: String,
-    panes: Vec<SharedPane>,
-    layout: Layout,
-    note: String,
-    captures_left: Option<Arc<AtomicUsize>>,
-    finished: bool,
-}
-
-impl App {
+impl Shell {
     fn new(
         cc: &eframe::CreationContext,
-        args: Args,
+        folder: PathBuf,
+        import: Vec<PathBuf>,
+        flow: Option<Flow>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let state = cc
             .wgpu_render_state
             .as_ref()
             .ok_or("eframe did not start with wgpu")?;
-        let (device, queue) = (&state.device, &state.queue);
         let info = state.adapter.get_info();
-        let upload = |v| GpuVolume::upload(device, queue, &v, ScalarFormat::R32Float);
-        // Fades in, so tissue without uptake keeps its CT brightness.
-        let mut hot = Clut::hot();
-        for (i, entry) in hot.0.iter_mut().enumerate() {
-            entry[3] = (i * 4).min(255) as u8;
-        }
-        let scene = Arc::new(Scene {
-            renderer: Renderer::new(device, queue, state.target_format)?,
-            reslicer: Reslicer::new(device)?,
-            ct: upload(synthetic::ct(args.volume))?,
-            pet: upload(synthetic::pet(128))?,
-            hot: GpuClut::upload(device, queue, &hot),
-        });
-        let step = synthetic::FIELD / f64::from(args.volume);
-        let mip = Slab {
-            mode: SlabMode::Max,
-            thickness: 40.0,
-            samples: 52,
-        };
-        let panes = [
-            ("Axial", Orientation::Axial, Slab::THIN, true),
-            ("Coronal", Orientation::Coronal, Slab::THIN, false),
-            ("Oblique MIP", Orientation::Oblique, mip, false),
-        ]
-        .into_iter()
-        .map(|(title, orientation, slab, fusion)| {
-            Pane::new(title, orientation, slab, fusion, step, &scene, device)
-                .map(|p| Arc::new(Mutex::new(p)))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
-
-        let mut dock = DockState::new(vec![0]);
-        dock.main_surface_mut()
-            .split_right(NodeIndex::root(), 0.5, vec![1]);
-        let adapter = format!("{} [{}]", info.name, info.backend);
         println!(
-            "adapter: {adapter}, {:?}, surface {:?}",
-            info.device_type, state.target_format
+            "adapter: {} [{}], {:?}, surface {:?}",
+            info.name, info.backend, info.device_type, state.target_format
         );
-        Ok(Self {
-            args,
-            adapter,
-            panes,
-            layout: Layout {
-                dock,
-                torn_off: vec![2],
-            },
-            note: String::new(),
-            captures_left: None,
-            finished: false,
-        })
+        let mut app = App::new(&cc.egui_ctx, folder, import)?;
+        app.gfx = Some(Arc::new(Gfx::new(state, &cc.egui_ctx)?));
+        app.software = is_software(&state.adapter);
+        if let Some(flow) = &flow {
+            flow.set_adapter(format!("{} [{}]", info.name, info.backend), app.software);
+        }
+        Ok(Self { app, flow })
+    }
+}
+
+impl eframe::App for Shell {
+    /// Also runs while the windows are hidden, so imports and results go on.
+    fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
+        if let Some(seconds) = frame.info().cpu_usage {
+            timing::record("frame", f64::from(seconds) * 1e3);
+        }
+        timing::timed("logic", || self.app.logic(ctx));
+        if let Some(flow) = &mut self.flow {
+            flow.tick(&mut self.app, ctx);
+        }
     }
 
-    fn redock(&mut self) {
-        let mut returning = Vec::new();
-        self.layout.torn_off.retain(|&i| {
-            let back = std::mem::take(&mut lock(&self.panes[i]).dock_requested);
-            if back {
-                returning.push(i);
+    fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
+        timing::timed("ui", || self.app.ui(ui));
+        if let Some(flow) = &mut self.flow {
+            flow.drawn();
+        }
+    }
+
+    fn on_exit(&mut self) {
+        self.app.close();
+    }
+
+    fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
+        theme::PANEL.to_normalized_gamma_f32()
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Tab {
+    Studies,
+    View(ViewId),
+    // REGISTER: tabs of other features.
+}
+
+/// Which views are tabs and which have a native window. Every one is in exactly one place.
+struct Windows {
+    dock: DockState<Tab>,
+    torn_off: Vec<ViewId>,
+}
+
+impl Windows {
+    fn new() -> Self {
+        Self {
+            dock: DockState::new(vec![Tab::Studies]),
+            torn_off: Vec::new(),
+        }
+    }
+
+    fn show_tab(&mut self, tab: Tab) {
+        if let Some(path) = self.dock.find_tab(&tab) {
+            let _ = self.dock.set_active_tab(path);
+            self.dock.set_focused_node_and_surface(path.node_path());
+        } else {
+            self.dock.push_to_first_leaf(tab);
+        }
+    }
+
+    fn remove(&mut self, view: ViewId) {
+        self.torn_off.retain(|v| *v != view);
+        if let Some(path) = self.dock.find_tab(&Tab::View(view)) {
+            self.dock.remove_tab(path);
+        }
+    }
+
+    fn tear_off(&mut self, view: ViewId) {
+        if let Some(path) = self.dock.find_tab(&Tab::View(view)) {
+            self.dock.remove_tab(path);
+            self.torn_off.push(view);
+        }
+    }
+
+    fn dock(&mut self, view: ViewId) {
+        if self.torn_off.contains(&view) {
+            self.torn_off.retain(|v| *v != view);
+            self.show_tab(Tab::View(view));
+        }
+    }
+
+    /// egui_dock can only float a tab inside the main window. Tabs dropped outside the dock
+    /// get a native window instead.
+    fn adopt_floating(&mut self) {
+        let floating: Vec<Tab> = self
+            .dock
+            .iter_all_tabs()
+            .filter(|(path, _)| path.surface != SurfaceIndex::main())
+            .map(|(_, tab)| *tab)
+            .collect();
+        for tab in floating {
+            match tab {
+                Tab::View(view) => self.tear_off(view),
+                Tab::Studies => {
+                    if let Some(path) = self.dock.find_tab(&tab) {
+                        self.dock.remove_tab(path);
+                    }
+                    self.dock.push_to_first_leaf(tab);
+                }
             }
-            !back
+        }
+    }
+
+    /// The view that gets the keys pressed in the main window.
+    fn focused(&mut self) -> Option<Tab> {
+        if let Some((_, tab)) = self.dock.find_active_focused() {
+            return Some(*tab);
+        }
+        let leaf = self.dock.iter_leaves().next()?.1;
+        leaf.tabs().get(leaf.active.0).copied()
+    }
+}
+
+enum Shelf {
+    Opening,
+    Open(Library),
+    Failed(String),
+}
+
+pub struct App {
+    folder: PathBuf,
+    shelf: Shelf,
+    settings: Settings,
+    tasks: Tasks,
+    loader: FrameLoader,
+    thumbnails: Thumbnails,
+    pub gfx: Option<Arc<Gfx>>,
+    /// The graphics adapter is a program, not a device.
+    pub software: bool,
+    pub browser: Browser,
+    importing: Option<Importing>,
+    pub report: Option<Report>,
+    /// Paths to import as soon as that is possible.
+    import_next: Vec<PathBuf>,
+    picking: bool,
+    /// Something went wrong that the user should know.
+    pub trouble: Option<String>,
+    views: BTreeMap<u32, StudyView>,
+    next_view: u32,
+    windows: Windows,
+    /// Times that own windows were drawn.
+    pub window_passes: u64,
+    width: f32,
+    // REGISTER: state of other features.
+}
+
+impl App {
+    pub fn new(
+        ctx: &egui::Context,
+        folder: PathBuf,
+        import: Vec<PathBuf>,
+    ) -> std::io::Result<Self> {
+        theme::apply(ctx);
+        let tasks = Tasks::new(ctx)?;
+        let repaint = ctx.clone();
+        let loader = FrameLoader::new(
+            Arc::new(DicomSource::default()),
+            LoaderConfig::default(),
+            move || repaint.request_repaint_of(ViewportId::ROOT),
+        )?;
+        let mut app = Self {
+            shelf: Shelf::Opening,
+            settings: Settings::default(),
+            loader,
+            thumbnails: Thumbnails::new(ctx)?,
+            gfx: None,
+            software: false,
+            browser: Browser::new(),
+            importing: None,
+            report: None,
+            import_next: import,
+            picking: false,
+            trouble: None,
+            views: BTreeMap::new(),
+            next_view: 1,
+            windows: Windows::new(),
+            window_passes: 0,
+            width: 0.0,
+            folder,
+            tasks,
+        };
+        app.open_library();
+        Ok(app)
+    }
+
+    fn open_library(&mut self) {
+        self.shelf = Shelf::Opening;
+        let folder = self.folder.clone();
+        let started = self.tasks.detached("library-open", move |bus| {
+            bus.send(Message::Library(
+                Library::open(&folder).map_err(|e| e.to_string()),
+            ));
         });
-        for i in returning {
-            self.layout.dock.push_to_first_leaf(i);
+        if let Err(e) = started {
+            self.shelf = Shelf::Failed(e);
         }
     }
 
-    fn show_windows(&self, ctx: &egui::Context) {
-        for &i in &self.layout.torn_off {
-            let pane = self.panes[i].clone();
-            let title = lock(&pane).title;
-            let animate = self.args.bench.is_some();
-            let keep_drawing = animate || self.args.capture.is_some();
-            let builder = ViewportBuilder::default()
-                .with_title(title)
-                .with_inner_size([640.0, 640.0]);
-            let show = move |ui: &mut egui::Ui, _: egui::ViewportClass| {
-                let mut pane = lock(&pane);
-                let close = ui.ctx().input(|i| i.viewport().close_requested());
-                if animate {
-                    pane.animate();
+    // Commands, used by the widgets, the tests and `--flow`.
+
+    pub fn import(&mut self, paths: Vec<PathBuf>) {
+        self.import_next.extend(paths);
+    }
+
+    pub fn cancel_import(&mut self) {
+        self.import_next.clear();
+        if let Some(importing) = &mut self.importing {
+            importing.cancel();
+        }
+    }
+
+    /// Opens a study, or shows it when it is open already.
+    pub fn open(&mut self, study: StudyId, series: Option<SeriesId>) -> Option<ViewId> {
+        let Shelf::Open(library) = &self.shelf else {
+            return None;
+        };
+        if let Some(view) = self.views.values_mut().find(|v| v.study == study) {
+            let id = view.id;
+            if let Some(series) = series {
+                view.show_series(0, series, library, &self.tasks);
+                view.activate(0);
+            }
+            if !self.windows.torn_off.contains(&id) {
+                self.windows.show_tab(Tab::View(id));
+            }
+            return Some(id);
+        }
+        let id = ViewId(self.next_view);
+        self.next_view += 1;
+        let view = StudyView::open(id, study, series, library, &self.tasks);
+        self.views.insert(id.0, view);
+        self.windows.show_tab(Tab::View(id));
+        Some(id)
+    }
+
+    pub fn close_view(&mut self, id: ViewId) {
+        self.windows.remove(id);
+        self.views.remove(&id.0);
+    }
+
+    pub fn tear_off(&mut self, id: ViewId) {
+        self.windows.tear_off(id);
+    }
+
+    pub fn dock(&mut self, id: ViewId) {
+        self.windows.dock(id);
+    }
+
+    pub fn show_studies(&mut self) {
+        self.windows.show_tab(Tab::Studies);
+    }
+
+    pub fn set_layout(&mut self, id: ViewId, rows: u32, columns: u32) {
+        if let Shelf::Open(library) = &self.shelf
+            && let Some(view) = self.views.get_mut(&id.0)
+        {
+            view.set_layout(rows, columns, library, &self.tasks);
+        }
+    }
+
+    // State
+
+    pub fn view(&self, id: ViewId) -> Option<&StudyView> {
+        self.views.get(&id.0)
+    }
+
+    pub fn view_mut(&mut self, id: ViewId) -> Option<&mut StudyView> {
+        self.views.get_mut(&id.0)
+    }
+
+    pub fn is_torn_off(&self, id: ViewId) -> bool {
+        self.windows.torn_off.contains(&id)
+    }
+
+    pub fn library_error(&self) -> Option<&str> {
+        match &self.shelf {
+            Shelf::Failed(e) => Some(e),
+            _ => None,
+        }
+    }
+
+    pub fn library_open(&self) -> bool {
+        matches!(self.shelf, Shelf::Open(_))
+    }
+
+    pub fn own_windows(&self) -> usize {
+        self.windows.torn_off.len()
+    }
+
+    /// All small pictures asked for are made.
+    pub fn pictures_ready(&self) -> bool {
+        self.thumbnails.settled()
+    }
+
+    pub fn settings_mut(&mut self) -> &mut Settings {
+        &mut self.settings
+    }
+
+    /// Of the main window.
+    pub fn width_in_points(&self) -> f32 {
+        self.width
+    }
+
+    // Work of each frame
+
+    /// Takes over results and starts what is due. Never waits.
+    pub fn logic(&mut self, ctx: &egui::Context) {
+        while let Ok(message) = self.tasks.messages.try_recv() {
+            self.receive(message);
+        }
+        self.thumbnails.update(ctx);
+        let Shelf::Open(library) = &self.shelf else {
+            return;
+        };
+        if self.importing.is_none() && !self.import_next.is_empty() {
+            let paths = std::mem::take(&mut self.import_next);
+            self.report = None;
+            match Importing::start(library, paths, &self.tasks) {
+                Ok(importing) => self.importing = Some(importing),
+                Err(e) => self.trouble = Some(format!("The import could not start: {e}")),
+            }
+        }
+        if self.importing.as_mut().is_some_and(Importing::follow) {
+            self.browser.refresh();
+        }
+        self.browser.update(library, &self.tasks);
+        // REGISTER: background work of other features.
+    }
+
+    fn receive(&mut self, message: Message) {
+        match message {
+            Message::Library(Ok(library)) => {
+                self.settings = Settings::load(library.root());
+                self.thumbnails.set_library(library.clone());
+                self.shelf = Shelf::Open(library);
+            }
+            Message::Library(Err(e)) => self.shelf = Shelf::Failed(e),
+            Message::Page {
+                generation,
+                page,
+                result,
+            } => self.browser.page_arrived(generation, page, result),
+            Message::Modalities(m) => self.browser.modalities_arrived(m),
+            Message::Preview(study, series) => self.browser.preview_arrived(study, series),
+            Message::Import(event) => {
+                let summary = self.importing.as_mut().and_then(|i| i.event(event));
+                if let Some(summary) = summary
+                    && let Some(importing) = self.importing.take()
+                {
+                    self.report = Some(importing.into_report(summary));
+                    self.browser.refresh();
                 }
-                egui::CentralPanel::default().show(ui, |ui| {
-                    let dock = ui.button("Dock").clicked();
-                    if close || dock {
-                        pane.dock_requested = true;
-                        ui.ctx().request_repaint_of(ViewportId::ROOT);
-                    }
-                    pane.ui(ui);
-                });
-                if keep_drawing {
-                    ui.ctx().request_repaint();
+            }
+            Message::Picked(folder) => {
+                self.picking = false;
+                self.import(folder.into_iter().collect());
+            }
+            Message::Opened(id, result) => {
+                if let Shelf::Open(library) = &self.shelf
+                    && let Some(view) = self.views.get_mut(&id.0)
+                {
+                    view.opened(result, library, &self.tasks);
                 }
-            };
-            if self.args.immediate {
-                ctx.show_viewport_immediate(viewport_id(i), builder, show);
-            } else {
-                ctx.show_viewport_deferred(viewport_id(i), builder, show);
+            }
+            Message::Frames(id, request, frames) => {
+                if let Some(view) = self.views.get_mut(&id.0) {
+                    view.frames_arrived(request, frames, &self.loader);
+                }
             }
         }
     }
 
-    /// Runs a benchmark or capture requested on the command line, then quits.
-    fn automate(&mut self, ctx: &egui::Context) {
-        if self.finished || (self.args.bench.is_none() && self.args.capture.is_none()) {
-            return;
+    pub fn ui(&mut self, ui: &mut Ui) {
+        self.width = ui.max_rect().width();
+        self.take_dropped_files(ui.ctx());
+        egui::Panel::bottom("status")
+            .frame(theme::bar())
+            .show_separator_line(true)
+            .show(ui, |ui| self.status_bar(ui));
+        egui::CentralPanel::no_frame().show(ui, |ui| self.main_window(ui));
+        self.torn_off_windows(ui.ctx());
+        for view in self.views.values_mut() {
+            view.end_frame();
         }
-        ctx.request_repaint();
-        let wanted = self.args.bench.map_or(CAPTURE_AFTER, u64::from);
-        if self.panes.iter().any(|p| lock(p).frames < wanted) {
-            return;
+        if let Some(report) = &self.report
+            && report.ui(ui.ctx())
+        {
+            self.report = None;
         }
-        if let Some(dir) = &self.args.capture {
-            match &self.captures_left {
-                None => {
-                    let left = Arc::new(AtomicUsize::new(1 + self.layout.torn_off.len()));
-                    request_capture(ctx, ViewportId::ROOT, dir.join("main.png"), &left);
-                    for &i in &self.layout.torn_off {
-                        let path = dir.join(format!("window-{i}.png"));
-                        request_capture(ctx, viewport_id(i), path, &left);
-                    }
-                    self.captures_left = Some(left);
-                    return;
-                }
-                Some(left) if left.load(Ordering::Acquire) > 0 => return,
-                Some(_) => {}
+        self.drop_hint(ui.ctx());
+    }
+
+    fn main_window(&mut self, ui: &mut Ui) {
+        match &self.shelf {
+            Shelf::Open(_) => {}
+            Shelf::Opening => {
+                theme::notice(ui, ui.max_rect(), "Opening the library", "", theme::DIM);
+                return;
             }
-        }
-        if self.args.bench.is_some() {
-            for (i, pane) in self.panes.iter().enumerate() {
-                let pane = lock(pane);
-                let place = if self.layout.torn_off.contains(&i) {
-                    "own window"
-                } else {
-                    "docked"
-                };
-                println!(
-                    "{} ({place}): frame interval {}",
-                    pane.title,
-                    pane.times.summary()
+            Shelf::Failed(reason) => {
+                let title = "The library cannot be opened";
+                let rect = ui.max_rect();
+                theme::notice(ui, rect, title, reason, theme::ERROR);
+                let button = egui::Rect::from_center_size(
+                    rect.center() + egui::vec2(0.0, 48.0),
+                    egui::vec2(90.0, theme::CONTROL),
                 );
-            }
-        }
-        self.finished = true;
-        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
-    }
-}
-
-fn viewport_id(pane: usize) -> ViewportId {
-    ViewportId::from_hash_of(("pane", pane))
-}
-
-fn request_capture(ctx: &egui::Context, id: ViewportId, path: PathBuf, left: &Arc<AtomicUsize>) {
-    let left = left.clone();
-    let done = egui::ScreenshotCallback::new(move |image: Arc<egui::ColorImage>| {
-        match save_png(&path, &image) {
-            Ok(()) => println!("saved {}", path.display()),
-            Err(e) => eprintln!("{}: {e}", path.display()),
-        }
-        left.fetch_sub(1, Ordering::AcqRel);
-    });
-    ctx.send_viewport_cmd_to(id, ViewportCommand::Screenshot(done));
-}
-
-fn save_png(path: &Path, image: &egui::ColorImage) -> Result<(), png::EncodingError> {
-    let file = std::io::BufWriter::new(std::fs::File::create(path)?);
-    let [width, height] = image.resolution().map(|n| n as u32);
-    let mut encoder = png::Encoder::new(file, width, height);
-    encoder.set_color(png::ColorType::Rgba);
-    let bytes: Vec<u8> = image.pixels().iter().flat_map(|c| c.to_array()).collect();
-    encoder.write_header()?.write_image_data(&bytes)
-}
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
-        self.redock();
-        if self.args.bench.is_some() {
-            for i in (0..self.panes.len()).filter(|i| !self.layout.torn_off.contains(i)) {
-                lock(&self.panes[i]).animate();
-            }
-        }
-        egui::Panel::top("status").show(ui, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(&self.adapter);
-                if let Some(cpu) = frame.info().cpu_usage {
-                    ui.label(format!("CPU {:.1} ms", cpu * 1e3));
+                if ui.put(button, egui::Button::new("Try again")).clicked() {
+                    self.open_library();
                 }
-                // Here to try input methods (IME) on Windows.
-                ui.add(egui::TextEdit::singleline(&mut self.note).hint_text("Text input test"));
+                return;
+            }
+        }
+        let keys = self.windows.focused();
+        let mut requests = Vec::new();
+        let mut views = Vec::new();
+        let mut dock = std::mem::replace(&mut self.windows.dock, DockState::new(Vec::new()));
+        let style = theme::dock_style(ui);
+        DockArea::new(&mut dock)
+            .style(style)
+            .show_leaf_close_all_buttons(false)
+            .show_leaf_collapse_buttons(false)
+            .show_inside(
+                ui,
+                &mut Tabs {
+                    app: self,
+                    keys,
+                    requests: &mut requests,
+                    views: &mut views,
+                },
+            );
+        self.windows.dock = dock;
+        self.windows.adopt_floating();
+        for (id, request) in views {
+            self.view_request(id, request);
+        }
+        for request in requests {
+            self.browser_request(request);
+        }
+    }
+
+    /// The only place that makes native windows. They are drawn within the pass of the main
+    /// window: on Windows, windows that draw on their own freeze the main one.
+    fn torn_off_windows(&mut self, ctx: &egui::Context) {
+        let ids = self.windows.torn_off.clone();
+        for (n, id) in ids.into_iter().enumerate() {
+            let step = 32.0 * n as f32;
+            let builder = ViewportBuilder::default()
+                // Window titles are visible to other programs, so they name nobody.
+                .with_title(format!("Viewer - study {}", id.0))
+                .with_inner_size([820.0 - step, 700.0 - step])
+                .with_min_inner_size([420.0, 320.0]);
+            let request = ctx.show_viewport_immediate(viewport_id(id), builder, |ui, _| {
+                let mut request = None;
+                egui::Panel::bottom("window-status")
+                    .frame(theme::bar())
+                    .show_separator_line(true)
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| self.standing_notes(ui));
+                    });
+                egui::CentralPanel::no_frame().show(ui, |ui| {
+                    request = self.draw_view(ui, id, true, true);
+                });
+                // Closing the window loses nothing: the study returns to the main window.
+                if ui.input(|i| i.viewport().close_requested()) {
+                    request = Some(ViewRequest::Dock);
+                }
+                request
+            });
+            self.window_passes += 1;
+            if let Some(request) = request {
+                self.view_request(id, request);
+                ctx.request_repaint_of(ViewportId::ROOT);
+            }
+        }
+    }
+
+    fn draw_view(
+        &mut self,
+        ui: &mut Ui,
+        id: ViewId,
+        own_window: bool,
+        keys: bool,
+    ) -> Option<ViewRequest> {
+        let Shelf::Open(library) = &self.shelf else {
+            return None;
+        };
+        self.views.get_mut(&id.0)?.ui(
+            ui,
+            &mut ViewContext {
+                gfx: self.gfx.as_ref(),
+                library,
+                tasks: &self.tasks,
+                thumbnails: &mut self.thumbnails,
+                settings: &mut self.settings,
+                own_window,
+                keys,
+            },
+        )
+    }
+
+    fn view_request(&mut self, id: ViewId, request: ViewRequest) {
+        match request {
+            ViewRequest::TearOff => self.tear_off(id),
+            ViewRequest::Dock => self.dock(id),
+            ViewRequest::Close => self.close_view(id),
+            ViewRequest::SaveSettings => {
+                let (settings, folder) = (self.settings.clone(), self.folder.clone());
+                // Not worth a message: the setting works until the end of the program.
+                self.tasks.query(move |_| drop(settings.save(&folder)));
+            }
+        }
+    }
+
+    fn browser_request(&mut self, request: Request) {
+        match request {
+            Request::PickFolder => self.pick_folder(),
+            Request::CancelImport => self.cancel_import(),
+            Request::Open { study, series } => {
+                self.open(study, series);
+            }
+        }
+    }
+
+    fn pick_folder(&mut self) {
+        if std::mem::replace(&mut self.picking, true) {
+            return;
+        }
+        // Made on this thread, as macOS demands, and awaited on another one.
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Import a folder")
+            .pick_folder();
+        let started = self.tasks.detached("folder-dialog", move |bus| {
+            let folder = pollster::block_on(dialog);
+            bus.send(Message::Picked(folder.map(|f| f.path().to_owned())));
+        });
+        if let Err(e) = started {
+            self.picking = false;
+            self.trouble = Some(e);
+        }
+    }
+
+    fn take_dropped_files(&mut self, ctx: &egui::Context) {
+        let dropped: Vec<PathBuf> = ctx.input(|i| {
+            let files = i.raw.dropped_files.iter();
+            files.map(|f| f.path().to_owned()).collect()
+        });
+        if !dropped.is_empty() && self.library_open() {
+            self.import(dropped);
+        }
+    }
+
+    fn drop_hint(&self, ctx: &egui::Context) {
+        if ctx.input(|i| i.raw.hovered_files.is_empty()) {
+            return;
+        }
+        let layer = egui::LayerId::new(egui::Order::Foreground, egui::Id::unique("drop-hint"));
+        let painter = ctx.layer_painter(layer);
+        let rect = ctx.content_rect();
+        painter.rect_filled(rect, 0.0, egui::Color32::from_black_alpha(170));
+        painter.text(
+            rect.center(),
+            Align2::CENTER_CENTER,
+            "Drop to import",
+            theme::font(20.0),
+            theme::TEXT,
+        );
+    }
+
+    /// What has to be visible in every window.
+    fn standing_notes(&self, ui: &mut Ui) {
+        theme::chip(ui, "Not for diagnostic use", theme::WARN);
+        if self.software {
+            theme::chip(ui, "Slow software graphics", theme::WARN)
+                .on_hover_text("No usable graphics device was found, so the processor draws.");
+        }
+    }
+
+    fn status_bar(&mut self, ui: &mut Ui) {
+        ui.horizontal(|ui| {
+            self.standing_notes(ui);
+            if let Some(trouble) = &self.trouble {
+                ui.colored_label(theme::ERROR, trouble);
+                if theme::tool(ui, theme::Icon::Close, false, "Close message").clicked() {
+                    self.trouble = None;
+                }
+            }
+            // REGISTER: status of other features.
+            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                if let Some(importing) = &self.importing
+                    && importing.ui(ui)
+                {
+                    self.browser_request(Request::CancelImport);
+                }
             });
         });
-        let mut own_window = Vec::new();
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            DockArea::new(&mut self.layout.dock)
-                .show_close_buttons(false)
-                .show_leaf_close_all_buttons(false)
-                .show_leaf_collapse_buttons(false)
-                .show_inside(
-                    ui,
-                    &mut Tabs {
-                        panes: &self.panes,
-                        own_window: &mut own_window,
-                    },
-                );
-        });
-        self.layout.tear_off(&own_window);
-        self.show_windows(ui.ctx());
-        self.automate(ui.ctx());
     }
+
+    /// Stops a running import and gives it a moment to record what it has copied.
+    pub fn close(&mut self) {
+        self.cancel_import();
+        let started = Instant::now();
+        while self.importing.as_ref().is_some_and(|i| !i.is_finished())
+            && started.elapsed() < IMPORT_GRACE
+        {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+pub fn viewport_id(view: ViewId) -> ViewportId {
+    ViewportId::from_hash_of(("view", view))
 }
 
 struct Tabs<'a> {
-    panes: &'a [SharedPane],
-    /// Panes whose "Own window" button was clicked.
-    own_window: &'a mut Vec<usize>,
+    app: &'a mut App,
+    keys: Option<Tab>,
+    requests: &'a mut Vec<Request>,
+    views: &'a mut Vec<(ViewId, ViewRequest)>,
 }
 
-impl egui_dock::TabViewer for Tabs<'_> {
-    type Tab = usize;
+impl TabViewer for Tabs<'_> {
+    type Tab = Tab;
 
-    fn id(&mut self, tab: &mut usize) -> egui::Id {
-        egui::Id::unique(("pane", *tab))
-    }
-
-    fn title(&mut self, tab: &mut usize) -> egui::WidgetText {
-        lock(&self.panes[*tab]).title.into()
-    }
-
-    fn ui(&mut self, ui: &mut egui::Ui, tab: &mut usize) {
-        if ui.button("Own window").clicked() {
-            self.own_window.push(*tab);
+    fn id(&mut self, tab: &mut Tab) -> egui::Id {
+        match tab {
+            Tab::Studies => egui::Id::unique("studies"),
+            Tab::View(id) => egui::Id::unique(("view", *id)),
         }
-        lock(&self.panes[*tab]).ui(ui);
     }
 
-    /// Scrolling belongs to the slices.
-    fn scroll_bars(&self, _: &usize) -> [bool; 2] {
+    fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
+        match tab {
+            Tab::Studies => "Studies".into(),
+            Tab::View(id) => match self.app.view(*id) {
+                Some(view) => view.title().into(),
+                None => "Study".into(),
+            },
+        }
+    }
+
+    fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
+        match *tab {
+            Tab::Studies => {
+                let app = &mut *self.app;
+                if let Shelf::Open(library) = &app.shelf {
+                    app.browser.ui(
+                        ui,
+                        library,
+                        &app.tasks,
+                        &mut app.thumbnails,
+                        app.importing.as_ref(),
+                        self.requests,
+                    );
+                }
+            }
+            Tab::View(id) => {
+                let keys = self.keys == Some(Tab::View(id));
+                if let Some(request) = self.app.draw_view(ui, id, false, keys) {
+                    self.views.push((id, request));
+                }
+            }
+        }
+    }
+
+    fn is_closeable(&self, tab: &Tab) -> bool {
+        *tab != Tab::Studies
+    }
+
+    fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
+        if let Tab::View(id) = tab {
+            self.views.push((*id, ViewRequest::Close));
+        }
+        OnCloseResponse::Close
+    }
+
+    /// Scrolling belongs to the lists and images.
+    fn scroll_bars(&self, _: &Tab) -> [bool; 2] {
         [false, false]
     }
 }
@@ -345,38 +772,34 @@ impl egui_dock::TabViewer for Tabs<'_> {
 mod tests {
     use super::*;
 
-    fn docked(layout: &Layout) -> Vec<usize> {
-        let mut tabs: Vec<usize> = layout.dock.iter_all_tabs().map(|(_, &t)| t).collect();
-        tabs.sort_unstable();
-        tabs
-    }
-
     #[test]
-    fn panes_leave_and_return_even_when_the_dock_empties() {
-        let mut dock = DockState::new(vec![0]);
-        dock.main_surface_mut()
-            .split_right(NodeIndex::root(), 0.5, vec![1]);
-        let mut layout = Layout {
-            dock,
-            torn_off: vec![2],
-        };
-        layout.tear_off(&[]);
-        assert_eq!((docked(&layout), &layout.torn_off), (vec![0, 1], &vec![2]));
+    fn every_view_is_in_one_place() {
+        let (a, b) = (ViewId(1), ViewId(2));
+        let mut w = Windows::new();
+        w.show_tab(Tab::View(a));
+        w.show_tab(Tab::View(b));
+        let docked = |w: &Windows| w.dock.iter_all_tabs().map(|t| *t.1).collect::<Vec<_>>();
+        assert_eq!(docked(&w).len(), 3);
+        w.tear_off(a);
+        w.tear_off(a);
+        assert_eq!(w.torn_off, [a]);
+        assert_eq!(docked(&w), [Tab::Studies, Tab::View(b)]);
 
         // What egui_dock does when a tab is dropped outside the dock.
-        let path = layout.dock.find_tab(&1).unwrap();
-        layout.dock.detach_tab(path, egui::Rect::EVERYTHING);
-        layout.tear_off(&[]);
-        assert_eq!((docked(&layout), &layout.torn_off), (vec![0], &vec![2, 1]));
-
-        layout.tear_off(&[0]);
-        assert_eq!(
-            (docked(&layout), &layout.torn_off),
-            (vec![], &vec![2, 1, 0])
-        );
-        for tab in layout.torn_off.drain(..) {
-            layout.dock.push_to_first_leaf(tab);
+        for tab in [Tab::View(b), Tab::Studies] {
+            let path = w.dock.find_tab(&tab).unwrap();
+            w.dock.detach_tab(path, egui::Rect::EVERYTHING);
         }
-        assert_eq!(docked(&layout), [0, 1, 2]);
+        w.adopt_floating();
+        assert_eq!(w.torn_off, [a, b]);
+        assert_eq!(docked(&w), [Tab::Studies]);
+
+        w.dock(b);
+        w.dock(b);
+        assert_eq!((w.torn_off.clone(), docked(&w).len()), (vec![a], 2));
+        assert_eq!(w.focused(), Some(Tab::View(b)));
+        w.remove(a);
+        w.remove(b);
+        assert_eq!((w.torn_off.len(), docked(&w)), (0, vec![Tab::Studies]));
     }
 }

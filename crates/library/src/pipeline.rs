@@ -445,7 +445,7 @@ fn collect(
         let due = !open || batch.len() >= BATCH || batch_since.elapsed() >= LINGER;
         if due && !batch.is_empty() {
             let items = std::mem::take(&mut batch);
-            if let Err(e) = commit(shared, &items, &mut summary, &mut studies) {
+            if let Err(e) = commit(shared, &items, &mut summary, &mut studies, events) {
                 shared.stop(&e);
                 if summary.stopped != Some(StopReason::DiskFull) {
                     summary.stopped = Some(reason(e));
@@ -475,22 +475,62 @@ fn commit(
     items: &[Prepared],
     summary: &mut ImportSummary,
     studies: &mut BTreeSet<StudyId>,
+    events: &Sender<ImportEvent>,
 ) -> Result<()> {
     let recorded = shared.library.record(items)?;
-    for (item, (outcome, _, study)) in items.iter().zip(recorded) {
+    let mut stop = None;
+    let mut new = Vec::new();
+    for (item, result) in items.iter().zip(recorded) {
+        let (outcome, image, study) = match result {
+            Ok(done) => done,
+            Err(Refusal::File(problem)) => {
+                summary.failed += 1;
+                let path = item.source.clone();
+                let _ = events.send(ImportEvent::FileFailed(FileIssue { path, problem }));
+                continue;
+            }
+            Err(Refusal::Stop(e)) => {
+                if matches!(e, Error::DiskFull) {
+                    shared.stop(&e);
+                }
+                stop = Some(e);
+                continue;
+            }
+        };
         match outcome {
             Recorded::Imported => {
                 summary.imported += 1;
                 studies.insert(study);
+                new.push((image, study));
             }
             Recorded::Duplicate => summary.duplicates += 1,
             Recorded::Restored => summary.restored += 1,
+            Recorded::Conflict(conflict) => {
+                summary.conflicts += 1;
+                let _ = events.send(ImportEvent::Conflict {
+                    image,
+                    study,
+                    conflict,
+                });
+            }
         }
         if shared.limits.mode == Mode::Take && !shared.full.load(Ordering::SeqCst) {
             shared.library.finish_source(item);
         }
     }
-    Ok(())
+    if !new.is_empty() {
+        let _ = events.send(ImportEvent::Imported(new));
+    }
+    stop.map_or(Ok(()), Err)
+}
+
+/// Trying again later may help.
+fn unreadable(problem: FileProblem) -> Error {
+    let kind = match problem {
+        FileProblem::Io(kind) => kind,
+        _ => std::io::ErrorKind::ResourceBusy,
+    };
+    Error::io("read the received file")(kind.into())
 }
 
 /// One file from the network, on the thread of the caller.
@@ -521,21 +561,27 @@ pub(crate) fn receive(library: &Inner, path: &Path) -> Result<Received> {
             library.quarantine(&path, problem)?;
             return Ok(Received::Quarantined(problem));
         }
-        Err(Refusal::File(FileProblem::Io(kind))) => {
-            return Err(Error::io("read the received file")(kind.into()));
-        }
-        Err(Refusal::File(_)) => {
-            let busy = std::io::ErrorKind::ResourceBusy;
-            return Err(Error::io("read the received file")(busy.into()));
-        }
+        Err(Refusal::File(problem)) => return Err(unreadable(problem)),
     };
-    let recorded = library.record(std::slice::from_ref(&item))?;
+    let recorded = library.record(std::slice::from_ref(&item))?.pop();
+    let (outcome, image, study) = match recorded.ok_or(Error::NotFound("image"))? {
+        Ok(done) => done,
+        Err(Refusal::Stop(e)) => return Err(e),
+        Err(Refusal::File(problem)) => return Err(unreadable(problem)),
+    };
     library.finish_source(&item);
-    let Some((outcome, image, study)) = recorded.first().copied() else {
-        return Err(Error::NotFound("image"));
-    };
+    if outcome != Recorded::Imported {
+        // A file may have taken the place of another. What cannot be removed
+        // now stays in the journal.
+        let _ = library.sweep();
+    }
     Ok(match outcome {
         Recorded::Duplicate => Received::Duplicate { image, study },
+        Recorded::Conflict(conflict) => Received::Conflict {
+            image,
+            study,
+            conflict,
+        },
         Recorded::Imported | Recorded::Restored => Received::Imported { image, study },
     })
 }

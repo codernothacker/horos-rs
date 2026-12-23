@@ -1,10 +1,10 @@
 //! Tables and migrations.
 //!
-//! `pending` is the journal that keeps files and rows consistent. An image id
-//! is written there before its file is made, and before its row is deleted.
-//! Whoever finds an id in it removes the file, unless an image row has the
-//! id. So a file without a row, or a row without a file, cannot survive the
-//! next start.
+//! `pending` is the journal that keeps files and rows consistent. The id that
+//! names a file is written there before the file is made, and before its row is
+//! deleted or takes another file. Whoever finds an id in it removes the file,
+//! unless an image or conflict row uses it. So a file without a row, or a row
+//! without a file, cannot survive the next start.
 
 use rusqlite::{Connection, TransactionBehavior};
 
@@ -12,7 +12,8 @@ use crate::error::{Error, Result};
 
 /// Each entry moves the schema up by one version. Never change an entry that
 /// was released; add another.
-const MIGRATIONS: &[&str] = &["
+pub(crate) const MIGRATIONS: &[&str] = &[
+    "
 CREATE TABLE patient (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     key TEXT NOT NULL UNIQUE,
@@ -115,7 +116,31 @@ CREATE TABLE quarantine (
     reason TEXT NOT NULL,
     date INTEGER NOT NULL
 ) STRICT;
-"];
+",
+    "
+-- The file and its thumbnails, when it is not named by id. Taken from pending.
+ALTER TABLE image ADD COLUMN file INTEGER;
+-- See content.rs. NULL when not known: older rows, and files indexed in place.
+ALTER TABLE image ADD COLUMN hash BLOB;
+-- Modification time in microseconds, only for files indexed in place.
+ALTER TABLE image ADD COLUMN modified INTEGER;
+CREATE UNIQUE INDEX image_file ON image(file) WHERE file IS NOT NULL;
+CREATE TABLE conflict (
+    -- Taken from pending, and the name of the file.
+    id INTEGER PRIMARY KEY,
+    image INTEGER NOT NULL REFERENCES image(id) ON DELETE CASCADE,
+    -- Only for files indexed in place.
+    path TEXT,
+    original_name TEXT NOT NULL,
+    origin INTEGER NOT NULL,
+    kind INTEGER NOT NULL,
+    date INTEGER NOT NULL,
+    size INTEGER NOT NULL,
+    hash BLOB NOT NULL,
+    UNIQUE (image, hash)
+) STRICT;
+",
+];
 
 pub(crate) fn configure(db: &Connection) -> Result<()> {
     db.busy_timeout(std::time::Duration::from_secs(5))?;

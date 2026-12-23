@@ -2,12 +2,15 @@
 //! make them fail or stop at any step.
 
 use std::fs::{File, OpenOptions};
-use std::io;
+use std::io::{self, Write};
 use std::path::Path;
 
+use crate::content;
+
 pub(crate) trait FileSystem: Send + Sync {
-    /// Copy to a new file and flush it to the disk. Gives the size.
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<u64>;
+    /// Copy to a new file and flush it to the disk. Gives the size and the
+    /// hash, see `content.rs`.
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)>;
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
     fn remove(&self, path: &Path) -> io::Result<()>;
     /// Make a folder and its parents.
@@ -37,13 +40,17 @@ fn retry(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
 }
 
 impl FileSystem for RealFs {
-    fn copy(&self, from: &Path, to: &Path) -> io::Result<u64> {
+    fn copy(&self, from: &Path, to: &Path) -> io::Result<(u64, Vec<u8>)> {
+        let mut hasher = content::Hasher::new(from)?;
         let mut source = File::open(from)?;
         // Not `fs::copy`, which would take over a read-only flag.
         let mut target = OpenOptions::new().write(true).create_new(true).open(to)?;
-        let size = io::copy(&mut source, &mut target)?;
+        let size = content::read_all(&mut source, |bytes| {
+            hasher.update(bytes);
+            target.write_all(bytes)
+        })?;
         target.sync_all()?;
-        Ok(size)
+        Ok((size, hasher.finish()))
     }
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
