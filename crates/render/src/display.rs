@@ -1,4 +1,4 @@
-use crate::{Affine2, GpuImage, RenderError, ViewTransform};
+use crate::{Affine2, GpuImage, RenderError, ViewTransform, support, upload};
 use viewer_types::{VoiFunction, Window};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,12 +194,24 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// `target` is the format of the render pass this will draw into.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat) -> Self {
+    /// `target` is the format of the render pass this will draw into. An adapter that cannot
+    /// draw into it gives [`RenderError::Unsupported`].
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
         use wgpu::TextureViewDimension::{D2, D2Array};
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("display"),
-            entries: &[
+        if !support::allows(device, target, wgpu::TextureUsages::RENDER_ATTACHMENT) {
+            return Err(RenderError::Unsupported {
+                what: "rendering to the format of the display",
+            });
+        }
+        let (layout, pipeline) = fullscreen_pipeline(
+            device,
+            "display",
+            include_str!("display.wgsl"),
+            &[
                 uniform_entry(0),
                 texture_entry(1, D2Array),
                 texture_entry(2, D2),
@@ -208,19 +220,14 @@ impl Renderer {
                 texture_entry(5, D2),
                 texture_entry(6, D2),
             ],
-        });
-        Self {
-            pipeline: fullscreen_pipeline(
-                device,
-                "display",
-                include_str!("display.wgsl"),
-                &layout,
-                target,
-            ),
+            target,
+        )?;
+        Ok(Self {
+            pipeline,
             layout,
             no_clut: GpuClut::upload(device, queue, &Clut([[0; 4]; 256])),
             srgb_target: target.is_srgb(),
-        }
+        })
     }
 
     pub fn new_slot(&self, device: &wgpu::Device) -> ViewSlot {
@@ -353,41 +360,49 @@ pub(crate) fn texture_entry(
     }
 }
 
+/// A pipeline that covers the viewport, and the layout of its only bind group.
 pub(crate) fn fullscreen_pipeline(
     device: &wgpu::Device,
-    label: &str,
+    label: &'static str,
     source: &str,
-    layout: &wgpu::BindGroupLayout,
+    entries: &[wgpu::BindGroupLayoutEntry],
     target: wgpu::TextureFormat,
-) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
-        bind_group_layouts: &[Some(layout)],
-        immediate_size: 0,
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(target.into())],
-        }),
-        multiview_mask: None,
-        cache: None,
+) -> Result<(wgpu::BindGroupLayout, wgpu::RenderPipeline), RenderError> {
+    upload::checked(device, label, || {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(target.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        (layout, pipeline)
     })
 }

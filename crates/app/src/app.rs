@@ -107,8 +107,8 @@ impl App {
             entry[3] = (i * 4).min(255) as u8;
         }
         let scene = Arc::new(Scene {
-            renderer: Renderer::new(device, queue, state.target_format),
-            reslicer: Reslicer::new(device),
+            renderer: Renderer::new(device, queue, state.target_format)?,
+            reslicer: Reslicer::new(device)?,
             ct: upload(synthetic::ct(args.volume))?,
             pet: upload(synthetic::pet(128))?,
             hot: GpuClut::upload(device, queue, &hot),

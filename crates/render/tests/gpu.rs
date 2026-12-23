@@ -1,5 +1,6 @@
 //! Headless comparison of the shaders with the CPU reference and with analytic answers.
-//! Every test returns early, with a notice on stderr, when the machine has no adapter.
+//! Every test returns early, with a notice on stderr, when the machine has no adapter. With
+//! `VIEWER_REQUIRE_GPU=1` it fails instead, so that CI cannot pass without having drawn.
 
 use std::sync::OnceLock;
 use viewer_render::headless::{self, DISPLAY_TOLERANCE, floats, max_error};
@@ -23,9 +24,14 @@ fn gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             required_features: wgpu::Features::empty(),
             ..Default::default()
         });
+        eprintln!("adapter: {:?}", adapter.get_info());
         Some(pollster::block_on(gpu).unwrap())
     });
     if gpu.is_none() {
+        assert!(
+            std::env::var_os("VIEWER_REQUIRE_GPU").is_none_or(|v| v != "1"),
+            "VIEWER_REQUIRE_GPU=1, but there is no wgpu adapter"
+        );
         eprintln!("SKIPPED: no wgpu adapter on this machine");
     }
     gpu.as_ref()
@@ -520,7 +526,7 @@ fn window_change_reuses_the_upload_and_origin_is_honoured() {
     let (device, queue) = gpu_or_skip!();
     let f = wavy(40, 40);
     let image = GpuImage::upload(device, queue, &f, Default::default()).unwrap();
-    let renderer = Renderer::new(device, queue, TextureFormat::Rgba32Float);
+    let renderer = Renderer::new(device, queue, TextureFormat::Rgba32Float).unwrap();
     let mut slot = renderer.new_slot(device);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -766,7 +772,74 @@ fn bad_input_gives_typed_errors() {
 #[test]
 fn self_check_passes() {
     let (device, queue) = gpu_or_skip!();
-    let check = headless::self_check(device, queue).unwrap();
-    eprintln!("{check:?}");
+    let check = headless::self_check(device, queue);
+    eprintln!("{check}");
     assert!(check.passed(), "{check:?}");
+}
+
+/// What an adapter without R32Float targets would do.
+#[test]
+fn half_precision_reslice() {
+    let (device, queue) = gpu_or_skip!();
+    let reslicer = Reslicer::with_format(device, ScalarFormat::R16Float).unwrap();
+    let slice = |data: &Volume, target: &ResliceTarget| {
+        let v = GpuVolume::upload(device, queue, data, ScalarFormat::R32Float).unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let plane = reslice_plane([40, 30]);
+        reslicer.encode(
+            device,
+            queue,
+            &mut encoder,
+            &v,
+            &plane,
+            &Slab::THIN,
+            -2000.0,
+            target,
+        )?;
+        queue.submit([encoder.finish()]);
+        headless::read_values(device, queue, target.texture())
+    };
+    let target = ResliceTarget::with_format(device, [40, 30], ScalarFormat::R16Float).unwrap();
+    // The range of 12-bit CT.
+    let ct = volume(|p| (p[0] * 1.3).sin() * (p[1] * 0.9).cos() * 2047.0 + 1024.0);
+    let got = slice(&ct, &target).unwrap();
+    let expected = reference::reslice(&ct, &reslice_plane([40, 30]), &Slab::THIN, -2000.0);
+    let e = max_error(got.into_iter().map(f64::from), expected.unwrap());
+    assert!(e <= HALF_TOLERANCE * 4094.0 && e > 0.0, "{e}");
+
+    // PET in Bq/ml does not fit.
+    let pet = volume(|p| p[0].abs() * 1e4);
+    assert!(matches!(
+        slice(&pet, &target),
+        Err(RenderError::Unsupported { .. })
+    ));
+    let full = ResliceTarget::new(device, [40, 30]).unwrap();
+    assert_eq!(full.texture().format(), TextureFormat::R32Float);
+    assert!(matches!(
+        slice(&ct, &full),
+        Err(RenderError::Unsupported { .. })
+    ));
+}
+
+/// Formats that no adapter can render to stand in for those that OpenGL cannot.
+#[test]
+fn unsupported_targets_are_typed_errors() {
+    let (device, queue) = gpu_or_skip!();
+    for format in [TextureFormat::Rgb9e5Ufloat, TextureFormat::Rgba8Snorm] {
+        assert!(matches!(
+            Renderer::new(device, queue, format).map(|_| ()),
+            Err(RenderError::Unsupported { .. })
+        ));
+        let image = GpuImage::upload(device, queue, &wavy(8, 8), Default::default()).unwrap();
+        let params = DisplayParams {
+            base: Look::default().layer(&image, None),
+            overlay: None,
+            view: ViewTransform::fit([8, 8], 1.0, [8.0; 2]),
+            background: [0.0; 3],
+        };
+        assert!(matches!(
+            headless::render(device, queue, &params, [8; 2], format),
+            Err(RenderError::Unsupported { .. })
+        ));
+    }
 }

@@ -1,4 +1,4 @@
-use crate::RenderError;
+use crate::{RenderError, support};
 use viewer_types::{Frame, Pixels, VoiLut, Volume};
 
 /// Bytes handed to the queue before flushing, so staging memory does not double a volume.
@@ -13,6 +13,23 @@ pub enum ScalarFormat {
     /// Half the memory, but integers above 2048 in magnitude are rounded. Values beyond
     /// ±65504 are refused rather than turned into infinity.
     R16Float,
+}
+
+impl ScalarFormat {
+    pub(crate) fn texture_format(self) -> wgpu::TextureFormat {
+        match self {
+            Self::R32Float => wgpu::TextureFormat::R32Float,
+            Self::R16Float => wgpu::TextureFormat::R16Float,
+        }
+    }
+
+    /// Bytes per pixel.
+    fn texel(self) -> u32 {
+        match self {
+            Self::R32Float => 4,
+            Self::R16Float => 2,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -131,6 +148,10 @@ impl GpuImage {
         let tiles = size.map(|n| n.div_ceil(max));
         let tile = [size[0].div_ceil(tiles[0]), size[1].div_ceil(tiles[1])];
         let layers = u64::from(tiles[0]) * u64::from(tiles[1]);
+        let layers = match u32::try_from(layers) {
+            Ok(n) => u64::from(support::array_layers(device.adapter_info().backend, n)),
+            Err(_) => layers, // too many in any case
+        };
         if layers > u64::from(limits.max_texture_array_layers) {
             return Err(RenderError::TooLarge {
                 what: "image",
@@ -143,10 +164,9 @@ impl GpuImage {
         let (format, texel, bytes): (_, _, &[u8]) = match &frame.pixels {
             Pixels::Gray(v) => {
                 expect_len(v.len(), count)?;
-                let (format, texel) = scalar_format(options.format);
                 (
-                    format,
-                    texel,
+                    options.format.texture_format(),
+                    options.format.texel(),
                     scalar_bytes(v, 0, options.format, &mut halves)?,
                 )
             }
@@ -216,6 +236,8 @@ pub struct GpuVolume {
     pub(crate) dims: [u32; 3],
     pub(crate) first_slice: viewer_types::PlaneGeometry,
     pub(crate) slice_step: viewer_types::Vec3,
+    /// Smallest and largest voxel.
+    pub(crate) range: [f32; 2],
 }
 
 impl GpuVolume {
@@ -239,7 +261,7 @@ impl GpuVolume {
                 limit: format!("{max} voxels per axis"),
             });
         }
-        let (texture_format, texel) = scalar_format(format);
+        let texel = format.texel();
         let texture = create_texture(
             device,
             &wgpu::TextureDescriptor {
@@ -248,7 +270,7 @@ impl GpuVolume {
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D3,
-                format: texture_format,
+                format: format.texture_format(),
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
             },
@@ -256,9 +278,13 @@ impl GpuVolume {
         let slice = dims[0] as usize * dims[1] as usize;
         let slices_per_chunk = (CHUNK_BYTES / (slice * texel as usize)).max(1);
         let mut halves = Vec::new();
+        let mut range = [f32::INFINITY, f32::NEG_INFINITY];
         for (i, chunk) in volume.voxels.chunks(slice * slices_per_chunk).enumerate() {
             let first = i * slices_per_chunk;
             let bytes = scalar_bytes(chunk, first * slice, format, &mut halves)?;
+            range = chunk
+                .iter()
+                .fold(range, |[lo, hi], &v| [lo.min(v), hi.max(v)]);
             write(
                 queue,
                 &texture,
@@ -278,6 +304,7 @@ impl GpuVolume {
             dims,
             first_slice: volume.first_slice,
             slice_step: volume.slice_step,
+            range,
         })
     }
 }
@@ -301,13 +328,6 @@ fn expect_len(actual: usize, expected: u64) -> Result<(), RenderError> {
         Ok(())
     } else {
         Err(RenderError::BufferSize { expected, actual })
-    }
-}
-
-fn scalar_format(format: ScalarFormat) -> (wgpu::TextureFormat, u32) {
-    match format {
-        ScalarFormat::R32Float => (wgpu::TextureFormat::R32Float, 4),
-        ScalarFormat::R16Float => (wgpu::TextureFormat::R16Float, 2),
     }
 }
 
@@ -375,21 +395,33 @@ pub(crate) fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
     })
 }
 
-/// Allocates, turning out-of-memory and validation failures into errors. Without the scopes
-/// wgpu would report them through its uncaptured-error handler, which panics.
 pub(crate) fn create_texture(
     device: &wgpu::Device,
     descriptor: &wgpu::TextureDescriptor,
 ) -> Result<wgpu::Texture, RenderError> {
+    checked(device, "a texture", || device.create_texture(descriptor))
+}
+
+/// Runs `create`, turning failures into errors. Without the scopes wgpu would report them
+/// through its uncaptured-error handler, which panics.
+pub(crate) fn checked<T>(
+    device: &wgpu::Device,
+    what: &'static str,
+    create: impl FnOnce() -> T,
+) -> Result<T, RenderError> {
     let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
+    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
     let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let texture = device.create_texture(descriptor);
-    // Both futures are already resolved on native backends.
+    let created = create();
+    // The futures are already resolved on native backends.
     let invalid = pollster::block_on(validation.pop());
+    let failed = pollster::block_on(internal.pop());
     let exhausted = pollster::block_on(memory.pop());
-    match (exhausted, invalid) {
-        (None, None) => Ok(texture),
-        (Some(_), _) => Err(RenderError::OutOfMemory("a texture")),
-        (None, Some(e)) => Err(RenderError::Gpu(e.to_string())),
+    if exhausted.is_some() {
+        return Err(RenderError::OutOfMemory(what));
+    }
+    match invalid.or(failed) {
+        Some(e) => Err(RenderError::Gpu(e.to_string())),
+        None => Ok(created),
     }
 }

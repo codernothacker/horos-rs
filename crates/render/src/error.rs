@@ -24,6 +24,8 @@ pub enum RenderError {
     InvalidWindow,
     #[error("the image has no VOI LUT to show it with")]
     MissingVoiLut,
+    #[error("this graphics adapter does not support {what}")]
+    Unsupported { what: &'static str },
     #[error("the GPU ran out of memory allocating {0}")]
     OutOfMemory(&'static str),
     #[error("GPU error: {0}")]
