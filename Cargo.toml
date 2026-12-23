@@ -14,8 +14,21 @@ unsafe_op_in_unsafe_fn = "deny"
 [profile.dev]
 opt-level = 1
 
-# Optimised dependencies keep the tests fast. On Windows this is also needed for
-# correctness: at opt-level 0 the C libraries are built with the debug C runtime,
-# which must not be mixed with the release one that Rust links.
+# Building every dependency optimised takes half an hour in CI. Only the image
+# codecs need it, for fast tests.
 [profile.dev.package."*"]
+opt-level = 0
+
+[profile.dev.package.openjp2]
+opt-level = 3
+[profile.dev.package.jpeg-decoder]
+opt-level = 3
+[profile.dev.package.miniz_oxide]
+opt-level = 3
+
+# C and C++ libraries built with CMake must NOT be at opt-level 0: they would then
+# use the debug C runtime, which crashes next to the release one that Rust links.
+[profile.dev.package.turbojpeg-sys]
+opt-level = 3
+[profile.dev.package.charls-sys]
 opt-level = 3

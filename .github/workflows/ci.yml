@@ -24,9 +24,14 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
+      - run: cargo test --workspace --no-run 2>&1 | Tee-Object build.log
+      - name: No mixed C runtimes
+        run: if (Select-String -Quiet LNK4098 build.log) { throw "mixed C runtimes: see .cargo/config.toml" }
       - run: cargo test --workspace
       - name: DX12 adapter report (software)
-        run: cargo run -p viewer-app -- --gpu-info --backend dx12 --software
+        run: |
+          cargo build --workspace --bins
+          target/debug/viewer-app.exe --gpu-info --backend dx12 --software
   # A test build to download. Only when started by hand, to save build minutes.
   package:
     if: github.event_name == 'workflow_dispatch'
