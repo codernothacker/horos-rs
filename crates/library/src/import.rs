@@ -84,6 +84,13 @@ pub enum FileProblem {
     PathNotUnicode,
 }
 
+impl FileProblem {
+    /// Trying again would not help, so the file can be quarantined.
+    pub(crate) fn is_final(self) -> bool {
+        !matches!(self, Self::Io(_) | Self::Changed | Self::PathNotUnicode)
+    }
+}
+
 /// A file or folder with a problem. `Debug` leaves out the path, because
 /// paths may name patients.
 #[derive(Clone, PartialEq, Eq)]
@@ -138,6 +145,13 @@ pub struct ImportSummary {
     /// `None` when everything was dealt with. Files imported before the stop
     /// stay in the library; the import can simply be repeated.
     pub stopped: Option<StopReason>,
+}
+
+impl ImportSummary {
+    /// Files dealt with, whatever the outcome.
+    pub fn done(&self) -> u64 {
+        self.imported + self.duplicates + self.restored + self.not_dicom + self.failed
+    }
 }
 
 /// Outcome of [`crate::Library::import_received`].
