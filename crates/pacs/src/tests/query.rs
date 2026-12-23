@@ -257,7 +257,7 @@ fn get_is_complete_only_when_the_numbers_agree() {
     for (sends, counts, status, expected, reason) in cases {
         let (side, report) = get(sends, counts, status, expected);
         assert_eq!(report.end, Incomplete(reason));
-        assert_eq!(report.counts.received, sends.into());
+        assert_eq!(report.counts.received, u32::from(sends));
         let log = side.activity(ActivityKind::Retrieve);
         assert_ne!(log[0].result, ActivityResult::Success);
     }

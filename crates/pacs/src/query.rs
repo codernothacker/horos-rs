@@ -22,7 +22,8 @@ use crate::service::{PacsService, Shared};
 ///
 /// `*` and `?` stand for any text and any character. Without them the
 /// patient name has to begin with the text, words of the description can be
-/// anywhere, and the two numbers have to be equal.
+/// anywhere, and the two numbers have to be equal. Whether upper and lower
+/// case differ is up to the node.
 #[derive(Clone, Default, PartialEq, Eq)]
 pub struct StudySearch {
     /// Last name first. Spaces separate the parts of the name.

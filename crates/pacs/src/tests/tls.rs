@@ -57,7 +57,7 @@ fn our_services_over_tls() {
     assert!(send().counts.is_complete());
     assert_eq!(b.image_count(), 3);
 
-    let mut without = |change: &dyn Fn(&mut NodeTls)| {
+    let without = |change: &dyn Fn(&mut NodeTls)| {
         let mut config = config.clone();
         change(config.tls.as_mut().unwrap());
         a.service.update_node(node, &config).unwrap();

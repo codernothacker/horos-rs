@@ -6,7 +6,6 @@ use std::net::TcpStream;
 use dicom_transfer_syntax_registry::entries::{
     EXPLICIT_VR_LITTLE_ENDIAN, IMPLICIT_VR_LITTLE_ENDIAN,
 };
-use dicom_ul::association::Association;
 use dicom_ul::association::server::{AcceptAny, Negotiation};
 use dicom_ul::pdu::{PDataValue, PDataValueType, RequestorRoles};
 use dicom_ul::{Pdu, ServerAssociation, ServerAssociationOptions};

@@ -212,7 +212,7 @@ fn send_and_query_dcmtk() {
         change(&mut s);
         find(s).len()
     };
-    assert_eq!(search(|s| s.patient_name = "test patient2".into()), 1);
+    assert_eq!(search(|s| s.patient_name = "Test Patient2".into()), 1);
     assert_eq!(search(|s| s.patient_id = "ID1".into()), 1);
     assert_eq!(search(|s| s.patient_id = "NOBODY".into()), 0);
     let day = |s: &mut StudySearch, d: &str| {

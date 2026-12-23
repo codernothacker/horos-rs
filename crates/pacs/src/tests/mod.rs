@@ -299,7 +299,7 @@ type Answer = Box<dyn Fn(usize) -> Status + Send + Sync>;
 pub struct Sink {
     pub port: u16,
     pub uids: Arc<Mutex<Vec<String>>>,
-    pub dir: TempDir,
+    _dir: TempDir,
     server: Option<ScpServer>,
     runtime: tokio::runtime::Runtime,
 }
@@ -361,7 +361,7 @@ impl Sink {
         Self {
             port,
             uids,
-            dir,
+            _dir: dir,
             server: Some(server),
             runtime,
         }
