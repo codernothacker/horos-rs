@@ -365,6 +365,14 @@ fn a_dead_disk_does_not_hold_up_other_series() {
     let stats = l.stats();
     assert!(stats.stalled <= 2 && stats.threads <= 4, "{stats:?}");
 
+    // A second dead disk is noticed too, while the first still hangs.
+    fake.change(|r| {
+        r.stuck.insert("dead too".into());
+    });
+    let too = l.open(files("dead too", 1));
+    too.set_focus(Focus::frame(0));
+    until("stall", || matches!(too.get(0), FrameStatus::Stalled));
+
     // The disk comes back, and the extra threads go away.
     fake.change(|r| r.stuck.clear());
     until("dead disk is back", || dead.frames_ready() == 20);

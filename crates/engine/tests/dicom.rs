@@ -1,0 +1,316 @@
+//! [`DicomSource`] on small files made here, and on the public corpus when it is available.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use viewer_engine::*;
+use viewer_types::{FrameRef, Pixels, VoiFunction};
+
+/// Explicit VR little endian data set. Elements must be added in tag order.
+#[derive(Clone, Default)]
+struct Data(Vec<u8>);
+
+impl Data {
+    fn put(mut self, tag: u32, vr: &str, value: &[u8]) -> Self {
+        let mut value = value.to_vec();
+        if value.len() % 2 == 1 {
+            value.push(if vr == "UI" { 0 } else { b' ' });
+        }
+        self.0.extend(((tag >> 16) as u16).to_le_bytes());
+        self.0.extend((tag as u16).to_le_bytes());
+        self.0.extend(vr.as_bytes());
+        if matches!(vr, "OW" | "SQ" | "OB") {
+            self.0.extend([0, 0]);
+            self.0.extend((value.len() as u32).to_le_bytes());
+        } else {
+            self.0.extend((value.len() as u16).to_le_bytes());
+        }
+        self.0.extend(value);
+        self
+    }
+
+    fn text(self, tag: u32, vr: &str, value: &str) -> Self {
+        self.put(tag, vr, value.as_bytes())
+    }
+
+    fn us(self, tag: u32, value: u16) -> Self {
+        self.put(tag, "US", &value.to_le_bytes())
+    }
+
+    fn item(self, tag: u32, item: Data) -> Self {
+        let mut bytes = vec![0xFE, 0xFF, 0x00, 0xE0];
+        bytes.extend((item.0.len() as u32).to_le_bytes());
+        bytes.extend(item.0);
+        self.put(tag, "SQ", &bytes)
+    }
+
+    /// Image attributes of a 2 x 2 image with 16 bits, then the pixels.
+    fn image(self, extra: impl Fn(Data) -> Data, pixels: &[u16]) -> Self {
+        let set = self
+            .us(0x0028_0002, 1)
+            .text(0x0028_0004, "CS", "MONOCHROME2")
+            .text(0x0028_0008, "IS", &(pixels.len() / 4).to_string())
+            .us(0x0028_0010, 2)
+            .us(0x0028_0011, 2);
+        let bytes: Vec<u8> = pixels.iter().flat_map(|v| v.to_le_bytes()).collect();
+        extra(set).put(0x7FE0_0010, "OW", &bytes)
+    }
+
+    fn save(self, name: &str) -> PathBuf {
+        let path = Path::new(env!("CARGO_TARGET_TMPDIR")).join(name);
+        let meta = Data::default().text(0x0002_0010, "UI", "1.2.840.10008.1.2.1");
+        let mut bytes = vec![0; 128];
+        bytes.extend(b"DICM");
+        let length = (meta.0.len() as u32).to_le_bytes();
+        bytes.extend(Data::default().put(0x0002_0000, "UL", &length).0);
+        bytes.extend(meta.0);
+        bytes.extend(self.0);
+        std::fs::write(&path, bytes).unwrap();
+        path
+    }
+}
+
+fn bits(d: Data) -> Data {
+    d.us(0x0028_0100, 16)
+        .us(0x0028_0101, 16)
+        .us(0x0028_0102, 15)
+        .us(0x0028_0103, 0)
+}
+
+fn ct(name: &str, z: i32) -> PathBuf {
+    Data::default()
+        .text(0x0008_0060, "CS", "CT")
+        .text(0x0010_0010, "PN", "Test^Phantom")
+        .text(0x0018_0050, "DS", "2.5")
+        .text(0x0020_000D, "UI", "1.2.3")
+        .text(0x0020_0032, "DS", &format!("-10\\-20\\{z}"))
+        .text(0x0020_0037, "DS", "1\\0\\0\\0\\1\\0")
+        .text(0x0020_0052, "UI", "1.2.3.4")
+        .image(
+            |d| {
+                bits(d.text(0x0028_0030, "DS", "0.75\\0.5"))
+                    .text(0x0028_1050, "DS", "40\\-600")
+                    .text(0x0028_1051, "DS", "400\\1500")
+                    .text(0x0028_1052, "DS", "-1024")
+                    .text(0x0028_1053, "DS", "1")
+                    .text(0x0028_1055, "LO", "SOFT\\LUNG")
+            },
+            &[1024, 0, 1064, 2048],
+        )
+        .save(name)
+}
+
+/// PET whose factor to SUVbw is 0.001: 70 kg and 70 MBq, corrected to the injection.
+fn pet(name: &str) -> PathBuf {
+    let drug = Data::default().text(0x0018_1074, "DS", "70000000");
+    Data::default()
+        .text(0x0008_0060, "CS", "PT")
+        .text(0x0010_1030, "DS", "70")
+        .image(
+            |d| {
+                bits(d)
+                    .text(0x0028_1050, "DS", "5000.5")
+                    .text(0x0028_1051, "DS", "10001")
+            },
+            &[0, 5000, 10000, 2000],
+        )
+        .splice(drug)
+        .save(name)
+}
+
+impl Data {
+    /// Puts the PET attributes, which come between the image attributes and the pixels.
+    fn splice(mut self, drug: Data) -> Self {
+        let pixels = self.0.split_off(self.0.len() - 12 - 8);
+        self = self
+            .item(0x0054_0016, drug)
+            .text(0x0054_1001, "CS", "BQML")
+            .text(0x0054_1102, "CS", "ADMIN");
+        self.0.extend(pixels);
+        self
+    }
+}
+
+fn at(path: &Path, frame: u32) -> FrameRef {
+    FrameRef {
+        path: path.to_owned(),
+        frame,
+    }
+}
+
+fn gray(f: &LoadedFrame) -> &[f32] {
+    match &f.frame.pixels {
+        Pixels::Gray(v) => v,
+        Pixels::Rgba8(_) => panic!("expected grayscale"),
+    }
+}
+
+#[test]
+fn ct_header_and_pixels() {
+    let path = ct("engine_ct.dcm", 30);
+    let source = DicomSource::new(true);
+    let h = source.header(&at(&path, 0)).unwrap();
+    assert_eq!(h.unit, PixelUnit::Hounsfield);
+    assert_eq!((h.width, h.height), (2, 2));
+    assert_eq!(h.pixel_spacing, Some([0.5, 0.75]));
+    assert_eq!((h.pixel_aspect, h.slice_thickness), (1.5, Some(2.5)));
+    assert_eq!(h.geometry.unwrap().origin, [-10.0, -20.0, 30.0]);
+    let names: Vec<_> = h.presets.iter().map(|p| p.name.as_str()).collect();
+    assert_eq!(names, ["SOFT", "LUNG"]);
+    assert_eq!((h.presets[1].center, h.presets[1].width), (-600.0, 1500.0));
+    let f = source.decode(&at(&path, 0), &CancelToken::default()).unwrap();
+    assert_eq!(gray(&f), [0.0, -1024.0, 40.0, 1024.0]);
+    assert_eq!((f.range, f.fractional), (Some([-1024.0, 1024.0]), false));
+    assert_eq!(*f.header, h);
+    assert!(source.header(&at(&path, 1)).is_err());
+    let cancel = CancelToken::default();
+    cancel.cancel();
+    let cancelled = source.decode(&at(&path, 0), &cancel).unwrap_err();
+    assert_eq!(cancelled, LoadError::Cancelled);
+}
+
+#[test]
+fn pet_as_suv_and_as_stored() {
+    let path = pet("engine_pet.dcm");
+    let decode = |convert| {
+        DicomSource::new(convert)
+            .decode(&at(&path, 0), &CancelToken::default())
+            .unwrap()
+    };
+    let suv = decode(true);
+    assert_eq!(suv.header.unit, PixelUnit::SuvBodyWeight);
+    assert_eq!(gray(&suv), [0.0, 5.0, 10.0, 2.0]);
+    assert!(suv.fractional);
+    let w = suv.frame.default_window.unwrap();
+    assert!((w.center - 5.0).abs() < 1e-9 && (w.width - 10.0).abs() < 1e-9);
+    assert_eq!(suv.frame.voi_function, VoiFunction::LinearExact);
+    assert!((suv.header.presets[0].width - 10.0).abs() < 1e-9);
+
+    let stored = decode(false);
+    assert_eq!(stored.header.unit, PixelUnit::Other("Bq/ml".into()));
+    assert_eq!(gray(&stored)[1], 5000.0);
+    let p = probe(&stored, [1.0, 0.0]).unwrap();
+    assert_eq!(p.to_string(), "X: 1 Y: 0 Value: 5000 Bq/ml SUV: 5.00");
+    // Both show the same grey.
+    for i in 0..4 {
+        let shade = |f: &LoadedFrame| {
+            let w = f.frame.default_window.unwrap();
+            w.apply(f.frame.voi_function, f64::from(gray(f)[i]))
+        };
+        assert!((shade(&suv) - shade(&stored)).abs() < 1e-6);
+    }
+}
+
+#[test]
+fn cine_attributes_and_pixel_aspect() {
+    let clip = |d: Data| d.text(0x0008_0060, "CS", "US");
+    let pixels = [0; 12];
+    let path = clip(Data::default())
+        .text(0x0018_1065, "DS", "0\\40\\60")
+        .us(0x0018_1244, 1)
+        .image(|d| bits(d.text(0x0028_0034, "IS", "4\\3")), &pixels)
+        .save("engine_us.dcm");
+    let source = DicomSource::default();
+    let h = source.header(&at(&path, 2)).unwrap();
+    assert_eq!(h.file.frame_count, 3);
+    assert_eq!((h.file.cine.rate, h.file.cine.bounce), (Some(20.0), true));
+    assert!((h.pixel_aspect - 4.0 / 3.0).abs() < 1e-12);
+    assert!(h.geometry.is_none() && h.pixel_spacing.is_none());
+    assert_eq!(h.unit, PixelUnit::Unspecified);
+
+    let path = clip(Data::default().text(0x0008_0005, "CS", "ISO_IR 100"))
+        .text(0x0018_1063, "DS", "33.333")
+        .image(bits, &pixels)
+        .save("engine_us2.dcm");
+    let rate = source.header(&at(&path, 0)).unwrap().file.cine.rate.unwrap();
+    assert!((rate - 30.0).abs() < 0.01);
+}
+
+#[test]
+fn series_from_files_with_one_missing() {
+    let mut frames: Vec<FrameRef> = (0..4)
+        .map(|i| at(&ct(&format!("engine_series_{i}.dcm"), 5 * i), 0))
+        .collect();
+    let missing = Path::new(env!("CARGO_TARGET_TMPDIR")).join("engine_late.dcm");
+    let _ = std::fs::remove_file(&missing);
+    frames.push(at(&missing, 0));
+    let source = Arc::new(DicomSource::new(true));
+    let l = FrameLoader::new(source, LoaderConfig::default(), || {}).unwrap();
+    let s = l.open(frames);
+    s.set_focus(Focus::frame(1));
+    let wait = |condition: &dyn Fn() -> bool| {
+        let start = Instant::now();
+        while !condition() {
+            assert!(start.elapsed() < Duration::from_secs(20), "timeout");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    wait(&|| s.frames_ready() == 4 && matches!(s.get(4), FrameStatus::Failed(_)));
+    wait(&|| s.headers_done() == 5);
+    assert_eq!(s.geometry().spacing_at(1), Some(5.0));
+    // The file arrives late, for example from the network.
+    ct("engine_late.dcm", 20);
+    s.retry_all();
+    wait(&|| s.frames_ready() == 5 && s.headers_done() == 5);
+    assert_eq!(s.geometry().slices.iter().flatten().count(), 5);
+}
+
+fn find(dir: &Path, out: &mut Vec<PathBuf>) {
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            find(&path, out);
+        } else if path.metadata().is_ok_and(|m| m.len() < 20_000_000) {
+            out.push(path);
+        }
+    }
+}
+
+/// Every readable file goes through the whole engine without a panic, and gives values that
+/// agree with each other.
+#[test]
+fn corpus() {
+    let Some(root) = std::env::var_os("VIEWER_CORPUS") else {
+        eprintln!("notice: VIEWER_CORPUS is not set, the corpus test is skipped");
+        return;
+    };
+    let mut files = Vec::new();
+    find(&Path::new(&root).join("data"), &mut files);
+    files.sort();
+    assert!(!files.is_empty(), "no files in the corpus");
+    let source = DicomSource::new(true);
+    let (mut shown, mut failed) = (0, 0);
+    for path in &files {
+        let frame = at(path, 0);
+        let Ok(f) = source.decode(&frame, &CancelToken::default()) else {
+            failed += 1;
+            continue;
+        };
+        shown += 1;
+        assert_eq!(source.header(&frame).unwrap(), *f.header, "{path:?}");
+        assert_eq!(f.frame.pixel_spacing, f.header.pixel_spacing);
+        let mut v = Viewport::new(f.header.file.frame_count as usize, [640.0, 480.0]);
+        v.set_image(ImageInfo::of(&f));
+        v.apply(Command::DragWindow { dx: 9.0, dy: -4.0 });
+        v.apply(Command::ZoomAbout {
+            factor: 1.5,
+            anchor: [100.0, 100.0],
+        });
+        assert_eq!(v.windowing().is_some(), f.range.is_some(), "{path:?}");
+        let middle = v.view().unwrap().center;
+        assert!(probe(&f, middle).is_some(), "{path:?}");
+        let input = AnnotationInput {
+            header: &f.header,
+            viewport: &v,
+            identity: Identity::Hide,
+        };
+        assert!(!annotate(&AnnotationLayout::default(), &input).bottom_left.is_empty());
+        if let Some(plane) = &f.header.geometry {
+            let e = edge_labels(plane, &v.view().unwrap());
+            assert!(!e.left.is_empty() && !e.top.is_empty(), "{path:?}");
+        }
+    }
+    eprintln!("corpus: {shown} files shown, {failed} without a first frame");
+    assert!(shown > failed);
+}
