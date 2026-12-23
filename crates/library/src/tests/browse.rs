@@ -484,7 +484,10 @@ fn files_to_send_include_objects_without_pixels() {
     t.import();
     let study = t.only_study().id;
     let files = t.library.study_files(study).unwrap();
-    let uids: Vec<_> = files.iter().map(|f| f.sop_instance_uid.as_deref()).collect();
+    let uids: Vec<_> = files
+        .iter()
+        .map(|f| f.sop_instance_uid.as_deref())
+        .collect();
     // The multi-frame file once.
     assert_eq!(uids, [Some("1.1.1.1"), Some("1.1.2.1"), Some("1.1.3.1")]);
     assert_eq!(files[2].sop_class_uid.as_deref(), Some(SR));
@@ -500,9 +503,20 @@ fn files_to_send_include_objects_without_pixels() {
         let uid = file.sop_instance_uid.as_deref().unwrap();
         assert_eq!(t.library.files_by_sop_instance_uid(uid).unwrap(), same);
     }
-    assert!(t.library.files_by_sop_instance_uid("1.2.3").unwrap().is_empty());
-    assert!(matches!(t.library.study_files(StudyId(99)), Err(Error::NotFound("study"))));
-    assert!(matches!(t.library.image_file(ImageId(99)), Err(Error::NotFound("image"))));
+    assert!(
+        t.library
+            .files_by_sop_instance_uid("1.2.3")
+            .unwrap()
+            .is_empty()
+    );
+    assert!(matches!(
+        t.library.study_files(StudyId(99)),
+        Err(Error::NotFound("study"))
+    ));
+    assert!(matches!(
+        t.library.image_file(ImageId(99)),
+        Err(Error::NotFound("image"))
+    ));
 }
 
 #[test]
@@ -523,9 +537,19 @@ fn one_sop_instance_uid_in_several_studies() {
     let studies: Vec<_> = files.iter().map(|f| f.study).collect();
     assert_eq!(studies.len(), 3);
     assert!(studies.is_sorted_by(|a, b| a < b));
-    assert!(files.iter().all(|f| f.sop_instance_uid.as_deref() == Some(uid)));
+    assert!(
+        files
+            .iter()
+            .all(|f| f.sop_instance_uid.as_deref() == Some(uid))
+    );
 
-    let query = StudyQuery { filter: text("id5"), ..Default::default() };
+    let query = StudyQuery {
+        filter: text("id5"),
+        ..Default::default()
+    };
     let bare = t.library.studies(&query).unwrap().rows.remove(0).id;
-    assert_eq!(t.library.study_files(bare).unwrap()[0].sop_instance_uid, None);
+    assert_eq!(
+        t.library.study_files(bare).unwrap()[0].sop_instance_uid,
+        None
+    );
 }
