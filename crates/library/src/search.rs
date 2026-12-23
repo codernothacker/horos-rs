@@ -1,0 +1,291 @@
+//! The study list as SQL.
+//!
+//! The shape of the query follows Ruthos64
+//! (https://github.com/Ruthos/Ruthos64), commit
+//! 2f9aaa5f5406aaca946a7130a56982a9808f4305, crates/ruthos-core/src/db.rs,
+//! Copyright The Ruthos contributors, LGPL-3.0-only. Changed: folded text,
+//! more conditions, paging with a total, and stored smart filters.
+
+use rusqlite::types::Value;
+use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
+
+use crate::error::Result;
+use crate::filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
+use crate::model::*;
+use crate::text::{date, fold_words};
+
+struct Conditions {
+    sql: Vec<String>,
+    args: Vec<Value>,
+}
+
+impl Conditions {
+    /// Add an argument and return its placeholder.
+    fn arg(&mut self, value: impl Into<Value>) -> String {
+        self.args.push(value.into());
+        format!("?{}", self.args.len())
+    }
+
+    fn words(&mut self, text: &str, columns: &[&str]) {
+        for word in fold_words(text).split(' ').filter(|w| !w.is_empty()) {
+            let arg = self.arg(word.to_owned());
+            let any: Vec<_> = columns
+                .iter()
+                .map(|c| format!("instr({c}, {arg}) > 0"))
+                .collect();
+            self.sql.push(format!("({})", any.join(" OR ")));
+        }
+    }
+
+    fn flag(&mut self, wanted: Option<bool>, condition: &str) {
+        match wanted {
+            Some(true) => self.sql.push(format!("({condition})")),
+            Some(false) => self.sql.push(format!("NOT ({condition})")),
+            None => {}
+        }
+    }
+
+    fn filter(&mut self, f: &StudyFilter, now: UnixTime) {
+        const NAME: &str = "p.name_fold";
+        const ID: &str = "p.id_fold";
+        const ACCESSION: &str = "s.accession_fold";
+        const DESCRIPTION: &str = "s.description_fold";
+        const COMMENT: &str = "s.comment_fold";
+        self.words(&f.text, &[NAME, ID, ACCESSION, DESCRIPTION, COMMENT]);
+        self.words(&f.patient_name, &[NAME]);
+        self.words(&f.patient_id, &[ID]);
+        self.words(&f.accession_number, &[ACCESSION]);
+        self.words(&f.description, &[DESCRIPTION]);
+        self.words(&f.comment, &[COMMENT]);
+        if !f.modalities.is_empty() {
+            let any: Vec<_> = f
+                .modalities
+                .iter()
+                .map(|m| {
+                    let arg = self.arg(format!("\\{}\\", m.trim().to_uppercase()));
+                    format!("instr(s.modalities, {arg}) > 0")
+                })
+                .collect();
+            self.sql.push(format!("({})", any.join(" OR ")));
+        }
+        match &f.study_date {
+            Some(DateRange::Between { from, to }) => {
+                self.sql.push("s.date <> ''".into());
+                for (end, op) in [(from, ">="), (to, "<=")] {
+                    if let Some(end) = end {
+                        // An invalid date matches nothing rather than all.
+                        let arg = self.arg(date(end));
+                        self.sql.push(format!("({arg} <> '' AND s.date {op} {arg})"));
+                    }
+                }
+            }
+            Some(DateRange::LastDays(days)) => {
+                let arg = self.arg(format!("-{days} days"));
+                self.sql.push(format!(
+                    "s.date BETWEEN strftime('%Y%m%d', 'now', 'localtime', {arg})
+                     AND strftime('%Y%m%d', 'now', 'localtime')"
+                ));
+            }
+            None => {}
+        }
+        for (days, column) in [
+            (f.added_within_days, "s.date_added"),
+            (f.opened_within_days, "s.date_opened"),
+        ] {
+            if let Some(days) = days {
+                let arg = self.arg(now - i64::from(days) * 86400);
+                self.sql.push(format!("ifnull({column} >= {arg}, 0)"));
+            }
+        }
+        if !f.statuses.is_empty() {
+            let list: Vec<_> = f.statuses.iter().map(|s| (*s as i64).to_string()).collect();
+            self.sql.push(format!("s.status IN ({})", list.join(", ")));
+        }
+        self.flag(f.has_comment, "s.comment <> ''");
+        self.flag(f.locked, "s.locked <> 0");
+        self.flag(
+            f.has_key_images,
+            "EXISTS (SELECT 1 FROM image i JOIN key_image k ON k.image = i.id WHERE i.study = s.id)",
+        );
+    }
+
+    /// `None` when the album lists nothing.
+    fn album(&mut self, album: &AlbumKind, id: AlbumId, now: UnixTime) -> Option<()> {
+        match album {
+            AlbumKind::Manual => {
+                let arg = self.arg(id.0);
+                self.sql.push(format!(
+                    "s.id IN (SELECT study FROM album_study WHERE album = {arg})"
+                ));
+            }
+            AlbumKind::Smart(filter) => self.filter(filter, now),
+            AlbumKind::Unreadable => return None,
+        }
+        Some(())
+    }
+
+    fn from(&self) -> String {
+        let mut sql = "FROM study s JOIN patient p ON p.id = s.patient".to_owned();
+        if !self.sql.is_empty() {
+            sql += " WHERE ";
+            sql += &self.sql.join(" AND ");
+        }
+        sql
+    }
+}
+
+/// Expression to sort by, and whether an empty value means "none".
+fn sort_key(sort: StudySort) -> (&'static str, bool) {
+    match sort {
+        StudySort::PatientName => ("p.name_fold", true),
+        StudySort::PatientId => ("p.id_fold", true),
+        StudySort::BirthDate => ("p.birth_date", true),
+        StudySort::StudyDate => ("s.date", true),
+        StudySort::Description => ("s.description_fold", true),
+        StudySort::Modality => ("s.modalities", true),
+        StudySort::AccessionNumber => ("s.accession_fold", true),
+        StudySort::Comment => ("s.comment_fold", true),
+        StudySort::Status => ("s.status", false),
+        StudySort::DateAdded => ("s.date_added", false),
+        StudySort::DateOpened => ("s.date_opened", false),
+        StudySort::ImageCount => (
+            "(SELECT count(*) FROM image i WHERE i.study = s.id)",
+            false,
+        ),
+    }
+}
+
+pub(crate) fn album_kind(filter: Option<String>) -> AlbumKind {
+    match filter {
+        None => AlbumKind::Manual,
+        Some(json) => match serde_json::from_str(&json) {
+            Ok(filter) => AlbumKind::Smart(filter),
+            Err(_) => AlbumKind::Unreadable,
+        },
+    }
+}
+
+pub(crate) fn count_album(
+    db: &Connection,
+    id: AlbumId,
+    kind: &AlbumKind,
+    now: UnixTime,
+) -> Result<u32> {
+    let mut c = Conditions {
+        sql: Vec::new(),
+        args: Vec::new(),
+    };
+    if c.album(kind, id, now).is_none() {
+        return Ok(0);
+    }
+    let sql = format!("SELECT count(*) {}", c.from());
+    Ok(db.query_row(&sql, params_from_iter(&c.args), |r| r.get(0))?)
+}
+
+pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<StudyPage> {
+    let mut c = Conditions {
+        sql: Vec::new(),
+        args: Vec::new(),
+    };
+    let empty = StudyPage {
+        rows: Vec::new(),
+        total: 0,
+    };
+    c.filter(&query.filter, now);
+    if let Some(id) = query.album {
+        let filter: Option<Option<String>> = db
+            .query_row("SELECT filter FROM album WHERE id = ?1", [id], |r| r.get(0))
+            .optional()?;
+        let Some(filter) = filter else {
+            return Err(crate::Error::NotFound("album"));
+        };
+        if c.album(&album_kind(filter), id, now).is_none() {
+            return Ok(empty);
+        }
+    }
+    let total = db.query_row(
+        &format!("SELECT count(*) {}", c.from()),
+        params_from_iter(&c.args),
+        |r| r.get(0),
+    )?;
+    // Only ids are sorted; the rest is read for the page alone.
+    let (key, blank) = sort_key(query.sort);
+    let direction = if query.descending { "DESC" } else { "ASC" };
+    let none_last = if blank {
+        format!("{key} = ''")
+    } else {
+        format!("{key} IS NULL")
+    };
+    // Studies of one day by time, then the latest added first.
+    let time = if query.sort == StudySort::StudyDate {
+        format!("s.time {direction}, ")
+    } else {
+        String::new()
+    };
+    let sql = format!(
+        "SELECT s.id {} ORDER BY {none_last}, {key} {direction}, {time}s.id {direction}
+         LIMIT {} OFFSET {}",
+        c.from(),
+        query.limit.map_or(-1, i64::from),
+        query.offset
+    );
+    let mut ids = db.prepare(&sql)?;
+    let ids: Vec<StudyId> = ids
+        .query_map(params_from_iter(&c.args), |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        rows.extend(study(db, id)?);
+    }
+    Ok(StudyPage { rows, total })
+}
+
+pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
+    let mut query = db.prepare_cached(
+        "SELECT s.id, s.uid, p.id, p.name, p.patient_id, p.birth_date, p.sex, s.date, s.time,
+            s.description, s.accession, s.referring, s.institution, s.modalities, s.date_added,
+            s.date_opened, s.status, s.comment, s.locked,
+            (SELECT count(*) FROM series WHERE study = s.id),
+            c.images, c.frames,
+            (SELECT count(*) FROM key_image k JOIN image i ON i.id = k.image WHERE i.study = s.id)
+         FROM study s JOIN patient p ON p.id = s.patient,
+            (SELECT count(*) AS images, ifnull(sum(frames), 0) AS frames
+             FROM image WHERE study = ?1) c
+         WHERE s.id = ?1",
+    )?;
+    Ok(query.query_row([id], study_row).optional()?)
+}
+
+fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
+    let modalities: String = r.get(13)?;
+    let status: usize = r.get(16)?;
+    Ok(StudyRow {
+        id: r.get(0)?,
+        study_instance_uid: r.get(1)?,
+        patient: r.get(2)?,
+        patient_name: r.get(3)?,
+        patient_id: r.get(4)?,
+        patient_birth_date: r.get(5)?,
+        patient_sex: r.get(6)?,
+        study_date: r.get(7)?,
+        study_time: r.get(8)?,
+        description: r.get(9)?,
+        accession_number: r.get(10)?,
+        referring_physician: r.get(11)?,
+        institution: r.get(12)?,
+        modalities: modalities
+            .split('\\')
+            .filter(|m| !m.is_empty())
+            .map(Into::into)
+            .collect(),
+        date_added: r.get(14)?,
+        date_opened: r.get(15)?,
+        status: StudyStatus::ALL.get(status).copied().unwrap_or_default(),
+        comment: r.get(17)?,
+        locked: r.get(18)?,
+        series_count: r.get(19)?,
+        image_count: r.get(20)?,
+        frame_count: r.get(21)?,
+        key_image_count: r.get(22)?,
+    })
+}
