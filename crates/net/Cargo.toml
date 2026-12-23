@@ -10,3 +10,24 @@ workspace = true
 
 [dependencies]
 viewer-types = { path = "../types" }
+bytes = "1.11"
+# Only the PDU codec is used, so neither the `async` nor the TLS features are needed.
+dicom-ul = { version = "0.10.1", default-features = false }
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10"
+dicom-encoding = "0.10.1"
+dicom-object = "0.10.1"
+dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-native-certs = "0.8"
+thiserror = "2"
+tokio = { version = "1.38", features = ["fs", "io-util", "macros", "net", "rt", "sync", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-util = "0.7"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[dev-dependencies]
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+tempfile = "3"
+tokio = { version = "1.38", features = ["process", "rt-multi-thread"] }
