@@ -1,6 +1,6 @@
 //! One viewport: what it shows, how the mouse changes it, and the paint callback.
 
-use crate::synthetic::FIELD;
+use crate::prototype::synthetic::FIELD;
 use crate::timing::FrameTimes;
 use eframe::egui::{self, Color32, PointerButton, Rect, Sense};
 use eframe::egui_wgpu::{self, CallbackResources, ScreenDescriptor};
@@ -432,7 +432,7 @@ impl egui_wgpu::CallbackTrait for PaneCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::synthetic;
+    use crate::prototype::synthetic;
     use egui_wgpu::CallbackTrait;
     use viewer_render::{Clut, ScalarFormat, headless};
 
@@ -442,6 +442,10 @@ mod tests {
     fn slice_survives_a_dropped_frame() {
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            assert!(
+                std::env::var_os("VIEWER_REQUIRE_GPU").is_none_or(|v| v != "1"),
+                "VIEWER_REQUIRE_GPU=1, but there is no wgpu adapter"
+            );
             eprintln!("SKIPPED: no wgpu adapter on this machine");
             return;
         };

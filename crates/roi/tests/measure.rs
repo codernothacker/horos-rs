@@ -28,7 +28,7 @@ fn frame(width: u32, height: u32, f: impl Fn(u32, u32) -> f32) -> Frame {
 }
 
 fn count(shape: &Shape) -> usize {
-    statistics(shape, &frame(64, 64, |_, _| 1.0)).map_or(0, |s| s.count)
+    statistics(shape, &frame(64, 64, |_, _| 1.0), Channel::Value).map_or(0, |s| s.count)
 }
 
 fn circle(r: f64) -> Shape {
@@ -262,6 +262,7 @@ fn statistics_of_known_images() {
             b: p(19.5, 24.5),
         },
         &ramp,
+        Channel::Value,
     )
     .unwrap();
     assert_eq!((s.count, s.min, s.max, s.sum), (50, 10.0, 19.0, 725.0));
@@ -270,9 +271,14 @@ fn statistics_of_known_images() {
 
     // Symmetric shape on a tilted plane: the mean is the value at the centre.
     let plane = frame(64, 64, |c, r| 2.0 * c as f32 - r as f32 - 1000.0);
-    close(statistics(&circle(12.0), &plane).unwrap().mean, -970.0);
+    close(
+        statistics(&circle(12.0), &plane, Channel::Value)
+            .unwrap()
+            .mean,
+        -970.0,
+    );
 
-    let one = statistics(&Shape::Point(p(3.2, 4.0)), &ramp).unwrap();
+    let one = statistics(&Shape::Point(p(3.2, 4.0)), &ramp, Channel::Value).unwrap();
     assert_eq!((one.count, one.mean, one.sd), (1, 3.0, None));
 
     let nan = frame(4, 1, |c, _| if c == 1 { f32::NAN } else { c as f32 });
@@ -280,24 +286,33 @@ fn statistics_of_known_images() {
         a: p(-0.5, -0.5),
         b: p(3.5, 0.5),
     };
-    let s = statistics(&all, &nan).unwrap();
+    let s = statistics(&all, &nan, Channel::Value).unwrap();
     assert_eq!((s.count, s.sum, s.max), (3, 5.0, 3.0));
 
     let mut colour = frame(1, 1, |_, _| 0.0);
     colour.pixels = Pixels::Rgba8(vec![10, 20, 60, 255].into());
-    assert_eq!(statistics(&all, &colour).unwrap().mean, 30.0);
+    assert_eq!(
+        statistics(&all, &colour, Channel::Value).unwrap().mean,
+        30.0
+    );
 
     let line = Shape::Length {
         a: p(0.0, 0.0),
         b: p(3.0, 0.0),
     };
-    assert_eq!(statistics(&line, &ramp), Err(StatsError::NoArea));
     assert_eq!(
-        statistics(&Shape::Point(p(-5.0, 0.0)), &ramp),
+        statistics(&line, &ramp, Channel::Value),
+        Err(StatsError::NoArea)
+    );
+    assert_eq!(
+        statistics(&Shape::Point(p(-5.0, 0.0)), &ramp, Channel::Value),
         Err(StatsError::NoPixels)
     );
     colour.width = 2;
-    assert_eq!(statistics(&all, &colour), Err(StatsError::BadFrame));
+    assert_eq!(
+        statistics(&all, &colour, Channel::Value),
+        Err(StatsError::BadFrame)
+    );
 }
 
 /// Horos ROI.m: "3D Length" is `distance3d` (mm) * 10 when the 2D length is below 1 cm.

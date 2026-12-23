@@ -1,0 +1,332 @@
+//! Received objects, from the listener or C-GET, into the library.
+//!
+//! The answer to the sender is "success" only when the library has recorded
+//! the object. Before that its origin is written down, so that routing rules
+//! see it even after a crash in between.
+
+use std::fs::File;
+use std::hash::{BuildHasher, RandomState};
+use std::path::Path;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use tokio::task::spawn_blocking;
+use viewer_library::{ImageId, Received, StudyId};
+use viewer_net::{IncomingObject, Status, StoreHandler, StoredObject};
+
+use crate::compare;
+use crate::db::{Arrival, lock, now};
+use crate::error::Reason;
+use crate::model::*;
+use crate::retrieve::Tracker;
+use crate::service::Shared;
+
+/// How long to wait when the watch of the library has the file.
+const WATCH_WAIT: Duration = Duration::from_secs(10);
+
+#[derive(Clone)]
+pub(crate) enum Source {
+    /// Whoever connects.
+    Listener,
+    /// The node that was asked with C-GET.
+    Get(Arc<Tracker>),
+}
+
+pub(crate) struct Intake {
+    pub shared: Arc<Shared>,
+    pub source: Source,
+}
+
+impl StoreHandler for Intake {
+    async fn begin(&self, _: &IncomingObject) -> Result<(), Status> {
+        if !self.shared.disk_full.load(Ordering::Relaxed) {
+            return Ok(());
+        }
+        let shared = self.shared.clone();
+        let space = spawn_blocking(move || (shared.store.has_space)()).await;
+        if space.unwrap_or(false) {
+            self.shared.disk_full.store(false, Ordering::Relaxed);
+            Ok(())
+        } else {
+            Err(Status::OUT_OF_RESOURCES)
+        }
+    }
+
+    async fn stored(&self, object: StoredObject) -> Status {
+        let (shared, source) = (self.shared.clone(), self.source.clone());
+        let done = spawn_blocking(move || {
+            let status = shared.take_in(&object, &source);
+            // The file is ours no more once the library has moved it, but
+            // after a failure `viewer_net` wants to delete it, and breaks off
+            // the association without an answer when it cannot.
+            if !status.is_accepted() && !object.path.exists() {
+                let _ = File::create_new(&object.path);
+            }
+            status
+        });
+        done.await.unwrap_or(Status::PROCESSING_FAILURE)
+    }
+}
+
+/// One object at a time for each UID, so that copies which arrive together
+/// can be compared.
+pub(crate) struct UidLocks {
+    locks: [Mutex<()>; 64],
+    hasher: RandomState,
+}
+
+impl Default for UidLocks {
+    fn default() -> Self {
+        Self {
+            locks: std::array::from_fn(|_| Mutex::default()),
+            hasher: RandomState::new(),
+        }
+    }
+}
+
+impl UidLocks {
+    fn of(&self, uid: &str) -> &Mutex<()> {
+        &self.locks[self.hasher.hash_one(uid) as usize % self.locks.len()]
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Taken {
+    Imported(StudyId),
+    Duplicate(StudyId),
+    /// A known UID with other content, and what became of it.
+    Conflict(StudyId, Reason),
+}
+
+impl Shared {
+    fn take_in(&self, object: &StoredObject, source: &Source) -> Status {
+        let uid = &object.object.sop_instance_uid;
+        let _one = lock(self.uid_locks.of(uid));
+        let ids = compare::ids(&object.path);
+        let (study_uid, series_uid) = match &ids {
+            Some(ids) => (ids.study_uid.as_str(), ids.series_uid.as_str()),
+            None => ("", ""),
+        };
+        let trackers: Vec<Arc<Tracker>> = match source {
+            Source::Get(tracker) => vec![tracker.clone()],
+            Source::Listener => lock(&self.moves)
+                .iter()
+                .filter(|t| t.wants(study_uid, series_uid))
+                .cloned()
+                .collect(),
+        };
+        let nodes = self.db.nodes().unwrap_or_default();
+        // The first one names the line in the activity log.
+        let mut origins: Vec<NodeId> = Vec::new();
+        if matches!(source, Source::Listener) {
+            let peer = object.object.peer_ae.trim();
+            let named = nodes.iter().filter(|n| n.config.ae_title.trim() == peer);
+            origins.extend(named.map(|n| n.id));
+        }
+        for tracker in &trackers {
+            if !origins.contains(&tracker.node) {
+                origins.push(tracker.node);
+            }
+        }
+        let node = origins.first().and_then(|id| {
+            let node = nodes.iter().find(|n| n.id == *id);
+            node.map(|n| n.config.name.as_str())
+        });
+
+        let taken = self.record(object, study_uid, ids.is_some(), &origins);
+        let mut counts = ActivityCounts::default();
+        let (status, reason) = match &taken {
+            Ok(taken) => {
+                counts.ok = 1;
+                let study = match taken {
+                    Taken::Imported(study) => study,
+                    Taken::Duplicate(study) => {
+                        counts.duplicates = 1;
+                        study
+                    }
+                    Taken::Conflict(study, what) => {
+                        let one = ActivityCounts {
+                            ok: 1,
+                            ..Default::default()
+                        };
+                        self.log(node, ActivityKind::Conflict, one, Some(*what));
+                        study
+                    }
+                };
+                self.emit(Event::Received(*study));
+                self.route_soon(*study);
+                (Status::SUCCESS, None)
+            }
+            Err(reason) => {
+                counts.failed = 1;
+                let status = match reason {
+                    Reason::Quarantined => Status::CANNOT_UNDERSTAND,
+                    Reason::DiskFull => {
+                        self.disk_full.store(true, Ordering::Relaxed);
+                        Status::OUT_OF_RESOURCES
+                    }
+                    _ => Status::PROCESSING_FAILURE,
+                };
+                (status, Some(*reason))
+            }
+        };
+        self.log(node, ActivityKind::Receive, counts, reason);
+        for tracker in trackers {
+            tracker.add(uid, taken.is_ok());
+        }
+        status
+    }
+
+    /// Write down the origin, then import.
+    fn record(
+        &self,
+        object: &StoredObject,
+        study_uid: &str,
+        readable: bool,
+        origins: &[NodeId],
+    ) -> Result<Taken, Reason> {
+        let time = now();
+        let arrival = |node| Arrival {
+            study_uid: study_uid.to_owned(),
+            sop_uid: object.object.sop_instance_uid.clone(),
+            origin: Origin::Received,
+            node,
+            time,
+        };
+        let mut arrivals: Vec<_> = origins.iter().map(|n| arrival(Some(*n))).collect();
+        if arrivals.is_empty() {
+            arrivals.push(arrival(None));
+        }
+        let new = if readable {
+            self.db.add_arrivals(&arrivals).map_err(|e| {
+                if e.is_disk_full() {
+                    Reason::DiskFull
+                } else {
+                    Reason::Library
+                }
+            })?
+        } else {
+            Vec::new()
+        };
+        crash_point("before import");
+        let taken = self.import(object, study_uid, readable);
+        crash_point("after import");
+        if taken.is_err() {
+            for (arrival, _) in arrivals.iter().zip(new).filter(|(_, new)| *new) {
+                let _ = self.db.remove_arrival(arrival);
+            }
+        }
+        taken
+    }
+
+    fn import(
+        &self,
+        object: &StoredObject,
+        study_uid: &str,
+        readable: bool,
+    ) -> Result<Taken, Reason> {
+        let uid = &object.object.sop_instance_uid;
+        // The library deletes a duplicate, so look at it before.
+        let known = self.library.files_by_sop_instance_uid(uid);
+        let differing: Vec<ImageId> = known
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|f| f.path.exists() && !compare::same_object(&f.path, &object.path))
+            .map(|f| f.image)
+            .collect();
+        let start = Instant::now();
+        loop {
+            match (self.store.import)(&object.path) {
+                Ok(received) => {
+                    let dropped = |image| {
+                        // A conflict that is kept already may come again.
+                        let kept = || {
+                            let conflicts = self.library.conflicts().unwrap_or_default();
+                            conflicts.iter().any(|c| c.image == image)
+                        };
+                        differing.contains(&image) && !kept()
+                    };
+                    if let Some(taken) = outcome(received, dropped) {
+                        return taken;
+                    }
+                    // The watch has it, and may not be done.
+                    if let Some(study) = self.find(uid, readable.then_some(study_uid)) {
+                        return Ok(Taken::Imported(study));
+                    }
+                    if start.elapsed() >= self.store.watch_wait || self.stop.is_cancelled() {
+                        return Err(Reason::Library);
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+                Err(viewer_library::Error::DiskFull) => return Err(Reason::DiskFull),
+                Err(e) => {
+                    tracing::error!("could not import a received object: {e}");
+                    return Err(Reason::Library);
+                }
+            }
+        }
+    }
+
+    /// The study with this object. Other studies can have the same UID.
+    fn find(&self, uid: &str, study_uid: Option<&str>) -> Option<StudyId> {
+        let files = self.library.files_by_sop_instance_uid(uid).ok()?;
+        files.into_iter().map(|f| f.study).find(|study| {
+            study_uid.is_none_or(|wanted| {
+                let row = self.library.study(*study).ok().flatten();
+                row.is_some_and(|r| r.study_instance_uid.unwrap_or_default() == wanted)
+            })
+        })
+    }
+}
+
+/// What the library's answer means for the sender. `None`: the watch has the
+/// file. `dropped` tells whether a duplicate of this image had other content
+/// that is not kept anywhere.
+pub(crate) fn outcome(
+    received: Received,
+    dropped: impl Fn(ImageId) -> bool,
+) -> Option<Result<Taken, Reason>> {
+    Some(match received {
+        Received::Imported { study, .. } => Ok(Taken::Imported(study)),
+        Received::Duplicate { image, study } if dropped(image) => {
+            Ok(Taken::Conflict(study, Reason::KeptFirst))
+        }
+        Received::Duplicate { study, .. } => Ok(Taken::Duplicate(study)),
+        // Safely kept, so this is a success.
+        Received::Conflict { study, .. } => Ok(Taken::Conflict(study, Reason::KeptBoth)),
+        Received::Quarantined(_) => Err(Reason::Quarantined),
+        Received::AlreadyTaken => return None,
+    })
+}
+
+type ImportFn = dyn Fn(&Path) -> viewer_library::Result<Received> + Send + Sync;
+
+/// The library, as tests can replace it.
+pub(crate) struct Store {
+    pub import: Box<ImportFn>,
+    pub has_space: Box<dyn Fn() -> bool + Send + Sync>,
+    pub watch_wait: Duration,
+}
+
+impl Store {
+    pub fn new(library: &viewer_library::Library) -> Self {
+        // The library refuses files when less than this would be left; some
+        // more, so that it is not full again at once.
+        const ENOUGH: u64 = 600 << 20;
+        let (importer, root) = (library.clone(), library.root().to_owned());
+        Self {
+            import: Box::new(move |path| importer.import_received(path)),
+            has_space: Box::new(move || fs4::available_space(&root).is_ok_and(|n| n >= ENOUGH)),
+            watch_wait: WATCH_WAIT,
+        }
+    }
+}
+
+/// Tests kill the process here.
+fn crash_point(_name: &str) {
+    #[cfg(test)]
+    if std::env::var("VIEWER_PACS_CRASH").is_ok_and(|n| n == _name) {
+        std::process::abort();
+    }
+}
