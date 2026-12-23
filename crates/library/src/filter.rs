@@ -1,0 +1,110 @@
+//! Search conditions of the study list and of smart albums.
+
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+
+use crate::model::{AlbumId, StudyRow, StudyStatus};
+
+/// Conditions that all have to hold. The default matches every study.
+///
+/// Text is compared without case, accents and character width. It is split
+/// into words; every word has to occur, in any order and at any place, so
+/// `john doe` finds `Doe^John`. Blank text is no condition.
+///
+/// Smart albums store this as JSON. Fields may be added later, always with a
+/// default; an unknown field makes the album [`crate::AlbumKind::Unreadable`]
+/// and never widens it.
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct StudyFilter {
+    /// Each word may be in any of the text fields below.
+    pub text: String,
+    pub patient_name: String,
+    pub patient_id: String,
+    pub accession_number: String,
+    pub description: String,
+    pub comment: String,
+    /// Any of these, such as `CT`. Empty for all.
+    pub modalities: Vec<String>,
+    pub study_date: Option<DateRange>,
+    pub added_within_days: Option<u32>,
+    pub opened_within_days: Option<u32>,
+    /// Any of these. Empty for all.
+    pub statuses: Vec<StudyStatus>,
+    pub has_comment: Option<bool>,
+    pub has_key_images: Option<bool>,
+    pub locked: Option<bool>,
+}
+
+impl fmt::Debug for StudyFilter {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StudyFilter { .. }")
+    }
+}
+
+/// Study dates are local dates. Studies without a date never match.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DateRange {
+    /// `YYYYMMDD`, both ends included. `None` leaves an end open.
+    Between {
+        from: Option<String>,
+        to: Option<String>,
+    },
+    /// 0 is today, 1 is yesterday and today.
+    LastDays(u32),
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StudySort {
+    PatientName,
+    PatientId,
+    BirthDate,
+    #[default]
+    StudyDate,
+    Description,
+    Modality,
+    AccessionNumber,
+    Status,
+    Comment,
+    DateAdded,
+    DateOpened,
+    ImageCount,
+}
+
+/// One page of the study list.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudyQuery {
+    pub filter: StudyFilter,
+    /// Only studies of this album; the filter applies as well.
+    pub album: Option<AlbumId>,
+    pub sort: StudySort,
+    /// Studies without a value come last either way.
+    pub descending: bool,
+    pub offset: u32,
+    /// `None` for all.
+    pub limit: Option<u32>,
+}
+
+impl Default for StudyQuery {
+    /// Every study, latest first.
+    fn default() -> Self {
+        Self {
+            filter: StudyFilter::default(),
+            album: None,
+            sort: StudySort::default(),
+            descending: true,
+            offset: 0,
+            limit: None,
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudyPage {
+    pub rows: Vec<StudyRow>,
+    /// Number of matching studies on all pages.
+    pub total: u32,
+}

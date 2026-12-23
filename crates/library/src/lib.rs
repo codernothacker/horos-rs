@@ -1,1 +1,58 @@
 //! Local database, import pipeline and albums. No UI.
+//!
+//! Everything goes through [`Library`], which is cheap to clone and can be
+//! used from any thread. Calls block; imports run on their own threads and
+//! report through a channel.
+//!
+//! ```no_run
+//! use viewer_library::{ImportEvent, ImportOptions, Library, StudyQuery};
+//!
+//! # fn main() -> viewer_library::Result<()> {
+//! let library = Library::open(r"C:\Images\Library")?;
+//! let job = library.import(vec![r"D:\".into()], ImportOptions::default())?;
+//! for event in &job.events {
+//!     if let ImportEvent::Progress { found, done, .. } = event {
+//!         println!("{done} of {found}");
+//!     }
+//! }
+//! let page = library.studies(&StudyQuery { limit: Some(100), ..Default::default() })?;
+//! for study in &page.rows {
+//!     for series in library.series(study.id)? {
+//!         let _frames = library.frames(series.id)?;
+//!     }
+//! }
+//! # Ok(())
+//! # }
+//! ```
+
+mod clean;
+mod error;
+mod filter;
+pub mod grouping;
+mod import;
+mod library;
+mod model;
+
+pub use clean::{AutocleanPolicy, CleanCandidate, CleanReason, CleanReport};
+pub use error::{Error, Result};
+pub use filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
+pub use import::{
+    FileIssue, FileProblem, ImportEvent, ImportJob, ImportMode, ImportOptions, ImportSummary,
+    Received, StopReason, WatchOptions,
+};
+pub use library::Library;
+pub use model::*;
+
+/// `Family^Given^Middle^Prefix^Suffix=Ideographic=Phonetic` as
+/// `Family Given Middle Prefix Suffix`, like Horos. The first group that is
+/// not blank is used.
+pub fn display_name(patient_name: &str) -> String {
+    patient_name
+        .split('=')
+        .map(|group| {
+            let parts = group.split(['^', ' ']).filter(|p| !p.is_empty());
+            parts.collect::<Vec<_>>().join(" ")
+        })
+        .find(|group| !group.is_empty())
+        .unwrap_or_default()
+}
