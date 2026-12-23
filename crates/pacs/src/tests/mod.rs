@@ -170,7 +170,7 @@ impl Side {
     }
 
     pub fn at(dir: Arc<TempDir>) -> Self {
-        Self::with(dir, |library| Store::new(library))
+        Self::with(dir, Store::new)
     }
 
     pub fn with(dir: Arc<TempDir>, store: impl FnOnce(&Library) -> Store) -> Self {

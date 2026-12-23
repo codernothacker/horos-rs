@@ -2,7 +2,7 @@
 
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
-use viewer_library::{Error as LibraryError, Received};
+use viewer_library::{ConflictId, Error as LibraryError, ImageId, Received, StudyId};
 
 use super::*;
 
@@ -82,6 +82,58 @@ fn known_uid_with_other_content_keeps_the_first() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].counts.ok, 2);
     assert_eq!(log[0].reason, Some(Reason::KeptFirst));
+}
+
+#[test]
+fn what_the_library_did_decides_the_answer() {
+    use crate::receive::{Taken, outcome};
+    let (image, study, conflict) = (ImageId(1), StudyId(2), ConflictId(3));
+    let of = |received, dropped| outcome(received, |i| i == image && dropped);
+    let kept = Received::Conflict {
+        image,
+        study,
+        conflict,
+    };
+    let both = Some(Ok(Taken::Conflict(study, Reason::KeptBoth)));
+    assert_eq!(of(kept, false), both);
+    let known = || Received::Duplicate { image, study };
+    assert_eq!(of(known(), false), Some(Ok(Taken::Duplicate(study))));
+    let first = Some(Ok(Taken::Conflict(study, Reason::KeptFirst)));
+    assert_eq!(of(known(), true), first);
+    assert_eq!(of(Received::AlreadyTaken, false), None);
+}
+
+/// The library does not return conflicts yet, so its answer is made up here.
+#[test]
+fn a_conflict_is_a_success_and_is_logged() {
+    let side = fake(
+        |library, path| match library.import_received(path)? {
+            Received::Duplicate { image, study } => Ok(Received::Conflict {
+                image,
+                study,
+                conflict: ConflictId(1),
+            }),
+            other => Ok(other),
+        },
+        || true,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let port = side.listen("OURS");
+    let paths = write_study(dir.path(), 1, 1);
+    store(port, "SENDER", &paths);
+    assert!(side.activity(ActivityKind::Conflict).is_empty());
+    assert_eq!(statuses(&store(port, "SENDER", &paths)), [0]);
+    let log = side.activity(ActivityKind::Conflict);
+    assert_eq!(log.len(), 1);
+    assert_eq!(
+        (log[0].counts.ok, log[0].reason),
+        (1, Some(Reason::KeptBoth))
+    );
+    // Nothing that tells whose image it was.
+    let text = format!("{log:?}");
+    for value in ["Test", "ID1", &study_uid(1)] {
+        assert!(!text.contains(value), "{text}");
+    }
 }
 
 /// The library has moved the file away by then, and `viewer_net` still has to

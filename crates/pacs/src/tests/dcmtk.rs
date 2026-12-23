@@ -97,7 +97,9 @@ fn dcmtk_sends_over_tls() {
     let _ = tunnel.kill();
     let output = tunnel.wait_with_output().unwrap();
     println!("---- openssl s_client");
-    println!("{}", String::from_utf8_lossy(&output.stderr));
+    let text = String::from_utf8_lossy(&output.stderr);
+    println!("{text}");
+    assert!(text.contains("verify return:1") && !text.contains("verify error"));
     assert_eq!(side.image_count(), 3);
     show("receiving over TLS", &side);
 }

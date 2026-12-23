@@ -91,7 +91,8 @@ impl UidLocks {
     }
 }
 
-enum Taken {
+#[derive(Debug, PartialEq)]
+pub(crate) enum Taken {
     Imported(StudyId),
     Duplicate(StudyId),
     /// A known UID with other content, and what became of it.
@@ -236,19 +237,19 @@ impl Shared {
             .collect();
         let start = Instant::now();
         loop {
-            // `Received::Conflict` of LIB-2 becomes one more arm here:
-            // `Taken::Conflict(study, Reason::KeptBoth)`.
             match (self.store.import)(&object.path) {
-                Ok(Received::Imported { study, .. }) => return Ok(Taken::Imported(study)),
-                Ok(Received::Duplicate { image, study }) => {
-                    return Ok(if differing.contains(&image) {
-                        Taken::Conflict(study, Reason::KeptFirst)
-                    } else {
-                        Taken::Duplicate(study)
-                    });
-                }
-                Ok(Received::Quarantined(_)) => return Err(Reason::Quarantined),
-                Ok(Received::AlreadyTaken) => {
+                Ok(received) => {
+                    let dropped = |image| {
+                        // A conflict that is kept already may come again.
+                        let kept = || {
+                            let conflicts = self.library.conflicts().unwrap_or_default();
+                            conflicts.iter().any(|c| c.image == image)
+                        };
+                        differing.contains(&image) && !kept()
+                    };
+                    if let Some(taken) = outcome(received, dropped) {
+                        return taken;
+                    }
                     // The watch has it, and may not be done.
                     if let Some(study) = self.find(uid, readable.then_some(study_uid)) {
                         return Ok(Taken::Imported(study));
@@ -277,6 +278,26 @@ impl Shared {
             })
         })
     }
+}
+
+/// What the library's answer means for the sender. `None`: the watch has the
+/// file. `dropped` tells whether a duplicate of this image had other content
+/// that is not kept anywhere.
+pub(crate) fn outcome(
+    received: Received,
+    dropped: impl Fn(ImageId) -> bool,
+) -> Option<Result<Taken, Reason>> {
+    Some(match received {
+        Received::Imported { study, .. } => Ok(Taken::Imported(study)),
+        Received::Duplicate { image, study } if dropped(image) => {
+            Ok(Taken::Conflict(study, Reason::KeptFirst))
+        }
+        Received::Duplicate { study, .. } => Ok(Taken::Duplicate(study)),
+        // Safely kept, so this is a success.
+        Received::Conflict { study, .. } => Ok(Taken::Conflict(study, Reason::KeptBoth)),
+        Received::Quarantined(_) => Err(Reason::Quarantined),
+        Received::AlreadyTaken => return None,
+    })
 }
 
 type ImportFn = dyn Fn(&Path) -> viewer_library::Result<Received> + Send + Sync;

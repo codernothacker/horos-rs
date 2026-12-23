@@ -21,12 +21,10 @@ fn text(object: &InMemDicomObject, tag: Tag) -> String {
     crate::compare::text(object, tag)
 }
 
-fn collect(
-    job: &QueryJob,
-) -> (
-    Vec<(NodeId, StudyResult)>,
-    Vec<(NodeId, u32, u32, QueryEnd)>,
-) {
+/// Node, results, unusable results, and how it ended.
+type Finished = (NodeId, u32, u32, QueryEnd);
+
+fn collect(job: &QueryJob) -> (Vec<(NodeId, StudyResult)>, Vec<Finished>) {
     let (mut rows, mut ends) = (Vec::new(), Vec::new());
     for event in &job.events {
         match event {

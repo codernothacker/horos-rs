@@ -6,13 +6,11 @@
 //! in any character set, private elements and damaged values stay as they are.
 
 use std::collections::BTreeMap;
-use std::io::{Cursor, Seek, SeekFrom};
 use std::panic::catch_unwind;
 use std::path::Path;
 
 use dicom_core::Tag;
 use dicom_dictionary_std::{tags, uids};
-use dicom_object::meta::FileMetaTable;
 use viewer_dicom_core::DicomFile;
 use viewer_net::{TranscodeError, TranscodeRequest, Transcoder, uid};
 
@@ -51,20 +49,30 @@ impl Transcoder for Decompress {
 /// Elements to replace or add, or `None` to leave out.
 type Changes = BTreeMap<Tag, Option<([u8; 2], Vec<u8>)>>;
 
-fn transcode(path: &Path, from: &str, implicit: bool) -> Option<Vec<u8>> {
+pub(crate) fn transcode(path: &Path, from: &str, implicit: bool) -> Option<Vec<u8>> {
     if from == uid::DEFLATED_EXPLICIT_VR_LE || from == uid::EXPLICIT_VR_BE {
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let mut reader = Cursor::new(bytes.as_slice());
-    reader.seek(SeekFrom::Start(128)).ok()?;
-    FileMetaTable::from_reader(&mut reader).ok()?;
-    let data = bytes.get(usize::try_from(reader.position()).ok()?..)?;
+    let data = data_set(&bytes)?;
     let changes = decoded(path, from)?;
     let mut out = Vec::with_capacity(data.len());
     let mut walk = Walk { data, implicit };
     walk.elements(Some(&changes), None, 0, &mut out)?;
     walk.data.is_empty().then_some(out)
+}
+
+/// What follows the File Meta group. `FileMetaTable` would allocate whatever
+/// length a damaged file claims, up to 4 GiB.
+fn data_set(file: &[u8]) -> Option<&[u8]> {
+    let data = file.get(128..)?.strip_prefix(b"DICM")?;
+    let implicit = false;
+    let mut walk = Walk { data, implicit };
+    while walk.data.starts_with(&[2, 0]) {
+        let element = walk.element()?;
+        walk.take(element.length as usize)?;
+    }
+    Some(walk.data)
 }
 
 /// Decode the pixels, and describe them as they are now.

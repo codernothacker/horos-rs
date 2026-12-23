@@ -291,12 +291,9 @@ fn damaged_files_never_panic() {
             }
         }
         std::fs::write(&path, bytes).unwrap();
-        for to in [EXPLICIT, IMPLICIT] {
-            let _ = Decompress.transcode(&TranscodeRequest {
-                path: path.clone(),
-                from_transfer_syntax: RLE.into(),
-                to_transfer_syntax: to.into(),
-            });
+        // Not `Decompress`, which would catch a panic.
+        for implicit in [false, true] {
+            let _ = crate::transcode::transcode(&path, RLE, implicit);
         }
     }
 }
@@ -385,5 +382,13 @@ fn corpus() {
             }
         }
     }
-    eprintln!("{exact} exact, {lossy} lossy, refused: {refused:#?}");
+    // No preamble, which `viewer_net` refuses before it asks for transcoding.
+    let names = [
+        "JLSL_RGB_ILV0",
+        "JLSL_RGB_ILV1",
+        "JLSL_RGB_ILV2",
+        "JLSN_RGB_ILV0",
+    ];
+    assert_eq!(refused, names.map(|n| format!("data/pydicom-data/{n}.dcm")));
+    eprintln!("{exact} exact, {lossy} lossy");
 }
