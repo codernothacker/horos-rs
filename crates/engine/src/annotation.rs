@@ -1,0 +1,418 @@
+//! Text on top of the image: corner fields, orientation letters, value under the cursor and
+//! the scale bar.
+
+use std::f64::consts::TAU;
+use std::fmt;
+
+use serde::{Deserialize, Serialize};
+use viewer_types::{Pixels, PlaneGeometry, Vec3, dot};
+
+use crate::source::{FrameHeader, LoadedFrame, PixelUnit};
+use crate::spatial::Slice;
+use crate::view::ViewTransform;
+use crate::viewport::Viewport;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum AnnotationField {
+    PatientName,
+    PatientId,
+    PatientBirthDate,
+    PatientSex,
+    AccessionNumber,
+    StudyDescription,
+    StudyDate,
+    Modality,
+    SeriesDescription,
+    SeriesNumber,
+    /// Frame number in the series, and how many there are.
+    Image,
+    ImageSize,
+    Window,
+    Zoom,
+    /// Shown only when the image is rotated.
+    Rotation,
+    Thickness,
+    /// Coordinate of the image centre on the patient axis nearest to the slice normal.
+    Location,
+}
+
+impl AnnotationField {
+    fn identifies(self) -> bool {
+        matches!(
+            self,
+            Self::PatientName
+                | Self::PatientId
+                | Self::PatientBirthDate
+                | Self::PatientSex
+                | Self::AccessionNumber
+        )
+    }
+}
+
+/// Lines of fields per corner. Fields on one line are separated by spaces, and empty ones
+/// are left out.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnnotationLayout {
+    pub top_left: Vec<Vec<AnnotationField>>,
+    pub top_right: Vec<Vec<AnnotationField>>,
+    pub bottom_left: Vec<Vec<AnnotationField>>,
+    pub bottom_right: Vec<Vec<AnnotationField>>,
+}
+
+impl Default for AnnotationLayout {
+    /// Patient at the top right, study and series at the top left, image and window at the
+    /// bottom left, thickness and location at the bottom right.
+    fn default() -> Self {
+        use AnnotationField::*;
+        Self {
+            top_left: vec![
+                vec![StudyDescription],
+                vec![StudyDate],
+                vec![Modality, SeriesNumber, SeriesDescription],
+            ],
+            top_right: vec![
+                vec![PatientName],
+                vec![PatientId],
+                vec![PatientBirthDate, PatientSex],
+                vec![AccessionNumber],
+            ],
+            bottom_left: vec![
+                vec![ImageSize],
+                vec![Zoom, Rotation],
+                vec![Image],
+                vec![Window],
+            ],
+            bottom_right: vec![vec![Thickness], vec![Location]],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Identity {
+    #[default]
+    Show,
+    /// Leaves out every patient field and the accession number. Study and series
+    /// descriptions stay; pixels and descriptions can still contain a name.
+    Hide,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct AnnotationInput<'a> {
+    pub header: &'a FrameHeader,
+    pub viewport: &'a Viewport,
+    pub identity: Identity,
+}
+
+/// Lines from top to bottom for each corner.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Annotations {
+    pub top_left: Vec<String>,
+    pub top_right: Vec<String>,
+    pub bottom_left: Vec<String>,
+    pub bottom_right: Vec<String>,
+}
+
+pub fn annotate(layout: &AnnotationLayout, input: &AnnotationInput) -> Annotations {
+    let corner = |lines: &[Vec<AnnotationField>]| {
+        lines
+            .iter()
+            .map(|line| {
+                let fields: Vec<String> = line.iter().filter_map(|f| field(*f, input)).collect();
+                fields.join(" ")
+            })
+            .filter(|line| !line.is_empty())
+            .collect()
+    };
+    Annotations {
+        top_left: corner(&layout.top_left),
+        top_right: corner(&layout.top_right),
+        bottom_left: corner(&layout.bottom_left),
+        bottom_right: corner(&layout.bottom_right),
+    }
+}
+
+fn field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
+    if input.identity == Identity::Hide && which.identifies() {
+        return None;
+    }
+    let (header, viewport) = (input.header, input.viewport);
+    let file = &header.file;
+    let text = match which {
+        AnnotationField::PatientName => person_name(file.patient_name.as_deref()?),
+        AnnotationField::PatientId => file.patient_id.clone()?,
+        AnnotationField::PatientBirthDate => date(file.patient_birth_date.as_deref()?),
+        AnnotationField::PatientSex => file.patient_sex.clone()?,
+        AnnotationField::AccessionNumber => file.accession_number.clone()?,
+        AnnotationField::StudyDescription => file.study_description.clone()?,
+        AnnotationField::StudyDate => {
+            let day = date(file.study_date.as_deref()?);
+            match file.study_time.as_deref().and_then(clock) {
+                Some(time) => format!("{day} {time}"),
+                None => day,
+            }
+        }
+        AnnotationField::Modality => file.modality.clone()?,
+        AnnotationField::SeriesDescription => file.series_description.clone()?,
+        AnnotationField::SeriesNumber => format!("Se: {}", file.series_number?),
+        AnnotationField::Image => format!(
+            "Im: {}/{}",
+            viewport.state().frame + 1,
+            viewport.frame_count()
+        ),
+        AnnotationField::ImageSize => format!("{} x {}", header.width, header.height),
+        AnnotationField::Window => {
+            let w = viewport.windowing()?.window;
+            let whole = w.center.fract() == 0.0 && w.width.fract() == 0.0;
+            let decimals = match w.width {
+                _ if whole => 0,
+                width if width >= 50.0 => 0,
+                width if width >= 1.0 => 2,
+                _ => 4,
+            };
+            format!("WL: {:.decimals$} WW: {:.decimals$}", w.center, w.width)
+        }
+        AnnotationField::Zoom => format!("Zoom: {:.0}%", viewport.view()?.zoom * 100.0),
+        AnnotationField::Rotation => {
+            let degrees = (viewport.state().rotation / TAU * 360.0).round() % 360.0;
+            if degrees == 0.0 {
+                return None;
+            }
+            format!("Angle: {degrees}°")
+        }
+        AnnotationField::Thickness => format!("Thickness: {}", length(header.slice_thickness?)),
+        AnnotationField::Location => format!("Location: {:.2} mm", location(header)?),
+    };
+    (!text.is_empty()).then_some(text)
+}
+
+fn location(header: &FrameHeader) -> Option<f64> {
+    let Some(plane) = header.geometry else {
+        return header.slice_location;
+    };
+    let slice = Slice {
+        plane,
+        size: [header.width, header.height],
+        thickness: None,
+    };
+    let (center, normal) = (slice.center(), slice.normal());
+    // The later axis wins a tie, so that a 45 degree plane counts as axial.
+    let axis = (0..3).max_by(|a, b| normal[*a].abs().total_cmp(&normal[*b].abs()))?;
+    Some(center[axis])
+}
+
+fn length(mm: f64) -> String {
+    if mm < 0.1 {
+        format!("{:.1} µm", mm * 1000.0)
+    } else {
+        format!("{mm:.2} mm")
+    }
+}
+
+/// `Family^Given^Middle` to `Family, Given Middle`. Uses the first filled group of the
+/// alphabetic, ideographic and phonetic ones.
+fn person_name(value: &str) -> String {
+    let group = value
+        .split('=')
+        .find(|g| g.chars().any(|c| c != '^' && c != ' '))
+        .unwrap_or("");
+    let mut parts = group.split('^').map(str::trim);
+    let family = parts.next().unwrap_or("");
+    let given: Vec<&str> = parts.filter(|p| !p.is_empty()).collect();
+    match (family, given.join(" ")) {
+        (family, given) if given.is_empty() => family.to_owned(),
+        ("", given) => given,
+        (family, given) => format!("{family}, {given}"),
+    }
+}
+
+/// `YYYYMMDD` to `YYYY-MM-DD`; anything else is shown as it is.
+fn date(value: &str) -> String {
+    if value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit()) {
+        format!("{}-{}-{}", &value[..4], &value[4..6], &value[6..])
+    } else {
+        value.to_owned()
+    }
+}
+
+/// `HHMM...` to `HH:MM`.
+fn clock(value: &str) -> Option<String> {
+    let digits = value.get(..4)?;
+    digits
+        .bytes()
+        .all(|b| b.is_ascii_digit())
+        .then(|| format!("{}:{}", &digits[..2], &digits[2..]))
+}
+
+/// Letters for a direction in patient space, the strongest first: L, R, A, P, H (head) and
+/// F (feet). Components under 0.2 of the length are left out.
+pub fn direction_label(direction: Vec3) -> String {
+    let length = dot(direction, direction).sqrt();
+    if !(length > 0.0 && length.is_finite()) {
+        return String::new();
+    }
+    // Rounded, so that equal components always come in the same order.
+    let mut parts: Vec<(i64, char)> = [('L', 'R'), ('P', 'A'), ('H', 'F')]
+        .into_iter()
+        .zip(direction)
+        .map(|((positive, negative), v)| {
+            let strength = (v.abs() / length * 1e6).round() as i64;
+            (strength, if v < 0.0 { negative } else { positive })
+        })
+        .filter(|(strength, _)| *strength > 200_000)
+        .collect();
+    parts.sort_by_key(|(strength, _)| -strength);
+    parts.into_iter().map(|(_, letter)| letter).collect()
+}
+
+/// Patient direction at each edge of the viewport.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EdgeLabels {
+    pub left: String,
+    pub right: String,
+    pub top: String,
+    pub bottom: String,
+}
+
+/// Follows flips and rotation, because it is computed from the transform on screen.
+pub fn edge_labels(plane: &PlaneGeometry, view: &ViewTransform) -> EdgeLabels {
+    let map = view.screen_to_pixel([0.0; 2]);
+    let patient = |screen: [f64; 2]| -> Vec3 {
+        let [c, r] = map.vector(screen);
+        std::array::from_fn(|i| {
+            plane.row_dir[i] * c * plane.col_spacing + plane.col_dir[i] * r * plane.row_spacing
+        })
+    };
+    EdgeLabels {
+        left: direction_label(patient([-1.0, 0.0])),
+        right: direction_label(patient([1.0, 0.0])),
+        top: direction_label(patient([0.0, -1.0])),
+        bottom: direction_label(patient([0.0, 1.0])),
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProbeValue {
+    Gray {
+        value: f32,
+        unit: PixelUnit,
+        /// SUVbw, when the value itself is in another unit and can be converted.
+        suv: Option<f64>,
+    },
+    Rgb([u8; 3]),
+}
+
+/// The pixel under the cursor.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Probe {
+    /// Zero-based.
+    pub column: u32,
+    pub row: u32,
+    pub value: ProbeValue,
+    /// Patient position of the cursor itself, not of the pixel centre.
+    pub position: Option<Vec3>,
+}
+
+/// `Display` gives for example `X: 12 Y: 40 Value: -32 HU`.
+impl fmt::Display for Probe {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "X: {} Y: {} Value: ", self.column, self.row)?;
+        match &self.value {
+            ProbeValue::Rgb([r, g, b]) => write!(f, "R:{r} G:{g} B:{b}"),
+            ProbeValue::Gray { value, unit, suv } => {
+                if value.fract() == 0.0 && *unit != PixelUnit::SuvBodyWeight {
+                    write!(f, "{value}")?;
+                } else {
+                    write!(f, "{value:.2}")?;
+                }
+                if !unit.label().is_empty() {
+                    write!(f, " {}", unit.label())?;
+                }
+                match suv {
+                    Some(suv) => write!(f, " SUV: {suv:.2}"),
+                    None => Ok(()),
+                }
+            }
+        }
+    }
+}
+
+/// The stored pixel that contains an image coordinate, without interpolation. `None` outside
+/// the image.
+pub fn probe(loaded: &LoadedFrame, pixel: [f64; 2]) -> Option<Probe> {
+    let (frame, header) = (&loaded.frame, &loaded.header);
+    let [column, row] = pixel.map(|v| (v + 0.5).floor());
+    let inside = |v: f64, size: u32| v >= 0.0 && v < f64::from(size);
+    if !inside(column, frame.width) || !inside(row, frame.height) {
+        return None;
+    }
+    let (column, row) = (column as u32, row as u32);
+    let index = row as usize * frame.width as usize + column as usize;
+    let value = match &frame.pixels {
+        Pixels::Gray(values) => {
+            let value = *values.get(index)?;
+            let known = header.unit == PixelUnit::SuvBodyWeight;
+            ProbeValue::Gray {
+                value,
+                unit: header.unit.clone(),
+                suv: header
+                    .suv_factor
+                    .filter(|_| !known)
+                    .map(|factor| f64::from(value) * factor),
+            }
+        }
+        Pixels::Rgba8(bytes) => {
+            let [r, g, b, _] = *bytes.as_chunks::<4>().0.get(index)?;
+            ProbeValue::Rgb([r, g, b])
+        }
+    };
+    Some(Probe {
+        column,
+        row,
+        value,
+        position: frame
+            .geometry
+            .map(|g| g.pixel_to_patient(pixel[0], pixel[1])),
+    })
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct ScaleBar {
+    pub mm: f64,
+    /// Length on screen, in any direction.
+    pub pixels: f64,
+    /// For example `5 cm`.
+    pub label: String,
+}
+
+/// The longest bar of 1, 2 or 5 times a power of ten that fits in `max_pixels`. `spacing` is
+/// [`FrameHeader::pixel_spacing`]. When [`FrameHeader::spacing_at_detector`] is set the length
+/// holds at the detector, and the UI should say so.
+pub fn scale_bar(spacing: [f64; 2], view: &ViewTransform, max_pixels: f64) -> Option<ScaleBar> {
+    // The same in both directions, because the view makes up for unequal spacing.
+    let per_mm = view.zoom / spacing[0];
+    let limit = max_pixels / per_mm * (1.0 + 1e-9);
+    if !(limit.is_finite() && limit > 0.0 && per_mm > 0.0) {
+        return None;
+    }
+    let decade = 10f64.powf(limit.log10().floor());
+    let mm = [5.0, 2.0, 1.0]
+        .map(|n| n * decade)
+        .into_iter()
+        .find(|mm| *mm <= limit)
+        .unwrap_or(decade);
+    let tidy = |v: f64| (v * 1e6).round() / 1e6;
+    let label = if mm >= 9.999 {
+        format!("{} cm", tidy(mm / 10.0))
+    } else if mm >= 0.999 {
+        format!("{} mm", tidy(mm))
+    } else {
+        format!("{} µm", tidy(mm * 1000.0))
+    };
+    Some(ScaleBar {
+        mm,
+        pixels: mm * per_mm,
+        label,
+    })
+}
