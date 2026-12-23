@@ -171,7 +171,7 @@ impl FileSystem for Arc<SmallDisk> {
         let take = |left: u64| left.checked_sub(size);
         if self
             .left
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, take)
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, take)
             .is_err()
         {
             std::fs::write(to, "part")?;
@@ -283,7 +283,7 @@ fn a_full_database_stops_the_import() {
             &Dicom::new(i, 1, 1).set(0x0008, 0x1030, "LO", &long),
         );
     }
-    t.library.limit_database_pages(80);
+    t.library.limit_database_pages(40);
     let summary = t.import();
     assert_eq!(summary.stopped, Some(StopReason::DiskFull));
     t.library.limit_database_pages(1 << 30);

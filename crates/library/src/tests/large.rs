@@ -108,3 +108,25 @@ fn corpus() {
     assert_eq!((again.imported, again.restored), (0, 0));
     assert_eq!(again.duplicates, summary.imported + summary.duplicates);
 }
+
+#[test]
+fn receiving_one_by_one() {
+    let t = Setup::new();
+    let incoming = t.library.incoming_dir();
+    let files: Vec<_> = (1..=100)
+        .map(|i| {
+            let path = incoming.join(format!("{i}.dcm"));
+            Dicom::new(1, 1, i).size(512, 512).write(&path);
+            path
+        })
+        .collect();
+    let start = Instant::now();
+    for path in &files {
+        t.library.import_received(path).unwrap();
+    }
+    println!(
+        "100 received files in {:.2} s",
+        start.elapsed().as_secs_f64()
+    );
+    assert_eq!(t.only_study().image_count, 100);
+}

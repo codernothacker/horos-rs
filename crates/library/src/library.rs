@@ -114,7 +114,7 @@ impl Library {
         Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
-    /// Display series by series number.
+    /// Display series by series number, then by their first instance number.
     pub fn series(&self, study: StudyId) -> Result<Vec<SeriesRow>> {
         Ok(self
             .series_with_frames(study)?
@@ -376,10 +376,14 @@ impl Library {
             }
         }
         let mut query = db.prepare_cached(
-            "SELECT id, label, part, modality, number, description, protocol, date, time, comment,
-                (SELECT count(*) FROM series o WHERE o.study = s.study AND o.key = s.key)
-             FROM series s WHERE study = ?1 ORDER BY number IS NULL, number, id",
+            "SELECT id, label, modality, number, description, protocol, date, time, comment,
+                (SELECT count(*) FROM series o WHERE o.study = s.study AND o.key = s.key),
+                key
+             FROM series s WHERE study = ?1
+             ORDER BY number IS NULL, number,
+                (SELECT min(instance_number) FROM image i WHERE i.series = s.id), id",
         )?;
+        let mut parts: HashMap<String, u32> = HashMap::new();
         let mut rows = query.query([study])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
@@ -396,8 +400,11 @@ impl Library {
             if uids.len() > 1 || uids.iter().any(|u| spread[u.as_str()].len() > 1) {
                 label.push(r.get::<_, String>(1)?);
             }
-            if r.get::<_, i64>(10)? > 1 {
-                label.push(format!("Part {}", r.get::<_, i64>(2)? + 1));
+            if r.get::<_, i64>(9)? > 1 {
+                // Numbered as listed, not in the order files arrived.
+                let part = parts.entry(r.get(10)?).or_insert(0);
+                *part += 1;
+                label.push(format!("Part {part}"));
             }
             label.retain(|l| !l.is_empty());
             let row = SeriesRow {
@@ -405,13 +412,13 @@ impl Library {
                 study,
                 series_instance_uids: uids,
                 split_label: label.join(", "),
-                modality: r.get(3)?,
-                series_number: r.get(4)?,
-                description: r.get(5)?,
-                protocol: r.get(6)?,
-                date: r.get(7)?,
-                time: r.get(8)?,
-                comment: r.get(9)?,
+                modality: r.get(2)?,
+                series_number: r.get(3)?,
+                description: r.get(4)?,
+                protocol: r.get(5)?,
+                date: r.get(6)?,
+                time: r.get(7)?,
+                comment: r.get(8)?,
                 image_count: images.len() as u32,
                 frame_count: frames.len() as u32,
                 key_image_count: frames.iter().filter(|f| f.key_image).count() as u32,

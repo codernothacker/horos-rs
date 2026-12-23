@@ -253,6 +253,11 @@ impl Inner {
         self.root.join("tmp").join(name)
     }
 
+    /// A copy in progress.
+    fn part_path(&self, id: ImageId) -> PathBuf {
+        self.temp_path(&format!("{:010x}.part", id.0))
+    }
+
     /// Write a small file that may be lost, but is never seen half written.
     pub fn write_cache(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -316,6 +321,7 @@ impl Inner {
         }
         let mut stuck = self.remove_thumbnails(&orphans);
         for id in orphans {
+            let _ = self.fs.remove(&self.part_path(id));
             match self.fs.remove(&self.file_path(id)) {
                 Ok(()) => sweep.removed += 1,
                 Err(e) if e.kind() == io::ErrorKind::NotFound => {}
@@ -421,7 +427,7 @@ impl Inner {
     }
 
     fn copy_in(&self, source: &Path, stamp: Stamp, id: ImageId) -> Result<(), Refusal> {
-        let temp = self.temp_path(&format!("{:010x}.part", id.0));
+        let temp = self.part_path(id);
         let size = self.fs.copy(source, &temp).map_err(|e| {
             if is_disk_full(&e) {
                 Refusal::Stop(Error::DiskFull)
