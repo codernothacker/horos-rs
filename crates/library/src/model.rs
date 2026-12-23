@@ -304,6 +304,18 @@ pub struct Thumbnail {
     pub rgba: Vec<u8>,
 }
 
+/// What [`crate::Library::series_thumbnail`] has found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeriesThumbnail {
+    pub picture: Thumbnail,
+    /// The image and frame it shows.
+    pub image: ImageId,
+    pub frame: u32,
+    /// False when the middle of the series could not be decoded, and this is
+    /// one of the frames next to it.
+    pub is_middle: bool,
+}
+
 macro_rules! debug_id {
     ($($t:ident)*) => {$(
         impl fmt::Debug for $t {

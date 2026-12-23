@@ -415,6 +415,16 @@ impl Library {
         thumbs::thumbnail(&self.inner, image, frame, Self::THUMBNAIL_SIZE)
     }
 
+    /// Picture for a whole series, made as by [`Self::thumbnail`]: its middle
+    /// frame, or when that cannot be decoded the nearest one that can, of at
+    /// most five. Frames that failed are remembered for a day, so asking again
+    /// is cheap. [`Error::Decode`] when all of them failed, and
+    /// [`Error::NotFound`] when there are no pixels.
+    pub fn series_thumbnail(&self, series: SeriesId) -> Result<SeriesThumbnail> {
+        let frames = self.frame_entries(series)?;
+        thumbs::series_thumbnail(&self.inner, &frames, Self::THUMBNAIL_SIZE)
+    }
+
     fn files(
         &self,
         what: &'static str,

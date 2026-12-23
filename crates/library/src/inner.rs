@@ -6,6 +6,7 @@
 //! library.lock          held while the library is open
 //! files/<shard>/<id>.dcm    copies made by the library
 //! thumbs/<shard>/<id>-<frame>.png
+//! thumbs/<shard>/<id>-<frame>.none  could not be decoded
 //! tmp/                  copies in progress, emptied on opening
 //! incoming/             watched
 //! conflicts/<shard>/<id>.dcm  files that differ from the image in use
@@ -284,6 +285,11 @@ impl Inner {
     pub fn thumbnail_path(&self, id: FileId, frame: u32) -> PathBuf {
         self.shard("thumbs", id)
             .join(format!("{:010x}-{frame}.png", id.0))
+    }
+
+    /// Notes that a frame could not be decoded. Goes with the thumbnails.
+    pub fn no_thumbnail_path(&self, id: FileId, frame: u32) -> PathBuf {
+        self.thumbnail_path(id, frame).with_extension("none")
     }
 
     pub fn quarantine_path(&self, id: QuarantineId) -> PathBuf {
