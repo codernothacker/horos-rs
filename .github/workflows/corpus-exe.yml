@@ -1,5 +1,6 @@
 name: Corpus test programs
-# Builds the tests that need the local image set, for a Windows Arm computer.
+# Builds the tests that need the local image set, for x64 and, natively, for Arm.
+# Cross-compiling libjpeg-turbo from x64 to Arm fails (LNK1112).
 # The programs hold code only. The image set is never uploaded.
 on:
   push:
@@ -9,23 +10,29 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, target: x86_64-pc-windows-msvc }
+          - { os: windows-11-arm, target: aarch64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - uses: Swatinem/rust-cache@v2
-      - run: rustup target add aarch64-pc-windows-msvc
+      - run: rustup target add ${{ matrix.target }}
       - name: Build
         shell: pwsh
         run: |
           New-Item -ItemType Directory out | Out-Null
-          cargo test --release --target aarch64-pc-windows-msvc -p viewer-dicom-core -p viewer-engine -p viewer-library -p viewer-deid --tests --no-run --message-format=json > build.json
+          cargo test --release --target ${{ matrix.target }} -p viewer-dicom-core -p viewer-engine -p viewer-library -p viewer-deid --tests --no-run --message-format=json > build.json
           if ($LASTEXITCODE -ne 0) { exit 1 }
           Get-Content build.json | ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.executable -and $_.profile.test } | ForEach-Object {
             $pkg = (Split-Path (Split-Path $_.manifest_path) -Leaf)
             Copy-Item $_.executable "out/$pkg-$($_.target.name).exe"; echo "$pkg-$($_.target.name).exe" }
       - uses: actions/upload-artifact@v4
         with:
-          name: corpus-exe
+          name: corpus-exe-${{ matrix.target }}
           path: out
           retention-days: 7
