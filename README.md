@@ -5,6 +5,8 @@ Not for diagnostic use.
 
 - `types`: shared geometry, frame, volume and window types (no I/O, no UI)
 - `dicom-core`: parsing, codecs, pixel values, SUV
+- `library`: SQLite database, import, albums
+- `engine`: series loading, cache, sync, reference lines
 - `net`: DICOM networking
 - `render`: wgpu rendering
 - `roi`: ROI model, measurements, storage

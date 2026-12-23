@@ -3,6 +3,7 @@
 //! Conventions: patient space is DICOM LPS in millimetres. Pixel coordinates are
 //! `(column, row)` and an integer coordinate is the *centre* of that pixel.
 
+use std::path::PathBuf;
 use std::sync::Arc;
 
 pub type Vec3 = [f64; 3];
@@ -56,6 +57,15 @@ impl PlaneGeometry {
             dot(d, self.normal()),
         )
     }
+}
+
+/// One frame of a file on disk. The library hands these out in display order and
+/// the engine loads them, so neither crate depends on the other.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FrameRef {
+    pub path: PathBuf,
+    /// Zero-based.
+    pub frame: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]

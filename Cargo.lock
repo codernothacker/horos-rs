@@ -3961,6 +3961,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-engine"
+version = "0.0.1"
+dependencies = [
+ "viewer-dicom-core",
+ "viewer-types",
+]
+
+[[package]]
+name = "viewer-library"
+version = "0.0.1"
+dependencies = [
+ "viewer-dicom-core",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-net"
 version = "0.0.1"
 dependencies = [
