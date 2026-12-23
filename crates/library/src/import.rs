@@ -8,7 +8,7 @@ use std::sync::mpsc::Receiver;
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use crate::model::{ImageId, StudyId};
+use crate::model::{ConflictId, ImageId, StudyId};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImportMode {
@@ -117,6 +117,13 @@ pub enum ImportEvent {
     },
     /// Files in a folder that are not DICOM are only counted, not reported.
     FileFailed(FileIssue),
+    /// A file differs from the one with its SOP Instance UID that is already
+    /// in the study. Both are kept, see [`crate::Library::conflicts`].
+    Conflict {
+        image: ImageId,
+        study: StudyId,
+        conflict: ConflictId,
+    },
     /// An import ends with exactly one of these. A watch sends one for each
     /// batch of files.
     Finished(ImportSummary),
@@ -134,10 +141,19 @@ pub enum StopReason {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ImportSummary {
     pub imported: u64,
-    /// Already in the library. The first copy is kept.
+    /// Already in the library with the same data: every attribute and every
+    /// pixel was compared, and only the encoding may differ. Also files that
+    /// are already kept as a conflict.
+    ///
+    /// A file with a known SOP Instance UID but different data, or that could
+    /// not be compared, is never counted here but in `conflicts`.
     pub duplicates: u64,
-    /// Already in the library, but the file was gone and is now replaced.
+    /// Already in the library, but the file was gone or damaged and is now
+    /// replaced, or a file indexed in place has changed on disk.
     pub restored: u64,
+    /// The SOP Instance UID is in the study already, with different data. The
+    /// first file stays in use and this one is kept next to it.
+    pub conflicts: u64,
     pub not_dicom: u64,
     pub failed: u64,
     /// Studies that gained images.
@@ -150,7 +166,12 @@ pub struct ImportSummary {
 impl ImportSummary {
     /// Files dealt with, whatever the outcome.
     pub fn done(&self) -> u64 {
-        self.imported + self.duplicates + self.restored + self.not_dicom + self.failed
+        self.imported
+            + self.duplicates
+            + self.restored
+            + self.conflicts
+            + self.not_dicom
+            + self.failed
     }
 }
 
@@ -161,9 +182,20 @@ pub enum Received {
         image: ImageId,
         study: StudyId,
     },
+    /// The library has the same data already, as this image or as a conflict
+    /// with it. The received file is deleted.
     Duplicate {
         image: ImageId,
         study: StudyId,
+    },
+    /// The SOP Instance UID is in the study already, with different data.
+    /// `image` stays in use and the received file is safely kept as
+    /// `conflict`, so the sender can be told that it was stored. When it comes
+    /// again it is a duplicate.
+    Conflict {
+        image: ImageId,
+        study: StudyId,
+        conflict: ConflictId,
     },
     /// Moved to the quarantine folder.
     Quarantined(FileProblem),

@@ -40,6 +40,10 @@ id!(
 );
 id!(AlbumId);
 id!(QuarantineId);
+id!(
+    /// A file kept next to an image with the same SOP Instance UID.
+    ConflictId
+);
 
 /// Seconds since 1970-01-01 UTC.
 pub type UnixTime = i64;
@@ -99,6 +103,8 @@ pub struct StudyRow {
     /// Frames of multi-frame files counted one by one.
     pub frame_count: u32,
     pub key_image_count: u32,
+    /// Files waiting for a decision, see [`crate::Library::conflicts`].
+    pub conflict_count: u32,
 }
 
 /// One display series, see [`crate::grouping`].
@@ -195,6 +201,92 @@ pub struct QuarantineEntry {
     pub date: UnixTime,
 }
 
+/// How a conflicting file differs from the one in use. When several apply, the
+/// first of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConflictKind {
+    /// Attributes that say whose image it is: name, ID, birth date and sex of
+    /// the patient, or UID, date, accession number and the like of the study.
+    Identity,
+    /// Other pixel values, or one of them is compressed with loss.
+    Pixels,
+    /// Only other attributes, private ones included.
+    Attributes,
+    /// The files could not be compared, for example because one is damaged.
+    Unknown,
+}
+
+/// Where a conflicting file came from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ConflictOrigin {
+    /// [`crate::Library::import`].
+    Import,
+    /// The network or the incoming folder.
+    Received,
+    /// It was the image in use until [`crate::Library::use_new`].
+    Replaced,
+}
+
+/// A file with the SOP Instance UID of an image in the library, but with
+/// different data. Kept until the user decides.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Conflict {
+    pub id: ConflictId,
+    pub study: StudyId,
+    /// The image in use.
+    pub image: ImageId,
+    pub path: std::path::PathBuf,
+    /// Name when it arrived. May identify a patient.
+    pub original_name: String,
+    pub origin: ConflictOrigin,
+    pub kind: ConflictKind,
+    /// When it arrived or was replaced.
+    pub date: UnixTime,
+    /// Bytes. Space in the library folder unless `indexed`.
+    pub size: u64,
+    /// The file is not in the library folder and is never deleted.
+    pub indexed: bool,
+}
+
+/// What [`crate::Library::differences`] has found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Differences {
+    pub attributes: Vec<AttributeDifference>,
+    /// Whether the pixel values are the same. `None` when they could not be
+    /// compared, or when one of the files is compressed with loss.
+    pub same_pixels: Option<bool>,
+}
+
+/// One attribute with its value in both files, as text for display. Long
+/// values are cut. `Debug` prints the tag only.
+#[derive(Clone, PartialEq, Eq)]
+pub struct AttributeDifference {
+    pub tag: (u16, u16),
+    /// As `PatientName`, or `RequestAttributesSequence[1] > StudyID` inside
+    /// sequences. Attributes that are not in the standard have their tag.
+    pub name: String,
+    /// In the image in use. `None` when it does not have the attribute.
+    pub kept: Option<String>,
+    /// In the conflicting file.
+    pub new: Option<String>,
+}
+
+/// What [`crate::Library::use_new`] has done. Lists of series and frames that
+/// were read before are out of date.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Replaced {
+    pub study: StudyId,
+    /// The image now in use. It has a new id and path; the old ones are gone.
+    pub image: ImageId,
+    /// The file that was in use before. `None` when it was missing.
+    pub conflict: Option<ConflictId>,
+    /// The image is now in another display series.
+    pub series_changed: bool,
+    pub frame_count_changed: bool,
+    /// Key frames that the new file does not have.
+    pub key_images_dropped: u32,
+}
+
 /// Small picture of a frame, RGBA with 4 bytes per pixel.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Thumbnail {
@@ -212,7 +304,14 @@ macro_rules! debug_id {
         }
     )*};
 }
-debug_id!(StudyRow SeriesRow QuarantineEntry);
+debug_id!(StudyRow SeriesRow QuarantineEntry Conflict);
+
+impl fmt::Debug for AttributeDifference {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let (group, element) = self.tag;
+        write!(f, "AttributeDifference({group:04X},{element:04X})")
+    }
+}
 
 impl fmt::Debug for StoredFile {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
