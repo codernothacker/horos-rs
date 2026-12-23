@@ -57,8 +57,8 @@ pub(crate) async fn run(shared: Arc<Shared>) {
             if !nodes.contains(&node) && !paused.contains_key(&node) {
                 nodes.push(node);
                 let shared = shared.clone();
-                // Not a task: the future of `DicomClient::store` cannot move
-                // between threads.
+                // On a thread for blocking work, as the outcome of every file
+                // is written to the database at once.
                 busy.spawn_blocking(move || (node, send(&shared, node)));
             }
         }

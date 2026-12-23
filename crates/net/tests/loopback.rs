@@ -132,6 +132,27 @@ async fn small_pdus_and_large_batches() {
     server.shutdown().await;
 }
 
+/// The operations can run as tasks of a multi-threaded runtime.
+#[test]
+fn operations_can_move_between_threads() {
+    fn is_send(_: impl Send) {}
+    let client = client("127.0.0.1:1".parse().unwrap());
+    let (dir, cancel) = (std::path::Path::new("unused"), token());
+    let target = RetrieveTarget::Study {
+        study_uid: "1.2".into(),
+    };
+    let options = GetOptions::default();
+    let storage = StorageConfig::new(dir);
+    is_send(client.echo(&cancel));
+    is_send(client.store(&[], Some(Arc::new(FakeDecoder)), |_| {}, &cancel));
+    is_send(client.find(&Query::studies(), &cancel));
+    is_send(client.move_to(&target, "DEST", |_| {}, &cancel));
+    let recorder = Recorder::new();
+    is_send(client.get(&target, &options, storage, recorder, |_| {}, &cancel));
+    // As a task that owns everything.
+    is_send(async move { client.store(&[], None, |_| {}, &token()).await });
+}
+
 struct FakeDecoder;
 
 impl Transcoder for FakeDecoder {
