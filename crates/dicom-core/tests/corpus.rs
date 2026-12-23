@@ -8,7 +8,7 @@ use std::path::PathBuf;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
-use viewer_dicom_core::{DicomFile, build_volume};
+use viewer_dicom_core::{DicomError, DicomFile, build_volume};
 use viewer_types::Pixels;
 
 /// Files that must fail with exactly this message, after all other checks.
@@ -66,36 +66,62 @@ fn compare_stats(found: &Stats, expected: &Value, tolerance: f64) -> Result<(), 
     Ok(())
 }
 
-/// Undo the rescale and compare the hash of the stored values.
-fn check_stored(gray: &[f32], e: &Value) -> Result<&'static str, String> {
-    let bits = e["bits_stored"].as_u64().unwrap_or(0);
-    if e["rescaled"]["modality_lut"] == true || bits > 24 || !e["pixels"]["dtype"].is_string() {
-        return Ok("exact (rescaled only)");
+/// Compare `decode_stored` with the stored values of the manifest.
+fn check_stored(file: &DicomFile, e: &Value) -> Result<&'static str, String> {
+    let expected = &e["pixels"];
+    let dtype = expected["dtype"].as_str().unwrap_or_default();
+    if dtype.contains('f') {
+        return match file.decode_stored(0) {
+            Err(DicomError::Unsupported(_)) => Ok("floating point"),
+            _ => Err("floating point data did not give an error".into()),
+        };
     }
-    let rescales = e["rescaled"]["slope_intercept"]
-        .as_array()
-        .ok_or("no slope")?;
-    let bytes_each = match e["pixels"]["dtype"].as_str() {
-        Some("|u1" | "|i1") => 1,
-        Some("<u2" | "<i2") => 2,
-        Some("<u4" | "<i4") => 4,
-        other => return Err(format!("unknown type {other:?}")),
-    };
-    let frames = e["frames"].as_u64().unwrap_or(1) as usize;
-    let mut bytes = Vec::with_capacity(gray.len() * bytes_each);
-    for (i, frame) in gray.chunks(gray.len() / frames).enumerate() {
-        let r = rescales.get(i).unwrap_or(&rescales[0]);
-        let (slope, intercept) = (r[0].as_f64(), r[1].as_f64());
-        let (slope, intercept) = slope.zip(intercept).ok_or("no slope")?;
-        for v in frame {
-            let stored = ((f64::from(*v) - intercept) / slope).round() as i64;
-            bytes.extend_from_slice(&stored.to_le_bytes()[..bytes_each]);
+    let exact = expected["hash_comparable"] == true;
+    let mut hash = Sha256::new();
+    let mut values = Vec::new();
+    for i in 0..file.frame_count() {
+        let stored = file
+            .decode_stored(i)
+            .map_err(|e| format!("stored frame {i}: {e}"))?;
+        let image = stored.image;
+        let size = (image.bits_allocated / 8) as usize;
+        let pixels = image.pixels() as usize * image.samples_per_pixel as usize;
+        let found = format!("{}{size}", if image.signed { 'i' } else { 'u' });
+        if stored.data.len() != pixels * size
+            || !dtype.ends_with(&found)
+            || image.planar
+            || image.high_bit + 1 != image.bits_stored
+            || e["bits_stored"] != image.bits_stored
+            || image.photometric.defined_term().is_none()
+        {
+            return Err(format!("stored frame is described as {image:?}"));
+        }
+        hash.update(&stored.data);
+        if !exact {
+            values.extend(stored.data.chunks_exact(size).map(|b| {
+                let mut wide = [0; 4];
+                wide[..size].copy_from_slice(b);
+                let shift = 32 - 8 * size as u32;
+                let v = u32::from_le_bytes(wide) << shift;
+                if image.signed {
+                    f64::from(v as i32 >> shift)
+                } else {
+                    f64::from(v >> shift)
+                }
+            }));
         }
     }
-    if e["pixels"]["sha256"] == sha(&bytes) {
+    if !exact {
+        let tolerance = expected["tolerance_max_abs_diff"].as_f64().unwrap_or(2.0);
+        compare_stats(&stats(values.into_iter()), expected, tolerance)
+            .map_err(|e| format!("stored {e}"))?;
+        return Ok("tolerance");
+    }
+    let found: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
+    if expected["sha256"] == found {
         Ok("exact")
     } else {
-        Err("rescaled hash agrees, stored hash differs".into())
+        Err("stored hash differs".into())
     }
 }
 
@@ -133,7 +159,7 @@ fn check_pixels(file: &DicomFile, e: &Value) -> Result<&'static str, String> {
         if exact {
             let bytes: Vec<u8> = gray.iter().flat_map(|v| v.to_le_bytes()).collect();
             if expected["float32_sha256"] == sha(&bytes) {
-                return check_stored(&gray, e);
+                return Ok("exact");
             }
             compare_stats(&found, expected, 1e-3)?;
             return Err("pixel hash differs, statistics agree".into());
@@ -300,6 +326,8 @@ fn check_files(shard: usize) {
                 let how = if e["pixels"].is_null() {
                     "header only"
                 } else {
+                    let stored = check_stored(&file, e)?;
+                    *table.entry(("decode_stored".into(), stored)).or_default() += 1;
                     check_pixels(&file, e)?
                 };
                 check_overlays(&file, e)?;

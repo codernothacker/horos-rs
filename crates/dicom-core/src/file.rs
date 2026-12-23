@@ -14,7 +14,7 @@ use crate::image::{FrameInfo, ImageInfo, Photometric, VoiLutFunction};
 use crate::layout::{Encoding, Fragment, PixelLayout, ReadSeek, SampleKind, Walker};
 use crate::lut::{ModalityLut, Palette};
 use crate::overlay::{self, Overlay};
-use crate::pixel;
+use crate::pixel::{self, StoredFrame};
 use crate::suv::{self, LocalTime, SuvError, SuvFactor};
 use crate::text::{self, CharacterSets};
 
@@ -215,6 +215,20 @@ impl DicomFile {
             default_window,
             voi_function,
         })
+    }
+
+    /// Read and decompress one frame without interpreting the values: no
+    /// rescale, modality LUT, palette, colour conversion or VOI. Floating
+    /// point pixel data is never compressed and gives an error.
+    pub fn decode_stored(&self, frame: u32) -> Result<StoredFrame> {
+        let image = self.checked_image(frame)?;
+        if sample_kind(self.pixels.as_ref()) != Some(SampleKind::Integer) {
+            return Err(DicomError::Unsupported(
+                "floating point pixel data as stored integers".into(),
+            ));
+        }
+        let decoded = self.decode_samples(frame, &image)?;
+        pixel::to_stored(&decoded, &image, overlay::has_embedded(&self.data_set))
     }
 
     /// Overlay planes for one frame. They are never burnt into the pixels.

@@ -23,6 +23,20 @@ impl Photometric {
     pub fn is_color(self) -> bool {
         !matches!(self, Self::Monochrome1 | Self::Monochrome2)
     }
+
+    /// The defined term for (0028,0004), or `None` for [`Self::YbrJpeg2000`],
+    /// which covers two terms.
+    pub fn defined_term(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Monochrome1 => "MONOCHROME1",
+            Self::Monochrome2 => "MONOCHROME2",
+            Self::Palette => "PALETTE COLOR",
+            Self::Rgb => "RGB",
+            Self::YbrFull => "YBR_FULL",
+            Self::YbrFull422 => "YBR_FULL_422",
+            Self::YbrJpeg2000 => return None,
+        })
+    }
 }
 
 /// How the pixels of every frame are stored.

@@ -790,6 +790,7 @@ fn exercise(bytes: Vec<u8>) {
             let _ = file.frame_info(frame);
             let _ = file.overlays(frame);
             let _ = file.decode_frame(frame);
+            let _ = file.decode_stored(frame);
         }
         let _ = file.suv_factor();
         let _ = file.acquisition_time();
@@ -918,5 +919,146 @@ fn jpeg_2000_cut_short_is_an_error() {
     for keep in [stream.len() / 2, stream.len() - 20, 60, 4] {
         let ds = gray16(64, 64, 16, false).fragments(vec![], vec![stream[..keep].to_vec()]);
         assert!(open(&ds, JPEG_2000).decode_frame(0).is_err(), "{keep}");
+    }
+}
+
+// ------------------------------------------------------ stored samples
+
+/// Write what `decode_stored` returns into an uncompressed file.
+fn transcode(set: &DataSet, ts: &str) -> (StoredFrame, DicomFile) {
+    let stored = open(set, ts).decode_stored(0).unwrap();
+    let i = stored.image;
+    let term = i.photometric.defined_term().unwrap();
+    let vr = if i.bits_allocated == 8 { "OB" } else { "OW" };
+    let out = set
+        .clone()
+        .text(0x0028_0004, "CS", term)
+        .us(0x0028_0006, u16::from(i.planar))
+        .us(0x0028_0100, i.bits_allocated as u16)
+        .us(0x0028_0101, i.bits_stored as u16)
+        .us(0x0028_0102, i.high_bit as u16)
+        .us(0x0028_0103, u16::from(i.signed))
+        .put(PIXELS, vr, Value::Bytes(stored.data.clone()));
+    let file = open(&out, EXPLICIT);
+    (stored, file)
+}
+
+#[test]
+fn stored_samples_are_neither_rescaled_nor_dirty() {
+    // 12 bits at bits 2..=13 with rubbish around them; -1, -2048 and 2047.
+    let set = gray16(1, 3, 12, true)
+        .us(0x0028_0102, 13)
+        .text(0x0028_1052, "DS", "-10")
+        .text(0x0028_1053, "DS", "2")
+        .put(PIXELS, "OW", words(&[0xFFFF, 0xE001, 0x1FFC]));
+    for ts in [EXPLICIT, IMPLICIT, BIG_ENDIAN, DEFLATED] {
+        let (stored, again) = transcode(&set, ts);
+        assert_eq!(stored.data, [0xFF, 0xFF, 0x00, 0xF8, 0xFF, 0x07], "{ts}");
+        assert_eq!((stored.image.bits_stored, stored.image.high_bit), (12, 11));
+        assert!(stored.image.signed && !stored.drops_overlay);
+        assert_eq!(
+            gray(&again.decode_frame(0).unwrap()),
+            [-12.0, -4106.0, 4084.0]
+        );
+    }
+}
+
+#[test]
+fn stored_samples_of_other_cells() {
+    let bits = gray16(1, 5, 1, false).us(0x0028_0100, 1).put(
+        PIXELS,
+        "OB",
+        Value::Bytes(vec![0b0001_0011]),
+    );
+    let (stored, _) = transcode(&bits, EXPLICIT);
+    assert_eq!(stored.data, [1, 1, 0, 0, 1]);
+    assert_eq!(
+        (stored.image.bits_allocated, stored.image.bits_stored),
+        (8, 1)
+    );
+
+    let wide = gray16(1, 1, 32, true).us(0x0028_0100, 32).put(
+        PIXELS,
+        "OW",
+        Value::Bytes(vec![1, 2, 3, 0x84]),
+    );
+    assert_eq!(transcode(&wide, EXPLICIT).0.data, [1, 2, 3, 0x84]);
+
+    let float = gray16(1, 1, 32, true).us(0x0028_0100, 32).put(
+        0x7FE0_0008,
+        "OF",
+        Value::Bytes(1f32.to_le_bytes().to_vec()),
+    );
+    assert!(matches!(
+        open(&float, EXPLICIT).decode_stored(0),
+        Err(DicomError::Unsupported(_))
+    ));
+
+    // An overlay in bit 15 of the cells is announced.
+    let overlay = gray16(1, 1, 12, false)
+        .us(0x6000_0010, 1)
+        .us(0x6000_0011, 1)
+        .us(0x6000_0100, 16)
+        .us(0x6000_0102, 15)
+        .put(PIXELS, "OW", words(&[0x8001]));
+    let (stored, _) = transcode(&overlay, EXPLICIT);
+    assert_eq!(stored.data, [1, 0]);
+    assert!(stored.drops_overlay);
+}
+
+#[test]
+fn stored_colour_is_by_pixel_and_not_converted() {
+    let planar = color8(1, 2, "RGB", 1).put(PIXELS, "OB", Value::Bytes(vec![1, 4, 2, 5, 3, 6]));
+    let (stored, _) = transcode(&planar, EXPLICIT);
+    assert_eq!(stored.data, [1, 2, 3, 4, 5, 6]);
+    assert!(!stored.image.planar);
+
+    let sub = color8(1, 2, "YBR_FULL_422", 0).put(PIXELS, "OB", Value::Bytes(vec![76, 0, 85, 255]));
+    let (stored, again) = transcode(&sub, EXPLICIT);
+    assert_eq!(stored.data, [76, 85, 255, 0, 85, 255]);
+    assert_eq!(stored.image.photometric, Photometric::YbrFull);
+    let expected = decode(&sub, EXPLICIT);
+    assert_eq!(rgba(&again.decode_frame(0).unwrap()), rgba(&expected));
+
+    // The palette index is kept, not the colour.
+    let palette = gray16(1, 2, 8, false)
+        .us(0x0028_0100, 8)
+        .text(0x0028_0004, "CS", "PALETTE COLOR")
+        .put(PIXELS, "OB", Value::Bytes(vec![7, 200]));
+    let (stored, _) = transcode(&palette, EXPLICIT);
+    assert_eq!(stored.data, [7, 200]);
+    assert_eq!(stored.image.photometric, Photometric::Palette);
+}
+
+#[test]
+fn compressed_files_transcode_to_the_same_image() {
+    let samples = ramp(16, 8, 255);
+    let rgb: Vec<u16> = samples.iter().flat_map(|v| [*v, 255 - *v, 7]).collect();
+    let jpeg_colour = color8(8, 16, "YBR_FULL_422", 0)
+        .fragments(vec![], vec![jpeg(&rgb, 16, 3, 8, JpegKind::Lossy(90))]);
+    let bytes: Vec<u8> = samples.iter().map(|v| *v as u8).collect();
+    let rle_colour = color8(8, 16, "RGB", 0).fragments(
+        vec![],
+        vec![rle_frame(&[bytes.clone(), vec![9; 128], bytes])],
+    );
+    let lossless = gray16(8, 16, 12, true)
+        .text(0x0028_1052, "DS", "-1024")
+        .text(0x0028_1053, "DS", "1")
+        .fragments(
+            vec![],
+            vec![jpeg(&ramp(16, 8, 4095), 16, 1, 12, JpegKind::Lossless(1))],
+        );
+    for (set, ts) in [
+        (jpeg_colour, JPEG_BASELINE),
+        (rle_colour, RLE),
+        (lossless, JPEG_LOSSLESS),
+    ] {
+        let expected = decode(&set, ts);
+        let (_, again) = transcode(&set, ts);
+        assert_eq!(
+            again.decode_frame(0).unwrap().pixels,
+            expected.pixels,
+            "{ts}"
+        );
     }
 }
