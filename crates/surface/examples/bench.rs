@@ -3,7 +3,6 @@
 //! usage: bench [slices, 400 by default]
 
 #[path = "../tests/common/mod.rs"]
-#[allow(dead_code)]
 mod common;
 
 use std::alloc::{GlobalAlloc, Layout, System};

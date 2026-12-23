@@ -291,8 +291,7 @@ impl Work<'_> {
             }
         }
         s.targets.clear();
-        s.points.iter().all(|&p| {
-            let q = self.position(p);
+        s.points.iter().all(|&(_, q)| {
             let best = s
                 .new_faces
                 .iter()
@@ -311,40 +310,39 @@ impl Work<'_> {
     /// Whether the new triangles of the last [`Work::attach`] are close to the
     /// original surface, looked up around the original vertex nearest to each
     /// tested point.
-    fn close_to_original(&self, limit: f64, s: &Scratch) -> bool {
-        s.new_faces.iter().all(|(_, [a, b, c])| {
-            let mean = |p: &[&V3]| -> V3 {
-                std::array::from_fn(|i| p.iter().map(|p| p[i]).sum::<f64>() / p.len() as f64)
+    fn close_to_original(&self, b: u32, limit: f64, s: &Scratch) -> bool {
+        let close = |q: V3| {
+            let ring = s.ring_a.iter().map(|&v| (v, self.position(v)));
+            let nearest = s
+                .points
+                .iter()
+                .copied()
+                .chain(ring)
+                .map(|(v, p)| {
+                    let d = sub(p, q);
+                    (dot(d, d), v)
+                })
+                .min_by(|x, y| x.0.total_cmp(&y.0));
+            let Some((_, v)) = nearest else {
+                return false;
             };
-            let tests = [
-                mean(&[a, b, c]),
-                mean(&[a, b]),
-                mean(&[b, c]),
-                mean(&[c, a]),
-            ];
-            tests.iter().all(|&q| {
-                let nearest = s
-                    .points
-                    .iter()
-                    .chain(&s.ring_a)
-                    .map(|&v| {
-                        let d = sub(self.position(v), q);
-                        (dot(d, d), v)
-                    })
-                    .min_by(|x, y| x.0.total_cmp(&y.0));
-                let Some((_, v)) = nearest else {
-                    return false;
-                };
-                let mut c = self.original_first[v as usize];
-                while c != NONE {
-                    let t = self.original[c as usize / 3].map(|v| self.position(v));
-                    if distance_squared(q, &t) <= limit {
-                        return true;
-                    }
-                    c = self.original_next[c as usize];
+            let mut c = self.original_first[v as usize];
+            while c != NONE {
+                let t = self.original[c as usize / 3].map(|v| self.position(v));
+                if distance_squared(q, &t) <= limit {
+                    return true;
                 }
-                false
-            })
+                c = self.original_next[c as usize];
+            }
+            false
+        };
+        let b = self.position(b);
+        s.new_faces.iter().all(|(_, t)| {
+            // Only edges at `b` are new. One per triangle covers each of them.
+            let k = t.iter().position(|p| *p == b).unwrap_or(0);
+            let next = t[(k + 1) % 3];
+            close([0, 1, 2].map(|i| (t[0][i] + t[1][i] + t[2][i]) / 3.0))
+                && close([0, 1, 2].map(|i| (b[i] + next[i]) / 2.0))
         })
     }
 
@@ -358,7 +356,7 @@ impl Work<'_> {
                 *t = t.map(|v| if v == a { b } else { v });
             }
         }
-        for (&p, &f) in s.points.iter().zip(&s.targets) {
+        for (&(p, _), &f) in s.points.iter().zip(&s.targets) {
             self.next_point[p as usize] = self.first_point[f as usize];
             self.first_point[f as usize] = p;
         }
@@ -383,7 +381,8 @@ struct Scratch {
     faces_b: Vec<u32>,
     ring_b: Vec<u32>,
     candidates: Vec<(f64, u32)>,
-    points: Vec<u32>,
+    /// Vertices to attach, with their positions.
+    points: Vec<(u32, V3)>,
     targets: Vec<u32>,
     new_faces: Vec<(u32, [V3; 3])>,
 }
@@ -512,11 +511,11 @@ impl Mesh {
                 continue;
             }
             s.points.clear();
-            s.points.push(a);
+            s.points.push((a, w.position(a)));
             for &f in &s.faces_a {
                 let mut p = w.first_point[f as usize];
                 while p != NONE {
-                    s.points.push(p);
+                    s.points.push((p, w.position(p)));
                     p = w.next_point[p as usize];
                 }
             }
@@ -532,17 +531,18 @@ impl Mesh {
                 if c < cost {
                     continue;
                 }
-                if c > cost && w.heap.peek().is_some_and(|e| e.cost < c) {
-                    w.push(c, a);
-                    break;
-                }
                 w.around(b, &mut s.faces_b);
                 w.ring(b, &s.faces_b, &mut s.ring_b);
                 if !w.allowed(a, b, &s) || !w.attach(a, b, limit, &mut s) {
                     continue;
                 }
-                if how.max_error_mm.is_some() && !w.close_to_original(limit, &s) {
+                if how.max_error_mm.is_some() && !w.close_to_original(b, limit, &s) {
                     continue;
+                }
+                if c > cost && w.heap.peek().is_some_and(|e| e.cost < c) {
+                    // The cheaper ones failed, so others come first now.
+                    w.push(c, a);
+                    break;
                 }
                 w.collapse(a, b, &s);
                 alive -= 2;

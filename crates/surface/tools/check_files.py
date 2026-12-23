@@ -26,7 +26,8 @@ for e in json.load(open(os.path.join(folder, "expected.json"))):
     }
     second = ""
     if path.endswith(".stl"):
-        s = stl.mesh.Mesh.from_file(path)
+        # Otherwise it replaces the normals of the file.
+        s = stl.mesh.Mesh.from_file(path, calculate_normals=False)
         volume = float(s.get_mass_properties()[0])
         checks["numpy-stl"] = len(s.vectors) == e["triangles"] and abs(volume / e["volume"] - 1) < 1e-3
         stored = s.data["normals"].astype(float)
