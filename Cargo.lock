@@ -4195,6 +4195,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-mpr"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-engine",
+ "viewer-render",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-net"
 version = "0.0.1"
 dependencies = [
