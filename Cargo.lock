@@ -3941,6 +3941,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-deid"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "encoding_rs",
+ "flate2",
+ "getrandom 0.4.4",
+ "tempfile",
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-dicom-core"
 version = "0.0.1"
 dependencies = [
