@@ -10,3 +10,22 @@ workspace = true
 
 [dependencies]
 viewer-types = { path = "../types" }
+thiserror = "2"
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10"
+dicom-object = "0.10.1"
+dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }
+encoding_rs = "0.8"
+flate2 = "1"
+# 8-bit DCT and all lossless JPEG: pure Rust.
+jpeg-decoder = { version = "0.3.2", default-features = false }
+# 12-bit DCT JPEG only. Vendored libjpeg-turbo built with CMake; NASM is optional.
+turbojpeg-sys = { version = "1.2", default-features = false, features = ["cmake"] }
+# JPEG-LS. Vendored C++ library built with CMake.
+charls = { version = "0.4.2", features = ["static"] }
+# JPEG 2000 and HTJ2K. Rust port of OpenJPEG that forbids unsafe code.
+openjp2 = { version = "0.7.2", default-features = false, features = ["rayon"] }
+
+[dev-dependencies]
+serde_json = "1"
+sha2 = "0.10"

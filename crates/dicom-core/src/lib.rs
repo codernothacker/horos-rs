@@ -1,1 +1,34 @@
-//! See the workspace README for this crate's role.
+//! DICOM parsing, codecs, pixel values and SUV.
+//!
+//! [`DicomFile::open`] reads the header and leaves the pixel data on disk.
+//! [`DicomFile::decode_frame`] then gives one [`viewer_types::Frame`] at a
+//! time, and [`build_volume`] sorts frames into a [`viewer_types::Volume`].
+//!
+//! Damaged input gives an error, never a panic. Sizes in a file are checked
+//! against the file length, or against fixed limits for compressed data,
+//! before memory is allocated for them.
+
+mod attrs;
+mod codec;
+mod error;
+mod file;
+mod image;
+mod jpeg12;
+mod layout;
+mod lut;
+mod overlay;
+mod pixel;
+mod suv;
+mod text;
+mod volume;
+
+pub use dicom_object;
+pub use error::{DicomError, Result};
+pub use file::{DicomFile, Metadata};
+pub use image::{
+    FrameInfo, GeometryError, ImageInfo, Photometric, PixelSpacing, Rescale, SpacingSource,
+    VoiLutFunction,
+};
+pub use overlay::Overlay;
+pub use suv::{LocalTime, SuvBasis, SuvError, SuvFactor};
+pub use volume::{SliceStack, VolumeError, build_volume, stack_slices};
