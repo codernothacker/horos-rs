@@ -1,0 +1,20 @@
+viewer-dicom-core
+Licensed under LGPL-3.0-only.
+
+This crate contains code adapted from:
+
+  Ruthos64, https://github.com/Ruthos/Ruthos64
+  Commit 2f9aaa5f5406aaca946a7130a56982a9808f4305
+  Copyright The Ruthos contributors. LGPL-3.0-only.
+  Used in src/jpeg12.rs. The changes are listed at the top of that file.
+
+The behaviour of Horos (https://github.com/horosproject/horos) was studied as a
+reference. No code was copied from it.
+
+These libraries are compiled into the crate. Their licence texts are in their
+source packages and must be shipped with a binary release:
+
+  libjpeg-turbo 3.1.0 (through turbojpeg-sys): IJG and BSD-3-Clause.
+    This software is based in part on the work of the Independent JPEG Group.
+  CharLS 2.4.5 (through charls-sys): BSD-3-Clause.
+  openjp2, a Rust port of OpenJPEG: BSD-2-Clause.

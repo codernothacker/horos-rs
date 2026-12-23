@@ -10,3 +10,12 @@ publish = false
 
 [workspace.lints.rust]
 unsafe_op_in_unsafe_fn = "deny"
+
+[profile.dev]
+opt-level = 1
+
+# Optimised dependencies keep the tests fast. On Windows this is also needed for
+# correctness: at opt-level 0 the C libraries are built with the debug C runtime,
+# which must not be mixed with the release one that Rust links.
+[profile.dev.package."*"]
+opt-level = 3
