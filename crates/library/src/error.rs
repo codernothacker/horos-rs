@@ -1,0 +1,66 @@
+use std::io;
+
+use crate::model::StudyId;
+
+pub type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// Why a library call failed. The text never holds patient data or paths, so
+/// it can be logged.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum Error {
+    #[error("the disk is full")]
+    DiskFull,
+    #[error("could not {action}: {}", .source.kind())]
+    Io {
+        action: &'static str,
+        source: io::Error,
+    },
+    #[error("database error: {0}")]
+    Database(rusqlite::Error),
+    /// Another process has this library open.
+    #[error("the library is open in another program")]
+    InUse,
+    #[error("the library was made by a newer version (schema {found}, this program knows {known})")]
+    NewerVersion { found: i64, known: i64 },
+    #[error("the {0} is not in the library")]
+    NotFound(&'static str),
+    /// Nothing was deleted.
+    #[error("{} locked studies cannot be deleted", .0.len())]
+    Locked(Vec<StudyId>),
+    /// Manual and smart albums take different calls.
+    #[error("this does not work with this kind of album")]
+    WrongAlbumKind,
+    #[error("the smart album filter could not be stored or read")]
+    Filter,
+    #[error("the image could not be decoded")]
+    Decode,
+}
+
+impl Error {
+    pub(crate) fn io(action: &'static str) -> impl FnOnce(io::Error) -> Self {
+        move |source| {
+            if is_disk_full(&source) {
+                Self::DiskFull
+            } else {
+                Self::Io { action, source }
+            }
+        }
+    }
+}
+
+impl From<rusqlite::Error> for Error {
+    fn from(e: rusqlite::Error) -> Self {
+        match e.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DiskFull) => Self::DiskFull,
+            _ => Self::Database(e),
+        }
+    }
+}
+
+pub(crate) fn is_disk_full(e: &io::Error) -> bool {
+    matches!(
+        e.kind(),
+        io::ErrorKind::StorageFull | io::ErrorKind::QuotaExceeded
+    )
+}

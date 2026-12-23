@@ -1,0 +1,19 @@
+viewer-library
+Licensed under LGPL-3.0-only.
+
+This crate contains code adapted from:
+
+  Ruthos64, https://github.com/Ruthos/Ruthos64
+  Commit 2f9aaa5f5406aaca946a7130a56982a9808f4305
+  Copyright The Ruthos contributors. LGPL-3.0-only.
+  Used in src/pipeline.rs (import.rs, incoming.rs, watch.rs), src/store.rs and
+  src/search.rs (db.rs), and src/thumbs.rs (thumbs.rs). The changes are listed
+  at the top of each file.
+
+The behaviour of Horos (https://github.com/horosproject/horos) was studied as a
+reference: the series grouping of DicomFileDCMTKCategory.mm, the patient
+identity of DicomFile.mm and the cleaning rules of DicomDatabase+Clean.mm. No
+code was copied from it.
+
+SQLite is compiled into the crate through libsqlite3-sys. It is in the public
+domain.

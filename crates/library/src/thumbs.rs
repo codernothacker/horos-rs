@@ -1,0 +1,198 @@
+//! Thumbnails.
+//!
+//! Adapted from Ruthos64 (https://github.com/Ruthos/Ruthos64), commit
+//! 2f9aaa5f5406aaca946a7130a56982a9808f4305, crates/ruthos-core/src/thumbs.rs,
+//! Copyright The Ruthos contributors, LGPL-3.0-only. Changed: named by image
+//! and frame, so a cached picture never goes stale; pixel aspect ratio;
+//! caller's thread instead of a worker pool; no colour flow marks.
+
+use viewer_dicom_core::DicomFile;
+use viewer_types::{Frame, Pixels, Window};
+
+use crate::error::{Error, Result};
+use crate::inner::Inner;
+use crate::model::{ImageId, Thumbnail};
+use crate::store;
+
+pub(crate) fn thumbnail(library: &Inner, id: ImageId, frame: u32, size: u32) -> Result<Thumbnail> {
+    let cached = library.thumbnail_path(id, frame);
+    if let Some(picture) = std::fs::read(&cached).ok().and_then(|b| read_png(&b, size)) {
+        return Ok(picture);
+    }
+    let source = {
+        let db = library.read();
+        let managed = |id| library.file_path(id);
+        let images = store::images_where(&db, "id", id.0, &managed)?;
+        let images: Vec<_> = images.iter().collect();
+        let mut frames = store::entries(&images, &Default::default()).into_iter();
+        let found = frames.find(|f| f.source.frame == frame);
+        found.ok_or(Error::NotFound("frame"))?.source
+    };
+    let picture = DicomFile::open(&source.path)
+        .and_then(|f| f.decode_frame(frame))
+        .ok()
+        .and_then(|f| shrink(&f, size))
+        .ok_or(Error::Decode)?;
+    if let Some(png) = write_png(&picture) {
+        // Only a cache: made again next time if this fails.
+        let _ = library.write_cache(&cached, &png);
+        // The image may have been deleted meanwhile.
+        let known: rusqlite::Result<bool> = library.read().query_row(
+            "SELECT EXISTS (SELECT 1 FROM image WHERE id = ?1)",
+            [id],
+            |r| r.get(0),
+        );
+        if let Ok(false) = known {
+            let _ = library.remove_file(&cached);
+        }
+    }
+    Ok(picture)
+}
+
+/// Average the pixels under each pixel of the small picture, after the window.
+fn shrink(frame: &Frame, size: u32) -> Option<Thumbnail> {
+    let (w, h) = (frame.width as usize, frame.height as usize);
+    if w == 0 || h == 0 {
+        return None;
+    }
+    let aspect = frame
+        .geometry
+        .map_or(1.0, |g| g.row_spacing / g.col_spacing);
+    let aspect = if (0.05..=20.0).contains(&aspect) {
+        aspect
+    } else {
+        1.0
+    };
+    let (width, height) = (w as f64, h as f64 * aspect);
+    let scale = f64::from(size) / width.max(height);
+    // Small images are not enlarged, but keep their aspect ratio.
+    let scale = scale.min(1.0);
+    let fit = |v: f64| ((v * scale).round() as u32).clamp(1, size);
+    let (out_w, out_h) = (fit(width), fit(height));
+
+    let window = match &frame.pixels {
+        Pixels::Gray(values) => frame.default_window.unwrap_or_else(|| full_range(values)),
+        Pixels::Rgba8(_) => Window {
+            center: 0.0,
+            width: 1.0,
+        },
+    };
+    let pixel = |i: usize| -> Option<[f64; 4]> {
+        match &frame.pixels {
+            Pixels::Gray(values) => {
+                let v = window.apply(frame.voi_function, f64::from(*values.get(i)?));
+                let v = if frame.inverted { 1.0 - v } else { v };
+                Some([v * 255.0, v * 255.0, v * 255.0, 255.0])
+            }
+            Pixels::Rgba8(bytes) => {
+                let p = bytes.get(i * 4..i * 4 + 4)?;
+                Some(std::array::from_fn(|c| f64::from(p[c])))
+            }
+        }
+    };
+    let span = |i: u32, out: u32, full: usize| {
+        let at = |i: u32| (u64::from(i) * full as u64 / u64::from(out)) as usize;
+        at(i)..at(i + 1).max(at(i) + 1).min(full)
+    };
+    let mut rgba = Vec::with_capacity((out_w * out_h * 4) as usize);
+    for y in 0..out_h {
+        for x in 0..out_w {
+            let mut sum = [0.0; 4];
+            let mut count = 0.0;
+            for row in span(y, out_h, h) {
+                for column in span(x, out_w, w) {
+                    let p = pixel(row * w + column)?;
+                    // Padding can be NaN; it is shown black.
+                    (0..4).for_each(|c| sum[c] += if p[c].is_nan() { 0.0 } else { p[c] });
+                    count += 1.0;
+                }
+            }
+            rgba.extend(sum.map(|s| (s / count).round() as u8));
+        }
+    }
+    Some(Thumbnail {
+        width: out_w,
+        height: out_h,
+        rgba,
+    })
+}
+
+fn full_range(values: &[f32]) -> Window {
+    let finite = values.iter().copied().filter(|v| v.is_finite());
+    let (low, high) = finite.fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(v), h.max(v)));
+    let (low, high) = (f64::from(low), f64::from(high));
+    if low > high {
+        return Window {
+            center: 0.0,
+            width: 1.0,
+        };
+    }
+    Window {
+        center: (low + high) / 2.0,
+        width: (high - low).max(1.0),
+    }
+}
+
+fn write_png(t: &Thumbnail) -> Option<Vec<u8>> {
+    let mut out = Vec::new();
+    let mut encoder = png::Encoder::new(&mut out, t.width, t.height);
+    encoder.set_color(png::ColorType::Rgba);
+    encoder.set_depth(png::BitDepth::Eight);
+    let mut writer = encoder.write_header().ok()?;
+    writer.write_image_data(&t.rgba).ok()?;
+    writer.finish().ok()?;
+    Some(out)
+}
+
+fn read_png(bytes: &[u8], size: u32) -> Option<Thumbnail> {
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .ok()?;
+    let info = reader.info();
+    let (width, height) = (info.width, info.height);
+    let plain = info.color_type == png::ColorType::Rgba && info.bit_depth == png::BitDepth::Eight;
+    if !plain || width > size || height > size {
+        return None;
+    }
+    let mut rgba = vec![0; (width * height * 4) as usize];
+    reader.next_frame(&mut rgba).ok()?;
+    Some(Thumbnail {
+        width,
+        height,
+        rgba,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn picture_is_windowed_shrunk_and_cached_without_loss() {
+        // Left half dark, right half bright.
+        let values: Vec<f32> = (0..400 * 200)
+            .map(|i| if i % 400 < 200 { 0.0 } else { 100.0 })
+            .collect();
+        let mut frame = Frame {
+            width: 400,
+            height: 200,
+            pixels: Pixels::Gray(values.into()),
+            inverted: false,
+            geometry: None,
+            default_window: None,
+            voi_function: Default::default(),
+        };
+        let small = shrink(&frame, 100).unwrap();
+        assert_eq!((small.width, small.height), (100, 50));
+        assert_eq!(small.rgba[..4], [0, 0, 0, 255]);
+        assert_eq!(small.rgba[396..400], [255; 4]);
+        assert_eq!(read_png(&write_png(&small).unwrap(), 100), Some(small));
+        frame.inverted = true;
+        assert_eq!(shrink(&frame, 100).unwrap().rgba[..4], [255; 4]);
+        frame.pixels = Pixels::Rgba8(vec![7; 4 * 400 * 200].into());
+        assert_eq!(shrink(&frame, 100).unwrap().rgba[..4], [7; 4]);
+        // Shorter than declared.
+        frame.pixels = Pixels::Gray(vec![0.0; 5].into());
+        assert_eq!(shrink(&frame, 100), None);
+    }
+}
