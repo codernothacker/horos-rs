@@ -1,0 +1,52 @@
+name: Window check
+on:
+  push:
+    branches: [window-check]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p viewer-app
+      - name: Both window modes
+        shell: pwsh
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          New-Item -ItemType Directory out | Out-Null
+          $exe = "target/release/viewer-app.exe"
+          $failed = $false
+          foreach ($mode in "deferred", "immediate") {
+            $extra = @(); if ($mode -eq "immediate") { $extra = @("--immediate") }
+            foreach ($kind in "bench", "capture") {
+              $a = @("--backend", "dx12", "--software", "--volume", "64")
+              if ($kind -eq "bench") { $a += @("--bench", "300") }
+              else { New-Item -ItemType Directory "out/$mode" | Out-Null; $a += @("--capture", "out/$mode") }
+              $a += $extra
+              $p = Start-Process $exe -ArgumentList $a -PassThru -NoNewWindow -RedirectStandardOutput "out/$mode-$kind.txt" -RedirectStandardError "out/$mode-$kind.err.txt"
+              $null = $p.Handle
+              if ($kind -eq "bench") {
+                foreach ($n in 1, 2) {
+                  Start-Sleep 3
+                  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+                  $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+                  [System.Drawing.Graphics]::FromImage($i).CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
+                  $i.Save("$PWD/out/$mode-screen$n.png")
+                }
+              }
+              if (-not $p.WaitForExit(150000)) { $p.Kill(); $failed = $true; echo "$mode ${kind}: TIME LIMIT" }
+              else { echo "$mode ${kind}: exit code $($p.ExitCode)"; if ($p.ExitCode -ne 0) { $failed = $true } }
+              Get-Content "out/$mode-$kind.txt", "out/$mode-$kind.err.txt"
+            }
+          }
+          if ($failed) { exit 1 }
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: window-check
+          path: out
+          retention-days: 14
