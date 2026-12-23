@@ -62,6 +62,8 @@ enum Step {
     Study(u32),
     /// Compares the screen with the CPU reference at one screen pixel per image pixel.
     Pixels,
+    /// The third image of each series. In the made-up data one of them is damaged.
+    Third,
     CloseStudy,
 }
 
@@ -415,6 +417,7 @@ impl Flow {
             Step::Unmaximise => "normal-size".into(),
             Step::Study(n) => format!("study-{}", n + 1),
             Step::Pixels => "pixels".into(),
+            Step::Third => "third-images".into(),
             Step::CloseStudy => "close".into(),
         }
     }
@@ -537,6 +540,12 @@ impl Flow {
                 let view = view.and_then(|v| app.view_mut(v)).ok_or("no open study")?;
                 view.apply_to_all(&Command::SetZoom(Zoom::Scale(1.0)));
             }
+            Step::Third => {
+                app.settings_mut().annotations = true;
+                let view = view.and_then(|v| app.view_mut(v)).ok_or("no open study")?;
+                view.apply_to_all(&Command::SetZoom(Zoom::Fit));
+                view.apply_to_all(&Command::GoTo(2));
+            }
             Step::CloseStudy => {
                 app.settings_mut().annotations = true;
                 if let Some(view) = self.view.take() {
@@ -643,7 +652,9 @@ impl Flow {
                 }
                 settled
             }
-            Step::GoTo(_) | Step::Turn | Step::Zoom | Step::Reset | Step::Pixels => settled,
+            Step::GoTo(_) | Step::Turn | Step::Zoom | Step::Reset | Step::Pixels | Step::Third => {
+                settled
+            }
             Step::TearOff => {
                 let torn = self.view.is_some_and(|v| app.is_torn_off(v));
                 if !torn {
@@ -722,7 +733,10 @@ impl Flow {
                         window: w.map(|w| [w.window.center, w.window.width]),
                         state: match c.state() {
                             // Reasons do not name patients, see `LoadError`.
-                            State::Failed(reason) => format!("failed: {reason}"),
+                            State::Failed(reason) => {
+                                shared.images_that_failed += 1;
+                                format!("failed: {reason}")
+                            }
                             state => format!("{state:?}"),
                         },
                     }
@@ -735,8 +749,12 @@ impl Flow {
             if !self.studied {
                 self.studied = true;
                 for n in 0..count {
-                    self.steps
-                        .extend([Step::Study(n), Step::Pixels, Step::CloseStudy]);
+                    self.steps.extend([
+                        Step::Study(n),
+                        Step::Pixels,
+                        Step::Third,
+                        Step::CloseStudy,
+                    ]);
                 }
             }
         }
@@ -779,13 +797,11 @@ impl Flow {
         let scale = picture.width() as f64 / f64::from(app.width_in_points().max(1.0));
         // Along the edges are the marks for the active tile and the position.
         let border = (5.0 * scale).ceil() as usize;
-        let mut failed = 0;
         for (tile, place) in view.tiles().iter().zip(view.places()) {
             let Some(content) = tile.content() else {
                 continue;
             };
             let (State::Shown, Some((_, loaded))) = (content.state(), content.shown()) else {
-                failed += 1;
                 continue;
             };
             let frame: Frame = without_gaps(loaded);
@@ -807,7 +823,6 @@ impl Flow {
         }
         let mut report = lock(&self.shared.report);
         report.images_checked += self.record.pixel_difference.len();
-        report.images_that_failed += failed;
         match self.record.pixel_difference.iter().max() {
             Some(worst) if *worst > PIXEL_TOLERANCE => Err(format!(
                 "pixels on screen differ from the reference by up to {worst} of 255"
