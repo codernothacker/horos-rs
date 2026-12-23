@@ -1,4 +1,5 @@
-use crate::{Affine2, GpuImage, RenderError, ViewTransform, support, upload};
+use crate::device::{checked, deferred};
+use crate::{Affine2, GpuImage, RenderError, ViewTransform, memory::Reservation, support};
 use viewer_types::{VoiFunction, Window};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -26,37 +27,43 @@ impl Clut {
 #[derive(Clone, Debug)]
 pub struct GpuClut {
     view: wgpu::TextureView,
+    _memory: Reservation,
 }
 
 impl GpuClut {
+    /// Failures, such as a lost device, show up in [`Renderer::prepare`].
     pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, clut: &Clut) -> Self {
         let size = wgpu::Extent3d {
             width: 256,
             height: 1,
             depth_or_array_layers: 1,
         };
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("clut"),
-            size,
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::Rgba8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
+        let view = deferred(device, || {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("clut"),
+                size,
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+                view_formats: &[],
+            });
+            queue.write_texture(
+                texture.as_image_copy(),
+                clut.0.as_flattened(),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(1024),
+                    rows_per_image: None,
+                },
+                size,
+            );
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
         });
-        queue.write_texture(
-            texture.as_image_copy(),
-            clut.0.as_flattened(),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(1024),
-                rows_per_image: None,
-            },
-            size,
-        );
         Self {
-            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            view,
+            _memory: Reservation::always(1024),
         }
     }
 }
@@ -183,7 +190,14 @@ fn layer_uniform(
 /// Per-viewport GPU state: a small uniform buffer and the bindings last used.
 pub struct ViewSlot {
     uniform: wgpu::Buffer,
-    bound: Option<([wgpu::TextureView; 6], wgpu::BindGroup)>,
+    bound: Option<Bound>,
+}
+
+struct Bound {
+    views: [wgpu::TextureView; 6],
+    group: wgpu::BindGroup,
+    /// The group keeps its textures, so they stay counted.
+    _memory: Vec<Reservation>,
 }
 
 pub struct Renderer {
@@ -203,9 +217,12 @@ impl Renderer {
     ) -> Result<Self, RenderError> {
         use wgpu::TextureViewDimension::{D2, D2Array};
         if !support::allows(device, target, wgpu::TextureUsages::RENDER_ATTACHMENT) {
-            return Err(RenderError::Unsupported {
-                what: "rendering to the format of the display",
-            });
+            return Err(support::lost_or(
+                device,
+                RenderError::Unsupported {
+                    what: "rendering to the format of the display",
+                },
+            ));
         }
         let (layout, pipeline) = fullscreen_pipeline(
             device,
@@ -232,11 +249,13 @@ impl Renderer {
 
     pub fn new_slot(&self, device: &wgpu::Device) -> ViewSlot {
         ViewSlot {
-            uniform: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("display params"),
-                size: size_of::<Uniform>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
+            uniform: deferred(device, || {
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("display params"),
+                    size: size_of::<Uniform>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                })
             }),
             bound: None,
         }
@@ -280,7 +299,6 @@ impl Renderer {
             srgb_target: self.srgb_target.into(),
             has_overlay: overlay.is_some().into(),
         };
-        queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&uniform));
 
         let over = overlay.map_or(base, |o| &o.layer);
         let clut = |l: &Layer| l.clut.unwrap_or(&self.no_clut).view.clone();
@@ -297,7 +315,12 @@ impl Renderer {
             lut(base),
             lut(over),
         ];
-        if slot.bound.as_ref().is_none_or(|(old, _)| *old != views) {
+        let bound = slot.bound.as_ref().is_some_and(|b| b.views == views);
+        let group = checked(device, "the display", || {
+            queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&uniform));
+            if bound {
+                return None;
+            }
             let mut entries = vec![wgpu::BindGroupEntry {
                 binding: 0,
                 resource: slot.uniform.as_entire_binding(),
@@ -310,19 +333,31 @@ impl Renderer {
                         resource: wgpu::BindingResource::TextureView(view),
                     }),
             );
-            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+            Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("display"),
                 layout: &self.layout,
                 entries: &entries,
+            }))
+        })?;
+        if let Some(group) = group {
+            let mut held = Vec::new();
+            for l in [base, over] {
+                held.push(l.image._memory.clone());
+                held.push(l.clut.unwrap_or(&self.no_clut)._memory.clone());
+                held.extend(l.image.voi_lut.as_ref().map(|lut| lut._memory.clone()));
+            }
+            slot.bound = Some(Bound {
+                views,
+                group,
+                _memory: held,
             });
-            slot.bound = Some((views, group));
         }
         Ok(())
     }
 
     /// Fills the current viewport. Draws nothing if the slot was never prepared.
     pub fn draw(&self, pass: &mut wgpu::RenderPass, slot: &ViewSlot) {
-        if let Some((_, group)) = &slot.bound {
+        if let Some(Bound { group, .. }) = &slot.bound {
             pass.set_pipeline(&self.pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
@@ -368,7 +403,7 @@ pub(crate) fn fullscreen_pipeline(
     entries: &[wgpu::BindGroupLayoutEntry],
     target: wgpu::TextureFormat,
 ) -> Result<(wgpu::BindGroupLayout, wgpu::RenderPipeline), RenderError> {
-    upload::checked(device, label, || {
+    checked(device, label, || {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
             label: Some(label),
             entries,

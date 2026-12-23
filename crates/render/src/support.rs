@@ -4,7 +4,10 @@
 //! the 32-bit float formats can usually be sampled and not rendered to, so that images can
 //! be shown but not resliced.
 
-use crate::{RenderError, ScalarFormat, upload};
+use crate::{
+    RenderError, ScalarFormat,
+    device::{checked, is_lost},
+};
 use wgpu::{TextureFormat, TextureUsages};
 
 const UPLOAD: TextureUsages = TextureUsages::TEXTURE_BINDING.union(TextureUsages::COPY_DST);
@@ -58,14 +61,22 @@ fn choose(can_render: impl Fn(TextureFormat) -> bool) -> Result<ScalarFormat, Re
 
 /// The same choice for a device, whose adapter is not known here.
 pub(crate) fn reslice_format(device: &wgpu::Device) -> Result<ScalarFormat, RenderError> {
-    choose(|format| allows(device, format, RESLICE_TARGET))
+    choose(|format| allows(device, format, RESLICE_TARGET)).map_err(|e| lost_or(device, e))
 }
 
-/// Asks by creating a texture of one pixel.
+/// A lost device supports nothing, but that is not the reason to give.
+pub(crate) fn lost_or(device: &wgpu::Device, e: RenderError) -> RenderError {
+    if is_lost(device) {
+        RenderError::DeviceLost
+    } else {
+        e
+    }
+}
+
+/// Asks by creating a texture of one pixel, which is outside the memory budget.
 pub(crate) fn allows(device: &wgpu::Device, format: TextureFormat, usage: TextureUsages) -> bool {
-    upload::create_texture(
-        device,
-        &wgpu::TextureDescriptor {
+    checked(device, "a texture", || {
+        device.create_texture(&wgpu::TextureDescriptor {
             label: Some("probe"),
             size: wgpu::Extent3d::default(),
             mip_level_count: 1,
@@ -74,8 +85,8 @@ pub(crate) fn allows(device: &wgpu::Device, format: TextureFormat, usage: Textur
             format,
             usage,
             view_formats: &[],
-        },
-    )
+        })
+    })
     .is_ok()
 }
 
