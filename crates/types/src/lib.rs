@@ -76,6 +76,7 @@ pub struct Frame {
     pub inverted: bool,
     pub geometry: Option<PlaneGeometry>,
     pub default_window: Option<Window>,
+    pub voi_function: VoiFunction,
 }
 
 /// Contiguous scalar volume. Index = `x + dims[0] * (y + dims[1] * z)`.
@@ -88,6 +89,14 @@ pub struct Volume {
     /// Patient-space offset between consecutive slices. Not necessarily parallel
     /// to the slice normal, so gantry tilt is representable.
     pub slice_step: Vec3,
+}
+
+/// How a window maps values. DICOM VOI LUT Function (0028,1056).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum VoiFunction {
+    #[default]
+    Linear,
+    LinearExact,
 }
 
 /// DICOM window centre and width.
@@ -108,6 +117,26 @@ impl Window {
             1.0
         } else {
             (x - c) / w + 0.5
+        }
+    }
+
+    /// PS3.3 C.11.2.1.3.2 LINEAR_EXACT function, as a fraction in 0..=1.
+    /// Use this for fractional data such as SUV, where widths below 1 are normal.
+    /// A width that is not positive gives a step at the centre.
+    pub fn linear_exact(&self, x: f64) -> f64 {
+        if x <= self.center - self.width / 2.0 {
+            0.0
+        } else if x > self.center + self.width / 2.0 || self.width <= 0.0 {
+            1.0
+        } else {
+            (x - self.center) / self.width + 0.5
+        }
+    }
+
+    pub fn apply(&self, function: VoiFunction, x: f64) -> f64 {
+        match function {
+            VoiFunction::Linear => self.linear(x),
+            VoiFunction::LinearExact => self.linear_exact(x),
         }
     }
 }
@@ -132,9 +161,31 @@ mod tests {
 
     #[test]
     fn linear_window_edges() {
-        let w = Window { center: 2048.0, width: 4096.0 };
+        let w = Window {
+            center: 2048.0,
+            width: 4096.0,
+        };
         assert_eq!((w.linear(0.0), w.linear(4095.0)), (0.0, 1.0));
-        let step = Window { center: 5.0, width: 1.0 };
+        let step = Window {
+            center: 5.0,
+            width: 1.0,
+        };
         assert_eq!((step.linear(4.0), step.linear(5.0)), (0.0, 1.0));
+    }
+
+    #[test]
+    fn linear_exact_keeps_sub_unit_widths() {
+        let w = Window {
+            center: 0.25,
+            width: 0.5,
+        };
+        assert_eq!(w.linear_exact(0.0), 0.0);
+        assert!((w.linear_exact(0.125) - 0.25).abs() < 1e-12);
+        assert_eq!(w.linear_exact(0.5), 1.0);
+        let zero = Window {
+            center: 1.0,
+            width: 0.0,
+        };
+        assert_eq!((zero.linear_exact(1.0), zero.linear_exact(1.1)), (0.0, 1.0));
     }
 }
