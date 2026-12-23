@@ -73,7 +73,9 @@ impl Importing {
             } => (self.found, self.done, self.scanning) = (found, done, scanning),
             ImportEvent::FileFailed(issue) if self.issues.len() < LISTED => self.issues.push(issue),
             // Counted in the summary.
-            ImportEvent::FileFailed(_) | ImportEvent::Conflict { .. } => {}
+            ImportEvent::FileFailed(_)
+            | ImportEvent::Conflict { .. }
+            | ImportEvent::Imported(_) => {}
             ImportEvent::Finished(summary) => return Some(summary),
         }
         None

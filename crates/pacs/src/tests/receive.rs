@@ -61,7 +61,7 @@ fn duplicate_is_success() {
 }
 
 #[test]
-fn known_uid_with_other_content_keeps_the_first() {
+fn known_uid_with_other_content_keeps_both() {
     let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
     let port = side.listen("OURS");
     let first = write_study(dir.path(), 1, 1);
@@ -81,7 +81,8 @@ fn known_uid_with_other_content_keeps_the_first() {
     let log = side.activity(ActivityKind::Conflict);
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].counts.ok, 2);
-    assert_eq!(log[0].reason, Some(Reason::KeptFirst));
+    assert_eq!(log[0].reason, Some(Reason::KeptBoth));
+    assert_eq!(side.studies()[0].conflict_count, 2);
 }
 
 #[test]
