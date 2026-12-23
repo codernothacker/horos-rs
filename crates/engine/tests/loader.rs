@@ -204,8 +204,7 @@ fn order_follows_the_focus_and_direction() {
         until("headers", || s.headers_done() == 10);
         s.set_focus(focus);
         until("frames", || s.frames_ready() == 10);
-        let order = fake.decoded.lock().unwrap().clone();
-        order
+        fake.decoded.lock().unwrap().clone()
     };
     let at = |first, count, direction, wrap| Focus {
         first,
