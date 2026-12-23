@@ -10,3 +10,9 @@ workspace = true
 
 [dependencies]
 viewer-types = { path = "../types" }
+bytemuck = { version = "1", features = ["derive"] }
+half = { version = "2", features = ["bytemuck"] }
+pollster = "0.4"
+thiserror = "2"
+wgpu = "30"
+

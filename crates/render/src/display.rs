@@ -1,0 +1,368 @@
+use crate::{Affine2, GpuImage, RenderError, ViewTransform};
+use viewer_types::{VoiFunction, Window};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Interpolation {
+    Nearest,
+    /// Bilinear on modality values, before windowing.
+    #[default]
+    Linear,
+}
+
+/// 256 straight-alpha RGBA entries. The windowed fraction picks the nearest one.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Clut(pub [[u8; 4]; 256]);
+
+impl Clut {
+    /// Black, red, yellow, white.
+    pub fn hot() -> Self {
+        Self(std::array::from_fn(|i| {
+            let ramp = |start: usize| (i.saturating_sub(start) * 3).min(255) as u8;
+            [ramp(0), ramp(85), ramp(170), 255]
+        }))
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct GpuClut {
+    view: wgpu::TextureView,
+}
+
+impl GpuClut {
+    pub fn upload(device: &wgpu::Device, queue: &wgpu::Queue, clut: &Clut) -> Self {
+        let size = wgpu::Extent3d {
+            width: 256,
+            height: 1,
+            depth_or_array_layers: 1,
+        };
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("clut"),
+            size,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        queue.write_texture(
+            texture.as_image_copy(),
+            clut.0.as_flattened(),
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(1024),
+                rows_per_image: None,
+            },
+            size,
+        );
+        Self {
+            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+        }
+    }
+}
+
+/// One image and how to colour it. The type parameters let the CPU reference take the same
+/// description with a `Frame` and a `Clut`.
+///
+/// Colour images ignore `window`, `voi` and `clut`.
+pub struct Layer<'a, I = GpuImage, C = GpuClut> {
+    pub image: &'a I,
+    pub window: Window,
+    pub voi: VoiFunction,
+    /// Extra inversion, on top of the image's own MONOCHROME1 flag.
+    pub invert: bool,
+    /// Applied after inversion.
+    pub clut: Option<&'a C>,
+    pub interpolation: Interpolation,
+}
+
+/// A second layer mixed over the first.
+pub struct Overlay<'a, I = GpuImage, C = GpuClut> {
+    pub layer: Layer<'a, I, C>,
+    /// From base pixel coordinates to this layer's; see [`crate::plane_pixel_map`].
+    pub pixel_from_base: Affine2,
+    /// 0..=1, multiplied by the alpha of the colour lookup.
+    pub opacity: f32,
+}
+
+pub struct DisplayParams<'a, I = GpuImage, C = GpuClut> {
+    pub base: Layer<'a, I, C>,
+    pub overlay: Option<Overlay<'a, I, C>>,
+    pub view: ViewTransform,
+    pub background: [f32; 3],
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct LayerUniform {
+    rows: [[f32; 4]; 2],
+    size: [i32; 2],
+    tile: [i32; 2],
+    window: [f32; 4],
+    tiles_x: i32,
+    flags: u32,
+    opacity: f32,
+    pad: u32,
+}
+
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct Uniform {
+    layers: [LayerUniform; 2],
+    background: [f32; 4],
+    origin: [f32; 2],
+    srgb_target: u32,
+    has_overlay: u32,
+}
+
+/// `[lower edge, upper edge, centre, width]` such that both VOI functions share the shader's
+/// `x <= lower ? 0 : x > upper ? 1 : (x - centre) / width + 0.5`. A width of zero makes the
+/// edges equal, so the division is never reached.
+fn window_coefficients(window: &Window, voi: VoiFunction) -> Result<[f32; 4], RenderError> {
+    let (c, w) = match voi {
+        VoiFunction::Linear => (window.center - 0.5, window.width.max(1.0) - 1.0),
+        VoiFunction::LinearExact => (window.center, window.width),
+    };
+    let lower = c - w / 2.0;
+    let upper = if w > 0.0 { c + w / 2.0 } else { lower };
+    let coefficients = [lower, upper, c, w].map(|v| v as f32);
+    if coefficients.iter().all(|v| v.is_finite()) {
+        Ok(coefficients)
+    } else {
+        Err(RenderError::InvalidWindow)
+    }
+}
+
+fn layer_uniform(
+    layer: &Layer,
+    to_pixel: &Affine2,
+    opacity: f32,
+) -> Result<LayerUniform, RenderError> {
+    let image = layer.image;
+    let flags = [
+        layer.interpolation == Interpolation::Linear,
+        layer.invert ^ image.inverted,
+        image.color,
+        layer.clut.is_some(),
+    ];
+    Ok(LayerUniform {
+        rows: std::array::from_fn(|i| {
+            [
+                to_pixel.m[i][0] as f32,
+                to_pixel.m[i][1] as f32,
+                to_pixel.t[i] as f32,
+                0.0,
+            ]
+        }),
+        size: image.size.map(|n| n as i32),
+        tile: image.tile.map(|n| n as i32),
+        window: window_coefficients(&layer.window, layer.voi)?,
+        tiles_x: image.tiles_x as i32,
+        flags: (0..4).map(|i| u32::from(flags[i]) << i).sum(),
+        opacity,
+        pad: 0,
+    })
+}
+
+/// Per-viewport GPU state: a small uniform buffer and the bindings last used.
+pub struct ViewSlot {
+    uniform: wgpu::Buffer,
+    bound: Option<([wgpu::TextureView; 4], wgpu::BindGroup)>,
+}
+
+pub struct Renderer {
+    pipeline: wgpu::RenderPipeline,
+    layout: wgpu::BindGroupLayout,
+    no_clut: GpuClut,
+    srgb_target: bool,
+}
+
+impl Renderer {
+    /// `target` is the format of the render pass this will draw into.
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat) -> Self {
+        use wgpu::TextureViewDimension::{D2, D2Array};
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some("display"),
+            entries: &[
+                uniform_entry(0),
+                texture_entry(1, D2Array),
+                texture_entry(2, D2),
+                texture_entry(3, D2Array),
+                texture_entry(4, D2),
+            ],
+        });
+        Self {
+            pipeline: fullscreen_pipeline(
+                device,
+                "display",
+                include_str!("display.wgsl"),
+                &layout,
+                target,
+            ),
+            layout,
+            no_clut: GpuClut::upload(device, queue, &Clut([[0; 4]; 256])),
+            srgb_target: target.is_srgb(),
+        }
+    }
+
+    pub fn new_slot(&self, device: &wgpu::Device) -> ViewSlot {
+        ViewSlot {
+            uniform: device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("display params"),
+                size: size_of::<Uniform>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            }),
+            bound: None,
+        }
+    }
+
+    /// Writes this frame's uniform. `origin` is the viewport's top-left corner within the
+    /// render target and `viewport` its size, both in physical pixels.
+    pub fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        slot: &mut ViewSlot,
+        params: &DisplayParams,
+        origin: [f32; 2],
+        viewport: [f64; 2],
+    ) -> Result<(), RenderError> {
+        params.view.validate()?;
+        let base = &params.base;
+        let overlay = params.overlay.as_ref();
+        let to_base = params.view.screen_to_pixel(viewport);
+        let base_uniform = layer_uniform(base, &to_base, 1.0)?;
+        let uniform = Uniform {
+            layers: [
+                base_uniform,
+                match overlay {
+                    Some(o) => layer_uniform(
+                        &o.layer,
+                        &o.pixel_from_base.after(&to_base),
+                        o.opacity.clamp(0.0, 1.0),
+                    )?,
+                    None => base_uniform,
+                },
+            ],
+            background: [
+                params.background[0],
+                params.background[1],
+                params.background[2],
+                1.0,
+            ],
+            origin,
+            srgb_target: self.srgb_target.into(),
+            has_overlay: overlay.is_some().into(),
+        };
+        queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&uniform));
+
+        let over = overlay.map_or(base, |o| &o.layer);
+        let clut = |l: &Layer| l.clut.unwrap_or(&self.no_clut).view.clone();
+        let views = [
+            base.image.view.clone(),
+            clut(base),
+            over.image.view.clone(),
+            clut(over),
+        ];
+        if slot.bound.as_ref().is_none_or(|(old, _)| *old != views) {
+            let mut entries = vec![wgpu::BindGroupEntry {
+                binding: 0,
+                resource: slot.uniform.as_entire_binding(),
+            }];
+            entries.extend(
+                (1..)
+                    .zip(&views)
+                    .map(|(binding, view)| wgpu::BindGroupEntry {
+                        binding,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    }),
+            );
+            let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("display"),
+                layout: &self.layout,
+                entries: &entries,
+            });
+            slot.bound = Some((views, group));
+        }
+        Ok(())
+    }
+
+    /// Fills the current viewport. Draws nothing if the slot was never prepared.
+    pub fn draw(&self, pass: &mut wgpu::RenderPass, slot: &ViewSlot) {
+        if let Some((_, group)) = &slot.bound {
+            pass.set_pipeline(&self.pipeline);
+            pass.set_bind_group(0, group, &[]);
+            pass.draw(0..3, 0..1);
+        }
+    }
+}
+
+pub(crate) fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Buffer {
+            ty: wgpu::BufferBindingType::Uniform,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        },
+        count: None,
+    }
+}
+
+/// Unfilterable, so R32Float binds without the optional `FLOAT32_FILTERABLE` feature.
+pub(crate) fn texture_entry(
+    binding: u32,
+    view_dimension: wgpu::TextureViewDimension,
+) -> wgpu::BindGroupLayoutEntry {
+    wgpu::BindGroupLayoutEntry {
+        binding,
+        visibility: wgpu::ShaderStages::FRAGMENT,
+        ty: wgpu::BindingType::Texture {
+            sample_type: wgpu::TextureSampleType::Float { filterable: false },
+            view_dimension,
+            multisampled: false,
+        },
+        count: None,
+    }
+}
+
+pub(crate) fn fullscreen_pipeline(
+    device: &wgpu::Device,
+    label: &str,
+    source: &str,
+    layout: &wgpu::BindGroupLayout,
+    target: wgpu::TextureFormat,
+) -> wgpu::RenderPipeline {
+    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some(label),
+        source: wgpu::ShaderSource::Wgsl(source.into()),
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some(label),
+        bind_group_layouts: &[Some(layout)],
+        immediate_size: 0,
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some(label),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &module,
+            entry_point: Some("vs_main"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: wgpu::PrimitiveState::default(),
+        depth_stencil: None,
+        multisample: wgpu::MultisampleState::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &module,
+            entry_point: Some("fs_main"),
+            compilation_options: Default::default(),
+            targets: &[Some(target.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    })
+}
