@@ -16,7 +16,7 @@ use viewer_types::{FrameRef, PlaneGeometry};
 use crate::error::Result;
 use crate::grouping::{self, Placed, Shape};
 use crate::model::*;
-use crate::parse::Parsed;
+use crate::parse::{CONTENT_ID, Parsed};
 use crate::text::{fold, fold_words};
 
 /// An image that is already recorded.
@@ -373,6 +373,39 @@ pub(crate) fn images_where(
                 plane: plane_from_row(r, 6)?,
                 number: (r.get(7)?, r.get(8)?),
             },
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Files by a condition on the image table `i`, by series and instance number.
+pub(crate) fn files_where(
+    db: &Connection,
+    condition: &'static str,
+    value: &dyn rusqlite::ToSql,
+    managed_path: &dyn Fn(ImageId) -> PathBuf,
+) -> Result<Vec<StoredFile>> {
+    let mut query = db.prepare_cached(&format!(
+        "SELECT i.id, i.series, i.study, i.path, i.sop_class_uid, i.sop_uid, i.transfer_syntax
+         FROM image i WHERE {condition} = ?1
+         ORDER BY i.study, i.series_number IS NULL, i.series_number, i.series,
+            i.instance_number IS NULL, i.instance_number, i.id"
+    ))?;
+    let rows = query.query_map([value], |r| {
+        let id = r.get(0)?;
+        let class: String = r.get(4)?;
+        let instance: String = r.get(5)?;
+        Ok(StoredFile {
+            image: id,
+            series: r.get(1)?,
+            study: r.get(2)?,
+            path: match r.get::<_, Option<String>>(3)? {
+                Some(path) => path.into(),
+                None => managed_path(id),
+            },
+            sop_class_uid: Some(class).filter(|c| !c.is_empty()),
+            sop_instance_uid: Some(instance).filter(|i| !i.starts_with(CONTENT_ID)),
+            transfer_syntax_uid: r.get(6)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<_>>()?)

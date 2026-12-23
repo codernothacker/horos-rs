@@ -465,3 +465,67 @@ fn study_fields() {
         Err(Error::NotFound("study"))
     ));
 }
+
+const SR: &str = "1.2.840.10008.5.1.4.1.1.88.11";
+
+fn report() -> Dicom {
+    Dicom::new(1, 3, 1)
+        .set(0x0008, 0x0016, "UI", SR)
+        .set(0x0008, 0x0060, "CS", "SR")
+        .without(0x7FE0, 0x0010)
+}
+
+#[test]
+fn files_to_send_include_objects_without_pixels() {
+    let t = Setup::new();
+    t.add("image", &Dicom::new(1, 1, 1));
+    t.add("loop", &Dicom::new(1, 2, 1).frames(3));
+    t.add("report", &report());
+    t.import();
+    let study = t.only_study().id;
+    let files = t.library.study_files(study).unwrap();
+    let uids: Vec<_> = files.iter().map(|f| f.sop_instance_uid.as_deref()).collect();
+    // The multi-frame file once.
+    assert_eq!(uids, [Some("1.1.1.1"), Some("1.1.2.1"), Some("1.1.3.1")]);
+    assert_eq!(files[2].sop_class_uid.as_deref(), Some(SR));
+    let series = t.library.series(study).unwrap();
+    assert!(t.library.frames(series[2].id).unwrap().is_empty());
+    for (file, series) in files.iter().zip(&series) {
+        assert_eq!(file.transfer_syntax_uid, "1.2.840.10008.1.2.1");
+        assert!(file.path.is_file());
+        assert_eq!((file.study, file.series), (study, series.id));
+        let same = std::slice::from_ref(file);
+        assert_eq!(t.library.series_files(series.id).unwrap(), same);
+        assert_eq!(&t.library.image_file(file.image).unwrap(), file);
+        let uid = file.sop_instance_uid.as_deref().unwrap();
+        assert_eq!(t.library.files_by_sop_instance_uid(uid).unwrap(), same);
+    }
+    assert!(t.library.files_by_sop_instance_uid("1.2.3").unwrap().is_empty());
+    assert!(matches!(t.library.study_files(StudyId(99)), Err(Error::NotFound("study"))));
+    assert!(matches!(t.library.image_file(ImageId(99)), Err(Error::NotFound("image"))));
+}
+
+#[test]
+fn one_sop_instance_uid_in_several_studies() {
+    let t = Setup::new();
+    let uid = "1.1.3.1";
+    t.add("1", &report());
+    // Within a study only the first file is kept, even if it differs.
+    t.add("2", &report().set(0x0020, 0x000E, "UI", "1.1.77"));
+    // The same study UID for another patient, and another study.
+    t.add("3", &report().set(0x0010, 0x0020, "LO", "OTHER"));
+    t.add("4", &report().set(0x0020, 0x000D, "UI", "1.88"));
+    // No UID of its own: listed, but not found by its stand-in.
+    t.add("5", &Dicom::new(5, 1, 1).without(0x0008, 0x0018));
+    let summary = t.import();
+    assert_eq!((summary.imported, summary.duplicates), (4, 1));
+    let files = t.library.files_by_sop_instance_uid(uid).unwrap();
+    let studies: Vec<_> = files.iter().map(|f| f.study).collect();
+    assert_eq!(studies.len(), 3);
+    assert!(studies.is_sorted_by(|a, b| a < b));
+    assert!(files.iter().all(|f| f.sop_instance_uid.as_deref() == Some(uid)));
+
+    let query = StudyQuery { filter: text("id5"), ..Default::default() };
+    let bare = t.library.studies(&query).unwrap().rows.remove(0).id;
+    assert_eq!(t.library.study_files(bare).unwrap()[0].sop_instance_uid, None);
+}

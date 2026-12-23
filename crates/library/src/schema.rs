@@ -90,6 +90,7 @@ CREATE TABLE image (
     UNIQUE (study, sop_uid)
 ) STRICT;
 CREATE INDEX image_series ON image(series);
+CREATE INDEX image_sop_uid ON image(sop_uid);
 CREATE TABLE key_image (
     image INTEGER NOT NULL REFERENCES image(id) ON DELETE CASCADE,
     frame INTEGER NOT NULL,

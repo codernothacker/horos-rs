@@ -150,6 +150,39 @@ impl Library {
         Ok(frames.filter(|f| f.key_image).collect())
     }
 
+    /// Every file of a study, once each. Unlike [`Self::frames`] this has the
+    /// reports, documents, presentation states and other objects without
+    /// pixels, so use it to send or export a study.
+    pub fn study_files(&self, study: StudyId) -> Result<Vec<StoredFile>> {
+        // A study always has files, as has a series.
+        self.files("study", "i.study", &study)
+    }
+
+    /// As [`Self::study_files`], for one display series.
+    pub fn series_files(&self, series: SeriesId) -> Result<Vec<StoredFile>> {
+        self.files("series", "i.series", &series)
+    }
+
+    /// The file of one image, or other object.
+    pub fn image_file(&self, image: ImageId) -> Result<StoredFile> {
+        let mut files = self.files("image", "i.id", &image)?;
+        files.pop().ok_or(Error::NotFound("image"))
+    }
+
+    /// Files with this SOP Instance UID; empty when there are none.
+    ///
+    /// Normally there is one. The library keeps a UID once per study, so there
+    /// are several when files with one UID belong to different studies, or to
+    /// one Study Instance UID with different patients. All are returned,
+    /// oldest study first; compare the study before choosing.
+    pub fn files_by_sop_instance_uid(&self, uid: &str) -> Result<Vec<StoredFile>> {
+        if uid.starts_with(parse::CONTENT_ID) {
+            return Ok(Vec::new());
+        }
+        let managed = |id| self.inner.file_path(id);
+        store::files_where(&self.inner.read(), "i.sop_uid", &uid, &managed)
+    }
+
     // Changes
 
     /// Remember that the study was opened now.
@@ -335,6 +368,20 @@ impl Library {
     /// call decodes the frame, so call it from a background thread.
     pub fn thumbnail(&self, image: ImageId, frame: u32) -> Result<Thumbnail> {
         thumbs::thumbnail(&self.inner, image, frame, Self::THUMBNAIL_SIZE)
+    }
+
+    fn files(
+        &self,
+        what: &'static str,
+        condition: &'static str,
+        id: &dyn ToSql,
+    ) -> Result<Vec<StoredFile>> {
+        let managed = |id| self.inner.file_path(id);
+        let files = store::files_where(&self.inner.read(), condition, id, &managed)?;
+        if files.is_empty() {
+            return Err(Error::NotFound(what));
+        }
+        Ok(files)
     }
 
     fn images(&self, db: &Connection, column: &'static str, value: i64) -> Result<Vec<ImageRow>> {

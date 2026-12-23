@@ -138,12 +138,28 @@ pub struct FrameEntry {
     pub key_image: bool,
 }
 
+/// There are only a few albums, so the size of the filter does not matter.
+#[allow(clippy::large_enum_variant)]
 #[derive(Clone, Debug, PartialEq)]
 pub enum AlbumKind {
     Manual,
     Smart(crate::StudyFilter),
     /// A smart album whose filter this version cannot read. It lists nothing.
     Unreadable,
+}
+
+/// One file of the library, with or without pixels, as needed to send it.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StoredFile {
+    pub image: ImageId,
+    pub series: SeriesId,
+    pub study: StudyId,
+    pub path: std::path::PathBuf,
+    /// `None` when the file has none.
+    pub sop_class_uid: Option<String>,
+    /// `None` when the file has none.
+    pub sop_instance_uid: Option<String>,
+    pub transfer_syntax_uid: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -197,6 +213,14 @@ macro_rules! debug_id {
     )*};
 }
 debug_id!(StudyRow SeriesRow QuarantineEntry);
+
+impl fmt::Debug for StoredFile {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("StoredFile")
+            .field("image", &self.image)
+            .finish_non_exhaustive()
+    }
+}
 
 impl fmt::Debug for FrameEntry {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {

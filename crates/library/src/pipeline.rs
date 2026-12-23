@@ -319,15 +319,19 @@ fn find(
                     return;
                 }
                 let (path, name) = (entry.path(), entry.file_name());
-                match entry.file_type() {
-                    _ if is_ignored(&name.to_string_lossy()) => {}
-                    Ok(t) if t.is_dir() => inside.push(path),
-                    Ok(t) if t.is_file() || (t.is_symlink() && path.is_file()) => {
-                        if !send(path, false) {
-                            return;
-                        }
-                    }
-                    _ => {}
+                let Ok(kind) = entry.file_type() else {
+                    continue;
+                };
+                if is_ignored(&name.to_string_lossy()) {
+                    continue;
+                }
+                if kind.is_dir() {
+                    inside.push(path);
+                    continue;
+                }
+                let is_file = kind.is_file() || (kind.is_symlink() && path.is_file());
+                if is_file && !send(path, false) {
+                    return;
                 }
             }
             folders.extend(inside.into_iter().rev());
@@ -376,10 +380,11 @@ fn handle(shared: &Shared, found: Found) -> Message {
             return Message::Skipped;
         }
         if problem.is_final() {
-            match library.quarantine(path, problem) {
-                Err(e @ (Error::DiskFull | Error::Database(_))) => return Message::Stop(e),
-                // It stays and is tried again.
-                Err(_) | Ok(()) => {}
+            // After other errors it stays and is tried again.
+            if let Err(e @ (Error::DiskFull | Error::Database(_))) =
+                library.quarantine(path, problem)
+            {
+                return Message::Stop(e);
             }
         }
     } else if problem == FileProblem::NotDicom && !found.named {

@@ -13,6 +13,9 @@ use crate::grouping::{self, Group, Placed, Traits};
 use crate::import::FileProblem;
 use crate::text;
 
+/// Starts the stand-in for a missing SOP Instance UID.
+pub(crate) const CONTENT_ID: &str = "sha256:";
+
 /// Text is empty when absent.
 #[derive(Clone, Default)]
 pub(crate) struct Parsed {
@@ -211,5 +214,5 @@ fn content_id(path: &Path) -> io::Result<String> {
         hash.update(&buffer[..n]);
     }
     let hex: String = hash.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    Ok(format!("sha256:{hex}"))
+    Ok(format!("{CONTENT_ID}{hex}"))
 }
