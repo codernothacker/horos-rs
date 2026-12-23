@@ -4258,6 +4258,8 @@ dependencies = [
 name = "viewer-roi"
 version = "0.0.1"
 dependencies = [
+ "serde_json",
+ "viewer-dicom-core",
  "viewer-types",
 ]
 
