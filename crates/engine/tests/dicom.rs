@@ -291,9 +291,13 @@ fn corpus() {
     let (mut shown, mut failed) = (0, 0);
     for path in &files {
         let frame = at(path, 0);
-        let Ok(f) = source.decode(&frame, &CancelToken::default()) else {
-            failed += 1;
-            continue;
+        let f = match source.decode(&frame, &CancelToken::default()) {
+            Ok(f) => f,
+            Err(e) => {
+                eprintln!("not shown: {}: {e:?}", path.display());
+                failed += 1;
+                continue;
+            }
         };
         shown += 1;
         assert_eq!(source.header(&frame).unwrap(), *f.header, "{path:?}");
