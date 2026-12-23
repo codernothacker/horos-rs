@@ -22,6 +22,9 @@ impl Point {
 }
 
 /// Geometry of an ROI. Edits return a new shape and never change the variant.
+///
+/// Polygons and pencil are straight between their points here. Whether an ROI is
+/// smooth is a property of the [`crate::Roi`], whose methods measure the curve.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Shape {
     Length {
@@ -62,35 +65,6 @@ pub enum Shape {
         tail: Point,
     },
     Brush(Mask),
-}
-
-/// A shape with the properties the user can set.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Roi {
-    pub shape: Shape,
-    pub name: String,
-    pub comments: String,
-    /// RGB, 0..=1.
-    pub color: [f32; 3],
-    pub opacity: f32,
-    pub thickness: f32,
-    pub locked: bool,
-    pub selectable: bool,
-}
-
-impl Roi {
-    pub fn new(shape: Shape) -> Self {
-        Roi {
-            shape,
-            name: String::new(),
-            comments: String::new(),
-            color: [0.0, 1.0, 0.0],
-            opacity: 1.0,
-            thickness: 2.0,
-            locked: false,
-            selectable: true,
-        }
-    }
 }
 
 impl Shape {
@@ -271,6 +245,22 @@ pub struct HitParams {
     pub radius: f64,
 }
 
+impl HitParams {
+    /// Offset of `q` from `p` on the screen.
+    fn screen(&self, q: Point, p: Point) -> (f64, f64) {
+        ((q.x - p.x) * self.scale_x, (q.y - p.y) * self.scale_y)
+    }
+
+    /// Index of the smallest distance within reach.
+    fn nearest(&self, distances: impl Iterator<Item = f64>) -> Option<usize> {
+        distances
+            .enumerate()
+            .filter(|(_, d)| *d <= self.radius)
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+            .map(|(i, _)| i)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Hit {
     /// Index into [`Shape::handles`].
@@ -283,20 +273,23 @@ pub enum Hit {
 /// What lies at `p`: the nearest handle in reach, else the nearest edge, else inside.
 /// The extent of text is not known here; only its anchor can be hit.
 pub fn hit_test(shape: &Shape, p: Point, params: HitParams) -> Option<Hit> {
-    let screen = |q: Point| ((q.x - p.x) * params.scale_x, (q.y - p.y) * params.scale_y);
-    let nearest = |distances: &mut dyn Iterator<Item = f64>| {
-        distances
-            .enumerate()
-            .filter(|(_, d)| *d <= params.radius)
-            .min_by(|a, b| a.1.total_cmp(&b.1))
-            .map(|(i, _)| i)
-    };
-    let to_handle = |h: Point| {
-        let (x, y) = screen(h);
+    nearest_handle(shape, p, params)
+        .map(Hit::Handle)
+        .or_else(|| nearest_edge(shape, p, params).map(Hit::Edge))
+        .or_else(|| shape.contains(p).then_some(Hit::Inside))
+}
+
+pub(crate) fn nearest_handle(shape: &Shape, p: Point, params: HitParams) -> Option<usize> {
+    let distance = |h: Point| {
+        let (x, y) = params.screen(h, p);
         x.hypot(y)
     };
-    let to_segment = |[a, b]: [Point; 2]| {
-        let ((ax, ay), (bx, by)) = (screen(a), screen(b));
+    params.nearest(shape.handles().into_iter().map(distance))
+}
+
+pub(crate) fn nearest_edge(shape: &Shape, p: Point, params: HitParams) -> Option<usize> {
+    let distance = |[a, b]: [Point; 2]| {
+        let ((ax, ay), (bx, by)) = (params.screen(a, p), params.screen(b, p));
         let (dx, dy) = (bx - ax, by - ay);
         let len2 = dx * dx + dy * dy;
         let t = if len2 > 0.0 {
@@ -306,8 +299,5 @@ pub fn hit_test(shape: &Shape, p: Point, params: HitParams) -> Option<Hit> {
         };
         (ax + t * dx).hypot(ay + t * dy)
     };
-    nearest(&mut shape.handles().into_iter().map(to_handle))
-        .map(Hit::Handle)
-        .or_else(|| nearest(&mut shape.segments().into_iter().map(to_segment)).map(Hit::Edge))
-        .or_else(|| shape.contains(p).then_some(Hit::Inside))
+    params.nearest(shape.segments().into_iter().map(distance))
 }

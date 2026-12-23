@@ -25,19 +25,39 @@
 //! min and max can therefore differ at ROI borders, most for small ROIs. Horos
 //! ovals are also filled as a 200-point polygon. The *area* of vector shapes is
 //! geometric in both programs and does not depend on this rule.
+//!
+//! `examples/measure_horos_export.rs` measures the ROIs of a Horos export with both
+//! rules, and `tools/compare_horos_measures.py` compares the results with Horos.
+//!
+//! # Smooth outlines
+//! Horos draws and measures polygons and pencil outlines as a smooth curve through
+//! their points, unless the user turns that off. [`Roi::smooth`] says so, and the
+//! methods of [`Roi`] use the curve for everything. The functions that take a
+//! [`Shape`] take it as it is, straight between its points.
 
 mod fill;
 pub mod horos;
 mod mask;
 mod measure;
+mod roi;
 mod shape;
+mod spline;
+mod stats;
 pub mod typedstream;
+mod ultrasound;
 mod volume;
 
 pub use mask::Mask;
 pub use measure::{
-    LengthUnit, Spacing, Stats, StatsError, angle_degrees, area, format_length_mm, length,
-    length_3d_mm, perimeter, statistics,
+    LengthUnit, Spacing, SpacingOrigin, angle_degrees, area, format_length_mm, length,
+    length_3d_mm, perimeter,
 };
-pub use shape::{Hit, HitParams, Point, Roi, Shape, hit_test};
-pub use volume::{SliceArea, VolumeError, VolumeEstimate, volume_from_areas, volume_from_slices};
+pub use roi::Roi;
+pub use shape::{Hit, HitParams, Point, Shape, hit_test};
+pub use spline::CURVE_TOLERANCE;
+pub use stats::{Channel, Histogram, HistogramSpec, Stats, StatsError, histogram, statistics};
+pub use ultrasound::UsSpacingError;
+pub use volume::{
+    SeriesVolume, SliceArea, VolumeError, VolumeEstimate, volume_from_areas, volume_from_slices,
+    volume_over_series,
+};

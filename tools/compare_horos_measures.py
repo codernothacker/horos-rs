@@ -1,12 +1,16 @@
 """Compare Horos's windowing, geometry, SUV factors and ROI values with references.
 
-usage: compare_horos_measures.py <horos export folder> <corpus folder>
+usage: compare_horos_measures.py <horos export folder> <corpus folder> [ROI file]
+
+The ROI file has the same ROIs measured by crates/roi:
+  cargo run -p viewer-roi --example measure_horos_export -- <horos export folder> > <ROI file>
 """
 import collections, json, math, os, sys
 import numpy as np
 import pydicom
 
 out, corpus = sys.argv[1:3]
+measured = json.load(open(sys.argv[3])) if len(sys.argv) > 3 else []
 images = json.load(open(os.path.join(out, "results.json")))["images"]
 manifest = json.load(open(os.path.join(corpus, "manifest.json")))["files"]
 uids = collections.defaultdict(list)
@@ -56,8 +60,12 @@ for im in images:
         if s:
             want, h = s.get("suvbw_factor"), im["suv"]
             have = h.get("viewerFactor") if h.get("hasSUV") else None
-            if want is None or have is None:
-                tag = f"reference={'yes' if want else 'none'} horos={'yes' if have else 'none'}"
+            if want is None and have is None:
+                tag = "no SUV possible (weight, dose or half-life missing or zero), and Horos shows none"
+            elif want is None:
+                tag = "Horos shows an SUV although the file has too little for one"
+            elif have is None:
+                tag = f"Horos shows no SUV although the file has all it needs ({s.get('units')})"
             else:
                 r = have / want - 1
                 tag = "match" if abs(r) < 1e-4 else "differs"
@@ -85,6 +93,73 @@ for im in images:
             have = r["length"] * (10 if r["lengthUnit"] == "cm" else 1)
             roi[f"length ({r['lengthUnit']}) " + ("match" if abs(have - want) < 1e-3 * max(want, 1) else "differs")] += 1
 
+
+
+def compare_rois():
+    """Horos (H) against crates/roi (R) and against the pixel rule of Horos imitated (I)."""
+    by_index = {im["index"]: im for im in images}
+    table = collections.defaultdict(lambda: collections.defaultdict(list))
+    for m in measured:
+        im = by_index[m["index"]]
+        h = next(r for r in im["rois"] if r["type"] == m["type"])
+        sp = im["pixelSpacing"]
+        square = sp["x"] == sp["y"]
+        rows = [table[(m["type"], "all")]] + ([] if square else [table[(m["type"], "non-square pixels")]])
+        ours, rules = m["statistics"], m["horosRule"]
+        # Several results where the last bit may decide the pixel of a vertex. Take the nearest.
+        rule = min(rules, key=lambda r: sum(abs(r[k] - h[k]) for k in ("mean", "sd", "min", "max")), default=None)
+        for t in rows:
+            t["placeholder"].append(bool(im["notAbleToLoadImage"]))
+            t["area"].append(abs(m["area"] / h["areaPixels"] - 1))
+            # Without a pixel spacing roiArea gives 0.
+            if sp["x"] > 0 and sp["y"] > 0:
+                t["area in cm2"].append(abs(m["areaCalibrated"] / 100 / h["areaCm2"] - 1))
+            if "outlinePointCount" in h:
+                t["points"].append(m["horosOutlinePoints"] == h["outlinePointCount"])
+            if not ours or not rule:
+                t["missing"].append(m["index"])
+                continue
+            # Horos does not export its count; total / mean gives it unless the mean is 0.
+            if h["mean"]:
+                n = h["total"] / h["mean"]
+                t["count R"].append(abs(ours["count"] - n) < 0.5)
+                t["count I"].append(abs(rule["count"] - n) < max(0.5, 1e-6 * n))
+                t["extra pixels H"].append(n / m["area"] - 1)
+                t["extra pixels R"].append(ours["count"] / m["area"] - 1)
+            t["rounded"].append(rule["count"] != rules[0]["count"])
+            flat = im["fImage"]["max"] == im["fImage"]["min"]
+            t["flat"].append(flat)
+            span = im["fImage"]["max"] - im["fImage"]["min"] or 1
+            for k in ("mean", "sd", "min", "max"):
+                t[k + " R"].append(abs(ours[k] - h[k]) / span)
+                t[k + " I"].append(abs(rule[k] - h[k]) / span)
+
+    same = 1e-6
+    for (kind, group), t in table.items():
+        print(f"\n{kind}, {group}: {len(t['area'])} compared, {sum(t['placeholder'])} of them on the picture "
+              f"Horos shows for a file it cannot load, {len(t['missing'])} without statistics")
+        for k in ("area", "area in cm2"):
+            v = np.array(t[k])
+            print(f"  {k}: {np.sum(v < 1e-6)} of {len(v)} equal within 1e-6, largest difference {100 * v.max():.6f} %")
+        if t["points"]:
+            print(f"  number of outline points of Horos reproduced: {sum(t['points'])} of {len(t['points'])}")
+        if not t["count R"]:
+            continue
+        print(f"  pixel count, where it can be derived ({len(t['count R'])}): crate equal {sum(t['count R'])}, "
+              f"imitated Horos rule equal {sum(t['count I'])}")
+        for who, name in (("H", "Horos"), ("R", "crate")):
+            v = 100 * np.array(t["extra pixels " + who])
+            print(f"  pixels against the geometric area, {name}: median {np.median(v):+.2f} %, "
+                  f"range {v.min():+.2f} to {v.max():+.2f} %")
+        if any(t["rounded"]):
+            print(f"  of these, {sum(t['rounded'])} only if a vertex that is a whole number falls just below it by rounding")
+        print(f"  images of one single value: {sum(t['flat'])}")
+        for k in ("mean", "sd", "min", "max"):
+            r, i = np.array(t[k + " R"]), np.array(t[k + " I"])
+            print(f"  {k}: crate equal {np.sum(r < same)}, largest difference {100 * r.max():.3f} % of the value range; "
+                  f"imitated rule equal {np.sum(i < same)}, largest {100 * i.max():.2g} %")
+
+
 for name, c in (("window", win), ("geometry", geo), ("roi", roi)):
     print(name, dict(c))
 for (folder, tag), n in sorted(suv.items()):
@@ -92,3 +167,9 @@ for (folder, tag), n in sorted(suv.items()):
 print(len(notes), "notes")
 for n in notes[:40]:
     print(" | ".join(map(str, n)))
+if measured:
+    print("\nROIs measured by crates/roi (equal: within 1e-6 of the value range of the image)")
+    compare_rois()
+    colour = sum(1 for im in images if im.get("isRGB"))
+    print(f"\nNot compared, because the export has none: open polygon, pencil, brush; "
+          f"any ROI on the {colour} colour frames; median, skewness, kurtosis.")

@@ -551,8 +551,8 @@ impl std::error::Error for ConvertError {}
 
 impl ArchivedRoi {
     /// Converts to this crate's model and pixel coordinates (0.5 is subtracted, see
-    /// the crate documentation). Curves are kept as straight segments: check
-    /// [`ArchivedRoi::spline`], because Horos measures the smoothed outline.
+    /// the crate documentation). [`ArchivedRoi::spline`] becomes [`Roi::smooth`]; if
+    /// the archive does not have it, see [`Roi::smoothing_unknown`].
     pub fn to_roi(&self) -> Result<Roi, ConvertError> {
         if self.rotation != 0.0 {
             return Err(ConvertError::Rotated);
@@ -603,6 +603,7 @@ impl ArchivedRoi {
         };
         Ok(Roi {
             shape,
+            smooth: self.spline,
             name: self.name.clone().unwrap_or_default(),
             comments: self.comments.clone().unwrap_or_default(),
             color: self.color.map(|c| (c / 65535.0).clamp(0.0, 1.0) as f32),
