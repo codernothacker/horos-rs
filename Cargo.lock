@@ -4179,6 +4179,8 @@ dependencies = [
 name = "viewer-library"
 version = "0.0.1"
 dependencies = [
+ "dicom-core",
+ "flate2",
  "fs4",
  "png",
  "rusqlite",

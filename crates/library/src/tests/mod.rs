@@ -1,4 +1,5 @@
 mod browse;
+mod conflicts;
 mod crash;
 mod dicom;
 mod large;
@@ -79,6 +80,10 @@ fn assert_consistent(library: &Library) {
     }
     expected.sort();
     assert_eq!(files_in(&library.root().join("files")), expected);
+    let conflicts = library.conflicts().unwrap().into_iter();
+    let mut expected: Vec<_> = conflicts.filter(|c| !c.indexed).map(|c| c.path).collect();
+    expected.sort();
+    assert_eq!(files_in(&library.root().join("conflicts")), expected);
     assert!(files_in(&library.root().join("tmp")).is_empty());
 }
 
@@ -116,7 +121,8 @@ fn copy_is_complete_and_repeatable() {
     std::fs::write(&copies[1], "cut off").unwrap();
     let repaired = t.import();
     assert_eq!((repaired.restored, repaired.duplicates), (2, 1));
-    assert_eq!(files_in(&t.library.root().join("files")), copies);
+    let now = t.library.studies(&StudyQuery::default()).unwrap().rows;
+    assert_eq!(now, study);
     assert_consistent(&t.library);
     // Sources are never touched.
     assert_eq!(files_in(&t.source()).len(), 5);

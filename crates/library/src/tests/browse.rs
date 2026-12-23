@@ -524,7 +524,7 @@ fn one_sop_instance_uid_in_several_studies() {
     let t = Setup::new();
     let uid = "1.1.3.1";
     t.add("1", &report());
-    // Within a study only the first file is kept, even if it differs.
+    // Within a study only the first file is in use.
     t.add("2", &report().set(0x0020, 0x000E, "UI", "1.1.77"));
     // The same study UID for another patient, and another study.
     t.add("3", &report().set(0x0010, 0x0020, "LO", "OTHER"));
@@ -532,10 +532,22 @@ fn one_sop_instance_uid_in_several_studies() {
     // No UID of its own: listed, but not found by its stand-in.
     t.add("5", &Dicom::new(5, 1, 1).without(0x0008, 0x0018));
     let summary = t.import();
-    assert_eq!((summary.imported, summary.duplicates), (4, 1));
+    assert_eq!((summary.imported, summary.conflicts), (4, 1));
     let files = t.library.files_by_sop_instance_uid(uid).unwrap();
     let studies: Vec<_> = files.iter().map(|f| f.study).collect();
     assert_eq!(studies.len(), 3);
+    assert!(files.iter().all(|f| !f.has_pixels));
+    // By study UID: two patients.
+    let by_uid = |uid| t.library.studies_by_study_instance_uid(uid).unwrap();
+    let found = by_uid("1.1");
+    assert_eq!(found.len(), 2);
+    for study in &found {
+        let file = files.iter().find(|f| f.study == study.id).unwrap();
+        assert_eq!(file.study_instance_uid.as_deref(), Some("1.1"));
+        assert_eq!(study.study_instance_uid.as_deref(), Some("1.1"));
+    }
+    assert_eq!(by_uid("1.88").len(), 1);
+    assert!(by_uid("1.99").is_empty() && by_uid("").is_empty());
     assert!(studies.is_sorted_by(|a, b| a < b));
     assert!(
         files
@@ -548,8 +560,109 @@ fn one_sop_instance_uid_in_several_studies() {
         ..Default::default()
     };
     let bare = t.library.studies(&query).unwrap().rows.remove(0).id;
+    assert!(t.library.study_files(bare).unwrap()[0].has_pixels);
     assert_eq!(
         t.library.study_files(bare).unwrap()[0].sop_instance_uid,
         None
     );
+}
+
+#[test]
+fn a_series_shows_the_nearest_frame_that_can_be_decoded() {
+    const JPEG: &str = "1.2.840.10008.1.2.4.50";
+    let t = Setup::new();
+    // Every image has another brightness pattern; the header of all is right.
+    let write = |image: u32, damaged: bool| {
+        let dicom = Dicom::new(1, 1, image).pixel(0, 100 + image as u16 * 10);
+        let bytes = if damaged {
+            dicom.encoded(JPEG, &[])
+        } else {
+            dicom.bytes()
+        };
+        std::fs::create_dir_all(t.source()).unwrap();
+        std::fs::write(t.source().join(image.to_string()), bytes).unwrap();
+    };
+    let notes = || {
+        let files = files_in(&t.library.root().join("thumbs")).into_iter();
+        files.filter(|f| f.extension().unwrap() == "none").count()
+    };
+    // Images 1 to 7, 4 in the middle. The order is 4, 5, 3, 6, 2.
+    for image in 1..=7 {
+        write(image, (3..=5).contains(&image));
+    }
+    assert_eq!(t.import().imported, 7);
+    let study = t.only_study().id;
+    let series = t.library.series(study).unwrap()[0].id;
+    let frames = t.library.frame_entries(series).unwrap();
+    let found = t.library.series_thumbnail(series).unwrap();
+    assert_eq!((found.image, found.frame), (frames[5].image, 0));
+    assert!(!found.is_middle);
+    let direct = t.library.thumbnail(frames[5].image, 0).unwrap();
+    assert_eq!(found.picture, direct);
+    assert_eq!(notes(), 3);
+    // The choice is kept: none of the files is opened again.
+    let aside = t.dir.path().join("aside");
+    std::fs::rename(t.library.root().join("files"), &aside).unwrap();
+    assert_eq!(t.library.series_thumbnail(series).unwrap(), found);
+    std::fs::rename(&aside, t.library.root().join("files")).unwrap();
+
+    // A file that is only missing is passed over, but not noted.
+    let png = |f: &PathBuf| f.extension().unwrap() == "png";
+    let pictures = files_in(&t.library.root().join("thumbs"));
+    pictures
+        .iter()
+        .filter(|f| png(f))
+        .for_each(|f| std::fs::remove_file(f).unwrap());
+    let path = &frames[5].source.path;
+    std::fs::rename(path, &aside).unwrap();
+    let next = t.library.series_thumbnail(series).unwrap();
+    assert_eq!(next.image, frames[1].image);
+    std::fs::rename(&aside, path).unwrap();
+    assert_eq!(t.library.series_thumbnail(series).unwrap(), found);
+
+    // When the middle gets a good file, its note goes with the damaged one.
+    write(4, false);
+    assert_eq!(t.import().conflicts, 1);
+    let conflict = t.library.conflicts().unwrap()[0].id;
+    t.library.use_new(conflict).unwrap();
+    assert_eq!(notes(), 2);
+    let middle = t.library.series_thumbnail(series).unwrap();
+    assert_eq!((middle.image, middle.is_middle), (frames[3].image, true));
+    t.library.delete_studies(&[study]).unwrap();
+    assert!(files_in(&t.library.root().join("thumbs")).is_empty());
+    assert_consistent(&t.library);
+}
+
+#[test]
+fn a_series_without_a_picture() {
+    let t = Setup::new();
+    for image in 1..=9 {
+        let bytes = Dicom::new(1, 1, image).encoded("1.2.840.10008.1.2.4.50", &[]);
+        std::fs::create_dir_all(t.source()).unwrap();
+        std::fs::write(t.source().join(image.to_string()), bytes).unwrap();
+    }
+    t.add("report", &report().set(0x0020, 0x000D, "UI", "1.7"));
+    t.import();
+    let mut seen = Vec::new();
+    for study in t.library.studies(&StudyQuery::default()).unwrap().rows {
+        let series = t.library.series(study.id).unwrap().remove(0);
+        for _ in 0..2 {
+            let got = t.library.series_thumbnail(series.id);
+            let expected = if series.frame_count > 0 {
+                matches!(got, Err(Error::Decode))
+            } else {
+                matches!(got, Err(Error::NotFound(_)))
+            };
+            assert!(expected, "{got:?}");
+        }
+        seen.push(series.frame_count);
+    }
+    seen.sort_unstable();
+    assert_eq!(seen, [0, 9]);
+    // No more than five were tried.
+    assert_eq!(files_in(&t.library.root().join("thumbs")).len(), 5);
+    assert!(matches!(
+        t.library.series_thumbnail(SeriesId(99)),
+        Err(Error::NotFound("series"))
+    ));
 }

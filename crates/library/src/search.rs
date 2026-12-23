@@ -245,13 +245,28 @@ pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
             s.date_opened, s.status, s.comment, s.locked,
             (SELECT count(*) FROM series WHERE study = s.id),
             c.images, c.frames,
-            (SELECT count(*) FROM key_image k JOIN image i ON i.id = k.image WHERE i.study = s.id)
+            (SELECT count(*) FROM key_image k JOIN image i ON i.id = k.image WHERE i.study = s.id),
+            (SELECT count(*) FROM conflict c JOIN image i ON i.id = c.image WHERE i.study = s.id)
          FROM study s JOIN patient p ON p.id = s.patient,
             (SELECT count(*) AS images, ifnull(sum(frames), 0) AS frames
              FROM image WHERE study = ?1) c
          WHERE s.id = ?1",
     )?;
     Ok(query.query_row([id], study_row).optional()?)
+}
+
+/// Oldest first.
+pub(crate) fn studies_by_uid(db: &Connection, uid: &str) -> Result<Vec<StudyRow>> {
+    // The key is the UID when there is one, and it has an index.
+    let mut query =
+        db.prepare_cached("SELECT id FROM study WHERE key = ?1 AND uid = ?1 ORDER BY id")?;
+    let ids = query.query_map([uid], |r| r.get(0))?;
+    let ids: Vec<StudyId> = ids.collect::<rusqlite::Result<_>>()?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        rows.extend(study(db, id)?);
+    }
+    Ok(rows)
 }
 
 fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
@@ -288,6 +303,6 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         image_count: r.get(20)?,
         frame_count: r.get(21)?,
         key_image_count: r.get(22)?,
-        conflict_count: 0,
+        conflict_count: r.get(23)?,
     })
 }
