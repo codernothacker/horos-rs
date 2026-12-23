@@ -288,5 +288,6 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         image_count: r.get(20)?,
         frame_count: r.get(21)?,
         key_image_count: r.get(22)?,
+        conflict_count: 0,
     })
 }

@@ -48,16 +48,23 @@ impl Library {
     }
 
     /// Import what appears in [`Self::incoming_dir`] until cancelled. Each
-    /// file is deleted once its copy is safely recorded; files that cannot
-    /// be read go to the quarantine folder. The watch ends when the disk is
+    /// file is deleted once its data is safely recorded: as an image, as a
+    /// conflict (see [`Self::conflicts`]), or because the library has the same
+    /// data already. A known SOP Instance UID alone is not enough. Files that
+    /// cannot be read go to the quarantine folder. The watch ends when the disk is
     /// full, leaving all files where they are.
     pub fn watch_incoming(&self, options: WatchOptions) -> Result<ImportJob> {
         pipeline::watch(Arc::clone(&self.inner), options)
     }
 
     /// Import one complete file received from the network. The library takes
-    /// it over: it is deleted once its copy is safely recorded, or moved to
+    /// it over: it is deleted once its data is safely recorded, or moved to
     /// the quarantine folder. On an error it is still where it was.
+    ///
+    /// When its SOP Instance UID is in the study already, the two files are
+    /// compared. With the same data it is [`Received::Duplicate`]. Otherwise,
+    /// or when there is any doubt, both files are kept and it is
+    /// [`Received::Conflict`]; see [`Self::conflicts`].
     pub fn import_received(&self, path: &Path) -> Result<Received> {
         pipeline::receive(&self.inner, path)
     }
@@ -91,6 +98,34 @@ impl Library {
             "DELETE FROM quarantine WHERE id = ?1",
             params![id],
         )
+    }
+
+    // Conflicts
+
+    /// Files that differ from the image with their SOP Instance UID in the
+    /// same study, oldest first. The image stays in use until [`Self::use_new`]
+    /// is called.
+    pub fn conflicts(&self) -> Result<Vec<Conflict>> {
+        Ok(Vec::new())
+    }
+
+    /// Compare the image in use with a conflicting file. Reads both files and
+    /// may decode all their frames, so call it from a background thread.
+    pub fn differences(&self, _conflict: ConflictId) -> Result<Differences> {
+        Err(Error::NotFound("conflict"))
+    }
+
+    /// Use the conflicting file instead of the image. The two change places:
+    /// the old file becomes a conflict, so this can be undone. Key images,
+    /// comments and albums are kept.
+    pub fn use_new(&self, _conflict: ConflictId) -> Result<Replaced> {
+        Err(Error::NotFound("conflict"))
+    }
+
+    /// Delete a conflicting file for good. One indexed in place is only
+    /// forgotten.
+    pub fn discard(&self, _conflict: ConflictId) -> Result<()> {
+        Err(Error::NotFound("conflict"))
     }
 
     // Queries

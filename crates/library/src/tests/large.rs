@@ -72,7 +72,7 @@ fn corpus() {
                 *problems.entry(issue.problem.to_string()).or_insert(0) += 1;
             }
             ImportEvent::Finished(s) => summary = s,
-            ImportEvent::Progress { .. } => {}
+            ImportEvent::Conflict { .. } | ImportEvent::Progress { .. } => {}
         }
     }
     println!(
