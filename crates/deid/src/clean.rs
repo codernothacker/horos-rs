@@ -484,7 +484,14 @@ impl<'s> Cleaner<'s> {
         let good = |ok| if ok { Check::Good } else { Check::Bad };
         if !is_text(vr) {
             let whole = unit(e.vr) > 0 && bytes.len() % unit(e.vr) == 0;
-            return good(whole || matches!(e.vr, VR::OB | VR::OW) && holds_samples(e.tag));
+            let samples = matches!(e.vr, VR::OB | VR::OW) && holds_samples(e.tag);
+            // In implicit VR a name can stand where numbers belong.
+            return good((whole || samples) && !self.contains_identity(bytes, 5));
+        }
+        if e.tag == tags::TIMEZONE_OFFSET_FROM_UTC {
+            let zone = matches!(trim(bytes), [b'+' | b'-', hhmm @ ..]
+                if hhmm.len() == 4 && hhmm.iter().all(u8::is_ascii_digit));
+            return good(zone);
         }
         if matches!(
             vr,

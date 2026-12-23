@@ -315,6 +315,7 @@ fn no_marker_in_any_attribute() {
         set.push(Element::text(tag, vr, value));
     }
     assert!(count > 2400, "{count}");
+    let name = find(&set, tags::PATIENT_NAME).unwrap().bytes().to_vec();
     let nested = seq(
         tags::REFERENCED_SERIES_SEQUENCE,
         vec![
@@ -336,7 +337,8 @@ fn no_marker_in_any_attribute() {
         Element::text(Tag(0x0004, 0x1500), VR::CS, "MarkerFile"),
         Element::text(Tag(0xFFFC, 0xFFFC), VR::OB, "MarkerPadding "),
         // Text where the standard has numbers.
-        Element::text(tags::ROWS, VR::LO, "MarkerRows"),
+        Element::text(tags::COLUMNS, VR::LO, "MarkerColumns"),
+        Element::text(tags::ROWS, VR::US, name.clone()),
     ] {
         put(&mut set, e);
     }
@@ -358,6 +360,11 @@ fn no_marker_in_any_attribute() {
             ("1.2.840.10008.1.2.2", Syntax::ExplicitBe, false),
             ("1.2.840.10008.1.2.1.99", Syntax::ExplicitLe, true),
         ] {
+            let mut set = set.clone();
+            if syntax == Syntax::ImplicitLe {
+                // Without a VR only a known name can be told from numbers.
+                set.retain(|e| e.tag != tags::COLUMNS);
+            }
             let source = file(&set, uid, syntax, deflated);
             let (copy, _) = Session::new(profile.clone())
                 .deidentify_bytes(&source)

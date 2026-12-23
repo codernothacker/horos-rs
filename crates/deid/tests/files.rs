@@ -223,7 +223,7 @@ fn dates_shift_by_one_offset_per_patient() {
     let mut profile = Profile::default();
     profile.dates = Dates::Shift;
     let mut session = Session::new(profile.clone());
-    let mut shift = |session: &mut Session, name: &str, patient: &str, date: &str| {
+    let shift = |session: &mut Session, name: &str, patient: &str, date: &str| {
         let mut source = image("1.2.3.101", "1.2.3.102");
         (source.patient, source.date) = (patient, date);
         let seen = run(session, folder.path(), name, &source.bytes());
@@ -265,13 +265,15 @@ fn dates_shift_by_one_offset_per_patient() {
     ));
 }
 
+fn of_class(class: &str) -> Image<'_> {
+    Image {
+        class,
+        ..image("1.2.3.101", "1.2.3.102")
+    }
+}
+
 #[test]
 fn reports_and_documents_are_refused() {
-    let class = |c: &str| {
-        let mut i = image("1.2.3.101", "1.2.3.102");
-        i.class = c;
-        i
-    };
     let with = |tag: Vec<u8>| {
         let mut i = image("1.2.3.101", "1.2.3.102");
         i.extra.push(tag);
@@ -284,10 +286,10 @@ fn reports_and_documents_are_refused() {
     };
     let sr = "1.2.840.10008.5.1.4.1.1.88.33";
     let pdf = "1.2.840.10008.5.1.4.1.1.104.1";
-    assert!(matches!(refused(class(sr)), Error::StructuredReport));
-    assert!(matches!(refused(class(pdf)), Error::EncapsulatedDocument));
+    assert!(matches!(refused(of_class(sr)), Error::StructuredReport));
+    assert!(matches!(refused(of_class(pdf)), Error::EncapsulatedDocument));
     assert!(matches!(
-        refused(class("1.2.840.10008.1.3.10")),
+        refused(of_class("1.2.840.10008.1.3.10")),
         Error::Dicomdir
     ));
     let content = || {
