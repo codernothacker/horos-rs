@@ -88,7 +88,7 @@ impl Roi {
 
     /// Length in mm of an open polygon whose control points lie on different slices.
     /// `z_mm` is the slice position of each control point; between two of them it
-    /// changes evenly along the curve. `None` for other kinds, if the counts differ,
+    /// changes evenly with the length along the curve. `None` for other kinds, if the counts differ,
     /// or if `spacing` is not in mm. Horos joins the control points by straight lines
     /// here, so its 3D length of a curve can be shorter than its 2D length.
     pub fn length_3d_mm(&self, z_mm: &[f64], spacing: Spacing) -> Option<f64> {
@@ -101,15 +101,13 @@ impl Roi {
         let Some(curve) = self.curve() else {
             return measure::length_3d_mm(points, z_mm, spacing);
         };
-        let z: Vec<f64> = curve
-            .at
-            .iter()
-            .map(|&(i, f)| {
-                let next = z_mm.get(i + 1).unwrap_or(&z_mm[i]);
-                z_mm[i] + f * (next - z_mm[i])
-            })
-            .collect();
-        measure::length_3d_mm(&curve.points, &z, spacing)
+        // Even slope: each part unrolls to a straight line.
+        let mut parts = vec![0.0; points.len()];
+        for (w, &i) in curve.points.windows(2).zip(&curve.from) {
+            parts[i] += spacing.distance([w[0], w[1]]);
+        }
+        let rises = z_mm.windows(2).map(|z| z[1] - z[0]);
+        Some(parts.iter().zip(rises).map(|(l, z)| l.hypot(z)).sum())
     }
 
     /// See [`Mask::from_shape`].
@@ -149,8 +147,8 @@ impl Roi {
         }
         let outline = self.outline();
         shape::nearest_edge(&outline, p, params)
-            .and_then(|i| curve.at.get(i))
-            .map(|&(i, _)| Hit::Edge(i))
+            .and_then(|i| curve.from.get(i))
+            .map(|&i| Hit::Edge(i))
             .or_else(|| outline.contains(p).then_some(Hit::Inside))
     }
 

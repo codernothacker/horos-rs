@@ -112,7 +112,7 @@ impl Spacing {
         ((b.x - a.x) * self.col, (b.y - a.y) * self.row)
     }
 
-    fn distance(&self, segment: [Point; 2]) -> f64 {
+    pub(crate) fn distance(&self, segment: [Point; 2]) -> f64 {
         let (x, y) = self.vector(segment);
         x.hypot(y)
     }

@@ -29,9 +29,8 @@ const MAX_ADDED: usize = 1 << 20;
 /// Points on the curve. The control points are among them, unchanged.
 pub(crate) struct Curve {
     pub points: Vec<Point>,
-    /// For each point, the control point at or before it, and how far the parameter
-    /// is on the way to the next one, `0..1`.
-    pub at: Vec<(usize, f64)>,
+    /// For each point, the index of the control point at or before it.
+    pub from: Vec<usize>,
 }
 
 /// `None` where Horos keeps the straight outline: fewer than three points, or two
@@ -86,7 +85,7 @@ pub(crate) fn curve(points: &[Point], closed: bool) -> Option<Curve> {
     let most = (MAX_ADDED / segments).max(1) as f64;
     let mut out = Curve {
         points: Vec::with_capacity(4 * n),
-        at: Vec::with_capacity(4 * n),
+        from: Vec::with_capacity(4 * n),
     };
     for i in 0..segments {
         let (p, r, d) = (q[i + 1], q[i + 2], h[i + 1]);
@@ -101,14 +100,14 @@ pub(crate) fn curve(points: &[Point], closed: bool) -> Option<Curve> {
             p + t * (slope + t * (c0 + t * (c1 - c0) / (3.0 * d)))
         };
         out.points.push(p);
-        out.at.push((i, 0.0));
+        out.from.push(i);
         for s in 1..steps {
             let f = f64::from(s) / f64::from(steps);
             out.points.push(Point::new(
                 cubic(p.x, r.x, c0.x, c1.x, f * d),
                 cubic(p.y, r.y, c0.y, c1.y, f * d),
             ));
-            out.at.push((i, f));
+            out.from.push(i);
         }
         if !bend.is_finite() {
             return None;
@@ -116,7 +115,7 @@ pub(crate) fn curve(points: &[Point], closed: bool) -> Option<Curve> {
     }
     if !closed {
         out.points.push(points[n - 1]);
-        out.at.push((n - 1, 0.0));
+        out.from.push(n - 1);
     }
     out.points.iter().all(Point::is_finite).then_some(out)
 }

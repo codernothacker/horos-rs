@@ -80,7 +80,8 @@ fn every_version_decodes() {
             (version >= 12).then_some("1.2.3.4.5")
         );
         assert_eq!(r.z_location, (version >= 15).then_some(42.5));
-        assert!(r.to_roi().is_ok());
+        // What the archive does not say stays unknown.
+        assert_eq!(r.to_roi().unwrap().smooth, None);
     }
 }
 
@@ -178,6 +179,7 @@ fn optional_fields_single_empty_and_padding() {
     assert_eq!(r.z_positions, [0.0, 300.0, 600.0]);
     assert_eq!(r.text_lines[4].as_deref(), Some("text 5"));
     assert_eq!(r.spline, Some(true));
+    assert_eq!(r.to_roi().unwrap().smooth, Some(true));
 
     assert_eq!(rois(SINGLE), rois(VERSIONS[10]));
     assert_eq!(rois(EMPTY), []);
@@ -273,7 +275,7 @@ fn exercise(data: &[u8]) {
         for r in list.into_iter().flatten() {
             let _ = r
                 .to_roi()
-                .map(|r| (area(&r.shape, Spacing::PIXELS), r.shape.handles()));
+                .map(|r| (r.area(Spacing::PIXELS), r.shape.handles()));
         }
     }
 }

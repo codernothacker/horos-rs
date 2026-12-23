@@ -170,6 +170,16 @@ for n in notes[:40]:
 if measured:
     print("\nROIs measured by crates/roi (equal: within 1e-6 of the value range of the image)")
     compare_rois()
+    print("""
+Why they differ, and which is right:
+- Pixels. Horos cuts each vertex to whole pixels, then takes both ends of every run, so it
+  counts more pixels than the outline covers, always. The crate takes the pixels whose centre
+  is inside, and its count is close to the geometric area. The crate is right. The imitated
+  rule on the same outline gives Horos's values, so this is the only cause of the
+  differences in mean, SD, minimum and maximum.
+- Area of smooth outlines. The same curve, cut into straight pieces: by Horos at every fifth
+  of a pixel, by the crate to within a thousandth of a pixel. Neither is exact; the
+  difference has no meaning in practice.""")
     colour = sum(1 for im in images if im.get("isRGB"))
     print(f"\nNot compared, because the export has none: open polygon, pencil, brush; "
           f"any ROI on the {colour} colour frames; median, skewness, kurtosis.")
