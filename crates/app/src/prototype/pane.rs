@@ -1,6 +1,6 @@
 //! One viewport: what it shows, how the mouse changes it, and the paint callback.
 
-use crate::synthetic::FIELD;
+use crate::prototype::synthetic::FIELD;
 use crate::timing::FrameTimes;
 use eframe::egui::{self, Color32, PointerButton, Rect, Sense};
 use eframe::egui_wgpu::{self, CallbackResources, ScreenDescriptor};
@@ -432,7 +432,7 @@ impl egui_wgpu::CallbackTrait for PaneCallback {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::synthetic;
+    use crate::prototype::synthetic;
     use egui_wgpu::CallbackTrait;
     use viewer_render::{Clut, ScalarFormat, headless};
 

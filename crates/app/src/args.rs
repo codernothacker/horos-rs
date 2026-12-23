@@ -1,33 +1,50 @@
+use std::ffi::OsString;
 use std::path::PathBuf;
+use std::time::Duration;
 use viewer_render::wgpu::Backends;
 
 pub const HELP: &str = "\
-viewer-app: prototype viewer showing synthetic images only
+viewer-app: DICOM viewer. Not for diagnostic use.
 
-  --gpu-info         list adapters, check their rendering against the CPU, and exit
+  --library DIR      folder of the study library (default: in the user's local app data)
+  --import PATH      import a file or folder at the start; may be repeated
   --backend NAME     auto (default), dx12, vulkan, metal or gl
   --software         use a software adapter (WARP on Windows, lavapipe on Linux)
-  --volume N         synthetic volume is N x N x N/2 voxels (default 512, 16 to 1024)
+  --gpu-info         list adapters, check their rendering against the CPU, and exit
+
+Tests:
+  --flow DIR         run through import, open, scroll, layouts and windows without a person,
+                     save a picture of each step and flow.json in DIR, and exit
+  --flow-screens     with --flow, wait after each step until another program has answered
+                     NAME.ready with a picture of the screen, NAME.screen.png
+  --flow-limit SECS  give up after this time with exit code 3 (default 900)
+
+  --prototype        made-up volumes instead of the viewer; these belong to it:
+  --volume N         volume of N x N x N/2 voxels (default 512, 16 to 1024)
   --no-vsync         present without waiting for the display
-  --immediate        draw torn-off windows together with the main one, instead of on their
-                     own; compare on Windows, where egui issue 8466 affects the latter
+  --immediate        draw torn-off windows together with the main one
   --bench N          animate N frames in every window, print timings and exit
   --capture DIR      save each window's own rendering as PNG in DIR and exit
 
-In a viewport: drag to window/level, wheel to scroll slices, Ctrl or Cmd + wheel to zoom,
-right-drag to pan, double-click to reset. Drag a tab out of the dock, or use its button, to
-move it to its own window; close that window to dock it again.";
+In an image: wheel or arrow keys change the slice, drag to window/level, right-drag to pan,
+Ctrl or Cmd + wheel to zoom, double-click to fit.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Help,
     GpuInfo,
-    Window,
+    Prototype,
+    Viewer,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Args {
     pub mode: Mode,
+    pub library: Option<PathBuf>,
+    pub import: Vec<PathBuf>,
+    pub flow: Option<PathBuf>,
+    pub flow_screens: bool,
+    pub flow_limit: Duration,
     pub backends: Backends,
     pub software: bool,
     pub volume: u32,
@@ -37,9 +54,21 @@ pub struct Args {
     pub capture: Option<PathBuf>,
 }
 
-pub fn parse(mut input: impl Iterator<Item = String>) -> Result<Args, String> {
+impl Args {
+    /// Nobody is there to answer a dialog.
+    pub fn unattended(&self) -> bool {
+        self.flow.is_some()
+    }
+}
+
+pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut args = Args {
-        mode: Mode::Window,
+        mode: Mode::Viewer,
+        library: None,
+        import: Vec::new(),
+        flow: None,
+        flow_screens: false,
+        flow_limit: Duration::from_secs(900),
         backends: Backends::PRIMARY | Backends::GL,
         software: false,
         volume: 512,
@@ -49,34 +78,47 @@ pub fn parse(mut input: impl Iterator<Item = String>) -> Result<Args, String> {
         capture: None,
     };
     while let Some(arg) = input.next() {
-        let mut value = || input.next().ok_or_else(|| format!("{arg} needs a value"));
-        let number = |s: String| s.parse::<u32>().map_err(|e| format!("{arg} {s}: {e}"));
+        let arg = arg.to_string_lossy().into_owned();
+        // Paths stay as they are; on Windows they need not be valid Unicode.
+        let mut path = || input.next().ok_or_else(|| format!("{arg} needs a value"));
         match arg.as_str() {
             "--help" | "-h" => args.mode = Mode::Help,
             "--gpu-info" => args.mode = Mode::GpuInfo,
+            "--prototype" => args.mode = Mode::Prototype,
+            "--library" => args.library = Some(path()?.into()),
+            "--import" => args.import.push(path()?.into()),
+            "--flow" => args.flow = Some(path()?.into()),
+            "--flow-screens" => args.flow_screens = true,
             "--software" => args.software = true,
             "--no-vsync" => args.vsync = false,
             "--immediate" => args.immediate = true,
-            "--backend" => {
-                args.backends = match value()?.as_str() {
-                    "auto" => args.backends,
-                    "dx12" => Backends::DX12,
-                    "vulkan" => Backends::VULKAN,
-                    "metal" => Backends::METAL,
-                    "gl" => Backends::GL,
-                    other => return Err(format!("unknown backend {other}")),
+            "--capture" => args.capture = Some(path()?.into()),
+            "--backend" | "--volume" | "--bench" | "--flow-limit" => {
+                let value = path()?.to_string_lossy().into_owned();
+                if arg == "--backend" {
+                    args.backends = match value.as_str() {
+                        "auto" => args.backends,
+                        "dx12" => Backends::DX12,
+                        "vulkan" => Backends::VULKAN,
+                        "metal" => Backends::METAL,
+                        "gl" => Backends::GL,
+                        other => return Err(format!("unknown backend {other}")),
+                    };
+                    continue;
+                }
+                let number: u32 = value.parse().map_err(|e| format!("{arg} {value}: {e}"))?;
+                match arg.as_str() {
+                    "--bench" => args.bench = Some(number.max(1)),
+                    "--flow-limit" => args.flow_limit = Duration::from_secs(number.into()),
+                    _ if (16..=1024).contains(&number) => args.volume = number,
+                    _ => return Err("--volume must be from 16 to 1024".into()),
                 }
             }
-            "--volume" => {
-                args.volume = number(value()?)?;
-                if !(16..=1024).contains(&args.volume) {
-                    return Err("--volume must be from 16 to 1024".into());
-                }
-            }
-            "--bench" => args.bench = Some(number(value()?)?.max(1)),
-            "--capture" => args.capture = Some(value()?.into()),
             other => return Err(format!("unknown argument {other}")),
         }
+    }
+    if args.mode == Mode::Viewer && (args.bench.is_some() || args.capture.is_some()) {
+        return Err("--bench and --capture need --prototype".into());
     }
     Ok(args)
 }
@@ -86,7 +128,7 @@ mod tests {
     use super::*;
 
     fn run(line: &str) -> Result<Args, String> {
-        parse(line.split_whitespace().map(String::from))
+        parse(line.split_whitespace().map(OsString::from))
     }
 
     #[test]
@@ -96,12 +138,20 @@ mod tests {
             (a.mode, a.backends, a.software),
             (Mode::GpuInfo, Backends::DX12, true)
         );
-        assert_eq!(run("--bench 90 --volume 64").unwrap().bench, Some(90));
+        let a = run("--prototype --bench 90 --volume 64").unwrap();
+        assert_eq!((a.mode, a.bench), (Mode::Prototype, Some(90)));
+        let a = run("--library l --import a --import b --flow f --flow-limit 5").unwrap();
+        assert_eq!(a.mode, Mode::Viewer);
+        assert_eq!(a.import, [PathBuf::from("a"), PathBuf::from("b")]);
+        assert_eq!(a.flow_limit, Duration::from_secs(5));
+        assert!(a.unattended());
         for bad in [
             "--backend",
             "--backend dx9",
             "--volume 5",
-            "--bench x",
+            "--prototype --bench x",
+            "--bench 5",
+            "--library",
             "file.dcm",
         ] {
             assert!(run(bad).is_err(), "{bad}");

@@ -1,0 +1,301 @@
+//! Images on the GPU and the paint callback of a tile.
+
+use crate::tasks::lock;
+use crate::timing;
+use eframe::egui::{self, Rect, ViewportId};
+use eframe::egui_wgpu::{self, CallbackResources, RenderState, ScreenDescriptor};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
+use viewer_engine::{LoadedFrame, ViewState, Viewport};
+use viewer_render::wgpu;
+use viewer_render::{
+    Clut, DisplayParams, GpuImage, Interpolation, Layer, RenderError, Renderer, UploadOptions,
+    ViewSlot, ViewTransform,
+};
+use viewer_types::{Frame, Pixels, VoiFunction, Window};
+
+/// Larger images are sent to the GPU by another thread, which delays them by a moment but
+/// holds nothing up. This size takes about a millisecond.
+const INLINE_BYTES: usize = 5 << 20;
+
+type Uploaded = Result<GpuImage, RenderError>;
+
+/// Shared by all tiles and windows.
+pub struct Gfx {
+    device: wgpu::Device,
+    queue: wgpu::Queue,
+    renderer: Renderer,
+    uploads: Sender<(Arc<LoadedFrame>, Weak<OnceLock<Uploaded>>)>,
+}
+
+/// An image on its way to the GPU.
+pub struct Upload {
+    frame: Arc<LoadedFrame>,
+    done: Arc<OnceLock<Uploaded>>,
+}
+
+impl Upload {
+    pub fn is_of(&self, frame: &Arc<LoadedFrame>) -> bool {
+        Arc::ptr_eq(&self.frame, frame)
+    }
+
+    pub fn result(&self) -> Option<Uploaded> {
+        self.done.get().cloned()
+    }
+}
+
+impl Gfx {
+    pub fn new(state: &RenderState, ctx: &egui::Context) -> std::io::Result<Self> {
+        let (uploads, jobs) = channel::<(Arc<LoadedFrame>, Weak<OnceLock<Uploaded>>)>();
+        let (device, queue, ctx) = (state.device.clone(), state.queue.clone(), ctx.clone());
+        std::thread::Builder::new()
+            .name("image-upload".into())
+            .spawn(move || {
+                for (frame, done) in jobs {
+                    // Nobody waits for images that were scrolled past.
+                    if let Some(done) = done.upgrade() {
+                        let _ = done.set(upload(&device, &queue, &frame));
+                        ctx.request_repaint_of(ViewportId::ROOT);
+                    }
+                }
+            })?;
+        Ok(Self {
+            renderer: Renderer::new(&state.device, &state.queue, state.target_format),
+            device: state.device.clone(),
+            queue: state.queue.clone(),
+            uploads,
+        })
+    }
+
+    pub fn upload(&self, frame: &Arc<LoadedFrame>) -> Upload {
+        let done = Arc::new(OnceLock::new());
+        if frame.bytes() <= INLINE_BYTES {
+            let _ = done.set(timing::timed("image upload", || {
+                upload(&self.device, &self.queue, frame)
+            }));
+        } else {
+            let _ = self
+                .uploads
+                .send((Arc::clone(frame), Arc::downgrade(&done)));
+        }
+        Upload {
+            frame: Arc::clone(frame),
+            done,
+        }
+    }
+}
+
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, loaded: &LoadedFrame) -> Uploaded {
+    let options = UploadOptions::default();
+    match GpuImage::upload(device, queue, &loaded.frame, options) {
+        Err(RenderError::NonFinite { .. }) => {
+            GpuImage::upload(device, queue, &without_gaps(loaded), options)
+        }
+        result => result,
+    }
+}
+
+/// Values that are not numbers are drawn like the smallest one. The value shown under the
+/// pointer comes from the image itself and stays "NaN".
+pub fn without_gaps(loaded: &LoadedFrame) -> Frame {
+    let mut frame = loaded.frame.clone();
+    if let Pixels::Gray(values) = &frame.pixels {
+        let low = loaded.range.map_or(0.0, |r| r[0]);
+        let fill = |v: &f32| if v.is_finite() { *v } else { low };
+        frame.pixels = Pixels::Gray(values.iter().map(fill).collect());
+    }
+    frame
+}
+
+/// How the viewport shows an image. `I` is [`GpuImage`], or [`Frame`] for the reference on
+/// the CPU, so that a check of the pixels uses the same settings.
+pub fn display<'a, I>(viewport: &Viewport, image: &'a I) -> Option<DisplayParams<'a, I, NoClut<I>>>
+where
+    I: Shown,
+{
+    let state: &ViewState = viewport.state();
+    let v = viewport.view()?;
+    // Colour images have no window.
+    let (window, voi) = match viewport.windowing() {
+        Some(w) => (w.window, w.function),
+        None => (
+            Window {
+                center: 0.5,
+                width: 1.0,
+            },
+            VoiFunction::LinearExact,
+        ),
+    };
+    Some(DisplayParams {
+        base: Layer {
+            image,
+            window,
+            voi,
+            // The renderer adds the inversion of MONOCHROME1.
+            invert: state.invert,
+            clut: None,
+            interpolation: match state.interpolation {
+                viewer_engine::Interpolation::Nearest => Interpolation::Nearest,
+                viewer_engine::Interpolation::Linear => Interpolation::Linear,
+            },
+        },
+        overlay: None,
+        view: ViewTransform {
+            center: v.center,
+            zoom: v.zoom,
+            rotation: v.rotation,
+            flip_h: v.flip_h,
+            flip_v: v.flip_v,
+            pixel_aspect: v.pixel_aspect,
+        },
+        background: [0.0; 3],
+    })
+}
+
+/// The kind of colour table that belongs to a kind of image.
+pub trait Shown {
+    type Clut;
+}
+impl Shown for GpuImage {
+    type Clut = viewer_render::GpuClut;
+}
+impl Shown for Frame {
+    type Clut = Clut;
+}
+type NoClut<I> = <I as Shown>::Clut;
+
+/// What the last `prepare` was for; nothing is sent when it is the same.
+#[derive(Clone, Copy, PartialEq)]
+struct Prepared {
+    /// Counts images, because they cannot be compared.
+    image: u64,
+    window: Window,
+    voi: VoiFunction,
+    invert: bool,
+    nearest: bool,
+    view: ViewTransform,
+    place: [i32; 4],
+}
+
+/// GPU objects of one tile, touched only while painting.
+#[derive(Default)]
+pub struct TileGpu {
+    slot: Option<ViewSlot>,
+    prepared: Option<Prepared>,
+    error: Option<RenderError>,
+}
+
+impl TileGpu {
+    pub fn error(&self) -> Option<&RenderError> {
+        self.error.as_ref()
+    }
+}
+
+/// Draws one image in a tile.
+pub struct TilePaint {
+    pub gfx: Arc<Gfx>,
+    pub gpu: Arc<Mutex<TileGpu>>,
+    pub rect: Rect,
+    pub image: GpuImage,
+    pub image_id: u64,
+    pub viewport: Viewport,
+}
+
+impl TilePaint {
+    fn encode(&self, gpu: &mut TileGpu, screen: &ScreenDescriptor) -> Result<(), RenderError> {
+        let Some(params) = display(&self.viewport, &self.image) else {
+            return Ok(());
+        };
+        // The same rounding egui applies when it sets the viewport for `paint`.
+        let px = egui::PaintCallbackInfo {
+            viewport: self.rect,
+            clip_rect: self.rect,
+            pixels_per_point: screen.pixels_per_point,
+            screen_size_px: screen.size_in_pixels,
+        }
+        .viewport_in_pixels();
+        let wanted = Prepared {
+            image: self.image_id,
+            window: params.base.window,
+            voi: params.base.voi,
+            invert: params.base.invert,
+            nearest: params.base.interpolation == Interpolation::Nearest,
+            view: params.view,
+            place: [px.left_px, px.top_px, px.width_px, px.height_px],
+        };
+        if gpu.prepared == Some(wanted) && gpu.error.is_none() {
+            return Ok(());
+        }
+        gpu.prepared = None;
+        let gfx = &self.gfx;
+        let slot = gpu
+            .slot
+            .get_or_insert_with(|| gfx.renderer.new_slot(&gfx.device));
+        gfx.renderer.prepare(
+            &gfx.device,
+            &gfx.queue,
+            slot,
+            &params,
+            [px.left_px as f32, px.top_px as f32],
+            [px.width_px, px.height_px].map(f64::from),
+        )?;
+        gpu.prepared = Some(wanted);
+        Ok(())
+    }
+}
+
+impl egui_wgpu::CallbackTrait for TilePaint {
+    fn prepare(
+        &self,
+        _: &wgpu::Device,
+        _: &wgpu::Queue,
+        screen: &ScreenDescriptor,
+        _: &mut wgpu::CommandEncoder,
+        _: &mut CallbackResources,
+    ) -> Vec<wgpu::CommandBuffer> {
+        let mut gpu = lock(&self.gpu);
+        gpu.error = self.encode(&mut gpu, screen).err();
+        Vec::new()
+    }
+
+    fn paint(
+        &self,
+        _: egui::PaintCallbackInfo,
+        pass: &mut wgpu::RenderPass<'static>,
+        _: &CallbackResources,
+    ) {
+        let gpu = lock(&self.gpu);
+        // After an error the slot may still hold the previous image, which must not be shown
+        // as if it were current.
+        if gpu.error.is_none()
+            && let Some(slot) = &gpu.slot
+        {
+            self.gfx.renderer.draw(pass, slot);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viewer_engine::FrameHeader;
+
+    #[test]
+    fn values_that_are_not_numbers_become_the_smallest() {
+        let frame = Frame {
+            width: 2,
+            height: 2,
+            pixels: Pixels::Gray([f32::NAN, -5.0, 7.0, f32::INFINITY].into()),
+            inverted: false,
+            geometry: None,
+            pixel_spacing: None,
+            default_window: None,
+            voi_function: VoiFunction::Linear,
+        };
+        let loaded = LoadedFrame::new(frame, Arc::new(FrameHeader::default()));
+        let Pixels::Gray(values) = without_gaps(&loaded).pixels else {
+            panic!("grey stays grey");
+        };
+        assert_eq!(*values, [-5.0, -5.0, 7.0, -5.0]);
+    }
+}
