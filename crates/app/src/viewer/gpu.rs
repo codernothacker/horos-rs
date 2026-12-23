@@ -60,7 +60,8 @@ impl Gfx {
                 }
             })?;
         Ok(Self {
-            renderer: Renderer::new(&state.device, &state.queue, state.target_format),
+            renderer: Renderer::new(&state.device, &state.queue, state.target_format)
+                .map_err(std::io::Error::other)?,
             device: state.device.clone(),
             queue: state.queue.clone(),
             uploads,
@@ -291,6 +292,7 @@ mod tests {
             pixel_spacing: None,
             default_window: None,
             voi_function: VoiFunction::Linear,
+            voi_lut: None,
         };
         let loaded = LoadedFrame::new(frame, Arc::new(FrameHeader::default()));
         let Pixels::Gray(values) = without_gaps(&loaded).pixels else {

@@ -14,15 +14,19 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
   test:
     runs-on: windows-latest
     timeout-minutes: 30
+    env:
+      # The GPU tests fail instead of being skipped when there is no adapter. The
+      # machine has the software one of Windows (WARP).
+      VIEWER_REQUIRE_GPU: 1
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --workspace --no-run 2>&1 | Tee-Object build.log
       - name: No mixed C runtimes
@@ -34,20 +38,23 @@ jobs:
           cargo build --workspace --bins
           target/debug/viewer-app.exe --gpu-info --backend dx12 --software
   # A test build to download. Only when started by hand, to save build minutes.
+  # Each on its own kind of machine: libjpeg-turbo cannot be cross-compiled (LNK1112).
   package:
     if: github.event_name == 'workflow_dispatch'
-    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: x64 }
+          - { os: windows-11-arm, name: arm64 }
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 45
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: rustup target add aarch64-pc-windows-msvc
-      - run: cargo build --release -p viewer-app --target x86_64-pc-windows-msvc
-      - run: cargo build --release -p viewer-app --target aarch64-pc-windows-msvc
-      - uses: actions/upload-artifact@v4
+      - run: cargo build --release -p viewer-app
+      - uses: actions/upload-artifact@v7
         with:
-          name: viewer-app-windows
+          name: viewer-app-windows-${{ matrix.name }}
           retention-days: 14
-          path: |
-            target/x86_64-pc-windows-msvc/release/viewer-app.exe
-            target/aarch64-pc-windows-msvc/release/viewer-app.exe
+          path: target/release/viewer-app.exe

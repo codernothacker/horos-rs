@@ -1,4 +1,4 @@
-use crate::{Affine2, GpuImage, RenderError, ViewTransform};
+use crate::{Affine2, GpuImage, RenderError, ViewTransform, support, upload};
 use viewer_types::{VoiFunction, Window};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -64,7 +64,8 @@ impl GpuClut {
 /// One image and how to colour it. The type parameters let the CPU reference take the same
 /// description with a `Frame` and a `Clut`.
 ///
-/// Colour images ignore `window`, `voi` and `clut`.
+/// Colour images ignore `window`, `voi` and `clut`. [`VoiFunction::Lut`] ignores `window` and
+/// is an error for an image that was uploaded without a VOI LUT.
 pub struct Layer<'a, I = GpuImage, C = GpuClut> {
     pub image: &'a I,
     pub window: Window,
@@ -115,16 +116,22 @@ struct Uniform {
     has_overlay: u32,
 }
 
-/// `[lower edge, upper edge, centre, width]` such that both VOI functions share the shader's
-/// `x <= lower ? 0 : x > upper ? 1 : (x - centre) / width + 0.5`. A width of zero makes the
+/// `[lower edge, upper edge, centre, width]` such that all window functions share the shader's
+/// `x <= lower ? 0 : x > upper ? 1 : f((x - centre) / width)`. A width of zero makes the
 /// edges equal, so the division is never reached.
 fn window_coefficients(window: &Window, voi: VoiFunction) -> Result<[f32; 4], RenderError> {
     let (c, w) = match voi {
         VoiFunction::Linear => (window.center - 0.5, window.width.max(1.0) - 1.0),
-        VoiFunction::LinearExact => (window.center, window.width),
+        _ => (window.center, window.width),
     };
-    let lower = c - w / 2.0;
-    let upper = if w > 0.0 { c + w / 2.0 } else { lower };
+    let half = match voi {
+        // Twenty widths away the sigmoid is within 1e-34 of its limit, and closer by its
+        // exponential cannot overflow.
+        VoiFunction::Sigmoid => w.max(0.0) * 20.0,
+        _ => w / 2.0,
+    };
+    let lower = c - half;
+    let upper = if w > 0.0 { c + half } else { lower };
     let coefficients = [lower, upper, c, w].map(|v| v as f32);
     if coefficients.iter().all(|v| v.is_finite()) {
         Ok(coefficients)
@@ -139,11 +146,20 @@ fn layer_uniform(
     opacity: f32,
 ) -> Result<LayerUniform, RenderError> {
     let image = layer.image;
+    let lut = layer.voi == VoiFunction::Lut && !image.color;
+    let window = if lut {
+        let lut = image.voi_lut.as_ref().ok_or(RenderError::MissingVoiLut)?;
+        [lut.first, lut.last, 0.0, 0.0]
+    } else {
+        window_coefficients(&layer.window, layer.voi)?
+    };
     let flags = [
         layer.interpolation == Interpolation::Linear,
         layer.invert ^ image.inverted,
         image.color,
         layer.clut.is_some(),
+        layer.voi == VoiFunction::Sigmoid,
+        lut,
     ];
     Ok(LayerUniform {
         rows: std::array::from_fn(|i| {
@@ -156,9 +172,9 @@ fn layer_uniform(
         }),
         size: image.size.map(|n| n as i32),
         tile: image.tile.map(|n| n as i32),
-        window: window_coefficients(&layer.window, layer.voi)?,
+        window,
         tiles_x: image.tiles_x as i32,
-        flags: (0..4).map(|i| u32::from(flags[i]) << i).sum(),
+        flags: (0..).zip(flags).map(|(i, f)| u32::from(f) << i).sum(),
         opacity,
         pad: 0,
     })
@@ -167,7 +183,7 @@ fn layer_uniform(
 /// Per-viewport GPU state: a small uniform buffer and the bindings last used.
 pub struct ViewSlot {
     uniform: wgpu::Buffer,
-    bound: Option<([wgpu::TextureView; 4], wgpu::BindGroup)>,
+    bound: Option<([wgpu::TextureView; 6], wgpu::BindGroup)>,
 }
 
 pub struct Renderer {
@@ -178,31 +194,40 @@ pub struct Renderer {
 }
 
 impl Renderer {
-    /// `target` is the format of the render pass this will draw into.
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, target: wgpu::TextureFormat) -> Self {
+    /// `target` is the format of the render pass this will draw into. An adapter that cannot
+    /// draw into it gives [`RenderError::Unsupported`].
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
         use wgpu::TextureViewDimension::{D2, D2Array};
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("display"),
-            entries: &[
+        if !support::allows(device, target, wgpu::TextureUsages::RENDER_ATTACHMENT) {
+            return Err(RenderError::Unsupported {
+                what: "rendering to the format of the display",
+            });
+        }
+        let (layout, pipeline) = fullscreen_pipeline(
+            device,
+            "display",
+            include_str!("display.wgsl"),
+            &[
                 uniform_entry(0),
                 texture_entry(1, D2Array),
                 texture_entry(2, D2),
                 texture_entry(3, D2Array),
                 texture_entry(4, D2),
+                texture_entry(5, D2),
+                texture_entry(6, D2),
             ],
-        });
-        Self {
-            pipeline: fullscreen_pipeline(
-                device,
-                "display",
-                include_str!("display.wgsl"),
-                &layout,
-                target,
-            ),
+            target,
+        )?;
+        Ok(Self {
+            pipeline,
             layout,
             no_clut: GpuClut::upload(device, queue, &Clut([[0; 4]; 256])),
             srgb_target: target.is_srgb(),
-        }
+        })
     }
 
     pub fn new_slot(&self, device: &wgpu::Device) -> ViewSlot {
@@ -259,11 +284,18 @@ impl Renderer {
 
         let over = overlay.map_or(base, |o| &o.layer);
         let clut = |l: &Layer| l.clut.unwrap_or(&self.no_clut).view.clone();
+        // Any texture will do where there is no LUT, as the shader does not read it.
+        let lut = |l: &Layer| match &l.image.voi_lut {
+            Some(lut) => lut.view.clone(),
+            None => self.no_clut.view.clone(),
+        };
         let views = [
             base.image.view.clone(),
             clut(base),
             over.image.view.clone(),
             clut(over),
+            lut(base),
+            lut(over),
         ];
         if slot.bound.as_ref().is_none_or(|(old, _)| *old != views) {
             let mut entries = vec![wgpu::BindGroupEntry {
@@ -328,41 +360,49 @@ pub(crate) fn texture_entry(
     }
 }
 
+/// A pipeline that covers the viewport, and the layout of its only bind group.
 pub(crate) fn fullscreen_pipeline(
     device: &wgpu::Device,
-    label: &str,
+    label: &'static str,
     source: &str,
-    layout: &wgpu::BindGroupLayout,
+    entries: &[wgpu::BindGroupLayoutEntry],
     target: wgpu::TextureFormat,
-) -> wgpu::RenderPipeline {
-    let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-        label: Some(label),
-        source: wgpu::ShaderSource::Wgsl(source.into()),
-    });
-    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-        label: Some(label),
-        bind_group_layouts: &[Some(layout)],
-        immediate_size: 0,
-    });
-    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-        label: Some(label),
-        layout: Some(&pipeline_layout),
-        vertex: wgpu::VertexState {
-            module: &module,
-            entry_point: Some("vs_main"),
-            compilation_options: Default::default(),
-            buffers: &[],
-        },
-        primitive: wgpu::PrimitiveState::default(),
-        depth_stencil: None,
-        multisample: wgpu::MultisampleState::default(),
-        fragment: Some(wgpu::FragmentState {
-            module: &module,
-            entry_point: Some("fs_main"),
-            compilation_options: Default::default(),
-            targets: &[Some(target.into())],
-        }),
-        multiview_mask: None,
-        cache: None,
+) -> Result<(wgpu::BindGroupLayout, wgpu::RenderPipeline), RenderError> {
+    upload::checked(device, label, || {
+        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+            label: Some(label),
+            entries,
+        });
+        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(label),
+            source: wgpu::ShaderSource::Wgsl(source.into()),
+        });
+        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(label),
+            bind_group_layouts: &[Some(&layout)],
+            immediate_size: 0,
+        });
+        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+            label: Some(label),
+            layout: Some(&pipeline_layout),
+            vertex: wgpu::VertexState {
+                module: &module,
+                entry_point: Some("vs_main"),
+                compilation_options: Default::default(),
+                buffers: &[],
+            },
+            primitive: wgpu::PrimitiveState::default(),
+            depth_stencil: None,
+            multisample: wgpu::MultisampleState::default(),
+            fragment: Some(wgpu::FragmentState {
+                module: &module,
+                entry_point: Some("fs_main"),
+                compilation_options: Default::default(),
+                targets: &[Some(target.into())],
+            }),
+            multiview_mask: None,
+            cache: None,
+        });
+        (layout, pipeline)
     })
 }

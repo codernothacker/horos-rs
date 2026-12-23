@@ -3,45 +3,28 @@
 pub mod pane;
 pub mod synthetic;
 
+use crate::adapter;
 use crate::args::Args;
-use crate::gpu_info::{device_descriptor, is_software};
 use crate::prototype::pane::{Orientation, Pane, Scene, lock};
 use eframe::egui::{self, ViewportBuilder, ViewportCommand, ViewportId};
-use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
 use egui_dock::{DockArea, DockState, NodeIndex, SurfaceIndex};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use viewer_render::wgpu;
 use viewer_render::{Clut, GpuClut, GpuVolume, Renderer, Reslicer, ScalarFormat, Slab, SlabMode};
 
 /// Frames drawn before a capture, so every window has settled.
 const CAPTURE_AFTER: u64 = 30;
 
 pub fn run(args: &Args) -> Result<(), String> {
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = args.backends;
-    setup.device_descriptor = Arc::new(device_descriptor);
-    if args.software {
-        setup.native_adapter_selector = Some(Arc::new(|adapters, surface| {
-            adapters
-                .iter()
-                .find(|a| is_software(a) && surface.is_none_or(|s| a.is_surface_supported(s)))
-                .cloned()
-                .ok_or_else(|| "no software adapter that can present to a window".to_owned())
-        }));
-    }
-    let mut options = eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Viewer prototype")
             .with_inner_size([1200.0, 700.0]),
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: adapter::wgpu_options(args.backends, args.software, args.vsync),
         ..Default::default()
     };
-    options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
-    if !args.vsync {
-        options.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
-    }
     if let Some(dir) = &args.capture {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
     }
@@ -109,8 +92,8 @@ impl App {
             entry[3] = (i * 4).min(255) as u8;
         }
         let scene = Arc::new(Scene {
-            renderer: Renderer::new(device, queue, state.target_format),
-            reslicer: Reslicer::new(device),
+            renderer: Renderer::new(device, queue, state.target_format)?,
+            reslicer: Reslicer::new(device)?,
             ct: upload(synthetic::ct(args.volume))?,
             pet: upload(synthetic::pet(128))?,
             hot: GpuClut::upload(device, queue, &hot),

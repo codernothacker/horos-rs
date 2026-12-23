@@ -7,6 +7,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
+use viewer_library::Library;
 
 #[path = "../examples/make_test_data.rs"]
 #[allow(dead_code)]
@@ -198,6 +199,8 @@ fn open_scroll_and_window() {
     for _ in 0..5 {
         wheel(&mut p, 2.0, Modifiers::COMMAND);
     }
+    // egui spreads zooming over several passes.
+    p.run_steps(60);
     let (after, larger) = under(&mut p);
     assert!(larger > zoom * 1.05, "{zoom} {larger}");
     assert!((before[0] - after[0]).abs() < 0.01 && (before[1] - after[1]).abs() < 0.01);
@@ -302,6 +305,12 @@ fn closing_during_an_import_loses_nothing() {
     app(&mut p).close();
     drop(p);
 
+    // The threads of the first one let go of the library a moment later.
+    let stopped = Instant::now();
+    while let Err(e) = Library::open(&library) {
+        assert!(stopped.elapsed() < Duration::from_secs(10), "{e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
     let mut p = start(library, vec![data]);
     until(&mut p, "import", |a| a.report.is_some());
     let s = app(&mut p).report.take().unwrap().summary;

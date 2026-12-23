@@ -6,10 +6,11 @@ use crate::timing::Summary;
 use std::time::Instant;
 use viewer_render::wgpu::{self, Features, TextureFormat, TextureUsages};
 use viewer_render::{
-    DisplayParams, GpuVolume, Interpolation, Layer, RenderError, Renderer, ReslicePlane,
-    ResliceTarget, Reslicer, ScalarFormat, Slab, SlabMode, ViewTransform, headless,
+    DisplayParams, GpuImage, GpuVolume, Interpolation, Layer, RenderError, Renderer, ReslicePlane,
+    ResliceTarget, Reslicer, ScalarFormat, Slab, SlabMode, Support, UploadOptions, ViewTransform,
+    headless,
 };
-use viewer_types::{PlaneGeometry, VoiFunction, Window};
+use viewer_types::{Frame, Pixels, PlaneGeometry, VoiFunction, Window};
 
 /// Limits the app asks for: wgpu's defaults, raised to the adapter's texture sizes and
 /// lowered wherever the adapter offers less.
@@ -121,6 +122,17 @@ fn describe(index: usize, adapter: &wgpu::Adapter) {
             usages.contains(TextureUsages::RENDER_ATTACHMENT)
         );
     }
+    let support = Support::of(adapter);
+    let show =
+        |part: Result<String, RenderError>| part.unwrap_or_else(|e| format!("not supported ({e})"));
+    println!(
+        "  2D display: {}",
+        show(support.display.map(|()| "yes".into()))
+    );
+    println!(
+        "  reslicing: {}",
+        show(support.reslice.map(|f| format!("yes, to {f:?}")))
+    );
     println!(
         "  downlevel compliant: {}",
         adapter.get_downlevel_capabilities().is_webgpu_compliant()
@@ -142,16 +154,19 @@ fn check_and_time(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
 ) -> Result<Result<(), String>, RenderError> {
-    let check = headless::self_check(device, queue)?;
+    let check = headless::self_check(device, queue);
     println!(
-        "  self-check: {} (display error {:.1e}, reslice error {:.1e}, tolerance {:.0e}; {:.0?})",
-        if check.passed() { "PASS" } else { "FAIL" },
-        check.display_error,
-        check.reslice_error,
-        headless::DISPLAY_TOLERANCE,
-        check.elapsed
+        "  self-check: {}",
+        if check.passed() { "PASS" } else { "FAIL" }
     );
-    time_passes(device, queue)?;
+    for line in check.to_string().lines() {
+        println!("    {line}");
+    }
+    match time_reslices(device, queue) {
+        Err(e @ RenderError::Unsupported { .. }) => println!("  reslice: not supported ({e})"),
+        other => other?,
+    }
+    time_display(device, queue)?;
     Ok(if check.passed() {
         Ok(())
     } else {
@@ -160,10 +175,10 @@ fn check_and_time(
 }
 
 /// Submit-to-idle times, so they include driver overhead as well as GPU work.
-fn time_passes(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), RenderError> {
+fn time_reslices(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), RenderError> {
+    let reslicer = Reslicer::new(device)?;
     let volume = synthetic::ct(256);
     let volume = GpuVolume::upload(device, queue, &volume, ScalarFormat::R32Float)?;
-    let reslicer = Reslicer::new(device);
     let size = [512, 512];
     let target = ResliceTarget::new(device, size)?;
     let spacing = synthetic::FIELD / 512.0;
@@ -201,10 +216,26 @@ fn time_passes(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), RenderE
         })?;
         println!("  reslice 512 x 512, {label}: {times}");
     }
+    Ok(())
+}
 
+fn time_display(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), RenderError> {
+    let size = [512u32, 512];
+    let frame = Frame {
+        width: size[0],
+        height: size[1],
+        pixels: Pixels::Gray((0..512 * 512).map(|i| (i % 1000) as f32).collect()),
+        inverted: false,
+        geometry: None,
+        pixel_spacing: None,
+        default_window: None,
+        voi_function: VoiFunction::Linear,
+        voi_lut: None,
+    };
+    let image = GpuImage::upload(device, queue, &frame, UploadOptions::default())?;
     let screen = [1920u32, 1080];
     let format = TextureFormat::Rgba8Unorm;
-    let renderer = Renderer::new(device, queue, format);
+    let renderer = Renderer::new(device, queue, format)?;
     let mut slot = renderer.new_slot(device);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: Some("timing"),
@@ -225,7 +256,7 @@ fn time_passes(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), RenderE
     let times = measure(device, |i| {
         let params = DisplayParams {
             base: Layer {
-                image: target.image(),
+                image: &image,
                 window: Window {
                     center: i as f64,
                     width: 400.0,

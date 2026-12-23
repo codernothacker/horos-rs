@@ -1,10 +1,13 @@
 //! Image attributes, and what varies per frame.
 
-use viewer_types::{PlaneGeometry, Vec3, VoiFunction, Window, dot};
+use std::sync::Arc;
+
+use viewer_types::{PlaneGeometry, Vec3, VoiFunction, VoiLut, Window, dot};
 
 use crate::attrs::{self, Attr, Obj, items, need_uint, number, numbers, text, uint};
 use crate::error::{DicomError, Result};
 use crate::layout::SampleKind;
+use crate::lut;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -22,6 +25,20 @@ pub enum Photometric {
 impl Photometric {
     pub fn is_color(self) -> bool {
         !matches!(self, Self::Monochrome1 | Self::Monochrome2)
+    }
+
+    /// The defined term for (0028,0004), or `None` for [`Self::YbrJpeg2000`],
+    /// which covers two terms.
+    pub fn defined_term(self) -> Option<&'static str> {
+        Some(match self {
+            Self::Monochrome1 => "MONOCHROME1",
+            Self::Monochrome2 => "MONOCHROME2",
+            Self::Palette => "PALETTE COLOR",
+            Self::Rgb => "RGB",
+            Self::YbrFull => "YBR_FULL",
+            Self::YbrFull422 => "YBR_FULL_422",
+            Self::YbrJpeg2000 => return None,
+        })
     }
 }
 
@@ -154,9 +171,10 @@ pub struct Rescale {
 /// VOI LUT Function (0028,1056) as written in the file.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum VoiLutFunction {
+    /// [`VoiFunction::Lut`] when there is a usable VOI LUT but no window.
     Supported(VoiFunction),
-    /// SIGMOID or an unknown term. The frame then has no default window, so
-    /// that the values are not shown as if the window were linear.
+    /// An unknown term. The frame then has no default window, so that the
+    /// values are not shown as if the window were linear.
     Unsupported(String),
 }
 
@@ -185,6 +203,11 @@ pub struct FrameInfo {
     /// for colour images.
     pub window: Option<Window>,
     pub voi_function: VoiLutFunction,
+    /// Every usable item of the VOI LUT Sequence. Only one can be applied at a
+    /// time, and never together with a window. Empty for colour images.
+    pub voi_luts: Vec<Arc<VoiLut>>,
+    /// Why other items were dropped.
+    pub voi_lut_errors: Vec<String>,
 }
 
 /// Where to look for a macro: per-frame groups, then shared groups, then the
@@ -216,7 +239,7 @@ impl<'a> Scopes<'a> {
 }
 
 impl FrameInfo {
-    pub(crate) fn read(root: &Obj, index: u32, color: bool) -> Result<Self> {
+    pub(crate) fn read(root: &Obj, index: u32, image: &ImageInfo) -> Result<Self> {
         let scopes = Scopes {
             frame: items(root, attrs::PER_FRAME_GROUPS).get(index as usize),
             shared: items(root, attrs::SHARED_GROUPS).first(),
@@ -226,15 +249,26 @@ impl FrameInfo {
         let slice_thickness = scopes
             .numbers(attrs::PIXEL_MEASURES, attrs::SLICE_THICKNESS)?
             .map(|v| v[0]);
-        let (window, voi_function) = voi(&scopes);
+        let rescale = rescale(&scopes)?;
+        let voi = if image.photometric.is_color() {
+            Voi::default()
+        } else {
+            let has_modality_lut = !items(root, attrs::MODALITY_LUT).is_empty();
+            voi(
+                &scopes,
+                !has_modality_lut && can_be_negative(image, &rescale),
+            )
+        };
         Ok(Self {
             index,
             geometry: geometry(&scopes, spacing)?,
             spacing,
             slice_thickness,
-            rescale: rescale(&scopes)?,
-            window: window.filter(|_| !color),
-            voi_function,
+            rescale,
+            window: voi.window,
+            voi_function: voi.function,
+            voi_luts: voi.luts,
+            voi_lut_errors: voi.errors,
         })
     }
 }
@@ -322,24 +356,75 @@ fn rescale(scopes: &Scopes) -> Result<Rescale> {
     })
 }
 
-fn voi(scopes: &Scopes) -> (Option<Window>, VoiLutFunction) {
+/// PS3.3 C.11.2.1.1: the input of a VOI LUT is signed when the possible range
+/// of the rescaled values includes negative ones. Without rescale that is the
+/// Pixel Representation.
+fn can_be_negative(image: &ImageInfo, rescale: &Rescale) -> bool {
+    let values = 2f64.powi(image.bits_stored as i32);
+    let (min, max) = if image.signed {
+        (-values / 2.0, values / 2.0 - 1.0)
+    } else {
+        (0.0, values - 1.0)
+    };
+    [min, max]
+        .iter()
+        .any(|v| v * rescale.slope + rescale.intercept < 0.0)
+}
+
+struct Voi {
+    window: Option<Window>,
+    function: VoiLutFunction,
+    luts: Vec<Arc<VoiLut>>,
+    errors: Vec<String>,
+}
+
+impl Default for Voi {
+    fn default() -> Self {
+        Self {
+            window: None,
+            function: VoiLutFunction::Supported(VoiFunction::Linear),
+            luts: Vec::new(),
+            errors: Vec::new(),
+        }
+    }
+}
+
+/// Windows and tables come from the innermost scope that has a usable one. A
+/// damaged one must not stop the image from being shown.
+fn voi(scopes: &Scopes, signed: bool) -> Voi {
+    let mut out = Voi::default();
     for scope in scopes.of(attrs::FRAME_VOI_LUT) {
-        // An unreadable window must not stop the image from being shown.
-        let (Ok(Some(center)), Ok(Some(width))) = (
+        for item in items(scope, attrs::VOI_LUT) {
+            match lut::voi_lut(item, signed) {
+                Ok(lut) => out.luts.push(Arc::new(lut)),
+                Err(e) => out.errors.push(e.to_string()),
+            }
+        }
+        let has_window = if let (Ok(Some(center)), Ok(Some(width))) = (
             number(scope, attrs::WINDOW_CENTER),
             number(scope, attrs::WINDOW_WIDTH),
-        ) else {
-            continue;
+        ) {
+            out.function = match text(scope, attrs::VOI_LUT_FUNCTION).as_deref() {
+                None | Some("LINEAR") => VoiLutFunction::Supported(VoiFunction::Linear),
+                Some("LINEAR_EXACT") => VoiLutFunction::Supported(VoiFunction::LinearExact),
+                Some("SIGMOID") => VoiLutFunction::Supported(VoiFunction::Sigmoid),
+                Some(other) => VoiLutFunction::Unsupported(other.to_owned()),
+            };
+            out.window = (width > 0.0).then_some(Window { center, width });
+            true
+        } else {
+            false
         };
-        let function = match text(scope, attrs::VOI_LUT_FUNCTION).as_deref() {
-            None | Some("LINEAR") => VoiLutFunction::Supported(VoiFunction::Linear),
-            Some("LINEAR_EXACT") => VoiLutFunction::Supported(VoiFunction::LinearExact),
-            Some(other) => VoiLutFunction::Unsupported(other.to_owned()),
-        };
-        let window = (width > 0.0).then_some(Window { center, width });
-        return (window, function);
+        let shown = out.window.is_some() && matches!(out.function, VoiLutFunction::Supported(_));
+        if !shown && !out.luts.is_empty() {
+            out.function = VoiLutFunction::Supported(VoiFunction::Lut);
+            out.window = None;
+        }
+        if has_window || !out.luts.is_empty() {
+            break;
+        }
     }
-    (None, VoiLutFunction::Supported(VoiFunction::Linear))
+    out
 }
 
 #[cfg(test)]

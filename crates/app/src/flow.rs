@@ -8,7 +8,7 @@ use crate::app::{App, viewport_id};
 use crate::args::Args;
 use crate::prototype::save_png;
 use crate::tasks::lock;
-use crate::timing;
+use crate::timing::{self, Summary, stalls};
 use crate::viewer::{State, ViewId, display, without_gaps};
 use eframe::egui::{self, ColorImage, ViewportCommand, ViewportId, pos2, vec2};
 use serde::Serialize;
@@ -85,6 +85,8 @@ struct StepRecord {
     studies: Option<u32>,
     tiles: Vec<TileRecord>,
     own_windows: usize,
+    /// Milliseconds between frames, all of them, without the time spent on saving pictures.
+    gaps_ms: Vec<f64>,
     pictures: Vec<String>,
     /// Largest difference from the CPU reference per tile, of 255.
     pixel_difference: Vec<u8>,
@@ -99,6 +101,7 @@ struct Report {
     adapter: String,
     software: bool,
     scale: f32,
+    longest_gap_ms: f64,
     /// The longest frame of the whole run, and the step it was in.
     longest_frame_ms: f64,
     longest_frame_step: String,
@@ -162,6 +165,8 @@ pub struct Flow {
     view: Option<ViewId>,
     before: Option<viewer_engine::ViewState>,
     round: u32,
+    last_tick: Option<Instant>,
+    gaps: Vec<f64>,
     studied: bool,
     finished: bool,
 }
@@ -250,6 +255,8 @@ impl Flow {
             view: None,
             before: None,
             round: 0,
+            last_tick: None,
+            gaps: Vec::new(),
             studied: false,
             finished: false,
         })
@@ -277,7 +284,13 @@ impl Flow {
         let now = self.shared.started.elapsed().as_millis() as u64;
         self.shared.alive.store(now, Ordering::Relaxed);
         ctx.request_repaint_of(ViewportId::ROOT);
-        match self.advance(app, ctx) {
+        if let Some(last) = self.last_tick.take() {
+            let ms = last.elapsed().as_secs_f64() * 1e3;
+            self.record.gaps_ms.push((ms * 10.0).round() / 10.0);
+        }
+        let result = self.advance(app, ctx);
+        self.last_tick = Some(Instant::now());
+        match result {
             Ok(false) => {}
             Ok(true) => self.finish(ctx, None),
             Err(e) => {
@@ -314,6 +327,7 @@ impl Flow {
                 *lock(&self.shared.step) = name.clone();
                 self.record = StepRecord {
                     name,
+                    gaps_ms: std::mem::take(&mut self.record.gaps_ms),
                     ..Default::default()
                 };
                 self.began = Instant::now();
@@ -340,10 +354,10 @@ impl Flow {
             Phase::Settle(since) => {
                 // A minimised window has no picture.
                 let hidden = step == Step::Minimise;
-                if hidden || self.passes >= since + SETTLE {
+                if hidden || (self.passes >= since + SETTLE && app.pictures_ready()) {
                     self.finish_step(step, app, ctx);
                     if hidden {
-                        self.next(ctx);
+                        self.next(step)?;
                     } else {
                         self.request_pictures(app, ctx);
                         self.phase = Phase::Capture;
@@ -357,7 +371,7 @@ impl Flow {
                         self.touch_ready()?;
                         self.phase = Phase::Screen(Instant::now());
                     } else {
-                        self.next(ctx);
+                        self.next(step)?;
                     }
                 } else if self.began.elapsed() > IMPORT_LIMIT + STEP_LIMIT {
                     return Err("no picture was made".into());
@@ -367,7 +381,7 @@ impl Flow {
                 let picture = format!("{}.screen.png", self.record.name);
                 if self.shared.dir.join(&picture).exists() {
                     self.record.pictures.push(picture);
-                    self.next(ctx);
+                    self.next(step)?;
                 } else if since.elapsed() > SCREEN_LIMIT {
                     return Err("no picture of the screen arrived".into());
                 }
@@ -777,7 +791,8 @@ impl Flow {
             let frame: Frame = without_gaps(loaded);
             let params = display(&content.viewport, &frame).ok_or("nothing to compare")?;
             let [left, top, width, height] = place.map(|v| v as usize);
-            let expected = viewer_render::reference::render(&params, [width as u32, height as u32]);
+            let expected = viewer_render::reference::render(&params, [width as u32, height as u32])
+                .map_err(|e| e.to_string())?;
             let mut worst = 0;
             for y in border..height.saturating_sub(border) {
                 for x in border..width.saturating_sub(border) {
@@ -806,11 +821,31 @@ impl Flow {
         std::fs::write(self.shared.dir.join(&name), "").map_err(|e| format!("{name}: {e}"))
     }
 
-    fn next(&mut self, _: &egui::Context) {
+    fn next(&mut self, step: Step) -> Result<(), String> {
         let record = std::mem::take(&mut self.record);
-        lock(&self.shared.report).steps.push(record);
+        let gaps = &record.gaps_ms;
+        let long: Vec<f64> = gaps.iter().copied().filter(|g| *g >= 100.0).collect();
+        println!("   {}", Summary::of(gaps.iter().copied()));
+        if !long.is_empty() {
+            println!("   gaps of 100 ms and more: {long:.0?}");
+        }
+        // The system itself slows down a program whose window is hidden.
+        if step != Step::Minimise {
+            self.gaps.extend(gaps);
+        }
+        let mut report = lock(&self.shared.report);
+        let longest = gaps.iter().copied().fold(0.0, f64::max);
+        report.longest_gap_ms = report.longest_gap_ms.max(longest);
+        report.steps.push(record);
+        drop(report);
+        if let Some(n) = stalls(&self.gaps) {
+            return Err(format!(
+                "{n} frames came about 1000 ms after the one before"
+            ));
+        }
         self.steps.pop_front();
         self.phase = Phase::Begin;
+        Ok(())
     }
 }
 

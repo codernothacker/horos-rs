@@ -104,6 +104,9 @@ fn ct(name: &str, z: i32) -> PathBuf {
 /// PET whose factor to SUVbw is 0.001: 70 kg and 70 MBq, corrected to the injection.
 fn pet(name: &str) -> PathBuf {
     let drug = Data::default().text(0x0018_1074, "DS", "70000000");
+    let lut = Data::default()
+        .put(0x0028_3002, "US", &[2, 0, 0, 0, 8, 0])
+        .put(0x0028_3006, "OW", &[0, 0, 255, 0]);
     Data::default()
         .text(0x0008_0060, "CS", "PT")
         .text(0x0010_1030, "DS", "70")
@@ -112,6 +115,7 @@ fn pet(name: &str) -> PathBuf {
                 bits(d)
                     .text(0x0028_1050, "DS", "5000.5")
                     .text(0x0028_1051, "DS", "10001")
+                    .item(0x0028_3010, Data(lut.0.clone()))
             },
             &[0, 5000, 10000, 2000],
         )
@@ -184,6 +188,7 @@ fn pet_as_suv_and_as_stored() {
     assert_eq!(suv.header.unit, PixelUnit::SuvBodyWeight);
     assert_eq!(gray(&suv), [0.0, 5.0, 10.0, 2.0]);
     assert!(suv.fractional);
+    assert!(suv.frame.voi_lut.is_none(), "its input is Bq/ml, not SUV");
     let w = suv.frame.default_window.unwrap();
     assert!((w.center - 5.0).abs() < 1e-9 && (w.width - 10.0).abs() < 1e-9);
     assert_eq!(suv.frame.voi_function, VoiFunction::LinearExact);
@@ -192,6 +197,7 @@ fn pet_as_suv_and_as_stored() {
     let stored = decode(false);
     assert_eq!(stored.header.unit, PixelUnit::Other("Bq/ml".into()));
     assert_eq!(gray(&stored)[1], 5000.0);
+    assert!(stored.frame.voi_lut.is_some());
     let p = probe(&stored, [1.0, 0.0]).unwrap();
     assert_eq!(p.to_string(), "X: 1 Y: 0 Value: 5000 Bq/ml SUV: 5.00");
     // Both show the same grey.
@@ -199,6 +205,7 @@ fn pet_as_suv_and_as_stored() {
         let shade = |f: &LoadedFrame| {
             let w = f.frame.default_window.unwrap();
             w.apply(f.frame.voi_function, f64::from(gray(f)[i]))
+                .unwrap()
         };
         assert!((shade(&suv) - shade(&stored)).abs() < 1e-6);
     }

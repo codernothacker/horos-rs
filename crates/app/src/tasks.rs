@@ -116,6 +116,7 @@ struct Queue {
     wanted: Vec<Key>,
     made: Vec<(Key, Option<Thumbnail>)>,
     library: Option<Library>,
+    closed: bool,
 }
 
 /// Small pictures of series, made on two threads of their own.
@@ -135,6 +136,7 @@ impl Thumbnails {
                 wanted: Vec::new(),
                 made: Vec::new(),
                 library: None,
+                closed: false,
             }),
             Condvar::new(),
         ));
@@ -205,6 +207,14 @@ impl Thumbnails {
     }
 }
 
+impl Drop for Thumbnails {
+    /// The threads would keep the library open.
+    fn drop(&mut self) {
+        lock(&self.queue.0).closed = true;
+        self.queue.1.notify_all();
+    }
+}
+
 fn age(p: &Picture) -> Option<u64> {
     match p {
         Picture::Ready(_, used) => Some(*used),
@@ -217,6 +227,9 @@ fn make_thumbnails(queue: &(Mutex<Queue>, Condvar), ctx: &egui::Context) {
         let (library, key) = {
             let mut q = lock(&queue.0);
             loop {
+                if q.closed {
+                    return;
+                }
                 if let Some(library) = q.library.clone()
                     && let Some(key) = q.wanted.pop()
                 {

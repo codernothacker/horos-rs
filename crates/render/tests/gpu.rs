@@ -1,5 +1,6 @@
 //! Headless comparison of the shaders with the CPU reference and with analytic answers.
-//! Every test returns early, with a notice on stderr, when the machine has no adapter.
+//! Every test returns early, with a notice on stderr, when the machine has no adapter. With
+//! `VIEWER_REQUIRE_GPU=1` it fails instead, so that CI cannot pass without having drawn.
 
 use std::sync::OnceLock;
 use viewer_render::headless::{self, DISPLAY_TOLERANCE, floats, max_error};
@@ -23,9 +24,14 @@ fn gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
             required_features: wgpu::Features::empty(),
             ..Default::default()
         });
+        eprintln!("adapter: {:?}", adapter.get_info());
         Some(pollster::block_on(gpu).unwrap())
     });
     if gpu.is_none() {
+        assert!(
+            std::env::var_os("VIEWER_REQUIRE_GPU").is_none_or(|v| v != "1"),
+            "VIEWER_REQUIRE_GPU=1, but there is no wgpu adapter"
+        );
         eprintln!("SKIPPED: no wgpu adapter on this machine");
     }
     gpu.as_ref()
@@ -50,6 +56,7 @@ fn frame(w: u32, h: u32, f: impl Fn(u32, u32) -> f32) -> Frame {
         pixel_spacing: None,
         default_window: None,
         voi_function: VoiFunction::Linear,
+        voi_lut: None,
     }
 }
 
@@ -139,7 +146,10 @@ fn difference(
     );
     max_error(
         got.chunks(4).flat_map(|p| &p[..3]).map(|&v| v.into()),
-        reference::render(&on_cpu, size).into_iter().flatten(),
+        reference::render(&on_cpu, size)
+            .unwrap()
+            .into_iter()
+            .flatten(),
     )
 }
 
@@ -246,8 +256,16 @@ fn narrow_and_zero_widths_match_window_apply() {
         unreachable!()
     };
     let image = GpuImage::upload(device, queue, &f, Default::default()).unwrap();
-    for voi in [VoiFunction::Linear, VoiFunction::LinearExact] {
+    for voi in [
+        VoiFunction::Linear,
+        VoiFunction::LinearExact,
+        VoiFunction::Sigmoid,
+    ] {
         for width in [-1.0, 0.0, 1e-30, 0.001, 0.25, 0.5, 1.0, 1.5, 3.0] {
+            // Too narrow for f32: the shader has a step there, without the one value of 0.5.
+            if voi == VoiFunction::Sigmoid && width == 1e-30 {
+                continue;
+            }
             for center in [0.0, 0.25, 1.0] {
                 let window = Window { center, width };
                 let look = Look {
@@ -268,7 +286,7 @@ fn narrow_and_zero_widths_match_window_apply() {
                     let raw = headless::render(device, queue, &params, [64; 2], format).unwrap();
                     let e = max_error(
                         floats(&raw).iter().step_by(4).map(|&v| v.into()),
-                        values.iter().map(|&v| window.apply(voi, v.into())),
+                        values.iter().map(|&v| window.apply(voi, v.into()).unwrap()),
                     );
                     assert!(
                         e <= DISPLAY_TOLERANCE,
@@ -278,6 +296,136 @@ fn narrow_and_zero_widths_match_window_apply() {
             }
         }
     }
+}
+
+/// Every value from below the first to above the last entry of tables that jump up and down,
+/// at one screen pixel for each image pixel.
+#[test]
+fn voi_lut_gives_the_exact_entries() {
+    let (device, queue) = gpu_or_skip!();
+    let zigzag = |n: u32, top: u32| -> Vec<u16> {
+        (0..n).map(|i| (i * 40_503 % (top + 1)) as u16).collect()
+    };
+    for (first, count, bits) in [
+        (-1000, 2001, 10),
+        (-32_768, 65_536, 16),
+        (5, 1, 8),
+        (0, 257, 16),
+    ] {
+        let lut = VoiLut::new(first, zigzag(count, (1 << bits) - 1), bits, None).unwrap();
+        let mut f = frame(256, 260, |x, y| (x + 256 * y) as f32 + first as f32 - 100.0);
+        f.voi_lut = Some(lut.clone().into());
+        let image = GpuImage::upload(device, queue, &f, Default::default()).unwrap();
+        let look = Look {
+            voi: VoiFunction::Lut,
+            interpolation: Interpolation::Nearest,
+            // Not used, so not checked either.
+            window: Window {
+                center: f64::NAN,
+                width: 0.0,
+            },
+            ..Default::default()
+        };
+        let params = DisplayParams {
+            base: look.layer(&image, None),
+            overlay: None,
+            view: ViewTransform::fit([256, 260], 1.0, [256.0, 260.0]),
+            background: [0.0; 3],
+        };
+        let format = TextureFormat::Rgba32Float;
+        let raw = headless::render(device, queue, &params, [256, 260], format).unwrap();
+        // The table again, without the code under test.
+        let expected = (0..256 * 260).map(|i| {
+            let entry = (i - 100).clamp(0, i64::from(count) - 1) as usize;
+            f64::from(lut.entries()[entry]) / f64::from((1u32 << bits) - 1)
+        });
+        let e = max_error(floats(&raw).iter().step_by(4).map(|&v| v.into()), expected);
+        assert!(e <= 1e-6, "{first} {count} {bits}: {e}");
+    }
+}
+
+#[test]
+fn sigmoid_and_lut_match_reference() {
+    let (device, queue) = gpu_or_skip!();
+    let view = turned([64, 48], SIZE);
+    // Half a sine wave: smooth, as interpolation multiplies position errors by the slope.
+    let table: Vec<u16> = (0..1500)
+        .map(|i| ((f64::from(i) / 1500.0 * std::f64::consts::PI).sin() * 4095.0) as u16)
+        .collect();
+    let mut ct = wavy(64, 48);
+    ct.voi_lut = Some(VoiLut::new(-700, table, 12, None).unwrap().into());
+    let hot = Clut::hot();
+    let mut pet = frame(20, 15, |x, y| ((x * y) % 23) as f32 * 40.0);
+    pet.voi_lut = Some(
+        VoiLut::new(0, (0..1000u16).collect::<Vec<_>>(), 10, None)
+            .unwrap()
+            .into(),
+    );
+    let map = Affine2 {
+        m: [[0.25, 0.02], [-0.02, 0.25]],
+        t: [1.03, 0.52],
+    };
+    for invert in [false, true] {
+        for voi in [VoiFunction::Sigmoid, VoiFunction::Lut] {
+            let look = Look {
+                voi,
+                invert,
+                ..Default::default()
+            };
+            let e = difference((&ct, &look), None, view, SIZE, Default::default());
+            assert!(e <= DISPLAY_TOLERANCE, "{voi:?}: {e}");
+            // Two different tables at once.
+            let over = Look {
+                voi: VoiFunction::Lut,
+                clut: Some(&hot),
+                interpolation: Interpolation::Nearest,
+                ..Default::default()
+            };
+            let second = (&pet, over, map, 0.6);
+            let e = difference((&ct, &look), Some(&second), view, SIZE, Default::default());
+            assert!(e <= DISPLAY_TOLERANCE, "fused {voi:?}: {e}");
+        }
+    }
+
+    // Another table for the same upload.
+    let look = Look {
+        voi: VoiFunction::Lut,
+        ..Default::default()
+    };
+    let white = VoiLut::new(0, [255u16], 8, None).unwrap();
+    let image = GpuImage::upload(device, queue, &ct, Default::default()).unwrap();
+    let image = image.with_voi_lut(device, queue, &white).unwrap();
+    let show = |image: &GpuImage| {
+        let params = DisplayParams {
+            base: look.layer(image, None),
+            overlay: None,
+            view: ViewTransform::fit([64, 48], 1.0, [64.0, 48.0]),
+            background: [0.0; 3],
+        };
+        headless::render(device, queue, &params, [64, 48], TextureFormat::Rgba8Unorm)
+    };
+    assert!(show(&image).unwrap().iter().all(|v| *v == 255));
+
+    // Without a table there is nothing to show, except for colour, which ignores it.
+    let bare = wavy(64, 48);
+    let plain = GpuImage::upload(device, queue, &bare, Default::default()).unwrap();
+    assert_eq!(show(&plain), Err(RenderError::MissingVoiLut));
+    let on_cpu = DisplayParams {
+        base: look.layer(&bare, None),
+        overlay: None,
+        view,
+        background: [0.0; 3],
+    };
+    assert_eq!(
+        reference::render(&on_cpu, SIZE),
+        Err(RenderError::MissingVoiLut)
+    );
+    let colour = Frame {
+        pixels: Pixels::Rgba8(vec![9; 64 * 48 * 4].into()),
+        ..wavy(64, 48)
+    };
+    let colour = GpuImage::upload(device, queue, &colour, Default::default()).unwrap();
+    assert!(show(&colour).is_ok());
 }
 
 #[test]
@@ -378,7 +526,7 @@ fn window_change_reuses_the_upload_and_origin_is_honoured() {
     let (device, queue) = gpu_or_skip!();
     let f = wavy(40, 40);
     let image = GpuImage::upload(device, queue, &f, Default::default()).unwrap();
-    let renderer = Renderer::new(device, queue, TextureFormat::Rgba32Float);
+    let renderer = Renderer::new(device, queue, TextureFormat::Rgba32Float).unwrap();
     let mut slot = renderer.new_slot(device);
     let texture = device.create_texture(&wgpu::TextureDescriptor {
         label: None,
@@ -439,7 +587,7 @@ fn window_change_reuses_the_upload_and_origin_is_honoured() {
             view,
             background: [0.0; 3],
         };
-        let expected = reference::render(&on_cpu, [60, 50]);
+        let expected = reference::render(&on_cpu, [60, 50]).unwrap();
         let inside = (0..50 * 60).map(|i| got[4 * ((i / 60 + 20) * 100 + i % 60 + 30)]);
         let e = max_error(inside.map(f64::from), expected.iter().map(|p| p[0]));
         assert!(e <= DISPLAY_TOLERANCE, "width {width}: {e}");
@@ -624,7 +772,74 @@ fn bad_input_gives_typed_errors() {
 #[test]
 fn self_check_passes() {
     let (device, queue) = gpu_or_skip!();
-    let check = headless::self_check(device, queue).unwrap();
-    eprintln!("{check:?}");
+    let check = headless::self_check(device, queue);
+    eprintln!("{check}");
     assert!(check.passed(), "{check:?}");
+}
+
+/// What an adapter without R32Float targets would do.
+#[test]
+fn half_precision_reslice() {
+    let (device, queue) = gpu_or_skip!();
+    let reslicer = Reslicer::with_format(device, ScalarFormat::R16Float).unwrap();
+    let slice = |data: &Volume, target: &ResliceTarget| {
+        let v = GpuVolume::upload(device, queue, data, ScalarFormat::R32Float).unwrap();
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let plane = reslice_plane([40, 30]);
+        reslicer.encode(
+            device,
+            queue,
+            &mut encoder,
+            &v,
+            &plane,
+            &Slab::THIN,
+            -2000.0,
+            target,
+        )?;
+        queue.submit([encoder.finish()]);
+        headless::read_values(device, queue, target.texture())
+    };
+    let target = ResliceTarget::with_format(device, [40, 30], ScalarFormat::R16Float).unwrap();
+    // The range of 12-bit CT.
+    let ct = volume(|p| (p[0] * 1.3).sin() * (p[1] * 0.9).cos() * 2047.0 + 1024.0);
+    let got = slice(&ct, &target).unwrap();
+    let expected = reference::reslice(&ct, &reslice_plane([40, 30]), &Slab::THIN, -2000.0);
+    let e = max_error(got.into_iter().map(f64::from), expected.unwrap());
+    assert!(e <= HALF_TOLERANCE * 4094.0 && e > 0.0, "{e}");
+
+    // PET in Bq/ml does not fit.
+    let pet = volume(|p| p[0].abs() * 1e4);
+    assert!(matches!(
+        slice(&pet, &target),
+        Err(RenderError::Unsupported { .. })
+    ));
+    let full = ResliceTarget::new(device, [40, 30]).unwrap();
+    assert_eq!(full.texture().format(), TextureFormat::R32Float);
+    assert!(matches!(
+        slice(&ct, &full),
+        Err(RenderError::Unsupported { .. })
+    ));
+}
+
+/// Formats that no adapter can render to stand in for those that OpenGL cannot.
+#[test]
+fn unsupported_targets_are_typed_errors() {
+    let (device, queue) = gpu_or_skip!();
+    for format in [TextureFormat::Rgb9e5Ufloat, TextureFormat::Rgba8Snorm] {
+        assert!(matches!(
+            Renderer::new(device, queue, format).map(|_| ()),
+            Err(RenderError::Unsupported { .. })
+        ));
+        let image = GpuImage::upload(device, queue, &wavy(8, 8), Default::default()).unwrap();
+        let params = DisplayParams {
+            base: Look::default().layer(&image, None),
+            overlay: None,
+            view: ViewTransform::fit([8, 8], 1.0, [8.0; 2]),
+            background: [0.0; 3],
+        };
+        assert!(matches!(
+            headless::render(device, queue, &params, [8; 2], format),
+            Err(RenderError::Unsupported { .. })
+        ));
+    }
 }

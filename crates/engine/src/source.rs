@@ -357,6 +357,8 @@ impl FrameSource for DicomSource {
                 .default_window
                 .map(|w| suv_window(w, decoded.voi_function, factor).window);
             decoded.voi_function = VoiFunction::LinearExact;
+            // Its input is the stored unit, not SUV.
+            decoded.voi_lut = None;
         }
         Ok(LoadedFrame::new(decoded, Arc::new(header)))
     }

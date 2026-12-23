@@ -442,6 +442,10 @@ mod tests {
     fn slice_survives_a_dropped_frame() {
         let instance = wgpu::Instance::default();
         let Ok(adapter) = pollster::block_on(instance.request_adapter(&Default::default())) else {
+            assert!(
+                std::env::var_os("VIEWER_REQUIRE_GPU").is_none_or(|v| v != "1"),
+                "VIEWER_REQUIRE_GPU=1, but there is no wgpu adapter"
+            );
             eprintln!("SKIPPED: no wgpu adapter on this machine");
             return;
         };
@@ -449,8 +453,8 @@ mod tests {
             pollster::block_on(adapter.request_device(&Default::default())).unwrap();
         let upload = |v| GpuVolume::upload(&device, &queue, &v, ScalarFormat::R32Float).unwrap();
         let scene = Arc::new(Scene {
-            renderer: Renderer::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm),
-            reslicer: Reslicer::new(&device),
+            renderer: Renderer::new(&device, &queue, wgpu::TextureFormat::Bgra8Unorm).unwrap(),
+            reslicer: Reslicer::new(&device).unwrap(),
             ct: upload(synthetic::ct(32)),
             pet: upload(synthetic::pet(16)),
             hot: GpuClut::upload(&device, &queue, &Clut::hot()),

@@ -1,15 +1,47 @@
-//! Which graphics adapter to use. wgpu's own choice may be one that cannot render what the
-//! viewer needs, such as OpenGL without float render targets.
+//! Which graphics adapter to use. wgpu's own choice may be one that cannot do what the
+//! viewer needs.
 
-use crate::gpu_info::is_software;
-use viewer_render::wgpu::{self, Backend, DeviceType, TextureFormat, TextureUsages};
+use crate::gpu_info::{device_descriptor, is_software};
+use eframe::egui_wgpu::{WgpuConfiguration, WgpuSetup, WgpuSetupCreateNew};
+use std::sync::Arc;
+use viewer_render::Support;
+use viewer_render::wgpu::{self, Backend, Backends, DeviceType, Dx12UseFrameLatencyWaitableObject};
+
+/// How a swap chain of DX12 paces itself. The environment variable
+/// `WGPU_DX12_USE_FRAME_LATENCY_WAITABLE_OBJECT` changes it for a test.
+const DX12_LATENCY: Dx12UseFrameLatencyWaitableObject = Dx12UseFrameLatencyWaitableObject::Wait;
+
+/// The only place that says how eframe uses wgpu.
+pub fn wgpu_options(backends: Backends, software_only: bool, vsync: bool) -> WgpuConfiguration {
+    let mut setup = WgpuSetupCreateNew::without_display_handle();
+    setup.instance_descriptor.backends = backends;
+    setup
+        .instance_descriptor
+        .backend_options
+        .dx12
+        .latency_waitable_object = DX12_LATENCY.with_env();
+    setup.device_descriptor = Arc::new(device_descriptor);
+    setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
+        select(adapters, surface, software_only)
+    }));
+    let mut options = WgpuConfiguration {
+        wgpu_setup: WgpuSetup::CreateNew(setup),
+        ..Default::default()
+    };
+    if !vsync {
+        // All windows are drawn one after the other, and waiting for the display in each of
+        // them would add up.
+        options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
+    }
+    options
+}
 
 /// What the choice depends on.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Candidate {
     pub backend: Backend,
     pub kind: DeviceType,
-    /// Has the formats that `viewer-render` draws to and reads from.
+    /// Has the formats that `viewer-render` needs to show images.
     pub renders: bool,
     /// Can show pictures in the window.
     pub presents: bool,
@@ -60,7 +92,8 @@ pub fn select(
         .map(|a| Candidate {
             backend: a.get_info().backend,
             kind: a.get_info().device_type,
-            renders: renders(a),
+            // Without reslicing, images can still be read.
+            renders: Support::of(a).display.is_ok(),
             presents: surface.is_none_or(|s| a.is_surface_supported(s)),
         })
         .collect();
@@ -78,7 +111,7 @@ pub fn select(
         let info = a.get_info();
         let reason = match c {
             _ if software_only && !is_software(a) => "not a software adapter",
-            Candidate { renders: false, .. } => "no drawing to 32-bit float textures",
+            Candidate { renders: false, .. } => "lacks the texture formats of images",
             _ => "cannot draw in this window",
         };
         message += &format!("\n{} [{}]: {reason}", info.name, info.backend);
@@ -87,12 +120,6 @@ pub fn select(
         message += "\nNone was found.";
     }
     Err(message)
-}
-
-fn renders(adapter: &wgpu::Adapter) -> bool {
-    let needed = TextureUsages::TEXTURE_BINDING | TextureUsages::RENDER_ATTACHMENT;
-    let has = adapter.get_texture_format_features(TextureFormat::R32Float);
-    has.allowed_usages.contains(needed)
 }
 
 #[cfg(test)]

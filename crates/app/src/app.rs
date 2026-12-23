@@ -7,14 +7,13 @@ use crate::adapter;
 use crate::args::Args;
 use crate::browser::{Browser, Importing, Report, Request};
 use crate::flow::{Flow, Outcome};
-use crate::gpu_info::{device_descriptor, is_software};
+use crate::gpu_info::is_software;
 use crate::settings::{self, Settings};
 use crate::tasks::{Message, Tasks, Thumbnails};
 use crate::theme;
 use crate::timing;
 use crate::viewer::{Gfx, StudyView, ViewContext, ViewId, ViewRequest};
 use eframe::egui::{self, Align, Align2, Layout, Ui, ViewportBuilder, ViewportId};
-use eframe::egui_wgpu::{WgpuSetup, WgpuSetupCreateNew};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
 use std::collections::BTreeMap;
@@ -23,7 +22,6 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{DicomSource, FrameLoader, LoaderConfig};
 use viewer_library::{Library, SeriesId, StudyId};
-use viewer_render::wgpu;
 
 /// How long closing the program waits for a running import. What is cut off then is cleaned
 /// up at the next start.
@@ -34,26 +32,15 @@ pub fn run(args: &Args) -> Result<(), String> {
         Some(folder) => folder.clone(),
         None => settings::default_library()?,
     };
-    let mut setup = WgpuSetupCreateNew::without_display_handle();
-    setup.instance_descriptor.backends = args.backends;
-    setup.device_descriptor = Arc::new(device_descriptor);
-    let software = args.software;
-    setup.native_adapter_selector = Some(Arc::new(move |adapters, surface| {
-        adapter::select(adapters, surface, software)
-    }));
-    let mut options = eframe::NativeOptions {
+    let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Viewer")
             .with_inner_size([1280.0, 800.0])
             .with_min_inner_size([480.0, 360.0]),
         renderer: eframe::Renderer::Wgpu,
+        wgpu_options: adapter::wgpu_options(args.backends, args.software, false),
         ..Default::default()
     };
-    options.wgpu_options.wgpu_setup = WgpuSetup::CreateNew(setup);
-    // All windows are drawn one after the other, and waiting for the display in each of them
-    // would add up. Nothing is drawn without a reason, so this does not run hot.
-    options.wgpu_options.surface.present_mode = wgpu::PresentMode::AutoNoVsync;
-    options.wgpu_options.surface.desired_maximum_frame_latency = Some(1);
     let import = args.import.clone();
     let flow = match &args.flow {
         Some(dir) => Some(Flow::new(args, dir)?),
