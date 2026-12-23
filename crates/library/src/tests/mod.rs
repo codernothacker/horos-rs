@@ -275,3 +275,62 @@ fn one_process_at_a_time_and_no_newer_schema() {
     assert!(matches!(newer, Err(Error::NewerVersion { found: 99, .. })));
     drop(dir);
 }
+
+/// Run on another thread and fail when it takes too long.
+fn within_a_minute(f: impl FnOnce() + Send + 'static) {
+    let (done, wait) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        f();
+        done.send(()).unwrap();
+    });
+    match wait.recv_timeout(Duration::from_secs(60)) {
+        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("it hangs"),
+        _ => thread.join().unwrap(),
+    }
+}
+
+#[test]
+fn a_file_is_claimed_once() {
+    within_a_minute(|| {
+        let dir = tempfile::tempdir().unwrap();
+        let fs = Box::new(crate::fs::RealFs);
+        let library = crate::inner::Inner::open(&dir.path().join("library"), fs).unwrap();
+        let path = Path::new("file");
+        let first = library.claim(path).unwrap();
+        assert!(library.claim(path).is_none());
+        // The refusal has not given it free.
+        assert!(library.claim(path).is_none());
+        drop(first);
+        assert!(library.claim(path).is_some());
+    });
+}
+
+#[test]
+fn watch_and_network_share_the_incoming_folder() {
+    within_a_minute(|| {
+        let t = Setup::new();
+        let options = WatchOptions {
+            min_free_bytes: 0,
+            interval: Duration::from_millis(1),
+            settle: Duration::ZERO,
+            ..Default::default()
+        };
+        let watch = t.library.watch_incoming(options).unwrap();
+        for i in 1..=100 {
+            let name = t.library.incoming_dir().join(i.to_string());
+            // Appears complete, as from the network.
+            let part = name.with_extension("part");
+            Dicom::new(1, 1, i).write(&part);
+            std::fs::rename(&part, &name).unwrap();
+            t.library.import_received(&name).unwrap();
+        }
+        let left = || files_in(&t.library.incoming_dir()).len();
+        while left() > 0 || t.only_study().image_count < 100 {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        watch.cancel();
+        watch.wait();
+        assert_eq!(t.only_study().image_count, 100);
+        assert_consistent(&t.library);
+    });
+}

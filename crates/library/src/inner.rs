@@ -366,7 +366,9 @@ impl Inner {
 
     /// `None` when somebody else is importing the file.
     pub fn claim<'a>(&'a self, path: &'a Path) -> Option<Claim<'a>> {
-        lock(&self.claims).insert(path.to_owned()).then_some(Claim {
+        // A `Claim` must exist only when it is granted: dropping it takes the
+        // lock and gives the path free.
+        lock(&self.claims).insert(path.to_owned()).then(|| Claim {
             library: self,
             path,
         })
