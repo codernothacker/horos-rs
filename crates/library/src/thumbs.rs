@@ -174,6 +174,7 @@ mod tests {
             .map(|i| if i % 400 < 200 { 0.0 } else { 100.0 })
             .collect();
         let mut frame = Frame {
+            pixel_spacing: None,
             width: 400,
             height: 200,
             pixels: Pixels::Gray(values.into()),
