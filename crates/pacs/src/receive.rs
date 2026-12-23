@@ -12,15 +12,15 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::task::spawn_blocking;
-use viewer_library::{ImageId, Received, StudyId};
+use viewer_library::{Received, StudyId};
 use viewer_net::{IncomingObject, Status, StoreHandler, StoredObject};
 
-use crate::compare;
 use crate::db::{Arrival, lock, now};
 use crate::error::Reason;
 use crate::model::*;
 use crate::retrieve::Tracker;
 use crate::service::Shared;
+use crate::values;
 
 /// How long to wait when the watch of the library has the file.
 const WATCH_WAIT: Duration = Duration::from_secs(10);
@@ -125,7 +125,7 @@ impl Shared {
     fn take_in(&self, object: &StoredObject, source: &Source) -> Status {
         let uid = &object.object.sop_instance_uid;
         let _one = lock(self.uid_locks.of(uid));
-        let ids = compare::ids(&object.path);
+        let ids = values::ids(&object.path);
         let (study_uid, series_uid) = match &ids {
             Some(ids) => (ids.study_uid.as_str(), ids.series_uid.as_str()),
             None => ("", ""),
@@ -247,33 +247,20 @@ impl Shared {
         study_uid: &str,
         readable: bool,
     ) -> Result<Taken, Reason> {
-        let uid = &object.object.sop_instance_uid;
-        // The library deletes a duplicate, so look at it before.
-        let known = self.library.files_by_sop_instance_uid(uid);
-        let differing: Vec<ImageId> = known
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|f| f.path.exists() && !compare::same_object(&f.path, &object.path))
-            .map(|f| f.image)
-            .collect();
         let start = Instant::now();
         loop {
             match (self.store.import)(&object.path) {
                 Ok(received) => {
-                    let dropped = |image| {
-                        // A conflict that is kept already may come again.
-                        let kept = || {
-                            let conflicts = self.library.conflicts().unwrap_or_default();
-                            conflicts.iter().any(|c| c.image == image)
-                        };
-                        differing.contains(&image) && !kept()
-                    };
-                    if let Some(taken) = outcome(received, dropped) {
+                    if let Some(taken) = outcome(received) {
                         return taken;
                     }
-                    // The watch has it, and may not be done.
-                    if let Some(study) = self.find(uid, readable.then_some(study_uid)) {
-                        return Ok(Taken::Imported(study));
+                    // The watch has it, but may not be done: it removes the
+                    // file only when the library has recorded it. Before that
+                    // the library may know another object with this UID.
+                    if !object.path.exists()
+                        && let Some(done) = self.taken_by_watch(object, study_uid, readable)
+                    {
+                        return done;
                     }
                     if start.elapsed() >= self.store.watch_wait || self.stop.is_cancelled() {
                         return Err(Reason::Library);
@@ -289,6 +276,25 @@ impl Shared {
         }
     }
 
+    /// What the watch did with a file that is gone. `None` when the library
+    /// does not know it, or cannot tell now.
+    fn taken_by_watch(
+        &self,
+        object: &StoredObject,
+        study_uid: &str,
+        readable: bool,
+    ) -> Option<Result<Taken, Reason>> {
+        // Names in the incoming folder are random, so this finds only it.
+        let name = object.path.file_name()?.to_string_lossy();
+        let quarantined = self.library.quarantined().ok()?;
+        if quarantined.iter().any(|q| q.original_name == name) {
+            return Some(Err(Reason::Quarantined));
+        }
+        let uid = &object.object.sop_instance_uid;
+        self.find(uid, readable.then_some(study_uid))
+            .map(|study| Ok(Taken::Imported(study)))
+    }
+
     /// The study with this object. Other studies can have the same UID.
     fn find(&self, uid: &str, study_uid: Option<&str>) -> Option<StudyId> {
         let files = self.library.files_by_sop_instance_uid(uid).ok()?;
@@ -302,17 +308,10 @@ impl Shared {
 }
 
 /// What the library's answer means for the sender. `None`: the watch has the
-/// file. `dropped` tells whether a duplicate of this image had other content
-/// that is not kept anywhere.
-pub(crate) fn outcome(
-    received: Received,
-    dropped: impl Fn(ImageId) -> bool,
-) -> Option<Result<Taken, Reason>> {
+/// file.
+pub(crate) fn outcome(received: Received) -> Option<Result<Taken, Reason>> {
     Some(match received {
         Received::Imported { study, .. } => Ok(Taken::Imported(study)),
-        Received::Duplicate { image, study } if dropped(image) => {
-            Ok(Taken::Conflict(study, Reason::KeptFirst))
-        }
         Received::Duplicate { study, .. } => Ok(Taken::Duplicate(study)),
         // Safely kept, so this is a success.
         Received::Conflict { study, .. } => Ok(Taken::Conflict(study, Reason::KeptBoth)),

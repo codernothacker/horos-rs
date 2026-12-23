@@ -61,7 +61,7 @@ fn duplicate_is_success() {
 }
 
 #[test]
-fn known_uid_with_other_content_keeps_the_first() {
+fn known_uid_with_other_content_keeps_both() {
     let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
     let port = side.listen("OURS");
     let first = write_study(dir.path(), 1, 1);
@@ -73,6 +73,7 @@ fn known_uid_with_other_content_keeps_the_first() {
     changed.put(DataElement::new(tags::PIXEL_DATA, VR::OW, pixels));
     let other_pixels = write(dir.path(), "pixels", &changed, EXPLICIT);
 
+    let again = [other_text.clone()];
     store(port, "SENDER", &first);
     let report = store(port, "SENDER", &[other_text, other_pixels]);
     assert_eq!(statuses(&report), [0, 0]);
@@ -81,59 +82,34 @@ fn known_uid_with_other_content_keeps_the_first() {
     let log = side.activity(ActivityKind::Conflict);
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].counts.ok, 2);
-    assert_eq!(log[0].reason, Some(Reason::KeptFirst));
+    assert_eq!(log[0].reason, Some(Reason::KeptBoth));
+    assert_eq!(side.library.conflicts().unwrap().len(), 2);
+    assert_nothing_incoming(&side);
+    // Nothing that tells whose image it was.
+    let text = format!("{log:?}");
+    for value in ["Test", "ID1", &study_uid(1)] {
+        assert!(!text.contains(value), "{text}");
+    }
+    // The same again is a duplicate.
+    assert_eq!(statuses(&store(port, "SENDER", &again)), [0]);
+    assert_eq!(side.library.conflicts().unwrap().len(), 2);
+    assert_eq!(counts(&side).duplicates, 1);
 }
 
 #[test]
 fn what_the_library_did_decides_the_answer() {
     use crate::receive::{Taken, outcome};
     let (image, study, conflict) = (ImageId(1), StudyId(2), ConflictId(3));
-    let of = |received, dropped| outcome(received, |i| i == image && dropped);
     let kept = Received::Conflict {
         image,
         study,
         conflict,
     };
     let both = Some(Ok(Taken::Conflict(study, Reason::KeptBoth)));
-    assert_eq!(of(kept, false), both);
-    let known = || Received::Duplicate { image, study };
-    assert_eq!(of(known(), false), Some(Ok(Taken::Duplicate(study))));
-    let first = Some(Ok(Taken::Conflict(study, Reason::KeptFirst)));
-    assert_eq!(of(known(), true), first);
-    assert_eq!(of(Received::AlreadyTaken, false), None);
-}
-
-/// The library does not return conflicts yet, so its answer is made up here.
-#[test]
-fn a_conflict_is_a_success_and_is_logged() {
-    let side = fake(
-        |library, path| match library.import_received(path)? {
-            Received::Duplicate { image, study } => Ok(Received::Conflict {
-                image,
-                study,
-                conflict: ConflictId(1),
-            }),
-            other => Ok(other),
-        },
-        || true,
-    );
-    let dir = tempfile::tempdir().unwrap();
-    let port = side.listen("OURS");
-    let paths = write_study(dir.path(), 1, 1);
-    store(port, "SENDER", &paths);
-    assert!(side.activity(ActivityKind::Conflict).is_empty());
-    assert_eq!(statuses(&store(port, "SENDER", &paths)), [0]);
-    let log = side.activity(ActivityKind::Conflict);
-    assert_eq!(log.len(), 1);
-    assert_eq!(
-        (log[0].counts.ok, log[0].reason),
-        (1, Some(Reason::KeptBoth))
-    );
-    // Nothing that tells whose image it was.
-    let text = format!("{log:?}");
-    for value in ["Test", "ID1", &study_uid(1)] {
-        assert!(!text.contains(value), "{text}");
-    }
+    assert_eq!(outcome(kept), both);
+    let known = Received::Duplicate { image, study };
+    assert_eq!(outcome(known), Some(Ok(Taken::Duplicate(study))));
+    assert_eq!(outcome(Received::AlreadyTaken), None);
 }
 
 /// The library has moved the file away by then, and `viewer_net` still has to
@@ -304,9 +280,48 @@ fn taken_by_the_watch_is_success_only_when_recorded() {
     assert_nothing_incoming(&side);
 }
 
-/// The real watch and the listener at the same time. `Inner::claim` of the
-/// library locks up when both want the same file: it makes a `Claim` even when
-/// it does not give it out, and drops it with the lock still held.
+/// The library knows the UID already, but the answer has to wait until it is
+/// done with the new file.
+#[test]
+fn a_slow_watch_is_waited_for() {
+    let side = fake(
+        |library, path| {
+            // The first call starts the slow watch.
+            let started = path.with_extension("started");
+            if path.exists() && std::fs::File::create_new(&started).is_ok() {
+                let (library, path) = (library.clone(), path.to_owned());
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_millis(150));
+                    library.import_received(&path).unwrap();
+                    std::fs::remove_file(started).unwrap();
+                });
+            }
+            Ok(Received::AlreadyTaken)
+        },
+        || true,
+    );
+    let dir = tempfile::tempdir().unwrap();
+    let port = side.listen("OURS");
+    let first = write_study(dir.path(), 1, 1);
+    side.import(&first);
+
+    let mut changed = slice(1, 1, 1);
+    set(&mut changed, tags::STUDY_DESCRIPTION, VR::LO, "changed");
+    let changed = write(dir.path(), "changed", &changed, EXPLICIT);
+    let start = Instant::now();
+    assert_eq!(statuses(&store(port, "SENDER", &[changed])), [0]);
+    assert!(start.elapsed() >= Duration::from_millis(150));
+    assert_eq!(side.library.conflicts().unwrap().len(), 1);
+
+    // Its UID is known, but this one ends in the quarantine.
+    let mut damaged = slice(1, 1, 1);
+    damaged.remove_element(tags::ROWS);
+    let damaged = write(dir.path(), "damaged", &damaged, EXPLICIT);
+    assert_eq!(statuses(&store(port, "SENDER", &[damaged])), [0xC000]);
+    assert_eq!(side.library.quarantined().unwrap().len(), 1);
+}
+
+/// The real watch and the listener at the same time, both after the same files.
 #[test]
 fn watch_and_listener_share_the_incoming_folder() {
     let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());

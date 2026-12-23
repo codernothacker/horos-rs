@@ -38,7 +38,6 @@
 //! errors, in `Debug` output or in tracing output. `pacs.sqlite` does hold the
 //! UIDs of received and routed objects, like the library database next to it.
 
-mod compare;
 mod db;
 mod error;
 mod listener;
@@ -53,6 +52,7 @@ mod service;
 #[cfg(test)]
 mod tests;
 mod transcode;
+mod values;
 
 pub use error::{Error, Reason, Result};
 pub use model::*;

@@ -524,13 +524,18 @@ fn commit(
     stop.map_or(Ok(()), Err)
 }
 
-/// Trying again later may help.
-fn unreadable(problem: FileProblem) -> Error {
+/// Trying again later may help, unless the file is gone: the watch gives its
+/// claim back before it writes to the database and removes the file, so that
+/// can happen at any time here.
+fn unreadable(path: &Path, problem: FileProblem) -> Result<Received> {
     let kind = match problem {
         FileProblem::Io(kind) => kind,
         _ => std::io::ErrorKind::ResourceBusy,
     };
-    Error::io("read the received file")(kind.into())
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Received::AlreadyTaken),
+        _ => Err(Error::io("read the received file")(kind.into())),
+    }
 }
 
 /// One file from the network, on the thread of the caller.
@@ -554,20 +559,17 @@ pub(crate) fn receive(library: &Inner, path: &Path) -> Result<Received> {
             return Ok(Received::Duplicate { image, study });
         }
         Err(Refusal::Stop(e)) => return Err(e),
-        Err(Refusal::File(FileProblem::Io(std::io::ErrorKind::NotFound))) => {
-            return Ok(Received::AlreadyTaken);
-        }
         Err(Refusal::File(problem)) if problem.is_final() => {
             library.quarantine(&path, problem)?;
             return Ok(Received::Quarantined(problem));
         }
-        Err(Refusal::File(problem)) => return Err(unreadable(problem)),
+        Err(Refusal::File(problem)) => return unreadable(&path, problem),
     };
     let recorded = library.record(std::slice::from_ref(&item))?.pop();
     let (outcome, image, study) = match recorded.ok_or(Error::NotFound("image"))? {
         Ok(done) => done,
         Err(Refusal::Stop(e)) => return Err(e),
-        Err(Refusal::File(problem)) => return Err(unreadable(problem)),
+        Err(Refusal::File(problem)) => return unreadable(&path, problem),
     };
     library.finish_source(&item);
     if outcome != Recorded::Imported {
