@@ -19,6 +19,7 @@ pub mod pacs;
 pub mod print;
 pub mod report;
 pub mod roi;
+pub mod video;
 pub mod viewer;
 pub mod volume3d;
 
@@ -35,6 +36,7 @@ fn main() {
         _ if folder.as_os_str().is_empty() => None,
         Some("base") => Some(base::make(&folder, slices)),
         Some("viewer") => Some(viewer::make(&folder)),
+        Some("video") => Some(video::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
         Some("compare") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),

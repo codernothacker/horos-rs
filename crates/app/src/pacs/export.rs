@@ -166,6 +166,12 @@ pub fn effects(p: &Profile) -> (Vec<&'static str>, Vec<&'static str>) {
         "Documents such as PDF files, which are left out",
         "Documents, replaced by a blank one",
     );
+    either(
+        !p.allow_videos,
+        "Videos, which are left out",
+        "Videos as they are. A name in their pictures, sound or embedded text is not removed and \
+         cannot be found.",
+    );
     (removed, kept)
 }
 

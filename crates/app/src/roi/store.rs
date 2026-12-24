@@ -10,13 +10,14 @@
 //! stays in any case.
 
 use super::images::{self, Facts, Place};
+use crate::films;
 use crate::tasks::lock;
 use chrono::{Datelike, Local, Timelike};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use viewer_engine::{CancelToken, DicomSource, FrameSource};
+use viewer_engine::{CancelToken, FrameSource};
 use viewer_library::{ImageId, Library, Received, StoredFile, StudyId};
 use viewer_roi::horos::ConvertError;
 use viewer_roi::{Channel, Roi, Stats};
@@ -233,7 +234,7 @@ impl Store {
         let versions: Vec<Version> = reports.iter().map(|r| r.version.clone()).collect();
         let mut finder = Finder {
             files,
-            images: DicomSource::default(),
+            images: films::source(),
             known: HashMap::new(),
             missing: 0,
         };
@@ -441,7 +442,7 @@ impl Store {
     }
 
     fn set(&self, snapshot: &Snapshot) -> Result<RoiSet, SaveFailure> {
-        let images = DicomSource::default();
+        let images = films::source();
         let mut header = None;
         let mut out = Vec::new();
         for image in &snapshot.images {
@@ -591,7 +592,7 @@ type Known = (Place, Arc<Facts>);
 /// Finds the images that ROIs belong to.
 struct Finder<'a> {
     files: &'a Files,
-    images: DicomSource,
+    images: films::Source,
     known: HashMap<(ImageId, u32), Option<Known>>,
     /// ROIs whose image is not there.
     missing: usize,
