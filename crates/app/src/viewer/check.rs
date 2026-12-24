@@ -101,8 +101,6 @@ impl StudyView {
                 let layer = overlay.map(|o| (o, reduce));
                 let params = display(&viewport, &frame, table.as_ref(), layer);
                 let params = params.ok_or("nothing to compare")?;
-                let image = content.key_images.entry(shown.index).map(|e| e.image);
-                let film = image.and_then(|i| content.key_images.film(i));
                 all.push(Expected {
                     tile: n + 1,
                     image: shown.index + 1,
@@ -110,7 +108,7 @@ impl StudyView {
                     place: cell.place,
                     pixels: viewer_render::reference::render(&params, [width, height])
                         .map_err(|e| e.to_string())?,
-                    notice: film.filter(|f| !f.notes.is_empty()).map(|_| [24.0, 50.0]),
+                    notice: cell.notice,
                 });
             }
         }
