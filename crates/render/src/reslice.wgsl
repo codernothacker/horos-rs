@@ -107,58 +107,90 @@ fn clip(start: vec3f, first: i32, used: i32) -> vec2i {
     return vec2i(i32(floor(near)), min(i32(floor(far)) + 1, used));
 }
 
-fn reslice(p: vec2f) -> vec4f {
-    var start = params.origin.xyz + p.x * params.dcol.xyz + p.y * params.drow.xyz;
-    var line = Line(0.0, f32(params.count - 1), 0.0, params.count);
-    if params.axis >= 0 {
-        let middle = start[params.axis];
-        // Exactly 0 on the axis, so that the samples lie exactly on the slices.
-        start -= middle * params.dslab.xyz;
-        line.low = max(middle - params.half, -0.5);
-        line.high = min(middle + params.half, f32(params.dims[params.axis]) - 0.5);
-        if line.low > line.high {
-            return vec4f(params.outside, 0.0, 0.0, 1.0);
+struct Sum {
+    value: f32,
+    total: f32,
+    some: bool,
+}
+
+fn add(sum: Sum, x: f32, w: f32) -> Sum {
+    if !sum.some {
+        return Sum(x, w, true);
+    }
+    if params.mode == MEAN {
+        // A running mean stays exact where all values are equal, and has no part without a
+        // length.
+        let total = sum.total + w;
+        if total <= 0.0 {
+            return Sum(x, total, true);
         }
-        line.below = floor(line.low);
-        line.count = max(i32(ceil(line.high) - 1.0 - line.below), 0) + 2;
+        return Sum(sum.value + (x - sum.value) * (w / total), total, true);
     }
-    let first = (line.count - 1) % params.every / 2;
-    let used = (line.count - 1 - first) / params.every + 1;
-    var part = vec2i(0, used);
-    if params.axis < 0 {
-        part = clip(start, first, used);
+    if params.mode == MAX {
+        return Sum(max(sum.value, x), 0.0, true);
     }
-    var some = false;
-    var acc = 0.0;
-    var total = 0.0;
+    return Sum(min(sum.value, x), 0.0, true);
+}
+
+// The samples that a draft uses of so many: the first one, and how many.
+fn chosen(count: i32) -> vec2i {
+    let first = (count - 1) % params.every / 2;
+    return vec2i(first, (count - 1 - first) / params.every + 1);
+}
+
+// Between even samples the distance is 1, so only those on the faces have another weight.
+fn even(start: vec3f) -> Sum {
+    let last = params.count - 1;
+    let use_of = chosen(params.count);
+    let part = clip(start, use_of.x, use_of.y);
+    var sum = Sum(0.0, 0.0, false);
     for (var j = part.x; j < part.y; j++) {
-        let k = first + j * params.every;
+        let k = use_of.x + j * params.every;
+        let v = start + f32(k) * params.dslab.xyz;
+        if inside(v) {
+            sum = add(sum, sample_volume(v), select(1.0, 0.5, k == 0 || k == last));
+        }
+    }
+    return sum;
+}
+
+fn on_slices(from_middle: vec3f) -> Sum {
+    let middle = from_middle[params.axis];
+    // Exactly 0 on the axis, so that the samples lie exactly on the slices.
+    let start = from_middle - middle * params.dslab.xyz;
+    var line: Line;
+    line.low = max(middle - params.half, -0.5);
+    line.high = min(middle + params.half, f32(params.dims[params.axis]) - 0.5);
+    var sum = Sum(0.0, 0.0, false);
+    if line.low > line.high {
+        return sum;
+    }
+    line.below = floor(line.low);
+    line.count = max(i32(ceil(line.high) - 1.0 - line.below), 0) + 2;
+    let use_of = chosen(line.count);
+    for (var j = 0; j < use_of.y; j++) {
+        let k = use_of.x + j * params.every;
         let v = start + place(line, k) * params.dslab.xyz;
-        if !inside(v) {
-            continue;
-        }
-        let x = sample_volume(v);
-        if params.mode == MEAN {
-            let w = weight(line, k);
-            // A running mean stays exact where all values are equal, and has no part without
-            // a length.
-            total += w;
-            if !some || total <= 0.0 {
-                acc = x;
-            } else {
-                acc += (x - acc) * (w / total);
+        if inside(v) {
+            var w = 0.0;
+            if params.mode == MEAN {
+                w = weight(line, k);
             }
-        } else if !some {
-            acc = x;
-        } else if params.mode == MAX {
-            acc = max(acc, x);
-        } else {
-            acc = min(acc, x);
+            sum = add(sum, sample_volume(v), w);
         }
-        some = true;
     }
-    if !some {
-        return vec4f(params.outside, 0.0, 0.0, 1.0);
+    return sum;
+}
+
+fn reslice(p: vec2f) -> vec4f {
+    let start = params.origin.xyz + p.x * params.dcol.xyz + p.y * params.drow.xyz;
+    var sum = Sum(0.0, 0.0, false);
+    if params.axis >= 0 {
+        sum = on_slices(start);
+    } else if params.count > 1 {
+        sum = even(start);
+    } else if inside(start) {
+        sum = Sum(sample_volume(start), 0.0, true);
     }
-    return vec4f(acc, 0.0, 0.0, 1.0);
+    return vec4f(select(params.outside, sum.value, sum.some), 0.0, 0.0, 1.0);
 }
