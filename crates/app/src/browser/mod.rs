@@ -26,6 +26,7 @@ pub use card::{CARD, series_card};
 pub use importing::{Importing, Report};
 pub use settings::{Clean, Settings};
 pub use thumbnails::Thumbnails;
+pub use words::series as series_title;
 
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;

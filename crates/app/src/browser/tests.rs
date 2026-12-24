@@ -2,8 +2,9 @@
 
 use super::autoclean::Candidate;
 use super::work::Done;
-use super::{Answer, Clean, PAGE};
+use super::{Answer, Clean, PAGE, words};
 use crate::app::App;
+use crate::feature::Kind;
 use crate::tasks::Message;
 use crate::testing::*;
 use eframe::egui::{self, Key, Modifiers};
@@ -1283,4 +1284,44 @@ fn nothing_is_drawn_while_nothing_changes() {
     p.run_steps(5);
     let delay = p.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     assert!(delay > Duration::from_secs(1), "{delay:?}");
+}
+
+// What other features do with the selection
+
+#[test]
+fn series_are_opened_and_fused_in_mpr_from_the_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    // One study with an axial series of many images and a coronal one.
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().patient_id == "EX-0001");
+    select(&mut p, &[place.unwrap()]);
+    let rows = app(&mut p).browser.preview().unwrap().to_vec();
+    let (axial, coronal) = (&rows[0], &rows[1]);
+    let tab = |n| crate::feature::FeatureTab(Kind::Mpr, n);
+
+    let card = |s| format!("{} CT", words::series(s));
+    p.get_by_label_contains(&card(axial)).click();
+    p.run_steps(2);
+    click(&mut p, "Actions");
+    click(&mut p, "Open in MPR");
+    assert_eq!(app(&mut p).feature_window(tab(1)), Some(false));
+
+    app(&mut p).show_studies();
+    p.run_steps(3);
+    p.get_by_label_contains(&card(coronal))
+        .click_modifiers(CTRL);
+    p.run_steps(2);
+    click(&mut p, "Actions");
+    assert!(p.query_by_label("Open in MPR").is_none());
+    p.get_by_label("Fuse in MPR").hover();
+    p.run_steps(4);
+    let text = format!(
+        "CT {} over CT {}",
+        words::series(axial),
+        words::series(coronal)
+    );
+    p.get_by_label(&text).click();
+    p.run_steps(4);
+    assert_eq!(app(&mut p).feature_window(tab(2)), Some(false));
 }

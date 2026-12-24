@@ -6,14 +6,15 @@
 //! Work on other threads reports through a mailbox of the feature, see
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
+use crate::browser;
 use crate::settings::Settings;
 use crate::tasks::Services;
 use crate::viewer::SavedView;
-use eframe::egui::{Ui, ViewportId};
+use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
 use std::path::PathBuf;
-use viewer_library::{SeriesId, StudyId};
+use viewer_library::{SeriesId, SeriesRow, StudyId};
 
 /// Defines [`Kind`] and [`Features`].
 macro_rules! features {
@@ -207,4 +208,47 @@ pub enum Command {
     ReadMedia(PathBuf),
     /// The reports of a study, and the way to a new one.
     Reports(StudyId),
+}
+
+/// Menu entries that open chosen series in another feature. For the study list, and for a menu
+/// of the viewer. Nothing is drawn when there is nothing to offer.
+pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
+    let ask = |command| services.ask(Request::To(Kind::Mpr, command));
+    match series {
+        [one] => {
+            // The feature says why when the images do not make a volume.
+            let open = Button::new("Open in MPR");
+            if ui.add_enabled(one.frame_count > 1, open).clicked() {
+                ask(Command::OpenSeries(one.id));
+            }
+        }
+        [a, b] => {
+            let possible = a.frame_count > 1 && b.frame_count > 1;
+            ui.add_enabled_ui(possible, |ui| {
+                ui.menu_button("Fuse in MPR", |ui| {
+                    for (base, over) in [(a, b), (b, a)] {
+                        let names = [over, base].map(|s| {
+                            let title = browser::series_title(s);
+                            format!("{} {title}", s.modality)
+                        });
+                        let text = format!("{} over {}", names[0], names[1]);
+                        if ui.button(text).clicked() {
+                            ask(Command::Fuse(base.id, over.id));
+                        }
+                    }
+                });
+            });
+        }
+        _ => {}
+    }
+}
+
+/// The same for whole studies.
+pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
+    let hint = "To a PACS node, or as de-identified copies to a folder";
+    let send = ui.add_enabled(!studies.is_empty(), Button::new("Send or de-identify…"));
+    if send.on_hover_text(hint).clicked() {
+        let command = Command::SendStudies(studies.to_vec());
+        services.ask(Request::To(Kind::Pacs, command));
+    }
 }

@@ -76,6 +76,12 @@ pub fn until(p: &mut Program, what: &str, done: impl Fn(&App) -> bool) {
             p.step();
             return;
         }
+        // Nothing else can happen then.
+        assert!(
+            a.library_error().is_none(),
+            "{what}: {:?}",
+            a.library_error()
+        );
         assert!(started.elapsed() < Duration::from_secs(120), "{what}");
         std::thread::sleep(Duration::from_millis(3));
     }
