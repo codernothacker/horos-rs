@@ -15,8 +15,35 @@ pub struct Printer {
     pub surface: Surface,
     /// The driver changes the size of pages afterwards, in percent.
     pub percent: Option<i32>,
+    pub per_sheet: PerSheet,
     /// The settings of the driver, as it wants them back.
     pub setup: Vec<u64>,
+}
+
+/// Pages that the driver puts on one side of a sheet. More than one are smaller than the
+/// program made them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PerSheet {
+    /// The driver does not say it.
+    Unknown,
+    Known(u32),
+}
+
+/// Looks into the settings of a job as the print system of Windows writes them. The number
+/// is not in a `DEVMODE`: its `dmNup` only says which program would do it.
+#[allow(dead_code)] // Only Windows has such settings.
+pub fn per_sheet(ticket: &str) -> PerSheet {
+    // <psf:ScoredProperty name="psk:PagesPerSheet"><psf:Value …>4</psf:Value>
+    let number = |rest: &str| {
+        let property = rest.split("Property>").next()?;
+        let value = &property[property.find("Value")?..];
+        let value = &value[value.find('>')? + 1..];
+        value.split('<').next()?.trim().parse::<u32>().ok()
+    };
+    let found = ticket.split(":PagesPerSheet\"").skip(1).filter_map(number);
+    let booklet = ticket.contains(":Booklet\"").then_some(2);
+    let most = found.chain(booklet).filter(|n| *n > 0).max();
+    most.map_or(PerSheet::Unknown, PerSheet::Known)
 }
 
 /// The printers of a system. All of this may take long, and none of it runs on the UI thread.

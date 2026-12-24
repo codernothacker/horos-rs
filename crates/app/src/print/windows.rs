@@ -1,7 +1,7 @@
 //! The printers of Windows: the dialog of the system, what the driver says about the paper, and
 //! rows of dots for it. Nothing is decided here.
 
-use super::printer::{Output, Printer, Printing};
+use super::printer::{Output, PerSheet, Printer, Printing, per_sheet};
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -15,10 +15,17 @@ use windows_sys::Win32::Graphics::Gdi::{
     GetDeviceCaps, HDC, HORZRES, LOGPIXELSX, LOGPIXELSY, PHYSICALHEIGHT, PHYSICALOFFSETX,
     PHYSICALOFFSETY, PHYSICALWIDTH, RASTERCAPS, RC_STRETCHDIB, SRCCOPY, StretchDIBits, VERTRES,
 };
+use windows_sys::Win32::Graphics::Printing::PrintTicket::{
+    PTCloseProvider, PTConvertDevModeToPrintTicket, PTOpenProvider, kPTJobScope,
+};
 use windows_sys::Win32::Graphics::Printing::{
     ClosePrinter, DocumentPropertiesW, GetDefaultPrinterW, OpenPrinterW, PRINTER_HANDLE,
 };
 use windows_sys::Win32::Storage::Xps::{AbortDoc, DOCINFOW, EndDoc, EndPage, StartDocW, StartPage};
+use windows_sys::Win32::System::Com::StructuredStorage::{
+    CreateStreamOnHGlobal, GetHGlobalFromStream,
+};
+use windows_sys::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx, CoUninitialize};
 use windows_sys::Win32::System::Memory::{
     GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalSize, GlobalUnlock,
 };
@@ -28,6 +35,7 @@ use windows_sys::Win32::UI::Controls::Dialogs::{
     PD_USEDEVMODECOPIESANDCOLLATE, PRINTDLGW, PrintDlgW,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+use windows_sys::core::IUnknown_Vtbl;
 
 /// Finer printers get larger dots: nobody sees the difference, and a page needs four times the
 /// time and room at twice the resolution.
@@ -177,6 +185,47 @@ impl Drop for Dc {
     }
 }
 
+/// The settings as the print system describes them for all drivers, in XML. None when it does
+/// not: some drivers are too old for this.
+fn ticket(name: &str, setup: &[u64]) -> Option<String> {
+    let mode = settings(setup)?;
+    let bytes = usize::from(mode.dmSize) + usize::from(mode.dmDriverExtra);
+    let bytes = bytes.min(size_of_val(setup)) as u32;
+    let name = wide(name);
+    // SAFETY: each thing is used only after the call that makes it has succeeded, and all are
+    // given back on this thread. The settings came from the driver, and `bytes` is their size.
+    unsafe {
+        let started = CoInitializeEx(null(), COINIT_MULTITHREADED as u32) >= 0;
+        let mut provider = null_mut();
+        let mut text = None;
+        if PTOpenProvider(name.as_ptr(), 1, &mut provider) >= 0 {
+            let mut stream = null_mut();
+            if CreateStreamOnHGlobal(null_mut(), 0, &mut stream) >= 0 {
+                let mode = setup.as_ptr().cast();
+                let done =
+                    PTConvertDevModeToPrintTicket(provider, bytes, mode, kPTJobScope, stream);
+                let mut block = null_mut();
+                if GetHGlobalFromStream(stream, &mut block) < 0 {
+                    block = null_mut();
+                }
+                // The stream leaves the block to us.
+                let calls = *stream.cast::<*const IUnknown_Vtbl>();
+                ((*calls).Release)(stream);
+                let data = Shared(block).read();
+                if done >= 0 {
+                    let bytes: Vec<u8> = data.iter().flat_map(|v| v.to_ne_bytes()).collect();
+                    text = Some(String::from_utf8_lossy(&bytes).into_owned());
+                }
+            }
+            PTCloseProvider(provider);
+        }
+        if started {
+            CoUninitialize();
+        }
+        text
+    }
+}
+
 fn describe(name: String, setup: Vec<u64>) -> Result<Printer, String> {
     let (paper, surface, _) = Dc::new(&name, &setup)?.paper()?;
     // SAFETY: printers use this part of the union, and any bits make a number.
@@ -185,11 +234,13 @@ fn describe(name: String, setup: Vec<u64>) -> Result<Printer, String> {
         .map(scale)
         .filter(|(fields, scale)| fields & DM_SCALE != 0 && !matches!(scale, 0 | 100))
         .map(|(_, scale)| scale.into());
+    let ticket = ticket(&name, &setup);
     Ok(Printer {
         name,
         paper,
         surface,
         percent,
+        per_sheet: ticket.map_or(PerSheet::Unknown, |t| per_sheet(&t)),
         setup,
     })
 }
@@ -371,8 +422,11 @@ impl Printing for Windows {
     }
 }
 
-/// A printer that makes files, without asking for their names. For tests and `--flow`.
-pub struct ToFile(pub std::path::PathBuf);
+/// Without any dialog, neither for the printer nor for the file. For tests and `--flow`.
+pub struct ToFile {
+    pub printer: &'static str,
+    pub file: std::path::PathBuf,
+}
 
 impl Printing for ToFile {
     fn usual(&self) -> Result<Option<Printer>, String> {
@@ -380,7 +434,7 @@ impl Printing for ToFile {
     }
 
     fn choose(&self, _: Option<&Printer>) -> Result<Option<Printer>, String> {
-        Windows::named("Microsoft Print to PDF").map(Some)
+        Windows::named(self.printer).map(Some)
     }
 
     fn turned(&self, printer: &Printer, landscape: bool) -> Result<Printer, String> {
@@ -388,7 +442,7 @@ impl Printing for ToFile {
     }
 
     fn open(&self, printer: &Printer) -> Result<Box<dyn Output>, String> {
-        Windows::open_to(printer, Some(&self.0))
+        Windows::open_to(printer, Some(&self.file))
     }
 }
 
