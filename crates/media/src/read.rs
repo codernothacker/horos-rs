@@ -475,6 +475,14 @@ impl Records {
                 break;
             }
             let start = reader.position();
+            // The last record may claim more than there is.
+            if item.len != UNDEFINED && u64::from(item.len) > reader.left(limit) {
+                self.problems.push(Problem::Damaged);
+                if limit - start <= MAX_RECORD {
+                    ranges.push((offset, start..limit));
+                }
+                break;
+            }
             wire::skip_item(reader, encoding, &item, limit, 1)?;
             // Without the delimiter.
             let after = match item.len {

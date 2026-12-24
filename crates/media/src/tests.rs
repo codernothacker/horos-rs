@@ -1073,8 +1073,16 @@ fn offsets_that_are_wrong() {
     let d = run(&|b| b.extend(b"\xFC\xFF\xFC\xFFOB\0\0\x02\0\0\0\0\0"));
     assert_eq!(shape(&d), whole);
     assert!(d.problems.is_empty());
-    // Cut off in the last record.
+    // The last record claims more than there is.
+    let last = good.windows(4).rposition(|w| w == [0xFE, 0xFF, 0, 0xE0]);
+    let d = run(&|b| set(b, last.unwrap() + 4, 5000));
+    assert_eq!(shape(&d), whole);
+    assert_eq!(problems(&d), [(Problem::Damaged, 1)].into());
+    // Cut off in the last record: after the name of its file, and before.
     let d = run(&|b| b.truncate(b.len() - 10));
+    assert_eq!(shape(&d), whole);
+    assert_eq!(problems(&d), [(Problem::Damaged, 1)].into());
+    let d = run(&|b| b.truncate(last.unwrap() + 8 + 40));
     assert_eq!(shape(&d), [vec![2], vec![0]]);
     assert_eq!(d.unlisted.len(), 1);
     assert_eq!(problems(&d)[&Problem::Damaged], 1);
