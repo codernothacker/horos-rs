@@ -3,7 +3,7 @@
 
 use super::draw::Drag;
 use super::gpu::{Detail, Gfx, LayerJob, Looks, OnGpu, Pictures, Wanted, slab};
-use super::look::{Look, SavedLook, Unit, first_opacity, notes, short_notes};
+use super::look::{Look, SavedLook, Unit, first_opacity, notes, short_notes, unit_of};
 use super::measure::Measures;
 use super::save::Saving;
 use super::turns::{Planes, SavedPlanes};
@@ -33,7 +33,7 @@ pub struct Layer {
 
 impl Layer {
     pub fn unit(&self) -> Option<Unit> {
-        self.volume.as_deref().map(Unit::of)
+        self.volume.as_deref().map(unit_of)
     }
 }
 

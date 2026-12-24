@@ -357,3 +357,32 @@ fn the_menu_bar_has_them_too() {
         assert!((scene.planes.get().crosshair()[2] - HOT[2]).abs() < 1.1);
     }
 }
+
+/// PET is stored in Bq/ml here, and its usual windows are named by their SUV.
+#[test]
+fn windows_of_pet_are_in_suv() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let pet = series(&mut p, "PET");
+    let a = app(&mut p);
+    let id = view(a).unwrap().id;
+    a.with_view(id, |v, s| v.show_series(0, pet, s));
+    settle(&mut p);
+    let (usual, _) = study(&mut p).presets();
+    assert_eq!(
+        study(&mut p).preset_text(&usual[0]),
+        "SUV 0-5   2.50 / 5.00 SUVbw"
+    );
+    study(&mut p).apply(Command::SetWindowValues(usual[0].window()));
+    settle(&mut p);
+    let window = study(&mut p)
+        .active()
+        .unwrap()
+        .viewport
+        .windowing()
+        .unwrap();
+    assert!((window.window.width * SUV_FACTOR - 5.0).abs() < 1e-6);
+    let texts = written(&mut p);
+    let shown = |t: &String| t == "WL: 2.50 WW: 5.00 SUVbw";
+    assert!(texts.iter().any(shown), "{texts:?}");
+}

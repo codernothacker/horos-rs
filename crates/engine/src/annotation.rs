@@ -10,6 +10,7 @@ use viewer_types::{Pixels, PlaneGeometry, Vec3, dot, person_name};
 
 use crate::source::{FrameHeader, LoadedFrame, PixelUnit};
 use crate::spatial::Slice;
+use crate::unit::DisplayUnit;
 use crate::view::ViewTransform;
 use crate::viewport::Viewport;
 
@@ -228,6 +229,9 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
         }
         AnnotationField::Window => {
             let w = viewport.windowing()?.window;
+            if let Some(unit) = DisplayUnit::of_pet(header) {
+                return Some(unit.window(w));
+            }
             let whole = w.center.fract() == 0.0 && w.width.fract() == 0.0;
             let decimals = match w.width {
                 _ if whole => 0,

@@ -70,6 +70,58 @@ pub struct Title {
     /// The name, and the ID with the birth date. `None` where it is already, or must not be.
     pub who: Option<(String, String)>,
     pub color: Color32,
+    /// What the date and the name of the other study need beside each other. When one has to
+    /// write them below each other, both do, so that their texts are level.
+    pub other: f32,
+}
+
+impl Title {
+    /// What the date and the name need beside each other where a tile is so wide.
+    pub fn needs(&self, painter: &Painter, width: f32) -> f32 {
+        let (large, body) = sizes(width);
+        let wide = |words: &str, size, weight| {
+            let font = look::text(size, weight);
+            let galley = painter.layout_no_wrap(words.to_owned(), font, Color32::WHITE);
+            galley.size().x
+        };
+        let who = self.who.as_ref().map_or(0.0, |(name, about)| {
+            wide(name, body, Weight::Semi).max(wide(about, body, Weight::Medium))
+        });
+        who + wide(&self.title, large, Weight::Bold) + 48.0
+    }
+}
+
+/// Of the date, and of the other texts.
+fn sizes(width: f32) -> (f32, f32) {
+    match width {
+        w if w >= 480.0 => (look::TITLE, look::NOTE),
+        w if w >= 330.0 => (18.0, look::SMALL),
+        _ => (13.0, 11.0),
+    }
+}
+
+/// `words` without their middle where they are too wide: series are often told apart by the end
+/// of their description.
+fn without_middle(words: &str, width: f32, measure: impl Fn(&str) -> f32) -> String {
+    if measure(words) <= width {
+        return words.to_owned();
+    }
+    let all: Vec<char> = words.chars().collect();
+    let cut = |keep: usize| {
+        let begin: String = all[..keep.div_ceil(2)].iter().collect();
+        let end: String = all[all.len() - keep / 2..].iter().collect();
+        format!("{}\u{2026}{}", begin.trim_end(), end.trim_start())
+    };
+    let (mut fits, mut too_many) = (0, all.len());
+    while fits + 1 < too_many {
+        let keep = usize::midpoint(fits, too_many);
+        if measure(&cut(keep)) <= width {
+            fits = keep;
+        } else {
+            too_many = keep;
+        }
+    }
+    cut(fits)
 }
 
 /// What is written on one image.
@@ -256,11 +308,7 @@ impl ImageText<'_> {
         if is_tiny(free) {
             return self.tiny(painter, title, view);
         }
-        let (large, body) = match free.width().min(self.width).min(free.height() * 1.6) {
-            w if w >= 480.0 => (look::TITLE, look::NOTE),
-            w if w >= 330.0 => (18.0, look::SMALL),
-            _ => (13.0, 11.0),
-        };
+        let (large, body) = sizes(free.width().min(self.width).min(free.height() * 1.6));
         let obstacles: Vec<Rect> = self.obstacles.iter().chain(&self.taken).copied().collect();
         let mut out = Out {
             painter,
@@ -311,7 +359,8 @@ impl ImageText<'_> {
             let day = line(&title.title, large, Weight::Bold, white, whole - 24.0);
             let dot = (large * 0.24).max(3.5);
             left += 2.0 * dot + large * 0.4;
-            let beside = widest + day.size().x + 48.0 <= whole;
+            let beside = (widest + day.size().x + 48.0).max(title.other)
+                <= whole.min(self.width - 2.0 * edge);
             if beside {
                 top = inner.top();
                 room -= widest + 24.0;
@@ -408,11 +457,16 @@ impl ImageText<'_> {
         // The rest where nothing is.
         let mut more = Vec::new();
         if !self.repeated {
-            more.push(if title.title == "Today" {
-                format!("{}, {}", title.day, self.series)
-            } else {
-                self.series.clone()
-            });
+            let day = match title.title.as_str() {
+                "Today" => format!("{}, ", title.day),
+                _ => String::new(),
+            };
+            let wide = |words: &str| {
+                let galley = line(words, body, Weight::Medium, dim, f32::INFINITY);
+                galley.size().x
+            };
+            let series = without_middle(&self.series, room - wide(&day), wide);
+            more.push(day + &series);
             more.extend(annotation_field(AnnotationField::ImageTime, &input));
         }
         more.extend(self.more.iter().map(|l| l.text.clone()));
@@ -669,5 +723,25 @@ fn ruler(painter: &Painter, from: Pos2, to: Pos2) {
             let long = if i % 5 == 0 { 5.0 } else { 2.5 };
             painter.line_segment([at - across * long, at + across * long], line);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::without_middle;
+
+    #[test]
+    fn a_long_description_loses_its_middle() {
+        let measure = |t: &str| t.chars().count() as f32;
+        let words = "Thorax with contrast, portal venous phase, 1 mm";
+        assert_eq!(without_middle(words, 60.0, measure), words);
+        let short = without_middle(words, 21.0, measure);
+        assert_eq!(short, "Thorax wit\u{2026}hase, 1 mm");
+        assert_eq!(without_middle(words, 1.0, measure), "\u{2026}");
+        // Letters of more than one byte.
+        assert_eq!(
+            without_middle("\u{e4}\u{f6}\u{fc}\u{e4}\u{f6}", 3.0, measure),
+            "\u{e4}\u{2026}\u{f6}"
+        );
     }
 }

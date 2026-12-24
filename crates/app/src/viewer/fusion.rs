@@ -5,7 +5,8 @@ use super::tile::{Content, Tile};
 use super::{Answer, StudyView, is_shown};
 use crate::feature::Planes;
 use crate::mpr::look::{
-    Look, SavedLook, Unit, first_opacity, is_pet_over_ct, notes, opacity_text, reading, short_notes,
+    Look, SavedLook, first_opacity, is_pet_over_ct, notes, opacity_text, reading, short_notes,
+    unit_of,
 };
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
@@ -306,7 +307,7 @@ impl Content {
         }
         let opacity = opacity_text(over.opacity, look.by_value);
         // Level and width stay on the line of their numbers.
-        let window = Unit::of(volume).window(look.window);
+        let window = unit_of(volume).window(look.window);
         let window = window.replace(' ', "\u{a0}").replace("\u{a0}WW", " WW");
         let middle = shown.frame.header.slab.as_ref().filter(|s| s.images > 1);
         let middle = middle.map_or("", |_| ", in the middle of the slab");

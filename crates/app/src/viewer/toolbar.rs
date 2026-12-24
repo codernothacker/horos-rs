@@ -13,7 +13,7 @@ use super::{Content, LAYOUTS, Settings, StudyView, Tile, ViewContext, ViewReques
 use crate::browser::series_title;
 use crate::look::{Glyph, Size, widgets};
 use crate::mpr::bar::{cluts, numbers, opacity_kind};
-use crate::mpr::look::{Look, Unit, full_range, presets};
+use crate::mpr::look::{Look, full_range, presets, unit_of};
 use crate::roi::TOOLS;
 use crate::toolbar::{self as bar, Entry, Item, Place};
 use crate::{feature, theme};
@@ -224,7 +224,7 @@ fn in_list(row: &SeriesRow) -> String {
 
 /// Window and colours of the series on top.
 fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
-    let unit = Unit::of(volume);
+    let unit = unit_of(volume);
     let Some(look) = &mut over.look else {
         return;
     };
@@ -1083,6 +1083,7 @@ impl StudyView {
 
     /// Level and width as numbers, to type or to drag.
     pub(super) fn window_fields(&mut self, ui: &mut Ui) {
+        let unit = self.window_unit();
         let Some(content) = self.active_mut() else {
             return;
         };
@@ -1090,23 +1091,28 @@ impl StudyView {
             return;
         };
         let mut window = now;
+        let wide = now.width * unit.factor;
         // Other digits must not move the buttons behind them, or even the images.
         let least = std::mem::replace(&mut ui.spacing_mut().interact_size.x, 77.0);
-        let speed = (now.width / 200.0).max(0.001);
-        let decimals = if now.width < 20.0 { 2 } else { 0 };
+        let speed = (wide / 200.0).max(0.001);
+        let decimals = if wide < 20.0 { 2 } else { 0 };
         for name in ["Level", "Width"] {
             let value = if name == "Level" {
                 &mut window.center
             } else {
                 &mut window.width
             };
-            let field = DragValue::new(value)
+            let mut shown = *value * unit.factor;
+            let field = DragValue::new(&mut shown)
                 .speed(speed)
                 .max_decimals(decimals)
                 .update_while_editing(false);
             let field = ui.add(field.prefix(format!("{} ", &name[..1])));
             if field.drag_started() {
                 content.viewport.begin_gesture();
+            }
+            if field.changed() && shown.is_finite() {
+                *value = shown / unit.factor;
             }
             let stopped = field.drag_stopped();
             field.on_hover_text(name);
@@ -1118,6 +1124,9 @@ impl StudyView {
             }
         }
         ui.spacing_mut().interact_size.x = least;
+        if !unit.name.is_empty() {
+            ui.colored_label(theme::DIM, unit.name);
+        }
     }
 
     fn window_menu(&mut self, ui: &mut Ui, width: f32) {
@@ -1150,7 +1159,7 @@ impl StudyView {
                 }
                 ui.separator();
                 for p in list {
-                    let text = format!("{}   {} / {}", p.name, p.center, p.width);
+                    let text = self.preset_text(p);
                     number += 1;
                     let key = match number {
                         1..=9 => number.to_string(),

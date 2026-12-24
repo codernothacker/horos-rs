@@ -2,7 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 use std::sync::LazyLock;
-use viewer_engine::{PixelUnit, WindowPreset, color_table, color_table_names};
+pub use viewer_engine::DisplayUnit as Unit;
+use viewer_engine::{PixelUnit, WindowPreset, color_table, color_table_names, usual_presets};
 use viewer_mpr::{Sample, SeriesVolume, Warning};
 use viewer_render::Clut;
 use viewer_types::{VoiFunction, Window};
@@ -249,79 +250,20 @@ fn between([min, max]: [f64; 2]) -> Window {
     }
 }
 
-/// The unit on screen: a factor to it, and its name.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Unit {
-    pub factor: f64,
-    pub name: String,
-}
-
-/// Always names the kind of SUV.
-const SUV: &str = "SUVbw";
-
-impl Unit {
-    pub fn of(volume: &SeriesVolume) -> Self {
-        match volume.suv_factor() {
-            Some(factor) => Self {
-                factor,
-                name: SUV.into(),
-            },
-            None => Self {
-                factor: 1.0,
-                name: volume.unit().label().into(),
-            },
-        }
-    }
-
-    /// Level and width with the unit.
-    pub fn window(&self, w: Window) -> String {
-        let number = |v: f64| number(v * self.factor, w.width * self.factor);
-        let text = format!(
-            "WL: {} WW: {} {}",
-            number(w.center),
-            number(w.width),
-            self.name
-        );
-        text.trim_end().to_owned()
-    }
-
-    pub fn preset(&self, p: &WindowPreset) -> String {
-        let number = |v: f64| number(v * self.factor, p.width * self.factor);
-        format!("{}   {} / {}", p.name, number(p.center), number(p.width))
-    }
-}
-
-/// As many digits as the range of values needs.
-fn number(value: f64, range: f64) -> String {
-    let digits = match range.abs() {
-        r if r >= 200.0 => 0,
-        r if r >= 20.0 => 1,
-        r if r >= 0.5 => 2,
-        _ => 4,
-    };
-    let text = format!("{value:.digits$}");
-    // No minus before a zero.
-    let zero = text.strip_prefix('-').filter(|t| t.parse() == Ok(0.0));
-    zero.map(str::to_owned).unwrap_or(text)
+/// The unit in which the values of a volume are shown.
+pub fn unit_of(volume: &SeriesVolume) -> Unit {
+    Unit::new(volume.suv_factor(), volume.unit().label())
 }
 
 /// Windows to choose from: usual ones for the modality, and those of the file.
 pub fn presets(volume: &SeriesVolume) -> [Vec<WindowPreset>; 2] {
     let modality = volume.modality().unwrap_or_default();
-    let mut usual = WindowPreset::for_modality(modality);
-    if modality == "PT" {
-        // These are in SUV.
-        match volume.suv_factor() {
-            Some(factor) => {
-                for p in &mut usual {
-                    (p.center, p.width) = (p.center / factor, p.width / factor);
-                }
-            }
-            None => usual.clear(),
-        }
-    }
+    let usual = usual_presets(modality, volume.suv_factor());
     [usual, volume.presets().to_vec()]
 }
+
+/// Always names the kind of SUV.
+const SUV: &str = "SUVbw";
 
 /// The value at a point, with SUV and stored value where there are both.
 pub fn reading(sample: &Sample) -> String {
@@ -381,29 +323,6 @@ pub fn no_suv(volume: &SeriesVolume) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn windows_are_written_in_the_unit_on_screen() {
-        let suv = Unit {
-            factor: 0.0005,
-            name: SUV.into(),
-        };
-        let window = Window {
-            center: 5000.0,
-            width: 10000.0,
-        };
-        assert_eq!(suv.window(window), "WL: 2.50 WW: 5.00 SUVbw");
-        let hu = Unit {
-            factor: 1.0,
-            name: "HU".into(),
-        };
-        let lung = Window {
-            center: -500.0,
-            width: 1400.0,
-        };
-        assert_eq!(hu.window(lung), "WL: -500 WW: 1400 HU");
-        assert_eq!(number(-0.001, 10.0), "0.00");
-    }
 
     #[test]
     fn colour_tables_start_clear_and_end_solid() {

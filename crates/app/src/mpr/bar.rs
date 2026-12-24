@@ -3,7 +3,7 @@
 
 use super::draw::{Drag, mode_name};
 use super::icons::Icon;
-use super::look::{CLUTS, Look, Unit, first_opacity, full_range, presets};
+use super::look::{CLUTS, Look, Unit, first_opacity, full_range, presets, unit_of};
 use super::measure::Kind;
 use super::scene::{Layer, PhaseState, Scene, Show};
 use super::ui::{Frame, Wish};
@@ -501,7 +501,7 @@ pub fn levels_of(ui: &mut Ui, volume: Option<&Arc<SeriesVolume>>, look: &mut Loo
                     if ui.button("Full dynamic").clicked() {
                         look.window = full_range(volume);
                     }
-                    let unit = Unit::of(volume);
+                    let unit = unit_of(volume);
                     for list in lists.iter().filter(|l| !l.is_empty()) {
                         ui.separator();
                         for p in list {
@@ -525,7 +525,7 @@ pub fn levels_of(ui: &mut Ui, volume: Option<&Arc<SeriesVolume>>, look: &mut Loo
             });
         });
         if let Some(volume) = volume {
-            numbers(ui, look, &Unit::of(volume), NAMES);
+            numbers(ui, look, &unit_of(volume), NAMES);
         }
     });
 }

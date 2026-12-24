@@ -238,7 +238,7 @@ impl StudyView {
                 number += 1;
                 let key = Some(number).filter(|n| *n < 10);
                 let key = key.map(|n| n.to_string()).unwrap_or_default();
-                let text = format!("{}   {} / {}", p.name, p.center, p.width);
+                let text = self.preset_text(&p);
                 if entry(ui, &text, &key) {
                     chosen = Some(Command::SetWindowValues(p.window()));
                 }

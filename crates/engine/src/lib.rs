@@ -28,6 +28,7 @@ mod slab;
 mod source;
 mod spatial;
 mod sync;
+mod unit;
 mod usual;
 mod view;
 mod viewport;
@@ -60,6 +61,7 @@ pub use source::{
 };
 pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
 pub use sync::{FrameSync, SyncOutcome, SyncPeer, SyncSettings, sync_frame, sync_viewport};
+pub use unit::{DisplayUnit, usual_presets};
 pub use usual::usual_range;
 pub use view::{Affine2, ViewTransform};
 pub use viewer_dicom_core::{ImageSides, Overlay};

@@ -171,6 +171,8 @@ pub struct StudyView {
     seen_thumbnail: Option<(egui::Rect, egui::Rect)>,
     /// Its part of the window when it was drawn last.
     own: egui::Rect,
+    /// What the date and the name on its images needed then, see [`Title::needs`].
+    title_needs: f32,
     /// Beside another study: the tile that is used is alone at first.
     begins_alone: bool,
     /// The mouse is used on an image.
@@ -276,6 +278,7 @@ impl StudyView {
             #[cfg(test)]
             seen_thumbnail: None,
             own: egui::Rect::ZERO,
+            title_needs: 0.0,
             dragging: false,
             dropped: None,
             pairing: pair::Pairing::default(),
@@ -928,6 +931,7 @@ impl StudyView {
             day: look::day(day),
             who: (!hidden).then_some((name, about)),
             color: look::of_study(cx.place),
+            other: 0.0,
         }
     }
 
@@ -1084,7 +1088,16 @@ impl StudyView {
         self.rois.plain = stage.hidden;
         self.rois.faded = self.dragging && !taken;
         self.rois.begin_paint();
-        let title = self.title_on_images(cx);
+        let mut title = self.title_on_images(cx);
+        let heights = drawn.iter().map(|(_, r, _)| free.intersect(*r).height());
+        let size = text_width.min(heights.fold(f32::INFINITY, f32::min) * 1.6);
+        let needs = title.needs(ui.painter(), size);
+        if std::mem::replace(&mut self.title_needs, needs) != needs {
+            // The other study may be drawn already.
+            ui.ctx().request_repaint();
+        }
+        let other = cx.pair.as_ref().filter(|_| partner.is_some());
+        title.other = other.map_or(0.0, |p| p.view.title_needs);
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);

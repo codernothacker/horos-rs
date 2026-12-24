@@ -9,7 +9,7 @@ use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
 use super::save::Saving;
 use super::surface::{How, Parts, Surface};
 use super::turning::Turning;
-use crate::mpr::look::{Look, SavedLook, Unit, no_suv, reading, usual_range};
+use crate::mpr::look::{Look, SavedLook, Unit, no_suv, reading, unit_of, usual_range};
 use crate::mpr::position;
 use crate::tasks::Tasks;
 use eframe::egui;
@@ -288,7 +288,7 @@ impl Scene {
     }
 
     pub fn unit(&self) -> Unit {
-        Unit::of(&self.volume)
+        unit_of(&self.volume)
     }
 
     pub fn is_hounsfield(&self) -> bool {

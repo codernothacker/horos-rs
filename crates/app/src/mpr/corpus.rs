@@ -1,7 +1,7 @@
 //! Public series on disk, which are not in the repository. Both tests are skipped without
 //! `VIEWER_CORPUS`, the folder that holds `manifest.json`.
 
-use super::look::Unit;
+use super::look::unit_of;
 use super::turns::Planes;
 use serde::Deserialize;
 use serde_json::json;
@@ -60,7 +60,7 @@ fn suv_of_the_qin_phantom() {
         return;
     };
     let volume = volume(&root, "tcia/qin_pet_phantom_81");
-    assert_eq!(Unit::of(&volume).name, "SUVbw");
+    assert_eq!(unit_of(&volume).name, "SUVbw");
     for (point, expected) in QIN {
         let sample = volume.sample(point).expect("inside");
         let suv = sample.suv.expect("all values are present");

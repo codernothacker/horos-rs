@@ -4,7 +4,7 @@ use super::{StudyView, ViewContext, ViewRequest};
 use crate::roi::TOOLS;
 use crate::theme;
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
-use viewer_engine::{Command, WindowChoice, WindowPreset, Zoom};
+use viewer_engine::{Command, DisplayUnit, WindowChoice, WindowPreset, Zoom, usual_presets};
 use viewer_roi_tools::Tool;
 
 #[derive(Clone, Debug)]
@@ -238,9 +238,27 @@ impl StudyView {
         let Some(content) = self.active() else {
             return Default::default();
         };
-        let file = content.shown().map(|(_, f)| f.header.presets.clone());
-        let usual = WindowPreset::for_modality(&content.row.modality);
+        let header = content.shown().map(|(_, f)| &f.header);
+        let file = header.map(|h| h.presets.clone());
+        let factor = header.and_then(|h| h.suv_factor);
+        let usual = usual_presets(&content.row.modality, factor);
         (usual, file.unwrap_or_default())
+    }
+
+    /// In which windows are written and typed.
+    pub(super) fn window_unit(&self) -> DisplayUnit {
+        let shown = self.active().and_then(super::Content::shown);
+        let unit = shown.and_then(|(_, f)| DisplayUnit::of_pet(&f.header));
+        unit.unwrap_or(DisplayUnit::new(None, ""))
+    }
+
+    /// A window by name, with its numbers.
+    pub(super) fn preset_text(&self, p: &WindowPreset) -> String {
+        let shown = self.active().and_then(super::Content::shown);
+        match shown.and_then(|(_, f)| DisplayUnit::of_pet(&f.header)) {
+            Some(unit) => format!("{} {}", unit.preset(p), unit.name),
+            None => format!("{}   {} / {}", p.name, p.center, p.width),
+        }
     }
 
     /// Call only when nothing else wants the keys.

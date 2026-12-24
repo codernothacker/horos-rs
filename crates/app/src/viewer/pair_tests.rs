@@ -428,3 +428,33 @@ fn unknown_positions_begin_at_the_same_share() {
     go(&mut p, a, Command::GoTo(3));
     assert_eq!(shown(&mut p, b), second);
 }
+
+/// The dates have other lengths, so one of them may have room beside the name where the other
+/// has none.
+#[test]
+fn the_texts_of_both_studies_are_level() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let ids = linked(&mut p, "Same coordinates");
+    let mut kinds = std::collections::BTreeSet::new();
+    for width in (560..1200).step_by(16) {
+        p.set_size(vec2(width as f32, 800.0));
+        p.run_steps(4);
+        let places = ids.map(|id| {
+            let view = at(&mut p, id);
+            let day = &view.row.as_ref().unwrap().study_date;
+            let title = crate::look::day_title(day);
+            let text = &view.active().unwrap().cells()[0].written;
+            let find = |t: &str| text.iter().find(|w| w.0 == t).map(|w| w.1);
+            let name = view.identity(false).0;
+            Some((find(&title)?.top(), find(&name)?.top()))
+        });
+        let [Some(a), Some(b)] = places else {
+            continue;
+        };
+        assert!((a.0 - b.0).abs() < 1.0, "{width}: {places:?}");
+        kinds.insert(a.0 > a.1 + 5.0);
+    }
+    // Beside each other and below each other.
+    assert_eq!(kinds.len(), 2);
+}
