@@ -294,6 +294,54 @@ impl Curve {
     }
 }
 
+/// Curves that the user has named. They are for all patients.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct OwnPreset {
+    pub name: String,
+    hounsfield: bool,
+    /// Its range is in HU, or as with the ready-made ones for MR and PET relative to the window
+    /// of the images: 0 is the level and 1 the width.
+    curve: Curve,
+}
+
+impl OwnPreset {
+    /// Of its name, in characters.
+    pub const LONGEST: usize = 40;
+
+    pub fn new(name: &str, curve: &Curve, hounsfield: bool, images: Window) -> Option<Self> {
+        let name: String = name.chars().filter(|c| !c.is_control()).collect();
+        let name: String = name.trim().chars().take(Self::LONGEST).collect();
+        let mut curve = curve.clone();
+        if !hounsfield {
+            curve.center = (curve.center - images.center) / images.width;
+            curve.width /= images.width;
+        }
+        (!name.is_empty() && curve.is_usable()).then_some(Self {
+            name,
+            hounsfield,
+            curve,
+        })
+    }
+
+    pub fn is_for(&self, hounsfield: bool) -> bool {
+        self.hounsfield == hounsfield
+    }
+
+    pub fn replaces(&self, other: &Self) -> bool {
+        self.name == other.name && self.hounsfield == other.hounsfield
+    }
+
+    /// `None` when it was damaged in the file.
+    pub fn curve(&self, images: Window) -> Option<Curve> {
+        let mut curve = self.curve.clone();
+        if !self.hounsfield {
+            curve.center = images.center + curve.center * images.width;
+            curve.width *= images.width;
+        }
+        curve.is_usable().then_some(curve)
+    }
+}
+
 /// The ready-made looks that fit to a volume. The first one is for the start. Values of CT
 /// mean the same everywhere; all others are used over the window of the images.
 pub fn presets(hounsfield: bool) -> &'static [Preset] {
@@ -324,6 +372,27 @@ pub fn preset_name(preset: Preset) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn own_presets_follow_the_window_except_in_hu() {
+        let window = |center, width| Window { center, width };
+        for hounsfield in [true, false] {
+            let first = Curve::of(presets(hounsfield)[0], window(100.0, 400.0)).unwrap();
+            let new = |name| OwnPreset::new(name, &first, hounsfield, window(100.0, 400.0));
+            let own = new("  Mine\n").unwrap();
+            assert_eq!((&*own.name, new(" \t")), ("Mine", None));
+            let same = own.curve(window(100.0, 400.0)).unwrap().window();
+            assert!((same.center - first.window().center).abs() < 1e-9);
+            assert!((same.width - first.window().width).abs() < 1e-9);
+            let other = own.curve(window(1000.0, 800.0)).unwrap().window();
+            let stretch = if hounsfield { 1.0 } else { 2.0 };
+            assert!((other.width - stretch * first.window().width).abs() < 1e-9);
+            // Not in a file that was changed by hand, either.
+            let mut broken = own.clone();
+            broken.curve.opacity.clear();
+            assert_eq!(broken.curve(window(0.0, 1.0)), None);
+        }
+    }
 
     const WINDOW: Window = Window {
         center: 300.0,
