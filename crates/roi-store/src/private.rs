@@ -7,7 +7,7 @@ use dicom_core::{PrimitiveValue, Tag, VR};
 use serde::{Deserialize, Serialize};
 use viewer_roi::{Mask, Point, Roi, Shape};
 
-use crate::data::{Obj, put, text};
+use crate::data::{MAX_ROIS, Obj, put, text};
 
 const GROUP: u16 = 0x0079;
 pub(crate) const CREATOR: &str = "VIEWER ROI STORE";
@@ -250,7 +250,9 @@ pub(crate) fn read(obj: &Obj) -> Content {
     }
     let block = bytes(1).and_then(|json| {
         let end = json.iter().rposition(|&b| b != 0).map_or(0, |i| i + 1);
-        serde_json::from_slice(&json[..end]).ok()
+        // Lists grow with the input: a length is never stated, except for masks.
+        let block: Option<Block> = serde_json::from_slice(&json[..end]).ok();
+        block.filter(|b| b.rois.len() <= MAX_ROIS)
     });
     block.map_or(Content::Damaged, Content::Block)
 }
