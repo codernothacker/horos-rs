@@ -32,22 +32,33 @@ const ALL: u32 = MF_SOURCE_READER_ALL_STREAMS.0 as u32;
 /// Answers in a row without a picture before the decoder is given up.
 const MAX_EMPTY: u32 = 100_000;
 
-fn system(e: windows::core::Error) -> VideoError {
+pub(crate) fn system(e: windows::core::Error) -> VideoError {
     VideoError::System(e.code().0 as u32)
 }
 
 // ------------------------------------------------------- the libraries
 
-type Create = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
+pub(crate) type Any = unsafe extern "system" fn() -> isize;
+
+/// Both strings are constants that end with 0. The library stays loaded.
+pub(crate) fn find(library: PCWSTR, name: PCSTR) -> Option<Any> {
+    // SAFETY: as the callers promise. Only the folder of the system is searched.
+    unsafe {
+        let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
+        GetProcAddress(library, name)
+    }
+}
+
+pub(crate) type Create = unsafe extern "system" fn(*mut *mut c_void) -> HRESULT;
 type CreateFrom = unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> HRESULT;
 type CreateReader =
     unsafe extern "system" fn(*mut c_void, *mut c_void, *mut *mut c_void) -> HRESULT;
 
 #[derive(Clone, Copy)]
-struct Functions {
+pub(crate) struct Functions {
     startup: unsafe extern "system" fn(u32, u32) -> HRESULT,
     shutdown: unsafe extern "system" fn() -> HRESULT,
-    create_media_type: Create,
+    pub create_media_type: Create,
     create_byte_stream: CreateFrom,
     create_reader: CreateReader,
 }
@@ -55,15 +66,6 @@ struct Functions {
 impl Functions {
     /// `None` when Windows does not have them. The libraries stay loaded.
     fn load() -> Option<Self> {
-        type Any = unsafe extern "system" fn() -> isize;
-        let find = |library: PCWSTR, name: PCSTR| -> Option<Any> {
-            // SAFETY: both strings are constants that end with 0. Only the
-            // folder of the system is searched.
-            unsafe {
-                let library = LoadLibraryExW(library, None, LOAD_LIBRARY_SEARCH_SYSTEM32).ok()?;
-                GetProcAddress(library, name)
-            }
-        };
         let platform = w!("mfplat.dll");
         // SAFETY: the types are those of the Windows SDK for these names.
         unsafe {
@@ -93,7 +95,9 @@ impl Functions {
 }
 
 /// Takes over what a function has created.
-fn created<T: Interface>(f: impl FnOnce(*mut *mut c_void) -> HRESULT) -> windows::core::Result<T> {
+pub(crate) fn created<T: Interface>(
+    f: impl FnOnce(*mut *mut c_void) -> HRESULT,
+) -> windows::core::Result<T> {
     let mut raw = std::ptr::null_mut();
     f(&mut raw).ok()?;
     if raw.is_null() {
@@ -105,10 +109,10 @@ fn created<T: Interface>(f: impl FnOnce(*mut *mut c_void) -> HRESULT) -> windows
 }
 
 /// COM on this thread. Fields of [`Reader`] that need it come before it.
-struct Com;
+pub(crate) struct Com;
 
 impl Com {
-    fn start() -> Result<Self> {
+    pub fn start() -> Result<Self> {
         // SAFETY: called on a thread of our own, ended on it by `drop`.
         unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) }
             .ok()
@@ -124,10 +128,10 @@ impl Drop for Com {
     }
 }
 
-struct Platform(Functions);
+pub(crate) struct Platform(pub Functions);
 
 impl Platform {
-    fn start() -> Result<Self> {
+    pub fn start() -> Result<Self> {
         let functions = Functions::load().ok_or(VideoError::NoMediaFoundation)?;
         // SAFETY: no preconditions. Ended by `drop`.
         match unsafe { (functions.startup)(MF_VERSION, MFSTARTUP_LITE) } {
