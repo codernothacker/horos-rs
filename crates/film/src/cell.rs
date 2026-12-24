@@ -509,7 +509,8 @@ impl Drawn<'_> {
             width: line.rect.width,
             height: line.rect.height,
         };
-        if rect.width.min(rect.height) < SMALL {
+        let small = rect.width.min(rect.height) < SMALL;
+        if small {
             // There is no room beside the anatomy, and little of it to see.
             placed.retain(|line| {
                 let needed = match line.corner {
@@ -527,6 +528,16 @@ impl Drawn<'_> {
             Corner::BottomRight,
         ] {
             let lines = placed.iter().filter(|l| l.corner == corner).map(place);
+            if small {
+                // One ground for all of them would reach over the anatomy. Those on black need
+                // none, also when something light begins beside them.
+                for area in lines {
+                    if share(self.image, area, |v| v < 0.12) <= 0.97 {
+                        shade(writer, self.image, area);
+                    }
+                }
+                continue;
+            }
             if let Some(area) = lines.reduce(|a, b| a.join(&b)) {
                 shade(writer, self.image, area);
             }

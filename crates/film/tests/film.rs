@@ -472,6 +472,16 @@ fn small_images_have_no_text_over_the_anatomy() {
     let air = |_, _| 0.0;
     assert!(page(air, small, true) != page(air, small, false));
 
+    // Neither does the ground of text that stands beside the anatomy.
+    let disc = |x: u32, y: u32| match (f64::from(x) - 156.0).hypot(f64::from(y) - 156.0) {
+        r if r < 150.0 => 1000.0,
+        _ => 0.0,
+    };
+    let (with, without) = (page(disc, small, true), page(disc, small, false));
+    assert!(with != without);
+    let dimmed = |(a, b): (&u8, &u8)| *b > 240 && *a < 240;
+    assert!(!with.iter().zip(&without).any(dimmed));
+
     // Letters and scale bar stay.
     let mut source = Source::default();
     let picture = source.add(&Image {
