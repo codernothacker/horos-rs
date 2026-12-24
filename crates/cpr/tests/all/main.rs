@@ -1,0 +1,12 @@
+//! Expected values come from the formulas of the phantoms, written out in `common`, and not
+//! from the crate.
+
+mod common;
+mod cross_section;
+mod editor;
+mod frame;
+mod path;
+mod refusals;
+mod straightened;
+mod stretched;
+mod time;

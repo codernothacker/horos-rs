@@ -4130,6 +4130,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-cpr"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-mpr",
+ "viewer-render",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-deid"
 version = "0.0.1"
 dependencies = [
