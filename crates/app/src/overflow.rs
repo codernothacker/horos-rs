@@ -5,6 +5,7 @@ use eframe::egui::{
     self, Align, Color32, Id, Layout, Painter, Popup, PopupCloseBehavior, Pos2, TextWrapMode, Ui,
     UiBuilder, vec2,
 };
+use std::cmp::Reverse;
 use std::collections::HashMap;
 use std::fmt::Debug;
 use std::hash::Hash;
@@ -87,6 +88,13 @@ fn hidden<T>(parts: &[Part<T>], widths: &[f32], spacing: Spacing, room: f32) -> 
         if whole(&hidden) + BUTTON <= room {
             break;
         }
+    }
+    // A wide one may have made room for others.
+    let mut back: Vec<usize> = (0..parts.len()).filter(|i| hidden[*i]).collect();
+    back.sort_by_key(|i| Reverse(parts[*i].rank));
+    for i in back {
+        hidden[i] = false;
+        hidden[i] = whole(&hidden) + BUTTON > room;
     }
     hidden
 }

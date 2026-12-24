@@ -73,20 +73,20 @@ const ENTRIES: [Entry<Tool>; 27] = {
     [
         item(T::Database, "database", "Database", 24),
         item(T::Windows, "windows", "Windows", 23),
-        item(T::Series, "series", "Series", 16),
+        item(T::Series, "series", "Series", 18),
         item(T::Annotations, "annotations", "Annotations", 19),
-        item(T::Patient, "patient", "Patient", 14),
+        item(T::Patient, "patient", "Patient", 15),
         item(T::Mouse, "mouse", "Mouse button function", 26),
         item(T::Window, "window", "WL/WW & CLUT", 25),
         item(T::Volume, "volume", "2D/3D", 22),
         Entry::Space,
         item(T::Sync, "sync", "Sync", 20),
-        item(T::Propagate, "propagate", "Propagate", 15),
+        item(T::Propagate, "propagate", "Propagate", 17),
         item(T::Browse, "browse", "Browse", 21),
-        item(T::Rate, "rate", "Rate", 13),
-        item(T::Link, "link", "Link", 18),
+        item(T::Rate, "rate", "Rate", 16),
+        item(T::Link, "link", "Link", 13),
         item(T::KeyImages, "key-images", "Key Images", 12),
-        item(T::Reset, "reset", "Reset", 17),
+        item(T::Reset, "reset", "Reset", 14),
         item(T::Fit, "fit", "Scale to Fit", 11),
         item(T::Actual, "actual", "Actual Size", 5),
         item(T::FlipHorizontal, "flip-horizontal", "Flip Horizontal", 8),
@@ -749,10 +749,13 @@ impl StudyView {
                     None => (rate, theme::TEXT),
                 };
                 let text = RichText::new(format!("{rate:.0} im/s")).color(color);
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    ui.set_max_width(WIDTH - 50.0);
-                    ui.label(text);
-                });
+                // A place of a fixed size, so that nothing moves when the number changes.
+                let height = ui.spacing().interact_size.y;
+                let size = vec2(WIDTH - ui.min_rect().width() - 6.0, height);
+                let (place, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+                let right = egui::Layout::right_to_left(egui::Align::Center);
+                let builder = egui::UiBuilder::new().max_rect(place).layout(right);
+                ui.scope_builder(builder, |ui| ui.label(text));
             });
             ui.spacing_mut().slider_width = WIDTH;
             let slider = Slider::new(&mut rate, Cine::MIN_RATE..=MAX_RATE)

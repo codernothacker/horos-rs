@@ -346,22 +346,34 @@ fn corner_text_with_and_without_identity() {
     let shown = annotate(&layout, &input(Identity::Show));
     assert_eq!(
         shown.top_right,
-        ["Test, Anna Maria", "ID-77", "1970-01-02 F", "ACC-9"]
+        [
+            "Test, Anna Maria",
+            "ID-77",
+            "1970-01-02 F",
+            "ACC-9",
+            "CT chest",
+            "CT Se: 3 Lung"
+        ]
     );
     assert_eq!(
         shown.top_left,
-        ["CT chest", "2024-01-31 10:15", "CT Se: 3 Lung"]
+        [
+            "Image size: 100 x 80",
+            "View size: 150 x 120",
+            "WL: 40 WW: 400"
+        ]
     );
     assert_eq!(
         shown.bottom_left,
-        ["100 x 80", "Zoom: 150%", "Im: 5/120", "WL: 40 WW: 400"]
+        [
+            "Zoom: 150%",
+            "Im: 5/120",
+            "Thickness: 1.25 mm Location: -12.50 mm"
+        ]
     );
-    assert_eq!(
-        shown.bottom_right,
-        ["Thickness: 1.25 mm", "Location: -12.50 mm"]
-    );
+    assert_eq!(shown.bottom_right, ["2024-01-31 10:15"]);
     let hidden = annotate(&layout, &input(Identity::Hide));
-    assert!(hidden.top_right.is_empty());
+    assert_eq!(hidden.top_right, ["CT chest", "CT Se: 3 Lung"]);
     let all = format!("{hidden:?}");
     for secret in ["Test", "Anna", "ID-77", "1970", "ACC-9"] {
         assert!(!all.contains(secret), "{secret}");

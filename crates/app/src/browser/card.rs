@@ -13,13 +13,32 @@ pub const CARD: Vec2 = vec2(124.0, 150.0);
 /// Room for the picture, in points.
 const PICTURE: Vec2 = vec2(116.0, 108.0);
 
+/// What is known about a series elsewhere in the window.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Mark {
+    None,
+    Selected,
+    /// In the view that is used.
+    Active,
+    /// In another view.
+    Shown,
+}
+
+impl From<bool> for Mark {
+    fn from(selected: bool) -> Self {
+        if selected { Self::Selected } else { Self::None }
+    }
+}
+
 /// A series: picture, description and number of images.
 pub fn series_card(
     ui: &mut Ui,
     series: &SeriesRow,
-    selected: bool,
+    mark: impl Into<Mark>,
     thumbnails: &mut Thumbnails,
 ) -> Response {
+    let mark = mark.into();
+    let selected = mark != Mark::None;
     let (rect, response) = ui.allocate_exact_size(CARD, Sense::click_and_drag());
     let title = words::series(series);
     let is_rois = is_roi_series(series);
@@ -40,6 +59,8 @@ pub fn series_card(
         return response;
     }
     let fill = match () {
+        _ if mark == Mark::Active => theme::SERIES_ACTIVE,
+        _ if mark == Mark::Shown => theme::SERIES_SHOWN,
         _ if selected => SELECTED,
         _ if response.hovered() || response.has_focus() => HOVER,
         _ => PANEL,
@@ -66,14 +87,21 @@ pub fn series_card(
     };
     picture(ui, space, view.texture, instead);
     let left = rect.left() + 5.0;
-    let name = line(ui, &title, SMALL, TEXT, rect.width() - 10.0);
+    // The colours of the views are light.
+    let light = matches!(mark, Mark::Active | Mark::Shown);
+    let [text, dim, warn] = if light {
+        [Color32::BLACK, Color32::from_gray(60), theme::WARN_ON_LIGHT]
+    } else {
+        [TEXT, DIM, WARN]
+    };
+    let name = line(ui, &title, SMALL, text, rect.width() - 10.0);
     // Which image it is, when it is not the middle one. Below, to hide nothing of it.
     let (detail, color) = match view.note {
-        Some(note) => (format!("{} {note}", series.modality), WARN),
-        None => (detail.to_owned(), DIM),
+        Some(note) => (format!("{} {note}", series.modality), warn),
+        None => (detail.to_owned(), dim),
     };
     let below = line(ui, detail.trim(), SMALL, color, rect.width() - 10.0);
-    painter.galley(pos2(left, space.bottom() + 4.0), name, TEXT);
+    painter.galley(pos2(left, space.bottom() + 4.0), name, text);
     painter.galley(pos2(left, space.bottom() + 19.0), below, color);
     let mut hint = String::new();
     if let Some(note) = view.note {

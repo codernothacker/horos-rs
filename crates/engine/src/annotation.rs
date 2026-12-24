@@ -30,6 +30,8 @@ pub enum AnnotationField {
     /// Frame number in the series, and how many there are.
     Image,
     ImageSize,
+    /// In screen pixels.
+    ViewSize,
     Window,
     Zoom,
     /// Shown only when the image is rotated.
@@ -64,7 +66,7 @@ impl AnnotationField {
             Self::StudyDescription | Self::Thickness => 6,
             Self::Zoom => 7,
             Self::AccessionNumber => 8,
-            Self::ImageSize => 9,
+            Self::ImageSize | Self::ViewSize => 9,
         }
     }
 }
@@ -80,29 +82,22 @@ pub struct AnnotationLayout {
 }
 
 impl Default for AnnotationLayout {
-    /// Patient at the top right, study and series at the top left, image and window at the
-    /// bottom left, thickness and location at the bottom right.
+    /// As in Horos: sizes and window at the top left, patient, study and series at the top
+    /// right, zoom, image and position at the bottom left, the date at the bottom right.
     fn default() -> Self {
         use AnnotationField::*;
         Self {
-            top_left: vec![
-                vec![StudyDescription],
-                vec![StudyDate],
-                vec![Modality, SeriesNumber, SeriesDescription],
-            ],
+            top_left: vec![vec![ImageSize], vec![ViewSize], vec![Window]],
             top_right: vec![
                 vec![PatientName],
                 vec![PatientId],
                 vec![PatientBirthDate, PatientSex],
                 vec![AccessionNumber],
+                vec![StudyDescription],
+                vec![Modality, SeriesNumber, SeriesDescription],
             ],
-            bottom_left: vec![
-                vec![ImageSize],
-                vec![Zoom, Rotation],
-                vec![Image],
-                vec![Window],
-            ],
-            bottom_right: vec![vec![Thickness], vec![Location]],
+            bottom_left: vec![vec![Zoom, Rotation], vec![Image], vec![Thickness, Location]],
+            bottom_right: vec![vec![StudyDate]],
         }
     }
 }
@@ -203,7 +198,13 @@ fn field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
             viewport.state().frame + 1,
             viewport.frame_count()
         ),
-        AnnotationField::ImageSize => format!("{} x {}", header.width, header.height),
+        AnnotationField::ImageSize => {
+            format!("Image size: {} x {}", header.width, header.height)
+        }
+        AnnotationField::ViewSize => {
+            let [width, height] = viewport.size();
+            format!("View size: {width:.0} x {height:.0}")
+        }
         AnnotationField::Window => {
             let w = viewport.windowing()?.window;
             let whole = w.center.fract() == 0.0 && w.width.fract() == 0.0;

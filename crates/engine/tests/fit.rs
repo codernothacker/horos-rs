@@ -186,11 +186,11 @@ fn lines_that_must_stay_step_aside() {
     });
     let y = |text: &str| fitted.iter().find(|f| f.text == text).map(|f| f.rect.y);
     assert_eq!(y("optional"), None);
-    assert_eq!(y("name"), Some(15.0));
-    assert_eq!(y("id"), Some(25.0));
+    assert_eq!(y("name"), Some(12.0));
+    assert_eq!(y("id"), Some(22.0));
     // From the bottom: the window above the letter, the image above the window.
-    assert_eq!(y("window"), Some(75.0));
-    assert_eq!(y("image"), Some(65.0));
+    assert_eq!(y("window"), Some(78.0));
+    assert_eq!(y("image"), Some(68.0));
     // Too wide even alone: the beginning stays.
     let lines = [
         vec![],

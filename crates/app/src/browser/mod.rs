@@ -30,7 +30,7 @@ mod tools;
 mod words;
 mod work;
 
-pub use card::{CARD, series_card};
+pub use card::{CARD, Mark, series_card};
 pub use importing::{Importing, Report};
 #[cfg(test)]
 pub use papers::copy_to;
