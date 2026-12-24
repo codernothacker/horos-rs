@@ -50,6 +50,7 @@ attrs! {
     PIXEL_VALUE_TRANSFORMATION = (0x0028, 0x9145) "PixelValueTransformationSequence";
     FRAME_VOI_LUT = (0x0028, 0x9132) "FrameVOILUTSequence";
     EXTENDED_OFFSET_TABLE = (0x7FE0, 0x0001) "ExtendedOffsetTable";
+    TOTAL_LENGTH = (0x7FE0, 0x0003) "EncapsulatedPixelDataValueTotalLength";
     SOP_CLASS_UID = (0x0008, 0x0016) "SOPClassUID";
     SOP_INSTANCE_UID = (0x0008, 0x0018) "SOPInstanceUID";
     STUDY_INSTANCE_UID = (0x0020, 0x000D) "StudyInstanceUID";

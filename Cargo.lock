@@ -4583,6 +4583,18 @@ name = "viewer-types"
 version = "0.0.1"
 
 [[package]]
+name = "viewer-video"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-engine",
+ "viewer-types",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "viewer-volume-edit"
 version = "0.0.1"
 dependencies = [
