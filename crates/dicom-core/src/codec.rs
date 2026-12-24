@@ -519,8 +519,14 @@ fn jpeg_ls(data: &[u8], image: &ImageInfo, samples: usize) -> Result<Decoded> {
         (header.width, header.height),
         components as u32,
     )?;
+    // CharLS 2.4.5 reads zeros without end behind data that stops inside a
+    // scan. With an end marker there it notices. More bytes than the picture
+    // needs do no harm.
+    let mut ended = Vec::with_capacity(data.len() + 2);
+    ended.extend_from_slice(data);
+    ended.extend_from_slice(&[0xFF, 0xD9]);
     let bytes = charls::CharLS::default()
-        .decode(data)
+        .decode(&ended)
         .map_err(|e| DicomError::codec(CODEC, e))?;
     let samples = if header.precision <= 8 {
         Samples::U8(bytes)
