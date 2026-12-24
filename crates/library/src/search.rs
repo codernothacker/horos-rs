@@ -160,6 +160,13 @@ fn sort_key(sort: StudySort) -> (&'static str, bool) {
         StudySort::DateAdded => (ADDED, false),
         StudySort::DateOpened => ("s.date_opened", false),
         StudySort::ImageCount => ("(SELECT count(*) FROM image i WHERE i.study = s.id)", false),
+        StudySort::SeriesCount => (
+            "(SELECT count(*) FROM series e WHERE e.study = s.id)",
+            false,
+        ),
+        StudySort::Locked => ("s.locked", false),
+        StudySort::ReferringPhysician => ("s.referring COLLATE NOCASE", true),
+        StudySort::Institution => ("s.institution COLLATE NOCASE", true),
     }
 }
 
@@ -190,14 +197,11 @@ pub(crate) fn count_album(
     Ok(db.query_row(&sql, params_from_iter(&c.args), |r| r.get(0))?)
 }
 
-pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<StudyPage> {
+/// What the filter and the album of a query ask for. `None` when the album lists nothing.
+fn conditions(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<Option<Conditions>> {
     let mut c = Conditions {
         sql: Vec::new(),
         args: Vec::new(),
-    };
-    let empty = StudyPage {
-        rows: Vec::new(),
-        total: 0,
     };
     c.filter(&query.filter, now);
     if let Some(id) = query.album {
@@ -208,9 +212,50 @@ pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Res
             return Err(crate::Error::NotFound("album"));
         };
         if c.album(&album_kind(filter), id, now).is_none() {
-            return Ok(empty);
+            return Ok(None);
         }
     }
+    Ok(Some(c))
+}
+
+/// Frames of all studies that the query finds, on all pages.
+pub(crate) fn count_frames(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<u64> {
+    let Some(c) = conditions(db, query, now)? else {
+        return Ok(0);
+    };
+    let sql = format!(
+        "SELECT ifnull(sum(i.frames), 0) FROM image i WHERE i.study IN (SELECT s.id {})",
+        c.from()
+    );
+    let frames: i64 = db.query_row(&sql, params_from_iter(&c.args), |r| r.get(0))?;
+    Ok(frames.unsigned_abs())
+}
+
+/// The study and all others of its patient, latest first. Without a name and an ID nobody knows
+/// whose they are, so then it is alone.
+pub(crate) fn of_patient(db: &Connection, study_id: StudyId) -> Result<Vec<StudyRow>> {
+    let mut query = db.prepare_cached(
+        "SELECT s.id FROM study t JOIN patient p ON p.id = t.patient
+            JOIN study s ON s.patient = p.id AND (s.id = t.id OR p.name_fold || p.id_fold <> '')
+         WHERE t.id = ?1
+         ORDER BY s.date DESC, s.time DESC, s.id DESC",
+    )?;
+    let ids = query.query_map([study_id], |r| r.get(0))?;
+    let ids: Vec<StudyId> = ids.collect::<rusqlite::Result<_>>()?;
+    let mut rows = Vec::with_capacity(ids.len());
+    for id in ids {
+        rows.extend(study(db, id)?);
+    }
+    Ok(rows)
+}
+
+pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<StudyPage> {
+    let Some(c) = conditions(db, query, now)? else {
+        return Ok(StudyPage {
+            rows: Vec::new(),
+            total: 0,
+        });
+    };
     let total = db.query_row(
         &format!("SELECT count(*) {}", c.from()),
         params_from_iter(&c.args),

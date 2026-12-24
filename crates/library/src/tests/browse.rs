@@ -127,9 +127,29 @@ fn sorting_and_paging() {
         StudySort::DateAdded,
         StudySort::DateOpened,
         StudySort::ImageCount,
+        StudySort::SeriesCount,
+        StudySort::Locked,
+        StudySort::ReferringPhysician,
+        StudySort::Institution,
     ] {
         assert_eq!(ids(sort, true).len(), 3);
     }
+    let all = StudyQuery::default();
+    let rows = t.library.studies(&all).unwrap().rows;
+    let images: u64 = rows.iter().map(|r| u64::from(r.frame_count)).sum();
+    assert_eq!(t.library.count_frames(&all).unwrap(), images);
+    let one = StudyQuery {
+        filter: StudyFilter {
+            patient_id: "ID2".into(),
+            ..Default::default()
+        },
+        ..all
+    };
+    let two = rows.iter().find(|r| r.patient_id == "ID2").unwrap();
+    assert_eq!(
+        t.library.count_frames(&one).unwrap(),
+        u64::from(two.frame_count)
+    );
     let page = t
         .library
         .studies(&StudyQuery {
@@ -169,6 +189,30 @@ fn studies_belong_to_a_patient() {
     let patients: Vec<_> = others.map(|r| r.patient).collect();
     assert_eq!(patients.len(), 2);
     assert_eq!(patients[0], patients[1]);
+    for row in &rows {
+        let all = t.library.studies_of_patient(row.id).unwrap();
+        let same = rows.iter().filter(|r| r.patient == row.patient);
+        assert_eq!(all.len(), same.count());
+        assert!(all.iter().all(|r| r.patient == row.patient));
+    }
+}
+
+#[test]
+fn studies_that_name_nobody_have_nothing_in_common() {
+    let t = Setup::new();
+    for study in 1..=2 {
+        let nobody = Dicom::new(study, 1, 1)
+            .set(0x0010, 0x0010, "PN", "")
+            .set(0x0010, 0x0020, "LO", "");
+        t.add(&study.to_string(), &nobody);
+    }
+    t.import();
+    let rows = t.library.studies(&StudyQuery::default()).unwrap().rows;
+    assert_eq!(rows.len(), 2);
+    for row in rows {
+        let all = t.library.studies_of_patient(row.id).unwrap();
+        assert_eq!(all.iter().map(|r| r.id).collect::<Vec<_>>(), [row.id]);
+    }
 }
 
 #[test]

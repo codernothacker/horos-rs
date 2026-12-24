@@ -206,6 +206,18 @@ impl Library {
         search::studies(&self.inner.read(), query, now())
     }
 
+    /// Images of all studies that the query finds, on all pages. It looks at every image, so it
+    /// takes longer than a page of the list.
+    pub fn count_frames(&self, query: &StudyQuery) -> Result<u64> {
+        search::count_frames(&self.inner.read(), query, now())
+    }
+
+    /// This study and all others of the same patient, latest first. Only this one when it names
+    /// nobody.
+    pub fn studies_of_patient(&self, study: StudyId) -> Result<Vec<StudyRow>> {
+        search::of_patient(&self.inner.read(), study)
+    }
+
     /// `None` when it does not exist.
     pub fn study(&self, study: StudyId) -> Result<Option<StudyRow>> {
         search::study(&self.inner.read(), study)
