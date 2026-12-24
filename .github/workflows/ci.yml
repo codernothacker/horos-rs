@@ -17,17 +17,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
-  # Two halves side by side: the app, and all other packages. Together they are the workspace.
+  # Side by side: the app, library, network and Horos import, and all others.
+  # The last one is made by leaving out, so that no package can be forgotten.
   test:
     strategy:
       fail-fast: false
       matrix:
         include:
-          - half: app
+          - part: app
             packages: -p viewer-app
-          - half: libraries
-            packages: --workspace --exclude viewer-app
-    name: test ${{ matrix.half }}
+          - part: data
+            packages: -p viewer-library -p viewer-pacs -p viewer-net -p viewer-migrate
+          - part: others
+            packages: --workspace --exclude viewer-app --exclude viewer-library --exclude viewer-pacs --exclude viewer-net --exclude viewer-migrate
+    name: test ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -43,7 +46,7 @@ jobs:
           if (Select-String -Quiet LNK4098 build.log) { throw "mixed C runtimes, see .cargo/config.toml" }
       - run: cargo test ${{ matrix.packages }} --no-fail-fast
       - name: DX12 adapter report (software)
-        if: matrix.half == 'app'
+        if: matrix.part == 'app'
         run: |
           cargo build -p viewer-app --bins
           target/debug/viewer-app.exe --gpu-info --backend dx12 --software
