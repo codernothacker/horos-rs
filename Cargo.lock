@@ -4436,6 +4436,7 @@ dependencies = [
  "unicode-normalization",
  "viewer-dicom-core",
  "viewer-library",
+ "viewer-roi",
  "viewer-roi-store",
  "zip",
 ]
@@ -4517,6 +4518,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-report"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "getrandom 0.4.4",
+ "png",
+ "quick-xml",
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-roi",
+ "viewer-roi-store",
+ "zip",
+]
+
+[[package]]
 name = "viewer-roi"
 version = "0.0.1"
 dependencies = [
@@ -4537,7 +4554,9 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.24",
+ "viewer-deid",
  "viewer-dicom-core",
  "viewer-roi",
  "viewer-types",
@@ -4562,6 +4581,18 @@ dependencies = [
 [[package]]
 name = "viewer-types"
 version = "0.0.1"
+
+[[package]]
+name = "viewer-video"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-engine",
+ "viewer-types",
+ "windows",
+ "windows-core",
+]
 
 [[package]]
 name = "viewer-volume-edit"

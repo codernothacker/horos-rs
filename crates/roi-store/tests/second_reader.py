@@ -2,6 +2,9 @@
 coordinates, masks and values with what was drawn.
 
     python -I second_reader.py FOLDER
+    python -I second_reader.py FOLDER/copy
+
+The second one is for the de-identified copies of the same files.
 
 Lengths, areas and angles are computed here from the coordinates, not taken over.
 """
@@ -16,6 +19,7 @@ import pydicom
 from pydicom.sr.codedict import codes
 
 folder = Path(sys.argv[1])
+is_copy = (folder / "copy_sr.dcm").exists()
 expected = json.loads((folder / "expected.json").read_text(encoding="utf-8"))
 images = {}
 for path in sorted(folder.glob("image*.dcm")):
@@ -60,7 +64,7 @@ def check_references(references, want):
         assert r.get("ReferencedFrameNumber") == want["frame"]
 
 
-for version in ("v1", "v2"):
+for version in ("copy",) if is_copy else ("v1", "v2"):
     report = hd.sr.srread(folder / f"{version}_sr.dcm")
     assert isinstance(report, hd.sr.ComprehensiveSR), type(report)
     segs = {}
@@ -201,6 +205,19 @@ for version in ("v1", "v2"):
           sum(int(s.NumberOfFrames) for s in segs.values()), "masks agree")
     patient = {str(d.PatientName) for d in [report, *segs.values(), *images.values()]}
     assert len(patient) == 1 and {report.StudyInstanceUID} == {i.StudyInstanceUID for i in images.values()}
+
+if is_copy:
+    # A mark that anyone can check, and nothing about who drew them and with what.
+    for ds in [report, *segs.values(), *images.values()]:
+        assert ds.PatientIdentityRemoved == "YES" and ds.DeidentificationMethodCodeSequence
+        assert ds.PatientID.startswith("DEID-") and not ds.get("InstitutionName")
+        assert not ds.PatientBirthDate and not ds.StudyDate and not ds.AccessionNumber
+        assert ds.get("Manufacturer", "") in ("", "REMOVED")
+    names = {c.ConceptNameCodeSequence[0].CodeMeaning for c in report.ContentSequence}
+    assert not any("Observer" in n for n in names), names
+    assert "PredecessorDocumentsSequence" not in report
+    print("copy: no patient, observer or equipment")
+    sys.exit()
 
 first, second = (pydicom.dcmread(folder / f"{v}_sr.dcm") for v in ("v1", "v2"))
 before = second.PredecessorDocumentsSequence[0].ReferencedSeriesSequence[0]

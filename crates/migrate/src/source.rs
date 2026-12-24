@@ -151,7 +151,9 @@ pub(crate) struct Series {
 impl Series {
     /// Horos looks for ROIs in series with this name and number.
     pub fn holds_rois(&self) -> bool {
-        self.name.as_deref() == Some("OsiriX ROI SR") || self.id == Some(5002)
+        // Scanners use such numbers for images too.
+        let is_report = self.modality.as_deref() == Some("SR");
+        self.name.as_deref() == Some("OsiriX ROI SR") || (self.id == Some(5002) && is_report)
     }
 
     /// Files that Horos makes to keep its own data in.

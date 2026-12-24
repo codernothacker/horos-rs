@@ -487,6 +487,37 @@ fn handles_points_and_locks() {
 }
 
 #[test]
+fn delete_takes_the_selection_on_all_images_in_one_step() {
+    let rect = |x| Shape::Rect {
+        a: pt(x, 10.0),
+        b: pt(x + 5.0, 30.0),
+    };
+    let (mut t, mut ids) = Bench::with([rect(10.0), rect(20.0)]);
+    for (key, locked) in [(2, false), (3, true)] {
+        let roi = Roi {
+            locked,
+            ..Roi::new(rect(30.0))
+        };
+        ids.extend(t.doc.load(ImageKey(key), [roi]));
+    }
+    let left = |t: &Bench| -> Vec<bool> { ids.iter().map(|i| t.doc.get(*i).is_some()).collect() };
+    // Of the first image one, and all of the others.
+    t.editor.select(ids[1..].to_vec());
+    applied(t.send(Event::Delete));
+    assert_eq!(left(&t), [true, false, false, true]);
+    assert_eq!(t.doc.steps(), (1, 0));
+    assert!(t.editor.undo(&mut t.doc));
+    assert_eq!(left(&t), [true; 4]);
+    // The image under the pointer need not be among them.
+    t.editor.select([ids[2]]);
+    applied(t.send(Event::Delete));
+    assert_eq!(left(&t), [true, true, false, true]);
+    // Only locked ones are left.
+    t.editor.select([ids[3]]);
+    assert_eq!(t.send(Event::Delete), Outcome::Refused(Refusal::Locked));
+}
+
+#[test]
 fn a_change_from_elsewhere_ends_a_drag() {
     let (mut t, ids) = Bench::with([Shape::Rect {
         a: pt(10.0, 10.0),

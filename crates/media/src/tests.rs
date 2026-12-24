@@ -805,7 +805,7 @@ fn full_and_broken_disks() {
                 spoils,
             };
             let mut called = false;
-            let out = export_with(&disk, &request, None, &mut |p| {
+            let out = export_with(&disk, &request, None, None, &mut |p| {
                 called |= p.stage != Stage::Preparing;
                 ControlFlow::Continue(())
             });
@@ -904,6 +904,50 @@ fn de_identified() {
             assert!(!found, "{word}");
         }
     }
+}
+
+#[test]
+fn files_that_are_made_for_the_copies() {
+    let s = Setup::new();
+    let d = |n| Dicom::new(1, 1, 1, n).set(0x0010_0010, "PN", "Geheimrat^Karla");
+    let sources = [
+        s.add("1", &d(1)),
+        s.add("2", &d(2).object(SR, "SR")),
+        s.add("3", &d(3)),
+    ];
+    let request = Request {
+        added: 5000,
+        container: Container::Iso,
+        ..request(&sources, s.out())
+    };
+    let room = |added| {
+        let request = Request {
+            added,
+            ..request.clone()
+        };
+        let room = space(&request, &mut |_| ControlFlow::Continue(()));
+        room.unwrap().needed
+    };
+    assert_eq!(room(5000) - room(0), 10_000);
+    let made = std::fs::read(s.add("made", &Dicom::new(1, 1, 1, 9))).unwrap();
+    let mut copied = Vec::new();
+    let mut add = |session: &mut Session, sources: &[&Path]| {
+        copied = sources.iter().map(|p| p.to_path_buf()).collect();
+        assert_ne!(session.uid("1.2.3").unwrap(), "1.2.3");
+        let file = |source: &str, bytes: &[u8]| Added {
+            source: source.into(),
+            bytes: bytes.to_vec(),
+        };
+        vec![file("new", &made), file("again", &made), file("bad", b"no")]
+    };
+    let mut session = Session::new(Profile::default());
+    let mut go_on = |_| ControlFlow::Continue(());
+    let report = export_and_add(&request, &mut session, &mut add, &mut go_on).unwrap();
+    assert_eq!(copied, [sources[0].clone(), sources[2].clone()]);
+    assert_eq!(report.files, 3);
+    let left: Vec<_> = report.left_out.iter().map(|l| l.0.clone()).collect();
+    assert_eq!(left, [sources[1].clone(), "again".into(), "bad".into()]);
+    assert_eq!(report.left_out[1].1, LeftOut::Duplicate);
 }
 
 #[test]

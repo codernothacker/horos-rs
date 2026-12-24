@@ -153,7 +153,7 @@ pub fn sync_viewport(
     }
 }
 
-fn sync_window(
+pub(crate) fn sync_window(
     source: &Viewport,
     from: &FrameHeader,
     target: &mut Viewport,

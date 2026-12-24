@@ -148,10 +148,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 }
 
 /// One thing that is done to the open study.
-struct Act {
-    name: &'static str,
-    begin: fn(&mut Stage, &mut App, &egui::Context) -> Result<(), String>,
-    check: fn(&mut Stage, &mut App) -> Result<(), String>,
+pub struct Act {
+    pub name: &'static str,
+    pub begin: fn(&mut Stage, &mut App, &egui::Context) -> Result<(), String>,
+    pub check: fn(&mut Stage, &mut App) -> Result<(), String>,
 }
 
 impl Step for Act {
@@ -178,7 +178,8 @@ impl Step for Act {
         app: &mut App,
         _: &egui::Context,
     ) -> Result<bool, String> {
-        Ok(stage.settled(app))
+        // Also the study that this one is compared with.
+        Ok(stage.settled(app) && app.views_settled())
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
@@ -379,7 +380,7 @@ fn images(stage: &Stage, app: &App, wanted: &[usize]) -> Result<(), String> {
     expect("images", &shown, wanted)
 }
 
-fn expect<T: PartialEq + std::fmt::Debug>(
+pub fn expect<T: PartialEq + std::fmt::Debug>(
     what: &str,
     found: &[T],
     wanted: &[T],

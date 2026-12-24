@@ -221,7 +221,7 @@ fn the_search_finds_what_was_missed() {
         };
         SYNTAXES.map(|(_, syntax)| {
             [e.clone(), inside.clone()].map(|e| {
-                let done = verify(&[e], syntax, &known, &mapping, &profile);
+                let done = verify(&[e], syntax, &known, &mapping, &profile, &|_, _| false);
                 done.is_err_and(|e| {
                     let text = e.to_string().to_lowercase();
                     assert!(!text.contains("smith") && !text.contains("4711"));

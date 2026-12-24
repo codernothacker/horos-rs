@@ -4,7 +4,7 @@
 //! the very end. So a target is complete or not there, and to undo a run is to
 //! remove that one folder.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt;
 use std::fs::File;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -112,6 +112,8 @@ pub struct Request {
     pub container: Container,
     pub profile: MediaProfile,
     pub forbidden: Forbidden,
+    /// Bytes to allow for the files that [`export_and_add`] is given.
+    pub added: u64,
 }
 
 impl fmt::Debug for Request {
@@ -353,8 +355,9 @@ fn room(
         // A record in the DICOMDIR, perhaps a folder, and rounding.
         needed += size + 3 * CLUSTER;
     }
+    needed += request.added;
     if !matches!(request.container, Container::Folder) {
-        needed += sources + total * CLUSTER;
+        needed += sources + request.added + total * CLUSTER;
     }
     let free = disk.available(folder);
     let free = free.map_err(Error::io("find out the free space"))?;
@@ -383,13 +386,37 @@ pub fn export(
     session: Option<&mut Session>,
     progress: &mut OnProgress,
 ) -> Result<Report> {
-    export_with(&RealDisk, request, session, progress)
+    export_with(&RealDisk, request, session, None, progress)
+}
+
+/// A file that is made for the export.
+#[derive(Clone)]
+pub struct Added {
+    /// Stands for it in the report.
+    pub source: PathBuf,
+    pub bytes: Vec<u8>,
+}
+
+/// Makes more files when all sources are done. It gets the session, and the sources that
+/// have a copy.
+pub type Add<'a> = dyn FnMut(&mut Session, &[&Path]) -> Vec<Added> + 'a;
+
+/// As [`export`], de-identified, with files that somebody makes for the copies. Those are
+/// written as they come, so they must say nothing about the patient.
+pub fn export_and_add(
+    request: &Request,
+    session: &mut Session,
+    add: &mut Add,
+    progress: &mut OnProgress,
+) -> Result<Report> {
+    export_with(&RealDisk, request, Some(session), Some(add), progress)
 }
 
 pub(crate) fn export_with(
     disk: &dyn Disk,
     request: &Request,
     session: Option<&mut Session>,
+    add: Option<&mut Add>,
     progress: &mut OnProgress,
 ) -> Result<Report> {
     if let Container::Zip {
@@ -425,7 +452,7 @@ pub(crate) fn export_with(
         .map_err(Error::io("write into the target folder"))?;
     let set = staging.path().join("set");
     make_folder(&set)?;
-    run.write_set(&set)?;
+    run.write_set(&set, add)?;
     let made = match &request.container {
         Container::Folder => set,
         Container::Iso => run.write_iso(&set, &staging.path().join("image"))?,
@@ -545,21 +572,25 @@ impl<'a> Run<'a> {
         .check()
     }
 
-    fn write_set(&mut self, set: &Path) -> Result<()> {
+    fn write_set(&mut self, set: &Path, add: Option<&mut Add>) -> Result<()> {
         let mut builder = Builder::default();
         let request = self.request;
         // An estimate, so it may not be reached or passed.
         for path in &request.sources {
             let before = self.done;
             let size = path.metadata().map_or(0, |m| m.len());
-            match self.write_one(path, set, &mut builder) {
-                Ok(()) => {}
-                Err(Failure::LeaveOut(reason)) => {
-                    self.report.left_out.push((path.clone(), reason));
-                }
-                Err(Failure::Stop(e)) => return Err(e),
-            }
+            self.write_or_leave(path, None, set, &mut builder)?;
             self.done = before + size;
+        }
+        if let (Some(add), Some(session)) = (add, &mut self.session) {
+            let lost = |r: &LeftOut| !matches!(r, LeftOut::Duplicate);
+            let lost = self.report.left_out.iter().filter(|(_, r)| lost(r));
+            let lost: HashSet<&Path> = lost.map(|(p, _)| p.as_path()).collect();
+            let sources = request.sources.iter().map(PathBuf::as_path);
+            let copied: Vec<&Path> = sources.filter(|p| !lost.contains(p)).collect();
+            for Added { source, bytes } in add(session, &copied) {
+                self.write_or_leave(&source, Some(bytes), set, &mut builder)?;
+            }
         }
         if self.report.files == 0 {
             let reasons = std::mem::take(&mut self.report.left_out);
@@ -587,14 +618,42 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn write_one(&mut self, path: &Path, set: &Path, builder: &mut Builder) -> Result<(), Failure> {
+    /// Only what stops everything is an error.
+    fn write_or_leave(
+        &mut self,
+        path: &Path,
+        made: Option<Vec<u8>>,
+        set: &Path,
+        builder: &mut Builder,
+    ) -> Result<()> {
+        match self.write_one(path, made, set, builder) {
+            Ok(()) => Ok(()),
+            Err(Failure::LeaveOut(reason)) => {
+                self.report.left_out.push((path.to_owned(), reason));
+                Ok(())
+            }
+            Err(Failure::Stop(e)) => Err(e),
+        }
+    }
+
+    /// With the content if it was `made`, else that of the file.
+    fn write_one(
+        &mut self,
+        path: &Path,
+        made: Option<Vec<u8>>,
+        set: &Path,
+        builder: &mut Builder,
+    ) -> Result<(), Failure> {
         let (done, total) = (self.done, self.total);
         self.go_on(Stage::Copying, done, total)?;
-        let before = path.metadata().map_err(unreadable)?;
-        if !before.is_file() {
+        let before = match made {
+            Some(_) => None,
+            None => Some(path.metadata().map_err(unreadable)?),
+        };
+        if before.as_ref().is_some_and(|b| !b.is_file()) {
             return Err(LeftOut::NotReadable.into());
         }
-        let ready = self.prepare(path)?;
+        let ready = self.prepare(path, made)?;
         if let Some(hash) = self.seen.get(&ready.instance).copied() {
             let same = self.hash_of(&ready.content)? == hash;
             return Err(match same {
@@ -606,6 +665,9 @@ impl<'a> Run<'a> {
         // the end must not leave one.
         let work = "WORK";
         let unchanged = || {
+            let Some(before) = &before else {
+                return Some(());
+            };
             let after = path.metadata().ok()?;
             let same =
                 after.len() == before.len() && after.modified().ok() == before.modified().ok();
@@ -647,11 +709,16 @@ impl<'a> Run<'a> {
         Ok(())
     }
 
-    /// Read a source, and de-identify and convert it where that is asked for.
-    fn prepare<'p>(&mut self, path: &'p Path) -> Result<Prepared<'p>, Failure> {
+    /// Read a source, and de-identify and convert it where that is asked for. What was made
+    /// for the export is only converted.
+    fn prepare<'p>(
+        &mut self,
+        path: &'p Path,
+        made: Option<Vec<u8>>,
+    ) -> Result<Prepared<'p>, Failure> {
         let mut notes = Vec::new();
-        let mut bytes = None;
-        if let Some(session) = &mut self.session {
+        let mut bytes = made;
+        if let (Some(session), None) = (&mut self.session, &bytes) {
             // DICOMDIRs and other files are told apart below when possible.
             let source = std::fs::read(path).map_err(unreadable)?;
             let (copy, report) = session.deidentify_bytes(&source).map_err(|e| match e {

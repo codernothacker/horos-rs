@@ -19,13 +19,13 @@ use crate::settings::{self, Settings};
 use crate::tasks::{Message, Services, Tasks};
 use crate::theme;
 use crate::timing;
-use crate::viewer::{Gfx, StudyView, ViewContext, ViewId, ViewRequest};
+use crate::viewer::{Gfx, Pair, Partner, StudyView, ViewContext, ViewId, ViewRequest};
 use eframe::egui::{
     self, Align, Align2, IntoAtoms as _, Layout, Ui, ViewportBuilder, ViewportCommand, ViewportId,
 };
 use eframe::egui_wgpu::{RenderState, WgpuError};
 use egui_dock::tab_viewer::OnCloseResponse;
-use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
+use egui_dock::{DockArea, DockState, Node, Split, SurfaceIndex, TabViewer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
@@ -284,6 +284,41 @@ impl Windows {
         }
     }
 
+    /// Puts a tab over another one, if both are in the main window.
+    fn show_over(&mut self, tab: Tab, over: Tab) {
+        let (Some(path), Some(_)) = (self.dock.find_tab(&tab), self.dock.find_tab(&over)) else {
+            return;
+        };
+        self.dock.remove_tab(path);
+        if let Some(path) = self.dock.find_tab(&over) {
+            self.dock.set_focused_node_and_surface(path.node_path());
+            self.dock.push_to_focused_leaf(tab);
+        }
+    }
+
+    /// Puts a tab to the right of another one, if both are in the main window.
+    fn show_beside(&mut self, tab: Tab, of: Tab) {
+        let (Some(path), Some(_)) = (self.dock.find_tab(&tab), self.dock.find_tab(&of)) else {
+            return;
+        };
+        if !self.are_beside(tab, of) {
+            self.dock.remove_tab(path);
+            if let Some(path) = self.dock.find_tab(&of) {
+                let new = Node::leaf(tab);
+                self.dock.split(path.node_path(), Split::Right, 0.5, new);
+            }
+        }
+        for tab in [tab, of] {
+            self.show_tab(tab);
+        }
+    }
+
+    /// Whether both are in the main window and neither is behind the other.
+    fn are_beside(&self, a: Tab, b: Tab) -> bool {
+        let path = |t: Tab| self.dock.find_tab(&t).map(|p| p.node_path());
+        path(a).is_some() && path(b).is_some() && path(a) != path(b)
+    }
+
     fn remove(&mut self, tab: Tab) {
         self.torn_off.retain(|t| *t != tab);
         self.sizes.retain(|s| s.0 != tab);
@@ -396,6 +431,8 @@ pub struct App {
     budget: Option<u64>,
     views: BTreeMap<u32, StudyView>,
     next_view: u32,
+    /// Studies that are compared.
+    pairs: Vec<Pair>,
     windows: Windows,
     /// Times that own windows were drawn.
     pub window_passes: u64,
@@ -460,6 +497,7 @@ impl App {
             budget: None,
             views: BTreeMap::new(),
             next_view: 1,
+            pairs: Vec::new(),
             windows: Windows::new(),
             window_passes: 0,
             windows_made: Vec::new(),
@@ -536,6 +574,14 @@ impl App {
                 || !self.open_next.is_empty(),
             ..Default::default()
         };
+        for pair in &self.pairs {
+            let place = |id: ViewId| self.views.keys().position(|v| *v == id.0);
+            if let (Some(a), Some(b)) = (place(pair.views[0]), place(pair.views[1])) {
+                let [first, second] = pair.views.map(Tab::View);
+                let beside = self.windows.are_beside(first, second);
+                session.pairs.push(pair.save([a, b], beside));
+            }
+        }
         let mut order = Vec::new();
         for view in self.views.values() {
             let tab = Tab::View(view.id);
@@ -602,6 +648,22 @@ impl App {
             if let (Some(tab), Some(window)) = (tab, own_window) {
                 self.windows.sizes.push((*tab, *window));
                 self.tear_off_tab(*tab);
+            }
+        }
+        for saved in &session.pairs {
+            let view = |i: usize| match order.get(saved.studies[i])?.0? {
+                Tab::View(id) => Some(id),
+                _ => None,
+            };
+            if let (Some(a), Some(b)) = (view(0), view(1))
+                && a != b
+            {
+                self.end_link(a);
+                self.end_link(b);
+                self.pairs.push(Pair::restored([a, b], saved));
+                if saved.beside {
+                    self.windows.show_beside(Tab::View(b), Tab::View(a));
+                }
             }
         }
         let front = session.front.and_then(|i| order.get(i)?.0);
@@ -760,6 +822,59 @@ impl App {
         self.leave_full_screen(Tab::View(id));
         self.windows.remove(Tab::View(id));
         self.views.remove(&id.0);
+        self.end_link(id);
+    }
+
+    /// The studies are scrolled together from now on, as far as their positions allow it. A
+    /// study that was linked with another one leaves that.
+    pub fn link(&mut self, first: ViewId, second: ViewId) {
+        let open = |id: ViewId| self.views.contains_key(&id.0);
+        if first == second || !open(first) || !open(second) {
+            return;
+        }
+        // The new one takes the place of the one before, instead of a third column.
+        if let Some(before) = self.pair_of(first).map(|p| Tab::View(p.other(first)))
+            && self.windows.are_beside(before, Tab::View(first))
+            && !self.windows.are_beside(Tab::View(second), Tab::View(first))
+        {
+            self.windows.show_over(Tab::View(second), before);
+        }
+        self.end_link(first);
+        self.end_link(second);
+        self.pairs.push(Pair::new(first, second));
+        self.windows
+            .show_beside(Tab::View(second), Tab::View(first));
+    }
+
+    pub fn end_link(&mut self, view: ViewId) {
+        self.pairs.retain(|p| !p.has(view));
+    }
+
+    /// Opens a study to be compared with one that is open.
+    pub fn open_beside(&mut self, view: ViewId, study: StudyId) -> Option<ViewId> {
+        let new = self.open(study, None)?;
+        self.link(view, new);
+        Some(new)
+    }
+
+    fn pair_beside(&mut self, view: ViewId) {
+        let pair = self.pairs.iter().find(|p| p.has(view));
+        if let Some([first, second]) = pair.map(|p| p.views.map(Tab::View)) {
+            self.dock_tab(first);
+            self.dock_tab(second);
+            self.windows.show_beside(second, first);
+        }
+    }
+
+    /// For `--flow`: with its two studies, in the order of the pair.
+    pub fn pair_mut(&mut self, view: ViewId) -> Option<(&mut Pair, [&StudyView; 2])> {
+        let pair = self.pairs.iter_mut().find(|p| p.has(view))?;
+        let [a, b] = pair.views.map(|v| self.views.get(&v.0));
+        Some((pair, [a?, b?]))
+    }
+
+    pub fn pair_of(&self, view: ViewId) -> Option<&Pair> {
+        self.pairs.iter().find(|p| p.has(view))
     }
 
     /// Opens the tab or brings it to the front.
@@ -823,6 +938,15 @@ impl App {
     #[cfg(test)]
     pub fn views(&self) -> impl Iterator<Item = &StudyView> {
         self.views.values()
+    }
+
+    /// Not behind another tab.
+    #[cfg(test)]
+    pub fn is_in_front(&self, view: ViewId) -> bool {
+        let tab = Tab::View(view);
+        let mut leaves = self.windows.dock.iter_leaves();
+        self.windows.torn_off.contains(&tab)
+            || leaves.any(|(_, leaf)| leaf.tabs().get(leaf.active.0) == Some(&tab))
     }
 
     #[cfg(test)]
@@ -1359,9 +1483,16 @@ impl App {
             return Vec::new();
         };
         let full_screen = self.full_screen.is_some_and(|f| f.0 == Tab::View(id));
-        let Some(view) = self.views.get_mut(&id.0) else {
+        // While it is drawn, it can look at the one it is compared with.
+        let Some(mut view) = self.views.remove(&id.0) else {
             return Vec::new();
         };
+        let mut pair = self.pairs.iter_mut().find(|p| p.has(id));
+        let other = pair.as_ref().map(|p| p.other(id).0);
+        let partner = pair.as_mut().and_then(|pair| {
+            let other = self.views.get(&pair.other(id).0)?;
+            Some(Partner::new(pair, &view, other))
+        });
         let mut cx = ViewContext {
             gfx: self.gfx.as_ref(),
             services: Services {
@@ -1374,10 +1505,18 @@ impl App {
             own_window,
             keys,
             full_screen,
+            pair: partner,
+            others: self.views.values().map(|v| (v.id, v.title())).collect(),
             requests: Vec::new(),
         };
         view.ui(ui, &mut cx);
-        cx.requests
+        let requests = cx.requests;
+        let other = other.and_then(|id| self.views.get_mut(&id));
+        if view.pair_drawn(pair, other) {
+            ui.ctx().request_repaint_of(ViewportId::ROOT);
+        }
+        self.views.insert(id.0, view);
+        requests
     }
 
     pub fn view_request(&mut self, id: ViewId, request: ViewRequest) {
@@ -1399,6 +1538,12 @@ impl App {
             ViewRequest::FullScreen(on) => {
                 self.set_full_screen(on.then_some(Tab::View(id)));
             }
+            ViewRequest::OpenBeside(study) => {
+                self.open_beside(id, study);
+            }
+            ViewRequest::Link(other) => self.link(id, other),
+            ViewRequest::Beside => self.pair_beside(id),
+            ViewRequest::EndLink => self.end_link(id),
         }
     }
 

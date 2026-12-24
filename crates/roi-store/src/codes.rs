@@ -26,6 +26,11 @@ impl Code {
 macro_rules! codes {
     ($($name:ident = $value:literal $scheme:literal $meaning:literal;)*) => {
         $(pub(crate) const $name: Code = Code::new($value, $scheme, $meaning);)*
+
+        /// Whether a text is a part of one of these.
+        pub(crate) fn is_known(text: &str) -> bool {
+            [$($value, $scheme, $meaning),*].contains(&text)
+        }
     };
 }
 

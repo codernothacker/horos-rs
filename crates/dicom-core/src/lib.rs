@@ -20,6 +20,7 @@ mod lut;
 mod orientation;
 mod overlay;
 mod pixel;
+mod stream;
 mod suv;
 mod text;
 mod ultrasound;
@@ -35,6 +36,7 @@ pub use image::{
 pub use orientation::ImageSides;
 pub use overlay::Overlay;
 pub use pixel::StoredFrame;
+pub use stream::EncodedStream;
 pub use suv::{LocalTime, SuvBasis, SuvError, SuvFactor};
 pub use ultrasound::{UsBounds, UsRegion, UsSpatialFormat, UsUnit, us_region_at};
 pub use volume::{SliceStack, VolumeError, build_volume, stack_slices};

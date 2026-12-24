@@ -207,7 +207,7 @@ impl StudyView {
                 }
                 return;
             }
-            Tool::Link => return link_menu(ui, cx),
+            Tool::Link => return self.link_menu(ui, cx),
             Tool::Rois => {
                 if self.rois.button(ui, &mut cx.settings.rois) {
                     cx.requests.push(ViewRequest::SaveSettings);
@@ -265,6 +265,29 @@ impl StudyView {
                 self.apply(command);
             }
         });
+    }
+
+    fn link_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let before = cx.settings.clone();
+        let open = settings_menu(ui, "Link", |ui| {
+            let s = &mut *cx.settings;
+            ui.checkbox(&mut s.sync_position, "Position");
+            ui.checkbox(&mut s.sync_window, "Window");
+            ui.checkbox(&mut s.sync_zoom, "Zoom and pan");
+            ui.separator();
+            ui.checkbox(&mut s.reference_lines, "Reference lines");
+            ui.add_enabled_ui(s.reference_lines, |ui| {
+                ui.checkbox(&mut s.reference_ends, "First and last slice");
+            });
+            ui.separator();
+            self.compare_entries(ui, cx);
+        });
+        if !open {
+            self.forget_earlier();
+        }
+        if *cx.settings != before {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
     }
 
     fn color_menu(&mut self, ui: &mut Ui) {
@@ -559,22 +582,4 @@ fn grid_menu(ui: &mut Ui, title: &str, what: &str, now: Grid) -> Option<Grid> {
         }
     });
     chosen
-}
-
-fn link_menu(ui: &mut Ui, cx: &mut ViewContext) {
-    let before = cx.settings.clone();
-    settings_menu(ui, "Link", |ui| {
-        let s = &mut *cx.settings;
-        ui.checkbox(&mut s.sync_position, "Position");
-        ui.checkbox(&mut s.sync_window, "Window");
-        ui.checkbox(&mut s.sync_zoom, "Zoom and pan");
-        ui.separator();
-        ui.checkbox(&mut s.reference_lines, "Reference lines");
-        ui.add_enabled_ui(s.reference_lines, |ui| {
-            ui.checkbox(&mut s.reference_ends, "First and last slice");
-        });
-    });
-    if *cx.settings != before {
-        cx.requests.push(ViewRequest::SaveSettings);
-    }
 }

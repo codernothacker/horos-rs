@@ -24,6 +24,12 @@ impl Changed {
         view: false,
     };
 
+    pub const ALL: Self = Self {
+        frame: true,
+        window: true,
+        view: true,
+    };
+
     pub fn between(old: &ViewState, new: &ViewState) -> Self {
         Self {
             frame: old.frame != new.frame,
@@ -90,6 +96,7 @@ impl StudyView {
                 continue;
             }
             source.follow = None;
+            self.pairing.tell(i, source.row.id, changed);
             let (series, linked) = (source.row.id, changed.linked(settings));
             if linked == Changed::NOTHING {
                 continue;

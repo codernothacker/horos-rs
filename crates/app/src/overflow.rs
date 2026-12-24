@@ -129,6 +129,8 @@ pub fn line<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     }
     ui.data_mut(|d| d.insert_temp(id, known));
     if changed {
+        // The line may be too long now, and nobody should see or click it like that.
+        ui.ctx().request_discard("tools have another width");
         ui.ctx().request_repaint();
     }
 }

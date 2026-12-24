@@ -46,6 +46,12 @@ impl Known {
         out
     }
 
+    pub fn merge(&mut self, other: Self) {
+        self.0.extend(other.0);
+        self.0.sort();
+        self.0.dedup();
+    }
+
     fn collect(&mut self, set: &[Element]) {
         for e in set {
             match &e.value {
@@ -65,14 +71,7 @@ impl Known {
         if tag == tags::PATIENT_BIRTH_DATE {
             return self.add_date(trim(value));
         }
-        let whole = matches!(
-            tag,
-            tags::PATIENT_ID
-                | Tag(0x0010, 0x1000)
-                | tags::ACCESSION_NUMBER
-                | tags::ADMISSION_ID
-                | tags::INSTITUTION_NAME
-        );
+        let whole = is_whole(tag);
         if !whole && dictionary_vr(tag).map(|v| v.relaxed()) != Some(VR::PN) {
             return;
         }
@@ -114,6 +113,19 @@ impl Known {
             .into_iter()
             .any(|n| text.windows(n.len()).any(|w| w == n.as_slice()))
     }
+}
+
+/// Numbers and the institution, which count only in one piece. Other names are looked for by
+/// their parts.
+pub(crate) fn is_whole(tag: Tag) -> bool {
+    matches!(
+        tag,
+        tags::PATIENT_ID
+            | Tag(0x0010, 0x1000)
+            | tags::ACCESSION_NUMBER
+            | tags::ADMISSION_ID
+            | tags::INSTITUTION_NAME
+    )
 }
 
 /// Not allowed in any text on one line. Escape changes the character set.
@@ -195,30 +207,35 @@ pub(crate) fn fits_text(bytes: &[u8], vr: VR) -> bool {
     bytes.iter().all(good) && bytes.split(separate).map(trim).all(short)
 }
 
+/// Attributes that say that and how the copy was de-identified.
+pub(crate) fn says_method(tag: Tag) -> bool {
+    matches!(
+        tag,
+        tags::PATIENT_IDENTITY_REMOVED
+            | tags::DEIDENTIFICATION_METHOD
+            | tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE
+            | tags::LONGITUDINAL_TEMPORAL_INFORMATION_MODIFIED
+    )
+}
+
 /// The last look at a copy, at the bytes that will be written. The cleaning has removed
 /// everything known, so this finds only its faults.
 ///
 /// Not looked at: pixel data, UIDs, and numbers and dates in the form of their VR. A
 /// number of a patient can be in them by chance, and whether they may stay is for the
-/// profile to say.
+/// profile to say. Nor are values that are `fixed`: words of the program that made them.
 pub(crate) fn verify(
     set: &[Element],
     syntax: Syntax,
     known: &Known,
     mapping: &Mapping,
     profile: &Profile,
+    fixed: &dyn Fn(Tag, &[u8]) -> bool,
 ) -> Result<()> {
     // Set by this software, so names in it are there by chance.
     let own = |e: &Element| {
-        let method = matches!(
-            e.tag,
-            tags::PATIENT_IDENTITY_REMOVED
-                | tags::DEIDENTIFICATION_METHOD
-                | tags::DEIDENTIFICATION_METHOD_CODE_SEQUENCE
-                | tags::LONGITUDINAL_TEMPORAL_INFORMATION_MODIFIED
-        );
         let value = trim(e.bytes());
-        method
+        says_method(e.tag)
             || !value.is_empty()
                 && profile
                     .replacements()
@@ -231,20 +248,29 @@ pub(crate) fn verify(
     let rest = Reader::new(&bytes, 0)?.data_set(syntax)?;
     rest.iter()
         .filter(|e| !own(e))
-        .try_for_each(|e| verify_element(e, known, mapping))
+        .try_for_each(|e| verify_element(e, known, mapping, fixed))
 }
 
-fn verify_element(e: &Element, known: &Known, mapping: &Mapping) -> Result<()> {
+fn verify_element(
+    e: &Element,
+    known: &Known,
+    mapping: &Mapping,
+    fixed: &dyn Fn(Tag, &[u8]) -> bool,
+) -> Result<()> {
     if let Value::Items(items) = &e.value {
         let mut inner = items.iter().flatten();
-        return inner.try_for_each(|e| verify_element(e, known, mapping));
+        return inner.try_for_each(|e| verify_element(e, known, mapping, fixed));
+    }
+    let patient = matches!(e.tag, tags::PATIENT_NAME | tags::PATIENT_ID);
+    if !patient && fixed(e.tag, trim(e.bytes())) {
+        return Ok(());
     }
     let vr = dictionary_vr(e.tag).map_or(e.vr, |v| v.relaxed());
     let bytes = e.bytes();
     let clean = if !is_text(vr) {
         let count = unit(e.vr) == 0 || fits_count(e.tag, bytes.len() / unit(e.vr));
         count && swallowed(bytes).next().is_none() && !known.is_in(bytes, 5)
-    } else if matches!(e.tag, tags::PATIENT_NAME | tags::PATIENT_ID) {
+    } else if patient {
         let value = trim(bytes);
         value.is_empty() || value == DUMMY.as_bytes() || mapping.is_pseudonym(value)
     } else {
@@ -261,7 +287,7 @@ fn verify_element(e: &Element, known: &Known, mapping: &Mapping) -> Result<()> {
 }
 
 /// A value that this software puts in, or one that only holds a number.
-fn is_harmless(tag: Tag, vr: VR, value: &[u8]) -> bool {
+pub(crate) fn is_harmless(tag: Tag, vr: VR, value: &[u8]) -> bool {
     let own = [DUMMY.as_bytes(), DUMMY_SCHEME.as_bytes(), b"about:blank"];
     if own.contains(&value) || SAFE_TEXT.contains(&value) {
         return true;

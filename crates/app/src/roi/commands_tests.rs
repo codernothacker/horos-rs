@@ -547,14 +547,3 @@ fn a_locked_study_is_only_looked_at() {
     until(&mut p, "table", |a| view(a).unwrap().rois().table.is_none());
     assert!(path.exists());
 }
-
-#[test]
-fn the_note_before_copies_fits_the_profile() {
-    let mut profile = viewer_deid::Profile::default();
-    let text = super::note_on_copies(&profile);
-    assert!(text.contains("left out") && text.contains("without their names"));
-    profile.allow_structured_reports = true;
-    profile.clean_descriptors = false;
-    let text = super::note_on_copies(&profile);
-    assert!(text.contains("emptied") && text.contains("name nobody"));
-}

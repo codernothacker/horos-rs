@@ -17,6 +17,13 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The fuzz targets run once a week only: their lock files must not fall behind until then.
+      - name: Lock files of the fuzz targets
+        shell: bash
+        run: |
+          for file in fuzz fuzz/app; do
+            cargo metadata --locked --format-version 1 --manifest-path "$file/Cargo.toml" > /dev/null
+          done
   # Side by side: the app, library, network and Horos import, and all others.
   # The last one is made by leaving out, so that no package can be forgotten.
   test:
