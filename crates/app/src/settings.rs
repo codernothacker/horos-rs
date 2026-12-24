@@ -1,19 +1,30 @@
 //! Where the library is, and the few things that are remembered between starts.
 
 use crate::{browser, mpr, pacs, viewer};
-use serde::Serialize;
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
 /// In the library folder, so that `--library` separates everything.
 const FILE: &str = "viewer-settings.json";
+#[cfg(test)]
 const NEW_FILE: &str = "viewer-settings.new";
+
+/// What belongs to no feature.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Program {
+    /// Megabytes of graphics memory for images and volumes. Without it the program chooses by
+    /// the kind of the adapter.
+    pub graphics_memory_mb: Option<u32>,
+}
 
 /// Each feature defines its own part, with a default for every value.
 #[derive(Clone, Debug, Default, PartialEq, Serialize)]
 pub struct Settings {
+    pub program: Program,
     pub viewer: viewer::Settings,
     pub browser: browser::Settings,
     pub pacs: pacs::Settings,
@@ -33,6 +44,7 @@ impl Settings {
         // The first version had the values of the viewer only, without a name for the part.
         let first = all.get("viewer").is_none() && all.get("browser").is_none();
         Self {
+            program: part(&all["program"]),
             viewer: part(if first { &all } else { &all["viewer"] }),
             browser: part(&all["browser"]),
             pacs: part(&all["pacs"]),
@@ -43,13 +55,18 @@ impl Settings {
     /// Never leaves half a file behind.
     pub fn save(&self, library: &Path) -> std::io::Result<()> {
         let text = serde_json::to_vec_pretty(self)?;
-        let new = library.join(NEW_FILE);
-        let mut file = std::fs::File::create(&new)?;
-        file.write_all(&text)?;
-        file.sync_all()?;
-        drop(file);
-        std::fs::rename(new, library.join(FILE))
+        write_whole(&library.join(FILE), &text)
     }
+}
+
+/// Another program finds either the old file or the whole new one, never a part.
+pub fn write_whole(path: &Path, text: &[u8]) -> std::io::Result<()> {
+    let new = path.with_extension("new");
+    let mut file = std::fs::File::create(&new)?;
+    file.write_all(text)?;
+    file.sync_all()?;
+    drop(file);
+    std::fs::rename(new, path)
 }
 
 /// `%LOCALAPPDATA%\Viewer\Library`, or the like on macOS.

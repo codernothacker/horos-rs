@@ -3,6 +3,7 @@
 use crate::app::App;
 use crate::browser::{Importing, Request};
 use crate::feature::{self, Command, FeatureTab, Kind};
+use crate::session::Session;
 use crate::settings::Settings;
 use crate::tasks::{Message, Tasks};
 use crate::testing::*;
@@ -505,4 +506,101 @@ fn a_second_import_keeps_the_first_report() {
     p.step();
     p.step();
     assert!(app(&mut p).report.is_none());
+}
+
+#[test]
+fn a_library_that_is_still_in_use_is_waited_for() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("library");
+    let other = Library::open(&root).unwrap();
+    let mut p = start(root.clone(), Vec::new());
+    p.run_steps(20);
+    p.get_by_label_contains("Opening the library");
+    drop(other);
+    until(&mut p, "library", App::library_open);
+
+    // The one before does not end.
+    let mut second = start(root, Vec::new());
+    until(&mut second, "refusal", |a| a.library_error().is_some());
+    second.get_by_label_contains("Another copy of the viewer is running");
+    drop(p);
+    second.get_by_label("Try again").click();
+    second.step();
+    until(&mut second, "library", App::library_open);
+}
+
+#[test]
+fn what_is_open_comes_back_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("library");
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    open(&mut p, "EX-0003");
+    let first = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(first, 2, 2);
+    until(&mut p, "tiles", |a| view(a).unwrap().settled());
+    app(&mut p).tear_off(first);
+    // Not by a click, as the own window is drawn above the list here.
+    let study = app(&mut p).session().studies[0].view.study();
+    let other = (0..3).map(|i| app(&mut p).browser.row(i).unwrap().id);
+    let other = other
+        .collect::<Vec<_>>()
+        .into_iter()
+        .find(|s| Some(*s) != study);
+    let second = app(&mut p).open(other.unwrap(), None).unwrap();
+    until(&mut p, "second study", |a| {
+        a.view(second).is_some_and(StudyView::settled)
+    });
+    app(&mut p).features.probe.answers = vec![7];
+    ask(&mut p, feature::Request::Show(PROBE));
+    p.step();
+    let mut before = app(&mut p).session();
+    assert_eq!((before.studies.len(), before.tabs.len()), (2, 1));
+    assert_eq!(before.front, Some(2));
+    assert!(before.studies[0].own_window.is_some() && before.studies[1].own_window.is_none());
+    before.import_stopped = true;
+    before.save(&root).unwrap();
+    let text = std::fs::read_to_string(root.join("viewer-session.json")).unwrap();
+    assert!(!text.contains("EX-") && !text.contains("Example"), "{text}");
+    drop(p);
+
+    let saved = Session::take(&root).unwrap();
+    assert_eq!(saved, before);
+    assert!(Session::take(&root).is_none(), "it is used once");
+    HOLD.set(true);
+    let mut p = start(root, Vec::new());
+    p.step();
+    app(&mut p).restore_when_open(saved);
+    HOLD.set(false);
+    // The other study is behind a tab, where nothing is loaded.
+    until(&mut p, "restored", |a| {
+        let shown = a.first_own_window().and_then(|id| a.view(id));
+        shown.is_some_and(StudyView::settled)
+    });
+    let now = app(&mut p).session();
+    assert_eq!(now.studies.len(), 2);
+    for (now, before) in now.studies.iter().zip(&before.studies) {
+        assert_eq!(now.view, before.view);
+        assert_eq!(now.own_window.is_some(), before.own_window.is_some());
+    }
+    assert_eq!((&now.tabs, now.front), (&before.tabs, before.front));
+    assert_eq!(app(&mut p).own_windows(), 1);
+    let calls = &app(&mut p).features.probe.calls;
+    assert_eq!(calls[..2], ["start", "restore {\"answers\":[7]}"]);
+    p.get_by_label_contains("the program started again. A running import was stopped");
+    p.get_by_label("Close message").click();
+    p.step();
+    assert!(app(&mut p).notice.is_none());
+
+    // Nothing of it exists, or the file is damaged.
+    let gone = r#"{ "studies": [{ "view": { "version": 1, "study": 99999 } }, 5], "front": 40 }"#;
+    assert!(serde_json::from_str::<Session>(gone).is_err());
+    let gone = gone
+        .replace(", 5]", "]")
+        .replace("99999 }", "99999 }, \"own_window\": null");
+    let gone: Session = serde_json::from_str(&gone).unwrap();
+    app(&mut p).restore(gone);
+    p.step();
+    // In both windows.
+    assert_eq!(p.query_all_by_label("Not for diagnostic use").count(), 2);
 }
