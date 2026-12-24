@@ -2,6 +2,10 @@
 //!
 //! Later features live in `src/<feature>/`, see `feature.rs`.
 
+mod menu;
+#[cfg(test)]
+mod menu_tests;
+
 use crate::adapter;
 use crate::args::Args;
 use crate::backup::Backups;
@@ -200,6 +204,12 @@ impl Shell {
 }
 
 impl eframe::App for Shell {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.flow.is_some() {
+            crate::flow::add_events(ctx, input);
+        }
+    }
+
     /// Also runs while the windows are hidden, so imports and results go on.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(seconds) = frame.info().cpu_usage {
@@ -444,6 +454,9 @@ pub struct App {
     shown_windows: Vec<Tab>,
     /// Asks for a folder. Another one in tests.
     pub folder_dialog: fn(&Tasks) -> Result<(), String>,
+    pub files_dialog: fn(&Tasks) -> Result<(), String>,
+    /// The study that was in front last.
+    last_view: Option<ViewId>,
     width: f32,
     /// The tab that covers the screen, and whether the system has done that already.
     full_screen: Option<(Tab, bool)>,
@@ -507,6 +520,8 @@ impl App {
             windows_made: Vec::new(),
             shown_windows: Vec::new(),
             folder_dialog,
+            files_dialog,
+            last_view: None,
             width: 0.0,
             full_screen: None,
             features: Features::default(),
@@ -1050,7 +1065,7 @@ impl App {
 
     /// All small pictures asked for are made.
     pub fn pictures_ready(&self) -> bool {
-        self.thumbnails.settled()
+        self.thumbnails.settled() && self.browser.large_settled()
     }
 
     pub fn settings_mut(&mut self) -> &mut Settings {
@@ -1181,6 +1196,7 @@ impl App {
         if self.importing.as_mut().is_some_and(Importing::follow) {
             self.browser.refresh();
         }
+        self.browser.next_frame();
         self.browser.update(Services {
             library,
             tasks: &self.tasks,
@@ -1193,6 +1209,7 @@ impl App {
         self.text_shown = self.settings.viewer.annotations;
         self.settings.mpr.text = self.text_shown;
         self.use_memory_setting();
+        self.browser.use_settings(&self.settings.browser);
         self.thumbnails.set_library(library.clone());
         self.shelf = Shelf::Open(library);
         self.with_features(|features, cx| {
@@ -1269,9 +1286,9 @@ impl App {
                     }
                 }
             }
-            Message::Picked(folder) => {
+            Message::Picked(paths) => {
                 self.picking = false;
-                self.import_chosen(folder.into_iter().collect());
+                self.import_chosen(paths);
             }
         }
     }
@@ -1280,7 +1297,15 @@ impl App {
         self.width = ui.max_rect().width();
         self.window = ui.input(|i| open_window(i.viewport()));
         let shown = self.windows.focused();
+        if let Some(Tab::View(id)) = shown {
+            self.last_view = Some(id);
+        }
         self.take_dropped_files(ui.ctx(), shown);
+        // What covers the screen is alone there.
+        let covered = self.full_screen.map(|f| f.0);
+        if covered.is_none_or(|t| self.windows.torn_off.contains(&t)) {
+            self.menu_bar(ui, shown, false);
+        }
         egui::Panel::bottom("status")
             .frame(theme::bar(false))
             .show_separator_line(true)
@@ -1450,6 +1475,9 @@ impl App {
                 }
                 let mut requests = Vec::new();
                 self.take_dropped_files(ui.ctx(), Some(tab));
+                if self.full_screen.is_none_or(|f| f.0 != tab) {
+                    self.menu_bar(ui, Some(tab), true);
+                }
                 egui::Panel::bottom("window-status")
                     .frame(theme::bar(true))
                     .show_separator_line(true)
@@ -1485,7 +1513,8 @@ impl App {
         match tab {
             Tab::Studies => Vec::new(),
             Tab::View(id) => {
-                let requests = self.draw_view(ui, id, own_window, keys);
+                let requests =
+                    self.with_drawn_view(id, own_window, keys, |view, cx| view.ui(ui, cx));
                 requests.into_iter().map(|r| (id, r)).collect()
             }
             Tab::Feature(tab) => {
@@ -1497,12 +1526,50 @@ impl App {
         }
     }
 
-    fn draw_view(
+    /// The same for the study list. Does nothing while no library is open.
+    fn with_browser(
         &mut self,
-        ui: &mut Ui,
+        keys: bool,
+        work: impl FnOnce(&mut Browser, &mut BrowserContext),
+    ) -> Vec<Request> {
+        let Shelf::Open(library) = &self.shelf else {
+            return Vec::new();
+        };
+        let importing = self.importing.as_ref().map(Importing::activity);
+        let features = Kind::ALL.iter();
+        let features = features.flat_map(|k| self.features.get(*k).activity());
+        let activity = importing.into_iter().chain(features).collect();
+        let name = library.root().file_name().unwrap_or_default();
+        let mut cx = BrowserContext {
+            services: Services {
+                library,
+                tasks: &self.tasks,
+                loader: &self.loader,
+            },
+            thumbnails: &mut self.thumbnails,
+            settings: &mut self.settings.browser,
+            reports: &mut self.features.report.states,
+            viewer: &self.settings.viewer,
+            gfx: self.gfx.as_ref(),
+            library_name: name.to_string_lossy().into_owned(),
+            sources: self.features.pacs.sources(),
+            activity,
+            importing: self.importing.as_ref(),
+            open_studies: self.views.values().map(|v| v.study).collect(),
+            keys,
+            requests: Vec::new(),
+        };
+        work(&mut self.browser, &mut cx);
+        cx.requests
+    }
+
+    /// Lends the view what it needs to be drawn, or to do what a menu says.
+    fn with_drawn_view(
+        &mut self,
         id: ViewId,
         own_window: bool,
         keys: bool,
+        work: impl FnOnce(&mut StudyView, &mut ViewContext),
     ) -> Vec<ViewRequest> {
         let Shelf::Open(library) = &self.shelf else {
             return Vec::new();
@@ -1534,11 +1601,11 @@ impl App {
             others: self.views.values().map(|v| (v.id, v.title())).collect(),
             requests: Vec::new(),
         };
-        view.ui(ui, &mut cx);
+        work(&mut view, &mut cx);
         let requests = cx.requests;
         let other = other.and_then(|id| self.views.get_mut(&id));
         if view.pair_drawn(pair, other) {
-            ui.ctx().request_repaint_of(ViewportId::ROOT);
+            self.tasks.bus.ctx().request_repaint_of(ViewportId::ROOT);
         }
         self.views.insert(id.0, view);
         requests
@@ -1694,7 +1761,9 @@ impl App {
 
     pub fn browser_request(&mut self, request: Request) {
         match request {
-            Request::PickFolder => self.pick_folder(),
+            Request::PickFolder => self.pick(self.folder_dialog),
+            Request::PickFiles => self.pick(self.files_dialog),
+            Request::ShowViewers => self.show_viewers(),
             Request::CancelImport => self.cancel_import(),
             Request::Open { study, series } => {
                 self.open(study, series);
@@ -1714,13 +1783,29 @@ impl App {
         }
     }
 
-    fn pick_folder(&mut self) {
+    fn pick(&mut self, dialog: fn(&Tasks) -> Result<(), String>) {
         if std::mem::replace(&mut self.picking, true) {
             return;
         }
-        if let Err(e) = (self.folder_dialog)(&self.tasks) {
+        if let Err(e) = dialog(&self.tasks) {
             self.picking = false;
             self.trouble = Some(e);
+        }
+    }
+
+    /// All studies that are open. The one that was in front before is again.
+    pub fn show_viewers(&mut self) {
+        let docked = |t: &Tab| matches!(t, Tab::View(_));
+        let tabs = self.windows.dock.iter_all_tabs().map(|t| *t.1);
+        let last = self.last_view.map(Tab::View);
+        let all: Vec<Tab> = tabs.filter(docked).collect();
+        let front = last.filter(|t| all.contains(t)).or(all.last().copied());
+        if let Some(tab) = front {
+            self.windows.show_tab(tab);
+        }
+        let ctx = self.tasks.bus.ctx();
+        for tab in self.windows.torn_off.iter().filter(|t| docked(t)) {
+            ctx.send_viewport_cmd_to(tab.viewport(), ViewportCommand::Focus);
         }
     }
 
@@ -1932,7 +2017,20 @@ fn folder_dialog(tasks: &Tasks) -> Result<(), String> {
         .pick_folder();
     tasks.detached("folder-dialog", move |bus| {
         let folder = pollster::block_on(dialog);
-        bus.send(Message::Picked(folder.map(|f| f.path().to_owned())));
+        let folder = folder.map(|f| f.path().to_owned());
+        bus.send(Message::Picked(folder.into_iter().collect()));
+    })
+}
+
+/// As [`folder_dialog`], for files.
+fn files_dialog(tasks: &Tasks) -> Result<(), String> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("Import files")
+        .pick_files();
+    tasks.detached("files-dialog", move |bus| {
+        let files = pollster::block_on(dialog).unwrap_or_default();
+        let files = files.iter().map(|f| f.path().to_owned());
+        bus.send(Message::Picked(files.collect()));
     })
 }
 
@@ -1980,7 +2078,7 @@ impl TabViewer for Tabs<'_> {
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
         match tab {
-            Tab::Studies => "Studies".into(),
+            Tab::Studies => "Local Database".into(),
             Tab::View(id) => match self.app.view(*id) {
                 Some(view) => view.title().into(),
                 None => "Study".into(),
@@ -1992,25 +2090,11 @@ impl TabViewer for Tabs<'_> {
     fn ui(&mut self, ui: &mut Ui, tab: &mut Tab) {
         match *tab {
             Tab::Studies => {
-                let app = &mut *self.app;
-                if let Shelf::Open(library) = &app.shelf {
-                    let mut cx = BrowserContext {
-                        services: Services {
-                            library,
-                            tasks: &app.tasks,
-                            loader: &app.loader,
-                        },
-                        thumbnails: &mut app.thumbnails,
-                        settings: &mut app.settings.browser,
-                        reports: &mut app.features.report.states,
-                        importing: app.importing.as_ref(),
-                        open_studies: app.views.values().map(|v| v.study).collect(),
-                        keys: self.keys == Some(Tab::Studies),
-                        requests: Vec::new(),
-                    };
-                    app.browser.ui(ui, &mut cx);
-                    self.requests.append(&mut cx.requests);
-                }
+                let keys = self.keys == Some(Tab::Studies);
+                let requests = self
+                    .app
+                    .with_browser(keys, |browser, cx| browser.ui(ui, cx));
+                self.requests.extend(requests);
             }
             Tab::View(_) | Tab::Feature(_) => {
                 let keys = self.keys == Some(*tab);

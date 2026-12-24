@@ -1,10 +1,9 @@
-//! A series as a card with its picture, and the row of cards below the table.
+//! A series as a card with its picture, for the series list of the viewer.
 
-use super::{Browser, BrowserContext, Thumbnails, words};
+use super::{Thumbnails, words};
 use crate::roi::is_roi_series;
-use crate::theme::{
-    self, DIM, HOVER, IMAGE, PANEL, RADIUS, SELECTED, SMALL, TEXT, WARN, font, line,
-};
+use crate::theme;
+use crate::theme::{DIM, HOVER, IMAGE, PANEL, RADIUS, SELECTED, SMALL, TEXT, WARN, font, line};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo,
     emath::GuiRounding, pos2, vec2,
@@ -71,7 +70,6 @@ pub fn series_card(
     painter.rect_filled(rect, RADIUS, fill);
     let scale = ui.pixels_per_point();
     let space = Rect::from_min_size(rect.min + vec2(4.0, 4.0), PICTURE);
-    painter.rect_filled(space, 2.0, IMAGE);
     let view = if is_rois {
         // Their pixels are masks, and no image.
         Default::default()
@@ -82,32 +80,13 @@ pub fn series_card(
         Some(note) => format!(", picture shows {note}"),
         None => String::new(),
     });
-    match view.texture {
-        Some(texture) => {
-            let size = texture.resolution_vec2() / scale;
-            let fit = (space.width() / size.x).min(space.height() / size.y);
-            // A picture that was made for this space keeps its pixels.
-            let size = if fit < 1.0 + 1.5 / size.max_elem() / scale {
-                size * fit.min(1.0)
-            } else {
-                size * fit
-            };
-            let place = Rect::from_center_size(space.center(), size);
-            let place = Rect::from_min_size(place.min.round_to_pixels(scale), size);
-            let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
-            painter.image(texture.id(), place, uv, Color32::WHITE);
-        }
-        None => {
-            let text = match series.frame_count {
-                _ if is_rois => "ROIs",
-                0 => "No images",
-                _ if view.failed => "No preview",
-                _ => "",
-            };
-            let middle = space.center();
-            painter.text(middle, Align2::CENTER_CENTER, text, font(SMALL), DIM);
-        }
-    }
+    let instead = match series.frame_count {
+        _ if is_rois => "ROIs",
+        0 => "No images",
+        _ if view.failed => "No preview",
+        _ => "",
+    };
+    picture(ui, space, view.texture, instead);
     let left = rect.left() + 5.0;
     // The colours of the views are light.
     let light = matches!(mark, Mark::Active | Mark::Shown);
@@ -141,48 +120,26 @@ pub fn series_card(
     }
 }
 
-impl Browser {
-    pub(super) fn series(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
-        let (study, series) = match &self.preview {
-            Some((study, Ok(series))) => (*study, series.clone()),
-            Some((_, Err(e))) => {
-                let title = "The series cannot be read";
-                theme::notice(ui, ui.max_rect(), title, e, theme::ERROR);
-                return;
-            }
-            None if self.selection.focus().is_some() => return,
-            None => {
-                let text = "Select one study to see its series";
-                theme::notice(ui, ui.max_rect(), text, "", theme::DIM);
-                return;
-            }
-        };
-        egui::ScrollArea::horizontal()
-            .id_salt(("series", study))
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    for s in &series {
-                        let on = self.series_selected.contains(&s.id);
-                        let card = series_card(ui, s, on, cx.thumbnails);
-                        if card.clicked() {
-                            let add = ui.input(|i| i.modifiers.command);
-                            if !add {
-                                self.series_selected.clear();
-                            }
-                            if !self.series_selected.remove(&s.id) {
-                                self.series_selected.insert(s.id);
-                            }
-                        }
-                        if card.secondary_clicked() && !on {
-                            self.series_selected = [s.id].into();
-                        }
-                        if card.double_clicked() && s.frame_count > 0 && !is_roi_series(s) {
-                            self.open(study, Some(s.id), &mut cx.requests);
-                        }
-                        card.context_menu(|ui| self.series_actions(ui, cx));
-                    }
-                });
-            });
-    }
+/// A small picture in the middle of its space, or words instead of it.
+pub(super) fn picture(ui: &Ui, space: Rect, texture: Option<&egui::TextureHandle>, instead: &str) {
+    let painter = ui.painter();
+    painter.rect_filled(space, 2.0, IMAGE);
+    let Some(texture) = texture else {
+        let middle = space.center();
+        painter.text(middle, Align2::CENTER_CENTER, instead, font(SMALL), DIM);
+        return;
+    };
+    let scale = ui.pixels_per_point();
+    let size = texture.resolution_vec2() / scale;
+    let fit = (space.width() / size.x).min(space.height() / size.y);
+    // A picture that was made for this space keeps its pixels.
+    let size = if fit < 1.0 + 1.5 / size.max_elem() / scale {
+        size * fit.min(1.0)
+    } else {
+        size * fit
+    };
+    let place = Rect::from_center_size(space.center(), size);
+    let place = Rect::from_min_size(place.min.round_to_pixels(scale), size);
+    let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
+    painter.image(texture.id(), place, uv, Color32::WHITE);
 }

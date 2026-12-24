@@ -27,6 +27,7 @@ mod icons;
 mod images;
 mod input;
 mod list;
+mod menu;
 mod notices;
 mod order;
 mod paint;

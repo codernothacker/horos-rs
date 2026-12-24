@@ -75,7 +75,7 @@ fn a_database_is_taken_over_from_the_menu_to_the_report() {
     let mut p = program(folder.path());
     let base = horos(&folder.path().join("data"));
     let before = contents(&base);
-    click(&mut p, "More");
+    click(&mut p, "File");
     click(&mut p, "Take over a Horos database…");
     p.get_by_label_contains("The Horos folder is only read. Nothing in it is changed");
     // The dialog of the system, answered with the folder around the one that is meant.

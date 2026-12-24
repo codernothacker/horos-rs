@@ -579,7 +579,7 @@ fn layouts_images_side_by_side_and_one_tile_alone() {
     p.run_steps(2);
     let id = view(app(&mut p)).unwrap().id;
     assert!(app(&mut p).covers_screen(id));
-    assert!(p.query_by_label("Studies").is_none());
+    assert!(p.query_by_label("Local Database").is_none());
     p.key_press(Key::Escape);
     p.run_steps(2);
     assert!(!app(&mut p).covers_screen(id));

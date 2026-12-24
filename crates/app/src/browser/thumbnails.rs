@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::time::{Duration, Instant};
-use viewer_library::{ImageId, Library, SeriesId, SeriesRow, Thumbnail};
+use viewer_library::{FrameEntry, ImageId, Library, SeriesId, SeriesRow, Thumbnail};
 
 /// A picture is made for the pixels it covers on the screen, so that nothing is lost in
 /// scaling it again. The middle image is in here because an import can change it.
@@ -15,6 +15,8 @@ use viewer_library::{ImageId, Library, SeriesId, SeriesRow, Thumbnail};
 struct Key {
     series: SeriesId,
     middle: (ImageId, u32),
+    /// Of this very image, and not of the series, which can show another one.
+    alone: bool,
     space: [u32; 2],
 }
 
@@ -165,19 +167,29 @@ impl Thumbnails {
 
     /// Ask only for what is visible. `space` is the room for the picture in screen pixels.
     pub fn get(&mut self, series: &SeriesRow, space: [u32; 2]) -> View<'_> {
-        let none = View {
-            texture: None,
-            failed: false,
-            note: None,
-        };
-        let Some(middle) = &series.representative else {
-            return none;
-        };
-        let key = Key {
-            series: series.id,
-            middle: (middle.image, middle.source.frame),
+        match &series.representative {
+            Some(middle) => self.ask(Key {
+                series: series.id,
+                middle: (middle.image, middle.source.frame),
+                alone: false,
+                space,
+            }),
+            None => View::default(),
+        }
+    }
+
+    /// The same for one image of a series.
+    pub fn image(&mut self, series: SeriesId, image: &FrameEntry, space: [u32; 2]) -> View<'_> {
+        self.ask(Key {
+            series,
+            middle: (image.image, image.source.frame),
+            alone: true,
             space,
-        };
+        })
+    }
+
+    fn ask(&mut self, key: Key) -> View<'_> {
+        let none = View::default();
         let clock = self.clock;
         let retry = |e: &Entry| matches!(e.picture, Picture::Failed(t) if t.elapsed() > RETRY);
         if self.pictures.get(&key).is_none_or(retry) {
@@ -255,6 +267,11 @@ fn make_thumbnails(queue: &(Mutex<Queue>, Condvar), ctx: &egui::Context) {
 }
 
 fn make(library: &Library, key: &Key) -> Option<Made> {
+    if key.alone {
+        let picture = library.thumbnail(key.middle.0, key.middle.1).ok()?;
+        let image = fit(&picture, key.space);
+        return Some(Made { image, note: None });
+    }
     let found = library
         .series_thumbnail(key.series, &films::thumbnail)
         .ok()?;
@@ -374,6 +391,7 @@ mod tests {
         let key = |n: i64| Key {
             series: SeriesId(n),
             middle: (ImageId(n), 0),
+            alone: false,
             space: [10, 10],
         };
         for n in 1..=8 {

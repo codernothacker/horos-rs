@@ -102,6 +102,21 @@ impl Importing {
         due
     }
 
+    /// For the list of what goes on.
+    pub fn activity(&self) -> super::Activity {
+        let known = !self.scanning && self.found > 0;
+        super::Activity {
+            title: "Importing".into(),
+            detail: match () {
+                _ if self.cancelled => "Stopping".into(),
+                _ if self.scanning => format!("{} files, still searching", self.done),
+                _ => format!("{} of {} files", self.done, self.found),
+            },
+            part: known.then(|| self.done as f32 / self.found as f32),
+            tab: None,
+        }
+    }
+
     /// For the status bar. Returns whether to cancel.
     pub fn ui(&self, ui: &mut Ui) -> bool {
         let text = match () {
