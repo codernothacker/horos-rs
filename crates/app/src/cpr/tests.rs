@@ -4,7 +4,7 @@
 use super::curve::{Curve, Length, On};
 use super::*;
 use crate::app::App;
-use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
+use crate::testing::{self, Program, app, choose, drag, make_test_data, tool, until, wheel};
 use eframe::egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use make_test_data::cpr as data;
@@ -159,9 +159,7 @@ fn points_are_set_moved_put_between_and_removed() {
     p.key_press_modifiers(Modifiers::COMMAND, Key::Y);
     p.step();
     assert_eq!(curve(&mut p, tab).points()[1], moved);
-    p.get_by_label("Undo the change of the path").click();
-    p.step();
-    p.step();
+    tool(&mut p, "Undo the change of the path");
     assert_eq!(curve(&mut p, tab).points(), points);
 
     // A click on the path puts a point on it, between its neighbours.
@@ -194,9 +192,7 @@ fn points_are_set_moved_put_between_and_removed() {
     click(&mut p, above);
     assert_eq!(curve(&mut p, tab).points().len(), 4);
 
-    p.get_by_label("Remove point 4").click();
-    p.step();
-    p.step();
+    choose(&mut p, "Points of the path", "Remove point 4");
     assert_eq!(curve(&mut p, tab).points(), points);
     p.get_by_label("Reverse").click();
     p.step();
@@ -303,9 +299,7 @@ fn only_true_lengths_are_measured() {
     assert!(p.query_by_label(why.unwrap()).is_some());
 
     // In the stretched view a row is no diameter, and the lines of the other view are gone.
-    p.get_by_label("Stretched").click();
-    p.step();
-    p.step();
+    tool(&mut p, "Stretched");
     until(&mut p, "the picture", settled);
     p.step();
     let c = curve(&mut p, tab);
@@ -337,11 +331,19 @@ fn only_true_lengths_are_measured() {
     // Another path: nothing of this is true any more, and nothing is listed.
     curve(&mut p, tab).delete(5);
     p.step();
-    assert!(p.query_by_label("Remove this length").is_none());
+    let list = |p: &mut Program| {
+        p.get_by_label("Measured lengths").click();
+        p.run_steps(4);
+        let count = p.query_all_by_label("Remove this length").count();
+        p.key_press(Key::Escape);
+        p.run_steps(3);
+        count
+    };
+    assert_eq!(list(&mut p), 0);
     curve(&mut p, tab).undo();
     p.step();
     p.step();
-    assert!(p.query_all_by_label("Remove this length").count() > 0);
+    assert!(list(&mut p) > 0);
 }
 
 #[test]

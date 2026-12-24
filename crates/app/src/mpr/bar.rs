@@ -9,13 +9,14 @@ use super::ui::{Frame, Wish};
 use super::window::{Adding, Window};
 use crate::theme;
 use crate::toolbar::{self, Entry, Item, Place};
+use eframe::egui::containers::menu::is_in_menu;
 use eframe::egui::{
     self, Align, Button, Color32, DragValue, Layout, Rect, RichText, Slider, Ui, pos2, vec2,
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use viewer_library::display_name;
-use viewer_mpr::{Command, SeriesVolume, SlabMode, Start, View};
+use viewer_mpr::{SeriesVolume, SlabMode, Start, View};
 
 /// Thicker slabs need the number field.
 const SLIDER_MM: f64 = 60.0;
@@ -346,6 +347,9 @@ fn numbers(ui: &mut Ui, look: &mut Look, unit: &Unit, names: f32) {
     let [center, wide] = [&mut look.window.center, &mut look.window.width];
     ui.horizontal(|ui| {
         toolbar::row_name(ui, &unit.name, names);
+        if is_in_menu(ui) && !unit.name.is_empty() {
+            ui.colored_label(theme::DIM, &unit.name);
+        }
         for (name, value) in [("WL", center), ("WW", wide)] {
             let mut shown = *value * unit.factor;
             let mut field = DragValue::new(&mut shown)

@@ -697,7 +697,11 @@ pub fn curved(
     };
     let made = curve.curved.made.as_ref();
     let at = format!("At {:.1} of {:.1} mm", curve.arc, curve.length_mm());
-    let at = format!("{at} along the centreline");
+    let at = if rect.width() < 500.0 {
+        at
+    } else {
+        format!("{at} along the centreline")
+    };
     let slab = curve.shape.slab;
     let slab = if slab.thickness > 0.0 {
         let mode = planes::mode_name(slab.mode);
@@ -745,7 +749,6 @@ pub fn curved(
     if curve.axis {
         along(&painter, curve, made, &map);
     }
-    letters(&painter, curve, made, &map);
     for m in curve.measures.iter().chain(&curve.measuring) {
         if curve.is_on(m, None) {
             let mut m = m.clone();
@@ -759,14 +762,15 @@ pub fn curved(
         curved_corners(
             &painter,
             scene,
-            made,
-            &map,
+            curve,
+            (made, &map),
             response,
             [title, &slab, &at],
-            curve.sections(),
             input,
         );
     }
+    // Over the text, because it goes with the position and nothing may hide it.
+    letters(&painter, curve, made, &map);
     warnings(&painter, rect, &marks);
 }
 
@@ -904,11 +908,11 @@ fn along(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
             Kind::Straightened => {
                 if map.lies {
                     let third = rect.height() / 3.0;
-                    painter.vline(p.x, rect.y_range(), stroke);
+                    painter.vline(painter.round_to_pixel_center(p.x), rect.y_range(), stroke);
                     let beside = pos2(p.x - 2.0, rect.top() + third);
                     image_text(painter, beside, Align2::RIGHT_CENTER, name, 13.0, color);
                 } else {
-                    painter.hline(rect.x_range(), p.y, stroke);
+                    painter.hline(rect.x_range(), painter.round_to_pixel_center(p.y), stroke);
                     // Beside the letters for the direction.
                     let beside = pos2(rect.left() + 56.0, p.y - 1.0);
                     image_text(painter, beside, Align2::LEFT_BOTTOM, name, 13.0, color);
@@ -1093,11 +1097,10 @@ fn values(scene: &Scene, point: Option<Vec3>, in_slab: bool) -> Vec<(String, Col
 fn curved_corners(
     painter: &Painter,
     scene: &Scene,
-    made: &Made,
-    map: &Map,
+    curve: &Curve,
+    (made, map): (&Made, &Map),
     response: &Response,
     [title, slab, at]: [&str; 3],
-    curve_sections: [Option<f64>; 3],
     input: &Input,
 ) {
     let rect = map.rect;
@@ -1111,7 +1114,7 @@ fn curved_corners(
     if let Some(unit) = scene.base.unit() {
         lines.push(plain(&unit.window(scene.base.look.window)));
     }
-    if let [Some(a), Some(b), Some(c)] = curve_sections {
+    if let [Some(a), Some(b), Some(c)] = curve.sections() {
         for (name, mm) in [("A-B", b - a), ("B-C", c - b), ("A-C", c - a)] {
             lines.push(plain(&format!("{name}: {:.2} cm", mm / 10.0)));
         }
@@ -1317,16 +1320,18 @@ pub fn section(
         }
     }
     if input.text {
-        // Below the letter at the top, which it would hide in a small view.
-        let mut free = rect;
-        if rect.width() < 260.0 {
-            free.min.y += 20.0;
-        }
-        write(&painter, free, &[(title, SECTION)], Align2::LEFT_TOP);
+        // The letters for the directions need the room of a small view.
+        let title = if rect.width() < 130.0 {
+            name.to_owned()
+        } else {
+            title
+        };
+        write(&painter, rect, &[(title, SECTION)], Align2::LEFT_TOP);
         let pointer = response.hover_pos().map(|p| place.pixel(p));
         let point = pointer.map(|[c, r]| out.plane.pixel_to_patient(c, r));
         let lines = values(scene, point, false);
         write(&painter, rect, &lines, Align2::LEFT_BOTTOM);
+        planes::bar(&painter, out, rect.shrink(6.0), place, 10.5);
     }
 }
 

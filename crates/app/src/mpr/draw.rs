@@ -487,13 +487,15 @@ pub fn scale(painter: &Painter, rect: Rect, centimetre: f32, upright: bool, what
         }
     }
     // What does not fit is cut off, and then its length is not that of the line on screen.
-    let fits = middle + half < end - 3.0 * MARGIN;
+    // At the left the text in the corner is below it.
+    let free = if upright { 70.0 } else { 3.0 * MARGIN };
+    let fits = middle + half < end - free;
     let (at, text) = if fits {
         (middle + half, format!("10 cm {what}"))
     } else {
         (middle + centimetre, format!("1 cm {what}"))
     };
-    if at < end - MARGIN {
+    if at < end - free {
         let (at, align) = if upright {
             (pos2(x + 13.0, at), Align2::LEFT_BOTTOM)
         } else {

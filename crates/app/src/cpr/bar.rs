@@ -493,7 +493,7 @@ fn lengths(ui: &mut Ui, curve: &mut Curve, current: &[usize]) {
 pub fn status(ui: &mut Ui, curve: &mut Curve) {
     ui.set_min_height(theme::ROW);
     ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
-        let mut say = |ui: &mut Ui, text: &str, color: Color32| {
+        let say = |ui: &mut Ui, text: &str, color: Color32| {
             ui.with_layout(Flow::left_to_right(Align::Center), |ui| {
                 if curve.path.is_some() {
                     let length = curve.length_mm();
@@ -537,6 +537,9 @@ pub fn status(ui: &mut Ui, curve: &mut Curve) {
             say(ui, why, theme::WARN);
         } else if let (Some(e), 2..) = (curve.path_error, curve.points().len()) {
             say(ui, &super::curve::words(e), theme::ERROR);
+        } else if curve.points().is_empty() && curve.tool == Tool::Path {
+            let text = "Click along a vessel in the planes, or use the path assistant.";
+            say(ui, text, theme::DIM);
         } else {
             say(ui, "", theme::TEXT);
         }

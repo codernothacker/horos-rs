@@ -288,11 +288,21 @@ fn tube(w: &mut Window, screen: &ColorImage, stage: &mut Stage) -> Result<(), St
     let [left, top, width, height] = w.curve.place.ok_or("no curved view")?.map(|n| n as usize);
     let grey = |x: usize, y: usize| f64::from(screen.pixels()[y * screen.width() + x].r());
     let center = map.point([0.0, 0.0]);
-    let column: Vec<f64> = (top..top + height)
-        .map(|y| grey(center.x.floor() as usize, y))
-        .collect();
-    let row_at = map.point([0.0, BEYOND + 70.0]).y.floor() as usize;
-    let row: Vec<f64> = (left..left + width).map(|x| grey(x, row_at)).collect();
+    let at = map.point([0.0, BEYOND + 70.0]);
+    let level = |y: f32| -> Vec<f64> {
+        let y = y.floor() as usize;
+        (left..left + width).map(|x| grey(x, y)).collect()
+    };
+    let upright = |x: f32| -> Vec<f64> {
+        let x = x.floor() as usize;
+        (top..top + height).map(|y| grey(x, y)).collect()
+    };
+    // The path runs from left to right, or down.
+    let (column, row) = if map.lies {
+        (level(center.y), upright(at.x))
+    } else {
+        (upright(center.x), level(at.y))
+    };
     let length = between_edges(&column, 127.5).ok_or("the tube has no ends")? * map.mm();
     let lumen = between_edges(&row, 127.5).ok_or("the tube has no sides")? * map.mm();
     stage.note = Some(format!(

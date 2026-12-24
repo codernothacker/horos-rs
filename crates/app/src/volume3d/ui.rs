@@ -80,7 +80,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                         .auto_shrink([false, false])
                         .show(ui, |ui| match panel {
                             Panel::Editor => edit_curve(ui, scene),
-                            Panel::Surface | Panel::Crop => surface(ui, scene),
+                            _ => surface(ui, scene),
                         });
                 });
         }

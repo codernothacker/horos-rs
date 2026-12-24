@@ -59,7 +59,7 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
             "WL/WW & CLUT"
         };
         entries.push(item(W::Tools, "Mouse button function", Usual, 20, true));
-        entries.push(item(W::Mode, "Mode", Usual, 19, true));
+        entries.push(item(W::Mode, "Mode", Usual, 19, false));
         // The key stays the same, so that the settings are those of both.
         entries.push(match item(W::Levels, levels, Usual, 18, false) {
             Entry::Item(i) => Entry::Item(toolbar::Item {
@@ -76,8 +76,7 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
         entries.push(item(W::File, "DICOM File", Usual, 9, false));
         entries.push(item(W::Crop, "Crop", Usual, 13, scene.crop.on));
         if volume {
-            let on = scene.curve.shading;
-            entries.push(item(W::Shading, "Shading", Usual, 11, on));
+            entries.push(item(W::Shading, "Shading", Usual, 11, false));
         }
         entries.extend([
             item(W::Perspective, "Perspective", Usual, 10, false),
@@ -164,7 +163,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         What::Shading => {
             let on = scene.curve.shading;
             let hint = "Shading: light from the viewer on surfaces";
-            if toolbar::button(ui, "Shading", Tool::Window, on, hint).clicked() {
+            if toolbar::button(ui, "Shading", Panel::Shading, on, hint).clicked() {
                 scene.curve.shading = !on;
             }
         }
@@ -203,7 +202,10 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
 const TOOLS: [(Tool, &str); 7] = [
     (Tool::Window, "Window Level (W, or hold Alt)"),
     (Tool::Pan, "Move (M, Ctrl, or the middle button)"),
-    (Tool::Zoom, "Zoom (Z, Shift, the right button, or the wheel)"),
+    (
+        Tool::Zoom,
+        "Zoom (Z, Shift, the right button, or the wheel)",
+    ),
     (Tool::Roll, "Rotate the picture (hold Ctrl and Shift)"),
     (Tool::Turn, "3D Rotate (T, or hold Ctrl and Alt)"),
     (
@@ -313,8 +315,9 @@ fn ends(ui: &mut Ui, scene: &mut Scene, unit: &Unit) {
 /// Those of the program, those of the user, and the way to a new one.
 fn own_presets(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
     let (hounsfield, images) = (scene.is_hounsfield(), scene.look.window);
-    toolbar::group(ui, "3D Presets", |ui| {
-        toolbar::popup(ui, "3D Presets", "Presets", 84.0, true, |ui| {
+    {
+        let hint = "3D presets: opacity and colours for tissues";
+        toolbar::menu(ui, "3D Presets", Panel::Presets, hint, true, |ui| {
             for preset in ready_made(hounsfield) {
                 if ui.button(preset_name(*preset)).clicked() {
                     if let Ok(curve) = Curve::of(*preset, images) {
@@ -354,7 +357,7 @@ fn own_presets(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
                 scene.naming = Some(String::new());
             }
         });
-    });
+    }
 }
 
 fn name_preset(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
@@ -500,13 +503,14 @@ fn perspective(ui: &mut Ui, scene: &mut Scene) {
 fn sides(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Orientations", |ui| {
         toolbar::rows(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 2.0);
+            ui.spacing_mut().item_spacing = vec2(2.0, 1.0);
+            ui.spacing_mut().interact_size.y = 15.0;
             for (line, sides) in SIDES.chunks(2).enumerate() {
                 ui.horizontal(|ui| {
                     for (i, (from, text)) in sides.iter().enumerate() {
                         let hint = format!("Seen from there (key {})", 2 * line + i + 1);
                         let button = Button::new(*text);
-                        let button = ui.add_sized(vec2(42.0, toolbar::LINE - 1.0), button);
+                        let button = ui.add_sized(vec2(42.0, 15.0), button);
                         if button.on_hover_text(hint).clicked() {
                             scene.look_from(*from);
                         }
@@ -562,10 +566,26 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
 
 // The line below the toolbar
 
-/// It is always there, so that the picture stays as it is when there is something to say.
+/// It is always there and as high, so that the picture and an outline on it stay as they are
+/// when there is something to say. What is too long for a narrow window scrolls.
 pub fn status(ui: &mut Ui, scene: &mut Scene) {
-    ui.set_min_height(theme::ROW);
-    ui.horizontal_wrapped(|ui| {
+    let size = vec2(ui.available_width(), theme::CONTROL);
+    let layout = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(size, layout, |ui| {
+        ui.set_min_size(size);
+        egui::ScrollArea::horizontal()
+            .auto_shrink([false, true])
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+            .show(ui, |ui| {
+                ui.horizontal(|ui| says(ui, scene));
+            });
+    });
+}
+
+fn says(ui: &mut Ui, scene: &mut Scene) {
+    ui.set_min_height(theme::CONTROL);
+    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+    {
         if let Some((name, part)) = scene.cuts.progress() {
             ui.label(name);
             theme::progress(ui, 130.0, part);
@@ -602,7 +622,7 @@ pub fn status(ui: &mut Ui, scene: &mut Scene) {
                 ui.colored_label(theme::DIM, text);
             }
         }
-    });
+    }
 }
 
 fn dim(ui: &mut Ui, text: &str) {

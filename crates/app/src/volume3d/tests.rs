@@ -10,7 +10,7 @@ use super::surface::Parts;
 use super::*;
 use crate::app::App;
 use crate::mpr::look::Look;
-use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
+use crate::testing::{self, Program, app, choose, drag, make_test_data, tool, until, wheel};
 use dicom_dictionary_std::tags;
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
@@ -161,13 +161,16 @@ fn every_command_of_the_window() {
     assert!((s.eye.zoom(&s.body) - 1.1f64.powi(3)).abs() < 1e-6);
     let after = pixel_of(s, point);
     assert!((0..2).all(|i| (after[i] - before[i]).abs() < 1.0));
-    drag(&mut p, PointerButton::Secondary, middle, vec2(20.0, 10.0));
+    drag(&mut p, PointerButton::Middle, middle, vec2(20.0, 10.0));
     let moved = pixel_of(scene(&mut p, tab), point);
     assert!(
         (moved[0] - after[0] - 20.0).abs() < 1e-3,
         "{moved:?} {after:?}"
     );
     assert!((moved[1] - after[1] - 10.0).abs() < 1e-3);
+    drag(&mut p, PointerButton::Secondary, middle, vec2(0.0, -20.0));
+    let s = scene(&mut p, tab);
+    assert!(s.eye.zoom(&s.body) > 1.5);
     p.key_press(Key::F);
     p.step();
     let s = scene(&mut p, tab);
@@ -189,7 +192,7 @@ fn every_command_of_the_window() {
     p.key_press(Key::I);
     p.step();
     assert!(scene(&mut p, tab).look.invert);
-    click(&mut p, "Volume");
+    click(&mut p, "VR");
     let old = scene(&mut p, tab).curve.window();
     drag(&mut p, PointerButton::Primary, middle, vec2(30.0, -30.0));
     let s = scene(&mut p, tab);
@@ -206,8 +209,9 @@ fn the_curve_and_the_crop_box_follow_the_mouse() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = open(&mut p, 4000, "Straight");
-    click(&mut p, "Volume");
+    click(&mut p, "VR");
     let old = scene(&mut p, tab).curve.clone();
+    tool(&mut p, "CLUT editor: opacity and colours over the values");
     // A click on free ground makes a point there.
     let field = p.get_by_label("Opacity curve").rect().shrink(5.0);
     let high = field.min + field.size() * vec2(0.6, 0.3);
@@ -233,15 +237,13 @@ fn the_curve_and_the_crop_box_follow_the_mouse() {
     click(&mut p, "Remove this point (Delete)");
     let s = scene(&mut p, tab);
     assert_eq!((s.curve.opacity(), s.chosen), (old.opacity(), None));
-    click(&mut p, "Preset");
-    click(&mut p, "Skin");
+    choose(&mut p, "3D Presets", "Skin");
     assert_ne!(scene(&mut p, tab).curve, old);
-    click(&mut p, "Colours");
-    click(&mut p, "Hot");
-    click(&mut p, "Shading");
+    choose(&mut p, "CLUT", "Hot");
+    tool(&mut p, "Shading: light from the viewer on surfaces");
 
     // The handle on the left of the patient, seen from the front.
-    click(&mut p, "Crop box");
+    tool(&mut p, "Crop box: drag its handles in the picture");
     let s = scene(&mut p, tab);
     assert!(s.crop_box().is_none() && s.marks().is_empty());
     let left = Side {
@@ -262,7 +264,7 @@ fn the_curve_and_the_crop_box_follow_the_mouse() {
     let label = "Volume rendering. From the front. Cropped: parts are hidden";
     p.step();
     assert!(p.query_by_label(label).is_some());
-    click(&mut p, "Whole volume");
+    tool(&mut p, "Whole volume");
     let s = scene(&mut p, tab);
     assert!(s.crop.on && s.crop_box().is_none());
 }
@@ -989,13 +991,12 @@ fn presets_of_the_user_are_kept() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = open(&mut p, 4000, "Straight");
-    click(&mut p, "Volume");
+    click(&mut p, "VR");
     let s = scene(&mut p, tab);
     s.curve.drag(40.0, 25.0);
     s.curve.add_opacity(0.41);
     let mine = s.curve.clone();
-    click(&mut p, "Preset");
-    click(&mut p, "Save as preset…");
+    choose(&mut p, "3D Presets", "Save as preset…");
     p.event(Event::Text("Thin bone".into()));
     p.step();
     assert_eq!(scene(&mut p, tab).naming.as_deref(), Some("Thin bone"));
@@ -1011,16 +1012,13 @@ fn presets_of_the_user_are_kept() {
     let again = crate::settings::Settings::load(&library).volume3d.presets;
     assert_eq!(again.len(), 1);
 
-    click(&mut p, "Preset");
-    click(&mut p, "Skin");
+    choose(&mut p, "3D Presets", "Skin");
     assert_ne!(scene(&mut p, tab).curve, mine);
-    click(&mut p, "Preset");
-    click(&mut p, "Thin bone");
+    choose(&mut p, "3D Presets", "Thin bone");
     assert_eq!(scene(&mut p, tab).curve, mine);
     // The same name replaces it.
     scene(&mut p, tab).naming = Some("Thin bone".into());
-    p.step();
-    click(&mut p, "Replace");
+    choose(&mut p, "3D Presets", "Replace");
     let own = |p: &mut Program| {
         let own = app(p).with_features(|_, cx| cx.settings.volume3d.presets.len());
         own.unwrap()
@@ -1167,7 +1165,7 @@ fn a_cut_hides_what_lies_under_the_outline() {
         p.step();
         until(&mut p, "redo", settled);
         assert!(hidden(&mut p, tab) >= cut);
-        click(&mut p, "Show everything");
+        tool(&mut p, "Show everything");
         until(&mut p, "everything", settled);
         assert_eq!(hidden(&mut p, tab), 0);
     }
@@ -1285,7 +1283,7 @@ fn cuts_survive_a_new_start_or_say_that_they_did_not() {
     scene(&mut p, tab).cut(super::cuts::Action::Save(own.clone()));
     until(&mut p, "the file", settled);
     assert_eq!(std::fs::read(&own).unwrap(), bytes);
-    click(&mut p, "Show everything");
+    tool(&mut p, "Show everything");
     until(&mut p, "everything", settled);
     assert_eq!(hidden(&mut p, tab), 0);
     assert!(!file.exists(), "there is nothing to keep");
@@ -1558,6 +1556,7 @@ fn a_surface_is_of_what_is_shown_and_says_when_it_is_not_exact() {
     let mut p = program(folder.path());
     let tab = open(&mut p, 4000, "Straight");
     assert_eq!(scene(&mut p, tab).how.value, 300.0);
+    scene(&mut p, tab).panel = Some(super::scene::Panel::Surface);
     make_surface(&mut p, tab);
     let made = scene(&mut p, tab).surface.made.as_ref().unwrap();
     let (triangles, exact) = (made.stats.triangles, made.warning());
@@ -1663,8 +1662,8 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
     for (what, part) in [
         ("left letter", [0, my - 12, 24, 24]),
         ("right letter", [width - 24, my - 12, 24, 24]),
-        // Below the title, which reaches the middle of this narrow picture.
-        ("upper letter", [mx - 6, 21, 12, 14]),
+        // Below the title and the window, which reach the middle of this narrow picture.
+        ("upper letter", [mx - 6, 34, 12, 16]),
         ("lower letter", [mx - 12, height - 26, 24, 26]),
         ("title", [0, 0, 120, 24]),
         ("not for diagnostic use", [mx - 60, 40, 120, 24]),

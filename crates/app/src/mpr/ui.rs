@@ -351,7 +351,7 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
         mouse_position: f.settings.mouse_position,
         framed: places.len() > 1,
     };
-    for ((out, response), (view, r)) in outs.iter().zip(&responses).zip(&places) {
+    for ((out, response), (_, r)) in outs.iter().zip(&responses).zip(&places) {
         draw::view(ui, scene, out, points(*r), response, &input);
     }
     waiting(ui, scene, f);

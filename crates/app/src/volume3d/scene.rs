@@ -88,8 +88,10 @@ pub enum Tool {
 pub enum Panel {
     Editor,
     Surface,
-    /// Only an icon: the crop box is in the picture.
+    // Only icons.
     Crop,
+    Presets,
+    Shading,
 }
 
 /// What the mouse holds.

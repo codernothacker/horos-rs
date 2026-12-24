@@ -10,7 +10,6 @@ pub enum Icon {
     Redo,
     Fit,
     Reset,
-    Invert,
     Text,
     TurnOne,
     OwnWindow,
@@ -62,14 +61,6 @@ impl Symbol for Icon {
                 line(&[at(-6.5, 0.0), at(6.5, 0.0)]);
                 line(&[at(0.0, -6.5), at(0.0, 6.5)]);
                 painter.circle_stroke(center, 4.0, stroke);
-            }
-            Self::Invert => {
-                painter.circle_stroke(center, 6.5, stroke);
-                let arc = (0..=12).map(|i| {
-                    let a = (-90.0 + 15.0 * i as f32).to_radians();
-                    at(6.5 * a.cos(), 6.5 * a.sin())
-                });
-                filled(arc.collect());
             }
             Self::Text => {
                 line(&[at(-5.5, -5.0), at(5.5, -5.0)]);

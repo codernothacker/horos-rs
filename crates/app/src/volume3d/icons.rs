@@ -76,12 +76,7 @@ impl Symbol for Panel {
         match self {
             // A curve with its points, over a strip of colours.
             Self::Editor => {
-                let curve = [
-                    at(-6.5, 2.0),
-                    at(-2.5, 0.5),
-                    at(1.0, -5.0),
-                    at(6.5, -6.0),
-                ];
+                let curve = [at(-6.5, 2.0), at(-2.5, 0.5), at(1.0, -5.0), at(6.5, -6.0)];
                 line(&curve);
                 for p in curve {
                     painter.circle_filled(p, 1.6, color);
@@ -98,6 +93,20 @@ impl Symbol for Panel {
                 line(&[top, left, low, right, top]);
                 line(&[left, at(-0.6, -0.4), right]);
                 line(&[top, at(-0.6, -0.4), low]);
+            }
+            Self::Presets => {
+                for (x, y) in [(-7.0, -7.0), (1.0, -7.0), (-7.0, 1.0), (1.0, 1.0)] {
+                    let part = Rect::from_min_size(at(x, y), vec2(6.0, 6.0));
+                    painter.rect_stroke(part, 1.0, stroke, StrokeKind::Middle);
+                    painter.circle_filled(part.center(), 1.5, color);
+                }
+            }
+            // A ball with its light at the upper left.
+            Self::Shading => {
+                painter.circle_filled(center, 7.0, color.gamma_multiply(0.45));
+                painter.circle_filled(at(-1.2, -1.2), 5.0, color.gamma_multiply(0.6));
+                painter.circle_filled(at(-2.4, -2.4), 2.4, color);
+                painter.circle_stroke(center, 7.0, stroke);
             }
             Self::Crop => {
                 let front = Rect::from_min_max(at(-7.0, -3.0), at(3.0, 7.0));

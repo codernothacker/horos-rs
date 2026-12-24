@@ -323,7 +323,7 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     }
     let mut texts = Vec::new();
     if input.text {
-        let zoom = format!("Zoom {:.0} %", scene.zoom() * 100.0);
+        let zoom = format!("Zoom: {:.0}%", scene.zoom() * 100.0);
         let patient = input.patient.filter(|_| text_size(rect) > 11.0);
         let mut right: Vec<String> = patient.map(str::to_owned).into_iter().collect();
         right.push(scene.name.clone());
