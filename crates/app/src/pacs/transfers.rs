@@ -198,7 +198,9 @@ impl Transfers {
         }
     }
 
-    pub fn activity_arrived(&mut self, activity: Vec<Activity>) {
+    pub fn activity_arrived(&mut self, mut activity: Vec<Activity>) {
+        // By the time that is shown: receiving goes on in one entry for a while.
+        activity.sort_by_key(|a| std::cmp::Reverse((a.until, a.id)));
         self.activity = activity;
         self.activity_asked = false;
     }

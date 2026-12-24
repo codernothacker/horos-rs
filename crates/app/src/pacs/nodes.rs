@@ -549,6 +549,8 @@ impl Nodes {
         // Before it is done, not only afterwards.
         let changed = self.listener_stored.as_ref() != Some(&f);
         match f.read() {
+            // The question says it already.
+            Ok(_) if self.asks.is_some() => {}
             Ok(l) => {
                 let what = if changed { "After saving: " } else { "" };
                 let text = format!("{what}{}", listener_text(&l));

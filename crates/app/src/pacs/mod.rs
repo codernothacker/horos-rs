@@ -6,7 +6,7 @@
 mod export;
 mod export_page;
 mod files;
-pub mod form;
+mod form;
 mod nodes;
 mod query;
 mod retrieve;
@@ -22,8 +22,12 @@ use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request
 use crate::tasks::Post;
 use crate::theme;
 use eframe::egui::{Ui, ViewportId};
-use files::Purpose;
-use send::{Next, Send};
+pub use files::Purpose;
+pub use form::Reach;
+pub use nodes::Test;
+pub use retrieve::State as RetrieveState;
+use send::Next;
+pub use send::Send;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use service::{Changes, Link};
@@ -565,9 +569,8 @@ impl Desk {
             ListenerState::Running { address, exposed } => {
                 if exposed {
                     let note = format!("Open to the network on port {}", address.port());
-                    theme::chip(ui, &note, theme::WARN).on_hover_text(format!(
-                        "{text} Everybody on the network can send images to it, and nothing is encrypted."
-                    ));
+                    let about = form::listener_text(&self.common.settings.listener);
+                    theme::chip(ui, &note, theme::WARN).on_hover_text(about);
                 } else {
                     let note = format!("Listening on port {}", address.port());
                     theme::chip(ui, &note, theme::DIM).on_hover_text(text);

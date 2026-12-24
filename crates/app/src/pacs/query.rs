@@ -145,8 +145,8 @@ const COLUMNS: [Column; 11] = [
     Column::new("Node", 84.0, 0.2),
     Column::new("Name", 130.0, 1.2),
     Column::new("ID", 78.0, 0.6),
-    Column::new("Born", 84.0, 0.0),
-    Column::new("Study date", 84.0, 0.0),
+    Column::new("Born", 98.0, 0.0),
+    Column::new("Study date", 98.0, 0.0),
     Column::new("Modality", 62.0, 0.2),
     Column::new("Description", 120.0, 1.4),
     Column::new("Accession", 74.0, 0.4),
@@ -503,8 +503,8 @@ impl Query {
                 ("Accession number", &mut f.accession, 104.0, ""),
                 ("Study description", &mut f.description, 130.0, ""),
                 ("Modalities", &mut f.modalities, 84.0, "CT, MR"),
-                ("From", &mut f.from, 84.0, "YYYY-MM-DD"),
-                ("To", &mut f.to, 84.0, "YYYY-MM-DD"),
+                ("From", &mut f.from, 106.0, "YYYY-MM-DD"),
+                ("To", &mut f.to, 106.0, "YYYY-MM-DD"),
             ] {
                 let response = field(ui, name, text, width, example);
                 go |= response.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));

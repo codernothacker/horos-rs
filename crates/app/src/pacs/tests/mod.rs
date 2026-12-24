@@ -6,9 +6,7 @@
 
 mod peer;
 
-use super::form::{ListenerForm, Reach};
-use super::nodes::Test;
-use super::retrieve::State as RetrieveState;
+use super::form::ListenerForm;
 use super::*;
 use crate::app::App;
 use crate::testing::*;
@@ -820,4 +818,32 @@ fn without_the_service_the_viewer_goes_on() {
     p.run_steps(2);
     until(&mut p, "service", |a| desk(a).is_open());
     p.get_by_label("Search");
+}
+
+#[test]
+fn nothing_is_drawn_again_while_nothing_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", there.port)]);
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    searched(&mut p);
+    for t in [QUERY, TRANSFERS, SETTINGS, EXPORT] {
+        tab(&mut p, t);
+        until(&mut p, "tab", |a| desk(a).settled());
+        // Animations and the last answers.
+        let frames = |p: &mut Program| {
+            let (since, mut frames) = (Instant::now(), 0);
+            while since.elapsed() < Duration::from_millis(1500) {
+                if p.ctx.has_requested_repaint() {
+                    p.step();
+                    frames += 1;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            frames
+        };
+        frames(&mut p);
+        assert_eq!(frames(&mut p), 0, "tab {t}");
+    }
 }
