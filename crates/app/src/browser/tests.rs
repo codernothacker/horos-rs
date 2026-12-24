@@ -2,8 +2,9 @@
 
 use super::autoclean::Candidate;
 use super::work::Done;
-use super::{Answer, Clean, PAGE};
+use super::{Answer, Clean, PAGE, words};
 use crate::app::App;
+use crate::feature::Kind;
 use crate::tasks::Message;
 use crate::testing::*;
 use eframe::egui::{self, Key, Modifiers};
@@ -1038,6 +1039,25 @@ fn a_conflict_outside_the_library_is_only_forgotten() {
     assert_eq!(files(&again.join("again")).len(), 3);
 }
 
+/// The list is not idle while albums and files that need a decision are still on their way.
+#[test]
+fn the_overview_is_read_again_after_the_answer_that_is_late() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 1);
+    app(&mut p).browser.overview_waits = true;
+    library(&mut p).create_album("New").unwrap();
+    app(&mut p).browser.refresh();
+    until(&mut p, "list", |a| a.browser.settled());
+    p.run_steps(5);
+    let list = &mut app(&mut p).browser;
+    assert!(!list.idle() && list.overview.albums.is_empty());
+    // It was read before the album was made.
+    list.receive(Answer::Overview(Ok(None)));
+    assert!(!list.idle());
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.overview.albums.len(), 1);
+}
+
 #[test]
 fn quarantined_files_have_a_reason_and_are_deleted_on_demand() {
     let folder = tempfile::tempdir().unwrap();
@@ -1076,12 +1096,8 @@ const OLD: Clean = Clean {
 /// never proposes what was added in the last days. Times have four bytes there, before and
 /// after, so nothing moves in the file.
 fn make_older(root: &Path) {
-    let started = Instant::now();
     // The threads of the program let go of it a moment later.
-    while let Err(e) = Library::open(root) {
-        assert!(started.elapsed() < Duration::from_secs(20), "{e}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    drop(Library::open_within(root, Duration::from_secs(20)).unwrap());
     let path = root.join("library.sqlite");
     let mut bytes = std::fs::read(&path).unwrap();
     let number = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
@@ -1287,4 +1303,44 @@ fn nothing_is_drawn_while_nothing_changes() {
     p.run_steps(5);
     let delay = p.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
     assert!(delay > Duration::from_secs(1), "{delay:?}");
+}
+
+// What other features do with the selection
+
+#[test]
+fn series_are_opened_and_fused_in_mpr_from_the_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    // One study with an axial series of many images and a coronal one.
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().patient_id == "EX-0001");
+    select(&mut p, &[place.unwrap()]);
+    let rows = app(&mut p).browser.preview().unwrap().to_vec();
+    let (axial, coronal) = (&rows[0], &rows[1]);
+    let tab = |n| crate::feature::FeatureTab(Kind::Mpr, n);
+
+    let card = |s| format!("{} CT", words::series(s));
+    p.get_by_label_contains(&card(axial)).click();
+    p.run_steps(2);
+    click(&mut p, "Actions");
+    click(&mut p, "Open in MPR");
+    assert_eq!(app(&mut p).feature_window(tab(1)), Some(false));
+
+    app(&mut p).show_studies();
+    p.run_steps(3);
+    p.get_by_label_contains(&card(coronal))
+        .click_modifiers(CTRL);
+    p.run_steps(2);
+    click(&mut p, "Actions");
+    assert!(p.query_by_label("Open in MPR").is_none());
+    p.get_by_label("Fuse in MPR").hover();
+    p.run_steps(4);
+    let text = format!(
+        "CT {} over CT {}",
+        words::series(axial),
+        words::series(coronal)
+    );
+    p.get_by_label(&text).click();
+    p.run_steps(4);
+    assert_eq!(app(&mut p).feature_window(tab(2)), Some(false));
 }

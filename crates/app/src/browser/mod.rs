@@ -8,7 +8,7 @@ mod changes;
 mod decide;
 mod delete;
 mod dialog;
-mod filter;
+pub mod filter;
 mod icons;
 mod importing;
 mod menus;
@@ -26,6 +26,7 @@ pub use card::{CARD, series_card};
 pub use importing::{Importing, Report};
 pub use settings::{Clean, Settings};
 pub use thumbnails::Thumbnails;
+pub use words::series as series_title;
 
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
@@ -78,8 +79,8 @@ pub enum Answer {
         /// Milliseconds that the library took.
         took: f64,
     },
-    /// Albums, modalities, and files that need a decision. Only sent when it has changed.
-    Overview(Result<Arc<Overview>, String>),
+    /// Albums, modalities, and files that need a decision. None when nothing has changed.
+    Overview(Result<Option<Arc<Overview>>, String>),
     /// Series of the study selected in the list.
     Preview(StudyId, Result<Vec<SeriesRow>, String>),
     /// The end of a job, see [`work`].
@@ -135,6 +136,8 @@ pub struct Browser {
     query_ms: f64,
     overview: Arc<Overview>,
     overview_due: bool,
+    /// It is being read. One at a time, so that an answer always belongs to the last question.
+    overview_waits: bool,
     selection: Selection,
     /// The new places of selected studies are not known yet, or not whether they are there.
     locating: bool,
@@ -178,6 +181,7 @@ impl Browser {
             query_ms: 0.0,
             overview: Arc::default(),
             overview_due: true,
+            overview_waits: false,
             selection: Selection::default(),
             locating: false,
             go_to: None,
@@ -315,6 +319,8 @@ impl Browser {
             && self.go_to.is_none()
             && !self.preview_due
             && !self.preview_waits
+            && !self.overview_due
+            && !self.overview_waits
     }
 
     pub fn total(&self) -> Option<u32> {
@@ -386,9 +392,13 @@ impl Browser {
                     self.page_arrived(page, result);
                 }
             }
-            Answer::Overview(Ok(overview)) => self.overview = overview,
-            Answer::Overview(Err(e)) => {
-                self.say(format!("The albums cannot be read: {e}"), true);
+            Answer::Overview(answer) => {
+                self.overview_waits = false;
+                match answer {
+                    Ok(Some(overview)) => self.overview = overview,
+                    Ok(None) => {}
+                    Err(e) => self.say(format!("The albums cannot be read: {e}"), true),
+                }
             }
             Answer::Preview(study, series) => {
                 if self.selection.focus().is_some_and(|(_, s)| s == study) {
@@ -488,10 +498,8 @@ impl Browser {
         let (library, old) = (services.library.clone(), Arc::clone(&self.overview));
         services.tasks.query(move |bus: &Bus| {
             let new = Overview::read(&library).map_err(|e| e.to_string());
-            // Nothing is drawn again when nothing has changed.
-            if new.as_ref() != Ok(&*old) {
-                bus.send(Message::Browser(Answer::Overview(new.map(Arc::new))));
-            }
+            let new = new.map(|new| (new != *old).then(|| Arc::new(new)));
+            bus.send(Message::Browser(Answer::Overview(new)));
         });
     }
 
@@ -513,7 +521,8 @@ impl Browser {
                 bus.send(Message::Browser(Answer::Preview(study, series)));
             });
         }
-        if std::mem::take(&mut self.overview_due) {
+        if self.overview_due && !self.overview_waits {
+            (self.overview_due, self.overview_waits) = (false, true);
             self.want_overview(services);
         }
         self.start_jobs(services);

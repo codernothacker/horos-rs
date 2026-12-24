@@ -64,7 +64,7 @@ pub fn steps() -> Steps {
     // The own window goes on while the main one is away.
     steps.push(Box::new(TearOff(ROUNDS + 1)));
     #[cfg(windows)]
-    steps.push(Box::new(SettingsChange { since: None }));
+    steps.push(Box::new(SettingsChange::default()));
     steps.push(Box::new(Minimise));
     steps.push(Box::new(Restore));
     steps.push(Box::new(Dock(ROUNDS + 1)));
@@ -560,11 +560,20 @@ impl Step for Dock {
 }
 
 /// Windows tells all windows about a changed setting, for example the scale of the screen.
-/// The title bars have to stay dark. Says nothing where Windows itself is set to dark.
+/// The title bars have to be dark after that, also if something made them bright, and also
+/// those of windows that are not active.
 #[cfg(windows)]
+#[derive(Default)]
 struct SettingsChange {
-    since: Option<std::time::Instant>,
+    /// The title bars were given the colours of Windows.
+    undone: Option<std::time::Instant>,
+    before: Vec<crate::desktop::Title>,
+    announced: Option<std::time::Instant>,
 }
+
+/// The bars change their colour slowly.
+#[cfg(windows)]
+const TITLE_TIME: Duration = Duration::from_secs(1);
 
 #[cfg(windows)]
 impl Step for SettingsChange {
@@ -573,26 +582,34 @@ impl Step for SettingsChange {
     }
 
     fn begin(&mut self, _: &mut Stage, _: &mut App, _: &egui::Context) -> Result<(), String> {
-        crate::desktop::announce_settings();
-        self.since = Some(std::time::Instant::now());
+        crate::desktop::undo_titles();
+        self.undone = Some(std::time::Instant::now());
         Ok(())
     }
 
     fn done(&mut self, _: &mut Stage, _: &mut App, _: &egui::Context) -> Result<bool, String> {
-        // The bars change their colour slowly.
-        Ok(self
-            .since
-            .is_some_and(|s| s.elapsed() > Duration::from_secs(1)))
+        let over = |t: Option<std::time::Instant>| t.is_some_and(|t| t.elapsed() > TITLE_TIME);
+        if self.announced.is_none() && over(self.undone) {
+            self.before = crate::desktop::titles()?;
+            crate::desktop::announce_settings();
+            self.announced = Some(std::time::Instant::now());
+        }
+        Ok(over(self.announced))
     }
 
     fn check(&mut self, stage: &mut Stage, _: &mut App, _: &[Picture]) -> Result<(), String> {
         let titles = crate::desktop::titles()?;
-        stage.note = Some(format!("brightness of the title bars: {titles:.0?}"));
-        if titles.is_empty() {
-            return Err("other windows cover the title bars".into());
+        let text = format!("title bars before {:.0?}, after {titles:.0?}", self.before);
+        stage.note = Some(text.clone());
+        if titles.len() < 2 || titles.iter().all(|t| t.active) {
+            return Err(format!("needs two windows, one not active: {text}"));
         }
-        if titles.iter().any(|t| *t > 100.0) {
-            return Err(format!("a title bar is bright: {titles:.0?} of 255"));
+        for title in &titles {
+            match title.brightness {
+                None => return Err(format!("another window covers a title bar: {text}")),
+                Some(b) if b > 100.0 => return Err(format!("a title bar is bright: {text}")),
+                Some(_) => {}
+            }
         }
         Ok(())
     }

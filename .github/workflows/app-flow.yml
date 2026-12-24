@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [base, viewer, browser, pacs, mpr, restart]
+        part: [base, viewer, browser, restart, pacs, mpr, volume3d, cpr, print, media, report, migrate]
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45

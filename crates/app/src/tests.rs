@@ -29,11 +29,7 @@ fn closing_during_an_import_loses_nothing() {
     drop(p);
 
     // The threads of the first one let go of the library a moment later.
-    let stopped = Instant::now();
-    while let Err(e) = Library::open(&library) {
-        assert!(stopped.elapsed() < Duration::from_secs(10), "{e}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    drop(Library::open_within(&library, Duration::from_secs(10)).unwrap());
     let mut p = start(library, vec![data]);
     until(&mut p, "import", |a| a.report.is_some());
     let s = app(&mut p).report.take().unwrap().summary;
@@ -515,6 +511,39 @@ fn a_second_import_keeps_the_first_report() {
     p.step();
     p.step();
     assert!(app(&mut p).report.is_none());
+}
+
+#[test]
+fn a_warning_of_a_feature_is_in_every_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    open(&mut p, "EX-0003");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).tear_off(id);
+    app(&mut p).features.probe.warning = Some("Anybody can send");
+    p.run_steps(3);
+    assert_eq!(p.query_all_by_label("Anybody can send").count(), 2);
+    app(&mut p).features.probe.warning = None;
+    p.run_steps(3);
+    assert!(p.query_by_label("Anybody can send").is_none());
+}
+
+/// Every feature has its own name, by which its tabs are found again after a restart.
+#[test]
+fn features_are_told_apart() {
+    let features = feature::Features::default();
+    let names = feature::Kind::ALL.iter().map(|k| features.get(*k).name());
+    let names: std::collections::BTreeSet<_> = names.collect();
+    assert_eq!(names.len(), feature::Kind::ALL.len());
+    for kind in feature::Kind::ALL {
+        let tab = crate::session::OpenTab {
+            feature: crate::session::name(*kind),
+            number: 4,
+            own_window: None,
+        };
+        assert_eq!(tab.tab(), Some(feature::FeatureTab(*kind, 4)));
+    }
 }
 
 /// The report must cover neither the image nor what is written on it, and stay in reach.
