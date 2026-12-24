@@ -3,7 +3,7 @@
 
 use super::crop::{self, Side};
 use super::gpu::Gfx;
-use super::scene::{Grab, Marked, Mode, Scene, Tool};
+use super::scene::{Grab, Marked, Mode, Outline, Scene, Tool};
 use crate::theme;
 use crate::theme::font;
 use eframe::egui::{
@@ -137,18 +137,32 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
             Grab::Roll
         } else {
             match scene.tool {
-                Tool::Turn => Grab::Turn,
+                Tool::Turn | Tool::Connected => Grab::Turn,
                 Tool::Window => Grab::Window,
                 Tool::Pan => Grab::Pan,
                 Tool::Zoom => Grab::Zoom(place.pixel(from)),
+                Tool::Scissor => {
+                    scene.outline = Some(Outline {
+                        seen: scene.view(),
+                        points: vec![seen.pixel(from)],
+                    });
+                    Grab::Outline
+                }
             }
         });
     }
     if let Some(grab) = scene.grab {
-        drag(ui, scene, grab, place, &response);
+        drag(ui, scene, grab, (place, seen), &response);
         if response.drag_stopped() || !response.is_pointer_button_down_on() {
             scene.grab = None;
         }
+    }
+    // Another view has another outline, and a click has none.
+    let view = scene.view();
+    let done = scene.grab != Some(Grab::Outline);
+    let useless = |o: &Outline| o.seen != view || done && o.points.len() < 3;
+    if scene.outline.as_ref().is_some_and(useless) {
+        scene.outline = None;
     }
     if response.clicked()
         && let (Some(at), Some(gfx)) = (response.interact_pointer_pos(), gfx)
@@ -196,7 +210,13 @@ fn wheel(ui: &Ui) -> f64 {
     STEP.powf(f64::from(steps.clamp(-20.0, 20.0)))
 }
 
-fn drag(ui: &Ui, scene: &mut Scene, grab: Grab, place: Place, response: &Response) {
+fn drag(
+    ui: &Ui,
+    scene: &mut Scene,
+    grab: Grab,
+    (place, seen): (Place, Place),
+    response: &Response,
+) {
     let by = response.drag_delta();
     if by == egui::Vec2::ZERO {
         return;
@@ -217,6 +237,12 @@ fn drag(ui: &Ui, scene: &mut Scene, grab: Grab, place: Place, response: &Respons
         }
         Grab::Window => scene.drag_window(by.x.into(), by.y.into()),
         Grab::Pan => scene.pan(pixels),
+        Grab::Outline => {
+            if let Some(outline) = &mut scene.outline {
+                outline.add(seen.pixel(pointer));
+            }
+            return;
+        }
         Grab::Zoom(at) => scene.zoom_at((-f64::from(by.y) * 0.01).exp(), at),
         Grab::Side {
             side,
@@ -271,6 +297,7 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     if has_picture || input.gfx.is_none() {
         crop_box(&painter, scene, place);
         marker(&painter, scene, place);
+        outline(&painter, scene, place);
     }
     letters(&painter, scene, rect);
     if input.text {
@@ -320,6 +347,20 @@ fn crop_box(painter: &Painter, scene: &Scene, place: Place) {
         painter.rect_filled(handle, 1.0, color);
         let edge = Stroke::new(1.0, theme::IMAGE);
         painter.rect_stroke(handle, 1.0, edge, StrokeKind::Outside);
+    }
+}
+
+/// Of the scissor, closed as it will be used.
+fn outline(painter: &Painter, scene: &Scene, place: Place) {
+    let Some(outline) = scene.outline.as_ref().filter(|o| o.seen == scene.view()) else {
+        return;
+    };
+    let points: Vec<Pos2> = outline.points.iter().map(|p| place.point(*p)).collect();
+    for (width, color) in [(3.5, Color32::from_black_alpha(200)), (1.4, theme::ACCENT)] {
+        painter.add(egui::Shape::closed_line(
+            points.clone(),
+            Stroke::new(width, color),
+        ));
     }
 }
 

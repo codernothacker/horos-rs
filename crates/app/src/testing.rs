@@ -10,6 +10,7 @@ use egui_kittest::kittest::Queryable;
 use serde_json::{Value, json};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use viewer_library::StudyId;
@@ -24,6 +25,10 @@ thread_local! {
     /// Results wait in the queue while this is set, and frames are drawn all the same.
     pub static HOLD: Cell<bool> = const { Cell::new(false) };
 }
+
+/// Held by every test that uses an adapter. The budget for its memory is one for the whole
+/// process, and a software adapter needs all of the processor for one of them.
+pub static GPU: Mutex<()> = Mutex::new(());
 
 pub type Program = Harness<'static, Option<App>>;
 

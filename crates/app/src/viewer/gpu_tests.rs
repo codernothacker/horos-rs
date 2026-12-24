@@ -7,7 +7,7 @@ use crate::gpu_info::device_descriptor;
 use eframe::egui;
 use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions};
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 use viewer_engine::{
     CancelToken, Command, Focus, FrameHeader, FrameLoader, FrameSource, ImageInfo, LoadError,
@@ -16,9 +16,6 @@ use viewer_engine::{
 use viewer_render::{Clut, headless, memory, reference, wgpu};
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
-/// The memory budget is one for the whole program.
-static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
-
 struct Gpu {
     gfx: Arc<Gfx>,
     state: RenderState,
@@ -26,7 +23,9 @@ struct Gpu {
 }
 
 fn gpu() -> Option<Gpu> {
-    let alone = ONE_AT_A_TIME.lock().unwrap_or_else(PoisonError::into_inner);
+    let alone = crate::testing::GPU
+        .lock()
+        .unwrap_or_else(PoisonError::into_inner);
     let descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
     let instance = wgpu::Instance::new(descriptor);
     let adapters = pollster::block_on(instance.enumerate_adapters(wgpu::Backends::all()));

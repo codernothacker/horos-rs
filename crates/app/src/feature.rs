@@ -118,6 +118,17 @@ pub trait Feature {
         true
     }
 
+    /// A user sees the result of the last input, perhaps in a coarse picture that is marked as
+    /// such and gets better. `--flow` measures the time until then.
+    fn answered(&self) -> bool {
+        self.settled()
+    }
+
+    /// What it does or waits for, for the output of `--flow`. Without patient data.
+    fn state(&self) -> String {
+        String::new()
+    }
+
     /// Fails the step of `--flow`.
     fn error(&self) -> Option<String> {
         None
