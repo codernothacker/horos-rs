@@ -1,0 +1,37 @@
+[
+  {
+    "name": "tilted-gantry",
+    "series": "synth/geometry/ct_gantry_tilt15_24",
+    "crosshair": [5.0, -4.0, 6.0],
+    "turns": [["axial", 25.0], ["coronal", -20.0]],
+    "view": "axial", "size": [256, 256], "slab_mm": 0.0, "mode": "mean"
+  },
+  {
+    "name": "double-oblique",
+    "series": "synth/geometry/mr_double_oblique_24",
+    "crosshair": [0.0, 0.0, 0.0],
+    "turns": [["coronal", 30.0], ["sagittal", 15.0]],
+    "view": "coronal", "size": [256, 256], "slab_mm": 0.0, "mode": "mean"
+  },
+  {
+    "name": "prostate-axial",
+    "series": "tcia/prostate3t_t2_axial_21",
+    "crosshair": [10.0, 0.0, 0.0],
+    "turns": [["sagittal", 35.0]],
+    "view": "axial", "size": [320, 320], "slab_mm": 0.0, "mode": "mean"
+  },
+  {
+    "name": "prostate-oblique-mip",
+    "series": "tcia/prostatex_t2_oblique_19",
+    "crosshair": [38.0, 25.0, -30.0],
+    "turns": [["axial", -20.0], ["coronal", 25.0]],
+    "view": "sagittal", "size": [320, 320], "slab_mm": 10.0, "mode": "max"
+  },
+  {
+    "name": "pet-phantom",
+    "series": "tcia/qin_pet_phantom_81",
+    "crosshair": [57.28, -124.06, 139.84],
+    "turns": [["axial", 40.0], ["sagittal", 30.0]],
+    "view": "coronal", "size": [256, 256], "slab_mm": 0.0, "mode": "mean"
+  }
+]

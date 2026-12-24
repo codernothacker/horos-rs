@@ -6,23 +6,20 @@
 //! in any character set, private elements and damaged values stay as they are.
 
 use std::collections::BTreeMap;
+use std::io::Cursor;
 use std::panic::catch_unwind;
 use std::path::Path;
 
 use dicom_core::Tag;
 use dicom_dictionary_std::{tags, uids};
 use viewer_dicom_core::DicomFile;
+use viewer_dicom_core::bounded::{
+    Encoding, ITEM, ITEM_END, Reader, SEQUENCE_END, UNDEFINED, has_long_length,
+};
 use viewer_net::{TranscodeError, TranscodeRequest, Transcoder, uid};
 
 /// Uncompressed pixels are built in memory.
 const MAX_PIXELS: u64 = 2 << 30;
-/// Sequences in sequences.
-const MAX_DEPTH: u32 = 64;
-const UNDEFINED: u32 = u32::MAX;
-
-const ITEM: Tag = Tag(0xFFFE, 0xE000);
-const ITEM_END: Tag = Tag(0xFFFE, 0xE00D);
-const SEQUENCE_END: Tag = Tag(0xFFFE, 0xE0DD);
 
 /// Decodes with `viewer_dicom_core`.
 ///
@@ -54,25 +51,11 @@ pub(crate) fn transcode(path: &Path, from: &str, implicit: bool) -> Option<Vec<u
         return None;
     }
     let bytes = std::fs::read(path).ok()?;
-    let data = data_set(&bytes)?;
     let changes = decoded(path, from)?;
-    let mut out = Vec::with_capacity(data.len());
-    let mut walk = Walk { data, implicit };
-    walk.elements(Some(&changes), None, 0, &mut out)?;
-    walk.data.is_empty().then_some(out)
-}
-
-/// What follows the File Meta group. `FileMetaTable` would allocate whatever
-/// length a damaged file claims, up to 4 GiB.
-fn data_set(file: &[u8]) -> Option<&[u8]> {
-    let data = file.get(128..)?.strip_prefix(b"DICM")?;
-    let implicit = false;
-    let mut walk = Walk { data, implicit };
-    while walk.data.starts_with(&[2, 0]) {
-        let element = walk.element()?;
-        walk.take(element.length as usize)?;
-    }
-    Some(walk.data)
+    let mut walk = Walk::new(&bytes, implicit)?;
+    let mut out = Vec::new();
+    walk.elements(Some(&changes), None, bytes.len() as u64, 0, &mut out)?;
+    Some(out)
 }
 
 /// Decode the pixels, and describe them as they are now.
@@ -87,7 +70,8 @@ fn decoded(path: &Path, from: &str) -> Option<Changes> {
     if expected > MAX_PIXELS {
         return None;
     }
-    let mut pixels = Vec::with_capacity(expected as usize);
+    // That is only what the header says.
+    let mut pixels = Vec::new();
     let mut image = None;
     for frame in 0..info.frames {
         let stored = file.decode_stored(frame).ok()?;
@@ -151,10 +135,10 @@ fn decoded(path: &Path, from: &str) -> Option<Changes> {
     Some(changes)
 }
 
-/// Goes through a data set in Explicit VR Little Endian.
-#[derive(Clone, Copy)]
+/// Goes through the data set of a file in Explicit VR Little Endian.
 struct Walk<'a> {
-    data: &'a [u8],
+    file: &'a [u8],
+    reader: Reader<Cursor<&'a [u8]>>,
     implicit: bool,
 }
 
@@ -164,65 +148,41 @@ struct Element {
     length: u32,
 }
 
-fn is_long(vr: [u8; 2]) -> bool {
-    matches!(
-        &vr,
-        b"OB"
-            | b"OD"
-            | b"OF"
-            | b"OL"
-            | b"OV"
-            | b"OW"
-            | b"SQ"
-            | b"SV"
-            | b"UC"
-            | b"UN"
-            | b"UR"
-            | b"UT"
-            | b"UV"
-    )
-}
-
 impl<'a> Walk<'a> {
-    fn take(&mut self, n: usize) -> Option<&'a [u8]> {
-        let (head, rest) = self.data.split_at_checked(n)?;
-        self.data = rest;
-        Some(head)
-    }
-
-    fn u16(&mut self) -> Option<u16> {
-        self.take(2)?.try_into().ok().map(u16::from_le_bytes)
-    }
-
-    fn u32(&mut self) -> Option<u32> {
-        self.take(4)?.try_into().ok().map(u32::from_le_bytes)
-    }
-
-    fn tag(&mut self) -> Option<Tag> {
-        Some(Tag(self.u16()?, self.u16()?))
-    }
-
-    fn element(&mut self) -> Option<Element> {
-        let tag = self.tag()?;
-        if tag.0 == ITEM.0 {
-            let length = self.u32()?;
-            return Some(Element {
-                tag,
-                vr: *b"  ",
-                length,
-            });
-        }
-        let vr: [u8; 2] = self.take(2)?.try_into().ok()?;
-        if !vr.iter().all(u8::is_ascii_uppercase) {
+    /// Starts after the File Meta group.
+    fn new(file: &'a [u8], implicit: bool) -> Option<Self> {
+        if file.get(128..132)? != b"DICM" {
             return None;
         }
-        let length = if is_long(vr) {
-            self.take(2)?;
-            self.u32()?
-        } else {
-            self.u16()?.into()
+        let end = file.len() as u64;
+        let reader = Reader::new(Cursor::new(file), 132..end).ok()?;
+        let mut walk = Self {
+            file,
+            reader,
+            implicit,
         };
-        Some(Element { tag, vr, length })
+        while file[walk.reader.position() as usize..].starts_with(&[2, 0]) {
+            let element = walk.element(end)?;
+            walk.take(element.length, end)?;
+        }
+        Some(walk)
+    }
+
+    fn take(&mut self, length: u32, limit: u64) -> Option<&'a [u8]> {
+        let start = self.reader.position();
+        self.reader.skip(length.into(), limit).ok()?;
+        Some(&self.file[start as usize..self.reader.position() as usize])
+    }
+
+    fn element(&mut self, limit: u64) -> Option<Element> {
+        let header = self.reader.header(Encoding::ExplicitLe, limit).ok()?;
+        let vr = header.code.unwrap_or(*b"  ");
+        let valid = header.code.is_none() || vr.iter().all(u8::is_ascii_uppercase);
+        valid.then_some(Element {
+            tag: header.tag,
+            vr,
+            length: header.len,
+        })
     }
 
     fn write_header(&self, out: &mut Vec<u8>, tag: Tag, vr: [u8; 2], length: u32) -> Option<()> {
@@ -230,7 +190,7 @@ impl<'a> Walk<'a> {
         out.extend(tag.1.to_le_bytes());
         if self.implicit || tag.0 == ITEM.0 {
             out.extend(length.to_le_bytes());
-        } else if is_long(vr) {
+        } else if has_long_length(vr) {
             out.extend(vr);
             out.extend([0, 0]);
             out.extend(length.to_le_bytes());
@@ -241,24 +201,23 @@ impl<'a> Walk<'a> {
         Some(())
     }
 
-    /// Copy elements up to the end of the data, or up to the tag `until`,
-    /// which is read as well.
+    /// Copy elements up to `limit`, or up to the tag `until`, which is read as
+    /// well.
     fn elements(
         &mut self,
         changes: Option<&Changes>,
         until: Option<Tag>,
+        limit: u64,
         depth: u32,
         out: &mut Vec<u8>,
     ) -> Option<()> {
-        if depth > MAX_DEPTH {
-            return None;
-        }
+        self.reader.check_depth(depth).ok()?;
         let mut new = changes.into_iter().flatten().peekable();
         loop {
-            let element = if self.data.is_empty() {
+            let element = if self.reader.left(limit) == 0 {
                 None
             } else {
-                Some(self.element()?)
+                Some(self.element(limit)?)
             };
             // Changes that come before this element, in order of tags.
             let here = element.as_ref().map(|e| e.tag);
@@ -283,28 +242,28 @@ impl<'a> Walk<'a> {
             let replaced = changes.is_some_and(|c| c.contains_key(&element.tag));
             // The lengths of groups are retired, and may be wrong now.
             if replaced || element.tag.1 == 0 {
-                self.skip(&element)?;
+                self.skip(&element, limit)?;
                 continue;
             }
             let start = out.len();
-            let before = *self;
-            if self.value(&element, depth, out).is_none() {
+            let before = self.reader.position();
+            if self.value(&element, limit, depth, out).is_none() {
                 // A compressed icon. It may be left out, anything else not.
                 if depth > 0 || element.tag != tags::ICON_IMAGE_SEQUENCE {
                     return None;
                 }
-                *self = before;
+                self.reader.go_to(before).ok()?;
                 out.truncate(start);
-                self.skip(&element)?;
+                self.skip(&element, limit)?;
             }
         }
     }
 
-    fn value(&mut self, e: &Element, depth: u32, out: &mut Vec<u8>) -> Option<()> {
+    fn value(&mut self, e: &Element, limit: u64, depth: u32, out: &mut Vec<u8>) -> Option<()> {
         if e.vr != *b"SQ" {
             if e.length != UNDEFINED {
                 self.write_header(out, e.tag, e.vr, e.length)?;
-                out.extend(self.take(e.length as usize)?);
+                out.extend(self.take(e.length, limit)?);
                 return Some(());
             }
             // Pixels cannot be compressed any more.
@@ -312,25 +271,20 @@ impl<'a> Walk<'a> {
                 return None;
             }
             // A sequence that is in Implicit VR already, PS3.5 6.2.2.
-            let start = self.data;
-            self.skip_items(true, depth + 1)?;
+            let start = self.reader.position() as usize;
+            self.skip_items(true, limit, depth + 1)?;
             self.write_header(out, e.tag, e.vr, UNDEFINED)?;
-            out.extend(&start[..start.len() - self.data.len()]);
+            out.extend(&self.file[start..self.reader.position() as usize]);
             return Some(());
         }
-        let mut items = *self;
-        if e.length != UNDEFINED {
-            items.data = self.take(e.length as usize)?;
-        }
+        let end = match e.length {
+            UNDEFINED => None,
+            length => Some(self.end_of(length, limit)?),
+        };
+        let limit = end.unwrap_or(limit);
         self.write_header(out, e.tag, e.vr, UNDEFINED)?;
-        loop {
-            if items.data.is_empty() {
-                if e.length == UNDEFINED {
-                    return None;
-                }
-                break;
-            }
-            let item = items.element()?;
+        while end.is_none_or(|end| self.reader.position() < end) {
+            let item = self.element(limit)?;
             if item.tag == SEQUENCE_END {
                 break;
             }
@@ -339,70 +293,75 @@ impl<'a> Walk<'a> {
             }
             self.write_header(out, ITEM, item.vr, UNDEFINED)?;
             if item.length == UNDEFINED {
-                items.elements(None, Some(ITEM_END), depth + 1, out)?;
+                self.elements(None, Some(ITEM_END), limit, depth + 1, out)?;
             } else {
-                let mut inner = items;
-                inner.data = items.take(item.length as usize)?;
-                inner.elements(None, None, depth + 1, out)?;
+                let end = self.end_of(item.length, limit)?;
+                self.elements(None, None, end, depth + 1, out)?;
             }
             self.write_header(out, ITEM_END, item.vr, 0)?;
         }
         self.write_header(out, SEQUENCE_END, *b"  ", 0)?;
-        if e.length == UNDEFINED {
-            self.data = items.data;
+        if let Some(end) = end {
+            self.reader.go_to(end).ok()?;
         }
         Some(())
     }
 
-    fn skip(&mut self, e: &Element) -> Option<()> {
+    /// Where a value ends that has `length` bytes from here on.
+    fn end_of(&self, length: u32, limit: u64) -> Option<u64> {
+        let length = u64::from(length);
+        (length <= self.reader.left(limit)).then_some(self.reader.position() + length)
+    }
+
+    fn skip(&mut self, e: &Element, limit: u64) -> Option<()> {
         if e.length != UNDEFINED {
-            return self.take(e.length as usize).map(drop);
+            return self.take(e.length, limit).map(drop);
         }
         if e.vr == *b"SQ" || e.vr == *b"UN" {
-            return self.skip_items(e.vr == *b"UN", 1);
+            return self.skip_items(e.vr == *b"UN", limit, 1);
         }
         // Fragments.
         loop {
-            let item = self.element()?;
+            let item = self.element(limit)?;
             match item.tag {
                 SEQUENCE_END => return Some(()),
-                ITEM if item.length != UNDEFINED => self.take(item.length as usize)?,
+                ITEM if item.length != UNDEFINED => self.take(item.length, limit)?,
                 _ => return None,
             };
         }
     }
 
     /// Up to the end of a sequence of undefined length.
-    fn skip_items(&mut self, implicit: bool, depth: u32) -> Option<()> {
-        if depth > MAX_DEPTH {
-            return None;
-        }
+    fn skip_items(&mut self, implicit: bool, limit: u64, depth: u32) -> Option<()> {
+        self.reader.check_depth(depth).ok()?;
         loop {
-            let item = self.element()?;
+            let item = self.element(limit)?;
             match item.tag {
                 SEQUENCE_END => return Some(()),
                 ITEM if item.length != UNDEFINED => {
-                    self.take(item.length as usize)?;
+                    self.take(item.length, limit)?;
                 }
                 ITEM => loop {
                     let element = if implicit {
+                        let header = self.reader.header(Encoding::ImplicitLe, limit).ok()?;
                         Element {
-                            tag: self.tag()?,
+                            tag: header.tag,
                             vr: *b"UN",
-                            length: self.u32()?,
+                            length: header.len,
                         }
                     } else {
-                        self.element()?
+                        self.element(limit)?
                     };
                     if element.tag == ITEM_END {
                         break;
                     }
                     if element.length != UNDEFINED {
-                        self.take(element.length as usize)?;
+                        self.take(element.length, limit)?;
                     } else if element.vr == *b"SQ" || element.vr == *b"UN" {
-                        self.skip_items(implicit || element.vr == *b"UN", depth + 1)?;
+                        let implicit = implicit || element.vr == *b"UN";
+                        self.skip_items(implicit, limit, depth + 1)?;
                     } else {
-                        self.skip(&element)?;
+                        self.skip(&element, limit)?;
                     }
                 },
                 _ => return None,

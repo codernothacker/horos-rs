@@ -18,7 +18,7 @@ use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
@@ -170,7 +170,43 @@ pub(crate) struct Inner {
     /// not take the same file.
     claims: Mutex<HashSet<PathBuf>>,
     /// Last, so that it is released after the database is closed.
-    _lock: File,
+    _lock: Lock,
+}
+
+/// The lock on the library folder.
+struct Lock(File);
+
+impl Lock {
+    /// Wait up to `limit` while another process has it.
+    fn take(root: &Path, limit: Duration) -> Result<Self> {
+        let file = File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(root.join("library.lock"))
+            .map_err(Error::io("open the lock file"))?;
+        let start = Instant::now();
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self(file)),
+                Err(TryLockError::WouldBlock) => {}
+                Err(TryLockError::Error(e)) => return Err(Error::io("lock the library")(e)),
+            }
+            let left = limit.saturating_sub(start.elapsed());
+            if left.is_zero() {
+                return Err(Error::InUse);
+            }
+            std::thread::sleep(left.min(Duration::from_millis(20)));
+        }
+    }
+}
+
+impl Drop for Lock {
+    /// Closing the file is not enough: a process that is being started has a
+    /// copy of it for a moment, and the lock would last as long as the copy.
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 pub(crate) struct Claim<'a> {
@@ -185,7 +221,7 @@ impl Drop for Claim<'_> {
 }
 
 impl Inner {
-    pub fn open(root: &Path, fs: Box<dyn FileSystem>) -> Result<Self> {
+    pub fn open(root: &Path, fs: Box<dyn FileSystem>, wait: Duration) -> Result<Self> {
         let action = "create the library folder";
         fs.create_dir(root).map_err(Error::io(action))?;
         let root = full_path(root).map_err(Error::io(action))?;
@@ -193,17 +229,7 @@ impl Inner {
             fs.create_dir(&root.join(folder))
                 .map_err(Error::io(action))?;
         }
-        let file = File::options()
-            .create(true)
-            .truncate(false)
-            .write(true)
-            .open(root.join("library.lock"))
-            .map_err(Error::io("open the lock file"))?;
-        match file.try_lock() {
-            Ok(()) => {}
-            Err(TryLockError::WouldBlock) => return Err(Error::InUse),
-            Err(TryLockError::Error(e)) => return Err(Error::io("lock the library")(e)),
-        }
+        let held = Lock::take(&root, wait)?;
         let path = root.join("library.sqlite");
         let mut db = Connection::open(&path)?;
         schema::configure(&db)?;
@@ -219,7 +245,7 @@ impl Inner {
             fs,
             ids: Mutex::default(),
             claims: Mutex::default(),
-            _lock: file,
+            _lock: held,
         };
         library.recover()?;
         Ok(library)

@@ -9,6 +9,7 @@
 //! before memory is allocated for them.
 
 mod attrs;
+pub mod bounded;
 mod codec;
 mod error;
 mod file;

@@ -1,30 +1,21 @@
 //! Reading and writing of encoded data sets.
 //!
 //! Values stay as the bytes of the source, so nothing that is kept is decoded
-//! and encoded again. Lengths are checked against the data that is there.
+//! and encoded again. [`bounded::Reader`] checks the lengths.
 
 use std::borrow::Cow;
-use std::io::{self, Write};
+use std::io::{self, Cursor, Write};
 
 use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dicom_core::{Tag, VR};
 use dicom_dictionary_std::StandardDataDictionary;
+use viewer_dicom_core::bounded::{self, ITEM, ITEM_END, SEQUENCE_END, UNDEFINED};
 
 use crate::error::{Error, Result};
 
-const MAX_DEPTH: u32 = 64;
-const UNDEFINED: u32 = u32::MAX;
-const ITEM: Tag = Tag(0xFFFE, 0xE000);
-const ITEM_END: Tag = Tag(0xFFFE, 0xE00D);
-const SEQUENCE_END: Tag = Tag(0xFFFE, 0xE0DD);
 pub(crate) const PIXEL_DATA: Tag = Tag(0x7FE0, 0x0010);
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Syntax {
-    ImplicitLe,
-    ExplicitLe,
-    ExplicitBe,
-}
+pub(crate) use bounded::Encoding as Syntax;
 
 #[derive(Clone, Debug)]
 pub(crate) enum Value<'a> {
@@ -115,69 +106,44 @@ struct Header {
 
 pub(crate) struct Reader<'a> {
     data: &'a [u8],
-    pos: usize,
+    reader: bounded::Reader<Cursor<&'a [u8]>>,
 }
 
 impl<'a> Reader<'a> {
-    pub fn new(data: &'a [u8], pos: usize) -> Self {
-        Self { data, pos }
+    pub fn new(data: &'a [u8], pos: usize) -> Result<Self> {
+        let all = pos as u64..data.len() as u64;
+        let reader = bounded::Reader::new(Cursor::new(data), all)?;
+        Ok(Self { data, reader })
+    }
+
+    fn pos(&self) -> usize {
+        self.reader.position() as usize
+    }
+
+    fn go_to(&mut self, pos: usize) -> Result<()> {
+        Ok(self.reader.go_to(pos as u64)?)
     }
 
     fn malformed<T>(&self, reason: &'static str) -> Result<T> {
         Err(Error::Malformed {
-            offset: self.pos,
+            offset: self.pos(),
             reason,
         })
     }
 
     fn take(&mut self, len: usize, limit: usize) -> Result<&'a [u8]> {
-        let end = self.pos.checked_add(len).filter(|e| *e <= limit);
-        match end.and_then(|e| self.data.get(self.pos..e)) {
-            Some(bytes) => {
-                self.pos += len;
-                Ok(bytes)
-            }
-            None => self.malformed("an element is longer than the data that holds it"),
-        }
-    }
-
-    fn array<const N: usize>(&mut self, limit: usize) -> Result<[u8; N]> {
-        let mut out = [0; N];
-        out.copy_from_slice(self.take(N, limit)?);
-        Ok(out)
-    }
-
-    fn u16(&mut self, syntax: Syntax, limit: usize) -> Result<u16> {
-        let b = self.array(limit)?;
-        Ok(match syntax {
-            Syntax::ExplicitBe => u16::from_be_bytes(b),
-            _ => u16::from_le_bytes(b),
-        })
-    }
-
-    fn u32(&mut self, syntax: Syntax, limit: usize) -> Result<u32> {
-        let b = self.array(limit)?;
-        Ok(match syntax {
-            Syntax::ExplicitBe => u32::from_be_bytes(b),
-            _ => u32::from_le_bytes(b),
-        })
+        let start = self.pos();
+        self.reader.skip(len as u64, limit as u64)?;
+        Ok(&self.data[start..self.pos()])
     }
 
     fn header(&mut self, syntax: Syntax, limit: usize) -> Result<Header> {
-        let tag = Tag(self.u16(syntax, limit)?, self.u16(syntax, limit)?);
-        if tag.0 == 0xFFFE || syntax == Syntax::ImplicitLe {
-            let len = self.u32(syntax, limit)?;
-            let vr = dictionary_vr(tag).map_or(VR::UN, VirtualVr::relaxed);
-            return Ok(Header { tag, vr, len });
-        }
-        // Unknown codes have a 32-bit length, as all VRs added later do.
-        let vr = VR::from_binary(self.array(limit)?).unwrap_or(VR::UN);
-        let len = if has_long_header(vr) {
-            self.take(2, limit)?;
-            self.u32(syntax, limit)?
-        } else {
-            u32::from(self.u16(syntax, limit)?)
+        let bounded::Header { tag, code, len } = self.reader.header(syntax, limit as u64)?;
+        let vr = match code {
+            Some(code) => VR::from_binary(code),
+            None => dictionary_vr(tag).map(VirtualVr::relaxed),
         };
+        let vr = vr.unwrap_or(VR::UN);
         Ok(Header { tag, vr, len })
     }
 
@@ -195,11 +161,11 @@ impl<'a> Reader<'a> {
             if h.vr == VR::UN && syntax != Syntax::ImplicitLe {
                 // PS3.5 6.2.2: the content is implicit VR little endian. Some
                 // writers use the syntax of the file instead.
-                let start = self.pos;
+                let start = self.pos();
                 let items = self
                     .items(limit, None, Syntax::ImplicitLe, depth + 1)
                     .or_else(|_| {
-                        self.pos = start;
+                        self.go_to(start)?;
                         self.items(limit, None, syntax, depth + 1)
                     })?;
                 // Numbers in it may have the wrong byte order for this file.
@@ -212,14 +178,14 @@ impl<'a> Reader<'a> {
             h.vr = VR::SQ;
             return self.items(limit, None, syntax, depth + 1).map(Value::Items);
         }
-        let start = self.pos;
+        let start = self.pos();
         let bytes = self.take(h.len as usize, limit)?;
         if h.tag.0 % 2 == 1 {
             return Ok(Value::Bytes(Cow::Borrowed(bytes))); // private: never kept
         }
         if h.vr == VR::SQ {
-            let end = self.pos;
-            self.pos = start;
+            let end = self.pos();
+            self.go_to(start)?;
             return self
                 .items(end, Some(end), syntax, depth + 1)
                 .map(Value::Items);
@@ -230,10 +196,10 @@ impl<'a> Reader<'a> {
             && let Some(known) = dictionary_vr(h.tag).map(VirtualVr::relaxed)
         {
             if known == VR::SQ && syntax == Syntax::ExplicitLe {
-                let end = self.pos;
-                self.pos = start;
+                let end = self.pos();
+                self.go_to(start)?;
                 let items = self.items(end, Some(end), Syntax::ImplicitLe, depth + 1);
-                self.pos = end;
+                self.go_to(end)?;
                 if let Ok(items) = items {
                     h.vr = VR::SQ;
                     return Ok(Value::Items(items));
@@ -252,12 +218,10 @@ impl<'a> Reader<'a> {
         syntax: Syntax,
         depth: u32,
     ) -> Result<Vec<Vec<Element<'a>>>> {
-        if depth > MAX_DEPTH {
-            return self.malformed("sequences are nested too deeply");
-        }
+        self.reader.check_depth(depth)?;
         let mut items = Vec::new();
         loop {
-            if end.is_some_and(|e| self.pos >= e) {
+            if end.is_some_and(|e| self.pos() >= e) {
                 return Ok(items);
             }
             let item = self.header(syntax, limit)?;
@@ -269,14 +233,14 @@ impl<'a> Reader<'a> {
             let item_end = if item.len == UNDEFINED {
                 None
             } else {
-                match self.pos.checked_add(item.len as usize) {
+                match self.pos().checked_add(item.len as usize) {
                     Some(e) if e <= limit => Some(e),
                     _ => return self.malformed("an item is longer than its sequence"),
                 }
             };
             let inner = item_end.unwrap_or(limit);
             let mut set = Vec::new();
-            while item_end.is_none_or(|e| self.pos < e) {
+            while item_end.is_none_or(|e| self.pos() < e) {
                 let mut h = self.header(syntax, inner)?;
                 if h.tag == ITEM_END {
                     break;
@@ -296,9 +260,9 @@ impl<'a> Reader<'a> {
     }
 
     fn fragments(&mut self, syntax: Syntax, limit: usize) -> Result<Value<'a>> {
-        let start = self.pos;
+        let start = self.pos();
         loop {
-            let end = self.pos;
+            let end = self.pos();
             if end == limit {
                 // Only the delimiter is missing; the writer adds it.
                 return Ok(Value::Fragments(&self.data[start..end]));
@@ -318,8 +282,8 @@ impl<'a> Reader<'a> {
         let limit = self.data.len();
         let mut set = Vec::new();
         let mut after_pixels = false;
-        while limit - self.pos >= 8 {
-            if self.data[self.pos..].starts_with(&[0; 4]) {
+        while limit - self.pos() >= 8 {
+            if self.data[self.pos()..].starts_with(&[0; 4]) {
                 break; // zero padding after the data set
             }
             let element = self.header(syntax, limit).and_then(|mut h| {
@@ -351,7 +315,7 @@ impl<'a> Reader<'a> {
     pub fn file_meta(mut self) -> Result<(Vec<Element<'a>>, usize)> {
         let limit = self.data.len();
         let mut set = Vec::new();
-        while self.data.get(self.pos..self.pos + 2) == Some(&[2, 0]) {
+        while self.data.get(self.pos()..self.pos() + 2) == Some(&[2, 0]) {
             let mut h = self.header(Syntax::ExplicitLe, limit)?;
             let value = self.value(&mut h, Syntax::ExplicitLe, limit, 0)?;
             set.push(Element {
@@ -360,7 +324,7 @@ impl<'a> Reader<'a> {
                 value,
             });
         }
-        Ok((set, self.pos))
+        Ok((set, self.pos()))
     }
 }
 
