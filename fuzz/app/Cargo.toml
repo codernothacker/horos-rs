@@ -20,6 +20,7 @@ viewer-cpr = { path = "../../crates/cpr" }
 viewer-surface = { path = "../../crates/surface" }
 viewer-roi-store = { path = "../../crates/roi-store" }
 viewer-volume-edit = { path = "../../crates/volume-edit" }
+viewer-video = { path = "../../crates/video" }
 viewer-media = { path = "../../crates/media" }
 viewer-migrate = { path = "../../crates/migrate" }
 viewer-pacs = { path = "../../crates/pacs" }

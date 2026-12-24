@@ -7,8 +7,9 @@ pub mod writer;
 use std::path::Path;
 use std::sync::OnceLock;
 
-use viewer_dicom_core::DicomFile;
+use viewer_dicom_core::{DicomFile, EncodedStream};
 use viewer_types::Pixels;
+use viewer_video::{Codec, Container, Film, FilmInfo, FilmStream, Limits};
 
 /// Panics that are known, reported, and caught by our own code: part of the
 /// file name, part of the message, and the number of the finding in README.md.
@@ -54,6 +55,16 @@ pub fn use_file(file: &DicomFile) {
     if let Ok(time) = file.acquisition_time() {
         let _ = file.suv_factor_at(time);
     }
+    if let Ok(stream) = file.encoded_stream() {
+        let mut bytes = vec![0; 70_000];
+        for at in [0, stream.len() / 2, stream.len()] {
+            if let Ok(n) = stream.read_at(at, &mut bytes) {
+                assert!(n as u64 <= stream.len() - at);
+            }
+        }
+    }
+    // Checks the header and the container. There is no decoder on Linux.
+    let _ = Film::open(file, Limits::default());
     let Ok(image) = file.image() else { return };
     let samples = image.pixels() * u64::from(image.samples_per_pixel);
     let frames = file.frame_count();
@@ -79,6 +90,51 @@ pub fn use_file(file: &DicomFile) {
             let size = overlay.width as usize * overlay.height as usize;
             assert_eq!(overlay.mask.len(), size);
         }
+    }
+}
+
+/// The way of a film up to the decoder of Windows: the pictures are found, and an MP4 file is
+/// made of them while it is read. The first byte chooses the codec.
+pub fn use_film(data: &[u8], container: Container) {
+    let Some((&choice, data)) = data.split_first() else {
+        return;
+    };
+    let info = FilmInfo {
+        codec: [Codec::H264, Codec::Hevc, Codec::Mpeg2][usize::from(choice % 3)],
+        container,
+        width: 160,
+        height: 90,
+        declared: 60,
+        cut_off: choice & 4 != 0,
+    };
+    let stream = EncodedStream::from_bytes(data.to_vec());
+    let Ok(film) = FilmStream::new(stream, &info, &|| Ok(())) else {
+        return;
+    };
+    let known = film.known().expect("only MP4 is not read");
+    assert!(known.count > 0);
+    let mut before = None;
+    for (first, last) in known.broken {
+        assert!(first <= last && last < known.count && before.is_none_or(|b| b < first));
+        before = Some(last);
+    }
+    // The tables have about 40 bytes for each picture, and none is shorter than 4.
+    let len = film.len();
+    assert!(len <= 4096 + 64 * data.len() as u64, "{len} of {}", data.len());
+    // Nothing can fail here any more, as it was all read before.
+    let mut whole = Vec::new();
+    let mut piece = [0; 5000];
+    loop {
+        match film.read_at(whole.len() as u64, &mut piece).unwrap() {
+            0 => break,
+            n => whole.extend_from_slice(&piece[..n]),
+        }
+    }
+    assert_eq!(whole.len() as u64, len);
+    for part in [2, 5, 9] {
+        let at = whole.len() / part;
+        let n = film.read_at(at as u64, &mut piece[..100]).unwrap();
+        assert_eq!(piece[..n], whole[at..(at + 100).min(whole.len())]);
     }
 }
 

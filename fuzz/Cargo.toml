@@ -19,6 +19,7 @@ viewer-net = { path = "../crates/net" }
 viewer-roi = { path = "../crates/roi" }
 viewer-roi-store = { path = "../crates/roi-store" }
 viewer-types = { path = "../crates/types" }
+viewer-video = { path = "../crates/video", features = ["fuzzing"] }
 viewer-media = { path = "../crates/media" }
 
 # To encode the seeds.
@@ -114,4 +115,19 @@ test = false
 [[bin]]
 name = "media"
 path = "targets/media.rs"
+test = false
+
+[[bin]]
+name = "video_ts"
+path = "targets/video_ts.rs"
+test = false
+
+[[bin]]
+name = "video_ps"
+path = "targets/video_ps.rs"
+test = false
+
+[[bin]]
+name = "video_bare"
+path = "targets/video_bare.rs"
 test = false
