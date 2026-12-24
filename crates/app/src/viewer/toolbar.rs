@@ -1,0 +1,445 @@
+//! The bar above the images.
+
+use super::cine::{MAX_RATE, clock};
+use super::icons::Icon;
+use super::key_images::KeyImages;
+use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest};
+use crate::theme;
+use eframe::egui::containers::menu::{MenuButton, MenuConfig};
+use eframe::egui::{
+    self, Align, DragValue, Layout, PopupCloseBehavior, Role, Sense, Ui, WidgetInfo, vec2,
+};
+use std::f64::consts::FRAC_PI_2;
+use viewer_engine::{
+    Cine, CineMode, Clut, Command, Direction, Grid, WindowChoice, Zoom, color_table,
+    color_table_names,
+};
+
+impl StudyView {
+    /// Why a tile does not follow, for when the images have no text.
+    fn refused(&self) -> Option<&str> {
+        let contents = self.tiles.iter().filter_map(Tile::content);
+        contents.filter_map(|c| c.marks.refused.as_deref()).next()
+    }
+
+    pub(super) fn tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        // The buttons at the right keep their place, and the others take a second line when the
+        // window is narrow.
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 2.0;
+            let buttons = 4.0 * 32.0;
+            let width = ui.available_width() - buttons;
+            let line = Layout::left_to_right(Align::Min).with_main_wrap(true);
+            ui.allocate_ui_with_layout(vec2(width, theme::CONTROL), line, |ui| {
+                ui.set_width(width);
+                self.left_tools(ui, cx);
+            });
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                if theme::tool(ui, theme::Close, false, "Close study").clicked() {
+                    cx.requests.push(ViewRequest::Close);
+                }
+                let (icon, hint, wish) = if cx.own_window {
+                    (Icon::Dock, "Back to the main window", ViewRequest::Dock)
+                } else {
+                    (Icon::OwnWindow, "Own window", ViewRequest::TearOff)
+                };
+                if theme::tool(ui, icon, false, hint).clicked() {
+                    cx.requests.push(wish);
+                }
+                let on = cx.full_screen;
+                if theme::tool(ui, Icon::FullScreen, on, "Full screen (F11)").clicked() {
+                    cx.requests.push(ViewRequest::FullScreen(!on));
+                }
+                if theme::tool(ui, Icon::Help, self.help, "Keys and mouse (F1)").clicked() {
+                    self.help = !self.help;
+                }
+            });
+        });
+    }
+
+    fn left_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        for (rows, columns) in LAYOUTS {
+            let on = self.grid == Grid::new(rows, columns);
+            let hint = format!("Layout {rows} x {columns}");
+            if theme::tool(ui, Icon::Grid(rows, columns), on, &hint).clicked() {
+                self.set_layout(rows, columns, cx.services);
+            }
+        }
+        if let Some(grid) = grid_menu(ui, "Layout", "Layout", self.grid) {
+            self.set_layout(grid.rows(), grid.columns(), cx.services);
+        }
+        let images = self.active().map(Content::grid);
+        ui.add_enabled_ui(images.is_some(), |ui| {
+            let grid = grid_menu(ui, "Images", "Images", images.unwrap_or_default());
+            if let Some(grid) = grid {
+                self.set_images(grid.rows(), grid.columns());
+            }
+        });
+        theme::gap(ui);
+        let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
+        ui.add_enabled_ui(self.active().is_some(), |ui| {
+            self.window_menu(ui);
+            self.window_fields(ui);
+            self.color_menu(ui);
+            for (icon, on, hint, command) in [
+                (Icon::Invert, inverted, "Invert (I)", Command::ToggleInvert),
+                (
+                    Icon::FlipHorizontal,
+                    false,
+                    "Flip left to right (H)",
+                    Command::FlipHorizontal,
+                ),
+                (
+                    Icon::FlipVertical,
+                    false,
+                    "Flip top to bottom (V)",
+                    Command::FlipVertical,
+                ),
+                (
+                    Icon::Rotate,
+                    false,
+                    "Rotate clockwise",
+                    Command::Rotate(FRAC_PI_2),
+                ),
+                (Icon::Fit, false, "Fit (F)", Command::SetZoom(Zoom::Fit)),
+                (
+                    Icon::Actual,
+                    false,
+                    "One screen pixel per image pixel",
+                    Command::SetZoom(Zoom::Scale(1.0)),
+                ),
+                (Icon::Reset, false, "Reset (R)", Command::Reset),
+            ] {
+                if theme::tool(ui, icon, on, hint).clicked() {
+                    self.apply(command);
+                }
+            }
+        });
+        theme::gap(ui);
+        let hint = "Text on images";
+        if theme::tool(ui, Icon::Text, cx.settings.annotations, hint).clicked() {
+            cx.settings.annotations = !cx.settings.annotations;
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+        let hint = "Overlays (O)";
+        if theme::tool(ui, Icon::Overlay, cx.settings.overlays, hint).clicked() {
+            cx.settings.overlays = !cx.settings.overlays;
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+        let smooth = self.active().map_or(self.smooth, Content::is_smooth);
+        if theme::tool(ui, Icon::Smooth, smooth, "Smooth pixels (S)").clicked() {
+            self.toggle_smooth(cx);
+        }
+        link_menu(ui, cx);
+        theme::gap(ui);
+        self.cine_tools(ui, cx);
+        theme::gap(ui);
+        self.key_tools(ui, cx);
+        if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
+            theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
+        }
+    }
+
+    fn color_menu(&mut self, ui: &mut Ui) {
+        let mut chosen = None;
+        ui.menu_button("Colours", |ui| {
+            let now = self.active().map(|c| &c.viewport.state().clut);
+            if ui
+                .selectable_label(now == Some(&Clut::Gray), "Grey")
+                .clicked()
+            {
+                chosen = Some(Clut::Gray);
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    for name in color_table_names() {
+                        let (rect, _) = ui.allocate_exact_size(vec2(150.0, 20.0), Sense::hover());
+                        let strip =
+                            egui::Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(48.0, 12.0));
+                        if let Some(table) = color_table(name) {
+                            color_strip(ui, strip, table);
+                        }
+                        let on = matches!(now, Some(Clut::Named(n)) if n == name);
+                        let place = rect.with_min_x(strip.right() + 6.0);
+                        if ui.put(place, egui::Button::selectable(on, name)).clicked() {
+                            chosen = Some(Clut::Named(name.into()));
+                        }
+                    }
+                });
+            if chosen.is_some() {
+                ui.close();
+            }
+        });
+        if let Some(clut) = chosen {
+            self.apply(Command::SetClut(clut));
+        }
+    }
+
+    /// Level and width as numbers, to type or to drag.
+    fn window_fields(&mut self, ui: &mut Ui) {
+        let Some(content) = self.active_mut() else {
+            return;
+        };
+        let Some(now) = content.viewport.windowing().map(|w| w.window) else {
+            return;
+        };
+        let mut window = now;
+        let speed = (now.width / 200.0).max(0.001);
+        let decimals = if now.width < 20.0 { 2 } else { 0 };
+        for name in ["Level", "Width"] {
+            let value = if name == "Level" {
+                &mut window.center
+            } else {
+                &mut window.width
+            };
+            let field = DragValue::new(value)
+                .speed(speed)
+                .max_decimals(decimals)
+                .update_while_editing(false);
+            let field = ui.add(field.prefix(format!("{} ", &name[..1])));
+            if field.drag_started() {
+                content.viewport.begin_gesture();
+            }
+            let stopped = field.drag_stopped();
+            field.on_hover_text(name);
+            if window != now {
+                content.apply(Command::SetWindowValues(window));
+            }
+            if stopped {
+                content.viewport.end_gesture();
+            }
+        }
+    }
+
+    fn window_menu(&mut self, ui: &mut Ui) {
+        let mut chosen = None;
+        ui.menu_button("Window", |ui| {
+            for (name, choice) in [
+                ("As in the file", WindowChoice::Default),
+                ("Full range of each image", WindowChoice::AutoRange),
+            ] {
+                if ui.button(name).clicked() {
+                    chosen = Some(Command::SetWindow(choice));
+                }
+            }
+            let (usual, file) = self.presets();
+            let mut number = 0;
+            for list in [usual, file] {
+                if list.is_empty() {
+                    continue;
+                }
+                ui.separator();
+                for p in list {
+                    let text = format!("{}   {} / {}", p.name, p.center, p.width);
+                    number += 1;
+                    let key = match number {
+                        1..=9 => number.to_string(),
+                        _ => String::new(),
+                    };
+                    if ui.add(egui::Button::new(text).shortcut_text(key)).clicked() {
+                        chosen = Some(Command::SetWindowValues(p.window()));
+                    }
+                }
+            }
+        });
+        if let Some(command) = chosen {
+            self.apply(command);
+            ui.close();
+        }
+    }
+}
+
+impl StudyView {
+    fn key_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        ui.add_enabled_ui(self.active().is_some(), |ui| {
+            let on = self.active().is_some_and(Content::is_key);
+            if theme::tool(ui, Icon::KeyImage, on, "Key image (K)").clicked() {
+                self.toggle_key(cx.services);
+            }
+            settings_menu(ui, "Key images", |ui| {
+                let images = self.active().map(|c| &c.key_images);
+                let any = images.is_some_and(KeyImages::any);
+                let mut only = images.is_some_and(KeyImages::only);
+                ui.add_enabled_ui(any || only, |ui| {
+                    if ui.button("Next (N)").clicked() {
+                        self.step_to_key(true);
+                    }
+                    if ui.button("Previous (P)").clicked() {
+                        self.step_to_key(false);
+                    }
+                    if ui.checkbox(&mut only, "Key images only").changed() {
+                        self.show_only_keys(only, cx.services);
+                    }
+                });
+            });
+        });
+    }
+
+    fn cine_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+        ui.add_enabled_ui(several, |ui| {
+            let on = self.active().is_some_and(Content::playing);
+            let (icon, hint) = if on {
+                (Icon::Stop, "Stop (space bar)")
+            } else {
+                (Icon::Play, "Play (space bar)")
+            };
+            if theme::tool(ui, icon, on, hint).clicked() {
+                self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
+            }
+            settings_menu(ui, "Cine", |ui| self.cine_menu(ui, cx));
+        });
+        let content = self.active().filter(|c| c.playing());
+        if let Some(player) = content.and_then(|c| c.player.as_ref())
+            && !cx.settings.annotations
+        {
+            theme::chip(ui, &player.speed(), theme::TEXT);
+        }
+    }
+
+    fn cine_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let now = clock(ui.ctx());
+        let usual = cx.settings.cine_rate;
+        let Some(content) = self.active_mut() else {
+            return;
+        };
+        let frame = content.viewport.state().frame;
+        let cine = &mut content.player(usual).cine;
+        let mut rate = cine.rate();
+        let speed = DragValue::new(&mut rate)
+            .range(Cine::MIN_RATE..=MAX_RATE)
+            .speed(0.2)
+            .max_decimals(1)
+            .update_while_editing(false)
+            .suffix(" images/s");
+        if ui.add(speed).on_hover_text("Speed (+ and -)").changed() {
+            content.set_speed(rate, now, cx);
+        }
+        let cine = &mut content.player(usual).cine;
+        ui.separator();
+        for (name, direction) in [
+            ("Forward", Direction::Forward),
+            ("Backward", Direction::Reverse),
+        ] {
+            if ui.radio(cine.direction() == direction, name).clicked() {
+                cine.set_direction(direction, now);
+            }
+        }
+        ui.separator();
+        for (name, mode) in [
+            ("Again from the start", CineMode::Loop),
+            ("Back and forth", CineMode::Bounce),
+            ("Once", CineMode::Once),
+        ] {
+            if ui.radio(cine.mode() == mode, name).clicked() {
+                cine.set_mode(mode, now);
+            }
+        }
+        ui.separator();
+        let range = cine.range();
+        let count = content.viewport.frame_count();
+        let cine = &mut content.player(usual).cine;
+        let (mut first, mut last) = (range.start() + 1, range.end() + 1);
+        ui.horizontal(|ui| {
+            fn end(v: &mut usize) -> DragValue<'_> {
+                DragValue::new(v).speed(0.1).update_while_editing(false)
+            }
+            ui.label("Images");
+            let a = ui.add(end(&mut first).range(1..=last)).changed();
+            ui.label("to");
+            let b = ui.add(end(&mut last).range(first..=count)).changed();
+            if a || b {
+                cine.set_range(first - 1..=last - 1, now);
+            }
+        });
+        for (name, range) in [
+            ("Begin with this image", frame..=(*range.end()).max(frame)),
+            ("End with this image", (*range.start()).min(frame)..=frame),
+            ("All images", 0..=count - 1),
+        ] {
+            if ui.button(name).clicked() {
+                cine.set_range(range, now);
+            }
+        }
+    }
+}
+
+/// A menu that stays open while several things are set.
+fn settings_menu(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+    let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
+    MenuButton::new(title).config(config).ui(ui, content);
+}
+
+fn color_strip(ui: &Ui, rect: egui::Rect, table: &[[u8; 4]; 256]) {
+    let mut mesh = egui::Mesh::default();
+    const PARTS: usize = 32;
+    for i in 0..PARTS {
+        let [r, g, b, _] = table[i * 255 / (PARTS - 1)];
+        let x = |i: usize| rect.left() + rect.width() * i as f32 / PARTS as f32;
+        let part = egui::Rect::from_x_y_ranges(x(i)..=x(i + 1), rect.y_range());
+        mesh.add_colored_rect(part, egui::Color32::from_rgb(r, g, b));
+    }
+    ui.painter().add(mesh);
+}
+
+/// Rows and columns are chosen by pointing at the last cell.
+fn grid_menu(ui: &mut Ui, title: &str, what: &str, now: Grid) -> Option<Grid> {
+    const MOST: u32 = 4;
+    let mut chosen = None;
+    ui.menu_button(title, |ui| {
+        let (step, size) = (26.0, vec2(24.0, 20.0));
+        let area = vec2(step * MOST as f32, 22.0 * MOST as f32);
+        let (all, _) = ui.allocate_exact_size(area, Sense::hover());
+        let at = |row: u32, column: u32| {
+            let corner = all.min + vec2(step * column as f32, 22.0 * row as f32);
+            egui::Rect::from_min_size(corner, size)
+        };
+        let cells = (0..MOST).flat_map(|r| (0..MOST).map(move |c| (r, c)));
+        let mut pointed = None;
+        for (row, column) in cells.clone() {
+            let grid = Grid::new(row + 1, column + 1);
+            let id = ui.scope_id().with(("cell", row, column));
+            let response = ui.interact(at(row, column), id, Sense::click());
+            let text = format!("{what} grid {} x {}", row + 1, column + 1);
+            response.widget_info(|| WidgetInfo::selected(Role::Button, true, grid == now, &text));
+            if response.hovered() || response.has_focus() {
+                pointed = Some(grid);
+            }
+            if response.clicked() {
+                chosen = Some(grid);
+            }
+        }
+        let shown = pointed.unwrap_or(now);
+        for (row, column) in cells {
+            let on = row < shown.rows() && column < shown.columns();
+            let fill = if on { theme::SELECTED } else { theme::RAISED };
+            ui.painter()
+                .rect_filled(at(row, column), theme::RADIUS, fill);
+        }
+        ui.label(format!("{} x {}", shown.rows(), shown.columns()));
+        if chosen.is_some() {
+            ui.close();
+        }
+    });
+    chosen
+}
+
+fn link_menu(ui: &mut Ui, cx: &mut ViewContext) {
+    let before = cx.settings.clone();
+    settings_menu(ui, "Link", |ui| {
+        let s = &mut *cx.settings;
+        ui.checkbox(&mut s.sync_position, "Position");
+        ui.checkbox(&mut s.sync_window, "Window");
+        ui.checkbox(&mut s.sync_zoom, "Zoom and pan");
+        ui.separator();
+        ui.checkbox(&mut s.reference_lines, "Reference lines");
+        ui.add_enabled_ui(s.reference_lines, |ui| {
+            ui.checkbox(&mut s.reference_ends, "First and last slice");
+        });
+    });
+    if *cx.settings != before {
+        cx.requests.push(ViewRequest::SaveSettings);
+    }
+}

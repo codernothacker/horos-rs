@@ -110,6 +110,37 @@ pub struct HangingProtocol {
 }
 
 impl HangingProtocol {
+    /// Layouts to open with unless the user has others. They leave the order of the series
+    /// alone; only a PET/CT study begins with its CT.
+    pub fn defaults() -> Vec<Self> {
+        let protocol = |name: &str, modalities: &[&str], layout: LayoutRule| Self {
+            name: name.into(),
+            modalities: modalities.iter().map(|m| (*m).to_owned()).collect(),
+            descriptions: Vec::new(),
+            layout,
+            series: Vec::new(),
+            tiling: Grid::default(),
+            keep_empty: false,
+        };
+        let of = |modality: &str| SeriesRule {
+            modality: Some(modality.into()),
+            min_frames: 2,
+            ..SeriesRule::default()
+        };
+        let all = |max| LayoutRule::AllSeries { max };
+        vec![
+            Self {
+                series: vec![of("CT"), of("PT")],
+                ..protocol("PET/CT", &["PT", "CT"], LayoutRule::Grid(Grid::new(1, 2)))
+            },
+            protocol("Mammography", &["MG"], all(4)),
+            protocol("MR", &["MR"], all(4)),
+            protocol("Radiographs", &["DX"], all(2)),
+            protocol("Radiographs", &["CR"], all(2)),
+            protocol("One series", &[], LayoutRule::Grid(Grid::default())),
+        ]
+    }
+
     /// Length of the matching description text and number of modalities, for ranking.
     fn score(&self, study: &StudySummary) -> Option<(bool, usize, usize)> {
         if !self.modalities.iter().all(|m| study.modalities.contains(m)) {

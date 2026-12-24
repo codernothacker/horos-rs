@@ -7,13 +7,11 @@
 //! it is understood: unknown fields are ignored, and missing or damaged ones are the default.
 //! Raise [`VERSION`] only when an old field gets another meaning.
 
-use super::{StudyView, Tile};
+use super::{Kept, StudyView, Tile};
 use crate::tasks::Services;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
-use viewer_engine::{
-    Command, Grid, Interpolation, ViewState, Viewport, WindowChoice, Windowing, Zoom,
-};
+use viewer_engine::{Clut, Command, Grid, Interpolation, Viewport, WindowChoice, Windowing, Zoom};
 use viewer_library::{SeriesId, StudyId};
 use viewer_types::{VoiFunction, Window};
 
@@ -33,6 +31,9 @@ pub struct SavedView {
     layout: [u32; 2],
     #[serde(deserialize_with = "lenient")]
     active: usize,
+    /// The active tile is shown alone.
+    #[serde(deserialize_with = "lenient")]
+    enlarged: bool,
     /// None for an empty one.
     #[serde(deserialize_with = "lenient")]
     tiles: Vec<Option<SavedTile>>,
@@ -61,6 +62,17 @@ struct SavedTile {
     zoom: Option<f64>,
     #[serde(deserialize_with = "lenient")]
     interpolation: Interpolation,
+    /// Image coordinate in the middle, if it was moved.
+    #[serde(deserialize_with = "lenient")]
+    center: Option<[f64; 2]>,
+    /// Rows and columns of images side by side.
+    #[serde(deserialize_with = "lenient")]
+    images: [u32; 2],
+    #[serde(deserialize_with = "lenient")]
+    only_key_images: bool,
+    /// Name of the colour table.
+    #[serde(deserialize_with = "lenient")]
+    colors: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -98,7 +110,8 @@ impl SavedView {
 }
 
 impl SavedTile {
-    fn new(series: SeriesId, state: &ViewState) -> Self {
+    fn new(series: SeriesId, kept: &Kept) -> Self {
+        let state = kept.viewport.state();
         Self {
             series: series.0,
             image: state.frame,
@@ -126,6 +139,13 @@ impl SavedTile {
                 Zoom::Scale(scale) => Some(scale),
             },
             interpolation: state.interpolation,
+            center: state.center,
+            images: [kept.grid.rows(), kept.grid.columns()],
+            only_key_images: kept.only_keys,
+            colors: match &state.clut {
+                Clut::Gray => None,
+                Clut::Named(name) => Some(name.clone()),
+            },
         }
     }
 
@@ -163,6 +183,8 @@ impl SavedTile {
             Command::SetRotation(self.rotation),
             Command::SetInterpolation(self.interpolation),
             Command::SetZoom(self.zoom.map_or(Zoom::Fit, Zoom::Scale)),
+            Command::SetCenter(self.center),
+            Command::SetClut(self.colors.clone().map_or(Clut::Gray, Clut::Named)),
         ] {
             viewport.apply(command);
         }
@@ -176,21 +198,22 @@ impl StudyView {
             return saved.clone();
         }
         let tile = |tile: &Tile| {
-            let state = match tile {
-                Tile::Open(content) => content.viewport.state().clone(),
+            let kept = match tile {
+                Tile::Open(content) => content.keep(),
                 Tile::Waiting(request, _) => {
                     let before = self.before.iter().find(|b| b.0 == *request);
-                    before.map(|b| b.1.state().clone()).unwrap_or_default()
+                    before.map(|b| b.1.clone()).unwrap_or_default()
                 }
-                Tile::Empty | Tile::Failed(..) => ViewState::default(),
+                Tile::Empty | Tile::Failed(..) => Kept::default(),
             };
-            Some(SavedTile::new(tile.series()?, &state))
+            Some(SavedTile::new(tile.series()?, &kept))
         };
         SavedView {
             version: VERSION,
             study: self.study.0,
             layout: [self.grid.rows(), self.grid.columns()],
             active: self.active,
+            enlarged: self.enlarged.is_some(),
             tiles: self.tiles.iter().map(tile).collect(),
         }
     }
@@ -210,16 +233,26 @@ impl StudyView {
         };
         let [rows, columns] = saved.layout.map(|n| n.clamp(1, MOST));
         self.grid = Grid::new(rows, columns);
+        self.laid_out = true;
         self.tiles.clear();
         self.tiles.resize_with(self.grid.cells(), Tile::default);
         self.active = saved.active.min(self.tiles.len() - 1);
+        let alone = saved.enlarged && self.tiles.len() > 1;
+        self.enlarged = alone.then_some(self.active);
         for (i, tile) in saved.tiles.iter().enumerate().take(self.tiles.len()) {
             let Some(tile) = tile else {
                 continue;
             };
             self.show_series(i, SeriesId(tile.series), services);
             if let Tile::Waiting(request, _) = self.tiles[i] {
-                self.before.push((request, tile.viewport(), None));
+                let [rows, columns] = tile.images.map(|n| n.clamp(1, MOST));
+                let kept = Kept {
+                    viewport: tile.viewport(),
+                    source: None,
+                    grid: Grid::new(rows, columns),
+                    only_keys: tile.only_key_images,
+                };
+                self.before.push((request, kept));
             }
         }
         self.tiles.iter().any(|t| t.series().is_some())
@@ -235,7 +268,7 @@ mod tests {
     #[test]
     fn a_view_comes_back_as_it_was() {
         let folder = tempfile::tempdir().unwrap();
-        let mut p = with_data(folder.path(), 1, make_test_data::viewer::make);
+        let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
         app(&mut p).report = None;
         open(&mut p, "EX-0100");
         let id = view(app(&mut p)).unwrap().id;
@@ -250,9 +283,13 @@ mod tests {
             Command::Rotate(1.0),
             Command::ToggleInvert,
             Command::SetZoom(Zoom::Scale(2.5)),
+            Command::Pan { dx: 30.0, dy: -7.0 },
+            Command::SetClut(Clut::Named("Viridis".into())),
         ] {
             v.apply(command);
         }
+        v.set_images(1, 2);
+        v.toggle_enlarged();
         until(&mut p, "image", |a| view(a).unwrap().settled());
         let saved = view(app(&mut p)).unwrap().save();
         let study = saved.study().unwrap();

@@ -70,6 +70,33 @@ fn allowed_nesting() {
 
 #[test]
 fn deflated_data_has_a_limit() {
+    in_child("deflated_data_child");
+}
+
+#[test]
+#[ignore = "started by deflated_data_has_a_limit"]
+fn deflated_data_child() {
+    // A large element behind what the parser reads: 200 MiB from 200 KB.
+    let mut packed = flate2::write::DeflateEncoder::new(Vec::new(), Default::default());
+    let mut write = |b: &[u8]| std::io::Write::write_all(&mut packed, b).unwrap();
+    let set = gray16(1024, 1024, 16, false).text(0x0028_0008, "IS", "100");
+    let head = set.clone().file(EXPLICIT);
+    let meta = DataSet::default().file(EXPLICIT).len();
+    write(&head[meta..]);
+    write(&hostile::long(0x7FE0_0010, b"OW", 200 << 20));
+    for _ in 0..200 {
+        write(&[7; 1 << 20]);
+    }
+    let file = hostile::file(DEFLATED, &packed.finish().unwrap());
+    assert!(file.len() < 1 << 20);
+    // One allocation of the exact size, and no copy of it at any time.
+    let opened = limited("200 MiB", (200 << 20) + 4096, || {
+        DicomFile::from_bytes(file).unwrap()
+    });
+    let frame = opened.decode_stored(99).unwrap();
+    assert!(frame.data.iter().all(|b| *b == 7));
+
+    // 1 GiB and more.
     let bomb = {
         let mut out =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
@@ -79,11 +106,65 @@ fn deflated_data_has_a_limit() {
         }
         out.finish().unwrap()
     };
-    let file = hostile::file("1.2.840.10008.1.2.1.99", &bomb);
-    assert!(matches!(
-        DicomFile::from_bytes(file),
-        Err(DicomError::TooLarge { .. })
-    ));
+    let file = hostile::file(DEFLATED, &bomb);
+    let compressed = bomb.len() as u64;
+    let error = limited("bomb", 4 << 20, || DicomFile::from_bytes(file).err());
+    let limit = viewer_dicom_core::bounded::inflated_limit(compressed);
+    assert_eq!(limit, 1 << 28);
+    let is_limit = matches!(error, Some(DicomError::TooLarge { limit: l, .. }) if l == limit);
+    assert!(is_limit, "{error:?}");
+    let same = limited("bomb in memory", 4 << 20, || {
+        viewer_dicom_core::bounded::inflate(&bomb[..]).is_err()
+    });
+    assert!(same);
+}
+
+/// CharLS read on without end behind such data, 9 s for each frame.
+#[test]
+fn jpeg_ls_without_an_end() {
+    let start = std::time::Instant::now();
+    // Found by fuzzing: 16 x 16 RGB, 16 bits. The first five bytes describe the
+    // header for the fuzzer.
+    let found = &include_bytes!("charls-endless.bin")[5..];
+    let set = color8(16, 16, "RGB", 0).fragments(vec![], vec![found.to_vec()]);
+    let set = set
+        .us(0x0028_0100, 16)
+        .us(0x0028_0101, 16)
+        .us(0x0028_0102, 15);
+    let e = DicomFile::from_bytes(set.file(JPEG_LS)).unwrap();
+    let e = e.decode_frame(0).map(|_| ()).unwrap_err();
+    assert!(matches!(e, DicomError::Codec { .. }), "{e}");
+
+    let values = ramp(64, 64, 4095);
+    let info = charls::FrameInfo {
+        width: 64,
+        height: 64,
+        bits_per_sample: 12,
+        component_count: 1,
+    };
+    let good = charls::CharLS::default()
+        .encode(info, 0, &le_bytes(&values))
+        .unwrap();
+    let decode = |stream: &[u8]| {
+        let set = gray16(64, 64, 12, false).fragments(vec![], vec![stream.to_vec()]);
+        DicomFile::from_bytes(set.file(JPEG_LS))
+            .unwrap()
+            .decode_stored(0)
+    };
+    assert_eq!(decode(&good).unwrap().data, le_bytes(&values));
+    for n in 0..good.len() {
+        // Right to the last value, or refused. The last bytes are the end
+        // marker and bits that only fill up.
+        match decode(&good[..n]) {
+            Ok(frame) => {
+                assert!(n + 4 > good.len(), "{n}");
+                assert_eq!(frame.data, le_bytes(&values), "{n}");
+            }
+            Err(e) => assert!(matches!(e, DicomError::Codec { .. }), "{n} {e}"),
+        }
+    }
+    let took = start.elapsed();
+    assert!(took < std::time::Duration::from_secs(60), "{took:?}");
 }
 
 #[test]

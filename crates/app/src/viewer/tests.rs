@@ -3,7 +3,7 @@
 use super::{State, Tile};
 use crate::app::App;
 use crate::testing::*;
-use eframe::egui::{Key, Modifiers, PointerButton, vec2};
+use eframe::egui::{self, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::kittest::Queryable;
 
 #[test]
@@ -147,17 +147,647 @@ fn layouts_windows_and_a_broken_image() {
 }
 
 #[test]
-fn scrolling_moves_the_active_tile_only() {
+fn tiles_follow_each_other_when_linked() {
     let folder = tempfile::tempdir().unwrap();
-    let mut p = with_data(folder.path(), 1, make_test_data::viewer::make);
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
     app(&mut p).report = None;
     open(&mut p, "EX-0100");
     let id = view(app(&mut p)).unwrap().id;
     app(&mut p).set_layout(id, 1, 2);
     until(&mut p, "two series", |a| view(a).unwrap().settled());
+    assert_eq!(images(&mut p), [1, 1]);
     p.key_press(Key::ArrowDown);
-    until(&mut p, "image", |a| view(a).unwrap().settled());
-    let tiles = view(app(&mut p)).unwrap().record();
-    let shown: Vec<_> = tiles.iter().map(|t| t.shown).collect();
-    assert_eq!(shown, [Some(2), Some(1)]);
+    assert_eq!(images(&mut p), [2, 2]);
+    // The follower has not changed by itself, so it does not pull the first one along.
+    app(&mut p).settings_mut().viewer.sync_position = false;
+    p.key_press(Key::ArrowDown);
+    assert_eq!(images(&mut p), [3, 2]);
+    app(&mut p).settings_mut().viewer.sync_position = true;
+    p.step();
+    assert_eq!(images(&mut p), [3, 2]);
+
+    let state = |p: &mut Program, tile: usize| {
+        let v = view(app(p)).unwrap();
+        v.tiles()[tile].content().unwrap().viewport.clone()
+    };
+    let first = p.get_all_by_label("Image 3 of 12").next().unwrap().rect();
+    for linked in [false, true] {
+        let settings = &mut app(&mut p).settings_mut().viewer;
+        (settings.sync_window, settings.sync_zoom) = (linked, linked);
+        let before = state(&mut p, 1);
+        drag(
+            &mut p,
+            PointerButton::Primary,
+            first.center(),
+            vec2(40.0, 0.0),
+        );
+        drag(
+            &mut p,
+            PointerButton::Secondary,
+            first.center(),
+            vec2(30.0, 9.0),
+        );
+        let (a, b) = (state(&mut p, 0), state(&mut p, 1));
+        assert_eq!(b.windowing() != before.windowing(), linked);
+        assert_eq!(b.view() != before.view(), linked);
+        if linked {
+            assert_eq!(a.windowing(), b.windowing());
+            let (a, b) = (a.view().unwrap(), b.view().unwrap());
+            assert!((a.center[0] - b.center[0]).abs() < 1e-9 && (a.zoom - b.zoom).abs() < 1e-9);
+        }
+        // Following is not something to undo there.
+        assert!(!b.can_undo());
+    }
+}
+
+/// The number of the image that each tile really shows.
+fn images(p: &mut Program) -> Vec<usize> {
+    until(p, "images", |a| view(a).unwrap().settled());
+    let tiles = view(app(p)).unwrap().record();
+    tiles.iter().map(|t| t.shown.unwrap()).collect()
+}
+
+/// A study with an axial, a sagittal, and a coronal series, and one that was moved.
+fn planes(folder: &std::path::Path) -> Program {
+    let mut p = with_data(folder, 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 2, 2);
+    until(&mut p, "four series", |a| {
+        let v = view(a).unwrap();
+        let placed = |t: &Tile| t.content().is_some_and(super::Content::is_placed);
+        v.settled() && v.tiles().iter().all(placed)
+    });
+    p.step();
+    p
+}
+
+#[test]
+fn reference_lines_and_refusals() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = planes(folder.path());
+    p.key_press(Key::PageDown);
+    assert_eq!(images(&mut p), [11, 1, 1, 1]);
+    let lines = |p: &mut Program| -> Vec<Vec<[[f64; 2]; 2]>> {
+        let v = view(app(p)).unwrap();
+        let marks = v.tiles().iter().map(|t| &t.content().unwrap().marks);
+        let ends = |m: &super::link::Marks| m.lines.iter().map(|l| [l.1.from, l.1.to]).collect();
+        marks.map(ends).collect()
+    };
+    // Slice 11 is at z = 45, and row r of the others is at z = 127 - 2 r.
+    let all = lines(&mut p);
+    assert!(all[0].is_empty() && all[3].is_empty());
+    for line in [&all[1], &all[2]] {
+        let [[a, b]] = line[..] else {
+            panic!("{line:?}")
+        };
+        assert!((a[1] - 41.0).abs() < 1e-6 && (b[1] - 41.0).abs() < 1e-6);
+        assert!((a[0] - b[0]).abs() > 127.9);
+    }
+    p.get_by_label_contains("Not linked: the series have different or unknown frames");
+    assert_eq!(
+        p.query_all_by_label("Not linked: the planes are not parallel")
+            .count(),
+        2
+    );
+    let settings = &mut app(&mut p).settings_mut().viewer;
+    (settings.sync_position, settings.reference_ends) = (false, true);
+    p.step();
+    // The planes of the first and the last slice too; no reason to say anything there.
+    assert_eq!(
+        lines(&mut p).iter().map(Vec::len).collect::<Vec<_>>(),
+        [0, 3, 3, 0]
+    );
+    assert!(p.query_by_label_contains("not parallel").is_none());
+    app(&mut p).settings_mut().viewer.reference_lines = false;
+    p.step();
+    assert!(lines(&mut p).iter().all(Vec::is_empty));
+    assert!(p.query_by_label_contains("Not linked").is_none());
+}
+
+#[test]
+fn the_same_point_in_all_tiles() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = planes(folder.path());
+    let axial = p.get_all_by_label("Image 1 of 12").next().unwrap().rect();
+    // Where x = 1, y = 1 is: beside the middle of the image, by half a pixel each.
+    p.hover_at(axial.center());
+    p.step();
+    assert_eq!(images(&mut p), [1, 1, 1, 1]);
+    let content = |p: &mut Program, i: usize| {
+        let v = view(app(p)).unwrap();
+        let c = v.tiles()[i].content().unwrap();
+        let hit = c.marks.point.map(|h| (h.index + 1, h.pixel));
+        (hit, c.marks.refused.clone())
+    };
+    p.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    p.step();
+    // x = 0 is between the slices at -5 and 5, both of which are there (6 is missing, at -5).
+    let shown = images(&mut p);
+    let (hit, _) = content(&mut p, 0);
+    let (_, at) = hit.expect("a point on the image itself");
+    assert!((at[0] - 63.5).abs() < 0.6 && (at[1] - 63.5).abs() < 0.6);
+    let (sagittal, _) = content(&mut p, 1);
+    let (number, pixel) = sagittal.unwrap();
+    // Eleven images from x = 55 down: 1 to 6 to 5, and the rest from -15.
+    assert_eq!((number, shown[1]), (6, 6));
+    assert!((pixel[0] - at[1]).abs() < 1e-3, "{pixel:?}");
+    // The axial slice is at z = -55, row (127 + 55) / 2.
+    assert!((pixel[1] - 91.0).abs() < 1e-6);
+    let (coronal, _) = content(&mut p, 2);
+    let (number, pixel) = coronal.unwrap();
+    assert!((number == 6 || number == 7) && shown[2] == number);
+    assert!((pixel[0] - at[0]).abs() < 1e-3);
+    let (moved, reason) = content(&mut p, 3);
+    assert!(moved.is_none() && shown[3] == 1);
+    assert!(
+        reason
+            .unwrap()
+            .starts_with("Point not shown: the series have different")
+    );
+    p.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    p.step();
+    assert!(content(&mut p, 0).0.is_none());
+    assert_eq!(images(&mut p), shown);
+}
+
+/// Corner text with names longer than the tile, in the font of the program.
+#[test]
+fn corner_text_never_meets() {
+    use super::Settings;
+    use super::text::ImageText;
+    use eframe::egui::{Rect, pos2};
+    use std::sync::Arc;
+    use viewer_engine::{FileHeader, FrameHeader, ImageInfo, LoadedFrame, Viewport};
+    use viewer_types::{Frame, Pixels, PlaneGeometry, VoiFunction};
+
+    let name = "Example-Wolfeschlegelstein^Maximiliane Alexandra Theodora";
+    let text = |t: &str| Some(t.to_owned());
+    let file = FileHeader {
+        patient_name: text(name),
+        patient_id: text("EXAMPLE-WITH-A-VERY-LONG-NUMBER-0123456"),
+        patient_birth_date: text("19700101"),
+        patient_sex: text("O"),
+        accession_number: text("ACC-2026-0001234"),
+        study_date: text("20260401"),
+        study_time: text("101500"),
+        study_description: text("Chest and abdomen with contrast, three phases"),
+        series_description: text("Arterial phase, thin slices, soft tissue kernel"),
+        modality: text("CT"),
+        series_number: Some(1203),
+        ..FileHeader::default()
+    };
+    let frame = Frame {
+        width: 8,
+        height: 8,
+        pixels: Pixels::Gray((0..64).map(|v| v as f32 * 60.0).collect()),
+        inverted: false,
+        geometry: None,
+        pixel_spacing: Some([40.0; 2]),
+        default_window: None,
+        voi_function: VoiFunction::Linear,
+        voi_lut: None,
+    };
+    let (sin, cos) = 0.6_f64.sin_cos();
+    let header = Arc::new(FrameHeader {
+        file: Arc::new(file),
+        width: 8,
+        height: 8,
+        pixel_spacing: frame.pixel_spacing,
+        slice_thickness: Some(0.625),
+        geometry: Some(PlaneGeometry {
+            origin: [0.0, 0.0, -1234.5],
+            row_dir: [cos, sin, 0.0],
+            col_dir: [-sin * 0.8, cos * 0.8, 0.6],
+            col_spacing: 40.0,
+            row_spacing: 40.0,
+        }),
+        ..FrameHeader::default()
+    });
+    let loaded = LoadedFrame::new(frame, Arc::clone(&header));
+    for hide_identity in [false, true] {
+        for side in [150.0, 250.0, 400.0] {
+            let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(side, side));
+            let mut viewport = Viewport::new(2048, [f64::from(side); 2]);
+            viewport.set_image(ImageInfo::of(&loaded));
+            let header = Arc::clone(&header);
+            let mut p = egui_kittest::Harness::new_ui_state(
+                move |ui, written: &mut Vec<(String, Rect)>| {
+                    crate::theme::apply(ui.ctx());
+                    let text = ImageText {
+                        header: &header,
+                        viewport: &viewport,
+                        settings: &Settings {
+                            hide_identity,
+                            ..Settings::default()
+                        },
+                        repeated: false,
+                        probe: Some("(3, 4)  1234.5 HU".into()),
+                        more: Vec::new(),
+                        taken: Vec::new(),
+                        right: 0.0,
+                        scale: 1.0,
+                    };
+                    *written = text.draw(ui.painter(), area);
+                },
+                Vec::new(),
+            );
+            p.run();
+            let written = p.state();
+            for (i, (text, a)) in written.iter().enumerate() {
+                assert!(area.contains_rect(*a), "{side}: {text}");
+                for (other, b) in &written[i + 1..] {
+                    let both = a.intersect(*b);
+                    let apart = both.width() < 0.01 || both.height() < 0.01;
+                    assert!(apart, "{side}: {text} and {other}");
+                }
+            }
+            let has = |start: &str| written.iter().any(|w| w.0.starts_with(start));
+            assert!(has("Im: 1/2048") && has("WL: "), "{side}: {written:?}");
+            assert_eq!(has("Example-Wolfes"), !hide_identity, "{side}: {written:?}");
+            // Four letters and the lines above are never left out.
+            assert!(written.len() >= 6, "{side}: {written:?}");
+        }
+    }
+}
+
+#[test]
+fn a_loop_follows_the_clock_and_rests_when_stopped() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    // How long until the main window is drawn again.
+    let rest = |p: &Program| p.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let state = |p: &mut Program| {
+        let time = super::cine::clock(&p.ctx).as_secs_f64();
+        let content = view(app(p)).unwrap().active().unwrap();
+        (time, content.viewport.state().frame, content.playing())
+    };
+    p.key_press(Key::ArrowDown);
+    p.step();
+    p.key_press(Key::Space);
+    p.step();
+    let (start, first, playing) = state(&mut p);
+    assert!(playing);
+    p.get_by_label("Stop (space bar)");
+    // The files ask for 20 images per second, and a step here takes 0.25 s or so: images are
+    // left out, and the loop keeps its speed.
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        p.step();
+        let (time, frame, _) = state(&mut p);
+        assert_eq!(
+            frame,
+            (first + ((time - start) * 20.0 + 1e-3) as usize) % 12
+        );
+        assert!(rest(&p).as_secs_f64() <= 0.05, "{:?}", rest(&p));
+        seen.insert(frame);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(seen.len() >= 4, "{seen:?}");
+
+    p.key_press(Key::Space);
+    p.step();
+    let (_, stopped, playing) = state(&mut p);
+    assert!(!playing);
+    assert!(shown(&mut p).2);
+    // Tooltips and hover effects end first.
+    p.run_steps(10);
+    for _ in 0..5 {
+        p.step();
+        assert!(rest(&p).as_secs() > 3600, "{:?}", rest(&p));
+        assert_eq!(state(&mut p).1, stopped);
+    }
+
+    // Behind another tab nothing plays.
+    p.key_press(Key::Space);
+    p.step();
+    assert!(state(&mut p).2);
+    app(&mut p).show_studies();
+    p.run_steps(3);
+    assert!(!state(&mut p).2);
+    // Going to an image by hand stops the loop too.
+    let id = view(app(&mut p)).unwrap().id;
+    let ctx = p.ctx.clone();
+    let view = app(&mut p).view_mut(id).unwrap();
+    view.toggle_cine(&ctx, 5.0);
+    assert!(view.active().unwrap().playing());
+    view.apply(viewer_engine::Command::Scroll(1));
+    assert!(!view.active().unwrap().playing());
+}
+
+#[test]
+fn layouts_images_side_by_side_and_one_tile_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = planes(folder.path());
+    // The chooser goes up to 4 x 4.
+    p.get_by_label("Layout").click();
+    p.run_steps(2);
+    p.get_by_label("Layout grid 4 x 4");
+    p.get_by_label("Layout grid 1 x 3").click();
+    p.run_steps(3);
+    assert_eq!(images(&mut p), [1, 1, 1]);
+    assert!(p.query_by_label("Layout grid 4 x 4").is_none());
+
+    // Two rows of three images in the active tile. The wheel moves by a row.
+    p.get_by_label("Images").click();
+    p.run_steps(2);
+    p.get_by_label("Images grid 2 x 3").click();
+    p.run_steps(3);
+    images(&mut p);
+    let cells = |p: &mut Program| {
+        let content = view(app(p)).unwrap().tiles()[0].content().unwrap();
+        let shown: Vec<_> = content.frames_on_screen().map(|(_, i)| i + 1).collect();
+        (content.viewport.state().frame + 1, shown)
+    };
+    assert_eq!(cells(&mut p), (1, vec![1, 2, 3, 4, 5, 6]));
+    let tile = p.get_all_by_label("Image 1 of 12").next().unwrap().rect();
+    p.hover_at(tile.center());
+    p.step();
+    wheel(&mut p, -1.0, Modifiers::NONE);
+    images(&mut p);
+    assert_eq!(cells(&mut p), (4, vec![4, 5, 6, 7, 8, 9]));
+    // A click makes the image under the pointer the current one, here the last.
+    let last = tile.right_bottom() - vec2(tile.width() / 6.0, tile.height() / 4.0);
+    p.drag_at(last);
+    p.drop_at(last);
+    p.run_steps(2);
+    assert_eq!(cells(&mut p), (9, vec![4, 5, 6, 7, 8, 9]));
+    p.run_steps(4);
+
+    // A double-click shows one tile alone, and gives the images of the others back.
+    let second = p.get_all_by_label("Image 1 of 11").next().unwrap().rect();
+    let double = |p: &mut Program, at| {
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                // In one frame, because the time between frames here is too long.
+                p.input_mut().events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        }
+        p.run_steps(3);
+    };
+    p.hover_at(second.center());
+    p.step();
+    double(&mut p, second.center());
+    until(&mut p, "one tile", |a| view(a).unwrap().settled());
+    let large = p.get_by_label("Image 1 of 11").rect();
+    assert!(large.width() > 2.9 * second.width());
+    assert!(p.query_by_label_contains("of 12").is_none());
+    let on_screen = |p: &mut Program| -> Vec<bool> {
+        let v = view(app(p)).unwrap();
+        let tiles = v.tiles().iter().filter_map(Tile::content);
+        tiles.map(|c| c.frames_on_screen().count() > 0).collect()
+    };
+    assert_eq!(on_screen(&mut p), [false, true, false]);
+    p.key_press(Key::Escape);
+    p.run_steps(2);
+    until(&mut p, "all tiles", |a| view(a).unwrap().settled());
+    assert_eq!(p.get_by_label("Image 1 of 11").rect(), second);
+    assert_eq!(on_screen(&mut p), [true; 3]);
+
+    // Full screen, and back with Escape.
+    p.key_press(Key::F11);
+    p.run_steps(2);
+    let id = view(app(&mut p)).unwrap().id;
+    assert!(app(&mut p).covers_screen(id));
+    assert!(p.query_by_label("Studies").is_none());
+    p.key_press(Key::Escape);
+    p.run_steps(2);
+    assert!(!app(&mut p).covers_screen(id));
+}
+
+#[test]
+fn a_study_opens_as_its_kind_needs() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    for (name, tiles) in [("EX-0001", 1), ("EX-0002", 1), ("EX-0003", 2)] {
+        open(&mut p, name);
+        let v = view(app(&mut p)).unwrap();
+        let shown = v.tiles().iter().filter(|t| t.series().is_some()).count();
+        assert_eq!((v.tiles().len(), shown), (tiles, tiles), "{name}");
+        let id = v.id;
+        app(&mut p).close_view(id);
+        p.run_steps(2);
+    }
+}
+
+#[test]
+fn key_images_are_marked_found_and_shown_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let series = view(app(&mut p)).unwrap().active().unwrap().row.id;
+    let in_library = |p: &mut Program| -> Vec<usize> {
+        let entries = app(p).library().unwrap().frame_entries(series).unwrap();
+        let keys = entries.iter().enumerate().filter(|(_, e)| e.key_image);
+        keys.map(|(i, _)| i + 1).collect()
+    };
+    let key = |a: &App| view(a).unwrap().active().unwrap().is_key();
+    p.key_press(Key::ArrowDown);
+    p.step();
+    p.key_press(Key::K);
+    p.step();
+    // At once, before it is written.
+    assert!(key(app(&mut p)));
+    p.key_press(Key::End);
+    p.step();
+    p.get_by_label("Key image (K)").click();
+    p.step();
+    let started = std::time::Instant::now();
+    while in_library(&mut p) != [2, 12] {
+        assert!(started.elapsed().as_secs() < 20);
+        p.step();
+    }
+    p.key_press(Key::P);
+    p.step();
+    assert_eq!(shown(&mut p).0, 2);
+    p.key_press(Key::P);
+    p.step();
+    assert_eq!(shown(&mut p).0, 2);
+    p.key_press(Key::N);
+    p.step();
+    assert_eq!(shown(&mut p).0, 12);
+
+    // Only these two, still at the same image, and all again.
+    p.get_by_label("Key images").click();
+    p.run_steps(2);
+    p.get_by_label("Key images only").click();
+    p.run_steps(2);
+    assert_eq!(shown(&mut p), (2, 400.0, true));
+    p.get_by_label("Image 2 of 2");
+    // They come back after a new start, too.
+    let saved = view(app(&mut p)).unwrap().save();
+    let id = view(app(&mut p)).unwrap().id;
+    let study = view(app(&mut p)).unwrap().study;
+    app(&mut p).close_view(id);
+    let id = app(&mut p).open(study, None).unwrap();
+    app(&mut p).view_mut(id).unwrap().restore(saved);
+    until(&mut p, "restored", |a| view(a).unwrap().settled());
+    p.get_by_label("Image 2 of 2");
+    p.get_by_label("Key images").click();
+    p.run_steps(2);
+    p.get_by_label("Key images only").click();
+    p.run_steps(2);
+    assert_eq!(shown(&mut p).0, 12);
+    p.key_press(Key::Escape);
+    p.run_steps(2);
+
+    // The mark goes back when it cannot be written, and the reason is shown.
+    let library = app(&mut p).library().unwrap().clone();
+    library.delete_series(&[series]).unwrap();
+    assert!(key(app(&mut p)));
+    HOLD.set(true);
+    p.key_press(Key::K);
+    p.step();
+    assert!(!key(app(&mut p)));
+    HOLD.set(false);
+    until(&mut p, "failure", key);
+    p.get_by_label_contains("The key image was not saved");
+    p.get_by_label("Close message").click();
+    p.run_steps(2);
+    assert!(p.query_by_label_contains("was not saved").is_none());
+}
+
+#[test]
+fn keys_presets_and_typed_windows() {
+    use egui::accesskit::Role;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let state = |p: &mut Program| {
+        let viewport = &view(app(p)).unwrap().active().unwrap().viewport;
+        let window = viewport.windowing().unwrap().window;
+        (viewport.state().clone(), [window.center, window.width])
+    };
+    p.key_press(Key::Num1);
+    p.step();
+    assert_eq!(state(&mut p).1, [40.0, 350.0]);
+    p.key_press(Key::Num4);
+    p.step();
+    assert_eq!(state(&mut p).1, [-500.0, 1400.0]);
+    p.key_press(Key::Num0);
+    p.step();
+    assert_eq!(state(&mut p).1, [40.0, 400.0]);
+
+    // Typed. While the field has the focus, keys belong to it.
+    let fields: Vec<_> = p.get_all_by_role(Role::SpinButton).collect();
+    assert_eq!(fields.len(), 2);
+    fields[1].click();
+    drop(fields);
+    p.run_steps(3);
+    p.key_press(Key::I);
+    p.key_press(Key::Home);
+    p.run_steps(2);
+    assert!(!state(&mut p).0.invert);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    p.event(egui::Event::Text("80".into()));
+    p.step();
+    // Not before it is finished.
+    assert_eq!(state(&mut p).1, [40.0, 400.0]);
+    p.key_press(Key::Enter);
+    p.run_steps(3);
+    assert_eq!(state(&mut p).1, [40.0, 80.0]);
+    p.key_press(Key::I);
+    p.step();
+    assert!(state(&mut p).0.invert);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.step();
+    assert_eq!(state(&mut p).1, [40.0, 400.0]);
+
+    p.key_press(Key::S);
+    p.key_press(Key::O);
+    p.step();
+    let interpolation = state(&mut p).0.interpolation;
+    assert_eq!(interpolation, viewer_engine::Interpolation::Nearest);
+    let settings = &app(&mut p).settings_mut().viewer;
+    assert!(!settings.smooth && !settings.overlays);
+
+    p.key_press(Key::F1);
+    p.run_steps(3);
+    p.get_by_label("Keys and mouse");
+    p.get_by_label("Mark as key image, or not");
+    p.get_by_label("4   Lung");
+    p.key_press(Key::I);
+    p.step();
+    assert!(!state(&mut p).0.invert);
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    assert!(p.query_by_label("Keys and mouse").is_none());
+
+    // The colours of the menu.
+    p.get_by_label("Colours").click();
+    p.run_steps(2);
+    p.get_by_label("GEcolor").click();
+    p.run_steps(3);
+    let clut = state(&mut p).0.clut;
+    assert_eq!(clut, viewer_engine::Clut::Named("GEcolor".into()));
+}
+
+#[test]
+fn every_button_can_be_reached_in_a_narrow_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = planes(folder.path());
+    p.set_size(vec2(420.0, 700.0));
+    p.run_steps(4);
+    let labels = [
+        "Layout",
+        "Images",
+        "Window",
+        "Colours",
+        "Link",
+        "Cine",
+        "Key images",
+        "Keys and mouse (F1)",
+        "Full screen (F11)",
+    ];
+    let places: Vec<_> = labels
+        .iter()
+        .map(|l| (l, p.get_by_label(l).rect()))
+        .collect();
+    let tiles = p
+        .get_all_by_label_contains("Image 1 of")
+        .next()
+        .unwrap()
+        .rect();
+    for (i, (label, place)) in places.iter().enumerate() {
+        assert!(
+            place.left() >= 0.0 && place.right() <= 420.0,
+            "{label} {place:?}"
+        );
+        assert!(
+            place.bottom() <= tiles.top() + 1.0,
+            "{label} {place:?} {tiles:?}"
+        );
+        for (other, at) in &places[i + 1..] {
+            let both = place.shrink(1.0).intersect(at.shrink(1.0));
+            assert!(!both.is_positive(), "{label} covers {other}");
+        }
+    }
+}
+
+#[test]
+fn an_import_report_covers_none_of_several_tiles() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    open(&mut p, "EX-0003");
+    p.run_steps(3);
+    p.get_by_label("Import finished with problems").click();
+    p.run_steps(5);
+    let report = crate::app::report_rect(&p.ctx).unwrap();
+    let tiles: Vec<_> = p.get_all_by_label_contains("Image 1 of").collect();
+    assert_eq!(tiles.len(), 2);
+    for tile in tiles {
+        assert!(!tile.rect().intersects(report), "{} {report}", tile.rect());
+    }
 }
