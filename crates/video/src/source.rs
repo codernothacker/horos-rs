@@ -9,6 +9,8 @@ use viewer_types::{Frame, FrameRef, Pixels, VoiFunction};
 
 use crate::film::{Film, FilmInfo, Limits};
 use crate::probe::{Codec, Container};
+#[cfg(windows)]
+use crate::stream::FilmStream;
 use crate::{Result, VideoError};
 
 /// Films that stay open. Each has a thread and some decoded pictures.
@@ -117,7 +119,10 @@ impl Film {
         #[cfg(windows)]
         {
             let expected = info.clone();
-            let open = move || crate::mf::Reader::open(stream, &expected);
+            let open = move || {
+                let stream = FilmStream::new(stream, expected.codec, expected.container)?;
+                crate::mf::Reader::open(stream, &expected)
+            };
             Ok(Self::new(info, limits, open))
         }
         #[cfg(not(windows))]

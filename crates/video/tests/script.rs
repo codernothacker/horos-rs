@@ -18,6 +18,8 @@ struct Script {
     keys: Vec<u32>,
     /// The packets do not tell their times.
     silent: bool,
+    /// Every packet says that decoding can start there.
+    all_keys: bool,
     /// A jump lands this many starts too late (-) or too early (+).
     early: i32,
     /// After a jump the first pictures come from before the start.
@@ -45,6 +47,7 @@ impl Script {
                 .collect(),
             keys: (0..count).step_by(every as usize).collect(),
             silent: false,
+            all_keys: false,
             early: 0,
             leading: 0,
             dropped: vec![],
@@ -86,7 +89,7 @@ impl Player {
         }
         let packets = order.iter().rev().map(|i| Packet {
             time: (!script.silent).then(|| script.times[*i as usize]),
-            key: script.keys.contains(i),
+            key: script.all_keys || script.keys.contains(i),
         });
         Self {
             packets: packets.collect(),
@@ -149,16 +152,17 @@ impl Decoder for Player {
         Ok(self.packets.pop())
     }
 
-    fn seek(&mut self, time: i64) -> Result<()> {
+    fn seek(&mut self, time: Option<i64>) -> Result<()> {
         self.log.seeks.fetch_add(1, SeqCst);
+        self.from_the_start = time.is_none();
+        let Some(time) = time else {
+            self.next = 0;
+            return Ok(());
+        };
         let s = &self.script;
         let at = s.keys.partition_point(|k| s.times[*k as usize] <= time);
-        // The beginning is always found.
-        let early = if at < 2 { 0 } else { s.early };
-        let at = (at as i32 - 1 - early).clamp(0, s.keys.len() as i32 - 1);
-        let key = s.keys[at as usize];
-        self.next = key.saturating_sub(s.leading);
-        self.from_the_start = key == 0;
+        let at = (at as i32 - 1 - s.early).clamp(0, s.keys.len() as i32 - 1);
+        self.next = s.keys[at as usize].saturating_sub(s.leading);
         Ok(())
     }
 
@@ -292,6 +296,19 @@ fn a_decoder_that_jumps_badly() {
         only_from_the_start,
         ..Script::new(101, 12)
     });
+}
+
+/// As Windows reads a transport stream.
+#[test]
+fn starts_that_are_none() {
+    for early in [0, -1, 1, 100] {
+        check_all(Script {
+            all_keys: true,
+            early,
+            ..Script::new(101, 12)
+        });
+    }
+    check_all(Script::new(40, 1));
 }
 
 #[test]
@@ -731,7 +748,8 @@ impl Decoder for Ffmpeg {
     fn packet(&mut self) -> Result<Option<Packet>> {
         Ok(self.packets.pop())
     }
-    fn seek(&mut self, time: i64) -> Result<()> {
+    fn seek(&mut self, time: Option<i64>) -> Result<()> {
+        let time = time.unwrap_or(0);
         self.next = self.times.partition_point(|t| *t <= time).saturating_sub(5);
         Ok(())
     }

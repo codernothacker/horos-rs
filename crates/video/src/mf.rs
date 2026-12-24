@@ -7,7 +7,6 @@
 use std::ffi::c_void;
 use std::sync::{Arc, Mutex, PoisonError};
 
-use viewer_dicom_core::EncodedStream;
 use windows::Win32::Foundation::{E_FAIL, E_NOTIMPL, E_POINTER, S_FALSE, S_OK};
 use windows::Win32::Media::MediaFoundation::*;
 use windows::Win32::System::Com::StructuredStorage::PROPVARIANT;
@@ -25,6 +24,7 @@ use crate::decoder::{Decoder, Packet, RawPicture};
 use crate::film::FilmInfo;
 use crate::picture::{Layout, Matrix};
 use crate::probe::{Codec, Container};
+use crate::stream::FilmStream;
 use crate::{Result, VideoError};
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -151,7 +151,7 @@ impl Drop for Platform {
 /// The film in the DICOM file, read where the system wants it.
 #[implement(IStream)]
 struct Stream {
-    data: Arc<EncodedStream>,
+    data: Arc<FilmStream>,
     position: Mutex<u64>,
 }
 
@@ -257,12 +257,15 @@ pub(crate) struct Reader {
     packets: Option<IMFSourceReader>,
     layout: Layout,
     size: (u32, u32),
+    /// Jumps in a transport stream count from the first picture and not in
+    /// the time that its packets have.
+    origin: Option<i64>,
     _platform: Platform,
     _com: Com,
 }
 
 impl Reader {
-    pub fn open(stream: EncodedStream, info: &FilmInfo) -> Result<Self> {
+    pub fn open(stream: FilmStream, info: &FilmInfo) -> Result<Self> {
         let com = Com::start()?;
         let platform = Platform::start()?;
         let functions = platform.0;
@@ -292,6 +295,7 @@ impl Reader {
             pictures,
             packets: Some(packets),
             size,
+            origin: (info.container != Container::Mp4).then_some(i64::MAX),
             _platform: platform,
             _com: com,
         })
@@ -301,7 +305,7 @@ impl Reader {
 /// A reader with the first video stream selected, after a look at its format.
 fn reader(
     functions: &Functions,
-    stream: &Arc<EncodedStream>,
+    stream: &Arc<FilmStream>,
     info: &FilmInfo,
 ) -> Result<IMFSourceReader> {
     let unknown = || {
@@ -314,8 +318,8 @@ fn reader(
     // is not enough.
     let kind = match (info.container, info.codec) {
         (Container::Mp4, _) => w!("video/mp4"),
-        (Container::TransportStream, _) => w!("video/vnd.dlna.mpeg-tts"),
-        (Container::ProgramStream, _) | (_, Codec::Mpeg2) => w!("video/mpeg"),
+        (Container::TransportStream | Container::ProgramStream, _) => w!("video/vnd.dlna.mpeg-tts"),
+        (_, Codec::Mpeg2) => w!("video/mpeg"),
         (_, Codec::H264) => w!("video/h264"),
         (_, Codec::Hevc) => w!("video/hevc"),
     };
@@ -503,20 +507,27 @@ impl Decoder for Reader {
                 self.packets = None;
                 Ok(None)
             }
-            // SAFETY: calls on a valid object.
-            Read::Sample(sample, _) => Ok(Some(unsafe {
-                Packet {
-                    time: sample.GetSampleTime().ok(),
-                    key: sample
-                        .GetUINT32(&MFSampleExtension_CleanPoint)
-                        .is_ok_and(|v| v != 0),
+            Read::Sample(sample, _) => {
+                // SAFETY: calls on a valid object.
+                let packet = unsafe {
+                    Packet {
+                        time: sample.GetSampleTime().ok(),
+                        key: sample
+                            .GetUINT32(&MFSampleExtension_CleanPoint)
+                            .is_ok_and(|v| v != 0),
+                    }
+                };
+                if let (Some(origin), Some(time)) = (&mut self.origin, packet.time) {
+                    *origin = time.min(*origin);
                 }
-            })),
+                Ok(Some(packet))
+            }
         }
     }
 
-    fn seek(&mut self, time: i64) -> Result<()> {
+    fn seek(&mut self, time: Option<i64>) -> Result<()> {
         self.packets = None;
+        let time = time.map_or(0, |t| t.saturating_sub(self.origin.unwrap_or(0)).max(0));
         let position = PROPVARIANT::from(time);
         // SAFETY: an all-zero GUID means units of 100 ns, and the position is
         // of the type that belongs to it.
@@ -568,73 +579,63 @@ impl Decoder for Reader {
 mod tests {
     use std::io::Write;
 
+    use viewer_dicom_core::EncodedStream;
+
     use super::*;
 
     macro_rules! say {
         ($($t:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($t)*); }};
     }
 
-    /// Prints what the system makes of the films: every packet, every
-    /// picture, and where jumps lead.
+    /// What the system makes of the films before anything of [`crate::Film`]
+    /// touches it. The reader is a part of Windows also where the decoder is
+    /// missing, so the packets are always checked.
     #[test]
     fn what_the_system_gives() {
+        use Codec::*;
+        use Container::*;
+        let ts = include_bytes!("../films/h264_25.ts");
+        let ps = include_bytes!("../films/mpeg2_29.mpg");
+        // Jumps do not work with this one, because the reader guesses places.
+        let mut long = ts.to_vec();
+        for _ in 0..2000 {
+            long.extend([0x47, 0x1F, 0xFF, 0x10]);
+            long.extend([0xFF; 184]);
+        }
         let films: [(&str, &[u8], Codec, Container); 6] = [
             (
                 "h264.mp4",
                 include_bytes!("../films/h264_25.mp4"),
-                Codec::H264,
-                Container::Mp4,
+                H264,
+                Mp4,
             ),
-            (
-                "h264.ts",
-                include_bytes!("../films/h264_25.ts"),
-                Codec::H264,
-                Container::TransportStream,
-            ),
-            (
-                "h264.ts+null",
-                include_bytes!("../films/h264_25.ts"),
-                Codec::H264,
-                Container::TransportStream,
-            ),
+            ("h264.ts", ts, H264, TransportStream),
+            ("h264.ts, long", &long, H264, TransportStream),
             (
                 "mpeg2.ts",
                 include_bytes!("../films/mpeg2_25.ts"),
-                Codec::Mpeg2,
-                Container::TransportStream,
+                Mpeg2,
+                TransportStream,
             ),
+            ("mpeg2.mpg", ps, Mpeg2, ProgramStream),
             (
-                "mpeg2.mpg",
-                include_bytes!("../films/mpeg2_29.mpg"),
-                Codec::Mpeg2,
-                Container::ProgramStream,
-            ),
-            (
-                "mpeg2.mpg+pad",
-                include_bytes!("../films/mpeg2_29.mpg"),
-                Codec::Mpeg2,
-                Container::ProgramStream,
+                "hevc.mp4",
+                include_bytes!("../films/hevc_25.mp4"),
+                Hevc,
+                Mp4,
             ),
         ];
+        let mut wrong = Vec::new();
         for (name, film, codec, container) in films {
-            let mut film = film.to_vec();
-            if name.ends_with("+null") {
-                for _ in 0..2000 {
-                    film.extend([0x47, 0x1F, 0xFF, 0x10]);
-                    film.extend([0xFF; 184]);
-                }
+            if let Err(e) = look(name, film, codec, container) {
+                say!("{name}: {e}");
+                wrong.push(name);
             }
-            if name.ends_with("+pad") {
-                for _ in 0..500 {
-                    film.extend([0, 0, 1, 0xBE, 0x07, 0xFA]);
-                    film.extend([0xFF; 2042]);
-                }
-            }
-            look(name, &film, codec, container);
         }
+        assert!(wrong.is_empty(), "{wrong:?}");
     }
 
-    fn look(name: &str, film: &[u8], codec: Codec, container: Container) {
+    fn look(name: &str, film: &[u8], codec: Codec, container: Container) -> Result<(), String> {
         let info = FilmInfo {
             codec,
             container,
@@ -643,96 +644,99 @@ mod tests {
             declared: 60,
             cut_off: false,
         };
-        let _com = Com::start().unwrap();
+        let new = || {
+            let data = EncodedStream::from_bytes(film.to_vec());
+            FilmStream::new(data, codec, container).map_err(|e| e.to_string())
+        };
+        let _com = Com::start().map_err(|e| e.to_string())?;
         let platform = match Platform::start() {
             Ok(p) => p,
-            Err(e) => return say!("{name}: {e}"),
-        };
-        // As a plain file, without the stream of this module.
-        let path = std::env::temp_dir().join(format!(
-            "viewer-{name}.{}",
-            match container {
-                Container::Mp4 => "mp4",
-                Container::TransportStream => "ts",
-                _ => "mpg",
+            Err(e) => {
+                say!("{name}: NOT TESTED: {e}");
+                return Ok(());
             }
-        ));
-        std::fs::write(&path, film).unwrap();
-        type FromUrl = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut *mut c_void) -> HRESULT;
-        let url: Vec<u16> = path.to_str().unwrap().encode_utf16().chain([0]).collect();
-        // SAFETY: the type is that of the Windows SDK for this name.
-        let from_url = unsafe {
-            let library =
-                LoadLibraryExW(w!("mfreadwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).unwrap();
-            let f = GetProcAddress(library, s!("MFCreateSourceReaderFromURL")).unwrap();
-            std::mem::transmute::<unsafe extern "system" fn() -> isize, FromUrl>(f)
         };
-        // SAFETY: the name ends with 0.
-        let file = created::<IMFSourceReader>(|out| unsafe {
-            from_url(PCWSTR(url.as_ptr()), std::ptr::null_mut(), out)
-        });
-        match &file {
-            Ok(r) => say!("{name}: as a file: {}", packets(r)),
-            Err(e) => say!("{name}: as a file: 0x{:08X}", e.code().0),
-        }
-        let stream = Arc::new(EncodedStream::from_bytes(film.to_vec()));
-        match reader(&platform.0, &stream, &info) {
-            Ok(r) => say!("{name}: as a stream: {}", packets(&r)),
-            Err(e) => say!("{name}: as a stream: {e}"),
-        }
-        let mut reader = match Reader::open(EncodedStream::from_bytes(film.to_vec()), &info) {
+        let packets = match reader(&platform.0, &Arc::new(new()?), &info) {
+            Ok(r) => packets(&r)?,
+            Err(e @ VideoError::NoDecoder(_)) => {
+                say!("{name}: NOT TESTED: {e}");
+                return Ok(());
+            }
+            Err(e) => return Err(format!("as packets: {e}")),
+        };
+        let without = packets.iter().filter(|p| p.0.is_none()).count();
+        let ends = (packets.first(), packets.last());
+        say!(
+            "{name}: {} packets, {without} without a time, {ends:?}",
+            packets.len()
+        );
+        let count = packets.len();
+        let mut problem = (count != 60).then(|| format!("{count} packets: {packets:?}"));
+        let mut reader = match Reader::open(new()?, &info) {
             Ok(r) => r,
-            Err(e) => return say!("{name}: decoder: {e}"),
+            Err(e @ VideoError::NoDecoder(_)) => {
+                say!("{name}: PICTURES NOT TESTED: {e}");
+                return problem.map_or(Ok(()), Err);
+            }
+            Err(e) => return Err(format!("decoder: {e}")),
         };
-        say!("{name}: {:?}", reader.layout);
-        say!("{name}: pictures {}", pictures(&mut reader, 100));
-        for frame in [0, 1, 12, 13, 30, 58] {
-            let time = frame * 400_000;
-            match reader.seek(time) {
-                Ok(()) => say!("{name}: from {time}: {}", pictures(&mut reader, 4)),
-                Err(e) => say!("{name}: from {time}: {e}"),
+        let first = pictures(&mut reader, 100)?;
+        let numbers: Vec<_> = first.iter().map(|p| p.1).collect();
+        if numbers != (0..60).collect::<Vec<_>>() {
+            problem = Some(format!("pictures {first:?}"));
+        }
+        if let (Some(origin), Some(p)) = (&mut reader.origin, first.first()) {
+            *origin = p.0;
+        }
+        for at in [0, 13, 30, 58] {
+            let Some(time) = first.get(at).map(|p| p.0) else {
+                break;
+            };
+            reader.seek(Some(time)).map_err(|e| e.to_string())?;
+            let found = pictures(&mut reader, 2)?;
+            say!("{name}: a jump to {at} leads to {found:?}");
+            // Whatever comes has the time that it had before.
+            if found.iter().any(|p| !first.contains(p)) {
+                problem = Some("another time after a jump".into());
             }
         }
+        reader.seek(None).map_err(|e| e.to_string())?;
+        if pictures(&mut reader, 1)? != first[..1] {
+            problem = Some("the beginning is not found".into());
+        }
+        problem.map_or(Ok(()), Err)
     }
 
-    fn packets(r: &IMFSourceReader) -> String {
-        let mut out = String::new();
+    type Found = (Option<i64>, bool, u32);
+
+    fn packets(r: &IMFSourceReader) -> Result<Vec<Found>, String> {
+        let mut out = Vec::new();
         loop {
-            match read(r, || Ok(())) {
-                Ok(Read::End) => return out + " end",
-                Err(e) => return format!("{out} {e}"),
+            match read(r, || Ok(())).map_err(|e| e.to_string())? {
+                Read::End => return Ok(out),
                 // SAFETY: calls on a valid object.
-                Ok(Read::Sample(s, time)) => unsafe {
-                    let key = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
-                    let of_sample = s.GetSampleTime().ok();
-                    out += &format!(" {time}");
-                    if of_sample != Some(time) {
-                        out += &format!("({of_sample:?})");
-                    }
-                    if key {
-                        out += "K";
-                    }
-                    out += &format!("/{}", s.GetTotalLength().unwrap_or(0));
-                },
+                Read::Sample(s, _) => out.push(unsafe {
+                    (
+                        s.GetSampleTime().ok(),
+                        s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0,
+                        s.GetTotalLength().unwrap_or(0),
+                    )
+                }),
             }
         }
     }
 
-    fn pictures(r: &mut Reader, most: u32) -> String {
-        let mut out = String::new();
-        for _ in 0..most {
-            match r.picture() {
-                Ok(None) => return out + " end",
-                Err(e) => return format!("{out} {e}"),
-                Ok(Some(p)) => {
-                    let row = &p.data[9 * p.layout.stride..];
-                    let number =
-                        (0..8).fold(0, |n, bit| n << 1 | u32::from(row[bit * 20 + 10] > 128));
-                    let corrupt = if p.corrupt { "!" } else { "" };
-                    out += &format!(" {}={number}{corrupt}", p.time);
-                }
-            }
+    /// Time and number of each picture. The upper row shows the number.
+    fn pictures(r: &mut Reader, most: usize) -> Result<Vec<(i64, u32)>, String> {
+        let mut out = Vec::new();
+        while out.len() < most {
+            let Some(p) = r.picture().map_err(|e| e.to_string())? else {
+                break;
+            };
+            let row = &p.data[9 * p.layout.stride..];
+            let bit = |n, i: usize| n << 1 | u32::from(row[i * 20 + 10] > 128);
+            out.push((p.time, (0..8).fold(0, bit)));
         }
-        out
+        Ok(out)
     }
 }

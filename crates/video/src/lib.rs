@@ -22,6 +22,8 @@ mod mf;
 mod picture;
 mod probe;
 mod source;
+#[cfg(any(windows, test))]
+mod stream;
 
 pub use error::VideoError;
 pub use film::{Film, FilmInfo, Limits};

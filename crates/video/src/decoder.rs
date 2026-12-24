@@ -33,8 +33,9 @@ pub trait Decoder {
     fn packet(&mut self) -> Result<Option<Packet>>;
 
     /// Go to the start of decoding at or before `time`. Any place is allowed:
-    /// the caller looks at the times of the pictures that come.
-    fn seek(&mut self, time: i64) -> Result<()>;
+    /// the caller looks at the times of the pictures that come. Only `None`,
+    /// the beginning of the film, must be found.
+    fn seek(&mut self, time: Option<i64>) -> Result<()>;
 
     /// The next picture in the order of showing, `None` at the end. After an
     /// end only [`Self::seek`] is called.

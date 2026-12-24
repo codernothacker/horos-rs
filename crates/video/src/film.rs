@@ -103,14 +103,16 @@ impl Index {
         }
     }
 
-    /// Where to start for `frame`, the best first. The beginning is the last.
-    fn starts(&self, frame: u32) -> Vec<u32> {
+    /// Where to start for `frame`, the best first. The last is `None`, the
+    /// beginning.
+    fn starts(&self, frame: u32) -> Vec<Option<u32>> {
         let first = self.start(frame);
         let before = match &self.keys {
             Some(_) => self.start(first.saturating_sub(1)),
             None => first.saturating_sub(STEP_BACK),
         };
-        let mut all = vec![first, before, 0];
+        let at = |n| (n > 0).then_some(n);
+        let mut all = vec![at(first), at(before), None];
         all.dedup();
         all
     }
@@ -399,10 +401,10 @@ impl<D: Decoder> Worker<'_, D> {
         let ways = on_the_way.then_some(None).into_iter().chain(jumps);
         for way in ways {
             if let Some(start) = way {
-                let time = self.index.times[start as usize];
+                let time = start.map(|n: u32| self.index.times[n as usize]);
                 self.next = None;
                 self.shared.watched(|| self.decoder.seek(time))?;
-                self.next = Some(start);
+                self.next = Some(start.unwrap_or(0));
             }
             match self.advance(frame, true)? {
                 Reached::Yes | Reached::Abandoned => return Ok(()),
@@ -491,8 +493,10 @@ fn index_by_packets(shared: &Shared, decoder: &mut impl Decoder) -> Result<Optio
         return Ok(None);
     }
     let keys = (0..).zip(&packets).filter(|(_, p)| p.1).map(|(i, _)| i);
+    // Windows calls every packet of a transport stream a start.
+    let told = packets.iter().any(|p| !p.1);
     Ok(Some(Index {
-        keys: Some(keys.collect()),
+        keys: told.then(|| keys.collect()),
         times: packets.iter().map(|p| p.0).collect(),
     }))
 }
@@ -505,7 +509,7 @@ fn fits(packets: &[(i64, bool)]) -> bool {
 
 /// Slower, but it always gives the pictures that there are.
 fn index_by_pictures(shared: &Shared, decoder: &mut impl Decoder) -> Result<Index> {
-    shared.watched(|| decoder.seek(0))?;
+    shared.watched(|| decoder.seek(None))?;
     let mut packets = Vec::new();
     while let Some(raw) = shared.watched(|| decoder.picture())? {
         check_count(packets.len())?;
