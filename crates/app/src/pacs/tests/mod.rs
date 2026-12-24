@@ -251,7 +251,7 @@ fn nodes_answer_each_for_itself() {
     assert_eq!(end(&mut p, "nobody"), (0, nobody));
     p.get_by_label_contains("rejects: the node does not know our AE title");
     p.get_by_label_contains("nobody: no connection to the node");
-    p.get_by_label_contains("Example Remote2010");
+    assert!(p.query_all_by_label_contains("Example Remote2010").count() > 0);
 
     // What was typed arrives there, and the rows are those of the new search only.
     with_desk(&mut p, |d, _| {
@@ -363,6 +363,10 @@ fn a_study_is_fetched_and_opened() {
     );
 
     // What is written down names no patient.
+    // The tab of an open study has the name of the patient, this list does not.
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).close_view(id);
+    p.run_steps(2);
     tab(&mut p, TRANSFERS);
     until(&mut p, "log", |a| desk(a).transfers.settled());
     let log = &desk(app(&mut p)).transfers.activity;
@@ -373,10 +377,8 @@ fn a_study_is_fetched_and_opened() {
         .collect();
     for name in ["Example", "EX-", "2.25.", "archive 20"] {
         assert!(!lines.iter().any(|l| l.contains(name)), "{name}");
-        assert!(
-            p.query_all_by_label_contains(name).next().is_none(),
-            "{name}"
-        );
+        let shown = p.query_all_by_label_contains(name).next();
+        assert!(shown.is_none(), "{shown:?} {name}");
     }
 }
 
@@ -477,13 +479,15 @@ fn studies_are_sent_after_the_node_and_their_number_were_named() {
             .is_some_and(|s| s.found == Some((2, 8)))
     });
     // No node is chosen by itself when there are several.
-    let send = p.get_by_label("Send 2 studies");
-    assert!(
-        send.accesskit_node().is_disabled() || p.query_all_by_label("Send 2 studies").count() > 1
-    );
+    let disabled = |p: &Program| {
+        let send = p.get_by_role_and_label(egui::accesskit::Role::Button, "Send 2 studies");
+        send.accesskit_node().is_disabled()
+    };
+    assert!(disabled(&p));
     let ward = id(&mut p, "Ward");
     with_desk(&mut p, |d, _| d.send.as_mut().unwrap().node = Some(ward));
-    p.step();
+    // The dialog is centred with the size of the frame before.
+    p.run_steps(4);
     p.get_by_label_contains("This connection is not encrypted");
     assert_eq!(other.images(), 0);
     assert!(desk(app(&mut p)).transfers.jobs.is_empty());
