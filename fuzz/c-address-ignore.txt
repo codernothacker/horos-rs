@@ -1,0 +1,3 @@
+[address]
+src:*libfuzzer*
+src:*aws-lc*
