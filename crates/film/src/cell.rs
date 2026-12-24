@@ -7,8 +7,9 @@ use crate::text::{Mask, Typesetter};
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Clut, Corner, FitLine,
-    FrameHeader, Identity, ImageInfo, Interpolation, LoadedFrame, Rect as Area, ViewTransform,
-    Viewport, Zoom, annotation_lines, color_table, fit_text, header_edge_labels, scale_bar,
+    Fitted, FrameHeader, Identity, ImageInfo, Interpolation, LoadedFrame, Rect as Area,
+    ViewTransform, Viewport, Zoom, annotation_lines, color_table, fit_text, header_edge_labels,
+    scale_bar,
 };
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
@@ -21,6 +22,8 @@ const EDGE: f64 = 1.2;
 /// The patient is named on each image that is at least this wide, mm. At the top of the page
 /// always.
 const NAMED: f64 = 80.0;
+/// Images with a side shorter than this have no text over the anatomy, mm.
+const SMALL: f64 = 45.0;
 /// Room below the label of the scale bar, mm.
 const BAR: f64 = 2.2;
 
@@ -101,6 +104,10 @@ impl Writer<'_> {
         });
     }
 
+    pub fn fill(&mut self, rect: Rect, color: [u8; 3], alpha: f64) {
+        self.ops.push(Op::Fill { rect, color, alpha });
+    }
+
     /// A horizontal bar with ends upwards, from the left. The outer edges are `length` apart.
     pub fn bar(&mut self, at: [f64; 2], length: f64, color: [u8; 3], halo: bool) {
         const THICK: f64 = 0.25;
@@ -124,6 +131,7 @@ impl Writer<'_> {
                 self.ops.push(Op::Fill {
                     rect: rect.inset(-more),
                     color,
+                    alpha: 1.0,
                 });
             }
         }
@@ -178,7 +186,7 @@ fn view(
 
 /// Says instead of an image why there is none.
 pub(crate) fn missing(writer: &mut Writer, rect: Rect, text: &str) {
-    writer.ops.push(Op::Fill { rect, color: BLACK });
+    writer.fill(rect, BLACK, 1.0);
     let size = (rect.width / 16.0).clamp(1.2, 3.0);
     let style = Style {
         size,
@@ -206,10 +214,11 @@ pub(crate) fn compose(
     let Some(view) = view(&viewport, &loaded.header, scale, [rect.width, rect.height]) else {
         return false;
     };
-    writer.ops.push(Op::Fill { rect, color: BLACK });
-    let image = image(rect, &viewport, view, loaded, layout.overlays);
+    writer.fill(rect, BLACK, 1.0);
+    let image = Box::new(image(rect, &viewport, view, loaded, layout.overlays));
     let to_paper = view.pixel_to_screen([rect.width, rect.height]);
-    writer.ops.push(Op::Image(Box::new(image)));
+    let place_of_image = writer.ops.len();
+    outline(writer, rect);
 
     let place = |pixel: [f64; 2]| {
         let [x, y] = to_paper.apply(pixel);
@@ -241,6 +250,14 @@ pub(crate) fn compose(
                     halo: true,
                 };
                 let [x, mut y] = place(*at);
+                let width = |line| writer.texts.width(line, size);
+                let area = Rect {
+                    x,
+                    y,
+                    width: text.lines().map(width).fold(0.0, f64::max),
+                    height: size * LINE * text.lines().count() as f64,
+                };
+                shade(writer, &image, area);
                 for line in text.lines() {
                     writer.text([x, y], 0.0, line, &style, rect);
                     y += size * LINE;
@@ -278,17 +295,62 @@ pub(crate) fn compose(
         header: &loaded.header,
         viewport: &viewport,
         view: &view,
+        image: &image,
         size,
     };
     drawn.write(writer, &notes, layout);
+    writer.ops.insert(place_of_image, Op::Image(image));
     true
+}
+
+/// Where an image ends that is as white as the paper.
+fn outline(writer: &mut Writer, rect: Rect) {
+    const WIDTH: f64 = 0.12;
+    const GRAY: [u8; 3] = [112; 3];
+    let (right, bottom) = (rect.right() - WIDTH, rect.bottom() - WIDTH);
+    let flat = |y| Rect {
+        y,
+        height: WIDTH,
+        ..rect
+    };
+    let upright = |x| Rect {
+        x,
+        width: WIDTH,
+        ..rect
+    };
+    for edge in [flat(rect.y), flat(bottom), upright(rect.x), upright(right)] {
+        writer.fill(edge, GRAY, 1.0);
+    }
+}
+
+/// Share of places in the image for which something holds.
+fn share(image: &ImageOp, area: Rect, test: impl Fn(f64) -> bool) -> f64 {
+    let light = image.look(area);
+    light.iter().filter(|v| test(**v)).count() as f64 / light.len().max(1) as f64
+}
+
+/// Black throughout, or white in an inverted image. An edge between them is anatomy.
+fn is_empty(image: &ImageOp, area: Rect) -> bool {
+    let (dark, light) = (
+        share(image, area, |v| v < 0.12),
+        share(image, area, |v| v > 0.88),
+    );
+    dark.max(light) > 0.97
+}
+
+/// Makes light parts of an image dark enough for white text.
+fn shade(writer: &mut Writer, image: &ImageOp, area: Rect) {
+    let area = area.inset(-0.3).meet(&image.rect);
+    if area.width > 0.0 && area.height > 0.0 && share(image, area, |v| v > 0.45) > 0.03 {
+        writer.fill(area, BLACK, 0.62);
+    }
 }
 
 fn image(
     rect: Rect,
     viewport: &Viewport,
     view: ViewTransform,
-    loaded: &LoadedFrame,
+    loaded: &Arc<LoadedFrame>,
     overlays: Option<[u8; 3]>,
 ) -> ImageOp {
     let state = viewport.state();
@@ -310,7 +372,8 @@ fn image(
     );
     ImageOp {
         rect,
-        frame: without_gaps(loaded),
+        loaded: Arc::clone(loaded),
+        without_gaps: without_gaps(loaded),
         overlay: overlays.and_then(|color| loaded.overlay_image(1, color)),
         window,
         voi,
@@ -322,16 +385,19 @@ fn image(
 }
 
 /// Values that are not numbers are drawn like the smallest one, as in the viewer.
-fn without_gaps(loaded: &LoadedFrame) -> Frame {
-    let mut frame = loaded.frame.clone();
-    if let Pixels::Gray(values) = &frame.pixels
-        && values.iter().any(|v| !v.is_finite())
-    {
-        let low = loaded.range.map_or(0.0, |r| r[0]);
-        let fill = |v: &f32| if v.is_finite() { *v } else { low };
-        frame.pixels = Pixels::Gray(values.iter().map(fill).collect());
+fn without_gaps(loaded: &LoadedFrame) -> Option<Frame> {
+    let Pixels::Gray(values) = &loaded.frame.pixels else {
+        return None;
+    };
+    if values.iter().all(|v| v.is_finite()) {
+        return None;
     }
-    frame
+    let low = loaded.range.map_or(0.0, |r| r[0]);
+    let fill = |v: &f32| if v.is_finite() { *v } else { low };
+    Some(Frame {
+        pixels: Pixels::Gray(values.iter().map(fill).collect()),
+        ..loaded.frame.clone()
+    })
 }
 
 struct Drawn<'a> {
@@ -340,6 +406,7 @@ struct Drawn<'a> {
     viewport: &'a Viewport,
     /// In mm of paper.
     view: &'a ViewTransform,
+    image: &'a ImageOp,
     size: f64,
 }
 
@@ -371,10 +438,17 @@ impl Drawn<'_> {
             if text.is_empty() {
                 continue;
             }
-            writer.text([x, y], align, &text, &style, rect);
             let width = writer.texts.width(&text, style.size);
-            taken.push(Area {
+            let area = Rect {
                 x: x - align * width,
+                y,
+                width,
+                height: high,
+            };
+            shade(writer, self.image, area);
+            writer.text([x, y], align, &text, &style, rect);
+            taken.push(Area {
+                x: area.x,
                 y,
                 width,
                 height: high,
@@ -391,6 +465,7 @@ impl Drawn<'_> {
             };
             lines = annotation_lines(&fields(rect.width >= NAMED), &input);
         }
+        let always = notes.len();
         let notes = notes.iter().map(|note| AnnotationLine {
             text: (*note).into(),
             rank: 0,
@@ -427,7 +502,36 @@ impl Drawn<'_> {
             height: inner.height,
         };
         let measure = |text: &str| texts.width(text, size);
-        for line in fit_text(area, &lines, &taken, EDGE, measure) {
+        let mut placed = fit_text(area, &lines, &taken, EDGE, measure);
+        let place = |line: &Fitted| Rect {
+            x: line.rect.x,
+            y: line.rect.y,
+            width: line.rect.width,
+            height: line.rect.height,
+        };
+        if rect.width.min(rect.height) < SMALL {
+            // There is no room beside the anatomy, and little of it to see.
+            placed.retain(|line| {
+                let needed = match line.corner {
+                    Corner::BottomLeft => line.index < always,
+                    Corner::BottomRight => bar.is_some_and(|b| b.0 == line.index),
+                    _ => false,
+                };
+                needed || is_empty(self.image, place(line))
+            });
+        }
+        for corner in [
+            Corner::TopLeft,
+            Corner::TopRight,
+            Corner::BottomLeft,
+            Corner::BottomRight,
+        ] {
+            let lines = placed.iter().filter(|l| l.corner == corner).map(place);
+            if let Some(area) = lines.reduce(|a, b| a.join(&b)) {
+                shade(writer, self.image, area);
+            }
+        }
+        for line in placed {
             let right = matches!(line.corner, Corner::TopRight | Corner::BottomRight);
             let x = if right {
                 line.rect.x + line.rect.width

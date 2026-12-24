@@ -167,6 +167,13 @@ fn bands_together_are_the_page() {
         })
         .collect();
     pictures[1].viewport.apply(Command::Rotate(0.4));
+    // More pixels than dots, so its dots are kept instead.
+    pictures[4] = source.add(&Image {
+        size: [1500, 1100],
+        value: shade,
+        ..Image::default()
+    });
+    pictures[4].viewport.apply(Command::Rotate(1.0));
     pictures[2]
         .viewport
         .apply(Command::SetClut(Clut::Named("Viridis".into())));
@@ -383,6 +390,115 @@ fn what_makes_no_page_is_refused() {
         Err(std::io::Error::other("x").into())
     });
     assert!(matches!(failed, Err(Error::Output(_))));
+}
+
+/// Dots of a part of a page, given in mm.
+fn part(dots: &Dots, area: Rect) -> Vec<[u8; 3]> {
+    let at = |mm: f64, axis: usize| (mm * dots.surface.dpi[axis] / 25.4) as u32;
+    let rows = at(area.y, 1)..at(area.y + area.height, 1);
+    let columns = at(area.x, 0)..at(area.x + area.width, 0);
+    rows.flat_map(|y| columns.clone().map(move |x| (x, y)))
+        .map(|(x, y)| dots.at(x, y))
+        .collect()
+}
+
+#[test]
+fn text_can_be_read_on_white_and_white_ends_where_the_paper_begins() {
+    let mut source = Source::default();
+    let picture = source.add(&Image {
+        value: |_, _| 1000.0,
+        ..Image::default()
+    });
+    let film = film(Layout::default(), vec![picture]);
+    let surface = film.paper().surface([300.0; 2]);
+    let dots = draw(&film, 0, surface, &source, 200);
+    let (_, cell) = film.on_page(0).next().unwrap();
+    let middle = cell.y + cell.height / 2.0;
+    // The letter at the left edge: white, on something that is much darker than the image.
+    let letter = part(
+        &dots,
+        Rect {
+            x: cell.x + 1.0,
+            y: middle - 2.0,
+            width: 2.0,
+            height: 4.0,
+        },
+    );
+    let white = letter.iter().filter(|c| c[0] > 250).count();
+    let dark = letter.iter().filter(|c| c[0] < 110).count();
+    assert!(white > 20 && dark > white, "{white} {dark}");
+    // Nothing is in front of the rest.
+    let free = part(
+        &dots,
+        Rect {
+            x: cell.x + 20.0,
+            y: middle - 2.0,
+            width: 40.0,
+            height: 4.0,
+        },
+    );
+    assert!(free.iter().all(|c| *c == [255; 3]));
+    let edge = Rect {
+        x: cell.x - 0.5,
+        y: middle + 20.0,
+        width: 1.0,
+        height: 0.1,
+    };
+    let edge = part(&dots, edge);
+    assert!(edge.iter().any(|c| (90..200).contains(&c[0])), "{edge:?}");
+}
+
+#[test]
+fn small_images_have_no_text_over_the_anatomy() {
+    let page = |value: fn(u32, u32) -> f32, grid: Grid, text: bool| {
+        let mut source = Source::default();
+        let picture = source.add(&Image {
+            value,
+            ..Image::default()
+        });
+        let layout = Layout {
+            grid,
+            text,
+            ..Layout::default()
+        };
+        let film = film(layout, vec![picture]);
+        draw(&film, 0, film.paper().surface([200.0; 2]), &source, 200).rgb
+    };
+    let (small, large) = (Grid::new(8, 5), Grid::new(2, 1));
+    let tissue = |_, _| 500.0;
+    assert!(page(tissue, small, true) == page(tissue, small, false));
+    assert!(page(tissue, large, true) != page(tissue, large, false));
+    // Air around the patient has room for it.
+    let air = |_, _| 0.0;
+    assert!(page(air, small, true) != page(air, small, false));
+
+    // Letters and scale bar stay.
+    let mut source = Source::default();
+    let picture = source.add(&Image {
+        value: tissue,
+        ..Image::default()
+    });
+    let layout = Layout {
+        grid: small,
+        ..Layout::default()
+    };
+    let film = film(layout, vec![picture]);
+    let dots = draw(&film, 0, film.paper().surface([300.0; 2]), &source, 200);
+    let (_, cell) = film.on_page(0).next().unwrap();
+    let whites = |x: f64, y: f64, width: f64, height: f64| {
+        let area = Rect {
+            x,
+            y,
+            width,
+            height,
+        };
+        part(&dots, area).iter().filter(|c| c[0] > 240).count()
+    };
+    let (middle, down) = (cell.x + cell.width / 2.0, cell.y + cell.height / 2.0);
+    assert!(whites(cell.x + 0.5, down - 1.5, 2.5, 3.0) > 10);
+    assert!(whites(cell.right() - 3.0, down - 1.5, 2.5, 3.0) > 10);
+    assert!(whites(middle - 1.5, cell.y + 0.5, 3.0, 3.0) > 10);
+    assert!(whites(middle, cell.bottom() - 4.0, cell.width / 2.0, 3.8) > 20);
 }
 
 /// Every object is where the table says, and the dots come back.
