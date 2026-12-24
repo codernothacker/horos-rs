@@ -50,15 +50,31 @@ pub fn files(f: &FileTally) -> Vec<Number> {
 }
 
 pub fn rois(r: &RoiTally) -> Vec<Number> {
-    without_zeros([
+    let mut all = without_zeros([
         ("ROIs", r.found),
         ("ROIs on their images here", r.usable),
         (
             "ROIs shown on one image here, on the whole series in Horos",
             r.on_whole_series,
         ),
+    ]);
+    all.extend(lost_rois(r));
+    all
+}
+
+/// Those that nobody would see here.
+pub fn lost_rois(r: &RoiTally) -> Vec<Number> {
+    without_zeros([
+        (
+            "ROIs of kinds that this program does not have",
+            r.other_kind,
+        ),
         ("ROIs whose image is missing", r.without_image),
-        ("ROIs that this program cannot show", r.not_shown),
+        ("ROIs that cannot be read", r.unreadable),
+        (
+            "ROIs changed in Horos since an earlier import",
+            r.changed_in_horos,
+        ),
     ])
 }
 
@@ -71,6 +87,7 @@ pub fn strays(s: &Strays) -> Vec<Number> {
         ),
         ("Files that Horos could not read", s.refused),
         ("Report files that belong to no study", s.reports),
+        ("Files with ROIs of a very old version", s.old_rois),
     ])
 }
 
@@ -193,6 +210,10 @@ pub fn issue(kind: &IssueKind, count: u64) -> String {
         IssueKind::RoiFile(why) => return format!("ROIs cannot be read: {why}"),
         IssueKind::Roi(why) => return format!("ROIs: {why}"),
         IssueKind::RoiWithoutImage => "ROIs whose image is missing",
+        IssueKind::RoisChanged => {
+            "ROIs changed in Horos since an earlier import. Those that are here stay in use. \
+             Choose under \"Files that need a decision\""
+        }
         IssueKind::ReportIsLink => "The report is a web address, not a file",
         IssueKind::ReportMissing => "The file of a report is missing",
         IssueKind::ReportOutside => "The report is outside of the Horos folder",

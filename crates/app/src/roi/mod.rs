@@ -32,6 +32,8 @@ mod store;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
+mod taken_over_tests;
+#[cfg(test)]
 mod tests;
 mod values;
 mod worker;

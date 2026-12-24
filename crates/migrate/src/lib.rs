@@ -35,9 +35,11 @@
 //!
 //! # ROIs
 //! Horos keeps ROIs in DICOM files of the study. They are imported like the images, and
-//! `viewer_roi_store::read` reads them there. They are not converted: that would show each
+//! `viewer_roi_store::read` reads them there, all files of an image as Horos does. They are
+//! not converted: that would show each
 //! ROI twice. The first change that a user saves becomes a new version that names the file
-//! of Horos as its predecessor.
+//! of Horos as its predecessor. A file that Horos has written again since an earlier import
+//! is kept as a conflict for the user to decide, and the one that is here stays in use.
 
 mod error;
 mod files;
@@ -47,6 +49,7 @@ mod predicate;
 mod preview;
 mod records;
 mod report;
+mod rois;
 mod source;
 mod store;
 

@@ -11,7 +11,6 @@ use viewer_library::{
     ImportSummary, Library, SeriesId, StopReason, StoredFile, StudyFilter, StudyId, StudyNote,
     StudyQuery, StudyRow, StudyStatus, UnixTime, file_name,
 };
-use viewer_roi_store::Problem;
 
 use crate::error::{Error, Result};
 use crate::files::{Files, header_uid, not_taken};
@@ -20,6 +19,7 @@ use crate::predicate::NotExact;
 use crate::preview::{Plan, Planner, reports_below};
 use crate::records::{KeptAlbum, Records, key};
 use crate::report::*;
+use crate::rois::{self, Rois};
 use crate::source::{HorosTime, Source, StudyText, refuse_nested};
 use crate::store::TempFolder;
 
@@ -47,8 +47,6 @@ pub fn records_dir(library: &Library) -> PathBuf {
     library.root().join("horos-import")
 }
 
-/// An ROI file with all its ROIs is a few kilobytes; with brushes some megabytes.
-const MAX_ROI_FILE: u64 = 1 << 28;
 /// For a report that is a folder.
 const MAX_REPORT_FILES: usize = 5000;
 const MAX_REPORT_BYTES: u64 = 1 << 30;
@@ -197,12 +195,6 @@ impl Tally {
     }
 }
 
-/// Files with ROIs, by the image rows that name them.
-pub(crate) fn roi_files(source: &Source) -> Vec<usize> {
-    let series = source.tables.series.iter().filter(|s| s.holds_rois());
-    series.flat_map(|s| s.images.iter().copied()).collect()
-}
-
 struct Run<'a> {
     source: &'a Source,
     library: &'a Library,
@@ -213,8 +205,6 @@ struct Run<'a> {
     report: Report,
     /// Images that are new in the library.
     new: HashSet<ImageId>,
-    /// Images of which the library keeps another file.
-    conflicts: HashSet<ImageId>,
     /// For each image of the database.
     targets: Vec<Option<Target>>,
     /// For each study of the database. Several when the library tells patients apart that
@@ -266,7 +256,6 @@ pub fn migrate(
         },
         files,
         new: HashSet::new(),
-        conflicts: HashSet::new(),
         uneven: HashSet::new(),
     };
     run.count();
@@ -326,7 +315,7 @@ impl Run<'_> {
             .filter(|s| filled(s.comment.as_deref()).is_some());
         r.series_comments = some(comments.count());
         r.key_images = some(tables.images.iter().filter(|i| i.key).count());
-        r.roi_files = some(roi_files(self.source).len());
+        r.roi_files = some(rois::rows(self.source).len());
         r.not_taken = not_taken(self.source, &self.files.base);
         r.strays.reports = reports_below(&self.files.base, self.source);
         r.internal_files = tables
@@ -403,9 +392,8 @@ impl Run<'_> {
                     total: total as u64,
                 }),
                 ImportEvent::Imported(images) => self.new.extend(images.iter().map(|i| i.0)),
-                ImportEvent::Conflict { image, .. } => {
-                    self.conflicts.insert(image);
-                }
+                // Counted in the summary, and listed in the library.
+                ImportEvent::Conflict { .. } => {}
                 ImportEvent::FileFailed(issue) => {
                     let kind = IssueKind::FileFailed(issue.problem);
                     self.report.issues.add_path(kind, issue.path);
@@ -969,7 +957,7 @@ impl Run<'_> {
 
     fn rois(&mut self) -> Step {
         let mut seen = HashSet::new();
-        let all = roi_files(self.source);
+        let all = rois::rows(self.source);
         for (done, index) in all.iter().enumerate() {
             self.step(Phase::Rois, done, all.len())?;
             let Some(file) = self.files.of_image[*index] else {
@@ -983,7 +971,7 @@ impl Run<'_> {
                 self.report.roi_files.failed += 1;
                 continue;
             };
-            let rois = match read_rois(&path) {
+            let rois = match Rois::read(&path) {
                 Ok(rois) => rois,
                 Err(text) => {
                     self.report.roi_files.failed += 1;
@@ -994,43 +982,44 @@ impl Run<'_> {
                     continue;
                 }
             };
-            self.report
-                .roi_files
-                .count(if self.conflicts.contains(&target.image) {
-                    Settled::Kept
-                } else if self.new.contains(&target.image) {
-                    Settled::Taken
-                } else {
-                    Settled::Present
-                });
+            let uid = &self.source.tables.images[*index].sop_uid;
+            let changed = rois::is_changed(self.library, Some(target.study), uid, &path)?;
+            self.report.roi_files.count(if changed {
+                Settled::Kept
+            } else if self.new.contains(&target.image) {
+                Settled::Taken
+            } else {
+                Settled::Present
+            });
             if !first {
                 continue;
             }
-            for problem in rois.problems {
-                match problem {
-                    Problem::OnWholeSeries { .. } => self.report.rois.on_whole_series += 1,
-                    Problem::Roi { .. } => {
-                        self.report.rois.found += 1;
-                        self.report.rois.not_shown += 1;
-                    }
-                    _ => {}
-                }
-                let mut issue = Issue::new(IssueKind::Roi(problem));
-                issue.study = Some(target.study);
-                self.report.issues.add(issue);
-            }
-            for (uid, count) in rois.images {
-                self.report.rois.found += count;
-                let images = self.library.files_by_sop_instance_uid(&uid)?;
-                if images.iter().any(|f| f.study == target.study) {
-                    self.report.rois.usable += count;
-                    continue;
-                }
-                self.report.rois.without_image += count;
-                let mut issue = Issue::new(IssueKind::RoiWithoutImage);
+            let library = self.library;
+            let mut missing = Vec::new();
+            let tally = rois.count(changed, |uid| {
+                let files = library.files_by_sop_instance_uid(uid)?;
+                let there = files.iter().any(|f| f.study == target.study);
+                missing.extend((!there).then(|| uid.to_owned()));
+                Ok(there)
+            })?;
+            self.report.rois.add(&tally);
+            let mut tell = |kind, count| {
+                let mut issue = Issue::new(kind);
                 issue.study = Some(target.study);
                 issue.count = count;
                 self.report.issues.add(issue);
+            };
+            if changed {
+                tell(IssueKind::RoisChanged, tally.found);
+                continue;
+            }
+            for (uid, count) in &rois.images {
+                if missing.contains(uid) {
+                    tell(IssueKind::RoiWithoutImage, *count);
+                }
+            }
+            for problem in rois.problems {
+                tell(IssueKind::Roi(problem), 1);
             }
         }
         Ok(())
@@ -1132,33 +1121,6 @@ impl Patient {
         };
         std::panic::catch_unwind(read).ok().flatten()
     }
-}
-
-struct Rois {
-    /// SOP Instance UID and number of ROIs.
-    images: Vec<(String, u64)>,
-    problems: Vec<Problem>,
-}
-
-fn read_rois(path: &Path) -> Result<Rois, String> {
-    let path = path.to_owned();
-    let read = move || {
-        let size = path.metadata().map_err(|e| e.kind().to_string())?.len();
-        if size > MAX_ROI_FILE {
-            return Err("the file is too large".to_owned());
-        }
-        let bytes = std::fs::read(path).map_err(|e| e.kind().to_string())?;
-        // The texts of these errors do not quote the file.
-        let report = viewer_roi_store::read(bytes, &mut |_| None).map_err(|e| e.to_string())?;
-        let images = report.images.into_iter();
-        Ok(Rois {
-            images: images
-                .map(|i| (i.image.sop_instance_uid, i.rois.len() as u64))
-                .collect(),
-            problems: report.problems,
-        })
-    };
-    std::panic::catch_unwind(read).unwrap_or_else(|_| Err("the file is damaged".to_owned()))
 }
 
 enum ReportProblem {

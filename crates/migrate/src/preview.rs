@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use viewer_library::{Library, StudyFilter};
@@ -9,6 +9,7 @@ use crate::folder::Folder;
 use crate::migrate::{self, notes};
 use crate::predicate::{Context, Moment, NotExact, Rule, offset};
 use crate::report::*;
+use crate::rois::{self, Rois};
 use crate::source::{Album, Source, StudyText};
 
 /// What an album will become.
@@ -47,6 +48,8 @@ pub struct Preview {
     pub locks: u64,
     pub key_images: u64,
     pub roi_files: u64,
+    /// The single ROIs in these files, as they would be after the import.
+    pub rois: RoiTally,
     /// Studies with a report.
     pub reports: u64,
     pub not_taken: Vec<(NotTaken, u64)>,
@@ -207,7 +210,8 @@ impl Source {
         };
         let filled = |t: Option<&str>| t.is_some_and(|t| !t.is_empty());
         let free = fs4::available_space(library.root());
-        let roi_files = migrate::roi_files(self);
+        let roi_files = rois::rows(self);
+        let rois = self.rois(library, &files, &roi_files, &mut issues, cancel)?;
         files.strays.reports = reports_below(&files.base, self);
         Ok(Preview {
             studies: tables.studies.len() as u64,
@@ -228,10 +232,69 @@ impl Source {
             locks: studies(&|s| s.locked.unwrap_or(0) != 0),
             key_images: tables.images.iter().filter(|i| i.key).count() as u64,
             roi_files: roi_files.len() as u64,
+            rois,
             reports: studies(&|s| filled(s.text(StudyText::ReportUrl))),
             not_taken: not_taken(self, &files.base),
             issues,
         })
+    }
+}
+
+impl Source {
+    fn rois(
+        &self,
+        library: &Library,
+        files: &Files,
+        rows: &[usize],
+        issues: &mut Issues,
+        cancel: &AtomicBool,
+    ) -> Result<RoiTally> {
+        let tables = &self.tables;
+        let mut all = RoiTally::default();
+        let mut seen = HashSet::new();
+        // The images of the study that was asked for last.
+        let mut images = (None, HashSet::new());
+        for row in rows {
+            if cancel.load(Ordering::Relaxed) {
+                return Err(Error::Cancelled);
+            }
+            let image = &tables.images[*row];
+            let Some(file) = files.of_image[*row].filter(|f| seen.insert(*f)) else {
+                continue;
+            };
+            let path = &files.paths[file];
+            let rois = match Rois::read(path) {
+                Ok(rois) => rois,
+                Err(why) => {
+                    issues.add_path(IssueKind::RoiFile(why), path.clone());
+                    continue;
+                }
+            };
+            let study = image.series.and_then(|s| tables.series[s].study);
+            if images.0 != Some(study) {
+                let series = study.into_iter().flat_map(|s| &tables.studies[s].series);
+                let own = series.flat_map(|s| &tables.series[*s].images);
+                let own = own.filter(|i| files.of_image[**i].is_some());
+                let uids = own.map(|i| &*tables.images[*i].sop_uid).collect();
+                images = (Some(study), uids);
+            }
+            // The study as the library has it, when it has the file already.
+            let uid = study.and_then(|s| tables.studies[s].text(StudyText::Uid));
+            let there = library.files_by_sop_instance_uid(&image.sop_uid)?;
+            let there = there
+                .iter()
+                .find(|f| f.study_instance_uid.as_deref() == uid);
+            let there = there.map(|f| f.study);
+            let changed = rois::is_changed(library, there, &image.sop_uid, path)?;
+            all.add(&rois.count(changed, |asked| {
+                if images.1.contains(asked) {
+                    return Ok(true);
+                }
+                let found = library.files_by_sop_instance_uid(asked)?;
+                Ok(found.iter().any(|f| Some(f.study) == there))
+            })?);
+        }
+        Ok(all)
     }
 }
 

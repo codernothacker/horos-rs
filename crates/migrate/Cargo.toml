@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 viewer-library = { path = "../library" }
 viewer-dicom-core = { path = "../dicom-core" }
+viewer-roi = { path = "../roi" }
 viewer-roi-store = { path = "../roi-store" }
 fs4 = { version = "1", features = ["sync"] }
 rusqlite = { version = "0.41", features = ["bundled", "limits"] }

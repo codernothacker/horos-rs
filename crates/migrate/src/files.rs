@@ -203,6 +203,7 @@ impl Files {
         let named: HashSet<&Path> = files.paths.iter().map(PathBuf::as_path).collect();
         let below = data.files_below(&[IMAGES], 3);
         let count = |parts: &str| data.files_below(&[parts], 8).len() as u64;
+        let base_rois = files.base.files_below(&["ROIs"], 2).len() as u64;
         files.strays = Strays {
             images: below
                 .iter()
@@ -214,6 +215,7 @@ impl Files {
             refused: count("NOT READABLE"),
             // Counted with the reports.
             reports: 0,
+            old_rois: base_rois,
         };
         Ok(files)
     }
