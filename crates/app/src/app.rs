@@ -129,7 +129,8 @@ impl Shell {
             "adapter: {} [{}], {:?}, surface {:?}",
             info.name, info.backend, info.device_type, state.target_format
         );
-        let mut app = App::new(&cc.egui_ctx, folder, import)?;
+        let mut app = App::new(&cc.egui_ctx, folder, Vec::new())?;
+        app.import_at_start(import, flow.is_some());
         // The main window is there, but not shown yet.
         desktop::keep_titles_dark();
         restart.watch(state, &cc.egui_ctx)?;
@@ -481,7 +482,9 @@ impl App {
         };
         let mut session = Session {
             window: self.window,
-            import_stopped: self.importing.is_some() || !self.import_next.is_empty(),
+            import_stopped: self.importing.is_some()
+                || !self.import_next.is_empty()
+                || !self.media_next.is_empty(),
             ..Default::default()
         };
         let mut order = Vec::new();
@@ -568,12 +571,17 @@ impl App {
         self.import_next.extend(paths);
     }
 
-    /// What a person has chosen. A single folder may have a DICOMDIR, and then the user can
-    /// choose from it. Without one it is imported as it is.
-    fn import_chosen(&mut self, mut paths: Vec<PathBuf>) {
-        match paths.len() {
-            1 => self.media_next.append(&mut paths),
-            _ => self.import(paths),
+    /// What a person has chosen. A folder may have a DICOMDIR, and then the user can choose
+    /// from it. Without one it is imported as it is.
+    fn import_chosen(&mut self, paths: Vec<PathBuf>) {
+        self.media_next.extend(paths);
+    }
+
+    /// From the command line. In a script nobody is there to choose.
+    pub fn import_at_start(&mut self, paths: Vec<PathBuf>, script: bool) {
+        match script {
+            true => self.import(paths),
+            false => self.import_chosen(paths),
         }
     }
 
@@ -823,10 +831,9 @@ impl App {
         self.text_shown = self.settings.share_text(self.text_shown);
         self.thumbnails.update(ctx);
         self.close_when_ready(ctx);
-        if self.library_open() {
-            for path in std::mem::take(&mut self.media_next) {
-                self.request(feature::Request::To(Kind::Media, Command::ReadMedia(path)));
-            }
+        if self.library_open() && !self.media_next.is_empty() {
+            let paths = std::mem::take(&mut self.media_next);
+            self.request(feature::Request::To(Kind::Media, Command::ReadMedia(paths)));
         }
         self.with_features(|features, cx| {
             for kind in Kind::ALL {

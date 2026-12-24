@@ -213,8 +213,9 @@ pub enum Command {
     /// To a folder, disc image or archive.
     Export(Vec<StudyId>),
     ExportSeries(Vec<SeriesId>),
-    /// A folder or disc that may have a DICOMDIR.
-    ReadMedia(PathBuf),
+    /// Files, folders and discs. Those with a DICOMDIR let the user choose, the others are
+    /// imported.
+    ReadMedia(Vec<PathBuf>),
     /// The reports of a study, and the way to a new one.
     Reports(StudyId),
 }

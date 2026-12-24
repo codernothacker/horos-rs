@@ -7,7 +7,8 @@ pub const HELP: &str = "\
 viewer-app: DICOM viewer. Not for diagnostic use.
 
   --library DIR      folder of the study library (default: in the user's local app data)
-  --import PATH      import a file or folder at the start; may be repeated
+  --import PATH      import a file or folder at the start; may be repeated.
+                     With a DICOMDIR it asks what to import, except in tests
   --backend NAME     auto (default), dx12, vulkan, metal or gl
   --software         use a software adapter (WARP on Windows, lavapipe on Linux)
   --gpu-info         list adapters, check their rendering against the CPU, and exit
