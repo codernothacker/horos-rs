@@ -1052,8 +1052,8 @@ fn database_patients_series_and_annotations() {
         ("Previous Patient", at - 1)
     };
     tool(&mut p, name);
-    until(&mut p, "patient", |a| {
-        view(a).is_some_and(StudyView::settled)
+    until(&mut p, "patient", move |a| {
+        view(a).is_some_and(|v| v.study != first && v.settled())
     });
     assert_eq!(app(&mut p).views().count(), 1);
     assert_eq!(view(app(&mut p)).unwrap().study, list[other]);

@@ -355,7 +355,7 @@ fn every_picture_says_who_it_is_with_and_without_controls() {
 /// Pictures alone say nothing to a screen reader, and little to others.
 #[test]
 fn every_tool_of_a_dock_has_a_name_and_shows_it() {
-    for bar in [&MPR, &VOLUME, &CURVED] {
+    for bar in [&CURVED, &MPR, &VOLUME] {
         let (_folder, mut p) = show(bar);
         size(&mut p, 1920.0, 1.0);
         p.ctx.all_styles_mut(|s| {
@@ -382,5 +382,86 @@ fn every_tool_of_a_dock_has_a_name_and_shows_it() {
             p.hover_at(Pos2::new(600.0, 300.0));
             p.run_steps(3);
         }
+    }
+}
+
+/// Of the part of a triangle that is inside a rectangle.
+fn area_inside(triangle: [Pos2; 3], clip: Rect) -> f32 {
+    let mut polygon = triangle.to_vec();
+    for (axis, limit, sign) in [
+        (0, clip.left(), 1.0),
+        (0, clip.right(), -1.0),
+        (1, clip.top(), 1.0),
+        (1, clip.bottom(), -1.0),
+    ] {
+        let inside = |p: Pos2| (p[axis] - limit) * sign;
+        let mut kept = Vec::new();
+        for (i, a) in polygon.iter().enumerate() {
+            let b = polygon[(i + 1) % polygon.len()];
+            let (from, to) = (inside(*a), inside(b));
+            if from >= 0.0 {
+                kept.push(*a);
+            }
+            if (from >= 0.0) != (to >= 0.0) {
+                kept.push(*a + (b - *a) * (from / (from - to)));
+            }
+        }
+        polygon = kept;
+    }
+    let edges = (0..polygon.len()).map(|i| {
+        let (a, b) = (polygon[i], polygon[(i + 1) % polygon.len()]);
+        a.x * b.y - b.x * a.y
+    });
+    edges.sum::<f32>().abs() / 2.0
+}
+
+/// What the adapter fills for one frame, as a part of the window, with the largest shapes.
+fn filled(p: &Program) -> (f32, Vec<(f32, String)>) {
+    let window = p.ctx.content_rect();
+    let mut each = Vec::new();
+    // The first one is the ground of the test, which the program does not have.
+    for shape in &p.output().shapes[1..] {
+        let what = format!("{:.90}", format!("{:?}", shape.shape));
+        let parts = p
+            .ctx
+            .tessellate(vec![shape.clone()], p.ctx.pixels_per_point());
+        let area = parts.iter().map(|part| {
+            let clip = part.clip_rect.intersect(window);
+            match &part.primitive {
+                egui::epaint::Primitive::Mesh(mesh) => {
+                    let corners = mesh.indices.as_chunks::<3>().0.iter();
+                    let triangles =
+                        corners.map(|t| [0, 1, 2].map(|i| mesh.vertices[t[i] as usize].pos));
+                    triangles.map(|t| area_inside(t, clip)).sum()
+                }
+                egui::epaint::Primitive::Callback(c) => c.rect.intersect(clip).area(),
+                egui::epaint::Primitive::Clear(_) => 0.0,
+            }
+        });
+        each.push((area.sum::<f32>() / window.area(), what));
+    }
+    each.sort_by(|a, b| b.0.total_cmp(&a.0));
+    (each.iter().map(|e| e.0).sum(), each)
+}
+
+/// A software adapter needs its time for the pixels, and on it every layer over the whole
+/// window is one that the user waits for.
+#[test]
+fn a_window_is_filled_hardly_more_than_once() {
+    for bar in [&CURVED, &MPR, &VOLUME, &VIEWER] {
+        let (_folder, mut p) = show(bar);
+        size(&mut p, 1400.0, 1.0);
+        if bar.kind == Some(Kind::Cpr) {
+            let tab = app(&mut p).features.cpr.last;
+            let window = app(&mut p).features.cpr.window_mut(tab).unwrap();
+            assert!(window.curve.replace(&make_test_data::cpr::path()));
+            p.run_steps(2);
+            until(&mut p, "the curved picture", |a| a.features.cpr.settled());
+        }
+        p.run_steps(5);
+        let (whole, each) = filled(&p);
+        println!("{:?}: {whole:.2} times the window", bar.kind);
+        let each = &each[..10];
+        assert!(whole < 1.6, "{:?}: {whole:.2} times: {each:#?}", bar.kind);
     }
 }

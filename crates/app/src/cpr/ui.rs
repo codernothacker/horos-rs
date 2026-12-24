@@ -24,7 +24,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         keys(ui, w, f);
     }
     let stage = floating::Stage::of(ui, id, f.controls_hidden);
-    ui.painter().rect_filled(ui.max_rect(), 0.0, theme::IMAGE);
+    mpr_ui::ground(ui, &w.planes, &stage);
     let builder = egui::UiBuilder::new().max_rect(stage.images());
     ui.scope_builder(builder, |ui| {
         if matches!(w.planes.stage, Stage::Ready(_)) {
@@ -222,7 +222,18 @@ fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     places.sections.retain(large);
     let points = |r: Rect| Rect::from_min_max(r.min / scale, r.max / scale);
     let whole = |r: Rect| [r.left(), r.top(), r.width(), r.height()].map(|n| n as u32);
-    ui.painter().rect_filled(ui.max_rect(), 0.0, theme::LINE);
+    // The dock lies below the cross sections, and there is no picture under it.
+    let last = places.sections.last();
+    let below = last.map(|r| points(Rect::from_min_max(r.left_bottom(), area.max)));
+    let below = below.filter(Rect::is_positive);
+    if let Some(below) = below {
+        ui.painter().rect_filled(below, 0.0, theme::IMAGE);
+    }
+    let planes = places.planes.iter().map(|p| p.1);
+    let covered = planes.chain(places.curved.filter(large));
+    let covered = covered.chain(places.sections.iter().copied()).map(points);
+    let covered: Vec<_> = covered.chain(below).collect();
+    theme::fill_around(ui, ui.max_rect(), &covered, theme::LINE);
 
     scene.begin_frame(f.settings);
     // First the mouse on all views, so that they all show the same position.
@@ -237,11 +248,6 @@ fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             draw::plane_mouse(ui, scene, curve, *view, points(*r))
         })
         .collect();
-    // The dock lies below the cross sections, and there is no picture under it.
-    if let Some(last) = places.sections.last() {
-        let below = Rect::from_min_max(last.left_bottom(), area.max);
-        ui.painter().rect_filled(points(below), 0.0, theme::IMAGE);
-    }
     curve.follow(scene.planes.get().crosshair());
     let on_curved = places.curved.filter(large).map(|r| {
         let r = points(r);

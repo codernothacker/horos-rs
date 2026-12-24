@@ -25,7 +25,7 @@ pub mod measure;
 pub mod save;
 pub mod scene;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 mod turns;
 pub mod ui;
 pub mod window;

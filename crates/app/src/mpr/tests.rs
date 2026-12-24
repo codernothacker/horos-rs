@@ -609,6 +609,14 @@ fn windows_come_back_after_a_restart() {
 // With an adapter
 
 fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
+    let (guard, gfx) = adapter(p, pace)?;
+    let mpr = &mut app(p).features.mpr;
+    (mpr.gfx, mpr.has_gpu) = (Some(gfx), true);
+    Some(guard)
+}
+
+/// Also for the curved windows.
+pub fn adapter(p: &Program, pace: Pace) -> Option<(MutexGuard<'static, ()>, Arc<Gfx>)> {
     let guard = crate::tasks::lock(&testing::GPU);
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -626,9 +634,7 @@ fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
     let wake = Arc::new(move || ctx.request_repaint_of(ViewportId::ROOT));
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let gfx = Gfx::new(&device, &queue, format, pace, wake).unwrap();
-    let mpr = &mut app(p).features.mpr;
-    (mpr.gfx, mpr.has_gpu) = (Some(gfx), true);
-    Some(guard)
+    Some((guard, gfx))
 }
 
 /// Everything is a draft first, and full pictures come in many strips.

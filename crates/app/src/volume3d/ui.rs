@@ -64,7 +64,8 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if f.keys && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
         keys(ui, w, f);
     }
-    ui.painter().rect_filled(ui.max_rect(), 0.0, theme::IMAGE);
+    // Its size is known when the picture has its place.
+    let (all, ground) = (ui.max_rect(), ui.painter().add(egui::Shape::Noop));
     if let Some(scene) = w.scene_mut().filter(|_| !f.controls_hidden) {
         // There is nothing to edit in a projection.
         let panel = match scene.panel {
@@ -91,6 +92,12 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         let stage = floating::Stage::of(ui, id, f.controls_hidden);
         let builder = egui::UiBuilder::new().max_rect(stage.images());
         ui.scope_builder(builder, |ui| self::stage(ui, w, f));
+        let shown = |s: &Scene| s.gpu_error().is_none() && s.cuts.mask_error().is_none();
+        let picture = w.scene().is_some_and(shown).then(|| stage.images());
+        let around = theme::around(all, picture.as_slice());
+        let around = around.into_iter();
+        let around = around.map(|r| egui::Shape::rect_filled(r, 0.0, theme::IMAGE));
+        ui.painter().set(ground, egui::Shape::Vec(around.collect()));
         if !w.scene().is_some_and(|s| s.bare) {
             bar::controls(ui, w, f, &stage);
         }

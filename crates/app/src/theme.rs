@@ -308,6 +308,38 @@ pub fn gap(ui: &mut Ui) {
         .vline(rect.center().x, y, Stroke::new(1.0, LINE));
 }
 
+/// Fills what the `images` leave free of `area`. A software adapter needs as long for a pixel
+/// that an image covers afterwards as for one that is seen.
+pub fn fill_around(ui: &Ui, area: Rect, images: &[Rect], color: Color32) {
+    for rect in around(area, images) {
+        ui.painter().rect_filled(rect, 0.0, color);
+    }
+}
+
+/// What is left of `area` without the `images`.
+pub fn around(area: Rect, images: &[Rect]) -> Vec<Rect> {
+    let mut free = vec![area];
+    for image in images {
+        let mut left = Vec::new();
+        for r in free {
+            let both = r.intersect(*image);
+            if !both.is_positive() {
+                left.push(r);
+                continue;
+            }
+            left.extend([
+                r.with_max_y(both.top()),
+                r.with_min_y(both.bottom()),
+                Rect::from_min_max(pos2(r.left(), both.top()), both.left_bottom()),
+                Rect::from_min_max(both.right_top(), pos2(r.right(), both.bottom())),
+            ]);
+        }
+        left.retain(|r| r.is_positive());
+        free = left;
+    }
+    free
+}
+
 /// `fraction` is `None` while the end is not known.
 pub fn progress(ui: &mut Ui, width: f32, fraction: Option<f32>) {
     let (rect, _) = ui.allocate_exact_size(vec2(width, 4.0), Sense::hover());
