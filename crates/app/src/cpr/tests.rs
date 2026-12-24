@@ -9,8 +9,15 @@ use eframe::egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use make_test_data::cpr as data;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
 use viewer_mpr::{SeriesVolume, View};
 use viewer_types::Vec3;
+
+/// One at a time: the pictures take all processors, and tests of other windows measure time.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    crate::tasks::lock(&ONE)
+}
 
 fn program(folder: &Path) -> Program {
     testing::with_data(folder, data::STUDIES, data::make)
@@ -112,6 +119,7 @@ fn near(what: &str, value: f64, wanted: f64) {
 
 #[test]
 fn points_are_set_moved_put_between_and_removed() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = open(&mut p, "Curved tube");
@@ -208,6 +216,7 @@ fn points_are_set_moved_put_between_and_removed() {
 /// Both values from the grey of the picture, at half of the height of its edges.
 #[test]
 fn length_and_diameter_of_the_tube_in_the_picture() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = with_path(&mut p);
@@ -255,6 +264,7 @@ fn length_and_diameter_of_the_tube_in_the_picture() {
 
 #[test]
 fn only_true_lengths_are_measured() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = with_path(&mut p);
@@ -334,6 +344,7 @@ fn only_true_lengths_are_measured() {
 
 #[test]
 fn a_position_is_shown_by_all_views() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = with_path(&mut p);
@@ -384,6 +395,7 @@ fn a_position_is_shown_by_all_views() {
 
 #[test]
 fn late_pictures_are_dropped_and_drafts_replaced() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = with_path(&mut p);
@@ -446,6 +458,7 @@ fn late_pictures_are_dropped_and_drafts_replaced() {
 /// A hidden tab takes no time of the processor.
 #[test]
 fn work_stops_while_the_tab_is_hidden() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = with_path(&mut p);
@@ -484,6 +497,7 @@ fn work_stops_while_the_tab_is_hidden() {
 
 #[test]
 fn an_automatic_path_and_its_refusals() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = open(&mut p, "Curved tube");
@@ -585,6 +599,7 @@ fn near_loose(value: f64, wanted: f64) {
 
 #[test]
 fn refusals_folds_and_the_edge_of_the_volume_are_shown() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = with_path(&mut p);
@@ -629,6 +644,7 @@ fn refusals_folds_and_the_edge_of_the_volume_are_shown() {
 /// The path comes back with the session, and the volume of an MPR window is used again.
 #[test]
 fn a_session_and_a_shared_volume() {
+    let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let id = series(&mut p, "Curved tube");
