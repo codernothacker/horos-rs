@@ -54,6 +54,40 @@ fn a_library_that_cannot_be_opened_is_explained() {
 }
 
 #[test]
+fn a_library_that_has_lost_its_log_is_repaired() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    make_test_data::base::make(&data, 20).unwrap();
+    let root = folder.path().join("library");
+    let mut p = start(root.clone(), vec![data]);
+    until(&mut p, "import", |a| a.report.is_some());
+    app(&mut p).close();
+    drop(p);
+    drop(Library::open_within(&root, Duration::from_secs(10)).unwrap());
+    // What is left without the log: a database without anything.
+    std::fs::write(root.join("library.sqlite"), "").unwrap();
+
+    let mut p = start(root.clone(), Vec::new());
+    until(&mut p, "error", |a| a.library_error().is_some());
+    p.get_by_label("The library is not complete");
+    p.get_by_label_contains("It lists 0 images");
+    p.get_by_label("Look at it, changing nothing").click();
+    p.step();
+    until(&mut p, "library", App::library_open);
+    p.get_by_label("Library: only for reading");
+    until(&mut p, "list", |a| a.browser.total() == Some(0));
+    drop(p);
+
+    let mut p = start(root, Vec::new());
+    until(&mut p, "error", |a| a.library_error().is_some());
+    p.get_by_label("Make the database again").click();
+    p.step();
+    until(&mut p, "library", App::library_open);
+    until(&mut p, "list", |a| a.browser.total() == Some(3));
+    p.get_by_label_contains("The database was made again. Images that came back: 64");
+}
+
+#[test]
 fn cancelling_an_import_keeps_what_was_copied() {
     const SLICES: u32 = 500;
     let folder = tempfile::tempdir().unwrap();

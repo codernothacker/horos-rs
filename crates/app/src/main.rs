@@ -13,6 +13,7 @@ mod desktop;
 mod feature;
 mod flow;
 mod gpu_info;
+mod lost;
 mod media;
 mod migrate;
 mod mpr;

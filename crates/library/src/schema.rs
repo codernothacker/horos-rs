@@ -140,6 +140,11 @@ CREATE TABLE conflict (
     UNIQUE (image, hash)
 ) STRICT;
 ",
+    "
+-- One row: how often the database was changed, see health.rs.
+CREATE TABLE state (changes INTEGER NOT NULL) STRICT;
+INSERT INTO state VALUES (1);
+",
 ];
 
 pub(crate) fn configure(db: &Connection) -> Result<()> {
@@ -152,12 +157,17 @@ pub(crate) fn configure(db: &Connection) -> Result<()> {
     Ok(())
 }
 
-pub(crate) fn migrate(db: &mut Connection) -> Result<()> {
+pub(crate) fn check_version(found: i64) -> Result<()> {
     let known = MIGRATIONS.len() as i64;
-    let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if found > known {
         return Err(Error::NewerVersion { found, known });
     }
+    Ok(())
+}
+
+pub(crate) fn migrate(db: &mut Connection) -> Result<()> {
+    let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    check_version(found)?;
     for (index, sql) in MIGRATIONS.iter().enumerate().skip(found.max(0) as usize) {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(sql)?;
