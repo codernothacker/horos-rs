@@ -9,7 +9,7 @@ use crate::feature::{FeatureContext, Request};
 use crate::pacs::widgets::{
     Answered, button, count, hint, main_button, named, page, question, title, warn,
 };
-use crate::roi::{Drawing, Sheet, is_roi_series};
+use crate::roi::{Drawing, InLibrary, Rois, Settings as RoiSettings, Sheet, is_roi_series};
 use crate::tasks::Post;
 use crate::theme;
 use crate::viewer::SavedView;
@@ -41,6 +41,8 @@ pub enum Step {
     Collecting(u32, usize, usize),
     /// With the ROIs of the study.
     Collected(u32, Result<Collected, String>, Result<Arc<Sheet>, String>),
+    /// Whether the library still has the ROIs that these images were read with.
+    Looked(u32, Result<InLibrary, String>),
     /// What of the ROIs is missing on the pages of a film.
     Checked(u32, Unseen),
     /// The usual printer.
@@ -128,6 +130,14 @@ pub struct PrintPage {
     collected: Option<Result<Collected, String>>,
     /// None until they are read.
     sheet: Option<Result<Arc<Sheet>, String>>,
+    /// ROIs that are others now than on the pages.
+    changed: usize,
+    /// The study is open, so its ROIs there count and not those of the library.
+    in_viewer: bool,
+    /// The present ROIs are wanted.
+    renew: bool,
+    looking: bool,
+    looked: Instant,
     film: Option<(Form, Result<Arc<Film>, String>)>,
     films: u32,
     /// What is missing of the ROIs, and in which film.
@@ -196,6 +206,11 @@ impl PrintPage {
             orders: 0,
             collected: None,
             sheet: sheet.map(|s| Ok(Arc::new(s))),
+            changed: 0,
+            in_viewer: false,
+            renew: false,
+            looking: false,
+            looked: Instant::now(),
             film: None,
             films: 0,
             checked: None,
@@ -274,7 +289,59 @@ impl PrintPage {
         };
     }
 
+    /// Before each frame, with the ROIs of the study if it is open.
+    pub fn look_at_rois(&mut self, rois: Option<&Rois>, settings: &RoiSettings) {
+        self.in_viewer = rois.is_some();
+        if std::mem::take(&mut self.renew) {
+            // From the library when the study is not open.
+            let now = rois.and_then(|r| r.for_paper(settings));
+            self.sheet = now.map(|s| Ok(Arc::new(s)));
+            self.changed = 0;
+            // Nothing that is on its way belongs to the new pages.
+            if let Some(old) = self.collecting.take() {
+                old.cancel.cancel();
+            }
+            self.orders += 1;
+            (self.asked, self.collected) = (None, None);
+        }
+        if let (Some(rois), Some(Ok(sheet))) = (rois, &mut self.sheet) {
+            self.changed = rois.changed_since(sheet, settings);
+        }
+    }
+
+    /// Asks the library from time to time, for as long as somebody looks at the pages.
+    fn look_into_library(&mut self, cx: &FeatureContext) {
+        const PAUSE: Duration = Duration::from_secs(2);
+        let Some(Ok(sheet)) = &self.sheet else {
+            return;
+        };
+        if self.looking || self.collecting.is_some() || self.is_running() {
+            return;
+        }
+        let ctx = cx.services.tasks.bus.ctx();
+        ctx.request_repaint_after(PAUSE);
+        if self.looked.elapsed() < PAUSE {
+            return;
+        }
+        (self.looking, self.looked) = (true, Instant::now());
+        let look = look(sheet, self.study, self.in_viewer, cx);
+        let number = self.orders;
+        self.work(cx, "print-look", move || Step::Looked(number, look()));
+    }
+
+    /// ROIs that have changed since the pages were made. Nothing is printed then.
+    #[cfg(test)]
+    pub fn changed(&self) -> usize {
+        self.changed
+    }
+
     // Commands, used by the widgets, the tests and `--flow`.
+
+    /// Makes the pages again, with the ROIs as they are now.
+    pub fn renew(&mut self) {
+        self.renew = true;
+        self.asking = None;
+    }
 
     pub fn choose(&mut self, what: What, cx: &FeatureContext) {
         if self.what != what {
@@ -380,9 +447,23 @@ impl PrintPage {
         let (post, number) = (self.post.clone(), self.number);
         let fonts = self.fonts.clone();
         let pages = film.pages();
+        let sheet = self.sheet.as_ref().and_then(|s| s.as_ref().ok());
+        let look = sheet.map(|s| look(s, self.study, self.in_viewer, cx));
+        let images = self.orders;
         let started = cx.services.tasks.detached("print", move |_| {
             let _writing = writing;
             let all = || -> Result<usize, String> {
+                // They may have changed since the last look.
+                if let Some(look) = look {
+                    let found = look().map_err(|e| {
+                        format!("nothing was printed, because the ROIs cannot be read now: {e}")
+                    })?;
+                    let changed = matches!(found, InLibrary::Changed(_));
+                    post.send(Answer(number, Step::Looked(images, Ok(found))));
+                    if changed {
+                        return Err("nothing was printed, because ROIs have changed.".into());
+                    }
+                }
                 let output = open()?;
                 let mut texts = typesetter(fonts);
                 // Nothing that is printed comes from the memory of the preview.
@@ -479,7 +560,13 @@ impl PrintPage {
             Target::Pdf => true,
             Target::Printer => self.printer.is_some() && self.refused().is_none(),
         };
-        there && self.is_seen() && !self.is_running() && !self.waiting && !self.picking
+        there
+            && self.changed == 0
+            && !self.renew
+            && self.is_seen()
+            && !self.is_running()
+            && !self.waiting
+            && !self.picking
     }
 
     /// What the user has to know about the ROIs before anything is printed.
@@ -576,7 +663,7 @@ impl PrintPage {
         }
         let done = self.is_seen() || self.trouble().is_some();
         let page = self.drawn.as_ref().is_none_or(|d| d.0.1 == self.page);
-        done && page && self.drawing.is_none() && !self.waiting && !self.is_running()
+        done && page && !self.renew && self.drawing.is_none() && !self.waiting && !self.is_running()
     }
 
     fn order(&self) -> Order {
@@ -724,6 +811,25 @@ impl PrintPage {
                         self.film = None;
                     }
                     self.collected = Some(collected);
+                }
+            }
+            Step::Looked(images, found) => {
+                self.looking = false;
+                if self.in_viewer {
+                    // It compares by itself as soon as it has read them.
+                    if let Ok(InLibrary::Changed(_)) = found {
+                        cx.services.ask(Request::StudyChanged(self.study));
+                    }
+                } else if images == self.orders {
+                    match found {
+                        Ok(InLibrary::Same) => self.changed = 0,
+                        Ok(InLibrary::Equal(sheet)) => {
+                            (self.sheet, self.changed) = (Some(Ok(sheet)), 0);
+                        }
+                        Ok(InLibrary::Changed(n)) => self.changed = n,
+                        // The look before printing tells.
+                        Err(_) => {}
+                    }
                 }
             }
             Step::Checked(film, unseen) => self.checked = Some((film, unseen)),
@@ -1018,6 +1124,7 @@ impl PrintPage {
 
     fn go_ui(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         ui.spacing_mut().item_spacing.y = 6.0;
+        self.look_into_library(cx);
         if let Some(running) = &self.running {
             let part = running.done as f32 / running.pages.max(1) as f32;
             theme::progress(ui, 300.0, Some(part));
@@ -1064,6 +1171,17 @@ impl PrintPage {
                 ui.colored_label(theme::ERROR, format!("Not printed completely: {why}"));
             }
             None => {}
+        }
+        if self.changed > 0 {
+            let rois = count(self.changed, "ROI has", "ROIs have");
+            ui.colored_label(
+                theme::ERROR,
+                format!("{rois} changed since these pages were made. They cannot be printed."),
+            );
+            if button(ui, "Take the present ROIs", !self.renew).clicked() {
+                self.renew();
+                ui.ctx().request_repaint_of(ViewportId::ROOT);
+            }
         }
         for about in self.about_rois() {
             warn(ui, &about);
@@ -1207,6 +1325,18 @@ impl PrintPage {
         ui.painter()
             .rect_stroke(place, 0.0, line, StrokeKind::Outside);
     }
+}
+
+/// A look into the library, for another thread.
+fn look(
+    sheet: &Arc<Sheet>,
+    study: StudyId,
+    in_viewer: bool,
+    cx: &FeatureContext,
+) -> impl FnOnce() -> Result<InLibrary, String> + Send + use<> {
+    let (sheet, library) = (Arc::clone(sheet), cx.services.library.clone());
+    let settings = cx.settings.viewer.rois.clone();
+    move || sheet.look(&library, study, &settings, in_viewer)
 }
 
 /// The pictures with those of their ROIs that are wanted.
