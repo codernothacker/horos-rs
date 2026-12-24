@@ -8,7 +8,7 @@ use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Clut, Corner, FitLine,
     FrameHeader, Identity, ImageInfo, Interpolation, LoadedFrame, Rect as Area, ViewTransform,
-    Viewport, Zoom, annotation_lines, color_table, edge_labels, fit_text, scale_bar,
+    Viewport, Zoom, annotation_lines, color_table, fit_text, header_edge_labels, scale_bar,
 };
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
@@ -355,31 +355,32 @@ impl Drawn<'_> {
             halo: true,
         };
         let mut taken = Vec::new();
-        if let Some(plane) = &self.header.geometry {
-            let letters = edge_labels(plane, self.view);
-            style.size = size * 1.3;
-            let high = style.size * LINE;
-            let (middle, down) = (
-                inner.x + inner.width / 2.0,
-                inner.y + (inner.height - high) / 2.0,
-            );
-            for (text, x, y, align) in [
-                (letters.left, inner.x, down, 0.0),
-                (letters.right, inner.right(), down, 1.0),
-                (letters.top, middle, inner.y, 0.5),
-                (letters.bottom, middle, inner.bottom() - high, 0.5),
-            ] {
-                writer.text([x, y], align, &text, &style, rect);
-                let width = writer.texts.width(&text, style.size);
-                taken.push(Area {
-                    x: x - align * width,
-                    y,
-                    width,
-                    height: high,
-                });
+        let letters = header_edge_labels(self.header, self.view);
+        style.size = size * 1.3;
+        let high = style.size * LINE;
+        let (middle, down) = (
+            inner.x + inner.width / 2.0,
+            inner.y + (inner.height - high) / 2.0,
+        );
+        for (text, x, y, align) in [
+            (letters.left, inner.x, down, 0.0),
+            (letters.right, inner.right(), down, 1.0),
+            (letters.top, middle, inner.y, 0.5),
+            (letters.bottom, middle, inner.bottom() - high, 0.5),
+        ] {
+            if text.is_empty() {
+                continue;
             }
-            style.size = size;
+            writer.text([x, y], align, &text, &style, rect);
+            let width = writer.texts.width(&text, style.size);
+            taken.push(Area {
+                x: x - align * width,
+                y,
+                width,
+                height: high,
+            });
         }
+        style.size = size;
 
         let mut lines: [Vec<AnnotationLine>; 4] = Default::default();
         if layout.text {
