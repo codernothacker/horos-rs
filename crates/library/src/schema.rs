@@ -178,6 +178,22 @@ END;
 ALTER TABLE study ADD COLUMN performing TEXT;
 ALTER TABLE study ADD COLUMN study_id TEXT;
 ",
+    "
+-- Points, lengths and angles that were made in planes through a volume: in the patient, and
+-- not on an image. See measure.rs.
+CREATE TABLE space_measure (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL UNIQUE,
+    study INTEGER NOT NULL REFERENCES study(id) ON DELETE CASCADE,
+    space TEXT NOT NULL,
+    -- One to three points of three little-endian doubles, mm.
+    points BLOB NOT NULL,
+    slab REAL NOT NULL,
+    phase INTEGER,
+    date INTEGER NOT NULL
+) STRICT;
+CREATE INDEX space_measure_study ON space_measure(study);
+",
 ];
 
 pub(crate) fn configure(db: &Connection) -> Result<()> {
@@ -192,6 +208,14 @@ pub(crate) fn configure(db: &Connection) -> Result<()> {
 
 pub(crate) fn check_version(found: i64) -> Result<()> {
     check(found, MIGRATIONS)
+}
+
+/// The version of a database that this one has to upgrade.
+pub(crate) fn older(db: &Connection) -> Result<Option<i64>> {
+    let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    Ok((1..MIGRATIONS.len() as i64)
+        .contains(&found)
+        .then_some(found))
 }
 
 fn check(found: i64, migrations: &[&str]) -> Result<()> {
@@ -210,11 +234,15 @@ pub(crate) fn migrate(db: &mut Connection) -> Result<()> {
 pub(crate) fn migrate_with(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     check(found, migrations)?;
-    for (index, sql) in migrations.iter().enumerate().skip(found.max(0) as usize) {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", index as i64 + 1)?;
-        tx.commit()?;
+    if found == migrations.len() as i64 {
+        return Ok(());
     }
+    // All of them or none, so that it always is one of the versions that were released.
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for sql in &migrations[found.max(0) as usize..] {
+        tx.execute_batch(sql)?;
+    }
+    tx.pragma_update(None, "user_version", migrations.len() as i64)?;
+    tx.commit()?;
     Ok(())
 }

@@ -413,6 +413,8 @@ enum Shelf {
     Open(Library),
     /// Its database is not complete. Asks what to do.
     Lost(Lost),
+    /// It is upgraded without a copy only if the user wants it.
+    NoCopy(String),
     Failed(String),
 }
 
@@ -464,6 +466,8 @@ pub struct App {
     pub trouble: Option<String>,
     /// Something that the user should know, but nothing is wrong now.
     pub notice: Option<String>,
+    /// Where the copy of a library is that was upgraded. Too long for the status bar.
+    pub copy_notice: Option<String>,
     /// To be opened as soon as the library is.
     restoring: Option<Session>,
     /// Somebody noticed it before the device was asked.
@@ -543,6 +547,7 @@ impl App {
             picking: false,
             trouble: None,
             notice: None,
+            copy_notice: None,
             restoring: None,
             device_lost: false,
             film_bytes: 0,
@@ -577,10 +582,22 @@ impl App {
     }
 
     fn open_library(&mut self) {
+        self.open_library_with(Library::open_within);
+    }
+
+    fn open_library_with(
+        &mut self,
+        open: fn(PathBuf, Duration) -> viewer_library::Result<Library>,
+    ) {
         self.shelf = Shelf::Opening;
         let folder = self.folder.clone();
         let started = self.tasks.detached("library-open", move |bus| {
-            let library = Library::open_within(&folder, LIBRARY_WAIT);
+            use viewer_library::Error as E;
+            let library = open(folder, LIBRARY_WAIT);
+            if let Err(e @ (E::NoRoomForCopy { .. } | E::NoCopy(_))) = &library {
+                bus.send(Message::NoCopy(e.to_string()));
+                return;
+            }
             bus.send(Message::Library(library.map_err(|e| {
                 match e {
                 viewer_library::Error::InUse => {
@@ -1139,6 +1156,7 @@ impl App {
     pub fn library_error(&self) -> Option<&str> {
         match &self.shelf {
             Shelf::Failed(e) => Some(e),
+            Shelf::NoCopy(why) => Some(why),
             Shelf::Lost(lost) => lost.error(),
             _ => None,
         }
@@ -1380,7 +1398,13 @@ impl App {
                 }
                 self.open_library();
             }
-            Message::Library(Ok(library)) => self.use_library(library),
+            Message::Library(Ok(library)) => {
+                if let Some(done) = library.upgraded() {
+                    self.copy_notice = Some(lost::upgraded(done));
+                }
+                self.use_library(library);
+            }
+            Message::NoCopy(why) => self.shelf = Shelf::NoCopy(why),
             Message::Library(Err(e)) => self.shelf = Shelf::Failed(e),
             Message::Browser(answer) => self.browser.receive(answer),
             Message::View(id, answer) => {
@@ -1460,6 +1484,12 @@ impl App {
                 .frame(theme::bar(false))
                 .show_separator_line(true)
                 .show(ui, |ui| self.status_bar(ui));
+        }
+        if self.copy_notice.is_some() {
+            egui::Panel::bottom("copy-notice")
+                .frame(theme::bar(false))
+                .show_separator_line(true)
+                .show(ui, |ui| self.copy_notice_ui(ui));
         }
         let show_report = self.report.is_some() && (self.show_report || !self.shows_images());
         if show_report && self.shows_images() {
@@ -1564,6 +1594,14 @@ impl App {
                 match lost.ui(ui, &self.folder, &self.tasks) {
                     Some(lost::Choice::Look(library)) => self.use_library(library),
                     Some(lost::Choice::Again) => self.open_library(),
+                    None => {}
+                }
+                return;
+            }
+            Shelf::NoCopy(why) => {
+                match lost::no_copy(ui, why) {
+                    Some(true) => self.open_library_with(Library::open_without_copy),
+                    Some(false) => self.open_library(),
                     None => {}
                 }
                 return;
@@ -2074,7 +2112,10 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        if matches!(self.shelf, Shelf::Failed(_) | Shelf::Lost(_)) {
+        if matches!(
+            self.shelf,
+            Shelf::Failed(_) | Shelf::Lost(_) | Shelf::NoCopy(_)
+        ) {
             let text = "Nothing was imported, because the library is not open.";
             self.trouble = Some(text.into());
         } else {
@@ -2124,6 +2165,18 @@ impl App {
                 chip.on_hover_text(why);
             }
         }
+    }
+
+    /// Above the status bar, because all of the path has to be readable. Other messages do not
+    /// come here: the images would change their size each time.
+    fn copy_notice_ui(&mut self, ui: &mut Ui) {
+        ui.horizontal_top(|ui| {
+            if theme::tool(ui, theme::Close, false, "Close message").clicked() {
+                self.copy_notice = None;
+            } else if let Some(notice) = &self.copy_notice {
+                ui.add(egui::Label::new(notice).wrap());
+            }
+        });
     }
 
     fn status_bar(&mut self, ui: &mut Ui) {

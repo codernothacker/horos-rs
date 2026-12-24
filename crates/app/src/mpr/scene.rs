@@ -4,6 +4,8 @@
 use super::draw::Drag;
 use super::gpu::{Detail, Gfx, LayerJob, Looks, OnGpu, Pictures, Wanted, slab};
 use super::look::{HOT, Look, SavedLook, Unit, notes, short_notes};
+use super::measure::Measures;
+use super::save::Saving;
 use super::turns::{Planes, SavedPlanes};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -251,6 +253,10 @@ pub enum Grab {
     /// About this pixel.
     Zoom([f64; 2]),
     Next,
+    /// Makes a length, an angle or a point.
+    Measure,
+    /// Moves an end of one.
+    End,
 }
 
 pub struct Scene {
@@ -275,6 +281,8 @@ pub struct Scene {
     pub grab: Option<(View, Grab)>,
     /// What a drag beside the lines does.
     pub tool: Drag,
+    pub measures: Measures,
+    pub saving: Saving,
     /// Whether a view shows the lines of the other planes.
     pub axis: [bool; 3],
     /// See [`super::Settings::sync_zoom`].
@@ -312,6 +320,8 @@ impl Scene {
             window_of_over: false,
             grab: None,
             tool: Drag::Levels,
+            measures: Measures::default(),
+            saving: Saving::default(),
             axis: [true; 3],
             sync_zoom: false,
             pointer: None,
@@ -441,6 +451,7 @@ impl Scene {
 
     /// Before each frame.
     pub fn logic(&mut self, gfx: Option<&Arc<Gfx>>, needs_gpu: bool, ctx: &egui::Context) {
+        self.saving.logic();
         let detail = self.detail;
         let send = |layer: &mut Layer| {
             if layer.on_gpu.as_ref().is_some_and(|g| g.detail != detail) {
@@ -706,6 +717,9 @@ impl Scene {
         }
         if self.detail == Detail::Coarser {
             add("Half resolution");
+        }
+        if let Some(text) = self.slab_warning(view) {
+            add(&text);
         }
         if let Some(gap) = self.pictures[view as usize].draft() {
             let (thickness, mode) = self.planes.get().slab(view);

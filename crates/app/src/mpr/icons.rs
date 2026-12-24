@@ -20,6 +20,8 @@ pub enum Icon {
     Axis,
     MousePosition,
     SyncZoom,
+    Measure,
+    File,
 }
 
 impl Symbol for Icon {
@@ -136,6 +138,30 @@ impl Symbol for Icon {
                 painter.circle_filled(at(-3.0, 0.0), 2.4, color);
                 let tip = at(1.0, 0.5);
                 filled(vec![tip, tip + vec2(5.6, 5.4), tip + vec2(0.2, 7.2)]);
+            }
+            Self::File => {
+                // An image that goes into a pile.
+                painter.rect_stroke(
+                    Rect::from_center_size(at(0.0, -2.5), vec2(11.0, 8.0)),
+                    1.0,
+                    stroke,
+                    StrokeKind::Middle,
+                );
+                line(&[at(-7.5, 4.0), at(7.5, 4.0)]);
+                line(&[at(-7.5, 7.0), at(7.5, 7.0)]);
+            }
+            Self::Measure => {
+                // A ruler that lies aslant.
+                line(&[
+                    at(-7.0, 3.0),
+                    at(3.0, -7.0),
+                    at(7.0, -3.0),
+                    at(-3.0, 7.0),
+                    at(-7.0, 3.0),
+                ]);
+                for i in [-3.0, 0.0, 3.0] {
+                    line(&[at(-2.0 + i, -2.0 - i), at(-0.2 + i, -0.2 - i)]);
+                }
             }
             Self::SyncZoom => {
                 let small = |x: f32, y: f32| glass(painter, center + vec2(x, y), stroke, color);

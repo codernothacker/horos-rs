@@ -210,7 +210,7 @@ fn others_write_meanwhile() {
     assert_consistent(&t.library);
 }
 
-struct Full;
+pub struct Full;
 
 impl FileSystem for Full {
     fn copy(&self, from: &Path, to: &Path) -> std::io::Result<(u64, Vec<u8>)> {

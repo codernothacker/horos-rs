@@ -33,7 +33,7 @@ pub enum View {
 impl View {
     pub const ALL: [Self; 3] = [Self::Axial, Self::Coronal, Self::Sagittal];
 
-    fn others(self) -> [Self; 2] {
+    pub fn others(self) -> [Self; 2] {
         match self {
             Self::Axial => [Self::Coronal, Self::Sagittal],
             Self::Coronal => [Self::Axial, Self::Sagittal],
@@ -113,6 +113,10 @@ struct State {
     panes: [Pane; 3],
     linked: bool,
 }
+
+/// How the planes were at a moment, to know it again. Without the sizes of the views.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Moment(State);
 
 /// The state of an MPR window. It belongs to a [`Grid`], not to a volume, so all phases of a
 /// time series share it.
@@ -232,6 +236,10 @@ impl MprPlanes {
     /// Not a step that can be undone. The visible area is kept.
     pub fn resize(&mut self, view: View, size: [u32; 2]) {
         self.sizes[view as usize] = size.map(|n| n.clamp(1, MAX_VIEW));
+    }
+
+    pub fn moment(&self) -> Moment {
+        Moment(self.state)
     }
 
     pub fn crosshair(&self) -> Vec3 {

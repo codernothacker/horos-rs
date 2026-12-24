@@ -40,6 +40,7 @@ mod health;
 mod import;
 mod inner;
 mod library;
+mod measure;
 mod model;
 mod parse;
 mod pipeline;
@@ -52,7 +53,7 @@ mod tests;
 mod text;
 mod thumbs;
 
-pub use backup::BackedUp;
+pub use backup::{BackedUp, Upgraded};
 pub use clean::{AutocleanPolicy, CleanCandidate, CleanReason, CleanReport};
 pub use earlier::PatientDifference;
 pub use error::{Error, Result};

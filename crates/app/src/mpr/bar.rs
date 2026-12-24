@@ -4,6 +4,7 @@
 use super::draw::{Drag, mode_name};
 use super::icons::Icon;
 use super::look::{CLUTS, Look, Unit, full_range, presets};
+use super::measure::Kind;
 use super::scene::{Layer, PhaseState, Scene, Show};
 use super::ui::{Frame, Wish};
 use super::window::{Adding, Window};
@@ -40,6 +41,7 @@ enum Tool {
     Tools,
     Levels,
     Slab,
+    Measure,
     Views,
     Reset,
     Axis,
@@ -47,6 +49,7 @@ enum Tool {
     SyncZoom,
     Fusion,
     Undo,
+    File,
     Planes,
     Text,
     Single,
@@ -76,6 +79,12 @@ fn entries(w: &Window) -> Vec<Entry<Tool>> {
             item(T::Tools, "Tools", Usual, 15, true),
             item(T::Levels, "WL & WW", Usual, 14, false),
             item(T::Slab, "Thick Slab", Usual, 13, false),
+        ]);
+        if scene.measures.is_possible() {
+            let on = scene.measures.tool().is_some();
+            entries.push(item(T::Measure, "Measure", Usual, 12, on));
+        }
+        entries.extend([
             Entry::Space,
             item(T::Views, "Views", Usual, 12, false),
             item(T::Reset, "Reset", Usual, 11, false),
@@ -89,6 +98,7 @@ fn entries(w: &Window) -> Vec<Entry<Tool>> {
         }
         entries.extend([
             item(T::Undo, "Undo", Usual, 8, false),
+            item(T::File, "DICOM File", Usual, 7, false),
             item(T::Planes, "Starting Planes", Usual, 4, false),
             item(T::Text, "Annotations", Usual, 3, false),
             item(T::Single, "Single View", Offered, 2, false),
@@ -136,6 +146,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
             toolbar::group(ui, "WL & WW", |ui| levels(ui, &mut scene.base));
         }
         Tool::Slab => slab(ui, scene),
+        Tool::Measure => measures(ui, scene),
         Tool::Views => {
             let now = f.settings.arrangement;
             let choices = [
@@ -161,6 +172,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
         Tool::MousePosition => mouse_position(ui, scene, f),
         Tool::SyncZoom => sync_zoom(ui, scene, f),
         Tool::Undo => undo(ui, scene),
+        Tool::File => files(ui, scene, f),
         Tool::Planes => starting_planes(ui, scene, f),
         Tool::Text => annotations(ui, f),
         Tool::Single => single(ui, scene),
@@ -325,9 +337,158 @@ pub const DRAGS: [(Drag, Icon, &str); 4] = [
 ];
 
 fn mouse_tools(ui: &mut Ui, scene: &mut Scene) {
-    let choices = DRAGS.map(|(d, icon, hint)| (d, icon, scene.tool == d, hint));
+    let on = |d| scene.tool == d && scene.measures.tool().is_none();
+    let choices = DRAGS.map(|(d, icon, hint)| (d, icon, on(d), hint));
     let clicked = toolbar::group(ui, "Tools", |ui| floating::hand(ui, choices));
-    scene.tool = clicked.unwrap_or(scene.tool);
+    if let Some(tool) = clicked {
+        scene.tool = tool;
+        scene.measures.set_tool(None);
+    }
+}
+
+/// The hint and the icon of the menu that adds images to the study.
+pub fn file_menu(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    let hint = "Adds planes to the study as images with their values and their place";
+    toolbar::menu(ui, "DICOM File", Icon::File, hint, true, content);
+}
+
+/// Below what can be added.
+pub fn file_note(ui: &mut Ui, text: &str) {
+    ui.separator();
+    let text = RichText::new(text).size(theme::SMALL).color(theme::DIM);
+    ui.add(egui::Label::new(text).wrap());
+}
+
+/// Starts it, or says why not.
+pub fn add_images(scene: &mut Scene, order: Result<super::save::Order, String>, f: &Frame) {
+    match order {
+        Ok(order) => scene.saving.start(order, f.env.services),
+        Err(e) => scene.saving.said = Some(Err(format!("Nothing was added to the study: {e}."))),
+    }
+}
+
+/// The plane of the active view, or many parallel to it, as derived images.
+fn files(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
+    file_menu(ui, |ui| {
+        ui.set_width(300.0);
+        let view = scene.active;
+        let named = format!("{view:?}").to_lowercase();
+        let ready = scene.saving.study.is_some()
+            && scene.base.volume.is_some()
+            && !scene.saving.is_busy()
+            && scene.time.as_ref().is_none_or(|t| !t.playing);
+        ui.add_enabled_ui(ready, |ui| {
+            let one = format!("Add the {named} plane to the study");
+            if ui.button(one).clicked() {
+                add_images(scene, scene.one_plane(view), f);
+                ui.close();
+            }
+            ui.separator();
+            ui.label(format!("Several planes parallel to the {named} view"));
+            let mut range = scene.range(view);
+            let here = scene.depth(&range);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                let mut from = range.from - here;
+                let mut to = range.to - here;
+                for (text, value) in [("From", &mut from), ("to", &mut to)] {
+                    ui.label(text);
+                    let field = DragValue::new(value).speed(0.5).max_decimals(1);
+                    changed |= ui.add(field.suffix(" mm")).changed();
+                }
+                (range.from, range.to) = (from + here, to + here);
+                ui.label("every");
+                let field = DragValue::new(&mut range.every)
+                    .range(0.05..=1000.0)
+                    .speed(0.05)
+                    .max_decimals(2);
+                changed |= ui.add(field.suffix(" mm")).changed();
+            });
+            if changed {
+                scene.saving.range = Some(range);
+            }
+            let count = range.count();
+            let possible = (2..=super::save::MOST).contains(&count);
+            let add = Button::new(format!("Add {count} planes to the study"));
+            let add = ui.add_enabled(possible, add);
+            let hint = format!("From 2 to {} images", super::save::MOST);
+            if add.on_disabled_hover_text(hint).clicked() {
+                add_images(scene, scene.several_planes(view, &range), f);
+                ui.close();
+            }
+        });
+        let text = "Distances from the crosshair. The images have the part of the plane that is \
+                    in sight, the slab and the window of the view, without lines and text. They \
+                    are marked as derived and not for diagnostic use.";
+        file_note(ui, text);
+    });
+}
+
+/// The tools for lengths, angles and points, and what was made with them.
+fn measures(ui: &mut Ui, scene: &mut Scene) {
+    let hint = "Lengths, angles and points in the patient, saved with the study";
+    toolbar::menu(ui, "Measure", Icon::Measure, hint, true, |ui| {
+        ui.set_min_width(260.0);
+        for (kind, text) in Kind::ALL.into_iter().zip([
+            "Length (L): drag from end to end",
+            "Angle (A): drag the first side, then click the end of the second",
+            "Point (X): the value at a place",
+        ]) {
+            let on = scene.measures.tool() == Some(kind);
+            if ui.add(Button::selectable(on, text)).clicked() {
+                scene.measures.set_tool((!on).then_some(kind));
+                ui.close();
+            }
+        }
+        ui.separator();
+        let all = scene.measured();
+        if all.is_empty() {
+            ui.colored_label(theme::DIM, "No measurements yet");
+            return;
+        }
+        let mut shown = !scene.measures.hidden;
+        if ui.checkbox(&mut shown, "Show in the views").changed() {
+            scene.measures.hidden = !shown;
+        }
+        let (mut go, mut gone) = (None, None);
+        egui::ScrollArea::vertical()
+            .id_salt("measurements")
+            .max_height(320.0)
+            .show(ui, |ui| {
+                for (i, m) in all.iter().enumerate() {
+                    let (title, about) = scene.about(m);
+                    ui.horizontal(|ui| {
+                        let on = scene.measures.chosen.as_ref() == Some(&m.uid);
+                        let row = Button::selectable(on, title).min_size(vec2(220.0, theme::ROW));
+                        let row = ui.add(row).on_hover_text("Go there");
+                        if row.clicked() {
+                            go = Some(m);
+                        }
+                        let hint = format!("Remove measurement {}", i + 1);
+                        if theme::tool(ui, theme::Close, false, &hint).clicked() {
+                            gone = Some(m.uid.clone());
+                        }
+                    });
+                    let color = if m.slab > 0.0 {
+                        theme::WARN
+                    } else {
+                        theme::DIM
+                    };
+                    let about = RichText::new(about).size(theme::SMALL).color(color);
+                    ui.add(egui::Label::new(about).wrap());
+                }
+            });
+        ui.separator();
+        if ui.button("Remove all of them").clicked() {
+            scene.remove_measures(|_| true);
+        }
+        if let Some(m) = go {
+            scene.show_measure(m);
+        }
+        if let Some(uid) = gone {
+            scene.remove_measures(|m| m.uid == uid);
+        }
+    });
 }
 
 /// A row with its name at the left, like in the group for window and colours of Horos.
@@ -529,14 +690,14 @@ fn slab(ui: &mut Ui, scene: &mut Scene) {
 fn undo(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Undo", |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
-        ui.add_enabled_ui(scene.planes.get().can_undo(), |ui| {
+        ui.add_enabled_ui(scene.can_undo(), |ui| {
             if toolbar::cell(ui, Icon::Undo, false, "Undo").clicked() {
-                scene.planes.undo();
+                scene.undo();
             }
         });
-        ui.add_enabled_ui(scene.planes.get().can_redo(), |ui| {
+        ui.add_enabled_ui(scene.can_redo(), |ui| {
             if toolbar::cell(ui, Icon::Redo, false, "Redo").clicked() {
-                scene.planes.redo();
+                scene.redo();
             }
         });
     });
