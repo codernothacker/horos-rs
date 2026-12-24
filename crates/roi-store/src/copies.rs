@@ -2,8 +2,12 @@
 //!
 //! A report cannot be cleaned: its content is text and references. So the ROIs are read and
 //! written again for the copied images, as they are after `viewer-deid`: with their UIDs,
-//! patient and dates. The new files have no observer, institution or equipment, and what the
-//! user typed only when that is wanted, after a search for what identifies the patient.
+//! patient and dates. The new files have no observer, institution or equipment, and of what
+//! the user typed only the texts that somebody has read and confirmed, after a search for what
+//! identifies the patient.
+//!
+//! ROI files of Horos become files of this program in the same way. The archive in them has
+//! names and comments, so one that cannot be read is left out.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -11,16 +15,17 @@ use std::path::PathBuf;
 use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
 use dicom_core::{Tag, VR};
 use dicom_dictionary_std::StandardDataDictionary;
-use viewer_deid::{Error, Identity, Session};
+use viewer_deid::{Error, Identity, Profile, Session};
 use viewer_dicom_core::DicomFile;
-use viewer_roi::{Channel, Shape};
+use viewer_roi::horos::ConvertError;
+use viewer_roi::{Channel, Roi, Shape};
 
 use crate::data::{SEGMENTATION, new_uid};
 use crate::private::{Block, GROUP};
 use crate::save::{Context, NewFile, write};
 use crate::{
-    Header, ImageRois, LoadedImage, Origin, Problem, Report, RoiEntry, RoiSet, SaveError,
-    SourceImage, Timestamp, Version, codes, is_roi_file, lineages, read,
+    Header, ImageRois, LoadedImage, Origin, Problem, ReadError, Report, RoiEntry, RoiError, RoiSet,
+    SaveError, SourceImage, Timestamp, Version, codes, is_roi_file, lineages, read,
 };
 
 /// A file of the study that is copied.
@@ -31,8 +36,8 @@ pub struct StoredObject {
     pub sop_instance_uid: String,
 }
 
-/// The ROIs that this program has written for a study, to go along with copies of its
-/// images. Reports and segmentations of other programs are not among them.
+/// The ROIs that this program or Horos has written for a study, to go along with copies of
+/// its images. Reports and segmentations of other programs are not among them.
 #[derive(Default)]
 pub struct RoiCopies {
     files: HashMap<String, StoredObject>,
@@ -67,6 +72,8 @@ pub struct Summary {
     pub without_image: usize,
     /// ROIs that could not be read.
     pub unreadable: usize,
+    /// ROIs of Horos of a kind that this program does not have.
+    pub other_kind: usize,
     /// Reports that could not be made anew, and why. The texts quote nothing.
     pub failed: Vec<(PathBuf, String)>,
 }
@@ -79,7 +86,35 @@ impl Summary {
         self.text_rois_left_out += other.text_rois_left_out;
         self.without_image += other.without_image;
         self.unreadable += other.unreadable;
+        self.other_kind += other.other_kind;
         self.failed.extend(other.failed);
+    }
+}
+
+/// What would go along, for the user to see before the copies are made.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Preview {
+    /// On images that are copied.
+    pub rois: usize,
+    /// Names, comments and the texts of text ROIs, each one once. Only those that repeat
+    /// nothing that identifies the patient.
+    pub texts: Vec<String>,
+    /// Texts, each one once, that identify the patient and never go along.
+    pub named: usize,
+    /// Files whose ROIs cannot be read.
+    pub unreadable: usize,
+}
+
+impl Preview {
+    pub fn add(&mut self, other: Self) {
+        self.rois += other.rois;
+        for text in other.texts {
+            if !self.texts.contains(&text) {
+                self.texts.push(text);
+            }
+        }
+        self.named += other.named;
+        self.unreadable += other.unreadable;
     }
 }
 
@@ -92,6 +127,7 @@ impl RoiCopies {
         uids.sort();
         let mut out = Self::default();
         let (mut versions, mut uid_of, mut mask_series) = (Vec::new(), Vec::new(), HashSet::new());
+        let (mut taken, mut damaged) = (Vec::new(), Vec::new());
         for uid in &uids {
             let file = &files[*uid];
             if file.sop_class_uid == SEGMENTATION {
@@ -106,10 +142,18 @@ impl RoiCopies {
                 masks.push(mask.to_owned());
                 None
             });
-            let Ok(report) = report else {
-                continue;
+            let report = match report {
+                Ok(report) => report,
+                // Only of Horos.
+                Err(ReadError::NoImage | ReadError::NoArchive | ReadError::Archive(_)) => {
+                    out.replaced.insert((*uid).clone());
+                    damaged.push((*uid).clone());
+                    continue;
+                }
+                Err(_) => continue,
             };
-            if is_ours(&report) {
+            taken.push(is_taken(&report));
+            if is_taken(&report) {
                 out.replaced.extend(masks);
                 mask_series.extend(report.version.segmentation_series_uid.clone());
                 out.replaced.insert((*uid).clone());
@@ -128,12 +172,16 @@ impl RoiCopies {
             }
         }
         for set in lineages(&versions) {
-            let heads = set.heads.iter().filter(|i| versions[**i].written_here);
+            let heads = set.heads.iter().filter(|i| taken[**i]);
             let heads: Vec<String> = heads.map(|i| uid_of[*i].clone()).collect();
             if !heads.is_empty() {
                 out.sets.push(heads);
             }
         }
+        // To say that they are left out, unless there is a newer version.
+        let mut old = versions.iter().flat_map(|v| &v.predecessors);
+        damaged.retain(|uid| !old.any(|o| o == uid));
+        out.sets.extend(damaged.into_iter().map(|uid| vec![uid]));
         out.files = files;
         out
     }
@@ -155,26 +203,99 @@ impl RoiCopies {
         replaced.map(size).sum()
     }
 
+    /// What [`Self::make`] would take along of the images in `sources`. Reads all of them that
+    /// have ROIs.
+    pub fn preview(&self, sources: &HashMap<String, PathBuf>) -> Preview {
+        let mut out = Preview::default();
+        let (mut texts, mut named) = (Vec::new(), HashSet::new());
+        let mut seen = HashSet::new();
+        // Only to know what identifies the patient.
+        let mut session = Session::new(Profile::default());
+        for file in self.sets.iter().flatten().filter_map(|h| self.files.get(h)) {
+            let Ok((bytes, report)) = self.load(file) else {
+                out.unreadable += 1;
+                continue;
+            };
+            let mut identity: Option<Identity> = None;
+            let mut added = HashSet::new();
+            let mut rois = Vec::new();
+            for image in &report.images {
+                let uid = image.image.sop_instance_uid.as_str();
+                let Some(path) = sources.get(uid) else {
+                    continue;
+                };
+                if added.insert(uid) {
+                    let Ok(source) = std::fs::read(path) else {
+                        continue;
+                    };
+                    let done = match &mut identity {
+                        Some(identity) => identity.add(&source).is_ok(),
+                        none => {
+                            *none = session.identity(&source).ok();
+                            none.is_some()
+                        }
+                    };
+                    if !done {
+                        continue;
+                    }
+                }
+                rois.extend(&image.rois);
+            }
+            let Some(mut identity) = identity.filter(|_| !rois.is_empty()) else {
+                continue;
+            };
+            if identity.add(&bytes).is_err() {
+                out.unreadable += 1;
+                continue;
+            }
+            out.rois += rois.len();
+            for text in rois.iter().flat_map(|r| typed(&r.roi)) {
+                if named.contains(text) {
+                    continue;
+                }
+                if identity.is_in(text) {
+                    named.insert(text.to_owned());
+                } else if seen.insert(text.to_owned()) {
+                    texts.push(text.to_owned());
+                }
+            }
+        }
+        // One report can know a name that another one does not.
+        texts.retain(|t| !named.contains(t));
+        (out.texts, out.named) = (texts, named.len());
+        out
+    }
+
+    fn load(&self, file: &StoredObject) -> Result<(Vec<u8>, Report), String> {
+        let bytes = std::fs::read(&file.path).map_err(|e| e.kind().to_string())?;
+        let mut fetch = |uid: &str| std::fs::read(&self.files.get(uid)?.path).ok();
+        let report = read(bytes.clone(), &mut fetch).map_err(|e| e.to_string())?;
+        Ok((bytes, report))
+    }
+
     /// Makes the new files, after the images were copied in the same session. `sources` has
     /// the paths of the images of the study by SOP Instance UID, and only of those that
-    /// have a copy. With `texts`, names, comments and text ROIs go along when nothing in
-    /// them identifies the patient.
+    /// have a copy. Names, comments and text ROIs go along when they are among `texts`, which
+    /// somebody has confirmed after a [`Self::preview`], and nothing in them identifies the
+    /// patient.
     ///
     /// Store the files in this order: segmentations come before the report that names them.
     pub fn make(
         &self,
         session: &mut Session,
         sources: &HashMap<String, PathBuf>,
-        texts: bool,
+        texts: &HashSet<String>,
     ) -> (Vec<RoiCopy>, Summary) {
         let (mut out, mut summary) = (Vec::new(), Summary::default());
+        let mut number = 0;
         for heads in &self.sets {
             // Reports that follow the same one, which is not there, stay a conflict.
             let common = (heads.len() > 1).then(new_uid).flatten();
-            for (n, head) in heads.iter().enumerate() {
+            for head in heads {
                 let Some(file) = self.files.get(head) else {
                     continue;
                 };
+                number += 1;
                 let mut found = Summary::default();
                 let maker = Maker {
                     copies: self,
@@ -183,7 +304,7 @@ impl RoiCopies {
                     texts,
                     summary: &mut found,
                 };
-                match maker.report(file, n as u32 + 1, common.as_deref()) {
+                match maker.report(file, number, common.as_deref()) {
                     Ok(files) => {
                         let new = files.into_iter().map(|(class, uid, bytes)| RoiCopy {
                             source: file.path.clone(),
@@ -202,8 +323,23 @@ impl RoiCopies {
     }
 }
 
-fn is_ours(report: &Report) -> bool {
-    report.origin == Origin::Report && report.version.written_here
+/// Of this program or of Horos.
+fn is_taken(report: &Report) -> bool {
+    match report.origin {
+        Origin::Report => report.version.written_here,
+        Origin::Horos => true,
+        Origin::Segmentation => false,
+    }
+}
+
+/// What somebody typed: name, comments, and the text of a text ROI.
+fn typed(roi: &Roi) -> impl Iterator<Item = &str> {
+    let text = match &roi.shape {
+        Shape::Text { text, .. } => text.as_str(),
+        _ => "",
+    };
+    let all = [roi.name.as_str(), roi.comments.as_str(), text];
+    all.into_iter().filter(|t| !t.trim().is_empty())
 }
 
 /// Class, instance and content.
@@ -213,7 +349,7 @@ struct Maker<'a> {
     copies: &'a RoiCopies,
     session: &'a mut Session,
     sources: &'a HashMap<String, PathBuf>,
-    texts: bool,
+    texts: &'a HashSet<String>,
     summary: &'a mut Summary,
 }
 
@@ -225,18 +361,23 @@ impl Maker<'_> {
         number: u32,
         common: Option<&str>,
     ) -> Result<Vec<Made>, String> {
-        let bytes = std::fs::read(&file.path).map_err(|e| e.kind().to_string())?;
-        let mut fetch = |uid: &str| std::fs::read(&self.copies.files.get(uid)?.path).ok();
-        let report = read(bytes.clone(), &mut fetch).map_err(|e| e.to_string())?;
-        let lost = |p: &&Problem| {
-            !matches!(
-                p,
-                Problem::PrivateDamaged
-                    | Problem::SegmentationMissing { .. }
-                    | Problem::SeveralFrames { .. }
-                    | Problem::OnWholeSeries { .. }
-            )
+        let (bytes, report) = self.copies.load(file)?;
+        let other_kind = |p: &&Problem| {
+            let convert =
+                |e: &RoiError| matches!(e, RoiError::Convert(ConvertError::UnsupportedKind(_)));
+            matches!(p, Problem::Roi { error, .. } if convert(error))
         };
+        let lost = |p: &&Problem| {
+            !other_kind(p)
+                && !matches!(
+                    p,
+                    Problem::PrivateDamaged
+                        | Problem::SegmentationMissing { .. }
+                        | Problem::SeveralFrames { .. }
+                        | Problem::OnWholeSeries { .. }
+                )
+        };
+        self.summary.other_kind += report.problems.iter().filter(other_kind).count();
         self.summary.unreadable += report.problems.iter().filter(lost).count();
 
         let mut found: Option<(Identity, Header)> = None;
@@ -360,8 +501,11 @@ impl Maker<'_> {
 
     /// The ROI as it may be given away.
     fn clean(&mut self, mut entry: RoiEntry, identity: &Identity) -> Option<RoiEntry> {
-        let stays = |text: &str| self.texts && !identity.is_in(text);
-        if let Shape::Text { text, .. } = &entry.roi.shape {
+        let stays = |text: &str| self.texts.contains(text) && !identity.is_in(text);
+        // An empty one says nothing.
+        if let Shape::Text { text, .. } = &entry.roi.shape
+            && !text.trim().is_empty()
+        {
             if !stays(text) {
                 self.summary.text_rois_left_out += 1;
                 return None;

@@ -130,6 +130,10 @@ impl Known {
         }
         for part in value.split(|b| *b == b'\\' || is_control(*b)) {
             for text in self.read(part, name) {
+                // The letters of a number are no name.
+                if whole && text.chars().any(char::is_numeric) {
+                    continue;
+                }
                 spelling::add(&mut self.names, &text, whole);
             }
         }

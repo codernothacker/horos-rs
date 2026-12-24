@@ -52,7 +52,7 @@ mod sr;
 mod version;
 
 pub use codes::Code;
-pub use copies::{RoiCopies, RoiCopy, StoredObject, Summary};
+pub use copies::{Preview, RoiCopies, RoiCopy, StoredObject, Summary};
 pub use csv::{CsvOptions, csv};
 pub use measure::{Measurement, measurements};
 pub use model::{

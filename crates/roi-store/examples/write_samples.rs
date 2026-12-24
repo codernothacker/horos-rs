@@ -116,7 +116,7 @@ fn copy(
         sources.insert(picture.uid.to_owned(), source);
     }
     let rois = RoiCopies::find(objects.iter().cloned());
-    let (files, _) = rois.make(&mut session, &sources, false);
+    let (files, _) = rois.make(&mut session, &sources, &std::collections::HashSet::new());
     let (masks, reports): (Vec<_>, Vec<_>) =
         (files.iter()).partition(|f| f.sop_class_uid != objects[0].sop_class_uid);
     std::fs::write(to.join("copy_sr.dcm"), &reports[0].bytes)?;

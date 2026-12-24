@@ -1,8 +1,8 @@
 //! The tab for an export.
 
 use super::export::{
-    Chosen, Item, Kind, Level, Order, Outcome, Remark, What, check_name, collect, finish, measure,
-    run, size,
+    Chosen, Item, Kind, Level, Order, Outcome, Remark, What, check_name, collect, finish,
+    look_for_rois, measure, run, size,
 };
 use super::{Answer, Purpose, show};
 use crate::feature::{FeatureContext, Request};
@@ -11,7 +11,7 @@ use crate::pacs::widgets::{
     Column, button, count, field, header, hint, main_button, named, page, places, row, row_width,
     title, warn,
 };
-use crate::roi::copies;
+use crate::roi::copies::{self, Wanted};
 use crate::tasks::Post;
 use crate::theme;
 use eframe::egui::{
@@ -24,12 +24,15 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use viewer_deid::Profile;
 use viewer_media::{Forbidden, MediaProfile, Progress, Room, Stage};
+use viewer_roi_store::Preview;
 
 pub enum Step {
     /// What the library has.
     Collected(Result<Chosen, String>),
     /// For the question with this number.
     Measured(u32, Result<Room, String>),
+    /// The ROIs of the studies, for the question with this number.
+    Rois(u32, Result<Preview, String>),
     Progress(Progress),
     Done(Box<Outcome>),
     Finished(Result<(), String>),
@@ -162,6 +165,7 @@ impl ExportPage {
         self.forget_passwords();
         self.chosen = None;
         self.measuring.forget();
+        self.rois.forget();
         let (library, what) = (cx.services.library.clone(), self.what.clone());
         let post = self.answers();
         let started = cx.services.tasks.detached("media-collect", move |_| {
@@ -204,7 +208,7 @@ impl ExportPage {
             profile: self.profile,
             forbidden: self.forbidden,
             deidentify: self.deidentify.then(|| self.deid.clone()),
-            rois: self.rois,
+            rois: Wanted::default(),
             folder: self.folder.trim().into(),
             name: self.name.trim().to_owned(),
             mapping: (self.deidentify && self.link).then(|| self.mapping.trim().into()),
@@ -231,6 +235,16 @@ impl ExportPage {
         if let Some(wrong) = wrong {
             self.wrong = Some(wrong.into());
             return;
+        }
+        if self.deidentify {
+            match self.rois.wanted() {
+                Ok(rois) => order.rois = rois,
+                Err(why) => {
+                    self.rois.show = true;
+                    self.wrong = Some(why.into());
+                    return;
+                }
+            }
         }
         order.password = password.unwrap_or_default();
         self.measuring.forget();
@@ -304,6 +318,7 @@ impl ExportPage {
                     self.measuring.answer = Some(room);
                 }
             }
+            Step::Rois(number, found) => self.rois.receive(number, found),
             Step::Progress(at) => {
                 if let Some(running) = &mut self.running {
                     running.at = Some(at);
@@ -354,7 +369,8 @@ impl ExportPage {
         let measured = self.folder.trim().is_empty()
             || matches!(self.chosen, Some(Err(_)))
             || (self.measuring.answer.is_some() && asked == Some(&self.question()));
-        !self.is_running() && (!choosing || (self.chosen.is_some() && measured))
+        let rois = !self.deidentify || self.rois.is_known();
+        !self.is_running() && (!choosing || (self.chosen.is_some() && measured && rois))
     }
 
     /// For after a new start of the program. Says nothing about patients.
@@ -388,6 +404,21 @@ impl ExportPage {
             kind: self.kind,
             profile: self.profile,
             forbidden: self.forbidden,
+        }
+    }
+
+    /// Asks which ROIs there are, once for an export.
+    fn look_for_rois(&mut self, cx: &FeatureContext) {
+        let Some(number) = self.rois.ask() else {
+            return;
+        };
+        let (library, what) = (cx.services.library.clone(), self.what.clone());
+        let post = self.answers();
+        let started = cx.services.tasks.detached("media-rois", move |_| {
+            post(Step::Rois(number, look_for_rois(&library, &what)));
+        });
+        if let Err(e) = started {
+            self.rois.receive(number, Err(e));
         }
     }
 
@@ -440,6 +471,9 @@ impl ExportPage {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         if self.running.is_none() && self.outcome.is_none() {
             self.measure(cx);
+            if self.deidentify {
+                self.look_for_rois(cx);
+            }
         }
         let own_window = cx.own_window;
         let choosing = self.running.is_none() && self.outcome.is_none();
@@ -590,7 +624,7 @@ impl ExportPage {
         ui.checkbox(&mut self.deidentify, "De-identify the copies");
         if self.deidentify {
             ui.indent("deid", |ui| options(ui, &mut self.deid, &mut self.rois));
-            effects_ui(ui, &self.deid, self.rois);
+            effects_ui(ui, &self.deid, &self.rois);
         } else {
             warn(
                 ui,
