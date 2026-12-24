@@ -123,6 +123,8 @@ pub struct Label {
 }
 
 pub struct Rois {
+    /// The tile that commands without a pointer are for.
+    pub active: usize,
     document: Document,
     editor: Editor,
     /// None leaves the mouse to the viewer.
@@ -199,6 +201,7 @@ impl Rois {
             Err(_) => Reading::Failed("the system gave no thread".into()),
         };
         Self {
+            active: 0,
             document: Document::new(Limits::default()),
             editor: Editor::default(),
             tool: None,

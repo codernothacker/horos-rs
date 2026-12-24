@@ -190,7 +190,17 @@ fn every_kind_comes_back_as_it_was() {
     rois(&mut p).editor.select(ids);
     p.key_press(Key::Delete);
     p.step();
-    assert!(drawn(&mut p).is_empty());
+    let left = drawn(&mut p).len();
+    let r = rois(&mut p);
+    let tiles: Vec<_> = r.on_screen.iter().map(|c| (c.0, c.1.key)).collect();
+    let state = (
+        r.tool(),
+        r.refusal(),
+        r.editor.selection().len(),
+        tiles,
+        key,
+    );
+    assert_eq!(left, 0, "{state:?}");
     close(&mut p);
     open(&mut p, "Regions");
     assert!(drawn(&mut p).is_empty());

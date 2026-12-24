@@ -135,8 +135,18 @@ impl Rois {
 
     /// An event that belongs to no place. False when it did nothing.
     fn key(&mut self, event: Event, at: Option<Pos2>, now: f64) -> bool {
-        // Any image that is known will do.
-        let Some(facts) = self.images.any_facts().cloned() else {
+        // Only ROIs of one image are deleted: of the active one, if something is selected there.
+        let selected = self.editor.selection().iter();
+        let selected: Vec<_> = selected
+            .filter_map(|id| self.document.image_of(*id))
+            .collect();
+        let mut on = self.on_screen.iter();
+        let active = on.find(|c| c.0 == self.active).map(|c| c.1.key);
+        let key = active.filter(|key| selected.contains(key));
+        let key = key.or(selected.first().copied());
+        let known = key.and_then(|key| self.images.facts(key));
+        // For all other keys any image that is known will do.
+        let Some(facts) = known.or_else(|| self.images.any_facts()).cloned() else {
             return false;
         };
         let view = View {

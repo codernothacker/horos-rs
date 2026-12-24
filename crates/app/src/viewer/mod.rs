@@ -736,6 +736,7 @@ impl StudyView {
                 content.update(ui, cx.gfx);
             }
         }
+        self.rois.active = self.active;
         self.rois.begin_paint();
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);

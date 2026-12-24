@@ -477,3 +477,34 @@ fn names_and_colours_are_typed_as_they_are() {
     p.step();
     assert_eq!(rois(&mut p).on_image(0).len(), 1);
 }
+
+/// On all images.
+fn count(p: &mut Program) -> usize {
+    let document = &rois(p).document;
+    document.images().map(|i| document.rois(i).count()).sum()
+}
+
+#[test]
+fn delete_takes_what_is_selected_whichever_images_are_known() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    for image in 0..data::SLICES as usize {
+        study(&mut p).apply(Command::GoTo(image));
+        p.step();
+        settle(&mut p);
+        take(&mut p, Key::Q);
+        pull(&mut p, &[(40.0, 40.0), (60.0, 50.0)]);
+        assert_eq!(count(&mut p), image + 1);
+    }
+    for left in (0..data::SLICES as usize).rev() {
+        study(&mut p).apply(Command::GoTo(left));
+        p.step();
+        settle(&mut p);
+        let key = rois(&mut p).on_screen[0].1.key;
+        let id = rois(&mut p).document.rois(key).next().unwrap().0;
+        rois(&mut p).editor.select([id]);
+        p.key_press(Key::Delete);
+        p.step();
+        assert_eq!(count(&mut p), left);
+    }
+}
