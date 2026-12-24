@@ -1,0 +1,33 @@
+# The target for the files that the program keeps for itself. Apart from the
+# others because it has to build the whole user interface.
+[package]
+name = "viewer-fuzz-app"
+version = "0.0.0"
+edition = "2024"
+license = "LGPL-3.0-only"
+publish = false
+
+# As in crates/app/Cargo.toml.
+[dependencies]
+viewer-fuzz = { path = ".." }
+libfuzzer-sys = "=0.4.13"
+viewer-types = { path = "../../crates/types" }
+viewer-engine = { path = "../../crates/engine" }
+viewer-library = { path = "../../crates/library" }
+viewer-deid = { path = "../../crates/deid" }
+viewer-mpr = { path = "../../crates/mpr" }
+viewer-pacs = { path = "../../crates/pacs" }
+viewer-render = { path = "../../crates/render" }
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu"] }
+egui_dock = "0.23"
+png = "0.18"
+pollster = "0.4"
+rfd = { version = "0.18", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+[[bin]]
+name = "settings"
+path = "settings.rs"
+test = false

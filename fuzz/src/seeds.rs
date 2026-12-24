@@ -1,0 +1,613 @@
+//! Writes the files that the fuzz targets start from: `seeds FOLDER`. All of
+//! them are made up here.
+
+use std::path::{Path, PathBuf};
+
+use dicom_core::VR;
+use dicom_dictionary_std::tags;
+use dicom_object::InMemDicomObject;
+use viewer_fuzz::writer::*;
+use viewer_roi_store::RoiEntry;
+
+#[allow(dead_code)]
+#[path = "../../crates/roi-store/tests/common/mod.rs"]
+mod rois;
+
+const PIXELS: u32 = 0x7FE0_0010;
+const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
+/// Of the target `deid`.
+const NAME: &str = "Qzwxnamek^Qzwxnamek";
+const ID: &str = "Qzwxident";
+
+struct Out {
+    folder: PathBuf,
+    count: usize,
+}
+
+impl Out {
+    fn put(&mut self, target: &str, bytes: &[u8]) {
+        let folder = self.folder.join(target);
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join(format!("seed-{:03}", self.count)), bytes).unwrap();
+        self.count += 1;
+    }
+
+    /// With a first byte that the target takes as a choice.
+    fn choice(&mut self, target: &str, choice: u8, bytes: &[u8]) {
+        self.put(target, &[&[choice], bytes].concat());
+    }
+
+    /// Every target that reads whole files.
+    fn file(&mut self, bytes: &[u8]) {
+        for target in ["dicom_file", "transcode", "library_import"] {
+            self.put(target, bytes);
+        }
+        self.choice("deid", 0x3C | (self.count % 3) as u8, bytes);
+    }
+}
+
+fn main() {
+    let folder = std::env::args_os().nth(1).expect("the folder is missing");
+    let mut out = Out {
+        folder: Path::new(&folder).to_owned(),
+        count: 0,
+    };
+    images(&mut out);
+    attributes(&mut out);
+    network(&mut out);
+    rois(&mut out);
+    dicomdir(&mut out);
+    settings(&mut out);
+    out.choice(
+        "deid",
+        0x80,
+        b"viewer-deid mapping 1. IDENTIFYING DATA: links copies to patients.\nuid\t312e32\t2.25.77\npatient\t4142\tDEID-ABCDEFGHJK\t-12\n",
+    );
+    println!("{} files", out.count);
+}
+
+fn identity(set: DataSet, instance: u32) -> DataSet {
+    set.text(0x0008_0016, "UI", CT)
+        .text(0x0008_0018, "UI", &format!("1.2.3.4.{instance}"))
+        .text(0x0008_0020, "DA", "20240301")
+        .text(0x0008_0060, "CS", "CT")
+        .text(0x0010_0010, "PN", NAME)
+        .text(0x0010_0020, "LO", ID)
+        .text(0x0020_000D, "UI", "1.2.3")
+        .text(0x0020_000E, "UI", "1.2.3.5")
+}
+
+fn colour_values() -> Vec<u16> {
+    (0..16 * 16 * 3).map(|i| (i * 7 % 256) as u16).collect()
+}
+
+/// Encoded images: number of the syntax in `codecs`, syntax, header and stream.
+fn streams() -> Vec<(u8, &'static str, DataSet, Vec<u8>)> {
+    let mut out = Vec::new();
+    let values = ramp(16, 16, 4095);
+    let gray = || gray16(16, 16, 12, false);
+    let low: Vec<u8> = values.iter().map(|v| *v as u8).collect();
+    let high: Vec<u8> = values.iter().map(|v| (v >> 8) as u8).collect();
+    out.push((0, RLE, gray(), rle_frame(&[high, low.clone()])));
+    out.push((
+        0,
+        RLE,
+        color8(16, 16, "RGB", 0),
+        rle_frame(&[low.clone(), vec![3; 256], low]),
+    ));
+    let rgb = colour_values();
+    for quality in [30, 95] {
+        let stream = jpeg(&rgb, 16, 3, 8, JpegKind::Lossy(quality));
+        out.push((1, JPEG_BASELINE, color8(16, 16, "YBR_FULL_422", 0), stream));
+        let stream = jpeg(&values, 16, 1, 12, JpegKind::Lossy(quality));
+        out.push((2, JPEG_EXTENDED, gray(), stream));
+    }
+    for predictor in [1, 4, 7] {
+        for bits in [8, 12, 16] {
+            let values = ramp(16, 16, ((1u32 << bits) - 1) as u16);
+            let stream = jpeg(&values, 16, 1, bits, JpegKind::Lossless(predictor));
+            out.push((4, JPEG_LOSSLESS, gray16(16, 16, bits as u16, false), stream));
+        }
+    }
+    let ls = |bits_per_sample, component_count| charls::FrameInfo {
+        width: 16,
+        height: 16,
+        bits_per_sample,
+        component_count,
+    };
+    for near in [0, 3] {
+        let stream = charls::CharLS::default()
+            .encode(ls(12, 1), near, &le_bytes(&values))
+            .unwrap();
+        out.push((5, JPEG_LS, gray(), stream));
+        for mode in [
+            charls::InterleaveMode::None,
+            charls::InterleaveMode::Line,
+            charls::InterleaveMode::Sample,
+        ] {
+            let mut encoder = charls::CharLS::default();
+            encoder.set_interleave_mode(mode).unwrap();
+            let bytes: Vec<u8> = rgb.iter().map(|v| *v as u8).collect();
+            let stream = encoder.encode(ls(8, 3), near, &bytes).unwrap();
+            out.push((5, JPEG_LS, color8(16, 16, "RGB", 0), stream));
+        }
+    }
+    let plane = |c: usize| -> Vec<i32> {
+        rgb.iter()
+            .skip(c)
+            .step_by(3)
+            .map(|v| i32::from(*v))
+            .collect()
+    };
+    let one: Vec<i32> = values.iter().map(|v| i32::from(*v)).collect();
+    out.push((7, JPEG_2000, gray(), jpeg_2000(&[one], 12)));
+    let stream = jpeg_2000(&[plane(0), plane(1), plane(2)], 8);
+    out.push((7, JPEG_2000, color8(16, 16, "YBR_RCT", 0), stream));
+    out
+}
+
+fn jpeg_2000(planes: &[Vec<i32>], bits: u32) -> Vec<u8> {
+    let mut core = openjp2::CoreImage::new();
+    (core.x1, core.y1) = (16, 16);
+    assert!(core.alloc_comps(planes.len() as u32));
+    for (component, plane) in core.comps_mut().unwrap().iter_mut().zip(planes) {
+        (component.dx, component.dy, component.prec) = (1, 1, bits);
+        component.set_dims(16, 16);
+        component.data = plane.clone();
+    }
+    let parameters = openjp2::EncodeParameters::new().num_resolutions(3);
+    openjp2::Image::from_core_image(core)
+        .encode(parameters)
+        .unwrap()
+}
+
+fn images(out: &mut Out) {
+    for (n, (number, syntax, set, stream)) in streams().into_iter().enumerate() {
+        let colour = set.0.iter().any(|e| e.0 == 0x0028_0006);
+        let bits = set
+            .0
+            .iter()
+            .find(|e| e.0 == 0x0028_0101)
+            .map(|e| match &e.2 {
+                Value::U16(v) => v[0] as u8,
+                _ => 8,
+            });
+        let layout = if colour { 8 } else { 1 };
+        let head = [number, layout, bits.unwrap() - 1, 15, 15];
+        out.put("codecs", &[&head, &stream[..]].concat());
+        let file = identity(set, n as u32)
+            .fragments(vec![0], vec![stream])
+            .file(syntax);
+        out.file(&file);
+    }
+    let values = words(&ramp(8, 8, 4095));
+    for (n, syntax) in [IMPLICIT, EXPLICIT, BIG_ENDIAN, DEFLATED]
+        .into_iter()
+        .enumerate()
+    {
+        let set = identity(
+            plane(gray16(8, 8, 12, false), "1\\2\\3", AXIAL, "0.5\\0.75"),
+            100 + n as u32,
+        )
+        .put(PIXELS, "OW", values.clone());
+        let bytes = set.file(syntax);
+        out.file(&bytes);
+        // The data set alone.
+        let mut body = bytes[132..].to_vec();
+        body.drain(..8 + syntax.len().next_multiple_of(2));
+        out.choice("bounded", [0, 1, 2, 3][n], &body);
+        if n < 3 {
+            out.choice("net_server", 0x80, &body);
+        }
+        let choice = [Some(0b0111), Some(0b0011), None, Some(0b1011)][n];
+        if let Some(choice) = choice {
+            let set = set.text(0x0008_0018, "UI", "1.2.3.4").file(syntax);
+            let body = &set[132 + 8 + syntax.len().next_multiple_of(2)..];
+            out.choice("net_server", choice, body);
+        }
+    }
+    let frames =
+        gray16(2, 2, 16, false)
+            .text(0x0028_0008, "IS", "3")
+            .put(PIXELS, "OW", words(&[5; 12]));
+    out.file(&identity(frames, 200).file(EXPLICIT));
+}
+
+fn attributes(out: &mut Out) {
+    let ds = DataSet::default;
+    let table = |first: u16| {
+        (0..3u32).fold(ds(), |set, i| {
+            set.put(0x0028_1101 + i, "US", words(&[3, first, 16])).put(
+                0x0028_1201 + i,
+                "OW",
+                words(&[2560, 5120, 7680]),
+            )
+        })
+    };
+    let lut = |a: u16, b: u16| {
+        ds().put(0x0028_3002, "US", words(&[4, a, b]))
+            .text(0x0028_3003, "LO", "BY HAND")
+            .put(0x0028_3006, "OW", words(&[1, 200, 3000, 4000]))
+    };
+    let overlay = ds()
+        .us(0x6002_0010, 2)
+        .us(0x6002_0011, 5)
+        .text(0x6002_0040, "CS", "G")
+        .put(0x6002_0050, "SS", words(&[3, 0xFFFF]))
+        .us(0x6002_0100, 1)
+        .us(0x6002_0102, 0)
+        .text(0x6002_1500, "LO", "a label")
+        .put(0x6002_3000, "OW", words(&[0x211]));
+    let embedded = ds()
+        .us(0x6000_0010, 8)
+        .us(0x6000_0011, 8)
+        .us(0x6000_0100, 16)
+        .us(0x6000_0102, 12);
+    let several = ds()
+        .us(0x6000_0010, 1)
+        .us(0x6000_0011, 1)
+        .text(0x6000_0015, "IS", "2")
+        .us(0x6000_0051, 2)
+        .put(0x6000_3000, "OW", words(&[2]));
+    let drug = ds()
+        .text(0x0018_1072, "TM", "231000")
+        .text(0x0018_1074, "DS", "370000000")
+        .text(0x0018_1075, "DS", "6600");
+    let pet = ds()
+        .text(0x0008_0021, "DA", "20240301")
+        .text(0x0008_0022, "DA", "20240301")
+        .text(0x0008_0031, "TM", "010000")
+        .text(0x0008_0032, "TM", "010500.25")
+        .text(0x0010_1030, "DS", "70")
+        .text(0x0054_1001, "CS", "BQML")
+        .text(0x0054_1102, "CS", "START")
+        .seq(0x0054_0016, vec![drug]);
+    let region = ds()
+        .us(0x0018_6012, 1)
+        .us(0x0018_6014, 1)
+        .put(0x0018_6016, "UL", words(&[0, 0]))
+        .put(0x0018_6018, "UL", words(&[1, 0]))
+        .put(0x0018_601A, "UL", words(&[1, 0]))
+        .put(0x0018_601C, "UL", words(&[7, 0]))
+        .put(0x0018_601E, "UL", words(&[7, 0]))
+        .us(0x0018_6024, 3)
+        .us(0x0018_6026, 3)
+        .put(0x0018_602C, "FD", words(&[0, 0, 0, 0x3FB0]))
+        .put(0x0018_602E, "FD", words(&[0, 0, 0, 0x3FB0]));
+    let group = |sequence, item| ds().seq(sequence, vec![item]);
+    let shared = group(0x0020_9116, ds().text(0x0020_0037, "DS", AXIAL));
+    let frame = |z: &str| {
+        group(0x0020_9113, ds().text(0x0020_0032, "DS", z)).seq(
+            0x0028_9145,
+            vec![
+                ds().text(0x0028_1052, "DS", "1")
+                    .text(0x0028_1053, "DS", "2"),
+            ],
+        )
+    };
+    let enhanced = ds()
+        .seq(0x5200_9229, vec![shared])
+        .seq(0x5200_9230, vec![frame("0\\0\\4"), frame("0\\0\\2")]);
+    let window = ds()
+        .text(0x0028_1050, "DS", "40\\80")
+        .text(0x0028_1051, "DS", "400\\80")
+        .text(0x0028_1056, "CS", "SIGMOID")
+        .text(0x0028_1052, "DS", "-1024")
+        .text(0x0028_1053, "DS", "1.5")
+        .text(0x0020_0032, "DS", "1\\2\\3")
+        .text(0x0020_0037, "DS", AXIAL)
+        .text(0x0028_0030, "DS", "0.5\\0.75")
+        .text(0x0018_1164, "DS", "0.1\\0.1");
+    let mut kanji = b"\x1b$B;3ED\x1b(B^A".to_vec();
+    kanji.push(b' ');
+    let text = ds()
+        .put(0x0010_0010, "PN", Value::Bytes(kanji))
+        .text(0x0008_103E, "LO", "words")
+        .text(0x0010_4000, "LT", "more words");
+    for (choice, set) in [
+        (2, table(0)),
+        (2, table(0xFFFF)),
+        (0, group(0x0028_3000, lut(0, 16))),
+        (1, group(0x0028_3010, lut(0xFFFE, 12))),
+        (0, overlay),
+        (0, embedded),
+        (4, several),
+        (1, pet),
+        (3, group(0x0018_6011, region)),
+        (4, enhanced),
+        (0, window),
+        (5, text),
+    ] {
+        let file = set.file(EXPLICIT);
+        // Without preamble, "DICM" and the transfer syntax.
+        out.choice("attributes", choice, &file[132 + 8 + 20..]);
+    }
+}
+
+/// A command in the encoding of PS3.7, by element and value.
+fn command(elements: &[(u16, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (element, value) in elements {
+        out.extend([0, 0]);
+        out.extend(element.to_le_bytes());
+        out.extend((value.len() as u32).to_le_bytes());
+        out.extend(*value);
+    }
+    out
+}
+
+/// In the form of the framed inputs of the network targets.
+fn framed(parts: &[(u8, u8, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (context, flags, data) in parts {
+        assert!(data.len() < 256);
+        out.extend([context << 2 | flags, data.len() as u8]);
+        out.extend(*data);
+    }
+    out
+}
+
+fn network(out: &mut Out) {
+    let find = b"1.2.840.10008.5.1.4.1.2.2.1\0";
+    let echo = b"1.2.840.10008.1.1\0";
+    let one = [1, 0];
+    let (none, some) = ([1, 1], [0, 0]);
+    // Requests to us.
+    let ask = command(&[
+        (2, echo),
+        (0x100, &[0x30, 0]),
+        (0x110, &one),
+        (0x800, &none),
+    ]);
+    let store = command(&[
+        (2, b"1.2.840.10008.5.1.4.1.1.2\0"),
+        (0x100, &one),
+        (0x110, &one),
+        (0x700, &some),
+        (0x800, &some),
+        (0x1000, b"1.2.3.4\0"),
+    ]);
+    let small = DataSet::default()
+        .text(0x0008_0016, "UI", CT)
+        .text(0x0008_0018, "UI", "1.2.3.4")
+        .file(EXPLICIT)[160..]
+        .to_vec();
+    out.choice("net_server", 0x80, &ask);
+    out.choice("net_server", 2, &framed(&[(1, 3, &ask)]));
+    out.choice("net_server", 2, &framed(&[(3, 3, &store), (3, 2, &small)]));
+    out.choice(
+        "net_server",
+        2,
+        &framed(&[
+            (3, 1, &store[..20]),
+            (3, 3, &store[20..]),
+            (3, 0, &small[..9]),
+            (3, 2, &small[9..]),
+        ]),
+    );
+    // A whole association request, by hand.
+    let item =
+        |kind: u8, body: &[u8]| [&[kind, 0], &(body.len() as u16).to_be_bytes()[..], body].concat();
+    let context = [
+        &[1, 0, 0, 0][..],
+        &item(0x30, &echo[..17]),
+        &item(0x40, IMPLICIT.as_bytes()),
+    ]
+    .concat();
+    let user = [
+        item(0x51, &[0, 0, 0x40, 0]),
+        item(0x52, b"1.2.3"),
+        item(0x54, &[&[0, 5][..], b"1.2.3", &[1, 1]].concat()),
+        item(0x55, b"SOMEONE"),
+        item(0x58, &[&[1, 0, 0, 4][..], b"user", &[0, 0]].concat()),
+    ]
+    .concat();
+    let body = [
+        &[0, 1, 0, 0][..],
+        b"OURS            PEER            ",
+        &[0; 32],
+        &item(0x10, b"1.2.840.10008.3.1.1.1"),
+        &item(0x20, &context),
+        &item(0x50, &user),
+    ]
+    .concat();
+    let request = [&[1, 0][..], &(body.len() as u32).to_be_bytes(), &body].concat();
+    out.choice("net_server", 0, &request);
+    out.choice("net_server", 1, &[7, 0, 0, 0, 0, 4, 0, 0, 2, 1]);
+
+    // Answers to us: operation, form, data.
+    let mut answer = |operation: u8, kind: u8, data: &[u8]| {
+        out.put("net_client", &[&[operation, kind], data].concat());
+    };
+    let response = |class: &[u8], field: u16, status: u16, data: &[u8]| {
+        command(&[
+            (2, class),
+            (0x100, &(field | 0x8000).to_le_bytes()),
+            (0x120, &one),
+            (0x800, data),
+            (0x900, &status.to_le_bytes()),
+            (0x1020, &one),
+            (0x1021, &one),
+            (0x1022, &some),
+            (0x1023, &some),
+        ])
+    };
+    answer(0, 2, &framed(&[(1, 3, &response(echo, 0x30, 0, &none))]));
+    let hit = DataSet::default()
+        .text(0x0008_0005, "CS", "ISO_IR 192")
+        .text(0x0010_0010, "PN", NAME)
+        .text(0x0020_000D, "UI", "1.2.3")
+        .file(EXPLICIT)[160..]
+        .to_vec();
+    let pending = response(find, 0x20, 0xFF00, &some);
+    let done = response(find, 0x20, 0, &none);
+    answer(
+        1,
+        2,
+        &framed(&[
+            (1, 3, &pending),
+            (1, 2, &hit),
+            (1, 3, &pending),
+            (1, 2, &hit),
+            (1, 3, &done),
+        ]),
+    );
+    let failed = DataSet::default()
+        .text(0x0008_0058, "UI", "1.2.3\\1.2.4")
+        .file(EXPLICIT)[160..]
+        .to_vec();
+    let class = b"1.2.840.10008.5.1.4.1.2.2.2\0";
+    let warning = response(class, 0x21, 0xB000, &some);
+    let progress = response(class, 0x21, 0xFF00, &none);
+    answer(
+        2,
+        2,
+        &framed(&[(1, 3, &progress), (1, 3, &warning), (1, 2, &failed)]),
+    );
+    let class = b"1.2.840.10008.5.1.4.1.2.2.3\0";
+    let end = response(class, 0x10, 0, &none);
+    // The second context is implicit.
+    let implicit = DataSet::default()
+        .text(0x0008_0016, "UI", CT)
+        .text(0x0008_0018, "UI", "1.2.3.4")
+        .file(IMPLICIT)[158..]
+        .to_vec();
+    answer(
+        3,
+        2,
+        &framed(&[(3, 3, &store), (3, 2, &implicit), (1, 3, &end)]),
+    );
+    let kept = response(b"1.2.840.10008.5.1.4.1.1.2\0", 1, 0, &none);
+    answer(4, 2, &framed(&[(1, 3, &kept)]));
+    answer(0, 0, &[3, 0, 0, 0, 0, 4, 0, 1, 1, 1]);
+    answer(0, 1, &[7, 0, 0, 0, 0, 4, 0, 0, 2, 1]);
+    let reply = [&[2, 0][..], &request[2..]].concat();
+    answer(0, 0, &reply);
+}
+
+fn rois(out: &mut Out) {
+    let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates");
+    let pair =
+        |file: &[u8], other: &[u8]| [&(file.len() as u16).to_le_bytes(), file, other].concat();
+    let mut archives = Vec::new();
+    for entry in fixtures.join("roi/tests/fixtures").read_dir().unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|e| e == "bin") {
+            archives.push(path);
+        }
+    }
+    archives.sort();
+    for path in archives {
+        let archive = std::fs::read(path).unwrap();
+        out.put("roi_archive", &archive);
+        for tag in [tags::ENCAPSULATED_DOCUMENT, dicom_core::Tag(0x0071, 0x0011)] {
+            out.put("roi_read", &pair(&horos_file(&archive, tag), &[]));
+        }
+    }
+    for name in ["foreign_sr.dcm", "foreign_seg.dcm"] {
+        let bytes = std::fs::read(fixtures.join("roi-store/tests/fixtures").join(name)).unwrap();
+        out.put("roi_read", &pair(&bytes, &[]));
+    }
+    let mut random = rois::Random(21);
+    let image = rois::ct(1, 24, 16);
+    for i in 0..12 {
+        let one = vec![RoiEntry::from(random.roi(i, (24, 16), 1.0))];
+        let saved = rois::save(&rois::set(vec![(&image, 0, one)]));
+        let mask = saved.segmentations.first().map_or(&[][..], |s| &s.bytes);
+        out.put("roi_read", &pair(&saved.report.bytes, mask));
+        if !mask.is_empty() {
+            out.put("roi_read", &pair(mask, &[]));
+            out.choice("deid", 0x3C, mask);
+        }
+        out.choice("deid", 0x3C, &saved.report.bytes);
+        out.put("library_import", &saved.report.bytes);
+    }
+}
+
+/// As Horos wraps an archive.
+fn horos_file(archive: &[u8], tag: dicom_core::Tag) -> Vec<u8> {
+    use rois::{put, put_items};
+    let mut o = InMemDicomObject::new_empty();
+    let class = "1.2.840.10008.5.1.4.1.1.88.11";
+    put(&mut o, tags::SOP_CLASS_UID, VR::UI, class);
+    put(&mut o, tags::SOP_INSTANCE_UID, VR::UI, "2.25.5");
+    put(&mut o, tags::MODALITY, VR::CS, "SR");
+    put(&mut o, tags::SERIES_DESCRIPTION, VR::LO, "OsiriX ROI SR");
+    put(&mut o, tags::STUDY_INSTANCE_UID, VR::UI, "2.25.3");
+    put(&mut o, tags::SERIES_INSTANCE_UID, VR::UI, "2.25.4");
+    put(&mut o, tags::INSTANCE_NUMBER, VR::IS, "0");
+    let mut target = InMemDicomObject::new_empty();
+    put(&mut target, tags::REFERENCED_SOP_CLASS_UID, VR::UI, CT);
+    put(
+        &mut target,
+        tags::REFERENCED_SOP_INSTANCE_UID,
+        VR::UI,
+        "2.25.77.3",
+    );
+    let mut name = InMemDicomObject::new_empty();
+    put(&mut name, tags::CODE_VALUE, VR::SH, "IHE.10");
+    put(&mut name, tags::CODING_SCHEME_DESIGNATOR, VR::SH, "99HUG");
+    let mut image = InMemDicomObject::new_empty();
+    put_items(&mut image, tags::CONCEPT_NAME_CODE_SEQUENCE, vec![name]);
+    put_items(&mut image, tags::REFERENCED_SOP_SEQUENCE, vec![target]);
+    put_items(&mut o, tags::CONTENT_SEQUENCE, vec![image]);
+    let mut bytes = archive.to_vec();
+    if bytes.len() % 2 == 1 {
+        bytes.push(0);
+    }
+    put(&mut o, tag, VR::OB, dicom_core::PrimitiveValue::from(bytes));
+    rois::encode(o, class, "2.25.5")
+}
+
+/// A DICOMDIR with one patient, study, series and image, and one whose records
+/// refer to themselves. The offsets do not have to be right to start with.
+fn dicomdir(out: &mut Out) {
+    let ds = DataSet::default;
+    let long = |n: u32| words(&[n as u16, (n >> 16) as u16]);
+    let record = |kind: &str, next: u32, lower: u32| {
+        ds().put(0x0004_1400, "UL", long(next))
+            .us(0x0004_1410, 0xFFFF)
+            .put(0x0004_1420, "UL", long(lower))
+            .text(0x0004_1430, "CS", kind)
+    };
+    for (next, lower) in [(0, 400), (400, 400)] {
+        let records = vec![
+            record("PATIENT", next, lower)
+                .text(0x0010_0010, "PN", NAME)
+                .text(0x0010_0020, "LO", ID),
+            record("STUDY", next, lower).text(0x0020_000D, "UI", "1.2.3"),
+            record("SERIES", next, lower)
+                .text(0x0020_000E, "UI", "1.2.3.5")
+                .text(0x0008_0060, "CS", "CT"),
+            record("IMAGE", next, 0)
+                .text(0x0004_1500, "CS", "IMAGES\\..\\I0001")
+                .text(0x0004_1511, "UI", "1.2.3.4"),
+        ];
+        let set = ds()
+            .text(0x0004_1130, "CS", "DISC")
+            .put(0x0004_1200, "UL", long(400))
+            .put(0x0004_1202, "UL", long(400))
+            .us(0x0004_1212, 0)
+            .seq(0x0004_1220, records);
+        let file = set.file(EXPLICIT);
+        for target in ["media", "dicom_file", "library_import"] {
+            out.put(target, &file);
+        }
+    }
+}
+
+fn settings(out: &mut Out) {
+    for (choice, text) in [
+        (
+            0,
+            r#"{"program":{"graphics_memory_mb":512},"viewer":{"annotations":false,"hide_identity":true},"browser":{},"pacs":{},"mpr":{}}"#,
+        ),
+        (0, r#"{ "annotations": false, "hide_identity": true }"#),
+        (
+            1,
+            r#"{"studies":[{"view":{"version":1,"study":3,"layout":[2,2],"active":1,"tiles":[{"series":4,"image":5,"window":{"Fixed":{"center":40.0,"width":400.0,"function":"Sigmoid"}},"invert":true,"flip_h":true,"flip_v":false,"rotation":90.0,"zoom":2.5,"interpolation":"Linear"},null]},"own_window":{"size":[800.0,600.0],"maximised":false}}],"tabs":[{"feature":"Mpr","number":1,"own_window":null}],"features":{"Mpr":{}},"front":0,"window":{"size":[1200.0,800.0],"maximised":true},"import_stopped":true}"#,
+        ),
+    ] {
+        out.choice("settings", choice, text.as_bytes());
+    }
+}
