@@ -47,6 +47,10 @@ fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
 
 fn fetch(pixels: texture_2d_array<f32>, l: Layer, at: vec2i) -> vec4f {
     let p = clamp(at, vec2i(0), l.size - 1);
+    // The usual case. Software adapters are slow at dividing integers.
+    if all(l.tile == l.size) {
+        return textureLoad(pixels, p, 0, 0);
+    }
     let t = p / l.tile;
     return textureLoad(pixels, p - t * l.tile, t.y * l.tiles_x + t.x, 0);
 }

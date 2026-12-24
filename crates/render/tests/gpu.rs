@@ -2,6 +2,9 @@
 //! Every test returns early, with a notice on stderr, when the machine has no adapter. With
 //! `VIEWER_REQUIRE_GPU=1` it fails instead, so that CI cannot pass without having drawn.
 
+mod common;
+
+use std::ops::ControlFlow;
 use std::sync::OnceLock;
 use viewer_render::headless::{self, DISPLAY_TOLERANCE, floats, max_error};
 use viewer_render::wgpu::{self, TextureFormat};
@@ -10,29 +13,18 @@ use viewer_types::*;
 
 /// Worst absolute error of a reslice, for voxel values within ±1000.
 const RESLICE_TOLERANCE: f64 = 0.05;
+/// The same between neighbours that differ by up to 2000, where rounding a position by one
+/// 65536th of a voxel is already 0.03 per axis.
+const NOISE_TOLERANCE: f64 = 0.1;
+/// Between one texture and bricks, for the same values. Both do the same arithmetic, but a
+/// shader compiler may round the two differently.
+const SEAM_TOLERANCE: f64 = 0.05;
 
 fn gpu() -> Option<&'static (wgpu::Device, wgpu::Queue)> {
     static GPU: OnceLock<Option<(wgpu::Device, wgpu::Queue)>> = OnceLock::new();
-    let gpu = GPU.get_or_init(|| {
-        let instance =
-            wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .ok()?;
-        let gpu = adapter.request_device(&wgpu::DeviceDescriptor {
-            // Nothing optional: the crate must not depend on FLOAT32_FILTERABLE.
-            required_features: wgpu::Features::empty(),
-            ..Default::default()
-        });
-        eprintln!("adapter: {:?}", adapter.get_info());
-        Some(pollster::block_on(gpu).unwrap())
-    });
+    let gpu = GPU.get_or_init(common::device);
     if gpu.is_none() {
-        assert!(
-            std::env::var_os("VIEWER_REQUIRE_GPU").is_none_or(|v| v != "1"),
-            "VIEWER_REQUIRE_GPU=1, but there is no wgpu adapter"
-        );
-        eprintln!("SKIPPED: no wgpu adapter on this machine");
+        common::no_adapter();
     }
     gpu.as_ref()
 }
@@ -733,8 +725,9 @@ fn bad_input_gives_typed_errors() {
 
     let max = device.limits().max_texture_dimension_3d;
     let mut long = volume(|_| 0.0);
-    long.dims = [max + 1, 1, 1];
-    long.voxels = vec![0.0; max as usize + 1].into();
+    // More than 16 bricks.
+    long.dims = [max * 16, 1, 1];
+    long.voxels = vec![0.0; max as usize * 16].into();
     assert!(matches!(
         GpuVolume::upload(device, queue, &long, ScalarFormat::R32Float),
         Err(RenderError::TooLarge { what: "volume", .. })
@@ -841,5 +834,489 @@ fn unsupported_targets_are_typed_errors() {
             headless::render(device, queue, &params, [8; 2], format),
             Err(RenderError::Unsupported { .. })
         ));
+    }
+}
+
+/// [`headless::reslice`] with one [`Reslicer`] for all calls, because Direct3D compiles the
+/// shader for bricks slowly.
+fn resliced(volume: &GpuVolume, plane: &ReslicePlane, slab: &Slab) -> Vec<f32> {
+    static RESLICER: OnceLock<Reslicer> = OnceLock::new();
+    let (device, queue) = gpu().unwrap();
+    let reslicer = RESLICER.get_or_init(|| Reslicer::new(device).unwrap());
+    let target = ResliceTarget::new(device, plane.size).unwrap();
+    let job = ResliceJob {
+        outside: -2000.0,
+        ..ResliceJob::new(volume, *plane, *slab)
+    };
+    reslicer.submit_job(device, queue, &job, &target).unwrap();
+    headless::read_values(device, queue, target.texture()).unwrap()
+}
+
+/// Different at every voxel, within ±1000.
+fn noise(i: u32) -> f32 {
+    (i.wrapping_mul(2_654_435_761) >> 12) as f32 % 2000.0 - 1000.0
+}
+
+fn noisy(dims: [u32; 3]) -> Volume {
+    Volume {
+        dims,
+        voxels: (0..dims.iter().product()).map(noise).collect(),
+        ..volume(|_| 0.0)
+    }
+}
+
+fn in_bricks(data: &Volume, options: VolumeOptions) -> GpuVolume {
+    let (device, queue) = gpu().unwrap();
+    let slice = (data.dims[0] * data.dims[1]) as usize;
+    GpuVolume::from_slices(
+        device,
+        queue,
+        &data.into(),
+        options,
+        data.voxels.chunks(slice),
+        |_| ControlFlow::Continue(()),
+    )
+    .unwrap()
+}
+
+/// Up to `axis` voxels per brick.
+fn bricks_of(axis: u32) -> VolumeOptions {
+    VolumeOptions {
+        max_axis: Some(axis),
+        ..Default::default()
+    }
+}
+
+struct Random(u64);
+
+impl Random {
+    /// 0 to 1.
+    fn next(&mut self) -> f64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) as f64 / (1u64 << 31) as f64
+    }
+
+    fn unit(&mut self) -> Vec3 {
+        loop {
+            let v: Vec3 = std::array::from_fn(|_| self.next() * 2.0 - 1.0);
+            let n = dot(v, v).sqrt();
+            if n > 0.1 && n < 1.0 {
+                return v.map(|x| x / n);
+            }
+        }
+    }
+
+    /// A plane in any direction with `centre` in its middle.
+    fn plane(&mut self, centre: Vec3, spacing: f64, size: [u32; 2]) -> ReslicePlane {
+        let row_dir = self.unit();
+        let col_dir = loop {
+            let c = cross(row_dir, self.unit());
+            let n = dot(c, c).sqrt();
+            if n > 0.1 {
+                break c.map(|x| x / n);
+            }
+        };
+        let half = size.map(|n| f64::from(n - 1) / 2.0 * spacing);
+        ReslicePlane {
+            geometry: PlaneGeometry {
+                origin: std::array::from_fn(|i| {
+                    centre[i] - row_dir[i] * half[0] - col_dir[i] * half[1]
+                }),
+                row_dir,
+                col_dir,
+                col_spacing: spacing,
+                row_spacing: spacing,
+            },
+            size,
+        }
+    }
+}
+
+fn patient(data: &Volume, voxel: Vec3) -> Vec3 {
+    let p = data.first_slice.pixel_to_patient(voxel[0], voxel[1]);
+    std::array::from_fn(|i| p[i] + data.slice_step[i] * voxel[2])
+}
+
+/// Whether a sample of a pixel is so close to the edge of the volume that rounding decides if
+/// it counts. For volumes with the geometry of [`volume`], solved by hand.
+fn on_edge(data: &Volume, plane: &ReslicePlane, slab: &Slab, pixel: usize) -> bool {
+    let g = &plane.geometry;
+    let width = plane.size[0] as usize;
+    let p = g.pixel_to_patient((pixel % width) as f64, (pixel / width) as f64);
+    let gap = slab.thickness / f64::from((slab.samples - 1).max(1));
+    // Of positions in voxels, with some room.
+    let rounding = 1e-4 + slab.thickness * 1e-6;
+    (0..slab.samples).any(|k| {
+        let t = (f64::from(k) - f64::from(slab.samples - 1) / 2.0) * gap;
+        let q: Vec3 = std::array::from_fn(|i| p[i] + g.normal()[i] * t);
+        let z = (q[2] + 5.0) / 2.0;
+        let v = [q[0] + 10.0, (q[1] + 12.0 - 0.4 * z) / 1.5, z];
+        (0..3).any(|i| {
+            let high = f64::from(data.dims[i]) - 0.5;
+            (v[i] + 0.5).abs() < rounding || (v[i] - high).abs() < rounding
+        })
+    })
+}
+
+/// Worst difference from the CPU, without the pixels of [`on_edge`], of which there must be few.
+fn cpu_error(data: &Volume, plane: &ReslicePlane, slab: &Slab, got: &[f32], tolerance: f64) -> f64 {
+    let expected = reference::reslice(data, plane, slab, -2000.0).unwrap();
+    let (mut worst, mut left_out) = (0.0f64, 0);
+    for (i, (g, e)) in got.iter().zip(&expected).enumerate() {
+        let error = (f64::from(*g) - e).abs();
+        if error <= tolerance {
+            worst = worst.max(error);
+        } else if on_edge(data, plane, slab, i) {
+            left_out += 1;
+        } else {
+            worst = worst.max(error);
+        }
+    }
+    assert!(left_out * 100 <= got.len(), "{left_out} pixels on the edge");
+    worst
+}
+
+/// Worst differences of a volume in bricks, from the same in one texture and from the CPU.
+#[derive(Default)]
+struct Worst {
+    whole: f64,
+    reference: f64,
+}
+
+impl Worst {
+    fn compare(&mut self, data: &Volume, bricks: &GpuVolume, plane: &ReslicePlane, slab: &Slab) {
+        let (device, queue) = gpu().unwrap();
+        let slice = |v| resliced(v, plane, slab);
+        let whole = GpuVolume::upload(device, queue, data, ScalarFormat::R32Float).unwrap();
+        assert_eq!(whole.brick_count(), 1);
+        let (split, whole) = (slice(bricks), slice(&whole));
+        self.reference = self
+            .reference
+            .max(cpu_error(data, plane, slab, &split, NOISE_TOLERANCE));
+        let split = split.into_iter().map(f64::from);
+        self.whole = self
+            .whole
+            .max(max_error(split, whole.into_iter().map(f64::from)));
+    }
+
+    fn check(&self, name: &str) {
+        eprintln!(
+            "{name}: split - whole {:.1e}, split - CPU {:.1e}",
+            self.whole, self.reference
+        );
+        assert!(self.whole <= SEAM_TOLERANCE, "{name}: {}", self.whole);
+        // Noise of ±1000 has slopes ten times those of the other tests.
+        assert!(
+            self.reference <= NOISE_TOLERANCE,
+            "{name}: {}",
+            self.reference
+        );
+    }
+}
+
+const MODES: [SlabMode; 3] = [SlabMode::Mean, SlabMode::Max, SlabMode::Min];
+
+/// Many random planes and slabs through volumes cut in different ways.
+#[test]
+fn bricks_match_one_texture_on_random_planes() {
+    gpu_or_skip!();
+    let mut random = Random(7);
+    for (dims, options, count) in [
+        ([50, 40, 30], bricks_of(26), 8),
+        ([50, 40, 30], bricks_of(21), 12),
+        (
+            [50, 40, 30],
+            VolumeOptions {
+                max_texture_bytes: Some(70_000),
+                ..Default::default()
+            },
+            4,
+        ),
+        // Bricks of two voxels, and volumes one voxel thick.
+        ([5, 5, 1], bricks_of(2), 16),
+        ([1, 40, 30], bricks_of(16), 6),
+        ([50, 1, 31], bricks_of(16), 8),
+        ([17, 1, 1], bricks_of(2), 16),
+    ] {
+        let data = noisy(dims);
+        let bricks = in_bricks(&data, options);
+        assert_eq!(bricks.brick_count(), count, "{dims:?}");
+        let mut worst = Worst::default();
+        for mode in MODES {
+            for samples in [1, 40] {
+                for _ in 0..4 {
+                    let inside = dims.map(|n| random.next() * f64::from(n) - 0.5);
+                    let plane = random.plane(patient(&data, inside), 0.9, [60, 50]);
+                    let slab = Slab {
+                        mode,
+                        thickness: f64::from(samples - 1) * 1.1,
+                        samples,
+                    };
+                    worst.compare(&data, &bricks, &plane, &slab);
+                }
+            }
+        }
+        worst.check(&format!("{dims:?} in {count}"));
+    }
+}
+
+/// Fine steps of a few hundredths of a voxel around the point where eight bricks meet, and
+/// planes that lie exactly on seams. All of it is inside the volume.
+#[test]
+fn bricks_match_one_texture_where_eight_meet() {
+    gpu_or_skip!();
+    let data = noisy([51, 41, 31]);
+    let bricks = in_bricks(&data, bricks_of(26));
+    assert_eq!(bricks.brick_count(), 8);
+    let mut random = Random(11);
+    let corner = patient(&data, [25.0, 20.0, 15.0]);
+    let mut worst = Worst::default();
+    for mode in MODES {
+        for (thickness, samples) in [(0.0, 1), (0.5, 9), (24.0, 40)] {
+            let slab = Slab {
+                mode,
+                thickness,
+                samples,
+            };
+            for _ in 0..3 {
+                let plane = random.plane(corner, 0.04, [64, 64]);
+                worst.compare(&data, &bricks, &plane, &slab);
+            }
+            for (row_dir, col_dir) in [
+                ([1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+                ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0]),
+                ([0.0, 0.0, 1.0], [1.0, 0.0, 0.0]),
+            ] {
+                let at = |v: Vec3| std::array::from_fn(|i| v[i] - 4.0 * (row_dir[i] + col_dir[i]));
+                let plane = ReslicePlane {
+                    geometry: PlaneGeometry {
+                        origin: at(corner),
+                        row_dir,
+                        col_dir,
+                        col_spacing: 0.25,
+                        row_spacing: 0.25,
+                    },
+                    size: [33, 33],
+                };
+                worst.compare(&data, &bricks, &plane, &slab);
+            }
+        }
+    }
+    worst.check("eight corners");
+}
+
+/// More slices than one texture can have, for real.
+#[test]
+fn volume_beyond_the_texture_limit() {
+    let (device, queue) = gpu_or_skip!();
+    let long = device.limits().max_texture_dimension_3d + 100;
+    let data = noisy([5, 4, long]);
+    let v = GpuVolume::upload(device, queue, &data, ScalarFormat::R32Float).unwrap();
+    assert_eq!(v.brick_count(), 2);
+    let middle = f64::from(long - 1) / 2.0;
+    let plane = Random(3).plane(patient(&data, [2.0, 1.5, middle]), 0.1, [80, 80]);
+    for mode in MODES {
+        let slab = Slab {
+            mode,
+            thickness: 3.0,
+            samples: 7,
+        };
+        let got = resliced(&v, &plane, &slab);
+        let expected = reference::reslice(&data, &plane, &slab, -2000.0).unwrap();
+        // Positions near 1000 have fewer digits left than those of the small volumes.
+        let e = max_error(got.into_iter().map(f64::from), expected);
+        assert!(e <= 10.0 * NOISE_TOLERANCE, "{mode:?}: {e}");
+    }
+}
+
+#[test]
+fn upload_from_slices_reports_progress_and_stops() {
+    let (device, queue) = gpu_or_skip!();
+    let data = noisy([20, 10, 9]);
+    let shape = VolumeShape::from(&data);
+    let slices: Vec<&[f32]> = data.voxels.chunks(200).collect();
+    let options = VolumeOptions::default();
+    let go = |_| ControlFlow::Continue(());
+    let from = |slices: &[&[f32]], options, progress: &mut dyn FnMut(UploadProgress) -> _| {
+        GpuVolume::from_slices(device, queue, &shape, options, slices, progress).map(|_| ())
+    };
+    let mut seen = Vec::new();
+    let mut note = |p: UploadProgress| {
+        assert_eq!(p.total, 9);
+        seen.push(p.slices);
+        if p.slices == 4 {
+            ControlFlow::Break(())
+        } else {
+            ControlFlow::Continue(())
+        }
+    };
+    assert_eq!(
+        from(&slices, options, &mut note),
+        Err(RenderError::Cancelled)
+    );
+    assert_eq!(seen, [1, 2, 3, 4]);
+
+    assert_eq!(from(&slices, options, &mut { go }), Ok(()));
+    let several = [&data.voxels[..600], &data.voxels[600..]];
+    assert_eq!(from(&several, options, &mut { go }), Ok(()));
+    let size = |actual| {
+        Err(RenderError::BufferSize {
+            expected: 1800,
+            actual,
+        })
+    };
+    assert_eq!(from(&slices[..8], options, &mut { go }), size(1600));
+    assert_eq!(from(&[slices[0]; 10], options, &mut { go }), size(2000));
+    assert_eq!(from(&[&slices[0][1..]], options, &mut { go }), size(199));
+    let mut bad = data.voxels.to_vec();
+    bad[777] = f32::NAN;
+    let bad: Vec<&[f32]> = bad.chunks(200).collect();
+    assert_eq!(
+        from(&bad, options, &mut { go }),
+        Err(RenderError::NonFinite { index: 777 })
+    );
+
+    // Half precision only where it is good enough.
+    let half = VolumeOptions {
+        format: ScalarFormat::R16Float,
+        ..Default::default()
+    };
+    assert_eq!(from(&slices, half, &mut { go }), Ok(()));
+    let narrow: Vec<f32> = data.voxels.iter().map(|v| 30_000.0 + v / 20.0).collect();
+    let narrow: Vec<&[f32]> = narrow.chunks(200).collect();
+    assert!(matches!(
+        from(&narrow, half, &mut { go }),
+        Err(RenderError::Unsupported { .. })
+    ));
+}
+
+/// Passes of a few pixels each give the same bits as one pass.
+#[test]
+fn limited_passes_change_nothing() {
+    let (device, queue) = gpu_or_skip!();
+    let data = noisy([50, 40, 30]);
+    let v = GpuVolume::upload(device, queue, &data, ScalarFormat::R32Float).unwrap();
+    let plane = Random(5).plane(patient(&data, [25.0, 20.0, 15.0]), 0.7, [90, 70]);
+    for mode in MODES {
+        let slab = Slab {
+            mode,
+            thickness: 30.0,
+            samples: 200,
+        };
+        let run = |limit: u64, submissions: bool| {
+            let reslicer = Reslicer::new(device).unwrap().with_pass_limit(limit);
+            let target = ResliceTarget::new(device, plane.size).unwrap();
+            let job = ResliceJob::new(&v, plane, slab);
+            if submissions {
+                reslicer.submit_job(device, queue, &job, &target).unwrap();
+            } else {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                reslicer
+                    .encode_job(device, queue, &mut encoder, &job, &target)
+                    .unwrap();
+                queue.submit([encoder.finish()]);
+            }
+            headless::read_values(device, queue, target.texture()).unwrap()
+        };
+        let once = run(u64::MAX, false);
+        // 33 passes of about 200 pixels, and 7 of ten rows.
+        assert!(run(200 * 200, false) == once, "{mode:?}");
+        assert!(run(200 * 900, true) == once, "{mode:?}");
+    }
+}
+
+/// The longest slab: a good part of it is outside, and clipped.
+#[test]
+fn longest_slab_matches_reference() {
+    gpu_or_skip!();
+    let data = noisy([50, 40, 30]);
+    let v = in_bricks(&data, bricks_of(26));
+    let mut random = Random(13);
+    for mode in MODES {
+        for thickness in [0.0, 1e-4, 50.0, 20_000.0] {
+            let slab = Slab {
+                mode,
+                thickness,
+                samples: MAX_SLAB_SAMPLES,
+            };
+            let plane = random.plane(patient(&data, [25.0, 20.0, 15.0]), 2.0, [40, 30]);
+            let got = resliced(&v, &plane, &slab);
+            // 512 steps of 20 mm have a rounding error of their own.
+            let tolerance = if thickness > 1000.0 {
+                5.0
+            } else {
+                NOISE_TOLERANCE
+            };
+            let e = cpu_error(&data, &plane, &slab, &got, tolerance);
+            assert!(e <= tolerance, "{mode:?} {thickness}: {e}");
+        }
+    }
+}
+
+/// The error stated for drafts, on a field whose steepest change is known.
+#[test]
+fn drafts_stay_within_the_stated_error() {
+    let (device, queue) = gpu_or_skip!();
+    // 1000 sin(z / 4): at most 250 per mm. Slices are 2 mm apart, interpolation only flattens.
+    let data = volume(|p| (p[2] / 4.0).sin() * 1000.0);
+    let v = GpuVolume::upload(device, queue, &data, ScalarFormat::R32Float).unwrap();
+    let reslicer = Reslicer::new(device).unwrap();
+    let plane = ReslicePlane {
+        geometry: PlaneGeometry {
+            origin: [0.0, 5.0, 20.0],
+            row_dir: [0.6, 0.0, 0.8],
+            col_dir: [0.0, 1.0, 0.0],
+            col_spacing: 0.3,
+            row_spacing: 0.3,
+        },
+        size: [24, 24],
+    };
+    let target = ResliceTarget::new(device, plane.size).unwrap();
+    for mode in MODES {
+        let slab = Slab {
+            mode,
+            thickness: 12.0,
+            samples: 64,
+        };
+        let run = |every| {
+            let job = ResliceJob {
+                every,
+                ..ResliceJob::new(&v, plane, slab)
+            };
+            reslicer.submit_job(device, queue, &job, &target)?;
+            headless::read_values(device, queue, target.texture())
+        };
+        let full = run(1).unwrap();
+        for every in [2, 4, 8, 100] {
+            let draft = run(every).unwrap();
+            let expected = reference::reslice_draft(&data, &plane, &slab, 0.0, every).unwrap();
+            let e = max_error(draft.iter().map(|&v| v.into()), expected);
+            assert!(e <= RESLICE_TOLERANCE, "{mode:?} {every}: {e}");
+            let bound = slab.draft_gap(every) * 250.0;
+            for (d, f) in draft.iter().zip(&full) {
+                let low = match mode {
+                    SlabMode::Min => 0.0,
+                    _ => -bound,
+                };
+                let high = match mode {
+                    SlabMode::Max => 0.0,
+                    _ => bound,
+                };
+                let e = f64::from(d - f);
+                assert!(
+                    (low - RESLICE_TOLERANCE..=high + RESLICE_TOLERANCE).contains(&e),
+                    "{mode:?} {every}: {e}"
+                );
+            }
+            let e = max_error(
+                draft.iter().map(|&v| v.into()),
+                full.iter().map(|&v| v.into()),
+            );
+            eprintln!("{mode:?}, 1 of {every}: differs by {e:.0}, at most {bound:.0}");
+        }
+        assert!(matches!(run(0), Err(RenderError::InvalidSlab(_))));
     }
 }

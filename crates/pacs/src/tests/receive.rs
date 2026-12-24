@@ -83,6 +83,7 @@ fn known_uid_with_other_content_keeps_both() {
     assert_eq!(log.len(), 1);
     assert_eq!(log[0].counts.ok, 2);
     assert_eq!(log[0].reason, Some(Reason::KeptBoth));
+    assert_eq!(side.studies()[0].conflict_count, 2);
     assert_eq!(side.library.conflicts().unwrap().len(), 2);
     assert_nothing_incoming(&side);
     // Nothing that tells whose image it was.

@@ -18,6 +18,8 @@ pub enum RenderError {
     DegenerateGeometry,
     #[error("invalid slab: {0}")]
     InvalidSlab(&'static str),
+    #[error("cannot cast rays: {0}")]
+    InvalidRaycast(&'static str),
     #[error("view transform is not usable (zoom, aspect and centre must be finite, scale > 0)")]
     InvalidView,
     #[error("window centre and width must be finite")]
@@ -28,6 +30,20 @@ pub enum RenderError {
     Unsupported { what: &'static str },
     #[error("the GPU ran out of memory allocating {0}")]
     OutOfMemory(&'static str),
+    #[error(
+        "{what} needs {needed} bytes of graphics memory; {used} of the budget of {budget} are in use"
+    )]
+    OverBudget {
+        what: &'static str,
+        needed: u64,
+        used: u64,
+        budget: u64,
+    },
+    #[error("the upload was cancelled")]
+    Cancelled,
+    /// Everything made with the device has to be made again with a new one.
+    #[error("the graphics device was lost")]
+    DeviceLost,
     #[error("GPU error: {0}")]
     Gpu(String),
 }

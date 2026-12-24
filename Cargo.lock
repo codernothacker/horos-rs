@@ -4196,6 +4196,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-mpr"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-engine",
+ "viewer-render",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-net"
 version = "0.0.1"
 dependencies = [
@@ -4252,6 +4264,7 @@ version = "0.0.1"
 dependencies = [
  "bytemuck",
  "half",
+ "naga",
  "pollster 0.4.0",
  "thiserror 2.0.24",
  "viewer-types",
@@ -4264,6 +4277,22 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "viewer-dicom-core",
+ "viewer-types",
+]
+
+[[package]]
+name = "viewer-roi-tools"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-roi",
+ "viewer-types",
+]
+
+[[package]]
+name = "viewer-surface"
+version = "0.0.1"
+dependencies = [
  "viewer-types",
 ]
 

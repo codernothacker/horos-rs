@@ -209,10 +209,6 @@ impl Batch<'_> {
 
     /// `false` when it could not be written down.
     fn finish(&self, file: &DueFile, attempt: Attempt, warning: bool) -> bool {
-        let done = self.shared.db.finish_file(file.id, attempt, &self.policy);
-        if let Err(e) = &done {
-            tracing::error!("could not write the send queue: {e}");
-        }
         let (ok, reason) = match attempt {
             Attempt::Sent => (true, None),
             Attempt::Later(r) | Attempt::Failed(r) => (false, Some(r)),
@@ -225,7 +221,12 @@ impl Batch<'_> {
             ..Default::default()
         };
         let name = Some(self.config.name.as_str());
+        // First, so that a job that has finished is in the log completely.
         self.shared.log(name, ActivityKind::Send, counts, reason);
+        let done = self.shared.db.finish_file(file.id, attempt, &self.policy);
+        if let Err(e) = &done {
+            tracing::error!("could not write the send queue: {e}");
+        }
         self.shared.emit(Event::Job(file.job));
         done.is_ok()
     }

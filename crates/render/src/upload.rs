@@ -1,8 +1,9 @@
-use crate::{RenderError, support};
-use viewer_types::{Frame, Pixels, VoiLut, Volume};
+use crate::device::{checked, create_texture};
+use crate::{RenderError, memory::Reservation, support};
+use viewer_types::{Frame, Pixels, VoiLut};
 
 /// Bytes handed to the queue before flushing, so staging memory does not double a volume.
-const CHUNK_BYTES: usize = 64 << 20;
+pub(crate) const CHUNK_BYTES: usize = 64 << 20;
 
 /// Storage of scalar pixels on the GPU.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,7 +25,7 @@ impl ScalarFormat {
     }
 
     /// Bytes per pixel.
-    fn texel(self) -> u32 {
+    pub(crate) fn texel(self) -> u32 {
         match self {
             Self::R32Float => 4,
             Self::R16Float => 2,
@@ -49,6 +50,7 @@ pub struct GpuImage {
     pub(crate) color: bool,
     pub(crate) inverted: bool,
     pub(crate) voi_lut: Option<GpuVoiLut>,
+    pub(crate) _memory: Reservation,
 }
 
 /// Entries of a VOI LUT as fractions of the output range, in rows of [`LUT_ROW`].
@@ -58,6 +60,7 @@ pub(crate) struct GpuVoiLut {
     pub(crate) first: f32,
     /// Index of the last entry.
     pub(crate) last: f32,
+    pub(crate) _memory: Reservation,
 }
 
 /// Also in display.wgsl. The largest table takes 256 rows.
@@ -76,8 +79,9 @@ impl GpuVoiLut {
             .collect();
         fractions.resize(entries.len().next_multiple_of(LUT_ROW), 0.0);
         let size = [LUT_ROW as u32, (fractions.len() / LUT_ROW) as u32, 1];
-        let texture = create_texture(
+        let (texture, memory) = create_texture(
             device,
+            "a VOI LUT",
             &wgpu::TextureDescriptor {
                 label: Some("voi lut"),
                 size: extent(size),
@@ -89,20 +93,24 @@ impl GpuVoiLut {
                 view_formats: &[],
             },
         )?;
-        write(
-            queue,
-            &texture,
-            0,
-            bytemuck::cast_slice(&fractions),
-            wgpu::TexelCopyBufferLayout {
-                offset: 0,
-                bytes_per_row: Some(size[0] * 4),
-                rows_per_image: None,
-            },
-            size,
-        );
+        let view = checked(device, "a VOI LUT", || {
+            write(
+                queue,
+                &texture,
+                0,
+                bytemuck::cast_slice(&fractions),
+                wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(size[0] * 4),
+                    rows_per_image: None,
+                },
+                size,
+            );
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
+        })?;
         Ok(Self {
-            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
+            view,
+            _memory: memory,
             first: lut.first() as f32,
             last: (entries.len() - 1) as f32,
         })
@@ -175,8 +183,9 @@ impl GpuImage {
                 (wgpu::TextureFormat::Rgba8Unorm, 4, v)
             }
         };
-        let texture = create_texture(
+        let (texture, memory) = create_texture(
             device,
+            "an image",
             &wgpu::TextureDescriptor {
                 label: Some("frame"),
                 size: extent([tile[0], tile[1], layers as u32]),
@@ -188,33 +197,38 @@ impl GpuImage {
                 view_formats: &[],
             },
         )?;
-        let mut pending = 0;
-        for ty in 0..tiles[1] {
-            for tx in 0..tiles[0] {
-                let start = [tx * tile[0], ty * tile[1]];
-                let extent_px = [0, 1].map(|i| tile[i].min(size[i] - start[i]));
-                write(
-                    queue,
-                    &texture,
-                    ty * tiles[0] + tx,
-                    bytes,
-                    wgpu::TexelCopyBufferLayout {
-                        offset: (u64::from(start[1]) * u64::from(size[0]) + u64::from(start[0]))
-                            * u64::from(texel),
-                        bytes_per_row: Some(size[0] * texel),
-                        rows_per_image: None,
-                    },
-                    [extent_px[0], extent_px[1], 1],
-                );
-                pending += (extent_px[0] * extent_px[1] * texel) as usize;
-                if pending >= CHUNK_BYTES {
-                    queue.submit([]);
-                    pending = 0;
+        let view = checked(device, "an image", || {
+            let mut pending = 0;
+            for ty in 0..tiles[1] {
+                for tx in 0..tiles[0] {
+                    let start = [tx * tile[0], ty * tile[1]];
+                    let extent_px = [0, 1].map(|i| tile[i].min(size[i] - start[i]));
+                    write(
+                        queue,
+                        &texture,
+                        ty * tiles[0] + tx,
+                        bytes,
+                        wgpu::TexelCopyBufferLayout {
+                            offset: (u64::from(start[1]) * u64::from(size[0])
+                                + u64::from(start[0]))
+                                * u64::from(texel),
+                            bytes_per_row: Some(size[0] * texel),
+                            rows_per_image: None,
+                        },
+                        [extent_px[0], extent_px[1], 1],
+                    );
+                    pending += (extent_px[0] * extent_px[1] * texel) as usize;
+                    if pending >= CHUNK_BYTES {
+                        queue.submit([]);
+                        pending = 0;
+                    }
                 }
             }
-        }
+            array_view(&texture)
+        })?;
         Ok(Self {
-            view: array_view(&texture),
+            view,
+            _memory: memory,
             size,
             tile,
             tiles_x: tiles[0],
@@ -229,87 +243,7 @@ impl GpuImage {
     }
 }
 
-/// A scalar volume on the GPU, with the geometry needed to sample it in patient space.
-#[derive(Clone, Debug)]
-pub struct GpuVolume {
-    pub(crate) view: wgpu::TextureView,
-    pub(crate) dims: [u32; 3],
-    pub(crate) first_slice: viewer_types::PlaneGeometry,
-    pub(crate) slice_step: viewer_types::Vec3,
-    /// Smallest and largest voxel.
-    pub(crate) range: [f32; 2],
-}
-
-impl GpuVolume {
-    pub fn dims(&self) -> [u32; 3] {
-        self.dims
-    }
-
-    pub fn upload(
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        volume: &Volume,
-        format: ScalarFormat,
-    ) -> Result<Self, RenderError> {
-        let dims = volume.dims;
-        expect_len(volume.voxels.len(), element_count(dims)?)?;
-        let max = device.limits().max_texture_dimension_3d;
-        if dims.iter().any(|&n| n > max) {
-            return Err(RenderError::TooLarge {
-                what: "volume",
-                dims,
-                limit: format!("{max} voxels per axis"),
-            });
-        }
-        let texel = format.texel();
-        let texture = create_texture(
-            device,
-            &wgpu::TextureDescriptor {
-                label: Some("volume"),
-                size: extent(dims),
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D3,
-                format: format.texture_format(),
-                usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-                view_formats: &[],
-            },
-        )?;
-        let slice = dims[0] as usize * dims[1] as usize;
-        let slices_per_chunk = (CHUNK_BYTES / (slice * texel as usize)).max(1);
-        let mut halves = Vec::new();
-        let mut range = [f32::INFINITY, f32::NEG_INFINITY];
-        for (i, chunk) in volume.voxels.chunks(slice * slices_per_chunk).enumerate() {
-            let first = i * slices_per_chunk;
-            let bytes = scalar_bytes(chunk, first * slice, format, &mut halves)?;
-            range = chunk
-                .iter()
-                .fold(range, |[lo, hi], &v| [lo.min(v), hi.max(v)]);
-            write(
-                queue,
-                &texture,
-                first as u32,
-                bytes,
-                wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(dims[0] * texel),
-                    rows_per_image: Some(dims[1]),
-                },
-                [dims[0], dims[1], (chunk.len() / slice) as u32],
-            );
-            queue.submit([]);
-        }
-        Ok(Self {
-            view: texture.create_view(&wgpu::TextureViewDescriptor::default()),
-            dims,
-            first_slice: volume.first_slice,
-            slice_step: volume.slice_step,
-            range,
-        })
-    }
-}
-
-fn element_count(dims: [u32; 3]) -> Result<u64, RenderError> {
+pub(crate) fn element_count(dims: [u32; 3]) -> Result<u64, RenderError> {
     if dims.contains(&0) {
         return Err(RenderError::Empty(dims));
     }
@@ -322,7 +256,7 @@ fn element_count(dims: [u32; 3]) -> Result<u64, RenderError> {
         })
 }
 
-fn expect_len(actual: usize, expected: u64) -> Result<(), RenderError> {
+pub(crate) fn expect_len(actual: usize, expected: u64) -> Result<(), RenderError> {
     let actual = actual as u64;
     if actual == expected {
         Ok(())
@@ -332,7 +266,7 @@ fn expect_len(actual: usize, expected: u64) -> Result<(), RenderError> {
 }
 
 /// `first` is the index of `values[0]` in the whole buffer, for error messages.
-fn scalar_bytes<'a>(
+pub(crate) fn scalar_bytes<'a>(
     values: &'a [f32],
     first: usize,
     format: ScalarFormat,
@@ -358,7 +292,7 @@ fn scalar_bytes<'a>(
     }
 }
 
-fn extent([width, height, depth_or_array_layers]: [u32; 3]) -> wgpu::Extent3d {
+pub(crate) fn extent([width, height, depth_or_array_layers]: [u32; 3]) -> wgpu::Extent3d {
     wgpu::Extent3d {
         width,
         height,
@@ -367,7 +301,7 @@ fn extent([width, height, depth_or_array_layers]: [u32; 3]) -> wgpu::Extent3d {
 }
 
 /// Writes at `(0, 0, z)`, where z is a slice or an array layer.
-fn write(
+pub(crate) fn write(
     queue: &wgpu::Queue,
     texture: &wgpu::Texture,
     z: u32,
@@ -393,35 +327,4 @@ pub(crate) fn array_view(texture: &wgpu::Texture) -> wgpu::TextureView {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     })
-}
-
-pub(crate) fn create_texture(
-    device: &wgpu::Device,
-    descriptor: &wgpu::TextureDescriptor,
-) -> Result<wgpu::Texture, RenderError> {
-    checked(device, "a texture", || device.create_texture(descriptor))
-}
-
-/// Runs `create`, turning failures into errors. Without the scopes wgpu would report them
-/// through its uncaptured-error handler, which panics.
-pub(crate) fn checked<T>(
-    device: &wgpu::Device,
-    what: &'static str,
-    create: impl FnOnce() -> T,
-) -> Result<T, RenderError> {
-    let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
-    let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
-    let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
-    let created = create();
-    // The futures are already resolved on native backends.
-    let invalid = pollster::block_on(validation.pop());
-    let failed = pollster::block_on(internal.pop());
-    let exhausted = pollster::block_on(memory.pop());
-    if exhausted.is_some() {
-        return Err(RenderError::OutOfMemory(what));
-    }
-    match invalid.or(failed) {
-        Some(e) => Err(RenderError::Gpu(e.to_string())),
-        None => Ok(created),
-    }
 }

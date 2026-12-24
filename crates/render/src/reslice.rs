@@ -1,9 +1,19 @@
-use crate::upload::{array_view, create_texture};
+use crate::device::{checked, create_texture};
+use crate::upload::array_view;
+use crate::volume::MAX_BRICKS;
 use crate::{GpuImage, GpuVolume, RenderError, ScalarFormat, support};
+use std::sync::OnceLock;
 use viewer_types::{PlaneGeometry, Vec3, Volume, cross, dot};
 
-/// Keeps a single draw short enough not to trip the operating system's GPU watchdog.
 pub const MAX_SLAB_SAMPLES: u32 = 1024;
+
+/// Slab samples of all pixels in one pass, unless changed by [`Reslicer::with_pass_limit`].
+/// Windows resets a graphics card that is busy with one piece of work for two seconds. For
+/// this many, an integrated graphics chip of 2024 takes about 15 ms.
+pub const PASS_SAMPLES: u64 = 64 << 20;
+
+/// The same for software adapters. The one of a four-core Windows machine takes about 0.4 s.
+pub const SOFTWARE_PASS_SAMPLES: u64 = 8 << 20;
 
 /// Where the adapter can only render to R16Float, the largest rounding error that is accepted,
 /// as a part of the range of values in the volume. A quarter of a grey level with a window
@@ -12,7 +22,7 @@ pub const MAX_SLAB_SAMPLES: u32 = 1024;
 pub const HALF_TOLERANCE: f64 = 1e-3;
 
 /// Whether a volume with these values may be resliced to R16Float.
-fn fits_half([min, max]: [f32; 2], outside: f32) -> bool {
+pub(crate) fn fits_half([min, max]: [f32; 2], outside: f32) -> bool {
     let largest = f64::from(min.abs().max(max.abs()));
     let limit = f64::from(half::f16::MAX);
     if !outside.is_finite() || largest.max(f64::from(outside).abs()) > limit {
@@ -57,6 +67,76 @@ impl Slab {
     };
 }
 
+/// What to compute, for [`Reslicer::encode_job`] and [`Reslicer::submit_job`].
+#[derive(Clone, Copy, Debug)]
+pub struct ResliceJob<'a> {
+    pub volume: &'a GpuVolume,
+    pub plane: ReslicePlane,
+    pub slab: Slab,
+    /// The value of pixels whose whole slab lies outside the volume.
+    pub outside: f32,
+    /// 1 computes the slab as described. A larger number is a cheaper draft for a moving view
+    /// on a slow adapter: only every n-th sample is used, at the positions of the full slab.
+    /// Time falls almost n-fold. [`Slab::draft_gap`] tells how wrong it can be; the full
+    /// result has to follow when the movement stops.
+    pub every: u32,
+}
+
+impl<'a> ResliceJob<'a> {
+    /// The full result, with 0 outside the volume.
+    pub fn new(volume: &'a GpuVolume, plane: ReslicePlane, slab: Slab) -> Self {
+        Self {
+            volume,
+            plane,
+            slab,
+            outside: 0.0,
+            every: 1,
+        }
+    }
+}
+
+/// Which samples of a slab are used.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Chosen {
+    pub(crate) first: u32,
+    pub(crate) every: u32,
+    pub(crate) count: u32,
+}
+
+impl Slab {
+    pub(crate) fn chosen(&self, every: u32) -> Result<Chosen, RenderError> {
+        if self.samples == 0 || self.samples > MAX_SLAB_SAMPLES {
+            return Err(RenderError::InvalidSlab("sample count out of range"));
+        }
+        if every == 0 {
+            return Err(RenderError::InvalidSlab("every must be at least 1"));
+        }
+        let last = self.samples - 1;
+        // Centred, so that a mean does not lean to one side.
+        let first = last % every / 2;
+        Ok(Chosen {
+            first,
+            every,
+            count: (last - first) / every + 1,
+        })
+    }
+
+    /// How far, in mm, a sample that a draft with this [`ResliceJob::every`] leaves out can be
+    /// from one that it uses.
+    ///
+    /// Where the whole slab is inside the volume, a draft differs from the full result by at
+    /// most this distance times the steepest change of the volume along the slab, in values
+    /// per mm. A maximum is never too high and a minimum never too low, but either can miss a
+    /// structure that is thinner than twice this distance.
+    pub fn draft_gap(&self, every: u32) -> f64 {
+        if self.samples < 2 {
+            return 0.0;
+        }
+        let gap = self.thickness / f64::from(self.samples - 1);
+        f64::from((every / 2).min(self.samples / 2)) * gap
+    }
+}
+
 /// Affine map from (column, row, slab sample) to voxel coordinates.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VoxelMap {
@@ -88,9 +168,7 @@ fn mapping(
     plane: &ReslicePlane,
     slab: &Slab,
 ) -> Result<VoxelMap, RenderError> {
-    if slab.samples == 0 || slab.samples > MAX_SLAB_SAMPLES {
-        return Err(RenderError::InvalidSlab("sample count out of range"));
-    }
+    slab.chosen(1)?;
     if !slab.thickness.is_finite() || slab.thickness < 0.0 {
         return Err(RenderError::InvalidSlab(
             "thickness must be finite and not negative",
@@ -146,7 +224,11 @@ struct Params {
     drow: [f32; 4],
     dslab: [f32; 4],
     dims: [i32; 3],
-    samples: i32,
+    count: i32,
+    grid: [i32; 3],
+    first: i32,
+    step: [i32; 3],
+    every: i32,
     outside: f32,
     mode: u32,
     pad: [u32; 2],
@@ -183,8 +265,9 @@ impl ResliceTarget {
                 limit: format!("{max} pixels per side"),
             });
         }
-        let texture = create_texture(
+        let (texture, memory) = create_texture(
             device,
+            "a reslice",
             &wgpu::TextureDescriptor {
                 label: Some("reslice"),
                 size: wgpu::Extent3d {
@@ -202,28 +285,36 @@ impl ResliceTarget {
                 view_formats: &[],
             },
         )?;
+        let (view, attachment, params) = checked(device, "a reslice", || {
+            (
+                array_view(&texture),
+                texture.create_view(&wgpu::TextureViewDescriptor {
+                    dimension: Some(wgpu::TextureViewDimension::D2),
+                    array_layer_count: Some(1),
+                    ..Default::default()
+                }),
+                device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("reslice params"),
+                    size: size_of::<Params>() as u64,
+                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+            )
+        })?;
         Ok(Self {
             format,
             image: GpuImage {
-                view: array_view(&texture),
+                view,
                 size,
                 tile: size,
                 tiles_x: 1,
                 color: false,
                 inverted: false,
                 voi_lut: None,
+                _memory: memory,
             },
-            attachment: texture.create_view(&wgpu::TextureViewDescriptor {
-                dimension: Some(wgpu::TextureViewDimension::D2),
-                array_layer_count: Some(1),
-                ..Default::default()
-            }),
-            params: device.create_buffer(&wgpu::BufferDescriptor {
-                label: Some("reslice params"),
-                size: size_of::<Params>() as u64,
-                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                mapped_at_creation: false,
-            }),
+            attachment,
+            params,
             texture,
         })
     }
@@ -240,10 +331,77 @@ impl ResliceTarget {
     }
 }
 
+pub(crate) type Pipeline = (wgpu::BindGroupLayout, wgpu::RenderPipeline);
+
+pub(crate) fn brick_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    crate::display::texture_entry(binding, wgpu::TextureViewDimension::D3)
+}
+
+/// The textures of up to `bricks` bricks from binding `first` on, and `interpolate`, for a
+/// shader with `trilinear` and with `grid` and `step` in its `params`.
+pub(crate) fn brick_source(bricks: u32, first: u32) -> String {
+    let mut source = String::new();
+    for i in 0..bricks {
+        let binding = first + i;
+        source += &format!("@group(0) @binding({binding}) var brick{i}: texture_3d<f32>;\n");
+    }
+    if bricks == 1 {
+        source += "fn interpolate(a: vec3i, b: vec3i, f: vec3f) -> f32 {
+            return trilinear(brick0, a, b, f);
+        }";
+    } else {
+        // Every brick has the voxels at `a` and at `b`; see volume.rs.
+        source += "fn interpolate(a: vec3i, b: vec3i, f: vec3f) -> f32 {
+            let brick = min(a / params.step, params.grid - 1);
+            let start = brick * params.step;
+            switch brick.x + params.grid.x * (brick.y + params.grid.y * brick.z) {\n";
+        for i in 1..bricks {
+            source +=
+                &format!("case {i}: {{ return trilinear(brick{i}, a - start, b - start, f); }}\n");
+        }
+        source += "default: { return trilinear(brick0, a - start, b - start, f); }}}";
+    }
+    source
+}
+
+/// For volumes of `bricks` textures at most.
+fn pipeline(
+    device: &wgpu::Device,
+    format: ScalarFormat,
+    bricks: u32,
+) -> Result<Pipeline, RenderError> {
+    let source = String::from(include_str!("reslice.wgsl")) + &brick_source(bricks, 1);
+    let mut entries = vec![crate::display::uniform_entry(0)];
+    entries.extend((1..=bricks).map(brick_entry));
+    crate::display::fullscreen_pipeline(
+        device,
+        "reslice",
+        &source,
+        &entries,
+        format.texture_format(),
+    )
+}
+
+/// `[x, y, width, height]` of the areas that together make up `size`, each with at most
+/// `limit` samples, or one pixel.
+pub(crate) fn areas(size: [u32; 2], samples: u32, limit: u64) -> impl Iterator<Item = [u32; 4]> {
+    let pixels = (limit / u64::from(samples)).max(1);
+    let clip = |n: u64, max: u32| n.clamp(1, u64::from(max)) as u32;
+    let width = clip(pixels, size[0]);
+    let height = clip(pixels / u64::from(width), size[1]);
+    (0..size[1]).step_by(height as usize).flat_map(move |y| {
+        (0..size[0])
+            .step_by(width as usize)
+            .map(move |x| [x, y, width.min(size[0] - x), height.min(size[1] - y)])
+    })
+}
+
 pub struct Reslicer {
     format: ScalarFormat,
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
+    whole: Pipeline,
+    /// Made when the first volume in several bricks comes.
+    bricked: OnceLock<Pipeline>,
+    pass_samples: u64,
 }
 
 impl Reslicer {
@@ -255,24 +413,26 @@ impl Reslicer {
     }
 
     pub fn with_format(device: &wgpu::Device, format: ScalarFormat) -> Result<Self, RenderError> {
-        let (layout, pipeline) = crate::display::fullscreen_pipeline(
-            device,
-            "reslice",
-            include_str!("reslice.wgsl"),
-            &[
-                crate::display::uniform_entry(0),
-                crate::display::texture_entry(1, wgpu::TextureViewDimension::D3),
-            ],
-            format.texture_format(),
-        )?;
         Ok(Self {
             format,
-            pipeline,
-            layout,
+            whole: pipeline(device, format, 1)?,
+            bricked: OnceLock::new(),
+            pass_samples: match device.adapter_info().device_type {
+                wgpu::DeviceType::Cpu => SOFTWARE_PASS_SAMPLES,
+                _ => PASS_SAMPLES,
+            },
         })
     }
 
-    /// Records one pass filling `target`. Its size must equal `plane.size`. Pixels whose
+    /// Changes how much one pass may do; see [`PASS_SAMPLES`]. The result is the same.
+    pub fn with_pass_limit(self, samples: u64) -> Self {
+        Self {
+            pass_samples: samples,
+            ..self
+        }
+    }
+
+    /// Records passes that fill `target`. Its size must equal `plane.size`. Pixels whose
     /// whole slab lies outside the volume become `outside`; samples outside are ignored.
     /// A target holds one result per submission.
     #[expect(clippy::too_many_arguments)]
@@ -287,6 +447,79 @@ impl Reslicer {
         outside: f32,
         target: &ResliceTarget,
     ) -> Result<(), RenderError> {
+        let job = ResliceJob {
+            outside,
+            ..ResliceJob::new(volume, *plane, *slab)
+        };
+        self.encode_job(device, queue, encoder, &job, target)
+    }
+
+    /// Like [`Self::encode`]. A long slab takes several passes, limited by
+    /// [`Self::with_pass_limit`], in the one submission of the caller.
+    pub fn encode_job(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        encoder: &mut wgpu::CommandEncoder,
+        job: &ResliceJob,
+        target: &ResliceTarget,
+    ) -> Result<(), RenderError> {
+        let prepared = self.prepare(device, queue, job, target)?;
+        checked(device, "a reslice", || {
+            for area in areas(target.image.size, prepared.chosen.count, self.pass_samples) {
+                prepared.pass(encoder, target, area);
+            }
+        })
+    }
+
+    /// The same result with a submission for each pass. That is the safest way for long slabs
+    /// on slow adapters, and lets other work of the system in between.
+    pub fn submit_job(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        job: &ResliceJob,
+        target: &ResliceTarget,
+    ) -> Result<(), RenderError> {
+        let prepared = self.prepare(device, queue, job, target)?;
+        checked(device, "a reslice", || {
+            for area in areas(target.image.size, prepared.chosen.count, self.pass_samples) {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                prepared.pass(&mut encoder, target, area);
+                queue.submit([encoder.finish()]);
+            }
+        })
+    }
+
+    fn pipeline(
+        &self,
+        device: &wgpu::Device,
+        volume: &GpuVolume,
+    ) -> Result<&Pipeline, RenderError> {
+        if volume.brick_count() == 1 {
+            return Ok(&self.whole);
+        }
+        if let Some(made) = self.bricked.get() {
+            return Ok(made);
+        }
+        let made = pipeline(device, self.format, MAX_BRICKS)?;
+        Ok(self.bricked.get_or_init(|| made))
+    }
+
+    fn prepare(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        job: &ResliceJob,
+        target: &ResliceTarget,
+    ) -> Result<Prepared<'_>, RenderError> {
+        let &ResliceJob {
+            volume,
+            ref plane,
+            ref slab,
+            outside,
+            every,
+        } = job;
         if plane.size != target.image.size {
             return Err(RenderError::BufferSize {
                 expected: u64::from(plane.size[0]) * u64::from(plane.size[1]),
@@ -303,15 +536,26 @@ impl Reslicer {
                 what: "reslicing this volume, whose values need R32Float",
             });
         }
-        let map = mapping(&volume.first_slice, volume.slice_step, plane, slab)?;
+        let map = mapping(
+            &volume.shape.first_slice,
+            volume.shape.slice_step,
+            plane,
+            slab,
+        )?;
+        let chosen = slab.chosen(every)?;
         let pack = |v: Vec3| [v[0] as f32, v[1] as f32, v[2] as f32, 0.0];
         let params = Params {
             origin: pack(map.origin),
             dcol: pack(map.dcol),
             drow: pack(map.drow),
             dslab: pack(map.dslab),
-            dims: volume.dims.map(|n| n as i32),
-            samples: slab.samples as i32,
+            dims: volume.dims().map(|n| n as i32),
+            count: chosen.count as i32,
+            grid: volume.bricks.grid.map(|n| n as i32),
+            first: chosen.first as i32,
+            step: volume.bricks.step.map(|n| n as i32),
+            // With a single sample it has no meaning, but must fit.
+            every: chosen.every.min(MAX_SLAB_SAMPLES) as i32,
             outside,
             mode: match slab.mode {
                 SlabMode::Mean => 0,
@@ -320,35 +564,77 @@ impl Reslicer {
             },
             pad: [0; 2],
         };
-        queue.write_buffer(&target.params, 0, bytemuck::bytes_of(&params));
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("reslice"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: target.params.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: wgpu::BindingResource::TextureView(&volume.view),
-                },
-            ],
-        });
+        let (layout, pipeline) = self.pipeline(device, volume)?;
+        let bindings = if volume.brick_count() == 1 {
+            1
+        } else {
+            MAX_BRICKS as usize
+        };
+        let mut entries = vec![wgpu::BindGroupEntry {
+            binding: 0,
+            resource: target.params.as_entire_binding(),
+        }];
+        // Unused places need some texture. The shader never picks them.
+        let views = volume.views.iter().cycle().take(bindings);
+        entries.extend(
+            (1..)
+                .zip(views)
+                .map(|(binding, view)| wgpu::BindGroupEntry {
+                    binding,
+                    resource: wgpu::BindingResource::TextureView(view),
+                }),
+        );
+        let group = checked(device, "a reslice", || {
+            queue.write_buffer(&target.params, 0, bytemuck::bytes_of(&params));
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("reslice"),
+                layout,
+                entries: &entries,
+            })
+        })?;
+        Ok(Prepared {
+            chosen,
+            group,
+            pipeline,
+        })
+    }
+}
+
+/// Everything that the passes of one reslice have in common.
+struct Prepared<'a> {
+    chosen: Chosen,
+    group: wgpu::BindGroup,
+    pipeline: &'a wgpu::RenderPipeline,
+}
+
+impl Prepared<'_> {
+    fn pass(
+        &self,
+        encoder: &mut wgpu::CommandEncoder,
+        target: &ResliceTarget,
+        [x, y, width, height]: [u32; 4],
+    ) {
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("reslice"),
             color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                 view: &target.attachment,
                 depth_slice: None,
                 resolve_target: None,
-                ops: wgpu::Operations::default(),
+                ops: wgpu::Operations {
+                    load: if [x, y] == [0, 0] {
+                        wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                },
             })],
             ..Default::default()
         });
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
+        pass.set_pipeline(self.pipeline);
+        pass.set_bind_group(0, &self.group, &[]);
+        pass.set_scissor_rect(x, y, width, height);
         pass.draw(0..3, 0..1);
-        Ok(())
     }
 }
 
@@ -378,5 +664,50 @@ mod tests {
             .map(|v| (f64::from(half::f16::from_f64(v)) - v).abs())
             .fold(0.0, f64::max);
         assert!(worst <= HALF_TOLERANCE * 4095.0, "{worst}");
+    }
+
+    #[test]
+    fn areas_cover_every_pixel_once() {
+        for (size, samples, limit) in [
+            ([512, 512], 64, SOFTWARE_PASS_SAMPLES),
+            ([7, 5], 3, 10),
+            ([7, 5], 1024, 1),
+            ([100, 3], 4, 90),
+        ] {
+            let mut seen = vec![0; (size[0] * size[1]) as usize];
+            for [x, y, w, h] in areas(size, samples, limit) {
+                assert!(w * h == 1 || u64::from(w * h * samples) <= limit);
+                for row in y..y + h {
+                    for col in x..x + w {
+                        seen[(row * size[0] + col) as usize] += 1;
+                    }
+                }
+            }
+            assert!(seen.iter().all(|&n| n == 1), "{size:?} {samples} {limit}");
+        }
+        assert_eq!(areas([512, 512], 64, PASS_SAMPLES).count(), 1);
+        assert_eq!(areas([512, 512], 64, SOFTWARE_PASS_SAMPLES).count(), 2);
+    }
+
+    /// The promise of `draft_gap`, by trying every sample.
+    #[test]
+    fn drafts_are_centred_and_leave_no_wide_gap() {
+        for samples in 1..70 {
+            let slab = Slab {
+                mode: SlabMode::Mean,
+                thickness: f64::from(samples - 1),
+                samples,
+            };
+            for every in 1..90 {
+                let c = slab.chosen(every).unwrap();
+                let used: Vec<u32> = (0..c.count).map(|j| c.first + j * every).collect();
+                let last = used[used.len() - 1];
+                assert!(last < samples && (samples - 1 - last).abs_diff(c.first) <= 1);
+                let far = (0..samples).map(|k| used.iter().map(|u| u.abs_diff(k)).min());
+                let far = far.max().unwrap().unwrap();
+                assert!(f64::from(far) <= slab.draft_gap(every), "{samples} {every}");
+            }
+            assert_eq!(slab.chosen(1).unwrap().count, samples);
+        }
     }
 }
