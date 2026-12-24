@@ -2,9 +2,6 @@
 # OpenDocument, LibreOffice and pydicom. Made-up data only.
 name: Reports
 on:
-  push:
-    branches: [med1c]
-    paths: [crates/report/**, .github/workflows/report.yml]
   workflow_dispatch:
 permissions:
   contents: read
