@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       before:
-        description: Also time slabs as this commit made them, by its full hash
+        description: Instead, time slabs against these commits, in turns on one machine; full hashes with spaces between
         default: ""
 permissions:
   contents: read
@@ -12,7 +12,62 @@ concurrency:
   group: raycast-timing
   cancel-in-progress: true
 jobs:
+  slabs:
+    if: inputs.before != ''
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = "Stop"
+          $example = Get-Content crates/render/examples/reslice_times.rs
+          New-Item -ItemType Directory times | Out-Null
+          cargo build --release -p viewer-render --example reslice_times
+          Copy-Item target/release/examples/reslice_times.exe times/now.exe
+          foreach ($hash in "${{ inputs.before }}".Split(" ")) {
+            $name = $hash.Substring(0, 7)
+            git fetch --depth 1 origin $hash
+            git worktree add "../$name" FETCH_HEAD
+            # Earlier the samples were a number.
+            $text = $example
+            if (-not (Test-Path "../$name/crates/types/src/slab.rs")) {
+              $text = $text -replace 'Samples::Even\((\w+)\)', '$1' -replace '^use viewer_types::slab::Samples;', ''
+            }
+            $text | Set-Content "../$name/crates/render/examples/reslice_times.rs"
+            $target = "$PWD/target"
+            Push-Location "../$name"
+            cargo build --release -p viewer-render --example reslice_times --target-dir $target
+            Pop-Location
+            Copy-Item target/release/examples/reslice_times.exe "times/$name.exe"
+          }
+      - name: In turns, there and back, so that the order drops out
+        shell: pwsh
+        run: |
+          $all = (Get-ChildItem times/*.exe).FullName
+          $back = $all.Clone(); [array]::Reverse($back)
+          $found = [ordered]@{}
+          foreach ($file in $all + $back + $all + $back) {
+            foreach ($line in & $file) {
+              if ($line -match '^(inside, .*): median ([\d.]+) ms') {
+                $key = $Matches[1]; $ms = [double]$Matches[2]
+                if (-not $found.Contains($key)) { $found[$key] = @{} }
+                $found[$key][$file] += @($ms)
+              }
+            }
+          }
+          foreach ($key in $found.Keys) {
+            $texts = foreach ($file in $all) {
+              $v = $found[$key][$file] | Sort-Object
+              "{0} {1:n1} ({2})" -f (Split-Path $file -LeafBase), (($v[1] + $v[2]) / 2), ($v -join " ")
+            }
+            "TIMES $key | " + ($texts -join " | ")
+          }
   timing:
+    if: inputs.before == ''
     runs-on: windows-latest
     timeout-minutes: 40
     env:
@@ -22,14 +77,6 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Slabs with two and with four samples for each voxel
         run: cargo run --release -p viewer-render --example reslice_times
-      - name: The same of the commit before the samples of slabs were changed, on the same machine
-        if: inputs.before != ''
-        run: |
-          git fetch --depth 1 origin ${{ inputs.before }}
-          git worktree add ../before FETCH_HEAD
-          (Get-Content crates/render/examples/reslice_times.rs) -replace 'Samples::Even\((\w+)\)', '$1' -replace '^use viewer_types::slab::Samples;', '' | Set-Content ../before/crates/render/examples/reslice_times.rs
-          cd ../before
-          cargo run --release -p viewer-render --example reslice_times --target-dir ../before-target
       - run: cargo test -p viewer-render --no-run
       # wgpu builds shaders without optimisation when Rust does, unless told otherwise.
       - name: Optimised shaders, as in a release
