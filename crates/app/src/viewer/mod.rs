@@ -20,7 +20,7 @@ pub use check::TileRecord;
 pub use gpu::Gfx;
 pub use session::SavedView;
 pub use settings::Settings;
-pub use tile::{Content, State, Tile};
+pub use tile::{Content, Kept, State, Tile};
 
 use crate::browser::{CARD, Thumbnails, date, series_card};
 use crate::tasks::{Bus, Message, Services};
@@ -28,7 +28,10 @@ use crate::theme;
 use eframe::egui::{self, Key, Stroke, Ui, pos2, vec2};
 use std::sync::Arc;
 use tile::TileInput;
-use viewer_engine::{Command, CursorHit, Grid, Rect as Area, Refusal, Viewport};
+use viewer_engine::{
+    Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
+    Zoom, hang, select_protocol,
+};
 use viewer_library::{SeriesId, SeriesRow, StudyId, StudyRow, display_name};
 use viewer_types::FrameRef;
 
@@ -71,12 +74,16 @@ pub struct StudyView {
     grid: Grid,
     tiles: Vec<Tile>,
     active: usize,
+    /// The only tile that is shown, until it goes back to its place.
+    enlarged: Option<usize>,
+    /// The layout was chosen, so none is made for the kind of study.
+    laid_out: bool,
     error: Option<String>,
     requests: u64,
     /// The request for the study and its series whose answer counts.
     reading: Option<u64>,
     /// How series that are read again were shown, by request.
-    before: Vec<(u64, Viewport, Option<FrameRef>)>,
+    before: Vec<(u64, Kept)>,
     /// To be shown when the study has been read.
     saved: Option<SavedView>,
     /// Drawn in this frame.
@@ -112,6 +119,8 @@ impl StudyView {
             grid: Grid::new(1, 1),
             tiles: vec![Tile::Empty],
             active: 0,
+            enlarged: None,
+            laid_out: false,
             error: None,
             requests: 0,
             reading: None,
@@ -191,10 +200,47 @@ impl StudyView {
                 let known = |id: &SeriesId| self.series.iter().any(|s| s.id == *id);
                 if let Some(first) = self.start.take().filter(known) {
                     self.show_series(0, first, services);
+                } else if !std::mem::replace(&mut self.laid_out, true) {
+                    self.hang(services);
                 }
                 self.fill_tiles(services);
             }
             Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// The layout and the first series for this kind of study.
+    fn hang(&mut self, services: Services) {
+        let Some(row) = &self.row else {
+            return;
+        };
+        let study = StudySummary {
+            modalities: row.modalities.clone(),
+            description: Some(row.description.clone()),
+        };
+        let summary = |s: &SeriesRow| SeriesSummary {
+            number: s.series_number,
+            description: Some(s.description.clone()),
+            modality: Some(s.modality.clone()),
+            plane: None,
+            frames: s.frame_count as usize,
+        };
+        let with_images = self.series.iter().filter(|s| s.frame_count > 0);
+        let (ids, series): (Vec<_>, Vec<_>) = with_images.map(|s| (s.id, summary(s))).unzip();
+        let protocols = HangingProtocol::defaults();
+        let Some(protocol) = select_protocol(&protocols, &study).filter(|_| !ids.is_empty()) else {
+            return;
+        };
+        // About the shape of the area beside the list of series on usual displays.
+        let hanging = hang(protocol, &series, 1.6);
+        self.grid = hanging.grid;
+        self.tiles.clear();
+        self.tiles.resize_with(self.grid.cells(), Tile::default);
+        self.active = 0;
+        for (i, place) in hanging.viewports.iter().enumerate() {
+            if let Some(id) = place.series.and_then(|s| ids.get(s)) {
+                self.show_series(i, *id, services);
+            }
         }
     }
 
@@ -206,8 +252,7 @@ impl StudyView {
             let Some(id) = tile.series() else {
                 continue;
             };
-            let content = tile.content();
-            let shown = content.map(|c| (c.viewport.clone(), c.source().cloned()));
+            let shown = tile.content().map(Content::keep);
             // Closes the series, so that its images can be forgotten.
             *tile = Tile::Empty;
             again.push((i, id, shown));
@@ -219,10 +264,8 @@ impl StudyView {
         services.loader.forget_closed();
         for (i, id, shown) in again {
             self.show_series(i, id, services);
-            if let (Some((viewport, frame)), Some(Tile::Waiting(request, _))) =
-                (shown, self.tiles.get(i))
-            {
-                self.before.push((*request, viewport, frame));
+            if let (Some(kept), Some(Tile::Waiting(request, _))) = (shown, self.tiles.get(i)) {
+                self.before.push((*request, kept));
             }
         }
     }
@@ -246,8 +289,8 @@ impl StudyView {
                     }
                     Ok(frames) => {
                         let mut content = Content::new(row, frames, services.loader);
-                        if let Some((_, viewport, frame)) = before {
-                            content.restore(&viewport, frame.as_ref());
+                        if let Some((_, kept)) = before {
+                            content.restore(&kept);
                         }
                         Tile::Open(Box::new(content))
                     }
@@ -278,6 +321,8 @@ impl StudyView {
 
     pub fn set_layout(&mut self, rows: u32, columns: u32, services: Services) {
         let grid = Grid::new(rows, columns);
+        self.laid_out = true;
+        self.enlarged = None;
         if grid == self.grid {
             return;
         }
@@ -310,7 +355,25 @@ impl StudyView {
     pub fn activate(&mut self, tile: usize) {
         if tile < self.tiles.len() {
             self.active = tile;
+            self.enlarged = self.enlarged.map(|_| tile);
         }
+    }
+
+    /// Images of the series side by side in the active tile.
+    pub fn set_images(&mut self, rows: u32, columns: u32) {
+        if let Some(content) = self.active_mut() {
+            content.set_grid(Grid::new(rows, columns));
+        }
+    }
+
+    /// Shows the active tile alone, or all of them again.
+    pub fn toggle_enlarged(&mut self) {
+        let several = self.tiles.len() > 1 && self.enlarged.is_none();
+        self.enlarged = several.then_some(self.active);
+    }
+
+    fn is_visible(&self, tile: usize) -> bool {
+        self.enlarged.is_none_or(|e| e == tile)
     }
 
     /// Changes the active tile. Others follow when they are drawn, if they are linked.
@@ -348,7 +411,10 @@ impl StudyView {
     /// Everything that can be shown is on screen.
     pub fn settled(&self) -> bool {
         let read = self.row.is_some() && self.reading.is_none();
-        self.error.is_some() || (read && self.tiles.iter().all(Tile::settled))
+        let mut visible = self.tiles.iter().enumerate();
+        let done =
+            visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));
+        self.error.is_some() || (read && done)
     }
 
     /// Call after all windows are drawn. A view behind another tab gives its memory back.
@@ -372,11 +438,13 @@ impl StudyView {
             .frame(theme::bar(cx.own_window))
             .show_separator_line(true)
             .show(ui, |ui| self.tools(ui, cx));
-        egui::Panel::left(ui.scope_id().with((salt, "series")))
-            .frame(theme::well().inner_margin(6))
-            .exact_size(CARD.x + 26.0)
-            .resizable(false)
-            .show(ui, |ui| self.series_list(ui, cx));
+        if !cx.full_screen {
+            egui::Panel::left(ui.scope_id().with((salt, "series")))
+                .frame(theme::well().inner_margin(6))
+                .exact_size(CARD.x + 26.0)
+                .resizable(false)
+                .show(ui, |ui| self.series_list(ui, cx));
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if let Some(error) = &self.error {
                 let rect = ui.max_rect();
@@ -457,12 +525,24 @@ impl StudyView {
             height: px(area.bottom()) - px(area.top()),
         };
         let mut dropped = None;
-        let mark_active = self.tiles.len() > 1;
-        if self.tiles.len() > 1 {
+        let mark_active = self.tiles.len() > 1 && self.enlarged.is_none();
+        let places: Vec<(usize, Area)> = match self.enlarged {
+            Some(tile) => vec![(tile, area)],
+            None => {
+                let cells = self.grid.split(area, TILE_GAP);
+                cells.into_iter().enumerate().collect()
+            }
+        };
+        if mark_active {
             self.gaps(ui);
         }
+        for i in (0..self.tiles.len()).filter(|i| !places.iter().any(|p| p.0 == *i)) {
+            if let Some(content) = self.tiles[i].content_mut() {
+                content.hide();
+            }
+        }
         let mut drawn = Vec::new();
-        for (i, r) in self.grid.split(area, TILE_GAP).into_iter().enumerate() {
+        for (i, r) in places {
             let pt = |v: f64| (v / scale) as f32;
             let rect =
                 egui::Rect::from_min_size(pos2(pt(r.x), pt(r.y)), vec2(pt(r.width), pt(r.height)));
@@ -477,6 +557,18 @@ impl StudyView {
                 self.active = i;
             }
             drawn.push((i, rect, response));
+        }
+        if drawn
+            .iter()
+            .any(|(_, _, response)| response.double_clicked())
+        {
+            if self.tiles.len() > 1 {
+                self.toggle_enlarged();
+                // The other tiles are drawn or left out from the next frame on.
+                ui.ctx().request_repaint();
+            } else {
+                self.apply(Command::SetZoom(Zoom::Fit));
+            }
         }
         self.tick(ui.ctx());
         // One frame shows all that follows from the input.

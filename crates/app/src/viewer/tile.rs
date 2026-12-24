@@ -13,8 +13,8 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationLine, Command, CursorHit, Focus, FrameHeader, FrameLoader, ImageInfo, LoadedFrame,
-    Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport, Zoom, probe,
+    AnnotationLine, Command, CursorHit, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
+    LoadedFrame, Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport, probe,
 };
 use viewer_library::{SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
@@ -23,6 +23,16 @@ use viewer_types::{FrameRef, Vec3};
 const POINTS_PER_SLICE: f32 = 12.0;
 /// Between images of one tile, in screen pixels.
 const CELL_GAP: f64 = 1.0;
+
+/// How a series is shown, for when its images are read again.
+#[derive(Clone, Default)]
+pub struct Kept {
+    pub viewport: Viewport,
+    /// The image that was on screen.
+    pub source: Option<FrameRef>,
+    /// Images side by side.
+    pub grid: Grid,
+}
 
 /// A series in a tile.
 pub struct Content {
@@ -162,9 +172,18 @@ impl Content {
         }
     }
 
-    /// Shows the images in the same way as before they were read again. `last` is the image
-    /// that was on screen.
-    pub fn restore(&mut self, before: &Viewport, last: Option<&FrameRef>) {
+    pub fn keep(&self) -> Kept {
+        Kept {
+            viewport: self.viewport.clone(),
+            source: self.source().cloned(),
+            grid: self.tiling.grid,
+        }
+    }
+
+    /// Shows the images in the same way as before they were read again.
+    pub fn restore(&mut self, kept: &Kept) {
+        let (before, last) = (&kept.viewport, kept.source.as_ref());
+        self.set_grid(kept.grid);
         let at = |i: &usize| self.series.frame_ref(*i);
         let place = (0..self.series.len()).find(|i| last.is_some() && at(i) == last);
         let old = before.state();
@@ -172,10 +191,10 @@ impl Content {
             self.viewport = before.clone();
         } else {
             if old.flip_h {
-                self.viewport.apply(Command::FlipHorizontal);
+                self.viewport.apply_unrecorded(Command::FlipHorizontal);
             }
             if old.flip_v {
-                self.viewport.apply(Command::FlipVertical);
+                self.viewport.apply_unrecorded(Command::FlipVertical);
             }
             for command in [
                 Command::SetWindow(old.window),
@@ -186,7 +205,7 @@ impl Content {
                 Command::SetZoom(old.zoom),
                 Command::SetCenter(old.center),
             ] {
-                self.viewport.apply(command);
+                self.viewport.apply_unrecorded(command);
             }
         }
         self.go_to(place.unwrap_or(old.frame));
@@ -341,6 +360,21 @@ impl Content {
     pub fn shown(&self) -> Option<(usize, &Arc<LoadedFrame>)> {
         let shown = self.current()?.on_screen()?;
         Some((shown.index, &shown.frame))
+    }
+
+    /// Images side by side in this tile.
+    pub fn grid(&self) -> Grid {
+        self.tiling.grid
+    }
+
+    pub fn set_grid(&mut self, grid: Grid) {
+        self.tiling.grid = grid;
+        self.tiling
+            .show(self.viewport.state().frame, self.viewport.frame_count());
+        self.cells.resize_with(grid.cells(), Cell::default);
+        if self.focus.is_some() {
+            self.aim();
+        }
     }
 
     // Positions, see `link.rs`.
@@ -573,9 +607,6 @@ impl Content {
         }
         if response.drag_stopped() {
             self.viewport.end_gesture();
-        }
-        if response.double_clicked() {
-            self.apply(Command::SetZoom(Zoom::Fit));
         }
         if response.dragged_by(PointerButton::Secondary) {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);

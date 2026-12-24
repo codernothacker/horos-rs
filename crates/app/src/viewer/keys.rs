@@ -1,11 +1,23 @@
 //! What the keys do.
 
-use super::{StudyView, ViewContext};
+use super::{StudyView, ViewContext, ViewRequest};
 use eframe::egui::{Key, Modifiers, Ui};
 use viewer_engine::{Command, Zoom};
 
 impl StudyView {
-    pub(super) fn keys(&mut self, ui: &Ui, cx: &ViewContext) {
+    pub(super) fn keys(&mut self, ui: &Ui, cx: &mut ViewContext) {
+        let pressed = |key| ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+        if pressed(Key::F11) {
+            cx.requests.push(ViewRequest::FullScreen(!cx.full_screen));
+        }
+        // One step back: to all tiles, then to the usual window.
+        if (self.enlarged.is_some() || cx.full_screen) && pressed(Key::Escape) {
+            if self.enlarged.is_some() {
+                self.toggle_enlarged();
+            } else {
+                cx.requests.push(ViewRequest::FullScreen(false));
+            }
+        }
         if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
             self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
         }

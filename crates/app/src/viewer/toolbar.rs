@@ -5,7 +5,9 @@ use super::icons::Icon;
 use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest};
 use crate::theme;
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
-use eframe::egui::{Align, DragValue, Layout, PopupCloseBehavior, Ui};
+use eframe::egui::{
+    self, Align, DragValue, Layout, PopupCloseBehavior, Role, Sense, Ui, WidgetInfo, vec2,
+};
 use std::f64::consts::FRAC_PI_2;
 use viewer_engine::{Cine, CineMode, Command, Direction, Grid, WindowChoice, WindowPreset, Zoom};
 
@@ -26,6 +28,16 @@ impl StudyView {
                     self.set_layout(rows, columns, cx.services);
                 }
             }
+            if let Some(grid) = grid_menu(ui, "Layout", "Layout", self.grid) {
+                self.set_layout(grid.rows(), grid.columns(), cx.services);
+            }
+            let images = self.active().map(Content::grid);
+            ui.add_enabled_ui(images.is_some(), |ui| {
+                let grid = grid_menu(ui, "Images", "Images", images.unwrap_or_default());
+                if let Some(grid) = grid {
+                    self.set_images(grid.rows(), grid.columns());
+                }
+            });
             theme::gap(ui);
             let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
             ui.add_enabled_ui(self.active().is_some(), |ui| {
@@ -88,6 +100,10 @@ impl StudyView {
                 };
                 if theme::tool(ui, icon, false, hint).clicked() {
                     cx.requests.push(wish);
+                }
+                let on = cx.full_screen;
+                if theme::tool(ui, Icon::FullScreen, on, "Full screen (F11)").clicked() {
+                    cx.requests.push(ViewRequest::FullScreen(!on));
                 }
             });
         });
@@ -229,6 +245,48 @@ impl StudyView {
 fn settings_menu(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     MenuButton::new(title).config(config).ui(ui, content);
+}
+
+/// Rows and columns are chosen by pointing at the last cell.
+fn grid_menu(ui: &mut Ui, title: &str, what: &str, now: Grid) -> Option<Grid> {
+    const MOST: u32 = 4;
+    let mut chosen = None;
+    ui.menu_button(title, |ui| {
+        let (step, size) = (26.0, vec2(24.0, 20.0));
+        let area = vec2(step * MOST as f32, 22.0 * MOST as f32);
+        let (all, _) = ui.allocate_exact_size(area, Sense::hover());
+        let at = |row: u32, column: u32| {
+            let corner = all.min + vec2(step * column as f32, 22.0 * row as f32);
+            egui::Rect::from_min_size(corner, size)
+        };
+        let cells = (0..MOST).flat_map(|r| (0..MOST).map(move |c| (r, c)));
+        let mut pointed = None;
+        for (row, column) in cells.clone() {
+            let grid = Grid::new(row + 1, column + 1);
+            let id = ui.scope_id().with(("cell", row, column));
+            let response = ui.interact(at(row, column), id, Sense::click());
+            let text = format!("{what} grid {} x {}", row + 1, column + 1);
+            response.widget_info(|| WidgetInfo::selected(Role::Button, true, grid == now, &text));
+            if response.hovered() || response.has_focus() {
+                pointed = Some(grid);
+            }
+            if response.clicked() {
+                chosen = Some(grid);
+            }
+        }
+        let shown = pointed.unwrap_or(now);
+        for (row, column) in cells {
+            let on = row < shown.rows() && column < shown.columns();
+            let fill = if on { theme::SELECTED } else { theme::RAISED };
+            ui.painter()
+                .rect_filled(at(row, column), theme::RADIUS, fill);
+        }
+        ui.label(format!("{} x {}", shown.rows(), shown.columns()));
+        if chosen.is_some() {
+            ui.close();
+        }
+    });
+    chosen
 }
 
 fn link_menu(ui: &mut Ui, cx: &mut ViewContext) {

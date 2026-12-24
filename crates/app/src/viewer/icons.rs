@@ -18,6 +18,7 @@ pub enum Icon {
     Text,
     Play,
     Stop,
+    FullScreen,
 }
 
 impl Symbol for Icon {
@@ -136,6 +137,17 @@ impl Symbol for Icon {
                 ]);
             }
             Icon::Play => filled(vec![at(-4.0, -6.5), at(7.0, 0.0), at(-4.0, 6.5)]),
+            Icon::FullScreen => {
+                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
+                for s in [-1.0, 1.0] {
+                    open(vec![at(1.0 * s, -0.8 * s), at(4.8 * s, -3.8 * s)]);
+                    open(vec![
+                        at(1.8 * s, -3.8 * s),
+                        at(4.8 * s, -3.8 * s),
+                        at(4.8 * s, -1.0 * s),
+                    ]);
+                }
+            }
             Icon::Stop => {
                 let square = Rect::from_center_size(center, vec2(10.0, 10.0));
                 painter.rect_filled(square, 1.0, color);

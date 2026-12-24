@@ -477,3 +477,104 @@ fn a_loop_follows_the_clock_and_rests_when_stopped() {
     view.apply(viewer_engine::Command::Scroll(1));
     assert!(!view.active().unwrap().playing());
 }
+
+#[test]
+fn layouts_images_side_by_side_and_one_tile_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = planes(folder.path());
+    // The chooser goes up to 4 x 4.
+    p.get_by_label("Layout").click();
+    p.run_steps(2);
+    p.get_by_label("Layout grid 4 x 4");
+    p.get_by_label("Layout grid 1 x 3").click();
+    p.run_steps(3);
+    assert_eq!(images(&mut p), [1, 1, 1]);
+    assert!(p.query_by_label("Layout grid 4 x 4").is_none());
+
+    // Two rows of three images in the active tile. The wheel moves by a row.
+    p.get_by_label("Images").click();
+    p.run_steps(2);
+    p.get_by_label("Images grid 2 x 3").click();
+    p.run_steps(3);
+    images(&mut p);
+    let cells = |p: &mut Program| {
+        let content = view(app(p)).unwrap().tiles()[0].content().unwrap();
+        let shown: Vec<_> = content.frames_on_screen().map(|(_, i)| i + 1).collect();
+        (content.viewport.state().frame + 1, shown)
+    };
+    assert_eq!(cells(&mut p), (1, vec![1, 2, 3, 4, 5, 6]));
+    let tile = p.get_all_by_label("Image 1 of 12").next().unwrap().rect();
+    p.hover_at(tile.center());
+    p.step();
+    wheel(&mut p, -1.0, Modifiers::NONE);
+    images(&mut p);
+    assert_eq!(cells(&mut p), (4, vec![4, 5, 6, 7, 8, 9]));
+    // A click makes the image under the pointer the current one, here the last.
+    let last = tile.right_bottom() - vec2(tile.width() / 6.0, tile.height() / 4.0);
+    p.drag_at(last);
+    p.drop_at(last);
+    p.run_steps(2);
+    assert_eq!(cells(&mut p), (9, vec![4, 5, 6, 7, 8, 9]));
+    p.run_steps(4);
+
+    // A double-click shows one tile alone, and gives the images of the others back.
+    let second = p.get_all_by_label("Image 1 of 11").next().unwrap().rect();
+    let double = |p: &mut Program, at| {
+        for _ in 0..2 {
+            for pressed in [true, false] {
+                // In one frame, because the time between frames here is too long.
+                p.input_mut().events.push(egui::Event::PointerButton {
+                    pos: at,
+                    button: PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
+            }
+        }
+        p.run_steps(3);
+    };
+    p.hover_at(second.center());
+    p.step();
+    double(&mut p, second.center());
+    until(&mut p, "one tile", |a| view(a).unwrap().settled());
+    let large = p.get_by_label("Image 1 of 11").rect();
+    assert!(large.width() > 2.9 * second.width());
+    assert!(p.query_by_label_contains("of 12").is_none());
+    let on_screen = |p: &mut Program| -> Vec<bool> {
+        let v = view(app(p)).unwrap();
+        let tiles = v.tiles().iter().filter_map(Tile::content);
+        tiles.map(|c| c.frames_on_screen().count() > 0).collect()
+    };
+    assert_eq!(on_screen(&mut p), [false, true, false]);
+    p.key_press(Key::Escape);
+    p.run_steps(2);
+    until(&mut p, "all tiles", |a| view(a).unwrap().settled());
+    assert_eq!(p.get_by_label("Image 1 of 11").rect(), second);
+    assert_eq!(on_screen(&mut p), [true; 3]);
+
+    // Full screen, and back with Escape.
+    p.key_press(Key::F11);
+    p.run_steps(2);
+    let id = view(app(&mut p)).unwrap().id;
+    assert!(app(&mut p).covers_screen(id));
+    assert!(p.query_by_label("Studies").is_none());
+    p.key_press(Key::Escape);
+    p.run_steps(2);
+    assert!(!app(&mut p).covers_screen(id));
+}
+
+#[test]
+fn a_study_opens_as_its_kind_needs() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    for (name, tiles) in [("EX-0001", 1), ("EX-0002", 1), ("EX-0003", 2)] {
+        open(&mut p, name);
+        let v = view(app(&mut p)).unwrap();
+        let shown = v.tiles().iter().filter(|t| t.series().is_some()).count();
+        assert_eq!((v.tiles().len(), shown), (tiles, tiles), "{name}");
+        let id = v.id;
+        app(&mut p).close_view(id);
+        p.run_steps(2);
+    }
+}
