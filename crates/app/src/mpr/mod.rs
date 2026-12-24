@@ -5,6 +5,8 @@
 //!
 //! - `load.rs`, `window.rs`: from the library to volumes, with all refusals,
 //! - `scene.rs`, `turns.rs`, `look.rs`: what is shown and how,
+//! - `save.rs`: planes as derived images in the study,
+//! - `measure.rs`: points, lengths and angles in the patient,
 //! - `gpu.rs`, `coarse.rs`: uploads, drafts and full pictures,
 //! - `bar.rs`, `ui.rs`, `draw.rs`, `icons.rs`: the toolbar, widgets, the views and the mouse,
 //! - `check.rs`: comparisons with the reference on the CPU, for `--flow` and tests.
@@ -19,6 +21,8 @@ pub mod gpu;
 pub mod icons;
 pub mod load;
 pub mod look;
+pub mod measure;
+pub mod save;
 pub mod scene;
 #[cfg(test)]
 mod tests;
@@ -31,17 +35,17 @@ pub use window::{Adding, Stage, Window};
 
 use crate::adapter;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
-use crate::tasks::Post;
+use crate::tasks::{Post, Services};
 use crate::theme;
 use eframe::egui::{Ui, ViewportId};
 use gpu::{Gfx, Pace};
-use load::Answer;
+use load::{Answer, Found};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
-use viewer_library::SeriesId;
+use viewer_library::{SeriesId, StudyId};
 use viewer_mpr::{SeriesVolume, Start};
 use viewer_render::{GpuVolume, RenderError};
 use window::{Env, SavedWindow};
@@ -101,11 +105,13 @@ pub struct Mpr {
     last: u32,
     windows: BTreeMap<u32, Window>,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
-    gfx: Option<Arc<Gfx>>,
+    pub gfx: Option<Arc<Gfx>>,
     /// The shaders are being compiled.
     making: Option<Receiver<Made>>,
     gfx_error: Option<String>,
     has_gpu: bool,
+    /// Of the studies that its windows show, or that are still being written.
+    measures: BTreeMap<StudyId, Arc<measure::Store>>,
 }
 
 impl Mpr {
@@ -157,6 +163,26 @@ impl Mpr {
         match started {
             Ok(()) => self.making = Some(made),
             Err(e) => self.gfx_error = Some(e),
+        }
+    }
+
+    /// Windows of the same study have the same measurements.
+    fn share_measures(&mut self, found: &mut Found) {
+        if let (Some(study), Some(new)) = (&found.study, &mut found.measures) {
+            let known = self.measures.entry(study.row.id);
+            *new = Arc::clone(known.or_insert_with(|| Arc::clone(new)));
+        }
+    }
+
+    /// Before the window can be closed, so that nothing gets lost.
+    fn write_measures(&mut self, services: Services) {
+        for scene in self.windows.values_mut().filter_map(Window::scene_mut) {
+            let changes = std::mem::take(&mut scene.measures.changes);
+            if let Some((study, store)) = &scene.measures.store {
+                for change in changes {
+                    store.write(*study, change, services);
+                }
+            }
         }
     }
 
@@ -225,6 +251,7 @@ impl Feature for Mpr {
 
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
+        save::clean(cx.services.library);
     }
 
     fn logic(&mut self, cx: &mut FeatureContext) {
@@ -241,7 +268,13 @@ impl Feature for Mpr {
             }
         }
         let answers: Vec<Answer> = self.mail.iter().flat_map(|m| m.1.try_iter()).collect();
-        for (tab, request, found) in answers {
+        self.write_measures(cx.services);
+        self.measures
+            .retain(|_, store| store.is_writing() || Arc::strong_count(store) > 1);
+        for (tab, request, mut found) in answers {
+            if let Ok(found) = &mut found {
+                self.share_measures(found);
+            }
             self.with_window(tab, cx, |w, env| w.found(request, found, env));
         }
         let tabs: Vec<u32> = self.windows.keys().copied().collect();
@@ -308,8 +341,10 @@ impl Feature for Mpr {
             wishes: Vec::new(),
         };
         ui::window(ui, window, &mut frame);
+        let wishes = frame.wishes;
+        self.write_measures(cx.services);
         let this = FeatureTab(Kind::Mpr, tab);
-        for wish in frame.wishes {
+        for wish in wishes {
             let request = match wish {
                 ui::Wish::TearOff => Request::TearOff(this),
                 ui::Wish::Dock => Request::Dock(this),
@@ -343,8 +378,16 @@ impl Feature for Mpr {
     }
 
     fn begin_close(&mut self) {
-        // Nothing has to be finished. The threads end with their windows.
+        // The threads end with their windows.
         self.windows.clear();
+    }
+
+    fn closing(&self) -> Option<&'static str> {
+        let writing = self.measures.values().any(|s| s.is_writing());
+        if writing {
+            return Some("measurements");
+        }
+        save::is_taking().then_some("derived images")
     }
 
     fn save(&self) -> Value {

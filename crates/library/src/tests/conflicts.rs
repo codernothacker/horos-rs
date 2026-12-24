@@ -794,21 +794,15 @@ fn conflicts_killed_at_every_step() {
     assert!(step > 60 && swapped > 3);
 }
 
-/// A database as the first version made it, with real files.
-#[test]
-fn a_version_1_database_is_upgraded() {
-    let t = Setup::new();
-    let indexed = t.add("indexed", &Dicom::new(2, 1, 1));
-    let outside = indexed.canonicalize().unwrap();
-    for i in 1..=2 {
-        t.add(&format!("copy{i}"), &Dicom::new(1, 1, i));
-    }
-    let root = t.dir.path().join("old");
+/// A library as version 1 has left it: a study with two images, and one with an image that was
+/// left where it is.
+pub fn version_1(folder: &Path, outside: &Path) -> PathBuf {
+    let root = folder.join("old");
     std::fs::create_dir_all(root.join("files/0000")).unwrap();
     let db = rusqlite::Connection::open(root.join("library.sqlite")).unwrap();
     db.execute_batch(crate::schema::MIGRATIONS[0]).unwrap();
     db.pragma_update(None, "user_version", 1).unwrap();
-    let size = std::fs::metadata(&outside).unwrap().len() as i64;
+    let size = std::fs::metadata(outside).unwrap().len() as i64;
     for study in 1..=2 {
         let key = format!("test patient{study}\u{1f}id{study}\u{1f}");
         let uid = format!("1.{study}");
@@ -852,7 +846,19 @@ fn a_version_1_database_is_upgraded() {
         .unwrap();
     db.execute("INSERT INTO pending VALUES (64)", []).unwrap();
     db.execute("DELETE FROM pending", []).unwrap();
-    drop(db);
+    root
+}
+
+/// A database as the first version made it, with real files.
+#[test]
+fn a_version_1_database_is_upgraded() {
+    let t = Setup::new();
+    let indexed = t.add("indexed", &Dicom::new(2, 1, 1));
+    let outside = indexed.canonicalize().unwrap();
+    for i in 1..=2 {
+        t.add(&format!("copy{i}"), &Dicom::new(1, 1, i));
+    }
+    let root = version_1(t.dir.path(), &outside);
 
     let library = Library::open(&root).unwrap();
     let db = rusqlite::Connection::open(root.join("library.sqlite")).unwrap();

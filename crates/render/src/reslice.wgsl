@@ -1,4 +1,4 @@
-// reslice.rs adds the textures and `interpolate`, which picks one of them.
+// reslice.rs adds the textures, `interpolate`, which picks one of them, and `fs_main`.
 
 struct Params {
     // Voxel coordinates: origin + column * dcol + row * drow + k * dslab.
@@ -79,9 +79,7 @@ fn clip(start: vec3f) -> vec2i {
     return vec2i(i32(floor(near)), min(i32(floor(far)) + 1, params.count));
 }
 
-@fragment
-fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
-    let p = position.xy - 0.5;
+fn reslice(p: vec2f) -> vec4f {
     let start = params.origin.xyz + p.x * params.dcol.xyz + p.y * params.drow.xyz;
     var acc = 0.0;
     var count = 0.0;

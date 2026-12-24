@@ -332,9 +332,11 @@ impl ImageText<'_> {
             AnnotationField::Lossy,
             AnnotationField::Window,
             AnnotationField::Rotation,
+            AnnotationField::Instance,
         ];
-        // What is lost is told on every image.
-        let fields = &fields[..if self.repeated { 1 } else { 3 }];
+        // What is lost, and the number that reports quote, are told on every image.
+        let each = [AnnotationField::Lossy, AnnotationField::Instance];
+        let fields = fields.iter().filter(|f| !self.repeated || each.contains(f));
         for field in fields {
             lines.extend(annotation_field(*field, &input).map(|w| (w, Weight::Medium, dim)));
         }
@@ -393,6 +395,7 @@ impl ImageText<'_> {
             } else {
                 self.series.clone()
             });
+            more.extend(annotation_field(AnnotationField::ImageTime, &input));
         }
         more.extend(self.more.iter().map(|l| l.text.clone()));
         more.extend(self.probe.clone().filter(|p| !p.trim().is_empty()));
@@ -435,6 +438,11 @@ impl ImageText<'_> {
                 top += height;
             }
         }
+        let input = AnnotationInput {
+            header: self.header,
+            viewport: self.viewport,
+            identity: Identity::Hide,
+        };
         let state = self.viewport.state();
         let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
         let at = inner.right_bottom() - vec2(self.right, 0.0);
@@ -464,14 +472,14 @@ impl ImageText<'_> {
             }
         }
         // The rest upwards from the corners, where nothing is.
-        let input = AnnotationInput {
-            header: self.header,
-            viewport: self.viewport,
-            identity: Identity::Hide,
-        };
-        let window = [AnnotationField::Lossy, AnnotationField::Window]
+        let window = [
+            AnnotationField::Instance,
+            AnnotationField::Lossy,
+            AnnotationField::Window,
+        ];
+        let window = window
             .into_iter()
-            .filter(|f| !self.repeated || *f == AnnotationField::Lossy)
+            .filter(|f| !self.repeated || *f != AnnotationField::Window)
             .filter_map(|f| annotation_field(f, &input))
             .map(|w| (w, true));
         let more = self.more.iter().map(|l| (l.text.clone(), false));

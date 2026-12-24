@@ -16,7 +16,7 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, OnceLock};
 use viewer_mpr::SeriesVolume;
 use viewer_render::{Camera, CropBox, GpuVolume, Projection, RenderError, VolumeMask};
-use viewer_types::Vec3;
+use viewer_types::{Vec3, dot};
 pub use viewer_volume_edit::Cut;
 use viewer_volume_edit::grow::Criterion;
 use viewer_volume_edit::{
@@ -26,10 +26,6 @@ use viewer_volume_edit::{
 
 /// The file for a new start is not larger than this.
 const LARGEST_FILE: u64 = 64 << 20;
-/// How far behind the clicked point bone may begin, in voxels: the surface that is seen lies
-/// between the voxels of bone and those before them.
-const BEHIND: f64 = 4.0;
-
 /// The view in which something was drawn or clicked.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Seen {
@@ -128,6 +124,7 @@ struct Done {
     ask: Option<Change>,
     mask: Option<Result<Drawn, RenderError>>,
     kept: Option<Kept>,
+    found: Option<Vec3>,
 }
 
 #[derive(Default)]
@@ -167,6 +164,8 @@ pub struct Cuts {
     mask_error: Option<RenderError>,
     /// About the last action.
     pub said: Option<Result<String, String>>,
+    /// The voxel that the last click on a connected part has found, until it is marked.
+    pub found: Option<Vec3>,
     ask: Option<Change>,
     pub kept: Kept,
     /// For a new start of the program.
@@ -292,6 +291,7 @@ impl Cuts {
             self.kept = kept;
         }
         self.ask = done.ask;
+        self.found = done.found;
         match done.text {
             Ok(text) if text.is_empty() => {}
             // Whoever comes back after a restart has to know that nothing is hidden any more.
@@ -380,6 +380,7 @@ impl Work {
             ask: None,
             mask: None,
             kept: None,
+            found: None,
         };
         let before = done.edit.as_ref().map(VolumeEdit::revision);
         // Changes happen at the end of an action, so after a panic the edit is as it was.
@@ -461,6 +462,7 @@ impl Work {
                 let seed = seed(&self.volume, edit, &what).ok_or(EditError::Grow(
                     viewer_volume_edit::grow::GrowError::SeedNotIncluded,
                 ))?;
+                done.found = Some(self.volume.grid().to_patient(seed.map(f64::from)));
                 let range = Criterion::Range {
                     low: what.low,
                     high: f64::INFINITY,
@@ -507,11 +509,15 @@ impl Work {
             return Ok("Nothing changes by that.".into());
         }
         let what = if change.hides() {
-            "Hidden"
+            "By this cut"
         } else {
             "Shown again"
         };
-        let text = format!("{what}: {}.{more}", amount(change.ml()));
+        // What is hidden in all is shown beside it.
+        let text = match change.hides() && edit.hidden_voxels() == 0 {
+            true => more.trim_start().to_owned(),
+            false => format!("{what}: {}.{more}", amount(change.ml())),
+        };
         if !edit.undo_cost(&change).fits {
             done.ask = Some(change);
             return Ok("This is too large to be undone later.".into());
@@ -560,7 +566,7 @@ fn explain(e: &EditError) -> String {
             "These cuts belong to another series, or to another part of this one.".into()
         }
         EditError::Grow(GrowError::SeedNotIncluded) => {
-            "The clicked point is below the smallest value.".into()
+            "Under the click nothing reaches the smallest value, at any depth.".into()
         }
         EditError::SeedHidden => "The clicked point is hidden already.".into(),
         e => e.to_string(),
@@ -589,12 +595,16 @@ fn read(path: &Path, dims: [u32; 3]) -> Result<Vec<u8>, EditError> {
     }
 }
 
-/// The first voxel that belongs to it, at the clicked point or a little behind it.
+/// The first voxel that belongs to it, from the clicked point on. As in Horos that can be far
+/// behind it: what is in front, perhaps half transparent skin, has smaller values.
 fn seed(volume: &SeriesVolume, edit: &VolumeEdit, what: &Connected) -> Option<[u32; 3]> {
     let (grid, voxels) = (volume.grid(), &volume.volume().voxels);
     let dims = grid.dims();
     let step = grid.smallest_voxel_side() * 0.25;
-    let far = grid.voxel_size_along(what.ray) * BEHIND;
+    let beyond = |corner: Vec3| dot(std::array::from_fn(|k| corner[k] - what.at[k]), what.ray);
+    // To the end of the volume.
+    let far = grid.corners().map(beyond).into_iter().fold(0.0, f64::max);
+    let crop = what.crop.map(crop);
     (0..=(far / step).ceil() as usize)
         .filter_map(|i| {
             let at = std::array::from_fn(|k| what.at[k] + what.ray[k] * step * i as f64);
@@ -605,7 +615,7 @@ fn seed(volume: &SeriesVolume, edit: &VolumeEdit, what: &Connected) -> Option<[u
         .find(|v| {
             let [x, y, z] = v.map(|n| n as usize);
             let i = x + dims[0] as usize * (y + dims[1] as usize * z);
-            f64::from(voxels[i]) >= what.low && edit.is_shown(*v)
+            f64::from(voxels[i]) >= what.low && edit.is_seen(*v, crop.as_ref())
         })
 }
 

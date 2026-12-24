@@ -75,6 +75,25 @@ impl LocalTime {
     }
 }
 
+/// `YYYY-MM-DD HH:MM:SS`, without fractions of the second.
+impl std::fmt::Display for LocalTime {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let day = (self.0 / DAY).floor();
+        let seconds = (self.0 - day * DAY) as u32;
+        // The reverse of `parse_da`, with years that start in March, in eras of 400 years.
+        let days = day as i64 + 719_468;
+        let (era, days) = (days.div_euclid(146_097), days.rem_euclid(146_097));
+        let year = (days - days / 1460 + days / 36_524 - days / 146_096) / 365;
+        let days = days - (365 * year + year / 4 - year / 100);
+        let month = (5 * days + 2) / 153;
+        let d = days - (153 * month + 2) / 5 + 1;
+        let m = if month < 10 { month + 3 } else { month - 9 };
+        let y = era * 400 + year + i64::from(m <= 2);
+        let [hour, minute, second] = [seconds / 3600, seconds / 60 % 60, seconds % 60];
+        write!(f, "{y:04}-{m:02}-{d:02} {hour:02}:{minute:02}:{second:02}")
+    }
+}
+
 fn digits(s: &str) -> Option<u32> {
     (!s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
         .then(|| s.parse().ok())
@@ -335,6 +354,15 @@ mod tests {
         assert_eq!(t, LocalTime::from_da_tm("20240101", "110000").unwrap());
         let t = parse_dt("20240101120000.25", None).unwrap();
         assert_eq!(t, LocalTime::from_da_tm("20240101", "120000.25").unwrap());
+        for (day, time, shown) in [
+            ("20240229", "142125.9", "2024-02-29 14:21:25"),
+            ("20240301", "00", "2024-03-01 00:00:00"),
+            ("19991231", "235959", "1999-12-31 23:59:59"),
+            ("20000101", "0759", "2000-01-01 07:59:00"),
+            ("19691130", "0601", "1969-11-30 06:01:00"),
+        ] {
+            assert_eq!(LocalTime::from_da_tm(day, time).unwrap().to_string(), shown);
+        }
         assert!(parse_dt("", None).is_none() && parse_dt("-", None).is_none());
     }
 }

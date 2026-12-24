@@ -9,7 +9,7 @@ use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
 use super::save::Saving;
 use super::surface::{How, Parts, Surface};
 use super::turning::Turning;
-use crate::mpr::look::{Look, SavedLook, Unit, full_range, no_suv, reading};
+use crate::mpr::look::{Look, SavedLook, Unit, no_suv, reading, usual_range};
 use crate::mpr::position;
 use crate::tasks::Tasks;
 use eframe::egui;
@@ -404,6 +404,7 @@ impl Scene {
                 spare_others: how.spare_others,
                 crop,
             }));
+            self.marked = None;
             return None;
         }
         let (marked, position) = match result {
@@ -543,6 +544,10 @@ impl Scene {
         }
         let (target, wake) = (self.target(), Arc::clone(&self.wake));
         self.cuts.logic(&self.volume, target, wake);
+        if let Some(at) = self.cuts.found.take() {
+            let value = self.volume.sample(at).map(|s| reading(&s));
+            self.marked = Some(Marked::Point(at, value.unwrap_or_default()));
+        }
     }
 
     /// Why the volume is not on the GPU.
@@ -838,7 +843,7 @@ pub fn first_curve(volume: &SeriesVolume, look: &Look) -> Result<Curve, RenderEr
     let window = if look.window.width > 0.0 {
         look.window
     } else {
-        full_range(volume)
+        usual_range(volume)
     };
     Curve::of(presets(hounsfield)[0], window)
 }

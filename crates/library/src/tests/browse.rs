@@ -303,8 +303,11 @@ fn frames_are_in_display_order() {
     let study = t.only_study().id;
     let series = &t.library.series(study).unwrap()[0];
     let entries = t.library.frame_entries(series.id).unwrap();
-    let numbers: Vec<_> = entries.iter().map(|e| e.instance_number).collect();
-    assert_eq!(numbers, [Some(3), Some(2), Some(1)]);
+    let numbers = |e: &[FrameEntry]| e.iter().map(|e| e.instance_number).collect::<Vec<_>>();
+    // From the head to the feet, as the images are numbered.
+    assert_eq!(numbers(&entries), [Some(1), Some(2), Some(3)]);
+    let before = t.library.frame_entries_before(series.id).unwrap();
+    assert_eq!(numbers(&before), [Some(3), Some(2), Some(1)]);
     assert_eq!(series.representative.as_ref(), Some(&entries[1]));
 
     t.library.set_key_image(entries[0].image, 0, true).unwrap();
@@ -900,6 +903,96 @@ fn a_series_without_a_picture() {
             .series_thumbnail(SeriesId(99), &crate::thumbs::no_videos),
         Err(Error::NotFound("series"))
     ));
+}
+
+/// As many programs write them: a frame for each image, and nothing in any of them.
+#[test]
+fn an_empty_segmentation_has_a_picture_that_says_so() {
+    let picture = |last: u16| {
+        let t = Setup::new();
+        let mut file = Dicom::new(1, 1, 1)
+            .size(64, 64)
+            .frames(9)
+            .set(0x0008, 0x0016, "UI", "1.2.840.10008.5.1.4.1.1.66.4")
+            .set(0x0008, 0x0060, "CS", "SEG")
+            .set(0x0062, 0x0001, "CS", "BINARY");
+        file = file.pixel(64 * 64 * 9 - 1, last);
+        t.add("a.dcm", &file);
+        t.import();
+        let frames = t.library.studies(&StudyQuery::default()).unwrap().rows[0].id;
+        let series = t.library.series(frames).unwrap()[0].id;
+        let found = t
+            .library
+            .series_thumbnail(series, &crate::thumbs::no_videos);
+        found.unwrap().picture
+    };
+    let bright = |t: &Thumbnail| t.rgba.chunks(4).filter(|p| p[0] > 100).count();
+    let empty = picture(0);
+    let part = bright(&empty) as f64 / f64::from(empty.width * empty.height);
+    assert!((0.01..0.3).contains(&part), "{part}");
+    // The frame in the middle is as black, but there is something in the last one.
+    assert_eq!(bright(&picture(1)), 0);
+}
+
+/// A key image that a version before has stored, in a file whose frames that version put in the
+/// order of their positions. Nothing in the library changes, and the mark is on the same frame.
+#[test]
+fn frames_that_fall_come_in_the_order_of_the_file() {
+    let t = Setup::new();
+    t.add("a.dcm", &Dicom::new(1, 1, 1));
+    t.import();
+    let study = t.only_study().id;
+    let series = t.library.series(study).unwrap()[0].id;
+    let image = t.library.frame_entries(series).unwrap()[0].image;
+    let order = |order: &[u32]| {
+        let bytes: Vec<u8> = order.iter().flat_map(|n| n.to_le_bytes()).collect();
+        let db = rusqlite::Connection::open(t.library.root().join("library.sqlite")).unwrap();
+        let sql = "UPDATE image SET frames = ?1, frame_order = ?2 WHERE id = ?3";
+        let frames = order.len() as u32;
+        db.execute(sql, rusqlite::params![frames, bytes, image.0])
+            .unwrap();
+    };
+    let frames = |entries: Vec<FrameEntry>| {
+        let frames: Vec<_> = entries.iter().map(|e| e.source.frame).collect();
+        let keys = entries.iter().filter(|e| e.key_image);
+        (frames, keys.map(|e| e.source.frame).collect::<Vec<_>>())
+    };
+    order(&[4, 3, 2, 1, 0]);
+    t.library.set_key_image(image, 1, true).unwrap();
+    let before = t.library.frame_entries_before(series).unwrap();
+    assert_eq!(frames(before), (vec![4, 3, 2, 1, 0], vec![1]));
+    let now = t.library.frame_entries(series).unwrap();
+    assert_eq!(frames(now), (vec![0, 1, 2, 3, 4], vec![1]));
+    // Mixed ones that do not fall stay along the normal.
+    order(&[1, 0, 2, 4, 3]);
+    let now = t.library.frame_entries(series).unwrap();
+    assert_eq!(frames(now), (vec![1, 0, 2, 4, 3], vec![1]));
+}
+
+/// Versions before made other pictures of some files.
+#[test]
+fn thumbnails_of_versions_before_are_made_again_once() {
+    let t = Setup::new();
+    t.add("a.dcm", &Dicom::new(1, 1, 1));
+    t.import();
+    let study = t.only_study().id;
+    let series = t.library.series(study).unwrap()[0].id;
+    let image = t.library.frame_entries(series).unwrap()[0].image;
+    let right = t.library.thumbnail(image, 0).unwrap();
+    let folder = t.library.root().join("thumbs");
+    let new = files_in(&folder);
+    assert_eq!(new.len(), 1);
+    let name = new[0].to_str().unwrap();
+    let old = PathBuf::from(name.replace(".v2.png", ".png"));
+    assert_ne!(old, new[0]);
+    std::fs::write(&old, "white").unwrap();
+    std::fs::write(old.with_extension("none"), "").unwrap();
+    std::fs::remove_file(&new[0]).unwrap();
+    assert_eq!(t.library.thumbnail(image, 0).unwrap(), right);
+    assert_eq!(files_in(&folder), new);
+    // Then it is kept.
+    std::fs::rename(t.library.root().join("files"), t.dir.path().join("aside")).unwrap();
+    assert_eq!(t.library.thumbnail(image, 0).unwrap(), right);
 }
 
 #[test]

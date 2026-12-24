@@ -60,6 +60,19 @@ jobs:
         run: |
           if (Select-String -Quiet LNK4098 build.log) { throw "mixed C runtimes, see .cargo/config.toml" }
       - run: cargo test ${{ matrix.packages }} --no-fail-fast
+      # Adapters of OpenGL that cannot draw to R32Float, as in old computers and virtual
+      # machines: with half-float targets, and with integers only.
+      - name: Without targets of 32-bit floats
+        if: matrix.part != 'data'
+        shell: bash
+        run: |
+          if [ "${{ matrix.part }}" = app ]; then
+            for kind in R16Float R32Uint; do
+              VIEWER_RESLICE_TO=$kind cargo test -p viewer-app --no-fail-fast -- mpr:: volume3d:: fusion cpr::
+            done
+          else
+            VIEWER_RESLICE_TO=R32Uint cargo test -p viewer-render --no-fail-fast
+          fi
       - name: DX12 adapter report (software)
         if: matrix.part == 'app'
         run: |

@@ -121,6 +121,67 @@ fn a_lost_database_comes_back_from_the_copy() {
     assert_eq!(albums[0].name, "Teaching");
 }
 
+/// The library itself is tested where it is made. Here it is what the user sees.
+#[test]
+fn an_older_library_is_only_upgraded_with_a_copy_or_an_answer() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("library");
+    drop(Library::open(&root).unwrap());
+    // As version 4 has left it.
+    let older = || {
+        let db = rusqlite::Connection::open(root.join("library.sqlite")).unwrap();
+        db.execute_batch(
+            "ALTER TABLE study DROP COLUMN performing;
+             ALTER TABLE study DROP COLUMN study_id;
+             DROP TABLE space_measure;
+             PRAGMA user_version = 4;",
+        )
+        .unwrap();
+    };
+    let end = |mut p: Program| {
+        app(&mut p).close();
+        drop(p);
+        drop(Library::open_within(&root, Duration::from_secs(10)).unwrap());
+    };
+    older();
+    let mut p = start(root.clone(), Vec::new());
+    until(&mut p, "library", App::library_open);
+    p.run_steps(2);
+    p.set_size(egui::vec2(480.0, 640.0));
+    p.run_steps(3);
+    let said =
+        p.get_by_label_contains("Its database as it was before is kept until the next upgrade");
+    let text = said.accesskit_node().value().unwrap_or_default();
+    let copy = text.rsplit_once("upgrade: ").unwrap().1.to_owned();
+    assert!(Path::new(&copy).is_file(), "{copy}");
+    // All of it is in the window.
+    assert!(said.rect().right() <= 480.0 && said.rect().height() > 30.0);
+    p.get_by_label("Close message").click();
+    p.run_steps(2);
+    assert!(
+        p.query_by_label_contains("Its database as it was")
+            .is_none()
+    );
+    end(p);
+
+    // No copy can be made where a file is in the way.
+    std::fs::remove_dir_all(root.join("backups")).unwrap();
+    std::fs::write(root.join("backups"), "").unwrap();
+    older();
+    let mut p = start(root.clone(), Vec::new());
+    for button in ["Try again", "Upgrade without a copy"] {
+        until(&mut p, "question", |a| a.library_error().is_some());
+        p.run_steps(2);
+        p.get_by_label("The library was not upgraded");
+        assert!(!app(&mut p).library_open());
+        p.get_by_label(button).click();
+        p.step();
+    }
+    until(&mut p, "library", App::library_open);
+    p.run_steps(2);
+    p.get_by_label_contains("There is no copy of its database from before.");
+}
+
 #[test]
 fn cancelling_an_import_keeps_what_was_copied() {
     const SLICES: u32 = 500;
@@ -765,7 +826,7 @@ fn what_is_open_comes_back_after_a_restart() {
     p.get_by_label_contains("the program started again. A running import was stopped");
     p.get_by_label("Close message").click();
     p.step();
-    assert!(app(&mut p).notice.is_none());
+    assert!(app(&mut p).copy_notice.is_none());
 
     // Nothing of it exists, or the file is damaged.
     let gone = r#"{ "studies": [{ "view": { "version": 1, "study": 99999 } }, 5], "front": 40 }"#;

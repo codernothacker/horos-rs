@@ -1,7 +1,7 @@
-use crate::VoxelBox;
 use crate::bits::{Grid, for_each_bit, get, measure, zeros};
 use crate::grow::GrowError;
 use crate::packed::Packed;
+use crate::{Crop, VoxelBox};
 use std::collections::VecDeque;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
@@ -201,6 +201,12 @@ impl VolumeEdit {
     /// `false` outside the volume.
     pub fn is_shown(&self, voxel: [u32; 3]) -> bool {
         self.grid.contains(voxel) && get(self.row(voxel[1], voxel[2]), voxel[0])
+    }
+
+    /// Shown and, if there is a crop box, seen in it.
+    pub fn is_seen(&self, voxel: [u32; 3], crop: Option<&Crop>) -> bool {
+        let inside = |c| crate::crop::Seen::new(self, c).is_ok_and(|s| s.holds(voxel));
+        self.is_shown(voxel) && crop.is_none_or(inside)
     }
 
     /// Finds what is hidden, to show it again.

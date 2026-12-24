@@ -151,6 +151,56 @@ fn a_body_is_drawn_kept_and_deleted_with_its_images() {
     assert_eq!(s.kept(), 0);
 }
 
+/// The images of a series may begin at the head or at the feet, as their numbers do.
+#[test]
+fn sides_are_right_whatever_the_order_of_the_images_is() {
+    let Some((device, queue, _guard)) = device() else {
+        return;
+    };
+    let s = setup();
+    let (_, series) = s.study(9000);
+    let up = s.library.frames(body::candidates(&series)[0].id).unwrap();
+    let down: Vec<_> = up.iter().rev().cloned().collect();
+    let gpu = body::Gpu::new(device, queue);
+    let stop = Stop::default();
+    let pictures = [up, down].map(|frames| {
+        let model = body::read(frames, &stop).unwrap_or_else(|_| panic!("a volume"));
+        body::draw(model, &gpu, &stop).unwrap_or_else(|_| panic!("a picture"))
+    });
+    for picture in &pictures {
+        let (w, h) = (picture.width as usize, picture.height as usize);
+        let pixels = picture.rgba.as_chunks::<4>().0;
+        let red = |p: &[u8; 4]| p[3] > 200 && p[0] > 100 && p[0] > 2 * p[2];
+        let bone = |p: &[u8; 4]| p[3] > 200 && p[2] > 90;
+        // The middle and the width of what is so between two heights.
+        let across = |from: usize, to: usize, is: &dyn Fn(&[u8; 4]) -> bool| {
+            let rows = &pixels[from * h / 100 * w..to * h / 100 * w];
+            let at = rows
+                .iter()
+                .enumerate()
+                .filter(|(_, p)| is(p))
+                .map(|(i, _)| i % w);
+            let at: Vec<usize> = at.collect();
+            assert!(at.len() > 100, "{from} to {to}: {}", at.len());
+            let ends = (at.iter().min().unwrap(), at.iter().max().unwrap());
+            (at.iter().sum::<usize>() / at.len(), ends.1 - ends.0)
+        };
+        // The aorta goes down at the left of the spine, which is at the right of the picture.
+        let (aorta, spine) = (across(85, 95, &red), across(85, 95, &bone));
+        assert!(aorta.0 > spine.0 + w / 50, "{aorta:?} {spine:?}");
+        // The shoulders are at the top.
+        let shoulders = across(8, 16, &bone);
+        assert!(shoulders.1 > 2 * spine.1, "{shoulders:?} {spine:?}");
+    }
+    let [a, b] = pictures.map(|p| p.rgba);
+    let other = a
+        .iter()
+        .zip(&b)
+        .filter(|(a, b)| a.abs_diff(**b) > 24)
+        .count();
+    assert!(other < a.len() / 100, "{other} of {}", a.len());
+}
+
 #[test]
 fn work_ends_when_something_else_needs_the_computer() {
     let Some((device, queue, _guard)) = device() else {

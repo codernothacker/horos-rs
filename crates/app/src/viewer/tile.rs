@@ -571,6 +571,11 @@ impl Content {
         self.series.header(self.viewport.state().frame)?.ok()
     }
 
+    /// Of any image, for `--flow`.
+    pub fn header_of(&self, index: usize) -> Option<Arc<FrameHeader>> {
+        self.series.header(index)?.ok()
+    }
+
     /// Whether a window means the same for both.
     pub fn same_unit(&self, other: &Self) -> bool {
         let (Some(a), Some(b)) = (self.header(), other.header()) else {

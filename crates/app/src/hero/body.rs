@@ -422,7 +422,7 @@ pub fn draw(model: Model, gpu: &Gpu, stop: &Stop) -> Result<Thumbnail, Trouble> 
         // Between a draft and the picture of a 3D window, which nobody could tell apart here.
         let quality = Quality { gap: 1.0, ..FULL };
         let job = RaycastJob::new(&volume, camera, mode.clone(), quality);
-        let target = caster.target(&gpu.device, &mode, SIZE)?;
+        let target = caster.target(&gpu.device, &volume, &mode, SIZE)?;
         let mut passes = caster.start(&gpu.device, &gpu.queue, &job, &target)?;
         loop {
             stop.check()?;

@@ -1,5 +1,6 @@
 //! From a series in the library to volumes in main memory.
 
+use super::measure;
 use crate::tasks::{Post, Services};
 use std::sync::Arc;
 use viewer_engine::{DicomSource, FrameSource};
@@ -18,6 +19,8 @@ pub struct Found {
     /// The series that the library made of the phases of one DICOM series, in their order.
     /// Empty when this is not one of them.
     pub phases: Vec<Vec<FrameRef>>,
+    /// Of the study, when that is known.
+    pub measures: Option<Arc<measure::Store>>,
 }
 
 #[derive(Clone)]
@@ -53,6 +56,7 @@ fn look_up(library: &Library, id: SeriesId) -> Result<Found, viewer_library::Err
     let mut found = Found {
         study: None,
         phases: Vec::new(),
+        measures: None,
         frames,
     };
     let first = found.frames.first();
@@ -63,6 +67,8 @@ fn look_up(library: &Library, id: SeriesId) -> Result<Found, viewer_library::Err
     for row in library.studies_by_study_instance_uid(&uid)? {
         let series = library.series(row.id)?;
         if series.iter().any(|s| s.id == id) {
+            let measures = library.space_measures(row.id)?;
+            found.measures = Some(Arc::new(measure::Store::new(measures)));
             found.study = Some(Study { row, series });
             break;
         }

@@ -1,0 +1,834 @@
+//! Planes and curved pictures as derived images in the study. They hold values and not a copy
+//! of the screen: slope and intercept, the window, and, when they are flat, position, direction
+//! and spacing of the pixels. So other windows and programs show them at their place. They are
+//! computed on the processor from the volume in main memory, whatever the screen shows.
+
+use super::gpu::{Looks, display, plain_frame, slab};
+use super::look::{CLUTS, Opacity};
+use super::scene::{Scene, Show, name};
+use crate::feature::Request;
+use crate::tasks::{Message, Services};
+use crate::volume3d::save::{Words, begin, finish, new_uid, take_file};
+use dicom_core::value::DataSetSequence;
+use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
+use dicom_dictionary_std::tags;
+use dicom_object::InMemDicomObject;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc::{Receiver, channel};
+use viewer_dicom_core::DicomFile;
+use viewer_engine::PixelUnit;
+use viewer_library::{Library, SeriesId, StudyId};
+use viewer_mpr::{Grid, Rigid, SeriesVolume, SlabMode, View, slab_samples};
+use viewer_render::{Clut, ReslicePlane, reference};
+use viewer_types::{PlaneGeometry, Vec3, VoiFunction, dot};
+
+/// In the library folder. Files are here only until the library has taken them.
+const FOLDER: &str = "mpr-saving";
+const LONGEST: f64 = 1024.0;
+pub const MOST: usize = 2000;
+const SAFETY: &str = "(not for diagnostic use)";
+
+/// Series that the library is taking now. The program waits for them.
+static TAKING: AtomicUsize = AtomicUsize::new(0);
+
+pub fn is_taking() -> bool {
+    TAKING.load(Ordering::Acquire) > 0
+}
+
+/// What a crash has left. Before anything is saved.
+pub fn clean(library: &Library) {
+    let _ = std::fs::remove_dir_all(library.root().join(FOLDER));
+}
+
+/// A flat image and its place in the patient.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Flat {
+    pub plane: PlaneGeometry,
+    pub size: [u32; 2],
+}
+
+/// Values without a place: a picture that is not flat. NaN where nothing is known.
+pub type Bent = Box<dyn FnOnce(&AtomicBool) -> Result<([u32; 2], Vec<f32>), String> + Send>;
+
+pub enum Content {
+    /// With the distance from one to the next when they are parallel and even.
+    Flat(Vec<Flat>, Option<f64>),
+    Bent(Bent),
+}
+
+/// All that is needed for the files, without a window.
+pub struct Order {
+    pub content: Content,
+    /// The volume, and one over it, each with the way from the coordinates of the base.
+    pub layers: Vec<(Arc<SeriesVolume>, Rigid)>,
+    pub looks: Looks,
+    pub thickness: f64,
+    pub mode: SlabMode,
+    pub study: StudyId,
+    /// The files that name the patient and the study.
+    pub source: SeriesId,
+    pub frame_of_reference: Option<String>,
+    /// What it shows.
+    pub title: String,
+    pub image_type: &'static str,
+    /// Of CID 7203: its code and meaning.
+    pub derivation: [&'static str; 2],
+    /// What has to be known about the values.
+    pub marks: Vec<String>,
+}
+
+#[derive(Default)]
+struct Shared {
+    done: AtomicUsize,
+    stop: AtomicBool,
+}
+
+struct Running {
+    shared: Arc<Shared>,
+    total: usize,
+    result: Receiver<Result<String, String>>,
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        self.shared.stop.store(true, Ordering::Release);
+    }
+}
+
+/// Parallel planes: a stretch along the normal of a view, as distances of planes from the
+/// origin of the patient coordinates.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Range {
+    normal: Vec3,
+    pub from: f64,
+    pub to: f64,
+    pub every: f64,
+}
+
+impl Range {
+    pub fn count(&self) -> usize {
+        let steps = (self.to - self.from) / self.every;
+        if steps.is_finite() && steps >= 0.0 {
+            (steps + 1e-6).floor() as usize + 1
+        } else {
+            0
+        }
+    }
+}
+
+/// The derived images of a window.
+#[derive(Default)]
+pub struct Saving {
+    pub study: Option<StudyId>,
+    pub range: Option<Range>,
+    /// Single ones of a window are one series.
+    series: Option<(String, u32)>,
+    running: Option<Running>,
+    pub said: Option<Result<String, String>>,
+}
+
+impl Saving {
+    pub fn is_busy(&self) -> bool {
+        self.running.is_some()
+    }
+
+    /// Images that are made, and how many there will be.
+    pub fn progress(&self) -> Option<(usize, usize)> {
+        let running = self.running.as_ref()?;
+        Some((running.shared.done.load(Ordering::Relaxed), running.total))
+    }
+
+    pub fn cancel(&mut self) {
+        if let Some(running) = &self.running {
+            running.shared.stop.store(true, Ordering::Release);
+        }
+    }
+
+    pub fn logic(&mut self) {
+        let Some(running) = &self.running else {
+            return;
+        };
+        let result = match running.result.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("The images are not saved: the program failed unexpectedly.".into()),
+        };
+        self.running = None;
+        self.said = Some(result);
+    }
+
+    /// Makes the images and gives them to the library, on other threads.
+    pub fn start(&mut self, order: Order, services: Services) {
+        if self.is_busy() {
+            return;
+        }
+        let total = match &order.content {
+            Content::Flat(all, _) => all.len(),
+            Content::Bent(_) => 1,
+        };
+        let one = total == 1;
+        let (uid, first) = match (one, self.series.take()) {
+            (true, Some((uid, number))) => (Ok(uid), number + 1),
+            _ => (new_uid(), 1),
+        };
+        let uid = match uid {
+            Ok(uid) => uid,
+            Err(e) => {
+                self.said = Some(Err(format!("The images are not saved: {e}.")));
+                return;
+            }
+        };
+        if one {
+            self.series = Some((uid.clone(), first));
+        }
+        let (sender, result) = channel();
+        let shared = Arc::new(Shared::default());
+        let (library, state) = (services.library.clone(), Arc::clone(&shared));
+        let started = services.tasks.detached("mpr-images", move |bus| {
+            let study = order.study;
+            let made = save(order, &library, &uid, first, &state);
+            if made.as_ref().map_or_else(|e| e.1 > 0, |n| *n > 0) {
+                bus.send(Message::Request(Request::LibraryChanged));
+                bus.send(Message::Request(Request::StudyChanged(study)));
+            }
+            let said = match made {
+                Ok(1) => Ok("The image is in the study, as a series of derived images.".into()),
+                Ok(n) => Ok(format!(
+                    "{n} derived images are in the study, as a new series."
+                )),
+                Err((e, 0)) => Err(format!("Nothing was added to the study: {e}.")),
+                Err((e, n)) => Err(format!("Only {n} images were added to the study: {e}.")),
+            };
+            let _ = sender.send(said);
+            bus.ctx().request_repaint_of(eframe::egui::ViewportId::ROOT);
+        });
+        self.said = None;
+        match started {
+            Ok(()) => {
+                self.running = Some(Running {
+                    shared,
+                    total,
+                    result,
+                });
+            }
+            Err(e) => self.said = Some(Err(format!("The images are not saved: {e}."))),
+        }
+    }
+}
+
+/// Counts for as long as it lives.
+struct Taking;
+
+impl Taking {
+    fn begin() -> Self {
+        TAKING.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for Taking {
+    fn drop(&mut self) {
+        TAKING.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+/// First all files beside the library, and then all of them into it. Gives their number, or
+/// what went wrong and how many are there.
+fn save(
+    order: Order,
+    library: &Library,
+    series: &str,
+    first: u32,
+    shared: &Shared,
+) -> Result<usize, (String, usize)> {
+    let folder = library.root().join(FOLDER).join(series);
+    // The same series can get another one when the program is quick.
+    let folder = folder.join(first.to_string());
+    let result = write(order, library, series, first, &folder, shared);
+    let result = result.map_err(|e| (e, 0)).and_then(|(files, study)| {
+        let _taking = Taking::begin();
+        if shared.stop.load(Ordering::Acquire) {
+            return Err(("it was cancelled".into(), 0));
+        }
+        for (i, file) in files.iter().enumerate() {
+            take_file(library, file, study).map_err(|e| (e, i))?;
+        }
+        Ok(files.len())
+    });
+    let _ = std::fs::remove_dir_all(&folder);
+    result
+}
+
+fn write(
+    order: Order,
+    library: &Library,
+    series: &str,
+    first: u32,
+    folder: &Path,
+    shared: &Shared,
+) -> Result<(Vec<PathBuf>, StudyId), String> {
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::StorageFull => "the disk is full".to_owned(),
+        kind => format!("the files cannot be written: {kind}"),
+    };
+    std::fs::create_dir_all(folder).map_err(failed)?;
+    let source = {
+        let files = library.series_files(order.source);
+        let files = files.map_err(|e| e.to_string())?;
+        let file = files.iter().find(|f| f.has_pixels);
+        let file = file.ok_or("the files of the series are gone")?;
+        DicomFile::open(&file.path).map_err(|e| e.to_string())?
+    };
+    let study = order.study;
+    let (flat, step, bent) = match order.content {
+        Content::Flat(all, step) => (all, step, None),
+        Content::Bent(make) => (Vec::new(), None, Some(make)),
+    };
+    let writer = Writer {
+        source: &source,
+        layers: &order.layers,
+        looks: &order.looks,
+        thickness: order.thickness,
+        mode: order.mode,
+        step,
+        frame_of_reference: order.frame_of_reference.as_deref(),
+        title: &order.title,
+        image_type: order.image_type,
+        derivation: order.derivation,
+        marks: &order.marks,
+        series,
+        first,
+    };
+    let file = |i: usize| folder.join(format!("{i:04}.dcm"));
+    if let Some(make) = bent {
+        let (size, values) = make(&shared.stop)?;
+        let bytes = writer.values(0, None, size, &values)?;
+        std::fs::write(file(0), bytes).map_err(failed)?;
+        return Ok((vec![file(0)], study));
+    }
+    // One processor stays for the window.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1));
+    let next = AtomicUsize::new(0);
+    let work = || -> Result<(), String> {
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some(image) = flat.get(i) else {
+                return Ok(());
+            };
+            if shared.stop.load(Ordering::Acquire) {
+                return Err("it was cancelled".into());
+            }
+            let done = writer
+                .flat(i, image)
+                .and_then(|bytes| std::fs::write(file(i), bytes).map_err(failed));
+            if done.is_err() {
+                // The others need not go on.
+                next.store(flat.len(), Ordering::Relaxed);
+            }
+            done?;
+            shared.done.fetch_add(1, Ordering::Relaxed);
+        }
+    };
+    std::thread::scope(|scope| {
+        let threads = threads.clamp(1, flat.len().max(1));
+        let all: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+        let results = all.into_iter().map(|t| {
+            let failed = |_| Err("the program failed unexpectedly".to_owned());
+            t.join().unwrap_or_else(failed)
+        });
+        results
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect::<Result<(), _>>()
+    })?;
+    Ok(((0..flat.len()).map(file).collect(), study))
+}
+
+struct Writer<'a> {
+    source: &'a DicomFile,
+    layers: &'a [(Arc<SeriesVolume>, Rigid)],
+    looks: &'a Looks,
+    thickness: f64,
+    mode: SlabMode,
+    step: Option<f64>,
+    frame_of_reference: Option<&'a str>,
+    title: &'a str,
+    image_type: &'a str,
+    derivation: [&'a str; 2],
+    marks: &'a [String],
+    series: &'a str,
+    first: u32,
+}
+
+/// 1, 2 or 5 with zeros, not less than this.
+fn even(least: f64) -> f64 {
+    let power = 10f64.powf(least.log10().floor());
+    let found = [1.0, 2.0, 5.0, 10.0].map(|n| n * power);
+    // As it is written, so that whoever reads it has the same number.
+    let up = found.into_iter().find(|v| *v >= least * (1.0 - 1e-9));
+    decimal(up.unwrap_or(10.0 * power)).parse().unwrap_or(1.0)
+}
+
+/// As many digits as a Decimal String has room for.
+fn decimal(value: f64) -> String {
+    for digits in (0..=14).rev() {
+        let mut text = format!("{value:.digits$}");
+        if text.contains('.') {
+            text.truncate(text.trim_end_matches('0').trim_end_matches('.').len());
+        }
+        if text == "-0" {
+            text = "0".into();
+        }
+        if text.len() <= 16 {
+            return text;
+        }
+    }
+    format!("{value:.8e}")
+}
+
+fn decimals(values: &[f64]) -> String {
+    let all: Vec<String> = values.iter().map(|v| decimal(*v)).collect();
+    all.join("\\")
+}
+
+impl Writer<'_> {
+    fn flat(&self, i: usize, image: &Flat) -> Result<Vec<u8>, String> {
+        let mut layers = Vec::new();
+        for (volume, way) in self.layers {
+            let geometry = way.plane(&image.plane);
+            let samples = slab_samples(volume.grid(), geometry.normal(), self.thickness);
+            let slab = slab(viewer_mpr::Slab {
+                mode: self.mode,
+                thickness: self.thickness,
+                samples,
+            });
+            let plane = ReslicePlane {
+                geometry,
+                size: image.size,
+            };
+            let values = reference::reslice(volume.volume(), &plane, &slab, f32::NAN);
+            let values = values.map_err(|e| e.to_string())?;
+            layers.push(values.into_iter().map(|v| v as f32).collect::<Vec<_>>());
+        }
+        match layers.as_slice() {
+            [values] => self.values(i, Some(image), image.size, values),
+            _ => self.colours(i, image, layers),
+        }
+    }
+
+    fn object(
+        &self,
+        i: usize,
+        flat: Option<&Flat>,
+        size: [u32; 2],
+        modality: &str,
+        photometric: &str,
+    ) -> Result<(InMemDicomObject, String), String> {
+        let mut derivation = "Not for diagnostic use. ".to_owned();
+        derivation += self.title;
+        derivation += ", computed from the images of the study.";
+        for mark in self.marks {
+            derivation += &format!(" {}.", mark.trim_end_matches('.'));
+        }
+        let room = 64 - SAFETY.len() - 1;
+        let title: String = self.title.chars().take(room).collect();
+        let words = Words {
+            series: self.series,
+            series_number: if flat.is_some() { "9400" } else { "9401" },
+            description: &format!("{} {SAFETY}", title.trim_end()),
+            number: self.first + i as u32,
+            image_type: self.image_type,
+            modality,
+            photometric,
+            derivation: &derivation,
+            named: false,
+        };
+        let (mut obj, instance) = begin(self.source, &words)?;
+        let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
+            obj.put(DataElement::new(tag, vr, value));
+        };
+        put(tags::IMAGE_COMMENTS, VR::LT, derivation.as_str().into());
+        let [columns, rows] = size.map(u16::try_from);
+        let (Ok(columns), Ok(rows)) = (columns, rows) else {
+            return Err("the picture is too large".into());
+        };
+        put(tags::ROWS, VR::US, rows.into());
+        put(tags::COLUMNS, VR::US, columns.into());
+        // Not known for a picture that is not flat, and then nothing is measured in it.
+        if let Some(Flat { plane, .. }) = flat {
+            if let Some(uid) = self.frame_of_reference {
+                put(tags::FRAME_OF_REFERENCE_UID, VR::UI, uid.into());
+                put(
+                    tags::POSITION_REFERENCE_INDICATOR,
+                    VR::LO,
+                    PrimitiveValue::Empty,
+                );
+            }
+            let directions = [plane.row_dir, plane.col_dir].concat();
+            let normal = plane.normal();
+            let grid = self.layers[0].0.grid();
+            // The thickness of what a pixel is made of: a slice, when the plane has none.
+            let slice = match self.thickness {
+                t if t > 0.0 => t,
+                _ => grid.voxel_size_along(self.layers[0].1.direction(normal)),
+            };
+            for (tag, values) in [
+                (tags::IMAGE_POSITION_PATIENT, plane.origin.as_slice()),
+                (tags::IMAGE_ORIENTATION_PATIENT, &directions),
+                (tags::PIXEL_SPACING, &[plane.row_spacing, plane.col_spacing]),
+                (tags::SLICE_THICKNESS, &[slice]),
+            ] {
+                put(tag, VR::DS, decimals(values).into());
+            }
+            if let Some(step) = self.step {
+                put(tags::SPACING_BETWEEN_SLICES, VR::DS, decimal(step).into());
+            }
+        }
+        let [value, meaning] = self.derivation;
+        let mut code = InMemDicomObject::new_empty();
+        for (tag, vr, text) in [
+            (tags::CODE_VALUE, VR::SH, value),
+            (tags::CODING_SCHEME_DESIGNATOR, VR::SH, "DCM"),
+            (tags::CODE_MEANING, VR::LO, meaning),
+        ] {
+            code.put(DataElement::new(tag, vr, PrimitiveValue::from(text)));
+        }
+        obj.put(DataElement::new(
+            tags::DERIVATION_CODE_SEQUENCE,
+            VR::SQ,
+            DataSetSequence::from(vec![code]),
+        ));
+        Ok((obj, instance))
+    }
+
+    /// 16 bits with slope and intercept.
+    fn values(
+        &self,
+        i: usize,
+        flat: Option<&Flat>,
+        size: [u32; 2],
+        values: &[f32],
+    ) -> Result<Vec<u8>, String> {
+        let volume = &self.layers[0].0;
+        let modality = volume.modality().unwrap_or("OT");
+        // SUV is stored as such, because nobody could compute it again from this file.
+        let suv = volume.suv_factor().filter(|_| modality == "PT");
+        let factor = suv.unwrap_or(1.0);
+        let [low, high] = volume.range().map(|v| f64::from(v) * factor);
+        let slope = match high - low {
+            all if all > 0.0 => even(all / 64_000.0),
+            _ => 1.0,
+        };
+        let intercept: f64 = decimal(((low + high) / 2.0 / slope).round() * slope)
+            .parse()
+            .unwrap_or(0.0);
+        let stored = |v: f64| ((v - intercept) / slope).round();
+        // Beside all values, on the dark side.
+        let nothing = if volume.inverted() {
+            stored(high) + 1.0
+        } else {
+            stored(low) - 1.0
+        } as i16;
+        let pixels = values.iter().map(|v| match f64::from(*v) {
+            v if v.is_finite() => stored(v * factor) as i16,
+            _ => nothing,
+        });
+        let pixels: Vec<u8> = pixels.flat_map(i16::to_le_bytes).collect();
+
+        let photometric = if volume.inverted() {
+            "MONOCHROME1"
+        } else {
+            "MONOCHROME2"
+        };
+        let (mut obj, instance) = self.object(i, flat, size, modality, photometric)?;
+        let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
+            obj.put(DataElement::new(tag, vr, value));
+        };
+        put(tags::RESCALE_SLOPE, VR::DS, decimal(slope).into());
+        put(tags::RESCALE_INTERCEPT, VR::DS, decimal(intercept).into());
+        let kind = match volume.unit() {
+            PixelUnit::Hounsfield => "HU",
+            PixelUnit::Other(kind) if modality != "PT" => kind,
+            _ => "US",
+        };
+        if modality == "PT" {
+            let units = match (suv, volume.unit()) {
+                (Some(_), _) => "GML",
+                (None, PixelUnit::Other(u)) if u == "Bq/ml" => "BQML",
+                (None, PixelUnit::Other(u)) if u == "counts" => "CNTS",
+                (None, PixelUnit::Other(u)) => u,
+                _ => "",
+            };
+            put(tags::UNITS, VR::CS, units.into());
+            if suv.is_some() {
+                put(tags::SUV_TYPE, VR::CS, "BW".into());
+            }
+        } else {
+            put(tags::RESCALE_TYPE, VR::LO, kind.into());
+        }
+        let window = self.looks.base.window;
+        for (tag, value) in [
+            (tags::WINDOW_CENTER, window.center),
+            (tags::WINDOW_WIDTH, window.width),
+        ] {
+            put(tag, VR::DS, decimal(value * factor).into());
+        }
+        let function = match self.looks.base.voi {
+            VoiFunction::Sigmoid => Some("SIGMOID"),
+            VoiFunction::LinearExact => Some("LINEAR_EXACT"),
+            _ => None,
+        };
+        if let Some(function) = function {
+            put(tags::VOILUT_FUNCTION, VR::CS, function.into());
+        }
+        for (tag, value) in [
+            (tags::SAMPLES_PER_PIXEL, 1),
+            (tags::BITS_ALLOCATED, 16),
+            (tags::BITS_STORED, 16),
+            (tags::HIGH_BIT, 15),
+            (tags::PIXEL_REPRESENTATION, 1),
+        ] {
+            put(tag, VR::US, u16::into(value));
+        }
+        put(tags::PIXEL_PADDING_VALUE, VR::SS, nothing.into());
+        put(tags::PIXEL_DATA, VR::OW, pixels.into());
+        finish(obj, &instance)
+    }
+
+    /// Two series over each other have no values, only colours.
+    fn colours(&self, i: usize, flat: &Flat, layers: Vec<Vec<f32>>) -> Result<Vec<u8>, String> {
+        let dark = |over: usize| {
+            let look = if over == 0 {
+                self.looks.base.invert ^ self.looks.base_inverted
+            } else {
+                let over = self.looks.over.as_ref();
+                over.is_some_and(|(look, inverted, _)| look.outside_is_high(*inverted))
+            };
+            if look { 1e30 } else { -1e30 }
+        };
+        let frames = layers.into_iter().enumerate().map(|(l, mut values)| {
+            let dark = dark(l);
+            values
+                .iter_mut()
+                .filter(|v| v.is_nan())
+                .for_each(|v| *v = dark);
+            plain_frame(flat.size, values)
+        });
+        let frames: Vec<_> = frames.collect();
+        let tables = Opacity::ALL.map(|o| CLUTS.iter().map(|c| c.table(o)).collect());
+        let tables: [Vec<Clut>; 4] = tables;
+        let clut = |i: usize, opacity: Opacity| -> &Clut { &tables[opacity as usize][i] };
+        let params = display(&frames, flat.size, self.looks, clut).ok_or("nothing is shown")?;
+        let pixels = reference::render(&params, flat.size).map_err(|e| e.to_string())?;
+        let bytes = pixels.iter().flatten();
+        let mut bytes: Vec<u8> = bytes.map(|v| (v * 255.0).round() as u8).collect();
+        // Values have an even length.
+        bytes.resize(bytes.len().next_multiple_of(2), 0);
+        let (mut obj, instance) = self.object(i, Some(flat), flat.size, "OT", "RGB")?;
+        let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
+            obj.put(DataElement::new(tag, vr, value));
+        };
+        for (tag, value) in [
+            (tags::SAMPLES_PER_PIXEL, 3),
+            (tags::PLANAR_CONFIGURATION, 0),
+            (tags::BITS_ALLOCATED, 8),
+            (tags::BITS_STORED, 8),
+            (tags::HIGH_BIT, 7),
+            (tags::PIXEL_REPRESENTATION, 0),
+        ] {
+            put(tag, VR::US, u16::into(value));
+        }
+        put(tags::PIXEL_DATA, VR::OB, bytes.into());
+        finish(obj, &instance)
+    }
+}
+
+/// The part of a plane that is in sight and that the volume reaches, with pixels as large as
+/// the smallest side of a voxel. They do not depend on the screen. `None` when there is none.
+pub fn seen(grid: &Grid, plane: &PlaneGeometry, size: [u32; 2]) -> Option<Flat> {
+    let corners = grid.corners().map(|c| {
+        let (c, r, _) = plane.patient_to_pixel(c);
+        [c, r]
+    });
+    let across = [0, 1].map(|axis| {
+        let low = corners
+            .iter()
+            .map(|c| c[axis])
+            .fold(f64::INFINITY, f64::min);
+        let high = corners
+            .iter()
+            .map(|c| c[axis])
+            .fold(f64::NEG_INFINITY, f64::max);
+        [low.max(-0.5), high.min(f64::from(size[axis]) - 0.5)]
+    });
+    let spacing = [plane.col_spacing, plane.row_spacing];
+    let mm = [0, 1].map(|i| (across[i][1] - across[i][0]) * spacing[i]);
+    if !mm.iter().all(|v| *v > 0.0) {
+        return None;
+    }
+    let pixel = grid.smallest_voxel_side().max(mm[0].max(mm[1]) / LONGEST);
+    let size = mm.map(|v| (v / pixel).round().max(1.0));
+    // In the middle of what is in sight.
+    let first = [0, 1].map(|i| {
+        let middle = (across[i][0] + across[i][1]) / 2.0;
+        middle - (size[i] - 1.0) / 2.0 * pixel / spacing[i]
+    });
+    Some(Flat {
+        plane: PlaneGeometry {
+            origin: plane.pixel_to_patient(first[0], first[1]),
+            col_spacing: pixel,
+            row_spacing: pixel,
+            ..*plane
+        },
+        size: size.map(|n| n as u32),
+    })
+}
+
+impl Scene {
+    /// Everything of an order but its planes, for what is on the screen.
+    pub fn order(&self, content: Content, title: String) -> Option<Order> {
+        let base = self.base.volume.as_ref()?;
+        let shown_over = self.over.as_ref().filter(|_| self.show != Show::Base);
+        let mut layers = Vec::new();
+        if shown_over.is_none() || self.show == Show::Both {
+            layers.push((Arc::clone(base), Rigid::IDENTITY));
+        }
+        if let Some(over) = shown_over {
+            let volume = over.layer.volume.as_ref()?;
+            layers.push((Arc::clone(volume), over.fusion.base_to_overlay()));
+        }
+        Some(Order {
+            content,
+            layers,
+            looks: self.looks()?,
+            thickness: 0.0,
+            mode: SlabMode::Mean,
+            study: self.saving.study?,
+            source: self.base.series,
+            frame_of_reference: base.space().frame_of_reference_uid,
+            title,
+            image_type: "DERIVED\\SECONDARY\\MPR",
+            derivation: ["113072", "Multiplanar reformatting"],
+            marks: self.notices(),
+        })
+    }
+
+    /// `MPR axial, MIP 10.0 mm`
+    fn title_of(&self, view: View) -> String {
+        let planes = self.planes.get();
+        let place = name(view, planes.normal(view)).to_lowercase();
+        let mut title = format!("MPR {}", place.replace(", ", " ").replace(" from ", " "));
+        let (thickness, mode) = planes.slab(view);
+        if thickness > 0.0 {
+            title += &format!(", {} {thickness:.1} mm", super::draw::mode_name(mode));
+        }
+        if let Some(time) = &self.time {
+            title += &format!(", phase {}", time.store.current() + 1);
+        }
+        title
+    }
+
+    /// The plane of a view as it is on the screen.
+    pub fn one_plane(&self, view: View) -> Result<Order, String> {
+        let out = self.planes.output(view);
+        let grid = self.planes.get().grid();
+        let flat = seen(grid, &out.plane, out.size).ok_or("nothing of the volume is in sight")?;
+        self.planes_order(view, vec![flat], None)
+    }
+
+    fn planes_order(&self, view: View, all: Vec<Flat>, step: Option<f64>) -> Result<Order, String> {
+        let order = self.order(Content::Flat(all, step), self.title_of(view));
+        let mut order = order.ok_or("the images are not there yet")?;
+        (order.thickness, order.mode) = self.planes.get().slab(view);
+        Ok(order)
+    }
+
+    /// The planes of a view through the whole volume, or as they were chosen for it.
+    pub fn range(&mut self, view: View) -> Range {
+        let planes = self.planes.get();
+        let normal = planes.normal(view);
+        let same = |r: &Range| dot(r.normal, normal) > 1.0 - 1e-9;
+        if let Some(range) = self.saving.range.filter(same) {
+            return range;
+        }
+        let every = match planes.slab(view).0 {
+            t if t > 0.0 => t,
+            _ => planes.grid().voxel_size_along(normal),
+        };
+        let depths = planes.grid().corners().map(|c| dot(c, normal));
+        let low = depths.iter().copied().fold(f64::INFINITY, f64::min);
+        let high = depths.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let here = dot(planes.crosshair(), normal);
+        // One of them is the plane on the screen, and all are inside.
+        let half = every.min(high - low) / 2.0 - 1e-6;
+        let steps = |to: f64| ((to - here) / every).trunc() * every;
+        let range = Range {
+            normal,
+            from: here + steps((low + half).min(here)),
+            to: here + steps((high - half).max(here)),
+            every,
+        };
+        self.saving.range = Some(range);
+        range
+    }
+
+    /// Distance of the crosshair along the normal of the range.
+    pub fn depth(&self, range: &Range) -> f64 {
+        dot(self.planes.get().crosshair(), range.normal)
+    }
+
+    /// The planes of a range, all with the same part of the view.
+    pub fn several_planes(&self, view: View, range: &Range) -> Result<Order, String> {
+        let count = range.count();
+        if !(2..=MOST).contains(&count) {
+            return Err(format!("{count} images are too few or too many"));
+        }
+        let out = self.planes.output(view);
+        let grid = self.planes.get().grid();
+        let flat = seen(grid, &out.plane, out.size).ok_or("nothing of the volume is in sight")?;
+        let now = dot(flat.plane.origin, range.normal);
+        let all = (0..count).map(|i| {
+            let by = range.from + range.every * i as f64 - now;
+            let mut plane = flat.plane;
+            plane.origin = std::array::from_fn(|a| plane.origin[a] + range.normal[a] * by);
+            Flat { plane, ..flat }
+        });
+        self.planes_order(view, all.collect(), Some(range.every))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn numbers_fit_into_their_place() {
+        for (value, text) in [
+            (0.1, "0.1"),
+            (-0.0, "0"),
+            (1.0, "1"),
+            (100.0, "100"),
+            (-0.479425538604203, "-0.4794255386042"),
+            (-123.456_789_012_345_67, "-123.45678901235"),
+        ] {
+            assert_eq!(decimal(value), text);
+        }
+        for value in [1e-7, 123_456_789_012.345, -98_765.432_1, 1e300] {
+            let text = decimal(value);
+            assert!(text.len() <= 16, "{text}");
+            let back: f64 = text.parse().unwrap();
+            assert!((back - value).abs() <= value.abs() * 1e-7, "{text}");
+        }
+        for (least, up) in [
+            (0.063, 0.1),
+            (0.1, 0.1),
+            (0.11, 0.2),
+            (3.1, 5.0),
+            (6.0, 10.0),
+        ] {
+            assert!((even(least) - up).abs() < 1e-12, "{least}");
+        }
+    }
+}

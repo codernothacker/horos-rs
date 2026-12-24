@@ -8,6 +8,7 @@ use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use viewer_types::FrameRef;
 
 use crate::fs::{FileSystem, RealFs};
+use crate::grouping::Order;
 use crate::inner::{Inner, Lock, full_path, now};
 use crate::store::ImageRow;
 use crate::text::fold;
@@ -16,7 +17,7 @@ use crate::*;
 /// An open study library: a folder with a database and image files.
 #[derive(Clone)]
 pub struct Library {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl Library {
@@ -38,8 +39,23 @@ impl Library {
     /// elsewhere, and fail with [`Error::InUse`] after that. For a program
     /// that starts again while its former process is ending. Blocks.
     pub fn open_within(root: impl AsRef<Path>, limit: Duration) -> Result<Self> {
-        let inner = Arc::new(Inner::open(root.as_ref(), Box::new(RealFs), limit)?);
+        let inner = Arc::new(Inner::open(root.as_ref(), Box::new(RealFs), limit, true)?);
         Ok(Self { inner })
+    }
+
+    /// The same, but a library of an older version is upgraded without a copy of its
+    /// database. The way back to that version is lost then, so ask the user. For when the
+    /// others fail with [`Error::NoRoomForCopy`] or [`Error::NoCopy`].
+    pub fn open_without_copy(root: impl AsRef<Path>, limit: Duration) -> Result<Self> {
+        let inner = Inner::open(root.as_ref(), Box::new(RealFs), limit, false)?;
+        let inner = Arc::new(inner);
+        Ok(Self { inner })
+    }
+
+    /// `Some` if the library was of an older version until it was opened now. Before that, its
+    /// database was copied to the folder `backups`.
+    pub fn upgraded(&self) -> Option<&Upgraded> {
+        self.inner.upgraded.as_ref()
     }
 
     /// `Some` if the database is damaged or older than the files beside it, for example
@@ -281,7 +297,8 @@ impl Library {
     }
 
     /// Frames in display order: by position along the slice normal when every
-    /// frame has a different one, else by instance number. Reports and other
+    /// frame has a different one, from the end where the instance numbers
+    /// begin, else by instance number. Reports and other
     /// objects without pixels are left out.
     pub fn frames(&self, series: SeriesId) -> Result<Vec<FrameRef>> {
         let entries = self.frame_entries(series)?;
@@ -290,6 +307,16 @@ impl Library {
 
     /// As [`Self::frames`], with what is needed to flag key images.
     pub fn frame_entries(&self, series: SeriesId) -> Result<Vec<FrameEntry>> {
+        self.entries_by(series, Order::Now)
+    }
+
+    /// The order that versions before had, which never looked at the direction
+    /// of the instance numbers. For places in a series that they have stored.
+    pub fn frame_entries_before(&self, series: SeriesId) -> Result<Vec<FrameEntry>> {
+        self.entries_by(series, Order::Before)
+    }
+
+    fn entries_by(&self, series: SeriesId, rule: Order) -> Result<Vec<FrameEntry>> {
         let db = self.inner.read();
         let study: Option<StudyId> = db
             .prepare_cached("SELECT study FROM series WHERE id = ?1")?
@@ -297,7 +324,8 @@ impl Library {
             .optional()?;
         let keys = store::keys_of(&db, study.ok_or(Error::NotFound("series"))?)?;
         let images = self.images(&db, "series", series.0)?;
-        Ok(store::entries(&images.iter().collect::<Vec<_>>(), &keys))
+        let images: Vec<_> = images.iter().collect();
+        Ok(store::entries_by(&images, &keys, rule))
     }
 
     /// Key images of a study, by series and display order.
@@ -823,7 +851,7 @@ impl Library {
 
     /// With replaceable file operations, for tests.
     pub(crate) fn open_with(root: &Path, fs: Box<dyn FileSystem>) -> Result<Self> {
-        let inner = Arc::new(Inner::open(root, fs, Duration::ZERO)?);
+        let inner = Arc::new(Inner::open(root, fs, Duration::ZERO, true)?);
         Ok(Self { inner })
     }
 }

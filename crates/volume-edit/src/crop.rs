@@ -51,6 +51,13 @@ impl Seen {
         })
     }
 
+    pub fn holds(&self, voxel: [u32; 3]) -> bool {
+        (0..3).all(|i| {
+            let along = (0..3).map(|k| f64::from(voxel[k]) * self.steps[k][i]);
+            (self.first[i] + along.sum::<f64>()).abs() < self.reach[i]
+        })
+    }
+
     /// Removes the voxels of a row that are not seen.
     pub fn limit(&self, width: u32, y: u32, z: u32, row: &mut [u64]) {
         let at = |x: u32| -> Vec3 {

@@ -20,6 +20,9 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// answers and deals with them itself.
 pub enum Message {
     Library(Result<Library, String>),
+    /// The library is of an older version, and this is why its database was not copied before
+    /// the upgrade. It was not upgraded.
+    NoCopy(String),
     Rebuilt(Result<viewer_library::Rebuilt, String>),
     Import(ImportEvent),
     /// Files or a folder, or nothing.

@@ -6,6 +6,7 @@ use std::sync::Arc;
 use viewer_dicom_core::{VolumeError, stack_slices};
 use viewer_engine::{
     CancelToken, FrameHeader, LoadError, LoadedFrame, PixelUnit, SeriesGeometry, WindowPreset,
+    usual_range,
 };
 use viewer_types::{Pixels, PlaneGeometry, Vec3, VoiFunction, Volume, Window, dot};
 
@@ -549,6 +550,11 @@ impl StackPlan {
             Some((w, f)) if f != VoiFunction::Lut => (Some(w), f),
             _ => (None, VoiFunction::Linear),
         };
+        let modality = middle_header.file.modality.clone();
+        let usual = match window {
+            Some(_) => [min, max].map(f64::from),
+            None => usual_range(out, [min, max], modality.as_deref(), self.suv_factor),
+        };
         Ok(SeriesVolume {
             volume: Volume {
                 dims: self.grid.dims(),
@@ -563,13 +569,14 @@ impl StackPlan {
             replaced,
             warnings,
             range: [min, max],
+            usual,
             unit: self.unit.clone(),
             suv_factor: self.suv_factor,
             inverted,
             window,
             voi_function,
             presets: middle_header.presets.clone(),
-            modality: middle_header.file.modality.clone(),
+            modality,
             study_uid: middle_header.file.study_uid.clone(),
             frame_of_reference_uid: middle_header.file.frame_of_reference_uid.clone(),
         })
@@ -806,6 +813,7 @@ pub struct SeriesVolume {
     replaced: Option<Replaced>,
     warnings: Vec<Warning>,
     range: [f32; 2],
+    usual: [f64; 2],
     unit: PixelUnit,
     suv_factor: Option<f64>,
     inverted: bool,
@@ -877,6 +885,12 @@ impl SeriesVolume {
     /// Smallest and largest value.
     pub fn range(&self) -> [f32; 2] {
         self.range
+    }
+
+    /// What to show at first when there is no [`Self::window`], see
+    /// [`viewer_engine::usual_range`].
+    pub fn usual_range(&self) -> [f64; 2] {
+        self.usual
     }
 
     pub fn unit(&self) -> &PixelUnit {

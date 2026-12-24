@@ -82,7 +82,9 @@ fn projections_for_a_comparison() {
                     crop,
                     ..RaycastJob::new(&on_gpu, camera, mode, FULL)
                 };
-                let target = caster.target(&device, &job.mode, [side; 2]).unwrap();
+                let target = caster
+                    .target(&device, job.volume, &job.mode, [side; 2])
+                    .unwrap();
                 let mut passes = caster.start(&device, &queue, &job, &target).unwrap();
                 while passes.submit_next(&device, &queue).unwrap().is_some() {}
                 target
@@ -118,7 +120,9 @@ fn projections_for_a_comparison() {
             RayMode::Volume(curve.look().unwrap()),
             FULL,
         );
-        let target = caster.target(&device, &job.mode, [side; 2]).unwrap();
+        let target = caster
+            .target(&device, job.volume, &job.mode, [side; 2])
+            .unwrap();
         let mut passes = caster.start(&device, &queue, &job, &target).unwrap();
         while passes.submit_next(&device, &queue).unwrap().is_some() {}
         let bytes = headless::read_texture(&device, &queue, target.texture()).unwrap();

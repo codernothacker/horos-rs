@@ -2,7 +2,7 @@
 //! `viewer-mpr` in pixels of the view.
 
 use super::gpu::Gfx;
-use super::look::reading;
+use super::look::{opacity_text, reading};
 use super::scene::{Grab, Scene, Show, name, position};
 use crate::theme;
 use crate::theme::font;
@@ -151,6 +151,14 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
         let pixel = place.pixel(at);
         let grab = if let Some(drag) = Drag::of_button(&response) {
             drag.grab(pixel)
+        } else if ui.input(|i| i.modifiers.is_none())
+            && scene.measures.begun.is_none()
+            && scene.take_end(view, place, at)
+        {
+            Grab::End
+        } else if ui.input(|i| i.modifiers.is_none()) && scene.measures.tool().is_some() {
+            scene.begin_measure(view, place, at);
+            Grab::Measure
         } else {
             let keys = ui.input(|i| i.modifiers);
             let anywhere = keys.command && keys.shift;
@@ -175,12 +183,20 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
         && grabbed == view
     {
         drag(ui, scene, view, grab, place, &response);
-        if response.drag_stopped() || !response.is_pointer_button_down_on() {
+        let pointer = response.interact_pointer_pos();
+        let stopped = response.drag_stopped() || !response.is_pointer_button_down_on();
+        match grab {
+            Grab::End => scene.drag_end(view, place, pointer, stopped),
+            Grab::Measure if stopped => scene.go_on_measure(view, place),
+            _ => {}
+        }
+        if stopped {
             scene.planes.end_drag();
             scene.grab = None;
         }
     }
-    if response.double_clicked() {
+    let measuring = scene.measures.tool().is_some();
+    if response.double_clicked() && !measuring {
         scene.enlarged = match scene.enlarged {
             Some(_) => None,
             None => Some(view),
@@ -191,6 +207,15 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
     {
         let pixel = place.pixel(at);
         scene.apply(Command::MoveInView { view, pixel });
+    } else if response.clicked()
+        && let Some(at) = response.interact_pointer_pos()
+    {
+        if measuring {
+            scene.begin_measure(view, place, at);
+            scene.go_on_measure(view, place);
+        } else {
+            scene.choose_measure(view, place, at);
+        }
     }
     let Some(pointer) = response.hover_pos() else {
         return response;
@@ -198,6 +223,9 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
     let pixel = place.pixel(pointer);
     let plane = scene.planes.output(view).plane;
     scene.pointer = Some((view, plane.pixel_to_patient(pixel[0], pixel[1])));
+    if scene.grab.is_none() {
+        scene.aim(view, place, pointer);
+    }
     let zoom = ui.input(|i| i.zoom_delta());
     if zoom != 1.0 {
         scene.apply(Command::Zoom {
@@ -209,6 +237,14 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
     wheel(ui, scene, view);
     if scene.grab.is_none() {
         let shown = scene.axis[view as usize];
+        if scene.is_on_end(view, place, pointer) {
+            ui.ctx().set_cursor_icon(CursorIcon::Move);
+            return response;
+        }
+        if measuring {
+            ui.ctx().set_cursor_icon(CursorIcon::Crosshair);
+            return response;
+        }
         let icon = match grab_at(&scene.planes.output(view), place, pointer, shown) {
             Some(Grab::Crosshair) => CursorIcon::Move,
             Some(Grab::Line(..)) => CursorIcon::Grab,
@@ -336,6 +372,9 @@ fn drag(ui: &Ui, scene: &mut Scene, view: View, grab: Grab, place: Place, respon
             scene.wheel += by.y / POINTS_PER_SLICE;
             scroll(scene, view);
         }
+        Grab::Measure => scene.aim(view, place, pointer),
+        // Also when the pointer stands still, see there.
+        Grab::End => {}
     }
 }
 
@@ -359,6 +398,7 @@ pub fn view(
         for mark in &marks {
             text += &format!(". {mark}");
         }
+        text += &scene.spoken(out.view);
         WidgetInfo::labeled(Role::Image, true, text)
     });
     let picture = &scene.pictures[out.view as usize];
@@ -386,6 +426,9 @@ pub fn view(
         if input.mouse_position && scene.grab.is_none() {
             pointer(&painter, scene, out, place);
         }
+    }
+    if has_picture || input.gfx.is_none() {
+        scene.paint_measures(&painter, out, place);
     }
     if input.text {
         scales(&painter, out, place);
@@ -659,7 +702,7 @@ fn corners(
     }
     if let Some(o) = over.filter(|_| scene.show != Show::Base) {
         let share = if scene.show == Show::Both {
-            format!(" at {:.0} %", o.opacity * 100.0)
+            format!(", {}", opacity_text(o.opacity, o.layer.look.by_value))
         } else {
             String::new()
         };

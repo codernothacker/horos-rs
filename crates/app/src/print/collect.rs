@@ -391,6 +391,7 @@ fn info(header: &FrameHeader) -> ImageInfo {
         function: Default::default(),
         lut_range: None,
         range: None,
+        usual: None,
         fractional: false,
     }
 }

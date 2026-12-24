@@ -4,7 +4,8 @@
 use super::Loaded;
 use super::gpu::{Detail, Gfx};
 use super::load::{Answer, Found, Loading, Opened, Study, find, load};
-use super::look::{Look, SavedLook};
+use super::look::{Look, SavedLook, is_pet_over_ct};
+use super::measure::Store;
 use super::scene::{Layer, Over, PhaseState, SavedScene, Scene, Time};
 use super::turns::Planes;
 use crate::browser::date;
@@ -98,6 +99,7 @@ pub struct Window {
     look_on_top: Option<(SeriesId, (SavedLook, f32))>,
     /// A place in the series that waits for the volume.
     place: Option<(SeriesId, Vec3)>,
+    measures: Option<Arc<Store>>,
     requests: u64,
     pub drawn: bool,
     /// In the frame before.
@@ -141,6 +143,7 @@ impl Window {
             begin: None,
             look_on_top: None,
             place: None,
+            measures: None,
             requests: 0,
             drawn: false,
             was_drawn: false,
@@ -283,6 +286,7 @@ impl Window {
             match found {
                 Ok(mut found) => {
                     self.study = found.study.take();
+                    self.measures = found.measures.take();
                     let work = load(env.services, &mut found, env.options(), env.wake());
                     self.stage = Stage::Loading(work);
                 }
@@ -381,6 +385,9 @@ impl Window {
             Opened::Stacks(split, frames) => return Stage::Stacks(split, frames),
             Opened::Refused(reason) => return Stage::Failed(reason, false),
         };
+        let study = self.study.as_ref().map(|s| s.row.id);
+        scene.saving.study = study;
+        scene.measures.store = study.zip(self.measures.clone());
         if let Some(begin) = self.begin.take() {
             scene.enlarged = begin.view;
             scene.active = begin.view.unwrap_or(scene.active);
@@ -490,10 +497,17 @@ impl Window {
                 return;
             }
         };
+        let name = self.name_of(series);
+        let base = match &self.stage {
+            Stage::Ready(scene) => scene.base.volume.as_ref(),
+            _ => None,
+        };
+        let modality = |v: &SeriesVolume| v.modality().unwrap_or_default().to_owned();
+        let base = base.map(|v| modality(v)).unwrap_or_default();
         let mut layer = Layer {
             series,
-            name: self.name_of(series),
-            look: Over::first_look(&volume),
+            name,
+            look: Look::on_top(&volume, is_pet_over_ct(&modality(&volume), &base)),
             volume: Some(Arc::from(volume)),
             on_gpu: None,
         };

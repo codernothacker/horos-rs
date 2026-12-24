@@ -29,7 +29,7 @@ pub mod slab;
 #[cfg(test)]
 mod slab_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod text;
 mod tile;
 mod toolbar;
@@ -741,7 +741,7 @@ impl StudyView {
         self.series.iter().map(|s| s.id).collect()
     }
 
-    #[cfg(test)]
+    /// For the steps of `--flow`.
     pub fn series_rows(&self) -> &[SeriesRow] {
         &self.series
     }

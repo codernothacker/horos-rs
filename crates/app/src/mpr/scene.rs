@@ -3,7 +3,9 @@
 
 use super::draw::Drag;
 use super::gpu::{Detail, Gfx, LayerJob, Looks, OnGpu, Pictures, Wanted, slab};
-use super::look::{HOT, Look, SavedLook, Unit, notes, short_notes};
+use super::look::{Look, SavedLook, Unit, first_opacity, notes, short_notes};
+use super::measure::Measures;
+use super::save::Saving;
 use super::turns::{Planes, SavedPlanes};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -50,21 +52,13 @@ pub struct Over {
 impl Over {
     pub fn new(layer: Layer, fusion: Fusion) -> Self {
         Self {
+            opacity: first_opacity(layer.look.by_value),
             layer,
             fusion,
-            opacity: 0.5,
             pairs: Vec::new(),
             mark_base: None,
             mark_over: None,
             align_error: None,
-        }
-    }
-
-    /// A new volume over another starts in colour.
-    pub fn first_look(volume: &SeriesVolume) -> Look {
-        Look {
-            clut: HOT,
-            ..Look::of(volume)
         }
     }
 
@@ -251,6 +245,10 @@ pub enum Grab {
     /// About this pixel.
     Zoom([f64; 2]),
     Next,
+    /// Makes a length, an angle or a point.
+    Measure,
+    /// Moves an end of one.
+    End,
 }
 
 pub struct Scene {
@@ -275,6 +273,8 @@ pub struct Scene {
     pub grab: Option<(View, Grab)>,
     /// What a drag beside the lines does.
     pub tool: Drag,
+    pub measures: Measures,
+    pub saving: Saving,
     /// Whether a view shows the lines of the other planes.
     pub axis: [bool; 3],
     /// See [`super::Settings::sync_zoom`].
@@ -312,6 +312,8 @@ impl Scene {
             window_of_over: false,
             grab: None,
             tool: Drag::Levels,
+            measures: Measures::default(),
+            saving: Saving::default(),
             axis: [true; 3],
             sync_zoom: false,
             pointer: None,
@@ -441,6 +443,7 @@ impl Scene {
 
     /// Before each frame.
     pub fn logic(&mut self, gfx: Option<&Arc<Gfx>>, needs_gpu: bool, ctx: &egui::Context) {
+        self.saving.logic();
         let detail = self.detail;
         let send = |layer: &mut Layer| {
             if layer.on_gpu.as_ref().is_some_and(|g| g.detail != detail) {
@@ -535,7 +538,13 @@ impl Scene {
         if let Some(over) = self.over.as_ref().filter(|_| self.show != Show::Base) {
             let (volume, on) = (over.layer.volume.as_ref()?, over.layer.on_gpu.as_ref()?);
             let plane = over.fusion.overlay_plane(&out.plane);
-            layers.push(job(on, volume, plane, over.layer.look.invert)?);
+            let look = &over.layer.look;
+            // Black on its own, transparent over the other one.
+            let white = match self.show {
+                Show::Both => look.outside_is_high(volume.inverted()),
+                _ => look.invert != volume.inverted(),
+            };
+            layers.push(job(on, volume, plane, white != volume.inverted())?);
         }
         Some(Wanted { layers })
     }
@@ -706,6 +715,9 @@ impl Scene {
         }
         if self.detail == Detail::Coarser {
             add("Half resolution");
+        }
+        if let Some(text) = self.slab_warning(view) {
+            add(&text);
         }
         if let Some(gap) = self.pictures[view as usize].draft() {
             let (thickness, mode) = self.planes.get().slab(view);

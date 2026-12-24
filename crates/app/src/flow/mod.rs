@@ -21,6 +21,7 @@ mod print;
 mod report;
 mod restart;
 mod roi;
+mod script;
 mod video;
 mod viewer;
 mod volume3d;
@@ -473,6 +474,7 @@ impl Flow {
             FlowPart::Movie => movie::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
+            FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Home => home::steps(),
         });

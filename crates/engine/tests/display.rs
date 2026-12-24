@@ -371,7 +371,7 @@ fn corner_text_with_and_without_identity() {
             "Thickness: 1.25 mm Location: -12.50 mm"
         ]
     );
-    assert_eq!(shown.bottom_right, ["2024-01-31 10:15"]);
+    assert_eq!(shown.bottom_right, ["Study: 2024-01-31 10:15:30"]);
     let hidden = annotate(&layout, &input(Identity::Hide));
     assert_eq!(hidden.top_right, ["CT chest", "CT Se: 3 Lung"]);
     let all = format!("{hidden:?}");
@@ -379,6 +379,41 @@ fn corner_text_with_and_without_identity() {
         assert!(!all.contains(secret), "{secret}");
     }
     assert_eq!(hidden.bottom_left, shown.bottom_left);
+}
+
+/// Reports quote the number of the file.
+#[test]
+fn the_number_of_the_file_is_shown_where_it_differs() {
+    let mut v = Viewport::new(120, [150.0, 120.0]);
+    v.set_image(image([100, 80]));
+    v.apply(Command::GoTo(4));
+    let shown = |instance, frame_count, frame| {
+        let header = FrameHeader {
+            file: Arc::new(FileHeader {
+                instance_number: instance,
+                frame_count,
+                ..FileHeader::default()
+            }),
+            frame,
+            ..FrameHeader::default()
+        };
+        let input = AnnotationInput {
+            header: &header,
+            viewport: &v,
+            identity: Identity::Hide,
+        };
+        let lines = annotate(&AnnotationLayout::default(), &input).bottom_left;
+        assert_eq!(lines[1], "Im: 5/120");
+        lines.get(2).cloned().unwrap_or_default()
+    };
+    assert_eq!(shown(Some(116), 1, 0), "Instance: 116");
+    assert_eq!(shown(Some(-1), 1, 0), "Instance: -1");
+    assert_eq!(shown(Some(5), 1, 0), "");
+    assert_eq!(shown(None, 1, 0), "");
+    // A file with all frames, in the order of their positions, and one of several files.
+    assert_eq!(shown(Some(1), 120, 4), "");
+    assert_eq!(shown(Some(1), 120, 115), "Frame: 116");
+    assert_eq!(shown(Some(3), 30, 7), "Instance: 3 Frame: 8");
 }
 
 fn loaded(pixels: Pixels, header: FrameHeader) -> LoadedFrame {

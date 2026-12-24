@@ -3,6 +3,7 @@
 
 use super::curve::{APART_MM, Curve, FIELD_MM, Layout, On, Tool, WIDTH_MM};
 use super::icons::Icon;
+use super::save;
 use super::window::Window;
 use super::work::Kind;
 use crate::mpr::bar::{self, item, row};
@@ -34,6 +35,7 @@ enum What {
     Reset,
     Path,
     Undo,
+    File,
     Axis,
     CurvedAxis,
     MousePosition,
@@ -66,6 +68,7 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
             item(W::Reset, "Reset", Usual, 9, false),
             item(W::Path, "Curved Path", Usual, 18, false),
             item(W::Undo, "Undo", Usual, 11, false),
+            item(W::File, "DICOM File", Usual, 8, false),
             item(W::Axis, "Axis", Usual, 7, false),
             item(W::CurvedAxis, "CPR Axis", Usual, 6, false),
             item(W::MousePosition, "Mouse Position", Usual, 4, false),
@@ -138,6 +141,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         }
         What::Path => path(ui, scene, curve),
         What::Undo => undo(ui, curve),
+        What::File => files(ui, scene, curve, f),
         What::Axis => bar::axis(ui, scene),
         What::CurvedAxis => {
             let hint = "CPR axis: path and cross sections in the curved view";
@@ -235,6 +239,46 @@ fn mouse_tools(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) {
         choose(curve, tool);
         scene.tool = drag;
     }
+}
+
+/// The curved picture and the cross sections as derived images.
+fn files(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve, f: &Frame) {
+    bar::file_menu(ui, |ui| {
+        ui.set_width(300.0);
+        let ready = scene.saving.study.is_some()
+            && scene.base.volume.is_some()
+            && curve.path.is_some()
+            && !scene.saving.is_busy();
+        ui.add_enabled_ui(ready, |ui| {
+            if ui.button("Add the curved view to the study").clicked() {
+                bar::add_images(scene, save::curved(scene, curve), f);
+                ui.close();
+            }
+            ui.separator();
+            if ui.button("Add the cross sections in sight").clicked() {
+                let order = save::sections(scene, curve, &curve.sections());
+                bar::add_images(scene, order, f);
+                ui.close();
+            }
+            let along = save::along(curve);
+            let possible = (2..=crate::mpr::save::MOST).contains(&along.len());
+            let text = format!(
+                "Add {} cross sections, one every {:.1} mm",
+                along.len(),
+                curve.apart_mm
+            );
+            if ui.add_enabled(possible, Button::new(text)).clicked() {
+                bar::add_images(scene, save::sections(scene, curve, &along), f);
+                ui.close();
+            }
+        })
+        .response
+        .on_disabled_hover_text("As soon as there is a path");
+        let text = "The curved view has no place in the patient, so nothing can be measured in \
+                    its image. Cross sections have one. All are marked as derived and not for \
+                    diagnostic use.";
+        bar::file_note(ui, text);
+    });
 }
 
 fn angle(ui: &mut Ui, curve: &mut Curve) {

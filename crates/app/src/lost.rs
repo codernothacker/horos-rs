@@ -9,7 +9,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-use viewer_library::{Library, Loss, Rebuilt};
+use viewer_library::{Library, Loss, Rebuilt, Upgraded};
 
 /// The former library is let go of first, which may take a moment.
 const WAIT: Duration = Duration::from_secs(10);
@@ -141,6 +141,56 @@ impl Lost {
             bus.send(Message::Rebuilt(result.map_err(|e| e.to_string())));
         });
         self.failed = started.err();
+    }
+}
+
+/// Says why the database of an older version was not copied, and asks. `true` is to upgrade it
+/// all the same, `false` to try again.
+pub fn no_copy(ui: &mut Ui, why: &str) -> Option<bool> {
+    let mut choice = None;
+    ScrollArea::vertical().auto_shrink(false).show(ui, |ui| {
+        let width = (ui.available_width() - 32.0).clamp(80.0, 560.0);
+        let side = ((ui.available_width() - width) / 2.0).max(0.0);
+        ui.add_space(48.0);
+        ui.horizontal(|ui| {
+            ui.add_space(side);
+            ui.vertical(|ui| {
+                ui.set_max_width(width);
+                let title = "The library was not upgraded";
+                ui.label(RichText::new(title).size(17.0).color(theme::WARN));
+                ui.add_space(8.0);
+                ui.label(format!("Reason: {why}."));
+                ui.add_space(8.0);
+                let text = "Nothing was changed. This version of the viewer needs another form of \
+                    the database, and older versions cannot open it any more after that. The copy \
+                    is the way back. Make room on the disk and try again, or go on without a \
+                    copy.";
+                ui.label(RichText::new(text).color(theme::DIM));
+                ui.add_space(16.0);
+                ui.horizontal_wrapped(|ui| {
+                    for (text, answer) in [("Try again", false), ("Upgrade without a copy", true)] {
+                        let button = Button::new(text).min_size(vec2(0.0, theme::CONTROL));
+                        if ui.add(button).clicked() {
+                            choice = Some(answer);
+                        }
+                    }
+                });
+            });
+        });
+    });
+    choice
+}
+
+/// For the line at the bottom.
+pub fn upgraded(done: &Upgraded) -> String {
+    let start =
+        "The library was upgraded, and older versions of the viewer cannot open it any more.";
+    match &done.copy {
+        Some(copy) => format!(
+            "{start} Its database as it was before is kept until the next upgrade: {}",
+            copy.display()
+        ),
+        None => format!("{start} There is no copy of its database from before."),
     }
 }
 

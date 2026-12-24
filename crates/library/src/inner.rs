@@ -7,8 +7,8 @@
 //! library.state         number of changes, see health.rs
 //! replaced/             databases that were made again, see rebuild.rs
 //! files/<shard>/<id>.dcm    copies made by the library
-//! thumbs/<shard>/<id>-<frame>.png
-//! thumbs/<shard>/<id>-<frame>.none  could not be decoded
+//! thumbs/<shard>/<id>-<frame>.v2.png
+//! thumbs/<shard>/<id>-<frame>.v2.none  could not be decoded
 //! thumbs/<shard>/<id>-large-<content>.png  large picture of a series, see thumbs.rs
 //! tmp/                  copies in progress, emptied on opening
 //! incoming/             watched
@@ -26,6 +26,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
+use crate::backup::{self, Upgraded};
 use crate::error::{Error, Result, is_disk_full};
 use crate::fs::{FileSystem, ReadOnly};
 use crate::health::{self, DATABASE, Loss, Record};
@@ -38,6 +39,8 @@ use crate::{compare, conflict, content, parse, rebuild, schema};
 
 /// Ids written to the journal at once, to save a commit per file.
 const RESERVE: usize = 64;
+/// The kind of thumbnails. A new number when the same file gets another picture.
+const THUMBNAILS: &str = "v2";
 /// How often a file is looked at again because others change the same image.
 const TRIES: usize = 5;
 
@@ -211,6 +214,7 @@ pub(crate) struct Inner {
     record: Mutex<Record>,
     /// If the database is not complete. It is a copy then, and nothing is changed.
     pub loss: Option<Loss>,
+    pub upgraded: Option<Upgraded>,
     pub fs: Box<dyn FileSystem>,
     ids: Mutex<Ids>,
     /// Sources being imported, so that the watch and the network receiver do
@@ -268,7 +272,12 @@ impl Drop for Claim<'_> {
 }
 
 impl Inner {
-    pub fn open(root: &Path, fs: Box<dyn FileSystem>, wait: Duration) -> Result<Self> {
+    pub fn open(
+        root: &Path,
+        fs: Box<dyn FileSystem>,
+        wait: Duration,
+        copy_first: bool,
+    ) -> Result<Self> {
         let action = "create the library folder";
         fs.create_dir(root).map_err(Error::io(action))?;
         let root = full_path(root).map_err(Error::io(action))?;
@@ -287,6 +296,7 @@ impl Inner {
         let held = Lock::take(&root, wait)?;
         rebuild::finish_switch(&root, &*fs)?;
         let loss = health::examine(&root)?;
+        let mut upgraded = None;
         let (path, db, fs) = if loss.is_some() {
             // A copy, brought to this version. It is removed when the library is well again.
             let n = (0..).find(|n| !root.join(format!("tmp/view-{n}")).exists());
@@ -297,7 +307,24 @@ impl Inner {
             let path = root.join(DATABASE);
             let mut db = Connection::open(&path)?;
             schema::configure(&db)?;
+            if let Some(from) = schema::older(&db)? {
+                let copy = copy_first.then(|| {
+                    let copy = backup::before_upgrade(&db, from, &root, &*fs);
+                    copy.map_err(|e| match e {
+                        Error::NoRoomForCopy { .. } => e,
+                        e => Error::NoCopy(Box::new(e)),
+                    })
+                });
+                upgraded = Some(Upgraded {
+                    from,
+                    to: schema::MIGRATIONS.len() as i64,
+                    copy: copy.transpose()?,
+                });
+            }
             schema::migrate(&mut db)?;
+            if let Some(copy) = upgraded.as_ref().and_then(|u| u.copy.as_ref()) {
+                backup::keep_only(&root, &*fs, copy, |_| true);
+            }
             (path, db, fs)
         };
         let changes = health::changes(&db)?;
@@ -316,6 +343,7 @@ impl Inner {
             db: Mutex::new(db),
             record: Mutex::new(record),
             loss,
+            upgraded,
             fs,
             ids: Mutex::default(),
             claims: Mutex::default(),
@@ -417,7 +445,13 @@ impl Inner {
 
     pub fn thumbnail_path(&self, id: FileId, frame: u32) -> PathBuf {
         self.shard("thumbs", id)
-            .join(format!("{:010x}-{frame}.png", id.0))
+            .join(format!("{:010x}-{frame}.{THUMBNAILS}.png", id.0))
+    }
+
+    /// Those of the versions before, which are not used any more.
+    pub fn old_thumbnail_paths(&self, id: FileId, frame: u32) -> [PathBuf; 2] {
+        let name = format!("{:010x}-{frame}", id.0);
+        ["png", "none"].map(|e| self.shard("thumbs", id).join(format!("{name}.{e}")))
     }
 
     /// Where the large pictures of a series are, and how their names begin. `first` is the

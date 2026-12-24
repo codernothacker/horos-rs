@@ -4,7 +4,9 @@
 use super::gpu::{Detail, Gfx, Pace, display};
 use super::*;
 use crate::app::App;
-use crate::testing::{self, Program, app, choose, drag, make_test_data, tool, until, wheel};
+use crate::testing::{
+    self, Program, app, choose, drag, make_test_data, open_menu, tool, until, wheel,
+};
 use eframe::egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use make_test_data::mpr as data;
@@ -14,6 +16,9 @@ use std::time::Duration;
 use viewer_mpr::{Command as Move, SlabMode, View};
 use viewer_render::{headless, memory, wgpu};
 use viewer_types::Vec3;
+
+mod measures;
+mod saving;
 
 fn program(folder: &Path) -> Program {
     testing::with_data(folder, data::STUDIES, data::make)
@@ -635,7 +640,7 @@ fn compare(p: &mut Program, tab: u32) {
         let size = [expected.place[2], expected.place[3]];
         let picture = &s.pictures[expected.view as usize];
         let images = picture.images().unwrap();
-        let params = display(images, size, &looks, |i, over| gfx.clut(i, over)).unwrap();
+        let params = display(images, size, &looks, |i, opacity| gfx.clut(i, opacity)).unwrap();
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let shown = headless::render(&gfx.device, &gfx.queue, &params, size, format).unwrap();
         let (mut edges, mut bright) = (0, 0);
@@ -646,7 +651,14 @@ fn compare(p: &mut Program, tab: u32) {
         }
         let all = expected.pixels.len();
         println!("{:?}: {edges} of {all} pixels differ", expected.view);
-        assert!(edges * 5000 <= all, "{:?}: {edges} of {all}", expected.view);
+        // Half precision moves a few more values over an edge between two grey levels.
+        let half = std::env::var_os("VIEWER_RESLICE_TO").is_some_and(|v| v == "R16Float");
+        let share = if half { 2000 } else { 5000 };
+        assert!(
+            edges * share <= all,
+            "{:?}: {edges} of {all}",
+            expected.view
+        );
         assert!(bright > 100, "{:?} is black", expected.view);
     }
 }
