@@ -1411,6 +1411,12 @@ impl App {
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
             R::StudyChanged(study) => self.on_views_of(study, StudyView::read),
+            R::StudiesArrived => {
+                let views: Vec<ViewId> = self.views.values().map(|v| v.id).collect();
+                for view in views {
+                    self.with_view(view, StudyView::follow_arrivals);
+                }
+            }
             R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
             R::SaveSettings => self.save_settings(),
             R::Trouble(text) => self.trouble = Some(text),

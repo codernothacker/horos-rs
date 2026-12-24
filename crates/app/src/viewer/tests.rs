@@ -749,48 +749,6 @@ fn keys_presets_and_typed_windows() {
 }
 
 #[test]
-fn every_button_can_be_reached_in_a_narrow_window() {
-    let folder = tempfile::tempdir().unwrap();
-    let mut p = planes(folder.path());
-    p.set_size(vec2(420.0, 700.0));
-    p.run_steps(4);
-    let labels = [
-        "Layout",
-        "Images",
-        "Window",
-        "Colours",
-        "Link",
-        "Cine",
-        "Key images",
-        "Keys and mouse (F1)",
-        "Full screen (F11)",
-    ];
-    let places: Vec<_> = labels
-        .iter()
-        .map(|l| (l, p.get_by_label(l).rect()))
-        .collect();
-    let tiles = p
-        .get_all_by_label_contains("Image 1 of")
-        .next()
-        .unwrap()
-        .rect();
-    for (i, (label, place)) in places.iter().enumerate() {
-        assert!(
-            place.left() >= 0.0 && place.right() <= 420.0,
-            "{label} {place:?}"
-        );
-        assert!(
-            place.bottom() <= tiles.top() + 1.0,
-            "{label} {place:?} {tiles:?}"
-        );
-        for (other, at) in &places[i + 1..] {
-            let both = place.shrink(1.0).intersect(at.shrink(1.0));
-            assert!(!both.is_positive(), "{label} covers {other}");
-        }
-    }
-}
-
-#[test]
 fn an_import_report_covers_none_of_several_tiles() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = with_studies(folder.path());

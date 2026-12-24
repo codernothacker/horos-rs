@@ -7,6 +7,7 @@ use super::icons::Icon;
 use super::look::{CLUTS, Look, Unit, full_range, presets};
 use super::scene::{Layer, PhaseState, Scene, Show};
 use super::window::{Adding, Env, Stage, Window, waiting_phase};
+use crate::overflow::{self, Part};
 use crate::theme;
 use eframe::egui::{
     self, Align, Button, Color32, ComboBox, Key, Layout, Modifiers, Rect, RichText, Slider, Ui,
@@ -17,6 +18,8 @@ use viewer_mpr::{Command, SlabMode, Start, View};
 use viewer_render::RenderError;
 
 const PANEL: f32 = 236.0;
+/// The buttons at the right end of the tools.
+pub const RIGHT: f32 = 2.0 * 32.0;
 /// Lines between the views, in screen pixels.
 const GAP: f32 = 2.0;
 /// Thicker slabs need the number field.
@@ -113,47 +116,100 @@ fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Tool {
+    /// One view alone, or all three.
+    Show(Option<View>),
+    Undo,
+    Redo,
+    Fit,
+    Reset,
+    TurnOne,
+    Text,
+}
+
+/// What goes into the menu first has the lowest rank.
 fn scene_tools(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
-    let views = [
-        (None, "Three views"),
-        (Some(View::Axial), "Axial"),
-        (Some(View::Coronal), "Coronal"),
-        (Some(View::Sagittal), "Sagittal"),
+    use Tool as T;
+    let part = |(group, rank, what)| Part {
+        what,
+        group,
+        rank,
+        active: match what {
+            T::Show(view) => scene.enlarged == view,
+            T::TurnOne => scene.turn_one,
+            _ => false,
+        },
+    };
+    let parts = [
+        (0, 10, T::Show(None)),
+        (0, 9, T::Show(Some(View::Axial))),
+        (0, 8, T::Show(Some(View::Coronal))),
+        (0, 7, T::Show(Some(View::Sagittal))),
+        (1, 6, T::Undo),
+        (1, 1, T::Redo),
+        (1, 3, T::Fit),
+        (1, 4, T::Reset),
+        (2, 5, T::TurnOne),
+        (2, 0, T::Text),
     ];
-    for (view, text) in views {
-        let on = scene.enlarged == view;
-        if ui.selectable_label(on, text).clicked() {
-            scene.enlarged = view;
-            scene.active = view.unwrap_or(scene.active);
+    let parts = parts.map(part);
+    let room = ui.available_width() - RIGHT;
+    overflow::line(ui, &parts, room, |ui, tool| scene_tool(ui, scene, f, tool));
+}
+
+fn scene_tool(ui: &mut Ui, scene: &mut Scene, f: &mut Frame, tool: Tool) {
+    match tool {
+        Tool::Show(view) => {
+            let text = match view {
+                None => "Three views",
+                Some(View::Axial) => "Axial",
+                Some(View::Coronal) => "Coronal",
+                Some(View::Sagittal) => "Sagittal",
+            };
+            if ui.selectable_label(scene.enlarged == view, text).clicked() {
+                scene.enlarged = view;
+                scene.active = view.unwrap_or(scene.active);
+            }
         }
-    }
-    theme::gap(ui);
-    let (undo, redo) = (scene.planes.get().can_undo(), scene.planes.get().can_redo());
-    ui.add_enabled_ui(undo, |ui| {
-        if theme::tool(ui, Icon::Undo, false, "Undo").clicked() {
-            scene.planes.undo();
+        Tool::Undo => {
+            ui.add_enabled_ui(scene.planes.get().can_undo(), |ui| {
+                if theme::tool(ui, Icon::Undo, false, "Undo").clicked() {
+                    scene.planes.undo();
+                }
+            });
         }
-    });
-    ui.add_enabled_ui(redo, |ui| {
-        if theme::tool(ui, Icon::Redo, false, "Redo").clicked() {
-            scene.planes.redo();
+        Tool::Redo => {
+            ui.add_enabled_ui(scene.planes.get().can_redo(), |ui| {
+                if theme::tool(ui, Icon::Redo, false, "Redo").clicked() {
+                    scene.planes.redo();
+                }
+            });
         }
-    });
-    if theme::tool(ui, Icon::Fit, false, "Whole volume in the active view (F)").clicked() {
-        scene.planes.fit(scene.active);
-    }
-    if theme::tool(ui, Icon::Reset, false, "Planes as at the start (R)").clicked() {
-        scene.apply(Command::Reset);
-    }
-    theme::gap(ui);
-    let hint = "Turn one plane only: a line that is dragged leaves the third plane as it is \
-                (or hold Alt)";
-    if theme::tool(ui, Icon::TurnOne, scene.turn_one, hint).clicked() {
-        scene.turn_one = !scene.turn_one;
-    }
-    if theme::tool(ui, Icon::Text, f.settings.text, "Text on images").clicked() {
-        f.settings.text = !f.settings.text;
-        f.wishes.push(Wish::SaveSettings);
+        Tool::Fit => {
+            let hint = "Whole volume in the active view (F)";
+            if theme::tool(ui, Icon::Fit, false, hint).clicked() {
+                scene.planes.fit(scene.active);
+            }
+        }
+        Tool::Reset => {
+            if theme::tool(ui, Icon::Reset, false, "Planes as at the start (R)").clicked() {
+                scene.apply(Command::Reset);
+            }
+        }
+        Tool::TurnOne => {
+            let hint = "Turn one plane only: a line that is dragged leaves the third plane as \
+                        it is (or hold Alt)";
+            if theme::tool(ui, Icon::TurnOne, scene.turn_one, hint).clicked() {
+                scene.turn_one = !scene.turn_one;
+            }
+        }
+        Tool::Text => {
+            if theme::tool(ui, Icon::Text, f.settings.text, "Text on images").clicked() {
+                f.settings.text = !f.settings.text;
+                f.wishes.push(Wish::SaveSettings);
+            }
+        }
     }
 }
 

@@ -116,6 +116,8 @@ impl Rois {
         let before = settings.clone();
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
+            // A word goes to the next line as a whole.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             if theme::tool(ui, NoTool, false, "Window and pan again (Esc)").clicked() {
                 self.set_tool(None);
             }

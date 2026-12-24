@@ -273,6 +273,7 @@ impl Migrate {
     /// The end must be seen, also when the tab was closed or is behind others.
     fn changed(&self, cx: &FeatureContext) {
         cx.services.ask(Request::LibraryChanged);
+        cx.services.ask(Request::StudiesArrived);
         cx.services.ask(Request::Show(TAB));
         self.read_rules(cx);
     }

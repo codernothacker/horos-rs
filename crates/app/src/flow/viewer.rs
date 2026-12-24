@@ -1,6 +1,7 @@
 //! Steps for what the viewer can do beyond the base. Data: `examples/make_test_data/viewer.rs`.
 
 use super::base::{CloseStudy, OpenStudy, Pixels};
+use super::browser::Narrow;
 use super::{Picture, Stage, Step};
 use crate::app::App;
 use crate::timing::Action;
@@ -130,6 +131,18 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             },
             check: |_, _| Ok(()),
         }),
+        Box::new(Act {
+            name: "list-closed",
+            begin: |_, _, ctx| {
+                press(ctx, egui::Key::F1);
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        // The tools have to fit.
+        Box::new(Narrow(700.0)),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1400.0)),
         Box::new(CloseStudy { then_all: false }),
     ]
 }
