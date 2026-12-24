@@ -229,7 +229,7 @@ impl Browser {
         ground(ui, whole);
         let places = Places::new(whole);
         self.page_ui(ui, places.page, places.size, cx);
-        split::part(ui, places.search, "find", |ui| {
+        split::free(ui, places.search, "find", |ui| {
             self.find_ui(ui, places.size)
         });
         look::float(ui.painter(), places.panel, 30.0);
@@ -244,7 +244,12 @@ impl Browser {
                 whole.top() + edge + places.size.control(),
             ),
         );
-        split::part(ui, top, "top", |ui| self.top_ui(ui, places.size, cx));
+        let lower = (places.size.control() - places.size.segments()) / 2.0;
+        let switch = top.translate(vec2(0.0, lower));
+        split::free(ui, switch, "switch", |ui| {
+            self.view_switch(ui, places.size, cx)
+        });
+        split::free(ui, top, "top", |ui| self.top_ui(ui, places.size, cx));
     }
 
     /// The field that looks through everything.
@@ -286,6 +291,8 @@ impl Browser {
             .text_color(INK)
             .frame(egui::Frame::NONE)
             .margin(Margin::ZERO)
+            .min_size(vec2(0.0, 24.0))
+            .align(egui::Align2::LEFT_CENTER)
             .hint_text("Find any patient or study");
         let field = ui.put(place, field);
         if std::mem::take(&mut self.focus_search) {
@@ -401,10 +408,14 @@ impl Browser {
                     self.drawer ^= true;
                 }
                 if let Some(total) = self.total.filter(|_| !self.drawer) {
-                    let text = words::count(total.into(), "patient", "patients");
                     let room = (ui.available_width() - 4.0).max(0.0);
-                    let text =
-                        widgets::line(ui, &text, look::BODY - 0.5, Weight::Medium, DIM, room);
+                    let lay = |ui: &Ui, text: &str| {
+                        widgets::line(ui, text, look::NOTE, Weight::Medium, DIM, room)
+                    };
+                    let mut text = lay(ui, &words::count(total.into(), "patient", "patients"));
+                    if text.elided {
+                        text = lay(ui, &total.to_string());
+                    }
                     let (at, _) = ui.allocate_exact_size(text.size(), Sense::hover());
                     ui.painter().galley(at.min, text, DIM);
                 }
@@ -478,6 +489,7 @@ impl Browser {
     fn patient_rows(&mut self, ui: &mut Ui, total: u32, size: Size, cx: &mut BrowserContext) {
         let row = row_height(size);
         ui.spacing_mut().item_spacing.y = 0.0;
+        thin_bars(ui);
         let height = ui.available_height();
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(Reveal::Study(index) | Reveal::Line(index)) = self.scroll_to.take() {
@@ -652,16 +664,16 @@ impl Browser {
                 widgets::pill(ui, size, Some(Glyph::Import), "Import")
             });
             Popup::menu(&import.inner).show(|ui| import_entries(ui, cx));
-            self.view_switch(ui, size, cx);
         });
     }
 
     /// "Patients" and "Table".
     pub(super) fn view_switch(&mut self, ui: &mut Ui, size: Size, cx: &mut BrowserContext) {
         let options = [(View::Patients, "Patients"), (View::Table, "Table")];
-        // In the direction of reading, wherever it stands.
+        let height = size.segments();
+        let space = vec2(ui.available_width(), height);
         let layout = egui::Layout::left_to_right(egui::Align::Center);
-        ui.with_layout(layout, |ui| {
+        ui.allocate_ui_with_layout(space, layout, |ui| {
             let now = Some(cx.settings.view);
             if let Some(view) = widgets::segments(ui, size, &options, now, |_| {}) {
                 cx.settings.view = view;
@@ -751,6 +763,15 @@ impl Browser {
             }
         });
     }
+}
+
+/// Bars that lie on the content and are only there while they are needed.
+pub(super) fn thin_bars(ui: &mut Ui) {
+    ui.spacing_mut().scroll = egui::style::ScrollStyle {
+        bar_width: 8.0,
+        floating_width: 3.0,
+        ..egui::style::ScrollStyle::floating()
+    };
 }
 
 fn row_height(size: Size) -> f32 {

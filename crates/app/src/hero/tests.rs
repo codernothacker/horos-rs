@@ -86,7 +86,7 @@ fn device() -> Option<(
     Some((device, queue, guard))
 }
 
-fn save(name: &str, picture: &Thumbnail) {
+pub fn save(name: &str, picture: &Thumbnail) {
     let Some(folder) = std::env::var_os("PICTURES") else {
         return;
     };

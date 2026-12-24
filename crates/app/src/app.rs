@@ -1150,6 +1150,12 @@ impl App {
         self.tasks.bus.send(message);
     }
 
+    /// The command search is open.
+    #[cfg(test)]
+    pub fn searches(&self) -> bool {
+        self.search.is_some()
+    }
+
     pub fn library_open(&self) -> bool {
         matches!(self.shelf, Shelf::Open(_))
     }

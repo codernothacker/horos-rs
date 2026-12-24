@@ -140,7 +140,8 @@ impl App {
     fn menus(&mut self, ui: &mut Ui, front: Front) {
         // All of them have room in the smallest window.
         if ui.available_width() < 560.0 {
-            ui.spacing_mut().item_spacing.x = 1.0;
+            ui.spacing_mut().item_spacing.x = 0.0;
+            ui.spacing_mut().button_padding.x = 3.0;
         }
         search::sub(ui, "File", |ui| self.file_menu(ui, front));
         search::sub(ui, "Network", |ui| self.network_menu(ui, front));

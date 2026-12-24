@@ -8,8 +8,9 @@
 //! one of the largest series.
 
 pub mod body;
+mod bones;
 #[cfg(test)]
-mod tests;
+pub mod tests;
 
 use crate::films;
 use body::{Gpu, Trouble};

@@ -84,6 +84,14 @@ pub fn part(ui: &mut Ui, rect: Rect, name: &str, content: impl FnOnce(&mut Ui)) 
     });
 }
 
+/// As [`part`], for controls that float: their shadows go beyond the place.
+pub fn free(ui: &mut Ui, rect: Rect, name: &str, content: impl FnOnce(&mut Ui)) {
+    if rect.width() >= 1.0 && rect.height() >= 1.0 {
+        let builder = UiBuilder::new().id_salt(name).max_rect(rect);
+        ui.scope_builder(builder, content);
+    }
+}
+
 /// The title of a part, as wide as it is. Returns what is below.
 pub fn title(ui: &mut Ui, rect: Rect, text: &str, spoken: &str) -> Rect {
     let (head, body) = rect.split_top_bottom_at_y(rect.top() + HEADER);

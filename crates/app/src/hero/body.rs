@@ -5,6 +5,7 @@
 //! and half of that on the graphics device, and nothing of it stays when the picture is made.
 
 use super::Stop;
+use super::bones::{self, Grid};
 use crate::volume3d::eye::letters;
 use dicom_dictionary_std::tags;
 use eframe::wgpu;
@@ -15,12 +16,11 @@ use viewer_dicom_core::DicomFile;
 use viewer_engine::{DicomSource, EdgeLabels, PixelUnit};
 use viewer_library::{SeriesRow, Thumbnail};
 use viewer_mpr::{BuildError, BuildOptions, Frames, Selection, SourceFrames, Spacing, StackPlan};
-use viewer_render::{
-    Camera, FULL, GpuVolume, Preset, Projection, Quality, RayMode, RaycastJob, Raycaster,
-    RenderError, ScalarFormat, TransferFunction, TransferPoint, ViewFrom, VolumeOptions,
-    VolumeShape, headless,
+use viewer_render::{Shading, 
+    Camera, FULL, GpuVolume, Projection, Quality, RayMode, RaycastJob, Raycaster, RenderError,
+    ScalarFormat, TransferFunction, TransferPoint, ViewFrom, VolumeOptions, VolumeShape, headless,
 };
-use viewer_types::{FrameRef, PlaneGeometry, Vec3, Volume, Window, dot};
+use viewer_types::{FrameRef, PlaneGeometry, Vec3, Volume, dot};
 
 /// In pixels.
 pub const SIZE: [u32; 2] = [1000, 900];
@@ -34,8 +34,8 @@ const COARSEST: f64 = 5.0;
 const SHORTEST: f64 = 80.0;
 /// Work for the graphics device at a time, so that the window goes on being drawn.
 const PIECE: u64 = 4 << 20;
-/// From here on something is seen with both looks, in HU.
-const SEEN: f32 = 230.0;
+/// So far from 0 something is seen.
+const SEEN: f32 = 120.0;
 /// How far the body is turned, in radians, to the side and forwards.
 const TURNED: [f64; 2] = [0.42, 0.10];
 
@@ -93,11 +93,13 @@ pub fn candidates(series: &[SeriesRow]) -> Vec<&SeriesRow> {
 }
 
 fn worth(series: &SeriesRow) -> i64 {
-    let text = format!("{} {}", series.description, series.protocol).to_lowercase();
-    let says = |words: &[&str]| words.iter().any(|w| text.contains(w));
+    let name = series.description.to_lowercase();
+    let both = format!("{name} {}", series.protocol.to_lowercase());
+    let says = |words: &[&str]| words.iter().any(|w| both.contains(w));
     let mut worth = 1000 + i64::from(series.frame_count.min(400));
     // Pictures made from others, and overviews.
-    if says(&[
+    // The protocol names what is made in the whole examination.
+    let others = [
         "scout",
         "topogram",
         "localizer",
@@ -106,7 +108,8 @@ fn worth(series: &SeriesRow) -> i64 {
         "dose",
         "3d",
         "vrt",
-    ]) {
+    ];
+    if others.iter().any(|w| name.contains(w)) {
         return 0;
     }
     if says(&["contrast", "angio", "cta", "arter", "ven", "portal", "c+"]) {
@@ -125,7 +128,9 @@ fn worth(series: &SeriesRow) -> i64 {
 /// What is ready to be drawn.
 pub struct Model {
     volume: Volume,
-    look: Preset,
+    /// Vessels with contrast medium are shown as well, below 0, see [`bones`].
+    #[cfg(test)]
+    pub vessels: bool,
 }
 
 /// Reads the slices. One thread, so that the rest of the program goes first.
@@ -163,10 +168,7 @@ fn read_at_most(frames: Vec<FrameRef>, voxels: usize, stop: &Stop) -> Result<Mod
         return Err(Trouble::Never);
     }
     let chosen: Vec<usize> = plan.order().iter().copied().step_by(every).collect();
-    let look = match has_contrast(&first) {
-        true => Preset::CtVessels,
-        false => Preset::CtBone,
-    };
+    let contrast = has_contrast(&first);
     let options = BuildOptions {
         // Two more slices are held while it is built.
         max_bytes: ((voxels + 3 * area) * 4) as u64,
@@ -184,8 +186,26 @@ fn read_at_most(frames: Vec<FrameRef>, voxels: usize, stop: &Stop) -> Result<Mod
     drop(built);
     // Nobody else holds it now, so nothing is copied.
     let values = Arc::get_mut(&mut volume.voxels).ok_or(Trouble::Now)?;
-    smooth(values, volume.dims.map(|n| n as usize), stop)?;
-    Ok(Model { volume, look })
+    let length = |v: Vec3| dot(v, v).sqrt();
+    let grid = Grid {
+        dims: volume.dims.map(|n| n as usize),
+        step: [
+            volume.first_slice.col_spacing,
+            volume.first_slice.row_spacing,
+            length(volume.slice_step),
+        ],
+    };
+    bones::cut_free(values, grid, stop)?;
+    smooth(values, grid.dims, stop)?;
+    // Some say that there was contrast medium for images from before it was given.
+    let level = bones::vessels(values, grid).filter(|_| contrast);
+    bones::separate(values, grid, level, stop)?;
+    let volume = crop(volume)?;
+    Ok(Model {
+        volume,
+        #[cfg(test)]
+        vessels: level.is_some(),
+    })
 }
 
 /// Whether the images say that they were made with contrast medium.
@@ -231,6 +251,56 @@ fn smooth(values: &mut [f32], [w, h, d]: [usize; 3], stop: &Stop) -> Result<(), 
     Ok(())
 }
 
+/// Only the part in which there is something: that is less to draw.
+fn crop(volume: Volume) -> Result<Volume, Trouble> {
+    let [w, h, d] = volume.dims.map(|n| n as usize);
+    let mut from = [w, h, d];
+    let mut to = [0; 3];
+    for (n, row) in volume.voxels.chunks_exact(w).enumerate() {
+        let Some(first) = row.iter().position(|v| *v != 0.0) else {
+            continue;
+        };
+        let last = row.iter().rposition(|v| *v != 0.0).unwrap_or(first);
+        for (axis, [a, b]) in [[first, last], [n % h; 2], [n / h; 2]]
+            .into_iter()
+            .enumerate()
+        {
+            from[axis] = from[axis].min(a);
+            to[axis] = to[axis].max(b + 1);
+        }
+    }
+    if from[0] >= to[0] {
+        return Err(Trouble::Never);
+    }
+    // A slope needs its neighbours.
+    let from = from.map(|n| n.saturating_sub(2));
+    let to: [usize; 3] = std::array::from_fn(|i| (to[i] + 2).min([w, h, d][i]));
+    let size: [usize; 3] = std::array::from_fn(|i| to[i] - from[i]);
+    if size.iter().product::<usize>() * 10 > w * h * d * 9 {
+        return Ok(volume);
+    }
+    let mut voxels = Vec::new();
+    if voxels.try_reserve_exact(size.iter().product()).is_err() {
+        return Err(Trouble::Now);
+    }
+    for z in from[2]..to[2] {
+        for y in from[1]..to[1] {
+            voxels.extend_from_slice(&volume.voxels[(z * h + y) * w..][from[0]..to[0]]);
+        }
+    }
+    let corner = volume.first_slice.pixel_to_patient(from[0] as f64, from[1] as f64);
+    let step = volume.slice_step;
+    Ok(Volume {
+        dims: size.map(|n| n as u32),
+        voxels: voxels.into(),
+        first_slice: PlaneGeometry {
+            origin: std::array::from_fn(|i| corner[i] + step[i] * from[2] as f64),
+            ..volume.first_slice
+        },
+        slice_step: step,
+    })
+}
+
 /// Turned a little to the side, with all that can be seen in the picture.
 fn camera(volume: &Volume) -> Result<Camera, Trouble> {
     let shape = VolumeShape::from(volume);
@@ -245,7 +315,7 @@ fn camera(volume: &Volume) -> Result<Camera, Trouble> {
     for z in (0..d).step_by(2) {
         for y in (0..h).step_by(4) {
             let row = &volume.voxels[(z * h + y) * w..][..w];
-            for x in (0..w).step_by(4).filter(|x| row[*x] >= SEEN) {
+            for x in (0..w).step_by(4).filter(|x| row[*x].abs() >= SEEN) {
                 let p = first.pixel_to_patient(x as f64, y as f64);
                 let p: Vec3 =
                     std::array::from_fn(|i| p[i] + volume.slice_step[i] * z as f64 - from.focus[i]);
@@ -292,36 +362,36 @@ pub fn sides() -> EdgeLabels {
         .unwrap_or_default()
 }
 
-/// As the preset, with a clearer step from the red of vessels to the ivory of bone. What is
-/// thin or dim has less weight, so that bone does not look as if it were covered by vessels.
-fn vessels_and_bone() -> Result<TransferFunction, Trouble> {
+/// Ivory for bone above 0 and red for vessels below, see [`bones`].
+fn bone_and_vessels() -> Result<TransferFunction, RenderError> {
     let point = |value, color, opacity| TransferPoint {
         value,
         color,
         opacity,
     };
-    Ok(TransferFunction::new(vec![
-        point(140.0, [0.45, 0.04, 0.04], 0.0),
-        point(210.0, [0.72, 0.12, 0.09], 0.07),
-        point(340.0, [0.86, 0.24, 0.17], 0.32),
-        point(430.0, [0.88, 0.45, 0.33], 0.38),
-        point(520.0, [0.90, 0.80, 0.68], 0.7),
-        point(900.0, [0.95, 0.90, 0.80], 0.85),
-        point(1500.0, [1.0, 0.98, 0.92], 0.95),
-    ])?)
+    TransferFunction::new(vec![
+        point(-900.0, [0.98, 0.46, 0.34], 0.9),
+        point(-250.0, [0.90, 0.26, 0.19], 0.55),
+        point(-90.0, [0.72, 0.12, 0.09], 0.22),
+        point(-20.0, [0.45, 0.04, 0.04], 0.0),
+        point(50.0, [0.76, 0.62, 0.46], 0.0),
+        point(160.0, [0.90, 0.78, 0.62], 0.20),
+        point(400.0, [0.99, 0.91, 0.77], 0.65),
+        point(1300.0, [1.0, 0.98, 0.91], 0.95),
+    ])
 }
 
 /// Draws it on nothing: the colours are multiplied with the opacity already.
 pub fn draw(model: Model, gpu: &Gpu, stop: &Stop) -> Result<Thumbnail, Trouble> {
     let camera = camera(&model.volume)?;
-    let window = Window {
-        center: 0.0,
-        width: 1.0,
+    let look = viewer_render::VolumeLook {
+        transfer: bone_and_vessels()?,
+        shading: Some(Shading {
+            ambient: 0.34,
+            ..Default::default()
+        }),
+        background: [0.0; 3],
     };
-    let mut look = model.look.look(window)?;
-    if model.look == Preset::CtVessels {
-        look.transfer = vessels_and_bone()?;
-    }
     let volume = {
         let shape = VolumeShape::from(&model.volume);
         let area = (shape.dims[0] * shape.dims[1]) as usize;
@@ -347,7 +417,7 @@ pub fn draw(model: Model, gpu: &Gpu, stop: &Stop) -> Result<Thumbnail, Trouble> 
             ..look.clone()
         });
         // Between a draft and the picture of a 3D window, which nobody could tell apart here.
-        let quality = Quality { gap: 0.7, ..FULL };
+        let quality = Quality { gap: 1.0, ..FULL };
         let job = RaycastJob::new(&volume, camera, mode.clone(), quality);
         let target = caster.target(&gpu.device, &mode, SIZE)?;
         let mut passes = caster.start(&gpu.device, &gpu.queue, &job, &target)?;
@@ -477,13 +547,10 @@ mod tests {
             |places: &[f64], voxels| read_at_most(files(folder.path(), places, ""), voxels, &stop);
         let area = 64 * 48;
         let model = tried(&even(90), VOXELS).ok().unwrap();
-        assert_eq!(
-            (model.volume.dims, model.look),
-            ([64, 48, 90], Preset::CtBone)
-        );
+        assert_eq!((model.volume.dims, model.vessels), ([28, 28, 90], false));
         // The limit thins them out, and what is left is as far apart as it says.
         let model = tried(&even(90), area * 60).ok().unwrap();
-        assert_eq!(model.volume.dims, [64, 48, 45]);
+        assert_eq!(model.volume.dims, [28, 28, 45]);
         assert_eq!(model.volume.slice_step, [0.0, 0.0, 4.0]);
         let never = |places: &[f64], voxels| matches!(tried(places, voxels), Err(Trouble::Never));
         assert!(never(&even(90), area * 30));
@@ -498,10 +565,7 @@ mod tests {
         assert!(never(&near, VOXELS));
 
         let mut missing = files(folder.path(), &even(90), "Iodine");
-        assert_eq!(
-            read(missing.clone(), &stop).ok().unwrap().look,
-            Preset::CtVessels
-        );
+        assert!(read(missing.clone(), &stop).ok().unwrap().vessels);
         missing[50].path = folder.path().join("gone.dcm");
         assert!(matches!(read(missing.clone(), &stop), Err(Trouble::Now)));
         stop.0.cancel();

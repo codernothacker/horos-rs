@@ -88,11 +88,10 @@ impl Browser {
         // The picture ends at the edge of the window. Around a body there is air.
         let high = rect.height() - size.control() - size.edge() - 24.0;
         let wide = (rect.width() * 0.68).min(high * 10.0 / 9.0).max(1.0);
+        let top = rect.top() + size.edge() + size.control() * 0.75;
+        let air = (rect.bottom() - 40.0 - top - wide * 0.9).max(0.0);
         let place = Rect::from_min_size(
-            pos2(
-                rect.right() - wide + 0.03 * wide,
-                rect.top() + size.edge() + size.control() * 0.75,
-            ),
+            pos2(rect.right() - wide + 0.03 * wide, top + 0.4 * air),
             vec2(wide, wide * 0.9),
         );
         let letters = self.hero_ui(ui, place, &row, size, cx);
@@ -103,7 +102,7 @@ impl Browser {
         let body = Rect::from_min_max(pos2(rect.left(), start), rect.max);
         let who = name(&row.patient_name);
         let room = body.height() - heights.rest(size);
-        let most = (room / 2.0 / LEADING).clamp(LEAST_NAME, look::NAME);
+        let most = (room / (2.0 * LEADING + 0.2)).clamp(LEAST_NAME, look::NAME);
         let lines = name_lines(ui, &who, column, most);
         let step = lines.size * LEADING;
         let name_high = step * lines.rows.len() as f32 + 0.2 * lines.size;
@@ -111,6 +110,7 @@ impl Browser {
         let builder = UiBuilder::new().id_salt("page").max_rect(body);
         ui.scope_builder(builder, |ui| {
             ui.set_clip_rect(body.expand2(vec2(8.0, 0.0)).intersect(ui.clip_rect()));
+            super::patients::thin_bars(ui);
             egui::ScrollArea::vertical()
                 .id_salt("page")
                 .auto_shrink([false, false])
@@ -151,24 +151,25 @@ impl Browser {
                     line(ui, y, &words, look::LARGE, Weight::Medium, color, room);
                     y += 26.0 + heights.before_buttons;
                     let place = Rect::from_min_size(pos2(left, y), vec2(wide, size.control()));
-                    child(ui, place, "buttons", |ui| self.buttons(ui, &row, size, cx));
+                    split::free(ui, place, "buttons", |ui| self.buttons(ui, &row, size, cx));
                     y += size.control() + heights.before_time;
-                    let time = (column + 60.0).max(wide * 0.45).min(wide);
+                    let time = (column + 16.0).max(360.0).min(wide);
                     let place = Rect::from_min_size(pos2(left, y), vec2(time, 84.0));
-                    child(ui, place, "time", |ui| self.time_line(ui, &row));
+                    split::part(ui, place, "time", |ui| self.time_line(ui, &row));
                     let top = all.bottom() - heights.bottom - heights.series_row();
                     let place = Rect::from_min_max(
                         pos2(left - 4.0, top - 4.0),
                         pos2(all.right(), all.bottom()),
                     );
-                    child(ui, place, "series", |ui| {
+                    split::part(ui, place, "series", |ui| {
                         self.series_cards(ui, heights.series, cx)
                     });
                 });
         });
         // Above everything, as nothing may hide them.
         for (at, text) in letters {
-            widgets::warning(ui, at, Align2::CENTER_CENTER, &text);
+            let middle = Align2::CENTER_CENTER;
+            crate::viewer::image_text(ui.painter(), at, middle, text, look::LARGE, INK);
         }
         let low = rect.bottom() - if size == Size::Usual { 28.0 } else { 6.0 };
         let words = match self.hero_caption.take() {
@@ -362,7 +363,7 @@ impl Browser {
         let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
         let width = ui.available_width();
         // Many studies need more room than there is.
-        let needed = moments.len() as f32 * 92.0;
+        let needed = moments.len() as f32 * 84.0;
         let clicked = egui::ScrollArea::horizontal()
             .id_salt(("time", ids.first()))
             .stick_to_right(true)
@@ -471,10 +472,6 @@ impl Browser {
         }
         card.on_hover_text(hint);
     }
-}
-
-fn child(ui: &mut Ui, rect: Rect, name: &str, content: impl FnOnce(&mut Ui)) {
-    split::part(ui, rect, name, content);
 }
 
 /// Without its number, which is in the hint.
@@ -593,7 +590,7 @@ mod tests {
         let mut seen = Vec::new();
         for _ in 0..2 {
             seen.clear();
-            let _ = ctx.run_ui(Default::default(), |ui| {
+            let mut done = ctx.run_ui(Default::default(), |ui| {
                 for value in [
                     "Example^Maria",
                     "Example-Hyphenated^Maria Magdalena",
@@ -607,6 +604,7 @@ mod tests {
                     seen.push((lines.size, widest, text.join(" "), who.line()));
                 }
             });
+            done.textures_delta.clear();
         }
         assert!(seen[0].0 > 60.0 && seen[1].0 < seen[0].0, "{seen:?}");
         for (_, widest, text, whole) in &seen {

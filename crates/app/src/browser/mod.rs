@@ -20,6 +20,8 @@ mod outline;
 mod page;
 mod papers;
 mod patients;
+#[cfg(test)]
+mod patients_tests;
 mod selection;
 mod settings;
 mod side;
