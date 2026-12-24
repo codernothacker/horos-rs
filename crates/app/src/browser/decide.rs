@@ -84,9 +84,12 @@ impl DecideDialog {
             });
         }
         let height = (ui.ctx().content_rect().height() - 230.0).clamp(120.0, 440.0);
-        ui.horizontal_top(|ui| {
+        let space = vec2(ui.available_width(), height);
+        let side_by_side = egui::Layout::left_to_right(egui::Align::Min);
+        ui.allocate_ui_with_layout(space, side_by_side, |ui| {
             let left = (ui.available_width() * 0.34).clamp(120.0, 290.0);
-            ui.allocate_ui(vec2(left, height), |ui| {
+            let down = egui::Layout::top_down(egui::Align::Min);
+            ui.allocate_ui_with_layout(vec2(left, height), down, |ui| {
                 ui.set_width(left);
                 self.items(ui, &overview, height);
             });

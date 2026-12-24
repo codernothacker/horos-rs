@@ -77,17 +77,16 @@ pub fn series_card(
             painter.text(middle, Align2::CENTER_CENTER, text, font(SMALL), DIM);
         }
     }
-    if let Some(note) = view.note {
-        let note = line(ui, note, SMALL, WARN, space.width() - 8.0);
-        let bar = Rect::from_min_max(pos2(space.left(), space.bottom() - 17.0), space.max);
-        painter.rect_filled(bar, 0.0, Color32::from_black_alpha(190));
-        painter.galley(bar.min + vec2(4.0, 1.0), note, WARN);
-    }
     let left = rect.left() + 5.0;
     let name = line(ui, &title, SMALL, TEXT, rect.width() - 10.0);
-    let below = line(ui, detail, SMALL, DIM, rect.width() - 10.0);
+    // Which image it is, when it is not the middle one. Below, to hide nothing of it.
+    let (detail, color) = match view.note {
+        Some(note) => (format!("{} {note}", series.modality), WARN),
+        None => (detail.to_owned(), DIM),
+    };
+    let below = line(ui, detail.trim(), SMALL, color, rect.width() - 10.0);
     painter.galley(pos2(left, space.bottom() + 4.0), name, TEXT);
-    painter.galley(pos2(left, space.bottom() + 19.0), below, DIM);
+    painter.galley(pos2(left, space.bottom() + 19.0), below, color);
     let mut hint = String::new();
     if let Some(note) = view.note {
         hint = format!("The picture shows {note}. The middle image cannot be read.");
@@ -115,7 +114,7 @@ impl Browser {
             }
             None if self.selection.focus().is_some() => return,
             None => {
-                let text = "Select a study to see its series";
+                let text = "Select one study to see its series";
                 theme::notice(ui, ui.max_rect(), text, "", theme::DIM);
                 return;
             }

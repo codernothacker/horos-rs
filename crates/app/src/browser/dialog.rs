@@ -41,6 +41,16 @@ pub enum Asked {
     Yes,
 }
 
+/// Shows where Enter goes.
+fn mark_focus(ui: &Ui, button: &egui::Response) {
+    if button.has_focus() {
+        let line = Stroke::new(1.0, theme::ACCENT);
+        let inside = egui::StrokeKind::Inside;
+        ui.painter()
+            .rect_stroke(button.rect, theme::RADIUS, line, inside);
+    }
+}
+
 /// The buttons at the end of a dialog. "Cancel" comes first and has the focus from the start,
 /// so that Enter does no harm. `focused` says that this was done, or is not wanted.
 pub fn choose(ui: &mut Ui, yes: &str, ready: bool, harmful: bool, focused: &mut bool) -> Asked {
@@ -50,8 +60,9 @@ pub fn choose(ui: &mut Ui, yes: &str, ready: bool, harmful: bool, focused: &mut 
         if !std::mem::replace(focused, true) {
             cancel.request_focus();
         }
+        mark_focus(ui, &cancel);
         let color = if harmful { theme::ERROR } else { theme::TEXT };
-        let line = if harmful { theme::ERROR } else { theme::ACCENT };
+        let line = if harmful { theme::ERROR } else { theme::DIM };
         let button = Button::new(RichText::new(yes).color(color))
             .stroke(Stroke::new(1.0, line))
             .min_size(size);
@@ -72,6 +83,7 @@ pub fn close(ui: &mut Ui, focused: &mut bool) -> bool {
     if !std::mem::replace(focused, true) {
         button.request_focus();
     }
+    mark_focus(ui, &button);
     button.clicked()
 }
 

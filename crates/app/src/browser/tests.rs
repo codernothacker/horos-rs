@@ -935,6 +935,17 @@ fn a_conflict_is_compared_and_the_new_file_used() {
     click(&mut p, "3 files need a decision");
     until(&mut p, "comparison", |a| a.browser.compared());
     p.get_by_label("Image in use and this file");
+    // One below the other, all to be seen, and the buttons after them.
+    let mut rows: Vec<_> = (1..=3)
+        .map(|n| {
+            p.get_by_label_contains(&format!("000{n}-again.dcm, "))
+                .rect()
+        })
+        .collect();
+    rows.sort_by(|a, b| a.top().total_cmp(&b.top()));
+    let end = p.get_by_label("Discard this file…").rect().top();
+    assert!(rows.windows(2).all(|w| w[0].bottom() <= w[1].top() + 0.5));
+    assert!(rows[2].bottom() < end && end < 640.0, "{rows:?} {end}");
     p.get_by_label_contains("The image itself is");
     let before = library(&mut p).conflicts().unwrap();
     let root = folder.path().join("library");

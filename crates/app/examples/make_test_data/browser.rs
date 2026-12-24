@@ -35,15 +35,12 @@ pub fn make_some(folder: &Path, studies: u32) -> std::io::Result<usize> {
     Ok(files.count)
 }
 
-/// Other files for the first studies: one with another image, the rest with other details.
+/// Other files for the first studies: all with other details, one with another image too.
 pub fn make_conflicts(folder: &Path) -> std::io::Result<usize> {
     let mut files = Files::new(folder);
     for n in 1..=CONFLICTS {
-        let other = if n == 1 {
-            small(n, "77")
-        } else {
-            small(n, &n.to_string()).set(0x0008, 0x103E, "LO", "Corrected later")
-        };
+        let text = if n == 1 { 77 } else { n };
+        let other = small(n, &text.to_string()).set(0x0008, 0x103E, "LO", "Corrected later");
         files.write(&format!("again/{n:04}-again.dcm"), other.bytes(EXPLICIT))?;
     }
     Ok(files.count)
