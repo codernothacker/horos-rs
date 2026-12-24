@@ -341,6 +341,11 @@ impl Window {
         }
     }
 
+    /// The program has to start again.
+    pub fn lost_device(&self) -> bool {
+        self.scene().is_some_and(Scene::lost_device)
+    }
+
     // The series over it
 
     /// Series that may be laid over the base.

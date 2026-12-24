@@ -539,6 +539,12 @@ impl Scene {
         gpu.map(|e| e.to_string()).or(phase)
     }
 
+    pub fn lost_device(&self) -> bool {
+        let pictures = self.pictures.iter().filter_map(Pictures::error);
+        let mut errors = self.gpu_error().into_iter().chain(pictures);
+        errors.any(|e| e == RenderError::DeviceLost)
+    }
+
     /// Main memory of the volumes.
     pub fn bytes(&self) -> u64 {
         let size = |v: &Arc<SeriesVolume>| size_of_val(&*v.volume().voxels) as u64;
@@ -639,6 +645,7 @@ impl Scene {
             look: Some(self.base.look.save()),
             phase: self.time.as_ref().map_or(0, |t| t.store.current()),
             detail: self.detail,
+            enlarged: self.enlarged.map(|v| v as usize),
             show: self.show,
             over: self.over.as_ref().map(|o| SavedOver {
                 series: o.layer.series.0,
@@ -667,6 +674,7 @@ impl Scene {
             time.go(saved.phase);
         }
         self.detail = saved.detail;
+        self.enlarged = saved.enlarged.and_then(|v| View::ALL.get(v)).copied();
     }
 }
 
@@ -678,6 +686,7 @@ pub struct SavedScene {
     look: Option<SavedLook>,
     phase: usize,
     detail: Detail,
+    enlarged: Option<usize>,
     pub show: Show,
     pub over: Option<SavedOver>,
 }

@@ -865,7 +865,7 @@ fn no_room(ui: &mut Ui, scene: &mut Scene, error: &RenderError, f: &mut Frame) {
         RenderError::OutOfMemory(_) => ("The graphics memory is used up.".into(), true),
         RenderError::TooLarge { .. } => (format!("{error}."), true),
         RenderError::DeviceLost => (
-            "The connection to the graphics device was lost. Start the program again.".into(),
+            "The connection to the graphics device was lost. The program starts again.".into(),
             false,
         ),
         e => (format!("{e}."), false),

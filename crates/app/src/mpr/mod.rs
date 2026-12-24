@@ -42,6 +42,7 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use viewer_library::SeriesId;
 use viewer_mpr::Start;
+use viewer_render::RenderError;
 use window::{Env, SavedWindow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -65,7 +66,7 @@ impl Default for Settings {
     }
 }
 
-type Made = Result<Arc<Gfx>, String>;
+type Made = Result<Arc<Gfx>, RenderError>;
 
 #[derive(Default)]
 pub struct Mpr {
@@ -112,7 +113,7 @@ impl Mpr {
         let (sender, made) = std::sync::mpsc::channel();
         let started = cx.services.tasks.detached("mpr-shaders", move |_| {
             let gfx = Gfx::new(&device, &queue, format, pace, Arc::clone(&wake));
-            let _ = sender.send(gfx.map_err(|e| e.to_string()));
+            let _ = sender.send(gfx);
             wake();
         });
         match started {
@@ -194,7 +195,12 @@ impl Feature for Mpr {
             self.making = None;
             match made {
                 Ok(gfx) => self.gfx = Some(gfx),
-                Err(e) => self.gfx_error = Some(e),
+                Err(e) => {
+                    if e == RenderError::DeviceLost {
+                        cx.services.ask(Request::DeviceLost);
+                    }
+                    self.gfx_error = Some(e.to_string());
+                }
             }
         }
         let answers: Vec<Answer> = self.mail.iter().flat_map(|m| m.1.try_iter()).collect();
@@ -207,6 +213,9 @@ impl Feature for Mpr {
                 w.logic(env);
                 w.was_drawn = std::mem::take(&mut w.drawn);
             });
+        }
+        if self.windows.values().any(Window::lost_device) {
+            cx.services.ask(Request::DeviceLost);
         }
     }
 

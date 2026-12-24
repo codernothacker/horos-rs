@@ -739,3 +739,20 @@ fn a_full_adapter_closes_nothing_and_offers_less() {
         std::thread::sleep(Duration::from_millis(5));
     }
 }
+
+#[test]
+fn a_lost_device_is_handed_to_the_program() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 3000, "Straight");
+    assert!(!window(&mut p, tab).lost_device());
+    app(&mut p).features.mpr.gfx.as_ref().unwrap().device.destroy();
+    scene(&mut p, tab).set_slab(20.0, SlabMode::Max);
+    until(&mut p, "the loss", |a| {
+        a.features.mpr.window(tab).unwrap().lost_device()
+    });
+    assert!(p.query_by_label_contains("cannot be").is_some());
+}
