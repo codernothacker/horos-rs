@@ -1,0 +1,492 @@
+//! What a user can type for a search and for nodes, and what it means. Nothing here draws.
+
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
+use std::path::PathBuf;
+use viewer_pacs::{
+    ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeTls, RetrieveMethod, StudySearch,
+    TimeWindow, TlsIdentity,
+};
+
+/// Conditions of a search, as typed.
+#[derive(Clone, Default, PartialEq)]
+pub struct SearchForm {
+    pub name: String,
+    pub id: String,
+    pub accession: String,
+    pub description: String,
+    pub from: String,
+    pub to: String,
+    /// Any of these, with commas or spaces between them.
+    pub modalities: String,
+}
+
+/// `YYYYMMDD` from this or from `YYYY-MM-DD`.
+pub fn day(text: &str) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    let digits: String = text.chars().filter(|c| *c != '-').collect();
+    let whole = digits.len() == 8 && digits.bytes().all(|b| b.is_ascii_digit());
+    match chrono::NaiveDate::parse_from_str(&digits, "%Y%m%d") {
+        Ok(_) if whole => Ok(Some(digits)),
+        _ => Err("A date is not complete. Write it as 2026-01-31.".into()),
+    }
+}
+
+/// Words with commas or spaces between them, each once.
+pub fn words(text: &str) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for word in text.split([',', ';', ' ', '\\']).map(str::trim) {
+        if !word.is_empty() && !out.iter().any(|w| w == word) {
+            out.push(word.into());
+        }
+    }
+    out
+}
+
+impl SearchForm {
+    pub fn read(&self, limit: Option<u32>) -> Result<StudySearch, String> {
+        let (date_from, date_to) = (day(&self.from)?, day(&self.to)?);
+        if let (Some(from), Some(to)) = (&date_from, &date_to)
+            && from > to
+        {
+            return Err("The first date is after the last one.".into());
+        }
+        Ok(StudySearch {
+            patient_name: self.name.clone(),
+            patient_id: self.id.clone(),
+            accession_number: self.accession.clone(),
+            description: self.description.clone(),
+            date_from,
+            date_to,
+            modalities: words(&self.modalities.to_uppercase()),
+            limit,
+        })
+    }
+
+    /// Dates from so many days ago until today.
+    pub fn last_days(&mut self, days: u64) {
+        let today = chrono::Local::now().date_naive();
+        let first = today.checked_sub_days(chrono::Days::new(days));
+        self.from = first.unwrap_or(today).format("%Y-%m-%d").to_string();
+        self.to = String::new();
+    }
+}
+
+/// Nothing in it makes the answer shorter: it asks for the whole archive.
+pub fn is_everything(search: &StudySearch) -> bool {
+    let any = |text: &str| text.chars().all(|c| c.is_whitespace() || "*?^".contains(c));
+    any(&search.patient_name)
+        && any(&search.patient_id)
+        && any(&search.accession_number)
+        && any(&search.description)
+        && search.date_from.is_none()
+        && search.date_to.is_none()
+        && search.modalities.is_empty()
+}
+
+fn path(text: &str) -> Option<PathBuf> {
+    let text = text.trim();
+    (!text.is_empty()).then(|| text.into())
+}
+
+fn shown(path: Option<&PathBuf>) -> String {
+    path.map_or_else(String::new, |p| p.to_string_lossy().into_owned())
+}
+
+/// Certificate and key belong together.
+fn identity(certificate: &str, key: &str) -> Result<Option<TlsIdentity>, String> {
+    match (path(certificate), path(key)) {
+        (None, None) => Ok(None),
+        (Some(certificate), Some(key)) => Ok(Some(TlsIdentity { certificate, key })),
+        _ => Err("Our own certificate needs both files, the certificate and its key.".into()),
+    }
+}
+
+fn port(text: &str) -> Result<u16, String> {
+    match text.trim().parse() {
+        Ok(0) | Err(_) => Err("A port is a number from 1 to 65535.".into()),
+        Ok(port) => Ok(port),
+    }
+}
+
+/// A node as typed.
+#[derive(Clone, PartialEq)]
+pub struct NodeForm {
+    /// None for one that is not stored yet.
+    pub id: Option<NodeId>,
+    pub name: String,
+    pub host: String,
+    pub port: String,
+    pub ae_title: String,
+    pub encrypted: bool,
+    pub roots: String,
+    pub certificate: String,
+    pub key: String,
+    pub server_name: String,
+    pub retrieve: RetrieveMethod,
+    pub for_query: bool,
+    pub for_send: bool,
+}
+
+impl NodeForm {
+    pub fn empty() -> Self {
+        Self {
+            id: None,
+            name: String::new(),
+            host: String::new(),
+            port: "104".into(),
+            ae_title: String::new(),
+            encrypted: false,
+            roots: String::new(),
+            certificate: String::new(),
+            key: String::new(),
+            server_name: String::new(),
+            retrieve: RetrieveMethod::default(),
+            for_query: true,
+            for_send: true,
+        }
+    }
+
+    pub fn of(id: NodeId, c: &NodeConfig) -> Self {
+        let tls = c.tls.clone().unwrap_or_default();
+        Self {
+            id: Some(id),
+            name: c.name.clone(),
+            host: c.host.clone(),
+            port: c.port.to_string(),
+            ae_title: c.ae_title.clone(),
+            encrypted: c.tls.is_some(),
+            roots: shown(tls.roots.as_ref()),
+            certificate: shown(tls.identity.as_ref().map(|i| &i.certificate)),
+            key: shown(tls.identity.as_ref().map(|i| &i.key)),
+            server_name: tls.server_name.unwrap_or_default(),
+            retrieve: c.retrieve,
+            for_query: c.for_query,
+            for_send: c.for_send,
+        }
+    }
+
+    pub fn read(&self) -> Result<NodeConfig, String> {
+        let tls = match self.encrypted {
+            false => None,
+            true => Some(NodeTls {
+                roots: path(&self.roots),
+                identity: identity(&self.certificate, &self.key)?,
+                server_name: Some(self.server_name.trim().to_owned()).filter(|n| !n.is_empty()),
+            }),
+        };
+        let mut config = NodeConfig::new(
+            self.name.trim(),
+            self.host.trim(),
+            port(&self.port)?,
+            self.ae_title.trim(),
+        );
+        config.tls = tls;
+        config.retrieve = self.retrieve;
+        config.for_query = self.for_query;
+        config.for_send = self.for_send;
+        Ok(config)
+    }
+}
+
+/// Who can reach the listener.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Reach {
+    /// Programs on this computer only.
+    Here,
+    /// Every network that this computer is in.
+    Everywhere,
+    /// One address of this computer.
+    One,
+}
+
+/// The listener as typed.
+#[derive(Clone, PartialEq)]
+pub struct ListenerForm {
+    pub ae_title: String,
+    pub enabled: bool,
+    pub reach: Reach,
+    pub address: String,
+    pub port: String,
+    /// Empty accepts all.
+    pub callers: String,
+    pub encrypted: bool,
+    pub certificate: String,
+    pub key: String,
+    pub client_roots: String,
+}
+
+impl ListenerForm {
+    pub fn of(ae_title: &str, l: &ListenerSettings) -> Self {
+        let reach = match l.address {
+            a if a.is_loopback() => Reach::Here,
+            a if a.is_unspecified() => Reach::Everywhere,
+            _ => Reach::One,
+        };
+        let identity = l.tls.as_ref().map(|t| &t.identity);
+        let roots = l.tls.as_ref().and_then(|t| t.client_roots.as_ref());
+        Self {
+            ae_title: ae_title.into(),
+            enabled: l.enabled,
+            reach,
+            address: match reach {
+                Reach::One => l.address.to_string(),
+                _ => String::new(),
+            },
+            port: l.port.to_string(),
+            callers: l.allowed_callers.clone().unwrap_or_default().join(", "),
+            encrypted: l.tls.is_some(),
+            certificate: shown(identity.map(|i| &i.certificate)),
+            key: shown(identity.map(|i| &i.key)),
+            client_roots: shown(roots),
+        }
+    }
+
+    pub fn read(&self) -> Result<ListenerSettings, String> {
+        let address = match self.reach {
+            Reach::Here => Ipv4Addr::LOCALHOST.into(),
+            Reach::Everywhere => Ipv4Addr::UNSPECIFIED.into(),
+            Reach::One => self.address.trim().parse().map_err(
+                |_| "The address must be an IP address of this computer, such as 192.0.2.10.",
+            )?,
+        };
+        // AE titles can have spaces inside.
+        let callers = self.callers.split([',', ';']).map(str::trim);
+        let callers: Vec<String> = callers
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned)
+            .collect();
+        let tls = match self.encrypted {
+            false => None,
+            true => Some(ListenerTls {
+                identity: identity(&self.certificate, &self.key)?
+                    .ok_or("An encrypted listener needs a certificate and its key.")?,
+                client_roots: path(&self.client_roots),
+            }),
+        };
+        Ok(ListenerSettings {
+            enabled: self.enabled,
+            address,
+            port: port(&self.port)?,
+            allowed_callers: (!callers.is_empty()).then_some(callers),
+            tls,
+        })
+    }
+}
+
+/// Only programs on this computer can connect.
+fn is_here(address: IpAddr) -> bool {
+    match address {
+        IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST,
+        v4 => v4.is_loopback(),
+    }
+}
+
+/// Whether the user has to be asked first: others can reach the listener then, and this is
+/// not what the user has agreed to before.
+pub fn must_ask(before: &ListenerSettings, after: &ListenerSettings) -> bool {
+    after.enabled && !is_here(after.address) && before != after
+}
+
+fn place(l: &ListenerSettings) -> String {
+    match l.address {
+        a if a.is_unspecified() => format!("on every address of this computer, port {}", l.port),
+        a => format!("on {a}, port {}", l.port),
+    }
+}
+
+/// What the listener does with these settings, in full sentences.
+pub fn listener_text(l: &ListenerSettings) -> String {
+    if !l.enabled {
+        return "Off. Nobody can send images to this viewer.".into();
+    }
+    let mut text = format!("The viewer listens {}. ", place(l));
+    if is_here(l.address) {
+        text += "Only programs on this computer can send images to it.";
+        return text;
+    }
+    text += "Others on the network can send images to it, and these are stored in the library. ";
+    text += match (&l.tls, &l.allowed_callers) {
+        (Some(t), _) if t.client_roots.is_some() => {
+            "Connections are encrypted, and only senders with a trusted certificate are accepted."
+        }
+        (Some(_), Some(_)) => {
+            "Connections are encrypted. Only the listed AE titles are accepted, but anyone can \
+             claim one."
+        }
+        (Some(_), None) => "Connections are encrypted, but every sender is accepted.",
+        (None, Some(_)) => {
+            "Connections are not encrypted. Only the listed AE titles are accepted, but anyone \
+             can claim one."
+        }
+        (None, None) => "Connections are not encrypted, and every sender is accepted.",
+    };
+    text
+}
+
+/// Minutes after midnight from `HH:MM`.
+fn minutes(text: &str) -> Option<u16> {
+    let (h, m) = text.trim().split_once(':')?;
+    let (h, m): (u16, u16) = (h.parse().ok()?, m.parse().ok()?);
+    (h < 24 && m < 60).then_some(h * 60 + m)
+}
+
+pub fn window(from: &str, to: &str) -> Result<TimeWindow, String> {
+    match (minutes(from), minutes(to)) {
+        (Some(from), Some(to)) if from != to => Ok(TimeWindow { from, to }),
+        _ => Err("Write the times as 18:30, and not both the same.".into()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_search_for_everything_is_recognised() {
+        let read = |change: fn(&mut SearchForm)| {
+            let mut form = SearchForm::default();
+            change(&mut form);
+            form.read(Some(5)).unwrap()
+        };
+        assert!(is_everything(&read(|_| {})));
+        assert!(is_everything(&read(|f| f.name = " * ".into())));
+        assert!(is_everything(&read(|f| f.id = "?*".into())));
+        assert!(!is_everything(&read(|f| f.name = "doe*".into())));
+        assert!(!is_everything(&read(|f| f.modalities = "ct".into())));
+        assert!(!is_everything(&read(|f| f.last_days(7))));
+        assert!(!is_everything(&read(|f| f.accession = "1".into())));
+        assert!(!is_everything(&read(|f| f.description = "knee".into())));
+        assert_eq!(read(|_| {}).limit, Some(5));
+    }
+
+    #[test]
+    fn dates_and_modalities_are_read() {
+        let mut form = SearchForm {
+            from: "2026-01-31".into(),
+            to: "20260201".into(),
+            modalities: "ct, mr;ct  us".into(),
+            ..Default::default()
+        };
+        let search = form.read(None).unwrap();
+        assert_eq!(search.date_from.as_deref(), Some("20260131"));
+        assert_eq!(search.date_to.as_deref(), Some("20260201"));
+        assert_eq!(search.modalities, ["CT", "MR", "US"]);
+        form.to = "2026-01-30".into();
+        assert!(form.read(None).is_err());
+        for wrong in ["2026", "2026-02-30", "31.1.2026", "2026-1-31", "-"] {
+            assert!(day(wrong).is_err(), "{wrong}");
+        }
+    }
+
+    #[test]
+    fn nodes_come_back_as_they_were_typed() {
+        let mut config = NodeConfig::new("Archive", "192.0.2.7", 104, "ARCHIVE");
+        config.retrieve = RetrieveMethod::Move;
+        config.for_send = false;
+        assert_eq!(NodeForm::of(NodeId(3), &config).read(), Ok(config.clone()));
+        config.tls = Some(NodeTls {
+            roots: Some("ca.pem".into()),
+            identity: Some(TlsIdentity {
+                certificate: "c.pem".into(),
+                key: "k.pem".into(),
+            }),
+            server_name: Some("archive.example".into()),
+        });
+        let mut form = NodeForm::of(NodeId(3), &config);
+        assert_eq!(form.read(), Ok(config));
+        form.key.clear();
+        assert!(form.read().is_err());
+        form.encrypted = false;
+        assert_eq!(form.read().unwrap().tls, None);
+        for wrong in ["", "0", "65536", "x"] {
+            form.port = wrong.into();
+            assert!(form.read().is_err());
+        }
+    }
+
+    #[test]
+    fn opening_to_the_network_is_always_asked() {
+        let off = ListenerSettings::default();
+        assert!(!off.enabled && is_here(off.address));
+        let here = ListenerSettings {
+            enabled: true,
+            ..off.clone()
+        };
+        assert!(!must_ask(&off, &here));
+        assert!(listener_text(&here).contains("Only programs on this computer"));
+        assert!(listener_text(&here).contains("127.0.0.1, port 11112"));
+        let mut form = ListenerForm::of("VIEWER", &here);
+        for (reach, address) in [
+            (Reach::Everywhere, ""),
+            (Reach::One, "192.0.2.10"),
+            (Reach::One, "::"),
+            // Reaches the same as 127.0.0.1, but asking once too often does no harm.
+            (Reach::One, "::ffff:127.0.0.1"),
+        ] {
+            form.reach = reach;
+            form.address = address.into();
+            let open = form.read().unwrap();
+            assert!(must_ask(&off, &open) && must_ask(&here, &open));
+            assert!(!must_ask(&open, &open));
+            let text = listener_text(&open);
+            assert!(text.contains("Others on the network can send images"));
+            assert!(text.contains("port 11112") && text.contains("not encrypted"));
+            // Another port, or less protection, is another question.
+            let mut other = open.clone();
+            other.port += 1;
+            assert!(must_ask(&open, &other));
+            other = open.clone();
+            other.allowed_callers = Some(vec!["A".into()]);
+            assert!(must_ask(&other, &open));
+            other.enabled = false;
+            assert!(!must_ask(&open, &other));
+        }
+        form.address = "localhost".into();
+        assert!(form.read().is_err());
+    }
+
+    #[test]
+    fn the_listener_comes_back_as_it_was_typed() {
+        let l = ListenerSettings {
+            enabled: true,
+            address: "192.0.2.10".parse().unwrap(),
+            port: 2000,
+            allowed_callers: Some(vec!["CT ROOM 1".into(), "MR".into()]),
+            tls: Some(ListenerTls {
+                identity: TlsIdentity {
+                    certificate: "c.pem".into(),
+                    key: "k.pem".into(),
+                },
+                client_roots: Some("ca.pem".into()),
+            }),
+        };
+        let mut form = ListenerForm::of("VIEWER", &l);
+        assert_eq!(form.read(), Ok(l));
+        form.certificate.clear();
+        assert!(form.read().is_err());
+        form.key.clear();
+        assert!(form.read().is_err());
+    }
+
+    #[test]
+    fn times_of_day() {
+        assert_eq!(
+            window("18:30", "6:05"),
+            Ok(TimeWindow {
+                from: 1110,
+                to: 365
+            })
+        );
+        for (from, to) in [
+            ("18", "19"),
+            ("24:00", "1:00"),
+            ("1:60", "2:00"),
+            ("1:00", "1:00"),
+        ] {
+            assert!(window(from, to).is_err());
+        }
+    }
+}

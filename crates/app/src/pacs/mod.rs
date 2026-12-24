@@ -1,30 +1,582 @@
-//! Query, retrieve and send. Only the place for it until package APP-4.
+//! Query, retrieve and send, the nodes for that, and de-identified copies.
+//!
+//! The work is in `viewer-pacs` and `viewer-deid`. `service.rs` and `export.rs` call them from
+//! other threads; everything comes back as an [`Answer`].
 
-use crate::feature::{Feature, FeatureContext};
+mod export;
+mod export_page;
+mod files;
+pub mod form;
+mod nodes;
+mod query;
+mod retrieve;
+mod rules;
+mod send;
+mod service;
+#[cfg(test)]
+mod tests;
+mod transfers;
+mod widgets;
+
+use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::tasks::Post;
 use crate::theme;
-use eframe::egui::Ui;
+use eframe::egui::{Ui, ViewportId};
+use files::Purpose;
+use send::{Next, Send};
 use serde::{Deserialize, Serialize};
-// Here already, because this folder's package does not change `Cargo.toml`.
-use viewer_deid as _;
-use viewer_pacs as _;
+use serde_json::{Value, json};
+use service::{Changes, Link};
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::mpsc::Receiver;
+use std::time::{Duration, Instant};
+use viewer_library::{Library, StudyId};
+use viewer_pacs::{
+    Activity, JobId, ListenerState, Node, NodeId, PacsService, Rule, SendFile, SendJob,
+};
+
+/// The tabs. There is one of each.
+pub const QUERY: u32 = 1;
+pub const TRANSFERS: u32 = 2;
+pub const SETTINGS: u32 = 3;
+pub const EXPORT: u32 = 4;
+
+/// While images arrive, the study list and open studies are read again this often.
+const FOLLOW: Duration = Duration::from_secs(2);
 
 /// Nodes and the listener are in the database of the PACS service.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Settings {}
+pub struct Settings {
+    /// Results from each node. None for all.
+    pub limit: Option<u32>,
+    /// Numbers of the nodes that a search does not ask.
+    pub nodes_left_out: Vec<i64>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            limit: Some(500),
+            nodes_left_out: Vec::new(),
+        }
+    }
+}
+
+/// Results of work on other threads.
+pub enum Answer {
+    Opened,
+    Failed(String),
+    /// The thread of the service has ended.
+    Ended,
+    Changes(Changes),
+    Nodes(Vec<Node>),
+    Settings(Box<viewer_pacs::Settings>),
+    Rules(Vec<Rule>),
+    Jobs(Vec<SendJob>),
+    Files(JobId, Vec<SendFile>),
+    Activity(Vec<Activity>),
+    Query(u64, query::Step),
+    Retrieve(u32, retrieve::Step),
+    Page(nodes::Step),
+    Send(u32, send::Step),
+    Export(export_page::Step),
+    Picked(Purpose, Option<PathBuf>),
+    /// Something went wrong. Without patient data.
+    Trouble(String),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum State {
+    Opening,
+    Open,
+    Failed(String),
+}
+
+/// What all tabs work with.
+pub struct Common {
+    link: Link,
+    post: Post<Answer>,
+    library: Library,
+    state: State,
+    pub nodes: Vec<Node>,
+    pub settings: viewer_pacs::Settings,
+    pub listener: ListenerState,
+    pub rules: Vec<Rule>,
+    dialog: files::Dialog,
+    picking: bool,
+    /// Set by a page that wants a dialog of the system.
+    wants: std::cell::Cell<Option<Purpose>>,
+}
+
+impl Common {
+    fn node_name(&self, node: NodeId) -> String {
+        let found = self.nodes.iter().find(|n| n.id == node);
+        found.map_or_else(|| "removed node".into(), |n| n.config.name.clone())
+    }
+
+    /// Connections to it are not encrypted.
+    fn is_plain(&self, node: NodeId) -> bool {
+        let found = self.nodes.iter().find(|n| n.id == node);
+        found.is_some_and(|n| n.config.tls.is_none())
+    }
+
+    /// Asks the service for a change. Its events tell about the result.
+    fn change(
+        &self,
+        failed: &'static str,
+        change: impl FnOnce(&PacsService) -> viewer_pacs::Result<()> + std::marker::Send + 'static,
+    ) {
+        self.link.ask(move |service, post| {
+            if let Err(e) = change(service) {
+                post.send(Answer::Trouble(format!("{failed}: {e}.")));
+            }
+        });
+    }
+
+    fn read_rules(&self) {
+        self.link.ask(|service, post| match service.rules() {
+            Ok(rules) => post.send(Answer::Rules(rules)),
+            Err(e) => post.send(Answer::Trouble(format!("The rules cannot be read: {e}."))),
+        });
+    }
+
+    fn read_all(&self) {
+        self.link.ask(|service, post| {
+            post.send(Answer::Settings(Box::new(service.settings())));
+            post.send(Answer::Changes(Changes {
+                listener: Some(service.listener_state()),
+                ..Changes::default()
+            }));
+            match service.nodes() {
+                Ok(nodes) => post.send(Answer::Nodes(nodes)),
+                Err(e) => post.send(Answer::Trouble(format!("The nodes cannot be read: {e}."))),
+            }
+        });
+        self.read_rules();
+    }
+
+    /// Opens a dialog of the system before the next frame.
+    fn pick(&self, purpose: Purpose, _: &FeatureContext) {
+        self.wants.set(Some(purpose));
+        self.post.send(Answer::Changes(Changes::default()));
+    }
+}
+
+/// Opens a tab.
+fn show(cx: &FeatureContext, tab: u32) {
+    let tab = FeatureTab(Kind::Pacs, tab);
+    cx.services.ask(Request::Show(tab));
+}
+
+/// Everything after the start.
+pub struct Desk {
+    pub common: Common,
+    mail: Receiver<Answer>,
+    pub query: query::Query,
+    pub retrieves: retrieve::Retrieves,
+    pub transfers: transfers::Transfers,
+    pub nodes: nodes::Nodes,
+    pub send: Option<Send>,
+    dialogs: u32,
+    pub export: export_page::Export,
+    /// Studies that have got images since the lists were read.
+    arrived: BTreeSet<StudyId>,
+    followed: Option<Instant>,
+    /// Open tabs.
+    tabs: BTreeSet<u32>,
+}
 
 #[derive(Default)]
-pub struct Pacs {}
+pub struct Pacs {
+    pub desk: Option<Desk>,
+    /// Why it did not even start.
+    failed: Option<String>,
+}
+
+impl Desk {
+    fn new(cx: &FeatureContext) -> Result<Self, String> {
+        let (post, mail) = cx.services.tasks.bus.mailbox();
+        let library = cx.services.library.clone();
+        let link = Link::start(library.clone(), post.clone())?;
+        Ok(Self {
+            common: Common {
+                link,
+                post,
+                library,
+                state: State::Opening,
+                nodes: Vec::new(),
+                settings: viewer_pacs::Settings::default(),
+                listener: ListenerState::Off,
+                rules: Vec::new(),
+                dialog: files::dialog,
+                picking: false,
+                wants: std::cell::Cell::new(None),
+            },
+            mail,
+            query: query::Query::default(),
+            retrieves: retrieve::Retrieves::default(),
+            transfers: transfers::Transfers::default(),
+            nodes: nodes::Nodes::default(),
+            send: None,
+            dialogs: 0,
+            export: export_page::Export::default(),
+            arrived: BTreeSet::new(),
+            followed: None,
+            tabs: BTreeSet::new(),
+        })
+    }
+
+    fn receive(&mut self, answer: Answer, cx: &mut FeatureContext) {
+        let common = &mut self.common;
+        match answer {
+            Answer::Opened => {
+                common.state = State::Open;
+                common.read_all();
+                self.transfers.read_jobs(common);
+            }
+            Answer::Failed(why) => common.state = State::Failed(why),
+            Answer::Ended => {
+                if common.state == State::Opening || common.state == State::Open {
+                    common.state = State::Failed("the PACS service has ended".into());
+                }
+            }
+            Answer::Changes(changes) => {
+                if let Some(state) = changes.listener {
+                    common.listener = state;
+                }
+                self.arrived.extend(changes.received);
+                self.transfers
+                    .changed(changes.jobs, changes.activity, common);
+            }
+            Answer::Nodes(nodes) => common.nodes = nodes,
+            Answer::Settings(settings) => {
+                self.nodes.settings_arrived(&settings);
+                common.settings = *settings;
+            }
+            Answer::Rules(rules) => common.rules = rules,
+            Answer::Jobs(jobs) => self.transfers.jobs_arrived(jobs, common),
+            Answer::Files(job, files) => self.transfers.files_arrived(job, files),
+            Answer::Activity(activity) => self.transfers.activity_arrived(activity),
+            Answer::Query(number, step) => self.query.receive(number, step, common),
+            Answer::Retrieve(number, step) => {
+                let post = common.post.clone();
+                if let Some((what, here)) = self.retrieves.receive(number, step, cx, &post) {
+                    self.query.arrived(&what, here);
+                }
+            }
+            Answer::Page(step) => {
+                // Removing a node takes its rules and jobs with it.
+                let removed = matches!(step, nodes::Step::Removed(Ok(())));
+                self.nodes.receive(step, common);
+                if removed {
+                    common.read_rules();
+                    self.transfers.read_jobs(common);
+                }
+            }
+            Answer::Send(number, step) => self.sending(number, step, cx),
+            Answer::Export(step) => self.export.receive(step, common, cx),
+            Answer::Picked(purpose, path) => {
+                common.picking = false;
+                if let Some(path) = path {
+                    self.nodes.picked(purpose, &path);
+                    self.export.picked(purpose, &path);
+                }
+            }
+            Answer::Trouble(text) => cx.services.ask(Request::Trouble(text)),
+        }
+    }
+
+    fn sending(&mut self, number: u32, step: send::Step, cx: &FeatureContext) {
+        let Some(dialog) = self.send.as_mut().filter(|d| d.number() == number) else {
+            return;
+        };
+        match step {
+            send::Step::Found(studies, files) => dialog.found = Some((studies, files)),
+            send::Step::Queued(Ok(())) => {
+                self.send = None;
+                self.transfers.read_jobs(&self.common);
+                show(cx, TRANSFERS);
+            }
+            send::Step::Queued(Err(e)) => {
+                dialog.busy = false;
+                dialog.wrong = Some(format!("Nothing is sent: {e}."));
+            }
+        }
+    }
+
+    /// The study list and open studies follow what arrives, but not at every image.
+    fn follow(&mut self, cx: &FeatureContext) {
+        if self.arrived.is_empty() {
+            return;
+        }
+        let since = self.followed.map_or(FOLLOW, |f| f.elapsed());
+        if since < FOLLOW {
+            let ctx = cx.services.tasks.bus.ctx();
+            ctx.request_repaint_after_for(FOLLOW - since, ViewportId::ROOT);
+            return;
+        }
+        self.followed = Some(Instant::now());
+        cx.services.ask(Request::LibraryChanged);
+        for study in std::mem::take(&mut self.arrived) {
+            cx.services.ask(Request::StudyChanged(study));
+        }
+    }
+
+    pub fn open_send(&mut self, studies: Vec<StudyId>, cx: &FeatureContext) {
+        if !studies.is_empty() && self.send.as_ref().is_none_or(|s| !s.busy) {
+            self.dialogs += 1;
+            self.send = Some(Send::new(self.dialogs, studies, &self.common, cx));
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.common.state == State::Open
+    }
+
+    fn settled(&self) -> bool {
+        let fine = |tab: &u32| match *tab {
+            QUERY => !self.query.is_running() && self.retrieves.active() == 0,
+            TRANSFERS => self.transfers.settled(),
+            SETTINGS => self.nodes.settled(),
+            _ => self.export.settled(),
+        };
+        let dialog = |s: &Send| s.found.is_some() && !s.busy;
+        self.common.state != State::Opening
+            && self.arrived.is_empty()
+            && self.send.as_ref().is_none_or(dialog)
+            && self.tabs.iter().all(fine)
+    }
+}
+
+impl Pacs {
+    fn begin(&mut self, cx: &FeatureContext) {
+        match Desk::new(cx) {
+            Ok(desk) => (self.desk, self.failed) = (Some(desk), None),
+            Err(e) => self.failed = Some(e),
+        }
+    }
+
+    /// Why nothing works, when that is so.
+    fn why_not(&self) -> Option<&str> {
+        match &self.desk {
+            Some(desk) => match &desk.common.state {
+                State::Failed(why) => Some(why),
+                _ => None,
+            },
+            None => self.failed.as_deref(),
+        }
+    }
+}
 
 impl Feature for Pacs {
     fn name(&self) -> &'static str {
         "PACS"
     }
 
-    fn ui(&mut self, _: u32, ui: &mut Ui, cx: &mut FeatureContext) {
-        if cx.own_window {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
+    fn title(&self, tab: u32) -> String {
+        match tab {
+            QUERY => "Query",
+            TRANSFERS => "Transfers",
+            SETTINGS => "Nodes and listener",
+            _ => "De-identified copies",
         }
-        theme::notice(ui, ui.max_rect(), "PACS is not ready yet", "", theme::DIM);
+        .into()
+    }
+
+    fn start(&mut self, cx: &mut FeatureContext) {
+        self.begin(cx);
+    }
+
+    fn logic(&mut self, cx: &mut FeatureContext) {
+        let Some(desk) = &mut self.desk else {
+            return;
+        };
+        while let Ok(answer) = desk.mail.try_recv() {
+            desk.receive(answer, cx);
+        }
+        desk.follow(cx);
+        let common = &mut desk.common;
+        if let Some(purpose) = common.wants.take()
+            && !std::mem::replace(&mut common.picking, true)
+            && let Err(e) = (common.dialog)(cx.services.tasks, purpose, common.post.clone())
+        {
+            common.picking = false;
+            cx.services.ask(Request::Trouble(e));
+        }
+    }
+
+    fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let Command::SendStudies(studies) = command else {
+            return;
+        };
+        match &mut self.desk {
+            Some(desk) if desk.is_open() => desk.open_send(studies, cx),
+            _ => {
+                let text = "Nothing can be sent, because the PACS service is not running.";
+                cx.services.ask(Request::Trouble(text.into()));
+            }
+        }
+    }
+
+    fn imported(&mut self, studies: &[StudyId], _: &mut FeatureContext) {
+        if let Some(desk) = &self.desk {
+            desk.common.link.imported(studies);
+        }
+    }
+
+    fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext) {
+        if let Some(why) = self.why_not() {
+            if cx.own_window {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
+            }
+            let rect = ui.max_rect();
+            let title = "Query, retrieve and send are not available";
+            theme::notice(ui, rect, title, why, theme::ERROR);
+            let center = rect.center() + eframe::egui::vec2(0.0, 56.0);
+            let place = eframe::egui::Rect::from_center_size(
+                center,
+                eframe::egui::vec2(90.0, theme::CONTROL),
+            );
+            let ended = self.desk.as_ref().is_none_or(|d| d.common.link.ended());
+            let again = eframe::egui::Button::new("Try again");
+            if ended && ui.put(place, again).clicked() {
+                self.begin(cx);
+            }
+            return;
+        }
+        let Some(desk) = &mut self.desk else {
+            return;
+        };
+        desk.tabs.insert(tab);
+        let common = &desk.common;
+        match tab {
+            QUERY => desk.query.ui(ui, common, &mut desk.retrieves, cx),
+            TRANSFERS => desk.transfers.ui(ui, common, &mut desk.retrieves, cx),
+            SETTINGS => desk.nodes.ui(ui, common, cx),
+            _ => desk.export.ui(ui, common, cx),
+        }
+    }
+
+    /// What runs goes on: closing a list is not cancelling.
+    fn tab_closed(&mut self, tab: u32) {
+        if let Some(desk) = &mut self.desk {
+            desk.tabs.remove(&tab);
+        }
+    }
+
+    fn status(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
+        ui.menu_button("PACS", |ui| {
+            for (name, tab) in [
+                ("Query and retrieve", QUERY),
+                ("Transfers and activity", TRANSFERS),
+                ("Nodes and listener", SETTINGS),
+            ] {
+                if ui.button(name).clicked() {
+                    show(cx, tab);
+                }
+            }
+        });
+        if let Some(why) = self.why_not() {
+            theme::chip(ui, "PACS is not available", theme::ERROR).on_hover_text(why);
+            return;
+        }
+        let Some(desk) = &mut self.desk else {
+            return;
+        };
+        desk.listener_note(ui);
+        let mut work = Vec::new();
+        match desk.retrieves.active() {
+            0 => {}
+            n => work.push(format!("Retrieving {n}")),
+        }
+        if let Some((sent, all)) = desk.transfers.sending() {
+            work.push(format!("Sending {sent} of {all}"));
+        }
+        if !desk.export.settled() {
+            work.push("Exporting".into());
+        }
+        if !work.is_empty() {
+            ui.colored_label(theme::DIM, work.join(", "));
+        }
+        let Some(dialog) = &mut desk.send else {
+            return;
+        };
+        match dialog.ui(ui.ctx(), &desk.common, cx) {
+            Next::Stay => {}
+            Next::Close => desk.send = None,
+            Next::Export => {
+                let studies = std::mem::take(&mut dialog.studies);
+                desk.send = None;
+                desk.export.choose(studies);
+                show(cx, EXPORT);
+            }
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.desk.as_ref().is_none_or(Desk::settled)
+    }
+
+    fn error(&self) -> Option<String> {
+        self.why_not().map(str::to_owned)
+    }
+
+    fn begin_close(&mut self) {
+        if let Some(desk) = &mut self.desk {
+            desk.query.cancel();
+            desk.export.cancel();
+            desk.common.link.stop();
+        }
+    }
+
+    fn closing(&self) -> Option<&'static str> {
+        let desk = self.desk.as_ref()?;
+        match () {
+            _ if !desk.common.link.ended() => Some("Ending the transfers"),
+            _ if desk.export.is_writing() => Some("Stopping the export"),
+            _ => None,
+        }
+    }
+
+    fn save(&self) -> Value {
+        let Some(desk) = &self.desk else {
+            return Value::Null;
+        };
+        let studies: Vec<i64> = desk.export.studies.iter().map(|s| s.0).collect();
+        json!({ "export": studies })
+    }
+
+    fn restore(&mut self, saved: &Value, _: &mut FeatureContext) {
+        let studies = Vec::<i64>::deserialize(&saved["export"]).unwrap_or_default();
+        if let Some(desk) = &mut self.desk {
+            let studies = studies.into_iter().map(StudyId).collect();
+            desk.export.choose(studies);
+        }
+    }
+}
+
+impl Desk {
+    /// Stays in the status bar for as long as others can reach the listener.
+    fn listener_note(&self, ui: &mut Ui) {
+        let (text, _) = nodes::state_text(&self.common);
+        match self.common.listener {
+            ListenerState::Running { address, exposed } => {
+                if exposed {
+                    let note = format!("Open to the network on port {}", address.port());
+                    theme::chip(ui, &note, theme::WARN).on_hover_text(format!(
+                        "{text} Everybody on the network can send images to it, and nothing is encrypted."
+                    ));
+                } else {
+                    let note = format!("Listening on port {}", address.port());
+                    theme::chip(ui, &note, theme::DIM).on_hover_text(text);
+                }
+            }
+            ListenerState::Failed(_) => {
+                theme::chip(ui, "The listener does not work", theme::ERROR).on_hover_text(text);
+            }
+            ListenerState::Off | ListenerState::Starting => {}
+        }
     }
 }
