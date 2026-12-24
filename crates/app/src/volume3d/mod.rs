@@ -27,6 +27,7 @@ mod scene;
 mod surface;
 #[cfg(test)]
 mod tests;
+mod turning;
 mod ui;
 mod window;
 

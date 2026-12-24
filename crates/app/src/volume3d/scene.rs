@@ -8,6 +8,7 @@ use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
 use super::save::Saving;
 use super::surface::{How, Parts, Surface};
+use super::turning::Turning;
 use crate::mpr::look::{Look, SavedLook, Unit, full_range, no_suv, reading};
 use crate::mpr::position;
 use crate::tasks::Tasks;
@@ -190,6 +191,7 @@ pub struct Scene {
     /// For the next surface.
     pub how: How,
     pub saving: Saving,
+    pub turning: Turning,
     /// The answer to [`Self::ask_file`].
     file_dialog: Option<Receiver<Option<Action>>>,
     /// Asks for a frame from another thread.
@@ -258,6 +260,7 @@ impl Scene {
                 reduce: None,
             },
             saving: Saving::default(),
+            turning: Turning::default(),
             file_dialog: None,
             wake: Arc::new(|| {}),
             naming: None,
@@ -512,6 +515,9 @@ impl Scene {
         }
         self.surface.logic();
         self.saving.logic();
+        if let Some(gfx) = gfx {
+            self.film_logic(gfx);
+        }
         self.check_surface();
         let dialog = self.file_dialog.as_ref().filter(|_| !self.cuts.is_busy());
         if let Some(picked) = dialog.and_then(|d| d.try_recv().ok()) {
@@ -708,7 +714,12 @@ impl Scene {
         let warnings = volume.warnings().iter().map(Warning::to_string);
         let more = [no_suv(volume), tilt(volume), self.note.clone()];
         let mut all: Vec<String> = warnings.chain(more.into_iter().flatten()).collect();
-        for said in [&self.cuts.said, &self.surface.said, &self.saving.said] {
+        for said in [
+            &self.cuts.said,
+            &self.surface.said,
+            &self.saving.said,
+            &self.turning.said,
+        ] {
             if let Some(Err(e)) = said {
                 all.push(e.clone());
             }

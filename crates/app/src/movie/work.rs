@@ -5,6 +5,7 @@ use crate::volume3d::{Pixels, write_png};
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
 use viewer_engine::{CancelToken, FrameSource};
 use viewer_film::{Error, Film, Surface, Typesetter};
 use viewer_video::VideoError;
@@ -123,146 +124,181 @@ pub fn draw(
     Ok((rgb, done.missing > 0))
 }
 
-pub struct Job<'a> {
-    pub film: &'a Film,
-    pub size: Size,
-    /// Images in a second.
-    pub rate: f64,
+/// Where the pictures of a film go. What is not finished leaves nothing behind.
+pub struct Output {
+    kind: Kind,
+    size: [u32; 2],
+    rate: f64,
+    done: usize,
+    finished: bool,
+}
+
+enum Kind {
+    Mp4 {
+        /// None once all is written.
+        encoder: Option<Encoder>,
+        part: PathBuf,
+        to: PathBuf,
+        replace: bool,
+    },
+    Png {
+        folder: PathBuf,
+    },
+}
+
+/// What a film is made for.
+pub struct Target<'a> {
     pub format: Format,
     /// The file, or the folder in which one is made for the pictures.
-    pub to: PathBuf,
+    pub to: &'a Path,
     /// The user has agreed that the file is replaced.
     pub replace: bool,
     /// Its files are the originals.
     pub library: &'a Path,
-    pub source: &'a dyn FrameSource,
-    pub cancel: &'a CancelToken,
 }
 
-impl Job<'_> {
-    /// Writes all pictures, and looks at the file again before it gets its name. `progress`
-    /// gets the number of pictures that are done.
-    pub fn run(
-        &self,
-        texts: &mut Typesetter,
-        progress: &mut dyn FnMut(usize),
-    ) -> Result<Saved, Trouble> {
-        match self.format {
-            Format::Mp4 => self.mp4(texts, progress),
-            Format::Png => self.png(texts, progress),
-        }
-    }
-
-    fn each(
-        &self,
-        texts: &mut Typesetter,
-        progress: &mut dyn FnMut(usize),
-        take: &mut dyn FnMut(usize, Vec<u8>) -> Result<(), Trouble>,
-    ) -> Result<usize, Trouble> {
-        let mut missing = 0;
-        for picture in 0..self.film.pages() {
-            let (rgb, failed) = draw(
-                self.film,
-                picture,
-                self.size,
-                self.source,
-                texts,
-                self.cancel,
-            )?;
-            missing += usize::from(failed);
-            take(picture, rgb)?;
-            progress(picture + 1);
-        }
-        if self.cancel.is_cancelled() {
-            return Err(Trouble::Stopped);
-        }
-        Ok(missing)
-    }
-
-    fn mp4(
-        &self,
-        texts: &mut Typesetter,
-        progress: &mut dyn FnMut(usize),
-    ) -> Result<Saved, Trouble> {
-        let folder = outside_library(&self.to, self.library).map_err(Trouble::Failed)?;
-        let part = folder.join(format!(".movie-{}.part.mp4", std::process::id()));
-        // Left by a program with the same number that was ended.
-        let _ = fs::remove_file(&part);
-        let result = self.mp4_into(&part, texts, progress);
-        if result.is_err() {
-            let _ = fs::remove_file(&part);
-        }
-        result
-    }
-
-    fn mp4_into(
-        &self,
-        part: &Path,
-        texts: &mut Typesetter,
-        progress: &mut dyn FnMut(usize),
-    ) -> Result<Saved, Trouble> {
-        let [width, height] = self.size.pixels;
-        let shape = Shape {
-            width,
-            height,
-            rate: self.rate,
+impl Output {
+    /// It stays on the thread that has made it.
+    pub fn create(target: &Target, size: [u32; 2], rate: f64) -> Result<Self, Trouble> {
+        let library = target.library;
+        let kind = match target.format {
+            Format::Mp4 => {
+                let folder = outside_library(target.to, library).map_err(Trouble::Failed)?;
+                static NUMBER: AtomicU32 = AtomicU32::new(0);
+                let number = NUMBER.fetch_add(1, Ordering::Relaxed);
+                let name = format!(".movie-{}-{number}.part.mp4", std::process::id());
+                let part = folder.join(name);
+                let shape = Shape {
+                    width: size[0],
+                    height: size[1],
+                    rate,
+                };
+                let encoder = Encoder::create(&part, shape).inspect_err(|_| {
+                    let _ = fs::remove_file(&part);
+                })?;
+                Kind::Mp4 {
+                    encoder: Some(encoder),
+                    part,
+                    to: target.to.to_owned(),
+                    replace: target.replace,
+                }
+            }
+            Format::Png => {
+                let inside = target.to.join("Movie");
+                outside_library(&inside, library).map_err(Trouble::Failed)?;
+                let folder = new_folder(target.to).map_err(failed)?;
+                Kind::Png { folder }
+            }
         };
-        let mut encoder = Encoder::create(part, shape)?;
-        let missing = self.each(texts, progress, &mut |_, rgb| Ok(encoder.picture(&rgb)?))?;
-        encoder.finish()?;
-        let (found, wanted) = (written(part)?, self.film.pages());
-        let seconds = wanted as f64 / self.rate;
-        let same = found.pictures as usize == wanted
-            && [found.width, found.height] == self.size.pixels
-            && (found.seconds - seconds).abs() < 0.05 + seconds / 1000.0;
-        if !same {
-            return Err(Trouble::Failed(format!(
-                "the file has {} images in {:.2} s instead of {wanted} in {seconds:.2} s",
-                found.pictures, found.seconds
-            )));
-        }
-        if !self.replace && self.to.exists() {
-            return Err(Trouble::Failed(
-                "there is a file with this name by now".into(),
-            ));
-        }
-        fs::rename(part, &self.to).map_err(failed)?;
-        Ok(Saved {
-            pictures: wanted,
-            missing,
-            path: self.to.clone(),
+        Ok(Self {
+            kind,
+            size,
+            rate,
+            done: 0,
+            finished: false,
         })
     }
 
-    fn png(
-        &self,
-        texts: &mut Typesetter,
-        progress: &mut dyn FnMut(usize),
-    ) -> Result<Saved, Trouble> {
-        outside_library(&self.to.join("Movie"), self.library).map_err(Trouble::Failed)?;
-        let folder = new_folder(&self.to).map_err(failed)?;
-        let digits = self.film.pages().to_string().len().max(4);
-        let result = self.each(texts, progress, &mut |picture, rgb| {
-            let name = format!("{:0digits$}.png", picture + 1);
-            let pixels = Pixels {
-                rgb,
-                size: self.size.pixels,
-            };
-            write_png(&folder.join(name), &pixels).map_err(Trouble::Failed)
-        });
-        match result {
-            Ok(missing) => Ok(Saved {
-                pictures: self.film.pages(),
-                missing,
-                path: folder,
-            }),
-            Err(e) => {
-                // It was made for these pictures, so nothing else is in it.
-                let _ = fs::remove_dir_all(&folder);
-                Err(e)
+    /// Red, green and blue of the next one.
+    pub fn picture(&mut self, rgb: Vec<u8>) -> Result<(), Trouble> {
+        self.done += 1;
+        match &mut self.kind {
+            Kind::Mp4 { encoder, .. } => {
+                if let Some(encoder) = encoder {
+                    encoder.picture(&rgb)?;
+                }
+                Ok(())
+            }
+            Kind::Png { folder } => {
+                let path = folder.join(format!("{:04}.png", self.done));
+                let size = self.size;
+                write_png(&path, &Pixels { rgb, size }).map_err(Trouble::Failed)
             }
         }
     }
+
+    /// Looks at the file again before it gets its name.
+    pub fn finish(mut self) -> Result<PathBuf, Trouble> {
+        let path = match &mut self.kind {
+            Kind::Png { folder } => folder.clone(),
+            Kind::Mp4 {
+                encoder,
+                part,
+                to,
+                replace,
+            } => {
+                if let Some(encoder) = encoder.take() {
+                    encoder.finish()?;
+                }
+                let (found, wanted) = (written(part)?, self.done);
+                let seconds = wanted as f64 / self.rate;
+                let same = found.pictures as usize == wanted
+                    && [found.width, found.height] == self.size
+                    && (found.seconds - seconds).abs() < 0.05 + seconds / 1000.0;
+                if !same {
+                    return Err(Trouble::Failed(format!(
+                        "the file has {} images in {:.2} s instead of {wanted} in {seconds:.2} s",
+                        found.pictures, found.seconds
+                    )));
+                }
+                if !*replace && to.exists() {
+                    let why = "there is a file with this name by now";
+                    return Err(Trouble::Failed(why.into()));
+                }
+                fs::rename(&*part, &*to).map_err(failed)?;
+                to.clone()
+            }
+        };
+        self.finished = true;
+        Ok(path)
+    }
+}
+
+impl Drop for Output {
+    fn drop(&mut self) {
+        if self.finished {
+            return;
+        }
+        let _ = match &mut self.kind {
+            Kind::Mp4 { encoder, part, .. } => {
+                // It has the file open.
+                drop(encoder.take());
+                fs::remove_file(part)
+            }
+            // It was made for these pictures, so nothing else is in it.
+            Kind::Png { folder } => fs::remove_dir_all(folder),
+        };
+    }
+}
+
+/// Writes all pictures. `progress` gets the number of those that are done.
+#[allow(clippy::too_many_arguments)]
+pub fn write(
+    film: &Film,
+    size: Size,
+    rate: f64,
+    target: &Target,
+    source: &dyn FrameSource,
+    texts: &mut Typesetter,
+    cancel: &CancelToken,
+    progress: &mut dyn FnMut(usize),
+) -> Result<Saved, Trouble> {
+    let mut output = Output::create(target, size.pixels, rate)?;
+    let mut missing = 0;
+    for picture in 0..film.pages() {
+        let (rgb, failed) = draw(film, picture, size, source, texts, cancel)?;
+        missing += usize::from(failed);
+        output.picture(rgb)?;
+        progress(picture + 1);
+    }
+    if cancel.is_cancelled() {
+        return Err(Trouble::Stopped);
+    }
+    Ok(Saved {
+        pictures: film.pages(),
+        missing,
+        path: output.finish()?,
+    })
 }
 
 /// "Movie", or the first "Movie 2" and so on that is not there yet.

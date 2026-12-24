@@ -93,6 +93,8 @@ impl Step for Open {
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         let command = stage.view_mut(app)?.movie(10.0);
         let command = command.ok_or("the viewer has no images")?;
+        // It gives its images back while the other tab is in front.
+        stage.view = None;
         stage.tab = Some(TAB);
         app.request(Request::To(Kind::Movie, command));
         Ok(())

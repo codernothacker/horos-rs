@@ -1,6 +1,6 @@
 //! The tab: which images, how they look, and the way into a file.
 
-use super::work::{self, Format, Job, Saved, Size, Trouble};
+use super::work::{self, Format, Saved, Size, Target, Trouble};
 use super::{Answer, Height, Settings};
 use crate::feature::{FeatureContext, Request};
 use crate::films;
@@ -678,19 +678,25 @@ impl MoviePage {
                     return Step::Done(Err(Trouble::Failed(why)));
                 }
             }
-            let job = Job {
-                film: &film,
-                size,
-                rate,
+            let target = Target {
                 format,
-                to,
+                to: &to,
                 replace,
                 library: library.root(),
-                source: &films::source(),
-                cancel: &cancel,
             };
             let mut progress = |done| post.send(Answer(tab, Step::Progress(done)));
-            Step::Done(job.run(&mut typesetter(fonts), &mut progress))
+            let (source, mut texts) = (films::source(), typesetter(fonts));
+            let done = work::write(
+                &film,
+                size,
+                rate,
+                &target,
+                &source,
+                &mut texts,
+                &cancel,
+                &mut progress,
+            );
+            Step::Done(done)
         });
     }
 
