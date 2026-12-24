@@ -470,7 +470,7 @@ pub struct Ruler {
 /// down, each with its points for a millimetre. `None` is a direction without a scale.
 fn rulers_of(rect: Rect, per_mm: [Option<f64>; 2]) -> [Option<Ruler>; 2] {
     // Beside the lower one is its label, above and below the left one are the corners.
-    let room = [rect.width() - 90.0, rect.height() - 92.0].map(f64::from);
+    let room = [rect.width() - 90.0, rect.height() - 116.0].map(f64::from);
     // In a very low view only the lower one has a place.
     let per_mm = [per_mm[0], per_mm[1].filter(|_| room[1] >= 30.0)];
     let fits = |i: usize| per_mm[i].map(|points| room[i].max(20.0) / points);
@@ -778,7 +778,7 @@ mod tests {
                 // The same, and unequal spacing in both ways.
                 for down in [across, across * 0.4, across * 3.1] {
                     let found = rulers_of(rect, [Some(across), Some(down)]);
-                    assert_eq!(found[1].is_some(), size[1] > 122.0);
+                    assert_eq!(found[1].is_some(), size[1] >= 146.0);
                     for (ruler, per_mm) in found.iter().zip([across, down]) {
                         let Some(Ruler { ends, label }) = ruler else {
                             continue;
