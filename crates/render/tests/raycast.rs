@@ -295,7 +295,7 @@ impl Scene<'_> {
     fn mask_on_gpu(&self) -> Option<VolumeMask> {
         let (device, queue) = gpu().unwrap();
         self.mask
-            .map(|m| VolumeMask::upload(device, queue, self.volume.dims, m).unwrap())
+            .map(|m| VolumeMask::from_volume(device, queue, self.volume, |i, _| m[i] != 0).unwrap())
     }
 
     /// Per pixel as [`Expected::result`].
@@ -932,6 +932,106 @@ fn picks_known_positions() {
     );
 }
 
+/// After any number of updates of a part, pictures are those of the mask uploaded as a whole. In
+/// the mean of noise along the voxels every wrong bit shows.
+#[test]
+fn a_part_of_a_mask_is_updated() {
+    let (device, queue) = gpu_or_skip!();
+    let dims = [150, 23, 17];
+    let data = plain(dims, |[x, y, z]| noise((x + 150.0 * (y + 23.0 * z)) as u32));
+    let volumes = [upload(&data), in_bricks(&data, 41)];
+    let words = |bits: &[bool]| -> Vec<u64> {
+        let rows = bits.chunks(150).flat_map(|row| row.chunks(64));
+        rows.map(|part| {
+            part.iter()
+                .rev()
+                .fold(0, |word, &b| word << 1 | u64::from(b))
+        })
+        .collect()
+    };
+    let views = [
+        ([0.0, 0.0, 1.0], [0.0, -1.0, 0.0], [150, 23]),
+        ([0.0, 1.0, 0.0], [0.0, 0.0, 1.0], [150, 17]),
+    ];
+    let pictures = |mask: &VolumeMask| -> Vec<Vec<Vec<f64>>> {
+        let all = volumes
+            .iter()
+            .flat_map(|v| views.iter().map(move |view| (v, view)));
+        all.map(|(volume, &(direction, up, size))| {
+            let camera = Camera {
+                focus: [74.5, 11.0, 8.0],
+                direction,
+                up,
+                field: size.map(f64::from),
+                projection: Projection::Orthographic,
+            };
+            let mut job = RaycastJob::new(volume, camera, project(SlabMode::Mean), FULL);
+            job.mask = Some(mask);
+            drawn(raycaster(), &job, size)
+        })
+        .collect()
+    };
+    let mut state = 1u32;
+    let mut random = |n: u32| {
+        state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (state >> 12) % n
+    };
+    let mut bits: Vec<bool> = (0..150 * 23 * 17).map(|_| random(3) > 0).collect();
+    let mut mask = VolumeMask::upload(device, queue, dims, &words(&bits)).unwrap();
+    let mut last = pictures(&mask);
+    // One voxel, all, the last one, some that end inside texels, and any.
+    let mut boxes = vec![
+        [70..71, 9..10, 5..6],
+        [0..150, 0..23, 0..17],
+        [149..150, 22..23, 16..17],
+        [3..5, 7..9, 1..3],
+        [63..66, 0..23, 7..8],
+    ];
+    boxes.extend((0..12).map(|_| {
+        dims.map(|n| {
+            let (a, b) = (random(n), random(n));
+            a.min(b)..a.max(b) + 1
+        })
+    }));
+    for part in boxes {
+        for z in part[2].clone() {
+            for y in part[1].clone() {
+                for x in part[0].clone() {
+                    let bit = &mut bits[(x + 150 * (y + 23 * z)) as usize];
+                    *bit = if part[0].len() == 1 {
+                        !*bit
+                    } else {
+                        random(3) > 0
+                    };
+                }
+            }
+        }
+        let set = words(&bits);
+        mask.update(device, queue, &set, &part).unwrap();
+        let whole = VolumeMask::upload(device, queue, dims, &set).unwrap();
+        let now = pictures(&mask);
+        assert!(now == pictures(&whole), "{part:?}");
+        assert!(now.iter().zip(&last).all(|(a, b)| a != b), "{part:?}");
+        last = now;
+    }
+
+    // Nothing to do, and parts that are not there.
+    let none = vec![0; words(&bits).len()];
+    mask.update(device, queue, &none, &[5..5, 0..23, 0..17])
+        .unwrap();
+    assert!(pictures(&mask) == last);
+    #[expect(clippy::reversed_empty_ranges)]
+    let backwards = [9..5, 0..23, 0..17];
+    for part in [backwards, [0..151, 0..23, 0..17], [0..150, 0..23, 17..18]] {
+        assert!(matches!(
+            mask.update(device, queue, &none, &part),
+            Err(RenderError::InvalidRaycast(_))
+        ));
+    }
+    let short = mask.update(device, queue, &none[1..], &[0..1, 0..1, 0..1]);
+    assert!(matches!(short, Err(RenderError::BufferSize { .. })));
+}
+
 /// A picture goes to the screen as a layer, pixel for pixel and the right way up.
 #[test]
 fn pictures_are_display_layers() {
@@ -1160,14 +1260,14 @@ fn bad_input_gives_typed_errors() {
         ..good.clone()
     };
     assert_eq!(run(&cropped), Err(RenderError::DegenerateGeometry));
-    let other = VolumeMask::upload(device, queue, [8, 8, 7], &[1; 448]).unwrap();
+    let other = VolumeMask::upload(device, queue, [8, 8, 7], &[u64::MAX; 56]).unwrap();
     let masked = RaycastJob {
         mask: Some(&other),
         ..good.clone()
     };
     assert!(matches!(run(&masked), Err(RenderError::InvalidRaycast(_))));
     assert!(matches!(
-        VolumeMask::upload(device, queue, [8; 3], &[1; 9]),
+        VolumeMask::upload(device, queue, [8; 3], &[1; 63]),
         Err(RenderError::BufferSize { .. })
     ));
     let colors = RaycastJob {
