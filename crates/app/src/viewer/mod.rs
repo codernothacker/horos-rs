@@ -1,21 +1,29 @@
 //! An open study: tools, series and image tiles. Lives in a tab or in its own window.
 
+mod check;
 mod gpu;
+mod icons;
+mod settings;
+#[cfg(test)]
+mod tests;
+mod text;
 mod tile;
 
-pub use gpu::{Gfx, display, without_gaps};
+pub use check::TileRecord;
+pub use gpu::Gfx;
+pub use settings::Settings;
 pub use tile::{Content, State, Tile};
 
-use crate::browser::{date, series_card};
-use crate::settings::Settings;
-use crate::tasks::{Bus, Message, Tasks, Thumbnails};
-use crate::theme::{self, Icon};
-use eframe::egui::{self, Align, Key, Layout, Modifiers, Ui, pos2, vec2};
+use crate::browser::{CARD, Thumbnails, date, series_card};
+use crate::tasks::{Bus, Message, Services};
+use crate::theme;
+use eframe::egui::{self, Align, Key, Layout, Modifiers, Stroke, Ui, pos2, vec2};
+use icons::Icon;
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 use tile::TileInput;
-use viewer_engine::{Command, FrameLoader, Grid, Rect as Area, WindowChoice, WindowPreset, Zoom};
-use viewer_library::{Library, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
+use viewer_engine::{Command, Grid, Rect as Area, Viewport, WindowChoice, WindowPreset, Zoom};
+use viewer_library::{SeriesId, SeriesRow, StudyId, StudyRow, display_name};
 use viewer_types::FrameRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -27,7 +35,20 @@ pub enum ViewRequest {
     TearOff,
     Dock,
     Close,
+    /// Something in the library is different now, so the study list reads it again.
+    #[allow(dead_code)] // For key images.
+    LibraryChanged,
     SaveSettings,
+    /// The window with this view covers the screen, and the main window shows nothing else.
+    #[allow(dead_code)] // For layouts.
+    FullScreen(bool),
+}
+
+/// Results of work on other threads. The numbers tell whether somebody still waits for them.
+pub enum Answer {
+    Study(u64, Result<Box<(StudyRow, Vec<SeriesRow>)>, String>),
+    /// Images for a tile.
+    Frames(u64, Result<Vec<FrameRef>, String>),
 }
 
 /// Dragged from the list of series onto a tile.
@@ -43,10 +64,15 @@ pub struct StudyView {
     start: Option<SeriesId>,
     grid: Grid,
     tiles: Vec<Tile>,
+    /// Left, top, width and height of each tile in screen pixels, when it was last drawn.
     places: Vec<[u32; 4]>,
     active: usize,
     error: Option<String>,
     requests: u64,
+    /// The request for the study and its series whose answer counts.
+    reading: Option<u64>,
+    /// How series that are read again were shown, by request.
+    before: Vec<(u64, Viewport, Option<FrameRef>)>,
     /// Drawn in this frame.
     drawn: bool,
 }
@@ -54,41 +80,24 @@ pub struct StudyView {
 /// What a view needs from the application to draw itself.
 pub struct ViewContext<'a> {
     pub gfx: Option<&'a Arc<Gfx>>,
-    pub library: &'a Library,
-    pub tasks: &'a Tasks,
+    pub services: Services<'a>,
     pub thumbnails: &'a mut Thumbnails,
     pub settings: &'a mut Settings,
     pub own_window: bool,
     /// Keys go to one view per window.
     pub keys: bool,
+    #[allow(dead_code)] // For layouts.
+    pub full_screen: bool,
+    /// For the application.
+    pub requests: Vec<ViewRequest>,
 }
 
 pub const LAYOUTS: [(u32, u32); 3] = [(1, 1), (1, 2), (2, 2)];
 const TILE_GAP: f64 = 2.0;
 
 impl StudyView {
-    pub fn open(
-        id: ViewId,
-        study: StudyId,
-        start: Option<SeriesId>,
-        library: &Library,
-        tasks: &Tasks,
-    ) -> Self {
-        let library = library.clone();
-        tasks.query(move |bus: &Bus| {
-            let read = || -> Result<_, viewer_library::Error> {
-                let row = library.study(study)?;
-                let row = row.ok_or(viewer_library::Error::NotFound("study"))?;
-                Ok((row, library.series(study)?))
-            };
-            bus.send(Message::Opened(
-                id,
-                read().map(Box::new).map_err(|e| e.to_string()),
-            ));
-            // Only a note for sorting; nothing is lost when it fails.
-            let _ = library.mark_opened(study);
-        });
-        Self {
+    pub fn open(id: ViewId, study: StudyId, start: Option<SeriesId>, services: Services) -> Self {
+        let mut view = Self {
             id,
             study,
             row: None,
@@ -100,8 +109,34 @@ impl StudyView {
             active: 0,
             error: None,
             requests: 0,
+            reading: None,
+            before: Vec::new(),
             drawn: false,
-        }
+        };
+        view.read(services);
+        let library = services.library.clone();
+        services.tasks.query(move |_| {
+            // Only a note for sorting; nothing is lost when it fails.
+            let _ = library.mark_opened(study);
+        });
+        view
+    }
+
+    /// Reads the study and its series, again when its files or data have changed.
+    pub fn read(&mut self, services: Services) {
+        self.requests += 1;
+        self.reading = Some(self.requests);
+        let library = services.library.clone();
+        let (view, request, study) = (self.id, self.requests, self.study);
+        services.tasks.query(move |bus: &Bus| {
+            let read = || -> Result<_, viewer_library::Error> {
+                let row = library.study(study)?;
+                let row = row.ok_or(viewer_library::Error::NotFound("study"))?;
+                Ok((row, library.series(study)?))
+            };
+            let result = read().map(Box::new).map_err(|e| e.to_string());
+            bus.send(Message::View(view, Answer::Study(request, result)));
+        });
     }
 
     /// For the tab. It names the patient, so it must not be used as a window title.
@@ -120,33 +155,77 @@ impl StudyView {
 
     // Results
 
-    pub fn opened(
+    pub fn receive(&mut self, answer: Answer, services: Services) {
+        match answer {
+            Answer::Study(request, result) if self.reading == Some(request) => {
+                self.reading = None;
+                self.study_arrived(result, services);
+            }
+            // Asked for once more since then.
+            Answer::Study(..) => {}
+            Answer::Frames(request, frames) => self.frames_arrived(request, frames, services),
+        }
+    }
+
+    fn study_arrived(
         &mut self,
         result: Result<Box<(StudyRow, Vec<SeriesRow>)>, String>,
-        library: &Library,
-        tasks: &Tasks,
+        services: Services,
     ) {
         match result {
             Ok(study) => {
                 let (row, series) = *study;
                 self.row = Some(row);
                 self.series = series;
+                self.error = None;
+                self.read_tiles_again(services);
                 let known = |id: &SeriesId| self.series.iter().any(|s| s.id == *id);
                 if let Some(first) = self.start.take().filter(known) {
-                    self.show_series(0, first, library, tasks);
+                    self.show_series(0, first, services);
                 }
-                self.fill_tiles(library, tasks);
+                self.fill_tiles(services);
             }
             Err(e) => self.error = Some(e),
         }
     }
 
-    pub fn frames_arrived(
+    /// Tiles whose series is gone become empty. The others show their images as before.
+    fn read_tiles_again(&mut self, services: Services) {
+        self.before.clear();
+        let mut again = Vec::new();
+        for (i, tile) in self.tiles.iter_mut().enumerate() {
+            let Some(id) = tile.series() else {
+                continue;
+            };
+            let content = tile.content();
+            let shown = content.map(|c| (c.viewport.clone(), c.source().cloned()));
+            // Closes the series, so that its images can be forgotten.
+            *tile = Tile::Empty;
+            again.push((i, id, shown));
+        }
+        if again.is_empty() {
+            return;
+        }
+        // A file may have another content than before.
+        services.loader.forget_closed();
+        for (i, id, shown) in again {
+            self.show_series(i, id, services);
+            if let (Some((viewport, frame)), Some(Tile::Waiting(request, _))) =
+                (shown, self.tiles.get(i))
+            {
+                self.before.push((*request, viewport, frame));
+            }
+        }
+    }
+
+    fn frames_arrived(
         &mut self,
         request: u64,
         frames: Result<Vec<FrameRef>, String>,
-        loader: &FrameLoader,
+        services: Services,
     ) {
+        let before = self.before.iter().position(|b| b.0 == request);
+        let before = before.map(|i| self.before.swap_remove(i));
         for tile in &mut self.tiles {
             if let Tile::Waiting(id, row) = tile
                 && *id == request
@@ -156,7 +235,13 @@ impl StudyView {
                     Ok(frames) if frames.is_empty() => {
                         Tile::Failed(row, "It has no images.".into())
                     }
-                    Ok(frames) => Tile::Open(Box::new(Content::new(row, frames, loader))),
+                    Ok(frames) => {
+                        let mut content = Content::new(row, frames, services.loader);
+                        if let Some((_, viewport, frame)) = before {
+                            content.restore(&viewport, frame.as_ref());
+                        }
+                        Tile::Open(Box::new(content))
+                    }
                     Err(e) => Tile::Failed(row, e),
                 };
                 return;
@@ -166,7 +251,7 @@ impl StudyView {
 
     // Commands, used by the widgets, the tests and `--flow`.
 
-    pub fn show_series(&mut self, tile: usize, id: SeriesId, library: &Library, tasks: &Tasks) {
+    pub fn show_series(&mut self, tile: usize, id: SeriesId, services: Services) {
         let Some(row) = self.series.iter().find(|s| s.id == id && s.frame_count > 0) else {
             return;
         };
@@ -175,14 +260,14 @@ impl StudyView {
         };
         self.requests += 1;
         *place = Tile::Waiting(self.requests, row.clone());
-        let (view, request, library) = (self.id, self.requests, library.clone());
-        tasks.query(move |bus: &Bus| {
+        let (view, request, library) = (self.id, self.requests, services.library.clone());
+        services.tasks.query(move |bus: &Bus| {
             let frames = library.frames(id).map_err(|e| e.to_string());
-            bus.send(Message::Frames(view, request, frames));
+            bus.send(Message::View(view, Answer::Frames(request, frames)));
         });
     }
 
-    pub fn set_layout(&mut self, rows: u32, columns: u32, library: &Library, tasks: &Tasks) {
+    pub fn set_layout(&mut self, rows: u32, columns: u32, services: Services) {
         let grid = Grid::new(rows, columns);
         if grid == self.grid {
             return;
@@ -194,11 +279,11 @@ impl StudyView {
         }
         self.grid = grid;
         self.tiles.resize_with(grid.cells(), Tile::default);
-        self.fill_tiles(library, tasks);
+        self.fill_tiles(services);
     }
 
     /// Puts series that are not visible yet into empty tiles.
-    fn fill_tiles(&mut self, library: &Library, tasks: &Tasks) {
+    fn fill_tiles(&mut self, services: Services) {
         for i in 0..self.tiles.len() {
             if self.tiles[i].series().is_none() {
                 let shown: Vec<_> = self.tiles.iter().filter_map(Tile::series).collect();
@@ -207,7 +292,7 @@ impl StudyView {
                     .iter()
                     .find(|s| s.frame_count > 0 && !shown.contains(&s.id));
                 if let Some(id) = next.map(|s| s.id) {
-                    self.show_series(i, id, library, tasks);
+                    self.show_series(i, id, services);
                 }
             }
         }
@@ -242,13 +327,9 @@ impl StudyView {
         self.tiles.get_mut(self.active)?.content_mut()
     }
 
+    #[cfg(test)]
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
-    }
-
-    /// Left, top, width and height of each tile in screen pixels, when it was last drawn.
-    pub fn places(&self) -> &[[u32; 4]] {
-        &self.places
     }
 
     pub fn error(&self) -> Option<&str> {
@@ -257,7 +338,8 @@ impl StudyView {
 
     /// Everything that can be shown is on screen.
     pub fn settled(&self) -> bool {
-        self.error.is_some() || (self.row.is_some() && self.tiles.iter().all(Tile::settled))
+        let read = self.row.is_some() && self.reading.is_none();
+        self.error.is_some() || (read && self.tiles.iter().all(Tile::settled))
     }
 
     /// Call after all windows are drawn. A view behind another tab gives its memory back.
@@ -271,47 +353,42 @@ impl StudyView {
 
     // Drawing
 
-    pub fn ui(&mut self, ui: &mut Ui, cx: &mut ViewContext) -> Option<ViewRequest> {
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         self.drawn = true;
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {
             self.keys(ui);
         }
-        let mut request = egui::Panel::top(ui.scope_id().with((salt, "tools")))
-            .frame(theme::bar())
+        egui::Panel::top(ui.scope_id().with((salt, "tools")))
+            .frame(theme::bar(cx.own_window))
             .show_separator_line(true)
-            .show(ui, |ui| self.tools(ui, cx))
-            .inner;
+            .show(ui, |ui| self.tools(ui, cx));
         egui::Panel::left(ui.scope_id().with((salt, "series")))
             .frame(theme::well().inner_margin(6))
-            .exact_size(theme::CARD.x + 26.0)
+            .exact_size(CARD.x + 26.0)
             .resizable(false)
             .show(ui, |ui| self.series_list(ui, cx));
-        egui::CentralPanel::no_frame()
-            .frame(egui::Frame::new().fill(theme::LINE))
-            .show(ui, |ui| {
-                if let Some(error) = &self.error {
-                    let rect = ui.max_rect();
-                    theme::notice(ui, rect, "The study cannot be opened", error, theme::ERROR);
-                    return;
-                }
-                self.tile_grid(ui, cx);
-            });
-        if self.error.is_some() && request.is_none() && ui.input(|i| i.key_pressed(Key::Escape)) {
-            request = Some(ViewRequest::Close);
+        egui::CentralPanel::no_frame().show(ui, |ui| {
+            if let Some(error) = &self.error {
+                let rect = ui.max_rect();
+                theme::notice(ui, rect, "The study cannot be opened", error, theme::ERROR);
+                return;
+            }
+            self.tile_grid(ui, cx);
+        });
+        if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
+            cx.requests.push(ViewRequest::Close);
         }
-        request
     }
 
-    fn tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) -> Option<ViewRequest> {
-        let mut request = None;
+    fn tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
             for (rows, columns) in LAYOUTS {
                 let on = self.grid == Grid::new(rows, columns);
                 let hint = format!("Layout {rows} x {columns}");
                 if theme::tool(ui, Icon::Grid(rows, columns), on, &hint).clicked() {
-                    self.set_layout(rows, columns, cx.library, cx.tasks);
+                    self.set_layout(rows, columns, cx.services);
                 }
             }
             theme::gap(ui);
@@ -356,12 +433,12 @@ impl StudyView {
             let hint = "Text on images";
             if theme::tool(ui, Icon::Text, cx.settings.annotations, hint).clicked() {
                 cx.settings.annotations = !cx.settings.annotations;
-                request = Some(ViewRequest::SaveSettings);
+                cx.requests.push(ViewRequest::SaveSettings);
             }
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 ui.spacing_mut().item_spacing.x = 2.0;
-                if theme::tool(ui, Icon::Close, false, "Close study").clicked() {
-                    request = Some(ViewRequest::Close);
+                if theme::tool(ui, theme::Close, false, "Close study").clicked() {
+                    cx.requests.push(ViewRequest::Close);
                 }
                 let (icon, hint, wish) = if cx.own_window {
                     (Icon::Dock, "Back to the main window", ViewRequest::Dock)
@@ -369,11 +446,10 @@ impl StudyView {
                     (Icon::OwnWindow, "Own window", ViewRequest::TearOff)
                 };
                 if theme::tool(ui, icon, false, hint).clicked() {
-                    request = Some(wish);
+                    cx.requests.push(wish);
                 }
             });
         });
-        request
     }
 
     fn window_menu(&mut self, ui: &mut Ui) {
@@ -466,7 +542,22 @@ impl StudyView {
                 }
             });
         if let Some(id) = open {
-            self.show_series(self.active, id, cx.library, cx.tasks);
+            self.show_series(self.active, id, cx.services);
+        }
+    }
+
+    /// Lines between the tiles. The tiles fill the rest.
+    fn gaps(&self, ui: &Ui) {
+        let area = ui.max_rect();
+        let line = Stroke::new(3.0 * TILE_GAP as f32, theme::LINE);
+        let (rows, columns) = (self.grid.rows(), self.grid.columns());
+        for i in 1..columns {
+            let x = area.left() + area.width() * i as f32 / columns as f32;
+            ui.painter().vline(x, area.y_range(), line);
+        }
+        for i in 1..rows {
+            let y = area.top() + area.height() * i as f32 / rows as f32;
+            ui.painter().hline(area.x_range(), y, line);
         }
     }
 
@@ -484,6 +575,9 @@ impl StudyView {
         let mut dropped = None;
         let mark_active = self.tiles.len() > 1;
         self.places.clear();
+        if self.tiles.len() > 1 {
+            self.gaps(ui);
+        }
         for (i, r) in self.grid.split(area, TILE_GAP).into_iter().enumerate() {
             self.places
                 .push([r.x, r.y, r.width, r.height].map(|v| v as u32));
@@ -522,7 +616,7 @@ impl StudyView {
         }
         if let Some((tile, series)) = dropped {
             self.active = tile;
-            self.show_series(tile, series, cx.library, cx.tasks);
+            self.show_series(tile, series, cx.services);
         }
     }
 }

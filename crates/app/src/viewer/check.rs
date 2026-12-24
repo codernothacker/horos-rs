@@ -1,0 +1,84 @@
+//! What `--flow` asks a view about, so that it need not know how a view is made.
+
+use super::gpu::{display, without_gaps};
+use super::{State, StudyView, Tile};
+use serde::Serialize;
+use viewer_types::Frame;
+
+/// What a tile shows. Holds no patient data.
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct TileRecord {
+    pub images: usize,
+    /// From 1, as on screen.
+    pub image: usize,
+    pub shown: Option<usize>,
+    pub window: Option<[f64; 2]>,
+    pub state: String,
+    /// It cannot be shown.
+    pub failed: bool,
+}
+
+/// A place on the screen and what should be there.
+pub struct Expected {
+    /// From 1, as are the images.
+    pub tile: usize,
+    pub image: usize,
+    /// Columns and rows of the image.
+    pub size: [u32; 2],
+    /// Left, top, width and height in screen pixels.
+    pub place: [u32; 4],
+    /// Row by row, 0 to 1, from the reference on the CPU.
+    pub pixels: Vec<[f64; 3]>,
+}
+
+impl StudyView {
+    pub fn record(&self) -> Vec<TileRecord> {
+        let contents = self.tiles.iter().filter_map(Tile::content);
+        contents
+            .map(|c| {
+                let state = c.state();
+                TileRecord {
+                    images: c.viewport.frame_count(),
+                    image: c.viewport.state().frame + 1,
+                    shown: c.shown().map(|(i, _)| i + 1),
+                    window: c
+                        .viewport
+                        .windowing()
+                        .map(|w| [w.window.center, w.window.width]),
+                    failed: matches!(state, State::Failed(_)),
+                    state: match state {
+                        // Reasons do not name patients, see `LoadError`.
+                        State::Failed(reason) => format!("failed: {reason}"),
+                        state => format!("{state:?}"),
+                    },
+                }
+            })
+            .collect()
+    }
+
+    /// Every image on screen as the CPU draws it, with the settings of its tile. Text and
+    /// lines on top of the images are not included.
+    pub fn expected(&self) -> Result<Vec<Expected>, String> {
+        let mut all = Vec::new();
+        for (n, (tile, place)) in self.tiles.iter().zip(&self.places).enumerate() {
+            let Some(content) = tile.content() else {
+                continue;
+            };
+            let (State::Shown, Some((index, loaded))) = (content.state(), content.shown()) else {
+                continue;
+            };
+            let frame: Frame = without_gaps(loaded);
+            let params = display(&content.viewport, &frame).ok_or("nothing to compare")?;
+            let [_, _, width, height] = *place;
+            all.push(Expected {
+                tile: n + 1,
+                image: index + 1,
+                size: [frame.width, frame.height],
+                place: *place,
+                pixels: viewer_render::reference::render(&params, [width, height])
+                    .map_err(|e| e.to_string())?,
+            });
+        }
+        Ok(all)
+    }
+}
