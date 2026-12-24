@@ -1,8 +1,7 @@
 name: CI
 on:
-  push:
-    branches: [main]
   pull_request:
+    paths-ignore: ["**.md"]
   workflow_dispatch:
 permissions:
   contents: read
@@ -18,7 +17,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+  # Two halves side by side: the app, and all other packages. Together they are the workspace.
   test:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - half: app
+            packages: -p viewer-app
+          - half: libraries
+            packages: --workspace --exclude viewer-app
+    name: test ${{ matrix.half }}
     runs-on: windows-latest
     timeout-minutes: 45
     env:
@@ -28,33 +37,17 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test --workspace --no-run 2>&1 | Tee-Object build.log
+      - run: cargo test ${{ matrix.packages }} --no-run 2>&1 | Tee-Object build.log
       - name: No mixed C runtimes
         run: |
           if (Select-String -Quiet LNK4098 build.log) { throw "mixed C runtimes, see .cargo/config.toml" }
-      - run: cargo test --workspace --no-fail-fast
+      - run: cargo test ${{ matrix.packages }} --no-fail-fast
       - name: DX12 adapter report (software)
+        if: matrix.half == 'app'
         run: |
-          cargo build --workspace --bins
+          cargo build -p viewer-app --bins
           target/debug/viewer-app.exe --gpu-info --backend dx12 --software
-  # A test build to download. Only when started by hand, to save build minutes.
-  # Each on its own kind of machine: libjpeg-turbo cannot be cross-compiled (LNK1112).
+  # A test build and installers to download. Only when started by hand, to save build minutes.
   package:
     if: github.event_name == 'workflow_dispatch'
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { os: windows-latest, name: x64 }
-          - { os: windows-11-arm, name: arm64 }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-      - uses: Swatinem/rust-cache@v2
-      - run: cargo build --release -p viewer-app
-      - uses: actions/upload-artifact@v7
-        with:
-          name: viewer-app-windows-${{ matrix.name }}
-          retention-days: 14
-          path: target/release/viewer-app.exe
+    uses: ./.github/workflows/installer.yml

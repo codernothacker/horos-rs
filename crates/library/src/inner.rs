@@ -4,6 +4,8 @@
 //! ```text
 //! library.sqlite        database
 //! library.lock          held while the library is open
+//! library.state         number of changes, see health.rs
+//! replaced/             databases that were made again, see rebuild.rs
 //! files/<shard>/<id>.dcm    copies made by the library
 //! thumbs/<shard>/<id>-<frame>.png
 //! thumbs/<shard>/<id>-<frame>.none  could not be decoded
@@ -23,12 +25,13 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
 use crate::error::{Error, Result, is_disk_full};
-use crate::fs::FileSystem;
+use crate::fs::{FileSystem, ReadOnly};
+use crate::health::{self, DATABASE, Loss, Record};
 use crate::import::FileProblem;
 use crate::model::*;
 use crate::parse::Parsed;
 use crate::store::{self, Existing, Stored, Touched};
-use crate::{compare, conflict, content, parse, schema};
+use crate::{compare, conflict, content, parse, rebuild, schema};
 
 /// Ids written to the journal at once, to save a commit per file.
 const RESERVE: usize = 64;
@@ -38,6 +41,15 @@ const TRIES: usize = 5;
 /// Folders with a file for each id.
 pub(crate) const IMAGES: &str = "files";
 pub(crate) const CONFLICTS: &str = "conflicts";
+pub(crate) const QUARANTINE: &str = "quarantine";
+
+fn shard(root: &Path, kind: &str, id: FileId) -> PathBuf {
+    root.join(kind).join(format!("{:04x}", id.0 >> 10))
+}
+
+pub(crate) fn stored_path(root: &Path, kind: &str, id: FileId) -> PathBuf {
+    shard(root, kind, id).join(format!("{:010x}.dcm", id.0))
+}
 
 /// A panic elsewhere rolls its transaction back, so the state is sound.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -161,9 +173,14 @@ struct Ids {
 
 pub(crate) struct Inner {
     pub root: PathBuf,
-    db: Mutex<Connection>,
-    /// Queries do not wait for imports.
+    /// Queries do not wait for imports. Before `db`, so that it is closed first: the last
+    /// one to close writes the log to the database, and this one may only read.
     reader: Mutex<Connection>,
+    db: Mutex<Connection>,
+    /// Written while `db` is locked.
+    record: Mutex<Record>,
+    /// If the database is not complete. It is a copy then, and nothing is changed.
+    pub loss: Option<Loss>,
     fs: Box<dyn FileSystem>,
     ids: Mutex<Ids>,
     /// Sources being imported, so that the watch and the network receiver do
@@ -174,11 +191,11 @@ pub(crate) struct Inner {
 }
 
 /// The lock on the library folder.
-struct Lock(File);
+pub(crate) struct Lock(File);
 
 impl Lock {
     /// Wait up to `limit` while another process has it.
-    fn take(root: &Path, limit: Duration) -> Result<Self> {
+    pub fn take(root: &Path, limit: Duration) -> Result<Self> {
         let file = File::options()
             .create(true)
             .truncate(false)
@@ -225,29 +242,53 @@ impl Inner {
         let action = "create the library folder";
         fs.create_dir(root).map_err(Error::io(action))?;
         let root = full_path(root).map_err(Error::io(action))?;
-        for folder in [IMAGES, CONFLICTS, "thumbs", "tmp", "incoming", "quarantine"] {
+        for folder in [IMAGES, CONFLICTS, "thumbs", "tmp", "incoming", QUARANTINE] {
             fs.create_dir(&root.join(folder))
                 .map_err(Error::io(action))?;
         }
         let held = Lock::take(&root, wait)?;
-        let path = root.join("library.sqlite");
-        let mut db = Connection::open(&path)?;
-        schema::configure(&db)?;
-        schema::migrate(&mut db)?;
+        rebuild::finish_switch(&root, &*fs)?;
+        let loss = health::examine(&root)?;
+        let (path, db, fs) = if loss.is_some() {
+            // A copy, brought to this version. It is removed when the library is well again.
+            let n = (0..).find(|n| !root.join(format!("tmp/view-{n}")).exists());
+            let path = root.join(format!("tmp/view-{}", n.unwrap_or(0)));
+            let db = health::copy_database(&root, &path, &*fs)?;
+            (path, db, Box::new(ReadOnly(fs)) as Box<dyn FileSystem>)
+        } else {
+            let path = root.join(DATABASE);
+            let mut db = Connection::open(&path)?;
+            schema::configure(&db)?;
+            schema::migrate(&mut db)?;
+            (path, db, fs)
+        };
+        let changes = health::changes(&db)?;
         let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
         let reader = Connection::open_with_flags(&path, flags)?;
         reader.busy_timeout(std::time::Duration::from_secs(5))?;
         reader.set_prepared_statement_cache_capacity(64);
+        let record = if loss.is_none() {
+            Record::open(&root)
+        } else {
+            Record::none()
+        };
         let library = Self {
             root,
-            db: Mutex::new(db),
             reader: Mutex::new(reader),
+            db: Mutex::new(db),
+            record: Mutex::new(record),
+            loss,
             fs,
             ids: Mutex::default(),
             claims: Mutex::default(),
             _lock: held,
         };
-        library.recover()?;
+        if library.loss.is_none() {
+            lock(&library.record).write(changes);
+            library.recover()?;
+            // So that a database that is new or was upgraded does not depend on its log.
+            library.checkpoint();
+        }
         Ok(library)
     }
 
@@ -284,19 +325,38 @@ impl Inner {
 
     /// Run in one transaction, which is undone on an error.
     pub fn write<T>(&self, f: impl FnOnce(&Transaction) -> Result<T>) -> Result<T> {
+        if self.loss.is_some() {
+            return Err(Error::ReadOnly);
+        }
         let mut db = lock(&self.db);
+        let before = db.total_changes();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let out = f(&tx)?;
+        if tx.total_changes() == before {
+            tx.commit()?;
+            return Ok(out);
+        }
+        let changes = tx
+            .prepare_cached("UPDATE state SET changes = changes + 1 RETURNING changes")?
+            .query_row([], |r| r.get(0))?;
         tx.commit()?;
+        lock(&self.record).write(changes);
         Ok(out)
     }
 
+    /// Write what is in the log to the database, as far as nobody reads it. The log keeps
+    /// it as well until it is used again.
+    pub fn checkpoint(&self) {
+        let db = lock(&self.db);
+        let _ = db.query_row("PRAGMA wal_checkpoint(PASSIVE)", [], |_| Ok(()));
+    }
+
     fn shard(&self, kind: &str, id: FileId) -> PathBuf {
-        self.root.join(kind).join(format!("{:04x}", id.0 >> 10))
+        shard(&self.root, kind, id)
     }
 
     fn stored_path(&self, kind: &str, id: FileId) -> PathBuf {
-        self.shard(kind, id).join(format!("{:010x}.dcm", id.0))
+        stored_path(&self.root, kind, id)
     }
 
     /// Of an image.
@@ -335,6 +395,9 @@ impl Inner {
 
     /// Write a small file that may be lost, but is never seen half written.
     pub fn write_cache(&self, path: &Path, bytes: &[u8]) -> io::Result<()> {
+        if self.loss.is_some() {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let temp = self.temp_path(&format!("cache-{n}"));
@@ -636,7 +699,13 @@ impl Inner {
             store(&|| self.fs.create_dir(&folder))?;
             store(&|| self.fs.sync_dir(&self.root.join(kind)))?;
         }
-        store(&|| self.fs.rename(from, &self.stored_path(kind, id)))?;
+        let to = self.stored_path(kind, id);
+        // Numbers are not used again, so this cannot be. But if it were, it would be the
+        // only copy of an image.
+        if to.exists() {
+            return store(&|| Err(io::ErrorKind::AlreadyExists.into()));
+        }
+        store(&|| self.fs.rename(from, &to))?;
         store(&|| self.fs.sync_dir(&folder))
     }
 

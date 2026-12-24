@@ -1,0 +1,364 @@
+//! One 3D window: its series on the way from the library to the screen.
+
+use super::gpu::{Detail, Gfx};
+use super::scene::{SavedScene, Scene};
+use crate::browser::date;
+use crate::feature::{Command, Kind, Request};
+use crate::mpr::Loaded;
+use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load};
+use crate::tasks::{Post, Services};
+use eframe::egui::ViewportId;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use viewer_library::{SeriesId, SeriesRow, display_name};
+use viewer_mpr::{BuildError, BuildOptions, Frames, Job, Selection, SeriesVolume, Split, TimePlan};
+use viewer_render::GpuVolume;
+
+/// What a window needs from outside in each frame.
+pub struct Env<'a> {
+    pub services: Services<'a>,
+    pub gfx: Option<&'a Arc<Gfx>>,
+    /// False only in tests without a GPU.
+    pub needs_gpu: bool,
+    /// Main memory left for this window, bytes.
+    pub room: u64,
+    pub post: &'a Post<Answer>,
+    /// Volumes that other windows have loaded.
+    pub known: &'a [Loaded],
+}
+
+impl Env<'_> {
+    fn options(&self) -> BuildOptions {
+        BuildOptions {
+            max_bytes: self.room,
+            ..Default::default()
+        }
+    }
+
+    /// The main window draws all others.
+    fn wake(&self) -> impl Fn() + Send + Sync + use<> + 'static {
+        let ctx = self.services.tasks.bus.ctx().clone();
+        move || ctx.request_repaint_of(ViewportId::ROOT)
+    }
+}
+
+/// A series that is more than one volume. The user picks a part of it.
+pub enum Parts {
+    /// They differ in something that is not time, such as echoes.
+    Stacks(Box<Split>, Arc<dyn Frames>),
+    Time(Arc<TimePlan>),
+}
+
+impl Parts {
+    /// What the parts differ in.
+    pub fn attribute(&self) -> &str {
+        match self {
+            Self::Stacks(split, _) => split.dimension.attribute,
+            Self::Time(plan) => plan.dimension().attribute,
+        }
+    }
+
+    pub fn count(&self) -> usize {
+        match self {
+            Self::Stacks(split, _) => split.stacks.len(),
+            Self::Time(plan) => plan.len(),
+        }
+    }
+
+    pub fn label(&self, part: usize) -> String {
+        match self {
+            Self::Stacks(split, _) => split.dimension.label(part),
+            Self::Time(plan) => plan.dimension().label(part),
+        }
+    }
+}
+
+pub enum Stage {
+    Finding,
+    Loading(Loading),
+    Parts(Parts),
+    /// Why there is nothing to show, and whether another try can help.
+    Failed(String, bool),
+    Ready(Box<Scene>),
+}
+
+pub struct Window {
+    pub tab: u32,
+    pub series: SeriesId,
+    pub study: Option<Study>,
+    pub stage: Stage,
+    /// The one that was picked.
+    part: Option<usize>,
+    saved: Option<SavedScene>,
+    /// When the volume shows only a part of the series.
+    note: Option<String>,
+    requests: u64,
+    pub drawn: bool,
+    /// In the frame before.
+    pub was_drawn: bool,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedWindow {
+    pub tab: u32,
+    series: i64,
+    #[serde(default)]
+    part: Option<usize>,
+    #[serde(default)]
+    scene: Option<SavedScene>,
+}
+
+/// `CT 4 Bone`
+fn series_name(row: &SeriesRow) -> String {
+    let number = row.series_number.map(|n| n.to_string());
+    let parts = [
+        row.modality.clone(),
+        number.unwrap_or_default(),
+        row.description.clone(),
+        row.split_label.clone(),
+    ];
+    let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+    parts.join(" ")
+}
+
+impl Window {
+    pub fn open(tab: u32, series: SeriesId, env: &Env) -> Self {
+        let mut window = Self {
+            tab,
+            series,
+            study: None,
+            stage: Stage::Finding,
+            part: None,
+            saved: None,
+            note: None,
+            requests: 0,
+            drawn: false,
+            was_drawn: false,
+        };
+        window.reload(env);
+        window
+    }
+
+    pub fn again(saved: SavedWindow, env: &Env) -> Self {
+        let mut window = Self::open(saved.tab, SeriesId(saved.series), env);
+        window.part = saved.part;
+        window.saved = saved.scene;
+        window
+    }
+
+    pub fn save(&self) -> SavedWindow {
+        SavedWindow {
+            tab: self.tab,
+            series: self.series.0,
+            part: self.part,
+            scene: match &self.stage {
+                Stage::Ready(scene) => Some(scene.save()),
+                // Not there yet, but not forgotten either.
+                _ => self.saved.clone(),
+            },
+        }
+    }
+
+    pub fn reload(&mut self, env: &Env) {
+        self.requests += 1;
+        self.stage = Stage::Finding;
+        self.note = None;
+        find(
+            env.services,
+            self.series,
+            self.tab,
+            self.requests,
+            env.post.clone(),
+        );
+    }
+
+    /// Names the patient, so it is for the tab and not for the title of a window.
+    pub fn title(&self) -> String {
+        let Some(study) = &self.study else {
+            return "3D".into();
+        };
+        let name = display_name(&study.row.patient_name);
+        let parts = ["3D", name.trim(), &date(&study.row.study_date)].map(str::to_owned);
+        let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
+        parts.join("  ")
+    }
+
+    pub fn scene(&self) -> Option<&Scene> {
+        match &self.stage {
+            Stage::Ready(scene) => Some(scene),
+            _ => None,
+        }
+    }
+
+    pub fn scene_mut(&mut self) -> Option<&mut Scene> {
+        match &mut self.stage {
+            Stage::Ready(scene) => Some(scene),
+            _ => None,
+        }
+    }
+
+    /// For other windows, when it is the whole series.
+    pub fn loaded(&self) -> Option<Loaded> {
+        let scene = self.scene().filter(|s| s.note.is_none())?;
+        let on_gpu = scene.on_gpu.as_ref();
+        let on_gpu = on_gpu.filter(|g| g.detail == Detail::Full);
+        Some(Loaded {
+            series: self.series,
+            volume: Arc::clone(&scene.volume),
+            on_gpu: on_gpu.and_then(|g| Some(g.sent()?.volume.clone())),
+        })
+    }
+
+    pub fn found(&mut self, request: u64, found: Result<Box<Found>, String>, env: &Env) {
+        if request != self.requests {
+            return;
+        }
+        let mut found = match found {
+            Ok(found) => found,
+            Err(e) => {
+                self.stage = Stage::Failed(e, true);
+                return;
+            }
+        };
+        self.study = found.study.take();
+        // The library shows each phase as a series, and this one was chosen.
+        if !found.phases.is_empty() {
+            found.phases.clear();
+            let row = self.study.as_ref().and_then(|s| s.series(self.series));
+            let label = row.map(|r| r.split_label.clone()).unwrap_or_default();
+            self.note = Some(only(&label));
+        }
+        let known = env.known.iter().find(|k| k.series == self.series);
+        if let (Some(known), None) = (known, &self.note) {
+            let known = known.clone();
+            self.stage = self.ready(known.volume, known.on_gpu);
+            return;
+        }
+        let work = load(env.services, &mut found, env.options(), env.wake());
+        self.stage = Stage::Loading(work);
+    }
+
+    /// Opens a part of a series that has several.
+    pub fn pick(&mut self, part: usize, env: &Env) {
+        let Stage::Parts(parts) = &self.stage else {
+            return;
+        };
+        if part >= parts.count() {
+            return;
+        }
+        let note = only(&parts.label(part));
+        let job = match parts {
+            Parts::Stacks(split, frames) => {
+                let chosen = split.stacks[part].clone();
+                let chosen = Selection::new(Arc::clone(frames), chosen);
+                let options = env.options();
+                Job::spawn(
+                    move |cancel, progress| {
+                        let volume = viewer_mpr::build_volume(&chosen, &options, cancel, progress)?;
+                        Ok(Opened::Volume(Box::new(volume), None))
+                    },
+                    env.wake(),
+                )
+            }
+            Parts::Time(plan) => {
+                let plan = Arc::clone(plan);
+                Job::spawn(
+                    move |cancel, progress| {
+                        let volume = plan.load(part, cancel, progress)?;
+                        Ok(Opened::Volume(Box::new(volume), None))
+                    },
+                    env.wake(),
+                )
+            }
+        };
+        self.note = Some(note);
+        self.part = Some(part);
+        self.stage = Stage::Loading(job);
+    }
+
+    pub fn logic(&mut self, env: &Env) {
+        if let Stage::Loading(job) = &self.stage
+            && let Some(result) = job.poll()
+        {
+            self.stage = match result {
+                Ok(Opened::Volume(volume, note)) => {
+                    self.note = self.note.take().or(note);
+                    self.ready(Arc::from(volume), None)
+                }
+                Ok(Opened::Time(plan)) => Stage::Parts(Parts::Time(Arc::from(plan))),
+                Ok(Opened::Stacks(split, frames)) => Stage::Parts(Parts::Stacks(split, frames)),
+                Ok(Opened::Refused(reason)) => Stage::Failed(reason, false),
+                Err(e) => failed(&e),
+            };
+            if let (Stage::Parts(_), Some(part)) = (&self.stage, self.part) {
+                self.pick(part, env);
+            }
+        }
+        if let Stage::Ready(scene) = &mut self.stage {
+            scene.logic(env.gfx);
+            if let Some(position) = scene.picked() {
+                let show = Command::ShowPosition(self.series, position);
+                env.services.ask(Request::To(Kind::Mpr, show));
+            }
+        }
+    }
+
+    fn ready(&mut self, volume: Arc<SeriesVolume>, on_gpu: Option<GpuVolume>) -> Stage {
+        let row = self.study.as_ref().and_then(|s| s.series(self.series));
+        let name = row.map(series_name).unwrap_or_else(|| "Series".into());
+        let mut scene = match Scene::new(name, volume, on_gpu) {
+            Ok(scene) => scene,
+            Err(e) => return Stage::Failed(e.to_string(), false),
+        };
+        scene.note = self.note.clone();
+        if let Some(saved) = self.saved.take() {
+            scene.restore(&saved);
+        }
+        Stage::Ready(Box::new(scene))
+    }
+
+    /// Everything that can be shown is on screen. A tab behind another one shows nothing.
+    pub fn settled(&self, needs_gpu: bool) -> bool {
+        match &self.stage {
+            Stage::Finding | Stage::Loading(_) => false,
+            Stage::Parts(_) | Stage::Failed(..) => true,
+            Stage::Ready(scene) => !(self.drawn || self.was_drawn) || scene.settled(needs_gpu),
+        }
+    }
+
+    pub fn error(&self) -> Option<String> {
+        match &self.stage {
+            Stage::Failed(e, _) => Some(e.clone()),
+            Stage::Ready(scene) => scene.error(),
+            _ => None,
+        }
+    }
+
+    /// The program has to start again.
+    pub fn lost_device(&self) -> bool {
+        self.scene().is_some_and(Scene::lost_device)
+    }
+}
+
+fn only(label: &str) -> String {
+    format!("Only {label} of this series.")
+}
+
+fn failed(error: &BuildError) -> Stage {
+    let more = match error {
+        BuildError::TooLarge { .. } => {
+            " Close other 3D or MPR windows, or allow more memory for volumes below."
+        }
+        BuildError::OutOfMemory { .. } => " Close other programs, or 3D or MPR windows.",
+        _ => "",
+    };
+    let again = matches!(
+        error,
+        BuildError::Cancelled
+            | BuildError::TooLarge { .. }
+            | BuildError::OutOfMemory { .. }
+            | BuildError::Frame { .. }
+            | BuildError::NoThread
+    );
+    Stage::Failed(format!("{error}{more}"), again)
+}

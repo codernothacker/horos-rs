@@ -8,7 +8,7 @@ use dicom_transfer_syntax_registry::entries;
 use viewer_types::{Frame, VoiFunction};
 
 use crate::attrs::{self, Obj, items};
-use crate::bounded::{self, Encoding};
+use crate::bounded::{self, BoundedError, Encoding};
 use crate::codec::{self, Codec, Decoded};
 use crate::error::{DicomError, Result, contain};
 use crate::image::{FrameInfo, ImageInfo, Photometric, VoiLutFunction};
@@ -72,6 +72,8 @@ pub struct Metadata {
 enum Source {
     Path(PathBuf),
     Memory(Arc<[u8]>),
+    /// Not an `Arc<[u8]>`, which would need a copy.
+    Inflated(Vec<u8>),
 }
 
 /// An open DICOM file. The header is in memory; pixel data stays on disk and
@@ -102,22 +104,25 @@ impl DicomFile {
         let (uid, start) = locate_data_set(reader, len)?;
         if DEFLATED.contains(&uid.as_str()) {
             reader.seek(SeekFrom::Start(start))?;
-            let bytes = bounded::inflate(std::io::BufReader::new(reader))?;
-            let bytes: Arc<[u8]> = bytes.into();
+            let limit = bounded::inflated_limit(len.saturating_sub(start));
+            let bytes = bounded::inflate_file(reader, limit).map_err(|e| match e {
+                BoundedError::TooLarge => DicomError::TooLarge {
+                    needed: limit + 1,
+                    limit,
+                },
+                e => e.into(),
+            })?;
             let len = bytes.len() as u64;
-            let mut cursor = Cursor::new(Arc::clone(&bytes));
-            return Self::parse(&mut cursor, 0, len, uid, Source::Memory(bytes));
+            let mut file = Self::parse(&mut Cursor::new(&bytes), 0, len, uid)?;
+            file.source = Source::Inflated(bytes);
+            return Ok(file);
         }
-        Self::parse(reader, start, len, uid, source())
+        let mut file = Self::parse(reader, start, len, uid)?;
+        file.source = source();
+        Ok(file)
     }
 
-    fn parse(
-        reader: &mut dyn ReadSeek,
-        start: u64,
-        len: u64,
-        uid: String,
-        source: Source,
-    ) -> Result<Self> {
+    fn parse(reader: &mut dyn ReadSeek, start: u64, len: u64, uid: String) -> Result<Self> {
         // GE private: implicit VR data set with big-endian pixels.
         if uid == "1.2.840.113619.5.2" {
             return Err(DicomError::UnsupportedTransferSyntax(uid));
@@ -142,7 +147,7 @@ impl DicomFile {
         let data_set = contain("data set", || Ok(text::repair(data_set, sets.as_ref())))?;
         let image = read_image(&data_set, layout.pixels.as_ref()).ok();
         Ok(Self {
-            source,
+            source: Source::Inflated(Vec::new()), // set by the caller
             metadata: metadata(&data_set, uid, image),
             data_set,
             big_endian: encoding == Encoding::ExplicitBe,
@@ -301,7 +306,11 @@ impl DicomFile {
                 &mut file
             }
             Source::Memory(bytes) => {
-                cursor = Cursor::new(bytes);
+                cursor = Cursor::new(&bytes[..]);
+                &mut cursor
+            }
+            Source::Inflated(bytes) => {
+                cursor = Cursor::new(&bytes[..]);
                 &mut cursor
             }
         };

@@ -33,12 +33,14 @@ mod error;
 mod filter;
 mod fs;
 pub mod grouping;
+mod health;
 mod import;
 mod inner;
 mod library;
 mod model;
 mod parse;
 mod pipeline;
+mod rebuild;
 mod schema;
 mod search;
 mod store;
@@ -50,12 +52,14 @@ mod thumbs;
 pub use clean::{AutocleanPolicy, CleanCandidate, CleanReason, CleanReport};
 pub use error::{Error, Result};
 pub use filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
+pub use health::Loss;
 pub use import::{
     FileIssue, FileProblem, ImportEvent, ImportJob, ImportMode, ImportOptions, ImportSummary,
     Received, StopReason, WatchOptions,
 };
 pub use library::Library;
 pub use model::*;
+pub use rebuild::Rebuilt;
 
 /// `Family^Given^Middle^Prefix^Suffix=Ideographic=Phonetic` as
 /// `Family Given Middle Prefix Suffix`, like Horos. The first group that is

@@ -3,8 +3,9 @@
 //! The work is in `viewer-pacs` and `viewer-deid`. `service.rs` and `export.rs` call them from
 //! other threads; everything comes back as an [`Answer`].
 
-mod export;
-mod export_page;
+// Also for exports to discs, see `crate::media`.
+pub mod export;
+pub mod export_page;
 mod files;
 mod form;
 mod nodes;
@@ -16,7 +17,7 @@ mod service;
 #[cfg(test)]
 mod tests;
 mod transfers;
-mod widgets;
+pub mod widgets;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::tasks::Post;
@@ -78,6 +79,8 @@ pub enum Answer {
     Nodes(Vec<Node>),
     Settings(Box<viewer_pacs::Settings>),
     Rules(Vec<Rule>),
+    /// For the conditions of a rule.
+    Modalities(Vec<String>),
     Jobs(Vec<SendJob>),
     Files(JobId, Vec<SendFile>),
     Activity(Vec<Activity>),
@@ -108,6 +111,7 @@ pub struct Common {
     pub settings: viewer_pacs::Settings,
     pub listener: ListenerState,
     pub rules: Vec<Rule>,
+    modalities: Vec<String>,
     dialog: files::Dialog,
     picking: bool,
     /// Set by a page that wants a dialog of the system.
@@ -136,6 +140,19 @@ impl Common {
             if let Err(e) = change(service) {
                 post.send(Answer::Trouble(format!("{failed}: {e}.")));
             }
+        });
+    }
+
+    /// Those in the library, and the usual ones, which may arrive for the first time.
+    fn read_modalities(&self) {
+        let library = self.library.clone();
+        self.link.ask(move |_, post| {
+            let usual = [
+                "CR", "CT", "DX", "MG", "MR", "NM", "OT", "PT", "RF", "SR", "US", "XA",
+            ];
+            let mut all: BTreeSet<String> = usual.map(String::from).into();
+            all.extend(library.modalities().unwrap_or_default());
+            post.send(Answer::Modalities(all.into_iter().collect()));
         });
     }
 
@@ -214,6 +231,7 @@ impl Desk {
                 settings: viewer_pacs::Settings::default(),
                 listener: ListenerState::Off,
                 rules: Vec::new(),
+                modalities: Vec::new(),
                 dialog: files::dialog,
                 picking: false,
                 wants: std::cell::Cell::new(None),
@@ -260,6 +278,7 @@ impl Desk {
                 common.settings = *settings;
             }
             Answer::Rules(rules) => common.rules = rules,
+            Answer::Modalities(all) => common.modalities = all,
             Answer::Jobs(jobs) => self.transfers.jobs_arrived(jobs, common),
             Answer::Files(job, files) => self.transfers.files_arrived(job, files),
             Answer::Activity(activity) => self.transfers.activity_arrived(activity),

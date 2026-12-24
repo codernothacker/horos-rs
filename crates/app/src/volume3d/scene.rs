@@ -1,0 +1,529 @@
+//! What a 3D window shows once its series is there: the volume, from where it is seen, and
+//! how it is drawn. No widgets.
+
+use super::crop::{Crop, Side};
+use super::curve::{Curve, presets};
+use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
+use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
+use crate::mpr::look::{Look, SavedLook, Unit, full_range, no_suv, reading};
+use crate::mpr::position;
+use eframe::egui;
+use serde::{Deserialize, Serialize};
+use std::sync::Arc;
+use viewer_engine::{EdgeLabels, PixelUnit};
+use viewer_mpr::{SeriesVolume, Warning};
+use viewer_render::{
+    Camera, CropBox, GpuVolume, RayMode, RenderError, SlabMode, ViewFrom, VolumeShape,
+};
+use viewer_types::{Vec3, dot};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Mode {
+    #[default]
+    Mip,
+    MinIp,
+    Mean,
+    Volume,
+}
+
+impl Mode {
+    pub const ALL: [Self; 4] = [Self::Mip, Self::MinIp, Self::Mean, Self::Volume];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Mip => "MIP",
+            Self::MinIp => "MinIP",
+            Self::Mean => "Mean",
+            Self::Volume => "Volume",
+        }
+    }
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Mip => "Maximum intensity projection",
+            Self::MinIp => "Minimum intensity projection",
+            Self::Mean => "Mean of the values along each ray",
+            Self::Volume => "Volume rendering",
+        }
+    }
+
+    /// Of a picture that was made.
+    pub fn of(mode: &RayMode) -> Self {
+        match mode {
+            RayMode::Volume(_) => Self::Volume,
+            RayMode::Projection { mode, .. } => match mode {
+                SlabMode::Max => Self::Mip,
+                SlabMode::Min => Self::MinIp,
+                SlabMode::Mean => Self::Mean,
+            },
+        }
+    }
+}
+
+/// What the main button of the mouse does.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tool {
+    #[default]
+    Turn,
+    Window,
+    Pan,
+    Zoom,
+}
+
+/// What the mouse holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Grab {
+    Turn,
+    Roll,
+    Window,
+    Pan,
+    /// Where it began, in pixels.
+    Zoom([f64; 2]),
+    /// A side of the crop box: where the side and the pointer were, and the way of the side on
+    /// the screen, both in points. See [`super::crop::along`].
+    Side {
+        side: Side,
+        from: f64,
+        pointer: [f64; 2],
+        way: [f64; 2],
+    },
+}
+
+/// The point of one of the curves that is being edited.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Chosen {
+    Opacity(usize),
+    Color(usize),
+}
+
+/// What was clicked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Marked {
+    /// Where it is in the patient, and the value there as a text.
+    Point(Vec3, String),
+    /// Why there is no position.
+    Nothing(String),
+}
+
+pub struct Scene {
+    /// Modality and description, without the patient.
+    pub name: String,
+    pub volume: Arc<SeriesVolume>,
+    pub on_gpu: Option<OnGpu>,
+    /// The same volume, sent by another window. Only until it is used.
+    offered: Option<GpuVolume>,
+    pub detail: Detail,
+    pub body: Body,
+    pub whole: CropBox,
+    pub eye: Eye,
+    pub mode: Mode,
+    /// Of projections.
+    pub look: Look,
+    pub curve: Curve,
+    pub crop: Crop,
+    pub picture: Picture,
+    /// Left, top, width and height in screen pixels, when it was last drawn.
+    pub place: [u32; 4],
+    pub tool: Tool,
+    pub grab: Option<Grab>,
+    pub chosen: Option<Chosen>,
+    pub marked: Option<Marked>,
+    picking: Option<Picking>,
+    /// The name of a new preset while it is being typed.
+    pub naming: Option<String>,
+    /// Picture without anything on it, for a comparison with the reference.
+    pub bare: bool,
+    /// How the series was opened.
+    pub note: Option<String>,
+    /// A click has noticed that the graphics device is lost.
+    lost: bool,
+}
+
+impl Scene {
+    pub fn new(
+        name: String,
+        volume: Arc<SeriesVolume>,
+        offered: Option<GpuVolume>,
+    ) -> Result<Self, RenderError> {
+        let whole = CropBox::whole(&VolumeShape::from(volume.volume()));
+        let body = Body::of(&whole);
+        let look = Look::of(&volume);
+        Ok(Self {
+            name,
+            curve: first_curve(&volume, &look)?,
+            look,
+            on_gpu: None,
+            offered,
+            detail: Detail::Full,
+            eye: Eye::new(&body),
+            body,
+            whole,
+            mode: Mode::Mip,
+            crop: Crop::default(),
+            picture: Picture::default(),
+            place: [0, 0, 1, 1],
+            tool: Tool::Turn,
+            grab: None,
+            chosen: None,
+            marked: None,
+            picking: None,
+            naming: None,
+            bare: false,
+            note: None,
+            lost: false,
+            volume,
+        })
+    }
+
+    pub fn unit(&self) -> Unit {
+        Unit::of(&self.volume)
+    }
+
+    pub fn is_hounsfield(&self) -> bool {
+        *self.volume.unit() == PixelUnit::Hounsfield
+    }
+
+    pub fn dims(&self) -> [u32; 3] {
+        self.volume.grid().dims()
+    }
+
+    pub fn size(&self) -> [u32; 2] {
+        [self.place[2], self.place[3]]
+    }
+
+    // Commands
+
+    pub fn look_from(&mut self, from: ViewFrom) {
+        self.eye.look_from(from, &self.body);
+    }
+
+    pub fn turn(&mut self, by: [f64; 2]) {
+        self.eye.turn(by, &self.body, self.size());
+    }
+
+    pub fn roll(&mut self, radians: f64) {
+        self.eye.roll(radians, &self.body, self.size());
+    }
+
+    pub fn pan(&mut self, by: [f64; 2]) {
+        self.eye.pan(by, &self.body, self.size());
+    }
+
+    pub fn zoom_at(&mut self, factor: f64, pixel: [f64; 2]) {
+        self.eye.zoom_at(factor, pixel, &self.body, self.size());
+    }
+
+    pub fn fit(&mut self) {
+        self.eye.fit(&self.body);
+    }
+
+    /// From the front, whole, and parallel as at the start.
+    pub fn reset(&mut self) {
+        self.eye = Eye::new(&self.body);
+    }
+
+    pub fn set_perspective(&mut self, on: bool) {
+        self.eye.perspective = on;
+    }
+
+    pub fn set_side(&mut self, side: Side, to: f64) {
+        self.crop.set(side, to, self.dims());
+    }
+
+    /// The window of a projection, or the range of the curves.
+    pub fn drag_window(&mut self, dx: f64, dy: f64) {
+        match self.mode {
+            Mode::Volume => self.curve.drag(dx, dy),
+            _ => self.look.drag(dx, dy),
+        }
+    }
+
+    /// Looks for the point under a pixel of the picture that is on the screen.
+    pub fn pick(&mut self, gfx: &Arc<Gfx>, pixel: [f64; 2]) {
+        let Some(shown) = self.picture.shown() else {
+            return;
+        };
+        self.picking = None;
+        if Mode::of(&shown.wanted.mode) == Mode::Mean {
+            let text = "A mean belongs to no single position.";
+            self.marked = Some(Marked::Nothing(text.into()));
+            return;
+        }
+        self.picking = Some(Picking::start(gfx, shown.wanted.clone(), pixel));
+    }
+
+    /// The position in the patient, once, when a click has found one.
+    pub fn picked(&mut self) -> Option<Vec3> {
+        let result = self.picking.as_ref()?.result()?.clone();
+        self.picking = None;
+        let (marked, position) = match result {
+            Ok(Some(pick)) => {
+                // From all voxels, also when the picture has only some of them.
+                let value = match self.volume.sample(pick.position) {
+                    Some(sample) => reading(&sample),
+                    None => String::new(),
+                };
+                let marked = Marked::Point(pick.position, value);
+                (marked, Some(pick.position))
+            }
+            Ok(None) => (Marked::Nothing("Nothing is shown there.".into()), None),
+            Err(e) => {
+                self.lost |= e == RenderError::DeviceLost;
+                (Marked::Nothing(format!("{e}.")), None)
+            }
+        };
+        self.marked = Some(marked);
+        position
+    }
+
+    /// Value and position of what was clicked.
+    pub fn marked_text(&self) -> Option<String> {
+        match self.marked.as_ref()? {
+            Marked::Point(at, value) => Some(format!("{value}   {}", position(*at))),
+            Marked::Nothing(why) => Some(why.clone()),
+        }
+    }
+
+    // Drawing
+
+    /// Before each frame.
+    pub fn logic(&mut self, gfx: Option<&Arc<Gfx>>) {
+        if self
+            .on_gpu
+            .as_ref()
+            .is_some_and(|g| g.detail != self.detail)
+        {
+            self.on_gpu = None;
+        }
+        if let (None, Some(gfx)) = (&self.on_gpu, gfx) {
+            let there = self.offered.take().filter(|_| self.detail == Detail::Full);
+            self.on_gpu = Some(OnGpu::start(gfx, &self.volume, self.detail, there));
+        }
+    }
+
+    /// Why the volume is not on the GPU.
+    pub fn gpu_error(&self) -> Option<&RenderError> {
+        self.on_gpu.as_ref()?.error()
+    }
+
+    /// Tries the upload again, perhaps with less detail.
+    pub fn send_again(&mut self, detail: Detail) {
+        self.detail = detail;
+        self.on_gpu = None;
+        self.picture.clear();
+    }
+
+    pub fn ray_mode(&self, outside: f32) -> Result<RayMode, RenderError> {
+        let mode = match self.mode {
+            Mode::Volume => return Ok(RayMode::Volume(self.curve.look()?)),
+            Mode::Mip => SlabMode::Max,
+            Mode::MinIp => SlabMode::Min,
+            Mode::Mean => SlabMode::Mean,
+        };
+        Ok(RayMode::Projection { mode, outside })
+    }
+
+    pub fn camera(&self) -> Camera {
+        self.eye.camera(&self.body, self.size())
+    }
+
+    pub fn crop_box(&self) -> Option<CropBox> {
+        self.crop.hides().then(|| self.crop.of(&self.whole))
+    }
+
+    /// The picture that belongs to the present state. `None` while something is on its way.
+    pub fn wanted(&self, gfx: &Gfx) -> Option<Wanted> {
+        let on_gpu = self.on_gpu.as_ref()?;
+        let outside = gfx.outside(&self.volume, self.look.invert);
+        Some(Wanted {
+            volume: on_gpu.sent()?.volume.clone(),
+            number: on_gpu.number,
+            camera: self.camera(),
+            mode: self.ray_mode(outside).ok()?,
+            crop: self.crop_box(),
+            size: self.size(),
+        })
+    }
+
+    /// The shaders for the present kind of picture are there. Until then nothing may be drawn,
+    /// because it would wait for them.
+    pub fn is_ready(&self, gfx: &Gfx) -> bool {
+        self.wanted(gfx)
+            .is_some_and(|w| gfx.caster.is_ready(&w.volume, &w.mode, false))
+    }
+
+    /// Brings the picture closer to the present state. Its size is known by now.
+    pub fn draw(&mut self, gfx: &Arc<Gfx>, ctx: &egui::Context) {
+        if !self.is_ready(gfx) {
+            return;
+        }
+        if let Some(wanted) = self.wanted(gfx) {
+            self.picture.update(gfx, wanted, ctx);
+        }
+    }
+
+    /// What everything drawn over the picture has to follow: the camera of the picture on the
+    /// screen, which can be some frames behind on a slow adapter, or else the present one.
+    pub fn seen(&self) -> Camera {
+        match self.picture.shown() {
+            Some(shown) => shown.wanted.camera,
+            None => self.camera(),
+        }
+    }
+
+    /// The number of pixels of that picture. It differs from [`Self::size`] until there is a
+    /// new one for a window that has changed.
+    pub fn seen_size(&self) -> [u32; 2] {
+        let shown = self.picture.shown();
+        shown.map_or(self.size(), |s| s.wanted.size)
+    }
+
+    pub fn zoom(&self) -> f64 {
+        zoom(&self.seen(), &self.body)
+    }
+
+    pub fn letters(&self) -> EdgeLabels {
+        letters(&self.seen()).unwrap_or_default()
+    }
+
+    /// The kind of picture and the side it is seen from.
+    pub fn title(&self) -> String {
+        let shown = self.picture.shown().map(|s| Mode::of(&s.wanted.mode));
+        let name = match shown.unwrap_or(self.mode) {
+            Mode::Volume => "Volume rendering",
+            mode => mode.name(),
+        };
+        format!("{name}. {}", seen_from(&self.seen()))
+    }
+
+    /// Millimetres of a pixel of the picture, only where that is the same for the whole picture.
+    pub fn pixel_mm(&self) -> Option<f64> {
+        pixel_mm(&self.seen(), self.seen_size())
+    }
+
+    /// Everything is there and what is on the screen is no draft.
+    pub fn settled(&self, needs_gpu: bool) -> bool {
+        !needs_gpu
+            || self.gpu_error().is_some()
+            || self.picture.error().is_some()
+            || self.picking.is_none() && self.picture.is_settled()
+    }
+
+    pub fn error(&self) -> Option<String> {
+        let gpu = self.gpu_error().cloned();
+        gpu.or(self.picture.error()).map(|e| e.to_string())
+    }
+
+    pub fn lost_device(&self) -> bool {
+        let picture = self.picture.error();
+        self.lost
+            || self.gpu_error() == Some(&RenderError::DeviceLost)
+            || picture == Some(RenderError::DeviceLost)
+    }
+
+    /// What the reader has to know, in full sentences.
+    pub fn notices(&self) -> Vec<String> {
+        let volume = &self.volume;
+        let warnings = volume.warnings().iter().map(Warning::to_string);
+        let more = [no_suv(volume), tilt(volume), self.note.clone()];
+        let mut all: Vec<String> = warnings.chain(more.into_iter().flatten()).collect();
+        if self.detail == Detail::Coarser {
+            all.push(
+                "The volume is drawn with half the resolution, because graphics memory is \
+                 short. Small structures can be missing."
+                    .into(),
+            );
+        }
+        all
+    }
+
+    /// The same in a few words, on the picture.
+    pub fn marks(&self) -> Vec<&'static str> {
+        let mut marks = Vec::new();
+        let shown = self.picture.shown();
+        if self.crop.hides() || shown.is_some_and(|s| s.wanted.crop.is_some()) {
+            marks.push("Cropped: parts are hidden");
+        }
+        for warning in self.volume.warnings() {
+            match warning {
+                Warning::Resampled { .. } => marks.push("Uneven slices, partly interpolated"),
+                Warning::GapsBetweenSlices { .. } => marks.push("Gaps between slices"),
+                Warning::UnknownThickness { .. } => marks.push("Slice thickness unknown"),
+                Warning::Replaced(_) => marks.push("Missing values replaced"),
+                _ => {}
+            }
+        }
+        if self.detail == Detail::Coarser {
+            marks.push("Half resolution");
+        }
+        // One of another size is stretched or shrunk.
+        let draft = |s: &Shown| !s.is_full() || s.wanted.size != self.size();
+        if self.picture.shown().is_some_and(draft) {
+            marks.push("Draft: small structures can be missing");
+        }
+        marks
+    }
+
+    // Saving
+
+    pub fn save(&self) -> SavedScene {
+        SavedScene {
+            eye: self.eye,
+            mode: self.mode,
+            look: self.look.save(),
+            curve: self.curve.clone(),
+            crop: self.crop,
+            detail: self.detail,
+        }
+    }
+
+    /// What is not usable stays as at the start.
+    pub fn restore(&mut self, saved: &SavedScene) {
+        if saved.eye.is_usable(&self.body) {
+            self.eye = saved.eye;
+        }
+        if saved.curve.is_usable() {
+            self.curve = saved.curve.clone();
+        }
+        if saved.crop.is_usable() {
+            self.crop = saved.crop;
+        }
+        self.mode = saved.mode;
+        self.look.restore(&saved.look);
+        self.detail = saved.detail;
+    }
+}
+
+/// The curves for the start.
+pub fn first_curve(volume: &SeriesVolume, look: &Look) -> Result<Curve, RenderError> {
+    let hounsfield = *volume.unit() == PixelUnit::Hounsfield;
+    // Not the window of the files, when that has no use for the values.
+    let window = if look.window.width > 0.0 {
+        look.window
+    } else {
+        full_range(volume)
+    };
+    Curve::of(presets(hounsfield)[0], window)
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SavedScene {
+    eye: Eye,
+    mode: Mode,
+    look: SavedLook,
+    curve: Curve,
+    crop: Crop,
+    detail: Detail,
+}
+
+/// Slices that are not perpendicular to the direction in which they are stacked.
+fn tilt(volume: &SeriesVolume) -> Option<String> {
+    let (first, step) = (volume.grid().first_slice(), volume.grid().slice_step());
+    let along = dot(step, first.normal()).abs() / dot(step, step).sqrt();
+    let degrees = along.min(1.0).acos().to_degrees();
+    (degrees > 0.5).then(|| {
+        format!(
+            "Tilted acquisition: the slices lean by {degrees:.1}°. The picture is corrected for it."
+        )
+    })
+}
