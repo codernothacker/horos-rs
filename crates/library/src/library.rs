@@ -205,6 +205,13 @@ impl Library {
         search::studies_by_uid(&self.inner.read(), uid)
     }
 
+    /// Earlier studies with the same patient ID and a modality in common, latest first. Empty
+    /// when the study has no date or no patient ID. Names and birth dates may differ, see
+    /// [`crate::PatientDifference`].
+    pub fn earlier_studies(&self, study: StudyId, limit: usize) -> Result<Vec<StudyRow>> {
+        earlier::earlier(&self.inner.read(), study, limit)
+    }
+
     /// Modalities in the library, sorted, for a filter menu.
     pub fn modalities(&self) -> Result<Vec<String>> {
         let db = self.inner.read();
