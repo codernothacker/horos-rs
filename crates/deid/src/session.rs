@@ -13,8 +13,6 @@ use crate::mapping::{Mapping, new_uid};
 use crate::profile::{Dates, Profile};
 use crate::table::EDITION;
 
-/// Largest data set that a deflated file may expand to.
-const MAX_INFLATED: u64 = 1 << 30;
 const DICOMDIR: &str = "1.2.840.10008.1.3.10";
 /// Names this software. From a random UUID.
 const IMPLEMENTATION_CLASS_UID: &str = "2.25.110729101783829039241072085819385633481";
@@ -384,7 +382,7 @@ impl<'a> Source<'a> {
         } else {
             return Err(Error::NotDicom);
         };
-        let (meta, start) = Reader::new(bytes, start).file_meta()?;
+        let (meta, start) = Reader::new(bytes, start)?.file_meta()?;
         let mut uid = find(&meta, tags::TRANSFER_SYNTAX_UID).map_or(String::new(), uid_text);
         if uid.is_empty() {
             // Without a transfer syntax only uncompressed little endian is
@@ -396,10 +394,9 @@ impl<'a> Source<'a> {
             };
         }
         let syntax = match uid.as_str() {
-            // The last one is private to GE: big-endian pixels only.
-            "1.2.840.10008.1.2" | "1.2.840.113619.5.2" => Syntax::ImplicitLe,
-            "1.2.840.10008.1.2.2" => Syntax::ExplicitBe,
-            _ => Syntax::ExplicitLe,
+            // Private to GE: big-endian pixels only.
+            "1.2.840.113619.5.2" => Syntax::ImplicitLe,
+            uid => Syntax::of(uid),
         };
         // The second one is JPIP Referenced Deflate.
         let deflated = matches!(
@@ -407,16 +404,10 @@ impl<'a> Source<'a> {
             "1.2.840.10008.1.2.1.99" | "1.2.840.10008.1.2.4.95"
         );
         let reader = if deflated {
-            let read = flate2::read::DeflateDecoder::new(&bytes[start..])
-                .take(MAX_INFLATED + 1)
-                .read_to_end(inflated)
-                .map_err(Error::io("inflate the data set"))?;
-            if read as u64 > MAX_INFLATED {
-                return Err(Error::TooLarge);
-            }
-            Reader::new(inflated, 0)
+            *inflated = viewer_dicom_core::bounded::inflate(&bytes[start..])?;
+            Reader::new(inflated, 0)?
         } else {
-            Reader::new(bytes, start)
+            Reader::new(bytes, start)?
         };
         let mut set = reader.data_set(syntax)?;
         data::sort(&mut set);
