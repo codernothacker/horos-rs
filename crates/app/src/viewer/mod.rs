@@ -4,6 +4,9 @@ mod arrivals;
 mod cell;
 mod check;
 mod cine;
+pub mod fusion;
+#[cfg(test)]
+mod fusion_tests;
 mod gpu;
 #[cfg(test)]
 mod gpu_tests;
@@ -19,6 +22,9 @@ mod pair_tests;
 mod session;
 mod settings;
 mod single;
+pub mod slab;
+#[cfg(test)]
+mod slab_tests;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -132,6 +138,9 @@ pub struct StudyView {
     saved: Option<SavedView>,
     /// Drawn in this frame.
     drawn: bool,
+    /// Series on top of others.
+    volumes: fusion::Volumes,
+    dropped: Option<fusion::Dropped>,
     pairing: pair::Pairing,
 }
 
@@ -213,6 +222,8 @@ impl StudyView {
             jump: None,
             saved: None,
             drawn: false,
+            volumes: fusion::Volumes::new(),
+            dropped: None,
             pairing: pair::Pairing::default(),
         };
         view.read(services);
@@ -369,6 +380,7 @@ impl StudyView {
             return;
         }
         // A file may have another content than before.
+        self.volumes.clear();
         services.loader.forget_closed();
         films::films().close();
         for (i, id, shown) in again {
@@ -385,14 +397,19 @@ impl StudyView {
         entries: Result<Vec<FrameEntry>, String>,
         services: Services,
     ) {
+        if self.over_found(request, &entries) {
+            return;
+        }
         let before = self.before.iter().position(|b| b.0 == request);
         let before = before.map(|i| self.before.swap_remove(i));
         let jump = self.jump.take_if(|j| j.0 == request).map(|j| j.1);
-        for tile in &mut self.tiles {
+        let mut again = None;
+        for (i, tile) in self.tiles.iter_mut().enumerate() {
             if let Tile::Waiting(id, row) = tile
                 && *id == request
             {
                 let row = row.clone();
+                let mut over = None;
                 *tile = match entries {
                     Ok(entries) if entries.is_empty() => {
                         Tile::Failed(row, "It has no images.".into())
@@ -404,6 +421,7 @@ impl StudyView {
                         content.set_smooth(self.smooth);
                         if let Some((_, kept)) = before {
                             content.restore(&kept);
+                            over = kept.over;
                         }
                         if let Some(at) = jump.and_then(|p| content.index_of(&p)) {
                             content.go_to(at);
@@ -412,8 +430,12 @@ impl StudyView {
                     }
                     Err(e) => Tile::Failed(row, e),
                 };
-                return;
+                again = over.map(|over| (i, over));
+                break;
             }
+        }
+        if let Some((i, over)) = again {
+            self.fuse_as(i, over, services);
         }
     }
 
@@ -717,6 +739,7 @@ impl StudyView {
         });
         self.rois.windows(ui);
         self.rois.leaving_question(ui);
+        self.fusion_question(ui);
         self.help_window(ui);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             cx.requests.push(ViewRequest::Close);
@@ -902,6 +925,7 @@ impl StudyView {
         // One frame shows all that follows from the input.
         self.follow(cx.settings);
         self.follow_partner(ui, cx);
+        self.build_overs(ui.ctx(), cx.services);
         let points = self.points(ui, &drawn);
         for (i, ..) in &drawn {
             if let Some(content) = self.tiles[*i].content_mut() {
@@ -944,14 +968,14 @@ impl StudyView {
             if let Some(d) = response.dnd_release_payload::<DraggedSeries>()
                 && mine(&d)
             {
-                dropped = Some((i, d.1));
+                dropped = Some((i, d.1, ui.input(|i| i.pointer.interact_pos())));
             }
         }
         self.check_status(ui, cx);
         self.rois.end_paint();
-        if let Some((tile, series)) = dropped {
-            self.active = tile;
-            self.show_series(tile, series, cx.services);
+        if let Some((tile, series, at)) = dropped {
+            self.drop_series(tile, series, at, cx.services);
         }
+        self.drop_menu(ui, cx.services);
     }
 }

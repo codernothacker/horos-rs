@@ -1,7 +1,7 @@
 //! Tiles on a real adapter. Without one the tests are skipped with a notice.
 
 use super::cell::{Cell, overlay_scale};
-use super::gpu::{Gfx, OVERLAY, display, without_gaps};
+use super::gpu::{Above, Gfx, OVERLAY, display, without_gaps};
 use super::tile::State;
 use crate::gpu_info::device_descriptor;
 use eframe::egui;
@@ -174,7 +174,12 @@ fn tables_and_overlays_equal_the_reference() {
         let over = gpu.gfx.upload_overlay(&loaded, reduce);
         let over = over.result().unwrap().unwrap().unwrap();
         let colors = gpu.gfx.table(table).unwrap();
-        let params = display(&viewport, &image, Some(&colors), Some((&over, reduce)));
+        let params = display(
+            &viewport,
+            &image,
+            Some(&colors),
+            Some(Above::Lines(&over, reduce)),
+        );
         let (device, queue) = (&gpu.state.device, &gpu.state.queue);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let drawn = headless::render(device, queue, &params.unwrap(), size, format).unwrap();
@@ -182,7 +187,12 @@ fn tables_and_overlays_equal_the_reference() {
         let frame = without_gaps(&loaded);
         let colors = Clut(*color_table(table).unwrap());
         let over = loaded.overlay_image(reduce, OVERLAY).unwrap();
-        let params = display(&viewport, &frame, Some(&colors), Some((&over, reduce)));
+        let params = display(
+            &viewport,
+            &frame,
+            Some(&colors),
+            Some(Above::Lines(&over, reduce)),
+        );
         let wanted = reference::render(&params.unwrap(), size).unwrap();
         let (drawn, _) = drawn.as_chunks::<4>();
         assert_eq!(drawn.len(), wanted.len());
@@ -203,15 +213,15 @@ fn a_lost_device_is_no_error_of_an_image() {
     let Some(gpu) = gpu() else { return };
     let (_loader, series) = series(2);
     let mut cell = Cell::default();
-    with_ui(|ui| cell.update(&series, 0, Some(&gpu.gfx), false, ui));
-    assert_eq!(cell.state(&series, 0), State::Shown);
+    with_ui(|ui| cell.update(&series, 0, None, Some(&gpu.gfx), false, ui));
+    assert_eq!(cell.state(&series, 0, None), State::Shown);
     assert!(!gpu.gfx.is_lost());
     gpu.state.device.destroy();
     let _ = gpu.state.device.poll(wgpu::PollType::Poll);
-    with_ui(|ui| cell.update(&series, 1, Some(&gpu.gfx), false, ui));
+    with_ui(|ui| cell.update(&series, 1, None, Some(&gpu.gfx), false, ui));
     assert!(gpu.gfx.is_lost());
     // Nothing to try again: the program starts anew.
-    assert_eq!(cell.state(&series, 1), State::Loading);
+    assert_eq!(cell.state(&series, 1, None), State::Loading);
     // No more uploads, which would only fail again.
     let more = gpu.gfx.upload(series.get(0).ready().unwrap(), 0);
     assert!(more.result().is_none());
@@ -224,7 +234,7 @@ fn hidden_images_make_room_for_visible_ones() {
     let gfx = Some(&gpu.gfx);
     let mut cells: Vec<Cell> = (0..4).map(|_| Cell::default()).collect();
     let before = memory::used();
-    with_ui(|ui| cells[0].update(&series, 0, gfx, false, ui));
+    with_ui(|ui| cells[0].update(&series, 0, None, gfx, false, ui));
     let one = memory::used() - before;
     assert!(one > 0);
     // Room for two images.
@@ -232,11 +242,13 @@ fn hidden_images_make_room_for_visible_ones() {
     let update = |cells: &mut [Cell], wanted: [usize; 4]| {
         with_ui(|ui| {
             for (cell, i) in cells.iter_mut().zip(wanted) {
-                cell.update(&series, i, gfx, false, ui);
+                cell.update(&series, i, None, gfx, false, ui);
             }
         });
         let states = cells.iter().zip(wanted);
-        states.map(|(c, i)| c.state(&series, i)).collect::<Vec<_>>()
+        states
+            .map(|(c, i)| c.state(&series, i, None))
+            .collect::<Vec<_>>()
     };
     let full = || State::Failed("Not enough graphics memory".into());
     let (shown, wanted) = (|| State::Shown, [0, 1, 2, 3]);
@@ -248,11 +260,11 @@ fn hidden_images_make_room_for_visible_ones() {
     assert_eq!(states, [shown(), shown(), full(), full()]);
     // A tile that is hidden gives its room back, and one that waits takes it by itself.
     cells[1].clear();
-    with_ui(|ui| cells[2].update(&series, 2, gfx, false, ui));
-    assert_eq!(cells[2].state(&series, 2), shown());
+    with_ui(|ui| cells[2].update(&series, 2, None, gfx, false, ui));
+    assert_eq!(cells[2].state(&series, 2, None), shown());
     memory::set_budget(None);
-    with_ui(|ui| cells[3].update(&series, 3, gfx, false, ui));
-    assert_eq!(cells[3].state(&series, 3), shown());
+    with_ui(|ui| cells[3].update(&series, 3, None, gfx, false, ui));
+    assert_eq!(cells[3].state(&series, 3, None), shown());
     for cell in &mut cells {
         cell.clear();
     }

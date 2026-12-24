@@ -2,6 +2,7 @@
 //! They do the same as the toolbar and the keys.
 
 use super::settings::Annotations;
+use super::toolbar::VIEWS;
 use super::{Content, KeyImages, StudyView, ViewContext, ViewRequest};
 use crate::feature::{self, Kind};
 use eframe::egui::{Button, ScrollArea, Ui};
@@ -62,12 +63,30 @@ impl StudyView {
                         self.apply(command);
                     }
                 }
+                // Only in the toolbar of Horos.
+                ui.separator();
+                let content = self.active().filter(|c| c.row.frame_count > 1);
+                let now = content.and_then(Content::seen_from);
+                ui.add_enabled_ui(content.is_some(), |ui| {
+                    for (view, text) in VIEWS {
+                        if ui.radio(now == Some(view), text).clicked() {
+                            self.show_planes(view, cx);
+                        }
+                    }
+                });
             });
         });
         ui.checkbox(&mut cx.settings.overlays, "Display DICOM Overlays");
         let mut smooth = self.active().map_or(self.smooth, Content::is_smooth);
         if ui.checkbox(&mut smooth, "Smooth Pixels").clicked() {
             self.toggle_smooth(cx);
+        }
+        let mut over = None;
+        ui.add_enabled_ui(active, |ui| {
+            ui.menu_button("Fusion", |ui| over = self.series_on_top(ui));
+        });
+        if let Some(series) = over {
+            self.lay_over(series, cx);
         }
         ui.separator();
         ui.menu_button("Sync Series (Same Study)", |ui| {
@@ -82,6 +101,13 @@ impl StudyView {
         ui.add_enabled_ui(active, |ui| {
             ui.menu_button("Window Width & Level", |ui| self.window_entries(ui));
             ui.menu_button("Color Look Up Table", |ui| self.colour_entries(ui));
+            let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+            ui.add_enabled_ui(several, |ui| {
+                ui.menu_button("Thick Slab", |ui| {
+                    let slab = self.kinds_of_slab(ui);
+                    self.set_slab(slab);
+                });
+            });
         });
         ui.separator();
         self.tiling_menus(ui, active, cx);

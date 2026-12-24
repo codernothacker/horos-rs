@@ -24,6 +24,7 @@ mod loader;
 mod pair;
 mod protocol;
 mod reference;
+mod slab;
 mod source;
 mod spatial;
 mod sync;
@@ -49,6 +50,7 @@ pub use protocol::{
 pub use reference::{
     CursorHit, Line, ReferenceLines, locate_point, reference_line, reference_lines,
 };
+pub use slab::{SlabFacts, SlabKind, thick_image};
 pub use source::{
     CancelToken, DicomSource, FileHeader, FilmFacts, FrameHeader, FrameSource, LoadError,
     LoadedFrame, PixelUnit,

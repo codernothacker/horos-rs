@@ -10,6 +10,7 @@ use viewer_types::{Frame, FrameRef, Pixels, PlaneGeometry, VoiFunction, Window};
 
 use crate::acquisition::AcquisitionInfo;
 use crate::cine::CineTiming;
+use crate::slab::SlabFacts;
 use crate::viewport::{WindowPreset, Windowing};
 
 /// Files whose parsed header is kept.
@@ -98,6 +99,8 @@ pub struct FrameHeader {
     /// The pixels are decoded to colour.
     pub color: bool,
     pub acquisition: AcquisitionInfo,
+    /// Several images were made into this one. Never set by a [`FrameSource`].
+    pub slab: Option<SlabFacts>,
 }
 
 impl Default for FrameHeader {
@@ -119,6 +122,7 @@ impl Default for FrameHeader {
             presets: Vec::new(),
             color: false,
             acquisition: AcquisitionInfo::default(),
+            slab: None,
         }
     }
 }
@@ -401,6 +405,7 @@ impl DicomSource {
             presets,
             color: image.photometric.is_color(),
             acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
+            slab: None,
         })
     }
 }

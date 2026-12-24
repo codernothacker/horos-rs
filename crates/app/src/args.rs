@@ -23,8 +23,9 @@ Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
-                     pacs, mpr, volume3d, cpr, print, media, report or migrate. Each has its
-                     own data, see examples/make_test_data. Or script: the steps of a file
+                     pacs, mpr, combine, volume3d, cpr, print, media, report or migrate.
+                     Each has its own data, see examples/make_test_data. Or script: the
+                     steps of a file
   --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
   --flow-screens     with --flow, also save the windows as they are on the screen, with
                      their title bars, as NAME.screen.png (Windows only)
@@ -72,6 +73,8 @@ pub enum FlowPart {
     Roi,
     /// The steps of a file.
     Script,
+    /// Several images in one: thick slabs and fusion.
+    Combine,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -207,6 +210,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
                         "script" => FlowPart::Script,
+                        "combine" => FlowPart::Combine,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

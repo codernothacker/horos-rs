@@ -1,13 +1,15 @@
 //! One image on screen: from the loader to the GPU and into the picture.
 
-use super::gpu::{Gfx, TileGpu, TilePaint, Upload, has_room, is_short_of_memory};
+use super::fusion::{Over, Slice, Wanted};
+use super::gpu::{Fused, Gfx, OnTop, TileGpu, TilePaint, Upload, has_room, is_short_of_memory};
+use super::slab::{Maker, Slab};
 use super::tile::State;
 use crate::tasks::lock;
 use eframe::egui::{Rect, Ui};
 use eframe::egui_wgpu;
 use std::sync::{Arc, Mutex};
 use viewer_engine::{FrameStatus, ImageInfo, LoadedFrame, Series, Viewport};
-use viewer_render::{GpuImage, RenderError};
+use viewer_render::{Affine2, GpuImage, RenderError, plane_pixel_map};
 
 /// Text on the image always describes this one, which can be older than the one asked for
 /// while that is being loaded.
@@ -29,6 +31,16 @@ struct OverlayImage {
     id: u64,
 }
 
+/// Another series in the plane of the image on screen.
+struct SliceImage {
+    slice: Slice,
+    map: Affine2,
+    /// None without a GPU, or when there is nothing to draw.
+    image: Option<GpuImage>,
+    error: Option<RenderError>,
+    id: u64,
+}
+
 /// Overlays keep their thin lines when the image is shown small, see
 /// [`LoadedFrame::overlay_image`].
 pub fn overlay_scale(viewport: &Viewport) -> u32 {
@@ -42,11 +54,13 @@ pub fn overlay_scale(viewport: &Viewport) -> u32 {
 pub struct Cell {
     on_screen: Option<OnScreen>,
     upload: Option<Upload>,
+    slab: Maker,
     gpu: Arc<Mutex<TileGpu>>,
     images: u64,
     overlay: Option<OverlayImage>,
     /// Its successor, while it is on its way.
     next_overlay: Option<(u32, Upload)>,
+    slice: Option<SliceImage>,
     /// Left, top, width and height in screen pixels, when it was last drawn.
     pub place: [u32; 4],
     /// Top and bottom, in points from the top, of a warning that stays without annotations too.
@@ -64,8 +78,10 @@ impl Cell {
     /// Gives the memory on the graphics card back.
     pub fn clear(&mut self) {
         self.upload = None;
+        self.slab.clear();
         self.overlay = None;
         self.next_overlay = None;
+        self.slice = None;
         // It holds the texture that it drew last.
         self.gpu = Arc::default();
         self.on_screen = None;
@@ -88,6 +104,7 @@ impl Cell {
         &mut self,
         series: &Series,
         index: usize,
+        slab: Option<Slab>,
         gfx: Option<&Arc<Gfx>>,
         playing: bool,
         ui: &Ui,
@@ -102,7 +119,13 @@ impl Cell {
                 _ => {}
             }
         }
-        let status = series.get(index);
+        let (index, status) = match slab {
+            Some(slab) => self.slab.get(series, index, slab, playing, ui.ctx()),
+            None => {
+                self.slab.clear();
+                (index, series.get(index))
+            }
+        };
         let Some(frame) = status.ready() else {
             if matches!(status, FrameStatus::Failed(_)) {
                 self.on_screen = None;
@@ -164,13 +187,24 @@ impl Cell {
         });
     }
 
-    pub fn state(&self, series: &Series, index: usize) -> State {
+    pub fn state(&self, series: &Series, index: usize, slab: Option<Slab>) -> State {
         if let Some(e) = lock(&self.gpu).error() {
             return failed(e);
         }
-        match series.get(index) {
+        let status = match slab {
+            Some(slab) => self.slab.status(index, slab),
+            None => series.get(index),
+        };
+        // While the slab is switched on or off, the image from before is still there.
+        let is_it = |o: &OnScreen| {
+            let made = o.frame.header.slab.as_ref();
+            o.index == index && made.is_some() == slab.is_some() && {
+                made.zip(slab).is_none_or(|(facts, slab)| slab.is_of(facts))
+            }
+        };
+        match status {
             FrameStatus::Ready(_) => match (&self.on_screen, &self.upload) {
-                (Some(o), _) if o.index == index => State::Shown,
+                (Some(o), _) if is_it(o) => State::Shown,
                 (_, Some(u)) => match u.result() {
                     Some(Err(e)) => failed(&e),
                     _ => State::Loading,
@@ -231,6 +265,71 @@ impl Cell {
         });
     }
 
+    /// Puts another series over the image on screen, or takes it away.
+    pub fn update_slice(&mut self, wanted: Option<&Wanted>, gfx: Option<&Arc<Gfx>>) {
+        let header = self.on_screen.as_ref().map(|o| &o.frame.header);
+        let Some((header, wanted)) = header.zip(wanted) else {
+            self.slice = None;
+            return;
+        };
+        if let Some(s) = &self.slice
+            && s.slice.is_of(header, wanted)
+            && !s.error.as_ref().is_some_and(has_room)
+        {
+            return;
+        }
+        let slice = Slice::new(header, wanted);
+        let mut made = SliceImage {
+            map: Affine2::IDENTITY,
+            image: None,
+            error: None,
+            id: 0,
+            slice,
+        };
+        if let Some(frame) = &made.slice.frame {
+            if let Some((base, over)) = made.slice.plane().zip(frame.geometry.as_ref()) {
+                made.map = plane_pixel_map(base, over);
+            }
+            match gfx.filter(|g| !g.is_lost()).map(|g| g.upload_slice(frame)) {
+                Some(Ok(image)) => made.image = Some(image),
+                Some(Err(e)) => {
+                    if let Some(gfx) = gfx {
+                        gfx.note(&e);
+                    }
+                    made.error = Some(e);
+                }
+                None => {}
+            }
+        }
+        self.images += 1;
+        made.id = self.images;
+        self.slice = Some(made);
+    }
+
+    pub fn slice(&self) -> Option<&Slice> {
+        self.slice.as_ref().map(|s| &s.slice)
+    }
+
+    pub fn slice_problem(&self) -> Option<String> {
+        let error = self.slice.as_ref()?.error.as_ref()?;
+        Some(if is_short_of_memory(error) {
+            "not enough graphics memory".into()
+        } else {
+            error.to_string()
+        })
+    }
+
+    /// How the other series is drawn.
+    pub fn fused(&self, over: Option<&Over>) -> Option<Fused> {
+        let (slice, over) = (self.slice.as_ref()?, over?);
+        slice.slice.frame.as_ref()?;
+        Some(Fused {
+            map: slice.map,
+            look: over.look.clone()?,
+            opacity: over.opacity,
+        })
+    }
+
     pub fn shows_overlay(&self) -> bool {
         self.overlay.as_ref().is_some_and(|o| o.image.is_some())
     }
@@ -238,6 +337,9 @@ impl Cell {
     /// Why the overlays of the image are not shown although they should be.
     pub fn overlay_problem(&self) -> Option<&'static str> {
         let frame = &self.on_screen.as_ref()?.frame;
+        if self.slice.is_some() && !frame.overlays.is_empty() {
+            return Some("The overlays are not shown together with a fusion");
+        }
         if frame.overlay_error.is_some() {
             return Some("An overlay cannot be read");
         }
@@ -246,7 +348,14 @@ impl Cell {
     }
 
     /// Whether the image was drawn. It also draws the black around it.
-    pub fn paint(&self, ui: &Ui, rect: Rect, viewport: &Viewport, gfx: Option<&Arc<Gfx>>) -> bool {
+    pub fn paint(
+        &self,
+        ui: &Ui,
+        rect: Rect,
+        viewport: &Viewport,
+        over: Option<&Over>,
+        gfx: Option<&Arc<Gfx>>,
+    ) -> bool {
         let image = self.on_screen.as_ref().zip(gfx);
         let Some((o, gfx, image)) = image.and_then(|(o, gfx)| Some((o, gfx, o.image.as_ref()?)))
         else {
@@ -266,13 +375,21 @@ impl Cell {
                     image: image.clone(),
                     image_id: o.id,
                     viewport: viewport.clone(),
-                    overlay: self.overlay.as_ref().and_then(|o| {
-                        let image = o.image.clone()?;
-                        Some((image, o.reduce, o.id))
-                    }),
+                    above: self.above(over),
                 },
             ));
         lock(&self.gpu).error().is_none()
+    }
+}
+
+impl Cell {
+    fn above(&self, over: Option<&Over>) -> Option<OnTop> {
+        if let Some(slice) = &self.slice {
+            let fused = Box::new(self.fused(over)?);
+            return Some(OnTop::Fused(slice.image.clone()?, fused, slice.id));
+        }
+        let lines = self.overlay.as_ref()?;
+        Some(OnTop::Lines(lines.image.clone()?, lines.reduce, lines.id))
     }
 }
 

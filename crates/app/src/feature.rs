@@ -7,6 +7,7 @@
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
 use crate::browser::{self, Activity};
+use crate::mpr::look::SavedLook;
 use crate::settings::Settings;
 use crate::tasks::Services;
 use crate::viewer::SavedView;
@@ -14,7 +15,9 @@ use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
 use std::path::PathBuf;
+use viewer_engine::Windowing;
 use viewer_library::{SeriesId, SeriesRow, StudyId};
+use viewer_mpr::View;
 
 /// Defines [`Kind`] and [`Features`].
 macro_rules! features {
@@ -210,6 +213,35 @@ pub enum Request {
     To(Kind, Command),
 }
 
+/// How MPR is to begin when another window opens it for one of its images.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Planes {
+    pub series: SeriesId,
+    /// A series on top.
+    pub over: Option<SeriesId>,
+    /// One view alone instead of three.
+    pub view: Option<View>,
+    /// A point of the patient, in the coordinates of the series.
+    pub at: Option<[f64; 3]>,
+    pub window: Option<Windowing>,
+    /// Window, colours and opacity of the series on top.
+    pub look_on_top: Option<(SavedLook, f32)>,
+}
+
+impl Planes {
+    /// Three views of a series as MPR begins by itself.
+    pub fn of(series: SeriesId) -> Self {
+        Self {
+            series,
+            over: None,
+            view: None,
+            at: None,
+            window: None,
+            look_on_top: None,
+        }
+    }
+}
+
 /// What features can do for the study list, the viewer and each other.
 #[derive(Clone, Debug, PartialEq)]
 #[allow(dead_code)] // Until the study list, the viewer and the features use them.
@@ -218,6 +250,8 @@ pub enum Command {
     Open,
     /// For MPR, 3D and curved reformation.
     OpenSeries(SeriesId),
+    /// For MPR.
+    OpenPlanes(Planes),
     /// 3D that begins with volume rendering instead of the projection of the largest value.
     OpenRendering(SeriesId),
     /// Moves the crosshair of open tabs with this series. The position is that of the patient
