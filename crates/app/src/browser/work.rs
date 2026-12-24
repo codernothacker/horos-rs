@@ -1,19 +1,51 @@
 //! Work for other threads and what comes back.
 
 use super::{Answer, Browser, decide, delete, dialog::Dialog};
-use crate::tasks::{Bus, Message, Services};
-use std::collections::HashMap;
+use crate::tasks::{Bus, Message, Services, lock};
+use std::collections::{HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::{Arc, Mutex};
 use viewer_library::{
     Album, AlbumId, Conflict, ConflictId, Differences, Library, QuarantineEntry, Replaced, Result,
     StudyId, StudyQuery, StudyRow,
 };
 
+type Run = Box<dyn FnOnce(&Library) -> Done + Send>;
+
 /// One call of the library, or several that belong together.
-pub struct Job {
-    /// It may take long, so it gets a thread of its own, and searching goes on.
-    long: bool,
-    run: Box<dyn FnOnce(&Library) -> Done + Send>,
+pub enum Job {
+    /// A short query. They run one after the other, with those of the list.
+    Short(Run),
+    /// A query that may take long. It gets a thread of its own, so that searching goes on.
+    Long(Run),
+    /// Changes the library. It may have to wait for an import or for another change, so it
+    /// is not run with the queries. Changes are made in the order in which they were asked for.
+    Change(Run),
+}
+
+/// Changes that wait for their turn.
+#[derive(Clone, Default)]
+pub struct Changes {
+    waiting: Arc<Mutex<VecDeque<Run>>>,
+    turn: Arc<Mutex<()>>,
+}
+
+impl Changes {
+    /// Runs the one that has waited longest. Each thread does this once, so nobody is left.
+    fn next(&self, library: &Library) -> Done {
+        let _turn = lock(&self.turn);
+        let run = lock(&self.waiting).pop_front();
+        run.map_or(Done::Changed(None), |run| finish(run, library))
+    }
+}
+
+/// An error in the program ends the work, not the thread. The list is read again then, and
+/// shows what has happened.
+fn finish(run: Run, library: &Library) -> Done {
+    let done = catch_unwind(AssertUnwindSafe(|| run(library)));
+    done.unwrap_or_else(|_| {
+        Done::Changed(Some("An error in the program stopped this work.".into()))
+    })
 }
 
 pub enum Done {
@@ -114,30 +146,47 @@ impl Overview {
 
 impl Browser {
     pub(super) fn short(&mut self, run: impl FnOnce(&Library) -> Done + Send + 'static) {
-        let run = Box::new(run);
-        self.jobs.push(Job { long: false, run });
+        self.jobs.push(Job::Short(Box::new(run)));
     }
 
     pub(super) fn long(&mut self, run: impl FnOnce(&Library) -> Done + Send + 'static) {
-        let run = Box::new(run);
-        self.jobs.push(Job { long: true, run });
+        self.jobs.push(Job::Long(Box::new(run)));
+    }
+
+    pub(super) fn change(&mut self, run: impl FnOnce(&Library) -> Done + Send + 'static) {
+        self.jobs.push(Job::Change(Box::new(run)));
     }
 
     pub(super) fn start_jobs(&mut self, services: Services) {
         for job in std::mem::take(&mut self.jobs) {
             self.running += 1;
             let library = services.library.clone();
-            let work = move |bus: &Bus| {
-                let done = catch_unwind(AssertUnwindSafe(|| (job.run)(&library)));
-                // The list is read again then, and shows what has happened.
-                let done = done.unwrap_or_else(|_| {
-                    Done::Changed(Some("An error in the program stopped this work.".into()))
-                });
+            let send = |bus: &Bus, done| {
                 bus.send(Message::Browser(Answer::Done(Box::new(done))));
             };
-            if !job.long {
-                services.tasks.query(work);
-            } else if let Err(e) = services.tasks.detached("library-work", work) {
+            let started = match job {
+                Job::Short(run) => {
+                    services
+                        .tasks
+                        .query(move |bus: &Bus| send(bus, finish(run, &library)));
+                    Ok(())
+                }
+                Job::Long(run) => services
+                    .tasks
+                    .detached("library-query", move |bus| send(bus, finish(run, &library))),
+                Job::Change(run) => {
+                    let changes = self.changes.clone();
+                    lock(&changes.waiting).push_back(run);
+                    let started = services.tasks.detached("library-change", move |bus| {
+                        send(bus, changes.next(&library))
+                    });
+                    if started.is_err() {
+                        lock(&self.changes.waiting).pop_back();
+                    }
+                    started
+                }
+            };
+            if let Err(e) = started {
                 self.running -= 1;
                 self.done(Done::Changed(Some(e)));
             }

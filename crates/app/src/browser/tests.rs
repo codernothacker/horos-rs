@@ -47,7 +47,16 @@ fn idle(p: &mut Program) {
 }
 
 fn click(p: &mut Program, label: &str) {
+    // A dialog that has just opened finds its place with the first frames.
+    p.run_steps(2);
     p.get_by_label(label).click();
+    p.run_steps(2);
+}
+
+fn type_in(p: &mut Program, field: &str, text: &str) {
+    p.get_by_label(field).focus();
+    p.step();
+    p.get_by_label(field).type_text(text);
     p.run_steps(2);
 }
 
@@ -446,8 +455,7 @@ fn albums_are_made_filled_renamed_and_deleted() {
     p.run_steps(3);
     p.get_by_label("2 studies will be in it.");
     assert!(!enabled(&p, "Create"));
-    p.get_by_label("Name").type_text("Teaching");
-    p.run_steps(2);
+    type_in(&mut p, "Name", "Teaching");
     click(&mut p, "Create");
     idle(&mut p);
     p.get_by_label("Album Teaching, 2 studies");
@@ -472,8 +480,7 @@ fn albums_are_made_filled_renamed_and_deleted() {
         click(p, what);
     };
     menu(&mut p, "Album Teaching, 2 studies", "Rename…");
-    p.get_by_label("Name").type_text(" 2");
-    p.run_steps(2);
+    type_in(&mut p, "Name", " 2");
     click(&mut p, "Rename");
     idle(&mut p);
     let name = app(&mut p).browser.album_list()[0].name.clone();
@@ -539,17 +546,17 @@ fn a_smart_album_counts_while_it_is_edited() {
     click(&mut p, "New smart album");
     idle(&mut p);
     p.get_by_label("No condition: all 9 studies match");
-    p.get_by_label("Description").type_text("knee");
+    type_in(&mut p, "Description", "knee");
     idle(&mut p);
     p.get_by_label("3 studies match");
-    p.get_by_label("Added in the last days").type_text("x");
+    type_in(&mut p, "Added in the last days", "x");
     idle(&mut p);
     p.get_by_label("Not saved while a field is wrong");
     assert!(!enabled(&p, "Save"));
     p.get_by_label("Added in the last days").focus();
     p.step();
     key(&mut p, NONE, Key::Backspace);
-    p.get_by_label("Name").type_text("Knees");
+    type_in(&mut p, "Name", "Knees");
     idle(&mut p);
     click(&mut p, "Save");
     idle(&mut p);
@@ -566,8 +573,7 @@ fn a_smart_album_counts_while_it_is_edited() {
         .click_secondary();
     p.run_steps(2);
     click(&mut p, "Edit conditions…");
-    p.get_by_label("Description").type_text("x");
-    p.run_steps(2);
+    type_in(&mut p, "Description", "x");
     key(&mut p, NONE, Key::Escape);
     idle(&mut p);
     assert!(!app(&mut p).browser.asks());
@@ -581,8 +587,7 @@ fn active_filters_are_visible_and_cleared_one_by_one() {
     let first = study(&mut p, 0);
     library(&mut p).set_locked(first, true).unwrap();
     click(&mut p, "More filters");
-    p.get_by_label("Accession number").type_text("A0000");
-    p.run_steps(2);
+    type_in(&mut p, "Accession number", "A0000");
     app(&mut p).browser.search("knee");
     assert_eq!(total(&mut p), 3);
     app(&mut p).browser.form.plain.locked = Some(false);
@@ -929,7 +934,7 @@ fn a_conflict_is_compared_and_the_new_file_used() {
     let mut p = with_conflicts(folder.path());
     click(&mut p, "3 files need a decision");
     until(&mut p, "comparison", |a| a.browser.compared());
-    p.get_by_label("Image in use");
+    p.get_by_label("Image in use and this file");
     p.get_by_label_contains("The image itself is");
     let before = library(&mut p).conflicts().unwrap();
     let root = folder.path().join("library");
@@ -1061,30 +1066,43 @@ const OLD: Clean = Clean {
 /// after, so nothing moves in the file.
 fn make_older(root: &Path) {
     let started = Instant::now();
-    // Its threads let go of it a moment later. Closing it writes everything to one file.
+    // The threads of the program let go of it a moment later.
     while let Err(e) = Library::open(root) {
         assert!(started.elapsed() < Duration::from_secs(20), "{e}");
         std::thread::sleep(Duration::from_millis(20));
     }
+    let path = root.join("library.sqlite");
+    let mut bytes = std::fs::read(&path).unwrap();
+    let number = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
+    // Changes may still be in the log: a header, and pages with 24 bytes before each.
+    let log = root.join("library.sqlite-wal");
+    if let Ok(pages) = std::fs::read(&log)
+        && pages.len() > 32
+    {
+        let size = number(&pages[8..]) as usize;
+        for frame in pages[32..].chunks_exact(24 + size) {
+            // Not left over from before the last restart of the log.
+            if frame[8..16] == pages[16..24] {
+                let at = (number(frame) as usize - 1) * size;
+                bytes.resize(bytes.len().max(at + size), 0);
+                bytes[at..at + size].copy_from_slice(&frame[24..]);
+            }
+        }
+        std::fs::remove_file(&log).unwrap();
+        let _ = std::fs::remove_file(root.join("library.sqlite-shm"));
+    }
     let now = std::time::SystemTime::now();
     let now = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as u32;
     let mut changed = 0;
-    for file in std::fs::read_dir(root).unwrap().flatten() {
-        let path = file.path();
-        if path.extension().is_none_or(|e| e != "sqlite") {
-            continue;
+    for i in 0..bytes.len() - 4 {
+        let value = number(&bytes[i..]);
+        if (now - 600..=now).contains(&value) {
+            bytes[i..i + 4].copy_from_slice(&(value - 40 * 86400).to_be_bytes());
+            changed += 1;
         }
-        let mut bytes = std::fs::read(&path).unwrap();
-        for i in 0..bytes.len() - 4 {
-            let value = u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
-            if (now - 600..=now).contains(&value) {
-                bytes[i..i + 4].copy_from_slice(&(value - 40 * 86400).to_be_bytes());
-                changed += 1;
-            }
-        }
-        std::fs::write(&path, bytes).unwrap();
     }
     assert!(changed > 0);
+    std::fs::write(&path, bytes).unwrap();
 }
 
 #[test]
@@ -1245,10 +1263,7 @@ fn the_picture_of_a_damaged_series_says_which_image_it_shows() {
     let series = app(&mut p).browser.preview().unwrap();
     let damaged = series.iter().find(|s| s.frame_count == 5).unwrap().clone();
     let card = p.get_by_label_contains(&damaged.description);
-    card.hover();
-    p.run_steps(3);
-    let shown = p.get_by_label_contains("The middle image cannot be read");
-    let text = shown.accesskit_node().label().unwrap_or_default();
+    let text = card.accesskit_node().label().unwrap_or_default();
     assert!(text.contains("Image 4 of 5"), "{text}");
 }
 

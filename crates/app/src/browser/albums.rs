@@ -166,7 +166,7 @@ impl Browser {
 
     pub fn create_album(&mut self, name: &str, studies: Vec<StudyId>) {
         let name = name.to_owned();
-        self.short(move |library| {
+        self.change(move |library| {
             let made = library.create_album(&name).and_then(|album| {
                 library.add_to_album(album, &studies)?;
                 Ok(album)
@@ -177,7 +177,7 @@ impl Browser {
 
     pub fn save_smart_album(&mut self, album: Option<AlbumId>, name: &str, filter: StudyFilter) {
         let name = name.to_owned();
-        self.short(move |library| match album {
+        self.change(move |library| match album {
             None => {
                 let made = library.create_smart_album(&name, &filter);
                 Done::AlbumMade(made.map_err(|e| e.to_string()))
@@ -193,7 +193,7 @@ impl Browser {
 
     pub fn rename_album(&mut self, album: AlbumId, name: &str) {
         let name = name.to_owned();
-        self.short(move |library| {
+        self.change(move |library| {
             let failed = library.rename_album(album, &name).err();
             Done::Changed(failed.map(|e| format!("The album was not renamed: {e}")))
         });
@@ -204,7 +204,7 @@ impl Browser {
         if self.query.album == Some(album) {
             self.show_album(None);
         }
-        self.short(move |library| {
+        self.change(move |library| {
             let failed = library.delete_album(album).err();
             Done::Changed(failed.map(|e| format!("The album was not deleted: {e}")))
         });
@@ -214,7 +214,7 @@ impl Browser {
         if studies.is_empty() {
             return;
         }
-        self.short(move |library| {
+        self.change(move |library| {
             let failed = library.add_to_album(album, &studies).err();
             Done::Changed(failed.map(|e| format!("Nothing was added to the album: {e}")))
         });
@@ -226,7 +226,7 @@ impl Browser {
         if let Some(album) = self.query.album
             && !studies.is_empty()
         {
-            self.short(move |library| {
+            self.change(move |library| {
                 let failed = library.remove_from_album(album, &studies).err();
                 Done::Changed(failed.map(|e| format!("Nothing was taken out of the album: {e}")))
             });

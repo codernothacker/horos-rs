@@ -143,7 +143,8 @@ impl DeleteDialog {
                 ui.heading("Delete");
                 ui.colored_label(theme::DIM, "Counting images");
                 ui.add_space(8.0);
-                return close(ui, &mut self.focused);
+                // The focus is still to be given when the question is there.
+                return close(ui, &mut false);
             }
             Some(Err(e)) => {
                 ui.heading("Nothing can be deleted now");
@@ -341,7 +342,7 @@ impl Browser {
             return;
         }
         if let Some(what) = deleting.waiting.take() {
-            self.long(move |library| Done::Deleted(work(library, what)));
+            self.change(move |library| Done::Deleted(work(library, what)));
         }
     }
 

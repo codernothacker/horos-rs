@@ -42,7 +42,7 @@ use table::Reach;
 use viewer_library::{
     AlbumId, SeriesId, SeriesRow, StudyId, StudyPage, StudyQuery, StudyRow, StudySort,
 };
-use work::{Done, Job, Overview};
+use work::{Changes, Done, Job, Overview};
 
 /// Studies fetched at a time.
 pub const PAGE: u32 = 100;
@@ -141,6 +141,7 @@ pub struct Browser {
     go_to: Option<(u32, Reach)>,
     preview: Option<(StudyId, Result<Vec<SeriesRow>, String>)>,
     preview_due: bool,
+    preview_waits: bool,
     /// Of the study whose series are shown.
     series_selected: BTreeSet<SeriesId>,
     error: Option<String>,
@@ -148,6 +149,7 @@ pub struct Browser {
     dialog: Option<Dialog>,
     deleting: Option<Deleting>,
     jobs: Vec<Job>,
+    changes: Changes,
     running: usize,
     /// For recognising late answers to a dialog.
     ticket: u64,
@@ -181,12 +183,14 @@ impl Browser {
             go_to: None,
             preview: None,
             preview_due: false,
+            preview_waits: false,
             series_selected: BTreeSet::new(),
             error: None,
             scroll_to: None,
             dialog: None,
             deleting: None,
             jobs: Vec::new(),
+            changes: Changes::default(),
             running: 0,
             ticket: 0,
             outbox: Vec::new(),
@@ -289,6 +293,7 @@ impl Browser {
         if self.preview.as_ref().map(|p| p.0) != focus {
             self.preview = None;
             self.preview_due = focus.is_some();
+            self.preview_waits = false;
             self.series_selected.clear();
         }
     }
@@ -309,6 +314,7 @@ impl Browser {
             && !self.locating
             && self.go_to.is_none()
             && !self.preview_due
+            && !self.preview_waits
     }
 
     pub fn total(&self) -> Option<u32> {
@@ -391,6 +397,7 @@ impl Browser {
                             .retain(|id| series.iter().any(|s| s.id == *id));
                     }
                     self.preview = Some((study, series));
+                    self.preview_waits = false;
                 }
             }
             Answer::Done(done) => {
@@ -499,6 +506,7 @@ impl Browser {
         if std::mem::take(&mut self.preview_due)
             && let Some((_, study)) = self.selection.focus()
         {
+            self.preview_waits = true;
             let library = services.library.clone();
             services.tasks.query(move |bus: &Bus| {
                 let series = library.series(study).map_err(|e| e.to_string());

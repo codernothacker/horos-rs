@@ -29,10 +29,12 @@ pub fn series_card(
     };
     let detail = format!("{}  {detail}", series.modality);
     let detail = detail.trim();
-    response.widget_info(|| {
-        WidgetInfo::selected(Role::Button, true, selected, format!("{title} {detail}"))
-    });
+    let spoken = |note: &str| {
+        let text = format!("{title} {detail}{note}");
+        response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &text));
+    };
     if !ui.is_rect_visible(rect) {
+        spoken("");
         return response;
     }
     let fill = match () {
@@ -46,6 +48,10 @@ pub fn series_card(
     let space = Rect::from_min_size(rect.min + vec2(4.0, 4.0), PICTURE);
     painter.rect_filled(space, 2.0, IMAGE);
     let view = thumbnails.get(series, [PICTURE.x, PICTURE.y].map(|v| (v * scale) as u32));
+    spoken(&match view.note {
+        Some(note) => format!(", picture shows {note}"),
+        None => String::new(),
+    });
     match view.texture {
         Some(texture) => {
             let size = texture.resolution_vec2() / scale;

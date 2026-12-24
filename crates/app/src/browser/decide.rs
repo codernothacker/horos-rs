@@ -337,10 +337,9 @@ fn differences(ui: &mut Ui, found: &Differences) {
     let row = 20.0;
     let width = ui.available_width() - ui.spacing().scroll.allocated_width();
     let places = [0.0, width * 0.34, width * 0.67, width];
-    let cells = |ui: &mut Ui, texts: [&str; 3], colors: [egui::Color32; 3]| {
+    let cells = |ui: &mut Ui, texts: [&str; 3], colors: [egui::Color32; 3], spoken: &str| {
         let (rect, response) = ui.allocate_exact_size(vec2(width, row), Sense::hover());
-        let spoken = format!("{}: in use {}, this file {}", texts[0], texts[1], texts[2]);
-        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, &spoken));
+        response.widget_info(|| WidgetInfo::labeled(Role::Label, true, spoken));
         for i in 0..3 {
             let room = places[i + 1] - places[i] - 8.0;
             let line = theme::line(ui, texts[i], theme::SMALL + 0.5, colors[i], room);
@@ -350,7 +349,12 @@ fn differences(ui: &mut Ui, found: &Differences) {
         response
     };
     ui.spacing_mut().item_spacing.y = 0.0;
-    cells(ui, ["Detail", "Image in use", "This file"], [theme::DIM; 3]);
+    cells(
+        ui,
+        ["Detail", "Image in use", "This file"],
+        [theme::DIM; 3],
+        "Image in use and this file",
+    );
     egui::ScrollArea::vertical()
         .id_salt("differences")
         .auto_shrink([false, false])
@@ -366,7 +370,8 @@ fn differences(ui: &mut Ui, found: &Differences) {
                 };
                 let texts = [name.as_str(), &show(kept), &show(new)];
                 let hint = format!("{name}\nIn use: {}\nThis file: {}", texts[1], texts[2]);
-                cells(ui, texts, [theme::DIM, color(kept), color(new)]).on_hover_text(hint);
+                let colors = [theme::DIM, color(kept), color(new)];
+                cells(ui, texts, colors, &hint).on_hover_text(&hint);
             }
         });
 }
@@ -419,15 +424,15 @@ impl Browser {
     }
 
     pub fn use_new(&mut self, id: ConflictId) {
-        self.long(move |library| Done::Replaced(library.use_new(id).map_err(|e| e.to_string())));
+        self.change(move |library| Done::Replaced(library.use_new(id).map_err(|e| e.to_string())));
     }
 
     pub fn discard(&mut self, id: ConflictId) {
-        self.long(move |library| Done::Decided(library.discard(id).map_err(|e| e.to_string())));
+        self.change(move |library| Done::Decided(library.discard(id).map_err(|e| e.to_string())));
     }
 
     fn delete_quarantined(&mut self, id: QuarantineId) {
-        self.long(move |library| {
+        self.change(move |library| {
             Done::Decided(library.delete_quarantined(id).map_err(|e| e.to_string()))
         });
     }

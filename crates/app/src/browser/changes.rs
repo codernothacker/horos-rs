@@ -104,20 +104,14 @@ impl Browser {
         if ids.is_empty() {
             return;
         }
-        let long = ids.len() > 10;
-        let run = move |library: &Library| {
+        self.change(move |library| {
             let failed = ids.iter().filter_map(|id| change(library, *id).err());
             let failed: Vec<Error> = failed.collect();
             super::Done::Changed(failed.first().map(|e| {
                 let (n, all) = (failed.len(), words::studies(ids.len()));
                 format!("The {what} of {n} of {all} was not changed: {e}")
             }))
-        };
-        if long {
-            self.long(run);
-        } else {
-            self.short(run);
-        }
+        });
     }
 
     pub fn edit_comment(&mut self) {
@@ -154,7 +148,7 @@ impl Browser {
             }
             Commented::Series(series) => {
                 let id = series.id;
-                self.short(move |library| {
+                self.change(move |library| {
                     let failed = library.set_series_comment(id, &text).err();
                     let text = |e| format!("The comment of the series was not changed: {e}");
                     super::Done::Changed(failed.map(text))

@@ -355,7 +355,10 @@ mod tests {
     fn small_pictures_are_not_changed() {
         let p = picture(64, 32, |x, y| (x + y) as u8);
         assert_eq!(fit(&p, [116, 108]).resolution(), [64, 32]);
-        assert_eq!(fit(&picture(1, 160, |_, _| 9), [116, 108]).resolution(), [1, 160]);
+        assert_eq!(
+            fit(&picture(1, 160, |_, _| 9), [116, 108]).resolution(),
+            [1, 160]
+        );
         assert_eq!(fitted([160, 160], [232, 216]), [216, 216]);
     }
 
