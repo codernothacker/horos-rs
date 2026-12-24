@@ -1,0 +1,23 @@
+[package]
+name = "viewer-volume-edit"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+viewer-types = { path = "../types" }
+viewer-roi-tools = { path = "../roi-tools" }
+thiserror = "2"
+
+[dev-dependencies]
+# To check that a cut hides what the picture shows under the outline, that it follows the
+# rule of ROIs, and that the results can be used by the others.
+viewer-render = { path = "../render" }
+viewer-roi = { path = "../roi" }
+viewer-surface = { path = "../surface" }
+# For the example, which times the upload of a mask.
+pollster = "0.4"
