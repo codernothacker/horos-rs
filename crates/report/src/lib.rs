@@ -7,10 +7,14 @@
 //! A template is untrusted. [`fill`] takes over only what a text needs, leaves out macros,
 //! embedded objects and links to other files, and says so in [`Filled::removed`].
 //!
+//! [`Drafts`] keeps the documents that are being edited, with a copy of each saved state.
+//!
 //! A finished report is a PDF that the user or LibreOffice has made of the document.
 //! [`finish`] puts it into a DICOM object of the study. Each version is a new object that
 //! names the ones before. None of them is signed, and each says so.
 
+mod disk;
+mod draft;
 mod error;
 mod fields;
 mod object;
@@ -20,6 +24,7 @@ mod template;
 mod text;
 mod xml;
 
+pub use draft::{Draft, DraftError, Drafts, InUse, Kept, State, Subject, Watch};
 pub use error::{Error, Result};
 pub use fields::{Day, FIELDS, KEY_IMAGES, MEASUREMENTS, study_fields};
 pub use object::{

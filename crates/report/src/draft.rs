@@ -1,0 +1,578 @@
+//! Reports that are being written, in the word processor of the user.
+//!
+//! Each draft is a folder:
+//! - `report.json`: which study it is about. Written once.
+//! - `Report 1a2b3c4d.odt`: the document that the user edits. The other program owns it.
+//! - `copies/0001.odt` and so on: each state that was saved, never changed again. One that
+//!   cannot be read as a document has `-unreadable` in its name.
+//!
+//! The document may be half written at any time, and may be gone for a moment, since word
+//! processors save by writing another file and renaming it. So a state counts only when it has
+//! not changed for a while and is whole: every part in it has the checksum that it should.
+//! Finishing starts from a copy and never from the document itself.
+//!
+//! All files of ours appear under their names when they are complete. After a crash at any
+//! moment there are at worst files with the prefix [`UNFINISHED`], which are removed.
+
+use std::fs::OpenOptions;
+use std::io::{self, Read};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+
+use crate::disk::{self, UNFINISHED, is_held, retry, sync_folder};
+use crate::error::Error;
+use crate::package;
+
+const ABOUT: &str = "report.json";
+const COPIES: &str = "copies";
+const DISCARDED: &str = "discarded";
+const UNREADABLE: &str = "-unreadable";
+const FORMAT: u32 = 1;
+
+/// A document must be left alone for this time before it is read.
+const SETTLE: Duration = Duration::from_millis(600);
+/// One that is not whole after this time will not become so by itself.
+const PATIENCE: Duration = Duration::from_secs(10);
+/// Between two looks of a [`Watch`].
+const EVERY: Duration = Duration::from_millis(300);
+/// Larger documents are not read.
+const MAX_DOCUMENT: u64 = 256 << 20;
+
+/// Nothing of the patient is in the texts.
+#[derive(Debug, thiserror::Error)]
+#[non_exhaustive]
+pub enum DraftError {
+    #[error("the report could not be read or written: {}", .0.kind())]
+    Io(#[from] io::Error),
+    #[error("the notes about this report are damaged")]
+    About,
+    #[error("a newer version of the viewer has written this report")]
+    Newer,
+    #[error("the system gave no random numbers")]
+    NoRandomNumbers,
+    #[error("the document is still open in another program")]
+    Open,
+    #[error("the document may still be open in another program, which has left a lock file")]
+    PerhapsOpen,
+    #[error("the document is not there")]
+    Missing,
+    #[error("the document cannot be used: {0}")]
+    NotWhole(#[source] Error),
+    #[error("there is no such copy")]
+    NoCopy,
+}
+
+type Result<T> = std::result::Result<T, DraftError>;
+
+/// Which study a report is about. It identifies the patient, so `Debug` does not show it.
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Subject {
+    pub study_instance_uid: String,
+    pub patient_id: String,
+}
+
+impl std::fmt::Debug for Subject {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Subject(..)")
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+struct About {
+    format: u32,
+    subject: Subject,
+    /// Seconds since 1970.
+    created: u64,
+}
+
+/// A state that was saved.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Kept {
+    pub number: u32,
+    /// It could be read as a document.
+    pub whole: bool,
+    pub path: PathBuf,
+}
+
+/// What a look at the document has found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum State {
+    /// Something happens to it, or has not been looked at for long enough.
+    Changing,
+    /// The last state is this copy.
+    Kept(Kept),
+    /// The user or a program has moved or deleted it. The copies are there.
+    Missing,
+    /// It could not be read or no copy could be made. This is tried again.
+    Trouble(String),
+}
+
+/// Whether another program has the document open.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InUse {
+    No,
+    Yes,
+    /// There is a lock file, but nothing else speaks for it. Programs leave them behind when
+    /// they crash.
+    Perhaps,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+#[derive(Debug)]
+pub struct Draft {
+    folder: PathBuf,
+    name: String,
+    subject: Subject,
+    created: u64,
+    kept: Vec<Kept>,
+    /// Of the document, and since when.
+    seen: Option<(Option<Stamp>, Instant)>,
+    /// The document with this stamp is dealt with.
+    done: Option<Stamp>,
+}
+
+impl std::fmt::Debug for Stamp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{} bytes", self.len)
+    }
+}
+
+/// The folder with all drafts of a library.
+#[derive(Clone, Debug)]
+pub struct Drafts {
+    root: PathBuf,
+}
+
+impl Drafts {
+    /// The folder is made when it is needed. Only one program at a time may use it.
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self { root: root.into() }
+    }
+
+    /// Starts a report with a filled document.
+    pub fn create(&self, subject: Subject, odt: &[u8]) -> Result<Draft> {
+        package::whole(odt).map_err(DraftError::NotWhole)?;
+        let mut random = [0; 4];
+        getrandom::fill(&mut random).map_err(|_| DraftError::NoRandomNumbers)?;
+        // Word does not open two files with one name. The name says nothing about the patient,
+        // since it is seen in titles of windows and lists of recent files.
+        let id = format!("{:08x}", u32::from_be_bytes(random));
+        let created = SystemTime::now().duration_since(UNIX_EPOCH);
+        let about = About {
+            format: FORMAT,
+            subject,
+            created: created.map_or(0, |d| d.as_secs()),
+        };
+        let (new, folder) = (
+            self.root.join(format!("{UNFINISHED}{id}")),
+            self.root.join(&id),
+        );
+        if folder.symlink_metadata().is_ok() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        std::fs::create_dir_all(new.join(COPIES))?;
+        disk::write_synced(&new.join(COPIES).join("0001.odt"), odt)?;
+        disk::write_synced(&new.join(document(&id)), odt)?;
+        let json = serde_json::to_vec_pretty(&about).map_err(io::Error::from)?;
+        disk::write_synced(&new.join(ABOUT), &json)?;
+        sync_folder(&new.join(COPIES))?;
+        sync_folder(&new)?;
+        // The whole report appears at once.
+        retry(|| std::fs::rename(&new, &folder))?;
+        sync_folder(&self.root)?;
+        Draft::open(&folder)
+    }
+
+    /// Every draft, the oldest first, and the folders of those that cannot be read. Nothing of
+    /// these is changed. What a crash has left unfinished is removed.
+    pub fn list(&self) -> Result<(Vec<Draft>, Vec<(PathBuf, DraftError)>)> {
+        let entries = match self.root.read_dir() {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+            entries => entries?,
+        };
+        let (mut drafts, mut bad) = (Vec::new(), Vec::new());
+        for entry in entries {
+            let entry = entry?;
+            let name = entry.file_name();
+            // Links are not followed.
+            if !entry.file_type()?.is_dir() || name == DISCARDED {
+                continue;
+            }
+            if name.to_string_lossy().starts_with(UNFINISHED) {
+                // Nobody has seen it yet, so no text of a user is in it.
+                let _ = std::fs::remove_dir_all(entry.path());
+                continue;
+            }
+            match Draft::open(&entry.path()) {
+                Ok(draft) => drafts.push(draft),
+                Err(e) => bad.push((entry.path(), e)),
+            }
+        }
+        drafts.sort_by(|a, b| (a.created, &a.folder).cmp(&(b.created, &b.folder)));
+        Ok((drafts, bad))
+    }
+}
+
+/// The document in the folder of a draft.
+fn document(id: &str) -> String {
+    format!("Report {id}.odt")
+}
+
+impl Draft {
+    pub fn open(folder: &Path) -> Result<Self> {
+        let id = folder.file_name().and_then(|n| n.to_str());
+        let id = id.ok_or(DraftError::About)?;
+        let about = std::fs::read(folder.join(ABOUT))?;
+        // The rest of a newer format is not known.
+        #[derive(Deserialize)]
+        struct Format {
+            format: u32,
+        }
+        let format: Format = serde_json::from_slice(&about).map_err(|_| DraftError::About)?;
+        if format.format > FORMAT {
+            return Err(DraftError::Newer);
+        }
+        let about: About = serde_json::from_slice(&about).map_err(|_| DraftError::About)?;
+        let mut draft = Self {
+            name: document(id),
+            folder: folder.to_owned(),
+            subject: about.subject,
+            created: about.created,
+            kept: Vec::new(),
+            seen: None,
+            done: None,
+        };
+        let copies = folder.join(COPIES);
+        std::fs::create_dir_all(&copies)?;
+        for entry in copies.read_dir()? {
+            let entry = entry?;
+            let Ok(name) = entry.file_name().into_string() else {
+                continue;
+            };
+            if name.starts_with(UNFINISHED) {
+                // The document that it was copied from is still there.
+                let _ = std::fs::remove_file(entry.path());
+                continue;
+            }
+            let Some(stem) = name.strip_suffix(".odt") else {
+                continue;
+            };
+            let number = stem.strip_suffix(UNREADABLE).unwrap_or(stem);
+            if let Ok(number) = number.parse() {
+                draft.kept.push(Kept {
+                    number,
+                    whole: !stem.ends_with(UNREADABLE),
+                    path: entry.path(),
+                });
+            }
+        }
+        draft.kept.sort_by_key(|k| k.number);
+        Ok(draft)
+    }
+
+    /// What the user edits. Open it in another program, and leave it alone otherwise.
+    pub fn document(&self) -> PathBuf {
+        self.folder.join(&self.name)
+    }
+
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
+    pub fn subject(&self) -> &Subject {
+        &self.subject
+    }
+
+    /// Seconds since 1970.
+    pub fn created(&self) -> u64 {
+        self.created
+    }
+
+    /// All states, the oldest first.
+    pub fn kept(&self) -> &[Kept] {
+        &self.kept
+    }
+
+    fn stamp(&self) -> io::Result<Option<Stamp>> {
+        match std::fs::metadata(self.document()) {
+            Ok(meta) if !meta.is_file() => Err(io::ErrorKind::InvalidData.into()),
+            Ok(meta) => Ok(Some(Stamp {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// The document, or `None` when it has changed meanwhile.
+    fn read(&self, stamp: Stamp) -> io::Result<Option<Vec<u8>>> {
+        if stamp.len > MAX_DOCUMENT {
+            return Err(io::Error::new(
+                io::ErrorKind::FileTooLarge,
+                "the document is larger than 256 MB",
+            ));
+        }
+        let mut bytes = Vec::new();
+        let file = std::fs::File::open(self.document())?;
+        file.take(MAX_DOCUMENT + 1).read_to_end(&mut bytes)?;
+        let same = bytes.len() as u64 == stamp.len && self.stamp()? == Some(stamp);
+        Ok(same.then_some(bytes))
+    }
+
+    /// Looks whether the user has saved, and keeps a copy of what is new. To be called again
+    /// and again, see [`Watch`].
+    pub fn look(&mut self, now: Instant) -> State {
+        self.try_look(now)
+            .unwrap_or_else(|e| State::Trouble(e.to_string()))
+    }
+
+    fn try_look(&mut self, now: Instant) -> Result<State> {
+        let stamp = self.stamp()?;
+        let since = match self.seen {
+            Some((seen, since)) if seen == stamp => since,
+            _ => {
+                self.seen = Some((stamp, now));
+                now
+            }
+        };
+        let waited = now.saturating_duration_since(since);
+        if waited < SETTLE {
+            return Ok(State::Changing);
+        }
+        let Some(stamp) = stamp else {
+            return Ok(State::Missing);
+        };
+        if self.done != Some(stamp) {
+            let bytes = match self.read(stamp) {
+                // It is being saved.
+                Err(e) if waited < PATIENCE && is_passing(&e) => return Ok(State::Changing),
+                bytes => bytes?,
+            };
+            let Some(bytes) = bytes else {
+                self.seen = None;
+                return Ok(State::Changing);
+            };
+            let whole = package::whole(&bytes).is_ok();
+            if !whole && waited < PATIENCE {
+                return Ok(State::Changing);
+            }
+            self.keep(&bytes, whole)?;
+            self.done = Some(stamp);
+        }
+        Ok(match self.kept.last() {
+            Some(last) => State::Kept(last.clone()),
+            None => State::Changing,
+        })
+    }
+
+    /// For the end of the program: keeps the document if it is whole, without waiting. Another
+    /// one stays where it is, and is looked at after the next start. Always reads it, since two
+    /// states may have the same size and time.
+    pub fn look_last(&mut self) -> Result<()> {
+        if let Some(stamp) = self.stamp()?
+            && let Some(bytes) = self.read(stamp)?
+            && package::whole(&bytes).is_ok()
+        {
+            self.keep(&bytes, true)?;
+            self.done = Some(stamp);
+        }
+        Ok(())
+    }
+
+    /// Unless the last copy is the same.
+    fn keep(&mut self, bytes: &[u8], whole: bool) -> Result<Kept> {
+        if let Some(last) = self.kept.last()
+            && last
+                .path
+                .metadata()
+                .is_ok_and(|m| m.len() == bytes.len() as u64)
+            && std::fs::read(&last.path).is_ok_and(|b| b == bytes)
+        {
+            return Ok(last.clone());
+        }
+        let number = self.kept.last().map_or(0, |k| k.number) + 1;
+        let mark = if whole { "" } else { UNREADABLE };
+        let name = format!("{number:04}{mark}.odt");
+        let copies = self.folder.join(COPIES);
+        disk::write(&copies, &name, bytes, false)?;
+        let kept = Kept {
+            number,
+            whole,
+            path: copies.join(name),
+        };
+        self.kept.push(kept.clone());
+        Ok(kept)
+    }
+
+    /// Whether another program has the document open. This may disturb a program that saves in
+    /// the same moment, so ask only when the user wants to do something with it.
+    pub fn in_use(&self) -> Result<InUse> {
+        if self.is_held()? {
+            return Ok(InUse::Yes);
+        }
+        let there = |name: String| self.folder.join(name).symlink_metadata().is_ok();
+        // LibreOffice, and Word, which writes over the first letters of longer names.
+        let word = |skip: usize| format!("~${}", &self.name[skip..]);
+        let locked = there(format!(".~lock.{}#", self.name)) || (0..=2).any(|n| there(word(n)));
+        Ok(if locked { InUse::Perhaps } else { InUse::No })
+    }
+
+    /// On Windows, a file that nobody else has open can be opened for us alone.
+    #[cfg(windows)]
+    fn is_held(&self) -> Result<bool> {
+        use std::os::windows::fs::OpenOptionsExt;
+        let mut alone = OpenOptions::new();
+        alone.read(true).write(true).share_mode(0);
+        match retry(|| alone.open(self.document())) {
+            Ok(_) => Ok(false),
+            Err(e) if is_held(&e) => Ok(true),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(DraftError::Missing),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    #[cfg(not(windows))]
+    fn is_held(&self) -> Result<bool> {
+        match OpenOptions::new().read(true).open(self.document()) {
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Err(DraftError::Missing),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    /// The copy to finish the report from. Refuses a document that is open, half written or
+    /// damaged. With `is_closed` the user has said that a lock file means nothing.
+    pub fn ready(&mut self, is_closed: bool) -> Result<Kept> {
+        let check = |in_use| match in_use {
+            InUse::Yes => Err(DraftError::Open),
+            InUse::Perhaps if !is_closed => Err(DraftError::PerhapsOpen),
+            _ => Ok(()),
+        };
+        check(self.in_use()?)?;
+        let stamp = self.stamp()?.ok_or(DraftError::Missing)?;
+        // It changed while it was read, so somebody writes.
+        let bytes = self.read(stamp)?.ok_or(DraftError::Open)?;
+        package::whole(&bytes).map_err(DraftError::NotWhole)?;
+        check(self.in_use()?)?;
+        let kept = self.keep(&bytes, true)?;
+        self.done = Some(stamp);
+        Ok(kept)
+    }
+
+    /// Makes an earlier state the document again. What the document is now is kept before.
+    pub fn go_back(&mut self, number: u32, is_closed: bool) -> Result<()> {
+        let old = self.kept.iter().find(|k| k.number == number && k.whole);
+        let old = std::fs::read(&old.ok_or(DraftError::NoCopy)?.path)?;
+        package::whole(&old).map_err(DraftError::NotWhole)?;
+        if let Some(stamp) = self.stamp()? {
+            match self.in_use()? {
+                InUse::Yes => return Err(DraftError::Open),
+                InUse::Perhaps if !is_closed => return Err(DraftError::PerhapsOpen),
+                _ => {}
+            }
+            let bytes = self.read(stamp)?.ok_or(DraftError::Open)?;
+            self.keep(&bytes, package::whole(&bytes).is_ok())?;
+        }
+        disk::write(&self.folder, &self.name, &old, true)?;
+        self.seen = None;
+        self.done = None;
+        self.keep(&old, true)?;
+        Ok(())
+    }
+
+    /// Takes the report out of the list. Its folder is moved and not deleted. Gives its new
+    /// place.
+    pub fn discard(self) -> Result<PathBuf> {
+        if self.stamp()?.is_some() && self.is_held()? {
+            return Err(DraftError::Open);
+        }
+        let root = self.folder.parent().ok_or(DraftError::About)?;
+        let name = self.folder.file_name().ok_or(DraftError::About)?;
+        std::fs::create_dir_all(root.join(DISCARDED))?;
+        let to = root.join(DISCARDED).join(name);
+        if to.symlink_metadata().is_ok() {
+            return Err(io::Error::from(io::ErrorKind::AlreadyExists).into());
+        }
+        retry(|| std::fs::rename(&self.folder, &to))?;
+        sync_folder(root)?;
+        Ok(to)
+    }
+}
+
+/// What happens while another program saves.
+fn is_passing(e: &io::Error) -> bool {
+    use io::ErrorKind::{NotFound, PermissionDenied};
+    is_held(e) || matches!(e.kind(), NotFound | PermissionDenied)
+}
+
+/// Looks at a draft on a thread of its own.
+pub struct Watch {
+    draft: Arc<Mutex<Draft>>,
+    stop: Option<Sender<()>>,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl Watch {
+    /// `tell` hears of each new state, on the thread.
+    pub fn start(draft: Draft, tell: impl FnMut(State) + Send + 'static) -> io::Result<Self> {
+        let draft = Arc::new(Mutex::new(draft));
+        let (stop, stopped) = channel();
+        let watched = Arc::clone(&draft);
+        let thread = std::thread::Builder::new()
+            .name("report".into())
+            .spawn(move || watch(&watched, &stopped, tell))?;
+        Ok(Self {
+            draft,
+            stop: Some(stop),
+            thread: Some(thread),
+        })
+    }
+
+    /// Waits for a look that goes on, so not for the UI thread.
+    pub fn draft(&self) -> MutexGuard<'_, Draft> {
+        // Nothing is half done in a draft after a panic: its files are the truth.
+        self.draft.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// For threads that work with the draft while it is watched.
+    pub fn shared(&self) -> Arc<Mutex<Draft>> {
+        Arc::clone(&self.draft)
+    }
+
+    /// Ends after a last look, which [`Self::has_ended`] tells.
+    pub fn end(&mut self) {
+        self.stop = None;
+    }
+
+    pub fn has_ended(&self) -> bool {
+        self.thread.as_ref().is_none_or(JoinHandle::is_finished)
+    }
+}
+
+fn watch(draft: &Mutex<Draft>, stop: &Receiver<()>, mut tell: impl FnMut(State)) {
+    let draft = || draft.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut told = None;
+    loop {
+        let state = draft().look(Instant::now());
+        if told.as_ref() != Some(&state) {
+            told = Some(state.clone());
+            tell(state);
+        }
+        if stop.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout) {
+            // Dropped. Nobody is there for an error; the document itself stays.
+            let _ = draft().look_last();
+            return;
+        }
+    }
+}
