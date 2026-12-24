@@ -48,29 +48,35 @@ mod windows {
         MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, GetWindowSubclass, SetWindowSubclass};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        DefWindowProcW, EnumThreadWindows, GA_ROOT, GetAncestor, GetForegroundWindow,
+        DefWindowProcW, EnumThreadWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetPropW,
         GetSystemMetrics, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
         SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
         SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-        SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_NCACTIVATE,
+        SetPropW, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_NCACTIVATE,
         WM_SETTINGCHANGE, WindowFromPoint,
     };
     use windows_sys::core::BOOL;
 
     const SUBCLASS: usize = 1;
+    /// On windows that were prepared.
+    const KNOWN: *const u16 = windows_sys::w!("viewer-prepared");
 
     /// Call when a window was made, best before it is shown. egui sets the theme only once, and
     /// after the window is on the screen. Windows leaves the place of a window to itself but not
     /// its size, so that a large one would reach out of the screen.
     pub fn prepare_new_windows() {
         for window in windows() {
-            let mut data = 0;
-            // SAFETY: asks for what the call below sets. `data` lives longer than the call.
-            let known =
-                unsafe { GetWindowSubclass(window, Some(procedure), SUBCLASS, &raw mut data) };
-            if known == 0 {
+            // GetWindowSubclass would tell it too, but the usual version of its library does not
+            // export it by name.
+            // SAFETY: a name that ends with 0, and a value that is no pointer to anything.
+            let known = unsafe {
+                let known = !GetPropW(window, KNOWN).is_null();
+                SetPropW(window, KNOWN, std::ptr::without_provenance_mut(1));
+                known
+            };
+            if !known {
                 fit(window);
             }
             // SAFETY: a window of this thread. The procedure is a function of this program and
