@@ -323,7 +323,7 @@ fn problems_with_files_are_listed() {
     ];
     for (row, path) in (4..).zip(odd) {
         let sql = "UPDATE ZIMAGE SET ZPATHNUMBER = NULL, ZPATHSTRING = ?2 WHERE Z_PK = ?1";
-        mac.db.execute(sql, rusqlite::params![row, path]).unwrap();
+        mac.db().execute(sql, rusqlite::params![row, path]).unwrap();
     }
     mac.sql(
         "UPDATE ZIMAGE SET ZPATHNUMBER = NULL WHERE Z_PK = 11;
@@ -400,7 +400,7 @@ fn paths_of_a_mac() {
     let set = |row: u32, path: &str| {
         let sql = "UPDATE ZIMAGE SET ZPATHNUMBER = NULL, ZPATHSTRING = ?2,
                    ZSTOREDINDATABASEFOLDER = 0 WHERE Z_PK = ?1";
-        mac.db.execute(sql, rusqlite::params![row, path]).unwrap();
+        mac.db().execute(sql, rusqlite::params![row, path]).unwrap();
     };
     // Into this folder, where it was on the Mac.
     set(1, "/Users/x/Horos Data/DATABASE.noindex/10000/1.dcm");
@@ -465,7 +465,7 @@ fn frames_conflicts_and_patients() {
     }
     let uid = packed(&many.uid());
     let sql = "UPDATE ZIMAGE SET ZCOMPRESSEDSOPINSTANCEUID = ?1 WHERE Z_PK IN (60, 61, 63)";
-    mac.db.execute(sql, [uid]).unwrap();
+    mac.db().execute(sql, [uid]).unwrap();
     // The library has another file for one image, and the same UIDs for another patient.
     let library = mac.library();
     let mut other = Slice::new(2, 1, 1);

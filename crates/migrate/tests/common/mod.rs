@@ -226,7 +226,6 @@ pub fn packed(uid: &str) -> Vec<u8> {
 /// A folder `Horos Data` in a temporary one, and a library beside it.
 pub struct Mac {
     pub temp: tempfile::TempDir,
-    pub db: Connection,
 }
 
 impl Mac {
@@ -237,9 +236,14 @@ impl Mac {
             std::fs::create_dir_all(folder.join(inner)).unwrap();
         }
         std::fs::write(folder.join("DB_VERSION"), "2.5").unwrap();
-        let db = Connection::open(folder.join("Database.sql")).unwrap();
-        db.execute_batch(SCHEMA).unwrap();
-        Self { temp, db }
+        let mac = Self { temp };
+        mac.sql(SCHEMA);
+        mac
+    }
+
+    /// Closed again after every use: on Windows an open one is locked, and refused.
+    pub fn db(&self) -> Connection {
+        Connection::open(self.folder().join("Database.sql")).unwrap()
     }
 
     pub fn folder(&self) -> PathBuf {
@@ -257,11 +261,11 @@ impl Mac {
     }
 
     pub fn sql(&self, sql: &str) {
-        self.db.execute_batch(sql).unwrap();
+        self.db().execute_batch(sql).unwrap();
     }
 
     pub fn study(&self, study: u32) {
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO ZSTUDY (Z_PK, Z_ENT, ZSTATETEXT, ZDATE, ZDATEADDED, ZMODALITY, ZNAME,
                  ZPATIENTID, ZSTUDYINSTANCEUID) VALUES (?1, 5, 0, ?2, 8e8, 'CT', ?3, ?4, ?5)",
@@ -278,7 +282,7 @@ impl Mac {
 
     /// The key is 100 times the study plus the number.
     pub fn series(&self, study: u32, series: u32) {
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO ZSERIES (Z_PK, Z_ENT, ZID, ZSTUDY, ZMODALITY, ZNAME)
                  VALUES (?1, 4, ?2, ?3, 'CT', 'series')",
@@ -288,7 +292,7 @@ impl Mac {
     }
 
     pub fn image(&self, series: u32, uid: &str, number: u32) {
-        self.db
+        self.db()
             .execute(
                 "INSERT INTO ZIMAGE (Z_PK, Z_ENT, ZSERIES, ZPATHNUMBER, ZCOMPRESSEDSOPINSTANCEUID)
                  VALUES (?1, 2, ?2, ?1, ?3)",

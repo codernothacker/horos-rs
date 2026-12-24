@@ -15,7 +15,8 @@ Not for diagnostic use.
 ## Installer
 
 `packaging/windows/build.ps1 -Arch x64` (or `arm64`) makes an unsigned installer from the
-release build, on a machine of that kind; `test.ps1` beside it tests one. In CI both run in
+release build, on a machine of that kind; `test.ps1` beside it tests one, and
+`test-standard-user.ps1` does so as a new user without administrator rights. In CI all run in
 `installer.yml`. The name, the publisher and the ids are in `packaging/windows/product.json`.
 Never change `app_guid`: Windows finds an older version by it.
 
