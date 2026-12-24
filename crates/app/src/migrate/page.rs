@@ -178,7 +178,7 @@ impl Migrate {
         let State::InUse(signs) = &self.state else {
             return;
         };
-        ui.label(RichText::new(self.folder().display().to_string()).monospace());
+        ui.label(RichText::new(words::place(self.folder())).monospace());
         for sign in signs {
             ui.label(words::sign(*sign));
         }
@@ -196,7 +196,7 @@ impl Migrate {
         let State::Working(working) = &self.state else {
             return;
         };
-        ui.label(RichText::new(self.folder().display().to_string()).monospace());
+        ui.label(RichText::new(words::place(self.folder())).monospace());
         let stopping = working.cancel.load(Ordering::Relaxed);
         ui.horizontal(|ui| {
             theme::progress(ui, 260.0, working.part());
@@ -223,7 +223,7 @@ impl Migrate {
 
     fn ready(&mut self, ui: &mut Ui, looked: &Looked, cx: &FeatureContext) {
         let p = &looked.preview;
-        ui.label(RichText::new(looked.source.folder().display().to_string()).monospace());
+        ui.label(RichText::new(words::place(looked.source.folder())).monospace());
         let there = p.files.not_done;
         ui.horizontal_wrapped(|ui| {
             ui.label(format!(
@@ -322,7 +322,7 @@ impl Migrate {
         let r = &outcome.report;
         let (text, color) = words::state(r);
         ui.label(RichText::new(text).size(14.0).color(color));
-        ui.label(RichText::new(outcome.folder.display().to_string()).monospace());
+        ui.label(RichText::new(words::place(&outcome.folder)).monospace());
         if r.source_unchanged {
             hint(ui, "The Horos database is the same as before.");
         } else {
@@ -412,7 +412,7 @@ impl Migrate {
             });
         }
         match &self.saved {
-            Some(Ok(path)) => hint(ui, &format!("Saved: {}", path.display())),
+            Some(Ok(path)) => hint(ui, &format!("Saved: {}", words::place(path))),
             Some(Err(why)) => {
                 ui.colored_label(theme::ERROR, why);
             }

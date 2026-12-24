@@ -25,7 +25,9 @@ mod work;
 
 pub use card::{CARD, series_card};
 pub use importing::{Importing, Report};
-pub use papers::{Papers, copy_to};
+pub use papers::Papers;
+#[cfg(test)]
+pub use papers::copy_to;
 pub use settings::{Clean, Settings};
 pub use thumbnails::Thumbnails;
 pub use words::{count, series as series_title, size, study as study_name};

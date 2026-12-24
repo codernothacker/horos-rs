@@ -58,6 +58,14 @@ impl Browser {
         }
         Popup::menu(&button).show(|ui| self.actions(ui, cx));
         ui.colored_label(theme::DIM, text);
+        if let Some(text) = self.papers().map(super::Papers::text)
+            && selected == 1
+        {
+            let hint = "Taken over from another program";
+            if ui.button(text).on_hover_text(hint).clicked() {
+                self.show_papers();
+            }
+        }
     }
 
     /// Stays until everything is decided.

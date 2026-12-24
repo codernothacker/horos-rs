@@ -3,11 +3,24 @@
 use super::work::Stopped;
 use crate::theme;
 use eframe::egui::Color32;
+use std::path::Path;
 use viewer_library::StopReason;
 use viewer_migrate::{
     AlbumOutcome, AlbumPlan, FileTally, IssueKind, NotExact, NotTaken, Phase, Report, RoiTally,
     Strays, Tally, UseSign,
 };
+
+/// Without what Windows writes before the full path of a folder for programs.
+pub fn place(path: &Path) -> String {
+    let text = path.display().to_string();
+    match text.strip_prefix(r"\\?\") {
+        Some(short) => match short.strip_prefix(r"UNC\") {
+            Some(share) => format!(r"\\{share}"),
+            None => short.to_owned(),
+        },
+        None => text,
+    }
+}
 
 pub type Number = (&'static str, u64);
 
@@ -231,5 +244,21 @@ pub fn stopped(why: Stopped) -> Option<String> {
     match why {
         Stopped::Failed(why) => Some(why),
         Stopped::Cancelled | Stopped::InUse(_) => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn places_read_as_people_write_them() {
+        for (path, text) in [
+            (r"\\?\D:\Mac\Horos Data", r"D:\Mac\Horos Data"),
+            (r"\\?\UNC\nas\x\Horos Data", r"\\nas\x\Horos Data"),
+            ("/Volumes/Mac", "/Volumes/Mac"),
+        ] {
+            assert_eq!(place(Path::new(path)), text);
+        }
     }
 }

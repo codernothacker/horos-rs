@@ -125,7 +125,7 @@ fn lines(library: &Library, issues: &[Issue]) -> Vec<Line> {
             .clone()
     };
     let line = |i: &Issue| {
-        let path = i.path.as_ref().map(|p| p.display().to_string());
+        let path = i.path.as_ref().map(|p| words::place(p));
         let parts = [path, i.study.map(&mut name), i.text.clone()];
         let parts = parts.into_iter().flatten().filter(|p| !p.is_empty());
         Line {
@@ -165,7 +165,7 @@ pub fn text(outcome: &Outcome) -> String {
         let _ = writeln!(out, "{text}");
     };
     add("This list can name patients. Keep it as safe as their images.\n");
-    add(&format!("Folder: {}", folder.display()));
+    add(&format!("Folder: {}", words::place(folder)));
     add(&format!("{}\n", words::state(report).0));
     for (name, number) in words::files(&report.files) {
         add(&format!("{name}: {number}"));
