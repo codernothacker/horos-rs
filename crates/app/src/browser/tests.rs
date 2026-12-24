@@ -450,6 +450,25 @@ fn keys_in_a_text_are_for_the_text() {
 // Albums
 
 #[test]
+fn default_albums_are_made_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    for _ in 0..2 {
+        app(&mut p).browser.create_default_albums();
+        idle(&mut p);
+        let albums = &app(&mut p).browser.overview.albums;
+        assert_eq!(albums.len(), 11);
+        let count = |name: &str| {
+            let album = albums.iter().find(|a| a.name == name);
+            album.expect(name).study_count
+        };
+        assert_eq!(count("Just Added (last day)"), 3);
+        assert_eq!(count("Just Opened (last day)"), 0);
+        assert_eq!(count("Interesting Cases"), 0);
+    }
+}
+
+#[test]
 fn albums_are_made_filled_renamed_and_deleted() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 6);
