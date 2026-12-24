@@ -5,7 +5,7 @@
 //! cannot take another one. The program therefore notes what is open, starts itself again,
 //! and ends. The new one waits for the library until this one has given it back.
 
-use crate::args::Args;
+use crate::args::{self, Args};
 use crate::session::Session;
 use crate::tasks::lock;
 use eframe::egui::{self, ViewportId};
@@ -135,20 +135,27 @@ fn next(times: &[u64], now: u64) -> Option<Vec<u64>> {
     Some(recent)
 }
 
-/// As before, but nothing is imported a second time.
+/// As before, but nothing is imported or opened a second time.
 fn arguments(old: impl Iterator<Item = OsString>, times: &[u64]) -> Vec<OsString> {
-    let mut args = Vec::new();
+    let mut new = Vec::new();
     let mut old = old;
     while let Some(arg) = old.next() {
-        if arg == "--import" || arg == FLAG {
-            let _ = old.next();
-        } else {
-            args.push(arg);
+        if arg == "--" {
+            break;
+        }
+        if !args::is_option(&arg) {
+            continue;
+        }
+        let value = args::WITH_VALUE.iter().any(|a| arg == **a);
+        let value = value.then(|| old.next()).flatten();
+        if arg != "--import" && arg != FLAG {
+            new.push(arg);
+            new.extend(value);
         }
     }
     let times: Vec<String> = times.iter().map(u64::to_string).collect();
-    args.extend([FLAG.into(), times.join(",").into()]);
-    args
+    new.extend([FLAG.into(), times.join(",").into()]);
+    new
 }
 
 #[cfg(test)]
@@ -167,7 +174,8 @@ mod tests {
 
     #[test]
     fn arguments_without_the_import() {
-        let old = "--library l --import a --software --restarted 1 --import b --flow f";
+        let old =
+            "a.dcm --library l --import a --software --restarted 1 --import b c --flow f d -- -e";
         let new = arguments(old.split(' ').map(OsString::from), &[1, 2]);
         let line: Vec<_> = new.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(

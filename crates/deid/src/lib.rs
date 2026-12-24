@@ -23,6 +23,13 @@
 //! burnt into it cannot be found reliably, so [`Report::warnings`] names the
 //! files that a person should look at.
 //!
+//! Values that are longer than their attribute allows, or have characters that it does not
+//! allow, are not kept: with a damaged length a value can hold whole elements, also the
+//! patient's name. At the end the copy is searched for the names, numbers and the birth
+//! date in the source. If one is found, there is no copy but [`Error::IdentityLeft`].
+//! Names of one or two bytes are not looked for, and neither are pixel data, UIDs,
+//! and plain numbers and dates.
+//!
 //! # Where the copy differs from the table
 //!
 //! The table leaves a choice where the attribute type is not known. The form
@@ -32,9 +39,11 @@
 //! can be checked; other text becomes `REMOVED`.
 
 mod clean;
+mod counts;
 mod data;
 mod dates;
 mod error;
+mod known;
 mod mapping;
 mod profile;
 mod session;

@@ -30,6 +30,12 @@ pub enum Error {
     StructuredReport,
     #[error("encapsulated documents are refused unless the profile allows them")]
     EncapsulatedDocument,
+    /// Found when the finished copy was searched.
+    #[error(
+        "the copy would still hold a name, number or birth date of the patient, in {tag}; \
+         the file may be damaged"
+    )]
+    IdentityLeft { tag: Tag },
     #[error("the target file already exists")]
     TargetExists,
     #[error("no value can be chosen for {tag}: {reason}")]

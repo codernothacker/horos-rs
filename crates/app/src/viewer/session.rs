@@ -107,6 +107,45 @@ impl SavedView {
     pub fn study(&self) -> Option<StudyId> {
         (self.version == VERSION).then_some(StudyId(self.study))
     }
+
+    /// Rows and columns, for example for a page that shows the same. One tile when that one
+    /// covers the others.
+    #[allow(dead_code)] // For printing.
+    pub fn grid(&self) -> [u32; 2] {
+        if self.enlarged {
+            return [1, 1];
+        }
+        self.layout.map(|n| n.clamp(1, MOST))
+    }
+
+    /// The tiles of [`Self::grid`], row by row: the series, and how it is shown. None for an
+    /// empty one. The frame of the viewport is the place in the series, or among its key
+    /// images when `only_key_images` is set.
+    #[allow(dead_code)] // For printing.
+    pub fn pictures(&self) -> Vec<Option<SavedPicture>> {
+        let all = self.tiles.iter().enumerate();
+        let shown = all.filter(|(i, _)| !self.enlarged || *i == self.active);
+        let picture = |tile: &SavedTile| SavedPicture {
+            series: SeriesId(tile.series),
+            viewport: tile.viewport(),
+            images: tile.images.map(|n| n.clamp(1, MOST)),
+            only_key_images: tile.only_key_images,
+        };
+        let mut pictures: Vec<_> = shown.map(|(_, t)| t.as_ref().map(picture)).collect();
+        let [rows, columns] = self.grid();
+        pictures.resize_with((rows * columns) as usize, || None);
+        pictures
+    }
+}
+
+/// One tile of a [`SavedView`].
+#[allow(dead_code)] // For printing.
+pub struct SavedPicture {
+    pub series: SeriesId,
+    pub viewport: Viewport,
+    /// Rows and columns of images in this tile, from that of the viewport on.
+    pub images: [u32; 2],
+    pub only_key_images: bool,
 }
 
 impl SavedTile {
@@ -293,6 +332,20 @@ mod tests {
         until(&mut p, "image", |a| view(a).unwrap().settled());
         let saved = view(app(&mut p)).unwrap().save();
         let study = saved.study().unwrap();
+        // What printing gets of it.
+        let shown = view(app(&mut p)).unwrap();
+        let series = shown.tiles[shown.active].series().unwrap();
+        let state = shown.active().unwrap().viewport.state().clone();
+        let alone = saved.pictures();
+        assert_eq!((saved.grid(), alone.len()), ([1, 1], 1));
+        let picture = alone[0].as_ref().unwrap();
+        assert_eq!((picture.series, picture.images), (series, [1, 2]));
+        assert_eq!(*picture.viewport.state(), state);
+        let all = SavedView {
+            enlarged: false,
+            ..saved.clone()
+        };
+        assert_eq!((all.grid(), all.pictures().len()), ([2, 2], 4));
         let text = serde_json::to_string(&saved).unwrap();
         for name in ["Example", "EX-", "1.2.", "2.25"] {
             assert!(!text.contains(name), "{name} in {text}");

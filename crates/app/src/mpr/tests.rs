@@ -404,6 +404,59 @@ fn right_phase(p: &mut Program, tab: u32) {
 }
 
 #[test]
+fn a_position_moves_the_crosshair_of_windows_with_that_series() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let go = |p: &mut Program, series, at| {
+        start(p, Command::ShowPosition(series, at));
+        p.step();
+    };
+    let (ct, pet) = (series(&mut p, 3001, "CT"), series(&mut p, 3001, "PET"));
+    let other = series(&mut p, 3000, "Straight");
+
+    // While the volume is being read, the place waits for it.
+    let tab = start(&mut p, Command::OpenSeries(ct));
+    start(&mut p, Command::ShowPosition(ct, data::HOT));
+    until(&mut p, "the MPR window", settled);
+    p.step();
+    let near = |p: &mut Program, tab, wanted| {
+        let at = crosshair(scene(p, tab));
+        assert!(far(at, wanted) < 1e-6, "{at:?}, {wanted:?}");
+    };
+    near(&mut p, tab, data::HOT);
+    let mut beside = data::HOT;
+    beside[0] += 5.0;
+    go(&mut p, ct, beside);
+    near(&mut p, tab, beside);
+    // Another series, and what is no place.
+    go(&mut p, other, data::HOT);
+    go(&mut p, ct, [f64::NAN; 3]);
+    near(&mut p, tab, beside);
+    close(&mut p, tab);
+
+    // The series on top, in its own coordinates after it was moved.
+    let tab = fuse(&mut p, "PET");
+    let over = scene(&mut p, tab).over.as_mut().unwrap();
+    let c = 0.6_f64.sqrt();
+    let s = 0.4_f64.sqrt();
+    let turned = |[x, y, z]: Vec3| [c * x - s * y + 3.0, s * x + c * y - 4.0, z + 5.0];
+    let point = |x: f64, y: f64, z: f64| [x, y, z];
+    let base = [
+        point(0.0, 0.0, 0.0),
+        point(50.0, 0.0, 0.0),
+        point(0.0, 50.0, 20.0),
+    ];
+    let pairs = base.map(|base| viewer_mpr::PointPair {
+        base,
+        overlay: turned(base),
+    });
+    over.fusion.register(&pairs).unwrap();
+    let there = turned(data::HOT);
+    go(&mut p, pet, there);
+    near(&mut p, tab, data::HOT);
+}
+
+#[test]
 fn a_series_in_time_never_shows_another_phase() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
@@ -762,4 +815,22 @@ fn a_lost_device_is_handed_to_the_program() {
         a.features.mpr.window(tab).unwrap().lost_device()
     });
     assert!(p.query_by_label_contains("cannot be").is_some());
+}
+
+#[test]
+fn other_windows_get_the_volumes_of_whole_series() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let series = series(&mut p, 3000, "Straight");
+    let loaded = app(&mut p).features.mpr.loaded();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].series, series);
+    let shown = scene(&mut p, tab).base.volume.clone().unwrap();
+    assert!(Arc::ptr_eq(&loaded[0].volume, &shown));
+    let bytes = size_of_val(&*shown.volume().voxels) as u64;
+    assert_eq!(app(&mut p).features.mpr.bytes(), bytes);
+    // A part of a series is not the series.
+    scene(&mut p, tab).note = Some("Only one stack".into());
+    assert!(app(&mut p).features.mpr.loaded().is_empty());
 }

@@ -35,3 +35,10 @@ opt-level = 3
 # Every received file is hashed.
 [profile.dev.package.sha2]
 opt-level = 3
+# Zip files with a password: a key for every file, and all bytes.
+[profile.dev.package.zip]
+opt-level = 3
+[profile.dev.package.aes]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3

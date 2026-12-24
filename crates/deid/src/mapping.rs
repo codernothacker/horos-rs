@@ -67,6 +67,11 @@ impl Mapping {
         Ok(new)
     }
 
+    pub fn is_pseudonym(&self, value: &[u8]) -> bool {
+        let mut patients = self.patients.values();
+        patients.any(|p| p.pseudonym.as_bytes() == value)
+    }
+
     /// One line per entry; originals in hexadecimal because their encoding is
     /// not known.
     pub fn to_text(&self) -> String {

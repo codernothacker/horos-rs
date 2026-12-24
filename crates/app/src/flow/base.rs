@@ -1,6 +1,7 @@
 //! The steps that every version of the program has to pass: import, list, open, scroll,
 //! window, layouts, own windows, and every image against the reference.
 
+use super::handover::SecondStart;
 use super::{IMPORT_LIMIT, Picture, PixelCheck, Stage, Step};
 use crate::app::App;
 use crate::feature::{FeatureTab, Request};
@@ -68,6 +69,9 @@ pub fn steps() -> Steps {
     steps.push(Box::new(Minimise));
     steps.push(Box::new(Restore));
     steps.push(Box::new(Dock(ROUNDS + 1)));
+    // Another start brings the window back.
+    steps.push(Box::new(Minimise));
+    steps.push(Box::new(SecondStart::default()));
     steps.push(Box::new(CloseStudy { then_all: true }));
     steps
 }

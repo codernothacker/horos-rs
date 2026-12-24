@@ -88,7 +88,8 @@ fn one<'a>(profile: Profile, e: Element<'a>) -> [Option<Element<'a>>; 2] {
     put(&mut set, e.clone());
     let outer = Tag(0x0008, 0x1115); // Referenced Series Sequence, not in the table
     put(&mut set, seq(outer, vec![vec![e]]));
-    let mut cleaner = Cleaner::new(&profile, &mut mapping, &set).unwrap();
+    let known = Known::of(&set);
+    let mut cleaner = Cleaner::new(&profile, &mut mapping, &known, &set).unwrap();
     let out = cleaner.main(set).unwrap();
     let Some(Value::Items(items)) = find(&out, outer).map(|e| &e.value) else {
         panic!("the sequence is gone");

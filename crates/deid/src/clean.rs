@@ -11,15 +11,16 @@ use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry, VirtualVr};
 use dicom_core::{Tag, VR};
 use dicom_dictionary_std::{StandardDataDictionary, tags};
 
-use crate::data::{self, Element, PIXEL_DATA, Value, dictionary_vr, find, is_text, trim};
+use crate::data::{self, Element, PIXEL_DATA, Value, dictionary_vr, find, is_text, trim, unit};
 use crate::dates;
 use crate::error::Result;
+use crate::known::{Known, fits_count, fits_text, most_values, swallowed};
 use crate::mapping::{Mapping, Patient};
 use crate::profile::{Dates, Profile, is_age, is_code, is_number};
 use crate::table::{Base, Opt, TABLE};
 
-const DUMMY: &str = "REMOVED";
-const DUMMY_SCHEME: &str = "99DEID";
+pub(crate) const DUMMY: &str = "REMOVED";
+pub(crate) const DUMMY_SCHEME: &str = "99DEID";
 
 /// Not in the table, but they hold or describe removed data, or are set anew
 /// for the copy.
@@ -62,7 +63,7 @@ const PUBLIC_SCHEMES: &[&[u8]] = &[
 
 /// Values of text attributes that software depends on: units of the rescaled
 /// values, nuclei and document types.
-const SAFE_TEXT: &[&[u8]] = &[
+pub(crate) const SAFE_TEXT: &[&[u8]] = &[
     b"HU",
     b"US",
     b"OD",
@@ -122,7 +123,7 @@ const DEVICE_TEXT: &[Tag] = &[
 ];
 
 /// One page without content.
-const BLANK_PDF: &[u8] = b"%PDF-1.4
+pub(crate) const BLANK_PDF: &[u8] = b"%PDF-1.4
 1 0 obj<</Type/Catalog/Pages 2 0 R>>endobj
 2 0 obj<</Type/Pages/Kids[3 0 R]/Count 1>>endobj
 3 0 obj<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]>>endobj
@@ -194,16 +195,6 @@ fn compatible(known: VirtualVr, found: VR) -> bool {
     }
 }
 
-/// Bytes of one value, 0 for text and sequences.
-fn unit(vr: VR) -> usize {
-    match vr {
-        VR::US | VR::SS => 2,
-        VR::UL | VR::SL | VR::FL | VR::AT | VR::OF | VR::OL => 4,
-        VR::FD | VR::OD | VR::OV | VR::SV | VR::UV => 8,
-        _ => 0,
-    }
-}
-
 /// OB and OW attributes that hold samples or tables of numbers.
 fn holds_samples(tag: Tag) -> bool {
     matches!(
@@ -230,37 +221,6 @@ fn names_definition(tag: Tag) -> bool {
     })
 }
 
-/// Names and numbers that identify the patient or staff, in lower case.
-fn identity(set: &[Element], out: &mut Vec<Vec<u8>>) {
-    for e in set {
-        if let Value::Items(items) = &e.value {
-            items.iter().for_each(|i| identity(i, out));
-            continue;
-        }
-        let known = dictionary_vr(e.tag).map(VirtualVr::relaxed);
-        let whole = matches!(
-            e.tag,
-            tags::PATIENT_ID
-                | Tag(0x0010, 0x1000) // Other Patient IDs
-                | tags::ACCESSION_NUMBER
-                | tags::ADMISSION_ID
-                | tags::INSTITUTION_NAME
-        );
-        let separator = |b: &u8| match whole {
-            true => *b == b'\\',
-            false => matches!(b, b'\\' | b'^' | b'=' | b' ' | b',' | b'.'),
-        };
-        if whole || known == Some(VR::PN) {
-            out.extend(
-                e.bytes()
-                    .split(separator)
-                    .map(|p| trim(p).to_ascii_lowercase())
-                    .filter(|p| p.len() >= 3),
-            );
-        }
-    }
-}
-
 enum Check {
     Good,
     /// Good after some of its values were replaced.
@@ -272,23 +232,24 @@ pub(crate) struct Cleaner<'s> {
     profile: &'s Profile,
     mapping: &'s mut Mapping,
     patient: Patient,
-    identity: Vec<Vec<u8>>,
+    known: &'s Known,
     /// The copy is in UTF-8, so text in other encodings cannot stay.
     unicode: bool,
 }
 
 impl<'s> Cleaner<'s> {
-    pub fn new(profile: &'s Profile, mapping: &'s mut Mapping, set: &[Element]) -> Result<Self> {
+    pub fn new(
+        profile: &'s Profile,
+        mapping: &'s mut Mapping,
+        known: &'s Known,
+        set: &[Element],
+    ) -> Result<Self> {
         let patient = mapping.patient(patient_key(set))?;
-        let mut names = Vec::new();
-        identity(set, &mut names);
-        names.sort();
-        names.dedup();
         Ok(Self {
             profile,
             mapping,
             patient,
-            identity: names,
+            known,
             unicode: profile.replacements().any(|(_, v)| !v.is_ascii()),
         })
     }
@@ -297,7 +258,11 @@ impl<'s> Cleaner<'s> {
     pub fn main<'a>(&mut self, set: Vec<Element<'a>>) -> Result<Vec<Element<'a>>> {
         let mut out = Vec::with_capacity(set.len() + 8);
         for e in set {
-            let pixels = matches!(e.tag, PIXEL_DATA | Tag(0x7FE0, 0x0001 | 0x0002));
+            let table = matches!(e.tag, Tag(0x7FE0, 0x0001 | 0x0002));
+            if table && swallowed(e.bytes()).next().is_some() {
+                continue;
+            }
+            let pixels = table || e.tag == PIXEL_DATA;
             if pixels && !matches!(e.value, Value::Items(_)) {
                 let vr = match e.vr {
                     VR::OB | VR::OV => e.vr,
@@ -331,7 +296,10 @@ impl<'s> Cleaner<'s> {
             if public && code && e.bytes().len() <= 64 {
                 let value = trim(e.bytes());
                 let plain = value.iter().all(u8::is_ascii_graphic);
-                if self.is_clean(value) && (plain || e.tag == tags::CODE_MEANING) {
+                if self.is_clean(value)
+                    && fits_text(value, VR::LO)
+                    && (plain || e.tag == tags::CODE_MEANING)
+                {
                     out.push(e);
                 } else {
                     out.push(self.dummy(e)?);
@@ -483,10 +451,15 @@ impl<'s> Cleaner<'s> {
         let bytes = e.bytes();
         let good = |ok| if ok { Check::Good } else { Check::Bad };
         if !is_text(vr) {
-            let whole = unit(e.vr) > 0 && bytes.len().is_multiple_of(unit(e.vr));
+            let unit = unit(e.vr);
+            let whole = unit > 0
+                && bytes.len().is_multiple_of(unit)
+                && fits_count(e.tag, bytes.len() / unit);
             let samples = matches!(e.vr, VR::OB | VR::OW) && holds_samples(e.tag);
-            // In implicit VR a name can stand where numbers belong.
-            return good((whole || samples) && !self.contains_identity(bytes, 5));
+            // In implicit VR a name can stand where numbers belong, and with a wrong
+            // length whole elements.
+            let swallowed = swallowed(bytes).next().is_some();
+            return good((whole || samples) && !swallowed && !self.known.is_in(bytes, 5));
         }
         if e.tag == tags::TIMEZONE_OFFSET_FROM_UTC {
             let zone = matches!(trim(bytes), [b'+' | b'-', hhmm @ ..]
@@ -497,7 +470,7 @@ impl<'s> Cleaner<'s> {
             vr,
             VR::LO | VR::SH | VR::ST | VR::LT | VR::UT | VR::UC | VR::PN | VR::AE | VR::UR
         ) {
-            return good(self.is_clean(bytes));
+            return good(fits_text(bytes, vr) && self.is_clean(bytes));
         }
         let Ok(text) = std::str::from_utf8(bytes) else {
             return Check::Bad;
@@ -533,21 +506,13 @@ impl<'s> Cleaner<'s> {
     /// Free text that may stay: it repeats nothing that identifies somebody.
     fn is_clean(&self, text: &[u8]) -> bool {
         let foreign = |b: &u8| !b.is_ascii() || *b == 0x1B;
-        !(self.unicode && text.iter().any(foreign)) && !self.contains_identity(text, 3)
-    }
-
-    fn contains_identity(&self, text: &[u8], shortest: usize) -> bool {
-        let text = text.to_ascii_lowercase();
-        self.identity
-            .iter()
-            .filter(|n| n.len() >= shortest)
-            .any(|n| text.windows(n.len()).any(|w| w == n.as_slice()))
+        !(self.unicode && text.iter().any(foreign)) && !self.known.is_in(text, 3)
     }
 
     /// Code strings are rarely misused, and phantoms have names like
     /// "HEAD^MR", so attributes that describe the pixels are left alone.
     fn names_someone(&self, tag: Tag, code: &str) -> bool {
-        tag.0 != 0x0028 && tag != tags::MODALITY && self.contains_identity(code.as_bytes(), 4)
+        tag.0 != 0x0028 && tag != tags::MODALITY && self.known.is_in(code.as_bytes(), 4)
     }
 
     fn map_uids<'a>(&mut self, e: Element<'a>) -> Result<Element<'a>> {
@@ -627,7 +592,10 @@ impl<'s> Cleaner<'s> {
             vr => {
                 let len = match unit(vr) {
                     0 => 2,
-                    n => (e.bytes().len() / n * n).max(n),
+                    n => {
+                        let values = (e.bytes().len() / n).max(1);
+                        most_values(e.tag).map_or(values, |most| values.min(most)) * n
+                    }
                 };
                 e.value = Value::Bytes(Cow::Owned(vec![0; len]));
                 return Ok(e);
