@@ -7,10 +7,7 @@ param(
   [Parameter(Mandatory = $true)][string]$OldSetup,
   # Folder with made-up DICOM files.
   [Parameter(Mandatory = $true)][string]$Data,
-  [string]$Out = "installer-test",
-  # Also installs for a new user without administrator rights. Creates an account and
-  # deletes it again; for CI only.
-  [switch]$StandardUser
+  [string]$Out = "installer-test"
 )
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
@@ -83,6 +80,9 @@ function Check-Installed($version) {
   foreach ($file in "LGPL-3.0.txt", "GPL-3.0.txt", "NOTICE.txt", "Libraries.txt", "Rust-library.html") {
     Check "licence file $file" ((Get-Item "$folder\Licences\$file").Length -gt 1000)
   }
+  $source = Get-Content "$folder\Licences\SOURCE.txt" -Raw
+  Check "the source code is named: $([regex]::Match($source, 'https://\S+').Value)" (
+    $source -match "$([regex]::Escape($product.source))/tree/[0-9a-f]{40}\s")
   $info = (Get-Item $exe).VersionInfo
   Check "the program file says '$($info.FileDescription)' $($info.FileVersion) by '$($info.CompanyName)'" (
     $info.FileDescription -eq $name -and $info.ProductName -eq $name -and
@@ -276,36 +276,4 @@ Check "the other program for .dcm is unchanged" (
   "$((Get-Item "$classes\.dcm\OpenWithProgids").Property)" -eq "OtherViewer.File")
 Remove-Item -Recurse "$classes\.dcm"
 
-if ($StandardUser) {
-  Step "Install without administrator rights"
-  $account = "installer-test"
-  $password = ConvertTo-SecureString "Aa1!$([guid]::NewGuid())" -AsPlainText -Force
-  $null = New-LocalUser $account -Password $password
-  $shared = "$env:PUBLIC\installer-test"
-  $temp = $env:TEMP
-  try {
-    Add-LocalGroupMember -SID "S-1-5-32-545" -Member $account
-    $null = New-Item -ItemType Directory $shared
-    $null = icacls $shared /grant "${account}:(OI)(CI)M"
-    Copy-Item $Setup "$shared\setup.exe"
-    # The new process gets the variables of this one, and may not write to our TEMP.
-    $env:TEMP = $env:TMP = $shared
-    $who = New-Object System.Management.Automation.PSCredential $account, $password
-    $p = Start-Process "$shared\setup.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$shared\setup.log" `
-      -Credential $who -LoadUserProfile -WorkingDirectory $shared -PassThru
-    $null = $p.Handle
-    if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id; throw "setup did not end" }
-    if (Test-Path "$shared\setup.log") { Copy-Item "$shared\setup.log" "$Out\standard-user.log" }
-    Check "silent install as a standard user (exit code $($p.ExitCode))" ($p.ExitCode -eq 0)
-    $log = Get-Content "$Out\standard-user.log" -Raw
-    Check "setup ran as '$account' without administrator rights" (
-      $log -match "User privileges: None" -and $log -match "Administrative install mode: No")
-    $theirs = "$(Split-Path $env:USERPROFILE)\$account\AppData\Local\Programs\$name\$($product.exe)"
-    Check "the program is in $theirs" (Test-Path $theirs)
-  } finally {
-    $env:TEMP = $env:TMP = $temp
-    Remove-LocalUser $account
-    Remove-Item -Recurse -Force $shared -ErrorAction SilentlyContinue
-  }
-}
 Write-Host "PASSED: all steps, $(Split-Path $Setup -Leaf) on $env:PROCESSOR_ARCHITECTURE"

@@ -41,8 +41,10 @@ fn copy(from: &Path, to: &Path) {
 #[test]
 fn a_leftover_wal_is_read_and_not_touched() {
     let mac = Mac::complete();
-    mac.sql("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
-    mac.sql("UPDATE ZSTUDY SET ZCOMMENT = 'only in the wal' WHERE Z_PK = 3");
+    let db = mac.db();
+    let sql = |text| db.execute_batch(text).unwrap();
+    sql("PRAGMA journal_mode = WAL; PRAGMA wal_autocheckpoint = 0;");
+    sql("UPDATE ZSTUDY SET ZCOMMENT = 'only in the wal' WHERE Z_PK = 3");
     let folder = mac.temp.path().join("copied/Horos Data");
     copy(&mac.folder(), &folder);
     for shm in [true, false] {
@@ -68,9 +70,11 @@ fn a_leftover_wal_is_read_and_not_touched() {
 fn an_unfinished_change_is_undone() {
     let mac = Mac::complete();
     // Too little memory, so that pages are written before the end of the transaction.
-    mac.sql("PRAGMA cache_size = 1; PRAGMA cache_spill = 1; BEGIN IMMEDIATE;");
-    mac.sql("UPDATE ZSTUDY SET ZCOMMENT = hex(randomblob(20000))");
-    mac.sql("UPDATE ZSERIES SET ZCOMMENT = hex(randomblob(20000))");
+    let db = mac.db();
+    let sql = |text| db.execute_batch(text).unwrap();
+    sql("PRAGMA cache_size = 1; PRAGMA cache_spill = 1; BEGIN IMMEDIATE;");
+    sql("UPDATE ZSTUDY SET ZCOMMENT = hex(randomblob(20000))");
+    sql("UPDATE ZSERIES SET ZCOMMENT = hex(randomblob(20000))");
     let folder = mac.temp.path().join("copied");
     copy(&mac.folder(), &folder);
     let journal = folder.join("Database.sql-journal");
@@ -332,4 +336,17 @@ fn a_library_in_the_same_folder() {
         assert!(matches!(refused, Err(Error::Nested)));
         assert!(!records_dir(&library).exists());
     }
+}
+
+/// Another program has the database open for writing.
+#[cfg(windows)]
+#[test]
+fn an_open_database_is_refused() {
+    let mac = Mac::filled();
+    let db = mac.db();
+    let refused = open(&mac.folder(), &OpenOptions::default()).unwrap_err();
+    assert!(matches!(refused, Error::MayBeInUse(s) if s == [UseSign::Locked]));
+    assert!(open(&mac.folder(), &CLOSED).is_ok());
+    drop(db);
+    assert!(open(&mac.folder(), &OpenOptions::default()).is_ok());
 }
