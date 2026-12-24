@@ -586,6 +586,17 @@ enum Kind {
     Pick,
 }
 
+impl Kind {
+    /// Of its target.
+    fn format(self) -> wgpu::TextureFormat {
+        match self {
+            Kind::Project => wgpu::TextureFormat::R32Float,
+            Kind::ProjectBits => wgpu::TextureFormat::R32Uint,
+            Kind::Render | Kind::Pick => wgpu::TextureFormat::Rgba8Unorm,
+        }
+    }
+}
+
 /// The shader for volumes of `bricks` textures at most, which start at binding 2, with the mask
 /// after them.
 fn shader(kind: Kind, bricks: u32, masked: bool) -> String {
@@ -646,6 +657,96 @@ struct Made {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     preparation: Preparation,
+    limit: Arc<Mutex<Limit>>,
+}
+
+/// What is known about the speed of a shader. A trial can only be too slow, because something
+/// else needed the adapter or the processor. So the best one counts, and there is another one
+/// when real passes are much faster.
+#[derive(Clone, Copy, Debug)]
+struct Limit {
+    /// As in [`Preparation`]: zero for picking.
+    speed: f64,
+    pass_samples: u64,
+    /// Not before this, and never two at once.
+    again: Option<Instant>,
+    /// Until the one after that.
+    pause: Duration,
+}
+
+impl Limit {
+    const PAUSE: Duration = Duration::from_secs(1);
+
+    fn new(speed: f64, most: u64) -> Self {
+        Self {
+            speed,
+            pass_samples: fitting(speed, most),
+            again: Some(Instant::now()),
+            pause: Self::PAUSE,
+        }
+    }
+
+    /// After another trial. Where they say the same again and again, they become rare.
+    fn learn(&mut self, speed: Option<f64>, most: u64, now: Instant) {
+        let better = speed.is_some_and(|s| s > self.speed * 1.25);
+        self.pause = if better { Self::PAUSE } else { self.pause * 2 };
+        self.again = Some(now + self.pause);
+        if let Some(speed) = speed.filter(|s| *s > self.speed) {
+            (self.speed, self.pass_samples) = (speed, fitting(speed, most));
+        }
+    }
+
+    /// Whether a trial may begin. Then no other one may before [`Self::learn`].
+    fn take(&mut self, now: Instant) -> bool {
+        self.again.take_if(|again| *again <= now).is_some()
+    }
+}
+
+/// Samples that take [`PASS_TIME`].
+fn fitting(speed: f64, most: u64) -> u64 {
+    ((speed * PASS_TIME.as_secs_f64()) as u64).clamp(1, most.max(1))
+}
+
+/// Everything for another trial, while a picture is on its way.
+struct Retrial {
+    volume: GpuVolume,
+    kind: Kind,
+    places: u32,
+    masked: bool,
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    most: u64,
+    limit: Arc<Mutex<Limit>>,
+}
+
+impl Retrial {
+    fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<f64, RenderError> {
+        let bindings = (&self.layout, self.places, self.masked);
+        let format = self.kind.format();
+        Trial::new(device, queue, self.kind, &self.volume, bindings, format)?.speed(
+            device,
+            queue,
+            &self.pipeline,
+            self.most,
+        )
+    }
+
+    /// On a thread, as it waits for the adapter. Nothing when it is too soon for another one.
+    fn start(self: &Arc<Self>, device: &wgpu::Device, queue: &wgpu::Queue) {
+        if !lock(&self.limit).take(Instant::now()) {
+            return;
+        }
+        let (ours, device, queue) = (Arc::clone(self), device.clone(), queue.clone());
+        let thread = std::thread::Builder::new().name("3d-trial".into());
+        let started = thread.spawn(move || {
+            // An error also comes to the picture, which reports it.
+            let speed = ours.run(&device, &queue).ok();
+            lock(&ours.limit).learn(speed, ours.most, Instant::now());
+        });
+        if started.is_err() {
+            lock(&self.limit).learn(None, self.most, Instant::now());
+        }
+    }
 }
 
 /// A second thread that needs the same shader waits for it.
@@ -752,6 +853,7 @@ impl Raycaster {
         let (params, table) = job.params(size, None)?;
         let kind = self.kind_of(&job.mode)?;
         let (made, group) = self.bind(device, queue, kind, job, &params, &table)?;
+        let pass_samples = lock(&made.limit).pass_samples;
         Ok(RaycastPasses {
             attachment: target.attachment.clone(),
             pipeline: made.pipeline.clone(),
@@ -759,8 +861,21 @@ impl Raycaster {
             size,
             next: [0, 0],
             pixel_samples: u64::from(params.max_count as u32 * job.cost()),
-            most: made.preparation.pass_samples,
-            now: made.preparation.pass_samples,
+            now: pass_samples,
+            limit: Arc::clone(&made.limit),
+            early: 0,
+            retrial: (pass_samples < self.pass_samples).then(|| {
+                Arc::new(Retrial {
+                    volume: job.volume.clone(),
+                    kind,
+                    places: made.preparation.bricks,
+                    masked: job.mask.is_some(),
+                    layout: made.layout.clone(),
+                    pipeline: made.pipeline.clone(),
+                    most: self.pass_samples,
+                    limit: Arc::clone(&made.limit),
+                })
+            }),
             clock: Default::default(),
         })
     }
@@ -855,7 +970,15 @@ impl Raycaster {
         projection
             .into_iter()
             .chain([Kind::Render, Kind::Pick])
-            .map(|kind| Ok(self.made(device, queue, kind, volume, masked)?.preparation))
+            .map(|kind| {
+                let made = self.made(device, queue, kind, volume, masked)?;
+                let mut preparation = made.preparation;
+                if let Some(speed) = &mut preparation.speed {
+                    let limit = *lock(&made.limit);
+                    (*speed, preparation.pass_samples) = (limit.speed, limit.pass_samples);
+                }
+                Ok(preparation)
+            })
             .collect()
     }
 
@@ -903,11 +1026,7 @@ impl Raycaster {
         if let Some(made) = slot.made.get() {
             return Ok(made);
         }
-        let format = match kind {
-            Kind::Project => wgpu::TextureFormat::R32Float,
-            Kind::ProjectBits => wgpu::TextureFormat::R32Uint,
-            Kind::Render | Kind::Pick => wgpu::TextureFormat::Rgba8Unorm,
-        };
+        let format = kind.format();
         let started = Instant::now();
         let (layout, pipeline) = pipeline(
             device,
@@ -925,15 +1044,12 @@ impl Raycaster {
             (&layout, places, masked),
             format,
         )?;
-        let first_use = trial.time(device, queue, &pipeline, 1)?;
-        let (speed, pass_samples) = match kind {
-            Kind::Pick => (None, self.pass_samples),
-            _ => {
-                let speed = trial.speed(device, queue, &pipeline, self.pass_samples)?;
-                let samples = (speed * PASS_TIME.as_secs_f64()) as u64;
-                (Some(speed), samples.clamp(1, self.pass_samples.max(1)))
-            }
+        let first_use = trial.first_use(device, queue, &pipeline)?;
+        let speed = match kind {
+            Kind::Pick => None,
+            _ => Some(trial.speed(device, queue, &pipeline, self.pass_samples)?),
         };
+        let pass_samples = speed.map_or(self.pass_samples, |s| fitting(s, self.pass_samples));
         let preparation = Preparation {
             what: match kind {
                 Kind::Project | Kind::ProjectBits => "projection",
@@ -950,6 +1066,10 @@ impl Raycaster {
             layout,
             pipeline,
             preparation,
+            limit: Arc::new(Mutex::new(Limit::new(
+                speed.unwrap_or(0.0),
+                self.pass_samples,
+            ))),
         }))
     }
 
@@ -1095,10 +1215,14 @@ impl Trial {
     /// Of the first measurement. A tenth of a second at 300 000 samples per second, a hundredth
     /// of what the software adapter of Windows does.
     const FIRST: u64 = 32 << 10;
-    /// Long enough to measure, and far below [`PASS_TIME`].
+    /// Long enough to measure.
     const ENOUGH: Duration = Duration::from_millis(20);
-    /// Then at most a quarter of the time was not work.
-    const ABOVE: u32 = 4;
+    /// A window has to wait for about so long, a few times at most.
+    const LONGEST: Duration = Duration::from_millis(800);
+    /// Two speeds are the same when neither is more than so many times the other.
+    const SAME: f64 = 1.25;
+    /// So many submissions of the largest size in all.
+    const PARTS: u64 = 32;
 
     fn new(
         device: &wgpu::Device,
@@ -1195,19 +1319,43 @@ impl Trial {
         })
     }
 
+    /// Of one pixel, with everything that it waits for.
+    fn first_use(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &wgpu::RenderPipeline,
+    ) -> Result<Duration, RenderError> {
+        let started = Instant::now();
+        let index = checked(device, "a 3D view", || {
+            let area = [0, 0, 1, 1];
+            draw(device, queue, &self.attachment, pipeline, &self.group, area)
+        })?;
+        wait(device, Some(index))?;
+        Ok(started.elapsed())
+    }
+
+    /// Of so many pixels in all, with at most `part` in a submission, and with everything that
+    /// they wait for. When something else uses the adapter, a thread can learn very late that
+    /// one submission is finished, so only the last one is looked at.
     fn time(
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         pipeline: &wgpu::RenderPipeline,
-        pixels: u64,
+        mut pixels: u64,
+        part: u64,
     ) -> Result<Duration, RenderError> {
-        let area = next_area([Self::SIZE; 2], [0, 0], pixels);
         let started = Instant::now();
-        let index = checked(device, "a 3D view", || {
-            draw(device, queue, &self.attachment, pipeline, &self.group, area)
-        })?;
-        wait(device, Some(index))?;
+        let mut last = None;
+        while pixels > 0 {
+            let area = next_area([Self::SIZE; 2], [0, 0], pixels.min(part));
+            pixels = pixels.saturating_sub(u64::from(area[2] * area[3]));
+            last = Some(checked(device, "a 3D view", || {
+                draw(device, queue, &self.attachment, pipeline, &self.group, area)
+            })?);
+        }
+        wait(device, last)?;
         Ok(started.elapsed())
     }
 
@@ -1222,41 +1370,47 @@ impl Trial {
         let all = u64::from(Self::SIZE).pow(2);
         let pixels = |samples: u64| (samples / self.samples).clamp(1, all);
         let first = pixels(Self::FIRST.min(most));
-        let (now, time) = long_enough(first, pixels(most), |pixels| {
-            self.time(device, queue, pipeline, pixels)
+        let speed = best_speed(first, pixels(most), |pixels, part| {
+            self.time(device, queue, pipeline, pixels, part)
         })?;
-        let [_, _, width, height] = next_area([Self::SIZE; 2], [0, 0], now);
-        let samples = u64::from(width * height) * self.samples;
-        Ok(samples as f64 / time.as_secs_f64().max(1e-6))
+        Ok(speed * self.samples as f64)
     }
 }
 
-/// Pixels of a pass and its time, from passes that grow until they say something about the
-/// adapter: they take [`Trial::ENOUGH`], and [`Trial::ABOVE`] times as long as one of a single
-/// pixel. That one only waits, for example behind the frames of a window that is drawn at the
-/// same time. No pass gets more work than fits into [`PASS_TIME`], as far as those before tell.
-fn long_enough<E>(
+/// Pixels in a second, from more and more work. The time also has what the work waited for, for
+/// example frames of a window that is drawn at the same time, so each result is too low or right
+/// and never too high. The best one counts. It is right when twice in a row more work does not
+/// get a better one: then waiting is no large part of the time any more. A long wait by chance
+/// says nothing, and neither does work that is done at once.
+///
+/// `time` gets the pixels, and how many of them, at most `most`, may be in one submission: as
+/// many as fit into [`PASS_TIME`], as far as those before tell. So a busy adapter gets more
+/// submissions and not larger ones.
+fn best_speed<E>(
     first: u64,
     most: u64,
-    mut time: impl FnMut(u64) -> Result<Duration, E>,
-) -> Result<(u64, Duration), E> {
-    // Other work of the machine only ever makes it slower.
-    let mut shortest =
-        |pixels, times| (0..times).try_fold(Duration::MAX, |least, _| Ok(least.min(time(pixels)?)));
-    let waiting = shortest(1, 3)?;
-    let enough = (waiting * Trial::ABOVE).clamp(Trial::ENOUGH, PASS_TIME);
-    let mut now = first.clamp(1, most);
+    mut time: impl FnMut(u64, u64) -> Result<Duration, E>,
+) -> Result<f64, E> {
+    let all = most.saturating_mul(Trial::PARTS);
+    let (mut now, mut part) = (first.clamp(1, most), first.clamp(1, most));
+    let (mut best, mut same, mut long) = (0.0f64, 0, 0);
     loop {
-        let mut took = shortest(now, 1)?;
-        if took >= enough || now == most {
-            took = took.min(shortest(now, 2)?);
+        let took = time(now, part)?;
+        let speed = now as f64 / took.as_secs_f64().max(1e-6);
+        if speed > best * Trial::SAME {
+            same = 0;
+        } else if speed * Trial::SAME >= best && took >= Trial::ENOUGH {
+            same += 1;
         }
-        if took >= enough || now == most {
-            return Ok((now, took));
+        best = best.max(speed);
+        long += u32::from(took >= Trial::LONGEST.mul_f64(0.8) || now == all);
+        if same == 2 || long == 3 {
+            return Ok(best);
         }
-        // As if all of the time had been work. A little more, or it would come close for ever.
-        let factor = 1.25 * enough.as_secs_f64() / took.as_secs_f64().max(1e-6);
-        now = ((now as f64 * factor.min(4.0)).ceil() as u64).min(most);
+        part = part.max((best * PASS_TIME.as_secs_f64()) as u64).min(most);
+        // As if all of the time had been work.
+        let factor = 1.25 * Trial::LONGEST.as_secs_f64() / took.as_secs_f64().max(1e-6);
+        now = ((now as f64 * factor.clamp(1.0, 4.0)).ceil() as u64).min(all);
     }
 }
 
@@ -1289,9 +1443,14 @@ pub struct RaycastPasses {
     next: [u32; 2],
     /// At most.
     pixel_samples: u64,
-    /// Samples of a pass, as measured before the picture, and now.
-    most: u64,
+    /// Samples of a pass.
     now: u64,
+    /// At most, and with the heaviest rays.
+    limit: Arc<Mutex<Limit>>,
+    /// Passes in a row that took much less time than the limit allows.
+    early: u32,
+    /// While more than the limit is allowed.
+    retrial: Option<Arc<Retrial>>,
     clock: Arc<Mutex<Clock>>,
 }
 
@@ -1303,10 +1462,17 @@ impl RaycastPasses {
         (y * width + x, width * height)
     }
 
+    /// As in [`Preparation::speed`], but from the best trial until now: there can be another one
+    /// during a picture.
+    pub fn speed(&self) -> Option<f64> {
+        Some(lock(&self.limit).speed).filter(|s| *s > 0.0)
+    }
+
     /// Hands the next area to the GPU and does not wait. `None` when all have been.
     ///
     /// Areas get smaller when the ones before took much longer than expected, for example
-    /// because a graphics card became slower, and then larger again. That is only noticed when
+    /// because a graphics card became slower, and then larger again. When they take much less
+    /// than the speed measured before allows, it is measured again. That is only noticed when
     /// the device is polled or something else is submitted.
     pub fn submit_next(
         &mut self,
@@ -1318,7 +1484,20 @@ impl RaycastPasses {
         }
         let last = lock(&self.clock).last.take();
         if let Some(last) = last {
-            self.now = adapted(self.now, self.most, last);
+            let most = lock(&self.limit).pass_samples;
+            self.now = adapted(self.now, most, last);
+            self.early = if is_early(most, last) {
+                self.early + 1
+            } else {
+                0
+            };
+            // Not from their time how much more there may be: these rays may have missed the
+            // volume, and the next ones not.
+            if self.early >= EARLY
+                && let Some(retrial) = &self.retrial
+            {
+                retrial.start(device, queue);
+            }
         }
         let area = next_area(self.size, self.next, self.now / self.pixel_samples);
         let [x, y, width, height] = area;
@@ -1353,8 +1532,17 @@ impl RaycastPasses {
     }
 }
 
-fn lock(clock: &Mutex<Clock>) -> std::sync::MutexGuard<'_, Clock> {
-    clock.lock().unwrap_or_else(PoisonError::into_inner)
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// So many early passes in a row are no accident.
+const EARLY: u32 = 4;
+
+/// Whether a pass took much less time than one with the most samples should. A small one says
+/// nothing.
+fn is_early(most: u64, (samples, time): (u64, Duration)) -> bool {
+    samples >= most / 2 && time < PASS_TIME / 4
 }
 
 /// The samples of the next pass after one of `samples` took `time`.
@@ -1479,42 +1667,65 @@ mod tests {
         }
     }
 
-    /// Adapters that do so many pixels in a second, beside a window whose frames everything
-    /// waits for.
+    /// Adapters that do so many pixels in a second, beside a window: work waits for none, a part,
+    /// or up to two of its frames, as it happens.
     #[test]
     fn the_trial_measures_work_and_not_waiting() {
         let ms = Duration::from_millis;
-        for (waiting, speed) in [
-            (ms(0), 1e4),
-            (ms(0), 1e8),
-            (ms(5), 1e6),
-            (ms(16), 1e5),
-            // The software adapter of Windows, where the trial once said 1/190 of the truth.
-            (ms(50), 6e4),
+        for (frame, speed) in [
+            (ms(0), 2e4),
+            (ms(0), 6e4),
+            (ms(0), 1e7),
+            (ms(20), 1e7),
+            // The software adapter of Windows: small windows, and one that fills the screen. The
+            // trial once said 1/190 of the truth there.
             (ms(60), 2e4),
+            (ms(60), 6e4),
+            (ms(165), 2e4),
+            (ms(165), 6e4),
+            (ms(250), 6e4),
+            // Much slower than anything seen.
+            (ms(250), 1e3),
         ] {
-            let (mut longest, mut passes) = (Duration::ZERO, 0);
-            let (pixels, time) = long_enough(100, 1 << 14, |pixels| {
-                // Sometimes something else comes in between.
-                passes += 1;
-                let other = if passes % 3 == 0 { ms(40) } else { ms(0) };
-                let time = waiting + other + Duration::from_secs_f64(pixels as f64 / speed);
-                longest = longest.max(time);
-                Ok::<_, ()>(time)
-            })
-            .unwrap();
-            let measured = pixels as f64 / time.as_secs_f64();
-            let what = format!("{waiting:?} {speed}: {pixels} in {time:?}, {passes} passes");
+            let mut chance = 1u32;
+            let mut chance = |n: u32| {
+                chance = chance.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (chance >> 16) % n
+            };
+            let mut all: Vec<(f64, Duration)> = (0..2000)
+                .map(|_| {
+                    let mut sum = Duration::ZERO;
+                    let found = best_speed(100, 1 << 14, |pixels, part| {
+                        assert!((1..=1 << 14).contains(&part));
+                        let work = |pixels: u64| Duration::from_secs_f64(pixels as f64 / speed);
+                        // No submission is too long, whatever it waits for.
+                        assert!(work(part.min(pixels)) <= PASS_TIME + ms(1), "{part}");
+                        let frames = [0, 0, 10, chance(100), 100 + chance(100), chance(200)];
+                        let wait = frame * frames[chance(6) as usize] / 100;
+                        let took = wait + work(pixels);
+                        sum += took;
+                        Ok::<_, ()>(took)
+                    });
+                    (found.unwrap() / speed, sum)
+                })
+                .collect();
+            all.sort_by(|a, b| a.0.total_cmp(&b.0));
+            let what = format!("{frame:?} {speed}: {:?} {:?}", all[20], all[1000]);
             // Never too fast, because passes that are too long lose the device.
-            assert!(measured <= speed * 1.0001, "{what}");
-            assert!(measured > speed * 0.7 || pixels == 1 << 14, "{what}");
-            assert!(longest < PASS_TIME * 3 / 2, "{longest:?}, {what}");
-            assert!(passes < 30, "{what}");
+            assert!(all[1999].0 <= 1.0001, "{what}");
+            // For the rare rest there is another trial during the picture.
+            let rare = if speed == 1e7 { 0.5 } else { 0.6 };
+            assert!(all[20].0 > rare && all[1000].0 > 0.9, "{what}");
+            all.sort_by_key(|a| a.1);
+            assert!(
+                all[1000].1 < ms(3000) && all[1999].1 < ms(8000),
+                "{what} {:?}",
+                all[1999]
+            );
         }
         // Whatever the adapter does, it ends.
-        let hopeless = long_enough(1, 1, |_| Ok::<_, ()>(ms(900)));
-        assert_eq!(hopeless, Ok((1, ms(900))));
-        assert!(long_enough(9, 99, |_| Err::<Duration, _>(())).is_err());
+        assert!(best_speed(1, 1, |_, _| Ok::<_, ()>(ms(500))).is_ok());
+        assert!(best_speed(9, 99, |_, _| Err::<Duration, _>(())).is_err());
     }
 
     #[test]
@@ -1529,5 +1740,38 @@ mod tests {
         assert_eq!(adapted(2000, 8000, (2000, ms(10))), 4000);
         assert_eq!(adapted(6000, 8000, (6000, ms(1))), 8000);
         assert_eq!(adapted(1, 8000, (1, ms(9000))), 1);
+    }
+
+    #[test]
+    fn a_spoiled_trial_does_not_decide_for_good() {
+        let ms = Duration::from_millis;
+        let (most, begin) = (1 << 20, Instant::now());
+        let mut limit = Limit::new(0.13e6, most);
+        assert_eq!(limit.pass_samples, 32_500);
+        // Real passes that are done at once. One slow or small one is no reason.
+        assert!(is_early(limit.pass_samples, (32_500, ms(2))));
+        assert!(!is_early(limit.pass_samples, (32_500, ms(70))));
+        assert!(!is_early(limit.pass_samples, (900, ms(1))));
+        // One trial at a time.
+        assert!(limit.take(begin) || limit.take(begin + ms(1)));
+        assert!(!limit.take(begin + ms(60_000)));
+        limit.learn(Some(2e6), most, begin);
+        assert_eq!(limit.pass_samples, 500_000);
+        // Slower is not believed, and the next ones come after longer and longer times.
+        let mut now = begin;
+        for seconds in [2, 4, 8] {
+            now += ms(1000 * seconds / 2);
+            assert!(limit.take(now) && !limit.take(now), "{seconds}");
+            limit.learn(Some(1e5), most, now);
+            assert_eq!(limit.pass_samples, 500_000);
+            assert!(!limit.take(now + ms(1000 * seconds - 1)));
+        }
+        // Never beyond what is allowed, and an error changes nothing.
+        now += ms(8000);
+        assert!(limit.take(now));
+        limit.learn(Some(1e9), most, now);
+        assert_eq!(limit.pass_samples, most);
+        limit.learn(None, most, now);
+        assert_eq!((limit.pass_samples, limit.speed), (most, 1e9));
     }
 }

@@ -122,6 +122,9 @@ jobs:
       - name: Time of both kinds of targets
         if: matrix.part == 'render'
         run: cargo test -p viewer-render --test gpu -- --ignored --nocapture time_of_the_targets
+      - name: Pictures after a spoiled trial, and a trial beside a busy window
+        if: matrix.part == 'render'
+        run: cargo test -p viewer-render --lib -- --ignored --nocapture a_spoiled_trial_costs_little
   # A test build and installers to download, for the main line only. For others there is
   # installer.yml.
   package:
