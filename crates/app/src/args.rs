@@ -15,8 +15,9 @@ viewer-app: DICOM viewer. Not for diagnostic use.
 Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
-  --flow-part NAME   which steps: base (default), viewer, browser, pacs, mpr or restart.
-                     Each has its own data, see examples/make_test_data
+  --flow-part NAME   which steps: base (default), viewer, browser, restart, pacs, mpr,
+                     volume3d, cpr, print, media, report or migrate. Each has its
+                     own data, see examples/make_test_data
   --flow-screens     with --flow, also save the windows as they are on the screen, with
                      their title bars, as NAME.screen.png (Windows only)
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
@@ -49,6 +50,12 @@ pub enum FlowPart {
     Browser,
     Pacs,
     Mpr,
+    Volume3d,
+    Cpr,
+    Print,
+    Media,
+    Report,
+    Migrate,
     /// After a lost graphics device.
     Restart,
 }
@@ -141,6 +148,12 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "browser" => FlowPart::Browser,
                         "pacs" => FlowPart::Pacs,
                         "mpr" => FlowPart::Mpr,
+                        "volume3d" => FlowPart::Volume3d,
+                        "cpr" => FlowPart::Cpr,
+                        "print" => FlowPart::Print,
+                        "media" => FlowPart::Media,
+                        "report" => FlowPart::Report,
+                        "migrate" => FlowPart::Migrate,
                         "restart" => FlowPart::Restart,
                         other => return Err(format!("unknown part {other}")),
                     };
@@ -191,6 +204,8 @@ mod tests {
         assert_eq!(a.flow_part, FlowPart::Base);
         let a = run("--flow f --flow-part browser").unwrap();
         assert_eq!(a.flow_part, FlowPart::Browser);
+        let a = run("--flow f --flow-part volume3d").unwrap();
+        assert_eq!(a.flow_part, FlowPart::Volume3d);
         let a = run("--bench 5").unwrap();
         assert_eq!((a.mode, a.bench), (Mode::Viewer, Some(5)));
         for bad in [

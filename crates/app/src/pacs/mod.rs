@@ -470,6 +470,10 @@ impl Feature for Pacs {
         }
     }
 
+    fn warning(&self) -> Option<(String, String)> {
+        self.desk.as_ref().and_then(Desk::exposed)
+    }
+
     fn status(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         ui.menu_button("PACS", |ui| {
             for (name, tab) in [
@@ -562,19 +566,28 @@ impl Feature for Pacs {
 }
 
 impl Desk {
-    /// Stays in the status bar for as long as others can reach the listener.
+    /// Holds for as long as others can reach the listener.
+    fn exposed(&self) -> Option<(String, String)> {
+        match self.common.listener {
+            ListenerState::Running {
+                address,
+                exposed: true,
+            } => Some((
+                format!("Open to the network on port {}", address.port()),
+                form::listener_text(&self.common.settings.listener),
+            )),
+            _ => None,
+        }
+    }
+
     fn listener_note(&self, ui: &mut Ui) {
         let (text, _) = nodes::state_text(&self.common);
         match self.common.listener {
-            ListenerState::Running { address, exposed } => {
-                if exposed {
-                    let note = format!("Open to the network on port {}", address.port());
-                    let about = form::listener_text(&self.common.settings.listener);
-                    theme::chip(ui, &note, theme::WARN).on_hover_text(about);
-                } else {
-                    let note = format!("Listening on port {}", address.port());
-                    theme::chip(ui, &note, theme::DIM).on_hover_text(text);
-                }
+            // This one is in every window, see `exposed`.
+            ListenerState::Running { exposed: true, .. } => {}
+            ListenerState::Running { address, .. } => {
+                let note = format!("Listening on port {}", address.port());
+                theme::chip(ui, &note, theme::DIM).on_hover_text(text);
             }
             ListenerState::Failed(_) => {
                 theme::chip(ui, "The listener does not work", theme::ERROR).on_hover_text(text);

@@ -6,12 +6,15 @@
 //! Work on other threads reports through a mailbox of the feature, see
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
+use crate::browser;
 use crate::settings::Settings;
 use crate::tasks::Services;
-use eframe::egui::{Ui, ViewportId};
+use crate::viewer::SavedView;
+use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
-use viewer_library::{SeriesId, StudyId};
+use std::path::PathBuf;
+use viewer_library::{SeriesId, SeriesRow, StudyId};
 
 /// Defines [`Kind`] and [`Features`].
 macro_rules! features {
@@ -49,6 +52,12 @@ macro_rules! features {
 features! {
     Pacs, pacs: crate::pacs::Pacs;
     Mpr, mpr: crate::mpr::Mpr;
+    Volume3d, volume3d: crate::volume3d::Volume3d;
+    Cpr, cpr: crate::cpr::Cpr;
+    Print, print: crate::print::Print;
+    Media, media: crate::media::Media;
+    Report, report: crate::report::Report;
+    Migrate, migrate: crate::migrate::Migrate;
     // REGISTER: features with tabs.
     #[cfg(test)]
     Probe, probe: crate::testing::Probe;
@@ -97,6 +106,12 @@ pub trait Feature {
     /// Something for the status bar of the main window. It is also the place for a button
     /// that opens a tab.
     fn status(&mut self, _: &mut Ui, _: &mut FeatureContext) {}
+
+    /// A warning that must be in sight in every window as long as it holds: a few words, and
+    /// what they mean.
+    fn warning(&self) -> Option<(String, String)> {
+        None
+    }
 
     /// Nothing that a tab shows is on its way any more. For `--flow` and tests.
     fn settled(&self) -> bool {
@@ -175,12 +190,71 @@ pub enum Request {
 
 /// What features can do for the study list, the viewer and each other.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // Until PACS and MPR use them.
+#[allow(dead_code)] // Until the study list, the viewer and the features use them.
 pub enum Command {
-    /// For MPR and later 3D.
+    /// The feature without anything to work on, for example from a menu.
+    Open,
+    /// For MPR, 3D and curved reformation.
     OpenSeries(SeriesId),
+    /// Moves the crosshair of open tabs with this series. The position is that of the patient
+    /// in mm, as in DICOM.
+    ShowPosition(SeriesId, [f64; 3]),
     /// The base, and the series over it.
     Fuse(SeriesId, SeriesId),
     /// For PACS.
     SendStudies(Vec<StudyId>),
+    /// With `shown`, printing can begin with what a view has on the screen.
+    Print {
+        study: StudyId,
+        shown: Option<Box<SavedView>>,
+    },
+    /// To a folder, disc image or archive.
+    Export(Vec<StudyId>),
+    /// A folder or disc that may have a DICOMDIR.
+    ReadMedia(PathBuf),
+    /// The reports of a study, and the way to a new one.
+    Reports(StudyId),
+}
+
+/// Menu entries that open chosen series in another feature. For the study list, and for a menu
+/// of the viewer. Nothing is drawn when there is nothing to offer.
+pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
+    let ask = |command| services.ask(Request::To(Kind::Mpr, command));
+    match series {
+        [one] => {
+            // The feature says why when the images do not make a volume.
+            let open = Button::new("Open in MPR");
+            if ui.add_enabled(one.frame_count > 1, open).clicked() {
+                ask(Command::OpenSeries(one.id));
+            }
+        }
+        [a, b] => {
+            let possible = a.frame_count > 1 && b.frame_count > 1;
+            ui.add_enabled_ui(possible, |ui| {
+                ui.menu_button("Fuse in MPR", |ui| {
+                    for (base, over) in [(a, b), (b, a)] {
+                        let names = [over, base].map(|s| {
+                            let title = browser::series_title(s);
+                            format!("{} {title}", s.modality)
+                        });
+                        let text = format!("{} over {}", names[0], names[1]);
+                        if ui.button(text).clicked() {
+                            ask(Command::Fuse(base.id, over.id));
+                        }
+                    }
+                });
+            });
+        }
+        _ => {}
+    }
+}
+
+/// The same for whole studies.
+pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
+    let hint = "To a PACS node, or as de-identified copies to a folder";
+    let send = ui.add_enabled(!studies.is_empty(), Button::new("Send or de-identify…"));
+    if send.on_hover_text(hint).clicked() {
+        let command = Command::SendStudies(studies.to_vec());
+        services.ask(Request::To(Kind::Pacs, command));
+    }
 }

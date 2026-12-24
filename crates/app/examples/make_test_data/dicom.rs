@@ -296,3 +296,29 @@ fn element(out: &mut Vec<u8>, tag: (u16, u16), vr: &str, value: &[u8], undefined
     }
     out.extend(value);
 }
+
+/// One study with one series: axial slices without gaps, 2 mm apart, each with its number.
+pub fn numbered_slices(files: &mut Files, study: u32, name: &str) -> std::io::Result<()> {
+    for i in 1..=24 {
+        let mut c = Canvas::new(64, 64, 0.0);
+        c.square(8, 8, 48, 100.0);
+        c.text(&i.to_string(), 32, 32, 4, 300.0);
+        let slice = Dicom::new(study, 1, i, CT_CLASS, "CT", "Volume")
+            .patient(
+                &format!("Example^{name}"),
+                &format!("EX-{study}"),
+                "19650101",
+                "O",
+            )
+            .study("20260701", name)
+            .plane(
+                [-63.0, -63.0, f64::from(i) * 2.0],
+                "1\\0\\0\\0\\1\\0",
+                [2.0, 2.0],
+                2.0,
+            )
+            .signed(&c, 0.0, 1.0);
+        files.write(&format!("volume/{i:02}.dcm"), slice.bytes(EXPLICIT))?;
+    }
+    Ok(())
+}
