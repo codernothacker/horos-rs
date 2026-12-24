@@ -6,10 +6,13 @@
 
 mod base;
 mod browser;
+mod mpr;
+mod pacs;
 mod viewer;
 
 use crate::app::{App, viewport_id};
 use crate::args::{Args, FlowPart};
+use crate::feature::{FeatureTab, Request};
 use crate::prototype::save_png;
 use crate::tasks::lock;
 use crate::timing::{self, Action, Limits, Summary};
@@ -86,6 +89,8 @@ pub type Picture = (ViewportId, Arc<ColorImage>);
 /// What the steps share.
 pub struct Stage {
     pub view: Option<ViewId>,
+    /// The tab of a feature that the steps are about, instead of a study.
+    pub tab: Option<FeatureTab>,
     /// For the report.
     pub note: Option<String>,
     pub pixels: Vec<PixelCheck>,
@@ -103,6 +108,7 @@ impl Stage {
     fn new() -> Self {
         Self {
             view: None,
+            tab: None,
             note: None,
             pixels: Vec::new(),
             imported: None,
@@ -122,9 +128,29 @@ impl Stage {
         view.ok_or_else(|| "no open study".into())
     }
 
-    /// The open study shows what it should.
+    /// The open study, or the tab of the feature, shows what it should.
     pub fn settled(&self, app: &App) -> bool {
-        self.view(app).is_none_or(StudyView::settled)
+        let feature = self.tab.map(|t| app.features.get(t.0).settled());
+        self.view(app).is_none_or(StudyView::settled) && feature.unwrap_or(true)
+    }
+
+    /// The native window of the open study or tab, if it has one.
+    pub fn own_window(&self, app: &App) -> Option<ViewportId> {
+        match self.tab {
+            Some(tab) => (app.feature_window(tab) == Some(true)).then(|| tab.viewport()),
+            None => self.view.filter(|v| app.is_torn_off(*v)).map(viewport_id),
+        }
+    }
+
+    pub fn set_own_window(&self, app: &mut App, own: bool) -> Result<(), String> {
+        match (self.tab, self.view, own) {
+            (Some(tab), _, true) => app.request(Request::TearOff(tab)),
+            (Some(tab), _, false) => app.request(Request::Dock(tab)),
+            (None, Some(view), true) => app.tear_off(view),
+            (None, Some(view), false) => app.dock(view),
+            (None, None, _) => return Err("nothing is open".into()),
+        }
+        Ok(())
     }
 
     /// How the active series is shown.
@@ -374,6 +400,8 @@ impl Flow {
             FlowPart::Base => base::steps(),
             FlowPart::Viewer => viewer::steps(),
             FlowPart::Browser => browser::steps(),
+            FlowPart::Pacs => pacs::steps(),
+            FlowPart::Mpr => mpr::steps(),
         });
         Ok(Self {
             shared,
@@ -580,6 +608,10 @@ impl Flow {
         if let Some(e) = error.or(app.browser.error()).or(view_error) {
             return Err(e.to_owned());
         }
+        let feature = self.stage.tab.and_then(|t| app.features.get(t.0).error());
+        if let Some(e) = feature {
+            return Err(e);
+        }
         if self.passes < self.begin_passes + 2 && !step.hidden() {
             return Ok(false);
         }
@@ -616,9 +648,8 @@ impl Flow {
         lock(&self.captures).clear();
         let name = &self.record.name;
         self.wanted = vec![(ViewportId::ROOT, format!("{name}.png"))];
-        if let Some(view) = self.stage.view.filter(|v| app.is_torn_off(*v)) {
-            self.wanted
-                .push((viewport_id(view), format!("{name}.own-window.png")));
+        if let Some(window) = self.stage.own_window(app) {
+            self.wanted.push((window, format!("{name}.own-window.png")));
         }
         for (id, _) in &self.wanted {
             let (captures, id) = (Arc::clone(&self.captures), *id);

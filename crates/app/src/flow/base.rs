@@ -2,7 +2,8 @@
 //! window, layouts, own windows, and every image against the reference.
 
 use super::{IMPORT_LIMIT, Picture, PixelCheck, Stage, Step};
-use crate::app::{App, viewport_id};
+use crate::app::App;
+use crate::feature::{FeatureTab, Request};
 use crate::timing::Action;
 use crate::viewer::StudyView;
 use eframe::egui::{self, ViewportCommand, ViewportId, pos2, vec2};
@@ -245,6 +246,46 @@ impl Step for OpenStudy {
     }
 }
 
+type Ask = fn(&App) -> Result<Request, String>;
+
+/// Asks for something that opens a tab of a feature, and stays with that tab.
+pub struct ShowTab {
+    name: &'static str,
+    tab: FeatureTab,
+    ask: Ask,
+}
+
+impl ShowTab {
+    pub fn new(name: &'static str, tab: FeatureTab, ask: Ask) -> Self {
+        Self { name, tab, ask }
+    }
+}
+
+impl Step for ShowTab {
+    fn name(&self) -> String {
+        self.name.into()
+    }
+
+    fn action(&self) -> Option<Action> {
+        Some(Action::Open)
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        stage.tab = Some(self.tab);
+        app.request((self.ask)(app)?);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(app.feature_window(self.tab) == Some(false) && stage.settled(app))
+    }
+}
+
 struct GoTo(&'static str, fn(usize) -> usize);
 
 const FIRST: GoTo = GoTo("first-image", |_| 0);
@@ -430,7 +471,7 @@ impl Step for Layout {
 }
 
 /// The number is the round.
-struct TearOff(u32);
+pub struct TearOff(pub u32);
 
 impl Step for TearOff {
     fn name(&self) -> String {
@@ -447,7 +488,7 @@ impl Step for TearOff {
         app: &mut App,
         ctx: &egui::Context,
     ) -> Result<(), String> {
-        app.tear_off(stage.view.ok_or("no open study")?);
+        stage.set_own_window(app, true)?;
         main_size(ctx, room(ctx) * vec2(0.5, 1.0) - vec2(8.0, 0.0));
         Ok(())
     }
@@ -458,8 +499,7 @@ impl Step for TearOff {
         app: &mut App,
         ctx: &egui::Context,
     ) -> Result<bool, String> {
-        let view = stage.view.filter(|v| app.is_torn_off(*v));
-        let view = view.ok_or("the study is not in its own window")?;
+        let window = stage.own_window(app).ok_or("there is no own window")?;
         let passes = stage.own_window_passes(app);
         if passes == 1 {
             // The window exists now. Beside the main one, so that pictures of the screen show
@@ -469,14 +509,14 @@ impl Step for TearOff {
                 ViewportCommand::OuterPosition(pos2(room.x * 0.5 + 8.0, 0.0)),
                 ViewportCommand::InnerSize(room * vec2(0.5, 1.0) - vec2(8.0, 0.0)),
             ] {
-                ctx.send_viewport_cmd_to(viewport_id(view), command);
+                ctx.send_viewport_cmd_to(window, command);
             }
         }
         Ok(stage.settled(app) && passes >= 6)
     }
 }
 
-struct Dock(u32);
+pub struct Dock(pub u32);
 
 impl Step for Dock {
     fn name(&self) -> String {
@@ -493,7 +533,7 @@ impl Step for Dock {
         app: &mut App,
         ctx: &egui::Context,
     ) -> Result<(), String> {
-        app.dock(stage.view.ok_or("no open study")?);
+        stage.set_own_window(app, false)?;
         main_size(ctx, room(ctx));
         Ok(())
     }
@@ -504,8 +544,8 @@ impl Step for Dock {
         app: &mut App,
         _: &egui::Context,
     ) -> Result<bool, String> {
-        if stage.view.is_some_and(|v| app.is_torn_off(v)) {
-            return Err("the study is still in its own window".into());
+        if stage.own_window(app).is_some() {
+            return Err("it is still in its own window".into());
         }
         Ok(stage.settled(app))
     }
@@ -536,7 +576,7 @@ impl Step for Minimise {
         if ctx.input(|i| i.viewport().minimized) != Some(true) {
             return Ok(false);
         }
-        if !stage.view.is_some_and(|v| app.is_torn_off(v)) {
+        if stage.own_window(app).is_none() {
             return Ok(true);
         }
         stage.note = Some("the own window is still drawn".into());
