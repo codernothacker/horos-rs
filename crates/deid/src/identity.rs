@@ -1,14 +1,8 @@
 //! For objects that another crate makes anew for the copies, such as measurements on the
 //! copied images. They have to fit the copies, and say no more than those.
 
-use std::collections::HashSet;
-
-use dicom_core::header::Header;
-use dicom_core::value::Value as DicomValue;
 use dicom_core::{Tag, VR};
 use dicom_dictionary_std::tags;
-use viewer_dicom_core::DicomFile;
-use viewer_dicom_core::dicom_object::InMemDicomObject;
 
 use crate::clean::{patient_key, put};
 use crate::data::{self, Element, Value, dictionary_vr, is_text, trim};
@@ -23,8 +17,6 @@ use crate::session::{Copy, Report, Session, Source, uid_text};
 /// data, so it is in no output.
 pub struct Identity {
     known: Known,
-    /// The same names without their encoding, in lower case, and also the short ones.
-    words: HashSet<String>,
     patient: Patient,
 }
 
@@ -40,59 +32,15 @@ impl Identity {
         let mut inflated = Vec::new();
         let source_read = Source::read(source, &mut inflated)?;
         self.known.merge(source_read.known);
-        // Not every file that can be copied can be decoded. Then the bytes have to do.
-        if let Ok(file) = DicomFile::from_bytes(source) {
-            collect(file.data_set(), &mut self.words);
-        }
         Ok(())
     }
 
-    /// Whether the text repeats something that identifies somebody. Upper and lower case
-    /// are the same. Names of two letters count only as whole words.
+    /// Whether the text repeats something that identifies somebody, also in another
+    /// spelling: without accents, with two letters for one (Müller, Muller, Mueller), and
+    /// with other signs between the parts of a name. Names of two to four letters count only
+    /// as whole words, and initials do not.
     pub fn is_in(&self, text: &str) -> bool {
-        if self.known.is_in(text.as_bytes(), 3) {
-            return true;
-        }
-        let text = text.to_lowercase();
-        let words: HashSet<&str> = text.split(|c: char| !c.is_alphanumeric()).collect();
-        self.words.iter().any(|word| {
-            let mut letters = word.chars();
-            match (letters.next(), letters.next(), letters.next()) {
-                (Some(_), Some(_), Some(_)) => text.contains(word.as_str()),
-                // Scripts without upper case do not put spaces between words either.
-                _ if word.chars().all(|c| !c.is_ascii() && has_no_case(c)) => {
-                    text.contains(word.as_str())
-                }
-                (Some(_), Some(_), None) => words.contains(word.as_str()),
-                // The initial of a second name.
-                _ => false,
-            }
-        })
-    }
-}
-
-fn has_no_case(c: char) -> bool {
-    c.is_alphabetic() && c.to_uppercase().eq([c]) && c.to_lowercase().eq([c])
-}
-
-fn collect(set: &InMemDicomObject, words: &mut HashSet<String>) {
-    for e in set {
-        if let DicomValue::Sequence(items) = e.value() {
-            items.items().iter().for_each(|i| collect(i, words));
-            continue;
-        }
-        let whole = known::is_whole(e.tag());
-        if !whole && e.vr() != VR::PN {
-            continue;
-        }
-        let Ok(text) = e.to_str() else {
-            continue;
-        };
-        let separator = |c: char| {
-            c == '\\' || c.is_control() || !whole && matches!(c, '^' | '=' | ' ' | ',' | '.')
-        };
-        let parts = text.split(separator).map(|p| p.trim().to_lowercase());
-        words.extend(parts.filter(|p| !p.is_empty()));
+        self.known.is_in_text(text.as_bytes(), 0)
     }
 }
 
@@ -103,7 +51,6 @@ impl Session {
         let set = Source::read(source, &mut inflated)?.set;
         let mut out = Identity {
             known: Known::default(),
-            words: HashSet::new(),
             patient: self.mapping.patient(patient_key(&set))?,
         };
         out.add(source)?;
@@ -194,7 +141,7 @@ impl Session {
     }
 }
 
-/// As [`known::verify`], for names in UTF-8 and short ones.
+/// As [`known::verify`], and text has to be UTF-8.
 fn search(e: &Element, identity: &Identity, own: &dyn Fn(Tag, &[u8]) -> bool) -> Result<()> {
     if let Value::Items(items) = &e.value {
         let mut inner = items.iter().flatten();

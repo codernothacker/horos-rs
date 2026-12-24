@@ -4332,6 +4332,7 @@ dependencies = [
  "getrandom 0.4.4",
  "tempfile",
  "thiserror 2.0.24",
+ "unicode-normalization",
  "viewer-dicom-core",
  "viewer-types",
 ]
