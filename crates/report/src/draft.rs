@@ -5,6 +5,8 @@
 //! - `Report 1a2b3c4d.odt`: the document that the user edits. The other program owns it.
 //! - `copies/0001.odt` and so on: each state that was saved, never changed again. One that
 //!   cannot be read as a document has `-unreadable` in its name.
+//! - `finished/0001 1.2.3.dcm`: a finished version that was made of copy 1 and waits for the
+//!   library. When the library has it, there is `0001 1.2.3.done` instead.
 //!
 //! The document may be half written at any time, and may be gone for a moment, since word
 //! processors save by writing another file and renaming it. So a state counts only when it has
@@ -30,6 +32,7 @@ use crate::package;
 
 const ABOUT: &str = "report.json";
 const COPIES: &str = "copies";
+const FINISHED: &str = "finished";
 const DISCARDED: &str = "discarded";
 const UNREADABLE: &str = "-unreadable";
 const FORMAT: u32 = 1;
@@ -65,6 +68,8 @@ pub enum DraftError {
     NotWhole(#[source] Error),
     #[error("there is no such copy")]
     NoCopy,
+    #[error("a finished version has a name that cannot be used")]
+    Uid,
 }
 
 type Result<T> = std::result::Result<T, DraftError>;
@@ -88,6 +93,20 @@ struct About {
     subject: Subject,
     /// Seconds since 1970.
     created: u64,
+    /// Finished reports that this one is to replace, by SOP Instance UID.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    replaces: Vec<String>,
+}
+
+/// A version of the report that cannot be changed any more.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Finished {
+    /// The number of the copy that it was made of.
+    pub copy: u32,
+    /// SOP Instance UID.
+    pub uid: String,
+    /// The object, as long as the library may not have it.
+    pub waits: Option<PathBuf>,
 }
 
 /// A state that was saved.
@@ -134,7 +153,9 @@ pub struct Draft {
     name: String,
     subject: Subject,
     created: u64,
+    replaces: Vec<String>,
     kept: Vec<Kept>,
+    finished: Vec<Finished>,
     /// Of the document, and since when.
     seen: Option<(Option<Stamp>, Instant)>,
     /// The document with this stamp is dealt with.
@@ -169,6 +190,16 @@ impl Drafts {
 
     /// Starts a report with a filled document.
     pub fn create(&self, subject: Subject, odt: &[u8]) -> Result<Draft> {
+        self.create_after(subject, odt, Vec::new())
+    }
+
+    /// The same for a new version of reports that are finished.
+    pub fn create_after(
+        &self,
+        subject: Subject,
+        odt: &[u8],
+        replaces: Vec<String>,
+    ) -> Result<Draft> {
         package::whole(odt).map_err(DraftError::NotWhole)?;
         let mut random = [0; 4];
         getrandom::fill(&mut random).map_err(|_| DraftError::NoRandomNumbers)?;
@@ -180,6 +211,7 @@ impl Drafts {
             format: FORMAT,
             subject,
             created: created.map_or(0, |d| d.as_secs()),
+            replaces,
         };
         let (new, folder) = (
             self.root.join(format!("{UNFINISHED}{id}")),
@@ -258,7 +290,9 @@ impl Draft {
             folder: folder.to_owned(),
             subject: about.subject,
             created: about.created,
+            replaces: about.replaces,
             kept: Vec::new(),
+            finished: finished(&folder.join(FINISHED))?,
             seen: None,
             done: None,
         };
@@ -311,6 +345,65 @@ impl Draft {
     /// All states, the oldest first.
     pub fn kept(&self) -> &[Kept] {
         &self.kept
+    }
+
+    pub fn replaces(&self) -> &[String] {
+        &self.replaces
+    }
+
+    /// The oldest first.
+    pub fn finished(&self) -> &[Finished] {
+        &self.finished
+    }
+
+    /// Something was saved that is in no finished version.
+    pub fn is_open(&self) -> bool {
+        let last = self.finished.last().map_or(0, |f| f.copy);
+        self.kept.last().is_none_or(|k| k.number > last)
+    }
+
+    /// Notes that a version was made of this copy, together with its object for the library.
+    /// From here on the version exists. Call [`Self::taken`] when the library has it, and give
+    /// it those that still wait after the next start.
+    pub fn finish(&mut self, copy: u32, uid: &str, object: &[u8]) -> Result<PathBuf> {
+        let good = !uid.is_empty()
+            && uid.len() <= 64
+            && uid.bytes().all(|b| b.is_ascii_digit() || b == b'.');
+        if !good || self.finished.iter().any(|f| f.uid == uid) {
+            return Err(DraftError::Uid);
+        }
+        if !self.kept.iter().any(|k| k.number == copy) {
+            return Err(DraftError::NoCopy);
+        }
+        let folder = self.folder.join(FINISHED);
+        std::fs::create_dir_all(&folder)?;
+        sync_folder(&self.folder)?;
+        let name = format!("{copy:04} {uid}.dcm");
+        disk::write(&folder, &name, object, false)?;
+        let path = folder.join(name);
+        self.finished.push(Finished {
+            copy,
+            uid: uid.to_owned(),
+            waits: Some(path.clone()),
+        });
+        Ok(path)
+    }
+
+    /// The library has this version.
+    pub fn taken(&mut self, uid: &str) -> Result<()> {
+        let folder = self.folder.join(FINISHED);
+        let Some(version) = self.finished.iter_mut().find(|f| f.uid == uid) else {
+            return Err(DraftError::Uid);
+        };
+        if let Some(path) = &version.waits {
+            let note = format!("{:04} {uid}.done", version.copy);
+            disk::write(&folder, &note, b"", true)?;
+            match retry(|| std::fs::remove_file(path)) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e.into()),
+                _ => version.waits = None,
+            }
+        }
+        Ok(())
     }
 
     fn stamp(&self) -> io::Result<Option<Stamp>> {
@@ -518,6 +611,46 @@ impl Draft {
         sync_folder(root)?;
         Ok(to)
     }
+}
+
+fn finished(folder: &Path) -> io::Result<Vec<Finished>> {
+    let entries = match folder.read_dir() {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        entries => entries?,
+    };
+    let mut found: Vec<Finished> = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
+        if name.starts_with(UNFINISHED) {
+            let _ = std::fs::remove_file(entry.path());
+            continue;
+        }
+        let done = name.strip_suffix(".done");
+        let Some(stem) = done.or(name.strip_suffix(".dcm")) else {
+            continue;
+        };
+        let Some((copy, uid)) = stem.split_once(' ') else {
+            continue;
+        };
+        let Ok(copy) = copy.parse() else {
+            continue;
+        };
+        let waits = done.is_none().then(|| entry.path());
+        match found.iter_mut().find(|f| f.uid == uid) {
+            // Both are there: the library has it.
+            Some(known) => known.waits = None,
+            None => found.push(Finished {
+                copy,
+                uid: uid.to_owned(),
+                waits,
+            }),
+        }
+    }
+    found.sort_by(|a, b| (a.copy, &a.uid).cmp(&(b.copy, &b.uid)));
+    Ok(found)
 }
 
 /// What happens while another program saves.

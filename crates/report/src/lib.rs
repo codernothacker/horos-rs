@@ -29,9 +29,9 @@ mod text;
 mod xml;
 
 pub use compare::{Compared, Found, compare};
-pub use draft::{Draft, DraftError, Drafts, InUse, Kept, Listed, State, Subject, Watch};
+pub use draft::{Draft, DraftError, Drafts, Finished, InUse, Kept, Listed, State, Subject, Watch};
 pub use error::{Error, Result};
-pub use fields::{Day, FIELDS, KEY_IMAGES, MEASUREMENTS, study_fields};
+pub use fields::{DateFormat, Day, FIELDS, KEY_IMAGES, MEASUREMENTS, study_fields};
 pub use object::{
     ENCAPSULATED_PDF, MAX_PDF, NewReport, ObjectError, Reference, Version, check_pdf, finish,
     pdf_of,

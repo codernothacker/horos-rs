@@ -1,7 +1,7 @@
 //! Reports in the hands of a word processor, and of a computer that stops.
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
@@ -236,22 +236,26 @@ fn nothing_is_lost_when_the_program_is_killed() {
                 let _ = sender.send(line);
             }
         });
+        let number = |line: String| -> Option<u32> {
+            let (_, n) = line.split_once("kept ")?;
+            n.trim_end_matches('.').parse().ok()
+        };
         // It works.
-        while !lines
-            .recv_timeout(Duration::from_secs(60))
-            .unwrap()
-            .contains("kept ")
-        {}
+        let first = loop {
+            let line = lines.recv_timeout(Duration::from_secs(60)).unwrap();
+            if let Some(n) = number(line) {
+                break n;
+            }
+        };
         std::thread::sleep(Duration::from_millis(round * 7 % 60));
         child.kill().unwrap();
         child.wait().unwrap();
         reader.join().unwrap();
         // Everything that it said to have kept is there.
-        let said = lines.try_iter().filter_map(|l| {
-            let (_, n) = l.split_once("kept ")?;
-            n.trim_end_matches('.').parse::<u32>().ok()
-        });
-        last = said.max().unwrap_or(last).max(last);
+        let said = lines.try_iter().filter_map(number).max();
+        let said = said.unwrap_or(first);
+        assert!(said > last, "{said} after {last}");
+        last = said;
         let Listed { mut drafts, bad } = Drafts::new(folder.path().join("a")).list().unwrap();
         assert!(bad.is_empty(), "{bad:?}");
         let draft = &mut drafts[0];
@@ -274,7 +278,6 @@ fn nothing_is_lost_when_the_program_is_killed() {
             assert!(!name.starts_with('.'), "{name}");
         }
     }
-    assert!(last > 25, "{last}");
 }
 
 #[test]
@@ -315,4 +318,51 @@ fn killed_child() {
                 .unwrap();
         }
     }
+}
+
+#[test]
+fn finished_versions_are_known_after_any_stop() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut draft, mut clock) = start(folder.path());
+    clock.look(&mut draft, 0);
+    assert!(draft.is_open() && draft.finished().is_empty());
+    let again = |draft: &Draft| Draft::open(draft.folder()).unwrap();
+
+    // Stopped before the library has it: the object is there and waits.
+    let path = draft.finish(1, "1.2.3", b"object").unwrap();
+    assert_eq!(std::fs::read(&path).unwrap(), b"object");
+    let mut draft = again(&draft);
+    let one = |waits: Option<PathBuf>| Finished {
+        copy: 1,
+        uid: "1.2.3".into(),
+        waits,
+    };
+    assert_eq!(draft.finished(), [one(Some(path.clone()))]);
+    assert!(!draft.is_open());
+    // The library has it, and may have moved the file. Twice does no harm.
+    draft.taken("1.2.3").unwrap();
+    draft.taken("1.2.3").unwrap();
+    assert!(!path.exists());
+    assert_eq!(draft.finished(), [one(None)]);
+    let mut draft = again(&draft);
+    assert_eq!(draft.finished(), [one(None)]);
+    // Stopped between the note and the end of the file.
+    std::fs::write(&path, b"object").unwrap();
+    assert_eq!(again(&draft).finished(), [one(None)]);
+
+    // The next state is a draft again.
+    save(&draft, &odt(5));
+    draft.look_last().unwrap();
+    assert!(draft.is_open());
+    draft.finish(2, "1.2.4", b"object").unwrap();
+    draft.taken("1.2.4").unwrap();
+    assert!(!draft.is_open());
+    assert_eq!(draft.finished().len(), 2);
+    for (copy, uid) in [(9, "1.2.5"), (2, "../x"), (2, ""), (2, "1.2.4")] {
+        assert!(draft.finish(copy, uid, b"object").is_err(), "{uid}");
+    }
+
+    let drafts = Drafts::new(folder.path());
+    let next = drafts.create_after(subject(), &odt(0), vec!["1.2.4".into()]);
+    assert_eq!(again(&next.unwrap()).replaces(), ["1.2.4"]);
 }

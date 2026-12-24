@@ -27,7 +27,12 @@ fn office() -> Option<Office> {
 }
 
 fn report(folder: &Path) -> PathBuf {
-    let fields = study_fields(&study(), 24, Day::new(2026, 12, 24).unwrap());
+    let fields = study_fields(
+        &study(),
+        24,
+        Day::new(2026, 12, 24).unwrap(),
+        DateFormat::default(),
+    );
     let content = Content {
         fields,
         ..Content::default()
