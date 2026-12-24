@@ -25,8 +25,9 @@ pub(crate) const SAME_POSITION: f64 = 1e-3;
 const CORNER_TOLERANCE: f64 = 0.5;
 /// The smallest gap is divided by at most this number to find a step that fits all gaps.
 const MAX_DIVISIONS: u32 = 4;
-/// A step this much larger than the slice thickness is worth a warning.
-const GAP_WARNING: f64 = 1.5;
+/// Differences between step and thickness that come from rounding in the file, as a part of
+/// the thickness.
+const THICKNESS_ROUNDING: f64 = 1e-3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct BuildOptions {
@@ -115,6 +116,10 @@ pub enum Warning {
         step_mm: f64,
         thickness_mm: f64,
     },
+    /// Not all images tell their slice thickness, so there may be gaps between them.
+    UnknownThickness {
+        step_mm: f64,
+    },
     Replaced(Replaced),
     /// The factor to SUV is not the same for all slices, so there is none for the volume.
     NoCommonSuvFactor,
@@ -141,6 +146,11 @@ impl fmt::Display for Warning {
                 f,
                 "Slices of {thickness_mm:.2} mm are {step_mm:.2} mm apart: what lies between \
                  them was not imaged."
+            ),
+            Self::UnknownThickness { step_mm } => write!(
+                f,
+                "Slices are {step_mm:.2} mm apart and their thickness is not known: there may be \
+                 parts between them that were not imaged."
             ),
             Self::Replaced(r) => write!(
                 f,
@@ -230,6 +240,12 @@ pub(crate) fn check_parallel(
         return Err(BuildError::TooFewSlices(0));
     };
     let reference = header(*first)?;
+    // Before anything else, because colour is the better reason when there is no position.
+    for &frame in frames {
+        if header(frame)?.color {
+            return Err(BuildError::Color { frame });
+        }
+    }
     for &frame in frames {
         let h = header(frame)?;
         let plane = h.geometry.ok_or(BuildError::NoGeometry { frame })?;
@@ -360,15 +376,21 @@ impl StackPlan {
                 slices: contents.len(),
             });
         }
-        let thickness = |frame: &usize| headers[*frame].slice_thickness;
+        let thickness = |frame: &usize| {
+            let known = |t: &f64| t.is_finite() && *t > 0.0;
+            headers[*frame].slice_thickness.filter(known)
+        };
         let step_mm = dot(step, normal);
         if let Some(thickness_mm) = frames.iter().filter_map(thickness).reduce(f64::min)
-            && step_mm > GAP_WARNING * thickness_mm
+            && step_mm > thickness_mm * (1.0 + THICKNESS_ROUNDING)
         {
             warnings.push(Warning::GapsBetweenSlices {
                 step_mm,
                 thickness_mm,
             });
+        }
+        if frames.iter().any(|f| thickness(f).is_none()) {
+            warnings.push(Warning::UnknownThickness { step_mm });
         }
         let suv_factor = reference.suv_factor;
         let same = |frame: &usize| match (headers[*frame].suv_factor, suv_factor) {
@@ -442,7 +464,8 @@ impl StackPlan {
             self.check_frame(i, &loaded)?;
             Ok(loaded)
         };
-        // Colour shows only now, and is refused before the volume is allocated.
+        // Should a source not tell colour in its headers, it is still refused before the volume
+        // is allocated.
         let mut current = get(0)?;
         let inverted = current.frame.inverted;
         let middle = self.order.len() / 2;

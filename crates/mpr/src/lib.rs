@@ -8,7 +8,8 @@
 //!    [`ViewOutput::draw`] and stretch it over the view; everything else is in pixels of the
 //!    view.
 //! 3. A time series is a [`TimePlan`] and a [`PhaseStore`]. The planes do not depend on the
-//!    phase.
+//!    phase. Only time and cardiac phase are accepted; for echoes and b-values
+//!    [`split_repeated`] gives stacks to open one by one with a [`Selection`].
 //! 4. [`Fusion`] relates two volumes, and reads both at one patient point.
 //!
 //! Patient space is DICOM LPS in millimetres. Pixel and voxel coordinates are integers at
@@ -21,6 +22,7 @@
 //! top and has its own limit, [`viewer_engine::LoaderConfig::cache_bytes`]. All phases that
 //! are kept of a time series, the one being loaded included, share one limit.
 
+mod dimension;
 mod fusion;
 mod grid;
 mod job;
@@ -31,12 +33,13 @@ mod time;
 mod view;
 mod volume;
 
+pub use dimension::{Dimension, DimensionKind, Split};
 pub use fusion::{Fusion, PointPair, Reading, RegistrationError, Residuals, Rigid, fit_rigid};
 pub use grid::Grid;
 pub use job::{Job, Progress};
 pub use planes::{Command, MprPlanes, Start, View};
-pub use source::{Frames, SeriesFrames, SourceFrames};
-pub use time::{PhaseOrder, PhaseStatus, PhaseStore, TimeError, TimePlan};
+pub use source::{Frames, Selection, SeriesFrames, SourceFrames};
+pub use time::{PhaseStatus, PhaseStore, TimeError, TimePlan, split_repeated};
 pub use view::{
     DrawPlane, MAX_SLAB_SAMPLES, PlaneLine, Quality, Slab, SlabMode, ViewOutput, slab_samples,
 };

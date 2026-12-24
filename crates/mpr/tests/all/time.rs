@@ -20,6 +20,10 @@ fn repeated(
     let of: Vec<_> = (0..phases * SLICES).map(&at).collect();
     let planes = of.iter().map(|(_, s)| axial(&heights)[*s]).collect();
     let mut series = Phantom::new([11, 9], planes, ramp);
+    let times = of.clone();
+    series.adjust = Arc::new(move |i, h| {
+        h.acquisition.frame_reference_time_ms = Some(500.0 + 2000.0 * times[i].0 as f64);
+    });
     series.spoil = Arc::new(move |i, frame| {
         let viewer_types::Pixels::Gray(v) = &frame.pixels else {
             unreachable!()
@@ -73,14 +77,20 @@ fn check(plan: &TimePlan, phases: usize) {
 
 #[test]
 fn one_series_with_repeated_positions() {
-    // Phase after phase, and all phases of a position together, as scanners send them.
+    // Phase after phase, all phases of a position together, and the last phase first: the
+    // time decides, not the order or number of the images.
     let series = repeated(3, |i| (i / SLICES, i % SLICES));
     let time = plan(series.clone()).unwrap();
-    assert_eq!(time.order(), PhaseOrder::InstanceNumber);
+    assert_eq!(time.dimension().kind, DimensionKind::Time);
+    assert_eq!(time.dimension().attribute, "Frame Reference Time");
+    assert_eq!(time.dimension().values, [500.0, 2500.0, 4500.0]);
     assert_eq!(time.stack(1).unwrap().order(), [4, 5, 6, 7]);
     check(&time, 3);
     let time = plan(repeated(3, |i| (i % 3, i / 3))).unwrap();
     assert_eq!(time.stack(1).unwrap().order(), [1, 4, 7, 10]);
+    check(&time, 3);
+    let time = plan(repeated(3, |i| (2 - i / SLICES, i % SLICES))).unwrap();
+    assert_eq!(time.stack(0).unwrap().order(), [8, 9, 10, 11]);
     check(&time, 3);
     // Taken as one volume it is refused, not mixed.
     assert_eq!(
@@ -90,18 +100,6 @@ fn one_series_with_repeated_positions() {
             second: 4
         }
     );
-
-    // Frames of one file, which share the image number.
-    let mut file = series.clone();
-    file.adjust = Arc::new(|i, h| {
-        h.frame = i as u32;
-        let f = Arc::make_mut(&mut h.file);
-        f.instance_uid = Some("1.2.3".into());
-        f.instance_number = Some(1);
-    });
-    let time = plan(file).unwrap();
-    assert_eq!(time.order(), PhaseOrder::FrameNumber);
-    check(&time, 3);
 }
 
 #[test]
@@ -117,18 +115,6 @@ fn series_that_cannot_be_divided() {
     assert_eq!(error(series.clone()), TimeError::OnePhase);
     series.planes.clear();
     assert!(matches!(error(series), TimeError::Series(_)));
-
-    for number in [None, Some(1)] {
-        let mut series = repeated(2, |i| (i / SLICES, i % SLICES));
-        series.adjust = Arc::new(move |_, h| Arc::make_mut(&mut h.file).instance_number = number);
-        assert_eq!(
-            error(series),
-            TimeError::UnknownOrder {
-                first: 0,
-                second: 4
-            }
-        );
-    }
     // At the same height but beside it.
     let mut series = repeated(2, |i| (i / SLICES, i % SLICES));
     series.planes[5].as_mut().unwrap().origin[0] += 2.0;
@@ -137,8 +123,11 @@ fn series_that_cannot_be_divided() {
         TimeError::Series(BuildError::NotAligned { .. })
     ));
     // Only one position.
-    let mut series = repeated(2, |i| (i / SLICES, i % SLICES));
+    let mut series = repeated(5, |i| (i / SLICES, i % SLICES));
     series.planes = vec![series.planes[0]; 5];
+    series.adjust = Arc::new(|i, h| {
+        h.acquisition.temporal_position_identifier = Some(i as i64);
+    });
     assert!(matches!(
         error(series),
         TimeError::Phase {
@@ -158,10 +147,24 @@ fn one_series_per_phase() {
     let shifted = |k: usize| {
         let mut p = phase(0);
         p.field = Arc::new(move |x| ramp(x) + 1000.0 * k as f64);
+        p.adjust = Arc::new(move |_, h| {
+            h.acquisition.cardiac_phase_percent = Some(10.0 + 30.0 * k as f64);
+        });
         p
     };
     let time = split((0..3).map(shifted).collect()).unwrap();
-    assert_eq!(time.order(), PhaseOrder::Split);
+    assert_eq!(time.dimension().kind, DimensionKind::CardiacPhase);
+    assert_eq!(time.dimension().values, [10.0, 40.0, 70.0]);
+    // Given in another order, the index of a phase would not be that of its series.
+    assert_eq!(
+        split(vec![shifted(1), shifted(0), shifted(2)]).err(),
+        Some(TimeError::OutOfOrder { phase: 0 })
+    );
+    // Without anything that tells them apart.
+    assert_eq!(
+        split(vec![shifted(1), shifted(1)]).err(),
+        Some(TimeError::Unknown)
+    );
     check(&time, 3);
 
     let error = |change: fn(&mut Phantom)| {

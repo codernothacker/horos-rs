@@ -14,6 +14,7 @@
 //! coordinates are `(column, row)` with integers at pixel centres, so an image covers
 //! `-0.5..=width - 0.5`. Patient space is DICOM LPS in millimetres.
 
+mod acquisition;
 mod annotation;
 mod cine;
 mod layout;
@@ -26,6 +27,7 @@ mod sync;
 mod view;
 mod viewport;
 
+pub use acquisition::AcquisitionInfo;
 pub use annotation::{
     AnnotationField, AnnotationInput, AnnotationLayout, Annotations, EdgeLabels, Identity, Probe,
     ProbeValue, ScaleBar, annotate, direction_label, edge_labels, probe, scale_bar,

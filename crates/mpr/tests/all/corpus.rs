@@ -265,6 +265,12 @@ fn corpus() {
                 .collect();
             assert_eq!(result.as_ref().unwrap().source_order(), order);
         }
+        let gray = file["photometric"]
+            .as_str()
+            .unwrap()
+            .starts_with("MONOCHROME");
+        let colour = matches!(result, Err(BuildError::Color { frame: 0 }));
+        assert_eq!(colour, !gray, "{path}");
         if matches!(result, Err(BuildError::RepeatedPosition { .. })) {
             let plan = TimePlan::from_repeated(
                 Arc::new(corpus.frames_of(path, count)),
@@ -273,7 +279,11 @@ fn corpus() {
                 &mut |_| {},
             );
             match plan {
-                Ok(p) => eprintln!("    as a time series: {} phases, {}", p.len(), p.order()),
+                Ok(p) => eprintln!(
+                    "    as a time series: {} phases, {}",
+                    p.len(),
+                    p.dimension()
+                ),
                 Err(e) => eprintln!("    as a time series REFUSED: {e}"),
             }
         }
