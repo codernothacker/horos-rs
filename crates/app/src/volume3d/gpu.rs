@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 use viewer_mpr::SeriesVolume;
 use viewer_render::wgpu;
 use viewer_render::{
-    Camera, CropBox, DisplayParams, FULL, GpuClut, GpuImage, GpuVolume, Interpolation, Layer,
+    Camera, CropBox, DisplayParams, FULL, GpuClut, GpuImage, GpuVolume, Interpolation, Layer, Pick,
     Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster, RenderError, Renderer,
     ScalarFormat, ViewSlot, ViewTransform, VolumeOptions, VolumeShape,
 };
@@ -644,10 +644,10 @@ impl Picture {
         (self.asked, self.error) = (None, None);
     }
 
-    /// What is on the screen. It can be from another side than wanted for some frames.
+    /// What is on the screen. It can be from another side than wanted for some frames, and of
+    /// another size after the window has changed.
     pub fn shown(&self) -> Option<&Shown> {
-        let size = self.asked.as_ref()?.0.size;
-        self.shown.as_ref().filter(|s| s.wanted.size == size)
+        self.shown.as_ref()
     }
 
     pub fn error(&self) -> Option<RenderError> {
@@ -667,8 +667,7 @@ impl Picture {
         Some(done as f32 / all.max(1) as f32)
     }
 
-    /// `rect` has as many pixels as the picture that is wanted. One that was made before the
-    /// window changed its size would be distorted, so it is not drawn.
+    /// Fills `rect`, which must have the shape of the picture that is shown.
     pub fn paint(&self, gfx: &Arc<Gfx>, rect: Rect, look: &Look, inverted: bool) -> Option<Paint> {
         let shown = self.shown()?;
         // Volume rendering already has its colours.
@@ -686,6 +685,35 @@ impl Picture {
             look: look.clone(),
             inverted,
         })
+    }
+}
+
+/// A point of the volume that is looked for on the GPU.
+pub struct Picking(Arc<OnceLock<Result<Option<Pick>, RenderError>>>);
+
+impl Picking {
+    /// What a picture shows at a pixel. The adapter has to answer, so another thread waits.
+    pub fn start(gfx: &Arc<Gfx>, picture: Wanted, pixel: [f64; 2]) -> Self {
+        let found = Arc::<OnceLock<_>>::default();
+        let (answer, gfx) = (Arc::clone(&found), Arc::clone(gfx));
+        let result = std::thread::Builder::new()
+            .name("3d-pick".into())
+            .spawn(move || {
+                let job = picture.job(FULL);
+                let size = picture.size;
+                let caster = &gfx.caster;
+                let pick = || caster.pick(&gfx.device, &gfx.queue, &job, size, pixel);
+                let _ = answer.set(caught(pick));
+                (gfx.wake)();
+            });
+        if let Err(e) = result {
+            let _ = found.set(Err(RenderError::Gpu(e.to_string())));
+        }
+        Self(found)
+    }
+
+    pub fn result(&self) -> Option<&Result<Option<Pick>, RenderError>> {
+        self.0.get()
     }
 }
 

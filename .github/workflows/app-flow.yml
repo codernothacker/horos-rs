@@ -2,6 +2,10 @@
 name: App flow
 on:
   workflow_dispatch:
+    inputs:
+      part:
+        description: One part, or all
+        default: all
 permissions:
   contents: read
 jobs:
@@ -9,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [base, viewer, browser, restart, pacs, mpr, volume3d, cpr, print, media, report, migrate]
+        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","browser","restart","pacs","mpr","volume3d","cpr","print","media","report","migrate"]' || format('["{0}"]', inputs.part)) }}
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45

@@ -20,7 +20,8 @@ pub struct TransferPoint {
 /// Straight lines between points, and the first and last of them beyond the ends.
 ///
 /// The GPU has a table of 1024 entries from the first to the last point, so details finer than
-/// a thousandth of that range are rounded.
+/// a thousandth of that range are rounded. A sharp dip or peak between two entries does not get
+/// to its full depth: with a constant value exactly there, a colour was off by 6 of 255.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TransferFunction(Vec<TransferPoint>);
 

@@ -36,6 +36,7 @@ use crate::mpr::load::Answer;
 use crate::mpr::{Loaded, Mpr};
 use crate::tasks::Post;
 use crate::theme;
+use curve::OwnPreset;
 use eframe::egui::{Ui, ViewportId};
 use gpu::{Gfx, Pace};
 use serde::{Deserialize, Serialize};
@@ -53,7 +54,10 @@ use window::{Env, SavedWindow};
 /// Text on images and memory for volumes are those of MPR.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Settings {}
+pub struct Settings {
+    /// Of the user, for volume rendering.
+    pub presets: Vec<OwnPreset>,
+}
 
 type Made = Result<Arc<Gfx>, RenderError>;
 
@@ -257,6 +261,7 @@ impl Feature for Volume3d {
                 known: &self.known,
             },
             hide_identity: cx.settings.viewer.hide_identity,
+            own: &mut cx.settings.volume3d.presets,
             settings: &mut cx.settings.mpr,
             own_window: cx.own_window,
             full_screen: cx.full_screen,

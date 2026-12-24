@@ -36,11 +36,11 @@ This folder is a workspace of its own, so the normal build knows nothing of it. 
 | `roi_archive` | ROIs of Horos and OsiriX (`typedstream`, property lists) |
 | `roi_read` | stored ROIs: SR, presentation states, segmentations |
 | `settings` | session, settings, filters and the other files of the program |
-| `media` | DICOMDIR; no file outside of the disc may come back. Not in the build before `crates/media` is on main, see `targets/media.rs` |
+| `media` | DICOMDIR; no file outside of the disc may come back |
 
 An input has 2 GB of memory, a stack of 2 MB and 10 seconds. A panic counts even where the
 program would catch it. `KNOWN` in `src/lib.rs` has the panics that are reported and not
-repaired yet, `left_out` the files; `FUZZ_KNOWN=1` tries them all the same.
+repaired yet, none at the moment; `FUZZ_KNOWN=1` counts them all the same.
 
 ## Findings
 
@@ -50,13 +50,13 @@ what is found with `SEED_CORPUS` stays in `target/`.
 
 | | Fault | State |
 | --- | --- | --- |
-| 1 | JPEG-LS data that ends without a marker keeps CharLS busy for ten seconds a frame (`read_high_bits` in `decoder_strategy.h`) | open, `jpeg_ls` in `crates/dicom-core/src/codec.rs` |
-| 2 | A damaged length that puts the patient's name into the value of an element before it, and the name stays in the de-identified copy: in a number, or with Retain Device Identity in the text about the device. The name is not known then, and nobody checks how long a value may be | open, `check` in `crates/deid/src/clean.rs` |
-| 3 | A deflated file of 1 MB becomes 1 GB in memory, for a moment twice, and the import reads four files at once. Made by hand, no file here | open, `MAX_INFLATED` in `crates/dicom-core/src/bounded.rs` and `load` in `file.rs` |
+| 1 | JPEG-LS data that ends without a marker keeps CharLS busy for ten seconds a frame (`read_high_bits` in `decoder_strategy.h`) | repaired in `jpeg_ls` in `crates/dicom-core/src/codec.rs`; 3 ms now |
+| 2 | A damaged length that puts the patient's name into the value of an element before it, and the name stays in the de-identified copy: in a number, or with Retain Device Identity in the text about the device. | repaired in `crates/deid/src/known.rs` |
+| 3 | A deflated file of 1 MB becomes 1 GB in memory, for a moment twice, and the import reads four files at once. Made by hand, no file here | repaired in `crates/dicom-core/src/bounded.rs`: this file is refused, and small ones end at 256 MB |
 | 4 | When the database of the library cannot be opened, the error holds the whole path. `privacy.ps1` shows it | open, `Error::Database` in `crates/library/src/error.rs` |
 | 5 | A damaged `library.sqlite-wal` is taken for an empty one, so the library opens without its studies and says nothing. The main file stays nearly empty, as `db` is closed before `reader`, which may only read. By hand | open, `Inner` in `crates/library/src/inner.rs` |
 
-When one is repaired: remove it from `KNOWN` or `left_out`, and say so here.
+When one is repaired: remove it from `KNOWN`, and say so here.
 
 ## Runs
 

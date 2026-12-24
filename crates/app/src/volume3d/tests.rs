@@ -1,8 +1,9 @@
 //! The program with 3D windows, without a screen. Tests that need an adapter are skipped
 //! where there is none, unless `VIEWER_REQUIRE_GPU=1`.
 
+use super::curve::Curve;
 use super::gpu::{Detail, Shown, display};
-use super::scene::Chosen;
+use super::scene::{Chosen, Marked};
 use super::*;
 use crate::app::App;
 use crate::mpr::look::Look;
@@ -693,4 +694,181 @@ fn a_lost_device_is_handed_to_the_program() {
         a.features.volume3d.window(tab).unwrap().lost_device()
     });
     assert!(p.query_by_label_contains("cannot be").is_some());
+}
+
+#[test]
+fn a_click_finds_the_point_and_moves_mpr() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let press = |p: &mut Program, point| {
+        let s = scene(p, tab);
+        let to = at(s, pixel_of(s, point));
+        p.hover_at(to);
+        for pressed in [true, false] {
+            p.event(Event::PointerButton {
+                pos: to,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            p.step();
+        }
+        until(p, "the point", settled);
+        p.step();
+        scene(p, tab).marked.clone().expect("an answer")
+    };
+    let near = |a: Vec3, b: Vec3, mm: f64| (0..3).all(|i| (a[i] - b[i]).abs() < mm);
+    for perspective in [false, true] {
+        for from in [ViewFrom::Anterior, ViewFrom::Left, ViewFrom::Feet] {
+            let s = scene(&mut p, tab);
+            s.look_from(from);
+            s.set_perspective(perspective);
+            let back = s.camera().direction;
+            // The front of the sphere, where the ray to its middle enters it.
+            s.mode = Mode::Volume;
+            s.curve = Curve::of(viewer_render::Preset::ALL[0], s.look.window).unwrap();
+            s.curve.set_window(viewer_types::Window {
+                center: 470.0,
+                width: 20.0,
+            });
+            p.step();
+            until(&mut p, "the picture", settled);
+            let Marked::Point(at, _) = press(&mut p, data::SPHERE) else {
+                panic!("the sphere was not found from {from:?}");
+            };
+            let depth: Vec3 = std::array::from_fn(|i| at[i] - data::SPHERE[i]);
+            let depth = -viewer_types::dot(depth, back);
+            assert!(
+                (depth - data::SPHERE_RADIUS).abs() < 2.5,
+                "{from:?} {perspective}: {depth}"
+            );
+            // A maximum is found inside, wherever that is on the ray.
+            scene(&mut p, tab).mode = Mode::Mip;
+            p.step();
+            until(&mut p, "the picture", settled);
+            for marker in [data::FIRST, data::LAST] {
+                let Marked::Point(at, value) = press(&mut p, marker) else {
+                    panic!("no marker from {from:?}");
+                };
+                assert!(near(at, marker, 3.6), "{from:?}: {at:?} {marker:?}");
+                assert!(value.starts_with("3000"), "{value}");
+            }
+        }
+    }
+    // Where nothing is, and where nothing can be said.
+    let s = scene(&mut p, tab);
+    s.look_from(ViewFrom::Anterior);
+    s.set_perspective(false);
+    p.step();
+    until(&mut p, "the picture", settled);
+    let beside = [100.0, 0.0, 70.0];
+    assert!(matches!(press(&mut p, beside), Marked::Nothing(_)));
+    scene(&mut p, tab).mode = Mode::Mean;
+    p.step();
+    until(&mut p, "the picture", settled);
+    assert!(matches!(press(&mut p, data::SPHERE), Marked::Nothing(_)));
+    click(&mut p, "Remove the mark");
+    assert_eq!(scene(&mut p, tab).marked, None);
+}
+
+/// Until there is a picture for the new size, the old one is shown in its own shape, and all
+/// that is drawn over it lies where it belongs in that.
+#[test]
+fn a_window_that_changes_keeps_its_picture() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let old = scene(&mut p, tab).size();
+    scene(&mut p, tab).mode = Mode::Volume;
+    p.step();
+    until(&mut p, "the picture", settled);
+    let mut scaled = 0;
+    for i in 1..=30 {
+        let size = vec2(1280.0 - 14.0 * i as f32, 800.0 - 3.0 * i as f32);
+        p.set_size(size);
+        p.step();
+        let s = scene(&mut p, tab);
+        let then = s.picture.shown().expect("never black").wanted.size;
+        let camera = s.seen();
+        // The scale is that of the picture in both directions.
+        let mm = s.pixel_mm().unwrap();
+        assert!((mm - camera.field[1] / f64::from(then[1])).abs() < 1e-9);
+        if then != s.size() {
+            scaled += 1;
+            assert!(
+                s.marks()
+                    .contains(&"Draft: small structures can be missing")
+            );
+            let rect = eframe::egui::Rect::from_min_size(Pos2::ZERO, {
+                let [w, h] = s.size();
+                vec2(w as f32, h as f32)
+            });
+            let place = super::draw::shown_in(s, rect, 1.0);
+            assert!(rect.expand(0.01).contains_rect(place));
+            let shape = |w: f32, h: f32| w / h;
+            let [w, h] = then.map(|n| n as f32);
+            assert!((shape(place.width(), place.height()) / shape(w, h) - 1.0).abs() < 0.01);
+        }
+    }
+    println!("{scaled} of 30 frames showed a picture of another size");
+    assert!(scaled > 0);
+    until(&mut p, "the picture", settled);
+    let s = scene(&mut p, tab);
+    assert_ne!(s.size(), old);
+    assert_eq!(s.seen_size(), s.size());
+    compare(&mut p, tab, "after a change of the size");
+}
+
+#[test]
+fn presets_of_the_user_are_kept() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    click(&mut p, "Volume");
+    let s = scene(&mut p, tab);
+    s.curve.drag(40.0, 25.0);
+    s.curve.add_opacity(0.41);
+    let mine = s.curve.clone();
+    click(&mut p, "Preset");
+    click(&mut p, "Save as preset…");
+    p.event(Event::Text("Thin bone".into()));
+    p.step();
+    assert_eq!(scene(&mut p, tab).naming.as_deref(), Some("Thin bone"));
+    click(&mut p, "Save");
+    assert_eq!(scene(&mut p, tab).naming, None);
+    // They are in the file, and nothing of the patient is.
+    let library = folder.path().join("library");
+    let file = library.join("viewer-settings.json");
+    let saved = |_: &App| std::fs::read_to_string(&file).is_ok_and(|t| t.contains("Thin bone"));
+    until(&mut p, "the settings", saved);
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(!text.contains("Example") && !text.contains("EX-4000"));
+    let again = crate::settings::Settings::load(&library).volume3d.presets;
+    assert_eq!(again.len(), 1);
+
+    click(&mut p, "Preset");
+    click(&mut p, "Skin");
+    assert_ne!(scene(&mut p, tab).curve, mine);
+    click(&mut p, "Preset");
+    click(&mut p, "Thin bone");
+    assert_eq!(scene(&mut p, tab).curve, mine);
+    // The same name replaces it.
+    scene(&mut p, tab).naming = Some("Thin bone".into());
+    p.step();
+    click(&mut p, "Replace");
+    let own = |p: &mut Program| {
+        let own = app(p).with_features(|_, cx| cx.settings.volume3d.presets.len());
+        own.unwrap()
+    };
+    assert_eq!(own(&mut p), 1);
+    // It is of no use for other values than HU.
+    let other = &crate::settings::Settings::load(&library).volume3d.presets[0];
+    assert!(!other.is_for(false));
 }

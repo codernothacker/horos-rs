@@ -25,7 +25,7 @@ mod turns;
 mod ui;
 mod window;
 
-pub use scene::{PhaseState, Scene, Show};
+pub use scene::{PhaseState, Scene, Show, position};
 pub use window::{Adding, Stage, Window};
 
 use crate::adapter;
