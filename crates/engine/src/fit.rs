@@ -53,8 +53,8 @@ pub struct Fitted {
 /// one of the areas in `taken`, with at least `gap` between them. `measure` is the width of a
 /// text.
 ///
-/// Lines of rank 0 step aside from `taken` and from each other. Only when the area is too small for them all do
-/// they still meet each other.
+/// Lines step aside from `taken`, and those of rank 0 from each other. Only when the area is too
+/// small for them all do these still meet.
 pub fn fit_text(
     area: Rect,
     lines: &[Vec<FitLine>; 4],
@@ -134,27 +134,22 @@ fn stack(area: Rect, lines: &[(Corner, usize, FitLine)], taken: &[Rect], gap: f6
                 height,
             };
             let mut rect = at(*used);
-            if line.rank == 0 {
-                // Those in other corners that stay as well.
-                let others = lines.iter().zip(&places);
-                let others = others.filter(|(l, _)| l.0 != *corner && l.2.rank == 0);
-                let obstacles: Vec<Rect> = taken
-                    .iter()
-                    .copied()
-                    .chain(others.map(|(_, r)| *r))
-                    .collect();
-                // Each is passed at most once, because the line only moves inwards.
-                for _ in &obstacles {
-                    let Some(t) = obstacles.iter().find(|t| meet(&rect, t, gap)) else {
-                        break;
-                    };
-                    *used = if corner.is_top() {
-                        t.y + t.height + gap - area.y
-                    } else {
-                        area.y + area.height - (t.y - gap)
-                    };
-                    rect = at(*used);
-                }
+            // Those in other corners that stay as well.
+            let others = lines.iter().zip(&places);
+            let others = others.filter(|(l, _)| l.0 != *corner && l.2.rank == 0 && line.rank == 0);
+            let others = others.map(|(_, r)| *r);
+            let obstacles: Vec<Rect> = taken.iter().copied().chain(others).collect();
+            // Each is passed at most once, because the line only moves inwards.
+            for _ in &obstacles {
+                let Some(t) = obstacles.iter().find(|t| meet(&rect, t, gap)) else {
+                    break;
+                };
+                *used = if corner.is_top() {
+                    t.y + t.height - area.y
+                } else {
+                    area.y + area.height - t.y
+                };
+                rect = at(*used);
             }
             *used += height;
             rect

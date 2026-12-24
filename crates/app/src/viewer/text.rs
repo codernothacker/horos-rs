@@ -72,7 +72,8 @@ impl ImageText<'_> {
         let small = rect.width() < 300.0 || rect.height() < 240.0;
         let size = if small { 10.5 } else { 12.0 };
         let step = size + 3.0;
-        let mut inner = rect.shrink(6.0);
+        // Frames are at the edge.
+        let mut inner = rect.shrink(8.0);
         inner.max.x -= self.right;
         let width = |text: &str, size: f32| {
             painter
