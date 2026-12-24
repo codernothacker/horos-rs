@@ -4,5 +4,6 @@
   "app_guid": "96C2A655-26F7-4882-97CD-046F85EF8A06",
   "exe": "Viewer.exe",
   "prog_id": "Viewer.DicomFile",
-  "setup": "viewer-setup"
+  "setup": "viewer-setup",
+  "source": "https://github.com/codernothacker/horos-rs"
 }

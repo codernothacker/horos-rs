@@ -86,6 +86,16 @@ function Write-Licences($folder, $metadata) {
   $own = foreach ($file in Get-ChildItem "$root/crates/*/NOTICE") { Get-Content $file -Raw }
   $own -join "`n" | Set-Content "$folder/NOTICE.txt"
 
+  # The licence asks for the source code of exactly this program.
+  $commit = git -C $root rev-parse HEAD
+  $changed = git -C $root status --porcelain --untracked-files=no
+  $source = @("$($product.name) is free software under the GNU Lesser General Public License, version 3.",
+    "Not for diagnostic use.", "", "The complete source code of this program, and how it is built:",
+    "$($product.source)/tree/$commit", "",
+    "The Rust libraries and their versions are in its file Cargo.lock.")
+  if ($changed) { $source += "", "This build has changes that are not there. Do not pass it on." }
+  $source | Set-Content "$folder/SOURCE.txt"
+
   # Rust's own library is a part of the program as well.
   Copy-Item "$(rustc --print sysroot)/share/doc/rust/COPYRIGHT-library.html" "$folder/Rust-library.html"
 
@@ -132,7 +142,7 @@ Write-Licences "$stage/Licences" $metadata
 New-Item -ItemType Directory -Force $Out | Out-Null
 $name = "$($product.setup)-$Version-$Arch"
 & (Get-Inno) /Qp "/DAppGuid=$($product.app_guid)" "/DAppName=$($product.name)" `
-  "/DAppPublisher=$($product.publisher)" "/DAppExe=$($product.exe)" "/DProgId=$($product.prog_id)" `
+  "/DAppPublisher=$($product.publisher)" "/DAppExe=$($product.exe)" "/DProgId=$($product.prog_id)" "/DAppSource=$($product.source)" `
   "/DAppVersion=$Version" "/DArch=$Arch" "/DStage=$stage" "/DOutputDir=$(Resolve-Path $Out)" `
   "/DOutputName=$name" "$PSScriptRoot/viewer.iss"
 $file = Get-Item "$Out/$name.exe"
