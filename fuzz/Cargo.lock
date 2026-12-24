@@ -1948,6 +1948,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4217,6 +4219,7 @@ dependencies = [
  "egui_dock",
  "egui_system_font_provider",
  "getrandom 0.4.4",
+ "image",
  "libfuzzer-sys",
  "png",
  "pollster 0.4.0",
