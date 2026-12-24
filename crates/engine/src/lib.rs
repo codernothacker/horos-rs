@@ -17,6 +17,8 @@
 mod acquisition;
 mod annotation;
 mod cine;
+mod color_table;
+mod fit;
 mod layout;
 mod loader;
 mod protocol;
@@ -29,10 +31,13 @@ mod viewport;
 
 pub use acquisition::AcquisitionInfo;
 pub use annotation::{
-    AnnotationField, AnnotationInput, AnnotationLayout, Annotations, EdgeLabels, Identity, Probe,
-    ProbeValue, ScaleBar, annotate, direction_label, edge_labels, probe, scale_bar,
+    AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Annotations, EdgeLabels,
+    Identity, Probe, ProbeValue, ScaleBar, annotate, annotation_lines, direction_label,
+    edge_labels, probe, scale_bar,
 };
-pub use cine::{Cine, CineMode, CineTiming, Direction};
+pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
+pub use color_table::{ColorTable, color_table, color_table_names};
+pub use fit::{Corner, FitLine, Fitted, fit_text};
 pub use layout::{Grid, Rect, Tiling};
 pub use loader::{Focus, FrameLoader, FrameStatus, LoaderConfig, LoaderStats, Series};
 pub use protocol::{
@@ -49,6 +54,7 @@ pub use source::{
 pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
 pub use sync::{FrameSync, SyncOutcome, SyncPeer, SyncSettings, sync_frame, sync_viewport};
 pub use view::{Affine2, ViewTransform};
+pub use viewer_dicom_core::Overlay;
 pub use viewport::{
     Clut, Command, ImageInfo, Interpolation, ViewState, Viewport, WindowChoice, WindowPreset,
     Windowing, Zoom,

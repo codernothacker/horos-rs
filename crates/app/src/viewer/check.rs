@@ -1,8 +1,12 @@
 //! What `--flow` asks a view about, so that it need not know how a view is made.
 
-use super::gpu::{display, without_gaps};
+use super::cell::overlay_scale;
+use super::cine::Player;
+use super::gpu::{OVERLAY, display, table_name, without_gaps};
 use super::{State, StudyView, Tile};
 use serde::Serialize;
+use viewer_engine::color_table;
+use viewer_render::Clut;
 use viewer_types::Frame;
 
 /// What a tile shows. Holds no patient data.
@@ -16,6 +20,12 @@ pub struct TileRecord {
     pub state: String,
     /// It cannot be shown.
     pub failed: bool,
+    /// Lines of the active tile on this one.
+    pub lines: usize,
+    /// Why it does not follow the active tile.
+    pub refused: Option<String>,
+    /// Images per second that really come on screen, while it plays.
+    pub rate: Option<f64>,
 }
 
 /// A place on the screen and what should be there.
@@ -46,6 +56,13 @@ impl StudyView {
                         .windowing()
                         .map(|w| [w.window.center, w.window.width]),
                     failed: matches!(state, State::Failed(_)),
+                    lines: c.marks.lines.len(),
+                    refused: c.marks.refused.clone(),
+                    rate: c
+                        .player
+                        .as_ref()
+                        .filter(|p| p.playing())
+                        .and_then(Player::real_rate),
                     state: match state {
                         // Reasons do not name patients, see `LoadError`.
                         State::Failed(reason) => format!("failed: {reason}"),
@@ -60,24 +77,36 @@ impl StudyView {
     /// lines on top of the images are not included.
     pub fn expected(&self) -> Result<Vec<Expected>, String> {
         let mut all = Vec::new();
-        for (n, (tile, place)) in self.tiles.iter().zip(&self.places).enumerate() {
-            let Some(content) = tile.content() else {
+        for (n, tile) in self.tiles.iter().enumerate() {
+            let Some(content) = tile.content().filter(|c| c.settled()) else {
                 continue;
             };
-            let (State::Shown, Some((index, loaded))) = (content.state(), content.shown()) else {
-                continue;
-            };
-            let frame: Frame = without_gaps(loaded);
-            let params = display(&content.viewport, &frame).ok_or("nothing to compare")?;
-            let [_, _, width, height] = *place;
-            all.push(Expected {
-                tile: n + 1,
-                image: index + 1,
-                size: [frame.width, frame.height],
-                place: *place,
-                pixels: viewer_render::reference::render(&params, [width, height])
-                    .map_err(|e| e.to_string())?,
-            });
+            for cell in content.cells() {
+                let [_, _, width, height] = cell.place;
+                let size = [width, height].map(f64::from);
+                let (Some(shown), Some(viewport)) =
+                    (cell.on_screen(), cell.viewport(&content.viewport, size))
+                else {
+                    continue;
+                };
+                let frame: Frame = without_gaps(&shown.frame);
+                let table = table_name(&viewport).and_then(color_table);
+                let table = table.map(|t| Clut(*t));
+                let reduce = overlay_scale(&viewport);
+                let overlay = shown.frame.overlay_image(reduce, OVERLAY);
+                let overlay = overlay.as_ref().filter(|_| cell.shows_overlay());
+                let layer = overlay.map(|o| (o, reduce));
+                let params = display(&viewport, &frame, table.as_ref(), layer);
+                let params = params.ok_or("nothing to compare")?;
+                all.push(Expected {
+                    tile: n + 1,
+                    image: shown.index + 1,
+                    size: [frame.width, frame.height],
+                    place: cell.place,
+                    pixels: viewer_render::reference::render(&params, [width, height])
+                        .map_err(|e| e.to_string())?,
+                });
+            }
         }
         Ok(all)
     }

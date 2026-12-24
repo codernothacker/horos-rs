@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use viewer_dicom_core::dicom_object::Tag;
-use viewer_dicom_core::{DicomFile, SpacingSource, SuvBasis, VoiLutFunction};
+use viewer_dicom_core::{DicomFile, Overlay, SpacingSource, SuvBasis, VoiLutFunction};
 use viewer_types::{Frame, FrameRef, Pixels, PlaneGeometry, VoiFunction, Window};
 
 use crate::acquisition::AcquisitionInfo;
@@ -127,6 +127,10 @@ pub struct LoadedFrame {
     pub range: Option<[f32; 2]>,
     /// Some pixel values are not whole numbers.
     pub fractional: bool,
+    /// Overlay planes of the file. They are not in the pixels.
+    pub overlays: Vec<Overlay>,
+    /// The file has overlays that cannot be read. The image itself is fine.
+    pub overlay_error: Option<String>,
 }
 
 impl LoadedFrame {
@@ -148,15 +152,57 @@ impl LoadedFrame {
             frame,
             header,
             range,
+            overlays: Vec::new(),
+            overlay_error: None,
         }
     }
 
-    /// Memory held by the pixels.
+    /// Memory held by the pixels and the overlays.
     pub fn bytes(&self) -> usize {
-        match &self.frame.pixels {
+        let pixels = match &self.frame.pixels {
             Pixels::Gray(v) => size_of_val::<[f32]>(v),
             Pixels::Rgba8(v) => v.len(),
+        };
+        pixels + self.overlays.iter().map(|o| o.mask.len()).sum::<usize>()
+    }
+
+    /// The overlays as one image of a single colour, transparent where they are empty. Each of
+    /// its pixels stands for `reduce` x `reduce` pixels of the frame and is set when one of
+    /// them is, so that thin lines survive when the frame is shown small. Pixel `p` of the
+    /// frame is `(p + 0.5) / reduce - 0.5` here. What lies outside the frame is left out.
+    /// `None` when nothing is set.
+    pub fn overlay_image(&self, reduce: u32, color: [u8; 3]) -> Option<Frame> {
+        let reduce = reduce.max(1);
+        let [width, height] = [self.frame.width, self.frame.height].map(|n| n.div_ceil(reduce));
+        let mut any = false;
+        let [r, g, b] = color;
+        // The colour is everywhere, so that smoothing changes the opacity only.
+        let mut pixels = [r, g, b, 0].repeat(width as usize * height as usize);
+        for o in &self.overlays {
+            for (i, _) in o.mask.iter().enumerate().filter(|(_, on)| **on != 0) {
+                let (x, y) = (i % o.width as usize, i / o.width as usize);
+                let x = i64::from(o.origin_column) + x as i64;
+                let y = i64::from(o.origin_row) + y as i64;
+                let inside = (0..i64::from(self.frame.width)).contains(&x)
+                    && (0..i64::from(self.frame.height)).contains(&y);
+                if inside {
+                    let (x, y) = (x as usize / reduce as usize, y as usize / reduce as usize);
+                    pixels[(y * width as usize + x) * 4 + 3] = 255;
+                    any = true;
+                }
+            }
         }
+        any.then(|| Frame {
+            width,
+            height,
+            pixels: Pixels::Rgba8(pixels.into()),
+            inverted: false,
+            geometry: None,
+            pixel_spacing: None,
+            default_window: None,
+            voi_function: VoiFunction::Linear,
+            voi_lut: None,
+        })
     }
 }
 
@@ -368,7 +414,12 @@ impl FrameSource for DicomSource {
             // Its input is the stored unit, not SUV.
             decoded.voi_lut = None;
         }
-        Ok(LoadedFrame::new(decoded, Arc::new(header)))
+        let mut loaded = LoadedFrame::new(decoded, Arc::new(header));
+        match open.file.overlays(frame.frame) {
+            Ok(overlays) => loaded.overlays = overlays,
+            Err(e) => loaded.overlay_error = Some(e.to_string()),
+        }
+        Ok(loaded)
     }
 }
 
