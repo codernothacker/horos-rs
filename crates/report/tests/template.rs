@@ -574,6 +574,13 @@ fn measured_values_are_readable() {
             rois: vec![line.into()],
         }],
     };
-    let table = measurement_table(&set, |image| format!("Image {}", image.image.frame + 1));
-    assert_eq!(table.rows, [["Aorta", "Image 1", "Length", "5 pixels"]]);
+    let table = measurement_table(
+        &set,
+        |image| format!("Image {}", image.image.frame + 1),
+        |m| format!("{} of {}", m.value.unwrap(), m.unit.value),
+    );
+    assert_eq!(
+        table.rows,
+        [["Aorta", "Image 1", "Length", "5 of {pixels}"]]
+    );
 }

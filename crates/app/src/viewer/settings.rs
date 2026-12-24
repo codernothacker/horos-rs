@@ -74,6 +74,11 @@ pub enum Annotations {
 }
 
 impl Settings {
+    /// Window, zoom and position in the view go to the other images, too.
+    pub fn propagates(&self) -> bool {
+        self.sync_window && self.sync_zoom
+    }
+
     pub fn level(&self) -> Annotations {
         match () {
             _ if !self.annotations => Annotations::None,

@@ -377,6 +377,44 @@ fn finished_versions_are_known_after_any_stop() {
     }
 
     let drafts = Drafts::new(folder.path());
-    let next = drafts.create_after(subject(), &odt(0), vec!["1.2.4".into()]);
+    let next = drafts.create_after(subject(), &odt(0), vec!["1.2.4".into()], None);
     assert_eq!(again(&next.unwrap()).replaces(), ["1.2.4"]);
+}
+
+#[test]
+fn changed_rois_are_counted() {
+    let mark = |image: &str, state: &str| RoiMark {
+        image: image.into(),
+        state: state.into(),
+    };
+    let then = [
+        mark("1", "a"),
+        mark("1", "a"),
+        mark("1", "b"),
+        mark("2", "c"),
+    ];
+    let all = Rois::new(None, then.to_vec());
+    let some = Rois::new(Some(vec!["1".into()]), then.to_vec());
+    let changed = |now: &[RoiMark]| [all.changed(now), some.changed(now)];
+    let mut now = then.to_vec();
+    now.reverse();
+    assert_eq!(changed(&now), [0, 0]);
+    // Another, a changed and a deleted one, and one that is on another image than before.
+    now.push(mark("2", "d"));
+    assert_eq!(changed(&now), [1, 0]);
+    assert_eq!(changed(&then[1..]), [1, 1]);
+    assert_eq!(changed(&[]), [4, 3]);
+    now = then.to_vec();
+    now[2] = mark("1", "x");
+    assert_eq!(changed(&now), [1, 1]);
+    now[2] = mark("2", "b");
+    assert_eq!(changed(&now), [1, 1]);
+
+    let folder = tempfile::tempdir().unwrap();
+    let drafts = Drafts::new(folder.path());
+    let draft = drafts.create_after(subject(), &odt(0), Vec::new(), Some(some.clone()));
+    assert_eq!(draft.unwrap().rois(), Some(&some));
+    assert_eq!(drafts.list().unwrap().drafts[0].rois(), Some(&some));
+    let plain = drafts.create(subject(), &odt(0)).unwrap();
+    assert_eq!(plain.rois(), None);
 }
