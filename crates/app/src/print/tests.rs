@@ -345,7 +345,9 @@ fn what_a_view_shows_comes_out_with_its_window_and_part() {
     until(&mut p, "image", |a| view(a).unwrap().settled());
     let content = view(app(&mut p)).unwrap().active().unwrap();
     let on_screen = content.viewport.clone();
-    // By the button of the viewer.
+    // By the button of the viewer, which is in the menu at this width.
+    p.get_by_label(crate::overflow::MORE).click();
+    p.run_steps(4);
     p.get_by_label("Print or save as PDF").click();
     p.run_steps(3);
     settle(&mut p);
