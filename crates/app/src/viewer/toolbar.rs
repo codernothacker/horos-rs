@@ -216,11 +216,8 @@ impl StudyView {
                 let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
                 ui.add_enabled_ui(several, |ui| {
                     let hint = "Movie Export: this series as MP4 or PNG images";
-                    if bar::button(ui, "Movie Export", Icon::Movie, false, hint).clicked()
-                        && let Some(command) = self.movie(cx.settings.cine_rate)
-                    {
-                        let request = feature::Request::To(feature::Kind::Movie, command);
-                        cx.services.ask(request);
+                    if bar::button(ui, "Movie Export", Icon::Movie, false, hint).clicked() {
+                        self.ask_movie(cx);
                         ui.close();
                     }
                 });
@@ -228,14 +225,10 @@ impl StudyView {
             }
             Tool::MetaData => {
                 let hint = "Meta-Data: all DICOM elements of this image";
-                let command = self.meta_data();
-                ui.add_enabled_ui(command.is_some(), |ui| {
-                    if bar::button(ui, "Meta-Data", crate::metadata::Icon::Tree, false, hint)
-                        .clicked()
-                        && let Some(command) = command
-                    {
-                        let request = feature::Request::To(feature::Kind::MetaData, command);
-                        cx.services.ask(request);
+                ui.add_enabled_ui(self.meta_data().is_some(), |ui| {
+                    let icon = crate::metadata::Icon::Tree;
+                    if bar::button(ui, "Meta-Data", icon, false, hint).clicked() {
+                        self.ask_meta_data(cx);
                         ui.close();
                     }
                 });

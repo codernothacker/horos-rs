@@ -6,11 +6,11 @@
 //! Work on other threads reports through a mailbox of the feature, see
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
-use crate::browser::Activity;
+use crate::browser::{self, Activity};
 use crate::settings::Settings;
 use crate::tasks::Services;
 use crate::viewer::{SavedView, ViewId};
-use crate::{browser, metadata, movie};
+use crate::{metadata, movie};
 use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;

@@ -705,6 +705,11 @@ impl Step for Turn {
         "turning-film".into()
     }
 
+    /// As every step here with new pictures of the volume, and these are twelve.
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
     fn limit(&self) -> Duration {
         FULL_LIMIT
     }
@@ -716,6 +721,8 @@ impl Step for Turn {
             let gfx = f.volume3d.gfx.clone().ok_or("no graphics")?;
             let window = f.volume3d.window_mut(tab).ok_or("no window")?;
             let scene = window.scene_mut().ok_or("no volume")?;
+            // A full picture of the other mode takes ten seconds without a graphics card.
+            scene.mode = Mode::Mip;
             (scene.turning.count, scene.turning.seconds) = (12, 2.0);
             let (to, format) = match crate::movie::encoder() {
                 Ok(()) => (dir.join("turning.mp4"), Format::Mp4),
@@ -746,8 +753,8 @@ impl Step for Turn {
         let film = film.map_err(|e| e.to_string())?;
         stage.note = Some(format!("{film:?}"));
         match film.pictures {
-            12 => Ok(()),
-            n => Err(format!("{n} images")),
+            12 if film.is_even(6.0) => Ok(()),
+            _ => Err("the times or the number of the images are wrong".into()),
         }
     }
 }

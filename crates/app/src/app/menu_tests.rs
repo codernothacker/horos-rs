@@ -1,5 +1,7 @@
 use super::Tab;
-use crate::testing::{Program, app, open, until, with_studies};
+use crate::testing::make_test_data::print;
+use crate::testing::{Program, app, open, until, view, with_data, with_studies};
+use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -69,4 +71,56 @@ fn menus_follow_the_window_in_front() {
         tabs.iter_all_tabs().map(|t| *t.1).next(),
         Some(Tab::Studies)
     );
+}
+
+#[test]
+fn meta_data_and_movies_are_where_horos_has_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    open(&mut p, "EX-0003");
+    let count = |p: &mut Program| {
+        let features = &app(p).features;
+        [features.meta_data.pages.len(), features.movie.pages.len()]
+    };
+    // From the list, for the selected study, where its window is not in the way yet.
+    p.key_press_modifiers(Modifiers::COMMAND, Key::D);
+    p.run_steps(3);
+    menu(&p, "File").click();
+    p.run_steps(3);
+    let entry = p.get_by_label_contains("Meta-Data\u{2026}");
+    assert!(!entry.accesskit_node().is_disabled());
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    menu(&p, "File").click();
+    p.run_steps(3);
+    menu(&p, "Export").hover();
+    p.run_steps(5);
+    assert!(p.query_by_label_contains("Export to Movie").is_some());
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+
+    menu(&p, "Window").click();
+    p.run_steps(3);
+    let title = view(app(&mut p)).unwrap().title();
+    p.get_all_by_role(Role::RadioButton)
+        .find(|n| n.accesskit_node().label().is_some_and(|l| l == title))
+        .expect("the study")
+        .click();
+    p.run_steps(3);
+    assert_eq!(count(&mut p), [0, 0]);
+    menu(&p, "2D Viewer").click();
+    p.run_steps(3);
+    p.get_by_label_contains("DICOM Meta-Data").click();
+    p.run_steps(5);
+    assert_eq!(count(&mut p), [1, 0]);
+}
+
+#[test]
+fn a_movie_of_the_series_in_front_with_the_key() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, print::make);
+    open(&mut p, "EX-6000");
+    p.key_press_modifiers(Modifiers::COMMAND, Key::S);
+    p.run_steps(5);
+    assert_eq!(app(&mut p).features.movie.pages.len(), 1);
 }

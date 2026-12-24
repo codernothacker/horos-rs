@@ -6,7 +6,7 @@ use crate::browser::{Browser, BrowserContext, Request, TOOLBAR};
 use crate::feature::{self, Command, FeatureTab, Kind};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{movie, pacs, theme, toolbar};
+use crate::{metadata, movie, pacs, theme, toolbar};
 use eframe::egui::{
     self, Button, Key, KeyboardShortcut, Margin, MenuBar, Modifiers, Ui, ViewportCommand,
     ViewportId,
@@ -41,15 +41,17 @@ enum Act {
 
 /// The keys of Horos with Ctrl instead of Cmd. Those with shift come first, because the others
 /// also take the key with it.
-const KEYS: [(Act, Modifiers, Key); 12] = [
+const KEYS: [(Act, Modifiers, Key); 14] = [
     (Act::Report, SHIFT, Key::O),
     (Act::Send, SHIFT, Key::S),
     (Act::Jpeg, SHIFT, Key::E),
     (Act::Tiff, COMMAND.plus(Modifiers::ALT), Key::E),
     (Act::CloseAll, SHIFT, Key::W),
+    (Act::MetaData, SHIFT, Key::I),
     (Act::ShowDatabase, COMMAND, Key::D),
     (Act::Import, COMMAND, Key::O),
     (Act::Export, COMMAND, Key::E),
+    (Act::Movie, COMMAND, Key::S),
     (Act::CloseWindow, COMMAND, Key::W),
     (Act::Print, COMMAND, Key::P),
     (Act::Query, COMMAND, Key::R),
@@ -169,9 +171,11 @@ impl App {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
             Act::Send | Act::Export | Act::Burn | Act::Anonymize => open && studies() > 0,
-            Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff | Act::MetaData => {
-                open && studies() == 1
-            }
+            Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff => open && studies() == 1,
+            Act::MetaData => match front.view.and_then(|id| self.views.get(&id.0)) {
+                Some(view) => view.meta_data().is_some(),
+                None => open && studies() == 1,
+            },
             Act::Movie => open && studies() == 1 && self.series_for_movie(front).is_some(),
             Act::Delete => open && front.is_list() && studies() > 0,
             Act::CloseWindow => front.tab.is_some() && !front.is_list(),
@@ -203,22 +207,22 @@ impl App {
             Act::Jpeg => self.export_images(front, movie::Format::Jpeg),
             Act::Png => self.export_images(front, movie::Format::Png),
             Act::Tiff => self.export_images(front, movie::Format::Tiff),
+            Act::Movie if front.view.is_some() => {
+                self.in_view(front, |view, cx| view.ask_movie(cx));
+            }
             Act::Movie => {
-                let rate = self.settings.viewer.cine_rate;
-                let of_view = front.view.and_then(|id| self.view_mut(id)?.movie(rate));
-                if let Some(command) = of_view {
-                    self.ask(to(Kind::Movie, command));
-                } else if let (Some(series), [study]) = (self.series_for_movie(front), &studies[..])
-                {
-                    self.ask(movie::ask(*study, series));
+                if let Some(row) = self.browser.shown_series() {
+                    self.ask(movie::ask(row.study, row.id));
                 }
             }
+            Act::MetaData if front.view.is_some() => {
+                self.in_view(front, |view, cx| view.ask_meta_data(cx));
+            }
             Act::MetaData => {
-                let of_view = front.view.and_then(|id| self.view_mut(id)?.meta_data());
-                if let Some(command) = of_view {
-                    self.ask(to(Kind::MetaData, command));
-                } else if let [study] = studies[..] {
-                    self.ask(crate::metadata::ask(study, None));
+                if let [study] = studies[..] {
+                    let shown = self.browser.shown_series();
+                    let shown = shown.filter(|s| s.study == study).map(|s| s.id);
+                    self.ask(metadata::ask(study, shown));
                 }
             }
             Act::Burn => self.ask(to(Kind::Media, Command::Burn(studies))),
@@ -327,12 +331,12 @@ impl App {
         ui.separator();
         self.entry(ui, "Burn…", Act::Burn, front);
         self.entry(ui, "Anonymize…", Act::Anonymize, front);
-        self.entry(ui, "Meta-Data…", Act::MetaData, front);
         let search = keyed(ui, "Search", COMMAND, Key::F);
         if ui.add_enabled(front.is_list(), search).clicked() {
             self.browser.begin_search();
         }
         self.entry(ui, "Delete Selected Exam…", Act::Delete, front);
+        self.entry(ui, "Meta-Data…", Act::MetaData, front);
         let some = front.is_list() && !self.browser.selected().is_empty();
         ui.add_enabled_ui(some, |ui| {
             ui.menu_button("Selected Exam", |ui| {

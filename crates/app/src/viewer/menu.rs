@@ -65,6 +65,11 @@ impl StudyView {
             });
         });
         ui.checkbox(&mut cx.settings.overlays, "Display DICOM Overlays");
+        ui.add_enabled_ui(self.meta_data().is_some(), |ui| {
+            if entry(ui, "DICOM Meta-Data", "Ctrl+Shift+I") {
+                self.ask_meta_data(cx);
+            }
+        });
         let mut smooth = self.active().map_or(self.smooth, Content::is_smooth);
         if ui.checkbox(&mut smooth, "Smooth Pixels").clicked() {
             self.toggle_smooth(cx);
@@ -114,6 +119,19 @@ impl StudyView {
             if entry(ui, text, key) {
                 self.undo(back);
             }
+        }
+    }
+
+    pub fn ask_movie(&mut self, cx: &ViewContext) {
+        if let Some(command) = self.movie(cx.settings.cine_rate) {
+            cx.services.ask(feature::Request::To(Kind::Movie, command));
+        }
+    }
+
+    pub fn ask_meta_data(&self, cx: &ViewContext) {
+        if let Some(command) = self.meta_data() {
+            let request = feature::Request::To(Kind::MetaData, command);
+            cx.services.ask(request);
         }
     }
 
