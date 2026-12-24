@@ -413,7 +413,7 @@ impl ReportPage {
             );
         }
         ui.add_space(8.0);
-        self.finished(ui, more.drafts, possible, wanted);
+        self.finished(ui, more.drafts, more.loaded, possible, wanted);
     }
 
     fn draft(&mut self, ui: &mut Ui, draft: &Info, has_office: bool, wanted: &mut Vec<Wanted>) {
@@ -527,7 +527,14 @@ impl ReportPage {
         self.question = None;
     }
 
-    fn finished(&mut self, ui: &mut Ui, drafts: &[Info], possible: bool, wanted: &mut Vec<Wanted>) {
+    fn finished(
+        &mut self,
+        ui: &mut Ui,
+        drafts: &[Info],
+        loaded: bool,
+        possible: bool,
+        wanted: &mut Vec<Wanted>,
+    ) {
         title(ui, "Finished");
         if self.versions.is_empty() {
             hint(ui, "There is no finished report.");
@@ -554,7 +561,8 @@ impl ReportPage {
                 } else {
                     ui.label(text);
                 }
-                if button(ui, "Open", true).clicked() {
+                // Before that, the folder for the copy is being emptied.
+                if button(ui, "Open", loaded).clicked() {
                     wanted.push(Wanted::Open(shown.path.clone()));
                 }
                 let written = |d: &Info| d.finished.iter().any(|f| f.uid == *uid);
