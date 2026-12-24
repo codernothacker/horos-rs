@@ -693,6 +693,7 @@ fn rulers_are_as_long_as_their_labels_say() {
     let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
+    p.set_size(eframe::egui::vec2(1000.0, 668.0));
     let tab = with_path(&mut p);
     let whole = |p: [u32; 4]| {
         let [x, y, w, h] = p.map(|n| n as f32);
@@ -721,6 +722,17 @@ fn rulers_are_as_long_as_their_labels_say() {
                 println!("{kind:?}, {layout:?}: {mm:.3} mm, label {label} mm");
                 assert!((mm / label - 1.0).abs() < 2e-3, "{mm} and {label}");
                 assert_eq!(ends[0].x == ends[1].x, map.lies);
+                // No warning lies over the label.
+                let boxes = p.output().shapes.iter().filter_map(|s| match &s.shape {
+                    eframe::egui::Shape::Rect(r) if rect.expand(2.0).contains_rect(s.clip_rect) => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                });
+                let label = if map.lies { [13.0, -6.0] } else { [18.0, -7.0] };
+                let label = ends[1] + eframe::egui::vec2(label[0], label[1]);
+                let mut over = boxes.filter(|b| b.width() < rect.width() - 4.0);
+                assert!(!over.any(|b| b.contains(label)), "{kind:?}, {layout:?}");
                 for (which, place) in crosses.into_iter().enumerate() {
                     let Some(place) = place else { continue };
                     let size = [place[2], place[3]];

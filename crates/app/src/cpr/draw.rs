@@ -774,15 +774,17 @@ pub fn curved(
     warnings(&painter, rect, &marks);
 }
 
-/// At the side, because the vessel is in the middle.
+/// At the right below the name, because the vessel is in the middle, and the ruler, whose label
+/// has to be seen, at the left.
 fn warnings(painter: &Painter, rect: Rect, marks: &[String]) {
     let width = (rect.width() * 0.34).max(110.0);
-    // Below the text in the corner.
-    let mut top = rect.top() + 104.0;
+    // The text in the corner is lower in a small view.
+    let below = if rect.width() < 340.0 { 80.0 } else { 46.0 };
+    let mut top = rect.top() + below;
     for mark in marks {
         let font = theme::font(11.5);
         let galley = painter.layout(mark.clone(), font, theme::WARN, width);
-        let at = pos2(rect.left() + 8.0, top);
+        let at = pos2(rect.right() - 10.0 - galley.size().x, top);
         let behind = Rect::from_min_size(at, galley.size()).expand2(vec2(4.0, 1.5));
         painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(185));
         painter.galley(at, galley, theme::WARN);

@@ -400,7 +400,10 @@ pub fn view(
     if input.text {
         corners(&painter, scene, out, place, response, &title, input);
     }
-    banner(&painter, rect, &marks);
+    // Below the text in the corners, which has a line for the window of each series.
+    let windows = scene.layers().count() as f32;
+    let below = 45.0 + 15.0 * windows;
+    banner(&painter, rect, below, &marks);
 }
 
 /// Where the other planes are: one line for each, and thinner ones for the faces of a slab.
@@ -745,10 +748,9 @@ pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size:
 }
 
 /// What limits the picture, in the middle where nobody overlooks it.
-pub fn banner(painter: &Painter, rect: Rect, marks: &[String]) {
+fn banner(painter: &Painter, rect: Rect, below: f32, marks: &[String]) {
     let width = (rect.width() * 0.62).max(120.0);
-    // Below the text in the corners.
-    let mut top = rect.top() + 60.0;
+    let mut top = rect.top() + below;
     for mark in marks {
         let mut job = egui::text::LayoutJob::simple(mark.clone(), font(11.5), theme::WARN, width);
         job.halign = egui::Align::Center;
