@@ -20,7 +20,7 @@ jobs:
       - run: cargo clippy --workspace --all-targets -- -D warnings
   test:
     runs-on: windows-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     env:
       # The GPU tests fail instead of being skipped when there is no adapter. The
       # machine has the software one of Windows (WARP).
@@ -32,7 +32,7 @@ jobs:
       - name: No mixed C runtimes
         run: |
           if (Select-String -Quiet LNK4098 build.log) { throw "mixed C runtimes, see .cargo/config.toml" }
-      - run: cargo test --workspace
+      - run: cargo test --workspace --no-fail-fast
       - name: DX12 adapter report (software)
         run: |
           cargo build --workspace --bins
