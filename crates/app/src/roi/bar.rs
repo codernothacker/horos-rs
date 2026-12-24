@@ -2,8 +2,8 @@
 
 use super::icons::{Measure, NoTool, Redo, ToolIcon, Undo};
 use super::{Leaving, Rois, Settings};
-use crate::theme;
-use eframe::egui::{self, Color32, DragValue, Key, Ui};
+use crate::{theme, toolbar};
+use eframe::egui::{self, Button, Color32, DragValue, Key, Ui};
 use viewer_roi_tools::{Radius, Tool};
 
 /// All tools with their names and keys, in the order of the bar.
@@ -48,41 +48,55 @@ fn help(tool: Tool) -> &'static str {
 }
 
 impl Rois {
-    /// Among the other tools of the viewer. True when the settings changed.
+    /// Among the tools for the mouse. True when the settings changed.
     pub fn button(&mut self, ui: &mut Ui, settings: &mut Settings) -> bool {
         let on = self.tool.is_some();
         let hint = "Measure and draw ROIs (M)";
-        if theme::tool(ui, Measure, on, hint).clicked() {
+        if toolbar::cell(ui, Measure, on, hint).clicked() {
             self.set_tool((!on).then_some(Tool::Select));
         }
         let before = settings.clone();
-        ui.menu_button("ROI", |ui| {
-            let (what, enabled) = if on {
-                ("ROIs", self.can_edit())
-            } else {
-                ("the view", true)
-            };
-            // The keys do what is written here.
-            let (undo, redo) = if cfg!(target_os = "macos") {
-                ("Cmd+Z", "Cmd+Shift+Z")
-            } else {
-                ("Ctrl+Z", "Ctrl+Shift+Z")
-            };
-            for (name, key, back) in [("Undo", undo, true), ("Redo", redo, false)] {
-                let button = egui::Button::new(format!("{name} on {what}")).shortcut_text(key);
-                if ui.add_enabled(enabled, button).clicked() {
-                    self.undo_asked = Some(back);
-                    ui.close();
+        toolbar::arrow(ui, "ROI", |ui| {
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for (tool, name, key) in TOOLS {
+                    let button = Button::selectable(self.tool == Some(tool), name);
+                    if ui.add(button.shortcut_text(key.name())).clicked() {
+                        self.set_tool(Some(tool));
+                        ui.close();
+                    }
                 }
-            }
-            ui.separator();
-            ui.checkbox(&mut settings.shown, "Show ROIs");
-            ui.checkbox(&mut settings.values, "Show values");
-            ui.separator();
-            self.commands(ui, settings);
+                ui.separator();
+                self.entries(ui, settings);
+            });
         });
-        self.unsaved_mark(ui, on);
         *settings != before
+    }
+
+    fn entries(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        let on = self.tool.is_some();
+        let (what, enabled) = if on {
+            ("ROIs", self.can_edit())
+        } else {
+            ("the view", true)
+        };
+        // The keys do what is written here.
+        let (undo, redo) = if cfg!(target_os = "macos") {
+            ("Cmd+Z", "Cmd+Shift+Z")
+        } else {
+            ("Ctrl+Z", "Ctrl+Shift+Z")
+        };
+        for (name, key, back) in [("Undo", undo, true), ("Redo", redo, false)] {
+            let button = Button::new(format!("{name} on {what}")).shortcut_text(key);
+            if ui.add_enabled(enabled, button).clicked() {
+                self.undo_asked = Some(back);
+                ui.close();
+            }
+        }
+        ui.separator();
+        ui.checkbox(&mut settings.shown, "Show ROIs");
+        ui.checkbox(&mut settings.values, "Show values");
+        ui.separator();
+        self.commands(ui, settings);
     }
 
     /// Undo or redo chosen in the menu, for ROIs or for the view.
@@ -90,9 +104,9 @@ impl Rois {
         self.undo_asked.take()
     }
 
-    /// While the bar is not there.
-    fn unsaved_mark(&mut self, ui: &mut Ui, bar: bool) {
-        if !bar && self.is_unsaved() {
+    /// What the user has to know while the bar with the tools is not there.
+    pub fn unsaved_mark(&mut self, ui: &mut Ui) {
+        if self.tool.is_none() && self.is_unsaved() {
             let (text, color) = self.save_state();
             theme::chip(ui, text, color);
         }

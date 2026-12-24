@@ -213,6 +213,8 @@ pub enum Command {
     Open,
     /// For MPR, 3D and curved reformation.
     OpenSeries(SeriesId),
+    /// 3D that begins with volume rendering instead of the projection of the largest value.
+    OpenRendering(SeriesId),
     /// Moves the crosshair of open tabs with this series. The position is that of the patient
     /// in mm, as in DICOM.
     ShowPosition(SeriesId, [f64; 3]),

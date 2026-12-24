@@ -1563,6 +1563,26 @@ impl App {
             ViewRequest::FullScreen(on) => {
                 self.set_full_screen(on.then_some(Tab::View(id)));
             }
+            ViewRequest::Database => {
+                self.set_full_screen(None);
+                self.show(Tab::Studies);
+                let ctx = self.tasks.bus.ctx();
+                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+            }
+            ViewRequest::OtherPatient(next) => {
+                let study = self.views.get(&id.0).map(|v| v.study);
+                match study.and_then(|s| self.browser.other_patient(s, next)) {
+                    Some(study) => {
+                        self.open(study, None);
+                        self.view_request(id, ViewRequest::Close);
+                    }
+                    None => {
+                        let which = if next { "after" } else { "before" };
+                        let text = format!("There is no patient {which} this one in the list.");
+                        self.request(feature::Request::Trouble(text));
+                    }
+                }
+            }
             ViewRequest::OpenBeside(study) => {
                 self.open_beside(id, study);
             }

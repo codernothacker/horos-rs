@@ -123,9 +123,20 @@ impl ImageText<'_> {
             bottom_right.clear();
             bottom_left.retain(|line| line.rank == 0);
         }
+        if self.settings.graphic_only {
+            for corner in [
+                &mut top_left,
+                &mut top_right,
+                &mut bottom_left,
+                &mut bottom_right,
+            ] {
+                corner.clear();
+            }
+        }
         bottom_left.splice(0..0, self.more.iter().cloned());
         // The value under the pointer comes last, so that the lines below it do not move.
-        if let Some(text) = &self.probe {
+        let probe = self.probe.as_ref();
+        if let Some(text) = probe.filter(|_| !self.settings.graphic_only) {
             let line = AnnotationLine {
                 text: text.clone(),
                 rank: 4,

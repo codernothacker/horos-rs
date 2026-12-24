@@ -211,13 +211,18 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
     if is_in_menu(ui) {
         return theme::tool(ui, icon, on, hint);
     }
+    large(ui, name, icon, on, hint).on_hover_text(hint)
+}
+
+/// `spoken` is its name for screen readers.
+fn large(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, spoken: &str) -> Response {
     let only = icons_only(ui);
     let words = (!only).then(|| theme::line(ui, name, SMALL, theme::TEXT, 160.0));
     let width = words.as_ref().map_or(0.0, |w| w.size().x).max(40.0);
     let size = vec2(width, height(only));
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
-    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, hint));
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, spoken));
     let place = Rect::from_center_size(
         pos2(rect.center().x, rect.top() + CONTROLS / 2.0),
         vec2(40.0, 40.0),
@@ -227,7 +232,53 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
     if let Some(words) = words {
         name_below(ui, rect, words);
     }
-    response.on_hover_text(hint)
+    response
+}
+
+/// A large icon with its name that opens a menu, which stays open while several things are set
+/// if `stay`. Says whether it is open.
+pub fn menu(
+    ui: &mut Ui,
+    name: &str,
+    icon: impl Symbol,
+    hint: &str,
+    stay: bool,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
+    let config = config(stay);
+    if is_in_menu(ui) {
+        let button = SubMenuButton::new(name).config(config);
+        return button.ui(ui, content).1.is_some();
+    }
+    let response = large(ui, name, icon, false, name);
+    let at = pos2(
+        response.rect.center().x + 20.0,
+        response.rect.top() + CONTROLS / 2.0 + 14.0,
+    );
+    let color = if ui.is_enabled() {
+        theme::TEXT
+    } else {
+        theme::DIM
+    };
+    let points = vec![
+        at + vec2(-3.0, -2.0),
+        at + vec2(3.0, -2.0),
+        at + vec2(0.0, 2.0),
+    ];
+    ui.painter()
+        .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    let popup = egui::Popup::menu(&response).close_behavior(config.close_behavior);
+    let open = popup.show(content).is_some();
+    response.on_hover_text(hint);
+    open
+}
+
+fn config(stay: bool) -> MenuConfig {
+    MenuConfig::new().close_behavior(if stay {
+        PopupCloseBehavior::CloseOnClickOutside
+    } else {
+        PopupCloseBehavior::CloseOnClick
+    })
 }
 
 /// The ground of an icon, and the colour for it.
@@ -349,11 +400,7 @@ pub fn popup(
     stay: bool,
     content: impl FnOnce(&mut Ui),
 ) -> bool {
-    let config = MenuConfig::new().close_behavior(if stay {
-        PopupCloseBehavior::CloseOnClickOutside
-    } else {
-        PopupCloseBehavior::CloseOnClick
-    });
+    let config = config(stay);
     if is_in_menu(ui) {
         return SubMenuButton::new(name)
             .config(config)
@@ -393,6 +440,29 @@ pub fn popup(
     }
     response.on_hover_text(name);
     open.is_some()
+}
+
+/// The small arrow beside a [`cell`] that offers more of the same.
+pub fn arrow(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) -> bool {
+    let config = config(true);
+    if is_in_menu(ui) {
+        let button = SubMenuButton::new(name).config(config);
+        return button.ui(ui, content).1.is_some();
+    }
+    let (rect, response) = ui.allocate_exact_size(vec2(14.0, CELL), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    let color = face(ui, rect, &response, false);
+    let at = rect.center();
+    let points = vec![
+        at + vec2(-3.5, -2.0),
+        at + vec2(3.5, -2.0),
+        at + vec2(0.0, 2.5),
+    ];
+    ui.painter()
+        .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    let popup = egui::Popup::menu(&response).close_behavior(config.close_behavior);
+    popup.show(content).is_some()
 }
 
 /// Lines of [`LINE`] points with small letters, as in the groups of the Mac.

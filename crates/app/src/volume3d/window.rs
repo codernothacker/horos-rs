@@ -2,7 +2,7 @@
 
 use super::cuts::Cuts;
 use super::gpu::{Detail, Gfx};
-use super::scene::{SavedScene, Scene};
+use super::scene::{Mode, SavedScene, Scene};
 use crate::browser::date;
 use crate::feature::{Command, Kind, Request};
 use crate::mpr::Loaded;
@@ -92,6 +92,8 @@ pub struct Window {
     /// The one that was picked.
     part: Option<usize>,
     saved: Option<SavedScene>,
+    /// Without anything saved.
+    pub first: Mode,
     /// When the volume shows only a part of the series.
     note: Option<String>,
     requests: u64,
@@ -153,6 +155,7 @@ impl Window {
             stage: Stage::Finding,
             part: None,
             saved: None,
+            first: Mode::default(),
             note: None,
             requests: 0,
             cuts_file: cuts_file(env.services.library.root(), tab),
@@ -339,6 +342,7 @@ impl Window {
         scene.ids = self.study.as_ref().map(|s| (s.row.id, self.series));
         scene.wake = Arc::clone(&self.wake);
         scene.cuts = Cuts::new(Some(self.cuts_file.clone()));
+        scene.mode = self.first;
         if let Some(saved) = self.saved.take() {
             scene.restore(&saved);
         }

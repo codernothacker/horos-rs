@@ -6,13 +6,14 @@ use super::cine::Player;
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
+use super::mouse::{Buttons, Drag};
 use super::text::{ImageText, image_text};
 use crate::films;
 use crate::roi::{Canvas, Place};
 use crate::theme;
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
-    Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, Painter, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui,
+    WidgetInfo, pos2, vec2,
 };
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -58,6 +59,7 @@ pub struct Content {
     /// Of the last step: positive, negative, or 0.
     direction: i32,
     wheel: f32,
+    pub(super) dragging: Option<Drag>,
     /// By the user, since the other tiles followed for the last time.
     pub changed: Changed,
     /// To be done when all positions are known.
@@ -132,9 +134,16 @@ impl Tile {
 
     /// First what the mouse does to all tiles, then [`Self::draw`] for all, so that one frame
     /// shows everything that an input changes. The ROI tools can have the main button.
-    pub fn input(&mut self, ui: &Ui, rect: Rect, response: &Response, main_button: bool) {
+    pub fn input(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        response: &Response,
+        main_button: bool,
+        buttons: Buttons,
+    ) {
         if let Self::Open(content) = self {
-            content.input(ui, rect, response, main_button);
+            content.input(ui, rect, response, main_button, buttons);
         }
     }
 
@@ -180,6 +189,7 @@ impl Content {
             focus: None,
             direction: 0,
             wheel: 0.0,
+            dragging: None,
             changed: Changed::NOTHING,
             follow: None,
             marks: Marks::default(),
@@ -618,7 +628,14 @@ impl Content {
         cells.into_iter().map(place).collect()
     }
 
-    fn input(&mut self, ui: &Ui, rect: Rect, response: &Response, main_button: bool) {
+    fn input(
+        &mut self,
+        ui: &Ui,
+        rect: Rect,
+        response: &Response,
+        main_button: bool,
+        buttons: Buttons,
+    ) {
         let scale = f64::from(ui.pixels_per_point());
         self.scale = scale;
         let places = self.places(rect, scale);
@@ -634,16 +651,17 @@ impl Content {
         {
             self.apply(Command::GoTo(*frame));
         }
-        let origin = response
-            .hover_pos()
+        let cell = response
+            .interact_pointer_pos()
+            .or(response.hover_pos())
             .and_then(under)
-            .map(|i| places[i].0.min);
+            .map(|i| places[i].0);
         if !main_button {
             // The image must stay while something is drawn on it.
             self.stop();
         }
-        let origin = origin.unwrap_or(rect.min);
-        self.mouse(ui, origin, response, scale, main_button);
+        let cell = cell.unwrap_or(rect);
+        self.mouse(ui, cell, response, main_button, buttons);
     }
 
     fn draw(&mut self, ui: &mut Ui, rect: Rect, response: &Response, input: &TileInput) {
@@ -743,40 +761,23 @@ impl Content {
         self.wanted().into_iter().filter_map(fault).collect()
     }
 
-    /// `origin` is the corner of the image under the pointer.
-    fn mouse(&mut self, ui: &Ui, origin: Pos2, response: &Response, scale: f64, main_button: bool) {
-        let main_drag = response.dragged_by(PointerButton::Primary);
-        if response.drag_started() && (main_button || !main_drag) {
-            self.viewport.begin_gesture();
-        }
-        let drag = response.drag_delta();
-        if drag != egui::Vec2::ZERO {
-            if main_drag && !main_button {
-                // Belongs to an ROI.
-            } else if main_drag {
-                self.apply(Command::DragWindow {
-                    dx: drag.x.into(),
-                    dy: drag.y.into(),
-                });
-            } else if response.dragged_by(PointerButton::Secondary) {
-                self.apply(Command::Pan {
-                    dx: f64::from(drag.x) * scale,
-                    dy: f64::from(drag.y) * scale,
-                });
-            }
-        }
-        if response.drag_stopped() {
-            self.viewport.end_gesture();
-        }
-        if response.dragged_by(PointerButton::Secondary) {
-            ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
-        }
+    /// `cell` is the place of the image under the pointer.
+    fn mouse(
+        &mut self,
+        ui: &Ui,
+        cell: Rect,
+        response: &Response,
+        main_button: bool,
+        buttons: Buttons,
+    ) {
+        let scale = f64::from(ui.pixels_per_point());
+        self.drag(ui, cell, response, main_button, buttons);
         let Some(pointer) = response.hover_pos() else {
             return;
         };
         let zoom = ui.input(|i| i.zoom_delta());
         if zoom != 1.0 {
-            let anchor = (pointer - origin) * scale as f32;
+            let anchor = (pointer - cell.min) * scale as f32;
             self.apply(Command::ZoomAbout {
                 factor: zoom.into(),
                 anchor: [anchor.x, anchor.y].map(f64::from),

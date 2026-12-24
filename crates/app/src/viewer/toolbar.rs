@@ -1,14 +1,18 @@
-//! The bar above the images.
+//! The toolbar above the images: first what Horos has, in its order, then our own.
 
 use super::cine::{MAX_RATE, clock};
 use super::icons::Icon;
 use super::key_images::KeyImages;
-use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest};
-use crate::overflow::{self, Part};
+use super::mouse::MouseTool;
+use super::settings::Annotations;
+use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest, is_shown};
+use crate::browser::series_title;
+use crate::toolbar::{self as bar, Entry, Item, Place};
 use crate::{feature, theme};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
 use eframe::egui::{
-    self, Align, DragValue, Layout, PopupCloseBehavior, Role, Sense, Ui, WidgetInfo, vec2,
+    self, Button, DragValue, PopupCloseBehavior, RichText, Role, Sense, Slider, Ui, WidgetInfo,
+    vec2,
 };
 use std::f64::consts::FRAC_PI_2;
 use viewer_engine::{
@@ -16,58 +20,104 @@ use viewer_engine::{
     color_table_names,
 };
 
-/// Tools that stay together when the window is narrow.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tool {
-    Layouts,
-    Layout,
-    Images,
+    Database,
+    Windows,
+    Series,
+    Annotations,
+    Patient,
+    Mouse,
     Window,
-    Levels,
-    Colours,
-    Invert,
+    Volume,
+    Sync,
+    Propagate,
+    Browse,
+    Rate,
+    // What Horos has in its menus or not at all.
+    Link,
+    KeyImages,
+    Reset,
+    Fit,
+    Actual,
     FlipHorizontal,
     FlipVertical,
     Rotate,
-    Fit,
-    Actual,
-    Reset,
-    Text,
+    Invert,
     Overlays,
     Smooth,
-    Link,
-    Rois,
-    Cine,
-    KeyImages,
     Print,
-    /// Why a tile does not follow.
-    Refused,
+    /// Why a tile does not follow, and ROIs that are not saved.
+    Notes,
+    /// Of the window.
+    Close,
 }
 
-/// The order in which they go into the menu. The most used ones are last.
-const TO_THE_MENU: [Tool; 21] = [
-    Tool::Smooth,
-    Tool::Actual,
-    Tool::Print,
-    Tool::Overlays,
-    Tool::FlipVertical,
-    Tool::FlipHorizontal,
-    Tool::Text,
-    Tool::Colours,
-    Tool::Images,
-    Tool::Rotate,
-    Tool::KeyImages,
-    Tool::Layout,
-    Tool::Reset,
-    Tool::Levels,
-    Tool::Link,
-    Tool::Fit,
-    Tool::Invert,
-    Tool::Cine,
-    Tool::Layouts,
-    Tool::Rois,
-    Tool::Window,
-];
+/// The name of this kind of toolbar.
+pub const NAME: &str = "viewer";
+
+/// The rank says what goes into the menu first when the window is narrow.
+const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> Entry<Tool> {
+    Entry::Item(Item {
+        what,
+        key,
+        name,
+        place: Place::Usual,
+        rank,
+        active: false,
+    })
+}
+
+const ENTRIES: [Entry<Tool>; 27] = {
+    use Tool as T;
+    [
+        item(T::Database, "database", "Database", 24),
+        item(T::Windows, "windows", "Windows", 23),
+        item(T::Series, "series", "Series", 16),
+        item(T::Annotations, "annotations", "Annotations", 19),
+        item(T::Patient, "patient", "Patient", 14),
+        item(T::Mouse, "mouse", "Mouse button function", 26),
+        item(T::Window, "window", "WL/WW & CLUT", 25),
+        item(T::Volume, "volume", "2D/3D", 22),
+        Entry::Space,
+        item(T::Sync, "sync", "Sync", 20),
+        item(T::Propagate, "propagate", "Propagate", 15),
+        item(T::Browse, "browse", "Browse", 21),
+        item(T::Rate, "rate", "Rate", 13),
+        item(T::Link, "link", "Link", 18),
+        item(T::KeyImages, "key-images", "Key Images", 12),
+        item(T::Reset, "reset", "Reset", 17),
+        item(T::Fit, "fit", "Scale to Fit", 11),
+        item(T::Actual, "actual", "Actual Size", 5),
+        item(T::FlipHorizontal, "flip-horizontal", "Flip Horizontal", 8),
+        item(T::FlipVertical, "flip-vertical", "Flip Vertical", 7),
+        item(T::Rotate, "rotate", "Rotate 90", 6),
+        item(T::Invert, "invert", "Invert", 10),
+        item(T::Overlays, "overlays", "Overlays", 4),
+        item(T::Smooth, "smooth", "Smooth", 3),
+        item(T::Print, "print", "Print", 9),
+        Entry::Item(Item {
+            what: T::Notes,
+            key: "notes",
+            name: "",
+            place: Place::Always,
+            rank: 0,
+            active: true,
+        }),
+        Entry::Item(Item {
+            what: T::Close,
+            key: "window-buttons",
+            name: "",
+            place: Place::Always,
+            rank: 0,
+            active: true,
+        }),
+    ]
+};
+
+/// The windows at the top of their menu, as they are called there and in the bar.
+const AS_IN_FILE: &str = "Default WL & WW";
+const FULL_RANGE: &str = "Full dynamic";
 
 impl StudyView {
     /// Why a tile does not follow, for when the images have no text.
@@ -77,150 +127,113 @@ impl StudyView {
     }
 
     pub(super) fn tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        ui.horizontal(|ui| {
-            // The buttons at the right keep their place.
-            let room = ui.available_width() - 4.0 * 32.0;
-            let parts = self.parts(cx);
-            overflow::line(ui, &parts, room, |ui, tool| self.tool(ui, cx, tool));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                if theme::tool(ui, theme::Close, false, "Close study").clicked() {
-                    cx.requests.push(ViewRequest::Close);
-                }
-                let (icon, hint, wish) = if cx.own_window {
-                    (Icon::Dock, "Back to the main window", ViewRequest::Dock)
-                } else {
-                    (Icon::OwnWindow, "Own window", ViewRequest::TearOff)
-                };
-                if theme::tool(ui, icon, false, hint).clicked() {
-                    cx.requests.push(wish);
-                }
-                let on = cx.full_screen;
-                if theme::tool(ui, Icon::FullScreen, on, "Full screen (F11)").clicked() {
-                    cx.requests.push(ViewRequest::FullScreen(!on));
-                }
-                if theme::tool(ui, Icon::Help, self.help, "Keys and mouse (F1)").clicked() {
-                    self.help = !self.help;
-                }
-            });
-        });
-    }
-
-    /// What there is to show, in its order.
-    fn parts(&self, cx: &ViewContext) -> Vec<Part<Tool>> {
-        use Tool as T;
-        let refused = self.refused().is_some() && !cx.settings.annotations;
+        let noted = self.rois.tool().is_none() && self.rois.is_unsaved()
+            || self.refused().is_some() && !cx.settings.annotations;
         let playing = self.active().is_some_and(Content::playing);
-        let groups: [&[Tool]; 7] = [
-            &[T::Layouts, T::Layout, T::Images],
-            &[
-                T::Window,
-                T::Levels,
-                T::Colours,
-                T::Invert,
-                T::FlipHorizontal,
-                T::FlipVertical,
-                T::Rotate,
-                T::Fit,
-                T::Actual,
-                T::Reset,
-            ],
-            &[T::Text, T::Overlays, T::Smooth, T::Link],
-            &[T::Rois],
-            &[T::Cine],
-            &[T::KeyImages, T::Print],
-            &[T::Refused],
-        ];
-        let part = |(group, what): (usize, Tool)| Part {
-            what,
-            group: group as u8,
-            rank: TO_THE_MENU.iter().position(|t| *t == what).unwrap_or(0) as u8,
-            active: match what {
-                T::Rois => self.rois.tool().is_some() || self.rois.is_unsaved(),
-                T::Cine => playing,
-                T::Refused => true,
-                _ => false,
-            },
-        };
-        let all = groups.iter().enumerate();
-        let all = all.flat_map(|(n, group)| group.iter().map(move |t| (n, *t)));
-        all.filter(|(_, t)| *t != T::Refused || refused)
-            .map(part)
-            .collect()
+        let entries: Vec<_> = ENTRIES
+            .into_iter()
+            .filter(|e| noted || !matches!(e, Entry::Item(i) if i.what == Tool::Notes))
+            .map(|e| match e {
+                Entry::Item(i) => Entry::Item(Item {
+                    active: i.active || i.what == Tool::Browse && playing,
+                    ..i
+                }),
+                Entry::Space => Entry::Space,
+            })
+            .collect();
+        let mut look = std::mem::take(&mut cx.settings.toolbar);
+        let changed = bar::show(ui, NAME, &mut look, &entries, |ui, tool| {
+            self.tool(ui, cx, tool);
+        });
+        cx.settings.toolbar = look;
+        if changed {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
     }
 
     fn tool(&mut self, ui: &mut Ui, cx: &mut ViewContext, tool: Tool) {
         let command = match tool {
-            Tool::Layouts => {
-                for (rows, columns) in LAYOUTS {
-                    let on = self.grid == Grid::new(rows, columns);
-                    let hint = format!("Layout {rows} x {columns}");
-                    if theme::tool(ui, Icon::Grid(rows, columns), on, &hint).clicked() {
-                        self.set_layout(rows, columns, cx.services);
-                    }
+            Tool::Database => {
+                let hint = "Database: the list of studies";
+                if bar::button(ui, "Database", Icon::Database, false, hint).clicked() {
+                    cx.requests.push(ViewRequest::Database);
                 }
                 return;
             }
-            Tool::Layout => {
-                if let Some(grid) = grid_menu(ui, "Layout", "Layout", self.grid) {
-                    self.set_layout(grid.rows(), grid.columns(), cx.services);
-                }
-                return;
-            }
-            Tool::Images => {
-                let images = self.active().map(Content::grid);
-                ui.add_enabled_ui(images.is_some(), |ui| {
-                    let grid = grid_menu(ui, "Images", "Images", images.unwrap_or_default());
-                    if let Some(grid) = grid {
-                        self.set_images(grid.rows(), grid.columns());
-                    }
+            Tool::Windows => return self.layout_menu(ui, cx),
+            Tool::Series => return self.series_menu(ui, cx),
+            Tool::Annotations => return annotations(ui, cx),
+            Tool::Patient => {
+                let wish = bar::group(ui, "Patient", |ui| {
+                    let patients = [
+                        (false, Icon::Patient(false), false, "Previous Patient"),
+                        (true, Icon::Patient(true), false, "Next Patient"),
+                    ];
+                    bar::segments(ui, patients)
                 });
+                cx.requests.extend(wish.map(ViewRequest::OtherPatient));
                 return;
             }
-            Tool::Window | Tool::Levels | Tool::Colours => {
-                ui.add_enabled_ui(self.active().is_some(), |ui| match tool {
-                    Tool::Window => self.window_menu(ui),
-                    Tool::Levels => self.window_fields(ui),
-                    _ => self.color_menu(ui),
+            Tool::Mouse => return bar::group(ui, "Mouse button function", |ui| self.mouse(ui, cx)),
+            Tool::Window => {
+                let enabled = self.active().is_some();
+                return bar::group(ui, "WL/WW & CLUT", |ui| {
+                    ui.add_enabled_ui(enabled, |ui| self.window_tools(ui));
                 });
-                return;
             }
-            Tool::Text => {
-                let hint = "Text on images";
-                if theme::tool(ui, Icon::Text, cx.settings.annotations, hint).clicked() {
-                    cx.settings.annotations = !cx.settings.annotations;
+            Tool::Volume => return self.volume_menu(ui, cx),
+            Tool::Sync => {
+                let hint = "Sync: the other images of the study show the same position";
+                let on = cx.settings.sync_position;
+                if bar::button(ui, "Sync", Icon::Sync, on, hint).clicked() {
+                    cx.settings.sync_position = !on;
                     cx.requests.push(ViewRequest::SaveSettings);
                 }
                 return;
             }
+            Tool::Propagate => {
+                let hint = "Propagate: window, zoom and position in the view also change in the \
+                            other images of the study";
+                let on = cx.settings.sync_window && cx.settings.sync_zoom;
+                if bar::button(ui, "Propagate", Icon::Propagate, on, hint).clicked() {
+                    (cx.settings.sync_window, cx.settings.sync_zoom) = (!on, !on);
+                    cx.requests.push(ViewRequest::SaveSettings);
+                }
+                return;
+            }
+            Tool::Browse => return self.browse(ui, cx),
+            Tool::Rate => {
+                let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+                return bar::group(ui, "Rate", |ui| {
+                    ui.add_enabled_ui(several, |ui| self.rate(ui, cx));
+                });
+            }
             Tool::Overlays => {
-                let hint = "Overlays (O)";
-                if theme::tool(ui, Icon::Overlay, cx.settings.overlays, hint).clicked() {
-                    cx.settings.overlays = !cx.settings.overlays;
+                let (hint, on) = ("Overlays (O)", cx.settings.overlays);
+                if bar::button(ui, "Overlays", Icon::Overlay, on, hint).clicked() {
+                    cx.settings.overlays = !on;
                     cx.requests.push(ViewRequest::SaveSettings);
                 }
                 return;
             }
             Tool::Smooth => {
                 let smooth = self.active().map_or(self.smooth, Content::is_smooth);
-                if theme::tool(ui, Icon::Smooth, smooth, "Smooth pixels (S)").clicked() {
+                let hint = "Smooth pixels (S)";
+                if bar::button(ui, "Smooth", Icon::Smooth, smooth, hint).clicked() {
                     self.toggle_smooth(cx);
                 }
                 return;
             }
             Tool::Link => return self.link_menu(ui, cx),
-            Tool::Rois => {
-                if self.rois.button(ui, &mut cx.settings.rois) {
-                    cx.requests.push(ViewRequest::SaveSettings);
-                }
-                if let Some(back) = self.rois.take_undo() {
-                    self.undo(back);
-                }
-                return;
+            Tool::KeyImages => {
+                let enabled = self.active().is_some();
+                return bar::group(ui, "Key Images", |ui| {
+                    ui.add_enabled_ui(enabled, |ui| self.key_tools(ui, cx));
+                });
             }
-            Tool::Cine => return self.cine_tools(ui, cx),
-            Tool::KeyImages => return self.key_tools(ui, cx),
             Tool::Print => {
-                if theme::tool(ui, Icon::Print, false, "Print or save as PDF").clicked() {
+                let hint = "Print or save as PDF";
+                if bar::button(ui, "Print", Icon::Print, false, hint).clicked() {
                     let shown = Some(Box::new(self.save()));
                     let command = feature::Command::Print {
                         study: self.study,
@@ -232,44 +245,210 @@ impl StudyView {
                 }
                 return;
             }
-            Tool::Refused => {
-                if let Some(refused) = self.refused() {
-                    theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
-                }
-                return;
+            Tool::Notes => {
+                return bar::group(ui, "", |ui| {
+                    if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
+                        theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
+                    }
+                    self.rois.unsaved_mark(ui);
+                });
             }
-            Tool::Invert => (Icon::Invert, "Invert (I)", Command::ToggleInvert),
+            Tool::Close => return bar::group(ui, "", |ui| self.window_buttons(ui, cx)),
+            Tool::Invert => ("Invert", Icon::Invert, "Invert (I)", Command::ToggleInvert),
             Tool::FlipHorizontal => (
+                "Flip Horizontal",
                 Icon::FlipHorizontal,
                 "Flip left to right (H)",
                 Command::FlipHorizontal,
             ),
             Tool::FlipVertical => (
+                "Flip Vertical",
                 Icon::FlipVertical,
                 "Flip top to bottom (V)",
                 Command::FlipVertical,
             ),
-            Tool::Rotate => (Icon::Rotate, "Rotate clockwise", Command::Rotate(FRAC_PI_2)),
-            Tool::Fit => (Icon::Fit, "Fit (F)", Command::SetZoom(Zoom::Fit)),
+            Tool::Rotate => (
+                "Rotate 90",
+                Icon::Rotate,
+                "Rotate clockwise",
+                Command::Rotate(FRAC_PI_2),
+            ),
+            Tool::Fit => (
+                "Scale to Fit",
+                Icon::Fit,
+                "Fit (F)",
+                Command::SetZoom(Zoom::Fit),
+            ),
             Tool::Actual => (
+                "Actual Size",
                 Icon::Actual,
                 "One screen pixel per image pixel",
                 Command::SetZoom(Zoom::Scale(1.0)),
             ),
-            Tool::Reset => (Icon::Reset, "Reset (R)", Command::Reset),
+            Tool::Reset => ("Reset", Icon::Reset, "Reset (R)", Command::Reset),
         };
-        let (icon, hint, command) = command;
+        let (name, icon, hint, command) = command;
         let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
         ui.add_enabled_ui(self.active().is_some(), |ui| {
-            if theme::tool(ui, icon, tool == Tool::Invert && inverted, hint).clicked() {
+            let on = tool == Tool::Invert && inverted;
+            if bar::button(ui, name, icon, on, hint).clicked() {
                 self.apply(command);
             }
         });
     }
 
+    fn window_buttons(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        ui.spacing_mut().item_spacing.x = 2.0;
+        if theme::tool(ui, Icon::Help, self.help, "Keys and mouse (F1)").clicked() {
+            self.help = !self.help;
+        }
+        let on = cx.full_screen;
+        if theme::tool(ui, Icon::FullScreen, on, "Full screen (F11)").clicked() {
+            cx.requests.push(ViewRequest::FullScreen(!on));
+        }
+        let (icon, hint, wish) = if cx.own_window {
+            (Icon::Dock, "Back to the main window", ViewRequest::Dock)
+        } else {
+            (Icon::OwnWindow, "Own window", ViewRequest::TearOff)
+        };
+        if theme::tool(ui, icon, false, hint).clicked() {
+            cx.requests.push(wish);
+        }
+        if theme::tool(ui, theme::Close, false, "Close study").clicked() {
+            cx.requests.push(ViewRequest::Close);
+        }
+    }
+
+    /// How the view is divided, and how many images of a series are side by side.
+    fn layout_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let icon = Icon::Grid(self.grid.rows().min(4), self.grid.columns().min(4));
+        bar::menu(ui, "Windows", icon, "Windows", false, |ui| {
+            for (rows, columns) in LAYOUTS {
+                let on = self.grid == Grid::new(rows, columns);
+                let hint = format!("Layout {rows} x {columns}");
+                if theme::tool(ui, Icon::Grid(rows, columns), on, &hint).clicked() {
+                    self.set_layout(rows, columns, cx.services);
+                    ui.close();
+                }
+            }
+            ui.separator();
+            if let Some(grid) = grid_menu(ui, "Other Layout", "Layout", self.grid) {
+                self.set_layout(grid.rows(), grid.columns(), cx.services);
+            }
+            let images = self.active().map(Content::grid);
+            ui.add_enabled_ui(images.is_some(), |ui| {
+                let now = images.unwrap_or_default();
+                if let Some(grid) = grid_menu(ui, "Image Tiling", "Images", now) {
+                    self.set_images(grid.rows(), grid.columns());
+                }
+            });
+        });
+    }
+
+    fn series_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let now = self.tile_series(self.active);
+        let hint = "Series of the active view";
+        let mut chosen = None;
+        bar::menu(ui, "Series", Icon::Series, hint, false, |ui| {
+            for (forward, name) in [(false, "Previous Series"), (true, "Next Series")] {
+                let key = if forward { "Ctrl+Right" } else { "Ctrl+Left" };
+                if ui.add(Button::new(name).shortcut_text(key)).clicked() {
+                    chosen = self.series_beside(forward);
+                }
+            }
+            ui.separator();
+            egui::ScrollArea::vertical().show(ui, |ui| {
+                for s in self.series.iter().filter(|s| is_shown(s)) {
+                    let images = crate::browser::count(s.frame_count.into(), "image", "images");
+                    let button = Button::selectable(now == Some(s.id), series_title(s));
+                    if ui.add(button.shortcut_text(images)).clicked() {
+                        chosen = Some(s.id);
+                    }
+                }
+            });
+        });
+        if let Some(id) = chosen {
+            self.show_series(self.active, id, cx.services);
+        }
+    }
+
+    fn volume_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let series = self.active().map(|c| (c.row.id, c.row.frame_count > 1));
+        ui.add_enabled_ui(series.is_some(), |ui| {
+            let hint = "The series of the active view in another way";
+            bar::menu(ui, "2D/3D", Icon::Volume, hint, false, |ui| {
+                use feature::{Command as C, Kind, Request};
+                let Some((id, several)) = series else {
+                    return;
+                };
+                for (name, kind, command) in [
+                    ("3D MPR", Kind::Mpr, C::OpenSeries(id)),
+                    ("3D Curved-MPR", Kind::Cpr, C::OpenSeries(id)),
+                    ("3D MIP", Kind::Volume3d, C::OpenSeries(id)),
+                    ("3D Volume Rendering", Kind::Volume3d, C::OpenRendering(id)),
+                ] {
+                    if ui.add_enabled(several, Button::new(name)).clicked() {
+                        cx.services.ask(Request::To(kind, command));
+                        ui.close();
+                    }
+                }
+            });
+        });
+    }
+
+    /// The tools as Horos shows them: the icons, and below them the button they are for.
+    fn mouse(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let id = egui::Id::unique("mouse button that is set");
+        let mut right = ui.data(|d| d.get_temp(id)).unwrap_or(false);
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing = vec2(0.0, 2.0);
+            let row = |ui: &mut Ui| {
+                ui.spacing_mut().item_spacing.x = 0.0;
+                let buttons = cx.settings.mouse;
+                let drawing = self.rois.tool().is_some() && !right;
+                let now = if right { buttons.right } else { buttons.left };
+                let tools = MouseTool::ALL.map(|tool| {
+                    (
+                        tool,
+                        Icon::Mouse(tool),
+                        tool == now && !drawing,
+                        tool.hint(),
+                    )
+                });
+                if let Some(tool) = bar::segments(ui, tools) {
+                    if right {
+                        cx.settings.mouse.right = tool;
+                    } else {
+                        cx.settings.mouse.left = tool;
+                        self.rois.set_tool(None);
+                    }
+                    cx.requests.push(ViewRequest::SaveSettings);
+                }
+                if self.rois.button(ui, &mut cx.settings.rois) {
+                    cx.requests.push(ViewRequest::SaveSettings);
+                }
+                if let Some(back) = self.rois.take_undo() {
+                    self.undo(back);
+                }
+            };
+            if is_in_menu(ui) {
+                ui.vertical(row);
+            } else {
+                ui.horizontal(row);
+            }
+            ui.horizontal(|ui| {
+                bar::small(ui);
+                ui.spacing_mut().item_spacing.x = 10.0;
+                ui.radio_value(&mut right, false, "Left Button");
+                ui.radio_value(&mut right, true, "Right Button");
+            });
+        });
+        ui.data_mut(|d| d.insert_temp(id, right));
+    }
+
     fn link_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let before = cx.settings.clone();
-        let open = settings_menu(ui, "Link", |ui| {
+        let open = bar::menu(ui, "Link", Icon::Link, "Link", true, |ui| {
             let s = &mut *cx.settings;
             ui.checkbox(&mut s.sync_position, "Position");
             ui.checkbox(&mut s.sync_window, "Window");
@@ -290,19 +469,39 @@ impl StudyView {
         }
     }
 
-    fn color_menu(&mut self, ui: &mut Ui) {
+    fn window_tools(&mut self, ui: &mut Ui) {
+        const NAMES: f32 = 42.0;
+        const MENU: f32 = 112.0;
+        bar::rows(ui, |ui| {
+            ui.horizontal(|ui| {
+                bar::row_name(ui, "WL/WW:", NAMES);
+                self.window_menu(ui, MENU);
+            });
+            ui.horizontal(|ui| {
+                bar::row_name(ui, "CLUT:", NAMES);
+                self.color_menu(ui, MENU);
+            });
+            ui.horizontal(|ui| self.window_fields(ui));
+        });
+    }
+
+    fn color_menu(&mut self, ui: &mut Ui, width: f32) {
+        const NONE: &str = "No CLUT";
         let mut chosen = None;
-        ui.menu_button("Colours", |ui| {
-            let now = self.active().map(|c| &c.viewport.state().clut);
-            if ui
-                .selectable_label(now == Some(&Clut::Gray), "Grey")
-                .clicked()
-            {
+        let now = self.active().map(|c| c.viewport.state().clut.clone());
+        let shown = match &now {
+            Some(Clut::Named(name)) => name.as_str(),
+            _ => NONE,
+        };
+        bar::popup(ui, "CLUT", shown, width, false, |ui| {
+            let gray = now == Some(Clut::Gray);
+            if ui.selectable_label(gray, NONE).clicked() {
                 chosen = Some(Clut::Gray);
             }
             ui.separator();
+            let height = ui.ctx().content_rect().height() * 0.6;
             egui::ScrollArea::vertical()
-                .max_height(420.0)
+                .max_height(height)
                 .show(ui, |ui| {
                     for name in color_table_names() {
                         let (rect, _) = ui.allocate_exact_size(vec2(150.0, 20.0), Sense::hover());
@@ -311,9 +510,9 @@ impl StudyView {
                         if let Some(table) = color_table(name) {
                             color_strip(ui, strip, table);
                         }
-                        let on = matches!(now, Some(Clut::Named(n)) if n == name);
+                        let on = matches!(&now, Some(Clut::Named(n)) if n.as_str() == name);
                         let place = rect.with_min_x(strip.right() + 6.0);
-                        if ui.put(place, egui::Button::selectable(on, name)).clicked() {
+                        if ui.put(place, Button::selectable(on, name)).clicked() {
                             chosen = Some(Clut::Named(name.into()));
                         }
                     }
@@ -337,7 +536,7 @@ impl StudyView {
         };
         let mut window = now;
         // Other digits must not move the buttons behind them, or even the images.
-        let least = std::mem::replace(&mut ui.spacing_mut().interact_size.x, 64.0);
+        let least = std::mem::replace(&mut ui.spacing_mut().interact_size.x, 77.0);
         let speed = (now.width / 200.0).max(0.001);
         let decimals = if now.width < 20.0 { 2 } else { 0 };
         for name in ["Level", "Width"] {
@@ -366,20 +565,31 @@ impl StudyView {
         ui.spacing_mut().interact_size.x = least;
     }
 
-    fn window_menu(&mut self, ui: &mut Ui) {
+    fn window_menu(&mut self, ui: &mut Ui, width: f32) {
         let mut chosen = None;
-        ui.menu_button("Window", |ui| {
+        let (usual, file) = self.presets();
+        let state = self.active().map(|c| c.viewport.state().window);
+        let now = self.active().and_then(|c| c.viewport.windowing());
+        let now = now.map(|w| w.window);
+        let all = usual.iter().chain(&file);
+        let preset = all.clone().find(|p| Some(p.window()) == now);
+        let shown = match (&state, preset) {
+            (Some(WindowChoice::AutoRange), _) => FULL_RANGE,
+            (Some(WindowChoice::Fixed(_)), Some(preset)) => &preset.name,
+            (Some(WindowChoice::Fixed(_)), None) => "Other",
+            _ => AS_IN_FILE,
+        };
+        bar::popup(ui, "WL/WW", shown, width, false, |ui| {
             for (name, choice) in [
-                ("As in the file", WindowChoice::Default),
-                ("Full range of each image", WindowChoice::AutoRange),
+                (AS_IN_FILE, WindowChoice::Default),
+                (FULL_RANGE, WindowChoice::AutoRange),
             ] {
                 if ui.button(name).clicked() {
                     chosen = Some(Command::SetWindow(choice));
                 }
             }
-            let (usual, file) = self.presets();
             let mut number = 0;
-            for list in [usual, file] {
+            for list in [&usual, &file] {
                 if list.is_empty() {
                     continue;
                 }
@@ -391,7 +601,7 @@ impl StudyView {
                         1..=9 => number.to_string(),
                         _ => String::new(),
                     };
-                    if ui.add(egui::Button::new(text).shortcut_text(key)).clicked() {
+                    if ui.add(Button::new(text).shortcut_text(key)).clicked() {
                         chosen = Some(Command::SetWindowValues(p.window()));
                     }
                 }
@@ -404,17 +614,77 @@ impl StudyView {
     }
 }
 
+fn annotations(ui: &mut Ui, cx: &mut ViewContext) {
+    let now = cx.settings.level();
+    let mut chosen = now;
+    bar::group(ui, "Annotations", |ui| {
+        bar::rows(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 6.0;
+            for row in [
+                [
+                    (Annotations::None, "None", "Nothing on the images"),
+                    (
+                        Annotations::Graphic,
+                        "Graphic",
+                        "Lines, letters and scale bars",
+                    ),
+                ],
+                [
+                    (
+                        Annotations::Basic,
+                        "Basic",
+                        "Without the name of the patient",
+                    ),
+                    (Annotations::Full, "Full", "With the name of the patient"),
+                ],
+            ] {
+                ui.horizontal(|ui| {
+                    for (level, name, hint) in row {
+                        let radio = egui::RadioButton::new(now == level, name);
+                        let width = if is_in_menu(ui) { 80.0 } else { 56.0 };
+                        let size = vec2(width, ui.spacing().interact_size.y);
+                        let layout = egui::Layout::left_to_right(egui::Align::Center);
+                        let radio = ui.allocate_ui_with_layout(size, layout, |ui| {
+                            ui.set_min_width(width);
+                            ui.add(radio)
+                        });
+                        if radio.inner.on_hover_text(hint).clicked() {
+                            chosen = level;
+                        }
+                    }
+                });
+            }
+        });
+    });
+    if chosen != now {
+        cx.settings.set_level(chosen);
+        cx.requests.push(ViewRequest::SaveSettings);
+    }
+}
+
 impl StudyView {
     fn key_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        ui.add_enabled_ui(self.active().is_some(), |ui| {
-            let on = self.active().is_some_and(Content::is_key);
-            if theme::tool(ui, Icon::KeyImage, on, "Key image (K)").clicked() {
-                self.toggle_key(cx.services);
-            }
-            settings_menu(ui, "Key images", |ui| {
-                let images = self.active().map(|c| &c.key_images);
-                let any = images.is_some_and(KeyImages::any);
-                let mut only = images.is_some_and(KeyImages::only);
+        bar::rows(ui, |ui| {
+            ui.spacing_mut().item_spacing.y = 5.0;
+            let images = self.active().map(|c| &c.key_images);
+            let count = images.map_or(0, KeyImages::count);
+            let any = count > 0;
+            let mut only = images.is_some_and(KeyImages::only);
+            ui.horizontal(|ui| {
+                let mut on = self.active().is_some_and(Content::is_key);
+                let mark = ui.checkbox(&mut on, "Key Image");
+                let enabled = ui.is_enabled();
+                mark.widget_info(|| {
+                    WidgetInfo::selected(Role::CheckBox, enabled, on, "Key image (K)")
+                });
+                if mark.on_hover_text("Key image (K)").changed() {
+                    self.toggle_key(cx.services);
+                }
+                ui.label(count.to_string())
+                    .on_hover_text("Key images of the series");
+            });
+            let shown = if only { "Key Images" } else { "All Images" };
+            bar::popup(ui, "Key images", shown, 112.0, true, |ui| {
                 ui.add_enabled_ui(any || only, |ui| {
                     if ui.button("Next (N)").clicked() {
                         self.step_to_key(true);
@@ -430,26 +700,79 @@ impl StudyView {
         });
     }
 
-    fn cine_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+    fn browse(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
         ui.add_enabled_ui(several, |ui| {
             let on = self.active().is_some_and(Content::playing);
-            let (icon, hint) = if on {
-                (Icon::Stop, "Stop (space bar)")
+            let (name, icon, hint) = if on {
+                ("Stop", Icon::Stop, "Stop (space bar)")
             } else {
-                (Icon::Play, "Play (space bar)")
+                ("Browse", Icon::Play, "Play (space bar)")
             };
-            if theme::tool(ui, icon, on, hint).clicked() {
+            if bar::button(ui, name, icon, on, hint).clicked() {
                 self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
             }
-            settings_menu(ui, "Cine", |ui| self.cine_menu(ui, cx));
         });
-        let content = self.active().filter(|c| c.playing());
-        if let Some(player) = content.and_then(|c| c.player.as_ref())
-            && !cx.settings.annotations
-        {
-            theme::chip(ui, &player.speed(), theme::TEXT);
-        }
+    }
+
+    /// Loop and speed, and the rest of what can be set in a menu.
+    fn rate(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        const WIDTH: f32 = 128.0;
+        let now = clock(ui.ctx());
+        let usual = cx.settings.cine_rate;
+        bar::rows(ui, |ui| {
+            ui.set_min_width(WIDTH);
+            let playing = self.active().is_some_and(Content::playing);
+            let real = self.active().and_then(|c| c.player.as_ref()?.behind());
+            let mut rate = usual;
+            let mut mode = CineMode::Loop;
+            if let Some(content) = self.active_mut() {
+                let cine = &content.player(usual).cine;
+                (rate, mode) = (cine.rate(), cine.mode());
+            }
+            ui.horizontal(|ui| {
+                let mut again = mode != CineMode::Once;
+                let loops = ui.checkbox(&mut again, "Loop");
+                if loops.changed()
+                    && let Some(content) = self.active_mut()
+                {
+                    mode = if again {
+                        CineMode::Loop
+                    } else {
+                        CineMode::Once
+                    };
+                    content.player(usual).cine.set_mode(mode, now);
+                }
+                // The speed that is reached, when it is clearly lower.
+                let (rate, color) = match real.filter(|_| playing) {
+                    Some(real) => (real, theme::WARN),
+                    None => (rate, theme::TEXT),
+                };
+                let text = RichText::new(format!("{rate:.0} im/s")).color(color);
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    ui.set_max_width(WIDTH - 50.0);
+                    ui.label(text);
+                });
+            });
+            ui.spacing_mut().slider_width = WIDTH;
+            let slider = Slider::new(&mut rate, Cine::MIN_RATE..=MAX_RATE)
+                .logarithmic(true)
+                .show_value(false);
+            let slider = ui.add(slider);
+            let enabled = ui.is_enabled();
+            slider.widget_info(|| WidgetInfo::slider(enabled, rate, "Rate"));
+            if slider.on_hover_text("Speed (+ and -)").changed()
+                && let Some(content) = self.active_mut()
+            {
+                content.set_speed(rate.round().max(Cine::MIN_RATE), now, cx);
+            }
+            let shown = match mode {
+                CineMode::Loop => "Again from the start",
+                CineMode::Bounce => "Back and forth",
+                CineMode::Once => "Once",
+            };
+            bar::popup(ui, "Cine", shown, WIDTH, true, |ui| self.cine_menu(ui, cx));
+        });
     }
 
     fn cine_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {

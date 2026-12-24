@@ -11,6 +11,7 @@ mod icons;
 mod key_images;
 mod keys;
 mod link;
+mod mouse;
 mod pair;
 #[cfg(test)]
 mod pair_tests;
@@ -61,6 +62,10 @@ pub enum ViewRequest {
     SaveSettings,
     /// The window with this view covers the screen, and the main window shows nothing else.
     FullScreen(bool),
+    /// To the list of studies.
+    Database,
+    /// Shows the next patient of that list, or the one before, instead of this one.
+    OtherPatient(bool),
     /// Opens the study beside this one and links them.
     OpenBeside(StudyId),
     /// With another open study.
@@ -145,7 +150,20 @@ pub struct ViewContext<'a> {
     pub requests: Vec<ViewRequest>,
 }
 
-pub const LAYOUTS: [(u32, u32); 3] = [(1, 1), (1, 2), (2, 2)];
+/// The usual ones, rows first.
+pub const LAYOUTS: [(u32, u32); 11] = [
+    (1, 1),
+    (1, 2),
+    (2, 1),
+    (2, 2),
+    (1, 3),
+    (2, 3),
+    (3, 3),
+    (3, 1),
+    (3, 2),
+    (1, 4),
+    (2, 4),
+];
 const TILE_GAP: f64 = 2.0;
 
 /// Files with ROIs are shown on the images, and are none themselves.
@@ -441,6 +459,15 @@ impl StudyView {
         self.fill_tiles(services);
     }
 
+    /// The series after or before that of the active tile, in the order of the list.
+    fn series_beside(&self, forward: bool) -> Option<SeriesId> {
+        let shown: Vec<_> = self.series.iter().filter(|s| is_shown(s)).collect();
+        let now = self.tile_series(self.active)?;
+        let at = shown.iter().position(|s| s.id == now)?;
+        let next = if forward { at + 1 } else { at.checked_sub(1)? };
+        shown.get(next).map(|s| s.id)
+    }
+
     /// Puts series that are not visible yet into empty tiles.
     fn fill_tiles(&mut self, services: Services) {
         for i in 0..self.tiles.len() {
@@ -551,7 +578,6 @@ impl StudyView {
         &self.series
     }
 
-    #[cfg(test)]
     pub fn tile_series(&self, tile: usize) -> Option<SeriesId> {
         self.tiles.get(tile).and_then(Tile::series)
     }
@@ -620,7 +646,7 @@ impl StudyView {
             self.keys(ui, cx);
         }
         egui::Panel::top(ui.scope_id().with((salt, "tools")))
-            .frame(theme::bar(cx.own_window))
+            .frame(crate::toolbar::frame(cx.own_window))
             .show_separator_line(true)
             .show(ui, |ui| self.tools(ui, cx));
         if cx.pair.is_some() {
@@ -807,7 +833,7 @@ impl StudyView {
         });
         let taken = self.rois.input(ui, &under.collect::<Vec<_>>());
         for (i, rect, response) in &drawn {
-            self.tiles[*i].input(ui, *rect, response, !taken);
+            self.tiles[*i].input(ui, *rect, response, !taken, cx.settings.mouse);
         }
         let no_tool = self.rois.tool().is_none();
         if no_tool

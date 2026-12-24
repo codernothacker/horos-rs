@@ -58,6 +58,11 @@ impl KeyImages {
         self.shown = (0..self.all.len()).filter(wanted).collect();
     }
 
+    /// Of the whole series.
+    pub fn count(&self) -> usize {
+        self.all.iter().filter(|i| i.entry.key_image).count()
+    }
+
     pub fn any(&self) -> bool {
         self.all.iter().any(|i| i.entry.key_image)
     }
