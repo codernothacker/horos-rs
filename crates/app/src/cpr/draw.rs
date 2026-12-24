@@ -1203,7 +1203,12 @@ pub fn section(
         }
     }
     if input.text {
-        write(&painter, rect, &[(title, SECTION)], Align2::LEFT_TOP);
+        // Below the letter at the top, which it would hide in a small view.
+        let mut free = rect;
+        if rect.width() < 260.0 {
+            free.min.y += 20.0;
+        }
+        write(&painter, free, &[(title, SECTION)], Align2::LEFT_TOP);
         let pointer = response.hover_pos().map(|p| place.pixel(p));
         let point = pointer.map(|[c, r]| out.plane.pixel_to_patient(c, r));
         let lines = values(scene, point, false);

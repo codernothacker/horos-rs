@@ -386,7 +386,14 @@ fn corners(
             } else {
                 (i + 1) as f32 * step - lines.len() as f32 * step
             };
-            image_text(painter, corner + vec2(0.0, dy), align, line, size, *color);
+            // Else it would hide the letter in the middle of a small view.
+            let below = if small && align == Align2::RIGHT_TOP {
+                3.0 * step
+            } else {
+                0.0
+            };
+            let at = corner + vec2(0.0, dy + below);
+            image_text(painter, at, align, line, size, *color);
         }
     };
     let plain = |text: String| (text, theme::ANNOTATION);
