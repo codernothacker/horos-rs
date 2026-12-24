@@ -20,14 +20,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
       - run: target/release/examples/make_test_data.exe ${{ matrix.part == 'restart' && 'base' || matrix.part }} data
-      - name: A DICOM archive on this computer
-        if: matrix.part == 'pacs'
-        shell: pwsh
-        run: . crates/app/ci/pacs.ps1
       - name: Flow with software DX12
         shell: pwsh
         run: |
           . crates/app/ci/windows.ps1
+          # In this step, because the archive ends together with the step that starts it.
+          if ("${{ matrix.part }}" -eq "pacs") { . crates/app/ci/pacs.ps1 }
           New-Item -ItemType Directory out/flow | Out-Null
           $a = @("--library", "library", "--import", "data", "--flow", "out/flow",
                  "--flow-part", "${{ matrix.part }}",

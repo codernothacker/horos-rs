@@ -1,8 +1,10 @@
-use crate::bits::{for_each_bit, get, measure, widen, zeros};
-use crate::grow::{Field, GrowError, Options, Region, grow};
+use crate::bits::{for_each_bit, get, widen};
+use crate::crop::Seen;
+use crate::grow::{Criterion, Field, GrowError, Options, Region, grow};
 use crate::work::{Callback, Stage, each_part, report};
-use crate::{Change, EditError, VolumeEdit, VoxelBox};
+use crate::{Change, Crop, EditError, VolumeEdit};
 use std::ops::ControlFlow;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use viewer_types::Volume;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,8 +17,7 @@ pub enum Action {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PickOptions {
-    /// `max_bytes` is for the whole call without the [`Change`]. When something is hidden,
-    /// the shown part of the volume is copied, with 4 bytes per voxel.
+    /// `max_bytes` is for the whole call without the [`Change`].
     pub grow: Options,
     /// Voxels to add on both sides along columns, rows and slices, together also diagonally.
     /// The picture interpolates between a shown voxel and hidden neighbours, so with less than
@@ -29,20 +30,21 @@ pub struct PickOptions {
     /// larger: the usual sign that it has grown from bone into vessels.
     pub max_ml: Option<f64>,
     pub action: Action,
+    /// Give the crop box of the picture whenever it has one. What it does not show is then not
+    /// there: nothing grows through it, and it does not change.
+    pub crop: Option<Crop>,
 }
 
 impl PickOptions {
-    /// Removes what is found and one voxel around it, with at most 2 GiB and no limit in ml.
-    pub fn new(criterion: crate::grow::Criterion) -> Self {
+    /// Removes what is found and one voxel around it, with at most 1 GiB and no limit in ml.
+    pub fn new(criterion: Criterion, crop: Option<Crop>) -> Self {
         Self {
-            grow: Options {
-                max_bytes: 2 << 30,
-                ..Options::new(criterion)
-            },
+            grow: Options::new(criterion),
             widen: [1; 3],
             spare_others: false,
             max_ml: None,
             action: Action::Remove,
+            crop,
         }
     }
 }
@@ -75,39 +77,55 @@ impl VolumeEdit {
         if !grid.contains(seed) {
             return Err(GrowError::SeedOutside.into());
         }
-        if !self.is_shown(seed) {
-            return Err(EditError::SeedHidden);
-        }
         if options.max_ml.is_some_and(|v| v.is_nan() || v < 0.0) {
             return Err(EditError::InvalidLimit);
         }
-        report(progress, Stage::Preparing, 0, 1)?;
-        // Two more sets of bits are needed after growing.
+        // Two more sets of bits are needed after growing, and one for what can be seen.
         let limit = options.grow.max_bytes;
-        let too_large = EditError::Grow(GrowError::TooLarge { limit });
-        let sets = 2 * 8 * grid.words as u64;
-        let mut left = limit.checked_sub(sets).ok_or(too_large.clone())?;
+        let sets = (2 + u64::from(options.crop.is_some())) * 8 * grid.words as u64;
+        let left = limit.checked_sub(sets);
+        let left = left.ok_or(EditError::Grow(GrowError::TooLarge { limit }))?;
 
-        let copy;
-        let (field, first) = if self.hidden_voxels() == 0 {
-            (Field::of_volume(volume)?, [0; 3])
-        } else {
-            let (_, around) = measure(&grid, &self.shown);
-            let size = 4 * around.iter().map(|r| r.len() as u64).product::<u64>();
-            left = left.checked_sub(size).ok_or(too_large)?;
-            copy = self.shown_values(volume, &around, progress)?;
-            let dims = around.clone().map(|r| r.end - r.start);
-            (Field::new(dims, &copy)?, around.map(|r| r.start))
+        let limited;
+        let shown = match &options.crop {
+            None => &self.shown[..],
+            Some(crop) => {
+                let seen = Seen::new(self, crop)?;
+                let mut bits = self.empty_bits()?;
+                let (stage, voxels) = (Stage::Marking, self.voxels());
+                each_part(
+                    &mut bits,
+                    grid.slice_words,
+                    voxels,
+                    stage,
+                    progress,
+                    |z, out| {
+                        for (y, out) in out.chunks_exact_mut(grid.row_words).enumerate() {
+                            let (y, z) = (y as u32, z as u32);
+                            out.copy_from_slice(self.row(y, z));
+                            seen.limit(grid.dims[0], y, z, out);
+                        }
+                    },
+                )?;
+                limited = bits;
+                &limited
+            }
         };
+        if !get(&shown[grid.row(seed[1], seed[2])..], seed[0]) {
+            return Err(EditError::SeedHidden);
+        }
+        let mut field = Field::of_volume(volume)?;
+        if self.hidden_voxels() > 0 || options.crop.is_some() {
+            field = field.within(shown)?;
+        }
 
         let max = options.max_ml.map(|ml| (ml / self.voxel_ml) as u64);
         let mut over = false;
-        let from: [u32; 3] = std::array::from_fn(|i| seed[i] - first[i]);
         let grow_options = Options {
             max_bytes: left,
             ..options.grow
         };
-        let found = grow(field, from, &grow_options, &mut |p| {
+        let found = grow(field, seed, &grow_options, &mut |p| {
             over = max.is_some_and(|max| p.found > max);
             if over {
                 return ControlFlow::Break(());
@@ -125,76 +143,22 @@ impl VolumeEdit {
             Err(GrowError::TooLarge { .. }) => return Err(GrowError::TooLarge { limit }.into()),
             other => other?,
         };
-        self.picked(volume, &region, first, options, progress)
-    }
-
-    /// The values in a box, NaN where hidden.
-    fn shown_values(
-        &self,
-        volume: &Volume,
-        [xs, ys, zs]: &VoxelBox,
-        progress: Callback<'_>,
-    ) -> Result<Vec<f32>, EditError> {
-        let mut values = zeros::<f32>(xs.len() * ys.len() * zs.len())?;
-        let stage = Stage::Preparing;
-        each_part(
-            &mut values,
-            xs.len() * ys.len(),
-            stage,
-            progress,
-            |z, out| {
-                for (y, out) in out.chunks_exact_mut(xs.len()).enumerate() {
-                    let (y, z) = (ys.start + y as u32, zs.start + z as u32);
-                    let row = self.value_row(y, z);
-                    out.copy_from_slice(
-                        &volume.voxels[row + xs.start as usize..row + xs.end as usize],
-                    );
-                    let shown = self.row(y, z);
-                    for (x, v) in xs.clone().zip(out) {
-                        if !get(shown, x) {
-                            *v = f32::NAN;
-                        }
-                    }
-                }
-            },
-        )?;
-        Ok(values)
+        self.picked(volume, &region, shown, options, progress)
     }
 
     fn picked(
         &self,
         volume: &Volume,
         region: &Region,
-        first: [u32; 3],
+        shown: &[u64],
         options: &PickOptions,
         progress: Callback<'_>,
     ) -> Result<Picked, EditError> {
         let grid = self.grid;
-        let found = |x: u32, y: u32, z: u32| {
-            let inside = |v: u32, i: usize| v.checked_sub(first[i]);
-            matches!(
-                (inside(x, 0), inside(y, 1), inside(z, 2)),
-                (Some(x), Some(y), Some(z)) if region.contains(x, y, z)
-            )
-        };
-        let [xs, ys, zs]: VoxelBox = std::array::from_fn(|i| {
-            let [low, high] = region.bounds()[i];
-            first[i] + low..first[i] + high + 1
-        });
         let mut bits = self.empty_bits()?;
-        let stage = Stage::Marking;
-        each_part(&mut bits, grid.slice_words, stage, progress, |z, out| {
-            let z = z as u32;
-            if !zs.contains(&z) {
-                return;
-            }
-            for y in ys.clone() {
-                let row = &mut out[grid.row_words * y as usize..];
-                for x in xs.clone() {
-                    row[x as usize / 64] |= u64::from(found(x, y, z)) << (x % 64);
-                }
-            }
-        })?;
+        for (i, row) in bits.chunks_exact_mut(grid.row_words).enumerate() {
+            row.copy_from_slice(region.row(i as u32 % grid.dims[1], i as u32 / grid.dims[1]));
+        }
 
         // More than the size of the volume has no further effect.
         let widen_by: [u32; 3] = std::array::from_fn(|i| options.widen[i].min(grid.dims[i] - 1));
@@ -209,33 +173,40 @@ impl VolumeEdit {
         }
 
         let [low, high] = region.range();
-        let others = std::sync::atomic::AtomicU64::new(0);
-        each_part(&mut bits, grid.slice_words, stage, progress, |z, out| {
-            let mut count = 0;
-            for (y, out) in out.chunks_exact_mut(grid.row_words).enumerate() {
-                let (y, z) = (y as u32, z as u32);
-                let shown = self.row(y, z);
-                out.iter_mut().zip(shown).for_each(|(o, s)| *o &= s);
-                if total > 0 {
-                    let values = self.value_row(y, z);
-                    let mut spared = out.to_vec();
-                    for_each_bit(out, |x| {
-                        let v = f64::from(volume.voxels[values + x]);
-                        if low <= v && v <= high && v.is_finite() && !found(x as u32, y, z) {
-                            count += 1;
-                            spared[x / 64] &= !(1 << (x % 64));
+        let others = AtomicU64::new(0);
+        let (stage, voxels) = (Stage::Marking, self.voxels());
+        each_part(
+            &mut bits,
+            grid.slice_words,
+            voxels,
+            stage,
+            progress,
+            |z, out| {
+                let mut count = 0;
+                for (y, out) in out.chunks_exact_mut(grid.row_words).enumerate() {
+                    let (y, z) = (y as u32, z as u32);
+                    let (shown, found) = (&shown[grid.row(y, z)..], region.row(y, z));
+                    let values = &volume.voxels[self.value_row(y, z)..];
+                    for (i, out) in out.iter_mut().enumerate() {
+                        *out &= shown[i];
+                        let mut others = 0;
+                        for_each_bit(&[*out & !found[i]], |bit| {
+                            let v = f64::from(values[i * 64 + bit]);
+                            let other = low <= v && v <= high && v.is_finite();
+                            others |= u64::from(other) << bit;
+                        });
+                        count += u64::from(others.count_ones());
+                        if options.spare_others {
+                            *out &= !others;
                         }
-                    });
-                    if options.spare_others {
-                        out.copy_from_slice(&spared);
+                        if options.action == Action::KeepOnly {
+                            *out = shown[i] & !*out;
+                        }
                     }
                 }
-                if options.action == Action::KeepOnly {
-                    out.iter_mut().zip(shown).for_each(|(o, s)| *o = s & !*o);
-                }
-            }
-            others.fetch_add(count, std::sync::atomic::Ordering::Relaxed);
-        })?;
+                others.fetch_add(count, Relaxed);
+            },
+        )?;
         Ok(Picked {
             change: self.change(&bits, true)?,
             voxels: region.count(),
