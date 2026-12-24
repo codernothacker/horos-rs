@@ -6,22 +6,29 @@
 use super::{Entry, Item, Look, customize, floating_info, items, open_sheet};
 use crate::look::{self, DIM, Glyph, SMALL, Size, WARN, Weight, text, widgets};
 use crate::overflow;
-use crate::viewer::{floating_style, image_text, take_place};
+use crate::viewer::{floating_style, outlined, take_place};
 use eframe::egui::{
-    self, Align2, Area, Context, Id, Key, Modifiers, Order, Popup, PopupCloseBehavior, Pos2, Rect,
-    Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Area, Context, Galley, Id, Key, Modifiers, Order, Popup, PopupCloseBehavior,
+    Pos2, Rect, Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2,
 };
 use std::fmt::Debug;
 use std::hash::Hash;
+use std::sync::Arc;
 
 /// Controls with this tag stand in the dock, where there is room for icons only.
 const IN_DOCK: &str = "in the dock";
+/// The least width for the notes beside a dock.
+const BESIDE: f32 = 100.0;
 /// Below the images while the controls are hidden, for what always has to be there.
 const STRIP: f32 = 26.0;
 
 pub fn is_in_dock(ui: &Ui) -> bool {
     use egui::containers::menu::is_in_menu;
     !is_in_menu(ui) && ui.stack().iter().any(|s| s.info.tags.contains(IN_DOCK))
+}
+
+pub(super) fn dock_info() -> egui::UiStackInfo {
+    floating_info().with_tag(IN_DOCK)
 }
 
 /// How a thing stands in the dock.
@@ -173,25 +180,37 @@ impl Stage {
         let low = if self.hidden { 4.0 } else { self.edge() - 4.0 };
         // In one line with the texts in the corners.
         let mut at = pos2(self.all.left() + 8.0, self.all.bottom() - low);
-        // In a narrow window they are above the dock, never below it.
+        let mut wide = self.all.width() - 16.0;
+        let options = self.options_place(ui.ctx());
+        let meets = |at: Pos2, wide: f32| {
+            let height = notes_height(ui, notes, wide, false);
+            let there = Rect::from_min_max(at - vec2(0.0, height), at + vec2(wide, 0.0));
+            options.filter(|o| there.intersects(o.expand(4.0)))
+        };
         let dock = dock_place(ui.ctx(), self.id);
-        if !self.hidden && dock.is_some_and(|d| d.left() < at.x + 190.0) {
+        let beside = dock.map_or(0.0, |d| d.left() - at.x - 10.0);
+        if self.hidden {
+            wide -= 170.0;
+        } else if beside >= BESIDE && meets(at, beside).is_none() {
+            wide = beside;
+        } else {
+            // Above the dock, and above what is open there.
             at.y = self.dock_top() - 6.0;
-        }
-        for (i, (note, why)) in notes.iter().enumerate() {
-            let rect = image_text(ui.painter(), at, Align2::LEFT_BOTTOM, note, SMALL, WARN);
-            let label = ui.interact(rect, self.id.with(("note", i)), Sense::hover());
-            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, note));
-            if !why.is_empty() {
-                label.on_hover_text(why);
-            }
-            take_place(ui.ctx(), rect.expand(2.0));
-            if self.hidden {
-                at.x = rect.right() + 16.0;
-            } else {
-                at.y = rect.top() - 2.0;
+            if let Some(options) = meets(at, wide) {
+                at.y = options.top() - 6.0;
             }
         }
+        show_notes(ui, self.id, notes, (at, wide), self.hidden);
+    }
+
+    /// What is open above the dock was here the last time.
+    fn options_place(&self, ctx: &Context) -> Option<Rect> {
+        let id = self.id.with("options");
+        let layer = egui::LayerId::new(Order::Middle, id);
+        ctx.memory(|m| {
+            let there = m.areas().visible_last_frame(&layer);
+            there.then(|| m.area_rect(id)).flatten()
+        })
     }
 
     /// What the window has to say now, at the top in the middle. It never changes the size of
@@ -233,8 +252,7 @@ impl Stage {
         let at = self.all.center_bottom() - vec2(0.0, self.edge());
         self.float(ui, "dock", at, Align2::CENTER_BOTTOM, |ui| {
             widgets::dock(ui, size, |ui| {
-                let info = floating_info().with_tag(IN_DOCK);
-                let builder = egui::UiBuilder::new().ui_stack_info(info);
+                let builder = egui::UiBuilder::new().ui_stack_info(dock_info());
                 ui.scope_builder(builder, |ui| {
                     ui.spacing_mut().interact_size.y = size.control();
                     ui.data_mut(|d| d.insert_temp(Id::unique(IN_DOCK), tools));
@@ -281,9 +299,14 @@ impl Stage {
         });
         let place = ui.ctx().memory(|m| m.area_rect(self.id.with("dock")));
         if let Some(place) = place {
+            // The notes beside it are written already.
+            if dock_place(ui.ctx(), self.id) != Some(place) {
+                ui.ctx().request_repaint();
+            }
             let key = self.id.with("place");
             ui.ctx().data_mut(|d| d.insert_temp(key, place));
         }
+        let above = self.options_place(ui.ctx());
         let now = open(ui.ctx(), self.id, first);
         let is = |e: &&Entry<T>| matches!(e, Entry::Item(i) if Some(i.what) == now);
         if let (Some(what), Some(_)) = (now, entries.iter().find(is)) {
@@ -298,6 +321,11 @@ impl Stage {
                     ui.horizontal_wrapped(|ui| draw(ui, what));
                 });
             });
+        }
+        let id = self.id.with("options");
+        let now = now.and_then(|_| ui.ctx().memory(|m| m.area_rect(id)));
+        if now.is_some() && now != above {
+            ui.ctx().request_repaint();
         }
         changed
     }
@@ -339,6 +367,66 @@ impl Stage {
         }
         (items, tools)
     }
+}
+
+/// What has to be visible in every window, from `at` upwards, the first one lowest. No line is
+/// longer than `wide`. In a `row` they are beside each other as long as there is room.
+pub fn show_notes(
+    ui: &Ui,
+    id: Id,
+    notes: &[(String, String)],
+    (at, wide): (Pos2, f32),
+    row: bool,
+) -> f32 {
+    for ((i, (note, why)), (rect, galley)) in notes
+        .iter()
+        .enumerate()
+        .zip(note_places(ui, notes, wide, row))
+    {
+        let rect = rect.translate(at.to_vec2());
+        outlined(ui.painter(), rect.min, Align2::LEFT_TOP, galley, WARN);
+        let label = ui.interact(rect, id.with(("note", i)), Sense::hover());
+        label.widget_info(|| WidgetInfo::labeled(Role::Label, true, note));
+        if !why.is_empty() {
+            label.on_hover_text(why);
+        }
+        take_place(ui.ctx(), rect.expand(2.0));
+    }
+    notes_height(ui, notes, wide, row)
+}
+
+/// What they need of the height.
+pub fn notes_height(ui: &Ui, notes: &[(String, String)], wide: f32, row: bool) -> f32 {
+    let places = note_places(ui, notes, wide, row);
+    let top = places.iter().map(|p| p.0.top()).fold(0.0, f32::min);
+    -top
+}
+
+/// Above 0 and beside it.
+fn note_places(
+    ui: &Ui,
+    notes: &[(String, String)],
+    wide: f32,
+    row: bool,
+) -> Vec<(Rect, Arc<Galley>)> {
+    let mut at = Pos2::ZERO;
+    let mut top = 0.0_f32;
+    let mut places = Vec::new();
+    for (note, _) in notes {
+        let font = crate::theme::font(SMALL);
+        let galley = ui
+            .painter()
+            .layout(note.clone(), font, WARN, wide.max(BESIDE));
+        let size = galley.size();
+        if at.x > 0.0 && (!row || at.x + size.x > wide) {
+            at = pos2(0.0, top - 2.0);
+        }
+        let rect = Rect::from_min_size(at - vec2(0.0, size.y), size);
+        top = top.min(rect.top());
+        at.x = rect.right() + 16.0;
+        places.push((rect, galley));
+    }
+    places
 }
 
 /// Where the dock of this window was the last time.

@@ -465,3 +465,135 @@ fn a_window_is_filled_hardly_more_than_once() {
         assert!(whole < 1.6, "{:?}: {whole:.2} times: {each:#?}", bar.kind);
     }
 }
+
+fn meet(a: Rect, b: Rect) -> bool {
+    let both = a.intersect(b);
+    both.width() > 0.5 && both.height() > 0.5
+}
+
+/// With the longest name of an adapter, and with one line of settings open or not. The scale
+/// bars go out of the way of all that floats.
+#[test]
+fn notes_and_scale_bars_are_never_covered() {
+    let long = "OpenGL graphics: Parallels using Apple M4 Max (Compat), with an older driver";
+    for bar in [&VIEWER, &MPR, &VOLUME, &CURVED] {
+        let (_folder, mut p) = show(bar);
+        app(&mut p).graphics_note = Some((long.into(), "Everything works, but slower.".into()));
+        for (wide, high) in [
+            (420.0, 700.0),
+            (700.0, 500.0),
+            (1000.0, 640.0),
+            (1376.0, 800.0),
+            (1600.0, 940.0),
+            (2752.0, 1600.0),
+        ] {
+            for (hidden, settings) in [(false, false), (false, true), (true, false)] {
+                let what = format!("{:?} {wide}x{high} {hidden} {settings}", bar.kind);
+                app(&mut p).settings_mut().viewer.controls_hidden = hidden;
+                p.set_size(vec2(wide, high));
+                let opens = match bar.kind {
+                    Some(Kind::Volume3d) => "Orientations",
+                    Some(_) => "Thick Slab",
+                    None => "",
+                };
+                let click = |p: &mut Program| {
+                    if let Some(tool) = p.query_all_by_label(opens).next().filter(|_| settings) {
+                        tool.click();
+                    }
+                    p.run_steps(4);
+                };
+                click(&mut p);
+                // Over the dock the row of the tool opens.
+                let over = if settings { high - 40.0 } else { high / 2.0 };
+                p.hover_at(Pos2::new(wide / 2.0, over));
+                p.run_steps(8);
+                let window = Rect::from_min_size(Pos2::ZERO, vec2(wide, high));
+                let taken = crate::viewer::floating_places(&p.ctx);
+                let note = |name: &str| {
+                    let found = places(&p, name);
+                    assert_eq!(found.len(), 1, "{what}: {name}");
+                    found[0]
+                };
+                let notes = [note(long), note("Not for diagnostic use")];
+                assert!(!meet(notes[0], notes[1]), "{what}: {notes:?}");
+                for note in notes {
+                    assert!(window.contains_rect(note), "{what}: {note}");
+                    for other in &taken {
+                        let own = notes.iter().any(|n| n.expand(2.5).contains_rect(*other));
+                        assert!(own || !meet(note, *other), "{what}: {note} and {other}");
+                    }
+                }
+                let bars = match wide < 1000.0 {
+                    true => Vec::new(),
+                    false => rulers(&p, window),
+                };
+                assert!(
+                    !bars.is_empty() || bar.kind.is_some() || wide < 1000.0,
+                    "{what}"
+                );
+                for (ends, _) in bars {
+                    let line = Rect::from_two_pos(ends[0], ends[1]).expand(3.0);
+                    for other in &taken {
+                        assert!(!meet(line, *other), "{what}: bar {line} and {other}");
+                    }
+                }
+                click(&mut p);
+            }
+        }
+    }
+}
+
+/// A name that is wider than its plane goes on in the next line.
+#[test]
+fn the_whole_name_is_readable_above_planes_and_volumes() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = make_test_data::body::STUDIES;
+    let mut p = with_data(folder.path(), data, make_test_data::body::make);
+    app(&mut p).report = None;
+    let series = app(&mut p).with_features(|_, cx| {
+        let library = cx.services.library;
+        let rows = library.studies(&StudyQuery::default()).unwrap().rows;
+        let study = rows.iter().find(|s| s.patient_id == "EX-20285").unwrap();
+        library.series(study.id).unwrap()[0].id
+    });
+    let series = series.unwrap();
+    for kind in [Kind::Mpr, Kind::Volume3d, Kind::Cpr] {
+        app(&mut p).request(Request::To(kind, Command::OpenSeries(series)));
+        p.run_steps(2);
+        until(&mut p, "the window", |a| a.features.get(kind).settled());
+        for (wide, high) in [(700.0, 700.0), (1000.0, 700.0), (1600.0, 940.0)] {
+            p.set_size(vec2(wide, high));
+            p.run_steps(5);
+            let all = texts(&p, Rect::from_min_size(Pos2::ZERO, vec2(wide, high)));
+            let all = all.join(" ").replace('\n', " ").replace("- ", "-");
+            for part in [
+                "Featherstonehaugh-Cholmondeley,",
+                "Maximiliana",
+                "Bartholomea",
+            ] {
+                assert!(all.contains(part), "{kind:?} at {wide}: {part} in {all}");
+            }
+        }
+    }
+}
+
+/// As above, for both views of the start screen on a computer without an adapter.
+#[test]
+fn the_start_screen_is_filled_hardly_more_than_once() {
+    use crate::browser::View;
+    let folder = tempfile::tempdir().unwrap();
+    let data = make_test_data::body::STUDIES;
+    let mut p = with_data(folder.path(), data, make_test_data::body::make);
+    app(&mut p).report = None;
+    crate::look::set_software(&p.ctx, true);
+    p.set_size(vec2(1600.0, 940.0));
+    for view in [View::Table, View::Patients] {
+        app(&mut p).settings_mut().browser.view = view;
+        until(&mut p, "idle", |a| a.browser.idle());
+        p.run_steps(5);
+        let (whole, each) = filled(&p);
+        println!("{view:?}: {whole:.2} times the window");
+        let each = &each[..10];
+        assert!(whole < 1.6, "{view:?}: {whole:.2} times: {each:#?}");
+    }
+}

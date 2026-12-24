@@ -7,9 +7,9 @@ use super::toolbar::DOCK;
 use super::{Content, DraggedSeries, StudyView, Tile, ViewContext, ViewId, ViewRequest};
 use crate::browser::series_thumbnail;
 use crate::look::widgets::{self, plain, round, segment};
-use crate::look::{self, DIM, Glyph, INK, SMALL, Size, WARN, Weight, text};
+use crate::look::{self, DIM, Glyph, INK, SMALL, Size, Weight, text};
 use crate::roi;
-use crate::viewer::image_text;
+use crate::toolbar::floating::{notes_height, show_notes};
 use crate::{feature, overflow, toolbar};
 use eframe::egui::{
     self, Align2, Area, Color32, Context, Id, Margin, Order, Popup, PopupCloseBehavior, Pos2, Rect,
@@ -49,6 +49,8 @@ pub struct Stage {
     pub told: bool,
     /// How high that was the last time. In a small window it takes several lines.
     pub told_height: f32,
+    /// How high the notes are below the dock, when there is no room beside it.
+    pub noted: f32,
     /// There is one image, and nothing beside it.
     pub one: bool,
     /// The pill above the dock is there.
@@ -87,8 +89,7 @@ impl Stage {
 
     /// Below the dock. In a narrow window there is no room beside it for the notes.
     fn dock_edge(&self) -> f32 {
-        let notes = if self.is_narrow() { 18.0 } else { 0.0 };
-        self.size.edge() + notes
+        self.size.edge() + self.noted
     }
 
     fn dock_top(&self) -> f32 {
@@ -140,6 +141,11 @@ const AFTER_CHOICE: f64 = 4.0;
 
 fn options_id(ctx: &Context) -> Id {
     Id::unique(("options above the dock", ctx.viewport_id()))
+}
+
+/// Where the dock is.
+fn dock_id(ctx: &Context) -> Id {
+    Id::unique(("place of the dock", ctx.viewport_id()))
 }
 
 /// The places of what floats, so that text on the images can go out of the way.
@@ -242,9 +248,14 @@ impl StudyView {
                 .max(partner.map_or(0.0, |v| v.told_height))
                 .max(Size::of(all.size()).segments())
                 + if beside && noted { NOTED } else { 0.0 },
+            noted: 0.0,
             one,
             options: one,
         };
+        if stage.is_narrow() {
+            let wide = all.width() - 2.0 * stage.size.edge();
+            stage.noted = notes_height(ui, &cx.notes, wide, true) + 2.0;
+        }
         // Those for the ROIs have two rows, and one image goes on below them.
         if !one || self.panel(cx) == Panel::Rois {
             stage.options = self.options_shown(ui.ctx(), &stage, cx);
@@ -295,8 +306,8 @@ impl StudyView {
     /// Everything that floats. After the images, so that it gets the mouse first.
     pub(super) fn controls(&mut self, ui: &mut Ui, stage: Stage, cx: &mut ViewContext) {
         let own = ui.max_rect();
-        self.notes(ui, stage, cx);
         if stage.hidden {
+            self.notes(ui, stage, cx);
             if stage.leads {
                 self.show_again(ui, stage, cx);
             }
@@ -319,6 +330,8 @@ impl StudyView {
             self.note_choice(ui.ctx(), cx);
             self.scout_card(ui, own, stage, cx);
         }
+        // When it is known where the dock is.
+        self.notes(ui, stage, cx);
         self.pair_pill(ui, own, stage, cx);
     }
 
@@ -332,21 +345,35 @@ impl StudyView {
         let edge = stage.size.edge();
         let low = if stage.hidden { 4.0 } else { edge - 4.0 };
         let mut at = pos2(stage.all.left() + edge, stage.all.bottom() - low);
-        for (i, (note, why)) in cx.notes.iter().enumerate() {
-            let rect = image_text(ui.painter(), at, Align2::LEFT_BOTTOM, note, SMALL, WARN);
-            let id = ui.scope_id().with(("note", i));
-            let label = ui.interact(rect, id, Sense::hover());
-            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, note));
-            if !why.is_empty() {
-                label.on_hover_text(why);
-            }
-            take(ui.ctx(), rect.expand(2.0));
-            if stage.hidden {
-                at.x = rect.right() + 16.0;
-            } else {
-                at.y = rect.top() - 2.0;
+        let mut wide = stage.all.width() - 2.0 * edge;
+        if stage.hidden {
+            wide -= 170.0;
+        } else if !stage.is_narrow() {
+            let area = Id::unique(("floats", self.id, "options"));
+            let open = ui.memory(|m| m.area_rect(area));
+            let open = open.filter(|_| stage.options);
+            let dock = ui.data(|d| d.get_temp::<Rect>(dock_id(ui.ctx())));
+            // Beside the dock they stay below what is open above it.
+            let low = |beside: &f32| {
+                let top = at.y - notes_height(ui, &cx.notes, *beside, false);
+                *beside >= 100.0 && open.is_none_or(|o| top > o.bottom() + 4.0)
+            };
+            match dock.map(|d| d.left() - at.x - 10.0).filter(low) {
+                Some(beside) => wide = beside,
+                None => {
+                    let top = open.map_or(stage.dock_top(), |o| o.top().min(stage.dock_top()));
+                    at.y = top - 6.0;
+                }
             }
         }
+        let id = ui.scope_id().with("notes");
+        show_notes(
+            ui,
+            id,
+            &cx.notes,
+            (at, wide),
+            stage.hidden || stage.is_narrow(),
+        );
     }
 
     fn show_again(&self, ui: &mut Ui, stage: Stage, cx: &mut ViewContext) {
@@ -591,6 +618,16 @@ impl StudyView {
                         });
                 });
             });
+        let ctx = ui.ctx();
+        let area = Id::unique(("floats", self.id, "dock"));
+        if let Some(place) = ctx.memory(|m| m.area_rect(area)) {
+            let id = dock_id(ctx);
+            // Of two studies the other one has written its notes already.
+            if ctx.data(|d| d.get_temp::<Rect>(id)) != Some(place) {
+                ctx.request_repaint();
+            }
+            ctx.data_mut(|d| d.insert_temp(id, place));
+        }
     }
 
     /// What belongs to the tool that is used.

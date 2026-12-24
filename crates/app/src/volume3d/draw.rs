@@ -3,7 +3,7 @@
 
 use super::crop::{self, Side};
 use super::gpu::Gfx;
-use super::scene::{Grab, Marked, Mode, Outline, Scene, Tool};
+use super::scene::{DRAFT, Grab, Marked, Mode, Outline, Scene, Tool};
 use crate::mpr::draw::who_lines;
 use crate::theme;
 use crate::theme::font;
@@ -290,7 +290,7 @@ fn drag(
 pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Input) {
     let place = Place::of(scene, rect, ui.pixels_per_point());
     let title = scene.title();
-    let marks = scene.marks();
+    let marks = marks_now(scene);
     response.widget_info(|| {
         let mut text = title.clone();
         for mark in &marks {
@@ -350,6 +350,21 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
         );
         painter.rect_filled(line, 0.0, theme::ACCENT);
     }
+}
+
+/// What limits the picture. A draft says how much of the full picture is there.
+/// `part` of 1 is done.
+fn draft(part: f32) -> String {
+    let share = (part.clamp(0.0, 1.0) * 100.0).floor();
+    format!("Draft, getting sharper: {share} %. Small structures can be missing")
+}
+
+fn marks_now(scene: &Scene) -> Vec<String> {
+    let words = |mark: &str| match scene.picture.progress() {
+        Some(part) if mark == DRAFT => draft(part),
+        _ => mark.to_owned(),
+    };
+    scene.marks().into_iter().map(words).collect()
 }
 
 /// What is written on a picture that is saved. The lines of the crop box and marks of the
@@ -555,14 +570,25 @@ fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect, taken: &mut
 }
 
 /// What limits the picture, where nobody overlooks it.
-fn banner(painter: &Painter, rect: Rect, marks: &[&str], taken: &mut Vec<Rect>) {
+fn banner(painter: &Painter, rect: Rect, marks: &[impl AsRef<str>], taken: &mut Vec<Rect>) {
     for mark in marks {
-        let galley = painter.layout_no_wrap((*mark).to_owned(), font(11.5), theme::WARN);
+        let galley = painter.layout_no_wrap(mark.as_ref().to_owned(), font(11.5), theme::WARN);
         let at = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 8.0);
         let behind = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 1.5));
         let there = settle(behind, rect, false, taken);
         painter.rect_filled(there, theme::RADIUS, Color32::from_black_alpha(185));
         painter.galley(at + (there.min - behind.min), galley, theme::WARN);
         taken.push(there);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_draft_says_how_much_is_done() {
+        let all = [0.0, 0.456, 0.999, 1.2].map(super::draft);
+        let share = |text: &String| text.split(' ').nth(3).unwrap().to_owned();
+        assert_eq!(all.each_ref().map(share), ["0", "45", "99", "100"]);
+        assert!(all[1].contains("45 %. Small structures can be missing"));
     }
 }

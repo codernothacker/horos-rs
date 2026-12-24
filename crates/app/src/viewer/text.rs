@@ -56,6 +56,18 @@ pub fn outlined(
     rect
 }
 
+/// All of `words`, in as many lines as it takes at this width.
+pub fn whole_lines(painter: &Painter, words: &str, size: f32, width: f32) -> Vec<String> {
+    let galley = painter.layout(
+        words.to_owned(),
+        font(size),
+        Color32::WHITE,
+        width.max(20.0),
+    );
+    let rows = galley.rows.iter().map(|r| r.text().trim().to_owned());
+    rows.filter(|r| !r.is_empty()).collect()
+}
+
 /// Whether a tile, or what is left of it, has no room for the usual short texts.
 pub fn is_tiny(free: Rect) -> bool {
     free.height() < 130.0 || free.width() < 200.0
@@ -268,8 +280,19 @@ impl ImageText<'_> {
             rank: line.rank,
             text: line.text,
         };
+        // Who it is and which image is never cut.
+        let whole = |line: AnnotationLine| {
+            let wide = line.rank == 0 && width(&line.text, size) > inner.width();
+            let parts = match wide {
+                true => whole_lines(painter, &line.text, size, inner.width()),
+                false => vec![line.text],
+            };
+            let rank = line.rank;
+            let parts = parts.into_iter();
+            parts.map(move |text| AnnotationLine { text, rank })
+        };
         let lines = [top_left, top_right, bottom_left, bottom_right]
-            .map(|l| l.into_iter().map(fit).collect());
+            .map(|l| l.into_iter().flat_map(whole).map(fit).collect());
         let to_area = |r: &Rect| Area {
             x: r.left().into(),
             y: r.top().into(),

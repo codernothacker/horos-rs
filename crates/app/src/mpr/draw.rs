@@ -7,6 +7,7 @@ use super::scene::{Grab, Scene, Show, name, position};
 use crate::theme;
 use crate::theme::font;
 use crate::toolbar::floating::settle;
+use crate::viewer::whole_lines;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Modifiers, Painter, PointerButton, Pos2, Rect, Response,
     Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
@@ -31,6 +32,8 @@ const TAG: f32 = 10.0;
 const LOW: f32 = 150.0;
 /// Between the text in the corners and the edge, so that the frame does not cover it.
 pub const MARGIN: f32 = 8.0;
+/// Between a ruler and any text or control.
+const CLEAR: f32 = 5.0;
 /// The scales, as far from the left and from the lower edge as in Horos.
 const SCALE_AT: [f32; 2] = [32.0, 24.0];
 pub const SCALE: Color32 = Color32::from_rgb(0, 255, 0);
@@ -401,20 +404,20 @@ pub fn who(row: &StudyRow) -> [String; 3] {
     [name, row.patient_id.trim().to_owned(), born.join(", ")]
 }
 
-/// This in lines as wide as half of `room`. Only what has no room in a line of its own is cut.
+/// This in lines as wide as half of `room`. Nothing of it is cut.
 pub fn who_lines(painter: &Painter, who: &[String; 3], size: f32, room: Rect) -> Vec<String> {
     let [name, id, born] = who;
-    let short = |text: &str| shortened(painter, text, size, room);
-    let mut lines = vec![short(name)];
+    let whole = |text: &str| whole_lines(painter, text, size, half(room));
+    let mut lines = whole(name);
     let both = [id.as_str(), born].map(|t| (!t.is_empty()).then_some(t));
     let both: Vec<&str> = both.into_iter().flatten().collect();
     let one = both.join(", ");
-    if short(&one) == one {
-        lines.push(one);
+    let line = whole(&one);
+    if line.len() < 2 {
+        lines.extend(line);
     } else {
-        lines.extend(both.into_iter().map(short));
+        lines.extend(both.into_iter().flat_map(whole));
     }
-    lines.retain(|l| !l.is_empty());
     lines
 }
 
@@ -714,19 +717,22 @@ pub fn rulers(
             bottom = bottom.min(t.top());
         }
     }
-    // Shorter ones rather than one through a text.
-    let mut placed = Vec::new();
-    for share in [1.0, 0.6, 0.35] {
+    // Shorter ones rather than one through a text, or one far away from the edge.
+    let tries = [1.0, 0.6, 0.35].map(|share| {
         let mut found = rulers_of(rect, per_mm, share);
         if bottom - top < LOW && found[1].is_some() {
             // One of them says it, and both would be in the middle of the picture.
             found[0] = None;
         }
-        placed = place_rulers(painter, rect, found, what, taken);
-        if placed.iter().all(|r| r.free) {
-            break;
-        }
-    }
+        place_rulers(painter, rect, found, what, taken)
+    });
+    let away = |placed: &Vec<Placed>| {
+        let covered = placed.iter().filter(|r| !r.free).count();
+        let moved = placed.iter().map(|r| r.moved).fold(0.0, f32::max);
+        (covered, (moved / 12.0) as u32)
+    };
+    // The first one of equals, which is the longest.
+    let mut placed = tries.into_iter().min_by_key(away).unwrap_or_default();
     if placed.iter().any(|r| r.free) {
         placed.retain(|r| r.free);
     }
@@ -762,6 +768,8 @@ struct Placed {
     there: Rect,
     /// It meets no text and no control.
     free: bool,
+    /// How far it is from its usual place.
+    moved: f32,
 }
 
 fn place_rulers(
@@ -771,7 +779,8 @@ fn place_rulers(
     what: &str,
     taken: &[Rect],
 ) -> Vec<Placed> {
-    let mut taken = taken.to_vec();
+    // Not as close to a text as if it belonged to it.
+    let mut taken: Vec<Rect> = taken.iter().map(|t| t.expand(CLEAR)).collect();
     let mut placed = Vec::new();
     for (i, ruler) in found.into_iter().enumerate() {
         let Some(Ruler { ends, label }) = ruler else {
@@ -812,14 +821,20 @@ fn place_rulers(
             marks,
             there,
             free,
+            moved: by.length(),
         });
     }
     placed
 }
 
-/// A name that leaves room for the other corner. It never disappears without being asked for.
+/// How wide a text in a corner is at most, so that the other corner has room.
+fn half(rect: Rect) -> f32 {
+    (rect.width() / 2.0 - 20.0).max(40.0)
+}
+
+/// A description that leaves room for the other corner.
 pub fn shortened(painter: &Painter, name: &str, size: f32, rect: Rect) -> String {
-    let room = (rect.width() / 2.0 - 20.0).max(40.0);
+    let room = half(rect);
     let fits = |text: &str| {
         let galley = painter.layout_no_wrap(text.to_owned(), font(size), theme::ANNOTATION);
         galley.size().x <= room

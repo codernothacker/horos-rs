@@ -609,7 +609,7 @@ fn drafts_never_stay_and_letters_belong_to_the_picture() {
         return;
     };
     let tab = open(&mut p, 4000, "Straight");
-    let mark = |p: &mut Program| p.query_by_label_contains("Draft: small").is_some();
+    let mark = |p: &mut Program| p.query_by_label_contains("Draft").is_some();
     for mode in [Mode::Mip, Mode::Volume] {
         let s = scene(&mut p, tab);
         s.mode = mode;

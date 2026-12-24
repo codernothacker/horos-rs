@@ -162,6 +162,9 @@ pub struct Cutting {
     pub spare_others: bool,
 }
 
+/// Of [`Scene::marks`], for every picture but the full one.
+pub const DRAFT: &str = "Draft: small structures can be missing";
+
 /// What was clicked.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Marked {
@@ -784,7 +787,7 @@ impl Scene {
         // One of another size is stretched or shrunk.
         let draft = |s: &Shown| !s.is_full() || s.wanted.size != self.size();
         if self.picture.shown().is_some_and(draft) {
-            marks.push("Draft: small structures can be missing");
+            marks.push(DRAFT);
         }
         marks
     }

@@ -586,7 +586,12 @@ fn corner_text_never_meets() {
             let number = if simple { "1 of 2048" } else { "Im: 1/2048" };
             let numbers = has(number) && has("Instance: 2048");
             assert!(numbers && has("WL: "), "{side}: {written:?}");
-            assert_eq!(has("Example-Wolfes"), !hide_identity, "{side}: {written:?}");
+            // The whole name, over several lines where one is too short.
+            let all: String = written.iter().map(|w| w.0.as_str()).collect();
+            let last = if simple { "Alexandra" } else { "Theodora" };
+            for part in ["Example-Wolfes", last] {
+                assert_eq!(all.contains(part), !hide_identity, "{side}: {written:?}");
+            }
             // Four letters and the lines above are never left out.
             assert!(written.len() >= 6, "{side}: {written:?}");
         }
@@ -1282,5 +1287,44 @@ fn dates_have_the_same_size_in_all_tiles() {
         });
         let heights: Vec<f32> = heights.collect();
         assert_eq!(heights[0], heights[1], "{width} points");
+    }
+}
+
+/// On the smallest tiles as well, and with every text shown.
+#[test]
+fn the_whole_name_is_readable_everywhere() {
+    use super::settings::Annotations;
+    let name = "Featherstonehaugh-Cholmondeley, Maximiliana Bartholomea";
+    let folder = tempfile::tempdir().unwrap();
+    let data = make_test_data::body::STUDIES;
+    let mut p = with_data(folder.path(), data, make_test_data::body::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-20285");
+    let id = view(app(&mut p)).unwrap().id;
+    for level in [Annotations::Simple, Annotations::Full] {
+        app(&mut p).settings_mut().viewer.set_level(level);
+        for wide in [1000.0, 1600.0, 2752.0] {
+            for (rows, columns) in [(1, 1), (1, 2), (2, 3), (3, 4)] {
+                p.set_size(vec2(wide, wide * 0.6));
+                app(&mut p).with_view(id, |view, cx| view.set_layout(rows, columns, cx));
+                p.run_steps(3);
+                until(&mut p, "images", |a| view(a).is_some_and(|v| v.settled()));
+                p.run_steps(4);
+                let study = view(app(&mut p)).unwrap();
+                let shown = study.tiles.iter().filter_map(|t| t.content());
+                let cells = shown.flat_map(|c| c.cells().iter());
+                let mut seen = 0;
+                for cell in cells.filter(|c| c.on_screen().is_some()) {
+                    let all: Vec<&str> = cell.written.iter().map(|w| w.0.as_str()).collect();
+                    let all = all.join(" ").replace("- ", "-");
+                    let what = format!("{level:?} {wide} {rows}x{columns}");
+                    for part in name.split(' ') {
+                        assert!(all.contains(part), "{what}: {part} in {all}");
+                    }
+                    seen += 1;
+                }
+                assert!(seen > 0);
+            }
+        }
     }
 }

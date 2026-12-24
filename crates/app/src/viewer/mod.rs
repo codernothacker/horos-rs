@@ -43,7 +43,7 @@ pub use pair::{Pair, Partner, SavedPair};
 pub use session::{SavedPicture, SavedView};
 pub use settings::Settings;
 pub use single::Single;
-pub use text::image_text;
+pub use text::{image_text, outlined, whole_lines};
 pub use tile::{Content, Kept, State, Tile};
 
 use crate::browser::{Thumbnails, date};
