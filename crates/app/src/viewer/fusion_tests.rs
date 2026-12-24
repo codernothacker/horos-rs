@@ -68,6 +68,12 @@ fn at(p: &mut Program, point: [f64; 3]) -> Pos2 {
 }
 
 fn go_to(p: &mut Program, z: f64) {
+    // An image can be shown before the positions of all others are read, and then the nearest one
+    // of those that are known is not always the right one.
+    until(p, "positions", |a: &App| {
+        let active = view(a).and_then(StudyView::active);
+        active.is_some_and(super::Content::is_placed)
+    });
     let geometry = study(p).active().unwrap().geometry();
     let places = geometry.slices.iter().enumerate();
     let places = places.filter_map(|(i, s)| Some((i, (s.as_ref()?.plane.origin[2] - z).abs())));
