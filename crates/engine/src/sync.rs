@@ -187,7 +187,7 @@ fn sync_zoom_pan(
     if a.angle_to(&b) > rules.parallel_tolerance {
         return Err(Refusal::NotParallel);
     }
-    let view = source.view().ok_or(Refusal::NoGeometry)?;
+    let view = source.free_view().ok_or(Refusal::NoGeometry)?;
     let middle = a.plane.pixel_to_patient(view.center[0], view.center[1]);
     let (c, r, _) = b.plane.patient_to_pixel(middle);
     // A limb scanned next to another one would be moved out of sight.

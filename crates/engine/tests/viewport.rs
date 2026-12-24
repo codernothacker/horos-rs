@@ -384,3 +384,40 @@ fn added_images_change_numbers_only() {
     v.renumber(1, |i| i);
     assert_eq!(v.state().frame, 0);
 }
+
+#[test]
+fn an_image_is_fitted_into_what_is_free() {
+    let mut v = viewer_engine::Viewport::new(1, [1000.0, 600.0]);
+    v.set_image(image([100, 100]));
+    v.set_margins([200.0, 50.0, 0.0, 150.0]);
+    let at = |v: &viewer_engine::Viewport, pixel| v.pixel_to_screen(pixel).unwrap();
+    let near = |a: [f64; 2], b: [f64; 2]| {
+        assert!(
+            (a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9,
+            "{a:?} {b:?}"
+        );
+    };
+    // 800 x 400 are free, their middle is at 600, 250.
+    assert_eq!(v.view().unwrap().zoom, 4.0);
+    near(at(&v, [49.5, 49.5]), [600.0, 250.0]);
+    for turn in [Command::Rotate(0.7), Command::FlipHorizontal] {
+        v.apply(turn);
+        near(at(&v, [49.5, 49.5]), [600.0, 250.0]);
+    }
+    // The point below the pointer stays there, and the image goes where the hand goes.
+    let under = v.screen_to_pixel([300.0, 100.0]).unwrap();
+    v.apply(Command::ZoomAbout {
+        factor: 3.0,
+        anchor: [300.0, 100.0],
+    });
+    near(at(&v, under), [300.0, 100.0]);
+    v.apply(Command::Pan { dx: 40.0, dy: -7.0 });
+    near(at(&v, under), [340.0, 93.0]);
+    // Controls that go away do not change what is in the middle.
+    let middle = v.screen_to_pixel([600.0, 250.0]).unwrap();
+    v.set_margins([0.0; 4]);
+    near(at(&v, middle), [500.0, 300.0]);
+    // Without room there are none.
+    v.set_margins([600.0, 0.0, 600.0, 0.0]);
+    near(at(&v, middle), [500.0, 300.0]);
+}

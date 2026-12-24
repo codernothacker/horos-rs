@@ -148,7 +148,7 @@ pub fn annotation_lines(
     ]
     .map(|lines| {
         let line = |fields: &Vec<AnnotationField>| {
-            let filled = |f: &AnnotationField| Some((field(*f, input)?, f.rank()));
+            let filled = |f: &AnnotationField| Some((annotation_field(*f, input)?, f.rank()));
             let (texts, ranks): (Vec<_>, Vec<_>) = fields.iter().filter_map(filled).unzip();
             Some(AnnotationLine {
                 text: texts.join(" "),
@@ -170,7 +170,8 @@ pub fn annotate(layout: &AnnotationLayout, input: &AnnotationInput) -> Annotatio
     }
 }
 
-fn field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
+/// The text of one field, or nothing when the files do not say it.
+pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
     if input.identity == Identity::Hide && which.identifies() {
         return None;
     }

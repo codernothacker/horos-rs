@@ -11,6 +11,8 @@ pub struct Settings {
     pub annotations: bool,
     /// Leaves out names and ids on the images, for demonstrations.
     pub hide_identity: bool,
+    /// Only who, when and which image. The rest is in the corners as in Horos otherwise.
+    pub simple: bool,
     /// Lines, letters and scale bars without the text in the corners.
     pub graphic_only: bool,
     /// Which changes of one tile the others of the study follow.
@@ -35,7 +37,11 @@ pub struct Settings {
     /// Images per second of a loop when the files do not say.
     pub cine_rate: f64,
     pub mouse: Buttons,
-    pub toolbar: Look,
+    /// The tools below the images.
+    pub dock: Look,
+    /// Nothing floats above the images. Not kept until the next start.
+    #[serde(skip)]
+    pub controls_hidden: bool,
 }
 
 impl Default for Settings {
@@ -43,6 +49,7 @@ impl Default for Settings {
         Self {
             annotations: true,
             hide_identity: false,
+            simple: true,
             graphic_only: false,
             sync_position: true,
             sync_window: false,
@@ -57,7 +64,8 @@ impl Default for Settings {
             rois: Default::default(),
             cine_rate: Cine::DEFAULT_RATE,
             mouse: Buttons::default(),
-            toolbar: Look::default(),
+            dock: Look::default(),
+            controls_hidden: false,
         }
     }
 }
@@ -68,7 +76,9 @@ pub enum Annotations {
     None,
     /// What is drawn, without the text in the corners.
     Graphic,
-    /// Without the name and ids of the patient.
+    /// Who it is, when, which image and its window.
+    Simple,
+    /// Everything, without the name and ids of the patient.
     Basic,
     Full,
 }
@@ -83,6 +93,7 @@ impl Settings {
         match () {
             _ if !self.annotations => Annotations::None,
             _ if self.graphic_only => Annotations::Graphic,
+            _ if self.simple => Annotations::Simple,
             _ if self.hide_identity => Annotations::Basic,
             _ => Annotations::Full,
         }
@@ -93,8 +104,12 @@ impl Settings {
         match level {
             Annotations::None => {}
             Annotations::Graphic => self.graphic_only = true,
+            Annotations::Simple => {
+                (self.graphic_only, self.simple) = (false, true);
+                self.hide_identity = false;
+            }
             Annotations::Basic | Annotations::Full => {
-                self.graphic_only = false;
+                (self.graphic_only, self.simple) = (false, false);
                 self.hide_identity = level == Annotations::Basic;
             }
         }
@@ -106,13 +121,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn four_levels_of_text() {
+    fn five_levels_of_text() {
         let mut s = Settings::default();
-        assert_eq!(s.level(), Annotations::Full);
+        assert_eq!(s.level(), Annotations::Simple);
         for level in [
             Annotations::Basic,
             Annotations::None,
             Annotations::Graphic,
+            Annotations::Simple,
             Annotations::Full,
         ] {
             s.set_level(level);

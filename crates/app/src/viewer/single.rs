@@ -52,6 +52,7 @@ impl Single {
             settings,
             active: false,
             mark_active: false,
+            title: None,
         };
         self.0.draw(ui, rect, response, &input);
     }

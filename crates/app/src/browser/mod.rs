@@ -30,7 +30,7 @@ mod tools;
 mod words;
 mod work;
 
-pub use card::{CARD, Mark, series_card};
+pub use card::series_thumbnail;
 pub use importing::{Importing, Report};
 #[cfg(test)]
 pub use papers::copy_to;
@@ -76,6 +76,9 @@ pub enum Request {
     /// Brings all windows and tabs with studies to the front.
     ShowViewers,
     CancelImport,
+    /// Shows the menu bar, or hides it. For the start screen.
+    #[allow(dead_code)]
+    ShowMenu,
     Open {
         study: StudyId,
         series: Option<SeriesId>,

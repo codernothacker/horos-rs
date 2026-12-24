@@ -304,6 +304,7 @@ impl Step for ColorPixels {
         app: &mut App,
         pictures: &[Picture],
     ) -> Result<(), String> {
+        super::base::only_images(app, false);
         let root = pictures.iter().find(|p| p.0 == egui::ViewportId::ROOT);
         let picture = &root.ok_or("no picture of the main window")?.1;
         let scale = picture.width() as f64 / f64::from(app.width_in_points().max(1.0));

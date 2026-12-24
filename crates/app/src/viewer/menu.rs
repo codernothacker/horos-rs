@@ -121,6 +121,9 @@ impl StudyView {
                 self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
             }
         });
+        if entry(ui, "Hide Controls", "J") {
+            cx.settings.controls_hidden = !cx.settings.controls_hidden;
+        }
         if entry(ui, "Keys and Mouse…", "F1") {
             self.help = true;
         }
@@ -184,6 +187,7 @@ impl StudyView {
                 ("None", Annotations::None),
                 ("Graphics Only", Annotations::Graphic),
                 ("Basic (No Name)", Annotations::Basic),
+                ("Simple (Patient, Date, Image)", Annotations::Simple),
                 ("Full (Patient Name)", Annotations::Full),
             ] {
                 if ui.radio(now == level, text).clicked() {
@@ -198,7 +202,7 @@ impl StudyView {
         });
     }
 
-    fn window_entries(&mut self, ui: &mut Ui) {
+    pub(super) fn window_entries(&mut self, ui: &mut Ui) {
         let mut chosen = None;
         if entry(ui, "Default WL & WW", "0") {
             chosen = Some(Command::SetWindow(WindowChoice::Default));
@@ -227,7 +231,7 @@ impl StudyView {
         }
     }
 
-    fn colour_entries(&mut self, ui: &mut Ui) {
+    pub(super) fn colour_entries(&mut self, ui: &mut Ui) {
         if entry(ui, "Invert", "I") {
             self.apply(Command::ToggleInvert);
         }

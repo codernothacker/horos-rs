@@ -4,6 +4,7 @@
 
 mod customize;
 
+use crate::look;
 use crate::overflow::{self, Part, Spacing};
 use crate::theme::{self, SMALL, Symbol};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
@@ -112,6 +113,17 @@ fn height(icons_only: bool) -> f32 {
     CONTROLS + if icons_only { 0.0 } else { NAME }
 }
 
+/// For what floats above the images: larger, and beside each other instead of below.
+const FLOATS: &str = "floats";
+
+pub fn floating_info() -> egui::UiStackInfo {
+    egui::UiStackInfo::default().with_tag(FLOATS)
+}
+
+fn floats(ui: &Ui) -> bool {
+    !is_in_menu(ui) && ui.stack().iter().any(|s| s.info.tags.contains(FLOATS))
+}
+
 /// The bar around it.
 pub fn frame(own_window: bool) -> egui::Frame {
     theme::bar(own_window).inner_margin(Margin::symmetric(8, 3))
@@ -179,6 +191,32 @@ pub fn show<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     *look != before
 }
 
+/// What is shown, for a kind of toolbar that draws itself, and the sheet to choose it. Says
+/// whether `look` was changed.
+pub fn items<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
+    ctx: &Context,
+    name: &'static str,
+    look: &mut Look,
+    entries: &[Entry<T>],
+) -> (Vec<Item<T>>, bool) {
+    let before = look.clone();
+    let shown = chosen(look, entries).0.into_iter().copied().collect();
+    customize::sheet(ctx, name, look, entries);
+    (shown, *look != before)
+}
+
+/// The `most` of them that matter most, in the same order.
+pub fn most_wanted<T: Copy>(mut items: Vec<Item<T>>, most: usize) -> Vec<Item<T>> {
+    while items.len() > most {
+        let wanted = |i: &usize| (items[*i].active, items[*i].rank);
+        let Some(least) = (0..items.len()).min_by_key(wanted) else {
+            break;
+        };
+        items.remove(least);
+    }
+    items
+}
+
 /// Opens the sheet of the toolbar with that name, for a menu.
 pub fn open_sheet(ctx: &Context, name: &'static str) {
     ctx.data_mut(|d| d.insert_temp(customize::id(name), true));
@@ -223,6 +261,30 @@ pub fn switch(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
     button(ui, name, icon, on, hint)
 }
 
+/// Alone in a round place that floats.
+fn round(ui: &mut Ui, icon: impl Symbol, on: bool, spoken: &str) -> Response {
+    let side = ui.spacing().interact_size.y;
+    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, spoken));
+    let light = match () {
+        _ if on || response.is_pointer_button_down_on() => look::chosen(),
+        _ if response.hovered() => look::hovered(),
+        _ => Color32::TRANSPARENT,
+    };
+    look::float(ui.painter(), rect, side / 2.0);
+    ui.painter().circle_filled(rect.center(), side / 2.0, light);
+    let color = if enabled { look::INK } else { look::DIM };
+    let place = Rect::from_center_size(rect.center(), vec2(side, side) * 0.4);
+    draw_icon(ui, &icon, place, color);
+    if response.has_focus() {
+        let line = Stroke::new(2.0, look::INK);
+        ui.painter()
+            .circle_stroke(rect.center(), side / 2.0 - 1.0, line);
+    }
+    response
+}
+
 /// `spoken` is its name for screen readers.
 fn large(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, spoken: &str) -> Response {
     let only = icons_only(ui);
@@ -258,6 +320,13 @@ pub fn menu(
     if is_in_menu(ui) {
         let button = SubMenuButton::new(name).config(config);
         return button.ui(ui, content).1.is_some();
+    }
+    if floats(ui) {
+        let response = round(ui, icon, false, name);
+        let popup = egui::Popup::menu(&response).close_behavior(config.close_behavior);
+        let open = popup.show(content).is_some();
+        response.on_hover_text(hint);
+        return open;
     }
     let response = large(ui, name, icon, false, name);
     let at = pos2(
@@ -417,16 +486,24 @@ pub fn popup(
             .1
             .is_some();
     }
+    let large = floats(ui);
+    let (line, letters, width) = if large {
+        (26.0, look::NOTE, width * 1.15)
+    } else {
+        (LINE, SMALL, width)
+    };
     let (response, open) = ui
         .allocate_ui_with_layout(
-            vec2(width, LINE),
+            vec2(width, line),
             Layout::left_to_right(Align::Center),
             |ui| {
-                small(ui);
-                let button = Button::new(egui::RichText::new(shown).size(SMALL))
+                if !large {
+                    small(ui);
+                }
+                let button = Button::new(egui::RichText::new(shown).size(letters))
                     .truncate()
-                    .min_size(vec2(width, LINE))
-                    .right_text(egui::RichText::new("  ").size(SMALL));
+                    .min_size(vec2(width, line))
+                    .right_text(egui::RichText::new("  ").size(letters));
                 MenuButton::from_button(button)
                     .config(config)
                     .ui(ui, content)
@@ -494,6 +571,11 @@ pub fn small(ui: &mut Ui) {
 pub fn rows(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     if is_in_menu(ui) {
         ui.vertical(content);
+    } else if floats(ui) {
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 10.0;
+            content(ui);
+        });
     } else {
         ui.vertical(|ui| {
             small(ui);

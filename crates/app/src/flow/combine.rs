@@ -204,8 +204,8 @@ fn fusion() -> Vec<Box<dyn Step>> {
         name: "the-tools",
         begin: |stage, app, _| {
             // A narrow window has some of them in its menu.
-            let tools = ["window", "volume", "orientation", "fusion", "thick-slab"];
-            app.settings_mut().viewer.toolbar.items = Some(tools.map(str::to_owned).into());
+            let tools = ["contrast", "volume", "fusion", "slab"];
+            app.settings_mut().viewer.dock.items = Some(tools.map(str::to_owned).into());
             app.settings_mut().viewer.annotations = true;
             stage.view_mut(app)?.activate(1);
             Ok(())
@@ -230,7 +230,7 @@ fn fusion() -> Vec<Box<dyn Step>> {
     steps.push(Box::new(Act {
         name: "another-frame-of-reference",
         begin: |stage, app, _| {
-            app.settings_mut().viewer.toolbar.items = None;
+            app.settings_mut().viewer.dock.items = None;
             fuse(stage, app, "PET moved")
         },
         check: |stage, app| {

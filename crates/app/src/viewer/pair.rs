@@ -4,7 +4,7 @@ use super::link::{Changed, Marks};
 use super::{Content, State, StudyView, Tile, ViewContext, ViewId, ViewRequest, settings_menu};
 use crate::browser::date;
 use crate::theme;
-use eframe::egui::{self, Button, RichText, Ui};
+use eframe::egui::{self, Button, Ui};
 use serde::{Deserialize, Serialize};
 use viewer_engine::{
     HandMatch, PairSettings, Place, Refusal, Relation, SyncPeer, check_size, follow_pair,
@@ -598,30 +598,15 @@ impl StudyView {
         }
     }
 
-    /// Which study this is, and what connects it with the other one.
-    pub(super) fn pair_bar(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        let salt = ("view", self.id, "pair");
-        egui::Panel::top(ui.scope_id().with(salt))
-            .frame(theme::bar(cx.own_window))
-            .show_separator_line(true)
-            .show(ui, |ui| {
-                ui.horizontal_wrapped(|ui| self.pair_row(ui, cx));
-            });
-    }
-
-    fn pair_row(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+    /// What connects it with the other study. With `brief` only what one has to know.
+    pub(super) fn pair_row(&mut self, ui: &mut Ui, brief: bool, cx: &mut ViewContext) {
         let Some(partner) = &mut cx.pair else {
             return;
         };
-        if let (Some(mine), Some(other)) = (&self.row, &partner.view.row) {
-            let text = match date(&mine.study_date) {
-                none if none.is_empty() => "No study date".into(),
-                date => date,
-            };
-            ui.label(RichText::new(text).size(20.0).strong());
-            if let Some(age) = age(mine, other) {
-                theme::chip(ui, age, theme::ACCENT);
-            }
+        if let (Some(mine), Some(other)) = (&self.row, &partner.view.row)
+            && let Some(age) = age(mine, other)
+        {
+            theme::chip(ui, age, theme::ACCENT);
         }
         let Some(difference) = partner.pair.difference else {
             ui.colored_label(theme::DIM, "Reading the other study");
@@ -659,8 +644,10 @@ impl StudyView {
                 label.on_hover_text(&status.detail);
             }
         }
-        self.match_button(ui, cx);
-        self.pair_menu(ui, cx);
+        if !brief {
+            self.match_button(ui, cx);
+            self.pair_menu(ui, cx);
+        }
     }
 
     fn match_button(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
@@ -802,7 +789,7 @@ fn matched(from: &Content, to: &Content) -> Result<HandMatch, Refusal> {
     let (a, b) = (from.geometry(), to.geometry());
     let image = |c: &Content| c.viewport.state().frame;
     let slices = (a.slice(image(from)), b.slice(image(to)));
-    let views = (from.viewport.view(), to.viewport.view());
+    let views = (from.viewport.free_view(), to.viewport.free_view());
     match (slices, views) {
         ((Some(a), Some(b)), (Some(from), Some(to))) => {
             HandMatch::of_images((a, from.center), (b, to.center))

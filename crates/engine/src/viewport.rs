@@ -153,7 +153,8 @@ pub struct ViewState {
     /// Clockwise on screen, radians, in `0.0..2π`.
     pub rotation: f64,
     pub zoom: Zoom,
-    /// Image coordinate in the middle of the viewport; `None` is the middle of the image.
+    /// Image coordinate in the middle of the viewport, or of what is free of it, see
+    /// [`Viewport::set_margins`]; `None` is the middle of the image.
     pub center: Option<[f64; 2]>,
     pub interpolation: Interpolation,
     pub clut: Clut,
@@ -292,6 +293,8 @@ pub struct Viewport {
     state: ViewState,
     frames: usize,
     size: [f64; 2],
+    /// What controls cover at the left, top, right and bottom, in screen pixels.
+    margins: [f64; 4],
     image: Option<ImageInfo>,
     /// What [`WindowChoice::Default`] stands for.
     base: Option<Windowing>,
@@ -329,6 +332,33 @@ impl Viewport {
 
     pub fn resize(&mut self, size: [f64; 2]) {
         self.size = size;
+    }
+
+    /// The image is drawn on all of the viewport, but fitted into what is free, and
+    /// [`ViewState::center`] is in the middle of that. In screen pixels, at the left, top,
+    /// right and bottom.
+    pub fn set_margins(&mut self, margins: [f64; 4]) {
+        let [left, top, right, bottom] = margins;
+        let fits = left + right < self.size[0] && top + bottom < self.size[1];
+        let usable = fits && margins.iter().all(|m| *m >= 0.0);
+        self.margins = if usable { margins } else { [0.0; 4] };
+    }
+
+    fn free(&self) -> [f64; 2] {
+        let [left, top, right, bottom] = self.margins;
+        [self.size[0] - left - right, self.size[1] - top - bottom]
+    }
+
+    /// The same view, with its middle moved from the middle of what is free to that of the
+    /// viewport.
+    fn placed(&self, mut view: ViewTransform) -> ViewTransform {
+        let [left, top, right, bottom] = self.margins;
+        let by = [(right - left) / 2.0, (bottom - top) / 2.0];
+        if by != [0.0; 2] {
+            let by = view.screen_to_pixel(self.size).vector(by);
+            view.center = std::array::from_fn(|i| view.center[i] + by[i]);
+        }
+        view
     }
 
     /// Call when images were added to the series, or taken away. `place` gives the new number of
@@ -403,6 +433,7 @@ impl Viewport {
             state: self.state.clone(),
             frames: self.frames,
             size: self.size,
+            margins: self.margins,
             image: self.image,
             base: self.base,
             ..Self::default()
@@ -485,18 +516,18 @@ impl Viewport {
             Command::Rotate(by) => s.rotation = turn(s.rotation + by)?,
             Command::SetRotation(to) => s.rotation = turn(to)?,
             Command::Pan { dx, dy } => {
-                let view = self.view()?;
+                let view = self.free_view()?;
                 let d = finite(view.screen_to_pixel(self.size).vector([dx, dy]))?;
                 if d != [0.0; 2] {
                     s.center = Some(std::array::from_fn(|i| view.center[i] - d[i]));
                 }
             }
             Command::ZoomAbout { factor, anchor } => {
-                let view = self.view()?;
+                let view = self.free_view()?;
                 let mut next = view;
                 next.zoom = scale(view.zoom * factor)?;
-                let before = view.screen_to_pixel(self.size).apply(anchor);
-                let after = next.screen_to_pixel(self.size).apply(anchor);
+                let under = |view| self.placed(view).screen_to_pixel(self.size).apply(anchor);
+                let (before, after) = (under(view), under(next));
                 let center = std::array::from_fn(|i| view.center[i] + before[i] - after[i]);
                 if next.zoom != view.zoom {
                     s.zoom = Zoom::Scale(next.zoom);
@@ -625,6 +656,11 @@ impl Viewport {
 
     /// The transform to draw with. `None` before the first image.
     pub fn view(&self) -> Option<ViewTransform> {
+        Some(self.placed(self.free_view()?))
+    }
+
+    /// With the image coordinate in the middle of what is free as its middle.
+    pub fn free_view(&self) -> Option<ViewTransform> {
         let image = self.image?;
         let mut view = ViewTransform {
             center: self
@@ -638,7 +674,7 @@ impl Viewport {
             pixel_aspect: image.aspect(),
         };
         view.zoom = match self.state.zoom {
-            Zoom::Fit => view.fit_zoom(image.size, self.size),
+            Zoom::Fit => view.fit_zoom(image.size, self.free()),
             Zoom::Scale(z) => z,
         };
         Some(view)

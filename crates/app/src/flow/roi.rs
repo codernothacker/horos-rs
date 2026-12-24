@@ -188,7 +188,7 @@ impl Step for Draw {
     }
 
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        app.settings_mut().viewer.annotations = false;
+        super::base::only_images(app, true);
         let rois = stage.view_mut(app)?.rois_mut();
         if self.put_away {
             rois.set_tool(None);
@@ -219,7 +219,9 @@ impl Step for Draw {
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, all: &[Picture]) -> Result<(), String> {
-        note(stage, app, all, self.name)
+        let noted = note(stage, app, all, self.name);
+        super::base::only_images(app, false);
+        noted
     }
 }
 
@@ -261,7 +263,7 @@ impl Step for Again {
     }
 
     fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        app.settings_mut().viewer.annotations = false;
+        super::base::only_images(app, true);
         Ok(())
     }
 
@@ -279,7 +281,9 @@ impl Step for Again {
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, all: &[Picture]) -> Result<(), String> {
-        compare(stage, app, all, self.from)
+        let same = compare(stage, app, all, self.from);
+        super::base::only_images(app, false);
+        same
     }
 }
 

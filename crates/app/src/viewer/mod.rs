@@ -4,6 +4,7 @@ mod arrivals;
 mod cell;
 mod check;
 mod cine;
+mod controls;
 pub mod fusion;
 #[cfg(test)]
 mod fusion_tests;
@@ -40,15 +41,18 @@ pub use single::Single;
 pub use text::image_text;
 pub use tile::{Content, Kept, State, Tile};
 
-use crate::browser::{CARD, Mark, Thumbnails, date, series_card};
+use crate::browser::{Thumbnails, date};
 use crate::feature;
 use crate::films;
+use crate::look;
 use crate::roi::{self, Leaving, Rois};
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
+use controls::Stage;
 use eframe::egui::{self, Key, Sense, Stroke, Ui, pos2, vec2};
 use key_images::{KeyChange, KeyImages};
 use std::sync::Arc;
+use text::Title;
 use tile::TileInput;
 use toolbar::settings_menu;
 use viewer_engine::{
@@ -82,6 +86,10 @@ pub enum ViewRequest {
     /// Both studies of the pair next to each other in the main window.
     Beside,
     EndLink,
+    /// The command search.
+    Search,
+    /// Shows the menu bar, or hides it.
+    MenuBar,
 }
 
 /// Results of work on other threads. The numbers tell whether somebody still waits for them.
@@ -142,6 +150,10 @@ pub struct StudyView {
     volumes: fusion::Volumes,
     dropped: Option<fusion::Dropped>,
     pairing: pair::Pairing,
+    /// What the pill above the tools is about, instead of the mouse.
+    extra: Option<controls::Panel>,
+    /// The mouse is used on an image.
+    dragging: bool,
 }
 
 /// What a view needs from the application to draw itself.
@@ -158,6 +170,14 @@ pub struct ViewContext<'a> {
     pub pair: Option<Partner<'a>>,
     /// The other open studies and their titles.
     pub others: Vec<(ViewId, String)>,
+    /// Where the controls are, when that is not above this view alone.
+    pub stage: Option<egui::Rect>,
+    /// This one has the tools of the stage.
+    pub leads: bool,
+    /// Among the studies in sight, the newest first, for its colour.
+    pub place: usize,
+    /// What has to be visible in every window, and why.
+    pub notes: Vec<(String, String)>,
     /// For the application.
     pub requests: Vec<ViewRequest>,
 }
@@ -185,6 +205,7 @@ pub const LAYOUTS: [(u32, u32); 11] = [
     (2, 4),
 ];
 const TILE_GAP: f64 = 2.0;
+const SEPARATOR: egui::Color32 = egui::Color32::from_gray(56);
 
 /// Files with ROIs are shown on the images, and are none themselves.
 fn is_shown(series: &SeriesRow) -> bool {
@@ -223,6 +244,8 @@ impl StudyView {
             saved: None,
             drawn: false,
             volumes: fusion::Volumes::new(),
+            extra: None,
+            dragging: false,
             dropped: None,
             pairing: pair::Pairing::default(),
         };
@@ -254,6 +277,21 @@ impl StudyView {
     }
 
     /// For the tab. It names the patient, so it must not be used as a window title.
+    /// For the colours of the studies of one patient.
+    pub fn is_same_patient(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (&self.row, &other.row) else {
+            return false;
+        };
+        a.patient_id == b.patient_id
+            && a.patient_name == b.patient_name
+            && a.patient_birth_date == b.patient_birth_date
+    }
+
+    pub fn is_newer_than(&self, other: &Self) -> bool {
+        let day = |v: &Self| v.row.as_ref().map(|r| r.study_date.clone());
+        (day(self), self.study.0) > (day(other), other.study.0)
+    }
+
     pub fn title(&self) -> String {
         let Some(row) = &self.row else {
             return "Study".into();
@@ -678,23 +716,7 @@ impl StudyView {
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {
             self.keys(ui, cx);
         }
-        egui::Panel::top(ui.scope_id().with((salt, "tools")))
-            .frame(crate::toolbar::frame(cx.own_window))
-            .show_separator_line(true)
-            .show(ui, |ui| self.tools(ui, cx));
-        if cx.pair.is_some() {
-            self.pair_bar(ui, cx);
-        }
         self.rois.take_settings(&cx.settings.rois);
-        if self.rois.tool().is_some() {
-            let panel = egui::Panel::top(ui.scope_id().with((salt, "roi-tools")))
-                .frame(theme::bar(cx.own_window))
-                .show_separator_line(true);
-            let changed = panel.show(ui, |ui| self.rois.bar(ui, &mut cx.settings.rois));
-            if changed.inner {
-                cx.requests.push(ViewRequest::SaveSettings);
-            }
-        }
         if cx.settings.rois.list {
             egui::Panel::right(ui.scope_id().with((salt, "roi-list")))
                 .frame(theme::well().inner_margin(8))
@@ -709,13 +731,6 @@ impl StudyView {
             egui::Panel::bottom(ui.scope_id().with((salt, "roi-notices")))
                 .frame(theme::bar(cx.own_window))
                 .show(ui, |ui| self.rois.notices(ui));
-        }
-        if !cx.full_screen {
-            egui::Panel::left(ui.scope_id().with((salt, "series")))
-                .frame(theme::well().inner_margin(6))
-                .exact_size(CARD.x + 26.0)
-                .resizable(false)
-                .show(ui, |ui| self.series_list(ui, cx));
         }
         if let Some(problem) = self.problem.clone() {
             egui::Panel::bottom(ui.scope_id().with((salt, "problem")))
@@ -735,7 +750,9 @@ impl StudyView {
                 theme::notice(ui, rect, "The study cannot be opened", error, theme::ERROR);
                 return;
             }
-            self.tile_grid(ui, cx);
+            let stage = self.stage(ui, cx);
+            self.tile_grid(ui, stage, cx);
+            self.controls(ui, stage, cx);
         });
         self.rois.windows(ui);
         self.rois.leaving_question(ui);
@@ -746,77 +763,9 @@ impl StudyView {
         }
     }
 
-    fn series_list(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        let mut open = None;
-        egui::ScrollArea::vertical()
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                self.study_card(ui);
-                for s in &self.series {
-                    let is_it = |t: &Tile| t.series() == Some(s.id);
-                    let mark = match () {
-                        _ if self.tiles.get(self.active).is_some_and(is_it) => Mark::Active,
-                        _ if self.tiles.iter().any(is_it) => Mark::Shown,
-                        _ => Mark::None,
-                    };
-                    let response = series_card(ui, s, mark, cx.thumbnails);
-                    if roi::is_roi_series(s) {
-                        response.on_hover_text("ROIs of this study. They are shown on its images.");
-                        continue;
-                    }
-                    if s.frame_count == 0 {
-                        continue;
-                    }
-                    response.context_menu(|ui| {
-                        feature::series_entries(ui, cx.services, std::slice::from_ref(s));
-                    });
-                    response.dnd_set_drag_payload(DraggedSeries(self.id, s.id));
-                    if response.clicked() {
-                        open = Some(s.id);
-                    }
-                }
-            });
-        if let Some(id) = open {
-            self.show_series(self.active, id, cx.services);
-        }
-    }
-
-    /// What the study is, above its series.
-    fn study_card(&self, ui: &mut Ui) {
-        let Some(row) = &self.row else {
-            return;
-        };
-        let shown = self.series.iter().filter(|s| is_shown(s)).count();
-        let count = crate::browser::count(shown as u64, "series", "series");
-        let about = format!("{}: {count}", row.modalities.join(" "));
-        let lines = [
-            (row.description.clone(), theme::TEXT),
-            (date(&row.study_date), theme::TEXT),
-            (about.trim_start_matches(": ").to_owned(), theme::DIM),
-        ];
-        let lines = lines.into_iter().filter(|l| !l.0.is_empty());
-        let width = CARD.x - 12.0;
-        let small = theme::SMALL;
-        let lines: Vec<_> = lines
-            .map(|(text, color)| (theme::line(ui, &text, small, color, width), color))
-            .collect();
-        let size = vec2(CARD.x, 15.0 * lines.len() as f32 + 8.0);
-        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
-        response.widget_info(|| {
-            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Study with {count}"))
-        });
-        let painter = ui.painter_at(rect);
-        painter.rect_filled(rect, theme::RADIUS, theme::RAISED);
-        for (i, (text, color)) in lines.into_iter().enumerate() {
-            let at = rect.min + vec2(6.0, 4.0 + 15.0 * i as f32);
-            painter.galley(at, text, color);
-        }
-    }
-
     /// Lines between the tiles. The tiles fill the rest.
-    fn gaps(&self, ui: &Ui) {
-        let area = ui.max_rect();
-        let line = Stroke::new(3.0 * TILE_GAP as f32, theme::LINE);
+    fn gaps(&self, ui: &Ui, area: egui::Rect) {
+        let line = Stroke::new(3.0 * TILE_GAP as f32, SEPARATOR);
         let (rows, columns) = (self.grid.rows(), self.grid.columns());
         for i in 1..columns {
             let x = area.left() + area.width() * i as f32 / columns as f32;
@@ -848,16 +797,62 @@ impl StudyView {
         self.show_point(*tile, at)
     }
 
-    fn tile_grid(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+    /// What the images say about their study.
+    fn title_on_images(
+        &self,
+        stage: Stage,
+        below: bool,
+        own: egui::Rect,
+        cx: &ViewContext,
+    ) -> Title {
+        let hidden = cx.settings.hide_identity;
+        let (name, about) = self.identity(hidden);
+        // The first image has it in the corner above it.
+        let one = self.enlarged.is_some() || self.tiles.len() == 1;
+        let is_there = below && one && own.left() <= stage.all.left() + 1.0;
+        let day = self.row.as_ref().map_or("", |r| r.study_date.as_str());
+        let title = match look::day_title(day) {
+            none if none.is_empty() => "No study date".into(),
+            title => title,
+        };
+        Title {
+            title,
+            day: look::day(day),
+            who: (!is_there && !hidden).then_some((name, about)),
+            color: look::of_study(cx.place),
+        }
+    }
+
+    /// One or two large images go below the controls and are fitted into what these leave
+    /// free. Many small ones stay beside them.
+    fn goes_below(&self) -> bool {
+        let one_image = |t: &Tile| t.content().is_none_or(|c| c.grid().cells() == 1);
+        let few = self.enlarged.is_some() || (self.grid.rows() == 1 && self.grid.columns() <= 2);
+        let visible = self.tiles.iter().enumerate();
+        few && visible
+            .filter(|(i, _)| self.is_visible(*i))
+            .all(|(_, t)| one_image(t))
+    }
+
+    fn tile_grid(&mut self, ui: &mut Ui, stage: Stage, cx: &mut ViewContext) {
+        let own = ui.max_rect();
+        let below = !stage.hidden && self.goes_below();
+        let (images, free) = match () {
+            _ if below => (own, stage.free(own)),
+            _ if stage.hidden => (stage.free(own), own),
+            _ => (stage.beside_all(own), own),
+        };
+        // In a window that is too small for all of it the images count more.
+        let has_room = images.width() >= 80.0 && images.height() >= 80.0;
+        let images = if has_room { images } else { own };
         // Tiles begin and end on whole pixels, so that images are not resampled.
         let scale = f64::from(ui.pixels_per_point());
-        let area = ui.max_rect();
         let px = |v: f32| (f64::from(v) * scale).round();
         let area = Area {
-            x: px(area.left()),
-            y: px(area.top()),
-            width: px(area.right()) - px(area.left()),
-            height: px(area.bottom()) - px(area.top()),
+            x: px(images.left()),
+            y: px(images.top()),
+            width: px(images.right()) - px(images.left()),
+            height: px(images.bottom()) - px(images.top()),
         };
         let mut dropped = None;
         let mark_active = self.tiles.len() > 1 && self.enlarged.is_none();
@@ -869,7 +864,7 @@ impl StudyView {
             }
         };
         if mark_active {
-            self.gaps(ui);
+            self.gaps(ui, images);
         }
         for i in (0..self.tiles.len()).filter(|i| !places.iter().any(|p| p.0 == *i)) {
             if let Some(content) = self.tiles[i].content_mut() {
@@ -887,6 +882,9 @@ impl StudyView {
             }
             let id = ui.scope_id().with(("tile", self.id, i));
             let response = ui.interact(rect, id, Sense::click_and_drag());
+            if let Some(content) = self.tiles[i].content_mut() {
+                content.leave_free(rect, free.intersect(rect), scale);
+            }
             let content = self.tiles[i].content();
             let mut on = content.map_or_else(Vec::new, |c| c.canvases(rect, scale));
             self.rois.prepare(&mut on);
@@ -903,6 +901,7 @@ impl StudyView {
             response,
             canvases,
         });
+        self.dragging = drawn.iter().any(|(_, _, r)| r.dragged());
         let taken = self.rois.input(ui, &under.collect::<Vec<_>>());
         for (i, rect, response) in &drawn {
             self.tiles[*i].input(ui, *rect, response, !taken, cx.settings.mouse);
@@ -935,6 +934,7 @@ impl StudyView {
         }
         self.rois.active = self.active;
         self.rois.begin_paint();
+        let title = self.title_on_images(stage, below, own, cx);
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);
@@ -947,6 +947,7 @@ impl StudyView {
                 settings: cx.settings,
                 active: i == self.active,
                 mark_active,
+                title: Some(&title),
             };
             let tile = &mut self.tiles[i];
             ui.push_id(("tile", self.id, i), |ui| {

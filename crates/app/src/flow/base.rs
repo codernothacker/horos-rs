@@ -722,6 +722,16 @@ impl Step for Maximise {
 /// Compares the screen with the reference on the CPU, at one screen pixel per image pixel.
 pub struct Pixels;
 
+/// Nothing is written on the images and nothing floats above them, or the controls are there
+/// again.
+pub fn only_images(app: &mut App, on: bool) {
+    let settings = &mut app.settings_mut().viewer;
+    settings.controls_hidden = on;
+    if on {
+        settings.annotations = false;
+    }
+}
+
 impl Step for Pixels {
     fn name(&self) -> String {
         "pixels".into()
@@ -732,7 +742,7 @@ impl Step for Pixels {
     }
 
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        app.settings_mut().viewer.annotations = false;
+        only_images(app, true);
         let view = stage.view_mut(app)?;
         view.apply_to_all(&Command::SetZoom(Zoom::Scale(1.0)));
         Ok(())
@@ -753,6 +763,7 @@ impl Step for Pixels {
         app: &mut App,
         pictures: &[Picture],
     ) -> Result<(), String> {
+        only_images(app, false);
         let root = pictures.iter().find(|p| p.0 == ViewportId::ROOT);
         let picture = &root.ok_or("no picture of the main window")?.1;
         let scale = picture.width() as f64 / f64::from(app.width_in_points().max(1.0));

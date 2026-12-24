@@ -29,6 +29,7 @@ enum Act {
     Propagate,
     FullScreen,
     Back,
+    Controls,
     Help,
 }
 
@@ -145,6 +146,7 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
                     &[(Key::Escape, Act::Back)],
                     "End the ROI tool; back to all tiles, or from the full screen",
                 ),
+                plain(&[(Key::J, Act::Controls)], "Hide or show the controls"),
                 plain(&[(Key::F1, Act::Help)], "This list"),
             ],
         ),
@@ -303,6 +305,7 @@ impl StudyView {
             Act::Back if self.help => self.help = false,
             Act::Back if self.enlarged.is_some() => self.toggle_enlarged(),
             Act::Back => cx.requests.push(ViewRequest::FullScreen(false)),
+            Act::Controls => cx.settings.controls_hidden = !cx.settings.controls_hidden,
             Act::Help => self.help = !self.help,
         }
     }
