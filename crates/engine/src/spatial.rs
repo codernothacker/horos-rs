@@ -193,4 +193,8 @@ pub enum Refusal {
     Empty,
     #[error("the images have different modalities or units")]
     DifferentUnit,
+    #[error("the size of the pixels is not known in both images")]
+    UnknownSpacing,
+    #[error("only one of the images was measured at the detector")]
+    DifferentSpacing,
 }

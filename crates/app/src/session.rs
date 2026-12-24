@@ -5,7 +5,7 @@
 
 use crate::feature::{FeatureTab, Kind};
 use crate::settings::write_whole;
-use crate::viewer::SavedView;
+use crate::viewer::{SavedPair, SavedView};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -19,6 +19,8 @@ const FILE: &str = "viewer-session.json";
 pub struct Session {
     pub studies: Vec<OpenStudy>,
     pub tabs: Vec<OpenTab>,
+    /// Studies that are compared.
+    pub pairs: Vec<SavedPair>,
     /// By [`Kind`], what [`crate::feature::Feature::save`] gave.
     pub features: BTreeMap<String, Value>,
     /// Index in `studies`, or behind these in `tabs`. None is the study list.

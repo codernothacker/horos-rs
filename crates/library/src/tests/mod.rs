@@ -3,6 +3,7 @@ mod browse;
 mod conflicts;
 mod crash;
 mod dicom;
+mod earlier;
 mod large;
 mod lost;
 mod taken_over;
