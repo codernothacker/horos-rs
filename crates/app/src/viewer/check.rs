@@ -60,24 +60,29 @@ impl StudyView {
     /// lines on top of the images are not included.
     pub fn expected(&self) -> Result<Vec<Expected>, String> {
         let mut all = Vec::new();
-        for (n, (tile, place)) in self.tiles.iter().zip(&self.places).enumerate() {
-            let Some(content) = tile.content() else {
+        for (n, tile) in self.tiles.iter().enumerate() {
+            let Some(content) = tile.content().filter(|c| c.settled()) else {
                 continue;
             };
-            let (State::Shown, Some((index, loaded))) = (content.state(), content.shown()) else {
-                continue;
-            };
-            let frame: Frame = without_gaps(loaded);
-            let params = display(&content.viewport, &frame).ok_or("nothing to compare")?;
-            let [_, _, width, height] = *place;
-            all.push(Expected {
-                tile: n + 1,
-                image: index + 1,
-                size: [frame.width, frame.height],
-                place: *place,
-                pixels: viewer_render::reference::render(&params, [width, height])
-                    .map_err(|e| e.to_string())?,
-            });
+            for cell in content.cells() {
+                let [_, _, width, height] = cell.place;
+                let size = [width, height].map(f64::from);
+                let (Some(shown), Some(viewport)) =
+                    (cell.on_screen(), cell.viewport(&content.viewport, size))
+                else {
+                    continue;
+                };
+                let frame: Frame = without_gaps(&shown.frame);
+                let params = display(&viewport, &frame).ok_or("nothing to compare")?;
+                all.push(Expected {
+                    tile: n + 1,
+                    image: shown.index + 1,
+                    size: [frame.width, frame.height],
+                    place: cell.place,
+                    pixels: viewer_render::reference::render(&params, [width, height])
+                        .map_err(|e| e.to_string())?,
+                });
+            }
         }
         Ok(all)
     }

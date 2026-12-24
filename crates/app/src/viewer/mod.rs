@@ -1,5 +1,6 @@
 //! An open study: tools, series and image tiles. Lives in a tab or in its own window.
 
+mod cell;
 mod check;
 mod gpu;
 mod icons;
@@ -64,8 +65,6 @@ pub struct StudyView {
     start: Option<SeriesId>,
     grid: Grid,
     tiles: Vec<Tile>,
-    /// Left, top, width and height of each tile in screen pixels, when it was last drawn.
-    places: Vec<[u32; 4]>,
     active: usize,
     error: Option<String>,
     requests: u64,
@@ -105,7 +104,6 @@ impl StudyView {
             start,
             grid: Grid::new(1, 1),
             tiles: vec![Tile::Empty],
-            places: Vec::new(),
             active: 0,
             error: None,
             requests: 0,
@@ -574,19 +572,27 @@ impl StudyView {
         };
         let mut dropped = None;
         let mark_active = self.tiles.len() > 1;
-        self.places.clear();
         if self.tiles.len() > 1 {
             self.gaps(ui);
         }
+        let mut drawn = Vec::new();
         for (i, r) in self.grid.split(area, TILE_GAP).into_iter().enumerate() {
-            self.places
-                .push([r.x, r.y, r.width, r.height].map(|v| v as u32));
             let pt = |v: f64| (v / scale) as f32;
             let rect =
                 egui::Rect::from_min_size(pos2(pt(r.x), pt(r.y)), vec2(pt(r.width), pt(r.height)));
             if rect.width() < 1.0 || rect.height() < 1.0 {
                 continue;
             }
+            let tile = &mut self.tiles[i];
+            let response = ui
+                .push_id(("tile", self.id, i), |ui| tile.input(ui, rect))
+                .inner;
+            if response.is_pointer_button_down_on() || response.clicked() {
+                self.active = i;
+            }
+            drawn.push((i, rect, response));
+        }
+        for (i, rect, response) in drawn {
             let input = TileInput {
                 gfx: cx.gfx,
                 settings: cx.settings,
@@ -594,12 +600,9 @@ impl StudyView {
                 mark_active,
             };
             let tile = &mut self.tiles[i];
-            let response = ui
-                .push_id(("tile", self.id, i), |ui| tile.ui(ui, rect, &input))
-                .inner;
-            if response.is_pointer_button_down_on() || response.clicked() {
-                self.active = i;
-            }
+            ui.push_id(("tile", self.id, i), |ui| {
+                tile.draw(ui, rect, &response, &input);
+            });
             let mine = |d: &DraggedSeries| d.0 == self.id;
             if response
                 .dnd_hover_payload::<DraggedSeries>()

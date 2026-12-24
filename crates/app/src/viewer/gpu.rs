@@ -4,13 +4,14 @@ use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
 use eframe::egui_wgpu::{self, CallbackResources, RenderState, ScreenDescriptor};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use viewer_engine::{LoadedFrame, ViewState, Viewport};
 use viewer_render::wgpu;
 use viewer_render::{
     Clut, DisplayParams, GpuImage, Interpolation, Layer, RenderError, Renderer, UploadOptions,
-    ViewSlot, ViewTransform,
+    ViewSlot, ViewTransform, memory,
 };
 use viewer_types::{Frame, Pixels, VoiFunction, Window};
 
@@ -18,25 +19,35 @@ use viewer_types::{Frame, Pixels, VoiFunction, Window};
 /// holds nothing up. This size takes about a millisecond.
 const INLINE_BYTES: usize = 5 << 20;
 
-type Uploaded = Result<GpuImage, RenderError>;
+/// `None` for overlays that are empty.
+type Uploaded = Result<Option<GpuImage>, RenderError>;
 
 /// Shared by all tiles and windows.
 pub struct Gfx {
     device: wgpu::Device,
     queue: wgpu::Queue,
     renderer: Renderer,
-    uploads: Sender<(Arc<LoadedFrame>, Weak<OnceLock<Uploaded>>)>,
+    uploads: Sender<(Wanted, Weak<OnceLock<Uploaded>>)>,
+    /// The device is lost and nothing can be drawn any more.
+    lost: AtomicBool,
+    ctx: egui::Context,
+}
+
+/// Something of a frame that belongs on the GPU.
+#[derive(Clone)]
+struct Wanted {
+    frame: Arc<LoadedFrame>,
 }
 
 /// An image on its way to the GPU.
 pub struct Upload {
-    frame: Arc<LoadedFrame>,
+    wanted: Wanted,
     done: Arc<OnceLock<Uploaded>>,
 }
 
 impl Upload {
     pub fn is_of(&self, frame: &Arc<LoadedFrame>) -> bool {
-        Arc::ptr_eq(&self.frame, frame)
+        Arc::ptr_eq(&self.wanted.frame, frame)
     }
 
     pub fn result(&self) -> Option<Uploaded> {
@@ -46,16 +57,16 @@ impl Upload {
 
 impl Gfx {
     pub fn new(state: &RenderState, ctx: &egui::Context) -> std::io::Result<Self> {
-        let (uploads, jobs) = channel::<(Arc<LoadedFrame>, Weak<OnceLock<Uploaded>>)>();
-        let (device, queue, ctx) = (state.device.clone(), state.queue.clone(), ctx.clone());
+        let (uploads, jobs) = channel::<(Wanted, Weak<OnceLock<Uploaded>>)>();
+        let (device, queue, repaint) = (state.device.clone(), state.queue.clone(), ctx.clone());
         std::thread::Builder::new()
             .name("image-upload".into())
             .spawn(move || {
-                for (frame, done) in jobs {
+                for (wanted, done) in jobs {
                     // Nobody waits for images that were scrolled past.
                     if let Some(done) = done.upgrade() {
-                        let _ = done.set(upload(&device, &queue, &frame));
-                        ctx.request_repaint_of(ViewportId::ROOT);
+                        let _ = done.set(upload(&device, &queue, &wanted));
+                        repaint.request_repaint_of(ViewportId::ROOT);
                     }
                 }
             })?;
@@ -65,7 +76,22 @@ impl Gfx {
             device: state.device.clone(),
             queue: state.queue.clone(),
             uploads,
+            lost: AtomicBool::new(false),
+            ctx: ctx.clone(),
         })
+    }
+
+    /// The device is lost. Uploads and paint callbacks have stopped; only the application can
+    /// go on from here, with a new device.
+    pub fn is_lost(&self) -> bool {
+        self.lost.load(Ordering::Relaxed)
+    }
+
+    /// Call with every error of the renderer.
+    pub fn note(&self, error: &RenderError) {
+        if *error == RenderError::DeviceLost && !self.lost.swap(true, Ordering::Relaxed) {
+            self.ctx.request_repaint_of(ViewportId::ROOT);
+        }
     }
 
     /// Calls back when the adapter has drawn everything that was sent to it until now.
@@ -80,30 +106,50 @@ impl Gfx {
     }
 
     pub fn upload(&self, frame: &Arc<LoadedFrame>) -> Upload {
+        let wanted = Wanted {
+            frame: Arc::clone(frame),
+        };
         let done = Arc::new(OnceLock::new());
-        if frame.bytes() <= INLINE_BYTES {
+        if self.is_lost() {
+            // Never finished.
+        } else if frame.bytes() <= INLINE_BYTES {
             let _ = done.set(timing::timed("image upload", || {
-                upload(&self.device, &self.queue, frame)
+                upload(&self.device, &self.queue, &wanted)
             }));
         } else {
-            let _ = self
-                .uploads
-                .send((Arc::clone(frame), Arc::downgrade(&done)));
+            let _ = self.uploads.send((wanted.clone(), Arc::downgrade(&done)));
         }
-        Upload {
-            frame: Arc::clone(frame),
-            done,
-        }
+        Upload { wanted, done }
     }
 }
 
-fn upload(device: &wgpu::Device, queue: &wgpu::Queue, loaded: &LoadedFrame) -> Uploaded {
+fn upload(device: &wgpu::Device, queue: &wgpu::Queue, wanted: &Wanted) -> Uploaded {
+    let loaded = &wanted.frame;
     let options = UploadOptions::default();
     match GpuImage::upload(device, queue, &loaded.frame, options) {
         Err(RenderError::NonFinite { .. }) => {
             GpuImage::upload(device, queue, &without_gaps(loaded), options)
         }
         result => result,
+    }
+    .map(Some)
+}
+
+/// Whether the error goes away when other images are given back.
+pub fn is_short_of_memory(error: &RenderError) -> bool {
+    matches!(
+        error,
+        RenderError::OverBudget { .. } | RenderError::OutOfMemory(_)
+    )
+}
+
+/// An image that did not fit would fit now.
+pub fn has_room(error: &RenderError) -> bool {
+    match error {
+        RenderError::OverBudget { needed, .. } => {
+            memory::budget().is_none_or(|budget| memory::used().saturating_add(*needed) <= budget)
+        }
+        _ => false,
     }
 }
 
@@ -265,8 +311,14 @@ impl egui_wgpu::CallbackTrait for TilePaint {
         _: &mut wgpu::CommandEncoder,
         _: &mut CallbackResources,
     ) -> Vec<wgpu::CommandBuffer> {
+        if self.gfx.is_lost() {
+            return Vec::new();
+        }
         let mut gpu = lock(&self.gpu);
         gpu.error = self.encode(&mut gpu, screen).err();
+        if let Some(e) = &gpu.error {
+            self.gfx.note(e);
+        }
         Vec::new()
     }
 
@@ -280,6 +332,7 @@ impl egui_wgpu::CallbackTrait for TilePaint {
         // After an error the slot may still hold the previous image, which must not be shown
         // as if it were current.
         if gpu.error.is_none()
+            && !self.gfx.is_lost()
             && let Some(slot) = &gpu.slot
         {
             self.gfx.renderer.draw(pass, slot);

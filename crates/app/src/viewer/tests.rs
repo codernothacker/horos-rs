@@ -161,3 +161,103 @@ fn scrolling_moves_the_active_tile_only() {
     let shown: Vec<_> = tiles.iter().map(|t| t.shown).collect();
     assert_eq!(shown, [Some(2), Some(1)]);
 }
+
+/// Corner text with names longer than the tile, in the font of the program.
+#[test]
+fn corner_text_never_meets() {
+    use super::Settings;
+    use super::text::ImageText;
+    use eframe::egui::{Rect, pos2};
+    use std::sync::Arc;
+    use viewer_engine::{FileHeader, FrameHeader, ImageInfo, LoadedFrame, Viewport};
+    use viewer_types::{Frame, Pixels, PlaneGeometry, VoiFunction};
+
+    let name = "Example-Wolfeschlegelstein^Maximiliane Alexandra Theodora";
+    let text = |t: &str| Some(t.to_owned());
+    let file = FileHeader {
+        patient_name: text(name),
+        patient_id: text("EXAMPLE-WITH-A-VERY-LONG-NUMBER-0123456"),
+        patient_birth_date: text("19700101"),
+        patient_sex: text("O"),
+        accession_number: text("ACC-2026-0001234"),
+        study_date: text("20260401"),
+        study_time: text("101500"),
+        study_description: text("Chest and abdomen with contrast, three phases"),
+        series_description: text("Arterial phase, thin slices, soft tissue kernel"),
+        modality: text("CT"),
+        series_number: Some(1203),
+        ..FileHeader::default()
+    };
+    let frame = Frame {
+        width: 8,
+        height: 8,
+        pixels: Pixels::Gray((0..64).map(|v| v as f32 * 60.0).collect()),
+        inverted: false,
+        geometry: None,
+        pixel_spacing: Some([40.0; 2]),
+        default_window: None,
+        voi_function: VoiFunction::Linear,
+        voi_lut: None,
+    };
+    let (sin, cos) = 0.6_f64.sin_cos();
+    let header = Arc::new(FrameHeader {
+        file: Arc::new(file),
+        width: 8,
+        height: 8,
+        pixel_spacing: frame.pixel_spacing,
+        slice_thickness: Some(0.625),
+        geometry: Some(PlaneGeometry {
+            origin: [0.0, 0.0, -1234.5],
+            row_dir: [cos, sin, 0.0],
+            col_dir: [-sin * 0.8, cos * 0.8, 0.6],
+            col_spacing: 40.0,
+            row_spacing: 40.0,
+        }),
+        ..FrameHeader::default()
+    });
+    let loaded = LoadedFrame::new(frame, Arc::clone(&header));
+    for hide_identity in [false, true] {
+        for side in [150.0, 250.0, 400.0] {
+            let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(side, side));
+            let mut viewport = Viewport::new(2048, [f64::from(side); 2]);
+            viewport.set_image(ImageInfo::of(&loaded));
+            let header = Arc::clone(&header);
+            let mut p = egui_kittest::Harness::new_ui_state(
+                move |ui, written: &mut Vec<(String, Rect)>| {
+                    crate::theme::apply(ui.ctx());
+                    let text = ImageText {
+                        header: &header,
+                        viewport: &viewport,
+                        settings: &Settings {
+                            hide_identity,
+                            ..Settings::default()
+                        },
+                        repeated: false,
+                        probe: Some("(3, 4)  1234.5 HU".into()),
+                        more: Vec::new(),
+                        taken: Vec::new(),
+                        right: 0.0,
+                        scale: 1.0,
+                    };
+                    *written = text.draw(ui.painter(), area);
+                },
+                Vec::new(),
+            );
+            p.run();
+            let written = p.state();
+            for (i, (text, a)) in written.iter().enumerate() {
+                assert!(area.contains_rect(*a), "{side}: {text}");
+                for (other, b) in &written[i + 1..] {
+                    let both = a.intersect(*b);
+                    let apart = both.width() < 0.01 || both.height() < 0.01;
+                    assert!(apart, "{side}: {text} and {other}");
+                }
+            }
+            let has = |start: &str| written.iter().any(|w| w.0.starts_with(start));
+            assert!(has("Im: 1/2048") && has("WL: "), "{side}: {written:?}");
+            assert_eq!(has("Example-Wolfes"), !hide_identity, "{side}: {written:?}");
+            // Four letters and the lines above are never left out.
+            assert!(written.len() >= 6, "{side}: {written:?}");
+        }
+    }
+}
