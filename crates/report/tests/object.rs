@@ -109,7 +109,7 @@ fn a_later_version_names_the_ones_before() {
         first.object.series_instance_uid,
         second.object.series_instance_uid
     );
-    assert_eq!(second.before, [first.object.sop_instance_uid.clone()]);
+    assert_eq!(second.before, from_ref(&first.object.sop_instance_uid));
     assert_eq!(second.number, Some(2));
 
     // Two people made a second version. The third settles it and names both.
