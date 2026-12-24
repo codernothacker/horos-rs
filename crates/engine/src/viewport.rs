@@ -276,9 +276,12 @@ pub enum Command {
     },
     /// [`Zoom::Scale`] keeps the middle of the view in place; [`Zoom::Fit`] also centres.
     SetZoom(Zoom),
+    /// Puts this image coordinate in the middle of the view; `None` is the middle of the image.
+    /// It needs no image, so that a view can be set up before the first one is loaded.
+    SetCenter(Option<[f64; 2]>),
     SetInterpolation(Interpolation),
     SetClut(Clut),
-    /// Back to the default view and window. The frame stays.
+    /// Back to the default view and window. The frame and the interpolation stay.
     Reset,
 }
 
@@ -382,8 +385,25 @@ impl Viewport {
         self.past.push(before);
     }
 
-    /// As [`Self::apply`], without a step in the undo history.
-    pub(crate) fn apply_unrecorded(&mut self, command: Command) -> bool {
+    /// This viewport while it shows another frame, for one of several images side by side or
+    /// for the frame before the wanted one. Without the undo history.
+    pub fn showing(&self, frame: usize, image: ImageInfo) -> Self {
+        let mut other = Self {
+            state: self.state.clone(),
+            frames: self.frames,
+            size: self.size,
+            image: self.image,
+            base: self.base,
+            ..Self::default()
+        };
+        other.state.frame = frame;
+        other.set_image(image);
+        other
+    }
+
+    /// As [`Self::apply`], without a step in the undo history: for settings that a series
+    /// opens with, and for changes that follow another viewport.
+    pub fn apply_unrecorded(&mut self, command: Command) -> bool {
         match self.next_state(command) {
             Some(next) if next != self.state => {
                 self.state = next;
@@ -477,11 +497,14 @@ impl Viewport {
                 s.center = None;
             }
             Command::SetZoom(Zoom::Scale(z)) => s.zoom = Zoom::Scale(scale(z)?),
+            Command::SetCenter(None) => s.center = None,
+            Command::SetCenter(Some(center)) => s.center = Some(finite(center)?),
             Command::SetInterpolation(i) => s.interpolation = i,
             Command::SetClut(clut) => s.clut = clut,
             Command::Reset => {
                 s = ViewState {
                     frame: s.frame,
+                    interpolation: s.interpolation,
                     ..ViewState::default()
                 }
             }

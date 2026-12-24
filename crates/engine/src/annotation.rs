@@ -49,6 +49,23 @@ impl AnnotationField {
                 | Self::AccessionNumber
         )
     }
+
+    /// How soon a line is left out when there is little room: the highest number first, and
+    /// 0 never. Who it is, which image, and how the grey values came about always stay.
+    fn rank(self) -> u8 {
+        match self {
+            Self::PatientName | Self::Image | Self::Window => 0,
+            Self::PatientId => 1,
+            Self::StudyDate | Self::Rotation => 2,
+            Self::Location | Self::SeriesNumber => 3,
+            Self::Modality | Self::PatientBirthDate => 4,
+            Self::SeriesDescription | Self::PatientSex => 5,
+            Self::StudyDescription | Self::Thickness => 6,
+            Self::Zoom => 7,
+            Self::AccessionNumber => 8,
+            Self::ImageSize => 9,
+        }
+    }
 }
 
 /// Lines of fields per corner. Fields on one line are separated by spaces, and empty ones
@@ -114,22 +131,46 @@ pub struct Annotations {
     pub bottom_right: Vec<String>,
 }
 
-pub fn annotate(layout: &AnnotationLayout, input: &AnnotationInput) -> Annotations {
-    let corner = |lines: &[Vec<AnnotationField>]| {
-        lines
-            .iter()
-            .map(|line| {
-                let fields: Vec<String> = line.iter().filter_map(|f| field(*f, input)).collect();
-                fields.join(" ")
+/// A line of a corner, and how much it matters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationLine {
+    pub text: String,
+    /// See [`crate::fit_text`]. That of its most important field.
+    pub rank: u8,
+}
+
+/// Lines from top to bottom at the top left, top right, bottom left and bottom right.
+pub fn annotation_lines(
+    layout: &AnnotationLayout,
+    input: &AnnotationInput,
+) -> [Vec<AnnotationLine>; 4] {
+    [
+        &layout.top_left,
+        &layout.top_right,
+        &layout.bottom_left,
+        &layout.bottom_right,
+    ]
+    .map(|lines| {
+        let line = |fields: &Vec<AnnotationField>| {
+            let filled = |f: &AnnotationField| Some((field(*f, input)?, f.rank()));
+            let (texts, ranks): (Vec<_>, Vec<_>) = fields.iter().filter_map(filled).unzip();
+            Some(AnnotationLine {
+                text: texts.join(" "),
+                rank: ranks.into_iter().min()?,
             })
-            .filter(|line| !line.is_empty())
-            .collect()
-    };
+        };
+        lines.iter().filter_map(line).collect()
+    })
+}
+
+pub fn annotate(layout: &AnnotationLayout, input: &AnnotationInput) -> Annotations {
+    let [top_left, top_right, bottom_left, bottom_right] = annotation_lines(layout, input)
+        .map(|lines| lines.into_iter().map(|line| line.text).collect());
     Annotations {
-        top_left: corner(&layout.top_left),
-        top_right: corner(&layout.top_right),
-        bottom_left: corner(&layout.bottom_left),
-        bottom_right: corner(&layout.bottom_right),
+        top_left,
+        top_right,
+        bottom_left,
+        bottom_right,
     }
 }
 

@@ -562,8 +562,14 @@ fn an_import_report_never_lies_over_an_image() {
     p.get_by_label("Import finished with problems").click();
     p.run_steps(5);
     let report = crate::app::report_rect(&p.ctx).unwrap();
-    let image = p.get_by_label_contains("Image 1 of").rect();
-    assert!(!image.intersects(report), "{image} {report}");
+    let images: Vec<_> = p
+        .get_all_by_label_contains("Image 1 of")
+        .map(|n| n.rect())
+        .collect();
+    assert!(!images.is_empty());
+    for image in images {
+        assert!(!image.intersects(report), "{image} {report}");
+    }
 
     // Closed, but not lost.
     p.get_by_label("Close import summary").click();

@@ -295,7 +295,7 @@ fn corpus() {
     files.sort();
     assert!(!files.is_empty(), "no files in the corpus");
     let source = DicomSource::new(true);
-    let (mut shown, mut failed) = (0, 0);
+    let (mut shown, mut failed, mut with_overlays) = (0, 0, 0);
     for path in &files {
         let frame = at(path, 0);
         let f = match source.decode(&frame, &CancelToken::default()) {
@@ -307,6 +307,10 @@ fn corpus() {
             }
         };
         shown += 1;
+        if let Some(e) = &f.overlay_error {
+            eprintln!("overlay not shown: {}: {e}", path.display());
+        }
+        with_overlays += usize::from(f.overlay_image(1, [0; 3]).is_some());
         assert_eq!(source.header(&frame).unwrap(), *f.header, "{path:?}");
         assert_eq!(f.frame.pixel_spacing, f.header.pixel_spacing);
         let mut v = Viewport::new(f.header.file.frame_count as usize, [640.0, 480.0]);
@@ -334,6 +338,9 @@ fn corpus() {
             assert!(!e.left.is_empty() && !e.top.is_empty(), "{path:?}");
         }
     }
-    eprintln!("corpus: {shown} files shown, {failed} without a first frame");
+    eprintln!(
+        "corpus: {shown} files shown, {failed} without a first frame, {with_overlays} with overlays"
+    );
+    assert!(with_overlays >= 2);
     assert!(shown > failed);
 }
