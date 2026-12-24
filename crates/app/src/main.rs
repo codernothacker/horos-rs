@@ -37,6 +37,8 @@ mod testing;
 mod tests;
 mod theme;
 mod timing;
+#[allow(dead_code)] // Until all windows have it.
+mod toolbar;
 mod viewer;
 mod volume3d;
 

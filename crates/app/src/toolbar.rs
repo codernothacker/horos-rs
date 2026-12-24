@@ -1,0 +1,439 @@
+//! The toolbar at the top of every window: large icons with their names below, groups of
+//! controls, a space that takes what is left, and a sheet to choose what is there. What does
+//! not fit is in the menu of [`crate::overflow`].
+
+mod customize;
+
+use crate::overflow::{self, Part, Spacing};
+use crate::theme::{self, SMALL, Symbol};
+use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
+use eframe::egui::{
+    self, Align, Button, Color32, Context, CornerRadius, Id, Layout, Margin, PopupCloseBehavior,
+    Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder, WidgetInfo, pos2, vec2,
+};
+use serde::{Deserialize, Serialize};
+use std::fmt::Debug;
+use std::hash::Hash;
+
+/// Of the icons and controls, without the names below them.
+pub const CONTROLS: f32 = 48.0;
+const NAME: f32 = 15.0;
+/// Of a line in a group of controls: a menu, a field or a word.
+pub const LINE: f32 = 16.0;
+/// Of an icon alone, for controls in the group.
+pub const CELL: f32 = 28.0;
+/// The space that takes what is left, in the settings.
+const SPACE: &str = "space";
+
+/// What the user changed. Part of the settings of the window.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Look {
+    /// Without the names below the icons.
+    pub icons_only: bool,
+    /// The keys of what is there, in its order. Without it that is the usual set.
+    pub items: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Place {
+    /// There until the user takes it away.
+    Usual,
+    /// Can be added.
+    Offered,
+    /// Cannot be taken away, and is at the right end.
+    Always,
+}
+
+/// One or a few controls that stay together.
+#[derive(Clone, Copy, Debug)]
+pub struct Item<T> {
+    pub what: T,
+    /// In the settings, so it never changes.
+    pub key: &'static str,
+    pub name: &'static str,
+    pub place: Place,
+    /// The lowest go into the menu first.
+    pub rank: u8,
+    /// In use, so that it has to be seen.
+    pub active: bool,
+}
+
+/// Everything that a window can offer, in the usual order.
+#[derive(Clone, Copy, Debug)]
+pub enum Entry<T> {
+    Item(Item<T>),
+    Space,
+}
+
+/// What is shown, and before which of it the space is.
+fn chosen<'a, T>(look: &Look, entries: &'a [Entry<T>]) -> (Vec<&'a Item<T>>, usize) {
+    let mut shown = Vec::new();
+    let mut space = None;
+    let mut add = |entry: &'a Entry<T>, place: fn(Place) -> bool| match entry {
+        Entry::Item(item) if place(item.place) => shown.push(item),
+        Entry::Item(_) => {}
+        Entry::Space => space = space.or(Some(shown.len())),
+    };
+    match &look.items {
+        None => entries.iter().for_each(|e| add(e, |p| p == Place::Usual)),
+        Some(keys) => {
+            for (i, key) in keys.iter().enumerate() {
+                let entry = entries.iter().find(|e| key_of(e) == key);
+                // A file that was changed by hand could name a thing twice.
+                if let Some(entry) = entry.filter(|_| !keys[..i].contains(key)) {
+                    add(entry, |p| p != Place::Always);
+                }
+            }
+        }
+    }
+    let space = space.unwrap_or(shown.len());
+    let always = entries.iter().filter_map(|e| match e {
+        Entry::Item(item) if item.place == Place::Always => Some(item),
+        _ => None,
+    });
+    shown.extend(always);
+    (shown, space)
+}
+
+fn key_of<T>(entry: &Entry<T>) -> &'static str {
+    match entry {
+        Entry::Item(item) => item.key,
+        Entry::Space => SPACE,
+    }
+}
+
+fn icons_only(ui: &Ui) -> bool {
+    ui.data(|d| d.get_temp(Id::unique("toolbar without names")))
+        .unwrap_or(false)
+}
+
+fn height(icons_only: bool) -> f32 {
+    CONTROLS + if icons_only { 0.0 } else { NAME }
+}
+
+/// The bar around it.
+pub fn frame(own_window: bool) -> egui::Frame {
+    theme::bar(own_window).inner_margin(Margin::symmetric(8, 3))
+}
+
+/// Draws the toolbar with all the width there is. `name` is that of the kind of window, and
+/// `draw` calls [`button`] or [`group`] for each item. Says whether `look` was changed.
+pub fn show<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
+    ui: &mut Ui,
+    name: &'static str,
+    look: &mut Look,
+    entries: &[Entry<T>],
+    mut draw: impl FnMut(&mut Ui, T),
+) -> bool {
+    let before = look.clone();
+    let size = vec2(ui.available_width(), height(look.icons_only));
+    let area = Rect::from_min_size(ui.cursor().min, size);
+    // Below the controls, so that these get the mouse first.
+    let behind = ui.interact(area, ui.scope_id().with("toolbar"), Sense::click());
+    behind.context_menu(|ui| {
+        if ui
+            .radio(!look.icons_only, customize::ICONS_AND_TEXT)
+            .clicked()
+        {
+            look.icons_only = false;
+            ui.close();
+        }
+        if ui.radio(look.icons_only, customize::ICONS_ONLY).clicked() {
+            look.icons_only = true;
+            ui.close();
+        }
+        ui.separator();
+        if ui.button(customize::TITLE).clicked() {
+            open_sheet(ui.ctx(), name);
+            ui.close();
+        }
+    });
+    let only = before.icons_only;
+    ui.data_mut(|d| d.insert_temp(Id::unique("toolbar without names"), only));
+    let (shown, space) = chosen(&before, entries);
+    let parts: Vec<Part<T>> = shown
+        .iter()
+        .enumerate()
+        .map(|(i, item)| Part {
+            what: item.what,
+            group: i as u8,
+            rank: item.rank,
+            active: item.active || item.place == Place::Always,
+        })
+        .collect();
+    let spacing = Spacing {
+        between: 10.0,
+        line: false,
+        spring: Some(space),
+        height: size.y,
+    };
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(size.y);
+        // The other look has other widths.
+        ui.push_id(only, |ui| {
+            overflow::line_with(ui, &parts, size.x, spacing, &mut draw);
+        });
+    });
+    customize::sheet(ui.ctx(), name, look, entries);
+    *look != before
+}
+
+/// Opens the sheet of the toolbar with that name, for a menu.
+pub fn open_sheet(ctx: &Context, name: &'static str) {
+    ctx.data_mut(|d| d.insert_temp(customize::id(name), true));
+}
+
+/// Draws an icon larger or smaller than its usual 15 points.
+pub fn draw_icon(ui: &Ui, icon: &impl Symbol, rect: Rect, color: Color32) {
+    let painter = ui.painter();
+    let layer = painter.layer_id();
+    let next = |ui: &Ui| ui.ctx().graphics_mut(|g| g.entry(layer).next_idx());
+    let from = next(ui);
+    icon.draw(painter, pos2(0.0, 0.0), color);
+    let to = next(ui);
+    let scale = rect.width().min(rect.height()) / icon.extent();
+    let place = egui::emath::TSTransform::new(rect.center().to_vec2(), scale);
+    ui.ctx().graphics_mut(|g| {
+        let list = g.entry(layer);
+        list.transform_range(from, to, place);
+        // What was outside of the window before it was moved must not be cut off.
+        let mut at = from;
+        while at != to {
+            list.mutate_shape(at, |s| s.clip_rect = painter.clip_rect());
+            at.0 += 1;
+        }
+    });
+}
+
+/// A large icon with its name. `hint` is what it says to screen readers, and its tooltip.
+pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) -> Response {
+    if is_in_menu(ui) {
+        return theme::tool(ui, icon, on, hint);
+    }
+    let only = icons_only(ui);
+    let words = (!only).then(|| theme::line(ui, name, SMALL, theme::TEXT, 160.0));
+    let width = words.as_ref().map_or(0.0, |w| w.size().x).max(40.0);
+    let size = vec2(width, height(only));
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, hint));
+    let place = Rect::from_center_size(
+        pos2(rect.center().x, rect.top() + CONTROLS / 2.0),
+        vec2(40.0, 40.0),
+    );
+    let color = face(ui, place, &response, on);
+    draw_icon(ui, &icon, place.shrink(6.0), color);
+    if let Some(words) = words {
+        name_below(ui, rect, words);
+    }
+    response.on_hover_text(hint)
+}
+
+/// The ground of an icon, and the colour for it.
+fn face(ui: &Ui, rect: Rect, response: &Response, on: bool) -> Color32 {
+    let (fill, color) = match () {
+        _ if !ui.is_enabled() => (Color32::TRANSPARENT, theme::DIM.gamma_multiply(0.5)),
+        _ if on || response.is_pointer_button_down_on() => (theme::PRESSED, Color32::WHITE),
+        _ if response.hovered() => (theme::HOVER, Color32::WHITE),
+        _ => (Color32::TRANSPARENT, theme::TEXT),
+    };
+    ui.painter().rect_filled(rect, theme::RADIUS, fill);
+    if response.has_focus() {
+        let line = Stroke::new(2.0, theme::ACCENT);
+        ui.painter()
+            .rect_stroke(rect, theme::RADIUS, line, StrokeKind::Inside);
+    }
+    color
+}
+
+fn name_below(ui: &Ui, rect: Rect, words: std::sync::Arc<egui::Galley>) {
+    let at = pos2(
+        rect.center().x - words.size().x / 2.0,
+        rect.top() + CONTROLS + (NAME - words.size().y) / 2.0,
+    );
+    ui.painter().galley(at, words, theme::TEXT);
+}
+
+/// Several controls with one name below them. In the menu the name is above.
+pub fn group<R>(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui) -> R) -> R {
+    if is_in_menu(ui) {
+        if !name.is_empty() {
+            ui.label(egui::RichText::new(name).size(SMALL).color(theme::DIM));
+        }
+        return ui.horizontal(content).inner;
+    }
+    let only = icons_only(ui);
+    let id = ui.scope_id().with("group");
+    let known = ui.data(|d| d.get_temp::<egui::Vec2>(id));
+    let size = known.unwrap_or_default();
+    let words =
+        (!only && !name.is_empty()).then(|| theme::line(ui, name, SMALL, theme::TEXT, 200.0));
+    let least = words.as_ref().map_or(0.0, |w| w.size().x);
+    let corner = ui.available_rect_before_wrap().min;
+    let at = corner
+        + vec2(
+            ((least - size.x) / 2.0).max(0.0),
+            ((CONTROLS - size.y) / 2.0).max(0.0),
+        );
+    let builder = UiBuilder::new()
+        .id_salt("controls")
+        .max_rect(Rect::from_min_size(at, vec2(f32::INFINITY, CONTROLS)))
+        .layout(Layout::left_to_right(Align::Min));
+    let mut child = ui.new_child(builder);
+    let result = content(&mut child);
+    let now = child.min_rect().size();
+    let rect = Rect::from_min_size(corner, vec2(now.x.max(least), height(only)));
+    ui.allocate_rect(rect, Sense::hover());
+    if let Some(words) = words {
+        name_below(ui, rect, words);
+    }
+    if (now - size).abs().max_elem() > 0.5 {
+        ui.data_mut(|d| d.insert_temp(id, now));
+        ui.ctx().request_discard("controls have another size");
+        ui.ctx().request_repaint();
+    }
+    result
+}
+
+/// Icons in a frame of which one is chosen. Returns the clicked one.
+pub fn segments<T: Copy, I: Symbol>(
+    ui: &mut Ui,
+    choices: impl IntoIterator<Item = (T, I, bool, &'static str)>,
+) -> Option<T> {
+    let mut clicked = None;
+    ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
+    let row = |ui: &mut Ui| {
+        for (what, icon, on, hint) in choices {
+            if cell(ui, icon, on, hint).clicked() {
+                clicked = Some(what);
+            }
+        }
+    };
+    if is_in_menu(ui) {
+        ui.vertical(row);
+    } else {
+        row(ui);
+    }
+    clicked
+}
+
+/// An icon without a name, for groups.
+pub fn cell(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
+    if is_in_menu(ui) {
+        return theme::tool(ui, icon, on, hint);
+    }
+    let (rect, response) = ui.allocate_exact_size(vec2(CELL, CELL), Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, hint));
+    ui.painter()
+        .rect_filled(rect, CornerRadius::same(2), theme::RAISED);
+    let color = face(ui, rect, &response, on);
+    draw_icon(ui, &icon, rect.shrink(5.0), color);
+    ui.painter().rect_stroke(
+        rect,
+        CornerRadius::same(2),
+        Stroke::new(1.0, theme::LINE),
+        StrokeKind::Inside,
+    );
+    response.on_hover_text(hint)
+}
+
+/// A small menu that shows what is chosen, as `name` for screen readers. It stays open while
+/// several things are set if `stay`. Says whether it is open.
+pub fn popup(
+    ui: &mut Ui,
+    name: &str,
+    shown: &str,
+    width: f32,
+    stay: bool,
+    content: impl FnOnce(&mut Ui),
+) -> bool {
+    let config = MenuConfig::new().close_behavior(if stay {
+        PopupCloseBehavior::CloseOnClickOutside
+    } else {
+        PopupCloseBehavior::CloseOnClick
+    });
+    if is_in_menu(ui) {
+        return SubMenuButton::new(name)
+            .config(config)
+            .ui(ui, content)
+            .1
+            .is_some();
+    }
+    let (response, open) = ui
+        .allocate_ui_with_layout(
+            vec2(width, LINE),
+            Layout::left_to_right(Align::Center),
+            |ui| {
+                small(ui);
+                let button = Button::new(egui::RichText::new(shown).size(SMALL))
+                    .truncate()
+                    .min_size(vec2(width, LINE))
+                    .right_text(egui::RichText::new("  ").size(SMALL));
+                MenuButton::from_button(button)
+                    .config(config)
+                    .ui(ui, content)
+            },
+        )
+        .inner;
+    let enabled = ui.is_enabled();
+    response.widget_info(|| {
+        let mut info = WidgetInfo::labeled(Role::Button, enabled, name);
+        info.current_text_value = Some(shown.to_owned());
+        info
+    });
+    let color = if enabled { theme::TEXT } else { theme::DIM };
+    let at = pos2(response.rect.right() - 8.0, response.rect.center().y);
+    for s in [-1.0, 1.0] {
+        let tip = at + vec2(0.0, 5.0 * s);
+        let points = vec![tip, at + vec2(-3.0, 1.5 * s), at + vec2(3.0, 1.5 * s)];
+        ui.painter()
+            .add(egui::Shape::convex_polygon(points, color, Stroke::NONE));
+    }
+    response.on_hover_text(name);
+    open.is_some()
+}
+
+/// Lines of [`LINE`] points with small letters, as in the groups of the Mac.
+pub fn small(ui: &mut Ui) {
+    let style = ui.style_mut();
+    for font in style.text_styles.values_mut() {
+        font.size = SMALL;
+    }
+    let s = &mut style.spacing;
+    s.interact_size = vec2(20.0, LINE);
+    s.button_padding = vec2(6.0, 0.0);
+    s.item_spacing = vec2(4.0, 0.0);
+    s.icon_width = 11.0;
+    s.icon_width_inner = 5.0;
+    s.icon_spacing = 3.0;
+}
+
+/// Rows of small controls below each other, with their names at the left as wide as the
+/// widest.
+pub fn rows(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    if is_in_menu(ui) {
+        ui.vertical(content);
+    } else {
+        ui.vertical(|ui| {
+            small(ui);
+            content(ui);
+        });
+    }
+}
+
+/// A name of a row that ends where the controls begin.
+pub fn row_name(ui: &mut Ui, text: &str, width: f32) {
+    if is_in_menu(ui) {
+        return;
+    }
+    let (rect, response) = ui.allocate_exact_size(vec2(width, LINE), Sense::hover());
+    response.widget_info(|| WidgetInfo::labeled(Role::Label, true, text));
+    let words = theme::line(ui, text, SMALL, theme::TEXT, width);
+    let at = rect.right_center() - vec2(words.size().x, words.size().y / 2.0);
+    ui.painter().galley(at, words, theme::TEXT);
+}
+
+#[cfg(test)]
+mod tests;
