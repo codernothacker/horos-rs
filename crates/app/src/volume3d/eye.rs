@@ -125,7 +125,7 @@ impl Eye {
     }
 
     /// Keeps the present size from here on.
-    fn hold(&mut self, body: &Body, size: [u32; 2]) {
+    pub fn hold(&mut self, body: &Body, size: [u32; 2]) {
         if std::mem::take(&mut self.fitted) {
             self.mm = self.whole(body, size.map(|n| f64::from(n.max(1))));
         }

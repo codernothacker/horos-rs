@@ -1817,6 +1817,48 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
     }
 }
 
+/// The volume fills the window at the start, and would have another size from each side.
+#[test]
+fn a_turning_film_keeps_the_size_of_a_volume_that_fills_the_window() {
+    use crate::movie::Format;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    p.set_size(vec2(560.0, 800.0));
+    let tab = open(&mut p, 4000, "Straight");
+    until(&mut p, "the picture", settled);
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    let to = folder.path().join("films");
+    std::fs::create_dir(&to).unwrap();
+    let s = scene(&mut p, tab);
+    let (eye, size, body) = (s.eye, s.size(), s.body.clone());
+    let field = |part: f64| {
+        let mut eye = eye;
+        eye.turn_by(part * std::f64::consts::TAU, &body);
+        eye.camera(&body, size).field[0]
+    };
+    assert!(
+        (field(0.125) / field(0.0) - 1.0).abs() > 0.05,
+        "the size of the window decides nothing here"
+    );
+    let done = app(&mut p).with_features(|f, cx| {
+        let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+        scene.turning.count = 8;
+        scene.film(to.clone(), Format::Png, 1.0, None, &gfx, &cx.services)
+    });
+    assert_eq!(done, Some(Ok(())));
+    until(&mut p, "the movie", |a| {
+        let window = a.features.volume3d.window(tab).unwrap();
+        !window.scene().unwrap().turning.is_busy()
+    });
+    let s = scene(&mut p, tab);
+    assert_eq!(s.turning.said, Some(Ok("The movie is saved.".into())));
+    assert_eq!(s.eye, eye);
+    assert_eq!(std::fs::read_dir(to.join("Movie")).unwrap().count(), 8);
+}
+
 #[test]
 fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
     use crate::movie::Format;
