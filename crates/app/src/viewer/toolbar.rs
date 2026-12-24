@@ -1,12 +1,16 @@
 //! The toolbar above the images: first what Horos has, in its order, then our own.
 
 use super::cine::{MAX_RATE, clock};
+use super::fusion::Over;
 use super::icons::Icon;
 use super::key_images::KeyImages;
 use super::mouse::MouseTool;
 use super::settings::Annotations;
+use super::slab::{Slab, USUAL};
 use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
+use crate::mpr::bar::{cluts, numbers};
+use crate::mpr::look::{Look, Unit, full_range, presets};
 use crate::toolbar::{self as bar, Entry, Item, Place};
 use crate::{feature, theme};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
@@ -15,10 +19,13 @@ use eframe::egui::{
     vec2,
 };
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 use viewer_engine::{
-    Cine, CineMode, Clut, Command, Direction, Grid, WindowChoice, Zoom, color_table,
+    Cine, CineMode, Clut, Command, Direction, Grid, SlabKind, WindowChoice, Zoom, color_table,
     color_table_names,
 };
+use viewer_library::{SeriesId, SeriesRow};
+use viewer_mpr::{SeriesVolume, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tool {
@@ -30,6 +37,9 @@ enum Tool {
     Mouse,
     Window,
     Volume,
+    Orientation,
+    Fusion,
+    ThickSlab,
     Sync,
     Propagate,
     Browse,
@@ -70,7 +80,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 29] = {
+const ENTRIES: [Entry<Tool>; 32] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -81,6 +91,9 @@ const ENTRIES: [Entry<Tool>; 29] = {
         item(T::Mouse, "mouse", "Mouse button function", 26),
         item(T::Window, "window", "WL/WW & CLUT", 25),
         item(T::Volume, "volume", "2D/3D", 22),
+        item(T::Orientation, "orientation", "Orientation", 12),
+        item(T::Fusion, "fusion", "Fusion", 11),
+        item(T::ThickSlab, "thick-slab", "Thick Slab", 10),
         Entry::Space,
         item(T::MovieExport, "movie-export", "Movie Export", 12),
         item(T::Sync, "sync", "Sync", 20),
@@ -119,6 +132,64 @@ const ENTRIES: [Entry<Tool>; 29] = {
     ]
 };
 
+/// Several series can have the same description, so here the number belongs to it.
+fn in_list(row: &SeriesRow) -> String {
+    format!("{} {}", row.modality, series_title(row))
+}
+
+/// Window and colours of the series on top.
+fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
+    let unit = Unit::of(volume);
+    let Some(look) = &mut over.look else {
+        return;
+    };
+    numbers(ui, look, &unit, 42.0);
+    let hint = "Instead of the window of the images below";
+    ui.checkbox(&mut over.own_window, "Dragging changes this window")
+        .on_hover_text(hint);
+    ui.checkbox(&mut look.invert, "Inverted");
+    ui.separator();
+    if let Some(clut) = cluts(ui, |clut| clut == look.clut) {
+        look.clut = clut;
+    }
+    ui.separator();
+    if ui.button("Window as at the start").clicked() {
+        let new = Look::of(volume);
+        (look.window, look.voi) = (new.window, new.voi);
+    }
+    if ui.button("Full range").clicked() {
+        look.window = full_range(volume);
+    }
+    for p in presets(volume).into_iter().flatten() {
+        if ui.button(unit.preset(&p)).clicked() {
+            look.window = p.window();
+        }
+    }
+}
+
+/// The planes of the patient.
+pub(super) const VIEWS: [(View, &str); 3] = [
+    (View::Axial, "Axial"),
+    (View::Coronal, "Coronal"),
+    (View::Sagittal, "Sagittal"),
+];
+/// No slab, or no series on top.
+const OFF: &str = "Off";
+
+/// How many images a slab has that is switched on, as long as nobody has said it.
+fn slab_id() -> egui::Id {
+    egui::Id::unique("images of a slab that is off")
+}
+
+/// As it is called in the bar.
+fn long_name(kind: SlabKind) -> &'static str {
+    match kind {
+        SlabKind::Mean => "Mean",
+        SlabKind::Max => "MIP - Maximum",
+        SlabKind::Min => "MinIP - Minimum",
+    }
+}
+
 /// The windows at the top of their menu, as they are called there and in the bar.
 const AS_IN_FILE: &str = "Default WL & WW";
 const FULL_RANGE: &str = "Full dynamic";
@@ -134,12 +205,20 @@ impl StudyView {
         let noted = self.rois.tool().is_none() && self.rois.is_unsaved()
             || self.refused().is_some() && !cx.settings.annotations;
         let playing = self.active().is_some_and(Content::playing);
+        let fused = self.active().is_some_and(|c| c.over().is_some());
+        let slab = self.active().is_some_and(|c| c.slab().is_some());
         let entries: Vec<_> = ENTRIES
             .into_iter()
             .filter(|e| noted || !matches!(e, Entry::Item(i) if i.what == Tool::Notes))
             .map(|e| match e {
                 Entry::Item(i) => Entry::Item(Item {
-                    active: i.active || i.what == Tool::Browse && playing,
+                    active: i.active
+                        || match i.what {
+                            Tool::Browse => playing,
+                            Tool::Fusion => fused,
+                            Tool::ThickSlab => slab,
+                            _ => false,
+                        },
                     ..i
                 }),
                 Entry::Space => Entry::Space,
@@ -186,10 +265,28 @@ impl StudyView {
                 });
             }
             Tool::Volume => return self.volume_menu(ui, cx),
+            Tool::Orientation => {
+                let several = self.active().is_some_and(|c| c.row.frame_count > 1);
+                return bar::group(ui, "Orientation", |ui| {
+                    ui.add_enabled_ui(several, |ui| self.orientation(ui, cx));
+                });
+            }
+            Tool::Fusion => {
+                let several = self.active().is_some();
+                return bar::group(ui, "Fusion", |ui| {
+                    ui.add_enabled_ui(several, |ui| self.fusion_tools(ui, cx));
+                });
+            }
+            Tool::ThickSlab => {
+                let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+                return bar::group(ui, "Thick Slab", |ui| {
+                    ui.add_enabled_ui(several, |ui| self.slab_tools(ui));
+                });
+            }
             Tool::Sync => {
                 let hint = "Sync: the other images of the study show the same position";
                 let on = cx.settings.sync_position;
-                if bar::button(ui, "Sync", Icon::Sync, on, hint).clicked() {
+                if bar::switch(ui, "Sync", Icon::Sync, on, hint).clicked() {
                     cx.settings.sync_position = !on;
                     cx.requests.push(ViewRequest::SaveSettings);
                 }
@@ -199,7 +296,7 @@ impl StudyView {
                 let hint = "Propagate: window, zoom and position in the view also change in the \
                             other images of the study";
                 let on = cx.settings.propagates();
-                if bar::button(ui, "Propagate", Icon::Propagate, on, hint).clicked() {
+                if bar::switch(ui, "Propagate", Icon::Propagate, on, hint).clicked() {
                     cx.toggle_propagate();
                 }
                 return;
@@ -236,7 +333,7 @@ impl StudyView {
             }
             Tool::Overlays => {
                 let (hint, on) = ("Overlays (O)", cx.settings.overlays);
-                if bar::button(ui, "Overlays", Icon::Overlay, on, hint).clicked() {
+                if bar::switch(ui, "Overlays", Icon::Overlay, on, hint).clicked() {
                     cx.settings.overlays = !on;
                     cx.requests.push(ViewRequest::SaveSettings);
                 }
@@ -245,7 +342,7 @@ impl StudyView {
             Tool::Smooth => {
                 let smooth = self.active().map_or(self.smooth, Content::is_smooth);
                 let hint = "Smooth pixels (S)";
-                if bar::button(ui, "Smooth", Icon::Smooth, smooth, hint).clicked() {
+                if bar::switch(ui, "Smooth", Icon::Smooth, smooth, hint).clicked() {
                     self.toggle_smooth(cx);
                 }
                 return;
@@ -317,7 +414,12 @@ impl StudyView {
         let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
         ui.add_enabled_ui(self.active().is_some(), |ui| {
             let on = tool == Tool::Invert && inverted;
-            if bar::button(ui, name, icon, on, hint).clicked() {
+            let clicked = if tool == Tool::Invert {
+                bar::switch(ui, name, icon, on, hint).clicked()
+            } else {
+                bar::button(ui, name, icon, on, hint).clicked()
+            };
+            if clicked {
                 self.apply(command);
             }
         });
@@ -407,6 +509,15 @@ impl StudyView {
                 let Some((id, several)) = series else {
                     return;
                 };
+                let planes = self.active().map(|c| c.planes(None));
+                let button = Button::new("2D Orthogonal MPR");
+                if let Some(planes) = planes
+                    && ui.add_enabled(several, button).clicked()
+                {
+                    cx.services
+                        .ask(Request::To(Kind::Mpr, C::OpenPlanes(planes)));
+                    ui.close();
+                }
                 for (name, kind, command) in [
                     ("3D MPR", Kind::Mpr, C::OpenSeries(id)),
                     ("3D Curved-MPR", Kind::Cpr, C::OpenSeries(id)),
@@ -420,6 +531,174 @@ impl StudyView {
                 }
             });
         });
+    }
+
+    /// The three planes of the patient. The one that the images have is marked, the others
+    /// are made by MPR.
+    fn orientation(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let now = self.active().and_then(Content::seen_from);
+        let cells = VIEWS.map(|(v, name)| (v, Icon::Plane(v), now == Some(v), name));
+        if let Some(view) = bar::segments(ui, cells) {
+            self.show_planes(view, cx);
+        }
+    }
+
+    /// In MPR, unless the images are like that already.
+    pub(super) fn show_planes(&self, view: View, cx: &ViewContext) {
+        let now = self.active().and_then(Content::seen_from);
+        let planes = Some(view).filter(|v| now != Some(*v));
+        if let Some((view, content)) = planes.zip(self.active()) {
+            use feature::{Command as C, Kind, Request};
+            let planes = content.planes(Some(view));
+            cx.services
+                .ask(Request::To(Kind::Mpr, C::OpenPlanes(planes)));
+        }
+    }
+
+    /// Another series over that of the active tile.
+    fn fusion_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        const WIDTH: f32 = 116.0;
+        let now = self.active().and_then(Content::over).map(Over::name);
+        let mut chosen = None;
+        bar::rows(ui, |ui| {
+            ui.set_min_width(WIDTH);
+            let shown = now.as_deref().unwrap_or(OFF);
+            bar::popup(ui, "Series on top", shown, WIDTH, false, |ui| {
+                chosen = self.series_on_top(ui);
+            });
+            let mut unused = 0.5;
+            let mut over = self.active_mut().and_then(Content::over_mut);
+            ui.add_enabled_ui(over.is_some(), |ui| {
+                ui.spacing_mut().slider_width = WIDTH;
+                let opacity = over.as_mut().map_or(&mut unused, |o| &mut o.opacity);
+                let slider = ui.add(Slider::new(&mut *opacity, 0.0..=1.0).show_value(false));
+                let (enabled, percent) = (ui.is_enabled(), f64::from(*opacity) * 100.0);
+                slider.widget_info(|| WidgetInfo::slider(enabled, percent, "Opacity on top"));
+                slider.on_hover_text(format!("Opacity of the series on top: {percent:.0} %"));
+            });
+            let ready = over.and_then(|o| {
+                let volume = Arc::clone(o.volume()?);
+                Some((volume, o))
+            });
+            ui.add_enabled_ui(ready.is_some(), |ui| {
+                bar::popup(
+                    ui,
+                    "Window and colours on top",
+                    "Window & CLUT",
+                    WIDTH,
+                    true,
+                    |ui| {
+                        if let Some((volume, over)) = ready {
+                            look_on_top(ui, &volume, over);
+                        }
+                    },
+                );
+            });
+        });
+        if let Some(series) = chosen {
+            self.lay_over(series, cx);
+        }
+    }
+
+    /// What can be laid over the active tile. Returns what was clicked: a series, or none.
+    pub(super) fn series_on_top(&self, ui: &mut Ui) -> Option<Option<SeriesId>> {
+        let now = self.active().and_then(Content::over).map(|o| o.row.id);
+        let mut chosen = None;
+        if ui.selectable_label(now.is_none(), OFF).clicked() {
+            chosen = Some(None);
+        }
+        let others = self.fusable(self.active);
+        if others.is_empty() {
+            ui.weak("There is no other series with several images");
+        }
+        for s in others {
+            let on = now == Some(s.id);
+            if ui.selectable_label(on, in_list(s)).clicked() && !on {
+                chosen = Some(Some(s.id));
+            }
+        }
+        chosen
+    }
+
+    /// Over the active tile.
+    pub(super) fn lay_over(&mut self, series: Option<SeriesId>, cx: &ViewContext) {
+        match series {
+            Some(series) => self.fuse(self.active, series, cx.services),
+            None => self.end_fusion(self.active),
+        }
+    }
+
+    /// The images of the active tile together with those after them.
+    fn slab_tools(&mut self, ui: &mut Ui) {
+        const WIDTH: f32 = 104.0;
+        let count = self.active().map_or(0, |c| c.viewport.frame_count());
+        let now = self.active().and_then(Content::slab);
+        let mut chosen = now;
+        let mut images = self.images_of_slab(ui);
+        bar::rows(ui, |ui| {
+            ui.set_min_width(WIDTH);
+            let shown = now.map_or(OFF, |s| long_name(s.kind));
+            bar::popup(ui, "Thick slab", shown, WIDTH, false, |ui| {
+                chosen = self.kinds_of_slab(ui);
+            });
+            ui.add_enabled_ui(now.is_some(), |ui| {
+                ui.spacing_mut().slider_width = WIDTH;
+                let range = Slab::range(count);
+                let slider = Slider::new(&mut images, range)
+                    .logarithmic(true)
+                    .show_value(false);
+                let slider = ui.add(slider);
+                let enabled = ui.is_enabled();
+                slider.widget_info(|| {
+                    WidgetInfo::slider(enabled, images as f64, "Images in the slab")
+                });
+                if slider.on_hover_text("Images in the slab").changed() {
+                    chosen = now.map(|s| Slab { images, ..s });
+                }
+                let height = ui.spacing().interact_size.y;
+                let (place, _) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::hover());
+                let text = format!("{images} images");
+                let words = theme::line(ui, &text, theme::SMALL, theme::TEXT, WIDTH);
+                let at = place.center() - words.size() / 2.0;
+                ui.painter().galley(at, words, theme::TEXT);
+            });
+        });
+        if chosen != now {
+            ui.data_mut(|d| d.insert_temp(slab_id(), images));
+            self.set_slab(chosen);
+        }
+    }
+
+    fn images_of_slab(&self, ui: &Ui) -> usize {
+        let range = Slab::range(self.active().map_or(0, |c| c.viewport.frame_count()));
+        let usual = USUAL.clamp(*range.start(), *range.end());
+        let kept = ui.data(|d| d.get_temp::<usize>(slab_id()));
+        let now = self.active().and_then(Content::slab);
+        now.map_or(kept.unwrap_or(usual), |s| s.images)
+    }
+
+    /// Returns the slab as it is, or the one that was clicked.
+    pub(super) fn kinds_of_slab(&self, ui: &mut Ui) -> Option<Slab> {
+        let now = self.active().and_then(Content::slab);
+        let images = self.images_of_slab(ui);
+        let mut chosen = now;
+        if ui.selectable_label(now.is_none(), OFF).clicked() {
+            chosen = None;
+        }
+        for kind in SlabKind::ALL {
+            let on = now.is_some_and(|s| s.kind == kind);
+            if ui.selectable_label(on, long_name(kind)).clicked() {
+                chosen = Some(Slab { kind, images });
+            }
+        }
+        chosen
+    }
+
+    /// In the active tile.
+    pub(super) fn set_slab(&mut self, slab: Option<Slab>) {
+        if let Some(content) = self.active_mut().filter(|c| c.slab() != slab) {
+            content.set_slab(slab);
+        }
     }
 
     /// The tools as Horos shows them: the icons, and below them the button they are for.
