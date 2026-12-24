@@ -77,6 +77,9 @@ fn work(root: &Path, fs: Box<dyn FileSystem>) {
         let series = library.series(study.id).unwrap();
         let entry = series[0].representative.clone().unwrap();
         library.thumbnail(entry.image, 0).unwrap();
+        let report = library.incoming_dir().with_file_name("report.rtf");
+        std::fs::write(&report, "report").unwrap();
+        assert!(library.attach(study.id, &report, "report.rtf").unwrap());
         library.delete_studies(&[study.id]).unwrap();
     }
 }

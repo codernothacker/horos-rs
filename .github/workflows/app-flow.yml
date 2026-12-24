@@ -86,6 +86,23 @@ jobs:
           if ($p.ExitCode -ne 1) { throw "wrong exit code" }
           if (Select-String -Quiet "panicked" out/message-box.err.txt) { throw "it panicked" }
           if (-not (Select-String -Quiet "^error: " out/message-box.err.txt)) { throw "no reason was printed" }
+      - name: A lost database, and the copy that the end of the program made
+        if: matrix.part == 'migrate'
+        shell: pwsh
+        run: |
+          . crates/app/ci/windows.ps1
+          $copies = @(Get-ChildItem library/backups -Filter "library-*.sqlite")
+          echo "copies of the database: $($copies.Count)"
+          if ($copies.Count -ne 1) { throw "no copy was made at the end of the program" }
+          Remove-Item library/library.sqlite-wal, library/library.sqlite-shm -ErrorAction SilentlyContinue
+          Clear-Content library/library.sqlite
+          $p = Start-Viewer @("--library", "library", "--backend", "dx12", "--software") out/lost
+          Start-Sleep -Seconds 20
+          Save-Screen "$PWD/out/lost-database.png"
+          if ($p.HasExited) { Get-Content out/lost.err.txt; throw "it ended" }
+          $null = $p.CloseMainWindow()
+          if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "it did not end" }
+          if ((Get-Item library/library.sqlite).Length -ne 0) { throw "the lost database was changed" }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

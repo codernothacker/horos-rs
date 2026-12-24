@@ -145,6 +145,34 @@ CREATE TABLE conflict (
 CREATE TABLE state (changes INTEGER NOT NULL) STRICT;
 INSERT INTO state VALUES (1);
 ",
+    "
+-- When another program had added the study, before it came here. `date_added` stays the
+-- time when it arrived here, which protects it from being cleaned up.
+ALTER TABLE study ADD COLUMN original_added INTEGER;
+-- What another program knew about a study and has no other place here. Never searched.
+CREATE TABLE study_note (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    study INTEGER NOT NULL REFERENCES study(id) ON DELETE CASCADE,
+    title TEXT NOT NULL,
+    text TEXT NOT NULL,
+    UNIQUE (study, title, text)
+) STRICT;
+-- Files that belong to a study, but are not DICOM.
+CREATE TABLE attachment (
+    -- Taken from pending, and the name of the file.
+    id INTEGER PRIMARY KEY,
+    study INTEGER NOT NULL REFERENCES study(id) ON DELETE CASCADE,
+    name TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    hash BLOB NOT NULL,
+    date INTEGER NOT NULL,
+    UNIQUE (study, hash, size)
+) STRICT;
+-- However the study is deleted, the file goes with it.
+CREATE TRIGGER attachment_deleted AFTER DELETE ON attachment BEGIN
+    INSERT OR IGNORE INTO pending (id) VALUES (old.id);
+END;
+",
 ];
 
 pub(crate) fn configure(db: &Connection) -> Result<()> {
@@ -158,7 +186,11 @@ pub(crate) fn configure(db: &Connection) -> Result<()> {
 }
 
 pub(crate) fn check_version(found: i64) -> Result<()> {
-    let known = MIGRATIONS.len() as i64;
+    check(found, MIGRATIONS)
+}
+
+fn check(found: i64, migrations: &[&str]) -> Result<()> {
+    let known = migrations.len() as i64;
     if found > known {
         return Err(Error::NewerVersion { found, known });
     }
@@ -166,9 +198,14 @@ pub(crate) fn check_version(found: i64) -> Result<()> {
 }
 
 pub(crate) fn migrate(db: &mut Connection) -> Result<()> {
+    migrate_with(db, MIGRATIONS)
+}
+
+/// With the entries that a version of the program knows.
+pub(crate) fn migrate_with(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
-    check_version(found)?;
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(found.max(0) as usize) {
+    check(found, migrations)?;
+    for (index, sql) in migrations.iter().enumerate().skip(found.max(0) as usize) {
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         tx.execute_batch(sql)?;
         tx.pragma_update(None, "user_version", index as i64 + 1)?;

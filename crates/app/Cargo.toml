@@ -62,6 +62,8 @@ winresource = { version = "0.1.31", default-features = false }
 
 [dev-dependencies]
 egui_kittest = "0.38"
+# For a made-up database of Horos.
+rusqlite = { version = "0.41", features = ["bundled"] }
 tempfile = "3"
 # Servers for the tests of PACS.
 viewer-net = { path = "../net" }

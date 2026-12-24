@@ -228,11 +228,6 @@ pub(crate) fn not_taken(source: &Source, base: &Folder) -> Vec<(NotTaken, u64)> 
         tables.studies.iter().filter(|s| has(s)).count() as u64
     };
     let files = |folder: &str| base.files_below(&[folder], 4).len() as u64;
-    let more = [T::Comment2, T::Comment3, T::Comment4];
-    let of_studies = tables.studies.iter();
-    let of_studies = of_studies.map(|s| more.iter().filter(|t| filled(s.text(**t))).count());
-    let of_series = tables.series.iter().flat_map(|s| &s.more_comments);
-    let of_series = of_series.filter(|c| !c.is_empty()).count();
     // The comment of an ROI file is the UID of its image.
     let is_own =
         |i: &crate::source::Image| i.series.is_some_and(|s| tables.series[s].is_internal());
@@ -240,12 +235,6 @@ pub(crate) fn not_taken(source: &Source, base: &Folder) -> Vec<(NotTaken, u64)> 
     let states = tables.series.iter().filter(|s| s.state.unwrap_or(0) != 0);
     let states = states.count() + tables.images.iter().filter(|i| i.has_state).count();
     let all = [
-        (NotTaken::DateAdded, studies(&|s| s.date_added.is_some())),
-        (NotTaken::DateOpened, studies(&|s| s.date_opened.is_some())),
-        (
-            NotTaken::MoreComments,
-            (of_studies.sum::<usize>() + of_series) as u64,
-        ),
         (
             NotTaken::ImageComments,
             comments.map(|i| u64::from(i.comments)).sum(),

@@ -54,6 +54,6 @@ pub use error::{Error, Result, UseSign};
 pub use migrate::{Options, migrate, records_dir};
 pub use predicate::NotExact;
 pub use preview::{AlbumPlan, Preview};
-pub use records::{KeptAlbum, KeptReport, Records};
+pub use records::{KeptAlbum, Records};
 pub use report::*;
 pub use source::{OpenOptions, Source};

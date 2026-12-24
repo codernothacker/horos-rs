@@ -6,7 +6,7 @@ use viewer_library::{Library, StudyFilter};
 use crate::error::{Error, Result};
 use crate::files::{Files, not_taken};
 use crate::folder::Folder;
-use crate::migrate;
+use crate::migrate::{self, notes};
 use crate::predicate::{Context, Moment, NotExact, Rule, offset};
 use crate::report::*;
 use crate::source::{Album, Source, StudyText};
@@ -20,7 +20,8 @@ pub enum AlbumPlan {
     Smart,
     /// A smart album becomes an ordinary one.
     Snapshot(NotExact),
-    /// Its rule would find nothing now, or it is not understood. Only the rule is kept.
+    /// Only the rule is kept: it is not understood, would find nothing now, or goes by the
+    /// current time, so that a list of what it finds now would be wrong tomorrow.
     OnlyRule(NotExact),
 }
 
@@ -40,6 +41,8 @@ pub struct Preview {
     pub albums: Vec<(String, AlbumPlan, u64)>,
     pub study_comments: u64,
     pub series_comments: u64,
+    /// Comments 2 to 4 of studies and series.
+    pub more_comments: u64,
     pub statuses: u64,
     pub locks: u64,
     pub key_images: u64,
@@ -53,7 +56,7 @@ pub struct Preview {
 pub(crate) enum Plan {
     Album,
     Smart(Box<StudyFilter>),
-    /// The studies are `None` when the rule is not understood.
+    /// The studies are `None` when the rule is not understood or goes by the current time.
     Refused(NotExact, Option<Vec<usize>>),
 }
 
@@ -102,8 +105,14 @@ impl<'a> Planner<'a> {
         }
         match Rule::parse(&album.predicate).and_then(|r| r.to_filter(&self.context)) {
             Ok(filter) => Plan::Smart(Box::new(filter)),
-            Err(why) => Plan::Refused(why, self.ask(&album.predicate)),
+            Err(why) => self.refuse(album, why),
         }
+    }
+
+    pub fn refuse(&self, album: &Album, why: NotExact) -> Plan {
+        let relative = Rule::parse(&album.predicate).is_ok_and(|r| r.is_relative());
+        let studies = (!relative).then(|| self.ask(&album.predicate));
+        Plan::Refused(why, studies.flatten())
     }
 }
 
@@ -214,6 +223,7 @@ impl Source {
                 .iter()
                 .filter(|s| filled(s.comment.as_deref()))
                 .count() as u64,
+            more_comments: notes(self).len() as u64,
             statuses: studies(&|s| s.state.unwrap_or(0) != 0),
             locks: studies(&|s| s.locked.unwrap_or(0) != 0),
             key_images: tables.images.iter().filter(|i| i.key).count() as u64,

@@ -4284,6 +4284,7 @@ dependencies = [
  "png",
  "pollster 0.4.0",
  "rfd",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -4434,6 +4435,7 @@ dependencies = [
  "viewer-dicom-core",
  "viewer-library",
  "viewer-roi-store",
+ "zip",
 ]
 
 [[package]]

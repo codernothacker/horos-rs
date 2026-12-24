@@ -141,6 +141,7 @@ pub(crate) struct Series {
     pub modality: Option<String>,
     pub description: Option<String>,
     pub comment: Option<String>,
+    /// Comments 2 to 4, also empty ones.
     pub more_comments: Vec<String>,
     pub state: Option<i64>,
     pub has_view: bool,
@@ -606,7 +607,7 @@ impl Reader<'_> {
                 modality: f.text(4),
                 description: f.text(5),
                 comment: f.text(6),
-                more_comments: (7..10).filter_map(|c| f.text(c)).collect(),
+                more_comments: (7..10).map(|c| f.text(c).unwrap_or_default()).collect(),
                 state: f.number(10),
                 has_view: f.is_set(11),
                 images: Vec::new(),

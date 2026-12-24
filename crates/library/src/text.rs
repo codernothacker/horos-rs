@@ -83,6 +83,47 @@ pub(crate) fn time(s: &str) -> String {
     if ok { digits } else { String::new() }
 }
 
+/// The name with everything replaced that Windows does not take in the name of a file.
+pub fn file_name(name: &str) -> String {
+    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
+    let bad = |c: char| {
+        c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
+    };
+    let name: String = name
+        .nfc()
+        .map(|c| {
+            if bad(c) || ('\u{F000}'..='\u{F0FF}').contains(&c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    let name = name.trim_matches(' ').trim_end_matches(['.', ' ']);
+    let (stem, end) = match name.rfind('.') {
+        Some(dot) if dot > 0 && name.len() - dot <= 10 => name.split_at(dot),
+        _ => (name, ""),
+    };
+    let device = stem
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_uppercase();
+    let is_port = ["COM", "LPT"].iter().any(|p| {
+        device
+            .strip_prefix(p)
+            .is_some_and(|n| n.chars().count() == 1)
+    });
+    let mark = if RESERVED.contains(&device.as_str()) || is_port || stem.is_empty() {
+        "_"
+    } else {
+        ""
+    };
+    let stem: String = stem.chars().take(100).collect();
+    format!("{mark}{}{end}", stem.trim_end())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
