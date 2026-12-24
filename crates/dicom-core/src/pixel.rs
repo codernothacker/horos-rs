@@ -162,6 +162,7 @@ pub(crate) fn to_stored(
     let photometric = match decoded.photometric {
         Photometric::YbrFull422 => Photometric::YbrFull,
         Photometric::YbrJpeg2000 => return Err(jpeg_2000_colour()),
+        Photometric::YbrPartial420 => return Err(partial_420()),
         other => other,
     };
     let bits_allocated = image.bits_allocated.max(8);
@@ -224,6 +225,10 @@ fn jpeg_2000_colour() -> DicomError {
     DicomError::Unsupported("YBR_ICT and YBR_RCT outside JPEG 2000".into())
 }
 
+pub(crate) fn partial_420() -> DicomError {
+    DicomError::Unsupported("YBR_PARTIAL_420 outside video".into())
+}
+
 /// How stored values become modality values or colours.
 pub(crate) struct Tables {
     pub rescale: Rescale,
@@ -281,13 +286,20 @@ fn convert<T: Copy + Into<u32>>(
         Photometric::Rgb => true,
         Photometric::YbrFull | Photometric::YbrFull422 => false,
         Photometric::YbrJpeg2000 => return Err(jpeg_2000_colour()),
+        Photometric::YbrPartial420 => return Err(partial_420()),
     };
     let (pixel_step, plane_step) = if decoded.planar { (1, pixels) } else { (3, 1) };
     let mut out = Vec::with_capacity(pixels * 4);
     for i in 0..pixels {
-        let [a, b, c] =
-            [0, 1, 2].map(|p| cell.to_8_bits(cells[i * pixel_step + p * plane_step].into()));
-        let [r, g, b] = if rgb { [a, b, c] } else { ybr_to_rgb(a, b, c) };
+        let stored = [0, 1, 2].map(|p| cells[i * pixel_step + p * plane_step].into());
+        let [r, g, b] = if rgb {
+            stored.map(|v| cell.to_8_bits(v))
+        } else if cell.bits <= 8 {
+            let [y, cb, cr] = stored.map(|v| cell.to_8_bits(v));
+            ybr_to_rgb(y, cb, cr)
+        } else {
+            wide_ybr_to_rgb(stored.map(|v| cell.raw(v)), cell.bits)
+        };
         out.extend_from_slice(&[r, g, b, 255]);
     }
     Ok(Pixels::Rgba8(out.into()))
@@ -302,6 +314,18 @@ fn ybr_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
         y + 1.772 * cb,
     ]
     .map(|v| v.round() as u8) // `as` saturates
+}
+
+/// The same for more than 8 bits, reduced to 8 only after the conversion.
+fn wide_ybr_to_rgb([y, cb, cr]: [u32; 3], bits: u32) -> [u8; 3] {
+    let half = f64::from(1u32 << (bits - 1));
+    let (y, cb, cr) = (f64::from(y), f64::from(cb) - half, f64::from(cr) - half);
+    [
+        y + 1.402 * cr,
+        y - 0.344_136 * cb - 0.714_136 * cr,
+        y + 1.772 * cb,
+    ]
+    .map(|v| ((v.round() as u32).min(u32::MAX >> (32 - bits)) >> (bits - 8)) as u8)
 }
 
 #[cfg(test)]
@@ -332,5 +356,13 @@ mod tests {
         assert_eq!(ybr_to_rgb(76, 85, 255), [254, 0, 0]);
         assert_eq!(ybr_to_rgb(255, 128, 128), [255, 255, 255]);
         assert_eq!(ybr_to_rgb(0, 128, 128), [0, 0, 0]);
+        // 12 bits. The exact sums are 4081.1, 1.3 and 0.1, then out of range.
+        assert_eq!(wide_ybr_to_rgb([1221, 1359, 4088], 12), [255, 0, 0]);
+        assert_eq!(wide_ybr_to_rgb([4095, 2048, 4095], 12), [255, 164, 255]);
+        assert_eq!(wide_ybr_to_rgb([0, 0, 0], 12), [0, 135, 0]);
+        assert_eq!(wide_ybr_to_rgb([800, 2048, 2048], 12), [50, 50, 50]);
+        // Reducing to 8 bits before the conversion would give 0.
+        assert_eq!(wide_ybr_to_rgb([15, 2063, 2063], 12)[0], 2);
+        assert_eq!(wide_ybr_to_rgb([u32::MAX, 1 << 31, 1 << 31], 32), [255; 3]);
     }
 }

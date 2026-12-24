@@ -133,7 +133,7 @@ impl DataSet {
                 out.extend(u32b(len));
             } else {
                 out.extend(vr.as_bytes());
-                if ["OB", "OW", "OF", "OD", "SQ", "UN", "UT"].contains(vr) {
+                if ["OB", "OW", "OF", "OD", "SQ", "UN", "UR", "UT"].contains(vr) {
                     out.extend([0, 0]);
                     out.extend(u32b(len));
                 } else {
