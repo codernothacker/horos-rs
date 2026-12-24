@@ -1858,12 +1858,7 @@ impl App {
             ViewRequest::FullScreen(on) => {
                 self.set_full_screen(on.then_some(Tab::View(id)));
             }
-            ViewRequest::Database => {
-                self.set_full_screen(None);
-                self.show(Tab::Studies);
-                let ctx = self.tasks.bus.ctx();
-                ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
-            }
+            ViewRequest::Database => self.list_in_front(),
             ViewRequest::OtherPatient(next) => {
                 let study = self.views.get(&id.0).map(|v| v.study);
                 if let (Some(study), Shelf::Open(library)) = (study, &self.shelf) {
@@ -1903,6 +1898,7 @@ impl App {
             }
             R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
             R::SaveSettings => self.save_settings(),
+            R::ShowStudies => self.list_in_front(),
             R::Trouble(text) => self.trouble = Some(text),
             R::Show(tab) => {
                 // It would stay behind the one that covers the screen.
@@ -2024,6 +2020,13 @@ impl App {
             Request::StudyChanged(study) => self.on_views_of(study, StudyView::read),
             Request::SaveSettings => self.save_settings(),
         }
+    }
+
+    fn list_in_front(&mut self) {
+        self.set_full_screen(None);
+        self.show(Tab::Studies);
+        let ctx = self.tasks.bus.ctx();
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
     }
 
     fn pick(&mut self, dialog: fn(&Tasks) -> Result<(), String>) {

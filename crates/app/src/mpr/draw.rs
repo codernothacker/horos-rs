@@ -22,7 +22,7 @@ pub const POINTS_PER_SLICE: f32 = 12.0;
 const NEAR_CROSSHAIR: f32 = 12.0;
 const NEAR_LINE: f32 = 6.0;
 /// Of the frame of the active view, as far as it is inside, and of the coloured corner.
-const FRAME: f32 = 4.0;
+const FRAME: f32 = 2.0;
 const CORNER: f32 = 12.5;
 /// Between the text in the corners and the edge, so that the frame does not cover it.
 pub const MARGIN: f32 = 8.0;

@@ -35,6 +35,7 @@ mod tile;
 mod toolbar;
 
 pub use check::TileRecord;
+pub use controls::style as floating_style;
 #[cfg(test)]
 pub use controls::taken as floating_places;
 pub use gpu::{Gfx, OVERLAY};

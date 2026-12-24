@@ -844,7 +844,7 @@ fn drop_down(ui: &mut Ui, height: f32, glyph: Glyph, name: &str, content: impl F
     });
 }
 
-fn style(ui: &mut Ui) {
+pub fn style(ui: &mut Ui) {
     let style = ui.style_mut();
     for name in [TextStyle::Body, TextStyle::Button] {
         style

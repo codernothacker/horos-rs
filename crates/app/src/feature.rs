@@ -205,6 +205,8 @@ pub enum Request {
     /// The same for all open studies, when it is not known which ones have got more.
     StudiesArrived,
     SaveSettings,
+    /// The list of studies comes to the front.
+    ShowStudies,
     /// A message for the user in the status bar. Without patient data.
     Trouble(String),
     /// Opens the tab, or brings it to the front.

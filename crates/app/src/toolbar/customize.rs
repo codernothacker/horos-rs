@@ -37,7 +37,14 @@ fn name_of<T>(entry: &Entry<T>) -> &'static str {
     }
 }
 
-pub(super) fn sheet<T>(ctx: &Context, name: &'static str, look: &mut Look, entries: &[Entry<T>]) {
+/// `names` when there can be words below the icons.
+pub(super) fn sheet<T>(
+    ctx: &Context,
+    name: &'static str,
+    look: &mut Look,
+    entries: &[Entry<T>],
+    names: bool,
+) {
     if !ctx.data(|d| d.get_temp(id(name)).unwrap_or(false)) {
         return;
     }
@@ -54,11 +61,13 @@ pub(super) fn sheet<T>(ctx: &Context, name: &'static str, look: &mut Look, entri
             .max_height(room)
             .show(ui, |ui| items(ui, look, entries));
         ui.separator();
-        ui.horizontal(|ui| {
-            ui.label("Show");
-            ui.radio_value(&mut look.icons_only, false, ICONS_AND_TEXT);
-            ui.radio_value(&mut look.icons_only, true, ICONS_ONLY);
-        });
+        if names {
+            ui.horizontal(|ui| {
+                ui.label("Show");
+                ui.radio_value(&mut look.icons_only, false, ICONS_AND_TEXT);
+                ui.radio_value(&mut look.icons_only, true, ICONS_ONLY);
+            });
+        }
         ui.add_space(6.0);
         ui.horizontal(|ui| {
             if ui.button("Default Set").clicked() {

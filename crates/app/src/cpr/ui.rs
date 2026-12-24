@@ -7,7 +7,8 @@ use super::window::Window;
 use crate::mpr::draw as planes;
 use crate::mpr::ui::{self as mpr_ui, Frame, Wish};
 use crate::mpr::window::Stage;
-use crate::{theme, toolbar};
+use crate::toolbar::floating;
+use crate::{look, theme};
 use eframe::egui::{self, Key, Modifiers, Rect, Ui, pos2};
 use viewer_library::display_name;
 use viewer_mpr::View;
@@ -21,19 +22,20 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if f.keys && !ui.ctx().egui_wants_keyboard_input() {
         keys(ui, w, f);
     }
-    egui::Panel::top(ui.scope_id().with((salt, "tools")))
-        .frame(toolbar::frame(f.own_window))
-        .show_separator_line(true)
+    ui.painter().rect_filled(ui.max_rect(), 0.0, look::GROUND);
+    egui::Panel::top(ui.scope_id().with((salt, "head")))
+        .frame(floating::frame(ui, true))
+        .show_separator_line(false)
+        .show(ui, |ui| bar::top(ui, w, f));
+    egui::Panel::bottom(ui.scope_id().with((salt, "tools")))
+        .frame(floating::frame(ui, false))
+        .show_separator_line(false)
         .show(ui, |ui| bar::tools(ui, w, f));
     if !matches!(w.planes.stage, Stage::Ready(_)) {
         egui::CentralPanel::no_frame().show(ui, |ui| mpr_ui::stage(ui, &mut w.planes, f));
         return;
     }
-    egui::Panel::top(ui.scope_id().with((salt, "path")))
-        .frame(theme::bar(f.own_window))
-        .show_separator_line(true)
-        .show(ui, |ui| bar::status(ui, &mut w.curve));
-    mpr_ui::notices(ui, &mut w.planes, f);
+    mpr_ui::notices(ui, &mut w.planes);
     egui::CentralPanel::no_frame().show(ui, |ui| views(ui, w, f));
 }
 

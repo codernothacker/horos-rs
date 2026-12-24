@@ -11,7 +11,8 @@ use super::gpu::Detail;
 use super::scene::{Mode, Panel, Scene, Tool};
 use super::surface::Parts;
 use super::window::{Env, Stage, Window};
-use crate::{theme, toolbar};
+use crate::toolbar::floating;
+use crate::{look, theme};
 use eframe::egui::{
     self, Align, Color32, ComboBox, DragValue, Key, Layout, Modifiers, Rect, RichText, Ui, pos2,
     vec2,
@@ -32,6 +33,7 @@ pub enum Wish {
     Close,
     LeaveFullScreen,
     SaveSettings,
+    Studies,
     CloseOtherWindows,
 }
 
@@ -56,15 +58,16 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if f.keys && !ui.ctx().egui_wants_keyboard_input() {
         keys(ui, w, f);
     }
-    egui::Panel::top(ui.scope_id().with((salt, "tools")))
-        .frame(toolbar::frame(f.own_window))
-        .show_separator_line(true)
+    ui.painter().rect_filled(ui.max_rect(), 0.0, look::GROUND);
+    egui::Panel::top(ui.scope_id().with((salt, "head")))
+        .frame(floating::frame(ui, true))
+        .show_separator_line(false)
+        .show(ui, |ui| bar::top(ui, w, f));
+    egui::Panel::bottom(ui.scope_id().with((salt, "tools")))
+        .frame(floating::frame(ui, false))
+        .show_separator_line(false)
         .show(ui, |ui| bar::tools(ui, w, f));
     if let Some(scene) = w.scene_mut() {
-        egui::Panel::top(ui.scope_id().with((salt, "status")))
-            .frame(theme::bar(f.own_window))
-            .show_separator_line(true)
-            .show(ui, |ui| bar::status(ui, scene));
         // There is nothing to edit in a projection.
         let panel = match scene.panel {
             Some(Panel::Editor) if scene.mode != Mode::Volume => None,
@@ -72,7 +75,8 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         };
         if let Some(panel) = panel {
             egui::Panel::left(ui.scope_id().with((salt, "side")))
-                .frame(theme::well().inner_margin(8))
+                .show_separator_line(false)
+                .frame(floating::side(ui))
                 .exact_size(PANEL)
                 .resizable(false)
                 .show(ui, |ui| {
@@ -88,8 +92,8 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     let texts = w.scene().map(Scene::notices).unwrap_or_default();
     if !texts.is_empty() {
         egui::Panel::top(ui.scope_id().with((salt, "notices")))
-            .frame(theme::bar(f.own_window))
-            .show_separator_line(true)
+            .frame(floating::note(ui))
+            .show_separator_line(false)
             .show(ui, |ui| {
                 for text in &texts {
                     let text = RichText::new(text).color(theme::WARN).size(12.0);

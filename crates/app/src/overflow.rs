@@ -11,6 +11,8 @@ use std::fmt::Debug;
 use std::hash::Hash;
 
 pub const MORE: &str = "More tools";
+/// Of a line with numbers and menus above another with tools.
+pub const MORE_VALUES: &str = "More settings";
 
 /// Of the button for the menu, with the space before it.
 const BUTTON: f32 = 32.0;
@@ -48,6 +50,8 @@ pub struct Spacing {
     /// The room that is left is before this part.
     pub spring: Option<usize>,
     pub height: f32,
+    /// The name of the menu.
+    pub more: &'static str,
 }
 
 /// The width of what is not hidden.
@@ -142,7 +146,7 @@ pub fn line_with<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
         changed |= (known.insert(part.what, width).unwrap_or(0.0) - width).abs() > 0.5;
     }
     if hidden.contains(&true) {
-        let button = theme::tool(ui, More, false, MORE);
+        let button = theme::tool(ui, More, false, spacing.more);
         Popup::menu(&button)
             // Several things can be set, and a number typed.
             .close_behavior(PopupCloseBehavior::CloseOnClickOutside)

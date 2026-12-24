@@ -245,6 +245,7 @@ impl Feature for Cpr {
                 Wish::Close => Request::Close(this),
                 Wish::LeaveFullScreen => Request::FullScreen(this, false),
                 Wish::SaveSettings => Request::SaveSettings,
+                Wish::Studies => Request::ShowStudies,
                 Wish::CloseOtherWindows => continue,
             });
         }

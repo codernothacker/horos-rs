@@ -7,7 +7,9 @@ use super::look::{CLUTS, Look, Unit, full_range, presets};
 use super::scene::{Layer, PhaseState, Scene, Show};
 use super::ui::{Frame, Wish};
 use super::window::{Adding, Window};
+use crate::look::Glyph;
 use crate::theme;
+use crate::toolbar::floating::{self, Head, Row};
 use crate::toolbar::{self, Entry, Item, Place};
 use eframe::egui::containers::menu::is_in_menu;
 use eframe::egui::{
@@ -15,13 +17,14 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use viewer_library::display_name;
+use viewer_library::{StudyRow, display_name};
 use viewer_mpr::{SeriesVolume, SlabMode, Start, View};
 
 /// Thicker slabs need the number field.
 const SLIDER_MM: f64 = 60.0;
 /// Of the menus in the groups.
 const MENU: f32 = 108.0;
+const NAME: &str = "mpr";
 
 /// How the three views are arranged, with the names that Horos has for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -50,9 +53,6 @@ enum Tool {
     Fit,
     OnePlane,
     Film,
-    Patient,
-    OwnWindow,
-    Close,
 }
 
 pub fn item<T>(what: T, name: &'static str, place: Place, rank: u8, active: bool) -> Entry<T> {
@@ -67,7 +67,7 @@ pub fn item<T>(what: T, name: &'static str, place: Place, rank: u8, active: bool
 }
 
 /// The one that is lowest goes into the menu first.
-fn entries(w: &Window, f: &Frame) -> Vec<Entry<Tool>> {
+fn entries(w: &Window) -> Vec<Entry<Tool>> {
     use Place::{Always, Offered, Usual};
     use Tool as T;
     let mut entries = Vec::new();
@@ -99,18 +99,22 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<Tool>> {
             entries.push(item(T::Film, "4D Player", Always, 0, false));
         }
     }
-    if f.own_window && !f.hide_identity && w.study.is_some() {
-        entries.push(item(T::Patient, "Patient", Always, 0, false));
-    }
-    entries.push(item(T::OwnWindow, "Window", Always, 0, false));
-    entries.push(item(T::Close, "Close", Always, 0, false));
     entries
 }
 
+fn row_of(tool: Tool) -> Row {
+    match tool {
+        Tool::Levels | Tool::Slab | Tool::Planes | Tool::Single | Tool::Fusion | Tool::Film => {
+            Row::Values
+        }
+        _ => Row::Tools,
+    }
+}
+
 pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    let entries = entries(w, f);
+    let entries = entries(w);
     let mut look = std::mem::take(&mut f.settings.toolbar);
-    let changed = toolbar::show(ui, "mpr", &mut look, &entries, |ui, what| {
+    let changed = floating::show(ui, NAME, &mut look, &entries, row_of, |ui, what| {
         tool(ui, w, f, what);
     });
     f.settings.toolbar = look;
@@ -120,17 +124,8 @@ pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
 }
 
 fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
-    match what {
-        Tool::Fusion => return fusion(ui, w, f),
-        Tool::Patient => {
-            if let Some(study) = &w.study {
-                patient(ui, &display_name(&study.row.patient_name));
-            }
-            return;
-        }
-        Tool::OwnWindow => return own_window(ui, f),
-        Tool::Close => return close(ui, f, "Close MPR"),
-        _ => {}
+    if what == Tool::Fusion {
+        return fusion(ui, w, f);
     }
     let Some(scene) = w.scene_mut() else {
         return;
@@ -184,32 +179,95 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
             }
         }
         Tool::Film => film(ui, scene, f.env.needs_gpu),
-        Tool::Fusion | Tool::Patient | Tool::OwnWindow | Tool::Close => {}
+        Tool::Fusion => {}
     }
 }
 
 // Parts that other windows have too
 
-/// Names the patient, because the title of a native window does not.
-pub fn patient(ui: &mut Ui, name: &str) {
-    ui.set_max_width(200.0);
-    ui.add(egui::Label::new(name).truncate());
-}
-
-pub fn own_window(ui: &mut Ui, f: &mut Frame) {
-    let (icon, hint, wish) = if f.own_window {
-        (Icon::Dock, "Back to the main window", Wish::Dock)
-    } else {
-        (Icon::OwnWindow, "Own window", Wish::TearOff)
+/// The top of a window with planes or a volume. `kind` is what it is, `status` what it says
+/// now.
+pub fn head(
+    ui: &mut Ui,
+    (study, series, kind): (Option<&StudyRow>, &str, &str),
+    f: (bool, bool),
+    bar: &'static str,
+    status: impl FnOnce(&mut Ui),
+) -> Vec<Way> {
+    let (own_window, hidden) = f;
+    let name = match study {
+        _ if hidden => "Name hidden".into(),
+        Some(row) => display_name(&row.patient_name),
+        None => String::new(),
     };
-    if toolbar::button(ui, "Window", icon, false, hint).clicked() {
-        f.wishes.push(wish);
+    let name = if name.trim().is_empty() {
+        "No name"
+    } else {
+        &name
+    };
+    let about = [kind, series].join(", ");
+    let head = Head {
+        name,
+        about: about.trim_end_matches(", "),
+    };
+    let mut ways = Vec::new();
+    let back = floating::head(ui, &head, status, |ui, size| {
+        if floating::way(
+            ui,
+            size,
+            Glyph::Close,
+            &format!(
+                "Close {}",
+                if kind == "Curved MPR" {
+                    "curved MPR"
+                } else {
+                    kind
+                }
+            ),
+        ) {
+            ways.push(Way::Close);
+        }
+        let (glyph, hint) = if own_window {
+            (Glyph::Down, "Back to the main window")
+        } else {
+            (Glyph::Window, "Own window")
+        };
+        if floating::way(ui, size, glyph, hint) {
+            ways.push(Way::Window);
+        }
+        floating::more(ui, size, bar);
+    });
+    if back {
+        ways.push(Way::Studies);
     }
+    ways
 }
 
-pub fn close(ui: &mut Ui, f: &mut Frame, hint: &str) {
-    if toolbar::button(ui, "Close", theme::Close, false, hint).clicked() {
-        f.wishes.push(Wish::Close);
+pub fn top(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+    let study = w.study.as_ref().map(|s| &s.row);
+    let series = w.scene().map_or("", |s| &s.base.name);
+    let state = (f.own_window, f.hide_identity);
+    let ways = head(ui, (study, series, "MPR"), state, NAME, |_| {});
+    go(f, ways);
+}
+
+/// Out of a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    Studies,
+    Window,
+    Close,
+}
+
+/// The wishes of an MPR window or one for curved planes.
+pub fn go(f: &mut Frame, ways: Vec<Way>) {
+    for way in ways {
+        f.wishes.push(match way {
+            Way::Studies => Wish::Studies,
+            Way::Close => Wish::Close,
+            Way::Window if f.own_window => Wish::Dock,
+            Way::Window => Wish::TearOff,
+        });
     }
 }
 
@@ -268,17 +326,16 @@ pub const DRAGS: [(Drag, Icon, &str); 4] = [
 
 fn mouse_tools(ui: &mut Ui, scene: &mut Scene) {
     let choices = DRAGS.map(|(d, icon, hint)| (d, icon, scene.tool == d, hint));
-    let clicked = toolbar::group(ui, "Tools", |ui| toolbar::segments(ui, choices));
+    let clicked = toolbar::group(ui, "Tools", |ui| floating::hand(ui, choices));
     scene.tool = clicked.unwrap_or(scene.tool);
 }
 
 /// A row with its name at the left, like in the group for window and colours of Horos.
 pub fn row<R>(ui: &mut Ui, name: &str, width: f32, content: impl FnOnce(&mut Ui) -> R) -> R {
-    ui.horizontal(|ui| {
+    toolbar::across(ui, |ui| {
         toolbar::row_name(ui, name, width);
         content(ui)
     })
-    .inner
 }
 
 /// Window and colours of a volume.
@@ -345,7 +402,7 @@ pub fn levels_of(ui: &mut Ui, volume: Option<&Arc<SeriesVolume>>, look: &mut Loo
 pub fn numbers(ui: &mut Ui, look: &mut Look, unit: &Unit, names: f32) {
     let width = look.window.width.abs().max(1e-9) * unit.factor;
     let [center, wide] = [&mut look.window.center, &mut look.window.width];
-    ui.horizontal(|ui| {
+    toolbar::across(ui, |ui| {
         toolbar::row_name(ui, &unit.name, names);
         if is_in_menu(ui) && !unit.name.is_empty() {
             ui.colored_label(theme::DIM, &unit.name);
@@ -359,7 +416,7 @@ pub fn numbers(ui: &mut Ui, look: &mut Look, unit: &Unit, names: f32) {
                 field = field.range(1e-6..=f64::MAX);
             }
             let hint = if name == "WL" { "Level" } else { "Width" };
-            let field = ui.add_sized(vec2(MENU / 2.0 - 2.0, toolbar::LINE), field);
+            let field = ui.add_sized(vec2(MENU / 2.0 - 2.0, toolbar::line(ui)), field);
             if field.on_hover_text(hint).changed() && shown.is_finite() {
                 *value = shown / unit.factor;
             }
@@ -433,7 +490,7 @@ pub fn thick_slab(
                     .speed(0.1)
                     .fixed_decimals(1)
                     .suffix(" mm");
-                let field = ui.add_sized(vec2(56.0, toolbar::LINE), field);
+                let field = ui.add_sized(vec2(56.0, toolbar::line(ui)), field);
                 ui.spacing_mut().slider_width = 118.0;
                 let bar = Slider::new(thickness, 0.0..=SLIDER_MM)
                     .clamping(egui::SliderClamping::Never)
@@ -488,10 +545,11 @@ fn undo(ui: &mut Ui, scene: &mut Scene) {
 fn starting_planes(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
     toolbar::group(ui, "Starting Planes", |ui| {
         toolbar::rows(ui, |ui| {
+            toolbar::choices(ui);
             for (start, text) in [(Start::Acquisition, "images"), (Start::Patient, "patient")] {
                 let on = scene.start == start;
                 let hint = "Begins again: turned planes and slabs are lost";
-                if ui.radio(on, text).on_hover_text(hint).clicked() && !on {
+                if toolbar::choice(ui, on, text).on_hover_text(hint).clicked() && !on {
                     scene.set_start(start);
                     f.settings.patient_axes = start == Start::Patient;
                     f.wishes.push(Wish::SaveSettings);
@@ -504,10 +562,12 @@ fn starting_planes(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
 fn single(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Single View", |ui| {
         toolbar::rows(ui, |ui| {
+            toolbar::choices(ui);
             for view in View::ALL {
                 let on = scene.enlarged == Some(view);
                 let hint = "Alone, or with the others again (or double-click it)";
-                let button = ui.radio(on, format!("{view:?}")).on_hover_text(hint);
+                let button = toolbar::choice(ui, on, &format!("{view:?}"));
+                let button = button.on_hover_text(hint);
                 if button.clicked() {
                     scene.enlarged = (!on).then_some(view);
                     scene.active = view;
@@ -544,7 +604,7 @@ pub fn film(ui: &mut Ui, scene: &mut Scene, needs_gpu: bool) {
                 } else {
                     ("Play", "Play (space)")
                 };
-                let button = ui.add_sized(vec2(44.0, toolbar::LINE), Button::new(text));
+                let button = ui.add_sized(vec2(44.0, toolbar::line(ui)), Button::new(text));
                 let enabled = ui.is_enabled();
                 button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, hint));
                 if button.on_hover_text(hint).clicked() {
@@ -557,7 +617,7 @@ pub fn film(ui: &mut Ui, scene: &mut Scene, needs_gpu: bool) {
             let hint = format!("In the order of {what}");
             let label = RichText::new(time.label(time.store.current())).color(color);
             ui.allocate_ui_with_layout(
-                vec2(200.0, toolbar::LINE),
+                vec2(200.0, toolbar::line(ui)),
                 Layout::left_to_right(Align::Center),
                 |ui| {
                     ui.add(egui::Label::new(label).truncate())

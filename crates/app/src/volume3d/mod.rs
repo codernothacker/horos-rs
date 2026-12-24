@@ -331,6 +331,7 @@ impl Feature for Volume3d {
                 ui::Wish::Close => Request::Close(this),
                 ui::Wish::LeaveFullScreen => Request::FullScreen(this, false),
                 ui::Wish::SaveSettings => Request::SaveSettings,
+                ui::Wish::Studies => Request::ShowStudies,
                 ui::Wish::CloseOtherWindows => {
                     for other in self.windows.keys().filter(|t| **t != tab) {
                         let other = FeatureTab(Kind::Volume3d, *other);

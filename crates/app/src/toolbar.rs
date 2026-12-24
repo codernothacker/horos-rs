@@ -3,8 +3,9 @@
 //! not fit is in the menu of [`crate::overflow`].
 
 mod customize;
+pub mod floating;
 
-use crate::look;
+use crate::look::{self, Weight, widgets};
 use crate::overflow::{self, Part, Spacing};
 use crate::theme::{self, SMALL, Symbol};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
@@ -120,8 +121,13 @@ pub fn floating_info() -> egui::UiStackInfo {
     egui::UiStackInfo::default().with_tag(FLOATS)
 }
 
-fn floats(ui: &Ui) -> bool {
+pub fn floats(ui: &Ui) -> bool {
     !is_in_menu(ui) && ui.stack().iter().any(|s| s.info.tags.contains(FLOATS))
+}
+
+/// Of a field in a line of values.
+pub fn line(ui: &Ui) -> f32 {
+    if floats(ui) { 26.0 } else { LINE }
 }
 
 /// The bar around it.
@@ -187,7 +193,7 @@ pub fn show<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
             overflow::line_with(ui, &parts, size.x, spacing, &mut draw);
         });
     });
-    customize::sheet(ui.ctx(), name, look, entries);
+    customize::sheet(ui.ctx(), name, look, entries, true);
     *look != before
 }
 
@@ -201,7 +207,7 @@ pub fn items<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
 ) -> (Vec<Item<T>>, bool) {
     let before = look.clone();
     let shown = chosen(look, entries).0.into_iter().copied().collect();
-    customize::sheet(ctx, name, look, entries);
+    customize::sheet(ctx, name, look, entries, false);
     (shown, *look != before)
 }
 
@@ -249,6 +255,9 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
     if is_in_menu(ui) {
         return theme::tool(ui, icon, on, hint);
     }
+    if floats(ui) {
+        return round(ui, icon, on, hint).on_hover_text(hint);
+    }
     large(ui, name, icon, on, hint).on_hover_text(hint)
 }
 
@@ -272,7 +281,10 @@ fn round(ui: &mut Ui, icon: impl Symbol, on: bool, spoken: &str) -> Response {
         _ if response.hovered() => look::hovered(),
         _ => Color32::TRANSPARENT,
     };
-    look::float(ui.painter(), rect, side / 2.0);
+    let in_pill = |s: &egui::UiStack| s.info.tags.contains(floating::IN_PILL);
+    if !ui.stack().iter().any(in_pill) {
+        look::float(ui.painter(), rect, side / 2.0);
+    }
     ui.painter().circle_filled(rect.center(), side / 2.0, light);
     let color = if enabled { look::INK } else { look::DIM };
     let place = Rect::from_center_size(rect.center(), vec2(side, side) * 0.4);
@@ -392,6 +404,10 @@ pub fn group<R>(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui) -> R) -> 
         }
         return ui.horizontal(content).inner;
     }
+    if floats(ui) {
+        let layout = Layout::left_to_right(Align::Center);
+        return ui.with_layout(layout, content).inner;
+    }
     let only = icons_only(ui);
     let id = ui.scope_id().with("group");
     let known = ui.data(|d| d.get_temp::<egui::Vec2>(id));
@@ -452,6 +468,9 @@ pub fn cell(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
     if is_in_menu(ui) {
         return theme::tool(ui, icon, on, hint);
     }
+    if floats(ui) {
+        return round(ui, icon, on, hint).on_hover_text(hint);
+    }
     let (rect, response) = ui.allocate_exact_size(vec2(CELL, CELL), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, hint));
@@ -488,7 +507,7 @@ pub fn popup(
     }
     let large = floats(ui);
     let (line, letters, width) = if large {
-        (26.0, look::NOTE, width * 1.15)
+        (26.0, look::NOTE, width * 1.3)
     } else {
         (LINE, SMALL, width)
     };
@@ -572,10 +591,11 @@ pub fn rows(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     if is_in_menu(ui) {
         ui.vertical(content);
     } else if floats(ui) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 10.0;
-            content(ui);
-        });
+        // Nested lines would each begin a little lower than the one before.
+        let high = line(ui);
+        let spacing = ui.spacing_mut();
+        (spacing.item_spacing.x, spacing.interact_size.y) = (10.0, high);
+        content(ui);
     } else {
         ui.vertical(|ui| {
             small(ui);
@@ -584,9 +604,71 @@ pub fn rows(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     }
 }
 
+/// Things of one row in [`rows`].
+pub fn across<R>(ui: &mut Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    if floats(ui) {
+        return content(ui);
+    }
+    ui.horizontal(content).inner
+}
+
+/// One of a few words of which one is chosen.
+pub fn choice(ui: &mut Ui, on: bool, name: &str) -> Response {
+    if !floats(ui) {
+        return ui.radio(on, name);
+    }
+    say(ui, on, name, Role::RadioButton)
+}
+
+/// A word to click, as small as those of [`choice`].
+pub fn word(ui: &mut Ui, name: &str) -> Response {
+    say(ui, false, name, Role::Button)
+}
+
+fn say(ui: &mut Ui, on: bool, name: &str, role: Role) -> Response {
+    let words = widgets::line(ui, name, look::NOTE, Weight::Medium, look::INK, 200.0);
+    let height = line(ui) + 2.0;
+    let size = vec2(words.size().x + 22.0, height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
+    let enabled = ui.is_enabled();
+    response.widget_info(|| match role {
+        Role::Button => WidgetInfo::labeled(role, enabled, name),
+        _ => WidgetInfo::selected(role, enabled, on, name),
+    });
+    let light = match () {
+        _ if on || response.is_pointer_button_down_on() => look::chosen(),
+        _ if response.hovered() => look::hovered(),
+        _ => Color32::TRANSPARENT,
+    };
+    let round = look::radius(height / 2.0);
+    ui.painter().rect_filled(rect, round, light);
+    if response.has_focus() {
+        let line = Stroke::new(2.0, look::INK);
+        ui.painter()
+            .rect_stroke(rect, round, line, StrokeKind::Inside);
+    }
+    let color = if enabled { look::INK } else { look::DIM };
+    let at = rect.center() - words.size() / 2.0;
+    ui.painter()
+        .galley_with_override_text_color(at, words, color);
+    response
+}
+
+/// Words that stand close together, of which one is chosen.
+pub fn choices(ui: &mut Ui) {
+    if floats(ui) {
+        ui.spacing_mut().item_spacing.x = 2.0;
+    }
+}
+
 /// A name of a row that ends where the controls begin.
 pub fn row_name(ui: &mut Ui, text: &str, width: f32) {
     if is_in_menu(ui) {
+        return;
+    }
+    if floats(ui) {
+        let words = egui::RichText::new(text).size(look::NOTE).color(look::DIM);
+        ui.label(words);
         return;
     }
     let (rect, response) = ui.allocate_exact_size(vec2(width, LINE), Sense::hover());

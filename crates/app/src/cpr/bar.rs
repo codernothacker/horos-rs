@@ -11,15 +11,16 @@ use crate::mpr::icons::Icon as PlaneIcon;
 use crate::mpr::scene::Scene;
 use crate::mpr::ui::{Frame, Wish};
 use crate::theme;
+use crate::toolbar::floating::{self, Row};
 use crate::toolbar::{self, Entry, Place};
 use eframe::egui::{
     self, Align, Button, Color32, DragValue, Label, Layout as Flow, RichText, Slider, Ui, vec2,
 };
 use std::ops::RangeInclusive;
-use viewer_library::display_name;
 
 /// Of the menus in the groups.
 const MENU: f32 = 118.0;
+pub const NAME: &str = "cpr";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum What {
@@ -41,13 +42,18 @@ enum What {
     Text,
     Fit,
     Film,
-    Patient,
-    OwnWindow,
-    Close,
+}
+
+fn row_of(what: What) -> Row {
+    use What as W;
+    match what {
+        W::Levels | W::Angle | W::Kind | W::Slab | W::Sections | W::Path | W::Film => Row::Values,
+        _ => Row::Tools,
+    }
 }
 
 /// The one that is lowest goes into the menu first.
-fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
+fn entries(w: &Window) -> Vec<Entry<What>> {
     use Place::{Always, Offered, Usual};
     use What as W;
     let mut entries = Vec::new();
@@ -77,18 +83,28 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
             entries.push(item(W::Film, "4D Player", Always, 0, false));
         }
     }
-    if f.own_window && !f.hide_identity && w.planes.study.is_some() {
-        entries.push(item(W::Patient, "Patient", Always, 0, false));
-    }
-    entries.push(item(W::OwnWindow, "Window", Always, 0, false));
-    entries.push(item(W::Close, "Close", Always, 0, false));
     entries
 }
 
+pub fn top(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+    let study = w.planes.study.as_ref().map(|s| s.row.clone());
+    let scene = w.planes.scene();
+    let ready = scene.is_some();
+    let series = scene.map(|s| s.base.name.clone()).unwrap_or_default();
+    let state = (f.own_window, f.hide_identity);
+    let who = (study.as_ref(), series.as_str(), "Curved MPR");
+    let ways = bar::head(ui, who, state, NAME, |ui| {
+        if ready {
+            status(ui, &mut w.curve);
+        }
+    });
+    bar::go(f, ways);
+}
+
 pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    let entries = entries(w, f);
+    let entries = entries(w);
     let mut look = std::mem::take(&mut f.settings.curved_toolbar);
-    let changed = toolbar::show(ui, "cpr", &mut look, &entries, |ui, what| {
+    let changed = floating::show(ui, NAME, &mut look, &entries, row_of, |ui, what| {
         tool(ui, w, f, what);
     });
     f.settings.curved_toolbar = look;
@@ -98,17 +114,6 @@ pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
 }
 
 fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
-    match what {
-        What::Patient => {
-            if let Some(study) = &w.planes.study {
-                bar::patient(ui, &display_name(&study.row.patient_name));
-            }
-            return;
-        }
-        What::OwnWindow => return bar::own_window(ui, f),
-        What::Close => return bar::close(ui, f, "Close curved MPR"),
-        _ => {}
-    }
     let curve = &mut w.curve;
     let Some(scene) = w.planes.scene_mut() else {
         return;
@@ -156,7 +161,6 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
             }
         }
         What::Film => bar::film(ui, scene, f.env.needs_gpu),
-        What::Patient | What::OwnWindow | What::Close => {}
     }
 }
 
@@ -230,7 +234,7 @@ fn mouse_tools(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) {
         let on = curve.tool == t.0 && (t.0 != Tool::View || scene.tool == t.1);
         (t, icon, on, hint)
     });
-    let clicked = toolbar::group(ui, "Tools", |ui| toolbar::segments(ui, choices));
+    let clicked = toolbar::group(ui, "Tools", |ui| floating::hand(ui, choices));
     if let Some((tool, drag)) = clicked {
         choose(curve, tool);
         scene.tool = drag;
@@ -246,20 +250,25 @@ fn angle(ui: &mut Ui, curve: &mut Curve) {
             let hint = "Turns the curved view and the cross sections about the path";
             let slider = Slider::new(&mut turn, 0.0..=360.0).show_value(false);
             let slider = ui.add(slider).on_hover_text(hint);
-            ui.horizontal(|ui| {
-                ui.label("0");
-                ui.add_space(24.0);
+            toolbar::across(ui, |ui| {
+                let ends = !toolbar::floats(ui);
+                if ends {
+                    ui.label("0");
+                    ui.add_space(24.0);
+                }
                 let field = DragValue::new(&mut turn)
                     .range(0.0..=360.0)
                     .suffix("\u{b0}")
                     // Fixed decimals would round the value itself, in every frame.
                     .custom_formatter(|v, _| format!("{v:.0}"));
-                let field = ui.add_sized(vec2(42.0, toolbar::LINE), field);
+                let field = ui.add_sized(vec2(42.0, toolbar::line(ui)), field);
                 if field.on_hover_text(hint).changed() || slider.changed() {
                     let half = if turn > 180.0 { turn - 360.0 } else { turn };
                     curve.shape.turn = half.to_radians();
                 }
-                ui.label("360");
+                if ends {
+                    ui.label("360");
+                }
             });
         });
     });
@@ -268,6 +277,7 @@ fn angle(ui: &mut Ui, curve: &mut Curve) {
 fn kind(ui: &mut Ui, curve: &mut Curve) {
     toolbar::group(ui, "Reformation Type", |ui| {
         toolbar::rows(ui, |ui| {
+            toolbar::choices(ui);
             for (kind, text, hint) in [
                 (
                     Kind::Straightened,
@@ -283,7 +293,7 @@ fn kind(ui: &mut Ui, curve: &mut Curve) {
                 ),
             ] {
                 let on = curve.shape.kind == kind;
-                if ui.radio(on, text).on_hover_text(hint).clicked() && !on {
+                if toolbar::choice(ui, on, text).on_hover_text(hint).clicked() && !on {
                     curve.shape.kind = kind;
                     (curve.zoom, curve.center) = (1.0, None);
                     curve.not_measured = None;
@@ -328,7 +338,7 @@ fn number(
             .speed(0.5)
             .max_decimals(1)
             .suffix(" mm");
-        let field = ui.add_sized(vec2(62.0, toolbar::LINE), field);
+        let field = ui.add_sized(vec2(62.0, toolbar::line(ui)), field);
         field.on_hover_text(hint)
     })
 }
@@ -408,7 +418,8 @@ fn path(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) {
                 Some(_) => format!("{:.1} mm", curve.length_mm()),
                 None => "No path".into(),
             };
-            ui.add_sized(vec2(MENU, toolbar::LINE), Label::new(length));
+            let width = if toolbar::floats(ui) { 70.0 } else { MENU };
+            ui.add_sized(vec2(width, toolbar::line(ui)), Label::new(length));
         });
     });
 }

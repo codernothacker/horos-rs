@@ -12,8 +12,6 @@ pub enum Icon {
     Reset,
     Text,
     TurnOne,
-    OwnWindow,
-    Dock,
     Levels,
     Move,
     Zoom,
@@ -74,16 +72,6 @@ impl Symbol for Icon {
                     2.0,
                 ));
                 line(&[at(-7.0, 4.0), at(7.0, -4.0)]);
-            }
-            Self::OwnWindow => {
-                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
-                line(&[at(-3.0, 3.0), at(3.5, -3.0)]);
-                line(&[at(-0.5, -3.0), at(3.5, -3.0), at(3.5, 1.0)]);
-            }
-            Self::Dock => {
-                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
-                line(&[at(3.5, -3.0), at(-3.0, 3.0)]);
-                line(&[at(-3.0, -1.0), at(-3.0, 3.0), at(1.0, 3.0)]);
             }
             Self::Levels => {
                 // Bright and dark, and an arrow in each direction of the drag.

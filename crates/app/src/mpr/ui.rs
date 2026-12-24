@@ -6,7 +6,8 @@ use super::draw;
 use super::gpu::Detail;
 use super::scene::{PhaseState, Scene};
 use super::window::{Adding, Env, Stage, Window, waiting_phase};
-use crate::{theme, toolbar};
+use crate::toolbar::floating;
+use crate::{look, theme};
 use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, Rect, RichText, Ui, pos2, vec2};
 use viewer_library::display_name;
 use viewer_mpr::{Command, View};
@@ -23,6 +24,7 @@ pub enum Wish {
     Close,
     LeaveFullScreen,
     SaveSettings,
+    Studies,
     CloseOtherWindows,
 }
 
@@ -44,11 +46,16 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if f.keys && !ui.ctx().egui_wants_keyboard_input() {
         keys(ui, w, f);
     }
-    egui::Panel::top(ui.scope_id().with((salt, "tools")))
-        .frame(toolbar::frame(f.own_window))
-        .show_separator_line(true)
+    ui.painter().rect_filled(ui.max_rect(), 0.0, look::GROUND);
+    egui::Panel::top(ui.scope_id().with((salt, "head")))
+        .frame(floating::frame(ui, true))
+        .show_separator_line(false)
+        .show(ui, |ui| bar::top(ui, w, f));
+    egui::Panel::bottom(ui.scope_id().with((salt, "tools")))
+        .frame(floating::frame(ui, false))
+        .show_separator_line(false)
         .show(ui, |ui| bar::tools(ui, w, f));
-    notices(ui, w, f);
+    notices(ui, w);
     egui::CentralPanel::no_frame().show(ui, |ui| stage(ui, w, f));
 }
 
@@ -105,7 +112,7 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
 
 // Notices
 
-pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
+pub fn notices(ui: &mut Ui, w: &mut Window) {
     let refusal = match &w.adding {
         Adding::Refused(layer, refusal) => Some((layer.name.clone(), *refusal)),
         _ => None,
@@ -116,8 +123,8 @@ pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
     }
     let (mut anyway, mut stop) = (false, false);
     egui::Panel::top(ui.scope_id().with(("mpr", w.tab, "notices")))
-        .frame(theme::bar(f.own_window))
-        .show_separator_line(true)
+        .frame(floating::note(ui))
+        .show_separator_line(false)
         .show(ui, |ui| {
             for text in &texts {
                 ui.add(egui::Label::new(RichText::new(text).color(theme::WARN).size(12.0)).wrap());

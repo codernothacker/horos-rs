@@ -8,10 +8,11 @@ use super::eye::SIDES;
 use super::scene::{Marked, Mode, Panel, Scene, Tool};
 use super::ui::{Frame, Wish};
 use super::window::Window;
-use crate::mpr::bar::{self, item, row};
+use crate::mpr::bar::{self, Way, item, row};
 use crate::mpr::icons::Icon;
 use crate::mpr::look::{Unit, full_range, presets};
 use crate::theme;
+use crate::toolbar::floating::{self, Row};
 use crate::toolbar::{self, Entry, Place};
 use crate::viewer::icons::Icon::Movie;
 use eframe::egui::{
@@ -23,6 +24,7 @@ use viewer_types::Window as Levels;
 /// Of the menus in the groups.
 const MENU: f32 = 118.0;
 const NAMES: f32 = 46.0;
+pub const NAME: &str = "volume3d";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum What {
@@ -42,14 +44,19 @@ enum What {
     Surface,
     Text,
     Fit,
-    Patient,
-    OwnWindow,
-    Close,
+}
+
+fn row_of(what: What) -> Row {
+    use What as W;
+    match what {
+        W::Mode | W::Levels | W::File | W::Perspective | W::Sides => Row::Values,
+        _ => Row::Tools,
+    }
 }
 
 /// The one that is lowest goes into the menu first.
-fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
-    use Place::{Always, Offered, Usual};
+fn entries(w: &Window) -> Vec<Entry<What>> {
+    use Place::{Offered, Usual};
     use What as W;
     let mut entries = Vec::new();
     if let Some(scene) = w.scene() {
@@ -92,19 +99,33 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
             item(W::Fit, "Fit", Offered, 6, false),
         ]);
     }
-    if f.own_window && !f.hide_identity && w.study.is_some() {
-        entries.push(item(W::Patient, "Patient", Always, 0, false));
-    }
-    entries.push(item(W::OwnWindow, "Window", Always, 0, false));
-    entries.push(item(W::Close, "Close", Always, 0, false));
     entries
+}
+
+pub fn top(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+    let study = w.study.as_ref().map(|s| s.row.clone());
+    let series = w.scene().map(|s| s.name.clone()).unwrap_or_default();
+    let state = (f.own_window, f.hide_identity);
+    let ways = bar::head(ui, (study.as_ref(), &series, "3D"), state, NAME, |ui| {
+        if let Some(scene) = w.scene_mut() {
+            status(ui, scene);
+        }
+    });
+    for way in ways {
+        f.wishes.push(match way {
+            Way::Studies => Wish::Studies,
+            Way::Close => Wish::Close,
+            Way::Window if f.own_window => Wish::Dock,
+            Way::Window => Wish::TearOff,
+        });
+    }
 }
 
 pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     film_file(ui, w, f);
-    let entries = entries(w, f);
+    let entries = entries(w);
     let mut look = std::mem::take(&mut f.settings.volume_toolbar);
-    let changed = toolbar::show(ui, "volume3d", &mut look, &entries, |ui, what| {
+    let changed = floating::show(ui, NAME, &mut look, &entries, row_of, |ui, what| {
         tool(ui, w, f, what);
     });
     f.settings.volume_toolbar = look;
@@ -115,30 +136,6 @@ pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
 
 fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
     let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
-    match what {
-        What::Patient => {
-            bar::patient(ui, patient.as_deref().unwrap_or_default());
-            return;
-        }
-        What::OwnWindow => {
-            let (icon, hint, wish) = if f.own_window {
-                (Icon::Dock, "Back to the main window", Wish::Dock)
-            } else {
-                (Icon::OwnWindow, "Own window", Wish::TearOff)
-            };
-            if toolbar::button(ui, "Window", icon, false, hint).clicked() {
-                f.wishes.push(wish);
-            }
-            return;
-        }
-        What::Close => {
-            if toolbar::button(ui, "Close", theme::Close, false, "Close 3D").clicked() {
-                f.wishes.push(Wish::Close);
-            }
-            return;
-        }
-        _ => {}
-    }
     let Some(scene) = w.scene_mut() else {
         return;
     };
@@ -146,7 +143,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         What::Tools => {
             let choices = TOOLS.map(|(t, hint)| (t, t, scene.tool == t, hint));
             let group = "Mouse button function";
-            let clicked = toolbar::group(ui, group, |ui| toolbar::segments(ui, choices));
+            let clicked = toolbar::group(ui, group, |ui| floating::hand(ui, choices));
             scene.tool = clicked.unwrap_or(scene.tool);
         }
         What::Mode => modes(ui, scene),
@@ -199,7 +196,6 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
                 scene.fit();
             }
         }
-        What::Patient | What::OwnWindow | What::Close => {}
     }
 }
 
@@ -233,19 +229,12 @@ fn panel(ui: &mut Ui, scene: &mut Scene, name: &str, panel: Panel, hint: &str) {
 fn modes(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Mode", |ui| {
         toolbar::rows(ui, |ui| {
-            for pair in [[Mode::Volume, Mode::MinIp], [Mode::Mip, Mode::Mean]] {
-                ui.horizontal(|ui| {
-                    for (mode, width) in pair.into_iter().zip([40.0, 48.0]) {
-                        let on = scene.mode == mode;
-                        let radio = egui::RadioButton::new(on, mode.name());
-                        let size = vec2(width, toolbar::LINE + 4.0);
-                        let left = egui::Layout::left_to_right(egui::Align::Center);
-                        let radio = ui.allocate_ui_with_layout(size, left, |ui| ui.add(radio));
-                        if radio.inner.on_hover_text(mode.hint()).clicked() {
-                            scene.mode = mode;
-                        }
-                    }
-                });
+            toolbar::choices(ui);
+            for mode in [Mode::Volume, Mode::MinIp, Mode::Mip, Mode::Mean] {
+                let choice = toolbar::choice(ui, scene.mode == mode, mode.name());
+                if choice.on_hover_text(mode.hint()).clicked() {
+                    scene.mode = mode;
+                }
             }
         });
     });
@@ -303,7 +292,7 @@ fn ends(ui: &mut Ui, scene: &mut Scene, unit: &Unit) {
     let mut changed = false;
     for (hint, end) in ["From", "To"].into_iter().zip(&mut ends) {
         let field = DragValue::new(end).speed(speed).max_decimals(digits);
-        let field = ui.add_sized(vec2(MENU / 2.0 - 2.0, toolbar::LINE), field);
+        let field = ui.add_sized(vec2(MENU / 2.0 - 2.0, toolbar::line(ui)), field);
         let hint = format!("{hint}, {}", unit.name);
         let field = field.on_hover_text(hint.trim_end_matches(", "));
         changed |= field.changed();
@@ -414,7 +403,7 @@ fn files(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
     toolbar::group(ui, "DICOM File", |ui| {
         toolbar::rows(ui, |ui| {
             let mut button = |text, on| {
-                let size = vec2(108.0, toolbar::LINE);
+                let size = vec2(108.0, toolbar::line(ui));
                 let button = Button::new(text).min_size(size);
                 let button = ui.add_enabled(full && on, button);
                 let button = button.on_disabled_hover_text("As soon as the full picture is there");
@@ -533,6 +522,7 @@ fn crop_side(ui: &mut Ui, scene: &mut Scene, side: Side) {
 fn perspective(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Perspective", |ui| {
         toolbar::rows(ui, |ui| {
+            toolbar::choices(ui);
             for (value, text, hint) in [
                 (false, "Parallel", "Lengths are the same at every depth"),
                 (
@@ -542,7 +532,7 @@ fn perspective(ui: &mut Ui, scene: &mut Scene) {
                 ),
             ] {
                 let on = scene.eye.perspective == value;
-                if ui.radio(on, text).on_hover_text(hint).clicked() {
+                if toolbar::choice(ui, on, text).on_hover_text(hint).clicked() {
                     scene.set_perspective(value);
                 }
             }
@@ -553,19 +543,17 @@ fn perspective(ui: &mut Ui, scene: &mut Scene) {
 fn sides(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Orientations", |ui| {
         toolbar::rows(ui, |ui| {
-            ui.spacing_mut().item_spacing = vec2(2.0, 1.0);
-            ui.spacing_mut().interact_size.y = 15.0;
-            for (line, sides) in SIDES.chunks(2).enumerate() {
-                ui.horizontal(|ui| {
-                    for (i, (from, text)) in sides.iter().enumerate() {
-                        let hint = format!("Seen from there (key {})", 2 * line + i + 1);
-                        let button = Button::new(*text);
-                        let button = ui.add_sized(vec2(42.0, 15.0), button);
-                        if button.on_hover_text(hint).clicked() {
-                            scene.look_from(*from);
-                        }
-                    }
-                });
+            toolbar::choices(ui);
+            for (i, (from, text)) in SIDES.iter().enumerate() {
+                let hint = format!("Seen from there (key {})", i + 1);
+                let button = if toolbar::floats(ui) {
+                    toolbar::word(ui, text)
+                } else {
+                    ui.button(*text)
+                };
+                if button.on_hover_text(hint).clicked() {
+                    scene.look_from(*from);
+                }
             }
         });
     });
