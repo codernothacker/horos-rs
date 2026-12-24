@@ -1,6 +1,6 @@
 //! From one library through a de-identified export into another one.
 
-use super::copies::Choice;
+use super::copies::{Wanted, look};
 use super::store::{Loaded, Store};
 use crate::media::export as media;
 use crate::pacs::export as folder;
@@ -124,12 +124,15 @@ fn rois_go_along_into_a_folder() {
     let mut order = folder::Order {
         studies: vec![study],
         profile: Profile::default(),
-        rois: Choice::default(),
+        rois: Wanted::default(),
         folder: to,
         mapping: None,
     };
     for texts in [false, true] {
-        order.rois.texts = texts;
+        let preview = look(&library, &[study], |_| true).unwrap();
+        assert_eq!((preview.rois, preview.named), (3, 1));
+        assert_eq!(preview.texts, ["Lesion", "seen"]);
+        order.rois.texts = preview.texts.into_iter().filter(|_| texts).collect();
         let out = folder::run(&library, &order, |_, _| true);
         assert_eq!(
             (out.total, out.written, &out.stopped),
@@ -175,7 +178,7 @@ fn rois_go_along_with_a_dicomdir() {
             profile: MediaProfile::KeepAll,
             forbidden: Forbidden::Convert,
             deidentify: Some(Profile::default()),
-            rois: Choice::default(),
+            rois: Wanted::default(),
             folder: to.clone(),
             name: format!("copies {n}"),
             mapping: None,

@@ -7,7 +7,7 @@ mod common;
 use common::{Image, Source, draw};
 use std::sync::Arc;
 use viewer_engine::{Clut, Command, Grid, Identity, Zoom};
-use viewer_film::{Film, Layout, Mark, Paper, PdfWriter, Picture, Scaling};
+use viewer_film::{Ends, Film, Layout, Mark, Paper, PdfWriter, Picture, Scaling};
 
 /// A head seen from below: skull, brain, a bright spot on the patient's left, and a ruler of
 /// 100 mm for 0.5 x 0.5 mm.
@@ -52,16 +52,49 @@ fn main() {
     };
     let mut marked = one.clone();
     marked.marks = Arc::new([
-        Mark::Line {
-            points: vec![[205.0, 94.0], [205.0, 126.0]],
-            width: 0.3,
-            color: [255, 220, 0],
-        },
-        Mark::Text {
-            at: [210.0, 120.0],
-            text: "16.0 mm".into(),
-            color: [255, 220, 0],
-        },
+        vec![
+            Mark::Line {
+                points: vec![[205.0, 94.0], [205.0, 126.0]],
+                closed: false,
+                ends: Ends::Across,
+                dashed: false,
+                width: 1.5,
+                color: [255, 220, 0],
+                alpha: 1.0,
+            },
+            Mark::Label {
+                around: vec![[205.0, 94.0], [205.0, 126.0]],
+                lines: vec!["Length 16.0 mm".into()],
+                color: [255, 220, 0],
+                moved: None,
+            },
+        ],
+        vec![
+            Mark::Area {
+                at: [100, 140],
+                size: [30, 30],
+                inside: (0..900)
+                    .map(|i| {
+                        let [x, y] = [i % 30, i / 30].map(|v| f64::from(v) - 14.5);
+                        u8::from(x.hypot(y) < 14.0)
+                    })
+                    .collect(),
+                color: [0, 200, 255],
+                alpha: 0.5,
+            },
+            Mark::Label {
+                around: vec![[99.5, 139.5], [129.5, 169.5]],
+                lines: vec!["Brush".into(), "Area 1.54 cm²".into()],
+                color: [0, 200, 255],
+                moved: None,
+            },
+        ],
+        vec![Mark::Ring {
+            at: [160.0, 80.0],
+            width: 1.5,
+            color: [255, 0, 255],
+            alpha: 1.0,
+        }],
     ]);
     let mut gone = one.clone();
     gone.source.frame = 9;

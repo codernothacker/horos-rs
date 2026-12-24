@@ -5,17 +5,22 @@ use super::base::{Dock, ShowTab, TearOff};
 use super::{Stage, Step};
 use crate::app::App;
 use crate::feature::{Command, FeatureContext, FeatureTab, Kind, Request};
-use crate::media::export::{Kind as Made, Remark};
+use crate::media::export::{Kind as Made, Remark, What};
 use crate::media::export_page::ExportPage;
 use crate::media::import_page::ImportPage;
 use crate::media::{Page, Purpose};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use viewer_media::MediaProfile;
+use viewer_roi::Shape;
+use viewer_roi_store::Origin;
 
 /// The tabs, by the order in which the steps open them.
 const EXPORT: u32 = 1;
 const DISC: u32 = 2;
+
+/// The patient of the study with ROIs, which is exported alone.
+const WITH_ROIS: &str = "EX-7003";
 
 type Work = Box<dyn FnMut(&mut App) -> Result<(), String>>;
 type Done = Box<dyn FnMut(&mut App) -> Result<bool, String>>;
@@ -139,9 +144,12 @@ fn spoil(folder: &Path) -> Result<(), String> {
 pub fn steps() -> Vec<Box<dyn Step>> {
     let folder = std::env::temp_dir().join(format!("viewer-media-{}", std::process::id()));
     let show = ShowTab::new("media", FeatureTab(Kind::Media, EXPORT), |app| {
-        let studies = (0..3).map(|i| app.browser.row(i).map(|r| r.id));
-        let studies: Option<Vec<_>> = studies.collect();
-        let studies = studies.ok_or("a study is missing")?;
+        let rows: Vec<_> = (0..4).filter_map(|i| app.browser.row(i)).collect();
+        let studies = rows.iter().filter(|r| r.patient_id != WITH_ROIS);
+        let studies: Vec<_> = studies.map(|r| r.id).collect();
+        if rows.len() != 4 || studies.len() != 3 {
+            return Err("a study is missing".into());
+        }
         Ok(Request::To(Kind::Media, Command::Export(studies)))
     });
     let mut steps: Vec<Box<dyn Step>> =
@@ -236,6 +244,8 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         },
     ));
 
+    steps.extend(with_rois(&folder));
+
     let exported = folder.join("disc");
     let tab = FeatureTab(Kind::Media, DISC);
     steps.push(step(
@@ -317,6 +327,117 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         },
     ));
     steps
+}
+
+/// De-identified copies with the ROIs of this program and of Horos, and the texts in them.
+fn with_rois(folder: &Path) -> Vec<Box<dyn Step>> {
+    let choices = step(
+        "rois-choices",
+        |app| {
+            let mut rows = (0..4).filter_map(|i| app.browser.row(i));
+            let study = rows.find(|r| r.patient_id == WITH_ROIS);
+            let study = study.ok_or("the study with ROIs is missing")?.id;
+            export(app, |page, cx| {
+                page.what = What::Studies(vec![study]);
+                page.begin(cx);
+                page.kind = Made::Folder;
+                page.deidentify = true;
+                page.rois.show = true;
+                page.name = "rois".into();
+                Ok(())
+            })
+        },
+        |app| {
+            if !ready(app)? {
+                return Ok(false);
+            }
+            export(app, |page, _| {
+                let found = page.rois.preview().ok_or("the ROIs are not known")?;
+                let texts = found.texts.len();
+                match (found.rois, texts, found.named, found.unreadable) {
+                    (5, 4, 1, 0) => Ok(true),
+                    is => Err(format!(
+                        "ROIs, texts, that name somebody, unreadable: {is:?}"
+                    )),
+                }
+            })
+        },
+    );
+    // The list is shown, and nothing begins before it is confirmed.
+    let unread = step(
+        "rois-texts-not-confirmed",
+        |app| {
+            export(app, |page, cx| {
+                page.rois.texts = true;
+                page.start(cx);
+                Ok(())
+            })
+        },
+        |app| {
+            export(app, |page, _| match &page.wrong {
+                Some(why) if why.contains("confirm") && !page.is_running() => Ok(true),
+                _ => Err("the export did not wait for the texts".into()),
+            })
+        },
+    );
+    let folder = folder.join("rois");
+    let copied = step(
+        "rois-report",
+        |app| {
+            export(app, |page, _| {
+                page.rois.confirmed = true;
+                Ok(())
+            })?;
+            start(app)
+        },
+        move |app| {
+            if !written(app, [6, 0, 0])? || !export(app, |page, _| Ok(page.finished))? {
+                return Ok(false);
+            }
+            check_rois(&folder).map(|()| true)
+        },
+    );
+    vec![choices, unread, copied]
+}
+
+/// Looks into every file: the ROIs with their texts are there, and nothing names the patient.
+fn check_rois(folder: &Path) -> Result<(), String> {
+    let mut paths = vec![folder.to_owned()];
+    let (mut reports, mut names) = (0, Vec::new());
+    while let Some(path) = paths.pop() {
+        let failed = |e: std::io::Error| e.kind().to_string();
+        if path.is_dir() {
+            let entries = path.read_dir().map_err(failed)?;
+            paths.extend(entries.flatten().map(|e| e.path()));
+            continue;
+        }
+        let bytes = std::fs::read(&path).map_err(failed)?;
+        let small = bytes.to_ascii_lowercase();
+        for word in ["example", "ex-7003", "19700203", "20260601", "streamtyped"] {
+            if small.windows(word.len()).any(|w| w == word.as_bytes()) {
+                return Err(format!("{word} is in the copies"));
+            }
+        }
+        let Ok(report) = viewer_roi_store::read(bytes, &mut |_| None) else {
+            continue;
+        };
+        if report.origin != Origin::Report {
+            continue;
+        }
+        reports += 1;
+        for loaded in report.images.into_iter().flat_map(|i| i.rois) {
+            names.push(match loaded.roi.shape {
+                Shape::Text { text, .. } => text,
+                _ => loaded.roi.name,
+            });
+        }
+    }
+    names.sort();
+    let expected = ["Lesion 1", "Vessel", "calcified\nor a clip", "triangle"];
+    match reports == 2 && names == expected {
+        true => Ok(()),
+        false => Err(format!("{reports} reports with {names:?}")),
+    }
 }
 
 fn start(app: &mut App) -> Result<(), String> {

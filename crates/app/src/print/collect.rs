@@ -1,6 +1,8 @@
 //! Which images are printed, and how each is shown.
 
+use crate::roi::{Drawing, Sheet, is_roi_series};
 use crate::viewer::{SavedPicture, SavedView};
+use std::collections::HashSet;
 use std::sync::Arc;
 use viewer_engine::{
     CancelToken, Command, FrameHeader, FrameSource, ImageInfo, Interpolation, Viewport,
@@ -39,6 +41,10 @@ pub struct Collected {
     pub pictures: Vec<Picture>,
     /// Images whose files cannot be read.
     pub unreadable: usize,
+    /// The ROIs on each of the pictures. The choices say which of them are printed.
+    pub drawings: Vec<Arc<[Drawing]>>,
+    /// ROIs on other images than these.
+    pub elsewhere: usize,
 }
 
 /// Images of one series, by their place in it.
@@ -56,6 +62,7 @@ pub fn collect(
     library: &Library,
     source: &dyn FrameSource,
     order: &Order,
+    rois: Option<&Sheet>,
     cancel: &CancelToken,
     progress: &mut dyn FnMut(usize, usize),
 ) -> Result<Collected, String> {
@@ -63,7 +70,9 @@ pub fn collect(
     let tiles = tiles.unwrap_or_default();
     let active = order.shown.as_ref().map_or(0, SavedView::active);
     let active = tiles.get(active).and_then(Option::as_ref);
-    let rows = library.series(order.study).map_err(|e| e.to_string())?;
+    let mut rows = library.series(order.study).map_err(|e| e.to_string())?;
+    // Files with ROIs are no images of the patient, their ROIs are drawn on the images.
+    rows.retain(|r| !is_roi_series(r));
     let every = order.every.max(1);
     let row = |id: SeriesId| rows.iter().find(|r| r.id == id);
     let tile = |id: SeriesId| {
@@ -131,6 +140,8 @@ pub fn collect(
     let total = parts.iter().map(|p| p.places.len()).sum();
     let mut collected = Collected::default();
     let mut done = 0;
+    let mut seen = HashSet::new();
+    let mut rois_here = 0;
     for part in &parts {
         let mut viewport: Option<Viewport> = None;
         for place in &part.places {
@@ -145,11 +156,25 @@ pub fn collect(
                         .get_or_insert_with(|| part.viewport(source, &header, order, cancel));
                     let mut viewport = of_series.clone();
                     viewport.apply_unrecorded(Command::GoTo(*place));
+                    let (image, frame) = (entry.image, entry.source.frame);
+                    let view = viewport.showing(*place, info(&header)).view();
+                    let to_image = |way: [f64; 2]| {
+                        let (points, size) = (part.tile?.points?, viewport.size());
+                        let way = std::array::from_fn(|i| way[i] * size[i] / points[i]);
+                        Some(view?.screen_to_pixel(size).vector(way))
+                    };
+                    let drawings =
+                        rois.map(|r| r.drawings(image, frame, source, cancel, &to_image));
+                    collected.drawings.push(drawings.unwrap_or_default().into());
+                    if seen.insert((image, frame)) {
+                        rois_here += rois.map_or(0, |r| r.count_on(image, frame));
+                    }
                     collected.pictures.push(Picture {
                         source: entry.source.clone(),
                         header: Arc::new(header),
                         viewport,
                         marks: [].into(),
+                        withheld: 0,
                     });
                 }
                 Err(_) => collected.unreadable += 1,
@@ -158,6 +183,7 @@ pub fn collect(
             progress(done, total);
         }
     }
+    collected.elsewhere = rois.map_or(0, Sheet::len) - rois_here;
     Ok(collected)
 }
 

@@ -459,7 +459,7 @@ impl<'s> Cleaner<'s> {
             // In implicit VR a name can stand where numbers belong, and with a wrong
             // length whole elements.
             let swallowed = swallowed(bytes).next().is_some();
-            return good((whole || samples) && !swallowed && !self.known.is_in(bytes, 5));
+            return good((whole || samples) && !swallowed && !self.known.is_in_bytes(bytes));
         }
         if e.tag == tags::TIMEZONE_OFFSET_FROM_UTC {
             let zone = matches!(trim(bytes), [b'+' | b'-', hhmm @ ..]
@@ -506,13 +506,13 @@ impl<'s> Cleaner<'s> {
     /// Free text that may stay: it repeats nothing that identifies somebody.
     fn is_clean(&self, text: &[u8]) -> bool {
         let foreign = |b: &u8| !b.is_ascii() || *b == 0x1B;
-        !(self.unicode && text.iter().any(foreign)) && !self.known.is_in(text, 3)
+        !(self.unicode && text.iter().any(foreign)) && !self.known.is_in_text(text, 0)
     }
 
     /// Code strings are rarely misused, and phantoms have names like
     /// "HEAD^MR", so attributes that describe the pixels are left alone.
     fn names_someone(&self, tag: Tag, code: &str) -> bool {
-        tag.0 != 0x0028 && tag != tags::MODALITY && self.known.is_in(code.as_bytes(), 4)
+        tag.0 != 0x0028 && tag != tags::MODALITY && self.known.is_in_text(code.as_bytes(), 4)
     }
 
     fn map_uids<'a>(&mut self, e: Element<'a>) -> Result<Element<'a>> {

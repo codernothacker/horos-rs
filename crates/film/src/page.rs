@@ -1,7 +1,8 @@
 //! Which images are on which page, what is written around them, and the pages as dots.
 
-use crate::cell::{LINE, Picture, Style, Writer, compose, missing, scale, value};
+use crate::cell::{LINE, Picture, Style, Writer, compose, missing, scale, unseen, value};
 use crate::draw::{Op, Target};
+use crate::marks::Unseen;
 use crate::paper::{Paper, Rect, Surface};
 use crate::text::{Typesetter, shorten};
 use crate::{Error, Result};
@@ -175,6 +176,15 @@ impl Film {
             .map(|(p, _)| scale(&p.header, self.layout.scaling))
     }
 
+    /// What of the drawings of the user will be missing on a page. No image is read for this.
+    pub fn unseen(&self, page: usize, texts: &mut Typesetter) -> Unseen {
+        let mut all = Unseen::default();
+        for (picture, rect) in self.on_page(page) {
+            all += unseen(texts, rect, picture, &self.layout);
+        }
+        all
+    }
+
     /// Draws a page from top to bottom and hands out at most `rows` rows at a time. Only the
     /// images of one row of the grid are in memory, and the dots of one band.
     ///
@@ -323,6 +333,12 @@ impl Film {
             ("", StudyDescription),
             ("Accession: ", AccessionNumber),
         ]);
+        let withheld: usize = self.on_page(page).map(|(p, _)| p.withheld).sum();
+        let patient = match withheld {
+            0 => patient,
+            1 => format!("{patient}   1 ROI without its name or text"),
+            n => format!("{patient}   {n} ROIs without their names or texts"),
+        };
         for (i, text) in [patient, study].iter().enumerate() {
             let text = shorten(writer.texts, text, SIZE, area.width);
             let at = [area.x, area.y + step * i as f64];

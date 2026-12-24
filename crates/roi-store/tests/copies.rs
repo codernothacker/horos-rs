@@ -2,7 +2,7 @@
 
 mod common;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 use common::*;
@@ -11,8 +11,8 @@ use viewer_deid::{Dates, Profile, Session};
 use viewer_dicom_core::DicomFile;
 use viewer_roi::{Channel, Mask, Point, Roi, Shape};
 use viewer_roi_store::{
-    Fidelity, ImageRef, Report, RoiCopies, RoiCopy, RoiEntry, RoiSet, Saved, StoredObject, Summary,
-    lineages, read,
+    Fidelity, ImageRef, Preview, Report, RoiCopies, RoiCopy, RoiEntry, RoiSet, Saved, StoredObject,
+    Summary, lineages, read,
 };
 
 /// A study in a folder.
@@ -69,6 +69,13 @@ impl Study {
 
     fn find(&self) -> RoiCopies {
         RoiCopies::find(self.objects.iter().cloned())
+    }
+
+    /// What somebody would confirm: all of it, or nothing.
+    fn texts(&self, texts: bool) -> HashSet<String> {
+        let preview = self.find().preview(&self.sources());
+        let texts = preview.texts.into_iter().filter(|_| texts);
+        texts.collect()
     }
 
     fn sources(&self) -> HashMap<String, PathBuf> {
@@ -186,9 +193,20 @@ fn a_hidden_name_does_not_survive() {
             .all(|o| copies.replaces(&o.sop_instance_uid))
     );
 
+    let texts = |all: &[&str]| all.iter().map(|t| (*t).to_owned()).collect::<Vec<_>>();
+    assert_eq!(
+        copies.preview(&study.sources()),
+        Preview {
+            rois: 6,
+            texts: texts(&["Lesion", "Maximum", "to check", "calcified", "Lesion 2"]),
+            named: 5,
+            unreadable: 0,
+        }
+    );
+
     for texts in [false, true] {
         let mut session = Session::new(Profile::default());
-        let (files, summary) = copies.make(&mut session, &study.sources(), texts);
+        let (files, summary) = copies.make(&mut session, &study.sources(), &study.texts(texts));
         let expected = Summary {
             rois: if texts { 4 } else { 3 },
             texts: if texts { 5 } else { 0 },
@@ -291,7 +309,7 @@ fn outlines_are_equal_and_on_the_right_image() {
 
     let mut session = Session::new(Profile::default());
     let images = copied_images(&study, &mut session);
-    let (files, summary) = copies.make(&mut session, &study.sources(), true);
+    let (files, summary) = copies.make(&mut session, &study.sources(), &study.texts(true));
     assert_eq!(summary.rois, 96, "{summary:?}");
     let reports = files.iter().filter(|f| f.sop_class_uid.ends_with(".88.33"));
     let reports: Vec<_> = reports.map(|f| open(&files, f)).collect();
@@ -344,8 +362,10 @@ fn only_what_is_copied_goes_along() {
     let mut study = Study::new();
     study.store(&save(&everything(&study, 7)));
     let copies = study.find();
-    let make =
-        |sources: &HashMap<_, _>| copies.make(&mut Session::new(Profile::default()), sources, true);
+    let texts = study.texts(true);
+    let make = |sources: &HashMap<_, _>| {
+        copies.make(&mut Session::new(Profile::default()), sources, &texts)
+    };
     let mut sources = study.sources();
     sources.remove("2.25.88.1");
     let (files, summary) = make(&sources);
@@ -399,7 +419,7 @@ fn a_conflict_stays_one_and_foreign_reports_are_not_touched() {
         assert!(!copies.replaces(uid));
     }
     let mut session = Session::new(Profile::default());
-    let (files, summary) = copies.make(&mut session, &study.sources(), false);
+    let (files, summary) = copies.make(&mut session, &study.sources(), &HashSet::new());
     assert_eq!((summary.rois, files.len()), (3, 3));
     let versions: Vec<_> = files.iter().map(|f| open(&files, f).version).collect();
     let mut heads: Vec<_> = lineages(&versions).iter().map(|l| l.heads.len()).collect();
@@ -423,7 +443,7 @@ fn dates_and_uids_follow_the_profile() {
         let mut profile = Profile::default();
         change(&mut profile);
         let mut session = Session::new(profile);
-        let (files, summary) = copies.make(&mut session, &study.sources(), false);
+        let (files, summary) = copies.make(&mut session, &study.sources(), &HashSet::new());
         assert!(summary.failed.is_empty(), "{:?}", summary.failed);
         let report = files.last().unwrap();
         (
@@ -499,8 +519,163 @@ fn a_patient_can_be_called_like_a_word_of_the_format() {
         }
         study.store(&save(&everything(&study, 11)));
         let mut session = Session::new(Profile::default());
-        let (_, summary) = study.find().make(&mut session, &study.sources(), true);
+        let (_, summary) = study
+            .find()
+            .make(&mut session, &study.sources(), &study.texts(true));
         assert!(summary.failed.is_empty(), "{:?}", summary.failed);
         assert_eq!(summary.rois, 96);
     }
+}
+
+/// As they are in a library that was filled from a database of Horos.
+#[test]
+fn rois_of_horos_become_files_of_this_program() {
+    let archive = |name: &str| {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../roi/tests/fixtures");
+        std::fs::read(folder.join(name)).unwrap()
+    };
+    let replace = |bytes: &mut Vec<u8>, old: &str, new: &str| {
+        assert_eq!(old.len(), new.len());
+        let at = bytes.windows(old.len()).position(|w| w == old.as_bytes());
+        let at = at.unwrap();
+        bytes[at..at + old.len()].copy_from_slice(new.as_bytes());
+    };
+    let mut named = archive("v11.bin");
+    replace(&mut named, "triangle", "MUELLER1");
+    let mut study = Study::new();
+    let old = dicom_core::Tag(0x0071, 0x0011);
+    let new = tags::ENCAPSULATED_DOCUMENT;
+    for (uid, archive, tag, frame) in [
+        ("2.25.6001", archive("v11.bin"), new, "0"),
+        ("2.25.6002", named, old, "0"),
+        ("2.25.6003", archive("all_types_v11.bin"), new, "0"),
+        ("2.25.6004", b"damaged by MUELLER1".to_vec(), new, "0"),
+    ] {
+        let mut file = horos_file(uid, archive, tag, frame);
+        // Horos copies the patient from the image.
+        file = edit(&file, |o| {
+            put(o, tags::PATIENT_NAME, dicom_core::VR::PN, "M?ller^J?rgen");
+        });
+        study.add(BASIC_TEXT_SR, uid, &file);
+    }
+    let copies = study.find();
+    assert!((6001..=6004).all(|n| copies.replaces(&format!("2.25.{n}"))));
+
+    let preview = copies.preview(&study.sources());
+    assert!(preview.texts.contains(&"triangle".to_owned()));
+    assert!(!preview.texts.iter().any(|t| t.contains("MUELLER")));
+    assert_eq!((preview.named, preview.unreadable), (1, 1));
+
+    for texts in [HashSet::new(), HashSet::from(["triangle".to_owned()])] {
+        let mut session = Session::new(Profile::default());
+        let (files, summary) = copies.make(&mut session, &study.sources(), &texts);
+        assert_eq!(summary.texts, texts.len(), "{summary:?}");
+        assert!(
+            summary.texts_left_out >= 1 && summary.other_kind == 3,
+            "{summary:?}"
+        );
+        assert_eq!(
+            (summary.unreadable, summary.failed.len()),
+            (0, 1),
+            "{summary:?}"
+        );
+        assert!(summary.failed[0].0.ends_with("2.25.6004.dcm"));
+        assert_eq!(summary.rois + summary.text_rois_left_out, preview.rois);
+        let reports: Vec<_> = files
+            .iter()
+            .filter(|f| f.sop_class_uid.ends_with(".88.33"))
+            .collect();
+        assert_eq!(reports.len(), 3);
+        for file in &files {
+            for word in [
+                "MUELLER1",
+                "streamtyped",
+                "Horos",
+                "OsiriX",
+                "2.25.77.3",
+                "2.25.600",
+            ] {
+                assert!(!has(&without_new_uids(&file.bytes), word), "{word}");
+            }
+        }
+        let said = files.iter().any(|f| has(&f.bytes, "triangle"));
+        assert_eq!(said, !texts.is_empty());
+        for file in reports {
+            let report = open(&files, file);
+            assert!(report.version.written_here && report.problems.is_empty());
+            assert_eq!(report.images[0].rois[0].fidelity, Fidelity::Exact);
+        }
+    }
+
+    // Without this option they are reports like others, which are left out or emptied.
+    let mut all = Profile::default();
+    all.allow_structured_reports = true;
+    all.allow_encapsulated_documents = true;
+    all.clean_descriptors = false;
+    for object in &study.objects[study.images.len()..] {
+        let source = std::fs::read(&object.path).unwrap();
+        assert!(
+            Session::new(Profile::default())
+                .deidentify_bytes(&source)
+                .is_err()
+        );
+        let (copy, _) = Session::new(all.clone()).deidentify_bytes(&source).unwrap();
+        for word in ["MUELLER1", "streamtyped", "triangle"] {
+            assert!(!has(&copy, word), "{word}");
+        }
+    }
+}
+
+/// A version of this program takes the place of the file of Horos, whether that can be read
+/// or not.
+#[test]
+fn a_file_of_horos_that_was_changed_here_does_not_come_back() {
+    for archive in [
+        &include_bytes!("../../roi/tests/fixtures/v11.bin")[..],
+        b"damaged",
+    ] {
+        let mut study = Study::new();
+        let file = horos_file(
+            "2.25.6001",
+            archive.to_vec(),
+            tags::ENCAPSULATED_DOCUMENT,
+            "0",
+        );
+        study.add(BASIC_TEXT_SR, "2.25.6001", &file);
+        let whole = include_bytes!("../../roi/tests/fixtures/v11.bin").to_vec();
+        let whole = horos_file("2.25.6001", whole, tags::ENCAPSULATED_DOCUMENT, "0");
+        let before = read(whole, &mut |_| None).unwrap().version;
+        let rois = vec![with_text(brush(), "Lesion", "")];
+        let set = set(vec![(&study.images[0], 0, rois)]);
+        study.store(&viewer_roi_store::save(&set, &[before], &software(), now(1)).unwrap());
+        let mut session = Session::new(Profile::default());
+        let copies = study.find();
+        let (_, summary) = copies.make(&mut session, &study.sources(), &HashSet::new());
+        assert_eq!((summary.rois, summary.failed.len()), (1, 0), "{summary:?}");
+        assert!(copies.replaces("2.25.6001"));
+    }
+}
+
+/// Only what was confirmed, also when the files have changed since.
+#[test]
+fn a_text_that_nobody_has_seen_stays_out() {
+    let mut study = Study::new();
+    let point = |x| Shape::Point(Point::new(x, 2.0));
+    let one = set(vec![(
+        &study.images[0],
+        0,
+        vec![with_text(point(1.0), "Lesion", "")],
+    )]);
+    study.store(&save(&one));
+    let seen = study.texts(true);
+    assert_eq!(seen, HashSet::from(["Lesion".to_owned()]));
+    let more = vec![
+        with_text(point(1.0), "Lesion", ""),
+        with_text(point(2.0), "Aunt", ""),
+    ];
+    study.store(&save(&set(vec![(&study.images[0], 0, more)])));
+    let mut session = Session::new(Profile::default());
+    let (files, summary) = study.find().make(&mut session, &study.sources(), &seen);
+    assert_eq!((summary.texts, summary.texts_left_out), (2, 1));
+    assert!(files.iter().all(|f| !has(&f.bytes, "Aunt")));
 }

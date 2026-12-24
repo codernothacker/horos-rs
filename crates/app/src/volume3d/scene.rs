@@ -6,6 +6,8 @@ use super::curve::{Curve, presets};
 use super::cuts::{Action, Connected, Cut, Cuts, Kept, Seen, Target};
 use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
+use super::save::Saving;
+use super::surface::{How, Parts, Surface};
 use crate::mpr::look::{Look, SavedLook, Unit, full_range, no_suv, reading};
 use crate::mpr::position;
 use crate::tasks::Tasks;
@@ -15,6 +17,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use viewer_engine::{EdgeLabels, PixelUnit};
+use viewer_library::{SeriesId, StudyId};
 use viewer_mpr::{SeriesVolume, Warning};
 use viewer_render::{
     Camera, CropBox, GpuVolume, RayMode, RenderError, SlabMode, ViewFrom, VolumeShape,
@@ -183,6 +186,10 @@ pub struct Scene {
     pub cuts: Cuts,
     pub cutting: Cutting,
     pub outline: Option<Outline>,
+    pub surface: Surface,
+    /// For the next surface.
+    pub how: How,
+    pub saving: Saving,
     /// The answer to [`Self::ask_file`].
     file_dialog: Option<Receiver<Option<Action>>>,
     /// Asks for a frame from another thread.
@@ -193,6 +200,8 @@ pub struct Scene {
     pub bare: bool,
     /// How the series was opened.
     pub note: Option<String>,
+    /// Where a picture that is added to the study belongs.
+    pub ids: Option<(StudyId, SeriesId)>,
     /// A click has noticed that the graphics device is lost.
     lost: bool,
 }
@@ -238,11 +247,23 @@ impl Scene {
                 spare_others: true,
             },
             outline: None,
+            surface: Surface::default(),
+            how: How {
+                value: match volume.unit() {
+                    PixelUnit::Hounsfield => 300.0,
+                    _ => look.window.center,
+                },
+                parts: Parts::Largest,
+                smooth: false,
+                reduce: None,
+            },
+            saving: Saving::default(),
             file_dialog: None,
             wake: Arc::new(|| {}),
             naming: None,
             bare: false,
             note: None,
+            ids: None,
             lost: false,
             volume,
         })
@@ -489,6 +510,9 @@ impl Scene {
             let there = self.offered.take().filter(|_| self.detail == Detail::Full);
             self.on_gpu = Some(OnGpu::start(gfx, &self.volume, self.detail, there));
         }
+        self.surface.logic();
+        self.saving.logic();
+        self.check_surface();
         let dialog = self.file_dialog.as_ref().filter(|_| !self.cuts.is_busy());
         if let Some(picked) = dialog.and_then(|d| d.try_recv().ok()) {
             self.file_dialog = None;
@@ -597,7 +621,11 @@ impl Scene {
             Mode::Volume => "Volume rendering",
             mode => mode.name(),
         };
-        format!("{name}. {}", seen_from(&self.seen()))
+        format!("{name}. {}", self.side())
+    }
+
+    pub fn side(&self) -> String {
+        seen_from(&self.seen()).to_string()
     }
 
     /// Millimetres of a pixel of the picture, only where that is the same for the whole picture.
@@ -629,6 +657,8 @@ impl Scene {
     /// Everything is there and what is on the screen is no draft.
     pub fn settled(&self, needs_gpu: bool) -> bool {
         !self.cuts.is_busy()
+            && !self.surface.is_busy()
+            && !self.saving.is_busy()
             && (!needs_gpu
                 || self.gpu_error().is_some()
                 || self.picture.error().is_some()
@@ -678,8 +708,10 @@ impl Scene {
         let warnings = volume.warnings().iter().map(Warning::to_string);
         let more = [no_suv(volume), tilt(volume), self.note.clone()];
         let mut all: Vec<String> = warnings.chain(more.into_iter().flatten()).collect();
-        if let Some(Err(e)) = &self.cuts.said {
-            all.push(e.clone());
+        for said in [&self.cuts.said, &self.surface.said, &self.saving.said] {
+            if let Some(Err(e)) = said {
+                all.push(e.clone());
+            }
         }
         if let Kept::Lost(why) = &self.cuts.kept {
             all.push(format!(

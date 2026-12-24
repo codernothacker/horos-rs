@@ -21,12 +21,28 @@ pub(crate) enum Op {
         /// From 0 to 1, for something that can be seen through.
         alpha: f64,
     },
-    Line {
-        from: [f64; 2],
-        to: [f64; 2],
+    /// From point to point, with round ends and corners.
+    Path {
+        points: Vec<[f64; 2]>,
         width: f64,
         color: [u8; 3],
+        alpha: f64,
         clip: Rect,
+    },
+    /// Pixels of an image that something covers.
+    Pixels {
+        /// Column and row.
+        first: [i32; 2],
+        size: [u32; 2],
+        /// Not 0 where they are covered.
+        inside: Arc<[u8]>,
+        /// From mm in the cell.
+        to_pixel: Affine2,
+        /// Of the cell.
+        origin: [f64; 2],
+        bounds: Rect,
+        color: [u8; 3],
+        alpha: f64,
     },
     Text {
         /// At the dots per mm across.
@@ -122,14 +138,18 @@ impl Op {
                 fill(target, rect, *color, *alpha);
                 Ok(())
             }
-            Self::Line {
-                from,
-                to,
+            Self::Path {
+                points,
                 width,
                 color,
+                alpha,
                 clip,
             } => {
-                line(target, [*from, *to], *width, *color, clip);
+                path(target, points, *width, *color, *alpha, clip);
+                Ok(())
+            }
+            Self::Pixels { .. } => {
+                self.pixels(target);
                 Ok(())
             }
             Self::Text {
@@ -145,6 +165,48 @@ impl Op {
             Self::Dots(dots) => {
                 dots.draw(target);
                 Ok(())
+            }
+        }
+    }
+
+    fn pixels(&self, target: &mut Target) {
+        let Self::Pixels {
+            first,
+            size,
+            inside,
+            to_pixel,
+            origin,
+            bounds,
+            color,
+            alpha,
+        } = self
+        else {
+            return;
+        };
+        let surface = *target.surface;
+        let [left, top] = surface.dot([bounds.x, bounds.y]);
+        let [right, bottom] = surface.dot([bounds.right(), bounds.bottom()]);
+        for row in target.span(1, top, bottom) {
+            for x in target.span(0, left, right) {
+                let p = surface.mm([x as f64 + 0.5, target.row_number(row) + 0.5]);
+                let out = p[0] < bounds.x
+                    || p[1] < bounds.y
+                    || p[0] > bounds.right()
+                    || p[1] > bounds.bottom();
+                let [c, r] = to_pixel.apply([p[0] - origin[0], p[1] - origin[1]]);
+                let at = [c - f64::from(first[0]), r - f64::from(first[1])];
+                let at = at.map(|v| (v + 0.5).floor());
+                let known = at[0] >= 0.0
+                    && at[1] >= 0.0
+                    && at[0] < f64::from(size[0])
+                    && at[1] < f64::from(size[1]);
+                if out || !known {
+                    continue;
+                }
+                let at = at[1] as usize * size[0] as usize + at[0] as usize;
+                if inside.get(at).is_some_and(|v| *v != 0) {
+                    target.blend(x, row, *color, *alpha);
+                }
             }
         }
     }
@@ -212,10 +274,15 @@ fn fill(target: &mut Target, rect: &Rect, color: [u8; 3], alpha: f64) {
     }
 }
 
-/// With round ends.
-fn line(target: &mut Target, ends: [[f64; 2]; 2], width: f64, color: [u8; 3], clip: &Rect) {
-    let [from, to] = ends;
-    if !ends.as_flattened().iter().all(|v| v.is_finite()) {
+fn path(
+    target: &mut Target,
+    points: &[[f64; 2]],
+    width: f64,
+    color: [u8; 3],
+    alpha: f64,
+    clip: &Rect,
+) {
+    if !points.as_flattened().iter().all(|v| v.is_finite()) {
         return;
     }
     let surface = *target.surface;
@@ -224,29 +291,52 @@ fn line(target: &mut Target, ends: [[f64; 2]; 2], width: f64, color: [u8; 3], cl
     // At least a dot wide.
     let reach = (width / 2.0).max(0.5 / fine);
     let more = reach + 1.0 / fine;
-    let bounds = Rect {
-        x: from[0].min(to[0]) - more,
-        y: from[1].min(to[1]) - more,
-        width: (from[0] - to[0]).abs() + 2.0 * more,
-        height: (from[1] - to[1]).abs() + 2.0 * more,
+    let spans = |target: &Target, points: &[[f64; 2]]| {
+        let end = |axis: usize, f: fn(f64, f64) -> f64, start| {
+            points.iter().map(|p| p[axis]).fold(start, f)
+        };
+        let low = [0, 1].map(|axis| end(axis, f64::min, f64::INFINITY) - more);
+        let high = [0, 1].map(|axis| end(axis, f64::max, f64::NEG_INFINITY) + more);
+        let from = surface.dot([low[0].max(clip.x), low[1].max(clip.y)]);
+        let to = surface.dot([high[0].min(clip.right()), high[1].min(clip.bottom())]);
+        let columns = target.span(0, from[0], to[0]);
+        let rows = target.span(1, from[1], to[1]);
+        (columns.start < columns.end && rows.start < rows.end).then_some((columns, rows))
+    };
+    let Some((columns, rows)) = spans(target, points) else {
+        return;
+    };
+    // Where parts of the line meet, nothing is drawn twice.
+    let mut cover = vec![0.0_f32; columns.len() * rows.len()];
+    for ends in points.windows(2) {
+        let [from, to] = [ends[0], ends[1]];
+        let along = [to[0] - from[0], to[1] - from[1]];
+        let length = along[0] * along[0] + along[1] * along[1];
+        let Some((part, part_rows)) = spans(target, ends) else {
+            continue;
+        };
+        for row in part_rows {
+            for x in part.clone() {
+                let p = surface.mm([x as f64 + 0.5, target.row_number(row) + 0.5]);
+                let d = [p[0] - from[0], p[1] - from[1]];
+                let t = ((d[0] * along[0] + d[1] * along[1]) / length).clamp(0.0, 1.0);
+                // Both ends in one place.
+                let t = if t.is_finite() { t } else { 0.0 };
+                let distance = (d[0] - along[0] * t).hypot(d[1] - along[1] * t);
+                let share = ((reach - distance) * fine + 0.5).clamp(0.0, 1.0) as f32;
+                let out = &mut cover[(row - rows.start) * columns.len() + x - columns.start];
+                *out = out.max(share);
+            }
+        }
     }
-    .meet(clip);
-    let [left, top] = surface.dot([bounds.x, bounds.y]);
-    let [right, bottom] = surface.dot([bounds.right(), bounds.bottom()]);
-    let along = [to[0] - from[0], to[1] - from[1]];
-    let length = along[0] * along[0] + along[1] * along[1];
-    for row in target.span(1, top, bottom) {
-        for x in target.span(0, left, right) {
+    for row in rows.clone() {
+        for x in columns.clone() {
             let p = surface.mm([x as f64 + 0.5, target.row_number(row) + 0.5]);
             if p[0] < clip.x || p[1] < clip.y || p[0] > clip.right() || p[1] > clip.bottom() {
                 continue;
             }
-            let d = [p[0] - from[0], p[1] - from[1]];
-            let t = ((d[0] * along[0] + d[1] * along[1]) / length).clamp(0.0, 1.0);
-            // Both ends in one place.
-            let t = if t.is_finite() { t } else { 0.0 };
-            let distance = (d[0] - along[0] * t).hypot(d[1] - along[1] * t);
-            target.blend(x, row, color, (reach - distance) * fine + 0.5);
+            let share = cover[(row - rows.start) * columns.len() + x - columns.start];
+            target.blend(x, row, color, f64::from(share) * alpha);
         }
     }
 }

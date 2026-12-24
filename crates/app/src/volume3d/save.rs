@@ -1,0 +1,519 @@
+//! Pictures of the window as files: PNG for other programs, and a secondary capture in the
+//! study. What is saved is drawn once more without a screen, so that nothing that happens to
+//! lie over the window gets into it, and no name that is not wanted.
+
+use super::draw;
+use super::gpu::{Gfx, Paint};
+use super::scene::{Mode, Scene};
+use crate::tasks::{Bus, Message, Services};
+use crate::{feature::Request, theme};
+use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
+use dicom_dictionary_std::tags;
+use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
+use eframe::egui::{self, ClippedPrimitive, Rect, TexturesDelta, pos2, vec2};
+use eframe::{egui_wgpu, wgpu};
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
+use viewer_dicom_core::DicomFile;
+use viewer_library::{Library, Received, SeriesId, StudyId};
+use viewer_render::{RenderError, headless};
+
+const SECONDARY_CAPTURE: &str = "1.2.840.10008.5.1.4.1.1.7";
+const EXPLICIT_LITTLE_ENDIAN: &str = "1.2.840.10008.1.2.1";
+const IMPLEMENTATION: &str = "2.25.176320958841127703526419985304617720943";
+/// In the library folder. A file is here only until the library has taken it.
+const FOLDER: &str = "3d-saving";
+
+/// Red, green and blue of each pixel.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Pixels {
+    pub rgb: Vec<u8>,
+    pub size: [u32; 2],
+}
+
+/// The picture of a window as it was at a moment, ready to be drawn on another thread.
+pub struct Drawing {
+    paint: Paint,
+    size: [u32; 2],
+    scale: f32,
+    shapes: Vec<ClippedPrimitive>,
+    textures: Vec<TexturesDelta>,
+    pub about: About,
+}
+
+/// What a file says about its picture. Nothing here names a patient.
+#[derive(Clone, Debug, PartialEq)]
+pub struct About {
+    pub kind: String,
+    /// To the right and down, as DICOM has it. Empty in a perspective picture, where it is not
+    /// the same everywhere.
+    pub directions: Option<[String; 2]>,
+    pub marks: Vec<&'static str>,
+    /// Name of the patient and series are in the pixels.
+    pub named: bool,
+}
+
+/// The pictures of a window in its study.
+#[derive(Default)]
+pub struct Saving {
+    pub with_name: bool,
+    /// Those of one window are one series.
+    series: Option<(String, u32)>,
+    job: Option<Receiver<Result<Option<String>, String>>>,
+    pub said: Option<Result<String, String>>,
+}
+
+impl Saving {
+    pub fn is_busy(&self) -> bool {
+        self.job.is_some()
+    }
+
+    /// Before each frame.
+    pub fn logic(&mut self) {
+        let Some(job) = &self.job else {
+            return;
+        };
+        let result = match job.try_recv() {
+            Ok(result) => result,
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            Err(_) => Err("The picture could not be saved.".into()),
+        };
+        self.job = None;
+        self.said = result.transpose();
+    }
+}
+
+impl Scene {
+    /// The full picture of the present state is on the screen.
+    pub fn is_full(&self) -> bool {
+        self.picture.shown().is_some_and(|s| s.is_full())
+            && self.settled(true)
+            && self.error().is_none()
+    }
+
+    /// What is on the screen now. `None` for drafts and while anything is missing.
+    pub fn drawing(&self, gfx: &Arc<Gfx>, scale: f32, patient: Option<&str>) -> Option<Drawing> {
+        if !self.is_full() {
+            return None;
+        }
+        let size = self.seen_size();
+        let points = vec2(size[0] as f32, size[1] as f32) / scale;
+        let rect = Rect::from_min_size(pos2(0.0, 0.0), points);
+        let inverted = self.volume.inverted();
+        let paint = self.picture.paint(gfx, rect, &self.look, inverted)?;
+        let mut marks = self.marks();
+        marks.push("Not for diagnostic use");
+        let ctx = egui::Context::default();
+        theme::apply(&ctx);
+        let mut textures = Vec::new();
+        let mut shapes = Vec::new();
+        // Fonts are there from the second frame on.
+        for _ in 0..2 {
+            let mut input = egui::RawInput {
+                screen_rect: Some(rect),
+                ..Default::default()
+            };
+            let root = input.viewports.entry(input.viewport_id).or_default();
+            root.native_pixels_per_point = Some(scale);
+            let output = ctx.run_pass(input, |ctx| {
+                let painter = ctx.layer_painter(egui::LayerId::background());
+                draw::saved(&painter, self, rect, scale, patient, &marks);
+            });
+            textures.push(output.textures_delta);
+            shapes = output.shapes;
+        }
+        let letters = self.letters();
+        let parallel = self.pixel_mm().is_some();
+        let directions = parallel.then(|| [letters.right.to_string(), letters.bottom.to_string()]);
+        let mode = Mode::of(&self.picture.shown()?.wanted.mode);
+        Some(Drawing {
+            paint,
+            size,
+            scale,
+            shapes: ctx.tessellate(shapes, scale),
+            textures,
+            about: About {
+                kind: format!("{}. {}", mode.hint(), self.side()),
+                directions,
+                marks,
+                named: patient.is_some(),
+            },
+        })
+    }
+
+    /// Asks for a file and writes the picture of now into it.
+    pub fn save_png(
+        &mut self,
+        drawing: Drawing,
+        gfx: &Arc<Gfx>,
+        services: &Services,
+    ) -> Result<(), String> {
+        // Made on this thread, as macOS demands, and awaited on another one.
+        let dialog = rfd::AsyncFileDialog::new()
+            .set_title("Save the picture")
+            .add_filter("PNG", &["png"])
+            .set_file_name("3d-picture.png")
+            .save_file();
+        let dialog: Pin<Box<dyn Future<Output = _> + Send>> = Box::pin(dialog);
+        self.save_with(gfx, services, move |gfx, _| {
+            let Some(file) = pollster::block_on(dialog) else {
+                return Ok(None);
+            };
+            let path = with_extension(file.path(), "png")?;
+            let pixels = drawing.pixels(gfx).map_err(|e| e.to_string())?;
+            write_png(&path, &pixels)?;
+            Ok(Some("The picture is saved.".into()))
+        })
+    }
+
+    /// Adds the picture to the study of its series.
+    pub fn save_in_study(
+        &mut self,
+        drawing: Drawing,
+        gfx: &Arc<Gfx>,
+        services: &Services,
+        (study, series): (StudyId, SeriesId),
+    ) -> Result<(), String> {
+        let (uid, number) = match self.saving.series.take() {
+            Some((uid, number)) => (uid, number + 1),
+            None => (new_uid()?, 1),
+        };
+        self.saving.series = Some((uid.clone(), number));
+        let library = services.library.clone();
+        self.save_with(gfx, services, move |gfx, bus| {
+            let pixels = drawing.pixels(gfx).map_err(|e| e.to_string())?;
+            let bytes = {
+                let files = library.series_files(series).map_err(|e| e.to_string())?;
+                let file = files.iter().find(|f| f.has_pixels);
+                let file = file.ok_or("the files of the series are gone")?;
+                let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
+                capture(&source, &pixels, &drawing.about, &uid, number)?
+            };
+            take_in(&library, &bytes, study)?;
+            bus.send(Message::Request(Request::LibraryChanged));
+            bus.send(Message::Request(Request::StudyChanged(study)));
+            let text = "The picture is in the study, in the series \"3D pictures\".";
+            Ok(Some(text.into()))
+        })
+    }
+
+    fn save_with(
+        &mut self,
+        gfx: &Arc<Gfx>,
+        services: &Services,
+        work: impl FnOnce(&Arc<Gfx>, &Bus) -> Result<Option<String>, String> + Send + 'static,
+    ) -> Result<(), String> {
+        let (sender, job) = channel();
+        let (gfx, wake) = (Arc::clone(gfx), Arc::clone(&self.wake));
+        services.tasks.detached("3d-picture", move |bus| {
+            let result = work(&gfx, bus);
+            let _ = sender.send(result.map_err(|e| format!("The picture is not saved: {e}.")));
+            wake();
+        })?;
+        self.saving.said = None;
+        self.saving.job = Some(job);
+        Ok(())
+    }
+}
+
+impl Drop for Drawing {
+    /// `epaint` takes textures that nobody has used for a mistake.
+    fn drop(&mut self) {
+        self.textures.iter_mut().for_each(TexturesDelta::clear);
+    }
+}
+
+impl Drawing {
+    /// Waits for the adapter.
+    pub fn pixels(&self, gfx: &Gfx) -> Result<Pixels, RenderError> {
+        let (device, queue) = (&gfx.device, &gfx.queue);
+        let [width, height] = self.size;
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let picture = self.paint.pixels(self.size, format)?;
+        let extent = wgpu::Extent3d {
+            width,
+            height,
+            depth_or_array_layers: 1,
+        };
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("3D picture to save"),
+            size: extent,
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let layout = wgpu::TexelCopyBufferLayout {
+            offset: 0,
+            bytes_per_row: Some(width * 4),
+            rows_per_image: None,
+        };
+        queue.write_texture(target.as_image_copy(), &picture, layout, extent);
+
+        // The text and the lines, as they are drawn on a screen.
+        let options = egui_wgpu::RendererOptions::default();
+        let mut renderer = egui_wgpu::Renderer::new(device, format, options);
+        for (id, deltas) in self.textures.iter().flat_map(|t| &t.set) {
+            for delta in deltas {
+                renderer.update_texture(device, queue, *id, delta);
+            }
+        }
+        let screen = egui_wgpu::ScreenDescriptor {
+            size_in_pixels: self.size,
+            pixels_per_point: self.scale,
+        };
+        let mut encoder = device.create_command_encoder(&Default::default());
+        let mut commands =
+            renderer.update_buffers(device, queue, &mut encoder, &self.shapes, &screen);
+        let view = target.create_view(&Default::default());
+        {
+            let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                label: Some("3D picture to save"),
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    depth_slice: None,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Load,
+                        store: wgpu::StoreOp::Store,
+                    },
+                })],
+                ..Default::default()
+            });
+            renderer.render(&mut pass.forget_lifetime(), &self.shapes, &screen);
+        }
+        commands.push(encoder.finish());
+        queue.submit(commands);
+        let bytes = headless::read_texture(device, queue, &target)?;
+        let rgb = bytes
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]]);
+        Ok(Pixels {
+            rgb: rgb.collect(),
+            size: self.size,
+        })
+    }
+}
+
+/// Where to write after a dialog. It has asked before it gave the name of a file that exists.
+/// When the ending has to be added here, nobody was asked about that name.
+pub fn with_extension(chosen: &Path, extension: &str) -> Result<PathBuf, String> {
+    if chosen
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(extension))
+    {
+        return Ok(chosen.to_owned());
+    }
+    let mut name = chosen.as_os_str().to_owned();
+    name.push(".");
+    name.push(extension);
+    let path = PathBuf::from(name);
+    match path.try_exists() {
+        Ok(false) => Ok(path),
+        _ => Err(format!(
+            "there is a file with this name that ends in .{extension} already. Choose another name"
+        )),
+    }
+}
+
+/// First beside it, so that a file is there as a whole or not at all.
+pub fn write_png(path: &Path, pixels: &Pixels) -> Result<(), String> {
+    let part = path.with_file_name(format!(".picture-{}.part", new_uid()?));
+    let write = || -> Result<(), png::EncodingError> {
+        let file = std::fs::File::create_new(&part)?;
+        let mut out = std::io::BufWriter::new(file);
+        let mut encoder = png::Encoder::new(&mut out, pixels.size[0], pixels.size[1]);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header()?;
+        writer.write_image_data(&pixels.rgb)?;
+        writer.finish()?;
+        out.flush()?;
+        drop(out);
+        Ok(std::fs::rename(&part, path)?)
+    };
+    write().map_err(|e| {
+        let _ = std::fs::remove_file(&part);
+        match e {
+            // Without the path, which may have a name in it.
+            png::EncodingError::IoError(e) => format!("the file cannot be written: {}", e.kind()),
+            e => e.to_string(),
+        }
+    })
+}
+
+fn new_uid() -> Result<String, String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "the system gave no random numbers")?;
+    // Marked as a random UUID, as PS3.5 B.2 asks.
+    bytes[6] = bytes[6] & 0x0F | 0x40;
+    bytes[8] = bytes[8] & 0x3F | 0x80;
+    Ok(format!("2.25.{}", u128::from_be_bytes(bytes)))
+}
+
+/// Of the patient and the study, as they are in the images. Those of the first list have to be
+/// there, even without a value.
+const REQUIRED: [(Tag, VR); 9] = [
+    (tags::PATIENT_NAME, VR::PN),
+    (tags::PATIENT_ID, VR::LO),
+    (tags::PATIENT_BIRTH_DATE, VR::DA),
+    (tags::PATIENT_SEX, VR::CS),
+    (tags::STUDY_DATE, VR::DA),
+    (tags::STUDY_TIME, VR::TM),
+    (tags::REFERRING_PHYSICIAN_NAME, VR::PN),
+    (tags::STUDY_ID, VR::SH),
+    (tags::ACCESSION_NUMBER, VR::SH),
+];
+const OPTIONAL: [(Tag, VR); 4] = [
+    (tags::ISSUER_OF_PATIENT_ID, VR::LO),
+    (tags::PATIENT_AGE, VR::AS),
+    (tags::STUDY_DESCRIPTION, VR::LO),
+    (tags::TIMEZONE_OFFSET_FROM_UTC, VR::SH),
+];
+
+/// A Secondary Capture file for the study of `source`. It has no pixel spacing, so that no
+/// program offers to measure in it: a length in a projection is not one in the patient.
+pub fn capture(
+    source: &DicomFile,
+    pixels: &Pixels,
+    about: &About,
+    series: &str,
+    number: u32,
+) -> Result<Vec<u8>, String> {
+    let from = source.data_set();
+    let study = source.metadata().study_instance_uid.clone();
+    let study = study.ok_or("the study has no Study Instance UID")?;
+    let text = |tag: Tag| {
+        let value = from.get(tag)?.to_str().ok()?;
+        let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+        (!value.is_empty()).then(|| value.to_owned())
+    };
+    let mut obj = InMemDicomObject::new_empty();
+    let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
+        obj.put(DataElement::new(tag, vr, value));
+    };
+    put(tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192".into());
+    for (tag, vr) in REQUIRED {
+        put(tag, vr, text(tag).map_or(PrimitiveValue::Empty, Into::into));
+    }
+    for (tag, vr) in OPTIONAL {
+        if let Some(value) = text(tag) {
+            put(tag, vr, value.into());
+        }
+    }
+    let now = chrono::Local::now();
+    let (date, time) = (
+        now.format("%Y%m%d").to_string(),
+        now.format("%H%M%S").to_string(),
+    );
+    let instance = new_uid()?;
+    let mut derivation = format!("{} of a volume made of the images.", about.kind);
+    for mark in &about.marks {
+        derivation += &format!(" {mark}.");
+    }
+    let named = if about.named { "YES" } else { "NO" };
+    let words: [(Tag, VR, &str); 22] = [
+        (tags::SOP_CLASS_UID, VR::UI, SECONDARY_CAPTURE),
+        (tags::SOP_INSTANCE_UID, VR::UI, &instance),
+        (tags::STUDY_INSTANCE_UID, VR::UI, &study),
+        (tags::SERIES_INSTANCE_UID, VR::UI, series),
+        (tags::IMAGE_TYPE, VR::CS, "DERIVED\\SECONDARY"),
+        (tags::CONVERSION_TYPE, VR::CS, "WSD"),
+        (tags::MODALITY, VR::CS, "OT"),
+        (tags::SERIES_DESCRIPTION, VR::LO, "3D pictures"),
+        (tags::DERIVATION_DESCRIPTION, VR::ST, &derivation),
+        (tags::BURNED_IN_ANNOTATION, VR::CS, named),
+        (tags::INSTANCE_CREATION_DATE, VR::DA, &date),
+        (tags::INSTANCE_CREATION_TIME, VR::TM, &time),
+        (tags::SERIES_DATE, VR::DA, &date),
+        (tags::SERIES_TIME, VR::TM, &time),
+        (tags::CONTENT_DATE, VR::DA, &date),
+        (tags::CONTENT_TIME, VR::TM, &time),
+        (tags::DATE_OF_SECONDARY_CAPTURE, VR::DA, &date),
+        (tags::TIME_OF_SECONDARY_CAPTURE, VR::TM, &time),
+        (tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "RGB"),
+        (tags::SERIES_NUMBER, VR::IS, "9300"),
+        (tags::LATERALITY, VR::CS, ""),
+        (
+            tags::SECONDARY_CAPTURE_DEVICE_SOFTWARE_VERSIONS,
+            VR::LO,
+            env!("CARGO_PKG_VERSION"),
+        ),
+    ];
+    for (tag, vr, value) in words {
+        put(tag, vr, value.into());
+    }
+    put(tags::INSTANCE_NUMBER, VR::IS, number.to_string().into());
+    let directions = match &about.directions {
+        Some([right, down]) => format!("{right}\\{down}").into(),
+        None => PrimitiveValue::Empty,
+    };
+    put(tags::PATIENT_ORIENTATION, VR::CS, directions);
+    // A picture of images that have lost something has lost it too.
+    if text(tags::LOSSY_IMAGE_COMPRESSION).as_deref() == Some("01") {
+        put(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01".into());
+    }
+    let [width, height] = pixels.size.map(u16::try_from);
+    let (Ok(width), Ok(height)) = (width, height) else {
+        return Err("the picture is too large".into());
+    };
+    for (tag, value) in [
+        (tags::SAMPLES_PER_PIXEL, 3),
+        (tags::PLANAR_CONFIGURATION, 0),
+        (tags::ROWS, height),
+        (tags::COLUMNS, width),
+        (tags::BITS_ALLOCATED, 8),
+        (tags::BITS_STORED, 8),
+        (tags::HIGH_BIT, 7),
+        (tags::PIXEL_REPRESENTATION, 0),
+    ] {
+        put(tag, VR::US, value.into());
+    }
+    let mut bytes = pixels.rgb.clone();
+    // Values have an even length.
+    bytes.resize(bytes.len().next_multiple_of(2), 0);
+    put(tags::PIXEL_DATA, VR::OB, PrimitiveValue::from(bytes));
+
+    let meta = FileMetaTableBuilder::new()
+        .media_storage_sop_class_uid(SECONDARY_CAPTURE)
+        .media_storage_sop_instance_uid(instance.as_str())
+        .implementation_class_uid(IMPLEMENTATION)
+        .implementation_version_name("VIEWER_3D_1")
+        .transfer_syntax(EXPLICIT_LITTLE_ENDIAN);
+    let file = obj.with_meta(meta).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.write_all(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+/// Gives the file to the library.
+pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), String> {
+    let folder = library.root().join(FOLDER);
+    let failed = |e: std::io::Error| match e.kind() {
+        std::io::ErrorKind::StorageFull => "the disk is full".to_owned(),
+        kind => format!("the file cannot be written: {kind}"),
+    };
+    std::fs::create_dir_all(&folder).map_err(failed)?;
+    let path = folder.join(format!("{}.dcm", new_uid()?));
+    let written = std::fs::write(&path, bytes).map_err(failed);
+    let result = written.and_then(|()| library.import_received(&path).map_err(|e| e.to_string()));
+    if result.is_err() {
+        let _ = std::fs::remove_file(&path);
+    }
+    match result? {
+        Received::Imported { study: there, .. } if there == study => Ok(()),
+        Received::Imported { .. } => {
+            Err("the library has put it into another study, because the patient differs".into())
+        }
+        Received::Quarantined(problem) => Err(problem.to_string()),
+        _ => Err("the library did not take it".into()),
+    }
+}

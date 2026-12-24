@@ -22,7 +22,9 @@ mod editor;
 mod eye;
 mod gpu;
 mod icons;
+mod save;
 mod scene;
+mod surface;
 #[cfg(test)]
 mod tests;
 mod ui;
@@ -50,7 +52,6 @@ use std::sync::mpsc::Receiver;
 use viewer_library::SeriesId;
 use viewer_render::RenderError;
 // Here already, because this folder's package does not change `Cargo.toml`.
-use viewer_surface as _;
 use window::{Env, SavedWindow};
 
 /// Text on images and memory for volumes are those of MPR.

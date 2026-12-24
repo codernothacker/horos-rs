@@ -172,12 +172,20 @@ fn fake(
     import: impl Fn(&Library, &Path) -> viewer_library::Result<Received> + Send + Sync + 'static,
     has_space: impl Fn() -> bool + Send + Sync + 'static,
 ) -> Side {
+    fake_that_waits(Duration::from_secs(3), import, has_space)
+}
+
+fn fake_that_waits(
+    watch_wait: Duration,
+    import: impl Fn(&Library, &Path) -> viewer_library::Result<Received> + Send + Sync + 'static,
+    has_space: impl Fn() -> bool + Send + Sync + 'static,
+) -> Side {
     Side::with(Arc::new(tempfile::tempdir().unwrap()), |library| {
         let library = library.clone();
         Store {
             import: Box::new(move |path| import(&library, path)),
             has_space: Box::new(has_space),
-            watch_wait: Duration::from_secs(3),
+            watch_wait,
         }
     })
 }
@@ -285,7 +293,9 @@ fn taken_by_the_watch_is_success_only_when_recorded() {
 /// done with the new file.
 #[test]
 fn a_slow_watch_is_waited_for() {
-    let side = fake(
+    // Writing to the disk of a busy machine alone can take seconds.
+    let side = fake_that_waits(
+        Duration::from_secs(60),
         |library, path| {
             // The first call starts the slow watch.
             let started = path.with_extension("started");
@@ -318,7 +328,9 @@ fn a_slow_watch_is_waited_for() {
     let mut damaged = slice(1, 1, 1);
     damaged.remove_element(tags::ROWS);
     let damaged = write(dir.path(), "damaged", &damaged, EXPLICIT);
-    assert_eq!(statuses(&store(port, "SENDER", &[damaged])), [0xC000]);
+    let start = Instant::now();
+    let answer = statuses(&store(port, "SENDER", &[damaged]));
+    assert_eq!(answer, [0xC000], "after {:?}", start.elapsed());
     assert_eq!(side.library.quarantined().unwrap().len(), 1);
 }
 

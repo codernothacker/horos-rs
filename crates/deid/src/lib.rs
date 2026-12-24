@@ -27,8 +27,9 @@
 //! allow, are not kept: with a damaged length a value can hold whole elements, also the
 //! patient's name. At the end the copy is searched for the names, numbers and the birth
 //! date in the source. If one is found, there is no copy but [`Error::IdentityLeft`].
-//! Names of one or two bytes are not looked for, and neither are pixel data, UIDs,
-//! and plain numbers and dates.
+//! Names are found in their usual other spellings (Müller, Muller, Mueller). Those of two to
+//! four letters count only as whole words, and initials do not. Not looked at are pixel data,
+//! UIDs, and plain numbers and dates.
 //!
 //! Reports are emptied or left out. Whoever can make a new one that fits the copies, for
 //! example with measurements, finds the new UIDs and dates in the [`Session`] and gives the
@@ -52,6 +53,7 @@ mod known;
 mod mapping;
 mod profile;
 mod session;
+mod spelling;
 mod table;
 
 pub use dicom_core::Tag;

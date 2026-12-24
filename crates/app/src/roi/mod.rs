@@ -7,6 +7,7 @@
 //!   and [`paint`] draws on it;
 //! - [`values`] writes measured values with their units;
 //! - [`store`] reads and saves versions, on the thread in [`worker`];
+//! - [`paper`] gives them to the pages that are printed;
 //! - [`bar`] has the tools, [`panel`] the properties of the selected ROI, and [`notices`] what
 //!   the user has to know or decide.
 
@@ -30,6 +31,7 @@ mod notices;
 mod order;
 mod paint;
 mod panel;
+mod paper;
 mod settings;
 mod store;
 #[cfg(test)]
@@ -46,8 +48,12 @@ pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
 pub use input::Under;
 pub use list::WIDTH as LIST_WIDTH;
+pub use paper::{Drawing, Sheet};
 pub use settings::Settings;
 pub use worker::Answer;
+
+#[cfg(test)]
+pub use store_tests::all_kinds;
 
 pub use bar::TOOLS;
 

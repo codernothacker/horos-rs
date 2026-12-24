@@ -17,11 +17,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 use viewer_deid::{Dates, Profile};
 use viewer_library::StudyId;
+use viewer_roi_store::Preview;
 
 pub enum Step {
     /// Files done, and all.
     Progress(u32, u32),
     Done(Outcome),
+    /// The ROIs of the studies, for the question with this number.
+    Rois(u32, Result<Preview, String>),
     Finished(Result<PathBuf, String>),
 }
 
@@ -78,6 +81,23 @@ impl Export {
         // One file is for one export.
         self.mapping.clear();
         self.link = false;
+        self.rois.forget();
+    }
+
+    /// Asks which ROIs there are, once for the chosen studies.
+    fn look_for_rois(&mut self, common: &Common, cx: &FeatureContext) {
+        let Some(number) = self.rois.ask() else {
+            return;
+        };
+        let (library, studies) = (common.library.clone(), self.studies.clone());
+        let post = common.post.clone();
+        let started = cx.services.tasks.detached("pacs-rois", move |_| {
+            let found = copies::look(&library, &studies, |_| true);
+            post.send(Answer::Export(Step::Rois(number, found)));
+        });
+        if let Err(e) = started {
+            self.rois.receive(number, Err(e));
+        }
     }
 
     pub fn start(&mut self, common: &Common, cx: &FeatureContext) {
@@ -94,10 +114,18 @@ impl Export {
                 Some("Choose a file for the link to the patients, or leave it out.".into());
             return;
         }
+        let rois = match self.rois.wanted() {
+            Ok(rois) => rois,
+            Err(why) => {
+                self.rois.show = true;
+                self.wrong = Some(why.into());
+                return;
+            }
+        };
         let order = Order {
             studies: self.studies.clone(),
             profile: self.profile.clone(),
-            rois: self.rois,
+            rois,
             folder: self.folder.trim().into(),
             mapping: self.link.then(|| self.mapping.trim().into()),
         };
@@ -183,6 +211,7 @@ impl Export {
                     self.finish(common, cx);
                 }
             }
+            Step::Rois(number, found) => self.rois.receive(number, found),
             Step::Finished(finished) => {
                 self.finishing = false;
                 match finished {
@@ -203,7 +232,9 @@ impl Export {
     }
 
     pub fn settled(&self) -> bool {
-        self.running.is_none() && !self.finishing
+        let choosing = self.running.is_none() && self.outcome.is_none();
+        let known = !choosing || self.studies.is_empty() || self.rois.is_known();
+        self.running.is_none() && !self.finishing && known
     }
 
     pub fn is_writing(&self) -> bool {
@@ -224,6 +255,9 @@ impl Export {
                 );
             });
             return;
+        }
+        if self.running.is_none() && self.outcome.is_none() {
+            self.look_for_rois(common, cx);
         }
         page(ui, cx.own_window, |ui| {
             ScrollArea::vertical()
@@ -249,7 +283,7 @@ impl Export {
         ui.columns(columns, |c| {
             options(&mut c[0], &mut self.profile, &mut self.rois);
             let last = &mut c[columns - 1];
-            effects_ui(last, &self.profile, self.rois);
+            effects_ui(last, &self.profile, &self.rois);
         });
         ui.separator();
         ui.horizontal(|ui| {
@@ -465,7 +499,7 @@ pub fn options(ui: &mut Ui, p: &mut Profile, rois: &mut copies::Choice) {
 }
 
 /// What the choices mean.
-pub fn effects_ui(ui: &mut Ui, profile: &Profile, rois: copies::Choice) {
+pub fn effects_ui(ui: &mut Ui, profile: &Profile, rois: &copies::Choice) {
     let (removed, kept) = effects(profile);
     let list = |ui: &mut Ui, name: &str, color, lines: &[&str]| {
         Frame::new()

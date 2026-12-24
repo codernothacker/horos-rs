@@ -29,10 +29,14 @@ viewer-pacs = { path = "../pacs" }
 viewer-render = { path = "../render" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Without the x11 and wayland features, so the app builds on Windows and macOS only.
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10"
+dicom-object = "0.10.1"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu"] }
 egui_dock = "0.23"
 # The one that eframe uses, for names in other scripts on paper.
 egui_system_font_provider = "0.38"
+getrandom = "0.4"
 png = "0.18"
 pollster = "0.4"
 rfd = { version = "0.18", default-features = false }
@@ -45,10 +49,13 @@ windows-sys = { version = "0.61", features = [
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Printing",
+    "Win32_Graphics_Printing_PrintTicket",
     "Win32_Security",
     "Win32_Security_Authorization",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
+    "Win32_System_Com",
+    "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_IO",
     "Win32_System_Memory",

@@ -15,6 +15,7 @@ use viewer_roi_store::{
 pub const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
 pub const US_MULTI: &str = "1.2.840.10008.5.1.4.1.1.3.1";
 pub const DX: &str = "1.2.840.10008.5.1.4.1.1.1.1";
+pub const BASIC_TEXT_SR: &str = "1.2.840.10008.5.1.4.1.1.88.11";
 pub const STUDY: &str = "2.25.1000";
 pub const EXPLICIT: &str = "1.2.840.10008.1.2.1";
 
@@ -178,6 +179,53 @@ pub fn edit(bytes: &[u8], change: impl FnOnce(&mut InMemDicomObject)) -> Vec<u8>
     let class = meta.sop_class_uid.clone().unwrap();
     let uid = meta.sop_instance_uid.clone().unwrap();
     encode(obj, &class, &uid)
+}
+
+pub fn concept(value: &str, meaning: &str) -> InMemDicomObject {
+    let mut code = InMemDicomObject::new_empty();
+    put(&mut code, tags::CODE_VALUE, VR::SH, value);
+    put(&mut code, tags::CODING_SCHEME_DESIGNATOR, VR::SH, "99HUG");
+    put(&mut code, tags::CODE_MEANING, VR::LO, meaning);
+    code
+}
+
+/// After `SRAnnotation.mm`, with this archive of ROIs on the image `2.25.77.3`.
+pub fn horos_file(uid: &str, archive: Vec<u8>, tag: Tag, frame: &str) -> Vec<u8> {
+    let mut o = InMemDicomObject::new_empty();
+    put(&mut o, tags::SOP_CLASS_UID, VR::UI, BASIC_TEXT_SR);
+    put(&mut o, tags::SOP_INSTANCE_UID, VR::UI, uid);
+    put(&mut o, tags::MODALITY, VR::CS, "SR");
+    put(&mut o, tags::MANUFACTURER, VR::LO, "Horos");
+    put(&mut o, tags::SERIES_DESCRIPTION, VR::LO, "OsiriX ROI SR");
+    put(&mut o, tags::STUDY_INSTANCE_UID, VR::UI, STUDY);
+    put(&mut o, tags::SERIES_INSTANCE_UID, VR::UI, "2.25.4");
+    put(&mut o, tags::SERIES_NUMBER, VR::IS, "5002");
+    put(&mut o, tags::INSTANCE_NUMBER, VR::IS, frame);
+    put(&mut o, tags::VALUE_TYPE, VR::CS, "CONTAINER");
+    let title = concept("1", "ROI Annotations");
+    put_items(&mut o, tags::CONCEPT_NAME_CODE_SEQUENCE, vec![title]);
+    let mut target = InMemDicomObject::new_empty();
+    put(&mut target, tags::REFERENCED_SOP_CLASS_UID, VR::UI, CT);
+    put(
+        &mut target,
+        tags::REFERENCED_SOP_INSTANCE_UID,
+        VR::UI,
+        "2.25.77.3",
+    );
+    put(&mut target, tags::REFERENCED_FRAME_NUMBER, VR::IS, frame);
+    let mut image = InMemDicomObject::new_empty();
+    put(&mut image, tags::RELATIONSHIP_TYPE, VR::CS, "CONTAINS");
+    put(&mut image, tags::VALUE_TYPE, VR::CS, "IMAGE");
+    let name = concept("IHE.10", "Image Reference");
+    put_items(&mut image, tags::CONCEPT_NAME_CODE_SEQUENCE, vec![name]);
+    put_items(&mut image, tags::REFERENCED_SOP_SEQUENCE, vec![target]);
+    put_items(&mut o, tags::CONTENT_SEQUENCE, vec![image]);
+    let mut archive = archive;
+    if archive.len() % 2 == 1 {
+        archive.push(0);
+    }
+    put(&mut o, tag, VR::OB, PrimitiveValue::U8(archive.into()));
+    encode(o, BASIC_TEXT_SR, uid)
 }
 
 /// Calls `f` for every content item, and puts the changed items back.

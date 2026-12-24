@@ -20,7 +20,7 @@ const NOT_FINISHED: &str = " - not finished";
 pub struct Order {
     pub studies: Vec<StudyId>,
     pub profile: Profile,
-    pub rois: copies::Choice,
+    pub rois: copies::Wanted,
     /// The new folder is made in this one.
     pub folder: PathBuf,
     /// Where to write what links the copies to the patients. Only when the user wants it.
@@ -337,7 +337,7 @@ fn copy(
             // One of them, but not without a place.
             old.or(found.first()).map_or(SeriesId(0), |f| f.series)
         };
-        let (new, summary) = rois.make(&mut session, &sources, order.rois.texts);
+        let (new, summary) = rois.make(&mut session, &sources, &order.rois.texts);
         out.total += (new.len() + summary.failed.len()) as u32;
         for file in new {
             let is_mask = file.sop_class_uid == SEGMENTATION;
@@ -427,7 +427,7 @@ mod tests {
         Order {
             studies: studies.to_vec(),
             profile: Profile::default(),
-            rois: copies::Choice::default(),
+            rois: copies::Wanted::default(),
             folder: folder.to_owned(),
             mapping: None,
         }

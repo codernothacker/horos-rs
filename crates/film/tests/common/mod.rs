@@ -107,6 +107,7 @@ impl Source {
             header: Arc::clone(&loaded.header),
             viewport,
             marks: [].into(),
+            withheld: 0,
         };
         self.0.insert(source, loaded);
         picture
