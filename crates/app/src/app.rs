@@ -693,6 +693,10 @@ impl App {
         self.gpu.as_ref()
     }
 
+    pub fn open_views(&self) -> Vec<ViewId> {
+        self.views.keys().copied().map(ViewId).collect()
+    }
+
     pub fn views_settled(&self) -> bool {
         self.restoring.is_none() && self.views.values().all(StudyView::settled)
     }

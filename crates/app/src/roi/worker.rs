@@ -16,7 +16,7 @@ use viewer_roi::{Channel, Roi};
 use viewer_roi_store::Version;
 use viewer_roi_tools::{ImageKey, RoiId};
 
-/// The numbers are those of the state of the study that the answer belongs to.
+/// The first number is that of the state of the study that the answer belongs to.
 pub enum Answer {
     Loaded(Result<Box<Loaded>, String>),
     Files(Result<HashSet<ImageId>, String>),

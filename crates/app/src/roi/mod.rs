@@ -12,6 +12,8 @@
 
 mod bar;
 mod canvas;
+#[cfg(test)]
+mod horos_tests;
 mod icons;
 mod images;
 mod input;
@@ -20,6 +22,8 @@ mod paint;
 mod panel;
 mod settings;
 mod store;
+#[cfg(test)]
+mod store_tests;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -45,7 +49,9 @@ use std::time::{Duration, Instant};
 use store::{Choice, Found, ImageSnapshot, Loaded, RoiSnapshot, SaveFailure, Snapshot, Store};
 use values::{Measured, Pixels};
 use viewer_library::{ImageId, StudyId};
-use viewer_roi::{Point, Roi};
+#[cfg(test)]
+use viewer_roi::Point;
+use viewer_roi::Roi;
 use viewer_roi_store::Version;
 use viewer_roi_tools::{Document, Editor, ImageKey, Limits, Refusal, RoiId, Tool};
 use worker::{Job, Worker};
@@ -111,6 +117,8 @@ pub struct Label {
     pub tile: usize,
     pub id: Option<RoiId>,
     pub rect: Rect,
+    /// Where it would be if it was in nobody's way. The user moves it from there.
+    base: egui::Pos2,
     pub lines: Vec<String>,
 }
 
@@ -122,7 +130,7 @@ pub struct Rois {
     images: Images,
     store: Store,
     worker: Option<Worker>,
-    /// Raised when answers that are on their way no longer count.
+    /// Raised when statistics that are on their way no longer count.
     epoch: u64,
     reading: Reading,
     /// The ROIs of the library have been shown once.
@@ -268,7 +276,8 @@ impl Rois {
         self.left_out > 0 && !self.left_out_accepted && (self.unsaved || self.must_save)
     }
 
-    /// Where a point of the first image of a tile is on the screen, for tests and `--flow`.
+    /// Where a point of the first image of a tile is on the screen, for the tests.
+    #[cfg(test)]
     pub fn to_screen(&self, tile: usize, at: Point) -> Option<egui::Pos2> {
         let on = self.on_screen.iter().find(|c| c.0 == tile)?;
         Some(on.1.to_screen(at))
@@ -279,6 +288,22 @@ impl Rois {
         let on = self.on_screen.iter().find(|c| c.0 == tile);
         let rois = on.into_iter().flat_map(|c| self.document.rois(c.1.key));
         rois.map(|(_, roi)| Arc::clone(roi)).collect()
+    }
+
+    /// The values on the screen.
+    pub fn labels(&self) -> &[Label] {
+        &self.labels
+    }
+
+    /// Of the first image of a tile.
+    pub fn image_rect(&self, tile: usize) -> Option<Rect> {
+        Some(self.on_screen.iter().find(|c| c.0 == tile)?.1.rect)
+    }
+
+    /// Whether its first image can be drawn on.
+    pub fn is_described(&self, tile: usize) -> bool {
+        let on = self.on_screen.iter().find(|c| c.0 == tile);
+        self.can_edit() && on.is_some_and(|c| self.images.facts(c.1.key).is_some())
     }
 
     /// Why the ROIs cannot be changed now.
@@ -310,6 +335,10 @@ impl Rois {
         self.tool = tool;
         self.editor.set_tool(tool.unwrap_or_default());
         self.grab = None;
+        if tool.is_none() {
+            // Without a tool, nothing can be done with what is selected.
+            self.editor.select([]);
+        }
     }
 
     pub fn undo(&mut self, back: bool) {
@@ -330,6 +359,9 @@ impl Rois {
             self.finish_form();
             self.editor.set_tool(self.editor.tool());
             self.grab = None;
+            if self.is_unsaved() {
+                self.save_problem = Some(SaveFailure::Locked.to_string());
+            }
         }
         if !locked && self.locked {
             self.save_problem = None;
@@ -382,7 +414,7 @@ impl Rois {
             }
             // The next look may tell.
             Answer::Files(Err(_)) => {}
-            Answer::Facts(epoch, key, facts) if epoch == self.epoch => {
+            Answer::Facts(epoch, key, facts) if epoch == self.images.epoch => {
                 let known = match facts {
                     Ok(facts) => Known::Yes(facts),
                     Err(why) => Known::No(why),
@@ -758,7 +790,11 @@ impl Rois {
             let has_rois = self.document.rois(canvas.key).next().is_some();
             if self.images.known(canvas.key).is_none() && (self.tool.is_some() || has_rois) {
                 self.images.learn(canvas.key, Known::Asked);
-                self.ask(Job::Facts(self.epoch, canvas.key, canvas.place.clone()));
+                self.ask(Job::Facts(
+                    self.images.epoch,
+                    canvas.key,
+                    canvas.place.clone(),
+                ));
             }
         }
     }
@@ -767,7 +803,7 @@ impl Rois {
     /// for it otherwise.
     fn count_pixels(&mut self, id: RoiId, roi: &Arc<Roi>, on: &Canvas) -> bool {
         let same = |of: &Arc<Roi>| Arc::ptr_eq(of, roi);
-        if !values::has_pixels(&roi.shape)
+        if !values::shows_pixels(&roi.shape)
             || self.measured.get(&id).is_some_and(|m| same(&m.of))
             || self.unreadable.get(&id).is_some_and(same)
         {

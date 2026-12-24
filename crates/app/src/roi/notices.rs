@@ -15,7 +15,7 @@ impl Rois {
             || matches!(self.reading, Reading::Failed(_))
     }
 
-    /// For the user, and for `--flow`.
+    #[cfg(test)]
     pub fn notes(&self) -> &[String] {
         &self.notes
     }

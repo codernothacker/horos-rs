@@ -86,6 +86,8 @@ pub struct Images {
     /// By key.
     places: Vec<Place>,
     facts: HashMap<ImageKey, Known>,
+    /// Raised when the files may be others. Answers about those of before do not count.
+    pub epoch: u64,
 }
 
 impl Images {
@@ -138,5 +140,6 @@ impl Images {
     /// Files may have changed. The keys stay.
     pub fn forget_facts(&mut self) {
         self.facts.clear();
+        self.epoch += 1;
     }
 }

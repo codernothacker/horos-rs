@@ -86,6 +86,12 @@ pub fn has_pixels(shape: &Shape) -> bool {
     )
 }
 
+/// An open polygon has a length. What a line from its end to its start would enclose is not
+/// shown beside it, as nobody has drawn that.
+pub fn shows_pixels(shape: &Shape) -> bool {
+    has_pixels(shape) && !matches!(shape, Shape::OpenPolygon(_))
+}
+
 /// Length, angle and area.
 pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
     let (spacing, why) = facts.spacing_of(roi);
@@ -115,7 +121,8 @@ pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
             if let Some(v) = roi.length(spacing) {
                 out.push(format!("Length {}", length(v, spacing)));
             }
-            if let Some(v) = roi.area(spacing) {
+            let closed = !matches!(roi.shape, Shape::OpenPolygon(_));
+            if let Some(v) = roi.area(spacing).filter(|_| closed) {
                 out.push(format!("Area {}", area(v, spacing)));
             }
             if let Some(v) = roi.perimeter(spacing) {
@@ -134,7 +141,7 @@ pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
 
 /// Mean and the like. Nothing for an ROI without an area.
 pub fn statistics(roi: &Roi, facts: &Facts, pixels: Pixels) -> Vec<String> {
-    if !has_pixels(&roi.shape) {
+    if !shows_pixels(&roi.shape) {
         return Vec::new();
     }
     let stats = match pixels {

@@ -2,7 +2,7 @@ use crate::app::App;
 use crate::testing::make_test_data::roi::{self as data, HEIGHT, SPACING, WIDTH};
 use crate::testing::{Program, app, open, until, view, with_data};
 use crate::viewer::StudyView;
-use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use std::sync::Arc;
 use viewer_engine::{Command, Zoom};
@@ -10,30 +10,30 @@ use viewer_roi::{Point, Roi, Shape, Spacing, angle_degrees};
 use viewer_roi_tools::Tool;
 use viewer_types::{Frame, Pixels};
 
-fn program(folder: &std::path::Path) -> Program {
+pub fn program(folder: &std::path::Path) -> Program {
     let mut p = with_data(folder, 1, data::make);
     open(&mut p, "Regions");
     p
 }
 
-fn rois(p: &mut Program) -> &mut super::Rois {
+pub fn rois(p: &mut Program) -> &mut super::Rois {
     let a = app(p);
     let id = view(a).unwrap().id;
     a.view_mut(id).unwrap().rois_mut()
 }
 
-fn study(p: &mut Program) -> &mut StudyView {
+pub fn study(p: &mut Program) -> &mut StudyView {
     let a = app(p);
     let id = view(a).unwrap().id;
     a.view_mut(id).unwrap()
 }
 
-fn settle(p: &mut Program) {
+pub fn settle(p: &mut Program) {
     until(p, "values", |a| view(a).is_some_and(StudyView::settled));
 }
 
 /// Takes a tool, and waits until the image can be drawn on.
-fn take(p: &mut Program, key: Key) {
+pub fn take(p: &mut Program, key: Key) {
     p.key_press(key);
     p.step();
     until(p, "description", |a| {
@@ -44,12 +44,12 @@ fn take(p: &mut Program, key: Key) {
     });
 }
 
-fn at(p: &mut Program, x: f64, y: f64) -> Pos2 {
+pub fn at(p: &mut Program, x: f64, y: f64) -> Pos2 {
     let tile = study(p).active_tile();
     rois(p).to_screen(tile, Point::new(x, y)).expect("an image")
 }
 
-fn button(p: &mut Program, pos: Pos2, pressed: bool, modifiers: Modifiers) {
+pub fn button(p: &mut Program, pos: Pos2, pressed: bool, modifiers: Modifiers) {
     p.event(Event::PointerButton {
         pos,
         button: PointerButton::Primary,
@@ -72,7 +72,7 @@ fn pull_with(p: &mut Program, points: &[(f64, f64)], modifiers: Modifiers) {
 }
 
 /// Press at the first point, over the others, and let go at the last one.
-fn pull(p: &mut Program, points: &[(f64, f64)]) {
+pub fn pull(p: &mut Program, points: &[(f64, f64)]) {
     pull_with(p, points, Modifiers::NONE);
 }
 
@@ -87,12 +87,12 @@ fn click(p: &mut Program, x: f64, y: f64) {
     button(p, pos, false, Modifiers::NONE);
 }
 
-fn last(p: &mut Program) -> Arc<Roi> {
+pub fn last(p: &mut Program) -> Arc<Roi> {
     let tile = study(p).active_tile();
     rois(p).on_image(tile).last().cloned().expect("an ROI")
 }
 
-fn lines(p: &mut Program) -> Vec<String> {
+pub fn lines(p: &mut Program) -> Vec<String> {
     settle(p);
     let labels = &rois(p).labels;
     labels.iter().flat_map(|l| l.lines.clone()).collect()
@@ -476,5 +476,4 @@ fn names_and_colours_are_typed_as_they_are() {
     p.key_press(Key::Delete);
     p.step();
     assert_eq!(rois(&mut p).on_image(0).len(), 1);
-    let _ = egui::Rect::NOTHING;
 }

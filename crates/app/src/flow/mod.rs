@@ -14,6 +14,7 @@ mod pacs;
 mod print;
 mod report;
 mod restart;
+mod roi;
 mod viewer;
 mod volume3d;
 
@@ -429,6 +430,7 @@ impl Flow {
             FlowPart::Report => report::steps(),
             FlowPart::Migrate => migrate::steps(),
             FlowPart::Restart => restart::steps(restarts),
+            FlowPart::Roi => roi::steps(restarts),
         });
         Ok(Self {
             shared,

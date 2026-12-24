@@ -219,6 +219,11 @@ impl Rois {
         if let Some(id) = self.label_at(under.tile, pos) {
             self.finish_form();
             self.editor.select([id]);
+            let mut labels = self.labels.iter();
+            if let Some(l) = labels.find(|l| l.tile == under.tile && l.id == Some(id)) {
+                // It goes on from where it is.
+                self.moved_labels.insert(id, l.rect.min - l.base);
+            }
             self.grab = Some(Grab::Label(id, pos));
             return;
         }
@@ -326,6 +331,49 @@ impl Rois {
             _ => CursorIcon::Crosshair,
         };
         ui.ctx().set_cursor_icon(icon);
+    }
+
+    /// Draws as the pointer does, for `--flow`. The points are in pixels of the first image of
+    /// the tile, and pass through their places on the screen.
+    pub fn draw(
+        &mut self,
+        tile: usize,
+        tool: Tool,
+        points: &[[f64; 2]],
+        clicks: bool,
+    ) -> Result<(), String> {
+        self.set_tool(Some(tool));
+        let on = self.on_screen.iter().position(|c| c.0 == tile);
+        let (_, canvas) = self.on_screen.remove(on.ok_or("no image is shown")?);
+        let steps = |point: &[f64; 2]| {
+            let pos = canvas.to_screen(Point::new(point[0], point[1]));
+            let modifiers = Modifiers::default();
+            let at = canvas.to_image(pos);
+            (Pointer { at, modifiers }, pos)
+        };
+        let mut done = true;
+        for (i, point) in points.iter().enumerate() {
+            let (p, pos) = steps(point);
+            if i == 0 || clicks {
+                done &= self.send(&canvas, Event::Down(p), pos, 0.0);
+            } else {
+                done &= self.send(&canvas, Event::Move(p), pos, 0.0);
+            }
+            if clicks || i + 1 == points.len() {
+                done &= self.send(&canvas, Event::Up(p), pos, 0.0);
+            }
+        }
+        self.on_screen.insert(0, (tile, canvas));
+        if clicks {
+            // Ends a polygon. The others are complete.
+            self.key(Event::Finish, None, 0.0);
+        }
+        let refused = self.message.take().map(|m| m.text);
+        match refused {
+            Some(why) => Err(why),
+            None if done => Ok(()),
+            None => Err(format!("{tool:?} did nothing")),
+        }
     }
 
     /// The radius of the brush in pixels of the image.

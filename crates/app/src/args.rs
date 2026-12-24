@@ -15,7 +15,7 @@ viewer-app: DICOM viewer. Not for diagnostic use.
 Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
-  --flow-part NAME   which steps: base (default), viewer, browser, restart, pacs, mpr,
+  --flow-part NAME   which steps: base (default), viewer, browser, restart, roi, pacs, mpr,
                      volume3d, cpr, print, media, report or migrate. Each has its
                      own data, see examples/make_test_data
   --flow-screens     with --flow, also save the windows as they are on the screen, with
@@ -58,6 +58,7 @@ pub enum FlowPart {
     Migrate,
     /// After a lost graphics device.
     Restart,
+    Roi,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -155,6 +156,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "report" => FlowPart::Report,
                         "migrate" => FlowPart::Migrate,
                         "restart" => FlowPart::Restart,
+                        "roi" => FlowPart::Roi,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

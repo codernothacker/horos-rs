@@ -448,7 +448,7 @@ fn close_commands(p: &Program) -> (bool, bool) {
     )
 }
 
-fn close_main_window(p: &mut Program) {
+pub fn close_main_window(p: &mut Program) {
     let info = p.input_mut().viewports.get_mut(&ViewportId::ROOT);
     info.unwrap().events.push(egui::ViewportEvent::Close);
     p.step();

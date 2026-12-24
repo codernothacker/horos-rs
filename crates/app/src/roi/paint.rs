@@ -227,8 +227,9 @@ impl Rois {
             for now in &shown {
                 self.outline(ui, &painter, canvas, now);
             }
+            let boxes: Vec<Rect> = shown.iter().map(|now| extent(&now.roi, canvas)).collect();
             for now in &shown {
-                self.values(&painter, tile, canvas, now, settings);
+                self.values(&painter, tile, canvas, now, settings, &boxes);
             }
             if let Some([a, b]) = self.editor.selection_frame(canvas.key) {
                 let corners = [a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)];
@@ -367,6 +368,7 @@ impl Rois {
     }
 
     /// Text for an ROI: never of an older outline than the one that is drawn.
+    #[allow(clippy::too_many_arguments)]
     fn values(
         &mut self,
         painter: &Painter,
@@ -374,6 +376,7 @@ impl Rois {
         canvas: &Canvas,
         now: &Now,
         settings: &Settings,
+        boxes: &[Rect],
     ) {
         let roi = &now.roi;
         let mut lines = Vec::new();
@@ -395,21 +398,8 @@ impl Rois {
         if lines.is_empty() {
             return;
         }
-        // Below the right end of the outline.
-        let handles = roi.shape.handles();
-        let points: Vec<Pos2> = match &roi.shape {
-            Shape::Brush(mask) => {
-                let (x, y, w, h) = mask.bounds();
-                let ends = [(x, y), (x + w as i32, y), (x, y + h as i32)];
-                let last = (x + w as i32, y + h as i32);
-                let ends = ends.into_iter().chain([last]);
-                ends.map(|(x, y)| canvas.to_screen(Point::new(x.into(), y.into())))
-                    .collect()
-            }
-            _ => handles.iter().map(|p| canvas.to_screen(*p)).collect(),
-        };
-        let of = Rect::from_points(&points);
-        if points.is_empty() || !of.expand(40.0).intersects(canvas.rect) {
+        let of = extent(roi, canvas);
+        if !of.is_finite() || !of.expand(40.0).intersects(canvas.rect) {
             return;
         }
         let font = theme::font(theme::SMALL);
@@ -422,40 +412,55 @@ impl Rois {
         let galley = painter.layout(text, font, color, canvas.rect.width().max(80.0) - 12.0);
         let size = galley.size() + vec2(8.0, 4.0);
         let moved = now.id.and_then(|id| self.moved_labels.get(&id)).copied();
-        let mut at = Rect::from_min_size(of.right_bottom() + vec2(6.0, 4.0), size);
-        let inside = |at: Rect| {
+        let base = of.right_bottom() + vec2(6.0, 4.0);
+        let inside = |at: Pos2| {
             let room = canvas.rect.shrink(2.0);
-            let x = at.left().min(room.right() - size.x).max(room.left());
-            let y = at.top().min(room.bottom() - size.y).max(room.top());
+            let x = at.x.min(room.right() - size.x).max(room.left());
+            let y = at.y.min(room.bottom() - size.y).max(room.top());
             Rect::from_min_size(pos2(x, y), size)
         };
-        if let Some(moved) = moved {
-            at = inside(at.translate(moved));
+        let at = if let Some(moved) = moved {
+            let at = inside(base + moved);
             painter.line_segment(
                 [at.center(), of.clamp(at.center())],
                 Stroke::new(1.0, color.gamma_multiply(0.6)),
             );
+            at
         } else {
-            at = inside(at);
-            // Below those that are there already, as long as there is room.
-            for _ in 0..20 {
-                let mut others = self.labels.iter().filter(|l| l.tile == tile);
-                let Some(other) = others.find(|l| l.rect.intersects(at.shrink(0.5))) else {
-                    break;
-                };
-                let below = at.translate(vec2(0.0, other.rect.bottom() + 1.0 - at.top()));
-                if below.bottom() > canvas.rect.bottom() {
-                    break;
-                }
-                at = below;
-            }
-        }
+            let places = [
+                base,
+                pos2(of.right() + 6.0, of.top()),
+                pos2(of.left(), of.bottom() + 6.0),
+                pos2(of.left(), of.top() - size.y - 6.0),
+                pos2(of.left() - size.x - 6.0, of.top()),
+                pos2(of.left() - size.x - 6.0, of.bottom() + 4.0),
+                pos2(of.right() + 6.0, of.top() - size.y - 4.0),
+            ];
+            let covered = |at: Rect, other: Rect| {
+                let common = at.intersect(other);
+                common.width().max(0.0) * common.height().max(0.0)
+            };
+            // Text over text cannot be read, text over an ROI only hides it.
+            let cost = |at: Rect| {
+                let others = self.labels.iter().filter(|l| l.tile == tile);
+                let text: f32 = others.map(|l| covered(at, l.rect)).sum();
+                let rois: f32 = boxes.iter().map(|b| covered(at, *b)).sum();
+                text * 100.0 + rois
+            };
+            // The first of the best.
+            let places = places.map(|at| (inside(at), cost(inside(at))));
+            let best = places
+                .iter()
+                .fold(places[0], |a, b| if b.1 < a.1 { *b } else { a });
+            best.0
+        };
         painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(150));
         painter.galley(at.min + vec2(4.0, 2.0), galley, color);
         self.labels.push(Label {
             tile,
             id: now.id,
             rect: at,
+            base,
             lines,
         });
     }
@@ -531,6 +536,21 @@ impl Rois {
     pub fn end_paint(&mut self) {
         self.drawings.end_frame();
     }
+}
+
+/// The part of the screen that an ROI takes. Not finite when it has no points.
+fn extent(roi: &Roi, canvas: &Canvas) -> Rect {
+    let points = match &roi.shape {
+        Shape::Brush(mask) => {
+            let (x, y, w, h) = mask.bounds();
+            let (right, bottom) = (x + w as i32, y + h as i32);
+            let ends = [(x, y), (right, y), (x, bottom), (right, bottom)];
+            ends.map(|(x, y)| Point::new(x.into(), y.into())).to_vec()
+        }
+        shape => shape.handles(),
+    };
+    let points: Vec<Pos2> = points.iter().map(|p| canvas.to_screen(*p)).collect();
+    Rect::from_points(&points)
 }
 
 /// While the outline moves, only what is known at once.
