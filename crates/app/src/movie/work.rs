@@ -234,11 +234,14 @@ impl Output {
                 let seconds = wanted as f64 / self.rate;
                 let same = found.pictures as usize == wanted
                     && [found.width, found.height] == self.size
-                    && (found.seconds - seconds).abs() < 0.05 + seconds / 1000.0;
+                    && (found.seconds - seconds).abs() < 0.05 + seconds / 1000.0
+                    && found.is_even(self.rate);
                 if !same {
+                    let [shortest, longest] = found.each;
                     return Err(Trouble::Failed(format!(
-                        "the file has {} images in {:.2} s instead of {wanted} in {seconds:.2} s",
-                        found.pictures, found.seconds
+                        "the file has {} images in {:.2} s instead of {wanted} in {seconds:.2} s, \
+                         the first at {:.3} s and each for {shortest:.3} to {longest:.3} s",
+                        found.pictures, found.seconds, found.start
                     )));
                 }
                 if !*replace && to.exists() {

@@ -159,6 +159,16 @@ pub struct Written {
     pub seconds: f64,
     /// When the first picture comes, which should be at once.
     pub start: f64,
+    /// How long the picture is shown that is shown for the shortest time, and for the longest.
+    pub each: [f64; 2],
+}
+
+impl Written {
+    /// The first picture is there at once, and all of them are shown for the same time.
+    pub fn is_even(&self, rate: f64) -> bool {
+        let same = |seconds: f64| (seconds - 1.0 / rate).abs() < 0.0005;
+        self.start.abs() < 0.001 && self.each.into_iter().all(same)
+    }
 }
 
 /// Reads the tables of an MP4 file with one video, for a look at what was written.
@@ -276,6 +286,9 @@ fn begins(first: i64, units: u32, edits: Option<&[u8]>, film_units: u32) -> Opti
     Some(wait + first.saturating_sub(from) as f64 / f64::from(units))
 }
 
+/// More than a film of any use has. Damaged tables can say any number.
+const MOST_PICTURES: usize = 1 << 24;
+
 fn read_track(media: &[u8], edits: Option<&[u8]>, film_units: u32) -> Option<Written> {
     let units = units(inside(media, b"mdhd")?)?;
     let table = inside(inside(media, b"minf")?, b"stbl")?;
@@ -283,27 +296,47 @@ fn read_track(media: &[u8], edits: Option<&[u8]>, film_units: u32) -> Option<Wri
     let times = inside(table, b"stts")?;
     let runs = times.get(8..)?.as_chunks::<8>().0;
     let runs = runs.iter().take(word(times, 4)? as usize);
-    let (mut count, mut length) = (0u64, 0u64);
+    // When each is decoded, and then when it is shown.
+    let mut shown = Vec::new();
+    let mut length = 0i64;
     for run in runs {
         let (n, each) = (word(run, 0)?, word(run, 4)?);
-        count += u64::from(n);
-        length += u64::from(n) * u64::from(each);
+        if shown.len() + n as usize > MOST_PICTURES {
+            return None;
+        }
+        for _ in 0..n {
+            shown.push(length);
+            length += i64::from(each);
+        }
     }
-    // The first one stands for itself, so none is shown before it.
-    let first = match inside(table, b"ctts") {
-        Some(offsets) if word(offsets, 4)? > 0 => i64::from(word(offsets, 12)? as i32),
-        _ => 0,
-    };
+    if let Some(offsets) = inside(table, b"ctts") {
+        let runs = offsets.get(8..)?.as_chunks::<8>().0;
+        let runs = runs.iter().take(word(offsets, 4)? as usize);
+        let mut left = shown.iter_mut();
+        for run in runs {
+            let (n, offset) = (word(run, 0)?, word(run, 4)? as i32);
+            for time in left.by_ref().take(n as usize) {
+                *time += i64::from(offset);
+            }
+        }
+        shown.sort_unstable();
+    }
+    let first = *shown.first()?;
+    // The last one is shown until the end.
+    let ends = shown.iter().skip(1).copied().chain([first + length]);
+    let each = shown.iter().zip(ends).map(|(from, to)| to - from);
+    let (shortest, longest) = (each.clone().min()?, each.max()?);
     let start = begins(first, units, edits, film_units)?;
     let format = inside(table, b"stsd")?;
     let (name, format) = boxes(format.get(8..)?).next()?;
     let size = word(format, 24)?;
-    (count == u64::from(pictures) && &name == b"avc1").then_some(Written {
+    (shown.len() == pictures as usize && &name == b"avc1").then_some(Written {
         pictures,
         width: size >> 16,
         height: size & 0xFFFF,
         seconds: length as f64 / f64::from(units),
         start,
+        each: [shortest, longest].map(|n| n as f64 / f64::from(units)),
     })
 }
 
@@ -319,7 +352,8 @@ mod tests {
         assert_eq!((film.pictures, film.width, film.height), (60, 160, 90));
         assert!((film.seconds - 2.4).abs() < 0.001, "{}", film.seconds);
         // Its pictures are not in the order in which they are shown.
-        assert!(film.start.abs() < 0.001, "{}", film.start);
+        assert!(film.is_even(25.0), "{film:?}");
+        assert!(!film.is_even(24.0));
         for other in ["hevc_25.mp4", "h264_25.ts"] {
             assert!(written(Path::new(&format!("{folder}{other}"))).is_err());
         }

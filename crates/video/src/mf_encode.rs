@@ -320,7 +320,7 @@ mod tests {
         if found.pictures != count
             || (found.width, found.height) != (shape.width, shape.height)
             || (found.seconds - seconds).abs() > 0.01
-            || found.start.abs() > 0.001
+            || !found.is_even(shape.rate)
         {
             return Err("the tables are wrong".into());
         }
