@@ -227,6 +227,10 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
             if ui.add_enabled(one.frame_count > 1, open).clicked() {
                 ask(Command::OpenSeries(one.id));
             }
+            let open = Button::new("Open in curved MPR");
+            if ui.add_enabled(one.frame_count > 1, open).clicked() {
+                services.ask(Request::To(Kind::Cpr, Command::OpenSeries(one.id)));
+            }
         }
         [a, b] => {
             let possible = a.frame_count > 1 && b.frame_count > 1;
