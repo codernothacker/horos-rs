@@ -2,7 +2,7 @@
 name: App flow
 on:
   push:
-    branches: [app1c, app2, app3, app4, app6]
+    branches: [app1b, app2, app3, app4, app6]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [base, viewer, browser, pacs, mpr]
+        part: [base, viewer, browser, pacs, mpr, restart]
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -19,7 +19,7 @@ jobs:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
-      - run: target/release/examples/make_test_data.exe ${{ matrix.part }} data
+      - run: target/release/examples/make_test_data.exe ${{ matrix.part == 'restart' && 'base' || matrix.part }} data
       - name: Flow with software DX12
         shell: pwsh
         run: |

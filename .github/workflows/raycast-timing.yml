@@ -1,0 +1,53 @@
+# How long the ray caster takes on the software adapter of Windows, one thing at a time.
+name: Raycast timing
+on:
+  push:
+    branches: [v3d1b]
+permissions:
+  contents: read
+concurrency:
+  group: raycast-timing
+  cancel-in-progress: true
+jobs:
+  timing:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    env:
+      VIEWER_REQUIRE_GPU: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p viewer-render --no-run
+      # wgpu builds shaders without optimisation when Rust does, unless told otherwise.
+      - name: Optimised shaders, as in a release
+        if: always()
+        env:
+          WGPU_DEBUG: 0
+          WGPU_VALIDATION: 0
+        run: cargo test -p viewer-render --lib raycast::timing::where -- --ignored --nocapture
+      - name: Unoptimised shaders, as in the tests
+        if: always()
+        run: cargo test -p viewer-render --lib raycast::timing::where -- --ignored --nocapture
+      - name: The timeout test without the others
+        if: always()
+        run: cargo test -p viewer-render --test raycast_timeout -- --nocapture
+      - name: All tests of the crate, together
+        if: always()
+        run: cargo test -p viewer-render --no-fail-fast
+      - name: What fxc makes of the shaders
+        if: always()
+        run: |
+          New-Item -ItemType Directory shaders | Out-Null
+          $env:VIEWER_SHADERS = (Resolve-Path shaders).Path
+          cargo test -p viewer-render --lib raycast::timing::write -- --ignored
+          $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe" | Select-Object -Last 1
+          foreach ($file in Get-ChildItem shaders\*.hlsl) {
+            foreach ($how in "/O1") {
+              $out = "$($file.FullName)$($how.Substring(1)).asm"
+              $time = Measure-Command { & $fxc.FullName /nologo /T ps_5_1 /E fs_main $how /Fc $out $file.FullName 2>&1 | Out-Null }
+              if (-not (Test-Path $out)) { "$($file.Name) $how failed"; continue }
+              $asm = Get-Content $out
+              $count = { param($p) ($asm | Select-String -Pattern $p).Count }
+              "{0} {1}: {2:n1} s, ld {3}, switch {4}, case {5}, if {6}, loop {7}, movc {8}, {9}" -f $file.Name, $how, $time.TotalSeconds, (& $count '^\s*ld'), (& $count '^\s*switch'), (& $count '^\s*case'), (& $count '^\s*if_'), (& $count '^\s*loop'), (& $count '^\s*movc'), ($asm | Select-String 'instruction slots').Line
+            }
+          }

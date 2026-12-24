@@ -119,14 +119,12 @@ pub trait Feature {
 
     /// What is needed to show the same again after a new start of the program. Ids, but no
     /// names, as it goes into a file.
-    #[allow(dead_code)] // For the restart after a lost graphics device.
     fn save(&self) -> Value {
         Value::Null
     }
 
     /// After [`Self::start`]: makes what was saved, with the same numbers of tabs. The
     /// application then puts the tabs where they were.
-    #[allow(dead_code)]
     fn restore(&mut self, _saved: &Value, _: &mut FeatureContext) {}
 }
 
@@ -168,6 +166,9 @@ pub enum Request {
     Dock(FeatureTab),
     /// The tab covers the screen.
     FullScreen(FeatureTab, bool),
+    /// A call on the graphics device said that it is lost. The program then starts itself again
+    /// with what is open. It also notices by itself, a little later.
+    DeviceLost,
     /// For another feature.
     To(Kind, Command),
 }
