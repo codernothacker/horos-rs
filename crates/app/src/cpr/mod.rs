@@ -7,6 +7,7 @@
 //! - `curve.rs`: the path, the position on it, measuring, and saving,
 //! - `work.rs`, `curved.rs`: pictures and the search for a vessel on other threads,
 //! - `bar.rs`, `ui.rs`, `draw.rs`, `icons.rs`: the toolbar, widgets, the views and the mouse,
+//! - `save.rs`: the picture and cross sections as derived images in the study,
 //! - `check.rs`: comparisons with the reference on the CPU, for `--flow` and tests.
 
 mod bar;
@@ -17,6 +18,7 @@ mod curve;
 mod curved;
 mod draw;
 mod icons;
+mod save;
 #[cfg(test)]
 mod tests;
 mod ui;

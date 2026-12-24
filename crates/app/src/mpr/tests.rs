@@ -18,6 +18,7 @@ use viewer_render::{headless, memory, wgpu};
 use viewer_types::Vec3;
 
 mod measures;
+mod saving;
 
 fn program(folder: &Path) -> Program {
     testing::with_data(folder, data::STUDIES, data::make)

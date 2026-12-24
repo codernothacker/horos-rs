@@ -5,6 +5,7 @@
 //!
 //! - `load.rs`, `window.rs`: from the library to volumes, with all refusals,
 //! - `scene.rs`, `turns.rs`, `look.rs`: what is shown and how,
+//! - `save.rs`: planes as derived images in the study,
 //! - `measure.rs`: points, lengths and angles in the patient,
 //! - `gpu.rs`, `coarse.rs`: uploads, drafts and full pictures,
 //! - `bar.rs`, `ui.rs`, `draw.rs`, `icons.rs`: the toolbar, widgets, the views and the mouse,
@@ -21,6 +22,7 @@ pub mod icons;
 pub mod load;
 pub mod look;
 pub mod measure;
+pub mod save;
 pub mod scene;
 #[cfg(test)]
 mod tests;
@@ -249,6 +251,7 @@ impl Feature for Mpr {
 
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
+        save::clean(cx.services.library);
     }
 
     fn logic(&mut self, cx: &mut FeatureContext) {
@@ -381,7 +384,10 @@ impl Feature for Mpr {
 
     fn closing(&self) -> Option<&'static str> {
         let writing = self.measures.values().any(|s| s.is_writing());
-        writing.then_some("measurements")
+        if writing {
+            return Some("measurements");
+        }
+        save::is_taking().then_some("derived images")
     }
 
     fn save(&self) -> Value {

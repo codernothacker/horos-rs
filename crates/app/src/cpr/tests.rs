@@ -750,3 +750,74 @@ fn rulers_are_as_long_as_their_labels_say() {
         }
     }
 }
+
+#[test]
+fn curved_pictures_and_cross_sections_become_images() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    let volume = volume(&mut p, tab);
+    let mut last = Vec::new();
+    let menu = "DICOM File";
+    for entry in [
+        "Add the curved view to the study",
+        "Add the cross sections in sight",
+    ] {
+        choose(&mut p, menu, entry);
+        until(&mut p, "the images", |a| {
+            let window = a.features.cpr.window(tab).unwrap();
+            !window.scene().unwrap().saving.is_busy()
+        });
+        let scene = window(&mut p, tab).scene().unwrap();
+        let said = scene.saving.said.clone().unwrap();
+        assert!(said.is_ok(), "{said:?}");
+        let study = scene.saving.study.unwrap();
+        let library = app(&mut p)
+            .with_features(|_, cx| cx.services.library.clone())
+            .unwrap();
+        let all = library.series(study).unwrap();
+        let new = all.iter().max_by_key(|s| s.id.0).unwrap();
+        assert!(new.description.ends_with("(not for diagnostic use)"));
+        let frames = library.frames(new.id).unwrap();
+        let source = viewer_engine::DicomSource::default();
+        let images = frames.iter().map(|f| {
+            use viewer_engine::FrameSource;
+            source.decode(f, &Default::default()).unwrap()
+        });
+        last.push(images.collect::<Vec<_>>());
+    }
+    let [curved, sections] = last.as_slice() else {
+        panic!("two series");
+    };
+    // The tube goes straight through the middle, and has no place in the patient.
+    let image = &curved[0];
+    assert!(image.header.geometry.is_none() && image.header.pixel_spacing.is_none());
+    let viewer_types::Pixels::Gray(values) = &image.frame.pixels else {
+        panic!("no values");
+    };
+    let [width, height] = [image.frame.width, image.frame.height];
+    let middle = values[(height / 2 * width + width / 2) as usize];
+    let there = data::middle(data::length() / 2.0);
+    let wanted = volume.sample(there).unwrap().value;
+    assert!(
+        (f64::from(middle) - wanted).abs() < 5.0,
+        "{middle} {wanted}"
+    );
+
+    assert_eq!(
+        sections.len(),
+        curve(&mut p, tab).sections().iter().flatten().count()
+    );
+    for image in sections {
+        let plane = image.header.geometry.unwrap();
+        let viewer_types::Pixels::Gray(values) = &image.frame.pixels else {
+            panic!("no values");
+        };
+        let c = image.frame.width / 2;
+        let at = plane.pixel_to_patient(c.into(), c.into());
+        let wanted = volume.sample(at).unwrap().value;
+        let value = f64::from(values[(c * image.frame.width + c) as usize]);
+        assert!((value - wanted).abs() < 0.2, "{value} {wanted}");
+    }
+}

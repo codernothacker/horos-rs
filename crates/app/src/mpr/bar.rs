@@ -46,6 +46,7 @@ enum Tool {
     SyncZoom,
     Fusion,
     Undo,
+    File,
     Planes,
     Text,
     Single,
@@ -97,6 +98,7 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<Tool>> {
         }
         entries.extend([
             item(T::Undo, "Undo", Usual, 8, false),
+            item(T::File, "DICOM File", Usual, 7, false),
             item(T::Planes, "Starting Planes", Usual, 4, false),
             item(T::Text, "Annotations", Usual, 3, false),
             item(T::Single, "Single View", Offered, 2, false),
@@ -175,6 +177,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
         Tool::MousePosition => mouse_position(ui, scene, f),
         Tool::SyncZoom => sync_zoom(ui, scene, f),
         Tool::Undo => undo(ui, scene),
+        Tool::File => files(ui, scene, f),
         Tool::Planes => starting_planes(ui, scene, f),
         Tool::Text => annotations(ui, f),
         Tool::Single => single(ui, scene),
@@ -283,6 +286,84 @@ fn mouse_tools(ui: &mut Ui, scene: &mut Scene) {
         scene.tool = tool;
         scene.measures.set_tool(None);
     }
+}
+
+/// The hint and the icon of the menu that adds images to the study.
+pub fn file_menu(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    let hint = "Adds planes to the study as images with their values and their place";
+    toolbar::menu(ui, "DICOM File", Icon::File, hint, true, content);
+}
+
+/// Below what can be added.
+pub fn file_note(ui: &mut Ui, text: &str) {
+    ui.separator();
+    let text = RichText::new(text).size(theme::SMALL).color(theme::DIM);
+    ui.add(egui::Label::new(text).wrap());
+}
+
+/// Starts it, or says why not.
+pub fn add_images(scene: &mut Scene, order: Result<super::save::Order, String>, f: &Frame) {
+    match order {
+        Ok(order) => scene.saving.start(order, f.env.services),
+        Err(e) => scene.saving.said = Some(Err(format!("Nothing was added to the study: {e}."))),
+    }
+}
+
+/// The plane of the active view, or many parallel to it, as derived images.
+fn files(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
+    file_menu(ui, |ui| {
+        ui.set_width(300.0);
+        let view = scene.active;
+        let named = format!("{view:?}").to_lowercase();
+        let ready = scene.saving.study.is_some()
+            && scene.base.volume.is_some()
+            && !scene.saving.is_busy()
+            && scene.time.as_ref().is_none_or(|t| !t.playing);
+        ui.add_enabled_ui(ready, |ui| {
+            let one = format!("Add the {named} plane to the study");
+            if ui.button(one).clicked() {
+                add_images(scene, scene.one_plane(view), f);
+                ui.close();
+            }
+            ui.separator();
+            ui.label(format!("Several planes parallel to the {named} view"));
+            let mut range = scene.range(view);
+            let here = scene.depth(&range);
+            let mut changed = false;
+            ui.horizontal(|ui| {
+                let mut from = range.from - here;
+                let mut to = range.to - here;
+                for (text, value) in [("From", &mut from), ("to", &mut to)] {
+                    ui.label(text);
+                    let field = DragValue::new(value).speed(0.5).max_decimals(1);
+                    changed |= ui.add(field.suffix(" mm")).changed();
+                }
+                (range.from, range.to) = (from + here, to + here);
+                ui.label("every");
+                let field = DragValue::new(&mut range.every)
+                    .range(0.05..=1000.0)
+                    .speed(0.05)
+                    .max_decimals(2);
+                changed |= ui.add(field.suffix(" mm")).changed();
+            });
+            if changed {
+                scene.saving.range = Some(range);
+            }
+            let count = range.count();
+            let possible = (2..=super::save::MOST).contains(&count);
+            let add = Button::new(format!("Add {count} planes to the study"));
+            let add = ui.add_enabled(possible, add);
+            let hint = format!("From 2 to {} images", super::save::MOST);
+            if add.on_disabled_hover_text(hint).clicked() {
+                add_images(scene, scene.several_planes(view, &range), f);
+                ui.close();
+            }
+        });
+        let text = "Distances from the crosshair. The images have the part of the plane that is \
+                    in sight, the slab and the window of the view, without lines and text. They \
+                    are marked as derived and not for diagnostic use.";
+        file_note(ui, text);
+    });
 }
 
 /// The tools for lengths, angles and points, and what was made with them.

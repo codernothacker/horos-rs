@@ -135,16 +135,39 @@ pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
         _ => None,
     };
     let texts = w.scene().map(Scene::notices).unwrap_or_default();
-    if matches!(w.adding, Adding::Nothing) && texts.is_empty() {
+    let saving = w.scene().map(|s| &s.saving);
+    let progress = saving.and_then(|s| s.progress());
+    let said = saving.and_then(|s| s.said.clone());
+    let quiet = progress.is_none() && said.is_none();
+    if matches!(w.adding, Adding::Nothing) && texts.is_empty() && quiet {
         return;
     }
-    let (mut anyway, mut stop) = (false, false);
+    let (mut anyway, mut stop, mut read, mut cancel) = (false, false, false, false);
     egui::Panel::top(ui.scope_id().with(("mpr", w.tab, "notices")))
         .frame(theme::bar(f.own_window))
         .show_separator_line(true)
         .show(ui, |ui| {
             for text in &texts {
                 ui.add(egui::Label::new(RichText::new(text).color(theme::WARN).size(12.0)).wrap());
+            }
+            if let Some((done, total)) = progress {
+                ui.horizontal(|ui| {
+                    ui.label(format!("Adding images to the study: {done} of {total}"));
+                    theme::progress(ui, 200.0, fraction(done, total));
+                    cancel = ui.button("Cancel saving").clicked();
+                });
+            }
+            if let Some(said) = &said {
+                let (Ok(text) | Err(text)) = said;
+                let color = if said.is_ok() {
+                    theme::TEXT
+                } else {
+                    theme::ERROR
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.colored_label(color, text);
+                    read = ui.button("Close message").clicked();
+                });
             }
             match &w.adding {
                 Adding::Finding(..) | Adding::Loading(..) => {
@@ -180,6 +203,10 @@ pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
                 });
             }
         });
+    if let Some(scene) = w.scene_mut().filter(|_| read || cancel) {
+        scene.saving.cancel();
+        scene.saving.said = None;
+    }
     if anyway {
         w.fuse_anyway();
     } else if stop {

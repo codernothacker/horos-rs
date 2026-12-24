@@ -73,7 +73,9 @@ pub fn steps() -> Steps {
             s.measures.set_tool(Some(measure::Kind::Length));
             measured(s, View::Sagittal, 1)
         }),
+        Box::new(AddPlanes { asked: false }),
         look("measures-removed", 1, |s| {
+            s.saving.said = None;
             s.measures.set_tool(None);
             s.remove_measures(|_| true);
             s.set_slab(0.0, SlabMode::Mean);
@@ -325,6 +327,51 @@ impl Step for Do {
 
     fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         no_draft(scene(app, self.tab)?)
+    }
+}
+
+/// Adds the slab planes of a view to the study, as the menu does.
+struct AddPlanes {
+    asked: bool,
+}
+
+impl Step for AddPlanes {
+    fn name(&self) -> String {
+        "planes-added-to-the-study".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        if !self.asked {
+            self.asked = true;
+            let order = {
+                let s = scene(app, 1)?;
+                let range = s.range(View::Coronal);
+                s.several_planes(View::Coronal, &range)?
+            };
+            app.with_features(|features, cx| {
+                let window = features.mpr.window_mut(1);
+                if let Some(s) = window.and_then(Window::scene_mut) {
+                    s.saving.start(order, cx.services);
+                }
+            });
+            return Ok(false);
+        }
+        let s = scene(app, 1)?;
+        match &s.saving.said {
+            _ if s.saving.is_busy() => Ok(false),
+            Some(Ok(_)) => Ok(stage.settled(app)),
+            Some(Err(e)) => Err(e.clone()),
+            None => Err("nothing was added".into()),
+        }
     }
 }
 

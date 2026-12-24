@@ -393,15 +393,30 @@ const OPTIONAL: [(Tag, VR); 4] = [
     (tags::TIMEZONE_OFFSET_FROM_UTC, VR::SH),
 ];
 
-/// A Secondary Capture file for the study of `source`. It has no pixel spacing, so that no
-/// program offers to measure in it: a length in a projection is not one in the patient.
-pub fn capture(
-    source: &DicomFile,
-    pixels: &Pixels,
-    about: &About,
-    series: &str,
-    number: u32,
-) -> Result<Vec<u8>, String> {
+/// What a derived file says about itself, apart from its pixels.
+pub struct Words<'a> {
+    /// The Series Instance UID.
+    pub series: &'a str,
+    pub series_number: &'a str,
+    /// At most 64 letters are kept.
+    pub description: &'a str,
+    pub number: u32,
+    pub image_type: &'a str,
+    pub modality: &'a str,
+    pub photometric: &'a str,
+    pub derivation: &'a str,
+    /// Names are in the pixels.
+    pub named: bool,
+}
+
+/// At most so many letters, without a part of one.
+fn cut(text: &str, most: usize) -> String {
+    text.chars().take(most).collect()
+}
+
+/// A Secondary Capture object for the study of `source` with everything but the pixels and what
+/// describes them, and its UID.
+pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, String), String> {
     let from = source.data_set();
     let study = source.metadata().study_instance_uid.clone();
     let study = study.ok_or("the study has no Study Instance UID")?;
@@ -429,20 +444,17 @@ pub fn capture(
         now.format("%H%M%S").to_string(),
     );
     let instance = new_uid()?;
-    let mut derivation = format!("{} of a volume made of the images.", about.kind);
-    for mark in &about.marks {
-        derivation += &format!(" {mark}.");
-    }
-    let named = if about.named { "YES" } else { "NO" };
-    let words: [(Tag, VR, &str); 22] = [
+    let named = if words.named { "YES" } else { "NO" };
+    let (description, derivation) = (cut(words.description, 64), cut(words.derivation, 1024));
+    let all: [(Tag, VR, &str); 22] = [
         (tags::SOP_CLASS_UID, VR::UI, SECONDARY_CAPTURE),
         (tags::SOP_INSTANCE_UID, VR::UI, &instance),
         (tags::STUDY_INSTANCE_UID, VR::UI, &study),
-        (tags::SERIES_INSTANCE_UID, VR::UI, series),
-        (tags::IMAGE_TYPE, VR::CS, "DERIVED\\SECONDARY"),
+        (tags::SERIES_INSTANCE_UID, VR::UI, words.series),
+        (tags::IMAGE_TYPE, VR::CS, words.image_type),
         (tags::CONVERSION_TYPE, VR::CS, "WSD"),
-        (tags::MODALITY, VR::CS, "OT"),
-        (tags::SERIES_DESCRIPTION, VR::LO, "3D pictures"),
+        (tags::MODALITY, VR::CS, words.modality),
+        (tags::SERIES_DESCRIPTION, VR::LO, &description),
         (tags::DERIVATION_DESCRIPTION, VR::ST, &derivation),
         (tags::BURNED_IN_ANNOTATION, VR::CS, named),
         (tags::INSTANCE_CREATION_DATE, VR::DA, &date),
@@ -453,8 +465,8 @@ pub fn capture(
         (tags::CONTENT_TIME, VR::TM, &time),
         (tags::DATE_OF_SECONDARY_CAPTURE, VR::DA, &date),
         (tags::TIME_OF_SECONDARY_CAPTURE, VR::TM, &time),
-        (tags::PHOTOMETRIC_INTERPRETATION, VR::CS, "RGB"),
-        (tags::SERIES_NUMBER, VR::IS, "9300"),
+        (tags::PHOTOMETRIC_INTERPRETATION, VR::CS, words.photometric),
+        (tags::SERIES_NUMBER, VR::IS, words.series_number),
         (tags::LATERALITY, VR::CS, ""),
         (
             tags::SECONDARY_CAPTURE_DEVICE_SOFTWARE_VERSIONS,
@@ -462,19 +474,68 @@ pub fn capture(
             env!("CARGO_PKG_VERSION"),
         ),
     ];
-    for (tag, vr, value) in words {
+    for (tag, vr, value) in all {
         put(tag, vr, value.into());
     }
-    put(tags::INSTANCE_NUMBER, VR::IS, number.to_string().into());
+    put(
+        tags::INSTANCE_NUMBER,
+        VR::IS,
+        words.number.to_string().into(),
+    );
+    // A picture of images that have lost something has lost it too.
+    if text(tags::LOSSY_IMAGE_COMPRESSION).as_deref() == Some("01") {
+        put(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01".into());
+    }
+    Ok((obj, instance))
+}
+
+/// The object as a file.
+pub fn finish(obj: InMemDicomObject, instance: &str) -> Result<Vec<u8>, String> {
+    let meta = FileMetaTableBuilder::new()
+        .media_storage_sop_class_uid(SECONDARY_CAPTURE)
+        .media_storage_sop_instance_uid(instance)
+        .implementation_class_uid(IMPLEMENTATION)
+        .implementation_version_name("VIEWER_3D_1")
+        .transfer_syntax(EXPLICIT_LITTLE_ENDIAN);
+    let file = obj.with_meta(meta).map_err(|e| e.to_string())?;
+    let mut bytes = Vec::new();
+    file.write_all(&mut bytes).map_err(|e| e.to_string())?;
+    Ok(bytes)
+}
+
+/// A Secondary Capture file for the study of `source`. It has no pixel spacing, so that no
+/// program offers to measure in it: a length in a projection is not one in the patient.
+pub fn capture(
+    source: &DicomFile,
+    pixels: &Pixels,
+    about: &About,
+    series: &str,
+    number: u32,
+) -> Result<Vec<u8>, String> {
+    let mut derivation = format!("{} of a volume made of the images.", about.kind);
+    for mark in &about.marks {
+        derivation += &format!(" {mark}.");
+    }
+    let words = Words {
+        series,
+        series_number: "9300",
+        description: "3D pictures",
+        number,
+        image_type: "DERIVED\\SECONDARY",
+        modality: "OT",
+        photometric: "RGB",
+        derivation: &derivation,
+        named: about.named,
+    };
+    let (mut obj, instance) = begin(source, &words)?;
+    let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
+        obj.put(DataElement::new(tag, vr, value));
+    };
     let directions = match &about.directions {
         Some([right, down]) => format!("{right}\\{down}").into(),
         None => PrimitiveValue::Empty,
     };
     put(tags::PATIENT_ORIENTATION, VR::CS, directions);
-    // A picture of images that have lost something has lost it too.
-    if text(tags::LOSSY_IMAGE_COMPRESSION).as_deref() == Some("01") {
-        put(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01".into());
-    }
     let [width, height] = pixels.size.map(u16::try_from);
     let (Ok(width), Ok(height)) = (width, height) else {
         return Err("the picture is too large".into());
@@ -495,17 +556,7 @@ pub fn capture(
     // Values have an even length.
     bytes.resize(bytes.len().next_multiple_of(2), 0);
     put(tags::PIXEL_DATA, VR::OB, PrimitiveValue::from(bytes));
-
-    let meta = FileMetaTableBuilder::new()
-        .media_storage_sop_class_uid(SECONDARY_CAPTURE)
-        .media_storage_sop_instance_uid(instance.as_str())
-        .implementation_class_uid(IMPLEMENTATION)
-        .implementation_version_name("VIEWER_3D_1")
-        .transfer_syntax(EXPLICIT_LITTLE_ENDIAN);
-    let file = obj.with_meta(meta).map_err(|e| e.to_string())?;
-    let mut bytes = Vec::new();
-    file.write_all(&mut bytes).map_err(|e| e.to_string())?;
-    Ok(bytes)
+    finish(obj, &instance)
 }
 
 /// Gives the file to the library.
@@ -518,11 +569,17 @@ pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), St
     std::fs::create_dir_all(&folder).map_err(failed)?;
     let path = folder.join(format!("{}.dcm", new_uid()?));
     let written = std::fs::write(&path, bytes).map_err(failed);
-    let result = written.and_then(|()| library.import_received(&path).map_err(|e| e.to_string()));
+    let result = written.and_then(|()| take_file(library, &path, study));
     if result.is_err() {
         let _ = std::fs::remove_file(&path);
     }
-    match result? {
+    result
+}
+
+/// The same for one that is written. The library moves it.
+pub fn take_file(library: &Library, path: &Path, study: StudyId) -> Result<(), String> {
+    let received = library.import_received(path).map_err(|e| e.to_string());
+    match received? {
         Received::Imported { study: there, .. } if there == study => Ok(()),
         Received::Imported { .. } => {
             Err("the library has put it into another study, because the patient differs".into())

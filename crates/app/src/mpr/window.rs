@@ -386,6 +386,7 @@ impl Window {
             Opened::Refused(reason) => return Stage::Failed(reason, false),
         };
         let study = self.study.as_ref().map(|s| s.row.id);
+        scene.saving.study = study;
         scene.measures.store = study.zip(self.measures.clone());
         if let Some(begin) = self.begin.take() {
             scene.enlarged = begin.view;
