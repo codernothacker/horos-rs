@@ -29,11 +29,7 @@ fn closing_during_an_import_loses_nothing() {
     drop(p);
 
     // The threads of the first one let go of the library a moment later.
-    let stopped = Instant::now();
-    while let Err(e) = Library::open(&library) {
-        assert!(stopped.elapsed() < Duration::from_secs(10), "{e}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    drop(Library::open_within(&library, Duration::from_secs(10)).unwrap());
     let mut p = start(library, vec![data]);
     until(&mut p, "import", |a| a.report.is_some());
     let s = app(&mut p).report.take().unwrap().summary;

@@ -424,15 +424,7 @@ impl App {
         self.shelf = Shelf::Opening;
         let folder = self.folder.clone();
         let started = self.tasks.detached("library-open", move |bus| {
-            let started = Instant::now();
-            let library = loop {
-                match Library::open(&folder) {
-                    Err(viewer_library::Error::InUse) if started.elapsed() < LIBRARY_WAIT => {
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                    library => break library,
-                }
-            };
+            let library = Library::open_within(&folder, LIBRARY_WAIT);
             bus.send(Message::Library(library.map_err(|e| {
                 match e {
                 viewer_library::Error::InUse => {

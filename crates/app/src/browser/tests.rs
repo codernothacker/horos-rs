@@ -1076,12 +1076,8 @@ const OLD: Clean = Clean {
 /// never proposes what was added in the last days. Times have four bytes there, before and
 /// after, so nothing moves in the file.
 fn make_older(root: &Path) {
-    let started = Instant::now();
     // The threads of the program let go of it a moment later.
-    while let Err(e) = Library::open(root) {
-        assert!(started.elapsed() < Duration::from_secs(20), "{e}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
+    drop(Library::open_within(root, Duration::from_secs(20)).unwrap());
     let path = root.join("library.sqlite");
     let mut bytes = std::fs::read(&path).unwrap();
     let number = |b: &[u8]| u32::from_be_bytes(b[..4].try_into().unwrap());
