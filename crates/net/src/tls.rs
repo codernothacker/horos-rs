@@ -10,9 +10,14 @@ use rustls::server::WebPkiClientVerifier;
 use rustls::{ClientConfig, RootCertStore, ServerConfig, SupportedProtocolVersion};
 use std::sync::Arc;
 use std::time::Duration;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
 static VERSIONS: &[&SupportedProtocolVersion] = &[&rustls::version::TLS13, &rustls::version::TLS12];
+
+/// Limits for reading what a refused client still sends.
+const LINGER_TIME: Duration = Duration::from_secs(2);
+const LINGER_BYTES: u64 = 64 * 1024;
 
 fn provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::aws_lc_rs::default_provider())
@@ -117,7 +122,7 @@ impl TlsClient {
         tokio_rustls::TlsConnector::from(self.config.clone())
             .connect(name, tcp)
             .await
-            .map_err(Error::from_io)
+            .map_err(|e| Error::from_io(e).after_tls())
     }
 }
 
@@ -172,12 +177,29 @@ impl TlsServer {
         tcp: TcpStream,
         limit: Duration,
     ) -> Result<tokio_rustls::server::TlsStream<TcpStream>> {
-        tokio::time::timeout(
-            limit,
-            tokio_rustls::TlsAcceptor::from(self.config.clone()).accept(tcp),
-        )
-        .await
-        .map_err(|_| Error::Timeout(TimeoutKind::Connect))?
-        .map_err(Error::from_io)
+        let handshake = tokio_rustls::TlsAcceptor::from(self.config.clone())
+            .accept(tcp)
+            .into_fallible();
+        match tokio::time::timeout(limit, handshake).await {
+            Ok(Ok(stream)) => Ok(stream),
+            Ok(Err((e, tcp))) => {
+                linger(tcp).await;
+                Err(Error::from_io(e))
+            }
+            Err(_) => Err(Error::Timeout(TimeoutKind::Connect)),
+        }
     }
+}
+
+/// Close after a failed handshake. rustls has written the alert already. When
+/// a socket is closed with data that was not read, such as the association
+/// request, the system resets the connection, and Windows then takes the alert
+/// away from the client. So wait for the client to close, but not long.
+async fn linger(mut tcp: TcpStream) {
+    let wait = async {
+        tcp.shutdown().await?;
+        let mut rest = (&mut tcp).take(LINGER_BYTES);
+        tokio::io::copy(&mut rest, &mut tokio::io::sink()).await
+    };
+    let _ = tokio::time::timeout(LINGER_TIME, wait).await;
 }

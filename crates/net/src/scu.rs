@@ -139,7 +139,12 @@ impl DicomClient {
             read: self.config.timeouts.response,
             write: self.config.timeouts.write,
         };
-        Association::request(io, address, proposal, limits, cancel).await
+        let result = Association::request(io, address, proposal, limits, cancel).await;
+        match &self.remote.tls {
+            // The answer is the first PDU, so nothing was received.
+            Some(_) => result.map_err(Error::after_tls),
+            None => result,
+        }
     }
 
     /// C-ECHO.

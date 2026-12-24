@@ -13,7 +13,7 @@ use dicom_transfer_syntax_registry::entries;
 use encoding_rs::Encoding;
 
 use crate::attrs::Obj;
-use crate::layout::{Encoding as DataEncoding, Walker};
+use crate::bounded;
 
 const CHARACTER_SET: Tag = Tag(0x0008, 0x0005);
 const ESC: u8 = 0x1B;
@@ -259,12 +259,8 @@ fn reinterpret(
     bytes.extend(tag.1.to_le_bytes());
     bytes.extend(u32::try_from(value.len()).ok()?.to_le_bytes());
     bytes.extend_from_slice(&value);
-    // The outer check could not see inside this value.
-    let len = bytes.len() as u64;
-    Walker::new(&mut std::io::Cursor::new(&bytes), 0, len)
-        .and_then(|w| w.data_set(DataEncoding::ImplicitLe))
-        .ok()?;
     let ts = entries::IMPLICIT_VR_LITTLE_ENDIAN.erased();
-    let parsed = InMemDicomObject::read_dataset_with_ts(bytes.as_slice(), &ts).ok()?;
+    let all = 0..bytes.len() as u64;
+    let parsed = bounded::read_object(&mut std::io::Cursor::new(&bytes), all, &ts).ok()?;
     parsed.into_iter().next().filter(|e| e.header().tag == tag)
 }
