@@ -32,9 +32,12 @@ pub struct Kept {
     pub viewport: Viewport,
     /// The image that was on screen.
     pub source: Option<FrameRef>,
-    /// Images side by side.
+    /// Images side by side, and the first of them.
     pub grid: Grid,
+    pub first: usize,
     pub only_keys: bool,
+    /// Screen pixels per point.
+    pub scale: f64,
 }
 
 /// A series in a tile.
@@ -43,6 +46,8 @@ pub struct Content {
     series: Series,
     /// Its frame is the current one, also when several images are shown.
     pub viewport: Viewport,
+    /// Screen pixels per point when it was last drawn, or 0.
+    scale: f64,
     tiling: Tiling,
     cells: Vec<Cell>,
     /// What the loader was last told. `None` while the tile is not visible.
@@ -165,6 +170,7 @@ impl Content {
             viewport: Viewport::new(frames.len(), [1.0; 2]),
             series: loader.open(frames),
             row,
+            scale: 0.0,
             tiling: Tiling::default(),
             cells: vec![Cell::default()],
             focus: None,
@@ -183,7 +189,9 @@ impl Content {
             viewport: self.viewport.clone(),
             source: self.source().cloned(),
             grid: self.tiling.grid,
+            first: self.tiling.first,
             only_keys: self.key_images.only(),
+            scale: self.scale,
         }
     }
 
@@ -514,6 +522,7 @@ impl Content {
 
     fn input(&mut self, ui: &Ui, rect: Rect, response: &Response) {
         let scale = f64::from(ui.pixels_per_point());
+        self.scale = scale;
         let places = self.places(rect, scale);
         if let Some((_, first)) = places.first() {
             self.viewport

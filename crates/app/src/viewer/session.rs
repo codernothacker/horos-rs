@@ -49,6 +49,15 @@ struct SavedTile {
     image: usize,
     #[serde(deserialize_with = "lenient")]
     window: SavedWindow,
+    /// The values that `window` came to. Only for [`SavedPicture`].
+    #[serde(deserialize_with = "lenient")]
+    seen: SavedWindow,
+    /// Width and height of one image in screen pixels, and pixels per point. 0 when it was
+    /// never drawn. Only for [`SavedPicture`].
+    #[serde(deserialize_with = "lenient")]
+    size: [f64; 2],
+    #[serde(deserialize_with = "lenient")]
+    scale: f64,
     #[serde(deserialize_with = "lenient")]
     invert: bool,
     #[serde(deserialize_with = "lenient")]
@@ -68,6 +77,9 @@ struct SavedTile {
     /// Rows and columns of images side by side.
     #[serde(deserialize_with = "lenient")]
     images: [u32; 2],
+    /// The first of these. Only for [`SavedPicture`].
+    #[serde(deserialize_with = "lenient")]
+    first: usize,
     #[serde(deserialize_with = "lenient")]
     only_key_images: bool,
     /// Name of the colour table.
@@ -110,7 +122,6 @@ impl SavedView {
 
     /// Rows and columns, for example for a page that shows the same. One tile when that one
     /// covers the others.
-    #[allow(dead_code)] // For printing.
     pub fn grid(&self) -> [u32; 2] {
         if self.enlarged {
             return [1, 1];
@@ -118,17 +129,24 @@ impl SavedView {
         self.layout.map(|n| n.clamp(1, MOST))
     }
 
+    /// The place of the active tile in [`Self::pictures`].
+    pub fn active(&self) -> usize {
+        if self.enlarged { 0 } else { self.active }
+    }
+
     /// The tiles of [`Self::grid`], row by row: the series, and how it is shown. None for an
     /// empty one. The frame of the viewport is the place in the series, or among its key
     /// images when `only_key_images` is set.
-    #[allow(dead_code)] // For printing.
     pub fn pictures(&self) -> Vec<Option<SavedPicture>> {
         let all = self.tiles.iter().enumerate();
         let shown = all.filter(|(i, _)| !self.enlarged || *i == self.active);
         let picture = |tile: &SavedTile| SavedPicture {
             series: SeriesId(tile.series),
-            viewport: tile.viewport(),
+            viewport: tile.on_screen(),
+            points: tile.points(),
+            seen: tile.seen.fixed(),
             images: tile.images.map(|n| n.clamp(1, MOST)),
+            first: tile.first.min(tile.image),
             only_key_images: tile.only_key_images,
         };
         let mut pictures: Vec<_> = shown.map(|(_, t)| t.as_ref().map(picture)).collect();
@@ -139,12 +157,18 @@ impl SavedView {
 }
 
 /// One tile of a [`SavedView`].
-#[allow(dead_code)] // For printing.
 pub struct SavedPicture {
     pub series: SeriesId,
+    /// Its size is that of one image in screen pixels, or 1 x 1 when it was never drawn.
     pub viewport: Viewport,
-    /// Rows and columns of images in this tile, from that of the viewport on.
+    /// The same size in points.
+    pub points: Option<[f64; 2]>,
+    /// The window that was on the screen. None for colours, and as long as no image was there.
+    pub seen: Option<Windowing>,
+    /// Rows and columns of images in this tile.
     pub images: [u32; 2],
+    /// The first of them, counted as the frame of the viewport, which is among them.
+    pub first: usize,
     pub only_key_images: bool,
 }
 
@@ -154,21 +178,12 @@ impl SavedTile {
         Self {
             series: series.0,
             image: state.frame,
-            window: match state.window {
-                WindowChoice::Default => SavedWindow::Default,
-                WindowChoice::PerFrame => SavedWindow::PerFrame,
-                WindowChoice::AutoRange => SavedWindow::AutoRange,
-                WindowChoice::Fixed(w) => SavedWindow::Fixed {
-                    center: w.window.center,
-                    width: w.window.width,
-                    function: match w.function {
-                        VoiFunction::Linear => SavedFunction::Linear,
-                        VoiFunction::LinearExact => SavedFunction::LinearExact,
-                        VoiFunction::Sigmoid => SavedFunction::Sigmoid,
-                        VoiFunction::Lut => SavedFunction::Lut,
-                    },
-                },
-            },
+            window: SavedWindow::new(state.window),
+            seen: kept.viewport.windowing().map_or(SavedWindow::Default, |w| {
+                SavedWindow::new(WindowChoice::Fixed(w))
+            }),
+            size: kept.viewport.size(),
+            scale: kept.scale,
             invert: state.invert,
             flip_h: state.flip_h,
             flip_v: state.flip_v,
@@ -180,6 +195,7 @@ impl SavedTile {
             interpolation: state.interpolation,
             center: state.center,
             images: [kept.grid.rows(), kept.grid.columns()],
+            first: kept.first,
             only_key_images: kept.only_keys,
             colors: match &state.clut {
                 Clut::Gray => None,
@@ -190,11 +206,71 @@ impl SavedTile {
 
     /// The commands refuse values that make no sense.
     fn viewport(&self) -> Viewport {
-        let window = match self.window {
-            SavedWindow::Default => WindowChoice::Default,
-            SavedWindow::PerFrame => WindowChoice::PerFrame,
-            SavedWindow::AutoRange => WindowChoice::AutoRange,
-            SavedWindow::Fixed {
+        let mut viewport = Viewport::new(self.image.saturating_add(1), [1.0, 1.0]);
+        if self.flip_h {
+            viewport.apply(Command::FlipHorizontal);
+        }
+        if self.flip_v {
+            viewport.apply(Command::FlipVertical);
+        }
+        for command in [
+            Command::GoTo(self.image),
+            Command::SetWindow(self.window.choice()),
+            Command::SetInvert(self.invert),
+            Command::SetRotation(self.rotation),
+            Command::SetInterpolation(self.interpolation),
+            Command::SetZoom(self.zoom.map_or(Zoom::Fit, Zoom::Scale)),
+            Command::SetCenter(self.center),
+            Command::SetClut(self.colors.clone().map_or(Clut::Gray, Clut::Named)),
+        ] {
+            viewport.apply(command);
+        }
+        viewport
+    }
+}
+
+impl SavedTile {
+    fn points(&self) -> Option<[f64; 2]> {
+        let good = |v: &f64| v.is_finite() && *v > 1.0;
+        let known = self.size.iter().all(good) && self.scale.is_finite() && self.scale > 0.0;
+        known.then(|| self.size.map(|v| v / self.scale))
+    }
+
+    /// With the size that it had.
+    fn on_screen(&self) -> Viewport {
+        let mut viewport = self.viewport();
+        if self.points().is_some() {
+            viewport.resize(self.size);
+        }
+        viewport
+    }
+}
+
+impl SavedWindow {
+    fn new(choice: WindowChoice) -> Self {
+        match choice {
+            WindowChoice::Default => Self::Default,
+            WindowChoice::PerFrame => Self::PerFrame,
+            WindowChoice::AutoRange => Self::AutoRange,
+            WindowChoice::Fixed(w) => Self::Fixed {
+                center: w.window.center,
+                width: w.window.width,
+                function: match w.function {
+                    VoiFunction::Linear => SavedFunction::Linear,
+                    VoiFunction::LinearExact => SavedFunction::LinearExact,
+                    VoiFunction::Sigmoid => SavedFunction::Sigmoid,
+                    VoiFunction::Lut => SavedFunction::Lut,
+                },
+            },
+        }
+    }
+
+    fn choice(self) -> WindowChoice {
+        match self {
+            Self::Default => WindowChoice::Default,
+            Self::PerFrame => WindowChoice::PerFrame,
+            Self::AutoRange => WindowChoice::AutoRange,
+            Self::Fixed {
                 center,
                 width,
                 function,
@@ -207,27 +283,14 @@ impl SavedTile {
                     SavedFunction::Lut => VoiFunction::Lut,
                 },
             }),
-        };
-        let mut viewport = Viewport::new(self.image.saturating_add(1), [1.0, 1.0]);
-        if self.flip_h {
-            viewport.apply(Command::FlipHorizontal);
         }
-        if self.flip_v {
-            viewport.apply(Command::FlipVertical);
+    }
+
+    fn fixed(self) -> Option<Windowing> {
+        match self.choice() {
+            WindowChoice::Fixed(w) => Some(w),
+            _ => None,
         }
-        for command in [
-            Command::GoTo(self.image),
-            Command::SetWindow(window),
-            Command::SetInvert(self.invert),
-            Command::SetRotation(self.rotation),
-            Command::SetInterpolation(self.interpolation),
-            Command::SetZoom(self.zoom.map_or(Zoom::Fit, Zoom::Scale)),
-            Command::SetCenter(self.center),
-            Command::SetClut(self.colors.clone().map_or(Clut::Gray, Clut::Named)),
-        ] {
-            viewport.apply(command);
-        }
-        viewport
     }
 }
 
@@ -290,6 +353,8 @@ impl StudyView {
                     source: None,
                     grid: Grid::new(rows, columns),
                     only_keys: tile.only_key_images,
+                    scale: 0.0,
+                    first: 0,
                 };
                 self.before.push((request, kept));
             }
@@ -340,12 +405,31 @@ mod tests {
         assert_eq!((saved.grid(), alone.len()), ([1, 1], 1));
         let picture = alone[0].as_ref().unwrap();
         assert_eq!((picture.series, picture.images), (series, [1, 2]));
+        // The row began with the second image when it was made.
+        assert_eq!((picture.first, saved.active()), (1, 0));
         assert_eq!(*picture.viewport.state(), state);
+        let real = shown.active().unwrap();
+        assert_eq!(picture.viewport.size(), real.viewport.size());
+        assert!(real.viewport.size()[0] > 100.0);
+        assert_eq!(picture.points, Some(real.viewport.size()));
+        assert!(picture.seen.is_some());
+        assert_eq!(picture.seen, real.viewport.windowing());
         let all = SavedView {
             enlarged: false,
             ..saved.clone()
         };
         assert_eq!((all.grid(), all.pictures().len()), ([2, 2], 4));
+        // The window of the file is not known without reading it, but it was on the screen.
+        let others: Vec<_> = all.pictures().into_iter().flatten().collect();
+        let shown: Vec<_> = shown.tiles.iter().filter_map(Tile::content).collect();
+        assert!(
+            others.iter().any(|p| {
+                p.viewport.state().window == WindowChoice::Default && p.seen.is_some()
+            })
+        );
+        for (picture, content) in others.iter().zip(shown) {
+            assert_eq!(picture.seen, content.viewport.windowing());
+        }
         let text = serde_json::to_string(&saved).unwrap();
         for name in ["Example", "EX-", "1.2.", "2.25"] {
             assert!(!text.contains(name), "{name} in {text}");
