@@ -41,12 +41,7 @@ jobs:
           [IO.File]::WriteAllBytes("$PWD/old/viewer-app.exe", [IO.File]::ReadAllBytes("$PWD/target/release/viewer-app.exe") + [byte]0)
           packaging/windows/build.ps1 -Arch ${{ matrix.name }} -Exe old/viewer-app.exe -Version 0.0.0 -Out old
           Remove-Item old/viewer-app.exe
-      - run: target/release/examples/make_test_data.exe base data
-      - name: Install, start, upgrade, uninstall
-        run: |
-          $setup = Get-ChildItem target/installer -Filter *.exe
-          $old = Get-ChildItem old -Filter *.exe
-          packaging/windows/test.ps1 -Setup $setup.FullName -OldSetup $old.FullName -Data data -Out out -StandardUser
+      # Before the test, so that a failure can be looked into with the same files.
       - uses: actions/upload-artifact@v7
         with:
           name: viewer-app-windows-${{ matrix.name }}
@@ -57,6 +52,12 @@ jobs:
           name: viewer-installer-windows-${{ matrix.name }}
           retention-days: 14
           path: target/installer
+      - run: target/release/examples/make_test_data.exe base data
+      - name: Install, start, upgrade, uninstall
+        run: |
+          $setup = Get-ChildItem target/installer -Filter *.exe
+          $old = Get-ChildItem old -Filter *.exe
+          packaging/windows/test.ps1 -Setup $setup.FullName -OldSetup $old.FullName -Data data -Out out -StandardUser
       # Logs and pictures, and what test.ps1 needs to run on another computer.
       - uses: actions/upload-artifact@v7
         if: always()
