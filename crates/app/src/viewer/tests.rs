@@ -127,6 +127,10 @@ fn layouts_windows_and_a_broken_image() {
     let onto = p.get_by_label("Image 4 of 5").rect().center();
     let from = p.get_by_label_contains("Multi-frame").rect().center();
     drag(&mut p, PointerButton::Primary, from, onto - from);
+    p.run_steps(3);
+    // It could also be laid over the one that is there.
+    p.get_by_label("Show it here").click();
+    p.run_steps(3);
     until(&mut p, "dropped", |a| view(a).unwrap().settled());
     assert_eq!(p.query_all_by_label("Image 1 of 10").count(), 2);
 

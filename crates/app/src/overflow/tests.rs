@@ -65,6 +65,7 @@ const VIEWER: Bar = Bar {
         "Window level and width (Alt + drag)",
         "WL/WW",
         "2D/3D",
+        "Series on top",
         "Thick slab",
         "Sync: the other images of the study show the same position",
         "Play (space bar)",

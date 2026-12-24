@@ -1,0 +1,594 @@
+//! Fusion: another series laid over the images of a tile, for example PET on CT.
+
+use super::cell::Cell;
+use super::tile::{Content, Tile};
+use super::{Answer, StudyView, is_shown};
+use crate::mpr::look::{HOT, Look, SavedLook, Unit, notes, reading, short_notes};
+use crate::tasks::{Bus, Message, Services};
+use crate::theme;
+use eframe::egui::{self, Color32, Pos2, Ui, Vec2};
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::sync::{Arc, Weak};
+use viewer_engine::{FrameHeader, Refusal, SeriesGeometry, SpaceRules};
+use viewer_library::{FrameEntry, SeriesId, SeriesRow};
+use viewer_mpr::{BuildOptions, Job, SeriesFrames, SeriesVolume, slice_for};
+use viewer_types::{Frame, FrameRef, PlaneGeometry};
+
+/// A series over the images of a tile.
+pub struct Over {
+    pub row: SeriesRow,
+    /// None until its values are there.
+    pub look: Option<Look>,
+    /// For when they are.
+    saved: Option<SavedLook>,
+    /// 0 to 1.
+    pub opacity: f32,
+    /// A drag with the window tool changes the window of this one.
+    pub own_window: bool,
+    /// The user has said that the series fit although the files do not.
+    by_choice: bool,
+    stage: Stage,
+}
+
+enum Stage {
+    /// The list of its images is being read, with this number.
+    Asked(u64),
+    Found(Vec<FrameRef>),
+    Reading(Job<SeriesVolume>),
+    Ready(Arc<SeriesVolume>),
+    Failed(String),
+}
+
+/// In the files of the program.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedOver {
+    series: i64,
+    look: Option<SavedLook>,
+    opacity: Option<f32>,
+    own_window: bool,
+    by_choice: bool,
+}
+
+impl SavedOver {
+    pub fn series(&self) -> SeriesId {
+        SeriesId(self.series)
+    }
+}
+
+impl Over {
+    /// The value under the pointer.
+    pub(super) fn probe(&self, cell: &Cell, pixel: [f64; 2]) -> Option<String> {
+        let value = cell.slice()?.reading(pixel)?;
+        Some(format!("{} {value}", self.row.modality))
+    }
+
+    pub fn save(&self) -> SavedOver {
+        SavedOver {
+            series: self.row.id.0,
+            look: self.look.as_ref().map(Look::save).or(self.saved.clone()),
+            opacity: Some(self.opacity),
+            own_window: self.own_window,
+            by_choice: self.by_choice,
+        }
+    }
+
+    /// As it is called on the image, without the patient.
+    pub fn name(&self) -> String {
+        name(&self.row)
+    }
+
+    pub fn volume(&self) -> Option<&Arc<SeriesVolume>> {
+        match &self.stage {
+            Stage::Ready(volume) => Some(volume),
+            _ => None,
+        }
+    }
+
+    /// Nothing more will change without the user.
+    pub fn settled(&self) -> bool {
+        matches!(self.stage, Stage::Ready(_) | Stage::Failed(_))
+    }
+
+    fn ready(&mut self, volume: Arc<SeriesVolume>) {
+        let mut look = Look {
+            clut: HOT,
+            ..Look::of(&volume)
+        };
+        if let Some(saved) = self.saved.take() {
+            look.restore(&saved);
+        }
+        self.look = Some(look);
+        self.stage = Stage::Ready(volume);
+    }
+
+    /// What a cell needs to draw it.
+    pub fn wanted(&self) -> Option<Wanted> {
+        let look = self.look.as_ref()?;
+        let volume = self.volume()?;
+        Some(Wanted {
+            white: look.invert != volume.inverted(),
+            volume: Arc::clone(volume),
+            by_choice: self.by_choice,
+        })
+    }
+}
+
+pub fn name(row: &SeriesRow) -> String {
+    let about = match (row.description.trim(), row.series_number) {
+        ("", Some(number)) => format!("series {number}"),
+        ("", None) => "series".into(),
+        (text, _) => text.into(),
+    };
+    format!("{} {about}", row.modality).trim().to_owned()
+}
+
+/// A volume to be laid over an image.
+pub struct Wanted {
+    pub volume: Arc<SeriesVolume>,
+    /// Large values are transparent instead of small ones.
+    white: bool,
+    by_choice: bool,
+}
+
+/// The part of the volume in the plane of one image.
+pub struct Slice {
+    of: Arc<FrameHeader>,
+    volume: Arc<SeriesVolume>,
+    white: bool,
+    by_choice: bool,
+    /// The plane of the image. In the middle of a thick slab.
+    plane: Option<PlaneGeometry>,
+    /// Why the files say that they do not fit.
+    refusal: Option<Refusal>,
+    /// None when the volume does not reach the image.
+    pub frame: Option<Frame>,
+}
+
+/// What is seen of the volume on one image.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Laid {
+    Shown,
+    /// By the choice of the user.
+    Despite(Refusal),
+    /// Not without that choice.
+    Refused(Refusal),
+    /// The volume ends before this image.
+    Beyond,
+    /// Nobody knows where the image is.
+    NoPlace,
+}
+
+impl Slice {
+    pub fn new(of: &Arc<FrameHeader>, wanted: &Wanted) -> Self {
+        let space = SeriesGeometry {
+            study_uid: of.file.study_uid.clone(),
+            frame_of_reference_uid: of.file.frame_of_reference_uid.clone(),
+            slices: Vec::new(),
+        };
+        let refusal = SpaceRules::default().check(&space, &wanted.volume.space());
+        let refusal = refusal.err();
+        let mut plane = of.geometry;
+        if let Some(plane) = &mut plane
+            && let Some(last) = of.slab.as_ref().and_then(|s| s.last.as_ref())
+        {
+            for (at, to) in plane.origin.iter_mut().zip(last.origin) {
+                *at += (to - *at) / 2.0;
+            }
+        }
+        let outside = if wanted.white { 1e30 } else { -1e30 };
+        let allowed = refusal.is_none() || wanted.by_choice;
+        let frame = plane.filter(|_| allowed);
+        let frame =
+            frame.and_then(|p| slice_for(&wanted.volume, &p, [of.width, of.height], outside));
+        Self {
+            of: Arc::clone(of),
+            volume: Arc::clone(&wanted.volume),
+            white: wanted.white,
+            by_choice: wanted.by_choice,
+            plane,
+            refusal,
+            frame,
+        }
+    }
+
+    pub fn is_of(&self, header: &Arc<FrameHeader>, wanted: &Wanted) -> bool {
+        Arc::ptr_eq(&self.of, header)
+            && Arc::ptr_eq(&self.volume, &wanted.volume)
+            && (self.white, self.by_choice) == (wanted.white, wanted.by_choice)
+    }
+
+    pub fn plane(&self) -> Option<&PlaneGeometry> {
+        self.plane.as_ref()
+    }
+
+    pub fn laid(&self) -> Laid {
+        match (self.refusal, &self.plane, &self.frame) {
+            (_, None, _) => Laid::NoPlace,
+            (Some(refusal), ..) if !self.by_choice => Laid::Refused(refusal),
+            (_, _, None) => Laid::Beyond,
+            (Some(refusal), ..) => Laid::Despite(refusal),
+            _ => Laid::Shown,
+        }
+    }
+
+    /// The value at a pixel of the image.
+    fn reading(&self, pixel: [f64; 2]) -> Option<String> {
+        if !matches!(self.laid(), Laid::Shown | Laid::Despite(_)) {
+            return None;
+        }
+        let point = self.plane?.pixel_to_patient(pixel[0], pixel[1]);
+        self.volume.sample(point).map(|s| reading(&s))
+    }
+}
+
+/// Texts for the image, the longest that fits is taken, and what the pointer says over it.
+pub struct Mark {
+    pub texts: Vec<String>,
+    pub hint: String,
+    pub color: Color32,
+}
+
+impl Content {
+    pub fn over(&self) -> Option<&Over> {
+        self.over.as_ref()
+    }
+
+    pub fn over_mut(&mut self) -> Option<&mut Over> {
+        self.over.as_mut()
+    }
+
+    /// The fusion of one image, all the time, also without annotations.
+    pub(super) fn over_marks(&self, cell: &Cell) -> Vec<Mark> {
+        let (Some(over), Some(shown)) = (&self.over, cell.on_screen()) else {
+            return Vec::new();
+        };
+        let name = over.name();
+        let one = |texts: Vec<String>, hint: String, color| {
+            let hint = if hint.is_empty() {
+                texts[0].clone()
+            } else {
+                hint
+            };
+            vec![Mark { texts, hint, color }]
+        };
+        let short = over.row.modality.clone();
+        let volume = match &over.stage {
+            Stage::Ready(volume) => volume,
+            Stage::Failed(reason) => {
+                let texts = vec![
+                    format!("{name} is not laid over: {reason}"),
+                    format!("{name} is not laid over"),
+                    format!("No {short}"),
+                ];
+                return one(texts, String::new(), theme::WARN);
+            }
+            _ => {
+                let texts = vec![format!("Loading {name}"), format!("Loading {short}")];
+                return one(texts, String::new(), theme::WARN);
+            }
+        };
+        let (Some(slice), Some(look)) = (cell.slice(), &over.look) else {
+            return Vec::new();
+        };
+        let why = match slice.laid() {
+            Laid::Shown | Laid::Despite(_) => None,
+            Laid::Refused(refusal) => Some(refusal.to_string()),
+            Laid::Beyond => Some("it does not reach this image".into()),
+            Laid::NoPlace => Some("the place of this image is not known".into()),
+        };
+        let why = why.or_else(|| cell.slice_problem());
+        if let Some(why) = why {
+            let texts = vec![
+                format!("{name} is not laid over: {why}"),
+                format!("{name} is not laid over"),
+                format!("No {short}"),
+            ];
+            return one(texts, String::new(), theme::WARN);
+        }
+        let percent = (over.opacity * 100.0).round();
+        let window = Unit::of(volume).window(look.window);
+        let middle = shown.frame.header.slab.as_ref().filter(|s| s.images > 1);
+        let middle = middle.map_or("", |_| ", in the middle of the slab");
+        let texts = vec![
+            format!("{name} on top, {percent} %{middle}  {window}"),
+            format!("{name} on top, {percent} %{middle}"),
+            format!("{short} on top{middle}"),
+            format!("{short} on top"),
+        ];
+        let mut hint = vec![texts[0].clone()];
+        hint.extend(notes(volume));
+        let mut marks = one(texts, hint.join("\n"), theme::ANNOTATION);
+        if let Laid::Despite(refusal) = slice.laid() {
+            let text = format!("Fused by user choice: {refusal}");
+            let texts = vec![text, "Fused by user choice".into(), "By choice".into()];
+            marks.extend(one(texts, String::new(), theme::WARN));
+        }
+        let notes = short_notes(volume);
+        if !notes.is_empty() {
+            let texts = vec![
+                format!("{short}: {}", notes.join(", ")),
+                format!("{short}: !"),
+            ];
+            marks.extend(one(texts, hint.join("\n"), theme::WARN));
+        }
+        marks
+    }
+
+    /// The choice of the user is needed because of an image on the screen.
+    fn asks(&self) -> Option<Refusal> {
+        self.over.as_ref()?;
+        self.cells().iter().find_map(|c| match c.slice()?.laid() {
+            Laid::Refused(refusal) => Some(refusal),
+            _ => None,
+        })
+    }
+}
+
+/// Volumes that are laid over images, shared by the tiles.
+pub type Volumes = HashMap<SeriesId, Weak<SeriesVolume>>;
+
+/// A series that was dropped on another one.
+pub struct Dropped {
+    tile: usize,
+    series: SeriesId,
+    at: Pos2,
+    /// The click that opened the menu is not one beside it.
+    new: bool,
+}
+
+impl StudyView {
+    /// Series that can be laid over those of a tile.
+    pub fn fusable(&self, tile: usize) -> Vec<&SeriesRow> {
+        let base = self.tiles.get(tile).and_then(Tile::content);
+        let Some(base) = base.map(|c| c.row.id) else {
+            return Vec::new();
+        };
+        let all = self.series.iter();
+        all.filter(|s| s.id != base && s.frame_count > 1 && is_shown(s))
+            .collect()
+    }
+
+    pub fn fuse(&mut self, tile: usize, series: SeriesId, services: Services) {
+        let saved = SavedOver {
+            series: series.0,
+            ..SavedOver::default()
+        };
+        self.fuse_as(tile, saved, services);
+    }
+
+    pub(super) fn fuse_as(&mut self, tile: usize, saved: SavedOver, services: Services) {
+        let id = saved.series();
+        let row = self.fusable(tile).into_iter().find(|s| s.id == id).cloned();
+        let Some(row) = row else {
+            return;
+        };
+        self.requests += 1;
+        let request = self.requests;
+        let opacity = saved.opacity.filter(|o| (0.0..=1.0).contains(o));
+        let mut over = Over {
+            row,
+            look: None,
+            saved: saved.look,
+            opacity: opacity.unwrap_or(0.5),
+            own_window: saved.own_window,
+            by_choice: saved.by_choice,
+            stage: Stage::Asked(request),
+        };
+        if let Some(volume) = self.volumes.get(&id).and_then(Weak::upgrade) {
+            over.ready(volume);
+        } else {
+            let (view, library) = (self.id, services.library.clone());
+            services.tasks.query(move |bus: &Bus| {
+                let frames = library.frame_entries(id).map_err(|e| e.to_string());
+                bus.send(Message::View(view, Answer::Frames(request, frames)));
+            });
+        }
+        if let Some(content) = self.tiles.get_mut(tile).and_then(Tile::content_mut) {
+            content.over = Some(over);
+        }
+    }
+
+    pub fn end_fusion(&mut self, tile: usize) {
+        if let Some(content) = self.tiles.get_mut(tile).and_then(Tile::content_mut) {
+            content.over = None;
+        }
+    }
+
+    /// Whether the list of images was for a fusion.
+    pub(super) fn over_found(
+        &mut self,
+        request: u64,
+        entries: &Result<Vec<FrameEntry>, String>,
+    ) -> bool {
+        let contents = self.tiles.iter_mut().filter_map(Tile::content_mut);
+        let mut overs = contents.filter_map(Content::over_mut);
+        let over = overs.find(|o| matches!(o.stage, Stage::Asked(r) if r == request));
+        let Some(over) = over else {
+            return false;
+        };
+        over.stage = match entries {
+            Ok(entries) => Stage::Found(entries.iter().map(|e| e.source.clone()).collect()),
+            Err(e) => Stage::Failed(e.clone()),
+        };
+        true
+    }
+
+    /// Builds the volumes. Once per frame.
+    pub(super) fn build_overs(&mut self, ctx: &egui::Context, services: Services) {
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            let Some(over) = content.over_mut() else {
+                continue;
+            };
+            match &mut over.stage {
+                Stage::Found(frames) => {
+                    let series = services.loader.open(std::mem::take(frames));
+                    let frames = Arc::new(SeriesFrames::new(series));
+                    let ctx = ctx.clone();
+                    let wake = move || ctx.request_repaint();
+                    let job = Job::volume(frames, BuildOptions::default(), wake);
+                    over.stage = Stage::Reading(job);
+                }
+                Stage::Reading(job) => match job.poll() {
+                    None => {}
+                    Some(Ok(volume)) => {
+                        let volume = Arc::new(volume);
+                        self.volumes.insert(over.row.id, Arc::downgrade(&volume));
+                        over.ready(volume);
+                    }
+                    Some(Err(e)) => over.stage = Stage::Failed(e.to_string()),
+                },
+                _ => {}
+            }
+        }
+    }
+
+    /// After images were added: a volume must not lack them.
+    pub(super) fn renew_overs(&mut self, services: Services) {
+        for tile in 0..self.tiles.len() {
+            let over = self.tiles[tile].content().and_then(Content::over);
+            let Some((id, count, saved)) = over.map(|o| (o.row.id, o.row.frame_count, o.save()))
+            else {
+                continue;
+            };
+            let now = self.series.iter().find(|s| s.id == id);
+            if now.is_some_and(|s| s.frame_count == count) {
+                continue;
+            }
+            self.volumes.remove(&id);
+            self.end_fusion(tile);
+            self.fuse_as(tile, saved, services);
+        }
+    }
+
+    /// Asked over the images, because the user must not miss it.
+    pub(super) fn fusion_question(&mut self, ui: &Ui) {
+        let visible = |i: &usize| self.enlarged.is_none_or(|e| e == *i);
+        let asks = |i: usize| {
+            let content = self.tiles[i].content()?;
+            let over = content.over()?;
+            Some((i, content.asks()?, over.name(), name(&content.row)))
+        };
+        let asked = (0..self.tiles.len()).filter(visible).find_map(asks);
+        let Some((tile, refusal, top, base)) = asked else {
+            return;
+        };
+        let mut answer = None;
+        egui::Modal::new(ui.scope_id().with("fusion")).show(ui.ctx(), |ui| {
+            ui.set_max_width(460.0);
+            ui.heading("These series may not fit");
+            ui.add_space(4.0);
+            ui.label(format!(
+                "\"{top}\" was not laid over \"{base}\": {refusal}. What lies on top of each \
+                 other in the picture may be at different places in the patient."
+            ));
+            ui.add_space(8.0);
+            ui.horizontal(|ui| {
+                let hint = "The images then stay marked as fused by your choice";
+                if ui.button("Lay over anyway").on_hover_text(hint).clicked() {
+                    answer = Some(true);
+                }
+                if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                    answer = Some(false);
+                }
+            });
+        });
+        match answer {
+            Some(true) => self.accept_fusion(tile),
+            Some(false) => self.end_fusion(tile),
+            None => {}
+        }
+    }
+
+    /// For the tests and `--flow`.
+    pub fn over_in(&mut self, tile: usize, change: impl FnOnce(&mut Over)) -> Result<(), String> {
+        let content = self.tiles.get_mut(tile).and_then(Tile::content_mut);
+        change(content.and_then(Content::over_mut).ok_or("no fusion")?);
+        Ok(())
+    }
+
+    pub fn accept_fusion(&mut self, tile: usize) {
+        let content = self.tiles.get_mut(tile).and_then(Tile::content_mut);
+        if let Some(over) = content.and_then(Content::over_mut) {
+            over.by_choice = true;
+        }
+    }
+
+    // Drag and drop
+
+    /// Shows the series, or asks what is wanted when it could be laid over the one there.
+    pub(super) fn drop_series(
+        &mut self,
+        tile: usize,
+        series: SeriesId,
+        at: Option<Pos2>,
+        services: Services,
+    ) {
+        self.active = tile;
+        let base = self.tiles[tile].content();
+        let several = base.is_some_and(|c| c.row.frame_count > 1);
+        let possible = several && self.fusable(tile).iter().any(|s| s.id == series);
+        match at.filter(|_| possible) {
+            Some(at) => {
+                self.dropped = Some(Dropped {
+                    tile,
+                    series,
+                    at,
+                    new: true,
+                });
+            }
+            None => self.show_series(tile, series, services),
+        }
+    }
+
+    pub(super) fn drop_menu(&mut self, ui: &Ui, services: Services) {
+        let Some(dropped) = &mut self.dropped else {
+            return;
+        };
+        let new = std::mem::take(&mut dropped.new);
+        let (tile, series, at) = (dropped.tile, dropped.series, dropped.at);
+        let top = self.series.iter().find(|s| s.id == series).map(name);
+        let base = self.tiles.get(tile).and_then(Tile::content);
+        let (Some(top), Some(base)) = (top, base.map(|c| (c.row.id, name(&c.row)))) else {
+            self.dropped = None;
+            return;
+        };
+        let mut done = ui.input(|i| i.key_pressed(egui::Key::Escape));
+        let mut chosen = None;
+        let area = egui::Area::new(ui.scope_id().with("dropped"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(at)
+            .constrain(true)
+            .show(ui.ctx(), |ui| {
+                egui::Frame::menu(ui.style()).show(ui, |ui| {
+                    ui.set_max_width(320.0);
+                    ui.colored_label(theme::DIM, format!("{top} on {}", base.1));
+                    ui.spacing_mut().button_padding = Vec2::new(8.0, 4.0);
+                    for (i, text) in ["Show it here", "Fusion: lay it over", "Fusion in MPR"]
+                        .into_iter()
+                        .enumerate()
+                    {
+                        if ui.selectable_label(false, text).clicked() {
+                            chosen = Some(i);
+                        }
+                    }
+                    ui.separator();
+                    done |= ui.selectable_label(false, "Cancel").clicked();
+                });
+            });
+        done |= !new && area.response.clicked_elsewhere();
+        match chosen {
+            Some(0) => self.show_series(tile, series, services),
+            Some(1) => self.fuse(tile, series, services),
+            Some(_) => {
+                use crate::feature::{Command, Kind, Request};
+                services.ask(Request::To(Kind::Mpr, Command::Fuse(base.0, series)));
+            }
+            None => {}
+        }
+        if done || chosen.is_some() {
+            self.dropped = None;
+        }
+    }
+}

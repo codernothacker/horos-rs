@@ -1,17 +1,22 @@
-//! Several images in one: thick slabs. Data: those of the MPR part.
+//! Several images in one: thick slabs, and PET over CT. Data: those of the MPR part.
 
 use super::base::{CloseStudy, OpenStudy, Pixels};
 use super::viewer::{Act, expect};
 use super::{Picture, Stage, Step};
 use crate::app::App;
+use crate::mpr::look::CLUTS;
 use crate::timing::Action;
+use crate::viewer::fusion::Laid;
 use crate::viewer::slab::Slab;
 use crate::viewer::{Content, State};
 use eframe::egui;
-use viewer_engine::{CancelToken, Command, FrameSource, SlabKind, Zoom};
+use viewer_engine::{CancelToken, Command, FrameSource, Refusal, SlabKind, Zoom};
 use viewer_roi_tools::Tool;
 use viewer_types::Pixels as Values;
 
+/// Where the PET has its hot sphere, and how hot it is, as in `make_test_data`.
+const HOT: [f64; 3] = [30.0, -10.0, 60.0];
+const HOT_SUV: f64 = 8.0;
 /// Images of the slabs.
 const IMAGES: usize = 8;
 /// The first of them, from 0.
@@ -114,7 +119,117 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         },
     }));
     steps.push(Box::new(CloseStudy { then_all: false }));
+    steps.extend(fusion());
     steps
+}
+
+fn fusion() -> Vec<Box<dyn Step>> {
+    let mut steps: Vec<Box<dyn Step>> = vec![
+        Box::new(OpenStudy {
+            place: 2,
+            layout: Some((1, 2)),
+            name: "pet-and-ct".into(),
+        }),
+        // The CT alone, and with the PET on top.
+        Box::new(Act {
+            name: "ct-twice",
+            begin: |stage, app, _| {
+                let series = series(stage, app, "CT")?;
+                let id = stage.view.ok_or("no open study")?;
+                app.with_view(id, |v, s| {
+                    (0..2).for_each(|tile| v.show_series(tile, series, s))
+                });
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "fusion",
+            begin: |stage, app, _| {
+                fuse(stage, app, "PET")?;
+                let content = content(stage, app, 1)?;
+                let at = content.geometry();
+                let near = |z: f64| (z - HOT[2]).abs();
+                let places = at.slices.iter().enumerate();
+                let places =
+                    places.filter_map(|(i, s)| Some((i, near(s.as_ref()?.plane.origin[2]))));
+                let hot = places
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .ok_or("no images")?
+                    .0;
+                stage.view_mut(app)?.apply_to_all(&Command::GoTo(hot));
+                Ok(())
+            },
+            check: |stage, app| {
+                expect("fusion", &[laid(stage, app)?], &[Laid::Shown])?;
+                let over = content(stage, app, 1)?.over().ok_or("no fusion")?;
+                let volume = over.volume().ok_or("no volume")?;
+                let suv = volume.sample(HOT).and_then(|s| s.suv).ok_or("no SUV")?;
+                if (suv - HOT_SUV).abs() > 0.05 {
+                    return Err(format!("SUV {suv} instead of {HOT_SUV}"));
+                }
+                stage.note = Some(format!("SUV {suv:.2} in the hot sphere"));
+                Ok(())
+            },
+        }),
+        Box::new(Pixels),
+        Box::new(Act {
+            name: "fusion-with-other-colours",
+            begin: |stage, app, _| {
+                let view = stage.view_mut(app)?;
+                view.activate(1);
+                view.apply(Command::SetZoom(Zoom::Scale(6.0)));
+                view.apply(Command::Rotate(0.3));
+                view.apply(Command::FlipHorizontal);
+                let kind = SlabKind::Mean;
+                view.slab_in(1, Some(Slab { kind, images: 3 }))?;
+                view.over_in(1, |over| {
+                    over.opacity = 0.8;
+                    if let Some(look) = &mut over.look {
+                        look.clut = CLUTS.len() - 1;
+                        look.window.width /= 2.0;
+                    }
+                })
+            },
+            check: |stage, app| expect("fusion", &[laid(stage, app)?], &[Laid::Shown]),
+        }),
+        Box::new(Pixels),
+    ];
+    steps.push(Box::new(Act {
+        name: "another-frame-of-reference",
+        begin: |stage, app, _| fuse(stage, app, "PET moved"),
+        check: |stage, app| {
+            let refused = Laid::Refused(Refusal::DifferentFrameOfReference);
+            expect("fusion", &[laid(stage, app)?], &[refused])
+        },
+    }));
+    steps.push(Box::new(Act {
+        name: "fused-by-choice",
+        begin: |stage, app, _| {
+            stage.view_mut(app)?.accept_fusion(1);
+            Ok(())
+        },
+        check: |stage, app| {
+            let despite = Laid::Despite(Refusal::DifferentFrameOfReference);
+            expect("fusion", &[laid(stage, app)?], &[despite])
+        },
+    }));
+    steps.push(Box::new(Pixels));
+    steps.push(Box::new(CloseStudy { then_all: false }));
+    steps
+}
+
+fn fuse(stage: &Stage, app: &mut App, description: &str) -> Result<(), String> {
+    let series = series(stage, app, description)?;
+    let id = stage.view.ok_or("no open study")?;
+    app.with_view(id, |v, s| v.fuse(1, series, s));
+    Ok(())
+}
+
+fn laid(stage: &Stage, app: &App) -> Result<Laid, String> {
+    let cells = content(stage, app, 1)?.cells();
+    let slice = cells.first().and_then(|c| c.slice()).ok_or("no fusion")?;
+    Ok(slice.laid())
 }
 
 fn series(stage: &Stage, app: &App, description: &str) -> Result<viewer_library::SeriesId, String> {

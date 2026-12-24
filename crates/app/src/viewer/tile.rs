@@ -3,6 +3,7 @@
 use super::Settings;
 use super::cell::Cell;
 use super::cine::Player;
+use super::fusion::{Over, SavedOver};
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
@@ -42,6 +43,7 @@ pub struct Kept {
     pub first: usize,
     pub only_keys: bool,
     pub slab: Option<Slab>,
+    pub over: Option<SavedOver>,
     /// Screen pixels per point.
     pub scale: f64,
 }
@@ -57,6 +59,8 @@ pub struct Content {
     tiling: Tiling,
     /// Several images in one, see `slab.rs`.
     pub(super) slab: Option<Slab>,
+    /// Another series on top, see `fusion.rs`.
+    pub(super) over: Option<Over>,
     cells: Vec<Cell>,
     /// What the loader was last told. `None` while the tile is not visible.
     focus: Option<Focus>,
@@ -190,6 +194,7 @@ impl Content {
             scale: 0.0,
             tiling: Tiling::default(),
             slab: None,
+            over: None,
             cells: vec![Cell::default()],
             focus: None,
             direction: 0,
@@ -211,6 +216,7 @@ impl Content {
             first: self.tiling.first,
             only_keys: self.key_images.only(),
             slab: self.slab,
+            over: self.over.as_ref().map(Over::save),
             scale: self.scale,
         }
     }
@@ -481,6 +487,9 @@ impl Content {
     /// Nothing more will change without the user.
     pub fn settled(&self) -> bool {
         let done = |s| matches!(s, State::Shown | State::Failed(_));
+        if self.over.as_ref().is_some_and(|o| !o.settled()) {
+            return false;
+        }
         self.wanted()
             .iter()
             .all(|(i, cell)| done(self.cells[*cell].state(&self.series, *i, self.slab)))
@@ -612,6 +621,10 @@ impl Content {
                 None => cell.clear(),
             }
         }
+        let wanted = self.over.as_ref().and_then(Over::wanted);
+        for cell in &mut self.cells {
+            cell.update_slice(wanted.as_ref(), gfx);
+        }
         self.count_images();
         // The window for the series comes from the current image, or from another one when that
         // cannot be shown.
@@ -699,6 +712,21 @@ impl Content {
         let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, &reason(text), 0.0)));
         let faults = self.faults(ui, &places, chip.is_some());
         let slabs = self.slab_marks(ui, &places, chip.is_some(), &faults);
+        let above = |cell: usize| {
+            let refused = usize::from(chip.is_some() && cell == 0);
+            let more = faults.iter().chain(&slabs).filter(|f| f.0 == cell);
+            refused + more.count()
+        };
+        let mut fusions = Vec::new();
+        for (cell, (rect, _)) in places.iter().enumerate() {
+            let mut rows = above(cell);
+            for mark in self.over_marks(&self.cells[cell]) {
+                let place = refusal_place(ui, *rect, &mark.texts, 22.0 * rows as f32);
+                fusions.push((cell, mark, place));
+                rows += 1;
+            }
+            self.cells[cell].chips = rows as u8;
+        }
         for (i, (rect, place)) in places.iter().enumerate() {
             let cell = &mut self.cells[i];
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
@@ -710,7 +738,7 @@ impl Content {
             }
             let drawn = viewport
                 .as_ref()
-                .is_some_and(|v| cell.paint(ui, *rect, v, input.gfx));
+                .is_some_and(|v| cell.paint(ui, *rect, v, self.over.as_ref(), input.gfx));
             if !drawn {
                 ui.painter().rect_filled(*rect, 0.0, theme::IMAGE);
             }
@@ -741,7 +769,9 @@ impl Content {
                 let chip = refused.take().and(chip.as_ref()).map(|c| c.1.0);
                 let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
                 let slab = slabs.iter().filter(|s| s.0 == i).map(|s| s.2.0);
-                let taken = chip.into_iter().chain(fault).chain(slab).collect();
+                let fusion = fusions.iter().filter(|f| f.0 == i).map(|f| f.2.0);
+                let taken = chip.into_iter().chain(fault).chain(slab);
+                let taken = taken.chain(fusion).collect();
                 self.annotate(
                     ui,
                     i,
@@ -776,6 +806,14 @@ impl Content {
             #[cfg(test)]
             self.cells[cell].written.push((text.clone(), place.0));
             refusal(ui, ("slab", cell), &text, place, color);
+        }
+        for (i, (cell, mark, place)) in fusions.into_iter().enumerate() {
+            #[cfg(test)]
+            {
+                let text = mark.texts[0].clone();
+                self.cells[cell].written.push((text, place.0));
+            }
+            refusal(ui, ("fusion", cell, i), &mark.hint, place, mark.color);
         }
         self.marks = marks;
     }
@@ -928,7 +966,10 @@ impl Content {
             let value = pixel.and_then(|pixel| probe(&o.frame, pixel));
             let slab = o.frame.header.slab.as_ref();
             let slab = slab.map_or(String::new(), |s| format!(" ({})", s.short_text()));
-            value.map_or(String::new(), |v| format!("{v}{slab}"))
+            let over = self.over.as_ref().zip(pixel);
+            let over = over.and_then(|(o, pixel)| o.probe(cell, pixel));
+            let over = over.map_or(String::new(), |v| format!("  {v}"));
+            value.map_or(String::new(), |v| format!("{v}{slab}{over}"))
         });
         let text = ImageText {
             header: &o.frame.header,

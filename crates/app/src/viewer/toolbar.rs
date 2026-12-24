@@ -1,6 +1,7 @@
 //! The toolbar above the images: first what Horos has, in its order, then our own.
 
 use super::cine::{MAX_RATE, clock};
+use super::fusion::Over;
 use super::icons::Icon;
 use super::key_images::KeyImages;
 use super::mouse::MouseTool;
@@ -8,6 +9,8 @@ use super::settings::Annotations;
 use super::slab::{Slab, USUAL};
 use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
+use crate::mpr::look::{CLUTS, Look, Unit, full_range, presets};
+use crate::mpr::ui::{level_and_width, sample};
 use crate::toolbar::{self as bar, Entry, Item, Place};
 use crate::{feature, theme};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
@@ -16,10 +19,13 @@ use eframe::egui::{
     vec2,
 };
 use std::f64::consts::FRAC_PI_2;
+use std::sync::Arc;
 use viewer_engine::{
     Cine, CineMode, Clut, Command, Direction, Grid, SlabKind, WindowChoice, Zoom, color_table,
     color_table_names,
 };
+use viewer_library::SeriesRow;
+use viewer_mpr::SeriesVolume;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tool {
@@ -31,6 +37,7 @@ enum Tool {
     Mouse,
     Window,
     Volume,
+    Fusion,
     ThickSlab,
     Sync,
     Propagate,
@@ -70,7 +77,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 28] = {
+const ENTRIES: [Entry<Tool>; 29] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -81,6 +88,7 @@ const ENTRIES: [Entry<Tool>; 28] = {
         item(T::Mouse, "mouse", "Mouse button function", 26),
         item(T::Window, "window", "WL/WW & CLUT", 25),
         item(T::Volume, "volume", "2D/3D", 22),
+        item(T::Fusion, "fusion", "Fusion", 11),
         item(T::ThickSlab, "thick-slab", "Thick Slab", 10),
         Entry::Space,
         item(T::Sync, "sync", "Sync", 20),
@@ -117,6 +125,44 @@ const ENTRIES: [Entry<Tool>; 28] = {
         }),
     ]
 };
+
+/// Several series can have the same description, so here the number belongs to it.
+fn in_list(row: &SeriesRow) -> String {
+    format!("{} {}", row.modality, series_title(row))
+}
+
+/// Window and colours of the series on top.
+fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
+    let unit = Unit::of(volume);
+    let Some(look) = &mut over.look else {
+        return;
+    };
+    level_and_width(ui, look, &unit);
+    let hint = "Instead of the window of the images below";
+    ui.checkbox(&mut over.own_window, "Dragging changes this window")
+        .on_hover_text(hint);
+    ui.checkbox(&mut look.invert, "Inverted");
+    ui.separator();
+    for (i, colours) in CLUTS.iter().enumerate() {
+        ui.horizontal(|ui| {
+            sample(ui, i);
+            ui.selectable_value(&mut look.clut, i, colours.name);
+        });
+    }
+    ui.separator();
+    if ui.button("Window as at the start").clicked() {
+        let new = Look::of(volume);
+        (look.window, look.voi) = (new.window, new.voi);
+    }
+    if ui.button("Full range").clicked() {
+        look.window = full_range(volume);
+    }
+    for p in presets(volume).into_iter().flatten() {
+        if ui.button(unit.preset(&p)).clicked() {
+            look.window = p.window();
+        }
+    }
+}
 
 /// As it is called in the bar.
 fn long_name(kind: SlabKind) -> &'static str {
@@ -194,6 +240,12 @@ impl StudyView {
                 });
             }
             Tool::Volume => return self.volume_menu(ui, cx),
+            Tool::Fusion => {
+                let several = self.active().is_some();
+                return bar::group(ui, "Fusion", |ui| {
+                    ui.add_enabled_ui(several, |ui| self.fusion_tools(ui, cx));
+                });
+            }
             Tool::ThickSlab => {
                 let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
                 return bar::group(ui, "Thick Slab", |ui| {
@@ -412,6 +464,72 @@ impl StudyView {
                 }
             });
         });
+    }
+
+    /// Another series over that of the active tile.
+    fn fusion_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        const WIDTH: f32 = 116.0;
+        const OFF: &str = "Off";
+        let tile = self.active;
+        let others: Vec<_> = self
+            .fusable(tile)
+            .iter()
+            .map(|s| (s.id, in_list(s)))
+            .collect();
+        let now = self.active().and_then(Content::over);
+        let now = now.map(|o| (o.row.id, o.name()));
+        let mut chosen = None;
+        bar::rows(ui, |ui| {
+            ui.set_min_width(WIDTH);
+            let shown = now.as_ref().map_or(OFF, |n| &n.1);
+            bar::popup(ui, "Series on top", shown, WIDTH, false, |ui| {
+                if ui.selectable_label(now.is_none(), OFF).clicked() {
+                    chosen = Some(None);
+                }
+                if others.is_empty() {
+                    ui.weak("There is no other series with several images");
+                }
+                for (id, name) in &others {
+                    let on = now.as_ref().is_some_and(|n| n.0 == *id);
+                    if ui.selectable_label(on, name).clicked() && !on {
+                        chosen = Some(Some(*id));
+                    }
+                }
+            });
+            let mut unused = 0.5;
+            let mut over = self.active_mut().and_then(Content::over_mut);
+            ui.add_enabled_ui(over.is_some(), |ui| {
+                ui.spacing_mut().slider_width = WIDTH;
+                let opacity = over.as_mut().map_or(&mut unused, |o| &mut o.opacity);
+                let slider = ui.add(Slider::new(&mut *opacity, 0.0..=1.0).show_value(false));
+                let (enabled, percent) = (ui.is_enabled(), f64::from(*opacity) * 100.0);
+                slider.widget_info(|| WidgetInfo::slider(enabled, percent, "Opacity on top"));
+                slider.on_hover_text(format!("Opacity of the series on top: {percent:.0} %"));
+            });
+            let ready = over.and_then(|o| {
+                let volume = Arc::clone(o.volume()?);
+                Some((volume, o))
+            });
+            ui.add_enabled_ui(ready.is_some(), |ui| {
+                bar::popup(
+                    ui,
+                    "Window and colours on top",
+                    "Window & CLUT",
+                    WIDTH,
+                    true,
+                    |ui| {
+                        if let Some((volume, over)) = ready {
+                            look_on_top(ui, &volume, over);
+                        }
+                    },
+                );
+            });
+        });
+        match chosen {
+            Some(Some(series)) => self.fuse(tile, series, cx.services),
+            Some(None) => self.end_fusion(tile),
+            None => {}
+        }
     }
 
     /// The images of the active tile together with those after them.

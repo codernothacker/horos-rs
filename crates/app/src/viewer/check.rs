@@ -2,8 +2,9 @@
 
 use super::cell::overlay_scale;
 use super::cine::Player;
-use super::gpu::{OVERLAY, display, table_name, without_gaps};
+use super::gpu::{Above, OVERLAY, display, table_name, without_gaps};
 use super::{State, StudyView, Tile};
+use crate::mpr::look::CLUTS;
 use serde::Serialize;
 use viewer_engine::color_table;
 use viewer_render::Clut;
@@ -98,11 +99,19 @@ impl StudyView {
                 let reduce = overlay_scale(&viewport);
                 let overlay = shown.frame.overlay_image(reduce, OVERLAY);
                 let overlay = overlay.as_ref().filter(|_| cell.shows_overlay());
-                let layer = overlay.map(|o| (o, reduce));
+                let lines = overlay.map(|o| Above::Lines(o, reduce));
+                let fused = cell.fused(content.over());
+                let clut = fused.as_ref().map(|f| CLUTS[f.look.clut].table(true));
+                let slice = cell.slice();
+                let layer = match (slice.and_then(|s| s.frame.as_ref()), &fused, &clut) {
+                    (Some(frame), Some(fused), Some(clut)) => {
+                        Some(Above::Fused(frame, clut, fused))
+                    }
+                    _ if slice.is_some() => None,
+                    _ => lines,
+                };
                 let params = display(&viewport, &frame, table.as_ref(), layer);
                 let params = params.ok_or("nothing to compare")?;
-                let image = content.key_images.entry(shown.index).map(|e| e.image);
-                let film = image.and_then(|i| content.key_images.film(i));
                 all.push(Expected {
                     tile: n + 1,
                     image: shown.index + 1,
@@ -110,12 +119,7 @@ impl StudyView {
                     place: cell.place,
                     pixels: viewer_render::reference::render(&params, [width, height])
                         .map_err(|e| e.to_string())?,
-                    notice: {
-                        let faults = film.is_some_and(|f| !f.notes.is_empty());
-                        let slab = shown.frame.header.slab.is_some();
-                        let rows = u8::from(faults) + u8::from(slab);
-                        (rows > 0).then(|| [24.0, 28.0 + 22.0 * f32::from(rows)])
-                    },
+                    notice: (cell.chips > 0).then(|| [24.0, 28.0 + 22.0 * f32::from(cell.chips)]),
                 });
             }
         }

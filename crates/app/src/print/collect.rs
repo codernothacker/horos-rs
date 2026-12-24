@@ -91,6 +91,19 @@ pub fn collect(
         What::Image => active.as_ref().is_some_and(slab),
         _ => false,
     };
+    let fused = |t: &&SavedPicture| t.fused;
+    let two = match order.what {
+        What::Shown => tiles.iter().flatten().any(|t| fused(&t)),
+        What::Image => active.as_ref().is_some_and(fused),
+        _ => false,
+    };
+    if two {
+        return Err(
+            "The view shows a fusion of two series, which cannot be printed. End it to print \
+                    the images below, or print the series."
+                .into(),
+        );
+    }
     if refused {
         return Err(
             "The view shows a thick slab, which cannot be printed. Switch it off to print \
@@ -166,6 +179,9 @@ pub fn collect(
     let mut notes = videos.notes;
     if parts.iter().any(|p| p.tile.as_ref().is_some_and(slab)) {
         notes.push("The single images are printed, not the thick slab of the view.".into());
+    }
+    if parts.iter().any(|p| p.tile.as_ref().is_some_and(fused)) {
+        notes.push("The series is printed without the other one that is fused with it.".into());
     }
     let mut collected = Collected {
         notes,

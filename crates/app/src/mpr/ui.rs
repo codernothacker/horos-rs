@@ -356,14 +356,8 @@ fn starting_planes(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
     });
 }
 
-/// Window and colours of a volume.
-pub fn look(ui: &mut Ui, layer: &mut Layer, salt: &str) {
-    let Some(volume) = layer.volume.clone() else {
-        ui.colored_label(theme::DIM, "Loading");
-        return;
-    };
-    let unit = Unit::of(&volume);
-    let look = &mut layer.look;
+/// As numbers, in the unit on screen.
+pub fn level_and_width(ui: &mut Ui, look: &mut Look, unit: &Unit) {
     ui.horizontal(|ui| {
         let width = look.window.width.abs().max(1e-9) * unit.factor;
         for (name, value) in [
@@ -385,6 +379,17 @@ pub fn look(ui: &mut Ui, layer: &mut Layer, salt: &str) {
         }
         ui.label(RichText::new(&unit.name).color(theme::DIM));
     });
+}
+
+/// Window and colours of a volume.
+pub fn look(ui: &mut Ui, layer: &mut Layer, salt: &str) {
+    let Some(volume) = layer.volume.clone() else {
+        ui.colored_label(theme::DIM, "Loading");
+        return;
+    };
+    let unit = Unit::of(&volume);
+    let look = &mut layer.look;
+    level_and_width(ui, look, &unit);
     ui.horizontal(|ui| {
         ui.menu_button("Window", |ui| {
             if ui.button("As at the start").clicked() {
@@ -428,7 +433,7 @@ pub fn look(ui: &mut Ui, layer: &mut Layer, salt: &str) {
 }
 
 /// The colours from low to high.
-fn sample(ui: &mut Ui, clut: usize) {
+pub fn sample(ui: &mut Ui, clut: usize) {
     const STEPS: usize = 16;
     let (rect, _) = ui.allocate_exact_size(vec2(48.0, 10.0), egui::Sense::hover());
     let width = rect.width() / STEPS as f32;

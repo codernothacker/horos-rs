@@ -93,6 +93,7 @@ impl StudyView {
                 Tile::Empty | Tile::Failed(..) => {}
             }
         }
+        self.renew_overs(services);
         // Empty places are left alone, unless there was nothing to show at all.
         if self.tiles.iter().all(|t| matches!(t, Tile::Empty)) {
             self.fill_tiles(services);

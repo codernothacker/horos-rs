@@ -2,7 +2,7 @@
 //! are drawn. No widgets.
 
 use super::gpu::{Detail, Gfx, LayerJob, Looks, OnGpu, Pictures, Wanted, slab};
-use super::look::{HOT, Look, SavedLook, Unit, no_suv};
+use super::look::{HOT, Look, SavedLook, Unit, notes, short_notes};
 use super::turns::{Planes, SavedPlanes};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -12,7 +12,7 @@ use std::time::{Duration, Instant};
 use viewer_library::SeriesId;
 use viewer_mpr::{
     Command, Fusion, PhaseStatus, PhaseStore, PointPair, SeriesVolume, SlabMode, Start, View,
-    ViewOutput, Warning, slab_samples,
+    ViewOutput, slab_samples,
 };
 use viewer_render::{RenderError, ReslicePlane};
 use viewer_types::{PlaneGeometry, Vec3, dot};
@@ -606,9 +606,7 @@ impl Scene {
             let Some(volume) = &layer.volume else {
                 return;
             };
-            let warnings = volume.warnings().iter().map(Warning::to_string);
-            let more = [no_suv(volume), tilt(volume)].into_iter().flatten();
-            for text in warnings.chain(more) {
+            for text in notes(volume).into_iter().chain(tilt(volume)) {
                 all.push(if several {
                     format!("{}: {text}", layer.name)
                 } else {
@@ -648,15 +646,7 @@ impl Scene {
             add(&notice);
         }
         for volume in self.volumes() {
-            for warning in volume.warnings() {
-                match warning {
-                    Warning::Resampled { .. } => add("Uneven slices, partly interpolated"),
-                    Warning::GapsBetweenSlices { .. } => add("Gaps between slices"),
-                    Warning::UnknownThickness { .. } => add("Slice thickness unknown"),
-                    Warning::Replaced(_) => add("Missing values replaced"),
-                    _ => {}
-                }
-            }
+            short_notes(volume).into_iter().for_each(&mut add);
         }
         if self.detail == Detail::Coarser {
             add("Half resolution");

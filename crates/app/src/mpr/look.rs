@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use viewer_engine::{PixelUnit, WindowPreset};
-use viewer_mpr::{Sample, SeriesVolume};
+use viewer_mpr::{Sample, SeriesVolume, Warning};
 use viewer_render::Clut;
 use viewer_types::{VoiFunction, Window};
 
@@ -245,11 +245,33 @@ pub fn reading(sample: &Sample) -> String {
     text
 }
 
+/// What the reader has to know about a volume, in a few words each.
+pub fn short_notes(volume: &SeriesVolume) -> Vec<&'static str> {
+    let mut notes = Vec::new();
+    for warning in volume.warnings() {
+        let note = match warning {
+            Warning::Resampled { .. } => "Uneven slices, partly interpolated",
+            Warning::GapsBetweenSlices { .. } => "Gaps between slices",
+            Warning::UnknownThickness { .. } => "Slice thickness unknown",
+            Warning::Replaced(_) => "Missing values replaced",
+            _ => continue,
+        };
+        if !notes.contains(&note) {
+            notes.push(note);
+        }
+    }
+    notes
+}
+
+/// The same in full sentences.
+pub fn notes(volume: &SeriesVolume) -> Vec<String> {
+    let warnings = volume.warnings().iter().map(Warning::to_string);
+    warnings.chain(no_suv(volume)).collect()
+}
+
 /// Why a PET volume is not shown in SUV.
 pub fn no_suv(volume: &SeriesVolume) -> Option<String> {
-    let varies = volume
-        .warnings()
-        .contains(&viewer_mpr::Warning::NoCommonSuvFactor);
+    let varies = volume.warnings().contains(&Warning::NoCommonSuvFactor);
     // That warning gives the reason itself.
     if volume.modality() != Some("PT") || volume.suv_factor().is_some() || varies {
         return None;

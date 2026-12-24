@@ -1,7 +1,7 @@
 //! Tiles on a real adapter. Without one the tests are skipped with a notice.
 
 use super::cell::{Cell, overlay_scale};
-use super::gpu::{Gfx, OVERLAY, display, without_gaps};
+use super::gpu::{Above, Gfx, OVERLAY, display, without_gaps};
 use super::tile::State;
 use crate::gpu_info::device_descriptor;
 use eframe::egui;
@@ -174,7 +174,12 @@ fn tables_and_overlays_equal_the_reference() {
         let over = gpu.gfx.upload_overlay(&loaded, reduce);
         let over = over.result().unwrap().unwrap().unwrap();
         let colors = gpu.gfx.table(table).unwrap();
-        let params = display(&viewport, &image, Some(&colors), Some((&over, reduce)));
+        let params = display(
+            &viewport,
+            &image,
+            Some(&colors),
+            Some(Above::Lines(&over, reduce)),
+        );
         let (device, queue) = (&gpu.state.device, &gpu.state.queue);
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let drawn = headless::render(device, queue, &params.unwrap(), size, format).unwrap();
@@ -182,7 +187,12 @@ fn tables_and_overlays_equal_the_reference() {
         let frame = without_gaps(&loaded);
         let colors = Clut(*color_table(table).unwrap());
         let over = loaded.overlay_image(reduce, OVERLAY).unwrap();
-        let params = display(&viewport, &frame, Some(&colors), Some((&over, reduce)));
+        let params = display(
+            &viewport,
+            &frame,
+            Some(&colors),
+            Some(Above::Lines(&over, reduce)),
+        );
         let wanted = reference::render(&params.unwrap(), size).unwrap();
         let (drawn, _) = drawn.as_chunks::<4>();
         assert_eq!(drawn.len(), wanted.len());
