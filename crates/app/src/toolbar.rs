@@ -256,7 +256,7 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
         return theme::tool(ui, icon, on, hint);
     }
     if floats(ui) {
-        return round(ui, icon, on, hint).on_hover_text(hint);
+        return told(round(ui, icon, on, hint), hint);
     }
     large(ui, name, icon, on, hint).on_hover_text(hint)
 }
@@ -268,6 +268,11 @@ pub fn switch(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
         return ui.checkbox(&mut checked, hint);
     }
     button(ui, name, icon, on, hint)
+}
+
+/// Its tip, which it has too when there is nothing to do.
+fn told(response: Response, hint: &str) -> Response {
+    response.on_hover_text(hint).on_disabled_hover_text(hint)
 }
 
 /// Alone in a round place that floats.
@@ -468,7 +473,7 @@ pub fn cell(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
         return theme::tool(ui, icon, on, hint);
     }
     if floats(ui) {
-        return round(ui, icon, on, hint).on_hover_text(hint);
+        return told(round(ui, icon, on, hint), hint);
     }
     let (rect, response) = ui.allocate_exact_size(vec2(CELL, CELL), Sense::click());
     let enabled = ui.is_enabled();

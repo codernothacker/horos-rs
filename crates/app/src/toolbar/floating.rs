@@ -171,7 +171,8 @@ impl Stage {
 
     fn notes(&self, ui: &Ui, notes: &[(String, String)]) {
         let low = if self.hidden { 4.0 } else { self.edge() - 4.0 };
-        let mut at = pos2(self.all.left() + self.edge(), self.all.bottom() - low);
+        // In one line with the texts in the corners.
+        let mut at = pos2(self.all.left() + 8.0, self.all.bottom() - low);
         // In a narrow window they are above the dock, never below it.
         let dock = dock_place(ui.ctx(), self.id);
         if !self.hidden && dock.is_some_and(|d| d.left() < at.x + 190.0) {
@@ -460,7 +461,7 @@ pub fn hand<T: Copy, I: crate::theme::Symbol>(
 
 fn in_hand(ui: &mut Ui, icon: impl crate::theme::Symbol, on: bool, hint: &str) -> egui::Response {
     if !on {
-        return super::round(ui, icon, false, hint).on_hover_text(hint);
+        return super::told(super::round(ui, icon, false, hint), hint);
     }
     // The hint begins with the name.
     let name = hint.split([':', '(']).next().unwrap_or(hint).trim();

@@ -462,13 +462,13 @@ fn undo(ui: &mut Ui, curve: &mut Curve) {
     toolbar::group(ui, "Undo", |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_enabled_ui(curve.editor().can_undo(), |ui| {
-            let hint = "Undo the change of the path";
+            let hint = "Undo the change of the path (Ctrl+Z)";
             if toolbar::cell(ui, PlaneIcon::Undo, false, hint).clicked() {
                 curve.undo();
             }
         });
         ui.add_enabled_ui(curve.editor().can_redo(), |ui| {
-            let hint = "Redo the change of the path";
+            let hint = "Redo the change of the path (Ctrl+Y)";
             if toolbar::cell(ui, PlaneIcon::Redo, false, hint).clicked() {
                 curve.redo();
             }

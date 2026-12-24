@@ -690,12 +690,12 @@ fn undo(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Undo", |ui| {
         ui.spacing_mut().item_spacing.x = 0.0;
         ui.add_enabled_ui(scene.can_undo(), |ui| {
-            if toolbar::cell(ui, Icon::Undo, false, "Undo").clicked() {
+            if toolbar::cell(ui, Icon::Undo, false, "Undo (Ctrl+Z)").clicked() {
                 scene.undo();
             }
         });
         ui.add_enabled_ui(scene.can_redo(), |ui| {
-            if toolbar::cell(ui, Icon::Redo, false, "Redo").clicked() {
+            if toolbar::cell(ui, Icon::Redo, false, "Redo (Ctrl+Y)").clicked() {
                 scene.redo();
             }
         });

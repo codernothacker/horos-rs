@@ -614,11 +614,16 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
             for (icon, hint, some, what) in [
                 (
                     Icon::Undo,
-                    "Undo the last cut",
+                    "Undo the last cut (Ctrl+Z)",
                     state.undo > 0,
                     Action::Undo,
                 ),
-                (Icon::Redo, "Redo the cut", state.redo > 0, Action::Redo),
+                (
+                    Icon::Redo,
+                    "Redo the cut (Ctrl+Y)",
+                    state.redo > 0,
+                    Action::Redo,
+                ),
             ] {
                 let button = ui.add_enabled_ui(some, |ui| toolbar::cell(ui, icon, false, hint));
                 if button.inner.clicked() {

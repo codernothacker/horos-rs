@@ -1,8 +1,9 @@
 use super::*;
 use crate::feature::{Command, Feature, Kind, Request};
 use crate::testing::*;
+use eframe::egui;
 use eframe::egui::{Key, Rect};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use viewer_engine::Clut;
 use viewer_library::{StudyQuery, StudyRow};
 
@@ -108,7 +109,7 @@ const MPR: Bar = Bar {
         "Axis: lines of the other planes in the active view. With Shift: in the others",
         "Mouse position: the place under the pointer as a dot in the other views",
         "Sync zoom: all planes with the same magnification",
-        "Redo",
+        "Redo (Ctrl+Y)",
         "DICOM File",
         "patient",
         "Text on images",
@@ -155,7 +156,7 @@ const CURVED: Bar = Bar {
         "Automatic path (A): click both ends inside a bright vessel",
         "All views",
         "Planes as at the start, and everything in sight (R)",
-        "Undo the change of the path",
+        "Undo the change of the path (Ctrl+Z)",
         "DICOM File",
         "Axis: lines of the other planes in the active view. With Shift: in the others",
         "CPR axis: path and cross sections in the curved view",
@@ -347,6 +348,39 @@ fn every_picture_says_who_it_is_with_and_without_controls() {
                 p.key_press(Key::J);
                 p.run_steps(4);
             }
+        }
+    }
+}
+
+/// Pictures alone say nothing to a screen reader, and little to others.
+#[test]
+fn every_tool_of_a_dock_has_a_name_and_shows_it() {
+    for bar in [&MPR, &VOLUME, &CURVED] {
+        let (_folder, mut p) = show(bar);
+        size(&mut p, 1920.0, 1.0);
+        p.ctx.all_styles_mut(|s| {
+            s.interaction.tooltip_delay = 0.0;
+            s.interaction.show_tooltips_only_when_still = false;
+        });
+        let dock = p.get_by_label(MORE).rect().center().y;
+        let role = egui::accesskit::Role::Button;
+        let tools: Vec<(Rect, String)> = p
+            .query_all_by_role(role)
+            .filter(|n| (n.rect().center().y - dock).abs() < 2.0)
+            .map(|n| (n.rect(), n.accesskit_node().label().unwrap_or_default()))
+            .collect();
+        assert!(tools.len() > 12, "{tools:?}");
+        for (rect, name) in tools {
+            assert!(name.trim().len() > 1, "{rect:?} has no name");
+            p.hover_at(rect.center());
+            p.run_steps(4);
+            let is_tip = |l: &egui::LayerId| l.order == egui::Order::Tooltip;
+            let tips = p
+                .ctx
+                .memory(|m| m.areas().visible_layer_ids().iter().any(is_tip));
+            assert!(tips, "{name} says nothing");
+            p.hover_at(Pos2::new(600.0, 300.0));
+            p.run_steps(3);
         }
     }
 }

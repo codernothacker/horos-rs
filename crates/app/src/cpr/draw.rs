@@ -1110,7 +1110,14 @@ fn curved_corners(
         lines.extend(who.iter().map(|w| plain(w)));
     }
     lines.push(plain(&scene.base.name));
-    planes::write(painter, rect, &lines, Align2::RIGHT_TOP, size, taken);
+    planes::write_on(
+        painter,
+        rect,
+        &lines,
+        (Align2::RIGHT_TOP, size),
+        taken,
+        true,
+    );
     let mut lines = vec![
         plain(title),
         plain(&format!("View size: {width} x {height}")),
@@ -1123,13 +1130,20 @@ fn curved_corners(
             lines.push(plain(&format!("{name}: {:.2} cm", mm / 10.0)));
         }
     }
-    planes::write(painter, rect, &lines, Align2::LEFT_TOP, size, taken);
+    planes::write_on(painter, rect, &lines, (Align2::LEFT_TOP, size), taken, true);
     let view = made.geometry.view();
     let pointer = response.hover_pos().map(|p| map.place(p));
     let point = pointer.and_then(|p| view.to_patient(made.sheet.pixel_of(p)));
     let mut lines = values(scene, point, view.slab().thickness > 0.0);
     lines.extend([plain(slab), plain(at)]);
-    planes::write(painter, rect, &lines, Align2::LEFT_BOTTOM, size, taken);
+    planes::write_on(
+        painter,
+        rect,
+        &lines,
+        (Align2::LEFT_BOTTOM, size),
+        taken,
+        true,
+    );
 
     // Along the picture there is no common scale: that is on the centreline.
     let what = match made.order.shape.kind {

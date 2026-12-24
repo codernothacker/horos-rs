@@ -172,7 +172,7 @@ fn every_command_of_the_window() {
     p.key_press_modifiers(Modifiers::COMMAND, Key::Y);
     p.step();
     assert_eq!(normals(scene(&mut p, tab)), turned);
-    p.get_by_label("Undo").click();
+    p.get_by_label("Undo (Ctrl+Z)").click();
     p.step();
     p.step();
     assert_eq!(normals(scene(&mut p, tab)), straight);

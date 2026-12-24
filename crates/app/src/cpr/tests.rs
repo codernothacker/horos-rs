@@ -162,7 +162,7 @@ fn points_are_set_moved_put_between_and_removed() {
     p.key_press_modifiers(Modifiers::COMMAND, Key::Y);
     p.step();
     assert_eq!(curve(&mut p, tab).points()[1], moved);
-    tool(&mut p, "Undo the change of the path");
+    tool(&mut p, "Undo the change of the path (Ctrl+Z)");
     assert_eq!(curve(&mut p, tab).points(), points);
 
     // A click on the path puts a point on it, between its neighbours.

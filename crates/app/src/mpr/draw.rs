@@ -9,7 +9,7 @@ use crate::theme::font;
 use crate::toolbar::floating::settle;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Modifiers, Painter, PointerButton, Pos2, Rect, Response,
-    Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    Role, Sense, Shape, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use eframe::egui_wgpu;
 use std::sync::Arc;
@@ -27,6 +27,8 @@ const NEAR_LINE: f32 = 6.0;
 /// Of the frame of the active view, as far as it is inside, and of the coloured corner.
 const FRAME: f32 = 1.5;
 const TAG: f32 = 10.0;
+/// With less free height the ruler below would be in the middle of the picture.
+const LOW: f32 = 150.0;
 /// Between the text in the corners and the edge, so that the frame does not cover it.
 pub const MARGIN: f32 = 8.0;
 /// The scales, as far from the left and from the lower edge as in Horos.
@@ -425,6 +427,18 @@ pub fn write(
     size: f32,
     taken: &mut Vec<Rect>,
 ) -> Rect {
+    write_on(painter, rect, lines, (align, size), taken, false)
+}
+
+/// As [`write`], on a dark `ground` where lines would go through the text.
+pub fn write_on(
+    painter: &Painter,
+    rect: Rect,
+    lines: &[(String, Color32)],
+    (align, size): (Align2, f32),
+    taken: &mut Vec<Rect>,
+    ground: bool,
+) -> Rect {
     if lines.is_empty() {
         return Rect::NOTHING;
     }
@@ -437,6 +451,10 @@ pub fn write(
     let corner = align.pos_in_rect(&rect.shrink(MARGIN));
     let place = align.anchor_size(corner, whole);
     let place = settle(place, rect, align.y() == egui::Align::Max, taken);
+    if ground {
+        let dark = Color32::from_black_alpha(170);
+        painter.rect_filled(place.expand2(vec2(3.0, 1.0)), theme::RADIUS, dark);
+    }
     let align = Align2([align.x(), egui::Align::Min]);
     let mut at = align.pos_in_rect(&place);
     for (line, color) in lines {
@@ -490,11 +508,10 @@ pub fn view(
         return Rect::NOTHING;
     }
     // Lines without a picture would point to nothing. Without a GPU, in tests, they stay.
-    if (has_picture || input.gfx.is_none()) && scene.axis[out.view as usize] {
-        lines(&painter, out, place);
-        if input.mouse_position && scene.grab.is_none() {
-            pointer(&painter, scene, out, place);
-        }
+    let behind = painter.add(Shape::Noop);
+    let with_lines = (has_picture || input.gfx.is_none()) && scene.axis[out.view as usize];
+    if with_lines && input.mouse_position && scene.grab.is_none() {
+        pointer(&painter, scene, out, place);
     }
     if has_picture || input.gfx.is_none() {
         scene.paint_measures(&painter, out, place);
@@ -506,43 +523,96 @@ pub fn view(
     let mut taken = input.taken.clone();
     taken.retain(|t| t.intersects(rect));
     let who = input.patient.filter(|_| input.text);
+    // What the lines leave free.
+    let mut texts = Vec::new();
     if let Some(who) = who {
-        right_corner(&painter, scene, who, rect, &mut taken);
+        texts.push(right_corner(&painter, scene, who, rect, &mut taken));
     }
     letters(&painter, out, rect, &mut taken);
     let tag = left_corner(
         &painter, scene, out, place, response, &title, input, &mut taken,
     );
+    // It is written last.
+    texts.extend(taken.last());
     if input.text {
         if who.is_none() {
-            write(
+            texts.push(write(
                 &painter,
                 rect,
                 &what(scene),
                 Align2::RIGHT_TOP,
                 text_size(rect),
                 &mut taken,
-            );
+            ));
         }
-        low_corner(&painter, scene, out, rect, &mut taken);
+        texts.push(low_corner(&painter, scene, out, rect, &mut taken));
         scales(&painter, out, place, &mut taken);
     }
     banner(&painter, rect, &marks, &mut taken);
+    if with_lines {
+        painter.set(behind, lines(out, place, &texts));
+    }
     tag
 }
 
 /// Where the other planes are: one line for each, and thinner ones for the faces of a slab.
-fn lines(painter: &Painter, out: &ViewOutput, place: Place) {
+/// They are interrupted at the texts.
+fn lines(out: &ViewOutput, place: Place, texts: &[Rect]) -> Shape {
+    let mut all = Vec::new();
+    let mut add = |line: &Line, stroke: Stroke| {
+        let ends = [place.point(line.from), place.point(line.to)];
+        let parts = beside(ends, texts).into_iter();
+        all.extend(parts.map(|ends| Shape::line_segment(ends, stroke)));
+    };
     for line in &out.lines {
-        let ends = |l: &Line| [place.point(l.from), place.point(l.to)];
         let color = colour(line.view);
         for edge in line.slab_edges.iter().flatten() {
-            painter.line_segment(ends(edge), Stroke::new(1.0, color));
+            add(edge, Stroke::new(1.0, color));
         }
         if let Some(center) = &line.center {
-            painter.line_segment(ends(center), Stroke::new(2.0, color));
+            add(center, Stroke::new(2.0, color));
         }
     }
+    Shape::Vec(all)
+}
+
+/// The parts of a line that are in none of these places.
+fn beside([from, to]: [Pos2; 2], places: &[Rect]) -> Vec<[Pos2; 2]> {
+    let way = to - from;
+    // From where to where it is inside, as parts of its length.
+    let inside = |r: &Rect| {
+        let r = r.expand(2.0);
+        let (mut enters, mut leaves) = (0.0_f32, 1.0_f32);
+        for (start, step, low, high) in [
+            (from.x, way.x, r.left(), r.right()),
+            (from.y, way.y, r.top(), r.bottom()),
+        ] {
+            if step.abs() < 1e-6 {
+                if start < low || start > high {
+                    return None;
+                }
+                continue;
+            }
+            let (a, b) = ((low - start) / step, (high - start) / step);
+            enters = enters.max(a.min(b));
+            leaves = leaves.min(a.max(b));
+        }
+        (enters < leaves).then_some((enters, leaves))
+    };
+    let mut gaps: Vec<_> = places.iter().filter_map(inside).collect();
+    gaps.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let mut parts = Vec::new();
+    let mut start = 0.0;
+    for (enters, leaves) in gaps {
+        if enters > start {
+            parts.push([from + way * start, from + way * enters]);
+        }
+        start = leaves.max(start);
+    }
+    if start < 1.0 {
+        parts.push([from + way * start, to]);
+    }
+    parts
 }
 
 /// The place under the pointer: a dot in the other views, and in its own one what the other
@@ -632,7 +702,23 @@ pub fn rulers(
     taken: &mut Vec<Rect>,
 ) {
     let line = Stroke::new(1.0, SCALE);
-    for (i, ruler) in rulers_of(rect, per_mm).into_iter().enumerate() {
+    let mut found = rulers_of(rect, per_mm);
+    // What is free between the letters above and below.
+    let middle = rect.center();
+    let over = taken.iter().filter(|t| t.x_range().contains(middle.x));
+    let (mut top, mut bottom) = (rect.top(), rect.bottom());
+    for t in over {
+        if t.center().y < middle.y {
+            top = top.max(t.bottom());
+        } else {
+            bottom = bottom.min(t.top());
+        }
+    }
+    if bottom - top < LOW && found[1].is_some() {
+        // One of them says it, and both would be in the middle of the picture.
+        found[0] = None;
+    }
+    for (i, ruler) in found.into_iter().enumerate() {
         let Some(Ruler { ends, label }) = ruler else {
             continue;
         };
@@ -651,7 +737,15 @@ pub fn rulers(
             vec2(10.0, 0.0)
         };
         let whole = Rect::from_two_pos(ends[0], ends[1] + marks).union(words);
-        let there = settle(whole, rect, true, taken);
+        let mut there = settle(whole, rect, true, taken);
+        if i == 1 && there.left() != whole.left() {
+            // Not in the middle either, but at the other edge.
+            let other = whole.translate(vec2(rect.right() - MARGIN - whole.right(), 0.0));
+            let other = settle(other, rect, true, taken);
+            if other.right() == rect.right() - MARGIN {
+                there = other;
+            }
+        }
         taken.push(there);
         let by = there.min - whole.min;
         let ends = ends.map(|end| end + by);
@@ -763,12 +857,12 @@ fn right_corner(
     who: &[String; 3],
     rect: Rect,
     taken: &mut Vec<Rect>,
-) {
+) -> Rect {
     let size = text_size(rect);
     let who = who_lines(painter, who, size, rect);
     let mut lines: Vec<_> = who.into_iter().map(plain).collect();
     lines.extend(what(scene));
-    write(painter, rect, &lines, Align2::RIGHT_TOP, size, taken);
+    write(painter, rect, &lines, Align2::RIGHT_TOP, size, taken)
 }
 
 /// The plane with its colour, and what is under the pointer.
@@ -820,7 +914,7 @@ fn low_corner(
     out: &ViewOutput,
     rect: Rect,
     taken: &mut Vec<Rect>,
-) {
+) -> Rect {
     // What a pixel of the volume is on the screen.
     let grid = scene.planes.get().grid();
     let zoom = grid.first_slice().col_spacing / out.plane.col_spacing * 100.0;
@@ -837,7 +931,7 @@ fn low_corner(
         Align2::LEFT_BOTTOM,
         text_size(rect),
         taken,
-    );
+    )
 }
 
 /// What the volumes hold under the pointer. For a slab it is the value in the plane itself.
@@ -925,6 +1019,22 @@ fn banner(painter: &Painter, rect: Rect, marks: &[String], taken: &mut Vec<Rect>
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn lines_are_interrupted_at_texts() {
+        let text = |x: f32, y: f32| Rect::from_min_size(pos2(x, y), vec2(96.0, 26.0));
+        let line = [pos2(0.0, 50.0), pos2(400.0, 50.0)];
+        let texts = [text(302.0, 40.0), text(12.0, 40.0), text(100.0, 200.0)];
+        let parts = beside(line, &texts);
+        let ends: Vec<_> = parts.iter().map(|p| p.map(|p| p.x.round())).collect();
+        assert_eq!(ends, [[0.0, 10.0], [110.0, 300.0]]);
+        // Upright, over all of it, and beside all.
+        let up = beside([pos2(50.0, 0.0), pos2(50.0, 100.0)], &texts);
+        assert_eq!(up.len(), 2);
+        assert!(beside([pos2(20.0, 45.0), pos2(90.0, 60.0)], &texts).is_empty());
+        let free = [pos2(0.0, 5.0), pos2(400.0, 9.0)];
+        assert_eq!(beside(free, &texts), [free]);
+    }
 
     #[test]
     fn rulers_have_the_length_of_their_labels() {
