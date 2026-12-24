@@ -111,7 +111,7 @@ fn budget_is_kept_and_given_back() {
     let targets = [&gray, &color].map(|mode| caster.target(&device, mode, [64, 64]).unwrap());
     assert_eq!(memory::used(), 2 * 4 * 64 * 64 * (1 + gl));
     drop(targets);
-    let every = vec![1; 32 * 32 * 32];
+    let every = vec![u64::MAX; 32 * 32];
     let mask = VolumeMask::upload(&device, &queue, [32; 3], &every).unwrap();
     assert_eq!((mask.bytes(), memory::used()), (32 * 32 * 4, 32 * 32 * 4));
     memory::set_budget(Some(32 * 32 * 4 + 10));

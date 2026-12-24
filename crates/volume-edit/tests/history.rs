@@ -26,8 +26,22 @@ fn block(edit: &VolumeEdit, a: [f64; 2], b: [f64; 2], cut: Cut) -> Change {
         outline: &outline,
         cut,
         deepest: None,
+        crop: None,
     };
     edit.cut(&scissor, &mut go()).unwrap()
+}
+
+/// The smallest box around all voxels that are not the same.
+fn difference(dims: [u32; 3], a: &[u8], b: &[u8]) -> VoxelBox {
+    let mut part = dims.map(|n| n..0);
+    for (i, _) in a.iter().zip(b).enumerate().filter(|(_, (a, b))| a != b) {
+        let i = i as u32;
+        let at = [i % dims[0], i / dims[0] % dims[1], i / dims[0] / dims[1]];
+        for (r, v) in part.iter_mut().zip(at) {
+            *r = r.start.min(v)..r.end.max(v + 1);
+        }
+    }
+    part
 }
 
 #[test]
@@ -39,8 +53,6 @@ fn a_thousand_steps_and_back() {
     volume.voxels = (0..71 * 23 * 19).map(|_| noise.below(100) as f32).collect();
     let mut edit = VolumeEdit::new(&volume, VolumeEdit::DEFAULT_UNDO_BYTES).unwrap();
     let start = shown(&edit);
-    // Kept up to date only within the boxes that are reported.
-    let mut followed = start.clone();
     let mut states = vec![start.clone()];
     let mut made = [0; 3];
     while states.len() <= 1000 {
@@ -52,7 +64,7 @@ fn a_thousand_steps_and_back() {
             let low = f64::from(random.below(60));
             let options = PickOptions {
                 widen: [0; 3].map(|_| random.below(2)),
-                ..PickOptions::new(Criterion::Range { low, high: 90.0 })
+                ..PickOptions::new(Criterion::Range { low, high: 90.0 }, None)
             };
             match edit.pick(&volume, seed, &options, &mut go()) {
                 Ok(found) => found.change,
@@ -86,6 +98,7 @@ fn a_thousand_steps_and_back() {
                     _ => Cut::RemoveOutside,
                 },
                 deepest: None,
+                crop: None,
             };
             edit.cut(&scissor, &mut go()).unwrap()
         };
@@ -102,19 +115,20 @@ fn a_thousand_steps_and_back() {
         assert!(edit.undo_cost(&change).fits);
         let applied = edit.apply(change).unwrap();
         assert_eq!(applied.forgotten, 0);
-        edit.update_visible(&mut followed, &applied.bounds).unwrap();
         let state = shown(&edit);
-        assert_eq!(followed, state);
+        assert_eq!(
+            applied.bounds,
+            difference(dims, &states[states.len() - 1], &state)
+        );
         states.push(state);
     }
     assert!(made.iter().all(|n| *n > 30), "{made:?}");
     assert_eq!((edit.undo_steps(), edit.redo_steps()), (1000, 0));
     let bytes = edit.undo_bytes();
-    for state in states[..1000].iter().rev() {
+    for pair in states.windows(2).rev() {
         let part = edit.undo().unwrap();
-        edit.update_visible(&mut followed, &part).unwrap();
-        assert_eq!(&shown(&edit), state);
-        assert_eq!(&followed, state);
+        assert_eq!(shown(&edit), pair[0]);
+        assert_eq!(part, difference(dims, &pair[0], &pair[1]));
     }
     assert_eq!((shown(&edit), edit.hidden_voxels()), (start, 0));
     assert_eq!(edit.undo(), None);
@@ -235,30 +249,18 @@ fn volumes_that_do_not_fit() {
             EditError::InvalidVolume
         );
     }
-    let options = PickOptions::new(Criterion::Range {
-        low: 0.0,
-        high: 1.0,
-    });
+    let options = PickOptions::new(
+        Criterion::Range {
+            low: 0.0,
+            high: 1.0,
+        },
+        None,
+    );
     for other in [&flat, &short, &cubes([3, 4, 2], |_, _, _| 0.0)] {
         assert_eq!(edit.masked(other, 0.0).unwrap_err(), EditError::OtherVolume);
         let error = edit.pick(other, [0; 3], &options, &mut go()).unwrap_err();
         assert_eq!(error, EditError::OtherVolume);
     }
-    let mut bytes = vec![0; 24];
-    for part in [[0..5, 0..3, 0..2], [0..4, 0..3, 1..3]] {
-        assert_eq!(edit.visible_box(&part), Err(EditError::BadSize));
-        assert_eq!(
-            edit.update_visible(&mut bytes, &part),
-            Err(EditError::BadSize)
-        );
-    }
-    let part = [0..4, 0..3, 0..2];
-    assert_eq!(
-        edit.update_visible(&mut bytes[1..], &part),
-        Err(EditError::BadSize)
-    );
-    assert_eq!(edit.visible_box(&[1..3, 0..2, 1..2]), Ok(vec![1; 4]));
-    assert_eq!(edit.visible_box(&[2..2, 0..2, 1..2]), Ok(vec![]));
 }
 
 /// The whole volume as one tall image, so that the statistics of ROIs measure it.
@@ -331,9 +333,9 @@ fn statistics_and_surfaces_leave_hidden_voxels_out() {
 fn rows_of_bits() {
     let volume = cubes([70, 3, 2], |_, _, _| 0.0);
     let mut edit = VolumeEdit::new(&volume, 1 << 20).unwrap();
-    assert_eq!(edit.row(2, 1), [u64::MAX, 0b11_1111]);
+    assert_eq!(edit.bits()[10..], [u64::MAX, 0b11_1111]);
     let cut = block(&edit, [0.0, 1.0], [65.0, 2.0], Cut::RemoveInside);
     edit.apply(cut).unwrap();
-    assert_eq!(edit.row(1, 1), [0, 0b11_1110]);
-    assert_eq!(edit.row(2, 1), [u64::MAX, 0b11_1111]);
+    assert_eq!(edit.bits()[8..10], [0, 0b11_1110]);
+    assert_eq!(edit.bits()[10..], [u64::MAX, 0b11_1111]);
 }
