@@ -149,7 +149,10 @@ fn two_thousand_files() {
             for (r, series) in study.series.iter().enumerate() {
                 assert_eq!(series.uid, format!("1.9.{p}.{}.{}", s + 1, r + 1));
                 let numbers: Vec<_> = series.files.iter().map(|f| f.instance_number).collect();
-                assert_eq!(numbers, (1..=13).map(Some).collect::<Vec<_>>());
+                // These have none in their files.
+                let numbered = !(s == 1 && r < 2);
+                let expected = (1..=13).map(|n| numbered.then_some(n));
+                assert_eq!(numbers, expected.collect::<Vec<_>>(), "{p} {s} {r}");
                 let kind = if (s, r) == (2, 4) {
                     "SR DOCUMENT"
                 } else {
@@ -245,15 +248,21 @@ fn missing_values_are_replaced_and_listed() {
     let [a, b, c] = &read.patients[..] else {
         panic!()
     };
-    assert_eq!((&*a.id, &*b.id, &*c.id), ("NO-ID-1", "NO-ID-2", "ID3"));
-    assert_eq!(a.studies[0].date, "19000101");
-    assert_eq!(a.studies[0].time, "000000");
-    assert_eq!(b.studies[0].date, "20200229");
+    // What was made up is in the DICOMDIR, and is not read back as a value.
+    let raw = std::fs::read(s.out().join("DICOMDIR")).unwrap();
+    for value in ["NO-ID-1", "NO-ID-2", "19000101", "20200229", "000000"] {
+        let mut parts = raw.windows(value.len());
+        assert!(parts.any(|w| w == value.as_bytes()), "{value}");
+    }
+    assert_eq!((&*a.id, &*b.id, &*c.id), ("", "", "ID3"));
+    for made_up in [&a.studies[0].date, &a.studies[0].time, &b.studies[0].date] {
+        assert_eq!(made_up, "");
+    }
     assert_eq!(c.studies[0].date, "20240203");
     assert_eq!(c.studies[0].description, "d".repeat(64));
     assert_eq!(c.studies[0].series[0].modality, "CT_1");
-    assert_eq!(a.studies[0].series[0].modality, "OT");
-    assert_eq!(a.studies[0].series[0].files[0].instance_number, Some(1));
+    assert_eq!(a.studies[0].series[0].modality, "");
+    assert_eq!(a.studies[0].series[0].files[0].instance_number, None);
     assert!(a.studies[0].uid.starts_with("2.25."));
     // The files themselves are as they were.
     assert!(contents(&paths) == contents(&read.found()));
@@ -1314,4 +1323,89 @@ fn notes_and_formats_have_names() {
     assert!(text(Tag(0x0009, 0x1001)).starts_with("(0009,1001) "));
     assert!(syntax_name("1.2.840.10008.1.2.4.90").contains("2000"));
     assert_eq!(syntax_name("1.2.3"), "1.2.3");
+}
+
+/// A made-up value must not look like one of the file, also when the file
+/// that has none is gone.
+#[test]
+fn what_we_made_up_is_not_read_back() {
+    let s = Setup::new();
+    let bare = Dicom::new(1, 1, 1, 1)
+        .without(0x0008_0020)
+        .without(0x0008_0060)
+        .set(0x0010_0020, "LO", "")
+        .set(0x0008_0022, "DA", "20200229");
+    let full = Dicom::new(2, 1, 1, 1);
+    // The second file of the study has the date.
+    let later = [
+        Dicom::new(3, 1, 1, 1).without(0x0008_0020),
+        Dicom::new(3, 1, 1, 2),
+    ];
+    let paths = [
+        s.add("a", &bare),
+        s.add("b", &full),
+        s.add("c", &later[0]),
+        s.add("d", &later[1]),
+    ];
+    go(&request(&paths, s.out())).unwrap();
+    let check = || {
+        let read = open(&s.out());
+        let [a, b, c] = &read.patients[..] else {
+            panic!()
+        };
+        assert_eq!((&*a.id, &*a.studies[0].date), ("", ""));
+        assert_eq!(a.studies[0].series[0].modality, "");
+        assert!(!b.id.is_empty() && !b.studies[0].date.is_empty());
+        assert_eq!(b.studies[0].date, c.studies[0].date);
+    };
+    check();
+    std::fs::remove_dir_all(s.out().join("DICOM")).unwrap();
+    check();
+}
+
+/// Another program wrote it, with a date that its file does not have.
+#[test]
+fn a_date_that_only_a_foreign_dicomdir_has_is_none() {
+    let s = Setup::new();
+    let dated = Dicom::new(1, 1, 1, 1);
+    let path = s.add("a", &dated);
+    go(&request(&[path], s.out())).unwrap();
+    let dicomdir = s.out().join("DICOMDIR");
+    let mut bytes = std::fs::read(&dicomdir).unwrap();
+    let ours = b"2.25.240720250127255522268537640506315126939";
+    let at = bytes.windows(ours.len()).position(|w| w == ours).unwrap();
+    bytes[at + 5] = b'9';
+    std::fs::write(&dicomdir, bytes).unwrap();
+    let date = |s: &Setup| open(&s.out()).patients[0].studies[0].date.clone();
+    assert!(!date(&s).is_empty());
+    let file = open(&s.out()).found()[0].clone();
+    std::fs::write(&file, dated.without(0x0008_0020).bytes()).unwrap();
+    assert_eq!(date(&s), "");
+}
+
+#[test]
+fn reading_can_be_stopped_at_any_point() {
+    let s = Setup::new();
+    let paths = [1, 2, 3].map(|i| s.add(&i.to_string(), &Dicom::new(1, 1, 1, i)));
+    go(&request(&paths, s.out())).unwrap();
+    let path = s.out().join("DICOMDIR");
+    let mut asked = 0;
+    let whole = Dicomdir::open_while(&path, &mut || {
+        asked += 1;
+        true
+    });
+    assert_eq!(whole.unwrap().found().len(), 3);
+    assert!(asked > 10);
+    for stop in 0..asked {
+        let mut left = stop;
+        let read = Dicomdir::open_while(&path, &mut || {
+            left -= 1;
+            left >= 0
+        });
+        assert!(matches!(read, Err(Error::Cancelled)), "{stop}");
+    }
+    // From the folder above.
+    let above = s.out().parent().unwrap().to_owned();
+    assert_eq!(Dicomdir::find_below(&above, &mut || true).unwrap(), [path]);
+    assert!(Dicomdir::find_below(&above, &mut || false).is_none());
 }

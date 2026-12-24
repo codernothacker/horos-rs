@@ -4,6 +4,7 @@
 
 use crate::adapter;
 use crate::args::Args;
+use crate::backup::Backups;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
@@ -12,6 +13,7 @@ use crate::handover::{self, Desk, Paths, Start};
 use crate::lost::{self, Lost};
 use crate::opening;
 use crate::restart::Restart;
+use crate::roi::{self, Leaving};
 use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
 use crate::settings::{self, Settings};
 use crate::tasks::{Message, Services, Tasks};
@@ -38,6 +40,8 @@ use viewer_render::memory;
 const IMPORT_GRACE: Duration = Duration::from_secs(3);
 /// How long it waits for the features, for example for transfers that are being cut off.
 const FEATURE_GRACE: Duration = Duration::from_secs(10);
+/// And for the copy of the database, from the time when all ROIs are saved.
+const COPY_GRACE: Duration = Duration::from_secs(10);
 /// Most often all has ended in this time, and the window closes without another frame.
 const CLOSE_AT_ONCE: Duration = Duration::from_millis(700);
 /// After that the window says what it waits for, and draws itself this often.
@@ -94,13 +98,15 @@ pub fn run(args: &Args) -> Result<u8, String> {
     let outcome = flow.as_ref().map(Flow::outcome);
     let restart = Arc::new(Restart::new(args, folder.clone()));
     let for_shell = Arc::clone(&restart);
+    let unattended = args.unattended();
     // wgpu panics in some calls when the device is lost.
     let ended = catch_unwind(AssertUnwindSafe(|| {
         eframe::run_native(
             "viewer",
             options,
             Box::new(move |cc| {
-                let mut app = App::new(&cc.egui_ctx, folder, paths.import)?;
+                let mut app = App::new(&cc.egui_ctx, folder, Vec::new())?;
+                app.import_at_start(paths.import, unattended);
                 app.open_paths(paths.open);
                 app.set_desk(desk);
                 let shell = Shell::new(cc, app, session, flow, for_shell)?;
@@ -402,8 +408,11 @@ pub struct App {
     /// The tab that covers the screen, and whether the system has done that already.
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
+    backups: Backups,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
+    /// Since then the last copy of the database is made.
+    copying: Option<Instant>,
 }
 
 impl App {
@@ -459,7 +468,9 @@ impl App {
             width: 0.0,
             full_screen: None,
             features: Features::default(),
+            backups: Backups::default(),
             closing: None,
+            copying: None,
             folder,
             tasks,
         };
@@ -521,6 +532,7 @@ impl App {
             window: self.window,
             import_stopped: self.importing.is_some()
                 || !self.import_next.is_empty()
+                || !self.media_next.is_empty()
                 || !self.open_next.is_empty(),
             ..Default::default()
         };
@@ -608,12 +620,17 @@ impl App {
         self.import_next.extend(paths);
     }
 
-    /// What a person has chosen. A single folder may have a DICOMDIR, and then the user can
-    /// choose from it. Without one it is imported as it is.
-    fn import_chosen(&mut self, mut paths: Vec<PathBuf>) {
-        match paths.len() {
-            1 => self.media_next.append(&mut paths),
-            _ => self.import(paths),
+    /// What a person has chosen. A folder may have a DICOMDIR, and then the user can choose
+    /// from it. Without one it is imported as it is.
+    fn import_chosen(&mut self, paths: Vec<PathBuf>) {
+        self.media_next.extend(paths);
+    }
+
+    /// From the command line. In a script nobody is there to choose.
+    pub fn import_at_start(&mut self, paths: Vec<PathBuf>, script: bool) {
+        match script {
+            true => self.import(paths),
+            false => self.import_chosen(paths),
         }
     }
 
@@ -643,7 +660,7 @@ impl App {
                 self.open_asked = Some(Instant::now());
             }
             self.open_paths(paths.open);
-            self.import(paths.import);
+            self.import_chosen(paths.import);
         }
         let ctx = self.tasks.bus.ctx();
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
@@ -854,6 +871,10 @@ impl App {
         self.gpu.as_ref()
     }
 
+    pub fn open_views(&self) -> Vec<ViewId> {
+        self.views.keys().copied().map(ViewId).collect()
+    }
+
     pub fn views_settled(&self) -> bool {
         self.restoring.is_none() && self.views.values().all(StudyView::settled)
     }
@@ -911,7 +932,7 @@ impl App {
     }
 
     /// Calls `work` when the library and the view are open.
-    fn with_view(&mut self, id: ViewId, work: impl FnOnce(&mut StudyView, Services)) {
+    pub fn with_view(&mut self, id: ViewId, work: impl FnOnce(&mut StudyView, Services)) {
         if let Shelf::Open(library) = &self.shelf
             && let Some(view) = self.views.get_mut(&id.0)
         {
@@ -969,17 +990,29 @@ impl App {
         self.text_shown = self.settings.share_text(self.text_shown);
         self.thumbnails.update(ctx);
         self.close_when_ready(ctx);
-        if self.library_open() {
-            for path in std::mem::take(&mut self.media_next) {
-                self.request(feature::Request::To(Kind::Media, Command::ReadMedia(path)));
+        for id in self.views.keys().copied().map(ViewId).collect::<Vec<_>>() {
+            let mut left = None;
+            self.with_view(id, |view, services| left = view.logic(ctx, services));
+            if left == Some(Leaving::Tab) {
+                self.close_view(id);
             }
         }
+        if self.library_open() && !self.media_next.is_empty() {
+            let paths = std::mem::take(&mut self.media_next);
+            self.request(feature::Request::To(Kind::Media, Command::ReadMedia(paths)));
+        }
         self.with_features(|features, cx| {
+            features.cpr.know(&features.mpr);
             features.volume3d.know(&features.mpr);
             for kind in Kind::ALL {
                 features.get_mut(*kind).logic(cx);
             }
         });
+        if let Shelf::Open(library) = &self.shelf
+            && self.closing.is_none()
+        {
+            self.backups.logic(library, &self.tasks);
+        }
         if !self.library_open() {
             return;
         }
@@ -1097,7 +1130,8 @@ impl App {
     pub fn ui(&mut self, ui: &mut Ui) {
         self.width = ui.max_rect().width();
         self.window = ui.input(|i| open_window(i.viewport()));
-        self.take_dropped_files(ui.ctx());
+        let shown = self.windows.focused();
+        self.take_dropped_files(ui.ctx(), shown);
         egui::Panel::bottom("status")
             .frame(theme::bar(false))
             .show_separator_line(true)
@@ -1266,7 +1300,7 @@ impl App {
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }
                 let mut requests = Vec::new();
-                self.take_dropped_files(ui.ctx());
+                self.take_dropped_files(ui.ctx(), Some(tab));
                 egui::Panel::bottom("window-status")
                     .frame(theme::bar(true))
                     .show_separator_line(true)
@@ -1350,7 +1384,16 @@ impl App {
         match request {
             ViewRequest::TearOff => self.tear_off(id),
             ViewRequest::Dock => self.dock(id),
-            ViewRequest::Close => self.close_view(id),
+            ViewRequest::Close => {
+                // Otherwise it closes when its ROIs are saved, or stays with a question.
+                if self
+                    .views
+                    .get_mut(&id.0)
+                    .is_none_or(|v| v.leave(Leaving::Tab))
+                {
+                    self.close_view(id);
+                }
+            }
             ViewRequest::LibraryChanged => self.browser.refresh(),
             ViewRequest::SaveSettings => self.save_settings(),
             ViewRequest::FullScreen(on) => {
@@ -1478,11 +1521,22 @@ impl App {
         }
     }
 
-    fn take_dropped_files(&mut self, ctx: &egui::Context) {
+    /// Files with ROIs are for the study in the window, all others for the library.
+    fn take_dropped_files(&mut self, ctx: &egui::Context, shown: Option<Tab>) {
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             let files = i.raw.dropped_files.iter();
             files.map(|f| f.path().to_owned()).collect()
         });
+        let (rois, dropped): (Vec<_>, Vec<_>) =
+            dropped.into_iter().partition(|p| roi::is_horos_file(p));
+        if !rois.is_empty() {
+            match shown {
+                Some(Tab::View(id)) if self.views.contains_key(&id.0) => {
+                    self.with_view(id, |view, _| view.rois_mut().open_files(rois));
+                }
+                _ => self.trouble = Some(roi::refused_without_image(&rois).into()),
+            }
+        }
         if dropped.is_empty() {
             return;
         }
@@ -1573,14 +1627,20 @@ impl App {
             return;
         }
         self.begin_close();
-        // Every look at it from a new frame costs that frame, and closing by command two more.
-        // On a busy computer or without a graphics card that is a second for each.
+        // ROIs are saved by the logic of their view, and only the user can answer its questions,
+        // however long that takes. Nothing else needs a frame. Every look at it from a new one
+        // costs that frame, and closing by command two more: a second for each on a busy
+        // computer or without a graphics card.
         let wait = if asked { CLOSE_AT_ONCE } else { CLOSE_STEP };
         let started = Instant::now();
-        while !self.busy().is_empty() && started.elapsed() < wait {
+        while !self.is_leaving_rois() && !self.busy().is_empty() && started.elapsed() < wait {
             std::thread::sleep(Duration::from_millis(5));
         }
-        if self.busy().is_empty() {
+        let asks = self.views.values().find(|v| v.rois().asks()).map(|v| v.id);
+        if let Some(id) = asks {
+            self.show(Tab::View(id));
+        }
+        if self.busy().is_empty() && asks.is_none() {
             if !asked {
                 ctx.send_viewport_cmd(ViewportCommand::Close);
             }
@@ -1588,8 +1648,12 @@ impl App {
             if asked {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
-            ctx.request_repaint();
+            ctx.request_repaint_after(Duration::from_millis(20));
         }
+    }
+
+    fn is_leaving_rois(&self) -> bool {
+        self.views.values().any(|v| v.rois().is_leaving())
     }
 
     fn begin_close(&mut self) {
@@ -1603,6 +1667,16 @@ impl App {
             for kind in Kind::ALL {
                 self.features.get_mut(*kind).begin_close();
             }
+            for view in self.views.values_mut() {
+                view.leave(Leaving::Program);
+            }
+        }
+        // It is to have the ROIs too, however long they took.
+        if self.copying.is_none() && !self.is_leaving_rois() {
+            self.copying = Some(Instant::now());
+            if let Shelf::Open(library) = &self.shelf {
+                self.backups.at_the_end(library, &self.tasks);
+            }
         }
     }
 
@@ -1613,20 +1687,32 @@ impl App {
         if waited < IMPORT_GRACE && self.importing.as_ref().is_some_and(|i| !i.is_finished()) {
             busy.push("Stopping the import");
         }
+        if self.is_leaving_rois() {
+            // It ends in any case: with a new version, or with a question.
+            busy.push("Saving ROIs");
+        }
         if waited < FEATURE_GRACE {
             let features = Kind::ALL.iter().map(|k| self.features.get(*k));
             busy.extend(features.filter_map(Feature::closing));
+        }
+        // Not begun yet, it waits for the ROIs above.
+        let copying = self.copying.map_or(Duration::ZERO, |c| c.elapsed());
+        if copying < COPY_GRACE && self.backups.is_running() {
+            busy.push("Copying the database");
         }
         busy
     }
 
     /// The end, however it came about. Most often there is nothing left to wait for.
     pub fn close(&mut self) {
+        // Each saves its ROIs first, and nobody can be asked any more.
+        self.views.clear();
         self.begin_close();
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
         timing::closing("work ended");
+        self.backups.stop();
         // Threads that still work with it would keep it from being closed.
         if let Shelf::Open(library) = &self.shelf {
             library.checkpoint();
@@ -1737,7 +1823,11 @@ impl TabViewer for Tabs<'_> {
     fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
         match tab {
             Tab::Studies => {}
-            Tab::View(id) => self.views.push((*id, ViewRequest::Close)),
+            Tab::View(id) => {
+                self.views.push((*id, ViewRequest::Close));
+                // The view says when it can go.
+                return OnCloseResponse::Ignore;
+            }
             Tab::Feature(tab) => self.closed.push(*tab),
         }
         OnCloseResponse::Close

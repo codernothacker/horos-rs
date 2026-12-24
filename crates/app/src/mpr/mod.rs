@@ -13,17 +13,17 @@ mod check;
 pub mod coarse;
 #[cfg(test)]
 mod corpus;
-mod draw;
+pub mod draw;
 pub mod gpu;
 pub mod icons;
 pub mod load;
 pub mod look;
-mod scene;
+pub mod scene;
 #[cfg(test)]
 mod tests;
 mod turns;
-mod ui;
-mod window;
+pub mod ui;
+pub mod window;
 
 pub use scene::{PhaseState, Scene, Show, position};
 pub use window::{Adding, Stage, Window};
@@ -189,7 +189,7 @@ impl Mpr {
     }
 }
 
-fn start(settings: &Settings) -> Start {
+pub fn start(settings: &Settings) -> Start {
     if settings.patient_axes {
         Start::Patient
     } else {

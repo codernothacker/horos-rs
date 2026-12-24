@@ -2,7 +2,7 @@
 
 use super::*;
 
-fn find(library: &Library, filter: StudyFilter) -> u32 {
+pub(super) fn find(library: &Library, filter: StudyFilter) -> u32 {
     let query = StudyQuery {
         filter,
         ..Default::default()

@@ -4,9 +4,11 @@
 
 use crate::paper::{Rect, Surface};
 use crate::text::Mask;
-use viewer_engine::Affine2;
+use std::ops::Range;
+use std::sync::{Arc, Mutex, PoisonError};
+use viewer_engine::{Affine2, CancelToken, LoadedFrame};
 use viewer_render::{Clut, DisplayParams, Interpolation, Layer, Overlay, ViewTransform, reference};
-use viewer_types::{Frame, VoiFunction, Window};
+use viewer_types::{Frame, Pixels, VoiFunction, Window};
 
 /// At most this many samples across and down in a dot, for images with smaller pixels.
 const MOST_SAMPLES: f64 = 8.0;
@@ -16,6 +18,8 @@ pub(crate) enum Op {
     Fill {
         rect: Rect,
         color: [u8; 3],
+        /// From 0 to 1, for something that can be seen through.
+        alpha: f64,
     },
     Line {
         from: [f64; 2],
@@ -33,11 +37,22 @@ pub(crate) enum Op {
         clip: Rect,
     },
     Image(Box<ImageOp>),
+    /// An image that is drawn already.
+    Dots(Dots),
+}
+
+/// Whole dots of a page.
+pub(crate) struct Dots {
+    columns: Range<usize>,
+    rows: Range<usize>,
+    rgb: Vec<u8>,
 }
 
 pub(crate) struct ImageOp {
     pub rect: Rect,
-    pub frame: Frame,
+    pub loaded: Arc<LoadedFrame>,
+    /// Instead of the frame that was loaded.
+    pub without_gaps: Option<Frame>,
     /// Drawings of the file, dot for dot over the image.
     pub overlay: Option<Frame>,
     pub window: Window,
@@ -103,8 +118,8 @@ impl Target<'_> {
 impl Op {
     pub fn draw(&self, target: &mut Target) -> Result<(), viewer_render::RenderError> {
         match self {
-            Self::Fill { rect, color } => {
-                fill(target, rect, *color);
+            Self::Fill { rect, color, alpha } => {
+                fill(target, rect, *color, *alpha);
                 Ok(())
             }
             Self::Line {
@@ -127,16 +142,70 @@ impl Op {
                 Ok(())
             }
             Self::Image(image) => image.draw(target),
+            Self::Dots(dots) => {
+                dots.draw(target);
+                Ok(())
+            }
         }
+    }
+
+    /// Draws an image now, if its dots need less memory than its pixels. The page is the same.
+    pub fn settle(
+        &mut self,
+        surface: &Surface,
+        threads: usize,
+        cancel: &CancelToken,
+    ) -> crate::Result<()> {
+        let Self::Image(image) = self else {
+            return Ok(());
+        };
+        let [columns, rows] = image.dots(surface);
+        let line = columns.len() * 3;
+        if line * rows.len() >= image.bytes() {
+            return Ok(());
+        }
+        let mut rgb = vec![0; line * rows.len()];
+        if !rgb.is_empty() {
+            let image = &**image;
+            // Small parts, as some have more to draw than others.
+            let parts = rgb.chunks_mut(line * 16).enumerate();
+            let parts = Mutex::new(parts);
+            let work = || -> crate::Result<()> {
+                loop {
+                    let next = parts.lock().unwrap_or_else(PoisonError::into_inner).next();
+                    let Some((i, part)) = next else {
+                        return Ok(());
+                    };
+                    if cancel.is_cancelled() {
+                        return Err(crate::Error::Cancelled);
+                    }
+                    for (j, out) in part.chunks_mut(line).enumerate() {
+                        let row = rows.start + i * 16 + j;
+                        image
+                            .row(surface, &columns, row, out)
+                            .map_err(|e| crate::Error::Output(e.to_string()))?;
+                    }
+                }
+            };
+            std::thread::scope(|scope| {
+                let started: Vec<_> = (0..threads).map(|_| scope.spawn(work)).collect();
+                started.into_iter().try_for_each(|t| match t.join() {
+                    Ok(result) => result,
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+            })?;
+        }
+        *self = Self::Dots(Dots { columns, rows, rgb });
+        Ok(())
     }
 }
 
-fn fill(target: &mut Target, rect: &Rect, color: [u8; 3]) {
+fn fill(target: &mut Target, rect: &Rect, color: [u8; 3], alpha: f64) {
     let [left, top] = target.surface.dot([rect.x, rect.y]);
     let [right, bottom] = target.surface.dot([rect.right(), rect.bottom()]);
     let part = |dot: f64, from: f64, to: f64| (to.min(dot + 1.0) - from.max(dot)).max(0.0);
     for row in target.span(1, top, bottom) {
-        let down = part(target.row_number(row), top, bottom);
+        let down = alpha * part(target.row_number(row), top, bottom);
         for x in target.span(0, left, right) {
             target.blend(x, row, color, down * part(x as f64, left, right));
         }
@@ -207,18 +276,91 @@ fn text(target: &mut Target, mask: &Mask, at: [f64; 2], color: [u8; 3], clip: &R
     }
 }
 
+impl Dots {
+    fn draw(&self, target: &mut Target) {
+        let (width, first) = (target.width(), target.first_row as usize);
+        let line = self.columns.len() * 3;
+        let rows = self.rows.start.max(first)..self.rows.end.min(first + target.rows());
+        for row in rows {
+            let from = (row - self.rows.start) * line;
+            let to = ((row - first) * width + self.columns.start) * 3;
+            target.rgb[to..to + line].copy_from_slice(&self.rgb[from..from + line]);
+        }
+    }
+}
+
 impl ImageOp {
+    fn frame(&self) -> &Frame {
+        self.without_gaps.as_ref().unwrap_or(&self.loaded.frame)
+    }
+
+    /// What it keeps in memory.
+    fn bytes(&self) -> usize {
+        let frame = |f: &Frame| match &f.pixels {
+            Pixels::Gray(v) => size_of_val(&v[..]),
+            Pixels::Rgba8(v) => v.len(),
+        };
+        let more = [self.without_gaps.as_ref(), self.overlay.as_ref()];
+        frame(&self.loaded.frame) + more.into_iter().flatten().map(frame).sum::<usize>()
+    }
+
+    /// Columns and rows of the page: those whose middle is in the rectangle, and where the
+    /// image is.
+    fn dots(&self, surface: &Surface) -> [Range<usize>; 2] {
+        let frame = self.frame();
+        let [w, h] = [frame.width, frame.height].map(f64::from);
+        let to_paper = self
+            .view
+            .pixel_to_screen([self.rect.width, self.rect.height]);
+        // A pixel more than there is.
+        let ends = [-1.5, 0.5].map(|e| [e, e]);
+        let corners = [
+            ends[0],
+            [w + ends[1][0], ends[0][1]],
+            [ends[0][0], h + ends[1][1]],
+            [w + ends[1][0], h + ends[1][1]],
+        ]
+        .map(|c| to_paper.apply(c));
+        let offset = [self.rect.x, self.rect.y];
+        let from = surface.dot(offset);
+        let to = surface.dot([self.rect.right(), self.rect.bottom()]);
+        std::array::from_fn(|axis| {
+            let places = corners.map(|c| {
+                let mut at = offset;
+                at[axis] += c[axis];
+                surface.dot(at)[axis]
+            });
+            let low = places.into_iter().fold(f64::INFINITY, f64::min).floor();
+            let high = places.into_iter().fold(f64::NEG_INFINITY, f64::max).ceil();
+            let limit = |v: f64| v.clamp(0.0, f64::from(surface.size[axis])) as usize;
+            let middle = |v: f64| (v - 0.5).ceil();
+            let first = limit(middle(from[axis]).max(low));
+            first..limit(middle(to[axis]).min(high)).max(first)
+        })
+    }
+
     fn draw(&self, target: &mut Target) -> Result<(), viewer_render::RenderError> {
-        let surface = *target.surface;
-        // The dots whose middle is in the rectangle.
-        let [left, top] = surface.dot([self.rect.x, self.rect.y]);
-        let [right, bottom] = surface.dot([self.rect.right(), self.rect.bottom()]);
-        let middle = |v: f64| (v - 0.5).ceil();
-        let columns = target.span(0, middle(left), middle(right));
-        let rows = target.span(1, middle(top), middle(bottom));
+        let [columns, rows] = self.dots(target.surface);
         if columns.is_empty() {
             return Ok(());
         }
+        let first = target.first_row as usize;
+        for row in rows.start.max(first)..rows.end.min(first + target.rows()) {
+            let at = ((row - first) * target.width() + columns.start) * 3;
+            let out = &mut target.rgb[at..at + columns.len() * 3];
+            self.row(target.surface, &columns, row, out)?;
+        }
+        Ok(())
+    }
+
+    /// Draws a part of a row of the page.
+    fn row(
+        &self,
+        surface: &Surface,
+        columns: &Range<usize>,
+        row: usize,
+        out: &mut [u8],
+    ) -> Result<(), viewer_render::RenderError> {
         let per_mm = surface.per_mm();
         let pixel = self.view.zoom * self.view.pixel_aspect.min(1.0);
         let dots = pixel * per_mm[0].min(per_mm[1]);
@@ -229,28 +371,41 @@ impl ImageOp {
         let n = samples as usize;
         let width = (columns.len() * n) as u32;
         let x = (columns.start + columns.end) as f64 / 2.0;
-        for row in rows {
-            let mut sums = vec![[0.0; 3]; columns.len()];
-            for part in 0..n {
-                let y = target.row_number(row) + (part as f64 + 0.5) / samples;
-                let mm = surface.mm([x, y]);
-                let center = to_pixel.apply([mm[0] - self.rect.x, mm[1] - self.rect.y]);
-                let line = reference::render(&self.params(center, zoom), [width, 1])?;
-                for (sum, colors) in sums.iter_mut().zip(line.chunks_exact(n)) {
-                    for color in colors {
-                        *sum = std::array::from_fn(|i| sum[i] + color[i]);
-                    }
-                }
-            }
-            let at = (row * target.width() + columns.start) * 3;
-            let out = &mut target.rgb[at..at + columns.len() * 3];
-            for (out, sum) in out.as_chunks_mut::<3>().0.iter_mut().zip(&sums) {
-                for (out, v) in out.iter_mut().zip(sum) {
-                    *out = (v / (samples * samples) * 255.0).round() as u8;
+        let mut sums = vec![[0.0; 3]; columns.len()];
+        for part in 0..n {
+            let y = row as f64 + (part as f64 + 0.5) / samples;
+            let mm = surface.mm([x, y]);
+            let center = to_pixel.apply([mm[0] - self.rect.x, mm[1] - self.rect.y]);
+            let line = reference::render(&self.params(center, zoom), [width, 1])?;
+            for (sum, colors) in sums.iter_mut().zip(line.chunks_exact(n)) {
+                for color in colors {
+                    *sum = std::array::from_fn(|i| sum[i] + color[i]);
                 }
             }
         }
+        for (out, sum) in out.as_chunks_mut::<3>().0.iter_mut().zip(&sums) {
+            for (out, v) in out.iter_mut().zip(sum) {
+                *out = (v / (samples * samples) * 255.0).round() as u8;
+            }
+        }
         Ok(())
+    }
+
+    /// How light the image is at places in a rectangle on the page, from 0 to 1.
+    pub fn look(&self, at: Rect) -> Vec<f64> {
+        let step = (at.height / 4.0).max(at.width / 256.0).max(1e-3);
+        let size = [at.width, at.height].map(|v| (v / step).ceil().clamp(1.0, 256.0) as u32);
+        let middle = [
+            at.x + at.width / 2.0 - self.rect.x,
+            at.y + at.height / 2.0 - self.rect.y,
+        ];
+        let center = self.to_pixel().apply(middle);
+        let colors = reference::render(&self.params(center, self.view.zoom / step), size);
+        let light = |c: &[_; 3]| {
+            let [r, g, b] = c.map(f64::from);
+            0.3 * r + 0.59 * g + 0.11 * b
+        };
+        colors.unwrap_or_default().iter().map(light).collect()
     }
 
     /// The same as the viewer gives to the graphics card.
@@ -258,7 +413,7 @@ impl ImageOp {
         let v = &self.view;
         DisplayParams {
             base: Layer {
-                image: &self.frame,
+                image: self.frame(),
                 window: self.window,
                 voi: self.voi,
                 invert: self.invert,

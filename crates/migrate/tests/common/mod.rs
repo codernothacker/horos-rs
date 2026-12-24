@@ -327,7 +327,8 @@ impl Mac {
     pub fn complete() -> Self {
         let mac = Self::filled();
         mac.sql(
-            "UPDATE ZSTUDY SET ZCOMMENT = 'größer Δ', ZSTATETEXT = 2 WHERE Z_PK = 1;
+            "UPDATE ZSTUDY SET ZCOMMENT = 'größer Δ', ZSTATETEXT = 2, ZDATEOPENED = 800000100
+                WHERE Z_PK = 1;
              UPDATE ZSTUDY SET ZLOCKEDSTUDY = 1, ZSTATETEXT = 4, ZCOMMENT2 = 'second' WHERE Z_PK = 2;
              UPDATE ZSERIES SET ZCOMMENT = 'of a series' WHERE Z_PK = 102;
              UPDATE ZIMAGE SET ZSTOREDISKEYIMAGE = 1 WHERE Z_PK IN (2, 5, 13);
@@ -339,7 +340,8 @@ impl Mac {
                 (4, 4, 1, 'Smart name', 'name CONTAINS[cd] \"PATIENT3\"'),
                 (5, 5, 1, 'Smart days', 'date >= CAST(599596200.000000, \"NSDate\")'),
                 (6, 6, 1, 'Today', '(date >= $NSDATE_TODAY)'),
-                (7, 7, 1, 'Strange', 'noFiles.@max > 3');
+                (7, 7, 1, 'Strange', 'noFiles.@max > 3'),
+                (8, 8, 1, 'Just Added', '(dateAdded >= $NSDATE_YEAR)');
              INSERT INTO Z_1STUDIES VALUES (1, 1), (1, 3), (2, 2);",
         );
         std::fs::write(mac.folder().join("REPORTS/report 1.rtf"), "{\\rtf1 one}").unwrap();
@@ -406,6 +408,17 @@ pub fn contents(library: &Library) -> Vec<String> {
             "study {uid} {:?} {:?} {} images {} conflicts {}",
             study.status, study.comment, study.locked, study.image_count, study.conflict_count
         ));
+        out.push(format!(
+            "dates {uid} {} {:?}",
+            study.date_added, study.date_opened
+        ));
+        for note in library.notes(study.id).unwrap() {
+            out.push(format!("note {uid} {} {}", note.title, note.text));
+        }
+        for file in library.attachments(study.id).unwrap() {
+            let text = std::fs::read(&file.path).unwrap();
+            out.push(format!("report {uid} {} {}", file.name, text.len()));
+        }
         for series in library.series(study.id).unwrap() {
             out.push(format!(
                 "series {:?} {:?} {}",
@@ -435,16 +448,6 @@ pub fn contents(library: &Library) -> Vec<String> {
                 viewer_library::AlbumKind::Smart(_) => "smart",
                 _ => "manual",
             }
-        ));
-    }
-    let records = viewer_migrate::Records::open(&records_dir(library)).unwrap();
-    for report in records.reports().unwrap() {
-        let text = std::fs::read(&report.path).unwrap();
-        let name = report.path.file_name().unwrap().to_owned();
-        out.push(format!(
-            "report {} {name:?} {}",
-            uid_of(report.study),
-            text.len()
         ));
     }
     out.sort();

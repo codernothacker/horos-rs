@@ -12,6 +12,7 @@ pub mod filter;
 mod icons;
 mod importing;
 mod menus;
+mod papers;
 mod selection;
 mod settings;
 mod table;
@@ -24,9 +25,12 @@ mod work;
 
 pub use card::{CARD, series_card};
 pub use importing::{Importing, Report};
+pub use papers::Papers;
+#[cfg(test)]
+pub use papers::copy_to;
 pub use settings::{Clean, Settings};
 pub use thumbnails::Thumbnails;
-pub use words::series as series_title;
+pub use words::{count, series as series_title, size, study as study_name, time};
 
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
@@ -81,8 +85,8 @@ pub enum Answer {
     },
     /// Albums, modalities, and files that need a decision. None when nothing has changed.
     Overview(Result<Option<Arc<Overview>>, String>),
-    /// Series of the study selected in the list.
-    Preview(StudyId, Result<Vec<SeriesRow>, String>),
+    /// Series of the study selected in the list, and what else belongs to it.
+    Preview(StudyId, Result<Vec<SeriesRow>, String>, Papers),
     /// The end of a job, see [`work`].
     Done(Box<Done>),
 }
@@ -143,6 +147,7 @@ pub struct Browser {
     locating: bool,
     go_to: Option<(u32, Reach)>,
     preview: Option<(StudyId, Result<Vec<SeriesRow>, String>)>,
+    papers: Option<(StudyId, Papers)>,
     preview_due: bool,
     preview_waits: bool,
     /// Of the study whose series are shown.
@@ -186,6 +191,7 @@ impl Browser {
             locating: false,
             go_to: None,
             preview: None,
+            papers: None,
             preview_due: false,
             preview_waits: false,
             series_selected: BTreeSet::new(),
@@ -400,13 +406,14 @@ impl Browser {
                     Err(e) => self.say(format!("The albums cannot be read: {e}"), true),
                 }
             }
-            Answer::Preview(study, series) => {
+            Answer::Preview(study, series, papers) => {
                 if self.selection.focus().is_some_and(|(_, s)| s == study) {
                     if let Ok(series) = &series {
                         self.series_selected
                             .retain(|id| series.iter().any(|s| s.id == *id));
                     }
                     self.preview = Some((study, series));
+                    self.papers = Some((study, papers));
                     self.preview_waits = false;
                 }
             }
@@ -518,7 +525,8 @@ impl Browser {
             let library = services.library.clone();
             services.tasks.query(move |bus: &Bus| {
                 let series = library.series(study).map_err(|e| e.to_string());
-                bus.send(Message::Browser(Answer::Preview(study, series)));
+                let papers = Papers::read(&library, study).unwrap_or_default();
+                bus.send(Message::Browser(Answer::Preview(study, series, papers)));
             });
         }
         if self.overview_due && !self.overview_waits {

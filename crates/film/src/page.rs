@@ -218,20 +218,26 @@ impl Film {
                 if !here {
                     *ops = None;
                 } else if ops.is_none() {
-                    let loaded = load(cells, source, cancel, threads)?;
                     let mut writer = Writer {
                         texts,
                         surface,
                         ops: Vec::new(),
                     };
-                    for ((picture, rect), loaded) in cells.iter().zip(loaded) {
-                        let done = loaded
-                            .as_ref()
-                            .is_ok_and(|l| compose(&mut writer, *rect, picture, l, &self.layout));
-                        if !done {
-                            let reason = loaded.err().unwrap_or("This image cannot be shown");
-                            missing(&mut writer, *rect, reason);
-                            outcome.missing += 1;
+                    for cells in batches(cells, threads) {
+                        let loaded = load(cells, source, cancel)?;
+                        for ((picture, rect), loaded) in cells.iter().zip(loaded) {
+                            let from = writer.ops.len();
+                            let done = loaded.as_ref().is_ok_and(|l| {
+                                compose(&mut writer, *rect, picture, l, &self.layout)
+                            });
+                            if !done {
+                                let reason = loaded.err().unwrap_or("This image cannot be shown");
+                                missing(&mut writer, *rect, reason);
+                                outcome.missing += 1;
+                            }
+                            for op in &mut writer.ops[from..] {
+                                op.settle(surface, threads, cancel)?;
+                            }
                         }
                     }
                     *ops = Some(writer.ops);
@@ -375,6 +381,27 @@ fn split(area: Rect, grid: Grid, gap: f64) -> Option<Vec<Rect>> {
     Some((0..grid.rows()).flat_map(row).collect())
 }
 
+/// Images to load at the same time: no more than there are threads, and large ones alone.
+fn batches<'a, 'b>(
+    mut cells: &'a [(&'b Picture, Rect)],
+    threads: usize,
+) -> impl Iterator<Item = &'a [(&'b Picture, Rect)]> {
+    /// Bytes. Decoding needs up to three times the room of the pixels.
+    const ROOM: u64 = 160 << 20;
+    let bytes = |p: &Picture| 12 * u64::from(p.header.width) * u64::from(p.header.height);
+    std::iter::from_fn(move || {
+        let mut sum = 0;
+        let fits = |(picture, _): &&(&Picture, Rect)| {
+            sum += bytes(picture);
+            sum <= ROOM
+        };
+        let count = cells.iter().take(threads).take_while(fits).count();
+        let (batch, rest) = cells.split_at(count.max(1).min(cells.len()));
+        cells = rest;
+        (!batch.is_empty()).then_some(batch)
+    })
+}
+
 type Loaded = std::result::Result<Arc<LoadedFrame>, &'static str>;
 
 /// The images, or what is written in their place.
@@ -382,7 +409,6 @@ fn load(
     cells: &[(&Picture, Rect)],
     source: &dyn FrameSource,
     cancel: &CancelToken,
-    threads: usize,
 ) -> Result<Vec<Loaded>> {
     let one = |picture: &Picture| -> Result<Loaded> {
         match source.decode(&picture.source, cancel) {
@@ -393,25 +419,19 @@ fn load(
             Err(_) => Ok(Err("This image cannot be read")),
         }
     };
-    let mut all = Vec::new();
-    for some in cells.chunks(threads) {
-        std::thread::scope(|scope| {
-            let one = &one;
-            let mut started = Vec::new();
-            for (picture, _) in some {
-                let picture: &Picture = picture;
-                started.push(scope.spawn(move || one(picture)));
-            }
-            for thread in started {
-                // A decoder that panics is a file that cannot be read.
-                all.push(
-                    thread
-                        .join()
-                        .unwrap_or(Ok(Err("This image cannot be read")))?,
-                );
-            }
-            Ok::<_, Error>(())
-        })?;
-    }
-    Ok(all)
+    std::thread::scope(|scope| {
+        let one = &one;
+        let mut started = Vec::new();
+        for (picture, _) in cells {
+            let picture: &Picture = picture;
+            started.push(scope.spawn(move || one(picture)));
+        }
+        // A decoder that panics is a file that cannot be read.
+        let done = started.into_iter().map(|thread| {
+            thread
+                .join()
+                .unwrap_or(Ok(Err("This image cannot be read")))
+        });
+        done.collect()
+    })
 }

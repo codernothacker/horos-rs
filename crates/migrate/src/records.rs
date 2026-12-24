@@ -1,10 +1,10 @@
 //! Notes about what earlier imports have taken over, in a database of our own.
 
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use rusqlite::{Connection, OptionalExtension, params};
 use sha2::{Digest, Sha256};
-use viewer_library::{AlbumId, StudyId};
+use viewer_library::AlbumId;
 
 use crate::error::{Error, Result};
 
@@ -27,13 +27,6 @@ CREATE TABLE album (
     name TEXT NOT NULL,
     rule TEXT
 ) STRICT, WITHOUT ROWID;
-CREATE TABLE report (
-    study INTEGER NOT NULL,
-    hash BLOB NOT NULL,
-    -- Below the folder with the reports, with / between the parts.
-    path TEXT NOT NULL,
-    PRIMARY KEY (study, hash)
-) STRICT, WITHOUT ROWID;
 ";
 
 /// An album of Horos.
@@ -46,17 +39,9 @@ pub struct KeptAlbum {
     pub rule: Option<String>,
 }
 
-/// A report of Horos: a file, or for Pages also a folder.
-#[derive(Clone, PartialEq, Eq)]
-pub struct KeptReport {
-    pub study: StudyId,
-    pub path: PathBuf,
-}
-
 /// What earlier imports have kept and the library has no place for.
 pub struct Records {
     db: Connection,
-    folder: PathBuf,
 }
 
 fn failed(e: rusqlite::Error) -> Error {
@@ -95,14 +80,7 @@ impl Records {
         if prepare().map_err(failed)? > VERSION {
             return Err(Error::NewerRecords);
         }
-        Ok(Self {
-            db,
-            folder: folder.to_owned(),
-        })
-    }
-
-    pub(crate) fn reports_dir(&self) -> PathBuf {
-        self.folder.join("reports")
+        Ok(Self { db })
     }
 
     /// Runs `f` with all its notes in one transaction, which is kept also when `f` fails:
@@ -153,21 +131,6 @@ impl Records {
         Ok(())
     }
 
-    pub(crate) fn has_report(&self, study: StudyId, hash: &[u8]) -> Result<bool> {
-        let sql = "SELECT EXISTS (SELECT 1 FROM report WHERE study = ?1 AND hash = ?2)";
-        self.db
-            .query_row(sql, params![study.0, hash], |r| r.get(0))
-            .map_err(failed)
-    }
-
-    pub(crate) fn note_report(&self, study: StudyId, hash: &[u8], path: &str) -> Result<()> {
-        let sql = "INSERT OR REPLACE INTO report (study, hash, path) VALUES (?1, ?2, ?3)";
-        self.db
-            .execute(sql, params![study.0, hash, path])
-            .map_err(failed)?;
-        Ok(())
-    }
-
     /// Every album that Horos had, by name.
     pub fn albums(&self) -> Result<Vec<KeptAlbum>> {
         let sql = "SELECT album, name, rule FROM album ORDER BY name, key";
@@ -177,24 +140,6 @@ impl Records {
                 album: r.get::<_, Option<i64>>(0)?.map(AlbumId),
                 name: r.get(1)?,
                 rule: r.get(2)?,
-            })
-        });
-        let rows = rows.map_err(failed)?;
-        rows.collect::<rusqlite::Result<_>>().map_err(failed)
-    }
-
-    /// Every report that was copied. Several of one study are versions of it. The files may
-    /// have been changed or deleted since. They come from another program: open them like
-    /// something received by mail.
-    pub fn reports(&self) -> Result<Vec<KeptReport>> {
-        let sql = "SELECT study, path FROM report ORDER BY study, path";
-        let mut query = self.db.prepare(sql).map_err(failed)?;
-        let folder = self.reports_dir();
-        let rows = query.query_map([], |r| {
-            let path: String = r.get(1)?;
-            Ok(KeptReport {
-                study: StudyId(r.get(0)?),
-                path: path.split('/').fold(folder.clone(), |p, part| p.join(part)),
             })
         });
         let rows = rows.map_err(failed)?;

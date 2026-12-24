@@ -4,6 +4,7 @@
 //!
 //! - `window.rs`: from the library to a volume, with all refusals,
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
+//! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
 //! - `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`: widgets, the picture and the mouse,
 //! - `check.rs`: comparisons with a reference on the CPU, for `--flow` and tests.
@@ -15,6 +16,7 @@ mod check;
 mod corpus;
 mod crop;
 mod curve;
+mod cuts;
 mod draw;
 mod editor;
 mod eye;
@@ -27,7 +29,8 @@ mod ui;
 mod window;
 
 pub use crop::Side;
-pub use scene::{Mode, Scene};
+pub use cuts::{Action, Cut};
+pub use scene::{Mode, Outline, Scene, Tool};
 pub use window::{Stage, Window};
 
 use crate::adapter;
@@ -48,7 +51,6 @@ use viewer_library::SeriesId;
 use viewer_render::RenderError;
 // Here already, because this folder's package does not change `Cargo.toml`.
 use viewer_surface as _;
-use viewer_volume_edit as _;
 use window::{Env, SavedWindow};
 
 /// Text on images and memory for volumes are those of MPR.
@@ -67,7 +69,8 @@ pub struct Volume3d {
     last: u32,
     windows: BTreeMap<u32, Window>,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
-    gfx: Option<Arc<Gfx>>,
+    pub gfx: Option<Arc<Gfx>>,
+    polite: Polite,
     /// The shaders are being compiled.
     making: Option<Receiver<Made>>,
     gfx_error: Option<String>,
@@ -77,6 +80,40 @@ pub struct Volume3d {
     known: Vec<Loaded>,
     /// Main memory of all volumes, also those of MPR.
     used: u64,
+}
+
+/// Lets other programs go first while the processor makes pictures, which takes all of it for
+/// seconds.
+#[derive(Default)]
+struct Polite(bool);
+
+impl Polite {
+    fn set(&mut self, polite: bool) {
+        if std::mem::replace(&mut self.0, polite) != polite {
+            #[cfg(windows)]
+            set_priority(polite);
+        }
+    }
+}
+
+impl Drop for Polite {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+#[cfg(windows)]
+fn set_priority(polite: bool) {
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+    };
+    let class = match polite {
+        true => BELOW_NORMAL_PRIORITY_CLASS,
+        false => NORMAL_PRIORITY_CLASS,
+    };
+    // SAFETY: the handle of this process is always valid and is not closed. When it is refused,
+    // the priority stays as it was, which is no harm.
+    unsafe { SetPriorityClass(GetCurrentProcess(), class) };
 }
 
 impl Volume3d {
@@ -174,6 +211,9 @@ impl Volume3d {
     }
 
     fn open(&mut self, series: SeriesId, cx: &FeatureContext) {
+        if self.windows.is_empty() {
+            window::forget_old_cuts(cx.services.library.root());
+        }
         self.make_gfx(cx);
         self.last += 1;
         let tab = self.last;
@@ -226,6 +266,11 @@ impl Feature for Volume3d {
             }
         });
         self.known.clear();
+        // A tab behind another one gives the adapter nothing to do.
+        let working = |w: &Window| w.was_drawn && w.scene().is_some_and(|s| s.picture.is_working());
+        let software = self.gfx.as_ref().is_some_and(|g| g.is_software());
+        let polite = software && self.windows.values().any(working);
+        self.polite.set(polite);
         if self.windows.values().any(Window::lost_device) {
             cx.services.ask(Request::DeviceLost);
         }
@@ -292,11 +337,27 @@ impl Feature for Volume3d {
 
     /// Dropping the window cancels its work and frees its volume.
     fn tab_closed(&mut self, tab: u32) {
-        self.windows.remove(&tab);
+        if let Some(window) = self.windows.remove(&tab) {
+            let _ = std::fs::remove_file(&window.cuts_file);
+        }
     }
 
     fn settled(&self) -> bool {
         self.making.is_none() && self.windows.values().all(|w| w.settled(self.has_gpu))
+    }
+
+    fn answered(&self) -> bool {
+        self.making.is_none() && self.windows.values().all(|w| w.answered(self.has_gpu))
+    }
+
+    fn state(&self) -> String {
+        let windows: Vec<String> = self.windows.values().map(Window::state).collect();
+        let shaders = match (&self.making, &self.gfx) {
+            (Some(_), _) => "shaders for the screen are being made",
+            (None, Some(_)) => "shaders for the screen are made",
+            (None, None) => "no shaders",
+        };
+        format!("{shaders}; {}", windows.join("; "))
     }
 
     fn error(&self) -> Option<String> {

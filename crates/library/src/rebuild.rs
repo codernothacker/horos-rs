@@ -9,7 +9,7 @@ use crate::error::{Error, Result};
 use crate::fs::FileSystem;
 use crate::health::{self, DATABASE, PARTS, Record, numbered, numbers};
 use crate::import::FileProblem;
-use crate::inner::{CONFLICTS, IMAGES, Lock, QUARANTINE, now, stored_path};
+use crate::inner::{ATTACHMENTS, CONFLICTS, IMAGES, Lock, QUARANTINE, now, stored_path};
 use crate::model::*;
 use crate::parse::{self, Parsed};
 use crate::store::{self, Existing, Stored, Touched};
@@ -34,6 +34,11 @@ pub struct Rebuilt {
     pub unreadable: u32,
     /// Files with the same data as an image. They stay where they are.
     pub spare: u32,
+    /// Files that belonged to a study, but only the old database could say to which. They
+    /// stay where they are.
+    pub attachments: u32,
+    /// When the copy was made that was used instead of the old database, because it had more.
+    pub backup: Option<UnixTime>,
     /// The folder with the old database.
     pub kept: PathBuf,
 }
@@ -89,11 +94,15 @@ pub(crate) fn rebuild(
         let _ = fs.remove(&file.path());
     }
     let copy = work.join(NEW);
-    let mut db = health::copy_database(root, &copy, fs)?;
+    let (mut db, backup) = health::copy_database(root, &copy, fs)?;
     let mut work = Work {
         root,
         fs,
-        done: Rebuilt::default(),
+        done: Rebuilt {
+            backup,
+            ..Default::default()
+        },
+        start: now(),
     };
     work.fill(&mut db, progress)?;
     let changes = Record::read(root).max(health::changes(&db)?) + 1;
@@ -116,6 +125,13 @@ struct Work<'a> {
     root: &'a Path,
     fs: &'a dyn FileSystem,
     done: Rebuilt,
+    start: UnixTime,
+}
+
+fn path_time(path: &Path) -> Option<UnixTime> {
+    let time = path.metadata().ok()?.modified().ok()?;
+    let since = time.duration_since(std::time::UNIX_EPOCH).ok()?;
+    i64::try_from(since.as_secs()).ok()
 }
 
 impl Work<'_> {
@@ -128,14 +144,15 @@ impl Work<'_> {
         let images = ids("SELECT ifnull(file, id) FROM image")?;
         let conflicts = ids("SELECT id FROM conflict")?;
         let quarantined = ids("SELECT id FROM quarantine")?;
+        let attached = ids("SELECT id FROM attachment")?;
         let all = |folder: &str| numbered(&self.root.join(folder));
-        let (files, others) = (all(IMAGES), all(CONFLICTS));
-        let last = files
-            .last()
+        let (files, others, attachments) = (all(IMAGES), all(CONFLICTS), all(ATTACHMENTS));
+        let last = [&files, &others, &attachments]
             .into_iter()
-            .chain(others.last())
-            .map(|f| f.0)
-            .max();
+            .filter_map(|f| f.last());
+        let last = last.map(|f| f.0).max();
+        let unknown = attachments.iter().filter(|f| !attached.contains(&f.0));
+        self.done.attachments = unknown.count() as u32;
         // Those that may be an image come first.
         let files = files.into_iter().filter(|f| !images.contains(&f.0));
         let others = others.into_iter().filter(|f| !conflicts.contains(&f.0));
@@ -245,7 +262,15 @@ impl Work<'_> {
         self.move_to(IMAGES, id, path)?;
         // As if it had arrived now: when it did is not known, and studies that seem old are
         // proposed for deletion.
-        store::insert_image(tx, file, &stored(id, size), now(), touched)?;
+        let now = now();
+        let study = store::insert_image(tx, file, &stored(id, size), now, touched)?;
+        // The copy was most likely made when it arrived. Shown, but nothing depends on it.
+        let made = path_time(&stored_path(self.root, IMAGES, id)).unwrap_or(now);
+        tx.prepare_cached(
+            "UPDATE study SET original_added = ?2 WHERE id = ?1 AND date_added >= ?3
+             AND ?2 < ifnull(original_added, date_added)",
+        )?
+        .execute(params![study, made, self.start])?;
         self.done.images += 1;
         Ok(())
     }
@@ -324,6 +349,11 @@ impl Work<'_> {
         for (id, file, _) in rows(conflicts)? {
             if gone(CONFLICTS, file) {
                 tx.execute("DELETE FROM conflict WHERE id = ?1", [id])?;
+            }
+        }
+        for (id, file, _) in rows("SELECT id, id, study FROM attachment")? {
+            if gone(ATTACHMENTS, file) {
+                tx.execute("DELETE FROM attachment WHERE id = ?1", [id])?;
             }
         }
         store::drop_empty(tx)?;

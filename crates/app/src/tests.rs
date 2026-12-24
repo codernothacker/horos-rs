@@ -8,7 +8,7 @@ use crate::session::Session;
 use crate::settings::Settings;
 use crate::tasks::{Message, Tasks};
 use crate::testing::*;
-use crate::viewer::{StudyView, Tile, ViewRequest};
+use crate::viewer::{SavedView, StudyView, Tile, ViewRequest};
 use eframe::egui::{self, Key, ViewportCommand, ViewportId};
 use egui_kittest::kittest::{NodeT, Queryable};
 use std::cell::Cell;
@@ -65,6 +65,8 @@ fn a_library_that_has_lost_its_log_is_repaired() {
     app(&mut p).close();
     drop(p);
     drop(Library::open_within(&root, Duration::from_secs(10)).unwrap());
+    // As in a library of an older version.
+    std::fs::remove_dir_all(root.join("backups")).unwrap();
     // What is left without the log: a database without anything.
     std::fs::write(root.join("library.sqlite"), "").unwrap();
 
@@ -85,7 +87,37 @@ fn a_library_that_has_lost_its_log_is_repaired() {
     p.step();
     until(&mut p, "library", App::library_open);
     until(&mut p, "list", |a| a.browser.total() == Some(3));
-    p.get_by_label_contains("The database was made again. Images that came back: 64");
+    p.get_by_label_contains("Images that came back from their files: 64");
+}
+
+/// The end of the program makes a copy of the database, and it brings back what no file tells.
+#[test]
+fn a_lost_database_comes_back_from_the_copy() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    make_test_data::base::make(&data, 20).unwrap();
+    let root = folder.path().join("library");
+    let mut p = start(root.clone(), vec![data]);
+    until(&mut p, "import", |a| a.report.is_some());
+    let library = app(&mut p).library().unwrap().clone();
+    library.create_album("Teaching").unwrap();
+    drop(library);
+    app(&mut p).close();
+    drop(p);
+    drop(Library::open_within(&root, Duration::from_secs(10)).unwrap());
+    assert_eq!(root.join("backups").read_dir().unwrap().count(), 1);
+    std::fs::write(root.join("library.sqlite"), "").unwrap();
+
+    let mut p = start(root.clone(), Vec::new());
+    until(&mut p, "error", |a| a.library_error().is_some());
+    p.get_by_label_contains("It has a copy of its own from 20");
+    p.get_by_label("Make the database again").click();
+    p.step();
+    until(&mut p, "library", App::library_open);
+    until(&mut p, "list", |a| a.browser.total() == Some(3));
+    p.get_by_label_contains("The database was made again from the copy of 20");
+    let albums = app(&mut p).library().unwrap().albums().unwrap();
+    assert_eq!(albums[0].name, "Teaching");
 }
 
 #[test]
@@ -483,7 +515,7 @@ fn close_commands(p: &Program) -> (bool, bool) {
     )
 }
 
-fn close_main_window(p: &mut Program) {
+pub fn close_main_window(p: &mut Program) {
     let info = p.input_mut().viewports.get_mut(&ViewportId::ROOT);
     info.unwrap().events.push(egui::ViewportEvent::Close);
     p.step();
@@ -711,7 +743,9 @@ fn what_is_open_comes_back_after_a_restart() {
     let now = app(&mut p).session();
     assert_eq!(now.studies.len(), 2);
     for (now, before) in now.studies.iter().zip(&before.studies) {
-        assert_eq!(now.view, before.view);
+        // What is behind a tab has not been drawn, so its size is not known.
+        let known = |view: &SavedView| view.without_measures(|_| now.own_window.is_none());
+        assert_eq!(known(&now.view), known(&before.view));
         assert_eq!(now.own_window.is_some(), before.own_window.is_some());
     }
     assert_eq!((&now.tabs, now.front), (&before.tabs, before.front));

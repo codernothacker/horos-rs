@@ -40,6 +40,17 @@ impl Rect {
             height: (self.height - 2.0 * by).max(0.0),
         }
     }
+
+    /// The smallest one around both.
+    pub(crate) fn join(&self, other: &Self) -> Self {
+        let (x, y) = (self.x.min(other.x), self.y.min(other.y));
+        Self {
+            x,
+            y,
+            width: self.right().max(other.right()) - x,
+            height: self.bottom().max(other.bottom()) - y,
+        }
+    }
 }
 
 /// A sheet as it is held for reading.

@@ -118,6 +118,17 @@ pub trait Feature {
         true
     }
 
+    /// A user sees the result of the last input, perhaps in a coarse picture that is marked as
+    /// such and gets better. `--flow` measures the time until then.
+    fn answered(&self) -> bool {
+        self.settled()
+    }
+
+    /// What it does or waits for, for the output of `--flow`. Without patient data.
+    fn state(&self) -> String {
+        String::new()
+    }
+
     /// Fails the step of `--flow`.
     fn error(&self) -> Option<String> {
         None
@@ -215,8 +226,9 @@ pub enum Command {
     /// To a folder, disc image or archive.
     Export(Vec<StudyId>),
     ExportSeries(Vec<SeriesId>),
-    /// A folder or disc that may have a DICOMDIR.
-    ReadMedia(PathBuf),
+    /// Files, folders and discs. Those with a DICOMDIR let the user choose, the others are
+    /// imported.
+    ReadMedia(Vec<PathBuf>),
     /// The reports of a study, and the way to a new one.
     Reports(StudyId),
 }
@@ -231,6 +243,10 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
             let open = Button::new("Open in MPR");
             if ui.add_enabled(one.frame_count > 1, open).clicked() {
                 ask(Command::OpenSeries(one.id));
+            }
+            let open = Button::new("Open in curved MPR");
+            if ui.add_enabled(one.frame_count > 1, open).clicked() {
+                services.ask(Request::To(Kind::Cpr, Command::OpenSeries(one.id)));
             }
             let open = Button::new("Open in 3D");
             if ui.add_enabled(one.frame_count > 1, open).clicked() {
@@ -275,6 +291,16 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
     if send.on_hover_text(hint).clicked() {
         let command = Command::SendStudies(studies.to_vec());
         services.ask(Request::To(Kind::Pacs, command));
+    }
+    let print = Button::new("Print…");
+    if ui.add_enabled(studies.len() == 1, print).clicked()
+        && let [study] = studies
+    {
+        let command = Command::Print {
+            study: *study,
+            shown: None,
+        };
+        services.ask(Request::To(Kind::Print, command));
     }
     let hint = "To a folder, disc image or zip file with a DICOMDIR";
     let export = ui.add_enabled(!studies.is_empty(), Button::new("Export…"));

@@ -66,12 +66,6 @@ impl KeyImages {
         self.shown.iter().map(frame).collect()
     }
 
-    /// The image at a place of the tile, and its frame in the file.
-    pub fn at(&self, index: usize) -> Option<(ImageId, u32)> {
-        let entry = &self.all[*self.shown.get(index)?].entry;
-        Some((entry.image, entry.source.frame))
-    }
-
     /// Of the whole series.
     pub fn images(&self) -> impl Iterator<Item = ImageId> {
         self.all.iter().map(|i| i.entry.image)
@@ -90,6 +84,20 @@ impl KeyImages {
         }
         images.choose(self.only);
         images
+    }
+
+    /// The image at a place of the tile.
+    pub fn entry(&self, index: usize) -> Option<&FrameEntry> {
+        Some(&self.all[*self.shown.get(index)?].entry)
+    }
+
+    /// The place of an image in the tile, if it is shown there.
+    pub fn index_of(&self, image: ImageId, frame: u32) -> Option<usize> {
+        let same = |i: &usize| {
+            let entry = &self.all[*i].entry;
+            (entry.image, entry.source.frame) == (image, frame)
+        };
+        self.shown.iter().position(same)
     }
 
     pub fn is_key(&self, index: usize) -> bool {

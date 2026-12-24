@@ -458,12 +458,21 @@ fn a_loop_follows_the_clock_and_rests_when_stopped() {
     let (_, stopped, playing) = state(&mut p);
     assert!(!playing);
     assert!(shown(&mut p).2);
-    // Tooltips and hover effects end first.
-    p.run_steps(10);
-    for _ in 0..5 {
+    // Tooltips end first, and so do images that are still being read ahead: each may ask for one
+    // more frame. After that it stays quiet. A loop that goes on would ask in every frame.
+    let started = std::time::Instant::now();
+    let mut quiet = 0;
+    while quiet < 30 {
+        let time = started.elapsed().as_secs();
+        assert!(time < 20, "drawn all the time: {:?}", rest(&p));
+        std::thread::sleep(std::time::Duration::from_millis(10));
         p.step();
-        assert!(rest(&p).as_secs() > 3600, "{:?}", rest(&p));
         assert_eq!(state(&mut p).1, stopped);
+        quiet = if rest(&p).as_secs() > 3600 {
+            quiet + 1
+        } else {
+            0
+        };
     }
 
     // Behind another tab nothing plays.

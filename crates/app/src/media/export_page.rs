@@ -4,7 +4,7 @@ use super::export::{
     Chosen, Item, Kind, Level, Order, Outcome, Remark, What, check_name, collect, finish, measure,
     run, size,
 };
-use super::{Answer, Purpose};
+use super::{Answer, Purpose, show};
 use crate::feature::{FeatureContext, Request};
 use crate::pacs::export_page::{effects_ui, options};
 use crate::pacs::widgets::{
@@ -80,6 +80,8 @@ pub struct ExportPage {
     pub mapping: String,
     measuring: Measuring,
     running: Option<Running>,
+    /// The folder to show in the file manager.
+    pub show: Option<PathBuf>,
     pub outcome: Option<Outcome>,
     /// The user has looked at what was listed.
     pub looked: bool,
@@ -127,6 +129,7 @@ impl ExportPage {
             mapping: String::new(),
             measuring: Measuring::default(),
             running: None,
+            show: None,
             outcome: None,
             looked: false,
             finishing: false,
@@ -797,9 +800,18 @@ impl ExportPage {
             ui.colored_label(theme::ERROR, wrong);
         }
         let text = outcome.text();
+        let path = path.cloned();
         ui.horizontal_wrapped(|ui| {
             if waits && main_button(ui, "Finish the export", self.may_finish()).clicked() {
                 self.finish(cx);
+            }
+            if let Some(path) = &path
+                && button(ui, "Show in folder", !self.finishing).clicked()
+            {
+                self.show = show::folder_of(path);
+                if self.show.is_none() {
+                    self.wrong = Some("The export is not there any more.".into());
+                }
             }
             let name = if self.copied {
                 "Report copied"

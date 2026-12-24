@@ -23,6 +23,7 @@ pub enum Icon {
     Overlay,
     Smooth,
     Help,
+    Print,
 }
 
 impl Symbol for Icon {
@@ -180,6 +181,20 @@ impl Symbol for Icon {
             Icon::Help => {
                 let middle = Align2::CENTER_CENTER;
                 painter.text(center, middle, "?", theme::font(15.0), color);
+            }
+            Icon::Print => {
+                let sheet =
+                    |top: f32, bottom: f32| Rect::from_min_max(at(-4.0, top), at(4.0, bottom));
+                painter.rect_stroke(sheet(-7.0, -2.5), 0.0, stroke, StrokeKind::Middle);
+                open(vec![
+                    at(-4.0, 3.5),
+                    at(-7.0, 3.5),
+                    at(-7.0, -2.5),
+                    at(7.0, -2.5),
+                    at(7.0, 3.5),
+                    at(4.0, 3.5),
+                ]);
+                painter.rect_stroke(sheet(1.0, 7.0), 0.0, stroke, StrokeKind::Middle);
             }
             Icon::Stop => {
                 let square = Rect::from_center_size(center, vec2(10.0, 10.0));

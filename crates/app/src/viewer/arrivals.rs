@@ -52,13 +52,16 @@ impl StudyView {
                 return;
             }
         };
+        self.rois.set_locked(arrived.row.locked);
+        self.rois.look_again();
         self.row = Some(arrived.row);
         self.series = arrived.series;
         for i in 0..self.tiles.len() {
             match &mut self.tiles[i] {
                 Tile::Open(content) => {
                     let id = content.row.id;
-                    let shown = content.key_images.at(content.viewport.state().frame);
+                    let shown = content.key_images.entry(content.viewport.state().frame);
+                    let shown = shown.map(|e| (e.image, e.source.frame));
                     let has_it = |f: &&(SeriesId, Vec<FrameEntry>)| {
                         f.1.iter().any(|e| Some((e.image, e.source.frame)) == shown)
                     };
@@ -81,6 +84,9 @@ impl StudyView {
                     if let Tile::Waiting(new, _) = self.tiles[i] {
                         for kept in self.before.iter_mut().filter(|b| b.0 == old) {
                             kept.0 = new;
+                        }
+                        if let Some(jump) = self.jump.as_mut().filter(|j| j.0 == old) {
+                            jump.0 = new;
                         }
                     }
                 }
