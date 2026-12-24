@@ -3,20 +3,21 @@
 //! of the calling thread, which has to be the one that made them.
 
 #[cfg(windows)]
-pub use windows::{announce_settings, keep_titles_dark, picture, titles};
+pub use windows::{Title, announce_settings, keep_titles_dark, picture, titles, undo_titles};
 
 #[cfg(not(windows))]
 pub fn keep_titles_dark() {}
 
 #[cfg(windows)]
 mod windows {
+    use crate::theme;
     use eframe::egui::{Color32, ColorImage};
     use std::io::Error;
     use std::ptr::null_mut;
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{
-        DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute,
-        DwmSetWindowAttribute,
+        DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TEXT_COLOR,
+        DWMWA_USE_IMMERSIVE_DARK_MODE, DwmGetWindowAttribute, DwmSetWindowAttribute,
     };
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
@@ -25,27 +26,30 @@ mod windows {
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        EnumThreadWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetSystemMetrics, IsIconic,
-        IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
-        SM_YVIRTUALSCREEN, SendMessageW, WM_NCACTIVATE, WM_SETTINGCHANGE, WindowFromPoint,
+        DefWindowProcW, EnumThreadWindows, GA_ROOT, GetAncestor, GetForegroundWindow,
+        GetSystemMetrics, IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
+        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
+        SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_NCACTIVATE, WM_SETTINGCHANGE,
+        WindowFromPoint,
     };
     use windows_sys::core::BOOL;
 
     const SUBCLASS: usize = 1;
 
-    /// Call when a window was made, best before it is shown. winit gives a title bar the
-    /// colours of the system again whenever a setting of Windows changes, for example the
-    /// scale of the screen, and tells nobody. egui sets the theme only once, and after the
-    /// window is on the screen.
+    /// Call when a window was made, best before it is shown. egui sets the theme only once, and
+    /// after the window is on the screen.
     pub fn keep_titles_dark() {
         for window in windows() {
             // SAFETY: a window of this thread. The procedure is a function of this program and
             // needs no data. Doing it again for the same window changes nothing.
             unsafe { SetWindowSubclass(window, Some(procedure), SUBCLASS, 0) };
-            darken(window);
+            paint(window, true);
         }
     }
 
+    /// winit gives a title bar the colours of the system again whenever a setting of Windows
+    /// changes, for example the scale of the screen, and does nothing else with this message.
+    /// So it does not get it: windows that are not active would keep the wrong colour.
     unsafe extern "system" fn procedure(
         window: HWND,
         message: u32,
@@ -54,30 +58,58 @@ mod windows {
         _: usize,
         _: usize,
     ) -> LRESULT {
-        // SAFETY: passes on what Windows gave.
-        let result = unsafe { DefSubclassProc(window, message, w, l) };
         if message == WM_SETTINGCHANGE {
-            darken(window);
+            // SAFETY: passes on what Windows gave.
+            let result = unsafe { DefWindowProcW(window, message, w, l) };
+            paint(window, true);
+            return result;
         }
-        result
+        // SAFETY: as above.
+        unsafe { DefSubclassProc(window, message, w, l) }
     }
 
-    fn darken(window: HWND) {
-        let dark: BOOL = 1;
-        // SAFETY: the pointer and the size are those of `dark`.
+    /// Dark, or as Windows is set for programs that say nothing.
+    fn paint(window: HWND, dark: bool) {
+        let color = |c: Color32| u32::from_le_bytes([c.r(), c.g(), c.b(), 0]);
+        let colors = if dark {
+            [color(theme::PANEL), color(theme::TEXT)]
+        } else {
+            [DWMWA_COLOR_DEFAULT; 2]
+        };
+        // The colours exist since Windows 11. Before that, the first one has to do.
+        for (attribute, value) in [
+            (DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark)),
+            (DWMWA_CAPTION_COLOR, colors[0]),
+            (DWMWA_TEXT_COLOR, colors[1]),
+        ] {
+            // SAFETY: the pointer and the size are those of `value`. All three take 4 bytes.
+            unsafe {
+                DwmSetWindowAttribute(
+                    window,
+                    attribute as u32,
+                    (&raw const value).cast(),
+                    size_of::<u32>() as u32,
+                );
+            }
+        }
+        // Windows leaves a title bar as it is drawn until something happens to its frame.
+        // SAFETY: plain system calls without pointers, for a window of this thread.
         unsafe {
-            DwmSetWindowAttribute(
-                window,
-                DWMWA_USE_IMMERSIVE_DARK_MODE as u32,
-                (&raw const dark).cast(),
-                size_of::<BOOL>() as u32,
-            );
-            // Without a change of the activation, Windows leaves a title bar as it is drawn.
             if IsWindowVisible(window) != 0 {
                 let active = GetForegroundWindow() == window;
                 SendMessageW(window, WM_NCACTIVATE, usize::from(!active), 0);
                 SendMessageW(window, WM_NCACTIVATE, usize::from(active), 0);
+                let only_frame =
+                    SWP_FRAMECHANGED | SWP_NOACTIVATE | SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER;
+                SetWindowPos(window, null_mut(), 0, 0, 0, 0, only_frame);
             }
+        }
+    }
+
+    /// Title bars as they are without this module.
+    pub fn undo_titles() {
+        for window in shown() {
+            paint(window.0, false);
         }
     }
 
@@ -89,8 +121,15 @@ mod windows {
         }
     }
 
-    /// Brightness from 0 to 255 of the title bars that no other window covers.
-    pub fn titles() -> Result<Vec<f32>, String> {
+    /// A title bar as it is on the screen.
+    #[derive(Debug)]
+    pub struct Title {
+        /// From 0 to 255. None when another window covers the bar.
+        pub brightness: Option<f32>,
+        pub active: bool,
+    }
+
+    pub fn titles() -> Result<Vec<Title>, String> {
         let mut titles = Vec::new();
         for (window, bounds) in shown() {
             // Between the title and the buttons, below the border.
@@ -103,12 +142,20 @@ mod windows {
             };
             let point = POINT { x, y: area.top };
             // SAFETY: plain system calls without pointers.
-            let covered = unsafe { GetAncestor(WindowFromPoint(point), GA_ROOT) } != window;
+            let (active, covered) = unsafe {
+                let on_top = GetAncestor(WindowFromPoint(point), GA_ROOT);
+                (GetForegroundWindow() == window, on_top != window)
+            };
+            let mut title = Title {
+                brightness: None,
+                active,
+            };
             if !covered {
                 let picture = copy(area)?;
                 let sum: f32 = picture.pixels().iter().map(brightness).sum();
-                titles.push(sum / picture.pixels().len() as f32);
+                title.brightness = Some(sum / picture.pixels().len() as f32);
             }
+            titles.push(title);
         }
         Ok(titles)
     }

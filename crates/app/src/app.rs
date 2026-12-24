@@ -39,7 +39,7 @@ const FEATURE_GRACE: Duration = Duration::from_secs(10);
 const REPORT_HEIGHT: f32 = 320.0;
 /// How long a new start waits for the library. The program before may still be closing it,
 /// after a restart or because the user was quick.
-const LIBRARY_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
+const LIBRARY_WAIT: Duration = Duration::from_secs(15);
 
 pub fn run(args: &Args) -> Result<u8, String> {
     let folder = match &args.library {
@@ -331,6 +331,8 @@ pub struct App {
     later_reports: VecDeque<Report>,
     /// The user wants to see `report` although images are open.
     show_report: bool,
+    /// Text on images, in viewer and MPR, see [`Settings::share_text`].
+    text_shown: bool,
     /// The last one with problems, after it was closed.
     closed_report: Option<Report>,
     /// Paths to import as soon as that is possible.
@@ -393,6 +395,7 @@ impl App {
             report: None,
             later_reports: VecDeque::new(),
             show_report: false,
+            text_shown: true,
             closed_report: None,
             import_next: import,
             picking: false,
@@ -424,15 +427,7 @@ impl App {
         self.shelf = Shelf::Opening;
         let folder = self.folder.clone();
         let started = self.tasks.detached("library-open", move |bus| {
-            let started = Instant::now();
-            let library = loop {
-                match Library::open(&folder) {
-                    Err(viewer_library::Error::InUse) if started.elapsed() < LIBRARY_WAIT => {
-                        std::thread::sleep(Duration::from_millis(100));
-                    }
-                    library => break library,
-                }
-            };
+            let library = Library::open_within(&folder, LIBRARY_WAIT);
             bus.send(Message::Library(library.map_err(|e| {
                 match e {
                 viewer_library::Error::InUse => {
@@ -808,6 +803,7 @@ impl App {
         while let Ok(message) = self.tasks.messages.try_recv() {
             self.receive(message);
         }
+        self.text_shown = self.settings.share_text(self.text_shown);
         self.thumbnails.update(ctx);
         self.close_when_ready(ctx);
         self.with_features(|features, cx| {
@@ -839,6 +835,8 @@ impl App {
         match message {
             Message::Library(Ok(library)) => {
                 self.settings = Settings::load(library.root());
+                self.text_shown = self.settings.viewer.annotations;
+                self.settings.mpr.text = self.text_shown;
                 self.use_memory_setting();
                 self.thumbnails.set_library(library.clone());
                 self.shelf = Shelf::Open(library);
@@ -1181,7 +1179,8 @@ impl App {
         }
     }
 
-    fn save_settings(&self) {
+    fn save_settings(&mut self) {
+        self.text_shown = self.settings.share_text(self.text_shown);
         let (settings, folder) = (self.settings.clone(), self.folder.clone());
         // Not worth a message: the setting works until the end of the program.
         self.tasks.query(move |_| drop(settings.save(&folder)));
@@ -1300,6 +1299,11 @@ impl App {
         theme::chip(ui, "Not for diagnostic use", theme::WARN);
         if let Some((text, why)) = &self.graphics_note {
             theme::chip(ui, text, theme::WARN).on_hover_text(why);
+        }
+        for kind in Kind::ALL {
+            if let Some((text, why)) = self.features.get(*kind).warning() {
+                theme::chip(ui, &text, theme::WARN).on_hover_text(why);
+            }
         }
     }
 

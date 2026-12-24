@@ -4287,6 +4287,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "viewer-cpr",
  "viewer-deid",
  "viewer-engine",
  "viewer-library",
@@ -4294,7 +4295,10 @@ dependencies = [
  "viewer-net",
  "viewer-pacs",
  "viewer-render",
+ "viewer-roi-store",
+ "viewer-surface",
  "viewer-types",
+ "viewer-volume-edit",
  "windows-sys 0.61.2",
 ]
 

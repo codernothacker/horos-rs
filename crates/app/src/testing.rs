@@ -76,6 +76,12 @@ pub fn until(p: &mut Program, what: &str, done: impl Fn(&App) -> bool) {
             p.step();
             return;
         }
+        // Nothing else can happen then.
+        assert!(
+            a.library_error().is_none(),
+            "{what}: {:?}",
+            a.library_error()
+        );
         assert!(started.elapsed() < Duration::from_secs(120), "{what}");
         std::thread::sleep(Duration::from_millis(3));
     }
@@ -154,10 +160,15 @@ pub struct Probe {
     pub last: Option<(bool, bool, bool)>,
     /// What it is busy with when the program ends.
     pub busy: Option<&'static str>,
+    pub warning: Option<&'static str>,
     mail: Option<(Post<u32>, Receiver<u32>)>,
 }
 
 impl Feature for Probe {
+    fn warning(&self) -> Option<(String, String)> {
+        self.warning.map(|w| (w.into(), "Why".into()))
+    }
+
     fn name(&self) -> &'static str {
         "Probe"
     }

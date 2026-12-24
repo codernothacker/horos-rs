@@ -2,7 +2,7 @@
 
 use super::table::Column;
 use super::{Browser, BrowserContext, Request, words};
-use crate::theme;
+use crate::{feature, theme};
 use eframe::egui::{self, Align, Key, Layout, Modifiers, Popup, Ui};
 use std::sync::Arc;
 use viewer_library::{AlbumKind, SeriesId, StudyStatus};
@@ -90,6 +90,7 @@ impl Browser {
                 self.open(study, None, &mut cx.requests);
             }
         }
+        feature::study_entries(ui, cx.services, &studies);
         ui.menu_button("Status", |ui| {
             for status in StudyStatus::ALL {
                 if ui.button(words::status(status)).clicked() {
@@ -137,14 +138,11 @@ impl Browser {
 
     pub(super) fn series_actions(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         let chosen: Vec<SeriesId> = self.series_selected.iter().copied().collect();
-        let one = match chosen.as_slice() {
-            [id] => {
-                let mut rows = self.preview().into_iter().flatten();
-                rows.find(|s| s.id == *id).cloned()
-            }
-            _ => None,
-        };
-        if let Some(row) = one {
+        let rows = self.preview().into_iter().flatten();
+        let rows: Vec<_> = rows.filter(|s| chosen.contains(&s.id)).cloned().collect();
+        feature::series_entries(ui, cx.services, &rows);
+        if let [row] = rows.as_slice() {
+            let row = row.clone();
             let open = egui::Button::new("Open series");
             if ui.add_enabled(row.frame_count > 0, open).clicked() {
                 self.open(row.study, Some(row.id), &mut cx.requests);
