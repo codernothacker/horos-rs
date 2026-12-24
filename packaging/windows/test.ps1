@@ -269,21 +269,31 @@ if ($StandardUser) {
   $account = "installer-test"
   $password = ConvertTo-SecureString "Aa1!$([guid]::NewGuid())" -AsPlainText -Force
   $null = New-LocalUser $account -Password $password
+  $shared = "$env:PUBLIC\installer-test"
+  $temp = $env:TEMP
   try {
     Add-LocalGroupMember -SID "S-1-5-32-545" -Member $account
-    $public = "$env:PUBLIC\$(Split-Path $Setup -Leaf)"
-    Copy-Item $Setup $public
+    $null = New-Item -ItemType Directory $shared
+    $null = icacls $shared /grant "${account}:(OI)(CI)M"
+    Copy-Item $Setup "$shared\setup.exe"
+    # The new process gets the variables of this one, and may not write to our TEMP.
+    $env:TEMP = $env:TMP = $shared
     $who = New-Object System.Management.Automation.PSCredential $account, $password
-    $p = Start-Process $public -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART" `
-      -Credential $who -LoadUserProfile -WorkingDirectory $env:PUBLIC -PassThru
+    $p = Start-Process "$shared\setup.exe" -ArgumentList "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/LOG=$shared\setup.log" `
+      -Credential $who -LoadUserProfile -WorkingDirectory $shared -PassThru
     $null = $p.Handle
     if (-not $p.WaitForExit(300000)) { Stop-Process -Id $p.Id; throw "setup did not end" }
+    if (Test-Path "$shared\setup.log") { Copy-Item "$shared\setup.log" "$Out\standard-user.log" }
     Check "silent install as a standard user (exit code $($p.ExitCode))" ($p.ExitCode -eq 0)
+    $log = Get-Content "$Out\standard-user.log" -Raw
+    Check "setup ran as '$account' without administrator rights" (
+      $log -match "User privileges: None" -and $log -match "Administrative install mode: No")
     $theirs = "$(Split-Path $env:USERPROFILE)\$account\AppData\Local\Programs\$name\$($product.exe)"
     Check "the program is in $theirs" (Test-Path $theirs)
-    Remove-Item $public
   } finally {
+    $env:TEMP = $env:TMP = $temp
     Remove-LocalUser $account
+    Remove-Item -Recurse -Force $shared -ErrorAction SilentlyContinue
   }
 }
 Write-Host "PASSED: all steps, $(Split-Path $Setup -Leaf) on $env:PROCESSOR_ARCHITECTURE"
