@@ -196,6 +196,62 @@ fn noise_agrees_with_a_voxel_by_voxel_search() {
     }
 }
 
+/// Not allowed is the same as not finite, for every criterion.
+#[test]
+fn a_set_of_allowed_voxels() {
+    let mut found_all = [0; 3];
+    for seed in 0..150 {
+        let mut rng = Rng::new(seed + 1);
+        let dims = [1 + rng.below(140), 1 + rng.below(12), 1 + rng.below(7)].map(|d| d as u32);
+        let values: Vec<f32> = voxels(dims).map(|_| rng.below(100) as f32).collect();
+        let share = [0.6, 0.8, 0.97][rng.below(3)];
+        let allowed: Vec<bool> = voxels(dims).map(|_| rng.chance(share)).collect();
+        let size = dims[0].div_ceil(64) as usize;
+        // What is after the last column does not matter.
+        let mut bits = vec![u64::MAX; size * (dims[1] * dims[2]) as usize];
+        for ((x, y, z), _) in voxels(dims).zip(&allowed).filter(|(_, a)| !**a) {
+            bits[size * (y + dims[1] * z) as usize + x as usize / 64] &= !(1 << (x % 64));
+        }
+        let copy = values.iter().zip(&allowed);
+        let copy: Vec<f32> = copy.map(|(v, a)| if *a { *v } else { f32::NAN }).collect();
+        let start = [0, 1, 2].map(|i| rng.below(dims[i] as usize) as u32);
+        let kind = rng.below(3);
+        let options = Options {
+            criterion: match kind {
+                0 => Criterion::Range {
+                    low: 10.0,
+                    high: 85.0,
+                },
+                1 => Criterion::AroundSeed {
+                    below: 30.0,
+                    above: 40.0,
+                },
+                _ => Criterion::Confidence {
+                    factor: 1.3,
+                    radius: 2,
+                    repeats: 4,
+                },
+            },
+            connectivity: [Connectivity::Faces, Connectivity::Corners][rng.below(2)],
+            max_bytes: 1 << 30,
+        };
+        let field = Field::new(dims, &values).unwrap().within(&bits).unwrap();
+        let region = grow(field, start, &options, &mut |_| ControlFlow::Continue(()));
+        assert_eq!(region, run(dims, &copy, start, &options), "seed {seed}");
+        let Ok(region) = region else { continue };
+        for (x, y, z) in found(&region) {
+            let row = region.row(y, z);
+            assert!(row.len() == size && row[x as usize / 64] >> (x % 64) & 1 == 1);
+            found_all[kind] += 1;
+        }
+    }
+    assert!(found_all.iter().all(|n| *n > 5000), "{found_all:?}");
+    let values = [0.0; 130];
+    let field = Field::new([65, 2, 1], &values).unwrap();
+    assert!(field.within(&[0; 4]).is_ok());
+    assert_eq!(field.within(&[0; 3]).unwrap_err(), GrowError::BadSize);
+}
+
 #[test]
 fn confidence_follows_mean_and_deviation() {
     // Disc of 100 and 102 in a checkerboard, on 0, with a ring of 104 around it.

@@ -20,7 +20,7 @@ fn edit(volume: &Volume) -> VolumeEdit {
 fn options(widen: u32) -> PickOptions {
     PickOptions {
         widen: [widen; 3],
-        ..PickOptions::new(BONE)
+        ..PickOptions::new(BONE, None)
     }
 }
 
@@ -170,6 +170,7 @@ fn hidden_voxels_do_not_connect() {
         outline: &[[9.5, -1.0], [10.5, -1.0], [10.5, 9.0], [9.5, 9.0]],
         cut: Cut::RemoveInside,
         deepest: None,
+        crop: None,
     };
     let cut = edit.cut(&scissor, &mut go()).unwrap();
     assert_eq!(cut.voxels(), 25);
@@ -183,7 +184,6 @@ fn hidden_voxels_do_not_connect() {
     assert_eq!(pick(&edit, [10, 2, 2]).unwrap_err(), EditError::SeedHidden);
     edit.apply(left.change).unwrap();
     assert_eq!(pick(&edit, [3, 2, 2]).unwrap_err(), EditError::SeedHidden);
-    // Now only a part of the volume is shown around the seed.
     let rest = pick(&edit, [19, 2, 2]).unwrap();
     assert_eq!((rest.voxels, rest.change.voxels()), (9, 81));
 }
@@ -216,10 +216,13 @@ fn every_voxel_against_the_direct_calculation() {
             for _ in 0..3 {
                 let options = PickOptions {
                     widen: [0; 3],
-                    ..PickOptions::new(Criterion::Range {
-                        low: 0.0,
-                        high: 8.0,
-                    })
+                    ..PickOptions::new(
+                        Criterion::Range {
+                            low: 0.0,
+                            high: 8.0,
+                        },
+                        None,
+                    )
                 };
                 let seed = dims.map(|n| random.below(n));
                 if let Ok(found) = edit.pick(&volume, seed, &options, &mut go()) {
@@ -248,10 +251,13 @@ fn every_voxel_against_the_direct_calculation() {
             } else {
                 Action::Remove
             },
-            ..PickOptions::new(Criterion::Range {
-                low: low.into(),
-                high: 99.0,
-            })
+            ..PickOptions::new(
+                Criterion::Range {
+                    low: low.into(),
+                    high: 99.0,
+                },
+                None,
+            )
         };
         if corners {
             options.grow.connectivity = Connectivity::Corners;
@@ -313,22 +319,27 @@ fn every_voxel_against_the_direct_calculation() {
 }
 
 #[test]
-fn the_limit_of_memory_holds_for_the_copy() {
+fn the_limit_of_memory_holds_for_all() {
     let volume = cubes([64, 32, 32], |x, _, _| if x < 32 { 900.0 } else { 0.0 });
-    let mut edit = edit(&volume);
-    // 8 KiB for each set of bits, three of them; and runs of the grown part.
+    let edit = edit(&volume);
+    // 8 KiB for each set of voxels: the region, the margin and the change; and what is seen.
     let mut options = options(1);
-    options.grow.max_bytes = 100_000;
-    let pick = |edit: &VolumeEdit, seed| edit.pick(&volume, seed, &options, &mut go());
-    let found = pick(&edit, [0; 3]).unwrap();
-    assert_eq!(found.voxels, 32 * 32 * 32);
-    edit.apply(found.change).unwrap();
-    // 31 x 32 x 32 x 4 = 126,976 bytes.
-    let limit = 100_000;
-    let error = edit
-        .pick(&volume, [63, 0, 0], &options, &mut go())
-        .unwrap_err();
-    assert_eq!(error, EditError::Grow(GrowError::TooLarge { limit }));
+    let mut pick = |max_bytes, crop| {
+        options.grow.max_bytes = max_bytes;
+        options.crop = crop;
+        let found = edit.pick(&volume, [0; 3], &options, &mut go());
+        found.map(|p| p.voxels)
+    };
+    let all = Some(Crop {
+        center: [32.0, 16.0, 16.0],
+        half_axes: [[40.0, 0.0, 0.0], [0.0, 40.0, 0.0], [0.0, 0.0, 40.0]],
+    });
+    for (sets, crop) in [(3, None), (4, all)] {
+        let limit = sets * 8192 - 1;
+        let error = EditError::Grow(GrowError::TooLarge { limit });
+        assert_eq!(pick(limit, crop), Err(error));
+        assert_eq!(pick(sets * 8192 + 70_000, crop), Ok(32 * 32 * 32));
+    }
 }
 
 /// Stops every kind of call at its first, second, ... report.
@@ -351,6 +362,7 @@ fn cancel_changes_nothing() {
         outline: &[[20.0, 40.0], [70.0, 45.0], [50.0, 90.0]],
         cut: Cut::RemoveInside,
         deepest: None,
+        crop: None,
     };
     let change = edit.cut(&scissor, &mut go()).unwrap();
     assert!(change.voxels() > 0);
@@ -390,11 +402,7 @@ fn cancel_changes_nothing() {
         }
         assert_eq!(shown(&edit), state);
     }
-    // The bits of such a small volume are marked by one thread, with a report before each of 40
-    // slices and one at the end. A pick marks twice, widens 3 x 2 times, and reports once
-    // before; how often the copy reports depends on the threads.
-    assert!(
-        stopped[0] == 41 && stopped[1] > 2 * 41 + 6 + 1,
-        "{stopped:?}"
-    );
+    // One thread marks such a small volume, with a report before each of 40 slices and one at
+    // the end. A pick also widens 3 x 2 times, and reports at the start and end of growing.
+    assert!(stopped[0] == 41 && stopped[1] >= 41 + 6 + 2, "{stopped:?}");
 }

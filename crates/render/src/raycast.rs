@@ -19,13 +19,14 @@ pub use transfer::{Preset, Shading, TransferFunction, TransferPoint, VolumeLook}
 use crate::device::{checked, create_texture, wait};
 use crate::memory::Reservation;
 use crate::reslice::{PLACES, Pipeline, brick_entry, brick_places, brick_source, fits_half};
-use crate::upload::{array_view, element_count, expect_len, extent};
+use crate::upload::{CHUNK_BYTES, array_view, element_count, expect_len, extent};
 use crate::volume::MAX_BRICKS;
 use crate::{
     GpuImage, GpuVolume, PASS_SAMPLES, RenderError, SOFTWARE_PASS_SAMPLES, ScalarFormat, SlabMode,
     support,
 };
 use scene::{combine, inverse, minus};
+use std::ops::Range;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
@@ -141,8 +142,13 @@ pub struct Pick {
 ///
 /// A sample belongs to its nearest voxel, but its value is interpolated with neighbours, also
 /// with hidden ones. A mask that removes something bright should reach one voxel beyond it.
+///
+/// Sets of voxels come as rows of words. Every row starts with a new word and takes
+/// `dims[0].div_ceil(64)` of them; the lowest bit is the first column, and 1 shows the voxel.
+/// `viewer-volume-edit` holds them like that.
 #[derive(Clone, Debug)]
 pub struct VolumeMask {
+    texture: wgpu::Texture,
     view: wgpu::TextureView,
     dims: [u32; 3],
     bytes: u64,
@@ -153,14 +159,13 @@ pub struct VolumeMask {
 const MASK_BLOCK: [u32; 3] = [4, 4, 2];
 
 impl VolumeMask {
-    /// One byte per voxel in the order of [`Volume::voxels`]; 0 hides it.
     pub fn upload(
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         dims: [u32; 3],
-        visible: &[u8],
+        shown: &[u64],
     ) -> Result<Self, RenderError> {
-        expect_len(visible.len(), element_count(dims)?)?;
+        expect_len(shown.len(), mask_words(dims)?)?;
         let size: [u32; 3] = std::array::from_fn(|i| dims[i].div_ceil(MASK_BLOCK[i]));
         let max = device.limits().max_texture_dimension_3d;
         if size.iter().any(|&n| n > max) {
@@ -182,40 +187,101 @@ impl VolumeMask {
         };
         let bytes = crate::device::texture_bytes(&descriptor);
         let (texture, memory) = create_texture(device, "a mask", &descriptor)?;
-        let [nx, ny, _] = dims.map(|n| n as usize);
-        let [w, h, _] = size.map(|n| n as usize);
-        for (z, pair) in visible.chunks(2 * nx * ny).enumerate() {
-            let mut layer = vec![0u32; w * h];
-            for (i, _) in pair.iter().enumerate().filter(|(_, v)| **v != 0) {
-                let (x, y, half) = (i % nx, i / nx % ny, i / (nx * ny));
-                layer[x / 4 + w * (y / 4)] |= 1 << (x % 4 + 4 * (y % 4) + 16 * half);
-            }
-            checked(device, "a mask", || {
-                let layout = wgpu::TexelCopyBufferLayout {
-                    offset: 0,
-                    bytes_per_row: Some(size[0] * 4),
-                    rows_per_image: Some(size[1]),
-                };
-                let texels = bytemuck::cast_slice(&layer);
-                crate::upload::write(
-                    queue,
-                    &texture,
-                    z as u32,
-                    texels,
-                    layout,
-                    [size[0], size[1], 1],
-                );
-            })?;
-        }
         let view = checked(device, "a mask", || {
             texture.create_view(&wgpu::TextureViewDescriptor::default())
         })?;
-        Ok(Self {
+        let mut mask = Self {
+            texture,
             view,
             dims,
             bytes,
             _memory: memory,
-        })
+        };
+        mask.update(device, queue, shown, &dims.map(|n| 0..n))?;
+        Ok(mask)
+    }
+
+    /// Brings a box of columns, rows and slices up to date. `shown` is the whole set, which must
+    /// not differ from the mask elsewhere.
+    ///
+    /// Work submitted before still uses the old mask, and clones show the new one. So a picture
+    /// that is drawn in several passes has to start again. After an error the mask may be partly
+    /// updated.
+    pub fn update(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        shown: &[u64],
+        part: &[Range<u32>; 3],
+    ) -> Result<(), RenderError> {
+        expect_len(shown.len(), mask_words(self.dims)?)?;
+        if (0..3).any(|i| part[i].start > part[i].end || part[i].end > self.dims[i]) {
+            return Err(RenderError::InvalidRaycast(
+                "the box is not inside the mask",
+            ));
+        }
+        if part.iter().any(Range::is_empty) {
+            return Ok(());
+        }
+        let [xs, ys, zs]: [Range<u32>; 3] = std::array::from_fn(|i| {
+            part[i].start / MASK_BLOCK[i]..part[i].end.div_ceil(MASK_BLOCK[i])
+        });
+        let (width, height) = (xs.len(), ys.len());
+        let layers = (CHUNK_BYTES / (4 * width * height)).max(1);
+        let mut texels = Vec::new();
+        for first in zs.clone().step_by(layers) {
+            let depth = (zs.end - first).min(layers as u32);
+            texels.clear();
+            texels.resize(width * height * depth as usize, 0u32);
+            let rows = texels.chunks_exact_mut(width);
+            for (i, row) in rows.enumerate() {
+                let (y, z) = (ys.start + (i % height) as u32, first + (i / height) as u32);
+                self.pack(shown, [xs.start, y, z], row);
+            }
+            checked(device, "a mask", || {
+                queue.write_texture(
+                    wgpu::TexelCopyTextureInfo {
+                        texture: &self.texture,
+                        mip_level: 0,
+                        origin: wgpu::Origin3d {
+                            x: xs.start,
+                            y: ys.start,
+                            z: first,
+                        },
+                        aspect: wgpu::TextureAspect::All,
+                    },
+                    bytemuck::cast_slice(&texels),
+                    wgpu::TexelCopyBufferLayout {
+                        offset: 0,
+                        bytes_per_row: Some(4 * width as u32),
+                        rows_per_image: Some(height as u32),
+                    },
+                    extent([width as u32, height as u32, depth]),
+                );
+                if first + depth < zs.end {
+                    queue.submit([]);
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    /// A row of texels from the one at `start` on: four bits from each of eight rows of voxels.
+    fn pack(&self, shown: &[u64], start: [u32; 3], texels: &mut [u32]) {
+        let words = self.dims[0].div_ceil(64) as usize;
+        let [_, height, depth] = self.dims;
+        for i in 0..MASK_BLOCK[1] * MASK_BLOCK[2] {
+            let y = start[1] * MASK_BLOCK[1] + i % MASK_BLOCK[1];
+            let z = start[2] * MASK_BLOCK[2] + i / MASK_BLOCK[1];
+            if y >= height || z >= depth {
+                continue;
+            }
+            let row = &shown[words * (y as usize + height as usize * z as usize)..][..words];
+            for (x, texel) in (start[0] as usize..).zip(&mut *texels) {
+                let four = (row[x / 16] >> (x % 16 * 4)) as u32 & 0xF;
+                *texel |= four << (4 * i);
+            }
+        }
     }
 
     /// For a volume in main memory, by value and index.
@@ -225,15 +291,29 @@ impl VolumeMask {
         volume: &Volume,
         shown: impl Fn(usize, f32) -> bool,
     ) -> Result<Self, RenderError> {
-        let voxels = volume.voxels.iter().enumerate();
-        let visible: Vec<u8> = voxels.map(|(i, &v)| u8::from(shown(i, v))).collect();
-        Self::upload(device, queue, volume.dims, &visible)
+        expect_len(volume.voxels.len(), element_count(volume.dims)?)?;
+        let mut words = Vec::new();
+        for (row, values) in volume.voxels.chunks(volume.dims[0] as usize).enumerate() {
+            let first = row * volume.dims[0] as usize;
+            words.extend(values.chunks(64).enumerate().map(|(part, values)| {
+                let bits = values.iter().enumerate();
+                bits.fold(0, |word, (i, &v)| {
+                    word | u64::from(shown(first + part * 64 + i, v)) << i
+                })
+            }));
+        }
+        Self::upload(device, queue, volume.dims, &words)
     }
 
     /// Graphics memory taken: an eighth of a byte per voxel.
     pub fn bytes(&self) -> u64 {
         self.bytes
     }
+}
+
+fn mask_words(dims: [u32; 3]) -> Result<u64, RenderError> {
+    element_count(dims)?;
+    element_count([dims[0].div_ceil(64), dims[1], dims[2]])
 }
 
 #[repr(C)]

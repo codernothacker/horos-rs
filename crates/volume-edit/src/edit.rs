@@ -25,8 +25,12 @@ pub enum EditError {
     InvalidOutline,
     #[error("The limit is not valid.")]
     InvalidLimit,
-    #[error("The list of bytes or the box does not have the size of the volume.")]
-    BadSize,
+    #[error("The crop box is not valid.")]
+    InvalidCrop,
+    #[error("The saved cuts are damaged.")]
+    Damaged,
+    #[error("The saved cuts are of version {0}, made by a newer program.")]
+    NewerVersion(u32),
     #[error("The start point is hidden.")]
     SeedHidden,
     /// Nothing was changed.
@@ -47,7 +51,7 @@ pub enum EditError {
 /// The voxels that an action would hide or show, in little memory.
 #[derive(Debug)]
 pub struct Change {
-    bits: Packed,
+    pub(crate) bits: Packed,
     hides: bool,
     voxels: u64,
     ml: f64,
@@ -95,7 +99,7 @@ pub struct UndoCost {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Applied {
-    /// The only part where [`VolumeEdit::visible`] is now different.
+    /// The only part where [`VolumeEdit::bits`] is now different.
     pub bounds: VoxelBox,
     /// This many of the oldest steps can no longer be undone.
     pub forgotten: usize,
@@ -111,7 +115,7 @@ pub struct VolumeEdit {
     slice_step: Vec3,
     pub(crate) voxel_ml: f64,
     pub(crate) shown: Vec<u64>,
-    hidden: u64,
+    pub(crate) hidden: u64,
     limit: u64,
     /// Oldest first.
     undo: VecDeque<Change>,
@@ -312,49 +316,27 @@ impl VolumeEdit {
 
     // For others.
 
-    /// One byte per voxel in the order of the volume, 1 = shown: for `VolumeMask::upload` of
-    /// `viewer-render` and `Options::mask` of `viewer-surface`.
+    /// One bit per voxel, 1 = shown, for `VolumeMask` of `viewer-render`. Every row starts with
+    /// a new word and takes `dims[0].div_ceil(64)` of them; the lowest bit is the first column.
+    /// Bits after the last column are 0.
+    pub fn bits(&self) -> &[u64] {
+        &self.shown
+    }
+
+    /// One byte per voxel in the order of the volume, 1 = shown: for `Options::mask` of
+    /// `viewer-surface`.
     pub fn visible(&self) -> Result<Vec<u8>, EditError> {
-        let [x, y, z] = self.grid.dims;
-        self.visible_box(&[0..x, 0..y, 0..z])
-    }
-
-    /// The same for a box, with its rows and slices close together.
-    pub fn visible_box(&self, part: &VoxelBox) -> Result<Vec<u8>, EditError> {
-        self.expect_box(part)?;
-        let [xs, ys, zs] = part;
-        let mut bytes = zeros(xs.len() * ys.len() * zs.len())?;
-        let rows = zs.clone().flat_map(|z| ys.clone().map(move |y| (y, z)));
-        for ((y, z), out) in rows.zip(bytes.chunks_exact_mut(xs.len().max(1))) {
-            self.write_row(y, z, xs.start, out);
-        }
-        Ok(bytes)
-    }
-
-    /// Brings the bytes of [`VolumeEdit::visible`] up to date within a box, such as that of
-    /// [`Applied`].
-    pub fn update_visible(&self, bytes: &mut [u8], part: &VoxelBox) -> Result<(), EditError> {
-        self.expect_box(part)?;
-        let [width, height, depth] = self.grid.dims.map(|n| n as usize);
-        if bytes.len() != width * height * depth {
-            return Err(EditError::BadSize);
-        }
-        let [xs, ys, zs] = part;
-        for z in zs.clone() {
-            for y in ys.clone() {
-                let start = self.value_row(y, z) + xs.start as usize;
-                self.write_row(y, z, xs.start, &mut bytes[start..start + xs.len()]);
+        let width = self.grid.dims[0] as usize;
+        let mut bytes = zeros(self.voxels() as usize)?;
+        let rows = self.shown.chunks_exact(self.grid.row_words);
+        for (row, out) in rows.zip(bytes.chunks_exact_mut(width)) {
+            for (word, out) in row.iter().zip(out.chunks_mut(64)) {
+                for (x, v) in out.iter_mut().enumerate() {
+                    *v = (word >> x) as u8 & 1;
+                }
             }
         }
-        Ok(())
-    }
-
-    /// The bits of a row, the lowest for the first column; 1 = shown. Those after the last
-    /// column are 0. Panics outside the volume.
-    pub fn row(&self, y: u32, z: u32) -> &[u64] {
-        assert!(self.grid.contains([0, y, z]), "no such row");
-        let start = self.grid.row(y, z);
-        &self.shown[start..start + self.grid.row_words]
+        Ok(bytes)
     }
 
     /// A copy of the volume with `hidden` in place of the voxels that are not shown. With NaN,
@@ -384,6 +366,15 @@ impl VolumeEdit {
     }
 
     // Within the crate.
+
+    pub(crate) fn voxels(&self) -> u64 {
+        self.grid.dims.iter().copied().map(u64::from).product()
+    }
+
+    pub(crate) fn row(&self, y: u32, z: u32) -> &[u64] {
+        let start = self.grid.row(y, z);
+        &self.shown[start..start + self.grid.row_words]
+    }
 
     pub(crate) fn voxel_axes(&self) -> [Vec3; 3] {
         axes(&self.first_slice, self.slice_step)
@@ -440,20 +431,9 @@ impl VolumeEdit {
         }
     }
 
-    fn expect_box(&self, part: &VoxelBox) -> Result<(), EditError> {
-        let good = (0..3).all(|i| part[i].start <= part[i].end && part[i].end <= self.grid.dims[i]);
-        good.then_some(()).ok_or(EditError::BadSize)
-    }
-
-    fn write_row(&self, y: u32, z: u32, first: u32, out: &mut [u8]) {
-        let row = self.row(y, z);
-        for (x, v) in (first..).zip(out) {
-            *v = u8::from(get(row, x));
-        }
-    }
-
     fn flip(&mut self, change: &Change, hides: bool) {
-        change.bits.flip(&mut self.shown);
+        let whole = change.bits.flip(&mut self.shown);
+        debug_assert!(whole, "made by this crate for this volume");
         if hides {
             self.hidden += change.voxels;
         } else {

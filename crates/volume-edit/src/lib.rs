@@ -2,7 +2,8 @@
 //!
 //! The voxels never change. [`VolumeEdit`] holds one bit per voxel, "shown", and everything
 //! that shows or measures the volume takes it from there: [`VolumeEdit::visible`] for the mask
-//! of the ray caster and of a surface, [`VolumeEdit::masked`] for statistics.
+//! of a surface, [`VolumeEdit::bits`] for that of the ray caster, [`VolumeEdit::masked`] for
+//! statistics. [`VolumeEdit::save`] keeps it for later.
 //!
 //! # A change in two steps
 //! [`VolumeEdit::cut`], [`VolumeEdit::pick`] and [`VolumeEdit::restore_all`] only find out what
@@ -18,14 +19,20 @@
 //! holds: even-odd, and a centre exactly on a left or top edge is in, on a right or bottom edge
 //! out. Hidden voxels do not exist for bone removal: it does not grow through them, so a cut
 //! with the scissor can separate a vessel from bone first.
+//!
+//! What a [`Crop`] box hides from the user must not change behind their back, so give every cut
+//! the box of the picture.
 
 mod bits;
+mod crop;
 mod edit;
 mod packed;
 mod pick;
+mod saved;
 mod scissor;
 mod work;
 
+pub use crop::Crop;
 pub use edit::{Applied, Change, EditError, UndoCost, VolumeEdit};
 pub use pick::{Action, PickOptions, Picked};
 pub use scissor::{Cut, MAX_POINTS, Scissor, View};
