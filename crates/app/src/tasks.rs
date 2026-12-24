@@ -30,6 +30,8 @@ pub enum Message {
     View(ViewId, viewer::Answer),
     /// Studies with such images, all of them or those of one series.
     Marked(Marked, Option<SeriesId>, Result<Vec<StudyId>, String>),
+    /// The study of the next patient in the list, or of the one before with `false`.
+    OtherPatient(ViewId, bool, Result<Option<StudyId>, String>),
     /// From anybody, see [`Services::ask`].
     Request(Request),
 }

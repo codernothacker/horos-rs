@@ -350,14 +350,14 @@ impl Browser {
             let shown = now.clone().unwrap_or_else(|| "No Time Limit".into());
             toolbar::popup(ui, "Time Interval", &shown, 112.0, false, |ui| {
                 if ui.radio(now.is_none(), "No Time Limit").clicked() {
-                    self.form.set_last_days(None);
+                    self.form.set_last(None);
                     self.apply_filter();
                 }
                 ui.separator();
-                for (days, name) in super::filter::INTERVALS {
+                for (last, name) in super::filter::INTERVALS {
                     let on = now.as_deref() == Some(name);
                     if ui.radio(on, name).clicked() {
-                        self.form.set_last_days(Some(days));
+                        self.form.set_last(Some(last));
                         self.apply_filter();
                     }
                 }

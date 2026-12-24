@@ -42,6 +42,11 @@ pub enum Column {
     BirthDate,
     KeyImages,
     Arrived,
+    Performing,
+    Albums,
+    Comment2,
+    Comment3,
+    Comment4,
 }
 
 pub struct ColumnInfo {
@@ -58,7 +63,7 @@ pub struct ColumnInfo {
 
 impl Column {
     /// Those of Horos in its order, then our own.
-    pub const ALL: [Self; 21] = [
+    pub const ALL: [Self; 26] = [
         Self::Name,
         Self::Report,
         Self::Lock,
@@ -69,6 +74,9 @@ impl Column {
         Self::Modality,
         Self::Number,
         Self::Comment,
+        Self::Comment2,
+        Self::Comment3,
+        Self::Comment4,
         Self::Status,
         Self::StudyDate,
         Self::Images,
@@ -76,14 +84,16 @@ impl Column {
         Self::Added,
         Self::Opened,
         Self::Referring,
+        Self::Performing,
         Self::Institution,
+        Self::Albums,
         Self::BirthDate,
         Self::KeyImages,
         Self::Arrived,
     ];
     /// Horos shows all it has. Here it is as many of them as there is room for, and these
     /// come first.
-    const RANKS: [Self; 19] = [
+    const RANKS: [Self; 24] = [
         Self::Name,
         Self::StudyDate,
         Self::Modality,
@@ -103,6 +113,11 @@ impl Column {
         Self::Referring,
         Self::Institution,
         Self::Number,
+        Self::Performing,
+        Self::Albums,
+        Self::Comment2,
+        Self::Comment3,
+        Self::Comment4,
     ];
 
     /// The least width with which it is still worth to be shown without being asked for.
@@ -183,9 +198,8 @@ impl Column {
                 })
             },
             Self::Number => ColumnInfo {
-                sort: None,
                 series: |s| s.series_number.map_or_else(String::new, |n| n.to_string()),
-                ..column("ID", S::PatientId, 60.0, 40.0, |_| String::new())
+                ..column("ID", S::StudyId, 60.0, 40.0, |r| r.study_id.clone())
             },
             Self::Comment => ColumnInfo {
                 series: |s| s.comment.replace('\n', " "),
@@ -193,6 +207,23 @@ impl Column {
                     r.comment.replace('\n', " ")
                 })
             },
+            Self::Comment2 => column("Comments 2", S::Comment2, 100.0, 60.0, |r| {
+                r.more_comments[0].replace('\n', " ")
+            }),
+            Self::Comment3 => column("Comments 3", S::Comment3, 100.0, 60.0, |r| {
+                r.more_comments[1].replace('\n', " ")
+            }),
+            Self::Comment4 => column("Comments 4", S::Comment4, 100.0, 60.0, |r| {
+                r.more_comments[2].replace('\n', " ")
+            }),
+            Self::Performing => column(
+                "Performing Physician",
+                S::PerformingPhysician,
+                120.0,
+                40.0,
+                |r| display_name(&r.performing_physician),
+            ),
+            Self::Albums => column("Albums", S::Albums, 120.0, 40.0, |r| r.albums.clone()),
             Self::Status => column("Status", S::Status, 100.0, 60.0, |r| match r.status {
                 StudyStatus::Empty => String::new(),
                 s => words::status(s).into(),
@@ -327,6 +358,21 @@ pub enum Reach {
 pub enum Reveal {
     Study(u32),
     Line(u32),
+}
+
+/// For a picture of the columns that seldom have room.
+pub fn more_columns() -> Vec<Shown> {
+    let columns = [
+        Column::Name,
+        Column::StudyDate,
+        Column::Number,
+        Column::Performing,
+        Column::Albums,
+        Column::Comment2,
+        Column::Comment3,
+        Column::Comment4,
+    ];
+    columns.map(Shown::from).to_vec()
 }
 
 /// Room for the triangle that opens a study, and for series below it.

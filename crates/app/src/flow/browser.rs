@@ -43,6 +43,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         step("conflicts", decide, compared),
         step("conflict-solved", use_new, still_three),
         step("clean-up", clean_up, found),
+        step("default-albums", default_albums, albums_are_there),
+        step("comment-question", ask_comment, idle),
+        step("columns-of-horos", save_comment, columns_shown),
+        step("columns-as-before", usual_columns, idle),
         Box::new(Narrow(480.0)),
         Box::new(Narrow(1200.0)),
     ]
@@ -334,6 +338,64 @@ fn found(app: &mut App) -> Result<Option<String>, String> {
     let found = app.browser.found();
     // Studies that were just imported are never proposed.
     Ok(ready.and(found).map(|n| format!("{n} would be deleted")))
+}
+
+fn default_albums(app: &mut App) -> Result<(), String> {
+    app.browser.close_dialog();
+    app.browser.create_default_albums();
+    Ok(())
+}
+
+fn albums_are_there(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let albums = app.library().ok_or("no library")?.albums();
+    let names: Vec<String> = albums
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    let there = ["Just Added (last hour)", "Yesterday CT"].map(|n| names.iter().any(|a| a == n));
+    Ok(ready
+        .filter(|_| there == [true; 2])
+        .map(|_| format!("{} albums", names.len())))
+}
+
+fn ask_comment(app: &mut App) -> Result<(), String> {
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    app.browser.select(0, study);
+    app.browser.edit_comment();
+    Ok(())
+}
+
+fn save_comment(app: &mut App) -> Result<(), String> {
+    app.browser.close_dialog();
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    let library = app.library().ok_or("no library")?;
+    for number in 2..=4 {
+        let text = format!("Example {number}");
+        let done = library.set_more_comment(study, number, &text);
+        done.map_err(|e| e.to_string())?;
+    }
+    let album = library.albums().map_err(|e| e.to_string())?;
+    let album = album.iter().find(|a| a.kind == AlbumKind::Manual);
+    let album = album.ok_or("no album")?.id;
+    let done = library.add_to_album(album, &[study]);
+    done.map_err(|e| e.to_string())?;
+    app.settings_mut().browser.columns = crate::browser::more_columns();
+    app.browser.refresh();
+    Ok(())
+}
+
+fn columns_shown(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let row = app.browser.row(0).ok_or("the library is empty")?;
+    let there = row.more_comments[2] == "Example 4" && !row.albums.is_empty();
+    Ok(ready.filter(|_| there))
+}
+
+fn usual_columns(app: &mut App) -> Result<(), String> {
+    app.settings_mut().browser.columns.clear();
+    Ok(())
 }
 
 /// A command, and when its result is there.

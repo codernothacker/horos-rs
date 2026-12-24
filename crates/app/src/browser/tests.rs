@@ -457,13 +457,13 @@ fn default_albums_are_made_once() {
         app(&mut p).browser.create_default_albums();
         idle(&mut p);
         let albums = &app(&mut p).browser.overview.albums;
-        assert_eq!(albums.len(), 11);
+        assert_eq!(albums.len(), 19);
         let count = |name: &str| {
             let album = albums.iter().find(|a| a.name == name);
             album.expect(name).study_count
         };
-        assert_eq!(count("Just Added (last day)"), 3);
-        assert_eq!(count("Just Opened (last day)"), 0);
+        assert_eq!(count("Just Added (last hour)"), 3);
+        assert_eq!(count("Just Opened"), 0);
         assert_eq!(count("Interesting Cases"), 0);
     }
 }
@@ -670,6 +670,18 @@ fn status_comment_and_lock_of_several_studies() {
         .map(|i| app(&mut p).browser.row(i).unwrap().comment.clone())
         .collect();
     assert_eq!(comments, ["seen", "seen", "", "seen", ""]);
+
+    // The others that Horos has, for one study.
+    let one = study(&mut p, 4);
+    select(&mut p, &[4]);
+    app(&mut p).browser.edit_comment();
+    idle(&mut p);
+    type_in(&mut p, "Comments 3", "third");
+    click(&mut p, "Save");
+    idle(&mut p);
+    let row = library(&mut p).study(one).unwrap().unwrap();
+    assert_eq!(row.more_comments, ["", "third", ""]);
+    select(&mut p, &[0, 1, 3]);
 
     // One of them is gone meanwhile: the others are changed, and it is said.
     let gone = study(&mut p, 3);
@@ -1276,6 +1288,8 @@ fn nothing_overlaps_in_a_narrow_window() {
         for label in others {
             places.extend(p.query_all_by_label(label).map(|n| n.rect()));
         }
+        let window = p.get_by_label("Window").rect();
+        assert!(window.right() <= width, "{width}: {window:?}");
         for (i, a) in places.iter().enumerate() {
             assert!(a.left() >= 0.0 && a.right() <= width, "{width}: {a:?}");
             for b in &places[i + 1..] {

@@ -8,7 +8,7 @@ mod menu_tests;
 
 use crate::adapter;
 use crate::args::Args;
-use crate::backup::Backups;
+use crate::backup::{Backups, Completion};
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
@@ -465,6 +465,7 @@ pub struct App {
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
     pub backups: Backups,
+    completion: Completion,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
     /// Since then the last copy of the database is made.
@@ -529,6 +530,7 @@ impl App {
             full_screen: None,
             features: Features::default(),
             backups: Backups::default(),
+            completion: Completion::default(),
             closing: None,
             copying: None,
             folder,
@@ -863,6 +865,28 @@ impl App {
             let found = found.take(MOST_MARKED + 1).collect();
             bus.send(Message::Marked(marked, within, found));
         });
+    }
+
+    fn other_patient(&mut self, id: ViewId, next: bool, found: Result<Option<StudyId>, String>) {
+        // Closed meanwhile.
+        if !self.views.contains_key(&id.0) {
+            return;
+        }
+        match found {
+            Ok(Some(study)) => {
+                self.open(study, None);
+                self.view_request(id, ViewRequest::Close);
+            }
+            Ok(None) => {
+                let which = if next { "after" } else { "before" };
+                let text = format!("There is no patient {which} this one in the list.");
+                self.request(feature::Request::Trouble(text));
+            }
+            Err(e) => {
+                let text = format!("The list cannot be read: {e}");
+                self.request(feature::Request::Trouble(text));
+            }
+        }
     }
 
     fn marked_found(
@@ -1236,6 +1260,7 @@ impl App {
             && self.closing.is_none()
         {
             self.backups.logic(library, &self.tasks);
+            self.completion.logic(library, &self.tasks);
         }
         if !self.library_open() {
             return;
@@ -1346,6 +1371,7 @@ impl App {
                     }
                 }
             }
+            Message::OtherPatient(id, next, found) => self.other_patient(id, next, found),
             Message::Marked(marked, within, found) => self.marked_found(marked, within, found),
             Message::Picked(paths) => {
                 self.picking = false;
@@ -1699,16 +1725,13 @@ impl App {
             }
             ViewRequest::OtherPatient(next) => {
                 let study = self.views.get(&id.0).map(|v| v.study);
-                match study.and_then(|s| self.browser.other_patient(s, next)) {
-                    Some(study) => {
-                        self.open(study, None);
-                        self.view_request(id, ViewRequest::Close);
-                    }
-                    None => {
-                        let which = if next { "after" } else { "before" };
-                        let text = format!("There is no patient {which} this one in the list.");
-                        self.request(feature::Request::Trouble(text));
-                    }
+                if let (Some(study), Shelf::Open(library)) = (study, &self.shelf) {
+                    let (library, query) = (library.clone(), self.browser.whole_query());
+                    self.tasks.query(move |bus| {
+                        let found = library.other_patient(&query, study, next);
+                        let found = found.map_err(|e| e.to_string());
+                        bus.send(Message::OtherPatient(id, next, found));
+                    });
                 }
             }
             ViewRequest::OpenBeside(study) => {
@@ -2023,6 +2046,7 @@ impl App {
                 desk.close();
             }
             self.cancel_import();
+            self.completion.stop();
             for kind in Kind::ALL {
                 self.features.get_mut(*kind).begin_close();
             }
@@ -2051,6 +2075,9 @@ impl App {
             busy.push("Saving ROIs");
         }
         if waited < FEATURE_GRACE {
+            if self.completion.is_running() {
+                busy.push("Reading the files of a study");
+            }
             let features = Kind::ALL.iter().map(|k| self.features.get(*k));
             busy.extend(features.filter_map(Feature::closing));
         }

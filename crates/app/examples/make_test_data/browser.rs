@@ -66,6 +66,8 @@ fn small(n: u32, text: &str) -> Dicom {
         )
         .study(&date, part)
         .set(0x0008, 0x0050, "SH", &format!("A{n:05}"))
+        .set(0x0008, 0x1050, "PN", "Example^Performing")
+        .set(0x0020, 0x0010, "SH", &format!("S{n:05}"))
         .signed(&c, 0.0, 1.0)
 }
 
@@ -81,6 +83,8 @@ fn details() -> Vec<(String, Dicom)> {
         Dicom::new(1000, series, image, CT_CLASS, "CT", name)
             .patient("Example^Small Pictures", "EX-10000", "19800101", "O")
             .study("20260110", "Small pictures")
+            .set(0x0008, 0x1050, "PN", "Example^Performing")
+            .set(0x0020, 0x0010, "SH", "S10000")
             .signed(&c, 0.0, 1.0)
     };
     let mut all = vec![

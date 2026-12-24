@@ -1,7 +1,6 @@
 //! Texts about studies, numbers and sizes.
 
 use super::date;
-use chrono::TimeZone;
 use viewer_library::{SeriesRow, StudyRow, StudyStatus, display_name};
 
 pub fn count(n: u64, one: &str, many: &str) -> String {
@@ -42,12 +41,9 @@ pub fn status(status: StudyStatus) -> &'static str {
     }
 }
 
-/// Local date and time.
+/// Local date and time, as in the list.
 pub fn time(seconds: i64) -> String {
-    match chrono::Local.timestamp_opt(seconds, 0).single() {
-        Some(t) => t.format("%Y-%m-%d %H:%M").to_string(),
-        None => String::new(),
-    }
+    super::dates::time(seconds)
 }
 
 /// Whose study it is, and which one.

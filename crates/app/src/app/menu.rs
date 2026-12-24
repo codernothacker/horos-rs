@@ -102,6 +102,10 @@ impl App {
     }
 
     fn menus(&mut self, ui: &mut Ui, front: Front) {
+        // All of them have room in the smallest window.
+        if ui.available_width() < 560.0 {
+            ui.spacing_mut().item_spacing.x = 1.0;
+        }
         ui.menu_button("File", |ui| self.file_menu(ui, front));
         ui.menu_button("Network", |ui| self.network_menu(ui, front));
         ui.menu_button("Edit", |ui| self.edit_menu(ui, front));
