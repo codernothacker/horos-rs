@@ -34,6 +34,7 @@ eframe = { version = "0.38", default-features = false, features = ["accesskit", 
 egui_dock = "0.23"
 image = { version = "0.25", default-features = false, features = ["jpeg", "tiff"] }
 getrandom = "0.4"
+parking_lot = "0.12"
 png = "0.18"
 pollster = "0.4"
 rfd = { version = "0.18", default-features = false }
