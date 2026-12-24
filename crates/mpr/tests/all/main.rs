@@ -3,6 +3,7 @@
 
 mod common;
 mod corpus;
+mod dimension;
 mod fusion;
 mod planes;
 mod time;

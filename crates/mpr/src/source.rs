@@ -132,3 +132,38 @@ impl Frames for SourceFrames {
         self.call(index, |f| self.source.decode(f, cancel))
     }
 }
+
+/// Some frames of a series as a series of its own, for example one echo.
+pub struct Selection {
+    frames: Arc<dyn Frames>,
+    chosen: Vec<usize>,
+}
+
+impl Selection {
+    /// `chosen` are indices into `frames`.
+    pub fn new(frames: Arc<dyn Frames>, chosen: Vec<usize>) -> Self {
+        Self { frames, chosen }
+    }
+
+    fn index(&self, index: usize) -> Result<usize, LoadError> {
+        self.chosen
+            .get(index)
+            .copied()
+            .filter(|i| *i < self.frames.len())
+            .ok_or_else(|| LoadError::decode("there is no such frame"))
+    }
+}
+
+impl Frames for Selection {
+    fn len(&self) -> usize {
+        self.chosen.len()
+    }
+
+    fn header(&self, index: usize, cancel: &CancelToken) -> Result<Arc<FrameHeader>, LoadError> {
+        self.frames.header(self.index(index)?, cancel)
+    }
+
+    fn load(&self, index: usize, cancel: &CancelToken) -> Result<Arc<LoadedFrame>, LoadError> {
+        self.frames.load(self.index(index)?, cancel)
+    }
+}

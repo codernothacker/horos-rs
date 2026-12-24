@@ -703,3 +703,43 @@ fn frames_come_from_the_shared_loader() {
         assert!(frames.header(99, &cancel).is_err());
     }
 }
+
+#[test]
+fn colour_is_refused_from_the_header() {
+    let mut series = Phantom::new([12, 9], axial(&even(6, 5.0)), ramp);
+    series.adjust = Arc::new(|i, h| h.color = i >= 4);
+    assert_eq!(series.build().unwrap_err(), BuildError::Color { frame: 4 });
+    // The better reason, also when there is no position.
+    series.planes = vec![None; 6];
+    assert_eq!(series.build().unwrap_err(), BuildError::Color { frame: 4 });
+    assert_eq!(series.loads(), 0);
+}
+
+#[test]
+fn gaps_between_slices_are_always_told() {
+    let warnings = |thickness: fn(usize) -> Option<f64>, step: f64| {
+        let mut series = Phantom::new([12, 9], axial(&even(6, step)), ramp);
+        series.adjust = Arc::new(move |i, h| h.slice_thickness = thickness(i));
+        series.build().unwrap().warnings().to_vec()
+    };
+    let gaps = |step_mm, thickness_mm| Warning::GapsBetweenSlices {
+        step_mm,
+        thickness_mm,
+    };
+    // Any gap, however small, but not the rounding of the file.
+    assert_eq!(warnings(|_| Some(5.0), 5.0), []);
+    assert_eq!(warnings(|_| Some(5.0), 5.0001), []);
+    assert_eq!(warnings(|_| Some(7.0), 5.0), []);
+    assert_eq!(warnings(|_| Some(4.9), 5.0), [gaps(5.0, 4.9)]);
+    // The thinnest slice counts.
+    let one_thin = |i| Some(if i == 3 { 2.0 } else { 5.0 });
+    assert_eq!(warnings(one_thin, 5.0), [gaps(5.0, 2.0)]);
+
+    let unknown = Warning::UnknownThickness { step_mm: 5.0 };
+    assert!(unknown.to_string().contains("thickness is not known"));
+    for none in [|_| None, |_| Some(0.0), |_| Some(f64::NAN)] {
+        assert_eq!(warnings(none, 5.0), std::slice::from_ref(&unknown));
+    }
+    let partly = |i| (i > 0).then_some(4.0);
+    assert_eq!(warnings(partly, 5.0), [gaps(5.0, 4.0), unknown]);
+}

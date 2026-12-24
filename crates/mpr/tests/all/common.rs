@@ -36,6 +36,8 @@ impl Phantom {
             field: Arc::new(field),
             header: FrameHeader {
                 unit: PixelUnit::Hounsfield,
+                // Always as thick as they need to be: no gaps and no warning.
+                slice_thickness: Some(100.0),
                 ..FrameHeader::default()
             },
             loads: Arc::default(),

@@ -1,17 +1,14 @@
-//! Several stacks of one shape: phases, time points or repetitions.
+//! Several stacks of one shape that follow each other in time or in the cardiac cycle.
 //!
-//! What sets the phases apart is not known here. The engine's headers have no Trigger Time
-//! (0018,1060), Nominal Percentage of Cardiac Phase (0020,9241), Temporal Position Identifier
-//! (0020,0100) or Index (0020,9128), Acquisition Number (0020,0012), Acquisition Time
-//! (0008,0032), Acquisition DateTime (0008,002A), Content Time (0008,0033), Frame Reference
-//! Time (0054,1300), Echo Time (0018,0081) or b-value (0018,9087). So phases have an order and
-//! no times, and [`PhaseOrder`] tells where the order comes from.
+//! What sets the stacks apart is taken from the headers, see [`Dimension`]. Echoes, b-values
+//! and anything that is not clear are refused here, because they must not be played as time.
 
 use std::sync::Arc;
 
 use viewer_engine::{CancelToken, FrameHeader};
 use viewer_types::{VoiFunction, Window, dot};
 
+use crate::dimension::{Dimension, Split, divide};
 use crate::job::{Job, Progress};
 use crate::math::{length, sub, unit};
 use crate::source::Frames;
@@ -22,28 +19,8 @@ use crate::volume::{
 /// How far the corners of two phases may be apart, as a part of the smallest voxel side.
 const PHASE_TOLERANCE: f64 = 0.1;
 
-/// Where the order of the phases comes from. `Display` gives a text for the user.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum PhaseOrder {
-    /// The order of the series that were given.
-    Split,
-    /// Instance Number, among the images at each position.
-    InstanceNumber,
-    /// Order in the file, among the frames at each position.
-    FrameNumber,
-}
-
-impl std::fmt::Display for PhaseOrder {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(match self {
-            Self::Split => "Phases in the order of the series",
-            Self::InstanceNumber => "Phases in the order of the image numbers",
-            Self::FrameNumber => "Phases in the order of the frames in the file",
-        })
-    }
-}
-
-/// Why there is no time series. The texts are for the user, with phases counted from one.
+/// Why there is no time series. The texts are for the user, with phases, stacks and images
+/// counted from one.
 #[derive(Clone, Debug, PartialEq, thiserror::Error)]
 #[non_exhaustive]
 pub enum TimeError {
@@ -54,11 +31,35 @@ pub enum TimeError {
          into phases."
     )]
     UnequalPhases { fewest: usize, most: usize },
+    /// The stacks differ in something known that is not time. Each can be shown on its own,
+    /// see [`crate::Selection`]. When several series were given, the frames are counted
+    /// through all of them.
+    #[error("This is not a series in time. The images differ in {}.", .0.dimension)]
+    NotTime(Box<Split>),
+    /// The names of all attributes that differ.
     #[error(
-        "Images {} and {} are at one position and their order is not known, because the image \
-         numbers are missing or equal.", .first + 1, .second + 1
+        "The images at one position differ in {}, so they are not a series in time alone.",
+        .varying.join(", ")
     )]
-    UnknownOrder { first: usize, second: usize },
+    Mixed { varying: Vec<&'static str> },
+    #[error("The images do not tell what sets those at one position apart.")]
+    Unknown,
+    #[error(
+        "These are diffusion images without a readable b-value for each, so what sets them apart \
+         is not known."
+    )]
+    DiffusionWithoutBValues,
+    #[error(
+        "{} and {} put the images in different orders.", .attributes[0], .attributes[1]
+    )]
+    Contradiction { attributes: [&'static str; 2] },
+    #[error(
+        "The slices were not acquired phase by phase ({attribute}), so no phase shows one moment."
+    )]
+    Overlap { attribute: &'static str },
+    /// Of series that were given in an order.
+    #[error("Phase {} is not in the order of time.", .phase + 1)]
+    OutOfOrder { phase: usize },
     #[error("Phase {} differs from the first one in {what}.", .phase + 1)]
     DifferentPhase { phase: usize, what: &'static str },
     #[error("One phase needs {} MB, and the limit is {} MB.", .needed >> 20, .limit >> 20)]
@@ -77,14 +78,15 @@ struct Phase {
 /// The phases of a time series, made from headers alone.
 pub struct TimePlan {
     phases: Vec<Phase>,
-    order: PhaseOrder,
+    dimension: Dimension,
     options: BuildOptions,
 }
 
 type Report<'a> = &'a mut dyn FnMut(Progress);
 
-/// Frames of each phase, in the order of the phases.
-fn divide(headers: &[Arc<FrameHeader>]) -> Result<(Vec<Vec<usize>>, PhaseOrder), TimeError> {
+/// Divides a series that holds every position several times, by whatever sets the images at
+/// one position apart. [`Dimension::is_time`] tells whether the stacks are phases.
+pub fn split_repeated(headers: &[Arc<FrameHeader>]) -> Result<Split, TimeError> {
     let all: Vec<usize> = (0..headers.len()).collect();
     if all.len() < 2 {
         return Err(BuildError::TooFewSlices(all.len()).into());
@@ -115,25 +117,49 @@ fn divide(headers: &[Arc<FrameHeader>]) -> Result<(Vec<Vec<usize>>, PhaseOrder),
     if most < 2 {
         return Err(TimeError::OnePhase);
     }
-    let mut order = PhaseOrder::InstanceNumber;
-    for position in &mut positions {
-        position.sort_by_key(|f| (headers[*f].file.instance_number, headers[*f].frame));
-        for pair in position.windows(2) {
-            let (a, b) = (&headers[pair[0]], &headers[pair[1]]);
-            let uid = &a.file.instance_uid;
-            let numbers = (a.file.instance_number, b.file.instance_number);
-            if uid.is_some() && *uid == b.file.instance_uid && a.frame != b.frame {
-                order = PhaseOrder::FrameNumber;
-            } else if numbers.0.is_none() || numbers.0 == numbers.1 {
-                return Err(TimeError::UnknownOrder {
-                    first: pair[0].min(pair[1]),
-                    second: pair[0].max(pair[1]),
-                });
-            }
-        }
+    let headers: Vec<&FrameHeader> = headers.iter().map(|h| &**h).collect();
+    divide(&headers, positions)
+}
+
+/// Only what is time goes on.
+fn in_time(split: Split) -> Result<Split, TimeError> {
+    if split.dimension.is_time() {
+        Ok(split)
+    } else {
+        Err(TimeError::NotTime(Box::new(split)))
     }
-    let phase = |k: usize| positions.iter().map(|p| p[k]).collect();
-    Ok(((0..most).map(phase).collect(), order))
+}
+
+/// All phases must have the same voxels in the same places. `headers` holds one of each.
+fn check(phases: &[Phase], headers: &[&FrameHeader]) -> Result<(), TimeError> {
+    if phases.len() < 2 {
+        return Err(TimeError::OnePhase);
+    }
+    let grid = *phases[0].stack.grid();
+    let limit = PHASE_TOLERANCE * grid.smallest_voxel_side();
+    for (phase, p) in phases.iter().enumerate() {
+        let (a, b) = (&headers[0].file, &headers[phase].file);
+        let other = p.stack.grid();
+        let mut apart = grid.corners().into_iter().zip(other.corners());
+        let what = if a.study_uid != b.study_uid {
+            "study"
+        } else if a.frame_of_reference_uid != b.frame_of_reference_uid
+            || a.frame_of_reference_uid.is_none()
+                && (a.series_uid.is_none() || a.series_uid != b.series_uid)
+        {
+            "frame of reference"
+        } else if headers[0].unit != headers[phase].unit {
+            "unit"
+        } else if grid.dims() != other.dims() {
+            "size"
+        } else if !apart.all(|(a, b)| length(sub(a, b)) <= limit) {
+            "position"
+        } else {
+            continue;
+        };
+        return Err(TimeError::DifferentPhase { phase, what });
+    }
+    Ok(())
 }
 
 impl TimePlan {
@@ -149,8 +175,9 @@ impl TimePlan {
         let headers = read_headers(&*frames, cancel, &mut |done| {
             progress(Progress { done, total });
         })?;
-        let (parts, order) = divide(&headers)?;
-        let phases = parts
+        let split = in_time(split_repeated(&headers)?)?;
+        let phases = split
+            .stacks
             .iter()
             .enumerate()
             .map(|(phase, part)| {
@@ -160,11 +187,16 @@ impl TimePlan {
                 Ok(Phase { frames, stack })
             })
             .collect::<Result<Vec<_>, TimeError>>()?;
-        let first: Vec<&FrameHeader> = parts.iter().map(|p| &*headers[p[0]]).collect();
-        Self::check(phases, &first, order, options)
+        let first: Vec<&FrameHeader> = split.stacks.iter().map(|p| &*headers[p[0]]).collect();
+        check(&phases, &first)?;
+        Ok(Self {
+            phases,
+            dimension: split.dimension,
+            options,
+        })
     }
 
-    /// One series per phase, in the order of the phases.
+    /// One series per phase, in the order of time.
     pub fn from_split(
         series: Vec<Arc<dyn Frames>>,
         options: BuildOptions,
@@ -172,7 +204,7 @@ impl TimePlan {
         progress: Report,
     ) -> Result<Self, TimeError> {
         let total = series.iter().map(|s| s.len()).sum();
-        let (mut phases, mut first, mut before) = (Vec::new(), Vec::new(), 0);
+        let (mut phases, mut all_headers, mut before) = (Vec::new(), Vec::new(), 0);
         for (phase, frames) in series.into_iter().enumerate() {
             let headers = read_headers(&*frames, cancel, &mut |done| {
                 let done = before + done;
@@ -186,50 +218,42 @@ impl TimePlan {
             before += headers.len();
             let all: Vec<usize> = (0..headers.len()).collect();
             let stack = StackPlan::new(&headers, &all, &options).map_err(wrap)?;
-            first.push(Arc::clone(&headers[0]));
+            all_headers.push(headers);
             phases.push(Phase { frames, stack });
         }
-        let first: Vec<&FrameHeader> = first.iter().map(|h| &**h).collect();
-        Self::check(phases, &first, PhaseOrder::Split, options)
-    }
+        let first: Vec<&FrameHeader> = all_headers.iter().map(|h| &*h[0]).collect();
+        check(&phases, &first)?;
 
-    /// All phases must have the same voxels in the same places.
-    fn check(
-        phases: Vec<Phase>,
-        headers: &[&FrameHeader],
-        order: PhaseOrder,
-        options: BuildOptions,
-    ) -> Result<Self, TimeError> {
-        if phases.len() < 2 {
-            return Err(TimeError::OnePhase);
+        // Slice by slice, one image of each series.
+        let mut start = 0;
+        let mut positions: Vec<Vec<usize>> = Vec::new();
+        for (phase, headers) in phases.iter().zip(&all_headers) {
+            let order = phase.stack.order();
+            positions.resize(order.len().max(positions.len()), Vec::new());
+            for (position, frame) in positions.iter_mut().zip(order) {
+                position.push(start + frame);
+            }
+            start += headers.len();
         }
-        let grid = *phases[0].stack.grid();
-        let limit = PHASE_TOLERANCE * grid.smallest_voxel_side();
-        for (phase, p) in phases.iter().enumerate() {
-            let (a, b) = (&headers[0].file, &headers[phase].file);
-            let other = p.stack.grid();
-            let apart = grid.corners().into_iter().zip(other.corners());
-            let what = if a.study_uid != b.study_uid {
-                "study"
-            } else if a.frame_of_reference_uid != b.frame_of_reference_uid
-                || a.frame_of_reference_uid.is_none()
-                    && (a.series_uid.is_none() || a.series_uid != b.series_uid)
-            {
-                "frame of reference"
-            } else if headers[0].unit != headers[phase].unit {
-                "unit"
-            } else if grid.dims() != other.dims() {
-                "size"
-            } else if !apart.into_iter().all(|(a, b)| length(sub(a, b)) <= limit) {
-                "position"
-            } else {
-                continue;
-            };
+        let missing = |p: &Vec<usize>| p.len() != phases.len();
+        if positions.iter().any(missing) {
+            // The same grid from other slices.
+            let other = |p: &Phase| p.stack.order().len() != phases[0].stack.order().len();
+            let phase = phases.iter().position(other).unwrap_or(0);
+            let what = "slices";
             return Err(TimeError::DifferentPhase { phase, what });
+        }
+        let flat: Vec<&FrameHeader> = all_headers.iter().flatten().map(|h| &**h).collect();
+        let split = in_time(divide(&flat, positions.clone())?)?;
+        for (phase, stack) in split.stacks.iter().enumerate() {
+            let given = positions.iter().map(|p| p[phase]);
+            if !stack.iter().copied().eq(given) {
+                return Err(TimeError::OutOfOrder { phase });
+            }
         }
         Ok(Self {
             phases,
-            order,
+            dimension: split.dimension,
             options,
         })
     }
@@ -243,8 +267,9 @@ impl TimePlan {
         self.phases.is_empty()
     }
 
-    pub fn order(&self) -> PhaseOrder {
-        self.order
+    /// What sets the phases apart, with a value for each: time or cardiac phase.
+    pub fn dimension(&self) -> &Dimension {
+        &self.dimension
     }
 
     /// The plan of one phase. All have the same grid within a tenth of a voxel.

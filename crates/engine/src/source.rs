@@ -8,6 +8,7 @@ use viewer_dicom_core::dicom_object::Tag;
 use viewer_dicom_core::{DicomFile, SpacingSource, SuvBasis, VoiLutFunction};
 use viewer_types::{Frame, FrameRef, Pixels, PlaneGeometry, VoiFunction, Window};
 
+use crate::acquisition::AcquisitionInfo;
 use crate::cine::CineTiming;
 use crate::viewport::{WindowPreset, Windowing};
 
@@ -89,6 +90,9 @@ pub struct FrameHeader {
     pub suv_factor: Option<f64>,
     /// Windows of the file, in the unit of the returned pixel values.
     pub presets: Vec<WindowPreset>,
+    /// The pixels are decoded to colour.
+    pub color: bool,
+    pub acquisition: AcquisitionInfo,
 }
 
 impl Default for FrameHeader {
@@ -107,6 +111,8 @@ impl Default for FrameHeader {
             unit: PixelUnit::Unspecified,
             suv_factor: None,
             presets: Vec::new(),
+            color: false,
+            acquisition: AcquisitionInfo::default(),
         }
     }
 }
@@ -327,6 +333,8 @@ impl DicomSource {
                 None => open.suv.map(|(factor, _)| factor),
             },
             presets,
+            color: image.photometric.is_color(),
+            acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
         })
     }
 }
