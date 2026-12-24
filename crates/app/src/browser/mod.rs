@@ -136,7 +136,7 @@ pub struct Browser {
     query_ms: f64,
     overview: Arc<Overview>,
     overview_due: bool,
-    /// It is being read. Only one at a time, so that an old answer cannot replace a newer one.
+    /// It is being read. One at a time, so that an answer always belongs to the last question.
     overview_waits: bool,
     selection: Selection,
     /// The new places of selected studies are not known yet, or not whether they are there.

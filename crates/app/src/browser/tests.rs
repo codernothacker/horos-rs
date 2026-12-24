@@ -1039,7 +1039,7 @@ fn a_conflict_outside_the_library_is_only_forgotten() {
     assert_eq!(files(&again.join("again")).len(), 3);
 }
 
-/// Two answers could overtake each other, and nobody knew that one was still on its way.
+/// The list is not idle while albums and files that need a decision are still on their way.
 #[test]
 fn the_overview_is_read_again_after_the_answer_that_is_late() {
     let folder = tempfile::tempdir().unwrap();
