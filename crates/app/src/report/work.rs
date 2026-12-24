@@ -3,7 +3,7 @@
 
 use super::dates;
 use crate::print::collect::{Order, What, collect};
-use crate::roi::{SavedRois, measured};
+use crate::roi::{SavedRois, is_roi_series, measured};
 use eframe::egui::text::FontDefinitions;
 use egui_system_font_provider::SystemFontProvider;
 use std::collections::{BTreeSet, HashMap};
@@ -264,7 +264,7 @@ fn key_images(
         same_part: false,
         smooth: true,
     };
-    let collected = collect(library, &source, &order, &cancel, &mut |_, _| {})?;
+    let collected = collect(library, &source, &order, None, &cancel, &mut |_, _| {})?;
     let mut missing = collected.unreadable;
     let left_out = collected.pictures.len().saturating_sub(MOST_KEY_IMAGES);
     let mut texts = Typesetter::new(fonts, vec![Arc::new(SystemFontProvider::new())]);
@@ -283,6 +283,14 @@ fn key_images(
             Some(png) => out.push(KeyImage { png, caption }),
             None => missing += 1,
         }
+    }
+    if library
+        .series(study)
+        .map_err(text)?
+        .iter()
+        .any(is_roi_series)
+    {
+        notes.push("ROIs and measurements are not drawn on the key images.".into());
     }
     if missing > 0 {
         notes.push(format!(
