@@ -286,7 +286,7 @@ impl Browser {
 
     /// About the library and how the list looks.
     pub fn library_entries(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
-        ui.menu_button("Columns", |ui| columns_menu(ui, cx));
+        ui.menu_button("Columns", |ui| columns_menu(ui, &self.columns, cx));
         if ui.button("Files that need a decision…").clicked() {
             self.decide();
         }
@@ -326,8 +326,9 @@ impl Browser {
     }
 }
 
-pub(super) fn columns_menu(ui: &mut Ui, cx: &mut BrowserContext) {
-    let shown = &mut cx.settings.columns;
+/// With the columns that are shown now.
+pub(super) fn columns_menu(ui: &mut Ui, now: &[Shown], cx: &mut BrowserContext) {
+    let mut shown = now.to_vec();
     let mut changed = false;
     for column in Column::ALL {
         let mut on = column == Column::Name || shown.iter().any(|s| s.column == column);
@@ -345,10 +346,11 @@ pub(super) fn columns_menu(ui: &mut Ui, cx: &mut BrowserContext) {
     }
     ui.separator();
     if ui.button("As in the beginning").clicked() {
-        *shown = Column::DEFAULT.map(Shown::from).to_vec();
+        shown.clear();
         changed = true;
     }
     if changed {
+        cx.settings.columns = shown;
         cx.requests.push(Request::SaveSettings);
     }
 }

@@ -136,6 +136,69 @@ pub struct Store {
     pub study: StudyId,
 }
 
+/// The measurements of a study as they were saved last.
+pub struct SavedRois {
+    pub set: Option<RoiSet>,
+    /// What is not among them.
+    pub notes: Vec<String>,
+}
+
+/// Reads the ROIs, and measures those that have no values in the file.
+pub fn measured(library: &Library, study: StudyId) -> Result<SavedRois, String> {
+    let store = Store {
+        library: library.clone(),
+        study,
+    };
+    let loaded = store.load()?;
+    let mut notes = loaded.notes;
+    if !loaded.choices.is_empty() {
+        let text = "There are two versions of the ROIs, so their measurements are left out. \
+                    Open the study to choose one.";
+        notes.push(text.into());
+    }
+    if loaded.rois.is_empty() {
+        return Ok(SavedRois { set: None, notes });
+    }
+    let mut images: Vec<ImageSnapshot> = Vec::new();
+    // Only to have ids.
+    let mut ids = viewer_roi_tools::Document::new(Default::default());
+    for found in loaded.rois {
+        let at = images.iter().position(|i| i.place == found.place);
+        let at = at.unwrap_or_else(|| {
+            let known = loaded.facts.iter().find(|f| f.0 == found.place);
+            images.push(ImageSnapshot {
+                key: ImageKey(images.len() as _),
+                facts: known.map(|f| Arc::clone(&f.1)),
+                place: found.place,
+                rois: Vec::new(),
+            });
+            images.len() - 1
+        });
+        let key = images[at].key;
+        images[at]
+            .rois
+            .extend(
+                ids.load(key, [found.roi.clone()])
+                    .into_iter()
+                    .map(|id| RoiSnapshot {
+                        id,
+                        roi: Arc::new(found.roi.clone()),
+                        uid: found.uid.clone(),
+                        stats: None,
+                    }),
+            );
+    }
+    let snapshot = Snapshot {
+        images,
+        ..Snapshot::default()
+    };
+    let set = store.set(&snapshot).map_err(|e| e.to_string())?;
+    Ok(SavedRois {
+        set: Some(set),
+        notes,
+    })
+}
+
 struct Files {
     all: Vec<StoredFile>,
     by_uid: HashMap<String, usize>,

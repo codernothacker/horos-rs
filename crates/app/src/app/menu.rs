@@ -28,6 +28,7 @@ enum Act {
     Delete,
     CloseWindow,
     Print,
+    Report,
     Query,
     Minimize,
     CloseAll,
@@ -35,7 +36,8 @@ enum Act {
 
 /// The keys of Horos with Ctrl instead of Cmd. Those with shift come first, because the others
 /// also take the key with it.
-const KEYS: [(Act, Modifiers, Key); 9] = [
+const KEYS: [(Act, Modifiers, Key); 10] = [
+    (Act::Report, SHIFT, Key::O),
     (Act::Send, SHIFT, Key::S),
     (Act::CloseAll, SHIFT, Key::W),
     (Act::ShowDatabase, COMMAND, Key::D),
@@ -156,7 +158,7 @@ impl App {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
             Act::Send | Act::Export | Act::Burn | Act::Anonymize => open && studies() > 0,
-            Act::Print => open && studies() == 1,
+            Act::Print | Act::Report => open && studies() == 1,
             Act::Delete => open && front.is_list() && studies() > 0,
             Act::CloseWindow => front.tab.is_some() && !front.is_list(),
             Act::Minimize => true,
@@ -192,6 +194,11 @@ impl App {
                 if let [study] = studies[..] {
                     let shown = None;
                     self.ask(to(Kind::Print, Command::Print { study, shown }));
+                }
+            }
+            Act::Report => {
+                if let [study] = studies[..] {
+                    self.ask(to(Kind::Report, Command::Reports(study)));
                 }
             }
             Act::Query => self.show_network(pacs::QUERY),
@@ -244,6 +251,9 @@ impl App {
         ui.separator();
         self.in_browser(|browser, _| browser.album_menu_of_bar(ui));
         ui.separator();
+        ui.menu_button("Report", |ui| {
+            self.entry(ui, "Open Report…", Act::Report, front);
+        });
         ui.menu_button("Import", |ui| {
             self.entry(ui, "Import Files…", Act::Import, front);
             let folder = Button::new("Import Folder…");

@@ -22,6 +22,7 @@ use viewer_library::{
 #[serde(rename_all = "snake_case")]
 pub enum Column {
     Name,
+    Report,
     Lock,
     Id,
     Age,
@@ -57,8 +58,9 @@ pub struct ColumnInfo {
 
 impl Column {
     /// Those of Horos in its order, then our own.
-    pub const ALL: [Self; 20] = [
+    pub const ALL: [Self; 21] = [
         Self::Name,
+        Self::Report,
         Self::Lock,
         Self::Id,
         Self::Age,
@@ -79,27 +81,60 @@ impl Column {
         Self::KeyImages,
         Self::Arrived,
     ];
-    /// Horos shows all it has.
-    pub const DEFAULT: [Self; 18] = [
+    /// Horos shows all it has. Here it is as many of them as there is room for, and these
+    /// come first.
+    const RANKS: [Self; 19] = [
         Self::Name,
-        Self::Lock,
+        Self::StudyDate,
+        Self::Modality,
+        Self::Images,
+        Self::Description,
+        Self::Report,
         Self::Id,
         Self::Age,
+        Self::Lock,
         Self::Accession,
-        Self::Description,
-        Self::Modality,
-        Self::Number,
-        Self::Comment,
-        Self::Status,
-        Self::StudyDate,
-        Self::Images,
         Self::Series,
         Self::Added,
+        Self::Status,
+        Self::Comment,
         Self::Opened,
+        Self::BirthDate,
         Self::Referring,
         Self::Institution,
-        Self::BirthDate,
+        Self::Number,
     ];
+
+    /// The least width with which it is still worth to be shown without being asked for.
+    fn tight(self) -> f32 {
+        match self {
+            Self::Name => 150.0,
+            Self::Description => 110.0,
+            _ => self.info().width,
+        }
+    }
+
+    /// What is shown until the user chooses something else.
+    fn fitting(room: f32) -> Vec<Shown> {
+        let mut spare = room;
+        let fits = |c: &Self| {
+            spare -= c.tight();
+            spare >= 0.0 || *c == Self::Name
+        };
+        let mut chosen: Vec<Self> = Self::RANKS.into_iter().take_while(fits).collect();
+        chosen.sort_by_key(|c| Self::ALL.iter().position(|a| a == c));
+        let mut spare = (room - chosen.iter().map(|c| c.tight()).sum::<f32>()).max(0.0);
+        let shown = |column: Self| {
+            let (tight, full) = (column.tight(), column.info().width);
+            let more = (full - tight).min(spare);
+            spare -= more;
+            Shown {
+                column,
+                width: tight + more,
+            }
+        };
+        chosen.into_iter().map(shown).collect()
+    }
 
     pub fn info(self) -> ColumnInfo {
         let column = |title, sort, width, least, text| ColumnInfo {
@@ -118,6 +153,11 @@ impl Column {
                 ..column("Patient name", S::PatientName, 222.0, 80.0, |r| {
                     display_name(&r.patient_name)
                 })
+            },
+            // Not in the library, see `study_row`.
+            Self::Report => ColumnInfo {
+                sort: None,
+                ..column("Report", S::PatientName, 76.0, 50.0, |_| String::new())
             },
             // Drawn as a mark.
             Self::Lock => column("Lock", S::Locked, 50.0, 45.0, |_| String::new()),
@@ -295,7 +335,13 @@ const INDENT: f32 = 16.0;
 impl Browser {
     pub(super) fn table(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme::WELL);
-        let places = places(&cx.settings.columns);
+        self.columns = if cx.settings.columns.is_empty() {
+            let bar = ui.spacing().scroll.allocated_width();
+            Column::fitting(ui.available_width() - bar)
+        } else {
+            cx.settings.columns.clone()
+        };
+        let places = places(&self.columns);
         let width = places.last().map_or(0.0, |p| p.left + p.width);
         ui.spacing_mut().item_spacing.y = 0.0;
         let size = vec2(ui.available_width(), split::HEADER);
@@ -427,7 +473,7 @@ impl Browser {
         ui.painter()
             .hline(rect.x_range(), rect.bottom() - 0.5, line);
         let whole = ui.interact(rect, ui.scope_id().with("header"), Sense::CLICK);
-        whole.context_menu(|ui| columns_menu(ui, cx));
+        whole.context_menu(|ui| columns_menu(ui, &self.columns, cx));
         let painter = ui.painter_at(rect);
         let mut dropped = None;
         for Place {
@@ -450,7 +496,7 @@ impl Browser {
                 }
                 None => WidgetInfo::labeled(Role::Label, true, info.title),
             });
-            response.context_menu(|ui| columns_menu(ui, cx));
+            response.context_menu(|ui| columns_menu(ui, &self.columns, cx));
             let sorted = info.sort == Some(self.query.sort) && *column != Column::Age;
             let marked = sorted || response.has_focus();
             let color = if marked || (response.hovered() && info.sort.is_some()) {
@@ -508,6 +554,9 @@ impl Browser {
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             }
         }
+        // They become the choice of the user with the first change.
+        let mut chosen = self.columns.clone();
+        let mut changed = false;
         // After the titles, because they lie over their ends.
         for p in places {
             let x = rect.left() + p.left + p.width - offset;
@@ -519,23 +568,28 @@ impl Browser {
             let sense = Sense::click_and_drag();
             let edge = ui.interact(grab.intersect(rect), id, sense);
             let edge = edge.on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
-            let shown = cx.settings.columns.iter_mut();
-            let Some(shown) = shown.into_iter().find(|s| s.column == p.column) else {
+            let Some(shown) = chosen.iter_mut().find(|s| s.column == p.column) else {
                 continue;
             };
             if edge.dragged() {
                 shown.width = (p.width + edge.drag_delta().x).clamp(p.info.least, WIDEST);
+                changed = true;
             }
             if edge.double_clicked() {
                 shown.width = p.info.width;
+                changed = true;
             }
             if edge.drag_stopped() || edge.double_clicked() {
                 cx.requests.push(Request::SaveSettings);
             }
         }
         if let Some((column, before)) = dropped {
-            move_column(&mut cx.settings.columns, column, before);
+            move_column(&mut chosen, column, before);
+            changed = true;
             cx.requests.push(Request::SaveSettings);
+        }
+        if changed {
+            cx.settings.columns = chosen;
         }
     }
 
@@ -561,7 +615,12 @@ impl Browser {
         let study = row.id;
         let selected = self.selection.contains(study) && self.on_series.is_none();
         let focused = self.selection.focus().is_some_and(|f| f.1 == study);
-        let cells: Vec<String> = input.places.iter().map(|p| (p.info.text)(row)).collect();
+        let report = cx.reports.of(row);
+        let cell = |p: &Place| match p.column {
+            Column::Report => report.to_owned(),
+            _ => (p.info.text)(row),
+        };
+        let cells: Vec<String> = input.places.iter().map(cell).collect();
         let (locked, clash) = (row.locked, row.conflict_count > 0);
         let akin = patient.is_some_and(|(this, p)| this != study && p == row.patient);
         let several = row.series_count > 0;
@@ -1070,12 +1129,7 @@ mod tests {
     #[test]
     fn columns_lie_side_by_side_and_the_name_is_first() {
         let shown = |c: &[Column]| c.iter().map(|c| Shown::from(*c)).collect::<Vec<_>>();
-        for chosen in [
-            &Column::DEFAULT[..],
-            &Column::ALL,
-            &[],
-            &[Column::Added, Column::Name],
-        ] {
+        for chosen in [&Column::ALL[..], &[], &[Column::Added, Column::Name]] {
             let p = places(&shown(chosen));
             assert_eq!((p[0].column, p[0].left), (Column::Name, 0.0));
             let mut x = 0.0;
@@ -1089,6 +1143,31 @@ mod tests {
             width: f32::NAN,
         };
         assert_eq!(places(&[wrong]).len(), 2);
+    }
+
+    #[test]
+    fn as_many_columns_as_there_is_room_for() {
+        use Column as C;
+        let columns = |room| Column::fitting(room);
+        let width = |s: &[Shown]| s.iter().map(|s| s.width).sum::<f32>();
+        for room in (150..2200).step_by(7) {
+            let shown = columns(room as f32);
+            assert!(width(&shown) <= room as f32 && shown[0].column == C::Name);
+        }
+        // The list of a window of 1000 points, next to the albums and the history.
+        let narrow: Vec<C> = columns(600.0).iter().map(|s| s.column).collect();
+        let wanted = [
+            C::Name,
+            C::Report,
+            C::Description,
+            C::Modality,
+            C::StudyDate,
+            C::Images,
+        ];
+        assert_eq!(narrow, wanted);
+        let wide = columns(4000.0);
+        assert_eq!(wide.len(), Column::RANKS.len());
+        assert!(wide.iter().all(|s| s.width == s.column.info().width));
     }
 
     #[test]

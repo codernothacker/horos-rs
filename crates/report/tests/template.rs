@@ -202,7 +202,12 @@ fn unknown_fields_stay_and_missing_ones_are_told() {
 #[test]
 fn values_of_a_study() {
     let file = study();
-    let fields = study_fields(&file, 24, Day::new(2026, 12, 24).unwrap());
+    let fields = study_fields(
+        &file,
+        24,
+        Day::new(2026, 12, 24).unwrap(),
+        DateFormat::default(),
+    );
     let is = |name: &str| fields[name].clone();
     assert_eq!(fields.len(), FIELDS.len());
     assert_eq!(is("name"), "Example Ann");
@@ -350,7 +355,12 @@ fn our_own_template_has_only_fields_that_exist() {
     assert_eq!(&template[38..38 + KIND.len()], KIND.as_bytes());
     let file = study();
     let mut content = full();
-    content.fields = study_fields(&file, 24, Day::new(2026, 12, 24).unwrap());
+    content.fields = study_fields(
+        &file,
+        24,
+        Day::new(2026, 12, 24).unwrap(),
+        DateFormat::default(),
+    );
     let filled = fill(&template, &content).unwrap();
     assert_eq!(filled.unknown, [""; 0]);
     assert_eq!(filled.removed, []);

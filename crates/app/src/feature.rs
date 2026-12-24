@@ -315,6 +315,12 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
         };
         services.ask(Request::To(Kind::Print, command));
     }
+    let report = Button::new("Reports…");
+    if ui.add_enabled(studies.len() == 1, report).clicked()
+        && let [study] = studies
+    {
+        services.ask(Request::To(Kind::Report, Command::Reports(*study)));
+    }
     let hint = "To a folder, disc image or zip file with a DICOMDIR";
     let export = ui.add_enabled(!studies.is_empty(), Button::new("Export…"));
     if export.on_hover_text(hint).clicked() {

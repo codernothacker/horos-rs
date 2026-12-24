@@ -32,9 +32,9 @@ mod work;
 
 pub use card::{CARD, series_card};
 pub use importing::{Importing, Report};
-pub use papers::Papers;
 #[cfg(test)]
 pub use papers::copy_to;
+pub use papers::{Papers, start_program};
 pub use settings::{Clean, Settings};
 pub use side::{Activity, Source};
 pub use thumbnails::Thumbnails;
@@ -129,6 +129,8 @@ pub struct BrowserContext<'a> {
     /// Where studies can come from and go to.
     pub sources: Vec<Source>,
     pub activity: Vec<Activity>,
+    /// Which studies have reports.
+    pub reports: &'a mut crate::report::States,
     pub importing: Option<&'a Importing>,
     /// Studies with a tab or window.
     pub open_studies: Vec<StudyId>,
@@ -181,6 +183,8 @@ pub struct Browser {
     /// It is being read. One at a time, so that an answer always belongs to the last question.
     overview_waits: bool,
     selection: Selection,
+    /// The columns as they were drawn.
+    columns: Vec<settings::Shown>,
     /// The new places of selected studies are not known yet, or not whether they are there.
     locating: bool,
     go_to: Option<(u32, Reach)>,
@@ -246,6 +250,7 @@ impl Browser {
             overview_due: true,
             overview_waits: false,
             selection: Selection::default(),
+            columns: Vec::new(),
             locating: false,
             go_to: None,
             preview: None,

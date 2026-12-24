@@ -20,6 +20,7 @@ enum Tool {
     Delete,
     Viewers,
     Viewer,
+    Report,
     Interval,
     Modality,
     Search,
@@ -32,7 +33,7 @@ pub const TOOLBAR: &str = "studies";
 
 /// What Horos has as well, but this program not yet, is not here: e-mail, movies, meta-data,
 /// "ROIs & Keys" and the 4D viewer.
-fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 15] {
+fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 16] {
     let item = |what, key, name, place, rank, active| {
         Entry::Item(Item {
             what,
@@ -58,6 +59,7 @@ fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 15] {
         Entry::Space,
         usual(T::Viewers, "viewers", "Viewers", 4),
         usual(T::Viewer, "viewer", "2D Viewer", 8),
+        usual(T::Report, "report", "Report", 7),
         item(
             T::Interval,
             "interval",
@@ -176,6 +178,12 @@ impl Browser {
                 "Bring Viewers windows to the front",
             ),
             Tool::Viewer => ("2D Viewer", Icon::Viewer, one, "View selected study/series"),
+            Tool::Report => (
+                "Report",
+                Icon::Report,
+                self.selected().len() == 1,
+                "Create/Open a report for selected study",
+            ),
             Tool::Sources => (
                 "Albums & Sources",
                 Icon::Sources,
@@ -214,6 +222,12 @@ impl Browser {
             Tool::Delete => self.delete_selection(),
             Tool::Viewers => cx.requests.push(Request::ShowViewers),
             Tool::Viewer => self.open_selection(cx),
+            Tool::Report => {
+                if let [study] = self.selected()[..] {
+                    let command = Command::Reports(study);
+                    cx.services.ask(feature::Request::To(Kind::Report, command));
+                }
+            }
             Tool::Sources => {
                 cx.settings.albums ^= true;
                 cx.requests.push(Request::SaveSettings);

@@ -4,7 +4,7 @@
 //! Nothing is printed that was not shown in the preview, and only after a click on the button
 //! that says so.
 
-mod collect;
+pub mod collect;
 pub mod page;
 pub mod printer;
 #[cfg(test)]

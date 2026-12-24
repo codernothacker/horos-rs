@@ -21,8 +21,9 @@ impl From<Column> for Shown {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Columns that are shown, from left to right. The name is always the first. Versions
-    /// before had other columns under another name.
+    /// Columns that are shown, from left to right. The name is always the first. None until
+    /// the user has changed something: then as many as there is room for. Versions before had
+    /// other columns under another name.
     #[serde(rename = "list_columns")]
     pub columns: Vec<Shown>,
     pub sort: StudySort,
@@ -37,7 +38,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            columns: Column::DEFAULT.map(Shown::from).to_vec(),
+            columns: Vec::new(),
             sort: StudySort::PatientName,
             descending: false,
             panes: Panes::default(),

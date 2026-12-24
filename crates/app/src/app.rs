@@ -1540,6 +1540,7 @@ impl App {
             },
             thumbnails: &mut self.thumbnails,
             settings: &mut self.settings.browser,
+            reports: &mut self.features.report.states,
             viewer: &self.settings.viewer,
             gfx: self.gfx.as_ref(),
             library_name: name.to_string_lossy().into_owned(),
