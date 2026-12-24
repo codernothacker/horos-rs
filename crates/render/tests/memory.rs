@@ -69,6 +69,13 @@ fn budget_is_kept_and_given_back() {
     ));
     // The refused ones left nothing behind.
     assert_eq!(memory::used(), 2 * whole);
+    // Nor does the share of someone else.
+    let share = |bytes| memory::Reservation::new("a brush", bytes);
+    assert!(matches!(share(101), Err(RenderError::OverBudget { .. })));
+    let other = share(100).unwrap();
+    assert_eq!((other.bytes(), memory::used()), (100, 2 * whole + 100));
+    drop(other);
+    assert_eq!(memory::used(), 2 * whole);
     drop(second);
     let third = upload().unwrap();
     drop((copy, third));

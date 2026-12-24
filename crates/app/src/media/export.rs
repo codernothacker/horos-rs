@@ -6,15 +6,17 @@
 
 use crate::browser;
 use crate::pacs::export::{check_mapping, is_inside};
+use crate::roi::copies;
 use std::collections::HashMap;
 use std::ops::ControlFlow;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use viewer_deid::{Profile, Session};
 use viewer_library::{ImageId, Library, SeriesId, StoredFile, StudyId, display_name};
 use viewer_media::{
-    Container, Error, Forbidden, LeftOut, MediaProfile, Note, Progress, Report, Request, Room,
-    syntax_name,
+    Added, Container, Error, Forbidden, LeftOut, MediaProfile, Note, Progress, Report, Request,
+    Room, syntax_name,
 };
+use viewer_roi_store::{RoiCopies, Summary};
 
 const NOT_FINISHED: &str = " - not finished";
 
@@ -136,6 +138,8 @@ pub struct Order {
     pub forbidden: Forbidden,
     /// None for copies as they are, with the names of the patients.
     pub deidentify: Option<Profile>,
+    /// ROIs in de-identified copies. Others have all files anyway.
+    pub rois: copies::Choice,
     /// A folder that exists.
     pub folder: PathBuf,
     /// Of what is made in it, without the ending.
@@ -169,7 +173,86 @@ impl Order {
             },
             profile: self.profile,
             forbidden: self.forbidden,
+            added: 0,
         }
+    }
+}
+
+/// The ROIs of the studies, for files that are made for the copies.
+#[derive(Default)]
+struct Rois {
+    copies: Vec<RoiCopies>,
+    /// SOP Instance UIDs of what is copied, by path.
+    uids: HashMap<PathBuf, String>,
+}
+
+impl Rois {
+    /// Takes the files that are made anew out of the chosen ones, and returns them. The ROIs
+    /// of a study are also found when only some of its series are chosen.
+    fn find(&mut self, library: &Library, chosen: &mut Vec<Source>) -> Result<Vec<Source>, String> {
+        let mut studies: Vec<StudyId> = chosen.iter().map(|f| f.study).collect();
+        studies.dedup();
+        let mut replaced = Vec::new();
+        for study in studies {
+            let files = library.study_files(study);
+            let files = files.map_err(|e| format!("The library cannot be read: {e}."))?;
+            let rois = copies::find(&files);
+            if rois.is_empty() {
+                continue;
+            }
+            let of_study = chosen.iter().filter(|f| f.study == study);
+            let [mut number, mut last] = [0; 2];
+            for file in of_study {
+                (number, last) = (file.numbers[0], last.max(file.numbers[1]));
+            }
+            let mut count = 0;
+            for file in files {
+                let Some(uid) = file.sop_instance_uid else {
+                    continue;
+                };
+                if !rois.replaces(&uid) {
+                    self.uids.insert(file.path, uid);
+                    continue;
+                }
+                let place = chosen.iter().position(|f| f.path == file.path);
+                replaced.push(match place {
+                    Some(place) => chosen.remove(place),
+                    None => {
+                        count += 1;
+                        Source {
+                            path: file.path,
+                            numbers: [number, last + 1, count],
+                            study,
+                            series: file.series,
+                        }
+                    }
+                });
+            }
+            self.copies.push(rois);
+        }
+        Ok(replaced)
+    }
+
+    /// The new files, when it is known which images have a copy.
+    fn make(
+        &self,
+        session: &mut Session,
+        copied: &[&Path],
+        texts: bool,
+        summary: &mut Summary,
+    ) -> Vec<Added> {
+        let uid = |path: &&Path| Some((self.uids.get(*path)?.clone(), path.to_path_buf()));
+        let sources: HashMap<String, PathBuf> = copied.iter().filter_map(uid).collect();
+        let mut out = Vec::new();
+        for rois in &self.copies {
+            let (files, found) = rois.make(session, &sources, texts);
+            summary.add(found);
+            out.extend(files.into_iter().map(|f| Added {
+                source: f.source,
+                bytes: f.bytes,
+            }));
+        }
+        out
     }
 }
 
@@ -296,6 +379,7 @@ pub struct Outcome {
     pub finished: Option<PathBuf>,
     pub report: Report,
     pub items: Vec<Item>,
+    pub rois: Summary,
     /// Files that were asked for.
     pub total: usize,
     pub undecided: usize,
@@ -362,6 +446,9 @@ impl Outcome {
                 is_or_are(n)
             );
             say(Level::Warn, text);
+        }
+        for (text, warn) in copies::lines(&self.rois) {
+            say(if warn { Level::Warn } else { Level::Fine }, text);
         }
         match self.count(Remark::Look) {
             0 => {}
@@ -437,7 +524,7 @@ impl Outcome {
     }
 }
 
-fn items(files: &[Source], report: &Report) -> Vec<Item> {
+fn items(files: &[Source], report: &Report, rois: &Summary) -> Vec<Item> {
     let mut places: HashMap<_, _> = HashMap::new();
     for file in files {
         places.entry(&file.path).or_insert(file);
@@ -467,6 +554,10 @@ fn items(files: &[Source], report: &Report) -> Vec<Item> {
             _ => Remark::Changed,
         };
         add(path, remark, note.to_string());
+    }
+    for (path, why) in &rois.failed {
+        let why = format!("the ROIs could not be copied: {why}");
+        add(path, Remark::LeftOut, why);
     }
     out.sort_by_key(|i| (i.remark, i.source.numbers));
     // One line for a file with several reasons to look at it.
@@ -505,33 +596,62 @@ pub fn run(
     if let Some(Err(why)) = order.mapping.as_ref().map(|m| check_mapping(m, library)) {
         return Outcome::refused(why);
     }
-    let chosen = match collect(library, &order.what) {
+    let mut chosen = match collect(library, &order.what) {
         Ok(chosen) => chosen,
         Err(e) => return Outcome::refused(e),
     };
+    let mut rois = Rois::default();
+    let mut replaced = Vec::new();
+    if order.deidentify.is_some() && order.rois.along {
+        replaced = match rois.find(library, &mut chosen.files) {
+            Ok(replaced) => replaced,
+            Err(e) => return Outcome::refused(e),
+        };
+    }
     let mut out = Outcome {
-        total: chosen.files.len(),
         undecided: chosen.undecided,
         ..Outcome::default()
     };
-    let mut session = order.deidentify.clone().map(Session::new);
-    let request = order.request(&chosen.files);
-    let made = viewer_media::export(&request, session.as_mut(), &mut |p| match progress(p) {
+    let mut request = order.request(&chosen.files);
+    request.added = rois.copies.iter().map(RoiCopies::size).sum();
+    let mut progress = |p| match progress(p) {
         true => ControlFlow::Continue(()),
         false => ControlFlow::Break(()),
-    });
-    match made {
-        Ok(report) => out.report = report,
+    };
+    let mut session = order.deidentify.clone().map(Session::new);
+    let mut summary = Summary::default();
+    let mut made_anew = 0;
+    let made = match &mut session {
+        Some(session) => {
+            let mut add = |session: &mut Session, copied: &[&Path]| {
+                let files = rois.make(session, copied, order.rois.texts, &mut summary);
+                made_anew = files.len();
+                files
+            };
+            viewer_media::export_and_add(&request, session, &mut add, &mut progress)
+        }
+        None => viewer_media::export(&request, None, &mut progress),
+    };
+    out.total = chosen.files.len() + made_anew + summary.failed.len();
+    out.rois = summary;
+    chosen.files.extend(replaced);
+    let stopped = match made {
+        Ok(report) => {
+            out.report = report;
+            false
+        }
         Err(e) => {
             out.stopped = Some(why(&e));
             if let Error::NothingToExport(reasons) = e {
                 out.report.left_out = reasons.0;
             }
-            out.items = items(&chosen.files, &out.report);
-            return out;
+            true
         }
+    };
+    out.items = items(&chosen.files, &out.report, &out.rois);
+    if stopped {
+        return out;
     }
-    out.items = items(&chosen.files, &out.report);
     out.made = Some(request.target);
     if let Some(session) = session {
         out.finished = Some(order.target(true));
@@ -542,7 +662,7 @@ pub fn run(
 }
 
 /// Gives de-identified copies their final name.
-pub fn finish(made: &std::path::Path, finished: &std::path::Path) -> Result<(), String> {
+pub fn finish(made: &Path, finished: &Path) -> Result<(), String> {
     viewer_media::rename(made, finished).map_err(|e| match e {
         Error::TargetExists => "There is something with the final name already.".into(),
         e => format!(

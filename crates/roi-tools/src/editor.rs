@@ -1041,14 +1041,16 @@ impl Editor {
             self.point = None;
             return outcome(edit::remove_point(document, id, index));
         }
-        let here: Vec<_> = document
-            .rois(view.image.key)
-            .filter(|(id, _)| self.selection.contains(id))
-            .map(|(id, roi)| (id, roi.locked))
+        // On all images, as they are one selection.
+        let selected = self.selection.iter();
+        let there: Vec<_> = selected
+            .filter_map(|id| Some((*id, document.get(*id)?.locked)))
             .collect();
-        let ids: Vec<_> = here.iter().filter(|(_, l)| !l).map(|(id, _)| *id).collect();
+        let ids: Vec<_> = (there.iter().filter(|(_, l)| !l))
+            .map(|(id, _)| *id)
+            .collect();
         if ids.is_empty() {
-            return if here.is_empty() {
+            return if there.is_empty() {
                 Outcome::Ignored
             } else {
                 Outcome::Refused(Refusal::Locked)

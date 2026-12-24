@@ -8,6 +8,7 @@ use super::widgets::{
 };
 use super::{Answer, Common};
 use crate::feature::{FeatureContext, Request};
+use crate::roi::copies;
 use crate::theme;
 use eframe::egui::{self, Frame, RichText, ScrollArea, Sense, Ui};
 use std::path::{Path, PathBuf};
@@ -34,6 +35,7 @@ struct Running {
 pub struct Export {
     pub studies: Vec<StudyId>,
     pub profile: Profile,
+    pub rois: copies::Choice,
     pub folder: String,
     /// Write what links the copies to the patients, and where.
     pub link: bool,
@@ -95,6 +97,7 @@ impl Export {
         let order = Order {
             studies: self.studies.clone(),
             profile: self.profile.clone(),
+            rois: self.rois,
             folder: self.folder.trim().into(),
             mapping: self.link.then(|| self.mapping.trim().into()),
         };
@@ -244,9 +247,9 @@ impl Export {
         // One below the other in a narrow window.
         let columns = if ui.available_width() > 760.0 { 2 } else { 1 };
         ui.columns(columns, |c| {
-            options(&mut c[0], &mut self.profile);
+            options(&mut c[0], &mut self.profile, &mut self.rois);
             let last = &mut c[columns - 1];
-            effects_ui(last, &self.profile);
+            effects_ui(last, &self.profile, self.rois);
         });
         ui.separator();
         ui.horizontal(|ui| {
@@ -340,6 +343,9 @@ impl Export {
             ));
             ui.label(RichText::new(folder.to_string_lossy()).monospace());
         }
+        for (line, look) in copies::lines(&outcome.rois) {
+            ui.colored_label(if look { theme::WARN } else { theme::TEXT }, line);
+        }
         match &outcome.mapping {
             Some(Ok(())) => warn(
                 ui,
@@ -422,7 +428,7 @@ impl Export {
 }
 
 /// The choices of the user.
-pub fn options(ui: &mut Ui, p: &mut Profile) {
+pub fn options(ui: &mut Ui, p: &mut Profile, rois: &mut copies::Choice) {
     ui.label(RichText::new("Dates").strong());
     ui.radio_value(&mut p.dates, Dates::Remove, "Remove them");
     ui.radio_value(
@@ -445,6 +451,7 @@ pub fn options(ui: &mut Ui, p: &mut Profile) {
     ui.checkbox(&mut p.keep_overlays, "Overlays (can show the name)");
     ui.add_space(4.0);
     ui.label(RichText::new("Include").strong());
+    copies::options(ui, rois);
     ui.checkbox(
         &mut p.allow_structured_reports,
         "Structured reports, without content",
@@ -458,7 +465,7 @@ pub fn options(ui: &mut Ui, p: &mut Profile) {
 }
 
 /// What the choices mean.
-pub fn effects_ui(ui: &mut Ui, profile: &Profile) {
+pub fn effects_ui(ui: &mut Ui, profile: &Profile, rois: copies::Choice) {
     let (removed, kept) = effects(profile);
     let list = |ui: &mut Ui, name: &str, color, lines: &[&str]| {
         Frame::new()
@@ -474,7 +481,7 @@ pub fn effects_ui(ui: &mut Ui, profile: &Profile) {
     };
     list(ui, "Not removed", theme::WARN, &kept);
     list(ui, "Removed or replaced", theme::ACCENT, &removed);
-    warn(ui, &crate::roi::note_on_copies(profile));
+    warn(ui, &copies::note(profile, rois));
 }
 
 struct Ending(Arc<AtomicBool>);

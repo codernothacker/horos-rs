@@ -13,6 +13,14 @@ v2 names v1 as its predecessor
 csv: 125 lines
 pydicom 3.0.2 highdicom 0.29.1
 
+$ python -I second_reader.py out/copy
+copy: 115 groups agree: {'angle': 10, 'arrow': 10, 'brush': 15, 'closed': 30, 'cobb': 10, 'length': 10, 'open': 10, 'oval': 10, 'point': 10}
+copy: largest coordinate difference 1.9e-06 pixel
+copy: 16 curves cut at the border, the rest of them agrees
+copy: 1 angles with an arm of no length have no value
+copy: 3 segmentations, 15 masks agree
+copy: no patient, observer or equipment
+
 $ validate_iods out/v2_sr.dcm   (dicom-validator 0.9.1)
 Using DICOM edition 2026e
 SOP class is "1.2.840.10008.5.1.4.1.1.88.33" (Comprehensive SR IOD)

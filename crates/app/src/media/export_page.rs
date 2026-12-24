@@ -11,6 +11,7 @@ use crate::pacs::widgets::{
     Column, button, count, field, header, hint, main_button, named, page, places, row, row_width,
     title, warn,
 };
+use crate::roi::copies;
 use crate::tasks::Post;
 use crate::theme;
 use eframe::egui::{
@@ -73,6 +74,7 @@ pub struct ExportPage {
     pub forbidden: Forbidden,
     pub deidentify: bool,
     pub deid: Profile,
+    pub rois: copies::Choice,
     pub folder: String,
     pub name: String,
     /// Write what links the copies to the patients, and where.
@@ -121,6 +123,7 @@ impl ExportPage {
             forbidden: Forbidden::Convert,
             deidentify: false,
             deid: Profile::default(),
+            rois: copies::Choice::default(),
             folder: String::new(),
             name: String::new(),
             link: false,
@@ -198,6 +201,7 @@ impl ExportPage {
             profile: self.profile,
             forbidden: self.forbidden,
             deidentify: self.deidentify.then(|| self.deid.clone()),
+            rois: self.rois,
             folder: self.folder.trim().into(),
             name: self.name.trim().to_owned(),
             mapping: (self.deidentify && self.link).then(|| self.mapping.trim().into()),
@@ -582,8 +586,8 @@ impl ExportPage {
         ui.label(RichText::new("Patients").strong());
         ui.checkbox(&mut self.deidentify, "De-identify the copies");
         if self.deidentify {
-            ui.indent("deid", |ui| options(ui, &mut self.deid));
-            effects_ui(ui, &self.deid);
+            ui.indent("deid", |ui| options(ui, &mut self.deid, &mut self.rois));
+            effects_ui(ui, &self.deid, self.rois);
         } else {
             warn(
                 ui,

@@ -7,9 +7,9 @@ use dicom_core::{PrimitiveValue, Tag, VR};
 use serde::{Deserialize, Serialize};
 use viewer_roi::{Mask, Point, Roi, Shape};
 
-use crate::data::{MAX_ROIS, Obj, put, text};
+use crate::data::{MAX_ROIS, Obj, is_uid, put, text};
 
-const GROUP: u16 = 0x0079;
+pub(crate) const GROUP: u16 = 0x0079;
 pub(crate) const CREATOR: &str = "VIEWER ROI STORE";
 const VERSION: &str = "1";
 /// Pixels of all brush masks of a file, inside and outside their images.
@@ -174,6 +174,26 @@ impl ShapeData {
                 Shape::Brush(Mask::new(x, y, width, height, data)?)
             }
         })
+    }
+}
+
+impl Block {
+    /// Every text that somebody typed, and whether all else is as this program writes it:
+    /// numbers, UIDs and hashes. `None` for a block that it cannot read.
+    pub fn texts(json: &[u8]) -> Option<Vec<String>> {
+        let block: Block = serde_json::from_slice(json.trim_ascii_end()).ok()?;
+        let mut out = Vec::new();
+        for entry in block.rois {
+            let hash = entry.coordinates.bytes().all(|b| b.is_ascii_hexdigit());
+            if !hash || !is_uid(&entry.uid) {
+                return None;
+            }
+            if let ShapeData::Text { text, .. } = entry.shape {
+                out.push(text);
+            }
+            out.extend([entry.label, entry.name, entry.comments]);
+        }
+        Some(out)
     }
 }
 

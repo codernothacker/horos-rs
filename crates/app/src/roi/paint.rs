@@ -12,18 +12,22 @@ use eframe::egui::{
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use viewer_render::memory;
+use viewer_render::memory::Reservation;
 use viewer_roi::{Mask, Point, Roi, Shape};
 use viewer_roi_tools::{RoiId, Tool};
 
 /// Columns and rows of a brush in one texture.
 const PART: i32 = 256;
+/// Of the texture of one part.
+const PART_BYTES: u64 = (PART * PART * 4) as u64;
 const HANDLE: f32 = 7.0;
 
 /// A part of a brush on the graphics card.
 struct Part {
     pixels: Vec<u8>,
     texture: TextureHandle,
+    /// egui makes the textures, so nobody else counts them.
+    memory: Reservation,
 }
 
 /// What is kept between frames, so that only what changes is worked out again.
@@ -53,27 +57,20 @@ impl Drawings {
         self.outlines.retain(|id, _| drawn.contains(&Some(*id)));
     }
 
-    /// On the graphics card.
-    fn bytes(&self) -> u64 {
-        let parts: usize = self.brushes.values().map(HashMap::len).sum();
-        parts as u64 * (PART * PART * 4) as u64
-    }
-
-    /// False when there is no room for it on the graphics card.
+    /// False when there is no room for it on the graphics card. Nothing is kept of it then.
     fn load(&mut self, ctx: &Context, id: Option<RoiId>, mask: &Mask) -> bool {
         self.drawn.insert(id);
-        let room = memory::budget().is_none_or(|budget| {
-            let (_, _, w, h) = mask.bounds();
-            let new = (u64::from(w) + 512) * (u64::from(h) + 512) * 4;
-            memory::used() + self.bytes() + new <= budget
-        });
-        if !room && !self.brushes.contains_key(&id) {
-            return false;
-        }
         let parts = self.brushes.entry(id).or_default();
-        let mut present = HashSet::new();
-        for (at, pixels) in split(mask) {
-            present.insert(at);
+        let new = split(mask);
+        parts.retain(|at, _| new.iter().any(|n| n.0 == *at));
+        // For all of it at once, or a part of a brush would look like the whole.
+        let missing = new.iter().filter(|n| !parts.contains_key(&n.0)).count();
+        let room = (0..missing).map(|_| Reservation::new("a brush ROI", PART_BYTES));
+        let Ok(mut room) = room.collect::<Result<Vec<_>, _>>() else {
+            self.brushes.remove(&id);
+            return false;
+        };
+        for (at, pixels) in new {
             if parts.get(&at).is_some_and(|p| p.pixels == pixels) {
                 continue;
             }
@@ -97,12 +94,18 @@ impl Drawings {
                     part.pixels = pixels;
                 }
                 None => {
-                    let texture = ctx.load_texture("roi-brush", image, options);
-                    parts.insert(at, Part { pixels, texture });
+                    let Some(memory) = room.pop() else {
+                        continue;
+                    };
+                    let part = Part {
+                        pixels,
+                        texture: ctx.load_texture("roi-brush", image, options),
+                        memory,
+                    };
+                    parts.insert(at, part);
                 }
             }
         }
-        parts.retain(|at, _| present.contains(at));
         true
     }
 
@@ -597,5 +600,24 @@ mod tests {
             }
         }
         assert_eq!(count, mask.count());
+
+        // Every part counts in the budget, for as long as the brush is shown.
+        let ctx = Context::default();
+        let mut drawings = Drawings::default();
+        let bytes = |d: &Drawings| -> Vec<u64> {
+            let parts = d.brushes.values().flat_map(HashMap::values);
+            parts.map(|p| p.memory.bytes()).collect()
+        };
+        for _ in 0..2 {
+            assert!(drawings.load(&ctx, None, &mask));
+            assert_eq!(bytes(&drawings), [PART_BYTES; 6]);
+            drawings.end_frame();
+        }
+        let small = Mask::new(0, 0, 3, 3, vec![1; 9]).unwrap();
+        assert!(drawings.load(&ctx, None, &small));
+        assert_eq!(bytes(&drawings), [PART_BYTES]);
+        drawings.end_frame();
+        drawings.end_frame();
+        assert!(bytes(&drawings).is_empty());
     }
 }
