@@ -161,6 +161,8 @@ pub struct Written {
     pub start: f64,
     /// How long the picture is shown that is shown for the shortest time, and for the longest.
     pub each: [f64; 2],
+    /// Pictures that need no other one.
+    pub whole: u32,
 }
 
 impl Written {
@@ -327,6 +329,11 @@ fn read_track(media: &[u8], edits: Option<&[u8]>, film_units: u32) -> Option<Wri
     let each = shown.iter().zip(ends).map(|(from, to)| to - from);
     let (shortest, longest) = (each.clone().min()?, each.max()?);
     let start = begins(first, units, edits, film_units)?;
+    // Without this table all of them are.
+    let whole = match inside(table, b"stss") {
+        Some(list) => word(list, 4)?,
+        None => pictures,
+    };
     let format = inside(table, b"stsd")?;
     let (name, format) = boxes(format.get(8..)?).next()?;
     let size = word(format, 24)?;
@@ -336,6 +343,7 @@ fn read_track(media: &[u8], edits: Option<&[u8]>, film_units: u32) -> Option<Wri
         height: size & 0xFFFF,
         seconds: length as f64 / f64::from(units),
         start,
+        whole,
         each: [shortest, longest].map(|n| n as f64 / f64::from(units)),
     })
 }
