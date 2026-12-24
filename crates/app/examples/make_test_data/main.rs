@@ -43,7 +43,8 @@ fn main() {
         Some("home") => Some(body::make(&folder)),
         Some("compare") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
-        Some("mpr") => Some(mpr::make(&folder)),
+        // The same studies: they have what belongs together, and what does not.
+        Some("mpr" | "combine") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),
         Some("metadata") => Some(metadata::make(&folder)),

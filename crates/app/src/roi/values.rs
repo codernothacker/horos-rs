@@ -3,7 +3,7 @@
 
 use super::images::Facts;
 use std::sync::Arc;
-use viewer_engine::PixelUnit;
+use viewer_engine::{FrameHeader, PixelUnit};
 use viewer_roi::{
     Histogram, LengthUnit, Roi, Shape, Spacing, Stats, StatsError, angle_degrees, format_length_mm,
 };
@@ -104,7 +104,11 @@ fn note(text: String, magnified: bool) -> String {
 
 /// The unit of pixel values as the image shows them.
 pub fn unit_of(facts: &Facts) -> &str {
-    match (&facts.header.unit, facts.header.color) {
+    unit_in(&facts.header)
+}
+
+fn unit_in(header: &FrameHeader) -> &str {
+    match (&header.unit, header.color) {
         (_, true) => "(mean of R, G and B)",
         (PixelUnit::Unspecified, _) => "(no unit)",
         (unit, _) => unit.label(),
@@ -180,6 +184,11 @@ pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
 
 /// Mean and the like. Nothing for an ROI without an area.
 pub fn statistics(roi: &Roi, facts: &Facts, pixels: Pixels) -> Vec<String> {
+    statistics_in(roi, &facts.header, pixels)
+}
+
+/// The same for an image that is not the one in the file.
+pub fn statistics_in(roi: &Roi, header: &FrameHeader, pixels: Pixels) -> Vec<String> {
     if !shows_pixels(&roi.shape) {
         return Vec::new();
     }
@@ -189,11 +198,10 @@ pub fn statistics(roi: &Roi, facts: &Facts, pixels: Pixels) -> Vec<String> {
         Pixels::Known(Err(e)) => return vec![format!("Pixel values: {e}")],
         Pixels::Known(Ok(stats)) => stats,
     };
-    let unit = unit_of(facts);
-    let suv = facts
-        .header
+    let unit = unit_in(header);
+    let suv = header
         .suv_factor
-        .filter(|_| facts.header.unit != PixelUnit::SuvBodyWeight);
+        .filter(|_| header.unit != PixelUnit::SuvBodyWeight);
     if matches!(roi.shape, Shape::Point(_)) {
         let mut out = vec![format!("Value {} {unit}", number(stats.mean))];
         out.extend(suv.map(|f| format!("SUV {:.2}", stats.mean * f)));

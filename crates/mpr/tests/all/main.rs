@@ -5,6 +5,8 @@ mod common;
 mod corpus;
 mod dimension;
 mod fusion;
+mod overlay;
 mod planes;
+mod slab;
 mod time;
 mod volume;

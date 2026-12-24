@@ -36,6 +36,7 @@ mod paper;
 mod settings;
 mod store;
 pub use store::{SavedRois, images_with_rois, measured};
+mod slab;
 pub use values::of_measurement as value_of;
 #[cfg(test)]
 mod store_tests;
@@ -195,6 +196,8 @@ pub struct Rois {
     /// Pixels that cannot be read.
     unreadable: HashMap<RoiId, Arc<Roi>>,
     texts: HashMap<RoiId, (Arc<Roi>, Vec<String>)>,
+    /// The same on thick images. These are never saved.
+    slabs: slab::Texts,
 
     /// What the newest version has.
     saved: Content,
@@ -282,6 +285,7 @@ impl Rois {
             measured: HashMap::new(),
             unreadable: HashMap::new(),
             texts: HashMap::new(),
+            slabs: slab::Texts::default(),
             saved: Content::default(),
             seen: None,
             unsaved: false,
@@ -471,6 +475,7 @@ impl Rois {
         self.measured.clear();
         self.unreadable.clear();
         self.texts.clear();
+        self.slabs.clear();
         self.rows = list::Rows::default();
         self.forget_volume();
         if let Some(worker) = &self.worker {
@@ -942,6 +947,9 @@ impl Rois {
 
     /// The text beside an ROI of the document. Never that of another outline.
     fn text_of(&mut self, id: RoiId, roi: &Arc<Roi>, facts: &Facts, on: &Canvas) -> Vec<String> {
+        if let Some(lines) = self.slabs.lines(id, roi, facts, &on.frame) {
+            return lines;
+        }
         if let Some((of, lines)) = self.texts.get(&id)
             && Arc::ptr_eq(of, roi)
         {

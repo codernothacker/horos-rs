@@ -22,7 +22,7 @@ type Work = fn(&mut Scene) -> Result<(), String>;
 
 pub fn steps() -> Steps {
     let look = |name, tab, work| -> Box<dyn Step> { Box::new(Do { name, tab, work }) };
-    let equal = |name, tab| -> Box<dyn Step> { Box::new(Pixels { name, tab }) };
+    let equal = pixels;
     let mut steps: Steps = vec![
         Box::new(Pick("EX-3000")),
         open("straight", 1, "Straight", None),
@@ -373,6 +373,10 @@ impl Step for Drag {
     fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         no_draft(scene(app, 1)?)
     }
+}
+
+pub fn pixels(name: &'static str, tab: u32) -> Box<dyn Step> {
+    Box::new(Pixels { name, tab })
 }
 
 /// Compares every view with the reference on the CPU, without lines and text.

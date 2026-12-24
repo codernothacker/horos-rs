@@ -585,6 +585,13 @@ fn marked_images_are_opened_together_from_the_list() {
     assert_eq!(images(&mut p), found);
     assert_eq!(rois(&mut p).on_image(0).len(), 1);
     assert!(app(&mut p).trouble.is_none());
+    // They may be of several series, which never become one thick image.
+    let slab = crate::viewer::slab::Slab {
+        kind: viewer_engine::SlabKind::Max,
+        images: 2,
+    };
+    study(&mut p).slab_in(0, Some(slab)).unwrap();
+    assert!(study(&mut p).active().unwrap().slab().is_none());
 
     // They come back after a new start.
     let saved = study(&mut p).save();

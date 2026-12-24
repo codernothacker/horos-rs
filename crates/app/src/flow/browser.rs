@@ -7,7 +7,7 @@ use crate::browser::Clean;
 use crate::timing::Action;
 use eframe::egui::{self, ViewportCommand, ViewportId, vec2};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use viewer_library::{AlbumKind, StudyFilter, StudySort};
 
 /// Studies in the library when this part began.
@@ -468,12 +468,21 @@ impl Step for LastStudy {
     }
 }
 
-/// From the end of the list to its start, a few rows with each frame.
+/// Frames of [`Scroll`].
+const SCROLLED: u32 = 100;
+
+/// From the end of the list to its start, some rows with each frame.
 struct Scroll(Option<(u32, Instant, u32)>);
 
 impl Step for Scroll {
     fn name(&self) -> String {
         "scroll".into()
+    }
+
+    /// 400 ms for each frame. The machines of GitHub need up to 204 ms for one, without a
+    /// graphics card.
+    fn limit(&self) -> Duration {
+        Duration::from_millis(400) * SCROLLED
     }
 
     fn done(
@@ -482,10 +491,9 @@ impl Step for Scroll {
         app: &mut App,
         _: &egui::Context,
     ) -> Result<bool, String> {
-        const FRAMES: u32 = 300;
         let total = app.browser.total().unwrap_or(0);
         let (at, since, frames) = self.0.get_or_insert((total, Instant::now(), 0));
-        *at = at.saturating_sub(total.div_ceil(FRAMES));
+        *at = at.saturating_sub(total.div_ceil(SCROLLED));
         *frames += 1;
         app.browser.reveal(*at);
         let ms = since.elapsed().as_secs_f64() * 1e3 / f64::from(*frames);

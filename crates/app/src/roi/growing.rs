@@ -205,6 +205,13 @@ impl Rois {
         let Some(growing) = &mut self.growing else {
             return false;
         };
+        if canvas.frame.header.slab.is_some() {
+            growing.forget();
+            let text = "This is a thick slab, and regions are found in single images. Switch the \
+                        thick slab off first.";
+            growing.error = Some(text.into());
+            return true;
+        }
         let Point { x, y } = canvas.to_image(pos);
         let (x, y) = ((x + 0.5).floor(), (y + 0.5).floor());
         let frame = &canvas.frame.frame;

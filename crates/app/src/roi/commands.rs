@@ -298,11 +298,17 @@ impl Rois {
     fn values_as_text(&self, ids: &[RoiId]) -> String {
         let of = |id: &RoiId| {
             let roi = self.document.get(*id)?;
-            let facts = self.images.facts(self.document.image_of(*id)?)?;
+            let key = self.document.image_of(*id)?;
+            let facts = self.images.facts(key)?;
             let name = Some(roi.name.clone()).filter(|n| !n.is_empty());
             let mut lines = vec![name.unwrap_or_else(|| super::list::kind(&roi.shape).into())];
             lines.extend(values::geometry(roi, facts));
-            if let Some(result) = self.stats_of(*id, roi) {
+            if let Some(frame) = self.slab_on(key) {
+                // As beside the ROI on the screen.
+                let lines_of = super::slab::Texts::default().lines(*id, roi, facts, frame);
+                lines.truncate(1);
+                lines.extend(lines_of.unwrap_or_default());
+            } else if let Some(result) = self.stats_of(*id, roi) {
                 let known = values::Pixels::Known(result);
                 lines.extend(values::statistics(roi, facts, known));
             }

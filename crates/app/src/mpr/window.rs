@@ -4,10 +4,11 @@
 use super::Loaded;
 use super::gpu::{Detail, Gfx};
 use super::load::{Answer, Found, Loading, Opened, Study, find, load};
-use super::look::Look;
+use super::look::{Look, SavedLook};
 use super::scene::{Layer, Over, PhaseState, SavedScene, Scene, Time};
 use super::turns::Planes;
 use crate::browser::date;
+use crate::feature::Planes as FirstPlanes;
 use crate::tasks::{Post, Services};
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,19 @@ use viewer_mpr::{
     Split, Start, TimePlan,
 };
 use viewer_types::Vec3;
+use viewer_types::VoiFunction;
+
+/// The look that the series has in the window from which this one was opened.
+fn begin_on_top(
+    over: &mut Over,
+    series: SeriesId,
+    look: &mut Option<(SeriesId, (SavedLook, f32))>,
+) {
+    if let Some((_, (look, opacity))) = look.take_if(|l| l.0 == series) {
+        over.layer.look.restore(&look);
+        over.opacity = opacity.clamp(0.0, 1.0);
+    }
+}
 
 /// What a window needs from outside in each frame.
 pub struct Env<'a> {
@@ -78,6 +92,10 @@ pub struct Window {
     /// The stack that was picked.
     stack: Option<usize>,
     saved: Option<SavedScene>,
+    /// How it is to begin.
+    begin: Option<FirstPlanes>,
+    /// For the first series on top.
+    look_on_top: Option<(SeriesId, (SavedLook, f32))>,
     /// A place in the series that waits for the volume.
     place: Option<(SeriesId, Vec3)>,
     requests: u64,
@@ -120,6 +138,8 @@ impl Window {
             next_over: over,
             stack: None,
             saved: None,
+            begin: None,
+            look_on_top: None,
             place: None,
             requests: 0,
             drawn: false,
@@ -139,6 +159,14 @@ impl Window {
             .map(|o| SeriesId(o.series));
         window.saved = saved.scene;
         window
+    }
+
+    /// As another window wants it. For one that was just opened.
+    pub fn begin_with(&mut self, planes: FirstPlanes) {
+        self.place = planes.at.map(|at| (planes.series, at));
+        let look = planes.look_on_top.clone();
+        self.look_on_top = planes.over.zip(look);
+        self.begin = Some(planes);
     }
 
     pub fn save(&self) -> SavedWindow {
@@ -353,6 +381,18 @@ impl Window {
             Opened::Stacks(split, frames) => return Stage::Stacks(split, frames),
             Opened::Refused(reason) => return Stage::Failed(reason, false),
         };
+        if let Some(begin) = self.begin.take() {
+            scene.enlarged = begin.view;
+            scene.active = begin.view.unwrap_or(scene.active);
+            // The values of a series in time come later, with their own window.
+            let still = scene.base.volume.is_some();
+            let window = begin
+                .window
+                .filter(|w| still && w.function != VoiFunction::Lut);
+            if let Some(w) = window {
+                (scene.base.look.window, scene.base.look.voi) = (w.window, w.function);
+            }
+        }
         if let Some(saved) = &self.saved {
             scene.restore(saved);
             // The rest waits for the volume on top.
@@ -480,6 +520,7 @@ impl Window {
             layer.look.restore(&saved.look);
         }
         let mut over = Over::new(layer, fusion);
+        begin_on_top(&mut over, series, &mut self.look_on_top);
         if let Some((show, saved)) = saved {
             over.opacity = saved.opacity.clamp(0.0, 1.0);
             let pairs = saved.pairs.into_iter();
@@ -504,7 +545,10 @@ impl Window {
             && let (Some(base), Some(volume)) = (&scene.base.volume, &layer.volume)
         {
             let fusion = Fusion::by_user_choice(Arc::clone(base), Arc::clone(volume));
-            scene.over = Some(Over::new(*layer, fusion));
+            let mut over = Over::new(*layer, fusion);
+            let series = over.layer.series;
+            begin_on_top(&mut over, series, &mut self.look_on_top);
+            scene.over = Some(over);
         }
     }
 

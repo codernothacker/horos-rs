@@ -342,7 +342,7 @@ pub fn levels_of(ui: &mut Ui, volume: Option<&Arc<SeriesVolume>>, look: &mut Loo
 }
 
 /// Level and width to type or to drag.
-fn numbers(ui: &mut Ui, look: &mut Look, unit: &Unit, names: f32) {
+pub fn numbers(ui: &mut Ui, look: &mut Look, unit: &Unit, names: f32) {
     let width = look.window.width.abs().max(1e-9) * unit.factor;
     let [center, wide] = [&mut look.window.center, &mut look.window.width];
     ui.horizontal(|ui| {
