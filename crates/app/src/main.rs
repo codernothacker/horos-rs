@@ -28,6 +28,7 @@ mod mpr;
 mod opening;
 mod overflow;
 mod pacs;
+mod place;
 mod print;
 mod prototype;
 mod report;
@@ -35,6 +36,7 @@ mod restart;
 mod roi;
 mod session;
 mod settings;
+mod shell;
 mod tasks;
 #[cfg(test)]
 mod testing;

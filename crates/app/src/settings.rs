@@ -107,6 +107,11 @@ pub fn write_whole(path: &Path, text: &[u8]) -> std::io::Result<()> {
 
 /// `%LOCALAPPDATA%\Viewer\Library`, or the like on macOS.
 pub fn default_library() -> Result<PathBuf, String> {
+    Ok(computer_folder()?.join("Library"))
+}
+
+/// For what belongs to this computer, whatever library is open.
+pub fn computer_folder() -> Result<PathBuf, String> {
     let base = if cfg!(windows) {
         std::env::var_os("LOCALAPPDATA").map(PathBuf::from)
     } else {
@@ -114,7 +119,7 @@ pub fn default_library() -> Result<PathBuf, String> {
     };
     let base = base.filter(|b| b.is_absolute());
     let base = base.ok_or("The folder for application data is not known. Use --library.")?;
-    Ok(base.join("Viewer").join("Library"))
+    Ok(base.join("Viewer"))
 }
 
 #[cfg(test)]

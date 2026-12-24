@@ -3,9 +3,13 @@
 //! bars. All of it is for the windows
 //! of the calling thread, which has to be the one that made them.
 
+#[cfg(not(windows))]
+use crate::place::Place;
+
 #[cfg(windows)]
 pub use windows::{
-    Title, announce_settings, check_places, picture, prepare_new_windows, titles, undo_titles,
+    Title, announce_settings, check_places, main_window, owner, picture, place,
+    prepare_new_windows, put, titles, undo_titles,
 };
 
 #[cfg(not(windows))]
@@ -16,27 +20,33 @@ pub fn check_places() -> Result<(), String> {
     Ok(())
 }
 
-/// Left, top, right and bottom of a window that has to be within `area`: moved as little as
-/// needed, and smaller only when there is no other way.
-#[cfg(any(windows, test))]
-fn fitted(window: [i32; 4], area: [i32; 4]) -> [i32; 4] {
-    let one = |from: i32, to: i32, first: i32, last: i32| {
-        let size = (to - from).min(last - first);
-        let from = from.clamp(first, last - size);
-        [from, from + size]
-    };
-    let [left, right] = one(window[0], window[2], area[0], area[2]);
-    let [top, bottom] = one(window[1], window[3], area[1], area[3]);
-    [left, top, right, bottom]
+/// The main window.
+#[cfg(windows)]
+pub type Main = windows_sys::Win32::Foundation::HWND;
+#[cfg(not(windows))]
+pub type Main = isize;
+
+#[cfg(not(windows))]
+pub fn main_window() -> Option<Main> {
+    None
+}
+
+#[cfg(not(windows))]
+pub fn put(_: Main, _: &Place) {}
+
+#[cfg(not(windows))]
+pub fn place(_: Main) -> Option<Place> {
+    None
 }
 
 #[cfg(windows)]
 mod windows {
-    use super::fitted;
+    use crate::place::{Monitor, Place, fitted};
     use crate::theme;
     use eframe::egui::{Color32, ColorImage};
     use std::io::Error;
     use std::ptr::null_mut;
+    use std::sync::atomic::{AtomicIsize, Ordering::Relaxed};
     use windows_sys::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows_sys::Win32::Graphics::Dwm::{
         DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_EXTENDED_FRAME_BOUNDS, DWMWA_TEXT_COLOR,
@@ -45,21 +55,24 @@ mod windows {
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
         DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
-        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
+        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITORINFO, MonitorFromRect,
+        MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, EnumThreadWindows, GA_ROOT, GetAncestor, GetForegroundWindow, GetPropW,
         GetSystemMetrics, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
         SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
-        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
-        SetPropW, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_NCACTIVATE,
-        WM_SETTINGCHANGE, WindowFromPoint,
+        SW_SHOWMAXIMIZED, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SendMessageW, SetPropW, SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT,
+        WM_NCACTIVATE, WM_SETTINGCHANGE, WPF_RESTORETOMAXIMIZED, WindowFromPoint,
     };
     use windows_sys::core::BOOL;
 
     const SUBCLASS: usize = 1;
+    static MAIN: AtomicIsize = AtomicIsize::new(0);
     /// On windows that were prepared.
     const KNOWN: *const u16 = windows_sys::w!("viewer-prepared");
 
@@ -83,6 +96,110 @@ mod windows {
             // needs no data. Doing it again for the same window changes nothing.
             unsafe { SetWindowSubclass(window, Some(procedure), SUBCLASS, 0) };
             paint(window, true);
+        }
+    }
+
+    /// The only one of the program while it starts. Without a size are those of winit itself.
+    pub fn main_window() -> Option<HWND> {
+        let found = windows().into_iter().find(|window| {
+            let mut bounds = RECT::default();
+            // SAFETY: the pointer is that of `bounds`.
+            unsafe { GetWindowRect(*window, &raw mut bounds) != 0 && is_large(&bounds) }
+        });
+        MAIN.store(found.map_or(0, |w| w as isize), Relaxed);
+        found
+    }
+
+    /// Of windows that Windows shows for the program, from any thread. Nothing when it is not
+    /// known or gone.
+    pub fn owner() -> HWND {
+        MAIN.load(Relaxed) as HWND
+    }
+
+    /// From the coordinates of a [`WINDOWPLACEMENT`] to those of the desktop.
+    fn offset(monitor: &MONITORINFO) -> [i32; 4] {
+        let x = monitor.rcWork.left - monitor.rcMonitor.left;
+        let y = monitor.rcWork.top - monitor.rcMonitor.top;
+        [x, y, x, y]
+    }
+
+    /// Where a window is now, also while it is minimised.
+    pub fn place(window: HWND) -> Option<Place> {
+        let (monitor, placement) = (monitor(window)?, placement(window)?);
+        // SAFETY: plain system calls, with a pointer to what lives here.
+        unsafe {
+            let (small, full) = (IsIconic(window) != 0, IsZoomed(window) != 0);
+            let mut bounds = RECT::default();
+            let normal = if small || full {
+                let (normal, offset) = (array(placement.rcNormalPosition), offset(&monitor));
+                [0, 1, 2, 3].map(|i| normal[i] + offset[i])
+            } else if GetWindowRect(window, &raw mut bounds) != 0 {
+                array(bounds)
+            } else {
+                return None;
+            };
+            Some(Place {
+                normal,
+                dpi: GetDpiForWindow(window),
+                maximised: full || (small && placement.flags & WPF_RESTORETOMAXIMIZED != 0),
+            })
+        }
+    }
+
+    /// Puts a window that is not shown yet to where it was, if that is still on a screen.
+    pub fn put(window: HWND, place: &Place) {
+        let [left, top, right, bottom] = place.normal;
+        let wanted = RECT {
+            left,
+            top,
+            right,
+            bottom,
+        };
+        // SAFETY: plain system calls, with pointers to what lives here.
+        unsafe {
+            let handle = MonitorFromRect(&raw const wanted, MONITOR_DEFAULTTONULL);
+            let mut info = MONITORINFO {
+                cbSize: size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            let (mut dpi, mut same) = (0, 0);
+            let there = !handle.is_null()
+                && GetMonitorInfoW(handle, &raw mut info) != 0
+                && GetDpiForMonitor(handle, MDT_EFFECTIVE_DPI, &raw mut dpi, &raw mut same) == 0;
+            let monitor = there.then_some(Monitor {
+                work: array(info.rcWork),
+                dpi,
+            });
+            let Some(new) = place.on(monitor) else {
+                return;
+            };
+            if IsZoomed(window) != 0 {
+                let Some(mut placement) = placement(window) else {
+                    return;
+                };
+                let offset = offset(&info);
+                let [left, top, right, bottom] = [0, 1, 2, 3].map(|i| new[i] - offset[i]);
+                placement.rcNormalPosition = RECT {
+                    left,
+                    top,
+                    right,
+                    bottom,
+                };
+                placement.showCmd = SW_SHOWMAXIMIZED as u32;
+                let visible = IsWindowVisible(window) != 0;
+                SetWindowPlacement(window, &raw const placement);
+                if !visible {
+                    ShowWindow(window, SW_HIDE);
+                }
+                return;
+            }
+            let [left, top, right, bottom] = new;
+            let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+            // Twice, as a monitor with another scale changes the size of what comes to it.
+            for _ in 0..2 {
+                let (w, h) = (right - left, bottom - top);
+                SetWindowPos(window, null_mut(), left, top, w, h, flags);
+            }
         }
     }
 
@@ -426,27 +543,5 @@ mod windows {
         let pixel = |p: &[u8; 4]| Color32::from_rgb(p[2], p[1], p[0]);
         let pixels = bytes.as_chunks::<4>().0.iter().map(pixel).collect();
         Ok(ColorImage::new([w as usize, h as usize], pixels))
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::fitted;
-
-    #[test]
-    fn windows_fit_into_the_work_area() {
-        // A screen at 200 % with a taskbar below, as pixels.
-        let area = [0, 0, 3456, 2064];
-        assert_eq!(fitted([460, 448, 3036, 2112], area), [460, 400, 3036, 2064]);
-        // Too large in one direction or in both.
-        assert_eq!(fitted([200, 100, 2000, 2400], area), [200, 0, 2000, 2064]);
-        assert_eq!(fitted([-50, 100, 4000, 2400], area), area);
-        // Nothing to do.
-        let good = [100, 100, 900, 800];
-        assert_eq!(fitted(good, area), good);
-        // A second monitor to the left, with the taskbar above.
-        let area = [-1920, 40, 0, 1080];
-        assert_eq!(fitted([-2000, 0, -1000, 700], area), [-1920, 40, -920, 740]);
-        assert_eq!(fitted([-500, 900, 500, 1500], area), [-1000, 480, 0, 1080]);
     }
 }

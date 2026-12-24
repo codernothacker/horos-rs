@@ -19,6 +19,7 @@ use crate::hero::Heroes;
 use crate::look::{self, search::Search};
 use crate::lost::{self, Lost};
 use crate::opening;
+use crate::place::{self, Place};
 use crate::restart::Restart;
 use crate::roi::{self, Leaving};
 use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
@@ -85,15 +86,25 @@ pub fn run(args: &Args) -> Result<u8, String> {
         }
     };
     let session = Session::take(&folder).filter(|_| !args.restarted.is_empty());
-    let window = session.as_ref().map(|s| s.window).unwrap_or_default();
+    let place_file = place::file(args.unattended());
+    // After a lost device the session knows it, also what was changed since the start.
+    let last = place_file.as_deref().and_then(Place::load);
+    let last = last.filter(|_| session.is_none());
+    let window = match &session {
+        Some(session) => session.window,
+        None => OpenWindow {
+            maximised: last.is_some_and(|p| p.maximised),
+            ..OpenWindow::default()
+        },
+    };
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Viewer")
             // Own windows inherit it.
             .with_icon(theme::program_icon())
-            .with_inner_size(window.size().unwrap_or([1280.0, 800.0]))
+            .with_inner_size(window.size().unwrap_or(place::USUAL))
             .with_maximized(window.maximised)
-            .with_min_inner_size([480.0, 360.0]),
+            .with_min_inner_size(place::LEAST),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: adapter::wgpu_options(args.backends, args.software, false),
         // Only colour gradients gain from it, and there are none. The renderer of the images
@@ -122,7 +133,11 @@ pub fn run(args: &Args) -> Result<u8, String> {
                 app.import_at_start(paths.import, unattended);
                 app.open_paths(paths.open);
                 app.set_desk(desk);
-                let shell = Shell::new(cc, app, session, flow, for_shell)?;
+                let mut shell = Shell::new(cc, app, session, flow, for_shell)?;
+                shell.main = place_file.zip(desktop::main_window());
+                if let Some((last, (_, window))) = last.zip(shell.main.as_ref()) {
+                    desktop::put(*window, &last);
+                }
                 if let Some(state) = cc.wgpu_render_state.as_ref().filter(|_| stuck) {
                     crate::restart::try_stuck(state.device.clone());
                 }
@@ -153,6 +168,8 @@ pub fn run(args: &Args) -> Result<u8, String> {
 
 /// What eframe drives.
 struct Shell {
+    /// The file that remembers the place of the main window, and that window.
+    main: Option<(PathBuf, desktop::Main)>,
     /// None once the device is lost.
     app: Option<App>,
     flow: Option<Flow>,
@@ -192,6 +209,7 @@ impl Shell {
             flow.set_adapter(name, adapter.software());
         }
         Ok(Self {
+            main: None,
             app: Some(app),
             flow,
             restart,
@@ -255,6 +273,13 @@ impl eframe::App for Shell {
 
     fn on_exit(&mut self) {
         self.restart.closing();
+        // It is still there, though perhaps not on the screen any more.
+        if let Some((file, window)) = &self.main
+            && let Some(place) = desktop::place(*window)
+            && let Err(e) = place.save(file)
+        {
+            eprintln!("the place of the window: {e}");
+        }
         if let Some(app) = &mut self.app {
             app.close();
         }

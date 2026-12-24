@@ -3,7 +3,7 @@
 use super::dialog::{Dialog, close};
 use super::work::Done;
 use super::{Browser, BrowserContext, words};
-use crate::theme;
+use crate::{shell, theme};
 use eframe::egui::{self, Button, Frame, RichText, Ui};
 use std::path::{Path, PathBuf};
 use viewer_library::{Attachment, AttachmentId, Library, StudyId, StudyNote, StudyRow};
@@ -133,7 +133,12 @@ impl Browser {
     pub(super) fn open_attachment(&mut self, id: AttachmentId) {
         self.long(move |library| {
             let copy = library.copy_attachment(id).map_err(|e| e.to_string());
-            Done::Paper(copy.and_then(|path| start_program(&path)).err())
+            let mut asked = false;
+            let done = copy.and_then(|path| shell::open_file(&path, &mut || asked = true));
+            match (done, asked) {
+                (Ok(()), true) => Done::PaperAsked,
+                (done, _) => Done::Paper(done.err()),
+            }
         });
     }
 
@@ -163,36 +168,6 @@ pub fn copy_to(library: &Library, id: AttachmentId, to: &Path) -> Result<(), Str
     written
         .map(drop)
         .map_err(|e| format!("The copy was not written: {}", e.kind()))
-}
-
-/// The program that the user has chosen for this kind of file.
-#[cfg(windows)]
-pub fn start_program(path: &Path) -> Result<(), String> {
-    use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::UI::Shell::ShellExecuteW;
-    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-    let path: Vec<u16> = path.as_os_str().encode_wide().chain([0]).collect();
-    let null = std::ptr::null();
-    // SAFETY: the path ends with zero and lives until the call is over. The others may be null.
-    let result = unsafe {
-        let window = std::ptr::null_mut();
-        ShellExecuteW(window, null, path.as_ptr(), null, null, SW_SHOWNORMAL)
-    };
-    // Up to 32 are errors, as Windows says.
-    if result as usize > 32 {
-        Ok(())
-    } else {
-        Err("No program for this kind of file could be started".into())
-    }
-}
-
-#[cfg(not(windows))]
-pub fn start_program(path: &Path) -> Result<(), String> {
-    let mut open = std::process::Command::new("open");
-    match open.arg(path).status() {
-        Ok(status) if status.success() => Ok(()),
-        _ => Err("No program for this kind of file could be started".into()),
-    }
 }
 
 #[cfg(test)]

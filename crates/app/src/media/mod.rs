@@ -12,6 +12,7 @@ mod tests;
 use crate::browser::Activity;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::pacs::widgets::page;
+use crate::shell;
 use crate::tasks::{Message, Post};
 use crate::theme;
 use dialogs::Dialog;
@@ -74,7 +75,7 @@ pub struct Media {
     writing: Arc<()>,
     picking: bool,
     dialog: Dialog,
-    opener: show::Opener,
+    opener: shell::Opener,
 }
 
 impl Default for Media {
@@ -89,7 +90,7 @@ impl Default for Media {
             writing: Arc::default(),
             picking: false,
             dialog: dialogs::dialog,
-            opener: show::open,
+            opener: shell::open_folder,
         }
     }
 }
@@ -280,7 +281,7 @@ impl Feature for Media {
             if let Some(folder) = page.show.take() {
                 let open = self.opener;
                 let started = cx.services.tasks.detached("media-show", move |bus| {
-                    if let Err(e) = open(&folder) {
+                    if let Err(e) = open(&folder, &mut || {}) {
                         bus.send(Message::Request(Request::Trouble(e)));
                     }
                 });

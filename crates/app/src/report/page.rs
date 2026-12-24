@@ -88,6 +88,8 @@ pub struct ReportPage {
     pub creating: bool,
     pub notes: Vec<String>,
     pub error: Option<String>,
+    /// Windows asks for a program for the document.
+    pub asked: bool,
     /// A PDF that waits for an answer.
     pub picked: Option<PathBuf>,
     finishing: Option<Finishing>,
@@ -128,6 +130,7 @@ impl ReportPage {
             creating: false,
             notes: Vec::new(),
             error: None,
+            asked: false,
             picked: None,
             finishing: None,
             question: None,
@@ -353,6 +356,8 @@ impl ReportPage {
                     ui.add_space(6.0);
                     if let Some(e) = &self.error {
                         ui.colored_label(theme::ERROR, e);
+                    } else if self.asked {
+                        ui.colored_label(theme::TEXT, crate::shell::ASKS);
                     }
                     for note in &self.notes {
                         warn(ui, note);

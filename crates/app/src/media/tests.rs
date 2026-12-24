@@ -543,7 +543,7 @@ fn leaving_the_choice_imports_nothing() {
 
 #[test]
 fn only_the_folder_of_the_export_is_shown() {
-    fn note(folder: &Path) -> Result<(), String> {
+    fn note(folder: &Path, _: &mut dyn FnMut()) -> Result<(), String> {
         assert!(folder.is_dir());
         Err(format!("shown: {}", folder.display()))
     }

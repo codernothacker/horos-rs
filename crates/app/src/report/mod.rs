@@ -12,9 +12,9 @@ mod states;
 mod tests;
 mod work;
 
-use crate::browser::start_program;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::pacs::widgets;
+use crate::shell;
 use crate::tasks::{Post, Services, Tasks, lock};
 use crate::theme;
 use eframe::egui::Ui;
@@ -129,6 +129,8 @@ pub enum Answer {
     Changed(Box<Info>),
     Created(u32, Result<(Box<Draft>, Vec<String>), String>),
     Discarded(u32, String, Result<(), String>),
+    /// Windows asks for a program for the document.
+    Asked(u32),
     /// Something that ends without more than an error.
     Done(u32, Result<(), String>),
     Template(Option<PathBuf>),
@@ -170,7 +172,7 @@ pub struct Report {
     folder: Option<Arc<Folder>>,
     working: Weak<Folder>,
     /// For the start of the program that edits or shows a file.
-    pub opener: fn(&Path) -> Result<(), String>,
+    pub opener: shell::Opener,
     pub office: fn() -> Option<Office>,
     pub dialog: Dialog,
     /// Reports are written to the library one at a time.
@@ -190,7 +192,7 @@ impl Default for Report {
             states: States::default(),
             folder: None,
             working: Weak::new(),
-            opener: start_program,
+            opener: shell::open_file,
             office: Office::find,
             dialog,
             one: Arc::default(),
@@ -391,7 +393,8 @@ impl Report {
     ) {
         let open = self.opener;
         self.run(services, move |_, post, folder| {
-            post.send(Answer::Done(tab, file(folder).and_then(|f| open(&f))));
+            let done = file(folder).and_then(|f| open(&f, &mut || post.send(Answer::Asked(tab))));
+            post.send(Answer::Done(tab, done));
         });
     }
 
@@ -416,6 +419,7 @@ impl Report {
             return;
         };
         page.error = None;
+        page.asked = false;
         let study = page.study;
         match wanted {
             Wanted::New { replaces } => {
@@ -584,6 +588,11 @@ impl Report {
                 }
                 Err(e) => self.trouble(tab, e, services),
             },
+            Answer::Asked(tab) => {
+                if let Some(page) = self.pages.get_mut(&tab) {
+                    page.asked = true;
+                }
+            }
             Answer::Done(tab, done) => {
                 if let Err(e) = done {
                     self.trouble(tab, e, services);

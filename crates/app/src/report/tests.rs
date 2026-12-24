@@ -21,15 +21,17 @@ thread_local! {
 /// What was opened in other programs, by all tests.
 static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 
+fn opened(path: &Path, _: &mut dyn FnMut()) -> Result<(), String> {
+    lock(&OPENED).push(path.to_owned());
+    Ok(())
+}
+
 fn quiet(p: &mut Program) {
     let app = app(p);
     app.report = None;
     let report = &mut app.features.report;
     report.office = || None;
-    report.opener = |path| {
-        lock(&OPENED).push(path.to_owned());
-        Ok(())
-    };
+    report.opener = opened;
     report.dialog = |_, _, done| {
         done(PICKED.with(|p| p.borrow().clone()));
         Ok(())
@@ -153,6 +155,22 @@ fn a_report_is_written_finished_and_replaced() {
     until(&mut p, "editor", |_| {
         lock(&OPENED).contains(&draft.document)
     });
+    // Windows asks for a program first, and the page says so while the user looks for one.
+    app(&mut p).features.report.opener = |_, asks| {
+        asks();
+        Ok(())
+    };
+    click(&mut p, "Edit");
+    until(&mut p, "question", |a| page(a).asked);
+    p.run_steps(2);
+    assert!(p.query_by_label(crate::shell::ASKS).is_some());
+    app(&mut p).features.report.opener = |_, _| Err("There is no program.".into());
+    click(&mut p, "Edit");
+    until(&mut p, "error", |a| page(a).error.is_some());
+    assert!(!page(app(&mut p)).asked);
+    p.run_steps(2);
+    assert!(p.query_by_label("There is no program.").is_some());
+    app(&mut p).features.report.opener = opened;
 
     // The PDF of somebody else.
     pick(&mut p, folder.path(), "Sample, Bob EX-9");

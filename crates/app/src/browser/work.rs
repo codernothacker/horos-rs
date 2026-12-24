@@ -88,6 +88,8 @@ pub enum Done {
         result: std::result::Result<Vec<super::autoclean::Candidate>, String>,
     },
     Deleted(delete::Outcome),
+    /// Windows asks for a program for an attached file.
+    PaperAsked,
     /// An attached file was opened or saved, or why not.
     Paper(Option<String>),
 }
@@ -322,6 +324,7 @@ impl Browser {
             }
             Done::Deleted(outcome) => self.deleted(outcome),
             Done::Paper(None) => {}
+            Done::PaperAsked => self.say(crate::shell::ASKS, false),
             Done::Paper(Some(why)) => self.say(format!("The attached file: {why}"), true),
         }
     }
