@@ -584,7 +584,7 @@ impl StudyView {
         self.series.iter().map(|s| s.id).collect()
     }
 
-    #[cfg(test)]
+    /// For the steps of `--flow`.
     pub fn series_rows(&self) -> &[SeriesRow] {
         &self.series
     }

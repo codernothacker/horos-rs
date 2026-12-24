@@ -24,7 +24,8 @@ Tests:
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
                      pacs, mpr, volume3d, cpr, print, media, report or migrate. Each has its
-                     own data, see examples/make_test_data
+                     own data, see examples/make_test_data. Or script: the steps of a file
+  --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
   --flow-screens     with --flow, also save the windows as they are on the screen, with
                      their title bars, as NAME.screen.png (Windows only)
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
@@ -69,6 +70,8 @@ pub enum FlowPart {
     /// After a lost graphics device.
     Restart,
     Roi,
+    /// The steps of a file.
+    Script,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -80,6 +83,7 @@ pub struct Args {
     pub open: Vec<PathBuf>,
     pub flow: Option<PathBuf>,
     pub flow_part: FlowPart,
+    pub flow_script: Option<PathBuf>,
     pub flow_screens: bool,
     pub flow_limit: Duration,
     pub backends: Backends,
@@ -106,11 +110,12 @@ pub fn is_option(arg: &OsStr) -> bool {
 }
 
 /// Options that are followed by a value.
-pub const WITH_VALUE: [&str; 10] = [
+pub const WITH_VALUE: [&str; 11] = [
     "--library",
     "--import",
     "--flow",
     "--flow-part",
+    "--flow-script",
     "--flow-limit",
     "--backend",
     "--volume",
@@ -127,6 +132,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
         open: Vec::new(),
         flow: None,
         flow_part: FlowPart::Base,
+        flow_script: None,
         flow_screens: false,
         flow_limit: Duration::from_secs(900),
         backends: Backends::PRIMARY | Backends::GL,
@@ -157,6 +163,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
             "--library" => args.library = Some(path()?.into()),
             "--import" => args.import.push(path()?.into()),
             "--flow" => args.flow = Some(path()?.into()),
+            "--flow-script" => args.flow_script = Some(path()?.into()),
             "--flow-screens" => args.flow_screens = true,
             "--software" => args.software = true,
             "--no-vsync" => args.vsync = false,
@@ -199,6 +206,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "migrate" => FlowPart::Migrate,
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
+                        "script" => FlowPart::Script,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;
@@ -275,6 +283,9 @@ mod tests {
         assert_eq!(a.flow_part, FlowPart::Browser);
         let a = run("--flow f --flow-part volume3d").unwrap();
         assert_eq!(a.flow_part, FlowPart::Volume3d);
+        let a = run("--flow f --flow-part script --flow-script s.json").unwrap();
+        assert_eq!(a.flow_part, FlowPart::Script);
+        assert_eq!(a.flow_script, Some(PathBuf::from("s.json")));
         let a = run("--bench 5").unwrap();
         assert_eq!((a.mode, a.bench), (Mode::Viewer, Some(5)));
         for bad in [

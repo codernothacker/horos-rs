@@ -17,6 +17,7 @@ mod print;
 mod report;
 mod restart;
 mod roi;
+mod script;
 mod video;
 mod viewer;
 mod volume3d;
@@ -467,6 +468,7 @@ impl Flow {
             FlowPart::Migrate => migrate::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
+            FlowPart::Script => script::steps(args.flow_script.as_deref())?,
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

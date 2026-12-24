@@ -1032,7 +1032,7 @@ impl App {
         })
     }
 
-    #[cfg(test)]
+    /// For the steps of `--flow`.
     pub fn library(&self) -> Option<&Library> {
         match &self.shelf {
             Shelf::Open(library) => Some(library),
