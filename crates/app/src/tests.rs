@@ -14,6 +14,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 use viewer_library::{Library, StopReason};
 
@@ -571,6 +572,11 @@ fn closing_needs_no_other_frame_when_nothing_runs() {
             std::thread::sleep(Duration::from_millis(5));
         }
     }
+    // Neither does the copy of the database, which a busy disk makes slow: there is a new one.
+    until(&mut p, "copy", |a| !a.backups.is_running());
+    let library = app(&mut p).library().unwrap().clone();
+    let copy = library.back_up(Duration::ZERO, &AtomicBool::new(false));
+    copy.expect("a copy of the database");
     close_main_window(&mut p);
     // Not cancelled, so that eframe ends after this frame.
     assert_eq!(close_commands(&p), (false, false));

@@ -1,9 +1,10 @@
 //! Colours, type and the few widgets of our own. Everything about the look is here.
 
+use eframe::egui::containers::menu::is_in_menu;
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Galley, Margin,
     Painter, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui,
-    Vec2, WidgetInfo, WidgetText, pos2, vec2,
+    WidgetInfo, WidgetText, pos2, vec2,
 };
 use std::sync::Arc;
 
@@ -224,9 +225,15 @@ impl Symbol for Close {
     }
 }
 
-/// A square button. `hint` is its name for screen readers and tests, and its tooltip.
+/// A square button. `hint` is its name for screen readers and tests, and its tooltip. In a
+/// menu it is a line with these words.
 pub fn tool(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(30.0, CONTROL), Sense::click());
+    let words = is_in_menu(ui).then(|| line(ui, hint, BODY, TEXT, 360.0));
+    let size = match &words {
+        Some(words) => vec2(words.size().x + 42.0, CONTROL),
+        None => vec2(30.0, CONTROL),
+    };
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, hint));
     let (fill, color) = match () {
@@ -242,7 +249,18 @@ pub fn tool(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
         ui.painter()
             .rect_stroke(rect, RADIUS, line, StrokeKind::Inside);
     }
-    icon.draw(ui.painter(), rect.center(), color);
+    if let Some(words) = words {
+        icon.draw(
+            ui.painter(),
+            pos2(rect.left() + 17.0, rect.center().y),
+            color,
+        );
+        let at = pos2(rect.left() + 34.0, rect.center().y - words.size().y / 2.0);
+        ui.painter()
+            .galley_with_override_text_color(at, words, color);
+    } else {
+        icon.draw(ui.painter(), rect.center(), color);
+    }
     response.on_hover_text(hint)
 }
 

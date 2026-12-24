@@ -448,7 +448,7 @@ pub struct App {
     /// The tab that covers the screen, and whether the system has done that already.
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
-    backups: Backups,
+    pub backups: Backups,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
     /// Since then the last copy of the database is made.
@@ -1581,6 +1581,12 @@ impl App {
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
             R::StudyChanged(study) => self.on_views_of(study, StudyView::read),
+            R::StudiesArrived => {
+                let views: Vec<ViewId> = self.views.values().map(|v| v.id).collect();
+                for view in views {
+                    self.with_view(view, StudyView::follow_arrivals);
+                }
+            }
             R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
             R::SaveSettings => self.save_settings(),
             R::Trouble(text) => self.trouble = Some(text),

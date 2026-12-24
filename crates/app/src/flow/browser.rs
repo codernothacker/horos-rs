@@ -347,7 +347,7 @@ impl Step for Scroll {
 }
 
 /// Another width of the main window. Nothing may overlap.
-struct Narrow(f32);
+pub struct Narrow(pub f32);
 
 impl Step for Narrow {
     fn name(&self) -> String {
