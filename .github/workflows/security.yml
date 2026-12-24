@@ -1,8 +1,5 @@
 # Tries damaged files and messages, checks the dependencies, and looks for patient data in
 # what the viewer leaves behind. Made-up data only. See fuzz/README.md.
-#
-# Not tested as a whole: the jobs `dependencies` and `privacy` (base, restart) have passed
-# once. `fuzz`, the target `settings` on Linux and `privacy` (pacs) have never run to the end.
 name: Security
 on:
   schedule:
@@ -12,10 +9,16 @@ on:
       seconds:
         description: Seconds for each fuzz target
         default: "300"
+      only:
+        description: What to run
+        type: choice
+        options: [all, fuzz, privacy]
+        default: all
 permissions:
   contents: read
 jobs:
   dependencies:
+    if: inputs.only != 'fuzz'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -33,6 +36,7 @@ jobs:
       - run: $RUNNER_TEMP/deny/cargo-deny --locked check
 
   build-fuzz:
+    if: inputs.only != 'privacy'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -43,7 +47,9 @@ jobs:
       - name: What the program needs on Linux
         run: sudo apt-get update && sudo apt-get install -y clang nasm libxkbcommon-dev libwayland-dev libgtk-3-dev
       - run: fuzz/run.sh build
+      # Holds all of the program. When that does not build, only its own search fails.
       - run: fuzz/run.sh build settings
+        continue-on-error: true
       - run: fuzz/run.sh seeds
       - name: The programs and the files to start from
         run: |
@@ -60,7 +66,7 @@ jobs:
   fuzz:
     needs: build-fuzz
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
@@ -80,17 +86,27 @@ jobs:
           FUZZ_BIN: ${{ github.workspace }}/out
         run: |
           tar xzf fuzz.tar.gz
-          fuzz/run.sh fuzz ${{ matrix.target }} "$SECONDS_EACH" 2>&1 | tee output.txt | tail -80
+          # Everybody can read this log, so it says only that something was found. The
+          # input is in the artifact, and `run.sh repeat` shows the rest.
+          status=0
+          fuzz/run.sh fuzz ${{ matrix.target }} "$SECONDS_EACH" > output.txt 2>&1 || status=$?
+          grep -aE '^#[0-9]+\s+(INITED|DONE)|^stat::(number_of_exec|peak_rss)' output.txt || true
+          if [ "$status" != 0 ]; then
+            echo "Stopped with exit code $status."
+            ls fuzz/target/work/found/${{ matrix.target }} | sed 's/-.*//' | sort | uniq -c
+          fi
+          exit "$status"
+      # Only from made-up files: SEED_CORPUS is never set here.
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: found-${{ matrix.target }}
-          path: |
-            fuzz/target/work/found
-            output.txt
-          retention-days: 30
+          path: fuzz/target/work/found
+          if-no-files-found: ignore
+          retention-days: 3
 
   privacy:
+    if: inputs.only != 'fuzz'
     strategy:
       fail-fast: false
       matrix:

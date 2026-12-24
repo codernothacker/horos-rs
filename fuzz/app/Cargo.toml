@@ -16,6 +16,12 @@ viewer-engine = { path = "../../crates/engine" }
 viewer-library = { path = "../../crates/library" }
 viewer-deid = { path = "../../crates/deid" }
 viewer-mpr = { path = "../../crates/mpr" }
+viewer-cpr = { path = "../../crates/cpr" }
+viewer-surface = { path = "../../crates/surface" }
+viewer-roi-store = { path = "../../crates/roi-store" }
+viewer-volume-edit = { path = "../../crates/volume-edit" }
+viewer-media = { path = "../../crates/media" }
+viewer-migrate = { path = "../../crates/migrate" }
 viewer-pacs = { path = "../../crates/pacs" }
 viewer-render = { path = "../../crates/render" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

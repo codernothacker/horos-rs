@@ -224,6 +224,7 @@ impl Send {
                 field(ui, "End", &mut self.to, 60.0, "06:00");
             }
         });
+        hint(ui, crate::roi::NOTE_ON_SENDING);
         if let Some(wrong) = &self.wrong {
             ui.colored_label(theme::ERROR, wrong);
         }

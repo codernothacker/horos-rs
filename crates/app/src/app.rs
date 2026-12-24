@@ -12,6 +12,7 @@ use crate::handover::{self, Desk, Paths, Start};
 use crate::lost::{self, Lost};
 use crate::opening;
 use crate::restart::Restart;
+use crate::roi::{self, Leaving};
 use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
 use crate::settings::{self, Settings};
 use crate::tasks::{Message, Services, Tasks};
@@ -849,6 +850,10 @@ impl App {
         self.gpu.as_ref()
     }
 
+    pub fn open_views(&self) -> Vec<ViewId> {
+        self.views.keys().copied().map(ViewId).collect()
+    }
+
     pub fn views_settled(&self) -> bool {
         self.restoring.is_none() && self.views.values().all(StudyView::settled)
     }
@@ -906,7 +911,7 @@ impl App {
     }
 
     /// Calls `work` when the library and the view are open.
-    fn with_view(&mut self, id: ViewId, work: impl FnOnce(&mut StudyView, Services)) {
+    pub fn with_view(&mut self, id: ViewId, work: impl FnOnce(&mut StudyView, Services)) {
         if let Shelf::Open(library) = &self.shelf
             && let Some(view) = self.views.get_mut(&id.0)
         {
@@ -964,6 +969,13 @@ impl App {
         self.text_shown = self.settings.share_text(self.text_shown);
         self.thumbnails.update(ctx);
         self.close_when_ready(ctx);
+        for id in self.views.keys().copied().map(ViewId).collect::<Vec<_>>() {
+            let mut left = None;
+            self.with_view(id, |view, services| left = view.logic(ctx, services));
+            if left == Some(Leaving::Tab) {
+                self.close_view(id);
+            }
+        }
         if self.library_open() {
             for path in std::mem::take(&mut self.media_next) {
                 self.request(feature::Request::To(Kind::Media, Command::ReadMedia(path)));
@@ -1088,7 +1100,8 @@ impl App {
     pub fn ui(&mut self, ui: &mut Ui) {
         self.width = ui.max_rect().width();
         self.window = ui.input(|i| open_window(i.viewport()));
-        self.take_dropped_files(ui.ctx());
+        let shown = self.windows.focused();
+        self.take_dropped_files(ui.ctx(), shown);
         egui::Panel::bottom("status")
             .frame(theme::bar(false))
             .show_separator_line(true)
@@ -1257,7 +1270,7 @@ impl App {
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }
                 let mut requests = Vec::new();
-                self.take_dropped_files(ui.ctx());
+                self.take_dropped_files(ui.ctx(), Some(tab));
                 egui::Panel::bottom("window-status")
                     .frame(theme::bar(true))
                     .show_separator_line(true)
@@ -1341,7 +1354,16 @@ impl App {
         match request {
             ViewRequest::TearOff => self.tear_off(id),
             ViewRequest::Dock => self.dock(id),
-            ViewRequest::Close => self.close_view(id),
+            ViewRequest::Close => {
+                // Otherwise it closes when its ROIs are saved, or stays with a question.
+                if self
+                    .views
+                    .get_mut(&id.0)
+                    .is_none_or(|v| v.leave(Leaving::Tab))
+                {
+                    self.close_view(id);
+                }
+            }
             ViewRequest::LibraryChanged => self.browser.refresh(),
             ViewRequest::SaveSettings => self.save_settings(),
             ViewRequest::FullScreen(on) => {
@@ -1468,11 +1490,22 @@ impl App {
         }
     }
 
-    fn take_dropped_files(&mut self, ctx: &egui::Context) {
+    /// Files with ROIs are for the study in the window, all others for the library.
+    fn take_dropped_files(&mut self, ctx: &egui::Context, shown: Option<Tab>) {
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             let files = i.raw.dropped_files.iter();
             files.map(|f| f.path().to_owned()).collect()
         });
+        let (rois, dropped): (Vec<_>, Vec<_>) =
+            dropped.into_iter().partition(|p| roi::is_horos_file(p));
+        if !rois.is_empty() {
+            match shown {
+                Some(Tab::View(id)) if self.views.contains_key(&id.0) => {
+                    self.with_view(id, |view, _| view.rois_mut().open_files(rois));
+                }
+                _ => self.trouble = Some(roi::refused_without_image(&rois).into()),
+            }
+        }
         if dropped.is_empty() {
             return;
         }
@@ -1563,7 +1596,12 @@ impl App {
             return;
         }
         self.begin_close();
-        if self.busy().is_empty() {
+        // Only the user can answer it, however long that takes.
+        let asks = self.views.values().find(|v| v.rois().asks()).map(|v| v.id);
+        if let Some(id) = asks {
+            self.show(Tab::View(id));
+        }
+        if self.busy().is_empty() && asks.is_none() {
             ctx.send_viewport_cmd(ViewportCommand::Close);
         } else {
             if asked {
@@ -1583,6 +1621,9 @@ impl App {
             for kind in Kind::ALL {
                 self.features.get_mut(*kind).begin_close();
             }
+            for view in self.views.values_mut() {
+                view.leave(Leaving::Program);
+            }
         }
     }
 
@@ -1593,6 +1634,10 @@ impl App {
         if waited < IMPORT_GRACE && self.importing.as_ref().is_some_and(|i| !i.is_finished()) {
             busy.push("Stopping the import");
         }
+        if self.views.values().any(|v| v.rois().is_leaving()) {
+            // It ends in any case: with a new version, or with a question.
+            busy.push("Saving ROIs");
+        }
         if waited < FEATURE_GRACE {
             let features = Kind::ALL.iter().map(|k| self.features.get(*k));
             busy.extend(features.filter_map(Feature::closing));
@@ -1602,6 +1647,8 @@ impl App {
 
     /// The end, however it came about. Most often there is nothing left to wait for.
     pub fn close(&mut self) {
+        // Each saves its ROIs first, and nobody can be asked any more.
+        self.views.clear();
         self.begin_close();
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
@@ -1715,7 +1762,11 @@ impl TabViewer for Tabs<'_> {
     fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
         match tab {
             Tab::Studies => {}
-            Tab::View(id) => self.views.push((*id, ViewRequest::Close)),
+            Tab::View(id) => {
+                self.views.push((*id, ViewRequest::Close));
+                // The view says when it can go.
+                return OnCloseResponse::Ignore;
+            }
             Tab::Feature(tab) => self.closed.push(*tab),
         }
         OnCloseResponse::Close
