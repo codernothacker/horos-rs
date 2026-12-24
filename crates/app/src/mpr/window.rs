@@ -1,7 +1,8 @@
 //! One MPR window: its series on the way from the library to the screen, and the series that
 //! is laid over it.
 
-use super::gpu::Gfx;
+use super::Loaded;
+use super::gpu::{Detail, Gfx};
 use super::load::{Answer, Found, Loading, Opened, Study, find, load};
 use super::look::Look;
 use super::scene::{Layer, Over, PhaseState, SavedScene, Scene, Time};
@@ -184,6 +185,21 @@ impl Window {
             Stage::Ready(scene) => Some(scene),
             _ => None,
         }
+    }
+
+    /// The base, when it is the whole series.
+    pub fn loaded(&self) -> Option<Loaded> {
+        let scene = self.scene()?;
+        if scene.time.is_some() || scene.note.is_some() {
+            return None;
+        }
+        let on_gpu = scene.base.on_gpu.as_ref();
+        let on_gpu = on_gpu.filter(|g| g.detail == Detail::Full);
+        Some(Loaded {
+            series: self.series,
+            volume: Arc::clone(scene.base.volume.as_ref()?),
+            on_gpu: on_gpu.and_then(|g| g.volume().cloned()),
+        })
     }
 
     /// Main memory of its volumes, including one that waits for an answer of the user.

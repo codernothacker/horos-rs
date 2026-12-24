@@ -763,3 +763,21 @@ fn a_lost_device_is_handed_to_the_program() {
     });
     assert!(p.query_by_label_contains("cannot be").is_some());
 }
+
+#[test]
+fn other_windows_get_the_volumes_of_whole_series() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let series = series(&mut p, 3000, "Straight");
+    let loaded = app(&mut p).features.mpr.loaded();
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0].series, series);
+    let shown = scene(&mut p, tab).base.volume.clone().unwrap();
+    assert!(Arc::ptr_eq(&loaded[0].volume, &shown));
+    let bytes = size_of_val(&*shown.volume().voxels) as u64;
+    assert_eq!(app(&mut p).features.mpr.bytes(), bytes);
+    // A part of a series is not the series.
+    scene(&mut p, tab).note = Some("Only one stack".into());
+    assert!(app(&mut p).features.mpr.loaded().is_empty());
+}
