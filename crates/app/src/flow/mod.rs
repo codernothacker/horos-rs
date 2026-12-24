@@ -154,6 +154,12 @@ impl Stage {
         self.view(app).is_none_or(StudyView::settled) && feature.unwrap_or(true)
     }
 
+    /// It shows the result of the last input, perhaps not in its best quality yet.
+    fn answered(&self, app: &App) -> bool {
+        let feature = self.tab.map(|t| app.features.get(t.0).answered());
+        self.view(app).is_none_or(StudyView::settled) && feature.unwrap_or(true)
+    }
+
     /// The native window of the open study or tab, if it has one.
     pub fn own_window(&self, app: &App) -> Option<ViewportId> {
         match self.tab {
@@ -493,7 +499,7 @@ impl Flow {
     pub fn drawn(&mut self, app: &App) {
         self.passes += 1;
         self.drawn = true;
-        let shown = self.stage.settled(app) && app.browser.settled();
+        let shown = self.stage.answered(app) && app.browser.settled();
         self.stage.inputs.drawn(shown);
         if self.stage.lose_while_drawing
             && let Some(gpu) = app.gpu()
@@ -533,6 +539,8 @@ impl Flow {
             Ok(true) => self.finish(ctx, None),
             Err(e) => {
                 let step = lock(&self.shared.step).clone();
+                // At once, because nobody knows whether the end is reached.
+                self.shared.say(&format!("   failed: {e}"));
                 self.shared.say(&format!("   after {}", self.state(app)));
                 self.failed = Some((format!("{step}: {e}"), Instant::now()));
                 self.record.name = format!("{step}.failed");

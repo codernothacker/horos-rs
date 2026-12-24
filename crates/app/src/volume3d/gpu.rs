@@ -58,7 +58,8 @@ impl Pace {
         piece: 1 << 20,
         frame: 1 << 20,
         least: 1.0,
-        gap: Duration::from_millis(200),
+        // Frames of a window of its own take 205 ms there without any of this work.
+        gap: Duration::from_millis(250),
         draft: 1.5,
     };
 }
@@ -127,9 +128,10 @@ impl Speed {
     const MOST: f64 = 256.0;
 
     /// The work of a frame was seen to be done after `took`, and the frame came `gap` after the
-    /// one before.
+    /// one before. The end is only noticed in a later frame, and [`WAITING`] frames are on their
+    /// way at the same time, so `took` is that many gaps even when there was hardly any work.
     fn learn(&mut self, took: Duration, gap: Duration, pace: &Pace) {
-        let slowest = took.max(gap);
+        let slowest = gap.max(took / WAITING);
         if slowest <= pace.gap {
             self.0 = (self.0 * 1.4).min(Self::MOST);
         } else if slowest > 2 * pace.gap {
@@ -189,6 +191,11 @@ impl Gfx {
             queue: queue.clone(),
             wake,
         }))
+    }
+
+    /// The processor does the work of the adapter.
+    pub fn is_software(&self) -> bool {
+        self.pace.piece == Pace::SOFTWARE.piece
     }
 
     pub fn clut(&self, i: usize) -> &GpuClut {
@@ -697,20 +704,24 @@ impl Picture {
             (work.cost as f64 * done as f64 / all.max(1) as f64) as u64
         };
         let before = samples(&work.passes);
-        let mut finished = false;
+        let (mut finished, mut handed) = (false, 0);
         for _ in 0..PIECES {
             if work.passes.submit_next(&gfx.device, &gfx.queue)?.is_none() {
                 finished = true;
                 break;
             }
             self.counts.pieces += 1;
-            if samples(&work.passes) - before >= budget {
+            handed = samples(&work.passes) - before;
+            if handed >= budget {
                 break;
             }
         }
         // The one after the last pixel says that there is no more.
         let (done, all) = work.passes.progress();
         finished |= done == all;
+        // Less work than allowed says nothing about how much would fit into a frame. And after
+        // the last piece nobody may look for a long time.
+        let whole = !finished && handed >= budget;
         lock(&self.waiting).frames += 1;
         self.counts.frames += 1;
         let (waiting, begun) = (Arc::clone(&self.waiting), Instant::now());
@@ -718,8 +729,7 @@ impl Picture {
         gfx.queue.on_submitted_work_done(move || {
             let mut waiting = lock(&waiting);
             waiting.frames -= 1;
-            // Nobody may look for a long time after the last one.
-            waiting.took = (!finished).then(|| begun.elapsed());
+            waiting.took = whole.then(|| begun.elapsed());
         });
         if finished && let Some(work) = self.work.take() {
             if work.quality == FULL {
@@ -740,6 +750,11 @@ impl Picture {
             self.spare = before.map(|s| s.target);
         }
         Ok(())
+    }
+
+    /// A picture is on its way.
+    pub fn is_working(&self) -> bool {
+        self.work.is_some()
     }
 
     /// For the output of `--flow`.
@@ -782,6 +797,12 @@ impl Picture {
     pub fn is_settled(&self) -> bool {
         let shown = self.shown.as_ref().filter(|s| s.is_full());
         shown.is_some_and(|s| self.asked.as_ref().is_some_and(|a| a.0 == s.wanted))
+    }
+
+    /// A picture of what was wanted last is on the screen, perhaps a draft.
+    pub fn is_answered(&self) -> bool {
+        let asked = self.asked.as_ref().map(|a| &a.0);
+        asked.is_some() && self.shown.as_ref().map(|s| &s.wanted) == asked
     }
 
     /// How much of the full picture is there, 0 to 1.
@@ -987,7 +1008,7 @@ mod tests {
             all += gap;
             longest = longest.max(gap);
             // It is seen at the next frame, or at the one after that.
-            speed.learn(gap, gap, &pace);
+            speed.learn(gap * WAITING, gap, &pace);
             assert!(all < Duration::from_secs(1000), "it does not end");
         }
         (all, longest)
@@ -1004,6 +1025,9 @@ mod tests {
         // The same with a right one.
         let (all, longest) = run(Pace::SOFTWARE, 26e6, 26e6, ms(92), 149e6);
         assert!(all < ms(12_000) && longest < ms(400), "{all:?} {longest:?}");
+        // A window of its own, where hardly any time of a frame is left.
+        let (all, longest) = run(Pace::SOFTWARE, 138_574.0, 26e6, ms(205), 50e6);
+        assert!(all < ms(12_000) && longest < ms(500), "{all:?} {longest:?}");
         // A computer on which everything else is slow already.
         let (all, _) = run(Pace::SOFTWARE, 1e5, 10e6, ms(600), 149e6);
         assert!(all < ms(120_000), "{all:?}");

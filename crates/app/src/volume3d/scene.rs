@@ -601,6 +601,12 @@ impl Scene {
                 || self.picking.is_none() && self.picture.is_settled() && self.cuts_are_shown())
     }
 
+    /// What was asked for last is on the screen, perhaps as a draft that is marked as one.
+    pub fn answered(&self, needs_gpu: bool) -> bool {
+        self.settled(needs_gpu)
+            || !self.cuts.is_busy() && self.picture.is_answered() && self.cuts_are_shown()
+    }
+
     /// For the output of `--flow`.
     pub fn state(&self) -> String {
         let on_gpu = self.on_gpu.as_ref().map(OnGpu::state);

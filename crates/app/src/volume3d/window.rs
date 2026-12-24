@@ -353,6 +353,14 @@ impl Window {
         }
     }
 
+    /// Like `settled`, but a draft is enough.
+    pub fn answered(&self, needs_gpu: bool) -> bool {
+        match &self.stage {
+            Stage::Ready(scene) if self.drawn || self.was_drawn => scene.answered(needs_gpu),
+            _ => self.settled(needs_gpu),
+        }
+    }
+
     /// For the output of `--flow`.
     pub fn state(&self) -> String {
         let stage = match &self.stage {

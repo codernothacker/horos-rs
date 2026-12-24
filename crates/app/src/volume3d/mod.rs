@@ -70,6 +70,7 @@ pub struct Volume3d {
     windows: BTreeMap<u32, Window>,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
     pub gfx: Option<Arc<Gfx>>,
+    polite: Polite,
     /// The shaders are being compiled.
     making: Option<Receiver<Made>>,
     gfx_error: Option<String>,
@@ -79,6 +80,40 @@ pub struct Volume3d {
     known: Vec<Loaded>,
     /// Main memory of all volumes, also those of MPR.
     used: u64,
+}
+
+/// Lets other programs go first while the processor makes pictures, which takes all of it for
+/// seconds.
+#[derive(Default)]
+struct Polite(bool);
+
+impl Polite {
+    fn set(&mut self, polite: bool) {
+        if std::mem::replace(&mut self.0, polite) != polite {
+            #[cfg(windows)]
+            set_priority(polite);
+        }
+    }
+}
+
+impl Drop for Polite {
+    fn drop(&mut self) {
+        self.set(false);
+    }
+}
+
+#[cfg(windows)]
+fn set_priority(polite: bool) {
+    use windows_sys::Win32::System::Threading::{
+        BELOW_NORMAL_PRIORITY_CLASS, GetCurrentProcess, NORMAL_PRIORITY_CLASS, SetPriorityClass,
+    };
+    let class = match polite {
+        true => BELOW_NORMAL_PRIORITY_CLASS,
+        false => NORMAL_PRIORITY_CLASS,
+    };
+    // SAFETY: the handle of this process is always valid and is not closed. When it is refused,
+    // the priority stays as it was, which is no harm.
+    unsafe { SetPriorityClass(GetCurrentProcess(), class) };
 }
 
 impl Volume3d {
@@ -231,6 +266,11 @@ impl Feature for Volume3d {
             }
         });
         self.known.clear();
+        // A tab behind another one gives the adapter nothing to do.
+        let working = |w: &Window| w.was_drawn && w.scene().is_some_and(|s| s.picture.is_working());
+        let software = self.gfx.as_ref().is_some_and(|g| g.is_software());
+        let polite = software && self.windows.values().any(working);
+        self.polite.set(polite);
         if self.windows.values().any(Window::lost_device) {
             cx.services.ask(Request::DeviceLost);
         }
@@ -304,6 +344,10 @@ impl Feature for Volume3d {
 
     fn settled(&self) -> bool {
         self.making.is_none() && self.windows.values().all(|w| w.settled(self.has_gpu))
+    }
+
+    fn answered(&self) -> bool {
+        self.making.is_none() && self.windows.values().all(|w| w.answered(self.has_gpu))
     }
 
     fn state(&self) -> String {
