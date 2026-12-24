@@ -7,6 +7,7 @@ mod tests;
 mod words;
 pub mod work;
 
+use crate::browser::Activity;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::tasks::Post;
 use eframe::egui::Ui;
@@ -323,6 +324,22 @@ impl Feature for Migrate {
             State::Working(_) => self.cancel(),
             _ => self.again(),
         }
+    }
+
+    fn activity(&self) -> Vec<Activity> {
+        let State::Working(w) = &self.state else {
+            return Vec::new();
+        };
+        if !w.taking {
+            return Vec::new();
+        }
+        let part = w.part().map(|p| p as f32);
+        vec![Activity {
+            title: "Taking over from Horos".into(),
+            detail: part.map_or_else(String::new, |p| format!("{:.0} %", p * 100.0)),
+            part,
+            tab: Some(TAB),
+        }]
     }
 
     fn status(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {

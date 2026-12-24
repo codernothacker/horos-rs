@@ -1043,7 +1043,7 @@ impl App {
 
     /// All small pictures asked for are made.
     pub fn pictures_ready(&self) -> bool {
-        self.thumbnails.settled()
+        self.thumbnails.settled() && self.browser.large_settled()
     }
 
     pub fn settings_mut(&mut self) -> &mut Settings {
@@ -1156,6 +1156,7 @@ impl App {
         if self.importing.as_mut().is_some_and(Importing::follow) {
             self.browser.refresh();
         }
+        self.browser.next_frame();
         self.browser.update(Services {
             library,
             tasks: &self.tasks,
@@ -1168,6 +1169,7 @@ impl App {
         self.text_shown = self.settings.viewer.annotations;
         self.settings.mpr.text = self.text_shown;
         self.use_memory_setting();
+        self.browser.use_settings(&self.settings.browser);
         self.thumbnails.set_library(library.clone());
         self.shelf = Shelf::Open(library);
         self.with_features(|features, cx| {
@@ -1942,7 +1944,17 @@ impl TabViewer for Tabs<'_> {
             Tab::Studies => {
                 let app = &mut *self.app;
                 if let Shelf::Open(library) = &app.shelf {
+                    let importing = app.importing.as_ref().map(Importing::activity);
+                    let features = Kind::ALL.iter();
+                    let features = features.flat_map(|k| app.features.get(*k).activity());
+                    let activity = importing.into_iter().chain(features).collect();
+                    let name = library.root().file_name().unwrap_or_default();
                     let mut cx = BrowserContext {
+                        viewer: &app.settings.viewer,
+                        gfx: app.gfx.as_ref(),
+                        library_name: name.to_string_lossy().into_owned(),
+                        sources: app.features.pacs.sources(),
+                        activity,
                         services: Services {
                             library,
                             tasks: &app.tasks,

@@ -1,175 +1,276 @@
-//! Table of studies. Only the visible rows are loaded and drawn.
+//! The list of studies, which open into their series. Only the visible rows are loaded and
+//! drawn. Columns, their order and widths are those of Horos.
 
 use super::albums::DraggedStudies;
 use super::menus::columns_menu;
+use super::outline::Line;
+use super::settings::Shown;
+use super::split::{self, PADDING, ROW};
 use super::work::Done;
-use super::{Browser, BrowserContext, PAGE, icons, words};
+use super::{Browser, BrowserContext, PAGE, Request, dates, icons, words};
 use crate::theme::{self, Symbol};
 use eframe::egui::{
-    self, Align2, EventFilter, Key, Modifiers, Popup, Rect, Role, Sense, Stroke, StrokeKind, Ui,
-    WidgetInfo, pos2, vec2,
+    self, Align2, CursorIcon, EventFilter, Key, Modifiers, Popup, Rect, Role, Sense, Stroke,
+    StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use serde::{Deserialize, Serialize};
-use viewer_library::{StudyId, StudyQuery, StudyRow, StudySort, StudyStatus, display_name};
+use viewer_library::{
+    SeriesId, SeriesRow, StudyId, StudyQuery, StudyRow, StudySort, StudyStatus, display_name,
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Column {
     Name,
+    Lock,
     Id,
-    BirthDate,
-    StudyDate,
-    Modality,
-    Description,
-    Images,
-    KeyImages,
+    Age,
     Accession,
-    Status,
+    Description,
+    Modality,
+    Number,
     Comment,
+    Status,
+    StudyDate,
+    Images,
+    Series,
     Added,
     Opened,
+    Referring,
+    Institution,
+    BirthDate,
+    KeyImages,
     Arrived,
 }
 
 pub struct ColumnInfo {
     pub title: &'static str,
     sort: Option<StudySort>,
-    /// Points, before spare room is divided.
-    width: f32,
-    /// Share of the spare room.
-    grow: f32,
+    /// Points, until the user makes it wider or narrower.
+    pub width: f32,
+    least: f32,
     text: fn(&StudyRow) -> String,
+    /// Of a series, when it has something to say here.
+    series: fn(&SeriesRow) -> String,
     right: bool,
 }
 
 impl Column {
-    /// In the order in which they are shown.
-    pub const ALL: [Self; 14] = [
+    /// Those of Horos in its order, then our own.
+    pub const ALL: [Self; 20] = [
         Self::Name,
+        Self::Lock,
         Self::Id,
-        Self::BirthDate,
-        Self::StudyDate,
-        Self::Modality,
-        Self::Description,
-        Self::Images,
-        Self::KeyImages,
+        Self::Age,
         Self::Accession,
-        Self::Status,
+        Self::Description,
+        Self::Modality,
+        Self::Number,
         Self::Comment,
+        Self::Status,
+        Self::StudyDate,
+        Self::Images,
+        Self::Series,
         Self::Added,
         Self::Opened,
+        Self::Referring,
+        Self::Institution,
+        Self::BirthDate,
+        Self::KeyImages,
         Self::Arrived,
     ];
-    pub const DEFAULT: [Self; 8] = [
+    /// Horos shows all it has.
+    pub const DEFAULT: [Self; 18] = [
         Self::Name,
+        Self::Lock,
         Self::Id,
-        Self::StudyDate,
-        Self::Modality,
+        Self::Age,
+        Self::Accession,
         Self::Description,
-        Self::Images,
+        Self::Modality,
+        Self::Number,
+        Self::Comment,
         Self::Status,
+        Self::StudyDate,
+        Self::Images,
+        Self::Series,
         Self::Added,
+        Self::Opened,
+        Self::Referring,
+        Self::Institution,
+        Self::BirthDate,
     ];
 
     pub fn info(self) -> ColumnInfo {
-        let column = |title, sort, width, grow, text| ColumnInfo {
+        let column = |title, sort, width, least, text| ColumnInfo {
             title,
-            sort,
+            sort: Some(sort),
             width,
-            grow,
+            least,
             text,
+            series: |_| String::new(),
             right: false,
         };
         use StudySort as S;
         match self {
-            Self::Name => column("Name", Some(S::PatientName), 130.0, 1.3, |r| {
-                display_name(&r.patient_name)
-            }),
-            Self::Id => column("ID", Some(S::PatientId), 80.0, 0.7, |r| {
+            Self::Name => ColumnInfo {
+                series: |s| or_unknown(&s.description),
+                ..column("Patient name", S::PatientName, 222.0, 80.0, |r| {
+                    display_name(&r.patient_name)
+                })
+            },
+            // Drawn as a mark.
+            Self::Lock => column("Lock", S::Locked, 50.0, 45.0, |_| String::new()),
+            Self::Id => column("Patient ID", S::PatientId, 100.0, 50.0, |r| {
                 r.patient_id.clone()
             }),
-            Self::BirthDate => column("Born", Some(S::BirthDate), 88.0, 0.0, |r| {
-                super::date(&r.patient_birth_date)
+            Self::Age => column("Age", S::BirthDate, 70.0, 50.0, |r| {
+                dates::age(&r.patient_birth_date, &r.study_date)
             }),
-            Self::StudyDate => column("Study date", Some(S::StudyDate), 96.0, 0.0, |r| {
-                super::date(&r.study_date)
-            }),
-            Self::Modality => column("Modality", Some(S::Modality), 72.0, 0.2, |r| {
-                r.modalities.join(" ")
-            }),
-            Self::Description => column("Description", Some(S::Description), 130.0, 1.6, |r| {
-                r.description.clone()
-            }),
-            Self::Images => ColumnInfo {
-                right: true,
-                ..column("Images", Some(S::ImageCount), 62.0, 0.0, |r| {
-                    r.frame_count.to_string()
-                })
-            },
-            Self::KeyImages => ColumnInfo {
-                right: true,
-                ..column("Key images", None, 78.0, 0.0, |r| match r.key_image_count {
-                    0 => String::new(),
-                    n => n.to_string(),
-                })
-            },
-            Self::Accession => column("Accession", Some(S::AccessionNumber), 90.0, 0.4, |r| {
+            Self::Accession => column("Accession Number", S::AccessionNumber, 119.0, 50.0, |r| {
                 r.accession_number.clone()
             }),
-            Self::Status => column("Status", Some(S::Status), 76.0, 0.0, |r| match r.status {
+            Self::Description => ColumnInfo {
+                series: |s| or_unknown(&s.protocol),
+                ..column("Study Description", S::Description, 155.0, 50.0, |r| {
+                    r.description.clone()
+                })
+            },
+            Self::Modality => ColumnInfo {
+                series: |s| or_unknown(&s.modality),
+                ..column("Modality", S::Modality, 65.0, 65.0, |r| {
+                    r.modalities.join("\\")
+                })
+            },
+            Self::Number => ColumnInfo {
+                sort: None,
+                series: |s| s.series_number.map_or_else(String::new, |n| n.to_string()),
+                ..column("ID", S::PatientId, 60.0, 40.0, |_| String::new())
+            },
+            Self::Comment => ColumnInfo {
+                series: |s| s.comment.replace('\n', " "),
+                ..column("Comments", S::Comment, 100.0, 60.0, |r| {
+                    r.comment.replace('\n', " ")
+                })
+            },
+            Self::Status => column("Status", S::Status, 100.0, 60.0, |r| match r.status {
                 StudyStatus::Empty => String::new(),
                 s => words::status(s).into(),
             }),
-            Self::Comment => column("Comment", Some(S::Comment), 110.0, 1.0, |r| {
-                r.comment.replace('\n', " ")
+            Self::StudyDate => ColumnInfo {
+                series: |s| dates::taken(&s.date, &s.time),
+                ..column("Date Acquired", S::StudyDate, 130.0, 80.0, |r| {
+                    dates::taken(&r.study_date, &r.study_time)
+                })
+            },
+            Self::Images => ColumnInfo {
+                right: true,
+                series: |s| s.frame_count.max(s.image_count).to_string(),
+                ..column("# im", S::ImageCount, 50.0, 50.0, |r| {
+                    r.frame_count.to_string()
+                })
+            },
+            Self::Series => ColumnInfo {
+                right: true,
+                ..column("# series", S::SeriesCount, 56.0, 50.0, |r| {
+                    r.series_count.to_string()
+                })
+            },
+            Self::Added => column("Date Added", S::DateAdded, 130.0, 80.0, |r| {
+                dates::time(r.date_added)
             }),
-            Self::Added => column("Added", Some(S::DateAdded), 122.0, 0.0, |r| {
-                words::time(r.date_added)
+            Self::Opened => column("Date Opened", S::DateOpened, 130.0, 80.0, |r| {
+                r.date_opened.map_or_else(String::new, dates::time)
             }),
-            Self::Opened => column("Opened", Some(S::DateOpened), 122.0, 0.0, |r| {
-                r.date_opened.map_or_else(String::new, words::time)
+            Self::Referring => column(
+                "Referring Physician",
+                S::ReferringPhysician,
+                120.0,
+                40.0,
+                |r| display_name(&r.referring_physician),
+            ),
+            Self::Institution => column("Institution", S::Institution, 120.0, 40.0, |r| {
+                r.institution.clone()
             }),
+            Self::BirthDate => column("Date of Birth", S::BirthDate, 90.0, 80.0, |r| {
+                dates::day(&r.patient_birth_date)
+            }),
+            Self::KeyImages => ColumnInfo {
+                sort: None,
+                right: true,
+                series: |s| match s.key_image_count {
+                    0 => String::new(),
+                    n => n.to_string(),
+                },
+                ..column("Key images", S::ImageCount, 78.0, 50.0, |r| {
+                    match r.key_image_count {
+                        0 => String::new(),
+                        n => n.to_string(),
+                    }
+                })
+            },
             // Another date than "added" for what was taken over from another program.
-            Self::Arrived => column("In this library since", None, 142.0, 0.0, |r| {
-                words::time(r.date_arrived)
-            }),
+            Self::Arrived => ColumnInfo {
+                sort: None,
+                ..column("In this library since", S::DateAdded, 142.0, 80.0, |r| {
+                    dates::time(r.date_arrived)
+                })
+            },
         }
+    }
+}
+
+const UNKNOWN: &str = "unknown";
+const WIDEST: f32 = 600.0;
+
+fn or_unknown(text: &str) -> String {
+    match text.trim() {
+        "" => UNKNOWN.into(),
+        text => text.into(),
     }
 }
 
 /// A column with its left edge and width.
 struct Place {
+    column: Column,
     info: ColumnInfo,
     left: f32,
     width: f32,
 }
 
-/// The columns side by side from 0. They are never narrower than they need, so the table can
-/// be wider than its room.
-fn places(chosen: &[Column], room: f32) -> Vec<Place> {
-    let shown = |c: &Column| *c == Column::Name || chosen.contains(c);
-    let infos: Vec<ColumnInfo> = Column::ALL
-        .into_iter()
-        .filter(shown)
-        .map(Column::info)
-        .collect();
-    let fixed: f32 = infos.iter().map(|c| c.width).sum();
-    let grow: f32 = infos.iter().map(|c| c.grow).sum();
-    let spare = (room - fixed).max(0.0);
+/// The columns side by side from 0. The table can be wider than its room.
+fn places(shown: &[Shown]) -> Vec<Place> {
+    let name = shown.iter().find(|s| s.column == Column::Name);
+    let name = name.copied().unwrap_or(Column::Name.into());
+    let others = shown.iter().filter(|s| s.column != Column::Name);
     let mut x = 0.0;
-    let place = |info: ColumnInfo| {
-        let width = info.width + spare * info.grow / grow;
+    let place = |s: &Shown| {
+        let info = s.column.info();
+        // Also when somebody has written something else into the file.
+        let width = s.width.clamp(info.least, WIDEST);
         x += width;
         Place {
+            column: s.column,
             info,
             left: x - width,
             width,
         }
     };
-    infos.into_iter().map(place).collect()
+    std::iter::once(&name).chain(others).map(place).collect()
 }
 
-const PADDING: f32 = 8.0;
+/// Puts a column before the one that is at this place now.
+fn move_column(shown: &mut Vec<Shown>, column: Column, before: Option<Column>) {
+    let Some(from) = shown.iter().position(|s| s.column == column) else {
+        return;
+    };
+    if before == Some(column) || column == Column::Name {
+        return;
+    }
+    let moved = shown.remove(from);
+    let at = before.and_then(|b| shown.iter().position(|s| s.column == b));
+    shown.insert(at.unwrap_or(shown.len()), moved);
+}
 
 /// How the selection follows the focus.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -181,15 +282,23 @@ pub enum Reach {
     Move,
 }
 
+/// What must be in sight.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Reveal {
+    Study(u32),
+    Line(u32),
+}
+
+/// Room for the triangle that opens a study, and for series below it.
+const INDENT: f32 = 16.0;
+
 impl Browser {
     pub(super) fn table(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme::WELL);
-        // The scroll bar takes room beside the rows, not beside the header.
-        let room = ui.available_width() - ui.spacing().scroll.allocated_width();
-        let places = places(&cx.settings.columns, room);
-        let width = places.last().map_or(room, |p| p.left + p.width);
+        let places = places(&cx.settings.columns);
+        let width = places.last().map_or(0.0, |p| p.left + p.width);
         ui.spacing_mut().item_spacing.y = 0.0;
-        let size = vec2(ui.available_width(), theme::ROW + 2.0);
+        let size = vec2(ui.available_width(), split::HEADER);
         let (header, _) = ui.allocate_exact_size(size, Sense::hover());
         let body = ui.available_rect_before_wrap();
         let mut offset = 0.0;
@@ -201,7 +310,7 @@ impl Browser {
                 self.empty(ui, body);
             } else {
                 self.focus_area(ui, body, total, cx);
-                offset = self.rows(ui, total, width, &places, cx);
+                offset = self.rows(ui, total, width.max(body.width()), &places, cx);
             }
         }
         // After the rows, so that it moves sideways together with them.
@@ -241,25 +350,68 @@ impl Browser {
     ) -> f32 {
         let height = ui.available_height();
         let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
-        if let Some(index) = self.scroll_to.take() {
+        if let Some(reveal) = self.scroll_to.take() {
+            let line = match reveal {
+                Reveal::Study(index) => self.outline.line_of(index),
+                Reveal::Line(line) => line,
+            };
             // Only as far as needed.
             let id = ui.make_persistent_id(egui::IdSalt::new("rows"));
             let offset =
                 egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |s| s.clamped_offset().y);
-            let top = index as f32 * theme::ROW;
-            let least = top + theme::ROW - height;
-            area = area.vertical_scroll_offset(offset.clamp(least.max(0.0), top.max(least)));
+            let top = line as f32 * ROW;
+            // The bar at the bottom lies over the last line.
+            let least = top + ROW + ui.spacing().scroll.allocated_width() - height;
+            area = area.vertical_scroll_offset(offset.clamp(least.max(0.0).min(top), top));
         }
-        let shown =
-            area.id_salt("rows")
-                .show_rows(ui, theme::ROW, total as usize, |ui, visible| {
-                    self.visible = (visible.start as u32, visible.end.max(1) as u32 - 1);
-                    for index in visible {
-                        self.table_row(ui, index as u32, width, places, cx);
-                    }
+        let patient = self.focused_patient();
+        let now = chrono::Utc::now().timestamp();
+        let lines = self.outline.lines(total);
+        let shown = area
+            .id_salt("rows")
+            .show_rows(ui, ROW, lines as usize, |ui, visible| {
+                let studies = visible.clone().filter_map(|l| {
+                    let (Line::Study(i) | Line::Series(i, _)) = self.outline.at(l as u32);
+                    Some(i.min(total.checked_sub(1)?))
                 });
+                let studies: Vec<u32> = studies.collect();
+                let ends = studies.first().zip(studies.last());
+                self.visible = ends.map_or((0, 0), |(a, b)| (*a, *b));
+                for line in visible {
+                    let line = line as u32;
+                    let row = RowInput {
+                        line,
+                        width,
+                        places,
+                        now,
+                    };
+                    match self.outline.at(line) {
+                        Line::Study(index) => self.study_row(ui, index, &row, patient, cx),
+                        Line::Series(index, part) => self.series_row(ui, index, part, &row, cx),
+                    }
+                }
+            });
+        // The stripes go on to the bottom.
+        let mut top = shown.inner_rect.top() + lines as f32 * ROW;
+        let mut line = lines;
+        while top < shown.inner_rect.bottom() {
+            if let Some(color) = split::stripe(line) {
+                let rect = Rect::from_x_y_ranges(shown.inner_rect.x_range(), top..=top + ROW);
+                let rect = rect.intersect(shown.inner_rect);
+                ui.painter().rect_filled(rect, 0.0, color);
+            }
+            (top, line) = (top + ROW, line + 1);
+        }
         self.arrive();
         shown.state.clamped_offset().x
+    }
+
+    /// The patient of the study with the focus, whose other studies are marked.
+    fn focused_patient(&self) -> Option<(StudyId, viewer_library::PatientId)> {
+        let (index, study) = self.selection.focus()?;
+        let row = self.row(index).filter(|r| r.id == study)?;
+        let named = !row.patient_name.trim().is_empty() || !row.patient_id.trim().is_empty();
+        named.then_some((study, row.patient))
     }
 
     fn header(
@@ -277,18 +429,21 @@ impl Browser {
         let whole = ui.interact(rect, ui.scope_id().with("header"), Sense::CLICK);
         whole.context_menu(|ui| columns_menu(ui, cx));
         let painter = ui.painter_at(rect);
-        for Place { info, left, width } in places {
+        let mut dropped = None;
+        for Place {
+            column,
+            info,
+            left,
+            width,
+        } in places
+        {
             let at = pos2(rect.left() + left - offset, rect.top());
             let cell = Rect::from_min_size(at, vec2(*width, rect.height()));
             if !cell.intersects(rect) {
                 continue;
             }
-            let sense = match info.sort {
-                Some(_) => Sense::click(),
-                None => Sense::hover(),
-            };
             let id = ui.scope_id().with(info.title);
-            let response = ui.interact(cell.intersect(rect), id, sense);
+            let response = ui.interact(cell.intersect(rect), id, Sense::click_and_drag());
             response.widget_info(|| match info.sort {
                 Some(_) => {
                     WidgetInfo::labeled(Role::Button, true, format!("Sort by {}", info.title))
@@ -296,7 +451,7 @@ impl Browser {
                 None => WidgetInfo::labeled(Role::Label, true, info.title),
             });
             response.context_menu(|ui| columns_menu(ui, cx));
-            let sorted = info.sort == Some(self.query.sort);
+            let sorted = info.sort == Some(self.query.sort) && *column != Column::Age;
             let marked = sorted || response.has_focus();
             let color = if marked || (response.hovered() && info.sort.is_some()) {
                 theme::TEXT
@@ -307,14 +462,15 @@ impl Browser {
             let room = width - 2.0 * PADDING - arrow;
             let galley = theme::line(ui, info.title, theme::SMALL, color, room);
             let text = galley.size();
-            let left = if info.right {
+            let start = if info.right {
                 cell.right() - PADDING - text.x - arrow
             } else {
                 cell.left() + PADDING
             };
-            painter.galley(pos2(left, cell.center().y - text.y / 2.0), galley, color);
+            painter.galley(pos2(start, cell.center().y - text.y / 2.0), galley, color);
+            painter.vline(cell.right() - 0.5, cell.y_range().shrink(4.0), line);
             if sorted {
-                let c = pos2(left + text.x + 9.0, cell.center().y);
+                let c = pos2(start + text.x + 9.0, cell.center().y);
                 let d = if self.query.descending { 1.0 } else { -1.0 };
                 let points = vec![
                     c + vec2(-3.5, -2.0 * d),
@@ -328,35 +484,89 @@ impl Browser {
                 && let Some(sort) = info.sort
             {
                 self.sort(sort);
+                (cx.settings.sort, cx.settings.descending) = (sort, self.query.descending);
+                cx.requests.push(Request::SaveSettings);
             }
+            if *column != Column::Name
+                && let Some(at) = response.interact_pointer_pos()
+                && (response.dragged() || response.drag_stopped())
+            {
+                let x = at.x - rect.left() + offset;
+                let under = places.iter().find(|p| p.left + p.width / 2.0 > x);
+                let under = under.map(|p| match p.column {
+                    Column::Name => places.get(1).map_or(*column, |p| p.column),
+                    column => column,
+                });
+                if response.drag_stopped() {
+                    dropped = Some((*column, under));
+                }
+                let end = places.last().map_or(0.0, |p| p.left + p.width);
+                let mark = places.iter().find(|p| Some(p.column) == under);
+                let mark = rect.left() + mark.map_or(end, |p| p.left) - offset;
+                let stroke = Stroke::new(2.0, theme::ACCENT);
+                painter.vline(mark, rect.y_range(), stroke);
+                ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            }
+        }
+        // After the titles, because they lie over their ends.
+        for p in places {
+            let x = rect.left() + p.left + p.width - offset;
+            let grab = Rect::from_x_y_ranges(x - 4.0..=x + 4.0, rect.y_range());
+            if !grab.intersects(rect) {
+                continue;
+            }
+            let id = ui.scope_id().with(("width", p.info.title));
+            let sense = Sense::click_and_drag();
+            let edge = ui.interact(grab.intersect(rect), id, sense);
+            let edge = edge.on_hover_and_drag_cursor(CursorIcon::ResizeHorizontal);
+            let shown = cx.settings.columns.iter_mut();
+            let Some(shown) = shown.into_iter().find(|s| s.column == p.column) else {
+                continue;
+            };
+            if edge.dragged() {
+                shown.width = (p.width + edge.drag_delta().x).clamp(p.info.least, WIDEST);
+            }
+            if edge.double_clicked() {
+                shown.width = p.info.width;
+            }
+            if edge.drag_stopped() || edge.double_clicked() {
+                cx.requests.push(Request::SaveSettings);
+            }
+        }
+        if let Some((column, before)) = dropped {
+            move_column(&mut cx.settings.columns, column, before);
+            cx.requests.push(Request::SaveSettings);
         }
     }
 
-    fn table_row(
+    fn study_row(
         &mut self,
         ui: &mut Ui,
         index: u32,
-        width: f32,
-        places: &[Place],
+        input: &RowInput,
+        patient: Option<(StudyId, viewer_library::PatientId)>,
         cx: &mut BrowserContext,
     ) {
-        // The table has the focus of the keyboard, not every row.
-        let sense = Sense::CLICK | Sense::DRAG;
-        let (rect, response) = ui.allocate_exact_size(vec2(width, theme::ROW), sense);
+        let (rect, response) = input.allocate(ui);
         let Some(row) = self.row(index) else {
             // Rows of the old list are not mixed with those of the new one.
             if self.settled() {
                 self.want_page(index / PAGE, cx.services);
             }
-            let bar = Rect::from_min_size(rect.min + vec2(PADDING, 9.0), vec2(120.0, 6.0));
+            input.stripe(ui, rect);
+            let bar = Rect::from_min_size(rect.min + vec2(PADDING, 7.0), vec2(120.0, 6.0));
             ui.painter().rect_filled(bar, 2.0, theme::PANEL);
             return;
         };
         let study = row.id;
-        let selected = self.selection.contains(study);
+        let selected = self.selection.contains(study) && self.on_series.is_none();
         let focused = self.selection.focus().is_some_and(|f| f.1 == study);
-        let cells: Vec<String> = places.iter().map(|p| (p.info.text)(row)).collect();
+        let cells: Vec<String> = input.places.iter().map(|p| (p.info.text)(row)).collect();
         let (locked, clash) = (row.locked, row.conflict_count > 0);
+        let akin = patient.is_some_and(|(this, p)| this != study && p == row.patient);
+        let several = row.series_count > 0;
+        let age = dates::since(&row.study_date, &row.study_time, input.now);
+        let fresh = icons::Fresh::of(age, input.now - row.date_arrived);
         response.widget_info(|| {
             let mut text = cells.join(", ");
             for (on, mark) in [(locked, ", locked"), (clash, ", needs a decision")] {
@@ -364,41 +574,48 @@ impl Browser {
             }
             WidgetInfo::selected(Role::Button, true, selected, text)
         });
-        let fill = match () {
-            _ if selected => Some(theme::SELECTED),
-            _ if response.hovered() => Some(theme::RAISED),
-            _ => None,
-        };
-        if let Some(fill) = fill {
-            ui.painter().rect_filled(rect, 0.0, fill);
+        if selected {
+            ui.painter().rect_filled(rect, 0.0, theme::SELECTED);
+        } else {
+            input.stripe(ui, rect);
         }
-        let line = Stroke::new(1.0, theme::PANEL);
-        ui.painter()
-            .hline(rect.x_range(), rect.bottom() - 0.5, line);
-        if focused && (self.selection.len() != 1 || !selected) {
+        if focused && (self.selection.len() != 1 || !self.selection.contains(study)) {
             let line = Stroke::new(1.0, theme::ACCENT);
             ui.painter()
                 .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
         }
-        for (i, Place { info, left, width }) in places.iter().enumerate() {
-            let color = if i == 0 || selected {
-                theme::TEXT
-            } else {
-                theme::TEXT.gamma_multiply(0.85)
+        let open = self.outline.is_open(study);
+        for (i, place) in input.places.iter().enumerate() {
+            let Some(whole) = input.cell(ui, rect, place) else {
+                continue;
             };
-            let at = pos2(rect.left() + left, rect.top());
-            let mut cell = Rect::from_min_size(at, vec2(*width, theme::ROW));
-            if !ui.is_rect_visible(cell) {
+            let mut cell = whole.shrink2(vec2(PADDING, 0.0));
+            if place.column == Column::Lock {
+                let center = pos2(cell.left() + 6.0, cell.center().y);
+                let on = if locked { theme::TEXT } else { theme::DIM };
+                icons::Check(locked).draw(ui.painter(), center, on);
                 continue;
             }
-            cell = cell.shrink2(vec2(PADDING, 0.0));
-            if i == 0 {
+            if place.column == Column::Name {
+                if akin && !selected {
+                    ui.painter().rect_filled(whole, 0.0, theme::RAISED);
+                }
+                if several {
+                    let center = pos2(whole.left() + 9.0, whole.center().y);
+                    icons::Triangle(open).draw(ui.painter(), center, theme::DIM);
+                }
+                cell.min.x = whole.left() + INDENT + 2.0;
+                if let Some(fresh) = fresh {
+                    let center = pos2(cell.left() + 5.0, cell.center().y);
+                    fresh.draw(ui.painter(), center, theme::ACCENT);
+                    cell.min.x += 14.0;
+                }
                 let mut mark = |icon: &dyn Symbol, color| {
                     let center = pos2(cell.right() - 6.0, cell.center().y);
                     icon.draw(ui.painter(), center, color);
                     cell.max.x -= 16.0;
                 };
-                if locked {
+                if locked && !input.places.iter().any(|p| p.column == Column::Lock) {
                     mark(&icons::Lock, theme::DIM);
                 }
                 if clash {
@@ -406,16 +623,140 @@ impl Browser {
                 }
             }
             let text = cells[i].as_str();
-            let galley = theme::line(ui, text, theme::BODY, color, cell.width());
-            let align = if info.right {
-                Align2::RIGHT_CENTER
-            } else {
-                Align2::LEFT_CENTER
-            };
-            let place = align.align_size_within_rect(galley.size(), cell);
-            ui.painter().galley(place.min, galley, color);
+            let galley = theme::bold_line(ui, text, theme::BODY - 0.5, theme::TEXT, cell.width());
+            draw_text(ui, galley, cell, place.info.right, theme::TEXT);
         }
-        self.row_input(ui, &response, index, study, cx);
+        // Over the row, because they lie on it.
+        let mut handled = false;
+        for place in input.places {
+            let Some(whole) = input.cell(ui, rect, place) else {
+                continue;
+            };
+            let id = response.id.with(place.info.title);
+            if place.column == Column::Name && several {
+                let grip = whole.with_max_x(whole.left() + INDENT);
+                let grip = ui.interact(grip.intersect(ui.clip_rect()), id, Sense::CLICK);
+                let what = if open { "Hide series" } else { "Show series" };
+                grip.widget_info(|| {
+                    let text = format!("{what} of study {}", index + 1);
+                    WidgetInfo::labeled(Role::Button, true, text)
+                });
+                if grip.clicked() {
+                    self.set_open(index, study, !open);
+                }
+                handled |= grip.contains_pointer();
+            }
+            if place.column == Column::Lock {
+                let left = whole.left() + PADDING - 2.0;
+                let check = Rect::from_x_y_ranges(left..=left + 16.0, whole.y_range());
+                let check = ui.interact(check.intersect(ui.clip_rect()), id, Sense::CLICK);
+                check.widget_info(|| {
+                    let text = format!("Lock of study {}", index + 1);
+                    WidgetInfo::selected(Role::CheckBox, true, locked, text)
+                });
+                if check.clicked() {
+                    self.lock_one(study, !locked);
+                }
+                handled |= check.contains_pointer();
+                check.on_hover_text("A locked study cannot be deleted");
+            }
+        }
+        if !handled {
+            self.row_input(ui, &response, index, study, cx);
+        }
+    }
+
+    fn series_row(
+        &mut self,
+        ui: &mut Ui,
+        index: u32,
+        part: usize,
+        input: &RowInput,
+        cx: &mut BrowserContext,
+    ) {
+        let (rect, response) = input.allocate(ui);
+        let Some(study) = self.row(index).map(|r| r.id) else {
+            input.stripe(ui, rect);
+            return;
+        };
+        let Some(series) = self.outline.series(study).get(part) else {
+            return;
+        };
+        let id = series.id;
+        let can_open = series.frame_count > 0 && !crate::roi::is_roi_series(series);
+        let on = self.on_series.is_some() && self.series_selected.contains(&id);
+        let cells: Vec<String> = input
+            .places
+            .iter()
+            .map(|p| (p.info.series)(series))
+            .collect();
+        response.widget_info(|| {
+            let text = format!("Series {}", cells.join(", "));
+            WidgetInfo::selected(Role::Button, true, on, text)
+        });
+        if on {
+            ui.painter().rect_filled(rect, 0.0, theme::SELECTED);
+        } else {
+            input.stripe(ui, rect);
+        }
+        for (text, place) in cells.iter().zip(input.places) {
+            let Some(cell) = input.cell(ui, rect, place) else {
+                continue;
+            };
+            let mut cell = cell.shrink2(vec2(PADDING, 0.0));
+            if place.column == Column::Name {
+                cell.min.x += 2.0 * INDENT;
+            }
+            let known = *text != UNKNOWN;
+            let color = if known { theme::TEXT } else { theme::DIM };
+            let galley = theme::bold_line(ui, text, theme::SMALL - 0.5, color, cell.width());
+            draw_text(ui, galley, cell, place.info.right, color);
+        }
+        let modifiers = ui.input(|i| i.modifiers);
+        if response.clicked() {
+            ui.memory_mut(|m| m.request_focus(focus_id()));
+            self.select_series(index, study, id, modifiers.command);
+        }
+        if response.secondary_clicked() && !on {
+            self.select_series(index, study, id, false);
+        }
+        if response.double_clicked() && modifiers.is_none() && can_open {
+            self.open(study, Some(id), &mut cx.requests);
+        }
+        response.context_menu(|ui| self.series_actions(ui, cx));
+    }
+
+    /// Opens or closes a study in the list.
+    pub fn set_open(&mut self, index: u32, study: StudyId, open: bool) {
+        if open {
+            self.outline.open(index, study);
+        } else {
+            self.outline.close(study);
+            if self.on_series.is_some() && self.selection.focus().is_some_and(|f| f.1 == study) {
+                self.select(index, study);
+            }
+        }
+    }
+
+    /// The line of a series is selected instead of its study. With `add` it may be one of
+    /// several of the same study.
+    pub fn select_series(&mut self, index: u32, study: StudyId, series: SeriesId, add: bool) {
+        let add = add && self.on_series.is_some() && self.selection.ids() == [study];
+        if !add {
+            self.select(index, study);
+            self.series_selected.clear();
+        }
+        if self.series_selected.remove(&series) {
+            self.on_series = self.series_selected.last().copied();
+            self.looked = self.on_series;
+            if self.on_series.is_none() {
+                self.select(index, study);
+            }
+        } else {
+            self.series_selected.insert(series);
+            self.on_series = Some(series);
+            self.looked = Some(series);
+        }
     }
 
     fn row_input(
@@ -454,12 +795,14 @@ impl Browser {
     // Selection
 
     pub fn toggle(&mut self, index: u32, study: StudyId) {
+        self.leave_series();
         self.selection.toggle(index, study);
         self.show_series_of_focus();
     }
 
     /// Everything from the last click to here, also what is not loaded yet.
     pub fn select_to(&mut self, index: u32, add: bool) {
+        self.leave_series();
         let from = self.selection.anchor();
         self.select_range(from.min(index), from.max(index), add);
         self.move_focus(index);
@@ -495,6 +838,7 @@ impl Browser {
     }
 
     fn move_focus(&mut self, index: u32) {
+        self.leave_series();
         match self.row(index).map(|r| r.id) {
             Some(study) => {
                 self.selection.move_to(index, study);
@@ -535,7 +879,7 @@ impl Browser {
         let area = ui.interact(body, focus_id(), Sense::focusable_noninteractive());
         area.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, "List of studies"));
         let arrows = EventFilter {
-            horizontal_arrows: false,
+            horizontal_arrows: true,
             vertical_arrows: true,
             tab: false,
             escape: false,
@@ -549,13 +893,13 @@ impl Browser {
         if !cx.keys || elsewhere || self.dialog.is_some() || Popup::is_any_open(ui.ctx()) {
             return;
         }
-        let page = (body.height() / theme::ROW).max(2.0) as u32 - 1;
+        let page = (body.height() / ROW).max(2.0) as u32 - 1;
         self.move_keys(ui, total, page, typing);
         let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
         if let Some((_, study)) = self.selection.focus()
             && pressed(Modifiers::NONE, Key::Enter)
         {
-            self.open(study, None, &mut cx.requests);
+            self.open(study, self.on_series, &mut cx.requests);
         }
         if typing {
             return;
@@ -570,15 +914,62 @@ impl Browser {
                 self.select(index, study);
             }
         }
+        if let Some((index, study)) = self.selection.focus() {
+            if pressed(Modifiers::NONE, Key::ArrowRight) {
+                self.set_open(index, study, true);
+            } else if pressed(Modifiers::NONE, Key::ArrowLeft) {
+                if self.on_series.is_some() {
+                    self.reveal(index);
+                    self.select(index, study);
+                } else {
+                    self.set_open(index, study, false);
+                }
+            }
+        }
         if pressed(Modifiers::NONE, Key::Delete) {
-            self.ask_delete();
+            match self.on_series {
+                Some(_) => self.ask_delete_series(),
+                None => self.ask_delete(),
+            }
         }
         self.menu_key(ui);
     }
 
+    /// The line that the keys start from.
+    fn key_line(&self) -> Option<u32> {
+        let index = self.selection.place()?;
+        let below = self.selection.focus().zip(self.on_series);
+        let below = below.and_then(|((_, study), series)| {
+            let rows = self.outline.series(study).iter();
+            rows.map(|r| r.id).position(|id| id == series)
+        });
+        Some(self.outline.line_of(index) + below.map_or(0, |i| i as u32 + 1))
+    }
+
+    /// Goes to a line of the list: a study, or a series of an open one.
+    fn go_to_line(&mut self, from: u32, line: u32, reach: Reach) {
+        match self.outline.at(line) {
+            Line::Study(index) => self.go(index, reach),
+            Line::Series(index, part) if reach == Reach::One => {
+                let study = self.row(index).map(|r| r.id);
+                let series = study.and_then(|s| self.outline.series(s).get(part));
+                if let (Some(study), Some(series)) = (study, series.map(|s| s.id)) {
+                    self.select_series(index, study, series, false);
+                    self.scroll_to = Some(Reveal::Line(line));
+                }
+            }
+            // Only whole studies are selected together.
+            Line::Series(index, _) => {
+                let last = self.total.unwrap_or(1).saturating_sub(1);
+                let next = u32::from(line > from);
+                self.go((index + next).min(last), reach);
+            }
+        }
+    }
+
     fn move_keys(&mut self, ui: &Ui, total: u32, page: u32, typing: bool) {
-        let last = total - 1;
-        let at = self.selection.place();
+        let last = self.outline.lines(total) - 1;
+        let at = self.key_line();
         let from = at.unwrap_or(0).min(last);
         let to = |key| match key {
             Key::ArrowDown if at.is_none() => 0,
@@ -607,7 +998,7 @@ impl Browser {
                 (Modifiers::NONE, Reach::One),
             ] {
                 if ui.input_mut(|i| i.consume_key(modifiers, *key)) {
-                    self.go(to(*key), reach);
+                    self.go_to_line(from, to(*key), reach);
                     return;
                 }
             }
@@ -619,26 +1010,96 @@ fn focus_id() -> egui::Id {
     egui::Id::unique("list-of-studies")
 }
 
+/// What all visible lines have in common, and which one it is.
+struct RowInput<'a> {
+    line: u32,
+    width: f32,
+    places: &'a [Place],
+    now: i64,
+}
+
+impl RowInput<'_> {
+    /// The whole line, and an answer to the mouse on the part that can be seen.
+    fn allocate(&self, ui: &mut Ui) -> (Rect, egui::Response) {
+        let (_, rect) = ui.allocate_space(vec2(self.width, ROW));
+        let seen = rect.intersect(ui.clip_rect());
+        // The table has the focus of the keyboard, not every row.
+        let id = ui.scope_id().with(("line", self.line));
+        (rect, ui.interact(seen, id, Sense::CLICK | Sense::DRAG))
+    }
+
+    fn stripe(&self, ui: &Ui, rect: Rect) {
+        if let Some(color) = split::stripe(self.line) {
+            let seen = rect.intersect(ui.clip_rect());
+            ui.painter().rect_filled(seen, 0.0, color);
+        }
+    }
+
+    fn cell(&self, ui: &Ui, row: Rect, place: &Place) -> Option<Rect> {
+        let at = pos2(row.left() + place.left, row.top());
+        let cell = Rect::from_min_size(at, vec2(place.width, ROW));
+        ui.is_rect_visible(cell).then_some(cell)
+    }
+}
+
+fn draw_text(
+    ui: &Ui,
+    galley: std::sync::Arc<egui::Galley>,
+    cell: Rect,
+    right: bool,
+    color: egui::Color32,
+) {
+    let align = if right {
+        Align2::RIGHT_CENTER
+    } else {
+        Align2::LEFT_CENTER
+    };
+    let place = align.align_size_within_rect(galley.size(), cell);
+    ui.painter().galley(place.min, galley, color);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
-    fn columns_fill_the_width_and_keep_their_least() {
-        let all = Column::ALL;
-        for chosen in [&Column::DEFAULT[..], &all[..], &[], &[Column::Added]] {
-            for room in [300.0, 780.0, 2000.0] {
-                let p = places(chosen, room);
-                assert_eq!((p[0].info.title, p[0].left), ("Name", 0.0));
-                let least: f32 = p.iter().map(|p| p.info.width).sum();
-                let mut x = 0.0;
-                for p in &p {
-                    assert!((p.left - x).abs() < 0.01 && p.width >= p.info.width);
-                    x += p.width;
-                }
-                assert!((x - room.max(least)).abs() < 0.1);
+    fn columns_lie_side_by_side_and_the_name_is_first() {
+        let shown = |c: &[Column]| c.iter().map(|c| Shown::from(*c)).collect::<Vec<_>>();
+        for chosen in [
+            &Column::DEFAULT[..],
+            &Column::ALL,
+            &[],
+            &[Column::Added, Column::Name],
+        ] {
+            let p = places(&shown(chosen));
+            assert_eq!((p[0].column, p[0].left), (Column::Name, 0.0));
+            let mut x = 0.0;
+            for p in &p {
+                assert!(p.left == x && p.width == p.info.width);
+                x += p.width;
             }
         }
-        assert_eq!(places(&all, 100.0).len(), all.len());
+        let wrong = Shown {
+            column: Column::Id,
+            width: f32::NAN,
+        };
+        assert_eq!(places(&[wrong]).len(), 2);
+    }
+
+    #[test]
+    fn columns_are_moved() {
+        use Column as C;
+        let mut shown = [C::Name, C::Id, C::Age, C::Status]
+            .map(Shown::from)
+            .to_vec();
+        let now = |s: &[Shown]| s.iter().map(|s| s.column).collect::<Vec<_>>();
+        move_column(&mut shown, C::Status, Some(C::Id));
+        assert_eq!(now(&shown), [C::Name, C::Status, C::Id, C::Age]);
+        move_column(&mut shown, C::Status, None);
+        assert_eq!(now(&shown), [C::Name, C::Id, C::Age, C::Status]);
+        move_column(&mut shown, C::Id, Some(C::Id));
+        move_column(&mut shown, C::Name, None);
+        move_column(&mut shown, C::Added, None);
+        assert_eq!(now(&shown), [C::Name, C::Id, C::Age, C::Status]);
     }
 }

@@ -13,6 +13,7 @@ mod tests;
 pub mod windows;
 mod work;
 
+use crate::browser::Activity;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::roi::Sheet;
 use crate::tasks::{Post, Tasks};
@@ -192,6 +193,19 @@ impl Feature for Print {
             page.hide();
             self.closed.insert(tab);
         }
+    }
+
+    fn activity(&self) -> Vec<Activity> {
+        let running = self.pages.iter().filter_map(|(tab, page)| {
+            let [done, pages] = page.progress()?;
+            Some(Activity {
+                title: "Printing".into(),
+                detail: format!("{done} of {pages} pages"),
+                part: Some(done as f32 / pages.max(1) as f32),
+                tab: Some(FeatureTab(Kind::Print, *tab)),
+            })
+        });
+        running.collect()
     }
 
     fn status(&mut self, ui: &mut Ui, _: &mut FeatureContext) {

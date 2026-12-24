@@ -63,6 +63,12 @@ pub enum Done {
         generation: u64,
         result: std::result::Result<HashMap<StudyId, u32>, String>,
     },
+    /// Where one study is, if it is in the list.
+    Found {
+        generation: u64,
+        study: StudyId,
+        place: std::result::Result<Option<u32>, String>,
+    },
     /// The studies that a dialog is about.
     Facts {
         ticket: u64,
@@ -234,14 +240,23 @@ impl Browser {
                 }
                 self.locating = false;
                 match result {
-                    Ok(places) => self.selection.follow(|id| places.get(&id).copied()),
+                    Ok(places) => {
+                        self.selection.follow(|id| places.get(&id).copied());
+                        self.outline.follow(false, |id| places.get(&id).copied());
+                    }
                     Err(e) => {
                         self.selection.clear();
+                        self.outline.follow(false, |_| None);
                         self.say(format!("Nothing is selected any more: {e}"), true);
                     }
                 }
                 self.show_series_of_focus();
             }
+            Done::Found {
+                generation,
+                study,
+                place,
+            } => self.place_answer(generation, study, place.unwrap_or(None)),
             Done::Facts { ticket, result } => {
                 if ticket != self.ticket {
                     return;

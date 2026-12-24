@@ -9,6 +9,7 @@ mod show;
 #[cfg(test)]
 mod tests;
 
+use crate::browser::Activity;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::pacs::widgets::page;
 use crate::tasks::{Message, Post};
@@ -329,6 +330,19 @@ impl Feature for Media {
         if !matches!(self.pages.get(&tab), Some(Page::Export(p)) if p.is_running()) {
             self.pages.remove(&tab);
         }
+    }
+
+    fn activity(&self) -> Vec<Activity> {
+        let exports = self.exports().filter_map(|(number, page)| {
+            let part = page.part()? as f32;
+            Some(Activity {
+                title: "Exporting".into(),
+                detail: format!("{:.0} %", part * 100.0),
+                part: Some(part),
+                tab: Some(FeatureTab(Kind::Media, *number)),
+            })
+        });
+        exports.collect()
     }
 
     fn status(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {

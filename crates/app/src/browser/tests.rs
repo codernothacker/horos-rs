@@ -156,12 +156,16 @@ fn import_search_and_filter() {
     until(&mut p, "modality", |a| a.browser.total() == Some(1));
     app(&mut p).browser.filter_modality(None);
 
-    // By number of images, both ways.
-    p.get_by_label("Sort by Images").click();
+    // By number of images, both ways. That column is not in sight in a window this small.
+    app(&mut p).settings_mut().browser.columns.truncate(1);
+    let images = super::table::Column::Images.into();
+    app(&mut p).settings_mut().browser.columns.push(images);
+    p.step();
+    p.get_by_label("Sort by # im").click();
     p.step();
     until(&mut p, "sorted", |a| a.browser.row(0).is_some());
     let first = app(&mut p).browser.row(0).unwrap().patient_id.clone();
-    p.get_by_label("Sort by Images").click();
+    p.get_by_label("Sort by # im").click();
     p.step();
     until(&mut p, "sorted", |a| a.browser.row(0).is_some());
     assert_ne!(first, app(&mut p).browser.row(0).unwrap().patient_id);
@@ -544,7 +548,8 @@ fn an_album_that_is_gone_is_explained() {
 fn a_smart_album_counts_while_it_is_edited() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 9);
-    click(&mut p, "New smart album");
+    p.get_by_label("Database").click_secondary();
+    click(&mut p, "Add a smart album…");
     idle(&mut p);
     p.get_by_label("No condition: all 9 studies match");
     type_in(&mut p, "Description", "knee");
@@ -1263,16 +1268,19 @@ fn nothing_overlaps_in_a_narrow_window() {
 fn columns_are_chosen_and_remembered() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 2);
-    assert!(p.query_by_label("Sort by Accession").is_none());
-    p.get_by_label("Sort by Images").click_secondary();
+    assert!(p.query_by_label("Sort by Patient ID").is_some());
+    p.get_by_label("Sort by Patient name").click_secondary();
     p.run_steps(2);
-    assert!(!enabled(&p, "Name"));
-    click(&mut p, "Accession");
-    p.get_by_label("Sort by Accession");
+    assert!(!enabled(&p, "Patient name"));
+    click(&mut p, "Key images");
+    p.get_by_label("Sort by Patient name").click_secondary();
+    p.run_steps(2);
+    click(&mut p, "Patient ID");
+    assert!(p.query_by_label("Sort by Patient ID").is_none());
     let root = folder.path().join("library");
     let started = Instant::now();
     let saved = || crate::settings::Settings::load(&root).browser.columns;
-    while !saved().contains(&super::table::Column::Accession) {
+    while !saved().contains(&super::table::Column::KeyImages.into()) {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(5));
     }

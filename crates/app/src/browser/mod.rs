@@ -5,16 +5,22 @@ mod albums;
 mod autoclean;
 mod card;
 mod changes;
+mod dates;
 mod decide;
 mod delete;
 mod dialog;
 pub mod filter;
+mod history;
 mod icons;
 mod importing;
+mod lower;
 mod menus;
+mod outline;
 mod papers;
 mod selection;
 mod settings;
+mod side;
+mod split;
 mod table;
 #[cfg(test)]
 mod tests;
@@ -29,23 +35,27 @@ pub use papers::Papers;
 #[cfg(test)]
 pub use papers::copy_to;
 pub use settings::{Clean, Settings};
+pub use side::{Activity, Source};
 pub use thumbnails::Thumbnails;
 pub use words::{count, series as series_title, size, study as study_name, time};
 
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
+use crate::viewer::{self, Gfx};
 use delete::Deleting;
 use dialog::Dialog;
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Rect, Ui};
 use filter::FilterForm;
+use lower::Large;
+use outline::Outline;
 use selection::Selection;
 use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
-use table::Reach;
+use table::{Reach, Reveal};
 use viewer_library::{
-    AlbumId, SeriesId, SeriesRow, StudyId, StudyPage, StudyQuery, StudyRow, StudySort,
+    AlbumId, FrameEntry, SeriesId, SeriesRow, StudyId, StudyPage, StudyQuery, StudyRow, StudySort,
 };
 use work::{Changes, Done, Job, Overview};
 
@@ -87,6 +97,17 @@ pub enum Answer {
     Overview(Result<Option<Arc<Overview>>, String>),
     /// Series of the study selected in the list, and what else belongs to it.
     Preview(StudyId, Result<Vec<SeriesRow>, String>, Papers),
+    /// The selected study and all others of its patient.
+    History(Vec<StudyRow>),
+    /// Series of a study that is open in the list.
+    Series(StudyId, Result<Vec<SeriesRow>, String>),
+    /// The images of the series that is shown in large.
+    Images(SeriesId, Result<Vec<FrameEntry>, String>),
+    /// Images of all studies in the list.
+    Count {
+        generation: u64,
+        images: Option<u64>,
+    },
     /// The end of a job, see [`work`].
     Done(Box<Done>),
 }
@@ -96,6 +117,13 @@ pub struct BrowserContext<'a> {
     pub services: Services<'a>,
     pub thumbnails: &'a mut Thumbnails,
     pub settings: &'a mut Settings,
+    /// For the large picture, which looks as in the viewer.
+    pub viewer: &'a viewer::Settings,
+    pub gfx: Option<&'a Arc<Gfx>>,
+    pub library_name: String,
+    /// Where studies can come from and go to.
+    pub sources: Vec<Source>,
+    pub activity: Vec<Activity>,
     pub importing: Option<&'a Importing>,
     /// Studies with a tab or window.
     pub open_studies: Vec<StudyId>,
@@ -134,7 +162,11 @@ pub struct Browser {
     total: Option<u32>,
     pages: HashMap<u32, Vec<StudyRow>>,
     requested: Vec<u32>,
-    /// Pages that were visible last.
+    /// Images in all studies of the list, and which query was counted.
+    images: Option<u64>,
+    counted: u64,
+    outline: Outline,
+    /// Studies that were visible last.
     visible: (u32, u32),
     /// Milliseconds of the latest page query.
     query_ms: f64,
@@ -152,8 +184,24 @@ pub struct Browser {
     preview_waits: bool,
     /// Of the study whose series are shown.
     series_selected: BTreeSet<SeriesId>,
+    /// The line of a series is selected, and not that of its study.
+    on_series: Option<SeriesId>,
+    /// The series that was clicked last, for the large picture.
+    looked: Option<SeriesId>,
+    large: Option<Large>,
+    /// The image it shows, for when it is read again.
+    large_place: Option<(SeriesId, usize)>,
+    large_starts: bool,
+    playing: bool,
+    /// The large picture was drawn in this frame, and in the one before.
+    seen: (bool, bool),
+    /// All studies of the patient that is selected.
+    history: Vec<StudyRow>,
+    /// To be selected as soon as its place is known.
+    finding: Option<StudyId>,
+    asked_place: bool,
     error: Option<String>,
-    scroll_to: Option<u32>,
+    scroll_to: Option<Reveal>,
     dialog: Option<Dialog>,
     deleting: Option<Deleting>,
     jobs: Vec<Job>,
@@ -182,6 +230,9 @@ impl Browser {
             total: None,
             pages: HashMap::new(),
             requested: Vec::new(),
+            images: None,
+            counted: 0,
+            outline: Outline::default(),
             visible: (0, 0),
             query_ms: 0.0,
             overview: Arc::default(),
@@ -195,6 +246,16 @@ impl Browser {
             preview_due: false,
             preview_waits: false,
             series_selected: BTreeSet::new(),
+            on_series: None,
+            looked: None,
+            large: None,
+            large_place: None,
+            large_starts: false,
+            playing: false,
+            seen: (false, false),
+            history: Vec::new(),
+            finding: None,
+            asked_place: false,
             error: None,
             scroll_to: None,
             dialog: None,
@@ -208,6 +269,12 @@ impl Browser {
             notes: Vec::new(),
             open_actions: false,
         }
+    }
+
+    /// The order from the last time. Before the first query.
+    pub fn use_settings(&mut self, settings: &Settings) {
+        (self.query.sort, self.query.descending) = (settings.sort, settings.descending);
+        self.read_again(Again::Order);
     }
 
     // Commands, used by the widgets, the tests and `--flow`.
@@ -283,19 +350,28 @@ impl Browser {
         self.go_to = None;
         if why != Again::Data {
             self.visible = (0, 0);
-            self.scroll_to = Some(0);
+            self.scroll_to = Some(Reveal::Study(0));
         }
     }
 
     /// Selects this study only.
     pub fn select(&mut self, index: u32, study: StudyId) {
+        self.leave_series();
         self.selection.one(index, study);
         self.show_series_of_focus();
     }
 
     /// Scrolls as far as needed to see this place in the list.
     pub fn reveal(&mut self, index: u32) {
-        self.scroll_to = Some(index);
+        self.scroll_to = Some(Reveal::Study(index));
+    }
+
+    /// The line of a study is selected again.
+    fn leave_series(&mut self) {
+        if self.on_series.take().is_some() {
+            self.series_selected.clear();
+            self.looked = None;
+        }
     }
 
     fn show_series_of_focus(&mut self) {
@@ -305,6 +381,8 @@ impl Browser {
             self.preview_due = focus.is_some();
             self.preview_waits = false;
             self.series_selected.clear();
+            self.looked = None;
+            self.on_series = None;
         }
     }
 
@@ -327,6 +405,11 @@ impl Browser {
             && !self.preview_waits
             && !self.overview_due
             && !self.overview_waits
+            && self.outline.is_settled()
+            && self.finding.is_none()
+            && self.counted == self.generation
+            && self.images.is_some()
+            && self.large_is_read()
     }
 
     pub fn total(&self) -> Option<u32> {
@@ -411,10 +494,29 @@ impl Browser {
                     if let Ok(series) = &series {
                         self.series_selected
                             .retain(|id| series.iter().any(|s| s.id == *id));
+                        if self
+                            .on_series
+                            .is_some_and(|id| !self.series_selected.contains(&id))
+                        {
+                            self.on_series = self.series_selected.last().copied();
+                        }
                     }
                     self.preview = Some((study, series));
                     self.papers = Some((study, papers));
                     self.preview_waits = false;
+                }
+            }
+            Answer::History(rows) => self.history = rows,
+            Answer::Series(study, result) => {
+                if let Err(e) = &result {
+                    self.say(format!("The series cannot be read: {e}"), true);
+                }
+                self.outline.arrived(study, result.unwrap_or_default());
+            }
+            Answer::Images(series, entries) => self.images_arrived(series, entries),
+            Answer::Count { generation, images } => {
+                if generation == self.counted {
+                    self.images = Some(images.unwrap_or(0));
                 }
             }
             Answer::Done(done) => {
@@ -455,21 +557,18 @@ impl Browser {
     fn follow_selection(&mut self) {
         self.locating = false;
         self.preview_due = self.selection.focus().is_some();
+        self.outline.read_again();
         let places = self.loaded_places();
-        if self.again == Again::Filter || self.selection.all_in(|id| places.contains_key(&id)) {
+        let known = |id| places.contains_key(&id);
+        let all = self.selection.all_in(known) && self.outline.all_in(known);
+        let all = all || self.again == Again::Filter;
+        self.outline.follow(!all, |id| places.get(&id).copied());
+        if all {
             self.selection.follow(|id| places.get(&id).copied());
             self.show_series_of_focus();
         } else {
             self.locate();
         }
-    }
-
-    fn loaded_places(&self) -> HashMap<StudyId, u32> {
-        let rows = self.pages.iter().flat_map(|(page, rows)| {
-            let places = page * PAGE..;
-            rows.iter().map(|r| r.id).zip(places)
-        });
-        rows.collect()
     }
 
     // Queries
@@ -510,6 +609,28 @@ impl Browser {
         });
     }
 
+    /// On a thread of its own, because it looks at every study of the list.
+    fn count_images(&mut self, services: Services) {
+        if !self.settled() || self.counted == self.generation {
+            return;
+        }
+        self.counted = self.generation;
+        let (library, query) = (services.library.clone(), self.whole_query());
+        let (generation, latest) = (self.generation, Arc::clone(&self.latest));
+        let started = services.tasks.detached("count-images", move |bus| {
+            // The user goes on typing.
+            let images = (latest.load(Ordering::Relaxed) == generation)
+                .then(|| library.count_frames(&query).ok());
+            bus.send(Message::Browser(Answer::Count {
+                generation,
+                images: images.flatten(),
+            }));
+        });
+        if started.is_err() {
+            self.images = Some(0);
+        }
+    }
+
     /// Asks for what is missing. Call once per frame, also while the list is hidden.
     pub fn update(&mut self, services: Services) {
         if self.shown != self.generation {
@@ -527,8 +648,21 @@ impl Browser {
                 let series = library.series(study).map_err(|e| e.to_string());
                 let papers = Papers::read(&library, study).unwrap_or_default();
                 bus.send(Message::Browser(Answer::Preview(study, series, papers)));
+                // Without it there is no list beside the table, and nothing else is missing.
+                let history = library.studies_of_patient(study).unwrap_or_default();
+                bus.send(Message::Browser(Answer::History(history)));
             });
         }
+        for study in self.outline.wanted() {
+            let library = services.library.clone();
+            services.tasks.query(move |bus: &Bus| {
+                let series = library.series(study).map_err(|e| e.to_string());
+                bus.send(Message::Browser(Answer::Series(study, series)));
+            });
+        }
+        self.count_images(services);
+        self.go_on_finding();
+        self.follow_large(services);
         if self.overview_due && !self.overview_waits {
             (self.overview_due, self.overview_waits) = (false, true);
             self.want_overview(services);
@@ -544,27 +678,84 @@ impl Browser {
         }
         cx.requests.append(&mut self.outbox);
         self.tool_bar(ui, cx);
-        egui::Panel::bottom("list-series")
-            .frame(theme::well().inner_margin(8))
-            .exact_size(CARD.y + 30.0)
-            .show_separator_line(true)
-            .show(ui, |ui| self.series(ui, cx));
-        self.status_bar(ui, cx);
-        if cx.settings.albums && ui.available_width() >= albums::ROOM {
-            egui::Panel::left("list-albums")
-                .frame(theme::well())
-                .exact_size(albums::WIDTH)
-                .show_separator_line(true)
-                .show(ui, |ui| self.albums(ui));
-        }
-        egui::CentralPanel::no_frame().show(ui, |ui| {
-            self.table(ui, cx);
-        });
+        self.notes_ui(ui);
+        self.parts(ui, cx);
         self.dragged(ui.ctx());
         self.dialogs(ui.ctx(), cx);
         self.go_on_deleting(ui.ctx(), cx);
         // What was clicked in this frame starts now, not with the next one.
         self.update(cx.services);
+    }
+
+    /// As in Horos: albums, sources and activity at the left, the list and beside it the
+    /// studies of the patient, below them small pictures and a large one, and a bar.
+    fn parts(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        let whole = ui.available_rect_before_wrap();
+        let height = theme::CONTROL + 8.0;
+        let (main, bar) = whole.split_top_bottom_at_y(whole.bottom() - height);
+        let mut panes = cx.settings.panes;
+        let mut right = main;
+        let mut moved = Vec::new();
+        if cx.settings.albums && main.width() >= albums::ROOM {
+            let side = panes.side.clamp(120.0, 400.0f32.min(main.width() - 480.0));
+            let (left, rest) = main.split_left_right_at_x(main.left() + side);
+            right = rest.with_min_x(rest.left() + 1.0);
+            split::part(ui, left, "side", |ui| self.side(ui, cx));
+            let line = Rect::from_x_y_ranges(left.right()..=left.right() + 1.0, main.y_range());
+            let (by, d) = split::divider(ui, line, "Divider of albums and studies");
+            if by != 0.0 {
+                panes.side = side + by;
+            }
+            moved.push(d);
+        }
+
+        let most = (right.height() - split::HEADER - 6.0 * split::ROW).max(lower::CELL.y);
+        let low = panes.lower.clamp(lower::CELL.y, most);
+        let (upper, lower) = right.split_top_bottom_at_y(right.bottom() - low);
+        let mut list = upper;
+        if cx.settings.panes.show_history && upper.width() >= 640.0 {
+            let width = panes.history.clamp(120.0, upper.width() / 2.0);
+            let (left, history) = upper.split_left_right_at_x(upper.right() - width);
+            list = left;
+            let place = history.with_min_x(history.left() + 1.0);
+            split::part(ui, place, "history", |ui| self.history_ui(ui, cx));
+            let line = Rect::from_x_y_ranges(left.right()..=left.right() + 1.0, upper.y_range());
+            let (by, d) = split::divider(ui, line, "Divider of studies and history");
+            if by != 0.0 {
+                panes.history = width - by;
+            }
+            moved.push(d);
+        }
+        split::part(ui, list, "list", |ui| self.table(ui, cx));
+
+        // The slider lies in the bar below the large picture, when there is room.
+        let edge = lower::matrix_edge(lower, panes.matrix);
+        let strip = edge - bar.left() < 560.0;
+        let pictures = lower.with_min_y(lower.top() + 1.0);
+        split::part(ui, pictures, "lower", |ui| {
+            let matrix = &mut cx.settings.panes.matrix;
+            *matrix = panes.matrix;
+            self.lower(ui, pictures, strip, cx);
+        });
+        panes.matrix = cx.settings.panes.matrix;
+        let line = Rect::from_x_y_ranges(right.x_range(), lower.top()..=lower.top() + 1.0);
+        let (by, d) = split::divider(ui, line, "Divider of studies and pictures");
+        if by != 0.0 {
+            panes.lower = low - by;
+        }
+        moved.push(d);
+        self.bottom_bar(ui, bar, (!strip).then_some(edge), cx);
+
+        let usual = split::Panes::default();
+        if moved.iter().any(egui::Response::double_clicked) {
+            (panes.side, panes.history, panes.lower) = (usual.side, usual.history, usual.lower);
+        }
+        if moved.iter().any(|d| d.drag_stopped() || d.double_clicked()) {
+            cx.requests.push(Request::SaveSettings);
+        }
+        // Those of the parts were changed by themselves.
+        let now = &mut cx.settings.panes;
+        (now.side, now.history, now.lower) = (panes.side, panes.history, panes.lower);
     }
 
     /// Not while it is being deleted.

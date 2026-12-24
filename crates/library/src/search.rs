@@ -218,17 +218,30 @@ fn conditions(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<Opti
     Ok(Some(c))
 }
 
-/// Frames of all studies that the query finds, on all pages.
-pub(crate) fn count_frames(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<u64> {
+/// All studies that the query finds, on all pages and in no order.
+pub(crate) fn matching(
+    db: &Connection,
+    query: &StudyQuery,
+    now: UnixTime,
+) -> Result<Vec<StudyId>> {
     let Some(c) = conditions(db, query, now)? else {
-        return Ok(0);
+        return Ok(Vec::new());
     };
-    let sql = format!(
-        "SELECT ifnull(sum(i.frames), 0) FROM image i WHERE i.study IN (SELECT s.id {})",
-        c.from()
-    );
-    let frames: i64 = db.query_row(&sql, params_from_iter(&c.args), |r| r.get(0))?;
-    Ok(frames.unsigned_abs())
+    let mut ids = db.prepare_cached(&format!("SELECT s.id {}", c.from()))?;
+    let ids = ids.query_map(params_from_iter(&c.args), |r| r.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Frames of these studies together.
+pub(crate) fn frames_of(db: &Connection, studies: &[StudyId]) -> Result<u64> {
+    let mut query =
+        db.prepare_cached("SELECT ifnull(sum(frames), 0) FROM image WHERE study = ?1")?;
+    let mut all = 0;
+    for study in studies {
+        let frames: i64 = query.query_row([study], |r| r.get(0))?;
+        all += frames.unsigned_abs();
+    }
+    Ok(all)
 }
 
 /// The study and all others of its patient, latest first. Without a name and an ID nobody knows
