@@ -18,7 +18,8 @@ pub use transfer::{Preset, Shading, TransferFunction, TransferPoint, VolumeLook}
 
 use crate::device::{checked, create_texture, wait};
 use crate::memory::Reservation;
-use crate::reslice::{PLACES, Pipeline, brick_entry, brick_places, brick_source, fits_half};
+use crate::reslice::{PLACES, Pipeline, brick_entry, brick_places, brick_source, fragment};
+use crate::support::Formats;
 use crate::upload::{CHUNK_BYTES, array_view, element_count, expect_len, extent};
 use crate::volume::MAX_BRICKS;
 use crate::{
@@ -552,6 +553,7 @@ impl RaycastTarget {
                 tile: size,
                 tiles_x: 1,
                 color: format == wgpu::TextureFormat::Rgba8Unorm,
+                bits: format == wgpu::TextureFormat::R32Uint,
                 inverted: false,
                 voi_lut: None,
                 _memory: memory,
@@ -566,7 +568,7 @@ impl RaycastTarget {
         &self.image
     }
 
-    /// Rgba8Unorm for volume rendering, opaque; else R32Float or R16Float. See
+    /// Rgba8Unorm for volume rendering, opaque; else as [`crate::ResliceTarget::texture`]. See
     /// [`crate::headless::read_texture`] and [`crate::headless::read_values`]. Only the first
     /// layer has a meaning.
     pub fn texture(&self) -> &wgpu::Texture {
@@ -577,6 +579,8 @@ impl RaycastTarget {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Kind {
     Project,
+    /// To [`ScalarFormat::R32Uint`].
+    ProjectBits,
     Render,
     Pick,
 }
@@ -601,18 +605,11 @@ fn shader(kind: Kind, bricks: u32, masked: bool) -> String {
         "\nfn hidden(v: vec3f) -> bool { return false; }".into()
     };
     let call = match kind {
-        Kind::Project => "project(position.xy - 0.5)",
+        Kind::Project | Kind::ProjectBits => "project(position.xy - 0.5)",
         Kind::Render => "render(position.xy - 0.5)",
         Kind::Pick => "pick(i32(position.x))",
     };
-    source
-        + &format!(
-            "
-            @fragment
-            fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {{
-                return {call};
-            }}"
-        )
+    source + &fragment(call, kind == Kind::ProjectBits)
 }
 
 /// Textures for the bricks of a volume. Every adapter allows 16, and the mask is one.
@@ -664,36 +661,36 @@ struct Slot {
 /// [`Self::prepare_in_background`] after a volume was uploaded.
 pub struct Raycaster {
     /// Of projections, if the adapter can do them.
-    format: Result<ScalarFormat, RenderError>,
+    formats: Result<Formats, RenderError>,
     pass_samples: u64,
     /// By kind, then masked, then the logarithm of the places for bricks.
-    slots: [Slot; 3 * 2 * PLACES],
+    slots: [Slot; 4 * 2 * PLACES],
 }
 
 impl Raycaster {
-    /// Works on every adapter. Where none of the float formats can be drawn to, projections are
-    /// refused with [`RenderError::Unsupported`]; where only R16Float can, those of volumes
-    /// that would lose more than [`crate::HALF_TOLERANCE`].
+    /// Works on every adapter. Where none of the formats can be drawn to, projections are
+    /// refused with [`RenderError::Unsupported`].
     pub fn new(device: &wgpu::Device) -> Result<Self, RenderError> {
-        match support::reslice_format(device) {
+        match support::formats(device) {
             Err(RenderError::DeviceLost) => Err(RenderError::DeviceLost),
-            format => Ok(Self::with(device, format)),
+            formats => Ok(Self::with(device, formats)),
         }
     }
 
-    /// With another format for projections.
+    /// With another format for projections. With only R16Float, those of volumes that would lose
+    /// more than [`crate::HALF_TOLERANCE`] are refused.
     pub fn with_format(device: &wgpu::Device, format: ScalarFormat) -> Self {
-        Self::with(device, Ok(format))
+        Self::with(device, Ok(format.alone()))
     }
 
-    fn with(device: &wgpu::Device, format: Result<ScalarFormat, RenderError>) -> Self {
+    fn with(device: &wgpu::Device, formats: Result<Formats, RenderError>) -> Self {
         Self {
-            format,
+            formats,
             pass_samples: match device.adapter_info().device_type {
                 wgpu::DeviceType::Cpu => SOFTWARE_PASS_SAMPLES,
                 _ => PASS_SAMPLES,
             },
-            slots: Default::default(),
+            slots: std::array::from_fn(|_| Slot::default()),
         }
     }
 
@@ -706,21 +703,49 @@ impl Raycaster {
         }
     }
 
-    fn format_of(&self, mode: &RayMode) -> Result<wgpu::TextureFormat, RenderError> {
+    /// Of the target for this kind of picture of a volume.
+    pub fn format_of(
+        &self,
+        volume: &GpuVolume,
+        mode: &RayMode,
+    ) -> Result<wgpu::TextureFormat, RenderError> {
         match mode {
-            RayMode::Projection { .. } => Ok(self.format.clone()?.texture_format()),
+            RayMode::Projection { outside, .. } => {
+                let formats = self.formats.clone()?;
+                support::format_for(formats, volume.range, *outside)
+                    .map(ScalarFormat::texture_format)
+                    .ok_or(RenderError::Unsupported {
+                        what: "projecting this volume, whose values need R32Float",
+                    })
+            }
             RayMode::Volume(_) => Ok(wgpu::TextureFormat::Rgba8Unorm),
         }
     }
 
-    /// Of `size` pixels, for pictures of this kind of mode; keep it for the next ones.
+    /// Of `size` pixels, for pictures of this kind; keep it for the next ones.
     pub fn target(
         &self,
         device: &wgpu::Device,
+        volume: &GpuVolume,
         mode: &RayMode,
         size: [u32; 2],
     ) -> Result<RaycastTarget, RenderError> {
-        RaycastTarget::new(device, size, self.format_of(mode)?)
+        RaycastTarget::new(device, size, self.format_of(volume, mode)?)
+    }
+
+    /// The `outside` of a projection that is black or white in every window. `range` is that of
+    /// the volume.
+    pub fn beyond(&self, range: [f32; 2], high: bool) -> f32 {
+        let formats = self.formats.clone().unwrap_or(&[ScalarFormat::R32Float]);
+        support::beyond(formats, range, high)
+    }
+
+    fn kind_of(&self, volume: &GpuVolume, mode: &RayMode) -> Result<Kind, RenderError> {
+        Ok(match (mode, self.format_of(volume, mode)?) {
+            (RayMode::Volume(_), _) => Kind::Render,
+            (_, wgpu::TextureFormat::R32Uint) => Kind::ProjectBits,
+            _ => Kind::Project,
+        })
     }
 
     /// Prepares a picture without drawing any of it. The number of pixels is that of `target`.
@@ -737,22 +762,14 @@ impl Raycaster {
         job: &RaycastJob,
         target: &RaycastTarget,
     ) -> Result<RaycastPasses, RenderError> {
-        if target.texture.format() != self.format_of(&job.mode)? {
+        if target.texture.format() != self.format_of(job.volume, &job.mode)? {
             return Err(RenderError::Unsupported {
                 what: "a target for another kind of picture",
             });
         }
-        if let RayMode::Projection { outside, .. } = job.mode
-            && self.format == Ok(ScalarFormat::R16Float)
-            && !fits_half(job.volume.range, outside)
-        {
-            return Err(RenderError::Unsupported {
-                what: "projecting this volume, whose values need R32Float",
-            });
-        }
         let size = target.image.size;
         let (params, table) = job.params(size, None)?;
-        let kind = kind_of(&job.mode);
+        let kind = self.kind_of(job.volume, &job.mode)?;
         let (made, group) = self.bind(device, queue, kind, job, &params, &table)?;
         Ok(RaycastPasses {
             attachment: target.attachment.clone(),
@@ -849,10 +866,14 @@ impl Raycaster {
         volume: &GpuVolume,
         masked: bool,
     ) -> Result<Vec<Preparation>, RenderError> {
-        let kinds = [Kind::Project, Kind::Render, Kind::Pick];
-        kinds
+        let projection = RayMode::Projection {
+            mode: SlabMode::Max,
+            outside: self.beyond(volume.range, false),
+        };
+        let projection = self.kind_of(volume, &projection).ok();
+        projection
             .into_iter()
-            .filter(|&kind| kind != Kind::Project || self.format.is_ok())
+            .chain([Kind::Render, Kind::Pick])
             .map(|kind| Ok(self.made(device, queue, kind, volume, masked)?.preparation))
             .collect()
     }
@@ -873,10 +894,8 @@ impl Raycaster {
     /// Whether a picture of this kind can start without waiting for its shader.
     pub fn is_ready(&self, volume: &GpuVolume, mode: &RayMode, masked: bool) -> bool {
         places_beside(masked, volume.brick_count()).is_ok_and(|places| {
-            self.slot(kind_of(mode), places, masked)
-                .made
-                .get()
-                .is_some()
+            self.kind_of(volume, mode)
+                .is_ok_and(|kind| self.slot(kind, places, masked).made.get().is_some())
         })
     }
 
@@ -904,7 +923,9 @@ impl Raycaster {
             return Ok(made);
         }
         let format = match kind {
-            Kind::Project => self.format.clone()?.texture_format(),
+            // One that is not R32Uint is alone or before it.
+            Kind::Project => self.formats.clone()?[0].texture_format(),
+            Kind::ProjectBits => wgpu::TextureFormat::R32Uint,
             Kind::Render | Kind::Pick => wgpu::TextureFormat::Rgba8Unorm,
         };
         let started = Instant::now();
@@ -935,7 +956,7 @@ impl Raycaster {
         };
         let preparation = Preparation {
             what: match kind {
-                Kind::Project => "projection",
+                Kind::Project | Kind::ProjectBits => "projection",
                 Kind::Render => "volume rendering",
                 Kind::Pick => "picking",
             },
@@ -978,13 +999,6 @@ impl Raycaster {
             )
         })?;
         Ok((made, group))
-    }
-}
-
-fn kind_of(mode: &RayMode) -> Kind {
-    match mode {
-        RayMode::Projection { .. } => Kind::Project,
-        RayMode::Volume(_) => Kind::Render,
     }
 }
 
@@ -1385,7 +1399,7 @@ mod tests {
     /// accepts the result needs one.
     #[test]
     fn shaders_translate_for_direct3d_and_opengl() {
-        for kind in [Kind::Project, Kind::Render, Kind::Pick] {
+        for kind in [Kind::Project, Kind::ProjectBits, Kind::Render, Kind::Pick] {
             let sizes = [1, 2, 4, 8, 16];
             for (bricks, masked) in sizes
                 .into_iter()

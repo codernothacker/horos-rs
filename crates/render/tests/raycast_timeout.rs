@@ -135,7 +135,9 @@ fn no_submission_comes_near_the_driver_timeout() {
                 _ => "maximum",
             };
             let job = RaycastJob::new(&volume, camera, mode, FULL);
-            let target = raycaster.target(device, &job.mode, size).unwrap();
+            let target = raycaster
+                .target(device, job.volume, &job.mode, size)
+                .unwrap();
             let mut passes = raycaster.start(device, queue, &job, &target).unwrap();
             // Drivers finish compiling when a shader is first used.
             headless::read_texture(device, queue, target.texture()).unwrap();

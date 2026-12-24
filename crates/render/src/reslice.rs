@@ -246,9 +246,11 @@ pub struct ResliceTarget {
 }
 
 impl ResliceTarget {
-    /// Uses the format that [`Reslicer::new`] chooses for the same device.
+    /// For every volume and the [`Reslicer::new`] of the same device. [`Reslicer::target`]
+    /// takes less memory for some volumes.
     pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Result<Self, RenderError> {
-        Self::with_format(device, size, support::reslice_format(device)?)
+        let formats = support::formats(device)?;
+        Self::with_format(device, size, formats[formats.len() - 1])
     }
 
     pub fn with_format(
@@ -311,6 +313,7 @@ impl ResliceTarget {
                 tile: size,
                 tiles_x: 1,
                 color: false,
+                bits: format == ScalarFormat::R32Uint,
                 inverted: false,
                 voi_lut: None,
                 _memory: memory,
@@ -326,7 +329,11 @@ impl ResliceTarget {
         &self.image
     }
 
-    /// R32Float, or R16Float on adapters that cannot render to the former. See
+    pub fn format(&self) -> ScalarFormat {
+        self.format
+    }
+
+    /// R32Float, or R16Float or R32Uint on adapters that cannot render to it. See
     /// [`crate::headless::read_values`]. Only the first layer has a meaning.
     pub fn texture(&self) -> &wgpu::Texture {
         &self.texture
@@ -395,6 +402,21 @@ fn choose_brick(source: &mut String, from: u32, to: u32) {
     *source += " }\n";
 }
 
+/// The entry point of a shader whose pixels have the numbers of `call`, or their `bits`.
+pub(crate) fn fragment(call: &str, bits: bool) -> String {
+    let (kind, call) = match bits {
+        true => ("vec4u", format!("bitcast<vec4u>({call})")),
+        false => ("vec4f", call.into()),
+    };
+    format!(
+        "
+        @fragment
+        fn fs_main(@builtin(position) position: vec4f) -> @location(0) {kind} {{
+            return {call};
+        }}"
+    )
+}
+
 /// For volumes of `bricks` textures at most, with the [`brick_source`] for them.
 pub(crate) fn pipeline(
     device: &wgpu::Device,
@@ -402,7 +424,12 @@ pub(crate) fn pipeline(
     bricks: u32,
     brick_source: &str,
 ) -> Result<Pipeline, RenderError> {
-    let source = String::from(include_str!("reslice.wgsl")) + brick_source;
+    let source = String::from(include_str!("reslice.wgsl"))
+        + brick_source
+        + &fragment(
+            "reslice(position.xy - 0.5)",
+            format == ScalarFormat::R32Uint,
+        );
     let mut entries = vec![crate::display::uniform_entry(0)];
     entries.extend((1..=bricks).map(brick_entry));
     crate::display::fullscreen_pipeline(
@@ -429,31 +456,64 @@ fn areas(size: [u32; 2], samples: u32, limit: u64) -> impl Iterator<Item = [u32;
 }
 
 pub struct Reslicer {
-    pub(crate) format: ScalarFormat,
-    /// By the logarithm of [`brick_places`]. All but the first are made when a volume needs them.
-    pub(crate) pipelines: [OnceLock<Pipeline>; PLACES],
+    pub(crate) formats: support::Formats,
+    /// For each of the formats, by the logarithm of [`brick_places`]. All but the first are made
+    /// when a volume needs them.
+    pub(crate) pipelines: [[OnceLock<Pipeline>; PLACES]; 2],
     /// Unless the caller chose it, less for volumes in many bricks.
     pass_samples: Option<u64>,
     software: bool,
 }
 
 impl Reslicer {
-    /// [`RenderError::Unsupported`] when the adapter can render to no float format. Where it
-    /// has only R16Float, [`Self::encode`] refuses volumes that would lose more than
-    /// [`HALF_TOLERANCE`].
+    /// [`RenderError::Unsupported`] when the adapter can render to none of the formats.
     pub fn new(device: &wgpu::Device) -> Result<Self, RenderError> {
-        Self::with_format(device, support::reslice_format(device)?)
+        Self::with_formats(device, support::formats(device)?)
     }
 
+    /// With R16Float, [`Self::encode`] refuses volumes that would lose more than
+    /// [`HALF_TOLERANCE`].
     pub fn with_format(device: &wgpu::Device, format: ScalarFormat) -> Result<Self, RenderError> {
+        Self::with_formats(device, format.alone())
+    }
+
+    fn with_formats(device: &wgpu::Device, formats: support::Formats) -> Result<Self, RenderError> {
         let made = Self {
-            format,
+            formats,
             pipelines: Default::default(),
             pass_samples: None,
             software: device.adapter_info().device_type == wgpu::DeviceType::Cpu,
         };
-        made.pipeline(device, 1)?;
+        for &format in formats {
+            made.pipeline(device, format, 1)?;
+        }
         Ok(made)
+    }
+
+    /// Of the target that keeps the values of a volume.
+    pub fn format_for(
+        &self,
+        volume: &GpuVolume,
+        outside: f32,
+    ) -> Result<ScalarFormat, RenderError> {
+        support::format_for(self.formats, volume.range, outside).ok_or(RenderError::Unsupported {
+            what: "reslicing this volume, whose values need R32Float",
+        })
+    }
+
+    pub fn target(
+        &self,
+        device: &wgpu::Device,
+        volume: &GpuVolume,
+        outside: f32,
+        size: [u32; 2],
+    ) -> Result<ResliceTarget, RenderError> {
+        ResliceTarget::with_format(device, size, self.format_for(volume, outside)?)
+    }
+
+    /// The `outside` that is black or white in every window. `range` is that of the volume.
+    pub fn beyond(&self, range: [f32; 2], high: bool) -> f32 {
+        support::beyond(self.formats, range, high)
     }
 
     /// Changes how much one pass may do; see [`PASS_SAMPLES`]. The result is the same.
@@ -533,17 +593,28 @@ impl Reslicer {
         volume: &GpuVolume,
     ) -> Result<Duration, RenderError> {
         let started = Instant::now();
-        self.pipeline(device, volume.brick_count())?;
+        for &format in self.formats {
+            self.pipeline(device, format, volume.brick_count())?;
+        }
         Ok(started.elapsed())
     }
 
-    fn pipeline(&self, device: &wgpu::Device, bricks: usize) -> Result<&Pipeline, RenderError> {
+    fn pipeline(
+        &self,
+        device: &wgpu::Device,
+        format: ScalarFormat,
+        bricks: usize,
+    ) -> Result<&Pipeline, RenderError> {
+        let place = self.formats.iter().position(|f| *f == format);
+        let place = place.ok_or(RenderError::Unsupported {
+            what: "a reslice target of another format than the pipeline",
+        })?;
         let places = brick_places(bricks);
-        let slot = &self.pipelines[places.ilog2() as usize];
+        let slot = &self.pipelines[place][places.ilog2() as usize];
         if let Some(made) = slot.get() {
             return Ok(made);
         }
-        let made = pipeline(device, self.format, places, &brick_source(places, 1))?;
+        let made = pipeline(device, format, places, &brick_source(places, 1))?;
         Ok(slot.get_or_init(|| made))
     }
 
@@ -576,12 +647,9 @@ impl Reslicer {
                 actual: u64::from(target.image.size[0]) * u64::from(target.image.size[1]),
             });
         }
-        if target.format != self.format {
-            return Err(RenderError::Unsupported {
-                what: "a reslice target of another format than the pipeline",
-            });
-        }
-        if self.format == ScalarFormat::R16Float && !fits_half(volume.range, outside) {
+        let bricks = volume.brick_count();
+        let (layout, pipeline) = self.pipeline(device, target.format, bricks)?;
+        if target.format == ScalarFormat::R16Float && !fits_half(volume.range, outside) {
             return Err(RenderError::Unsupported {
                 what: "reslicing this volume, whose values need R32Float",
             });
@@ -614,8 +682,7 @@ impl Reslicer {
             },
             pad: [0; 2],
         };
-        let (layout, pipeline) = self.pipeline(device, volume.brick_count())?;
-        let places = brick_places(volume.brick_count()) as usize;
+        let places = brick_places(bricks) as usize;
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
             resource: target.params.as_entire_binding(),

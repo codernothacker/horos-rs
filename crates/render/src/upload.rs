@@ -14,6 +14,9 @@ pub enum ScalarFormat {
     /// Half the memory, but integers above 2048 in magnitude are rounded. Values beyond
     /// ±65504 are refused rather than turned into infinity.
     R16Float,
+    /// The bits of R32Float, for targets only: every adapter can draw to it, also those of
+    /// OpenGL that cannot draw to R32Float.
+    R32Uint,
 }
 
 impl ScalarFormat {
@@ -21,13 +24,22 @@ impl ScalarFormat {
         match self {
             Self::R32Float => wgpu::TextureFormat::R32Float,
             Self::R16Float => wgpu::TextureFormat::R16Float,
+            Self::R32Uint => wgpu::TextureFormat::R32Uint,
+        }
+    }
+
+    pub(crate) fn alone(self) -> support::Formats {
+        match self {
+            Self::R32Float => &[Self::R32Float],
+            Self::R16Float => &[Self::R16Float],
+            Self::R32Uint => &[Self::R32Uint],
         }
     }
 
     /// Bytes per pixel.
     pub(crate) fn texel(self) -> u32 {
         match self {
-            Self::R32Float => 4,
+            Self::R32Float | Self::R32Uint => 4,
             Self::R16Float => 2,
         }
     }
@@ -48,6 +60,8 @@ pub struct GpuImage {
     pub(crate) tile: [u32; 2],
     pub(crate) tiles_x: u32,
     pub(crate) color: bool,
+    /// The texture is [`ScalarFormat::R32Uint`].
+    pub(crate) bits: bool,
     pub(crate) inverted: bool,
     pub(crate) voi_lut: Option<GpuVoiLut>,
     pub(crate) _memory: Reservation,
@@ -233,6 +247,7 @@ impl GpuImage {
             tile,
             tiles_x: tiles[0],
             color: matches!(frame.pixels, Pixels::Rgba8(_)),
+            bits: false,
             inverted: frame.inverted,
             voi_lut: frame
                 .voi_lut
@@ -277,6 +292,9 @@ pub(crate) fn scalar_bytes<'a>(
         return Err(RenderError::NonFinite { index: first + i });
     }
     match format {
+        ScalarFormat::R32Uint => Err(RenderError::Unsupported {
+            what: "storing pixels as R32Uint",
+        }),
         ScalarFormat::R32Float => Ok(bytemuck::cast_slice(values)),
         ScalarFormat::R16Float => {
             halves.clear();

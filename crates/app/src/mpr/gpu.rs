@@ -60,8 +60,6 @@ pub struct Gfx {
     reslicer: Reslicer,
     /// For a volume on its own, and for one over another.
     cluts: [Vec<GpuClut>; 2],
-    /// Results have only half precision, see [`viewer_render::HALF_TOLERANCE`].
-    half: bool,
     pace: Pace,
     jobs: Sender<Arc<FullJob>>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -83,7 +81,6 @@ impl Gfx {
         pace: Pace,
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Arc<Self>, RenderError> {
-        let probe = ResliceTarget::new(device, [1, 1])?;
         let (jobs, queue_of_jobs) = channel::<Arc<FullJob>>();
         let gfx = Arc::new(Self {
             renderer: Renderer::new(device, queue, target)?,
@@ -92,7 +89,6 @@ impl Gfx {
                 let tables = CLUTS.iter().map(|c| c.table(over));
                 tables.map(|t| GpuClut::upload(device, queue, &t)).collect()
             }),
-            half: probe.texture().format() != wgpu::TextureFormat::R32Float,
             pace,
             device: device.clone(),
             queue: queue.clone(),
@@ -127,15 +123,8 @@ impl Gfx {
 
     /// What pixels outside the volume get: black, whatever the window.
     pub fn outside(&self, volume: &SeriesVolume, invert: bool) -> f32 {
-        let [min, max] = volume.range();
         let white = invert ^ volume.inverted();
-        match (self.half, white) {
-            // Half precision has no room for more.
-            (true, false) => min,
-            (true, true) => max,
-            (false, false) => -1e30,
-            (false, true) => 1e30,
-        }
+        self.reslicer.beyond(volume.range(), white)
     }
 
     /// How many samples to leave out so that this many of all views fit into a frame.
@@ -148,6 +137,17 @@ impl Gfx {
             every += 1;
         }
         every
+    }
+
+    fn target(&self, layer: &LayerJob) -> Result<ResliceTarget, RenderError> {
+        let size = layer.plane.size;
+        self.reslicer
+            .target(&self.device, &layer.volume, layer.outside, size)
+    }
+
+    fn fits(&self, target: &ResliceTarget, layer: &LayerJob) -> bool {
+        let format = self.reslicer.format_for(&layer.volume, layer.outside);
+        target.image().size() == layer.plane.size && format == Ok(target.format())
     }
 
     fn reslice_into(
@@ -184,7 +184,7 @@ impl Gfx {
         let per_row = u64::from(width) * u64::from(layer.slab.samples);
         let rows = (self.pace.piece / per_row.max(1)).clamp(1, height.into()) as u32;
         if rows >= height {
-            let target = ResliceTarget::new(&self.device, layer.plane.size)?;
+            let target = self.target(layer)?;
             self.reslice_into(layer, 1, &target)?;
             self.finish(job)?;
             return Ok(target.image().clone());
@@ -200,7 +200,7 @@ impl Gfx {
                 plane: ReslicePlane { geometry, size },
                 ..layer.clone()
             };
-            let target = ResliceTarget::new(&self.device, size)?;
+            let target = self.target(&strip)?;
             self.reslice_into(&strip, 1, &target)?;
             self.finish(job)?;
             values.extend(read_values(&self.device, &self.queue, target.texture())?);
@@ -558,19 +558,13 @@ impl Pictures {
         wanted: &Wanted,
         every: u32,
     ) -> Result<Vec<GpuImage>, RenderError> {
-        let size = |t: &ResliceTarget| t.image().size();
         let layers = &wanted.layers;
         let fits = self.targets.len() == layers.len()
-            && self
-                .targets
-                .iter()
-                .zip(layers)
-                .all(|(t, l)| size(t) == l.plane.size);
+            && self.targets.iter().zip(layers).all(|(t, l)| gfx.fits(t, l));
         if !fits {
             self.targets.clear();
             for layer in layers {
-                let target = ResliceTarget::new(&gfx.device, layer.plane.size)?;
-                self.targets.push(target);
+                self.targets.push(gfx.target(layer)?);
             }
         }
         for (layer, target) in layers.iter().zip(&self.targets) {

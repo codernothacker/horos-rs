@@ -145,7 +145,7 @@ pub fn reslice(
     read_values(device, queue, target.texture())
 }
 
-/// The values of an R32Float or R16Float texture, such as [`ResliceTarget::texture`].
+/// The values of an R32Float, R16Float or R32Uint texture, such as [`ResliceTarget::texture`].
 pub fn read_values(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -153,7 +153,8 @@ pub fn read_values(
 ) -> Result<Vec<f32>, RenderError> {
     let bytes = read_texture(device, queue, texture)?;
     match texture.format() {
-        wgpu::TextureFormat::R32Float => Ok(floats(&bytes)),
+        // The same bytes.
+        wgpu::TextureFormat::R32Float | wgpu::TextureFormat::R32Uint => Ok(floats(&bytes)),
         wgpu::TextureFormat::R16Float => Ok(bytes
             .as_chunks::<2>()
             .0
@@ -341,7 +342,6 @@ fn check_display(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Accuracy,
 }
 
 fn check_reslice(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Accuracy, RenderError> {
-    let format = crate::support::reslice_format(device)?;
     let axial = PlaneGeometry {
         origin: [0.0; 3],
         row_dir: [1.0, 0.0, 0.0],
@@ -370,14 +370,26 @@ fn check_reslice(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Accuracy,
     };
 
     let gpu_volume = GpuVolume::upload(device, queue, &volume, ScalarFormat::default())?;
-    let sliced = reslice(device, queue, &gpu_volume, &plane, &slab, 0.0)?;
     let expected = reference::reslice(&volume, &plane, &slab, 0.0)?;
-    Ok(Accuracy {
-        error: max_error(sliced.into_iter().map(f64::from), expected) / 1000.0,
-        tolerance: DISPLAY_TOLERANCE
-            + match format {
-                ScalarFormat::R32Float => 0.0,
-                ScalarFormat::R16Float => crate::HALF_TOLERANCE,
-            },
-    })
+    let job = ResliceJob::new(&gpu_volume, plane, slab);
+    let mut worst: Option<Accuracy> = None;
+    for &format in crate::support::formats(device)? {
+        let target = ResliceTarget::with_format(device, plane.size, format)?;
+        Reslicer::with_format(device, format)?.submit_job(device, queue, &job, &target)?;
+        let sliced = read_values(device, queue, target.texture())?;
+        let sliced = sliced.into_iter().map(f64::from);
+        let accuracy = Accuracy {
+            error: max_error(sliced, expected.iter().copied()) / 1000.0,
+            tolerance: DISPLAY_TOLERANCE
+                + match format {
+                    ScalarFormat::R32Float | ScalarFormat::R32Uint => 0.0,
+                    ScalarFormat::R16Float => crate::HALF_TOLERANCE,
+                },
+        };
+        let part = |a: &Accuracy| a.error / a.tolerance;
+        if worst.is_none_or(|w| part(&accuracy) > part(&w)) {
+            worst = Some(accuracy);
+        }
+    }
+    worst.ok_or(RenderError::Unsupported { what: "reslicing" })
 }

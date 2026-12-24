@@ -806,12 +806,132 @@ fn half_precision_reslice() {
         slice(&pet, &target),
         Err(RenderError::Unsupported { .. })
     ));
-    let full = ResliceTarget::new(device, [40, 30]).unwrap();
+    let full = ResliceTarget::with_format(device, [40, 30], ScalarFormat::R32Float).unwrap();
     assert_eq!(full.texture().format(), TextureFormat::R32Float);
     assert!(matches!(
         slice(&ct, &full),
         Err(RenderError::Unsupported { .. })
     ));
+}
+
+/// What an adapter of OpenGL does with PET in Bq/ml: the result has every value of the volume,
+/// and the display shows it as it would show floats, below and above another image.
+#[test]
+fn reslice_as_bits_is_exact() {
+    let (device, queue) = gpu_or_skip!();
+    let size = [40, 30];
+    let plane = reslice_plane(size);
+    let pet = volume(|p| (p[0] * 0.4).sin().abs() * (p[1] * 0.3).cos().abs() * 250_000.0 + 0.3);
+    let on_gpu = GpuVolume::upload(device, queue, &pet, ScalarFormat::R32Float).unwrap();
+    let slab = Slab {
+        mode: SlabMode::Mean,
+        thickness: 4.0,
+        samples: 5,
+    };
+    let reslicer = Reslicer::with_format(device, ScalarFormat::R32Uint).unwrap();
+    let mut made = Vec::new();
+    for slab in [Slab::THIN, slab] {
+        let target = reslicer.target(device, &on_gpu, -1e30, size).unwrap();
+        assert_eq!(target.texture().format(), TextureFormat::R32Uint);
+        let job = ResliceJob {
+            outside: -1e30,
+            ..ResliceJob::new(&on_gpu, plane, slab)
+        };
+        reslicer.submit_job(device, queue, &job, &target).unwrap();
+        let got = headless::read_values(device, queue, target.texture()).unwrap();
+        let expected = reference::reslice(&pet, &plane, &slab, -1e30).unwrap();
+        let is_outside = |v: f64| v < -1e29;
+        let mut inside = 0;
+        for (got, wanted) in got.iter().zip(&expected) {
+            let got = f64::from(*got);
+            assert_eq!(is_outside(got), is_outside(*wanted));
+            if !is_outside(got) {
+                inside += 1;
+                // As for values up to 1000, but in proportion.
+                let far = (got - wanted).abs();
+                assert!(far <= RESLICE_TOLERANCE * 250.0, "{got} {wanted}");
+            }
+        }
+        assert!(inside > 200, "{inside}");
+        made.push((target, got));
+    }
+
+    let floats_of = |i: usize| {
+        frame(size[0], size[1], |x, y| {
+            made[i].1[(y * size[0] + x) as usize]
+        })
+    };
+    let frames = [floats_of(0), floats_of(1)];
+    let floats = frames
+        .each_ref()
+        .map(|f| GpuImage::upload(device, queue, f, Default::default()).unwrap());
+    let bits = [made[0].0.image(), made[1].0.image()];
+    let hot = Clut::hot();
+    let on_gpu = GpuClut::upload(device, queue, &hot);
+    let window = Window {
+        center: 100_000.0,
+        width: 180_000.0,
+    };
+    for interpolation in [Interpolation::Nearest, Interpolation::Linear] {
+        let look = |clut| Look {
+            window,
+            interpolation,
+            clut,
+            ..Default::default()
+        };
+        let view = turned(size, SIZE);
+        fn pair<'a, I, C>(
+            looks: [&Look; 2],
+            images: [&'a I; 2],
+            clut: &'a C,
+            view: ViewTransform,
+        ) -> DisplayParams<'a, I, C> {
+            DisplayParams {
+                base: looks[0].layer(images[0], None),
+                overlay: Some(Overlay {
+                    layer: looks[1].layer(images[1], Some(clut)),
+                    pixel_from_base: Affine2::IDENTITY,
+                    opacity: 0.6,
+                }),
+                view,
+                background: [0.1, 0.2, 0.3],
+            }
+        }
+        let (grey, colour) = (look(None), look(Some(&hot)));
+        let looks = [&grey, &colour];
+        let expected = pair(looks, [&frames[0], &frames[1]], &hot, view);
+        let expected = reference::render(&expected, SIZE).unwrap();
+        for images in [
+            [bits[0], bits[1]],
+            [&floats[0], bits[1]],
+            [bits[0], &floats[1]],
+        ] {
+            let params = pair(looks, images, &on_gpu, view);
+            let format = TextureFormat::Rgba8Unorm;
+            let shown = headless::render(device, queue, &params, SIZE, format).unwrap();
+            let wrong = shown.chunks(4).zip(&expected).filter(|(got, wanted)| {
+                let near = |(g, w): (&u8, &f64)| (f64::from(*g) - w * 255.0).abs() <= 1.5;
+                !got.iter().zip(*wanted).all(near)
+            });
+            // Rounding may pick the next entry of the colours.
+            assert!(wrong.count() * 500 <= expected.len(), "{interpolation:?}");
+        }
+    }
+}
+
+/// Volumes and images are floats.
+#[test]
+fn bits_are_only_for_targets() {
+    let (device, queue) = gpu_or_skip!();
+    let options = UploadOptions {
+        format: ScalarFormat::R32Uint,
+        max_tile: None,
+    };
+    let image = GpuImage::upload(device, queue, &wavy(8, 8), options);
+    assert!(matches!(image, Err(RenderError::Unsupported { .. })));
+    let data = volume(|_| 1.0);
+    let volume = GpuVolume::upload(device, queue, &data, ScalarFormat::R32Uint);
+    assert!(matches!(volume, Err(RenderError::Unsupported { .. })));
 }
 
 /// Formats that no adapter can render to stand in for those that OpenGL cannot.

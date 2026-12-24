@@ -328,7 +328,9 @@ fn difference(a: &[f64], b: &[f64]) -> f64 {
 
 fn drawn(raycaster: &Raycaster, job: &RaycastJob, size: [u32; 2]) -> Vec<Vec<f64>> {
     let (device, queue) = gpu().unwrap();
-    let target = raycaster.target(device, &job.mode, size).unwrap();
+    let target = raycaster
+        .target(device, job.volume, &job.mode, size)
+        .unwrap();
     raycaster.submit_job(device, queue, job, &target).unwrap();
     read(&target)
 }
@@ -1052,7 +1054,9 @@ fn pictures_are_display_layers() {
         None,
     );
     let job = RaycastJob::new(&volume, camera, mode, FULL);
-    let target = raycaster().target(device, &job.mode, size).unwrap();
+    let target = raycaster()
+        .target(device, job.volume, &job.mode, size)
+        .unwrap();
     raycaster()
         .submit_job(device, queue, &job, &target)
         .unwrap();
@@ -1097,7 +1101,7 @@ fn passes_and_drafts_show_the_same() {
     let small = Raycaster::new(device).unwrap().with_pass_limit(40_000);
     for mode in [project(SlabMode::Mean), colorful(Some(Shading::default()))] {
         let job = RaycastJob::new(&volume, camera, mode, FULL);
-        let target = small.target(device, &job.mode, size).unwrap();
+        let target = small.target(device, job.volume, &job.mode, size).unwrap();
         let mut passes = small.start(device, queue, &job, &target).unwrap();
         let (done, all) = passes.progress();
         assert!(done == 0 && all > 5, "{all}");
@@ -1207,11 +1211,8 @@ fn half_precision_where_nothing_else_can_be_drawn() {
     let shape = narrow.shape();
     let camera = Camera::fit(shape, ViewFrom::Right, Projection::Orthographic, size);
     let job = RaycastJob::new(&narrow, camera, project(SlabMode::Max), FULL);
-    let target = half.target(device, &job.mode, size).unwrap();
-    assert!(matches!(
-        half.submit_job(device, queue, &job, &target),
-        Err(RenderError::Unsupported { .. })
-    ));
+    let target = half.target(device, job.volume, &job.mode, size);
+    assert!(matches!(target, Err(RenderError::Unsupported { .. })));
     // Neither colours nor picking need float targets.
     let job = RaycastJob::new(&narrow, camera, colorful(None), FULL);
     drawn(&half, &job, size);
@@ -1223,6 +1224,37 @@ fn half_precision_where_nothing_else_can_be_drawn() {
         [19.5, 14.5],
     );
     assert!(found.unwrap().unwrap().value > 30000.0);
+}
+
+/// What adapters do that can render to no float format: nothing is lost.
+#[test]
+fn projections_as_bits_are_the_same() {
+    let (device, _) = gpu_or_skip!();
+    let data = tilted([31, 27, 15], |i| noise(i) * 250.7 + 200_000.0);
+    let volume = upload(&data);
+    let size = [40, 30];
+    let camera = Camera::fit(
+        volume.shape(),
+        ViewFrom::Right,
+        Projection::Orthographic,
+        size,
+    );
+    let bits = Raycaster::with_format(device, ScalarFormat::R32Uint);
+    for mode in MODES {
+        let job = RaycastJob::new(&volume, camera, project(mode), FULL);
+        let exact = drawn(raycaster(), &job, size);
+        let same = drawn(&bits, &job, size);
+        assert!(exact.iter().any(|v| v[0] > 200_000.0));
+        for (a, b) in exact.iter().zip(&same) {
+            // Two shaders, whose compilers may round differently.
+            assert!((a[0] - b[0]).abs() <= 0.1, "{mode:?}: {a:?} {b:?}");
+        }
+    }
+    drawn(
+        &bits,
+        &RaycastJob::new(&volume, camera, colorful(None), FULL),
+        size,
+    );
 }
 
 #[test]
@@ -1238,7 +1270,9 @@ fn bad_input_gives_typed_errors() {
         size,
     );
     let good = RaycastJob::new(&volume, camera, project(SlabMode::Max), FULL);
-    let target = raycaster().target(device, &good.mode, size).unwrap();
+    let target = raycaster()
+        .target(device, good.volume, &good.mode, size)
+        .unwrap();
     let run = |job: &RaycastJob| raycaster().submit_job(device, queue, job, &target);
     assert_eq!(run(&good), Ok(()));
     for gap in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-5] {
@@ -1283,13 +1317,15 @@ fn bad_input_gives_typed_errors() {
         mode: colorful(Some(glaring)),
         ..good.clone()
     };
-    let target = raycaster().target(device, &colors.mode, size).unwrap();
+    let target = raycaster()
+        .target(device, colors.volume, &colors.mode, size)
+        .unwrap();
     assert!(matches!(
         raycaster().submit_job(device, queue, &colors, &target),
         Err(RenderError::InvalidRaycast(_))
     ));
     assert!(matches!(
-        raycaster().target(device, &good.mode, [0, 4]),
+        raycaster().target(device, good.volume, &good.mode, [0, 4]),
         Err(RenderError::Empty(_))
     ));
     assert!(matches!(
@@ -1409,7 +1445,7 @@ fn pictures_and_times() {
                 crop: *crop,
                 ..RaycastJob::new(&volume, camera, mode.clone(), quality)
             };
-            let target = raycaster().target(device, mode, size).unwrap();
+            let target = raycaster().target(device, &volume, mode, size).unwrap();
             let draw = || {
                 let started = Instant::now();
                 raycaster()
