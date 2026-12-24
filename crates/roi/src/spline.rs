@@ -19,8 +19,10 @@
 use crate::Point;
 
 /// Largest distance, in pixels, between the exact curve and the straight pieces that
-/// stand for it. It does not depend on the zoom, so neither do measurements.
-pub const CURVE_TOLERANCE: f64 = 1e-3;
+/// stand for it. It does not depend on the zoom, so neither do measurements. All pieces
+/// cut to the same side, so the area is too small by up to this times the length: with
+/// 1e-3 it was further from the exact value than the area of Horos.
+pub const CURVE_TOLERANCE: f64 = 1e-4;
 
 /// Limit for the points added to one outline. Only outlines much larger than an image
 /// reach it; they are then less accurate, but never use more memory.

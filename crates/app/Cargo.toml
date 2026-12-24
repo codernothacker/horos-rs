@@ -14,6 +14,11 @@ viewer-engine = { path = "../engine" }
 viewer-library = { path = "../library" }
 viewer-deid = { path = "../deid" }
 viewer-mpr = { path = "../mpr" }
+viewer-cpr = { path = "../cpr" }
+viewer-surface = { path = "../surface" }
+viewer-roi-store = { path = "../roi-store" }
+viewer-volume-edit = { path = "../volume-edit" }
+# REGISTER: film, media, migrate and report, each when its crate is on main.
 viewer-pacs = { path = "../pacs" }
 viewer-render = { path = "../render" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -31,8 +36,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Graphics_Dwm",
     "Win32_Graphics_Gdi",
+    "Win32_Graphics_Printing",
+    "Win32_Storage_Xps",
     "Win32_System_Console",
     "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
 ] }
