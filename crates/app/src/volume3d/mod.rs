@@ -6,6 +6,7 @@ use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
 // Here already, because this folder's package does not change `Cargo.toml`.
 use viewer_surface as _;
+use viewer_volume_edit as _;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
