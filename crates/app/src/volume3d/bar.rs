@@ -8,7 +8,7 @@ use super::eye::SIDES;
 use super::scene::{Marked, Mode, Panel, Scene, Tool};
 use super::ui::{Frame, Wish};
 use super::window::Window;
-use crate::look::Glyph;
+use crate::look::{Glyph, widgets};
 use crate::mpr::bar::{self, item, row};
 use crate::mpr::icons::Icon;
 use crate::mpr::look::{Unit, full_range, presets};

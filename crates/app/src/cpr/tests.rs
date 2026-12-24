@@ -123,7 +123,10 @@ fn points_are_set_moved_put_between_and_removed() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = open(&mut p, "Curved tube");
-    assert!(p.query_by_label_contains("Click along a vessel in the planes").is_some());
+    assert!(
+        p.query_by_label_contains("Click along a vessel in the planes")
+            .is_some()
+    );
     let start = window(&mut p, tab).scene().unwrap();
     let z = start.planes.get().crosshair()[2];
     let places = [[-30.0, 0.0, z], [0.0, 20.0, z], [30.0, 0.0, z]];
