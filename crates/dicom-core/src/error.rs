@@ -1,6 +1,7 @@
 use dicom_core::Tag;
 
 use crate::bounded::{BoundedError, MAX_INFLATED};
+use crate::codec::unsupported_name;
 
 pub type Result<T, E = DicomError> = std::result::Result<T, E>;
 
@@ -34,7 +35,7 @@ pub enum DicomError {
     AmbiguousFragments { fragments: usize, frames: u32 },
     #[error("the frame needs {needed} bytes or samples, more than the limit of {limit}")]
     TooLarge { needed: u64, limit: u64 },
-    #[error("unsupported transfer syntax {0}")]
+    #[error("unsupported transfer syntax {0}{names}", names = named(.0))]
     UnsupportedTransferSyntax(String),
     #[error("unsupported: {0}")]
     Unsupported(String),
@@ -45,6 +46,10 @@ pub enum DicomError {
     },
     #[error("the {codec} image does not match the file header: {detail}")]
     CodestreamMismatch { codec: &'static str, detail: String },
+}
+
+fn named(uid: &str) -> String {
+    unsupported_name(uid).map_or_else(String::new, |n| format!(" ({n})"))
 }
 
 impl From<BoundedError> for DicomError {
