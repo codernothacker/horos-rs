@@ -336,6 +336,7 @@ impl Window {
             Err(e) => return Stage::Failed(e.to_string(), false),
         };
         scene.note = self.note.clone();
+        scene.ids = self.study.as_ref().map(|s| (s.row.id, self.series));
         scene.wake = Arc::clone(&self.wake);
         scene.cuts = Cuts::new(Some(self.cuts_file.clone()));
         if let Some(saved) = self.saved.take() {

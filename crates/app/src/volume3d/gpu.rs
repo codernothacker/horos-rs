@@ -23,7 +23,7 @@ use viewer_render::wgpu;
 use viewer_render::{
     Camera, CropBox, DisplayParams, FULL, GpuClut, GpuImage, GpuVolume, Interpolation, Layer, Pick,
     Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster, RenderError, Renderer,
-    ScalarFormat, ViewSlot, ViewTransform, VolumeMask, VolumeOptions, VolumeShape,
+    ScalarFormat, ViewSlot, ViewTransform, VolumeMask, VolumeOptions, VolumeShape, headless,
 };
 use viewer_types::{Volume, dot};
 
@@ -997,6 +997,20 @@ pub struct Paint {
 }
 
 impl Paint {
+    /// The picture without a window. Waits for the adapter.
+    pub fn pixels(
+        &self,
+        size: [u32; 2],
+        format: wgpu::TextureFormat,
+    ) -> Result<Vec<u8>, RenderError> {
+        let gfx = &self.gfx;
+        let viewport = size.map(f64::from);
+        let clut = |i| gfx.clut(i);
+        let (image, inverted) = (&self.image, self.inverted);
+        let params = display(image, image.size(), viewport, &self.look, inverted, clut);
+        headless::render(&gfx.device, &gfx.queue, &params, size, format)
+    }
+
     fn encode(&self, gpu: &mut ViewGpu, screen: &ScreenDescriptor) -> Result<(), RenderError> {
         // The same rounding egui applies when it sets the viewport for `paint`.
         let px = egui::PaintCallbackInfo {

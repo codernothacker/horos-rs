@@ -9,6 +9,7 @@ use super::editor::{self, editor};
 use super::eye::SIDES;
 use super::gpu::Detail;
 use super::scene::{Marked, Mode, Scene, Tool};
+use super::surface::Parts;
 use super::window::{Env, Stage, Window};
 use crate::mpr::icons::Icon;
 use crate::mpr::look::{CLUTS, Look, full_range, presets};
@@ -19,6 +20,7 @@ use eframe::egui::{
 };
 use viewer_library::display_name;
 use viewer_render::RenderError;
+use viewer_surface::Format;
 use viewer_types::Window as Levels;
 
 const PANEL: f32 = 236.0;
@@ -61,6 +63,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         .frame(theme::bar(f.own_window))
         .show_separator_line(true)
         .show(ui, |ui| tools(ui, w, f));
+    let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
     if let Some(scene) = w.scene_mut() {
         egui::Panel::left(ui.scope_id().with((salt, "side")))
             .frame(theme::well().inner_margin(8))
@@ -69,7 +72,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| side(ui, scene, f));
+                    .show(ui, |ui| side(ui, scene, patient.as_deref(), f));
             });
     }
     let texts = w.scene().map(Scene::notices).unwrap_or_default();
@@ -241,7 +244,7 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
 }
 
-fn side(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
+fn side(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
     ui.spacing_mut().slider_width = 118.0;
     heading(ui, "Seen from");
     ui.horizontal_wrapped(|ui| {
@@ -281,6 +284,139 @@ fn side(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
     hiding(ui, scene, f);
     ui.separator();
     marked(ui, scene);
+    ui.separator();
+    save_picture(ui, scene, patient, f);
+    ui.separator();
+    surface(ui, scene);
+}
+
+/// The picture for other programs and for the study.
+fn save_picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
+    heading(ui, "Save the picture");
+    let patient = patient.filter(|_| !f.hide_identity);
+    let name = egui::Checkbox::new(&mut scene.saving.with_name, "With names on it");
+    ui.add_enabled(patient.is_some(), name)
+        .on_hover_text("Those of the patient and of the series");
+    let patient = patient.filter(|_| scene.saving.with_name);
+    let full = scene.is_full();
+    let (mut file, mut study) = (false, false);
+    ui.horizontal(|ui| {
+        let mut button = |text, on| {
+            let button = ui.add_enabled(full && on, egui::Button::new(text));
+            let button = button.on_disabled_hover_text("As soon as the full picture is there");
+            button.clicked()
+        };
+        file = button("Save as PNG…", true);
+        study = button("Add to the study", scene.ids.is_some());
+    });
+    if let (true, Some(gfx)) = (file || study, f.env.gfx) {
+        let scale = ui.pixels_per_point();
+        let done = match (scene.drawing(gfx, scale, patient), scene.ids) {
+            (None, _) => Err("The picture is not finished yet.".into()),
+            (Some(drawing), Some(ids)) if study => {
+                scene.save_in_study(drawing, gfx, &f.env.services, ids)
+            }
+            (Some(drawing), _) => scene.save_png(drawing, gfx, &f.env.services),
+        };
+        if let Err(e) = done {
+            scene.saving.said = Some(Err(e));
+        }
+    }
+    if let Some(Ok(text)) = &scene.saving.said {
+        ui.label(RichText::new(text).size(theme::SMALL));
+    }
+}
+
+/// Triangles for other programs.
+fn surface(ui: &mut Ui, scene: &mut Scene) {
+    heading(ui, "Surface");
+    if let Some((name, part)) = scene.surface.progress() {
+        ui.label(name);
+        ui.horizontal(|ui| {
+            theme::progress(ui, 130.0, Some(part));
+            if ui.button("Stop").clicked() {
+                scene.surface.cancel();
+            }
+        });
+        return;
+    }
+    let unit = scene.unit();
+    let [min, max] = scene.volume.range().map(f64::from);
+    let how = &mut scene.how;
+    ui.horizontal(|ui| {
+        ui.label("Around all from");
+        let mut value = how.value * unit.factor;
+        let field = DragValue::new(&mut value)
+            .speed((max - min) * unit.factor / 1000.0)
+            .range(min * unit.factor..=max * unit.factor)
+            .max_decimals(2);
+        if ui.add(field).changed() {
+            how.value = value / unit.factor;
+        }
+        ui.label(RichText::new(&unit.name).color(theme::DIM));
+    });
+    let text = Parts::ALL.iter().find(|p| p.0 == how.parts);
+    ComboBox::from_id_salt("parts")
+        .selected_text(text.map_or("", |p| p.1))
+        .width(150.0)
+        .show_ui(ui, |ui| {
+            for (parts, text) in Parts::ALL {
+                ui.selectable_value(&mut how.parts, parts, text);
+            }
+        });
+    ui.checkbox(&mut how.smooth, "Smooth");
+    ui.horizontal(|ui| {
+        let mut on = how.reduce.is_some();
+        if ui.checkbox(&mut on, "Fewer triangles").changed() {
+            how.reduce = on.then_some(0.2);
+        }
+        if let Some(mm) = &mut how.reduce {
+            let field = DragValue::new(mm).speed(0.01).range(0.01..=5.0);
+            ui.add(field.max_decimals(2).suffix(" mm"))
+                .on_hover_text("How far the surface may move");
+        }
+    });
+    if how.smooth || how.reduce.is_some() {
+        small(ui, "A smoothed or reduced surface is not true to measure.");
+    }
+    if ui.button("Make the surface").clicked() {
+        scene.make_surface();
+    }
+    let mut save = None;
+    if let Some(made) = &scene.surface.made {
+        for line in made.lines(&unit) {
+            ui.label(line);
+        }
+        let color = if made.is_exact() {
+            theme::DIM
+        } else {
+            theme::WARN
+        };
+        ui.label(
+            RichText::new(made.warning())
+                .size(theme::SMALL)
+                .color(color),
+        );
+        ui.horizontal(|ui| {
+            for (text, format) in [
+                ("Save as STL…", Format::StlBinary),
+                ("Save as OBJ…", Format::Obj),
+            ] {
+                let mb = made.bytes(format).div_ceil(1 << 20);
+                let hint = format!("At most about {mb} MB. Unit mm, patient coordinates (LPS)");
+                if ui.button(text).on_hover_text(hint).clicked() {
+                    save = Some(format);
+                }
+            }
+        });
+    }
+    if let Some(format) = save {
+        let wake = std::sync::Arc::clone(&scene.wake);
+        scene.surface.save(format, wake);
+    }
+    if let Some(Ok(text)) = &scene.surface.said {
+        ui.label(RichText::new(text).size(theme::SMALL));
+    }
 }
 
 fn small(ui: &mut Ui, text: &str) {

@@ -2,6 +2,7 @@
 
 use super::eye::{plus, sub};
 use serde::{Deserialize, Serialize};
+use std::ops::Range;
 use viewer_engine::direction_label;
 use viewer_render::{Camera, CropBox};
 use viewer_types::Vec3;
@@ -88,6 +89,16 @@ impl Crop {
 
     pub fn is_usable(&self) -> bool {
         (0..3).all(|i| 0.0 <= self.low[i] && self.low[i] < self.high[i] && self.high[i] <= 1.0)
+    }
+
+    /// Columns, rows and slices whose middle is inside.
+    pub fn voxels(&self, dims: [u32; 3]) -> [Range<u32>; 3] {
+        std::array::from_fn(|i| {
+            let n = f64::from(dims[i]);
+            let from = ((self.low[i] * n - 0.5).ceil().max(0.0) as u32).min(dims[i] - 1);
+            let to = (self.high[i] * n - 0.5).floor().max(0.0) as u32 + 1;
+            from..to.clamp(from + 1, dims[i])
+        })
     }
 
     /// In patient space, `whole` being the volume.

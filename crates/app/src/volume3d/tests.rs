@@ -1,13 +1,17 @@
 //! The program with 3D windows, without a screen. Tests that need an adapter are skipped
 //! where there is none, unless `VIEWER_REQUIRE_GPU=1`.
 
+use super::crop::{Crop, Side};
 use super::curve::Curve;
 use super::gpu::{Detail, Shown, display};
+use super::save::{Pixels, with_extension, write_png};
 use super::scene::{Chosen, Marked};
+use super::surface::Parts;
 use super::*;
 use crate::app::App;
 use crate::mpr::look::Look;
 use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
+use dicom_dictionary_std::tags;
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use make_test_data::volume3d as data;
@@ -15,7 +19,9 @@ use std::path::Path;
 use std::sync::MutexGuard;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
+use viewer_dicom_core::DicomFile;
 use viewer_render::{ViewFrom, headless, memory, wgpu};
+use viewer_surface::Format;
 use viewer_types::Vec3;
 
 fn program(folder: &Path) -> Program {
@@ -1351,4 +1357,391 @@ fn without_room_for_the_mask_nothing_hidden_is_shown() {
         pixels[(middle[1] * w as usize + middle[0]) * 4],
         pixels[corner]
     );
+}
+
+// Surfaces and pictures as files
+
+/// What a file says and holds, read without `viewer-surface`.
+struct Triangles {
+    says: String,
+    corners: Vec<[Vec3; 3]>,
+}
+
+impl Triangles {
+    fn stl(bytes: &[u8]) -> Self {
+        let number = |b: &[u8]| f64::from(f32::from_le_bytes(b.try_into().unwrap()));
+        let count = u32::from_le_bytes(bytes[80..84].try_into().unwrap());
+        assert_eq!(bytes.len(), 84 + 50 * count as usize);
+        let corner = |b: &[u8]| std::array::from_fn(|i| number(&b[4 * i..4 * i + 4]));
+        let records = bytes[84..].as_chunks::<50>().0.iter();
+        Self {
+            says: String::from_utf8_lossy(&bytes[..80]).into_owned(),
+            corners: records
+                .map(|r| std::array::from_fn(|i| corner(&r[12 + 12 * i..])))
+                .collect(),
+        }
+    }
+
+    fn obj(text: &str) -> Self {
+        let words = |start: &str| {
+            let lines = text.lines().filter_map(|l| l.strip_prefix(start));
+            let split = |l: &str| l.split(' ').map(|w| w.parse().unwrap()).collect();
+            lines.map(split).collect::<Vec<Vec<f64>>>()
+        };
+        let places = words("v ");
+        let corner = |n: &f64| std::array::from_fn(|i| places[*n as usize - 1][i]);
+        Self {
+            says: text.lines().take(2).collect::<Vec<_>>().join(" "),
+            corners: words("f ")
+                .iter()
+                .map(|f| std::array::from_fn(|i| corner(&f[i])))
+                .collect(),
+        }
+    }
+
+    /// Every edge belongs to two triangles that run along it in opposite directions.
+    fn is_closed(&self) -> bool {
+        let mut edges = std::collections::HashMap::new();
+        for t in &self.corners {
+            let bits = t.map(|c| c.map(|v| (v as f32).to_bits()));
+            for (a, b) in [(0, 1), (1, 2), (2, 0)] {
+                *edges.entry((bits[a], bits[b])).or_insert(0) += 1;
+            }
+        }
+        let paired = |(e, n): (&([u32; 3], [u32; 3]), &i32)| edges.get(&(e.1, e.0)) == Some(n);
+        !edges.is_empty() && edges.iter().all(paired)
+    }
+
+    /// In mm³. Negative when the triangles were inside out or the body mirrored.
+    fn volume(&self) -> f64 {
+        let each = |[a, b, c]: &[Vec3; 3]| viewer_types::dot(*a, viewer_types::cross(*b, *c));
+        self.corners.iter().map(each).sum::<f64>() / 6.0
+    }
+
+    fn bounds(&self) -> [Vec3; 2] {
+        let all = || self.corners.iter().flatten();
+        [f64::min, f64::max].map(|f| {
+            std::array::from_fn(|i| all().map(|c| c[i]).reduce(f).expect("there are triangles"))
+        })
+    }
+}
+
+fn make_surface(p: &mut Program, tab: u32) {
+    scene(p, tab).make_surface();
+    until(p, "the surface", settled);
+    let s = scene(p, tab);
+    assert!(s.surface.made.is_some(), "{:?}", s.surface.said);
+}
+
+/// As both kinds of files, which must hold the same.
+fn written(p: &mut Program, tab: u32, folder: &Path) -> Triangles {
+    let mesh = std::sync::Arc::clone(&scene(p, tab).surface.made.as_ref().unwrap().mesh);
+    let [stl, obj] =
+        [("a.stl", Format::StlBinary), ("a.obj", Format::Obj)].map(|(name, format)| {
+            let path = folder.join(name);
+            let control = viewer_surface::Control::default();
+            mesh.export(&path, format, viewer_surface::Axes::Lps, &control)
+                .unwrap();
+            std::fs::read(path).unwrap()
+        });
+    let stl = Triangles::stl(&stl);
+    let obj = Triangles::obj(std::str::from_utf8(&obj).unwrap());
+    for file in [&stl, &obj] {
+        assert!(file.says.contains("unit mm") && file.says.contains("LPS"));
+        assert!(!file.says.contains("Example"), "{}", file.says);
+        assert!(file.is_closed());
+    }
+    assert_eq!(stl.corners.len(), obj.corners.len());
+    assert!((stl.volume() / obj.volume() - 1.0).abs() < 1e-6);
+    stl
+}
+
+/// A box of 48 x 48 x 68 mm whose faces lie between voxels, so its surface is known exactly.
+#[test]
+fn a_surface_has_the_size_and_the_place_of_the_body() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = start(&mut p, 4001, "Diffusion");
+    until(&mut p, "the choice", settled);
+    p.step();
+    p.get_by_label_contains("800").click();
+    p.step();
+    until(&mut p, "the volume", |a| {
+        let window = a.features.volume3d.window(tab);
+        window.is_some_and(|w| w.scene().is_some())
+    });
+    let s = scene(&mut p, tab);
+    // Half of the 200 inside, with nothing outside.
+    s.how.value = 100.0;
+    make_surface(&mut p, tab);
+    let file = written(&mut p, tab, folder.path());
+    let [low, high] = file.bounds();
+    let expected: [Vec3; 2] = [[-16.0, -32.0, 14.0], [32.0, 16.0, 82.0]];
+    for i in 0..3 {
+        assert!((low[i] - expected[0][i]).abs() < 1e-3, "{low:?}");
+        assert!((high[i] - expected[1][i]).abs() < 1e-3, "{high:?}");
+    }
+    // Its edges are cut off by half a voxel, which is a third of a percent.
+    let body = 48.0 * 48.0 * 68.0;
+    println!("box: {:.0} mm3 of {body} in the file", file.volume());
+    assert!((-0.005..=0.0).contains(&(file.volume() / body - 1.0)));
+    let made = scene(&mut p, tab).surface.made.as_ref().unwrap();
+    assert!((made.stats.volume_mm3.unwrap() / file.volume() - 1.0).abs() < 1e-5);
+    assert!(made.is_exact() && made.stats.closed);
+}
+
+/// Of a real cube and a real ball in slices of 2 mm, straight and with a leaning gantry.
+#[test]
+fn surfaces_of_leaning_slices_are_not_bent() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let ball = 4.0 / 3.0 * std::f64::consts::PI * data::SPHERE_RADIUS.powi(3);
+    for name in ["Straight", "Tilted"] {
+        let tab = open(&mut p, 4000, name);
+        for (what, middle, half, volume) in [
+            ("cube", data::CUBE, 12.0, 24f64.powi(3)),
+            ("ball", data::SPHERE, data::SPHERE_RADIUS, ball),
+        ] {
+            // Only what is near it, by the crop box.
+            let s = scene(&mut p, tab);
+            let slices = std::sync::Arc::clone(&s.volume);
+            let grid = slices.grid();
+            let (at, dims) = (grid.to_voxel(middle), grid.dims());
+            s.crop = Crop::whole(true);
+            for axis in 0..3 {
+                let n = f64::from(dims[axis]);
+                let reach = half + 9.0;
+                let mut step = [0.0; 3];
+                step[axis] = 1.0;
+                let (a, b) = (grid.to_patient([0.0; 3]), grid.to_patient(step));
+                let mm = (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f64>().sqrt();
+                for (high, sign) in [(false, -1.0), (true, 1.0)] {
+                    let to = (at[axis] + 0.5 + sign * reach / mm) / n;
+                    s.set_side(Side { axis, high }, to);
+                }
+            }
+            s.how.value = 270.0;
+            s.how.parts = Parts::Largest;
+            // The sliders round the crop box.
+            p.step();
+            p.step();
+            make_surface(&mut p, tab);
+            let file = written(&mut p, tab, folder.path());
+            let [low, high] = file.bounds();
+            let part = file.volume() / volume - 1.0;
+            println!(
+                "{name} {what}: {:.1} % of its volume, {low:.1?} to {high:.1?}",
+                100.0 * part
+            );
+            assert!(part.abs() < 0.12, "{name} {what}: {part}");
+            for i in 0..3 {
+                // Within a voxel, which is 2 mm at most.
+                assert!(
+                    (low[i] - middle[i] + half).abs() < 2.0,
+                    "{name} {what} {low:?}"
+                );
+                assert!(
+                    (high[i] - middle[i] - half).abs() < 2.0,
+                    "{name} {what} {high:?}"
+                );
+                assert!(((low[i] + high[i]) / 2.0 - middle[i]).abs() < 1.0);
+            }
+            assert!(scene(&mut p, tab).surface.made.as_ref().unwrap().part);
+        }
+        close(&mut p, tab);
+    }
+}
+
+#[test]
+fn a_surface_is_of_what_is_shown_and_says_when_it_is_not_exact() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    assert_eq!(scene(&mut p, tab).how.value, 300.0);
+    make_surface(&mut p, tab);
+    let made = scene(&mut p, tab).surface.made.as_ref().unwrap();
+    let (triangles, exact) = (made.stats.triangles, made.warning());
+    assert!(!exact.contains("not true"), "{exact}");
+    // Another value, and it is of the past.
+    scene(&mut p, tab).how.value = 400.0;
+    p.step();
+    assert!(scene(&mut p, tab).surface.made.is_none());
+    let s = scene(&mut p, tab);
+    s.how.value = 300.0;
+    s.how.smooth = true;
+    s.how.reduce = Some(0.2);
+    make_surface(&mut p, tab);
+    let made = scene(&mut p, tab).surface.made.as_ref().unwrap();
+    assert!(made.stats.triangles < triangles / 2);
+    assert!(made.stats.closed && made.warning().contains("not true to measure"));
+    p.step();
+    // Beside the choice and beside the result.
+    assert_eq!(
+        p.query_all_by_label_contains("not true to measure").count(),
+        2
+    );
+    // The crop box counts as well.
+    let s = scene(&mut p, tab);
+    s.crop.on = true;
+    s.set_side(
+        Side {
+            axis: 0,
+            high: true,
+        },
+        0.5,
+    );
+    p.step();
+    assert!(scene(&mut p, tab).surface.made.is_none());
+    // Nothing is that dense.
+    scene(&mut p, tab).how.value = 3000.5;
+    scene(&mut p, tab).make_surface();
+    until(&mut p, "the answer", settled);
+    let said = scene(&mut p, tab).surface.said.clone();
+    assert!(matches!(said, Some(Err(_))), "{said:?}");
+    // It stops when told.
+    let s = scene(&mut p, tab);
+    s.how.value = 300.0;
+    s.make_surface();
+    s.surface.cancel();
+    until(&mut p, "the end", settled);
+    let s = scene(&mut p, tab);
+    assert!(s.surface.made.is_some() || matches!(s.surface.said, Some(Ok(_))));
+}
+
+#[test]
+fn no_file_is_replaced_without_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = folder.path().join("mine.stl");
+    std::fs::write(&there, "mine").unwrap();
+    // The dialog has asked about this one.
+    assert_eq!(with_extension(&there, "stl"), Ok(there.clone()));
+    assert_eq!(
+        with_extension(&folder.path().join("A.STL"), "stl"),
+        Ok(folder.path().join("A.STL"))
+    );
+    // And about `mine`, but not about `mine.stl`.
+    let e = with_extension(&folder.path().join("mine"), "stl").unwrap_err();
+    assert!(e.contains("already") && !e.contains("mine"), "{e}");
+    let new = with_extension(&folder.path().join("v1.2"), "stl");
+    assert_eq!(new, Ok(folder.path().join("v1.2.stl")));
+    assert_eq!(std::fs::read(&there).unwrap(), b"mine");
+}
+
+#[test]
+fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    // A picture that is of the past or a draft is not saved.
+    let s = scene(&mut p, tab);
+    s.look_from(ViewFrom::Left);
+    s.mode = Mode::Volume;
+    assert!(s.drawing(&gfx, 1.0, None).is_none());
+    p.step();
+    until(&mut p, "the picture", settled);
+
+    let (bare, [width, height]) = screen(&mut p, tab);
+    let s = scene(&mut p, tab);
+    let plain = s.drawing(&gfx, 1.0, None).unwrap();
+    let named = s.drawing(&gfx, 1.0, Some("Example Solid")).unwrap();
+    assert!(!plain.about.named && named.about.named);
+    assert!(plain.about.marks.contains(&"Not for diagnostic use"));
+    assert_eq!(plain.about.directions, Some(["P", "F"].map(str::to_owned)));
+    let [plain_pixels, named_pixels] = [&plain, &named].map(|d| d.pixels(&gfx).unwrap());
+    assert_eq!(plain_pixels.size, [width, height]);
+    // How many pixels of a part differ from the picture alone.
+    let written = |pixels: &Pixels, [x, y, w, h]: [u32; 4]| {
+        let same = |i: usize| (0..3).all(|c| pixels.rgb[i * 3 + c].abs_diff(bare[i * 4 + c]) <= 1);
+        let all = (y..y + h).flat_map(|y| (x..x + w).map(move |x| (y * width + x) as usize));
+        all.filter(|i| !same(*i)).count()
+    };
+    let (mx, my) = (width / 2, height / 2);
+    for (what, part) in [
+        ("left letter", [0, my - 12, 24, 24]),
+        ("right letter", [width - 24, my - 12, 24, 24]),
+        // Below the title, which reaches the middle of this narrow picture.
+        ("upper letter", [mx - 6, 21, 12, 14]),
+        ("lower letter", [mx - 12, height - 26, 24, 26]),
+        ("title", [0, 0, 120, 24]),
+        ("not for diagnostic use", [mx - 60, 40, 120, 24]),
+    ] {
+        assert!(written(&plain_pixels, part) > 8, "{what}");
+    }
+    // Names are in the corner at the right, or nothing is.
+    let corner = [width - 120, 0, 120, 26];
+    assert_eq!(written(&plain_pixels, corner), 0);
+    assert!(written(&named_pixels, corner) > 100);
+    // The picture itself is that of the screen.
+    let middle = [mx - 60, my - 60, 120, 120];
+    assert_eq!(written(&plain_pixels, middle), 0);
+
+    let file = folder.path().join("picture.png");
+    write_png(&file, &plain_pixels).unwrap();
+    let decoder = png::Decoder::new(std::io::BufReader::new(std::fs::File::open(&file).unwrap()));
+    let mut reader = decoder.read_info().unwrap();
+    let mut back = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut back).unwrap();
+    assert_eq!(back, plain_pixels.rgb);
+    if let Some(folder) = std::env::var_os("VIEWER_3D_SAVED") {
+        for (name, pixels) in [("plain.png", &plain_pixels), ("named.png", &named_pixels)] {
+            write_png(&Path::new(&folder).join(name), pixels).unwrap();
+        }
+    }
+
+    // Two of them in the study are one series.
+    let study = scene(&mut p, tab).ids.unwrap().0;
+    let pictures = |p: &mut Program| {
+        let library = app(p).library().unwrap().clone();
+        let all = library.series(study).unwrap();
+        all.into_iter()
+            .filter(|s| s.description == "3D pictures")
+            .collect::<Vec<_>>()
+    };
+    assert!(pictures(&mut p).is_empty());
+    for (i, named) in [false, true].into_iter().enumerate() {
+        let gfx = gfx.clone();
+        let saved = app(&mut p).with_features(|f, cx| {
+            let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+            let ids = scene.ids.unwrap();
+            let drawing = scene.drawing(&gfx, 1.0, named.then_some("Example Solid"));
+            scene.save_in_study(drawing.unwrap(), &gfx, &cx.services, ids)
+        });
+        assert_eq!(saved, Some(Ok(())));
+        until(&mut p, "the picture in the study", settled);
+        let said = scene(&mut p, tab).saving.said.clone();
+        assert!(matches!(said, Some(Ok(_))), "{said:?}");
+        let series = pictures(&mut p);
+        assert_eq!((series.len(), series[0].image_count as usize), (1, i + 1));
+        let files = app(&mut p)
+            .library()
+            .unwrap()
+            .clone()
+            .series_files(series[0].id)
+            .unwrap();
+        let mut found = Vec::new();
+        for file in &files {
+            let file = DicomFile::open(&file.path).unwrap();
+            let text = |tag| {
+                let element = file.data_set().get(tag);
+                element.map(|e| e.to_str().unwrap().trim().to_owned())
+            };
+            assert_eq!(
+                text(tags::IMAGE_TYPE).as_deref(),
+                Some("DERIVED\\SECONDARY")
+            );
+            assert_eq!(text(tags::PATIENT_ID).as_deref(), Some("EX-4000"));
+            assert_eq!(text(tags::PATIENT_ORIENTATION).as_deref(), Some("P\\F"));
+            let about = text(tags::DERIVATION_DESCRIPTION).unwrap();
+            assert!(about.contains("Not for diagnostic use"), "{about}");
+            // Nobody can measure in it.
+            assert_eq!(text(tags::PIXEL_SPACING), None);
+            found.push(text(tags::BURNED_IN_ANNOTATION).unwrap());
+        }
+        found.sort();
+        assert_eq!(found, if named { vec!["NO", "YES"] } else { vec!["NO"] });
+    }
 }
