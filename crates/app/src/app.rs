@@ -445,7 +445,7 @@ pub struct App {
     /// The tab that covers the screen, and whether the system has done that already.
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
-    backups: Backups,
+    pub backups: Backups,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
     /// Since then the last copy of the database is made.
