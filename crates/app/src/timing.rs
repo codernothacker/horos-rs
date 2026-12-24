@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
-use std::sync::{Mutex, PoisonError};
+use std::io::Write;
+use std::sync::{Mutex, OnceLock, PoisonError};
 use std::time::Instant;
 
 /// Time between consecutive frames of one window.
@@ -56,6 +57,16 @@ pub fn timed<T>(what: &'static str, work: impl FnOnce() -> T) -> T {
 /// What was recorded since the last call.
 pub fn take_longest() -> Vec<(&'static str, f64)> {
     std::mem::take(&mut *LONGEST.lock().unwrap_or_else(PoisonError::into_inner))
+}
+
+/// Since the user closed the program.
+static CLOSING: OnceLock<Instant> = OnceLock::new();
+
+/// Says what of the end of the program is done, for whoever wonders what it waits for.
+pub fn closing(what: &str) {
+    let ms = CLOSING.get_or_init(Instant::now).elapsed().as_millis();
+    // Nobody may read it.
+    let _ = writeln!(std::io::stdout(), "closing: {what} after {ms} ms");
 }
 
 /// What a user expects of the picture after an input.

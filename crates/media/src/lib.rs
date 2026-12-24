@@ -56,8 +56,8 @@ pub use dicom_core::Tag;
 pub use disk::rename;
 pub use error::{Error, Reasons, Result};
 pub use export::{
-    Container, Forbidden, LeftOut, MediaProfile, Note, OnProgress, Progress, Report, Request, Room,
-    Stage, export, space, syntax_name,
+    Add, Added, Container, Forbidden, LeftOut, MediaProfile, Note, OnProgress, Progress, Report,
+    Request, Room, Stage, export, export_and_add, space, syntax_name,
 };
 pub use read::{Dicomdir, ListedFile, Location, Patient, Problem, Series, Study};
 pub use record::Change;

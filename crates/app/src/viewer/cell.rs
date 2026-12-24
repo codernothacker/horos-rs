@@ -69,6 +69,16 @@ impl Cell {
         self.on_screen = None;
     }
 
+    /// Images were added to the series, so that the one shown has another number.
+    pub fn renumber(&mut self, place: impl Fn(usize) -> usize) {
+        if let Some(shown) = &mut self.on_screen {
+            shown.index = place(shown.index);
+        }
+        if let Some(upload) = &mut self.upload {
+            upload.index = place(upload.index);
+        }
+    }
+
     /// Puts an image on screen once it is decoded and on the GPU. While a series is `playing`,
     /// an image that is on its way there is shown even when its time is over. Otherwise large
     /// ones would never be seen on a slow computer.

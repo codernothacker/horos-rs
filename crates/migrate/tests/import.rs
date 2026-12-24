@@ -509,7 +509,13 @@ fn rois_without_use_are_listed() {
     mac.image(250, "2.25.2.50.2", 52);
     mac.image(250, "2.25.2.50.3", 53);
     let library = mac.library();
+    let no = AtomicBool::new(false);
+    let preview = mac.open(&library).preview(&library, &no, &mut |_| {});
+    let preview = preview.unwrap();
     let report = mac.migrate(&library);
+    assert_eq!(preview.rois, report.rois);
+    let told = |i: &Issue| matches!(i.kind, IssueKind::RoiFile(_));
+    assert_eq!(preview.issues.list.iter().filter(|i| told(i)).count(), 1);
     let r = report.roi_files;
     assert_eq!((r.found, r.taken, r.failed, r.without_target), (4, 2, 1, 1));
     let r = report.rois;
@@ -517,6 +523,79 @@ fn rois_without_use_are_listed() {
     let kinds = kinds(&report);
     assert!(kinds.contains(&&IssueKind::RoiWithoutImage));
     assert!(kinds.iter().any(|k| matches!(k, IssueKind::RoiFile(_))));
+}
+
+/// Horos shows the ROIs of all files of an image, so all count.
+#[test]
+fn several_roi_files_of_one_image_all_count() {
+    let mac = Mac::complete();
+    write_roi(1, "2.25.1.50.2", "2.25.1.1.2", &mac.file(51));
+    mac.image(150, "2.25.1.50.2", 51);
+    let library = mac.library();
+    let report = mac.migrate(&library);
+    assert_eq!((report.rois.found, report.rois.usable), (2, 2));
+    assert_eq!(
+        library
+            .files_by_sop_instance_uid("2.25.1.50.1")
+            .unwrap()
+            .len(),
+        1
+    );
+    assert_eq!(
+        library
+            .files_by_sop_instance_uid("2.25.1.50.2")
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+/// Horos writes its file again under the same UID when the user draws something.
+#[test]
+fn rois_that_horos_has_changed_since_are_kept_apart() {
+    let mac = Mac::complete();
+    let library = mac.library();
+    mac.migrate(&library);
+    let ours = || {
+        let file = library
+            .files_by_sop_instance_uid("2.25.1.50.1")
+            .unwrap()
+            .remove(0);
+        std::fs::read(file.path).unwrap()
+    };
+    let first = ours();
+    let archive = include_bytes!("../../roi/tests/fixtures/all_types_v11.bin");
+    write_roi_with(1, "2.25.1.50.1", "2.25.1.1.2", &mac.file(50), archive);
+    // Also the third time, when the library has the new file already.
+    for conflicts in [1, 0] {
+        let no = AtomicBool::new(false);
+        let preview = mac
+            .open(&library)
+            .preview(&library, &no, &mut |_| {})
+            .unwrap();
+        let report = mac.migrate(&library);
+        assert_eq!(preview.rois, report.rois);
+        assert_eq!(report.files.conflicts, conflicts);
+        let r = report.rois;
+        assert!(r.found > 1);
+        assert_eq!((r.changed_in_horos, r.usable), (r.found, 0));
+        assert_eq!((report.roi_files.kept, report.roi_files.present), (1, 0));
+        assert!(kinds(&report).contains(&&IssueKind::RoisChanged));
+        assert!(ours() == first);
+        assert_eq!(library.conflicts().unwrap().len(), 1);
+    }
+}
+
+/// Scanners number series as they like.
+#[test]
+fn images_in_a_series_with_the_number_of_rois_are_images() {
+    let mac = Mac::complete();
+    mac.sql("UPDATE ZSERIES SET ZID = 5002 WHERE Z_PK = 102");
+    std::fs::create_dir_all(mac.folder().join("ROIs")).unwrap();
+    std::fs::write(mac.folder().join("ROIs/2.25.1-0.dcm"), "old").unwrap();
+    let report = mac.migrate(&mac.library());
+    assert_eq!(report.roi_files, tally(1, 1));
+    assert_eq!(report.strays.old_rois, 1);
 }
 
 #[test]

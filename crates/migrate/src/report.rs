@@ -88,6 +88,8 @@ pub struct Strays {
     pub refused: u64,
     /// In `REPORTS`.
     pub reports: u64,
+    /// In `ROIs`, where very old versions kept the files with ROIs.
+    pub old_rois: u64,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -98,15 +100,35 @@ pub struct RoiTally {
     pub usable: u64,
     /// The image is not in the library.
     pub without_image: u64,
-    /// Kept in the file, but this program cannot show them.
-    pub not_shown: u64,
+    /// Kept in the file. This program cannot show them, as it does not have the kind.
+    pub other_kind: u64,
+    /// Kept in the file, but damaged, or without what this program needs to show them.
+    pub unreadable: u64,
+    /// Horos has changed their file since an earlier import. The library uses the one that it
+    /// had, and keeps this one as a conflict.
+    pub changed_in_horos: u64,
     /// Among the usable ones: shown on all images of the series in Horos, here on one.
     pub on_whole_series: u64,
 }
 
 impl RoiTally {
+    pub(crate) fn add(&mut self, t: &Self) {
+        self.found += t.found;
+        self.usable += t.usable;
+        self.without_image += t.without_image;
+        self.other_kind += t.other_kind;
+        self.unreadable += t.unreadable;
+        self.changed_in_horos += t.changed_in_horos;
+        self.on_whole_series += t.on_whole_series;
+    }
+
     pub fn adds_up(&self) -> bool {
-        self.found == self.usable + self.without_image + self.not_shown
+        self.found
+            == self.usable
+                + self.without_image
+                + self.other_kind
+                + self.unreadable
+                + self.changed_in_horos
     }
 }
 
@@ -166,6 +188,9 @@ pub enum IssueKind {
     Roi(Problem),
     /// ROIs whose image is not in the library, `count` of them.
     RoiWithoutImage,
+    /// Horos has changed this file with `count` ROIs since an earlier import. The one that is
+    /// here stays in use.
+    RoisChanged,
     // Reports
     /// An address on the web, not a file.
     ReportIsLink,

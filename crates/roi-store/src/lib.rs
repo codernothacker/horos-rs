@@ -28,11 +28,16 @@
 //! ROI files of Horos and OsiriX (import only). All input is untrusted: damage gives a
 //! [`ReadError`] or a [`Problem`], never a panic, and neither quotes values of the file.
 //!
+//! # Copies without identity
+//! `viewer-deid` leaves reports out or empties them. [`RoiCopies`] makes new files for its
+//! copies, with the same outlines on the copied images.
+//!
 //! [`csv`] writes a table for spreadsheets.
 
 mod clip;
 mod codes;
 mod color;
+mod copies;
 mod csv;
 mod data;
 mod geometry;
@@ -47,6 +52,7 @@ mod sr;
 mod version;
 
 pub use codes::Code;
+pub use copies::{RoiCopies, RoiCopy, StoredObject, Summary};
 pub use csv::{CsvOptions, csv};
 pub use measure::{Measurement, measurements};
 pub use model::{

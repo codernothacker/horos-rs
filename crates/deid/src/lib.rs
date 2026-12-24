@@ -30,6 +30,10 @@
 //! Names of one or two bytes are not looked for, and neither are pixel data, UIDs,
 //! and plain numbers and dates.
 //!
+//! Reports are emptied or left out. Whoever can make a new one that fits the copies, for
+//! example with measurements, finds the new UIDs and dates in the [`Session`] and gives the
+//! file to [`Session::seal`], which searches it in the same way.
+//!
 //! # Where the copy differs from the table
 //!
 //! The table leaves a choice where the attribute type is not known. The form
@@ -43,6 +47,7 @@ mod counts;
 mod data;
 mod dates;
 mod error;
+mod identity;
 mod known;
 mod mapping;
 mod profile;
@@ -51,6 +56,7 @@ mod table;
 
 pub use dicom_core::Tag;
 pub use error::{Error, Result};
+pub use identity::Identity;
 pub use profile::{Dates, Profile};
 pub use session::{Report, Session, Warning};
 pub use table::EDITION;

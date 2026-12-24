@@ -496,6 +496,20 @@ fn delete_takes_what_is_selected_whichever_images_are_known() {
         pull(&mut p, &[(40.0, 40.0), (60.0, 50.0)]);
         assert_eq!(count(&mut p), image + 1);
     }
+    // All of them at once, which is one step.
+    let slices = data::SLICES as usize;
+    let roi = rois(&mut p);
+    let images: Vec<_> = roi.document.images().collect();
+    let all = images.iter().flat_map(|i| roi.document.rois(*i));
+    let all: Vec<_> = all.map(|r| r.0).collect();
+    assert_eq!(all.len(), slices);
+    roi.editor.select(all);
+    p.key_press(Key::Delete);
+    p.step();
+    assert_eq!(count(&mut p), 0);
+    let roi = rois(&mut p);
+    assert!(roi.editor.undo(&mut roi.document));
+    assert_eq!(count(&mut p), slices);
     for left in (0..data::SLICES as usize).rev() {
         study(&mut p).apply(Command::GoTo(left));
         p.step();

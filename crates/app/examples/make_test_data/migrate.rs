@@ -3,7 +3,7 @@
 //! Beside the folder is another one, with `-horos` at the end of its name, that holds a
 //! database like that of Horos 4.0.1 on a Mac. It has one study that is also in the library.
 
-use super::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files, numbered_slices};
+use super::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files, horos_rois, numbered_slices};
 use rusqlite::{Connection, params};
 use std::io::Error;
 use std::path::{Path, PathBuf};
@@ -32,6 +32,21 @@ CREATE TABLE ZSTUDY (Z_PK INTEGER PRIMARY KEY, Z_ENT INTEGER, ZLOCKEDSTUDY INTEG
     ZREFERRINGPHYSICIAN VARCHAR, ZREPORTURL VARCHAR, ZSTUDYINSTANCEUID VARCHAR,
     ZSTUDYNAME VARCHAR, ZWINDOWSSTATE BLOB);
 ";
+
+const SR_CLASS: &str = "1.2.840.10008.5.1.4.1.1.88.11";
+/// One triangle, all kinds that Horos has, and one line with a comment. Made up, see the
+/// `README.md` there.
+const TRIANGLE: &[u8] = include_bytes!("../../../roi/tests/fixtures/v11.bin");
+const ALL_KINDS: &[u8] = include_bytes!("../../../roi/tests/fixtures/all_types_v11.bin");
+const LINE: &[u8] = include_bytes!("../../../roi/tests/fixtures/rich_v11.bin");
+/// Study, image in its first series, and the ROIs. Two files are for one image, and one image
+/// is missing.
+const ROIS: [(usize, u32, &[u8]); 4] = [
+    (1, 4, ALL_KINDS),
+    (1, 5, TRIANGLE),
+    (1, 5, LINE),
+    (5, 1, TRIANGLE),
+];
 
 const NAMES: [&str; 6] = ["Moved", "Two", "Three", "Four", "Five", "Six"];
 
@@ -140,6 +155,40 @@ fn database(base: &Path) -> Result<usize, Failure> {
                 )?;
             }
         }
+    }
+    for (i, (n, image, archive)) in ROIS.into_iter().enumerate() {
+        let study = 9000 + n as u32;
+        let (key, name) = (n as i64 + 1, NAMES[n]);
+        let root = format!("2.25.301794261948172.{study}");
+        let file = Dicom::new(study, 5002, i as u32 + 1, SR_CLASS, "SR", "OsiriX ROI SR")
+            .patient(
+                &format!("Example^{name}"),
+                &format!("EX-{study}"),
+                "19650101",
+                "O",
+            )
+            .study(&format!("2026070{key}"), name);
+        let file = horos_rois(file, CT_CLASS, &format!("{root}.1.{image}"), archive);
+        number += 1;
+        let path = format!("DATABASE.noindex/10000/{number}.dcm");
+        images.write(&path, file.bytes(EXPLICIT))?;
+        let row = key * 10 + 5;
+        tx.execute(
+            "INSERT OR IGNORE INTO ZSERIES (Z_PK, Z_ENT, ZID, ZSTUDY, ZMODALITY, ZNAME)
+             VALUES (?1, 4, 5002, ?2, 'SR', 'OsiriX ROI SR')",
+            params![row, key],
+        )?;
+        tx.execute(
+            "INSERT INTO ZIMAGE (Z_PK, Z_ENT, ZFRAMEID, ZSERIES, ZPATHNUMBER,
+             ZSTOREDINDATABASEFOLDER, ZSTOREDEXTENSION, ZCOMMENT, ZCOMPRESSEDSOPINSTANCEUID)
+             VALUES (?1, 2, 0, ?2, ?1, 1, 'dcm', ?3, ?4)",
+            params![
+                number,
+                row,
+                format!("{root}.1.{image}-0"),
+                packed(&format!("{root}.5002.{}", i + 1))
+            ],
+        )?;
     }
     tx.execute_batch(
         "UPDATE ZSTUDY SET ZCOMMENT = 'Compare with the next one', ZSTATETEXT = 2,

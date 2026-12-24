@@ -3,12 +3,16 @@
 //! The copies go into a new folder whose name says that they are not finished. It loses that
 //! part when the user has looked at the files that may still name the patient.
 
+use crate::roi::copies;
 use std::collections::HashMap;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use viewer_deid::{Dates, Error, Profile, Session, Warning};
-use viewer_library::{Library, SeriesId, StudyId};
+use viewer_library::{Library, SeriesId, StoredFile, StudyId};
+use viewer_roi_store::{RoiCopies, Summary};
+
+const SEGMENTATION: &str = "1.2.840.10008.5.1.4.1.1.66.4";
 
 const NOT_FINISHED: &str = " - not finished";
 
@@ -16,6 +20,7 @@ const NOT_FINISHED: &str = " - not finished";
 pub struct Order {
     pub studies: Vec<StudyId>,
     pub profile: Profile,
+    pub rois: copies::Choice,
     /// The new folder is made in this one.
     pub folder: PathBuf,
     /// Where to write what links the copies to the patients. Only when the user wants it.
@@ -64,6 +69,7 @@ pub struct Outcome {
     pub total: u32,
     pub written: u32,
     pub items: Vec<Item>,
+    pub rois: Summary,
     /// Why it ended early.
     pub stopped: Option<String>,
     /// Whether the mapping was written, if one was wanted.
@@ -252,36 +258,57 @@ fn copy(
             }
         }
     }
+    let files: Vec<_> = files
+        .into_iter()
+        .map(|(study, found)| {
+            let rois = match order.rois.along {
+                true => copies::find(&found),
+                false => RoiCopies::default(),
+            };
+            let replaced = |uid: &String| rois.replaces(uid);
+            let is_old = |f: &StoredFile| f.sop_instance_uid.as_ref().is_some_and(replaced);
+            let (old, found): (Vec<_>, Vec<_>) = found.into_iter().partition(is_old);
+            (study, found, old, rois)
+        })
+        .collect();
     out.total = files.iter().map(|f| f.1.len() as u32).sum();
     let mut session = Session::new(order.profile.clone());
     let mut done = 0;
-    'all: for (n, (study, found)) in files.iter().enumerate() {
+    'all: for (n, (study, found, old, rois)) in files.iter().enumerate() {
         // Number and files so far of each series, in the order in which they come.
-        let mut series: HashMap<SeriesId, (u32, u32)> = HashMap::new();
+        let mut series: HashMap<(SeriesId, bool), (u32, u32)> = HashMap::new();
+        let mut next = |of: SeriesId, new: bool, remark| {
+            let next = series.len() as u32 + 1;
+            let (number, count) = series.entry((of, new)).or_insert((next, 0));
+            *count += 1;
+            Item {
+                study: n as u32 + 1,
+                series: *number,
+                file: *count,
+                source: (*study, of),
+                remark,
+            }
+        };
+        let mut sources = HashMap::new();
         for file in found {
             if !progress(done, out.total) {
                 out.stopped = Some("Cancelled".into());
                 break 'all;
             }
-            let next = series.len() as u32 + 1;
-            let (number, count) = series.entry(file.series).or_insert((next, 0));
-            *count += 1;
-            let mut item = Item {
-                study: n as u32 + 1,
-                series: *number,
-                file: *count,
-                source: (*study, file.series),
-                remark: Remark::Look(Vec::new()),
+            let mut item = next(file.series, false, Remark::Look(Vec::new()));
+            let target = match place(&folder, &item) {
+                Ok(target) => target,
+                Err(why) => {
+                    out.stopped = Some(why);
+                    break 'all;
+                }
             };
-            let target = folder.join(item.path());
-            let made = target.parent().map_or(Ok(()), fs::create_dir_all);
-            if let Err(e) = made {
-                out.stopped = Some(format!("A folder cannot be made: {}", io(&e)));
-                break 'all;
-            }
             match session.deidentify_file(&file.path, &target) {
                 Ok(report) => {
                     out.written += 1;
+                    if let Some(uid) = &file.sop_instance_uid {
+                        sources.insert(uid.clone(), file.path.clone());
+                    }
                     if !report.warnings.is_empty() {
                         item.remark = Remark::Look(report.warnings);
                         out.items.push(item);
@@ -298,6 +325,41 @@ fn copy(
             }
             done += 1;
         }
+        if rois.is_empty() {
+            continue;
+        }
+        if !progress(done, out.total) {
+            out.stopped = Some("Cancelled".into());
+            break 'all;
+        }
+        let series_of = |path: &Path| {
+            let old = old.iter().find(|f| f.path == path);
+            // One of them, but not without a place.
+            old.or(found.first()).map_or(SeriesId(0), |f| f.series)
+        };
+        let (new, summary) = rois.make(&mut session, &sources, order.rois.texts);
+        out.total += (new.len() + summary.failed.len()) as u32;
+        for file in new {
+            let is_mask = file.sop_class_uid == SEGMENTATION;
+            let of = series_of(&file.source);
+            let item = next(of, is_mask, Remark::Look(Vec::new()));
+            let written = place(&folder, &item).and_then(|target| {
+                let failed = |e| format!("The copies cannot be written: {}", io(&e));
+                write_new(&target, &file.bytes).map_err(failed)
+            });
+            if let Err(why) = written {
+                out.stopped = Some(why);
+                break 'all;
+            }
+            out.written += 1;
+            done += 1;
+        }
+        for (path, why) in &summary.failed {
+            let remark = Remark::LeftOut(format!("the ROIs could not be copied: {why}"));
+            out.items.push(next(series_of(path), false, remark));
+            done += 1;
+        }
+        out.rois.add(summary);
     }
     if let Some(path) = order.mapping.as_ref().filter(|_| out.written > 0) {
         out.mapping = Some(session.save_mapping(path).map_err(|e| e.to_string()));
@@ -305,6 +367,25 @@ fn copy(
     progress(done, out.total);
     out.folder = Some(folder);
     out
+}
+
+/// Where the copy goes, in a folder that exists.
+fn place(folder: &Path, item: &Item) -> Result<PathBuf, String> {
+    let target = folder.join(item.path());
+    let made = target.parent().map_or(Ok(()), fs::create_dir_all);
+    made.map_err(|e| format!("A folder cannot be made: {}", io(&e)))?;
+    Ok(target)
+}
+
+/// All of it or nothing.
+fn write_new(target: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut file = fs::File::create_new(target)?;
+    let written = file.write_all(bytes).and_then(|()| file.sync_all());
+    drop(file);
+    if written.is_err() {
+        let _ = fs::remove_file(target);
+    }
+    written
 }
 
 /// Takes "not finished" from the name of the folder. Returns the new path.
@@ -346,6 +427,7 @@ mod tests {
         Order {
             studies: studies.to_vec(),
             profile: Profile::default(),
+            rois: copies::Choice::default(),
             folder: folder.to_owned(),
             mapping: None,
         }

@@ -77,8 +77,8 @@ pub struct Report {
 /// Each session makes its own random UIDs, pseudonyms and date offsets.
 /// Copies from two sessions cannot be linked, unless the mapping was saved.
 pub struct Session {
-    profile: Profile,
-    mapping: Mapping,
+    pub(crate) profile: Profile,
+    pub(crate) mapping: Mapping,
 }
 
 /// Leaves out the mapping, which holds patient data.
@@ -207,6 +207,7 @@ impl Session {
             &source.known,
             &self.mapping,
             &self.profile,
+            &|_, _| false,
         )?;
         Ok(Copy {
             set,
@@ -282,7 +283,7 @@ impl Session {
     }
 
     /// The attributes that say that and how the copy was de-identified.
-    fn state_method(&self, set: &mut Vec<Element>, overlays: bool) {
+    pub(crate) fn state_method(&self, set: &mut Vec<Element>, overlays: bool) {
         let p = &self.profile;
         let mut codes = vec![("113100", "Basic Application Confidentiality Profile")];
         if p.clean_descriptors {
@@ -359,7 +360,7 @@ impl Session {
     }
 }
 
-fn uid_text(e: &Element) -> String {
+pub(crate) fn uid_text(e: &Element) -> String {
     let bytes = trim(e.bytes());
     let valid = bytes.len() <= 64 && bytes.iter().all(|b| b.is_ascii_digit() || *b == b'.');
     match valid {
@@ -369,19 +370,19 @@ fn uid_text(e: &Element) -> String {
 }
 
 /// A parsed source file.
-struct Source<'a> {
+pub(crate) struct Source<'a> {
     meta: Vec<Element<'a>>,
-    transfer_syntax: String,
-    syntax: Syntax,
-    deflated: bool,
-    set: Vec<Element<'a>>,
-    known: Known,
+    pub transfer_syntax: String,
+    pub syntax: Syntax,
+    pub deflated: bool,
+    pub set: Vec<Element<'a>>,
+    pub known: Known,
 }
 
 impl<'a> Source<'a> {
     /// Files without a preamble or without file meta information are accepted
     /// when they look like DICOM.
-    fn read(bytes: &'a [u8], inflated: &'a mut Vec<u8>) -> Result<Self> {
+    pub fn read(bytes: &'a [u8], inflated: &'a mut Vec<u8>) -> Result<Self> {
         let start = if bytes.get(128..132) == Some(b"DICM") {
             132
         } else if bytes.starts_with(b"DICM") {
@@ -434,15 +435,15 @@ impl<'a> Source<'a> {
 }
 
 /// A copy that is ready to be written.
-struct Copy<'a> {
-    set: Vec<Element<'a>>,
-    syntax: Syntax,
-    deflated: bool,
-    report: Report,
+pub(crate) struct Copy<'a> {
+    pub set: Vec<Element<'a>>,
+    pub syntax: Syntax,
+    pub deflated: bool,
+    pub report: Report,
 }
 
 impl Copy<'_> {
-    fn write(&self, out: &mut dyn Write) -> Result<()> {
+    pub fn write(&self, out: &mut dyn Write) -> Result<()> {
         self.write_io(out).map_err(Error::io("write the copy"))
     }
 

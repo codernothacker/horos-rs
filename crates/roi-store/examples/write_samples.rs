@@ -2,16 +2,20 @@
 //! in them. `tests/second_reader.py` compares the two.
 //!
 //! cargo run -p viewer-roi-store --example write_samples -- FOLDER
+//!
+//! `FOLDER/copy` gets de-identified copies of the images, with their ROIs.
 
 #[path = "../tests/common/mod.rs"]
 mod common;
 
+use std::collections::HashMap;
 use std::path::Path;
 
 use common::*;
 use serde_json::json;
+use viewer_deid::{Profile, Session};
 use viewer_roi::{Channel, Mask, Point, Roi, Shape};
-use viewer_roi_store::{CsvOptions, RoiEntry, RoiSet, csv};
+use viewer_roi_store::{CsvOptions, RoiCopies, RoiEntry, RoiSet, StoredObject, csv};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let folder = std::env::args().nth(1).ok_or("name a folder")?;
@@ -76,6 +80,63 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     std::fs::write(folder.join("expected.json"), expected)?;
     let table = csv(&set, CsvOptions { patient: true });
     std::fs::write(folder.join("rois.csv"), table)?;
+
+    let stored = |path: std::path::PathBuf, class: &str, uid: &str| StoredObject {
+        path,
+        sop_class_uid: class.into(),
+        sop_instance_uid: uid.into(),
+    };
+    let mut objects = vec![stored(
+        folder.join("v2_sr.dcm"),
+        &second.report.sop_class_uid,
+        &second.report.sop_instance_uid,
+    )];
+    for (i, file) in second.segmentations.iter().enumerate() {
+        let path = folder.join(format!("v2_seg{i}.dcm"));
+        objects.push(stored(path, &file.sop_class_uid, &file.sop_instance_uid));
+    }
+    copy(folder, &pictures, &objects, set)
+}
+
+/// As an export does it.
+fn copy(
+    folder: &Path,
+    pictures: &[Picture],
+    objects: &[StoredObject],
+    mut set: RoiSet,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let to = folder.join("copy");
+    std::fs::create_dir_all(&to)?;
+    let mut session = Session::new(Profile::default());
+    let mut sources = HashMap::new();
+    for (i, picture) in pictures.iter().enumerate() {
+        let source = folder.join(format!("image{i}.dcm"));
+        let (copy, _) = session.deidentify_bytes(&std::fs::read(&source)?)?;
+        std::fs::write(to.join(format!("image{i}.dcm")), copy)?;
+        sources.insert(picture.uid.to_owned(), source);
+    }
+    let rois = RoiCopies::find(objects.iter().cloned());
+    let (files, _) = rois.make(&mut session, &sources, false);
+    let (masks, reports): (Vec<_>, Vec<_>) =
+        (files.iter()).partition(|f| f.sop_class_uid != objects[0].sop_class_uid);
+    std::fs::write(to.join("copy_sr.dcm"), &reports[0].bytes)?;
+    for (i, file) in masks.iter().enumerate() {
+        std::fs::write(to.join(format!("copy_seg{i}.dcm")), &file.bytes)?;
+    }
+    // The same outlines on the copied images, without any text.
+    for image in &mut set.images {
+        let uid = &mut image.image.image.sop_instance_uid;
+        *uid = session.uid(uid)?;
+        image
+            .rois
+            .retain(|r| !matches!(r.roi.shape, Shape::Text { .. }));
+        for entry in &mut image.rois {
+            entry.roi.name.clear();
+            entry.roi.comments.clear();
+        }
+    }
+    let expected = serde_json::to_vec_pretty(&expected(&set))?;
+    std::fs::write(to.join("expected.json"), expected)?;
     Ok(())
 }
 

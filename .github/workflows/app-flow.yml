@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","roi","browser","restart","pacs","mpr","volume3d","cpr","print","media","report","migrate"]' || format('["{0}"]', inputs.part)) }}
+        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","roi","browser","compare","restart","pacs","mpr","volume3d","cpr","print","media","report","migrate"]' || format('["{0}"]', inputs.part)) }}
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -39,11 +39,40 @@ jobs:
           if ($p.HasExited) { $code = $p.ExitCode; echo "exit code $code" }
           else { Save-Screen "$PWD/out/time-limit.png"; $p.Kill(); echo "TIME LIMIT" }
           Get-Content out/flow-output.txt, out/flow-output.err.txt
+          if ($p.HasExited) { echo "ended at $($p.ExitTime.ToString('HH:mm:ss.fff')), output until $((Get-Item out/flow-output.txt).LastWriteTime.ToString('HH:mm:ss.fff'))" }
           if (Test-Path out/flow/flow.json) {
             $r = Get-Content out/flow/flow.json -Raw | ConvertFrom-Json
             echo "passed $($r.passed), error '$($r.error)', $($r.adapter), longest frame $($r.longest_frame_ms) ms in $($r.longest_frame_step)"
           } else { echo "flow.json is missing"; $code = 1 }
           if ($code -ne 0) { exit 1 }
+      - name: Closing with an open study while the computer is busy
+        if: always() && matrix.part == 'base'
+        shell: pwsh
+        run: |
+          . crates/app/ci/windows.ps1
+          $times = foreach ($load in $false, $true) {
+            $log = "out/close-$(if ($load) { 'busy' } else { 'idle' })"
+            $p = Start-Viewer @("--library", "library", "--backend", "dx12", "--software", "data/mr/01.dcm") $log
+            $until = (Get-Date).AddSeconds(90)
+            do { Start-Sleep -Milliseconds 300; $p.Refresh() } until ($p.HasExited -or $p.MainWindowHandle -ne 0 -or (Get-Date) -gt $until)
+            Start-Sleep -Seconds 8
+            Save-Screen "$PWD/$log.png"
+            $jobs = if ($load) { 1..(2 * [Environment]::ProcessorCount) | ForEach-Object { Start-Process pwsh -ArgumentList "-NoProfile", "-Command", "while (`$true) {}" -PassThru } }
+            if ($load) { Start-Sleep -Seconds 5 }
+            $p.Refresh()
+            $watch = [Diagnostics.Stopwatch]::StartNew()
+            $sent = $p.CloseMainWindow()
+            $ended = $p.WaitForExit(60000)
+            $ms = $watch.ElapsedMilliseconds
+            $jobs | Where-Object { $_ } | ForEach-Object { $_.Kill() }
+            if (-not $ended) { $p.Kill() }
+            Get-Content "$log.txt", "$log.err.txt" | Write-Host
+            Write-Host "closing took $ms ms, busy computer: $load, message sent: $sent, ended: $ended"
+            if (-not $sent -or -not $ended -or $p.ExitCode -ne 0) { throw "it did not close" }
+            $ms
+          }
+          # Nothing is fixed about it, so without load it has to be quick, also in software.
+          if ($times[0] -gt 3000) { throw "closing took $($times[0]) ms" }
       - name: Length of the printed lines
         if: matrix.part == 'print'
         run: |

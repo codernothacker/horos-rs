@@ -555,6 +555,27 @@ fn closing_waits_for_features() {
     assert!(started.elapsed() < Duration::from_secs(1));
 }
 
+/// A frame can take long, so none is drawn only to look whether the work has ended.
+#[test]
+fn closing_needs_no_other_frame_when_nothing_runs() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    open(&mut p, "EX-0002");
+    let started = Instant::now();
+    for kind in Kind::ALL {
+        let feature = app(&mut p).features.get_mut(*kind);
+        feature.begin_close();
+        while feature.closing().is_some() {
+            assert!(started.elapsed() < Duration::from_secs(20), "never ended");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
+    close_main_window(&mut p);
+    // Not cancelled, so that eframe ends after this frame.
+    assert_eq!(close_commands(&p), (false, false));
+}
+
 #[test]
 fn a_second_import_keeps_the_first_report() {
     let folder = tempfile::tempdir().unwrap();

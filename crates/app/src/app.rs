@@ -19,13 +19,13 @@ use crate::settings::{self, Settings};
 use crate::tasks::{Message, Services, Tasks};
 use crate::theme;
 use crate::timing;
-use crate::viewer::{Gfx, StudyView, ViewContext, ViewId, ViewRequest};
+use crate::viewer::{Gfx, Pair, Partner, StudyView, ViewContext, ViewId, ViewRequest};
 use eframe::egui::{
     self, Align, Align2, IntoAtoms as _, Layout, Ui, ViewportBuilder, ViewportCommand, ViewportId,
 };
 use eframe::egui_wgpu::{RenderState, WgpuError};
 use egui_dock::tab_viewer::OnCloseResponse;
-use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
+use egui_dock::{DockArea, DockState, Node, Split, SurfaceIndex, TabViewer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
@@ -40,6 +40,12 @@ use viewer_render::memory;
 const IMPORT_GRACE: Duration = Duration::from_secs(3);
 /// How long it waits for the features, for example for transfers that are being cut off.
 const FEATURE_GRACE: Duration = Duration::from_secs(10);
+/// And for the copy of the database, from the time when all ROIs are saved.
+const COPY_GRACE: Duration = Duration::from_secs(10);
+/// Most often all has ended in this time, and the window closes without another frame.
+const CLOSE_AT_ONCE: Duration = Duration::from_millis(700);
+/// After that the window says what it waits for, and draws itself this often.
+const CLOSE_STEP: Duration = Duration::from_millis(100);
 /// Of the report of an import, until it was drawn once.
 const REPORT_HEIGHT: f32 = 320.0;
 /// Explorer starts the program once for each selected file. They are opened together when they
@@ -108,6 +114,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
             }),
         )
     }));
+    timing::closing("windows gone");
     let ended = match ended {
         Err(panic) if !restart.ask() => resume_unwind(panic),
         Err(_) => return restart.start(),
@@ -154,7 +161,7 @@ impl Shell {
             info.name, info.backend, info.device_type, state.target_format
         );
         // The main window is there, but not shown yet.
-        desktop::keep_titles_dark();
+        desktop::prepare_new_windows();
         restart.watch(state, &cc.egui_ctx)?;
         app.set_gpu(state)?;
         if let Some(session) = session {
@@ -277,6 +284,41 @@ impl Windows {
         }
     }
 
+    /// Puts a tab over another one, if both are in the main window.
+    fn show_over(&mut self, tab: Tab, over: Tab) {
+        let (Some(path), Some(_)) = (self.dock.find_tab(&tab), self.dock.find_tab(&over)) else {
+            return;
+        };
+        self.dock.remove_tab(path);
+        if let Some(path) = self.dock.find_tab(&over) {
+            self.dock.set_focused_node_and_surface(path.node_path());
+            self.dock.push_to_focused_leaf(tab);
+        }
+    }
+
+    /// Puts a tab to the right of another one, if both are in the main window.
+    fn show_beside(&mut self, tab: Tab, of: Tab) {
+        let (Some(path), Some(_)) = (self.dock.find_tab(&tab), self.dock.find_tab(&of)) else {
+            return;
+        };
+        if !self.are_beside(tab, of) {
+            self.dock.remove_tab(path);
+            if let Some(path) = self.dock.find_tab(&of) {
+                let new = Node::leaf(tab);
+                self.dock.split(path.node_path(), Split::Right, 0.5, new);
+            }
+        }
+        for tab in [tab, of] {
+            self.show_tab(tab);
+        }
+    }
+
+    /// Whether both are in the main window and neither is behind the other.
+    fn are_beside(&self, a: Tab, b: Tab) -> bool {
+        let path = |t: Tab| self.dock.find_tab(&t).map(|p| p.node_path());
+        path(a).is_some() && path(b).is_some() && path(a) != path(b)
+    }
+
     fn remove(&mut self, tab: Tab) {
         self.torn_off.retain(|t| *t != tab);
         self.sizes.retain(|s| s.0 != tab);
@@ -389,6 +431,8 @@ pub struct App {
     budget: Option<u64>,
     views: BTreeMap<u32, StudyView>,
     next_view: u32,
+    /// Studies that are compared.
+    pairs: Vec<Pair>,
     windows: Windows,
     /// Times that own windows were drawn.
     pub window_passes: u64,
@@ -404,6 +448,8 @@ pub struct App {
     backups: Backups,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
+    /// Since then the last copy of the database is made.
+    copying: Option<Instant>,
 }
 
 impl App {
@@ -451,6 +497,7 @@ impl App {
             budget: None,
             views: BTreeMap::new(),
             next_view: 1,
+            pairs: Vec::new(),
             windows: Windows::new(),
             window_passes: 0,
             windows_made: Vec::new(),
@@ -461,6 +508,7 @@ impl App {
             features: Features::default(),
             backups: Backups::default(),
             closing: None,
+            copying: None,
             folder,
             tasks,
         };
@@ -526,6 +574,14 @@ impl App {
                 || !self.open_next.is_empty(),
             ..Default::default()
         };
+        for pair in &self.pairs {
+            let place = |id: ViewId| self.views.keys().position(|v| *v == id.0);
+            if let (Some(a), Some(b)) = (place(pair.views[0]), place(pair.views[1])) {
+                let [first, second] = pair.views.map(Tab::View);
+                let beside = self.windows.are_beside(first, second);
+                session.pairs.push(pair.save([a, b], beside));
+            }
+        }
         let mut order = Vec::new();
         for view in self.views.values() {
             let tab = Tab::View(view.id);
@@ -592,6 +648,22 @@ impl App {
             if let (Some(tab), Some(window)) = (tab, own_window) {
                 self.windows.sizes.push((*tab, *window));
                 self.tear_off_tab(*tab);
+            }
+        }
+        for saved in &session.pairs {
+            let view = |i: usize| match order.get(saved.studies[i])?.0? {
+                Tab::View(id) => Some(id),
+                _ => None,
+            };
+            if let (Some(a), Some(b)) = (view(0), view(1))
+                && a != b
+            {
+                self.end_link(a);
+                self.end_link(b);
+                self.pairs.push(Pair::restored([a, b], saved));
+                if saved.beside {
+                    self.windows.show_beside(Tab::View(b), Tab::View(a));
+                }
             }
         }
         let front = session.front.and_then(|i| order.get(i)?.0);
@@ -750,6 +822,59 @@ impl App {
         self.leave_full_screen(Tab::View(id));
         self.windows.remove(Tab::View(id));
         self.views.remove(&id.0);
+        self.end_link(id);
+    }
+
+    /// The studies are scrolled together from now on, as far as their positions allow it. A
+    /// study that was linked with another one leaves that.
+    pub fn link(&mut self, first: ViewId, second: ViewId) {
+        let open = |id: ViewId| self.views.contains_key(&id.0);
+        if first == second || !open(first) || !open(second) {
+            return;
+        }
+        // The new one takes the place of the one before, instead of a third column.
+        if let Some(before) = self.pair_of(first).map(|p| Tab::View(p.other(first)))
+            && self.windows.are_beside(before, Tab::View(first))
+            && !self.windows.are_beside(Tab::View(second), Tab::View(first))
+        {
+            self.windows.show_over(Tab::View(second), before);
+        }
+        self.end_link(first);
+        self.end_link(second);
+        self.pairs.push(Pair::new(first, second));
+        self.windows
+            .show_beside(Tab::View(second), Tab::View(first));
+    }
+
+    pub fn end_link(&mut self, view: ViewId) {
+        self.pairs.retain(|p| !p.has(view));
+    }
+
+    /// Opens a study to be compared with one that is open.
+    pub fn open_beside(&mut self, view: ViewId, study: StudyId) -> Option<ViewId> {
+        let new = self.open(study, None)?;
+        self.link(view, new);
+        Some(new)
+    }
+
+    fn pair_beside(&mut self, view: ViewId) {
+        let pair = self.pairs.iter().find(|p| p.has(view));
+        if let Some([first, second]) = pair.map(|p| p.views.map(Tab::View)) {
+            self.dock_tab(first);
+            self.dock_tab(second);
+            self.windows.show_beside(second, first);
+        }
+    }
+
+    /// For `--flow`: with its two studies, in the order of the pair.
+    pub fn pair_mut(&mut self, view: ViewId) -> Option<(&mut Pair, [&StudyView; 2])> {
+        let pair = self.pairs.iter_mut().find(|p| p.has(view))?;
+        let [a, b] = pair.views.map(|v| self.views.get(&v.0));
+        Some((pair, [a?, b?]))
+    }
+
+    pub fn pair_of(&self, view: ViewId) -> Option<&Pair> {
+        self.pairs.iter().find(|p| p.has(view))
     }
 
     /// Opens the tab or brings it to the front.
@@ -813,6 +938,15 @@ impl App {
     #[cfg(test)]
     pub fn views(&self) -> impl Iterator<Item = &StudyView> {
         self.views.values()
+    }
+
+    /// Not behind another tab.
+    #[cfg(test)]
+    pub fn is_in_front(&self, view: ViewId) -> bool {
+        let tab = Tab::View(view);
+        let mut leaves = self.windows.dock.iter_leaves();
+        self.windows.torn_off.contains(&tab)
+            || leaves.any(|(_, leaf)| leaf.tabs().get(leaf.active.0) == Some(&tab))
     }
 
     #[cfg(test)]
@@ -1079,6 +1213,7 @@ impl App {
                 if let Some(summary) = summary
                     && let Some(importing) = self.importing.take()
                 {
+                    let studies = summary.studies.clone();
                     let report = importing.into_report(summary);
                     match self.opening.take() {
                         Some(paths) if report.summary.stopped.is_none() => {
@@ -1087,6 +1222,9 @@ impl App {
                         _ => self.add_report(report),
                     }
                     self.browser.refresh();
+                    for study in studies {
+                        self.on_views_of(study, StudyView::follow_arrivals);
+                    }
                 }
             }
             Message::Opened(study, report) => {
@@ -1281,7 +1419,7 @@ impl App {
                 // egui makes the window before it asks what is in it.
                 if !self.shown_windows.contains(&tab) {
                     self.shown_windows.push(tab);
-                    desktop::keep_titles_dark();
+                    desktop::prepare_new_windows();
                     self.windows_made
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }
@@ -1345,9 +1483,16 @@ impl App {
             return Vec::new();
         };
         let full_screen = self.full_screen.is_some_and(|f| f.0 == Tab::View(id));
-        let Some(view) = self.views.get_mut(&id.0) else {
+        // While it is drawn, it can look at the one it is compared with.
+        let Some(mut view) = self.views.remove(&id.0) else {
             return Vec::new();
         };
+        let mut pair = self.pairs.iter_mut().find(|p| p.has(id));
+        let other = pair.as_ref().map(|p| p.other(id).0);
+        let partner = pair.as_mut().and_then(|pair| {
+            let other = self.views.get(&pair.other(id).0)?;
+            Some(Partner::new(pair, &view, other))
+        });
         let mut cx = ViewContext {
             gfx: self.gfx.as_ref(),
             services: Services {
@@ -1360,10 +1505,18 @@ impl App {
             own_window,
             keys,
             full_screen,
+            pair: partner,
+            others: self.views.values().map(|v| (v.id, v.title())).collect(),
             requests: Vec::new(),
         };
         view.ui(ui, &mut cx);
-        cx.requests
+        let requests = cx.requests;
+        let other = other.and_then(|id| self.views.get_mut(&id));
+        if view.pair_drawn(pair, other) {
+            ui.ctx().request_repaint_of(ViewportId::ROOT);
+        }
+        self.views.insert(id.0, view);
+        requests
     }
 
     pub fn view_request(&mut self, id: ViewId, request: ViewRequest) {
@@ -1385,6 +1538,12 @@ impl App {
             ViewRequest::FullScreen(on) => {
                 self.set_full_screen(on.then_some(Tab::View(id)));
             }
+            ViewRequest::OpenBeside(study) => {
+                self.open_beside(id, study);
+            }
+            ViewRequest::Link(other) => self.link(id, other),
+            ViewRequest::Beside => self.pair_beside(id),
+            ViewRequest::EndLink => self.end_link(id),
         }
     }
 
@@ -1396,7 +1555,8 @@ impl App {
             }
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
-            R::StudyChanged(study) => self.study_changed(study),
+            R::StudyChanged(study) => self.on_views_of(study, StudyView::read),
+            R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
             R::SaveSettings => self.save_settings(),
             R::Trouble(text) => self.trouble = Some(text),
             R::Show(tab) => {
@@ -1423,11 +1583,11 @@ impl App {
         }
     }
 
-    fn study_changed(&mut self, study: StudyId) {
+    fn on_views_of(&mut self, study: StudyId, work: impl Fn(&mut StudyView, Services)) {
         let views = self.views.values().filter(|v| v.study == study);
         let views: Vec<ViewId> = views.map(|v| v.id).collect();
         for view in views {
-            self.with_view(view, StudyView::read);
+            self.with_view(view, &work);
         }
     }
 
@@ -1497,7 +1657,7 @@ impl App {
                 // Images in memory would keep their place although nobody can see them.
                 self.loader.forget_closed();
             }
-            Request::StudyChanged(study) => self.study_changed(study),
+            Request::StudyChanged(study) => self.on_views_of(study, StudyView::read),
             Request::SaveSettings => self.save_settings(),
         }
     }
@@ -1618,24 +1778,39 @@ impl App {
             return;
         }
         self.begin_close();
-        // Only the user can answer it, however long that takes.
+        // ROIs are saved by the logic of their view, and only the user can answer its questions,
+        // however long that takes. Nothing else needs a frame. Every look at it from a new one
+        // costs that frame, and closing by command two more: a second for each on a busy
+        // computer or without a graphics card.
+        let wait = if asked { CLOSE_AT_ONCE } else { CLOSE_STEP };
+        let started = Instant::now();
+        while !self.is_leaving_rois() && !self.busy().is_empty() && started.elapsed() < wait {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let asks = self.views.values().find(|v| v.rois().asks()).map(|v| v.id);
         if let Some(id) = asks {
             self.show(Tab::View(id));
         }
         if self.busy().is_empty() && asks.is_none() {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            if !asked {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         } else {
             if asked {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
-            ctx.request_repaint_after(Duration::from_millis(50));
+            ctx.request_repaint_after(Duration::from_millis(20));
         }
+    }
+
+    fn is_leaving_rois(&self) -> bool {
+        self.views.values().any(|v| v.rois().is_leaving())
     }
 
     fn begin_close(&mut self) {
         if self.closing.is_none() {
             self.closing = Some(Instant::now());
+            timing::closing("begun");
             if let Some(desk) = &self.desk {
                 desk.close();
             }
@@ -1646,7 +1821,10 @@ impl App {
             for view in self.views.values_mut() {
                 view.leave(Leaving::Program);
             }
-            // After the views, which may still have ROIs to save.
+        }
+        // It is to have the ROIs too, however long they took.
+        if self.copying.is_none() && !self.is_leaving_rois() {
+            self.copying = Some(Instant::now());
             if let Shelf::Open(library) = &self.shelf {
                 self.backups.at_the_end(library, &self.tasks);
             }
@@ -1660,16 +1838,18 @@ impl App {
         if waited < IMPORT_GRACE && self.importing.as_ref().is_some_and(|i| !i.is_finished()) {
             busy.push("Stopping the import");
         }
-        if self.views.values().any(|v| v.rois().is_leaving()) {
+        if self.is_leaving_rois() {
             // It ends in any case: with a new version, or with a question.
             busy.push("Saving ROIs");
         }
         if waited < FEATURE_GRACE {
             let features = Kind::ALL.iter().map(|k| self.features.get(*k));
             busy.extend(features.filter_map(Feature::closing));
-            if self.backups.is_running() {
-                busy.push("Copying the database");
-            }
+        }
+        // Not begun yet, it waits for the ROIs above.
+        let copying = self.copying.map_or(Duration::ZERO, |c| c.elapsed());
+        if copying < COPY_GRACE && self.backups.is_running() {
+            busy.push("Copying the database");
         }
         busy
     }
@@ -1682,11 +1862,13 @@ impl App {
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
+        timing::closing("work ended");
         self.backups.stop();
         // Threads that still work with it would keep it from being closed.
         if let Shelf::Open(library) = &self.shelf {
             library.checkpoint();
         }
+        timing::closing("database written");
     }
 }
 

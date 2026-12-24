@@ -16,6 +16,9 @@ mod canvas;
 mod commands;
 #[cfg(test)]
 mod commands_tests;
+pub mod copies;
+#[cfg(test)]
+mod copies_tests;
 mod growing;
 mod horos_file;
 #[cfg(test)]
@@ -33,6 +36,8 @@ mod settings;
 mod store;
 #[cfg(test)]
 mod store_tests;
+#[cfg(test)]
+mod taken_over_tests;
 #[cfg(test)]
 mod tests;
 mod values;
@@ -89,22 +94,6 @@ pub fn is_roi_series(series: &SeriesRow) -> bool {
             "ROI measurements" | viewer_roi::horos::SERIES_DESCRIPTION
         ) | ("SEG", "ROI segmentation")
     )
-}
-
-/// What becomes of ROIs in de-identified copies. For the user, before they are made.
-pub fn note_on_copies(profile: &viewer_deid::Profile) -> String {
-    let reports = if profile.allow_structured_reports {
-        "The copies of ROI files are emptied: outlines, values and names are not in them."
-    } else {
-        "Files with ROIs are reports, which are left out of the copies."
-    };
-    let brushes = if profile.clean_descriptors {
-        "Brush ROIs go along as segmentations, without their names."
-    } else {
-        "Brush ROIs go along as segmentations, with the names that you typed. Make sure that \
-         they name nobody."
-    };
-    format!("ROIs: {reports} {brushes}")
 }
 
 /// For copies that name the patient.

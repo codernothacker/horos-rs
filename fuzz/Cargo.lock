@@ -4266,7 +4266,9 @@ dependencies = [
  "unicode-normalization",
  "viewer-dicom-core",
  "viewer-library",
+ "viewer-roi",
  "viewer-roi-store",
+ "zip",
 ]
 
 [[package]]
@@ -4356,6 +4358,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "thiserror 2.0.24",
+ "viewer-deid",
  "viewer-dicom-core",
  "viewer-roi",
  "viewer-types",
