@@ -399,7 +399,7 @@ fn one_view_can_cover_the_screen() {
     p.step();
     assert_eq!(full_screen_commands(&p, ViewportId::ROOT), [true]);
     // No tabs, but the images and the warning.
-    assert!(p.query_by_label("Studies").is_none());
+    assert!(p.query_by_label("Local Database").is_none());
     p.get_by_label("Image 1 of 24");
     p.get_by_label("Not for diagnostic use");
     p.key_press(Key::ArrowDown);
@@ -493,10 +493,10 @@ fn a_feature_has_tabs_windows_and_answers() {
     ask(&mut p, feature::Request::FullScreen(PROBE, true));
     p.step();
     assert_eq!(app(&mut p).features.probe.last, Some((false, true, true)));
-    assert!(p.query_by_label("Studies").is_none());
+    assert!(p.query_by_label("Local Database").is_none());
     ask(&mut p, feature::Request::OpenStudy(studies[0], None));
     p.step();
-    p.get_by_label("Studies");
+    p.get_by_label("Local Database");
     assert_eq!(view(app(&mut p)).unwrap().study, studies[0]);
 
     ask(&mut p, feature::Request::Trouble("No connection".into()));

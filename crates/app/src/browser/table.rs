@@ -108,8 +108,8 @@ impl Column {
     /// The least width with which it is still worth to be shown without being asked for.
     fn tight(self) -> f32 {
         match self {
-            Self::Name => 150.0,
-            Self::Description => 110.0,
+            Self::Name => 168.0,
+            Self::Description => 105.0,
             _ => self.info().width,
         }
     }
@@ -356,7 +356,7 @@ impl Browser {
                 self.empty(ui, body);
             } else {
                 self.focus_area(ui, body, total, cx);
-                offset = self.rows(ui, total, width.max(body.width()), &places, cx);
+                offset = self.rows(ui, total, width, &places, cx);
             }
         }
         // After the rows, so that it moves sideways together with them.
@@ -413,6 +413,12 @@ impl Browser {
         let patient = self.focused_patient();
         let now = chrono::Utc::now().timestamp();
         let lines = self.outline.lines(total);
+        let mut room = ui.available_width();
+        if lines as f32 * ROW > height {
+            room -= ui.spacing().scroll.allocated_width();
+        }
+        // Rows end where the list ends, also when the columns end before.
+        let width = width.max(room);
         let shown = area
             .id_salt("rows")
             .show_rows(ui, ROW, lines as usize, |ui, visible| {
@@ -1150,7 +1156,7 @@ mod tests {
         use Column as C;
         let columns = |room| Column::fitting(room);
         let width = |s: &[Shown]| s.iter().map(|s| s.width).sum::<f32>();
-        for room in (150..2200).step_by(7) {
+        for room in (170..2200).step_by(7) {
             let shown = columns(room as f32);
             assert!(width(&shown) <= room as f32 && shown[0].column == C::Name);
         }

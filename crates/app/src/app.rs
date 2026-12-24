@@ -204,6 +204,12 @@ impl Shell {
 }
 
 impl eframe::App for Shell {
+    fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
+        if self.flow.is_some() {
+            crate::flow::add_events(ctx, input);
+        }
+    }
+
     /// Also runs while the windows are hidden, so imports and results go on.
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         if let Some(seconds) = frame.info().cpu_usage {
@@ -2072,7 +2078,7 @@ impl TabViewer for Tabs<'_> {
 
     fn title(&mut self, tab: &mut Tab) -> egui::WidgetText {
         match tab {
-            Tab::Studies => "Studies".into(),
+            Tab::Studies => "Local Database".into(),
             Tab::View(id) => match self.app.view(*id) {
                 Some(view) => view.title().into(),
                 None => "Study".into(),

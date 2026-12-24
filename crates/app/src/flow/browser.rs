@@ -80,7 +80,7 @@ impl Step for Menu {
                 modifiers,
             }],
         };
-        ctx.input_mut(|i| i.events.extend(events));
+        super::send_events(ctx, events);
         Ok(())
     }
 
