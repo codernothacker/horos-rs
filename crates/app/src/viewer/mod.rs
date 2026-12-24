@@ -83,6 +83,10 @@ pub struct StudyView {
     laid_out: bool,
     /// Something could not be saved.
     problem: Option<String>,
+    /// The list of keys is open.
+    help: bool,
+    /// How new tiles draw pixels.
+    smooth: bool,
     /// To be told to the application.
     library_changed: bool,
     error: Option<String>,
@@ -128,6 +132,8 @@ impl StudyView {
             enlarged: None,
             laid_out: false,
             problem: None,
+            help: false,
+            smooth: true,
             library_changed: false,
             error: None,
             requests: 0,
@@ -300,6 +306,7 @@ impl StudyView {
                         let only = before.as_ref().is_some_and(|b| b.1.only_keys);
                         let images = KeyImages::new(entries, only);
                         let mut content = Content::with(row, images, services.loader);
+                        content.set_smooth(self.smooth);
                         if let Some((_, kept)) = before {
                             content.restore(&kept);
                         }
@@ -367,6 +374,28 @@ impl StudyView {
         if tile < self.tiles.len() {
             self.active = tile;
             self.enlarged = self.enlarged.map(|_| tile);
+        }
+    }
+
+    fn set_smooth(&mut self, on: bool) {
+        self.smooth = on;
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            content.set_smooth(on);
+        }
+    }
+
+    fn toggle_smooth(&mut self, cx: &mut ViewContext) {
+        let on = !self.active().map_or(self.smooth, Content::is_smooth);
+        self.set_smooth(on);
+        cx.settings.smooth = on;
+        cx.requests.push(ViewRequest::SaveSettings);
+    }
+
+    fn undo(&mut self, back: bool) {
+        match self.active_mut() {
+            Some(content) if back => content.undo(),
+            Some(content) => content.redo(),
+            None => {}
         }
     }
 
@@ -441,6 +470,9 @@ impl StudyView {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         self.drawn = true;
+        if self.smooth != cx.settings.smooth {
+            self.set_smooth(cx.settings.smooth);
+        }
         if std::mem::take(&mut self.library_changed) {
             cx.requests.push(ViewRequest::LibraryChanged);
         }
@@ -479,6 +511,7 @@ impl StudyView {
             }
             self.tile_grid(ui, cx);
         });
+        self.help_window(ui);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             cx.requests.push(ViewRequest::Close);
         }

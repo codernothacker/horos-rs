@@ -645,3 +645,80 @@ fn key_images_are_marked_found_and_shown_alone() {
     p.run_steps(2);
     assert!(p.query_by_label_contains("was not saved").is_none());
 }
+
+#[test]
+fn keys_presets_and_typed_windows() {
+    use egui::accesskit::Role;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let state = |p: &mut Program| {
+        let viewport = &view(app(p)).unwrap().active().unwrap().viewport;
+        let window = viewport.windowing().unwrap().window;
+        (viewport.state().clone(), [window.center, window.width])
+    };
+    p.key_press(Key::Num1);
+    p.step();
+    assert_eq!(state(&mut p).1, [40.0, 350.0]);
+    p.key_press(Key::Num4);
+    p.step();
+    assert_eq!(state(&mut p).1, [-500.0, 1400.0]);
+    p.key_press(Key::Num0);
+    p.step();
+    assert_eq!(state(&mut p).1, [40.0, 400.0]);
+
+    // Typed. While the field has the focus, keys belong to it.
+    let fields: Vec<_> = p.get_all_by_role(Role::SpinButton).collect();
+    assert_eq!(fields.len(), 2);
+    fields[1].click();
+    drop(fields);
+    p.run_steps(3);
+    p.key_press(Key::I);
+    p.key_press(Key::Home);
+    p.run_steps(2);
+    assert!(!state(&mut p).0.invert);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    p.event(egui::Event::Text("80".into()));
+    p.step();
+    // Not before it is finished.
+    assert_eq!(state(&mut p).1, [40.0, 400.0]);
+    p.key_press(Key::Enter);
+    p.run_steps(3);
+    assert_eq!(state(&mut p).1, [40.0, 80.0]);
+    p.key_press(Key::I);
+    p.step();
+    assert!(state(&mut p).0.invert);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.step();
+    assert_eq!(state(&mut p).1, [40.0, 400.0]);
+
+    p.key_press(Key::S);
+    p.key_press(Key::O);
+    p.step();
+    let interpolation = state(&mut p).0.interpolation;
+    assert_eq!(interpolation, viewer_engine::Interpolation::Nearest);
+    let settings = &app(&mut p).settings_mut().viewer;
+    assert!(!settings.smooth && !settings.overlays);
+
+    p.key_press(Key::F1);
+    p.run_steps(3);
+    p.get_by_label("Keys and mouse");
+    p.get_by_label("Mark as key image, or not");
+    p.get_by_label("4   Lung");
+    p.key_press(Key::I);
+    p.step();
+    assert!(!state(&mut p).0.invert);
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    assert!(p.query_by_label("Keys and mouse").is_none());
+
+    // The colours of the menu.
+    p.get_by_label("Colours").click();
+    p.run_steps(2);
+    p.get_by_label("GEcolor").click();
+    p.run_steps(3);
+    let clut = state(&mut p).0.clut;
+    assert_eq!(clut, viewer_engine::Clut::Named("GEcolor".into()));
+}

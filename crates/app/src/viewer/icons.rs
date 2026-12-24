@@ -21,6 +21,8 @@ pub enum Icon {
     FullScreen,
     KeyImage,
     Overlay,
+    Smooth,
+    Help,
 }
 
 impl Symbol for Icon {
@@ -162,6 +164,22 @@ impl Symbol for Icon {
                 painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
                 painter.circle_stroke(at(-1.5, 0.0), 3.2, stroke);
                 open(vec![at(2.0, 2.5), at(5.0, 4.5)]);
+            }
+            Icon::Smooth => {
+                // Steps, and the curve through them.
+                open(vec![
+                    at(-7.0, 5.5),
+                    at(-3.0, 5.5),
+                    at(-3.0, 0.5),
+                    at(2.0, 0.5),
+                    at(2.0, -4.5),
+                    at(7.0, -4.5),
+                ]);
+                open(vec![at(-7.0, 2.5), at(7.0, -7.0)]);
+            }
+            Icon::Help => {
+                let middle = Align2::CENTER_CENTER;
+                painter.text(center, middle, "?", theme::font(15.0), color);
             }
             Icon::Stop => {
                 let square = Rect::from_center_size(center, vec2(10.0, 10.0));

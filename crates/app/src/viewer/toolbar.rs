@@ -1,6 +1,6 @@
 //! The bar above the images.
 
-use super::cine::clock;
+use super::cine::{MAX_RATE, clock};
 use super::icons::Icon;
 use super::key_images::KeyImages;
 use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest};
@@ -11,7 +11,7 @@ use eframe::egui::{
 };
 use std::f64::consts::FRAC_PI_2;
 use viewer_engine::{
-    Cine, CineMode, Clut, Command, Direction, Grid, WindowChoice, WindowPreset, Zoom, color_table,
+    Cine, CineMode, Clut, Command, Direction, Grid, WindowChoice, Zoom, color_table,
     color_table_names,
 };
 
@@ -23,85 +23,18 @@ impl StudyView {
     }
 
     pub(super) fn tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        ui.horizontal(|ui| {
+        // The buttons at the right keep their place, and the others take a second line when the
+        // window is narrow.
+        ui.horizontal_top(|ui| {
             ui.spacing_mut().item_spacing.x = 2.0;
-            for (rows, columns) in LAYOUTS {
-                let on = self.grid == Grid::new(rows, columns);
-                let hint = format!("Layout {rows} x {columns}");
-                if theme::tool(ui, Icon::Grid(rows, columns), on, &hint).clicked() {
-                    self.set_layout(rows, columns, cx.services);
-                }
-            }
-            if let Some(grid) = grid_menu(ui, "Layout", "Layout", self.grid) {
-                self.set_layout(grid.rows(), grid.columns(), cx.services);
-            }
-            let images = self.active().map(Content::grid);
-            ui.add_enabled_ui(images.is_some(), |ui| {
-                let grid = grid_menu(ui, "Images", "Images", images.unwrap_or_default());
-                if let Some(grid) = grid {
-                    self.set_images(grid.rows(), grid.columns());
-                }
+            let buttons = 4.0 * 32.0;
+            let width = ui.available_width() - buttons;
+            let line = Layout::left_to_right(Align::Min).with_main_wrap(true);
+            ui.allocate_ui_with_layout(vec2(width, theme::CONTROL), line, |ui| {
+                ui.set_width(width);
+                self.left_tools(ui, cx);
             });
-            theme::gap(ui);
-            let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
-            ui.add_enabled_ui(self.active().is_some(), |ui| {
-                self.window_menu(ui);
-                self.color_menu(ui);
-                for (icon, on, hint, command) in [
-                    (Icon::Invert, inverted, "Invert (I)", Command::ToggleInvert),
-                    (
-                        Icon::FlipHorizontal,
-                        false,
-                        "Flip left to right (H)",
-                        Command::FlipHorizontal,
-                    ),
-                    (
-                        Icon::FlipVertical,
-                        false,
-                        "Flip top to bottom (V)",
-                        Command::FlipVertical,
-                    ),
-                    (
-                        Icon::Rotate,
-                        false,
-                        "Rotate clockwise",
-                        Command::Rotate(FRAC_PI_2),
-                    ),
-                    (Icon::Fit, false, "Fit (F)", Command::SetZoom(Zoom::Fit)),
-                    (
-                        Icon::Actual,
-                        false,
-                        "One screen pixel per image pixel",
-                        Command::SetZoom(Zoom::Scale(1.0)),
-                    ),
-                    (Icon::Reset, false, "Reset (R)", Command::Reset),
-                ] {
-                    if theme::tool(ui, icon, on, hint).clicked() {
-                        self.apply(command);
-                    }
-                }
-            });
-            theme::gap(ui);
-            let hint = "Text on images";
-            if theme::tool(ui, Icon::Text, cx.settings.annotations, hint).clicked() {
-                cx.settings.annotations = !cx.settings.annotations;
-                cx.requests.push(ViewRequest::SaveSettings);
-            }
-            let hint = "Overlays (O)";
-            if theme::tool(ui, Icon::Overlay, cx.settings.overlays, hint).clicked() {
-                cx.settings.overlays = !cx.settings.overlays;
-                cx.requests.push(ViewRequest::SaveSettings);
-            }
-            link_menu(ui, cx);
-            theme::gap(ui);
-            self.cine_tools(ui, cx);
-            theme::gap(ui);
-            self.key_tools(ui, cx);
-            if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
-                theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
                 if theme::tool(ui, theme::Close, false, "Close study").clicked() {
                     cx.requests.push(ViewRequest::Close);
                 }
@@ -117,8 +50,94 @@ impl StudyView {
                 if theme::tool(ui, Icon::FullScreen, on, "Full screen (F11)").clicked() {
                     cx.requests.push(ViewRequest::FullScreen(!on));
                 }
+                if theme::tool(ui, Icon::Help, self.help, "Keys and mouse (F1)").clicked() {
+                    self.help = !self.help;
+                }
             });
         });
+    }
+
+    fn left_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        for (rows, columns) in LAYOUTS {
+            let on = self.grid == Grid::new(rows, columns);
+            let hint = format!("Layout {rows} x {columns}");
+            if theme::tool(ui, Icon::Grid(rows, columns), on, &hint).clicked() {
+                self.set_layout(rows, columns, cx.services);
+            }
+        }
+        if let Some(grid) = grid_menu(ui, "Layout", "Layout", self.grid) {
+            self.set_layout(grid.rows(), grid.columns(), cx.services);
+        }
+        let images = self.active().map(Content::grid);
+        ui.add_enabled_ui(images.is_some(), |ui| {
+            let grid = grid_menu(ui, "Images", "Images", images.unwrap_or_default());
+            if let Some(grid) = grid {
+                self.set_images(grid.rows(), grid.columns());
+            }
+        });
+        theme::gap(ui);
+        let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
+        ui.add_enabled_ui(self.active().is_some(), |ui| {
+            self.window_menu(ui);
+            self.window_fields(ui);
+            self.color_menu(ui);
+            for (icon, on, hint, command) in [
+                (Icon::Invert, inverted, "Invert (I)", Command::ToggleInvert),
+                (
+                    Icon::FlipHorizontal,
+                    false,
+                    "Flip left to right (H)",
+                    Command::FlipHorizontal,
+                ),
+                (
+                    Icon::FlipVertical,
+                    false,
+                    "Flip top to bottom (V)",
+                    Command::FlipVertical,
+                ),
+                (
+                    Icon::Rotate,
+                    false,
+                    "Rotate clockwise",
+                    Command::Rotate(FRAC_PI_2),
+                ),
+                (Icon::Fit, false, "Fit (F)", Command::SetZoom(Zoom::Fit)),
+                (
+                    Icon::Actual,
+                    false,
+                    "One screen pixel per image pixel",
+                    Command::SetZoom(Zoom::Scale(1.0)),
+                ),
+                (Icon::Reset, false, "Reset (R)", Command::Reset),
+            ] {
+                if theme::tool(ui, icon, on, hint).clicked() {
+                    self.apply(command);
+                }
+            }
+        });
+        theme::gap(ui);
+        let hint = "Text on images";
+        if theme::tool(ui, Icon::Text, cx.settings.annotations, hint).clicked() {
+            cx.settings.annotations = !cx.settings.annotations;
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+        let hint = "Overlays (O)";
+        if theme::tool(ui, Icon::Overlay, cx.settings.overlays, hint).clicked() {
+            cx.settings.overlays = !cx.settings.overlays;
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+        let smooth = self.active().map_or(self.smooth, Content::is_smooth);
+        if theme::tool(ui, Icon::Smooth, smooth, "Smooth pixels (S)").clicked() {
+            self.toggle_smooth(cx);
+        }
+        link_menu(ui, cx);
+        theme::gap(ui);
+        self.cine_tools(ui, cx);
+        theme::gap(ui);
+        self.key_tools(ui, cx);
+        if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
+            theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
+        }
     }
 
     fn color_menu(&mut self, ui: &mut Ui) {
@@ -158,6 +177,42 @@ impl StudyView {
         }
     }
 
+    /// Level and width as numbers, to type or to drag.
+    fn window_fields(&mut self, ui: &mut Ui) {
+        let Some(content) = self.active_mut() else {
+            return;
+        };
+        let Some(now) = content.viewport.windowing().map(|w| w.window) else {
+            return;
+        };
+        let mut window = now;
+        let speed = (now.width / 200.0).max(0.001);
+        let decimals = if now.width < 20.0 { 2 } else { 0 };
+        for name in ["Level", "Width"] {
+            let value = if name == "Level" {
+                &mut window.center
+            } else {
+                &mut window.width
+            };
+            let field = DragValue::new(value)
+                .speed(speed)
+                .max_decimals(decimals)
+                .update_while_editing(false);
+            let field = ui.add(field.prefix(format!("{} ", &name[..1])));
+            if field.drag_started() {
+                content.viewport.begin_gesture();
+            }
+            let stopped = field.drag_stopped();
+            field.on_hover_text(name);
+            if window != now {
+                content.apply(Command::SetWindowValues(window));
+            }
+            if stopped {
+                content.viewport.end_gesture();
+            }
+        }
+    }
+
     fn window_menu(&mut self, ui: &mut Ui) {
         let mut chosen = None;
         ui.menu_button("Window", |ui| {
@@ -169,21 +224,21 @@ impl StudyView {
                     chosen = Some(Command::SetWindow(choice));
                 }
             }
-            let Some(content) = self.active() else {
-                return;
-            };
-            let from_file = content.shown().map(|(_, f)| f.header.presets.clone());
-            for list in [
-                WindowPreset::for_modality(&content.row.modality),
-                from_file.unwrap_or_default(),
-            ] {
+            let (usual, file) = self.presets();
+            let mut number = 0;
+            for list in [usual, file] {
                 if list.is_empty() {
                     continue;
                 }
                 ui.separator();
                 for p in list {
                     let text = format!("{}   {} / {}", p.name, p.center, p.width);
-                    if ui.button(text).clicked() {
+                    number += 1;
+                    let key = match number {
+                        1..=9 => number.to_string(),
+                        _ => String::new(),
+                    };
+                    if ui.add(egui::Button::new(text).shortcut_text(key)).clicked() {
                         chosen = Some(Command::SetWindowValues(p.window()));
                     }
                 }
@@ -250,23 +305,19 @@ impl StudyView {
         let Some(content) = self.active_mut() else {
             return;
         };
-        let from_file = content.header().is_some_and(|h| h.file.cine.rate.is_some());
         let frame = content.viewport.state().frame;
         let cine = &mut content.player(usual).cine;
         let mut rate = cine.rate();
         let speed = DragValue::new(&mut rate)
-            .range(Cine::MIN_RATE..=120.0)
+            .range(Cine::MIN_RATE..=MAX_RATE)
             .speed(0.2)
             .max_decimals(1)
             .update_while_editing(false)
             .suffix(" images/s");
         if ui.add(speed).on_hover_text("Speed (+ and -)").changed() {
-            cine.set_rate(rate, now);
-            if !from_file {
-                cx.settings.cine_rate = rate;
-                cx.requests.push(ViewRequest::SaveSettings);
-            }
+            content.set_speed(rate, now, cx);
         }
+        let cine = &mut content.player(usual).cine;
         ui.separator();
         for (name, direction) in [
             ("Forward", Direction::Forward),

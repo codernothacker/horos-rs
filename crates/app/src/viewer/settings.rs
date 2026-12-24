@@ -20,6 +20,8 @@ pub struct Settings {
     pub reference_ends: bool,
     /// Drawings that come with the images.
     pub overlays: bool,
+    /// Smooth pixels, or squares.
+    pub smooth: bool,
     /// Images per second of a loop when the files do not say.
     pub cine_rate: f64,
 }
@@ -35,6 +37,7 @@ impl Default for Settings {
             reference_lines: true,
             reference_ends: false,
             overlays: true,
+            smooth: true,
             cine_rate: Cine::DEFAULT_RATE,
         }
     }

@@ -15,8 +15,8 @@ use eframe::egui::{
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationLine, Command, CursorHit, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
-    LoadedFrame, Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport, color_table,
-    probe,
+    Interpolation, LoadedFrame, Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport,
+    color_table, probe,
 };
 use viewer_library::{SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
@@ -238,6 +238,21 @@ impl Content {
         let before = self.viewport.state().clone();
         self.viewport.undo();
         self.note(&before);
+    }
+
+    /// Not a step to undo.
+    pub fn set_smooth(&mut self, on: bool) {
+        let interpolation = if on {
+            Interpolation::Linear
+        } else {
+            Interpolation::Nearest
+        };
+        self.viewport
+            .apply_unrecorded(Command::SetInterpolation(interpolation));
+    }
+
+    pub fn is_smooth(&self) -> bool {
+        self.viewport.state().interpolation == Interpolation::Linear
     }
 
     pub fn redo(&mut self) {

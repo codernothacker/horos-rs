@@ -1,6 +1,6 @@
 //! Playing the images of a tile.
 
-use super::{Content, StudyView, Tile};
+use super::{Content, StudyView, Tile, ViewContext, ViewRequest};
 use eframe::egui::{Context, ViewportId};
 use std::time::Duration;
 use viewer_engine::{Cine, CineMode, CineTiming, Direction, RateMeter};
@@ -10,6 +10,9 @@ pub fn clock(ctx: &Context) -> Duration {
     let time = ctx.input_for(ViewportId::ROOT, |i| i.time);
     Duration::try_from_secs_f64(time).unwrap_or_default()
 }
+
+/// More images per second are of no use on any display.
+pub const MAX_RATE: f64 = 120.0;
 
 pub struct Player {
     pub cine: Cine,
@@ -91,6 +94,17 @@ impl Content {
         player.now = now;
     }
 
+    /// Remembers the speed when the file has none.
+    pub fn set_speed(&mut self, rate: f64, now: Duration, cx: &mut ViewContext) {
+        let rate = rate.clamp(Cine::MIN_RATE, MAX_RATE);
+        let from_file = self.header().is_some_and(|h| h.file.cine.rate.is_some());
+        self.player(rate).cine.set_rate(rate, now);
+        if !from_file {
+            cx.settings.cine_rate = rate;
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+    }
+
     pub fn stop(&mut self) {
         if let Some(player) = self.player.as_mut().filter(|p| p.playing) {
             player.cine.stop(player.now);
@@ -148,6 +162,15 @@ impl StudyView {
             } else {
                 content.play(now, usual);
             }
+        }
+    }
+
+    pub(super) fn change_speed(&mut self, ctx: &Context, factor: f64, cx: &mut ViewContext) {
+        let now = clock(ctx);
+        let usual = cx.settings.cine_rate;
+        if let Some(content) = self.active_mut() {
+            let rate = content.player(usual).cine.rate() * factor;
+            content.set_speed((rate * 10.0).round() / 10.0, now, cx);
         }
     }
 
