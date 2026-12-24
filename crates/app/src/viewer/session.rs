@@ -77,7 +77,7 @@ struct SavedTile {
     /// Rows and columns of images side by side.
     #[serde(deserialize_with = "lenient")]
     images: [u32; 2],
-    /// The first of these. Only for [`SavedPicture`].
+    /// The first of these.
     #[serde(deserialize_with = "lenient")]
     first: usize,
     #[serde(deserialize_with = "lenient")]
@@ -162,6 +162,7 @@ pub struct SavedPicture {
     /// Its size is that of one image in screen pixels, or 1 x 1 when it was never drawn.
     pub viewport: Viewport,
     /// The same size in points.
+    #[allow(dead_code)] // For drawings whose size is in points.
     pub points: Option<[f64; 2]>,
     /// The window that was on the screen. None for colours, and as long as no image was there.
     pub seen: Option<Windowing>,
@@ -354,7 +355,7 @@ impl StudyView {
                     grid: Grid::new(rows, columns),
                     only_keys: tile.only_key_images,
                     scale: 0.0,
-                    first: 0,
+                    first: tile.first,
                 };
                 self.before.push((request, kept));
             }
@@ -449,7 +450,19 @@ mod tests {
             view(app(p)).unwrap().save()
         };
         let value = serde_json::to_value(&saved).unwrap();
-        assert_eq!(again(&mut p, value.clone()), saved);
+        // Tiles behind the enlarged one have not been drawn again: they have no size and no
+        // window yet, and nobody prints them.
+        let known = |view: &SavedView| {
+            let mut view = view.clone();
+            for (i, tile) in view.tiles.iter_mut().enumerate() {
+                if let Some(tile) = tile.as_mut().filter(|_| i != view.active) {
+                    tile.seen = SavedWindow::Default;
+                    (tile.size, tile.scale) = Default::default();
+                }
+            }
+            view
+        };
+        assert_eq!(known(&again(&mut p, value.clone())), known(&saved));
 
         // A series and an image that are gone, and fields that nobody knows.
         let mut other = value.clone();

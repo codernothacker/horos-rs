@@ -199,6 +199,7 @@ impl Content {
     pub fn restore(&mut self, kept: &Kept) {
         let (before, last) = (&kept.viewport, kept.source.as_ref());
         self.set_grid(kept.grid);
+        self.tiling.first = kept.first;
         let at = |i: &usize| self.series.frame_ref(*i);
         let place = (0..self.series.len()).find(|i| last.is_some() && at(i) == last);
         let old = before.state();
