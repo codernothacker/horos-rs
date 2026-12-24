@@ -83,7 +83,7 @@ fn each_saved_state_is_kept_once() {
         assert_eq!(clock.kept(&mut draft), kept);
     }
     // The same after a new start.
-    let (mut drafts, bad) = Drafts::new(folder.path()).list().unwrap();
+    let Listed { mut drafts, bad } = Drafts::new(folder.path()).list().unwrap();
     assert!(bad.is_empty() && drafts.len() == 1);
     assert_eq!(drafts[0].kept(), draft.kept());
     assert_eq!(drafts[0].subject(), &subject());
@@ -180,14 +180,14 @@ fn nothing_is_deleted() {
     let to = draft.discard().unwrap();
     assert!(to.join("copies/0001.odt").is_file());
     let drafts = Drafts::new(folder.path());
-    assert!(drafts.list().unwrap().0.is_empty());
+    assert!(drafts.list().unwrap().drafts.is_empty());
 
     // Damaged notes, and those of a later version, are told and left alone.
     for (json, newer) in [("{", false), ("{\"format\": 2, \"x\": 1}", true)] {
         let folder = drafts.create(subject(), &odt(0)).unwrap();
         let folder = folder.folder().to_owned();
         std::fs::write(folder.join("report.json"), json).unwrap();
-        let (_, bad) = drafts.list().unwrap();
+        let bad = drafts.list().unwrap().bad;
         let (path, why) = bad.iter().find(|b| b.0 == folder).unwrap();
         assert_eq!(matches!(why, DraftError::Newer), newer, "{why}");
         assert!(path.join("copies/0001.odt").is_file());
@@ -220,6 +220,7 @@ fn a_watch_tells_and_ends() {
 #[test]
 fn nothing_is_lost_when_the_program_is_killed() {
     let folder = tempfile::tempdir().unwrap();
+    std::fs::create_dir(folder.path().join("b")).unwrap();
     let mut last = 0;
     for round in 0..25u64 {
         let mut child = Command::new(std::env::current_exe().unwrap())
@@ -251,7 +252,7 @@ fn nothing_is_lost_when_the_program_is_killed() {
             n.trim_end_matches('.').parse::<u32>().ok()
         });
         last = said.max().unwrap_or(last).max(last);
-        let (mut drafts, bad) = Drafts::new(folder.path().join("a")).list().unwrap();
+        let Listed { mut drafts, bad } = Drafts::new(folder.path().join("a")).list().unwrap();
         assert!(bad.is_empty(), "{bad:?}");
         let draft = &mut drafts[0];
         let states: Vec<_> = draft.kept().iter().map(|k| state(&k.path)).collect();
@@ -261,7 +262,7 @@ fn nothing_is_lost_when_the_program_is_killed() {
         let numbers = draft.kept().iter().map(|k| k.number);
         assert!(numbers.eq(1..=states.len() as u32));
         // Reports that were just started are there as a whole or not at all.
-        let (new, bad) = Drafts::new(folder.path().join("b")).list().unwrap();
+        let Listed { drafts: new, bad } = Drafts::new(folder.path().join("b")).list().unwrap();
         assert!(bad.is_empty(), "{bad:?}");
         for draft in new {
             assert_eq!(state(&draft.document()), Some(1));
@@ -282,7 +283,7 @@ fn killed_child() {
     let folder = std::env::var_os(FOLDER).expect("the folder");
     let folder = Path::new(&folder);
     let drafts = Drafts::new(folder.join("a"));
-    let mut draft = match drafts.list().unwrap().0.pop() {
+    let mut draft = match drafts.list().unwrap().drafts.pop() {
         Some(draft) => draft,
         None => drafts.create(subject(), &odt(0)).unwrap(),
     };

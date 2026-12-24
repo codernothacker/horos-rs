@@ -153,6 +153,14 @@ pub struct Drafts {
     root: PathBuf,
 }
 
+#[derive(Debug, Default)]
+pub struct Listed {
+    /// The oldest first.
+    pub drafts: Vec<Draft>,
+    /// The folders of those that cannot be read.
+    pub bad: Vec<(PathBuf, DraftError)>,
+}
+
 impl Drafts {
     /// The folder is made when it is needed. Only one program at a time may use it.
     pub fn new(root: impl Into<PathBuf>) -> Self {
@@ -193,14 +201,16 @@ impl Drafts {
         Draft::open(&folder)
     }
 
-    /// Every draft, the oldest first, and the folders of those that cannot be read. Nothing of
-    /// these is changed. What a crash has left unfinished is removed.
-    pub fn list(&self) -> Result<(Vec<Draft>, Vec<(PathBuf, DraftError)>)> {
+    /// Changes nothing in the folders. What a crash has left of an unfinished one is removed.
+    pub fn list(&self) -> Result<Listed> {
         let entries = match self.root.read_dir() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Default::default()),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Listed::default()),
             entries => entries?,
         };
-        let (mut drafts, mut bad) = (Vec::new(), Vec::new());
+        let Listed {
+            mut drafts,
+            mut bad,
+        } = Listed::default();
         for entry in entries {
             let entry = entry?;
             let name = entry.file_name();
@@ -219,7 +229,7 @@ impl Drafts {
             }
         }
         drafts.sort_by(|a, b| (a.created, &a.folder).cmp(&(b.created, &b.folder)));
-        Ok((drafts, bad))
+        Ok(Listed { drafts, bad })
     }
 }
 

@@ -24,7 +24,7 @@ mod template;
 mod text;
 mod xml;
 
-pub use draft::{Draft, DraftError, Drafts, InUse, Kept, State, Subject, Watch};
+pub use draft::{Draft, DraftError, Drafts, InUse, Kept, Listed, State, Subject, Watch};
 pub use error::{Error, Result};
 pub use fields::{Day, FIELDS, KEY_IMAGES, MEASUREMENTS, study_fields};
 pub use object::{
