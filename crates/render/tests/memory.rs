@@ -118,7 +118,7 @@ fn budget_is_kept_and_given_back() {
     let small = upload().unwrap();
     let before = memory::used();
     let targets = [&gray, &color].map(|mode| {
-        let target = caster.target(&device, &small, mode, [64, 64]);
+        let target = caster.target(&device, mode, [64, 64]);
         target.unwrap()
     });
     assert_eq!(memory::used() - before, 2 * 4 * 64 * 64 * (1 + gl));
@@ -129,7 +129,7 @@ fn budget_is_kept_and_given_back() {
     assert_eq!((mask.bytes(), used), (32 * 32 * 4, 32 * 32 * 4));
     memory::set_budget(Some(before + 32 * 32 * 4 + 10));
     assert!(matches!(
-        caster.target(&device, &small, &color, [64, 64]),
+        caster.target(&device, &color, [64, 64]),
         Err(RenderError::OverBudget { .. })
     ));
     assert!(matches!(
@@ -147,9 +147,7 @@ fn budget_is_kept_and_given_back() {
         [16, 16],
     );
     let job = RaycastJob::new(&small, camera, gray, FULL);
-    let target = caster
-        .target(&device, job.volume, &job.mode, [16, 16])
-        .unwrap();
+    let target = caster.target(&device, &job.mode, [16, 16]).unwrap();
     caster.submit_job(&device, &queue, &job, &target).unwrap();
     let pick = caster.pick(&device, &queue, &job, [16, 16], [7.5, 7.5]);
     assert_eq!(pick.unwrap().unwrap().value, 1.0);

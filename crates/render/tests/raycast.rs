@@ -328,9 +328,7 @@ fn difference(a: &[f64], b: &[f64]) -> f64 {
 
 fn drawn(raycaster: &Raycaster, job: &RaycastJob, size: [u32; 2]) -> Vec<Vec<f64>> {
     let (device, queue) = gpu().unwrap();
-    let target = raycaster
-        .target(device, job.volume, &job.mode, size)
-        .unwrap();
+    let target = raycaster.target(device, &job.mode, size).unwrap();
     raycaster.submit_job(device, queue, job, &target).unwrap();
     read(&target)
 }
@@ -1054,9 +1052,7 @@ fn pictures_are_display_layers() {
         None,
     );
     let job = RaycastJob::new(&volume, camera, mode, FULL);
-    let target = raycaster()
-        .target(device, job.volume, &job.mode, size)
-        .unwrap();
+    let target = raycaster().target(device, &job.mode, size).unwrap();
     raycaster()
         .submit_job(device, queue, &job, &target)
         .unwrap();
@@ -1101,7 +1097,7 @@ fn passes_and_drafts_show_the_same() {
     let small = Raycaster::new(device).unwrap().with_pass_limit(40_000);
     for mode in [project(SlabMode::Mean), colorful(Some(Shading::default()))] {
         let job = RaycastJob::new(&volume, camera, mode, FULL);
-        let target = small.target(device, job.volume, &job.mode, size).unwrap();
+        let target = small.target(device, &job.mode, size).unwrap();
         let mut passes = small.start(device, queue, &job, &target).unwrap();
         let (done, all) = passes.progress();
         assert!(done == 0 && all > 5, "{all}");
@@ -1186,43 +1182,24 @@ fn shaders_are_made_in_the_background() {
     ));
 }
 
+/// Neither colours nor picking need targets for values.
 #[test]
-fn half_precision_where_nothing_else_can_be_drawn() {
+fn colours_where_values_cannot_be_drawn() {
     let (device, queue) = gpu_or_skip!();
-    let data = tilted([31, 27, 15], |i| (noise(i) * 1.5).round());
-    let volume = upload(&data);
     let size = [40, 30];
+    let without = Raycaster::with_format(device, ScalarFormat::R16Float);
+    let volume = upload(&tilted([4; 3], |i| 30000.0 + i as f32));
     let shape = volume.shape();
     let camera = Camera::fit(shape, ViewFrom::Right, Projection::Orthographic, size);
-    let half = Raycaster::with_format(device, ScalarFormat::R16Float);
-    let range = f64::from(volume.range()[1] - volume.range()[0]);
-    for mode in MODES {
-        let job = RaycastJob::new(&volume, camera, project(mode), FULL);
-        let exact = drawn(raycaster(), &job, size);
-        let rounded = drawn(&half, &job, size);
-        let error = exact
-            .iter()
-            .zip(&rounded)
-            .map(|(a, b)| difference(a, b))
-            .fold(0.0, f64::max);
-        assert!(error <= HALF_TOLERANCE * range, "{mode:?}: {error}");
-    }
-    let narrow = upload(&tilted([4; 3], |i| 30000.0 + i as f32));
-    let shape = narrow.shape();
-    let camera = Camera::fit(shape, ViewFrom::Right, Projection::Orthographic, size);
-    let job = RaycastJob::new(&narrow, camera, project(SlabMode::Max), FULL);
-    let target = half.target(device, job.volume, &job.mode, size);
+    let job = RaycastJob::new(&volume, camera, project(SlabMode::Max), FULL);
+    let target = without.target(device, &job.mode, size);
     assert!(matches!(target, Err(RenderError::Unsupported { .. })));
-    // Neither colours nor picking need float targets.
-    let job = RaycastJob::new(&narrow, camera, colorful(None), FULL);
-    drawn(&half, &job, size);
-    let found = half.pick(
-        device,
-        queue,
-        &RaycastJob::new(&narrow, camera, project(SlabMode::Max), FULL),
+    drawn(
+        &without,
+        &RaycastJob::new(&volume, camera, colorful(None), FULL),
         size,
-        [19.5, 14.5],
     );
+    let found = without.pick(device, queue, &job, size, [19.5, 14.5]);
     assert!(found.unwrap().unwrap().value > 30000.0);
 }
 
@@ -1270,9 +1247,7 @@ fn bad_input_gives_typed_errors() {
         size,
     );
     let good = RaycastJob::new(&volume, camera, project(SlabMode::Max), FULL);
-    let target = raycaster()
-        .target(device, good.volume, &good.mode, size)
-        .unwrap();
+    let target = raycaster().target(device, &good.mode, size).unwrap();
     let run = |job: &RaycastJob| raycaster().submit_job(device, queue, job, &target);
     assert_eq!(run(&good), Ok(()));
     for gap in [0.0, -1.0, f64::NAN, f64::INFINITY, 1e-5] {
@@ -1317,15 +1292,13 @@ fn bad_input_gives_typed_errors() {
         mode: colorful(Some(glaring)),
         ..good.clone()
     };
-    let target = raycaster()
-        .target(device, colors.volume, &colors.mode, size)
-        .unwrap();
+    let target = raycaster().target(device, &colors.mode, size).unwrap();
     assert!(matches!(
         raycaster().submit_job(device, queue, &colors, &target),
         Err(RenderError::InvalidRaycast(_))
     ));
     assert!(matches!(
-        raycaster().target(device, good.volume, &good.mode, [0, 4]),
+        raycaster().target(device, &good.mode, [0, 4]),
         Err(RenderError::Empty(_))
     ));
     assert!(matches!(
@@ -1445,7 +1418,7 @@ fn pictures_and_times() {
                 crop: *crop,
                 ..RaycastJob::new(&volume, camera, mode.clone(), quality)
             };
-            let target = raycaster().target(device, &volume, mode, size).unwrap();
+            let target = raycaster().target(device, mode, size).unwrap();
             let draw = || {
                 let started = Instant::now();
                 raycaster()

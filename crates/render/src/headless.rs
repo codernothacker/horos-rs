@@ -146,7 +146,7 @@ pub fn reslice(
     read_values(device, queue, target.texture())
 }
 
-/// The values of an R32Float, R16Float or R32Uint texture, such as [`ResliceTarget::texture`].
+/// The values of an R32Float or R32Uint texture, such as [`ResliceTarget::texture`].
 pub fn read_values(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
@@ -373,24 +373,11 @@ fn check_reslice(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Accuracy,
     let gpu_volume = GpuVolume::upload(device, queue, &volume, ScalarFormat::default())?;
     let expected = reference::reslice(&volume, &plane, &slab, 0.0)?;
     let job = ResliceJob::new(&gpu_volume, plane, slab);
-    let mut worst: Option<Accuracy> = None;
-    for &format in crate::support::formats(device)? {
-        let target = ResliceTarget::with_format(device, plane.size, format)?;
-        Reslicer::with_format(device, format)?.submit_job(device, queue, &job, &target)?;
-        let sliced = read_values(device, queue, target.texture())?;
-        let sliced = sliced.into_iter().map(f64::from);
-        let accuracy = Accuracy {
-            error: max_error(sliced, expected.iter().copied()) / 1000.0,
-            tolerance: DISPLAY_TOLERANCE
-                + match format {
-                    ScalarFormat::R32Float | ScalarFormat::R32Uint => 0.0,
-                    ScalarFormat::R16Float => crate::HALF_TOLERANCE,
-                },
-        };
-        let part = |a: &Accuracy| a.error / a.tolerance;
-        if worst.is_none_or(|w| part(&accuracy) > part(&w)) {
-            worst = Some(accuracy);
-        }
-    }
-    worst.ok_or(RenderError::Unsupported { what: "reslicing" })
+    let target = ResliceTarget::new(device, plane.size)?;
+    Reslicer::new(device)?.submit_job(device, queue, &job, &target)?;
+    let sliced = read_values(device, queue, target.texture())?;
+    Ok(Accuracy {
+        error: max_error(sliced.into_iter().map(f64::from), expected) / 1000.0,
+        tolerance: DISPLAY_TOLERANCE,
+    })
 }

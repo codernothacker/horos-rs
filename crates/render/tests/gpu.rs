@@ -771,47 +771,15 @@ fn self_check_passes() {
     assert!(check.passed(), "{check:?}");
 }
 
-/// What an adapter without R32Float targets would do.
+/// A colour table would show what half precision loses.
 #[test]
-fn half_precision_reslice() {
-    let (device, queue) = gpu_or_skip!();
-    let reslicer = Reslicer::with_format(device, ScalarFormat::R16Float).unwrap();
-    let slice = |data: &Volume, target: &ResliceTarget| {
-        let v = GpuVolume::upload(device, queue, data, ScalarFormat::R32Float).unwrap();
-        let mut encoder = device.create_command_encoder(&Default::default());
-        let plane = reslice_plane([40, 30]);
-        reslicer.encode(
-            device,
-            queue,
-            &mut encoder,
-            &v,
-            &plane,
-            &Slab::THIN,
-            -2000.0,
-            target,
-        )?;
-        queue.submit([encoder.finish()]);
-        headless::read_values(device, queue, target.texture())
-    };
-    let target = ResliceTarget::with_format(device, [40, 30], ScalarFormat::R16Float).unwrap();
-    // The range of 12-bit CT.
-    let ct = volume(|p| (p[0] * 1.3).sin() * (p[1] * 0.9).cos() * 2047.0 + 1024.0);
-    let got = slice(&ct, &target).unwrap();
-    let expected = reference::reslice(&ct, &reslice_plane([40, 30]), &Slab::THIN, -2000.0);
-    let e = max_error(got.into_iter().map(f64::from), expected.unwrap());
-    assert!(e <= HALF_TOLERANCE * 4094.0 && e > 0.0, "{e}");
-
-    // PET in Bq/ml does not fit.
-    let pet = volume(|p| p[0].abs() * 1e4);
-    assert!(matches!(
-        slice(&pet, &target),
-        Err(RenderError::Unsupported { .. })
-    ));
-    let full = ResliceTarget::with_format(device, [40, 30], ScalarFormat::R32Float).unwrap();
-    assert_eq!(full.texture().format(), TextureFormat::R32Float);
-    assert!(matches!(
-        slice(&ct, &full),
-        Err(RenderError::Unsupported { .. })
+fn no_results_in_half_precision() {
+    let (device, _) = gpu_or_skip!();
+    let refused = |e: Option<RenderError>| matches!(e, Some(RenderError::Unsupported { .. }));
+    let half = ScalarFormat::R16Float;
+    assert!(refused(Reslicer::with_format(device, half).err()));
+    assert!(refused(
+        ResliceTarget::with_format(device, [4, 3], half).err()
     ));
 }
 
@@ -832,7 +800,7 @@ fn reslice_as_bits_is_exact() {
     let reslicer = Reslicer::with_format(device, ScalarFormat::R32Uint).unwrap();
     let mut made = Vec::new();
     for slab in [Slab::THIN, slab] {
-        let target = reslicer.target(device, &on_gpu, -1e30, size).unwrap();
+        let target = ResliceTarget::with_format(device, size, ScalarFormat::R32Uint).unwrap();
         assert_eq!(target.texture().format(), TextureFormat::R32Uint);
         let job = ResliceJob {
             outside: -1e30,
@@ -1535,4 +1503,103 @@ fn samples_on_slices_match_the_reference() {
     let oblique = reslice_plane([8, 8]);
     let refused = reference::reslice(&data, &oblique, &slab, 0.0);
     assert!(matches!(refused, Err(RenderError::InvalidSlab(_))));
+}
+
+/// How long a plane takes from the volume to the screen with each kind of target. Run alone:
+/// `cargo test -p viewer-render --test gpu -- --ignored --nocapture time_of_the_targets`
+#[test]
+#[ignore = "only measures"]
+fn time_of_the_targets() {
+    let (device, queue) = gpu_or_skip!();
+    let n = 192;
+    let data = Volume {
+        dims: [n; 3],
+        voxels: (0..n * n * n).map(|i| (i % 4093) as f32).collect(),
+        first_slice: reslice_plane([1, 1]).geometry,
+        slice_step: [0.0, 0.0, 1.0],
+    };
+    let on_gpu = GpuVolume::upload(device, queue, &data, ScalarFormat::R32Float).unwrap();
+    let size = [1024, 768];
+    let mut plane = reslice_plane(size);
+    let middle = data.first_slice.pixel_to_patient(95.0, 95.0);
+    let to = plane.geometry.pixel_to_patient(512.0, 384.0);
+    plane.geometry.origin = std::array::from_fn(|i| plane.geometry.origin[i] + middle[i] - to[i]);
+    plane.geometry.origin[2] += 90.0;
+    println!("{:?}", device.adapter_info());
+    let renderer = Renderer::new(device, queue, TextureFormat::Rgba8Unorm).unwrap();
+    let mut slot = renderer.new_slot(device);
+    let screen = device.create_texture(&wgpu::TextureDescriptor {
+        label: None,
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        view_formats: &[],
+    });
+    let screen = screen.create_view(&Default::default());
+    let hot = GpuClut::upload(device, queue, &Clut::hot());
+    let thick = Slab {
+        mode: SlabMode::Max,
+        thickness: 30.0,
+        samples: Samples::Even(48),
+    };
+    for (what, slab) in [("thin", Slab::THIN), ("48 samples", thick)] {
+        for format in [ScalarFormat::R32Float, ScalarFormat::R32Uint] {
+            let reslicer = Reslicer::with_format(device, format).unwrap();
+            let target = ResliceTarget::with_format(device, size, format).unwrap();
+            let job = ResliceJob::new(&on_gpu, plane, slab);
+            let look = Look {
+                window: Window {
+                    center: 1000.0,
+                    width: 3000.0,
+                },
+                ..Default::default()
+            };
+            let shown = DisplayParams {
+                base: look.layer(target.image(), Some(&hot)),
+                overlay: None,
+                view: ViewTransform::fit(size, 1.0, size.map(f64::from)),
+                background: [0.0; 3],
+            };
+            let mut times = [vec![], vec![]];
+            for _ in 0..21 {
+                let began = std::time::Instant::now();
+                reslicer.submit_job(device, queue, &job, &target).unwrap();
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                times[0].push(began.elapsed().as_secs_f64() * 1e3);
+                let began = std::time::Instant::now();
+                let sizes = size.map(f64::from);
+                renderer
+                    .prepare(device, queue, &mut slot, &shown, [0.0; 2], sizes)
+                    .unwrap();
+                let mut encoder = device.create_command_encoder(&Default::default());
+                renderer.draw(
+                    &mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &screen,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Default::default(),
+                        })],
+                        ..Default::default()
+                    }),
+                    &slot,
+                );
+                queue.submit([encoder.finish()]);
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                times[1].push(began.elapsed().as_secs_f64() * 1e3);
+            }
+            let [slice, show] = times.map(|mut t| {
+                t.sort_by(f64::total_cmp);
+                t[t.len() / 2]
+            });
+            println!("{what}, {format:?}: reslice {slice:.2} ms, display {show:.2} ms");
+        }
+    }
 }

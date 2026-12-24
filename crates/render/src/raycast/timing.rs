@@ -103,8 +103,12 @@ fn measure_way(
     (places, way): (u32, Way),
 ) {
     let caster = Raycaster::new(device).unwrap();
+    let project = RayMode::Projection {
+        mode: SlabMode::Max,
+        outside: 0.0,
+    };
     let format = match kind {
-        Kind::Project => caster.formats.clone().unwrap()[0].texture_format(),
+        Kind::Project => caster.format_of(&project).unwrap(),
         _ => wgpu::TextureFormat::Rgba8Unorm,
     };
     let started = Instant::now();
@@ -137,7 +141,7 @@ fn measure_way(
 /// A whole picture as the application gets it, through bricks at an angle, with each pass
 /// waited for.
 fn picture((device, queue): (&wgpu::Device, &wgpu::Queue), caster: &Raycaster, job: &RaycastJob) {
-    let target = caster.target(device, job.volume, &job.mode, SIZE).unwrap();
+    let target = caster.target(device, &job.mode, SIZE).unwrap();
     let mut passes = caster.start(device, queue, job, &target).unwrap();
     let mut times = Vec::new();
     loop {
@@ -169,10 +173,10 @@ fn slab((device, queue): (&wgpu::Device, &wgpu::Queue), volume: &GpuVolume, plac
     let started = Instant::now();
     if places > 1 {
         let text = bricks_in(way, places, 1);
-        let made = crate::reslice::pipeline(device, reslicer.formats[0], places, &text).unwrap();
+        let made = crate::reslice::pipeline(device, reslicer.format, places, &text).unwrap();
         // The place that the reslicer looks at for this volume.
         let real = brick_places(volume.brick_count()).ilog2() as usize;
-        assert!(places == 1 << real && reslicer.pipelines[0][real].set(made).is_ok());
+        assert!(places == 1 << real && reslicer.pipelines[real].set(made).is_ok());
     }
     let made = milliseconds(started);
     let (s, c) = 0.4f64.sin_cos();

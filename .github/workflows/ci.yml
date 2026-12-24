@@ -82,24 +82,35 @@ jobs:
         run: |
           if (Select-String -Quiet LNK4098 build.log) { throw "mixed C runtimes, see .cargo/config.toml" }
       - run: cargo test ${{ matrix.packages }} --no-fail-fast
-      # Adapters of OpenGL that cannot draw to R32Float, as in old computers and virtual
-      # machines: with half-float targets, and with integers only.
-      - name: Without targets of 32-bit floats
-        if: matrix.part != 'data'
-        shell: bash
-        run: |
-          if [ "${{ matrix.part }}" = app ]; then
-            for kind in R16Float R32Uint; do
-              VIEWER_RESLICE_TO=$kind cargo test -p viewer-app --no-fail-fast -- mpr:: volume3d:: fusion cpr::
-            done
-          else
-            VIEWER_RESLICE_TO=R32Uint cargo test -p viewer-render --no-fail-fast
-          fi
       - name: DX12 adapter report (software)
         if: matrix.part == 'app'
         run: |
           cargo build -p viewer-app --bins
           target/debug/viewer-app.exe --gpu-info --backend dx12 --software
+  # Adapters of OpenGL that cannot draw to R32Float, as in old computers and virtual machines.
+  no-float-targets:
+    if: ${{ !inputs.stable }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: app
+            tests: "-p viewer-app --no-fail-fast -- mpr:: volume3d:: fusion cpr::"
+          - part: render
+            tests: "-p viewer-render --no-fail-fast"
+    name: R32Uint targets, ${{ matrix.part }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VIEWER_REQUIRE_GPU: 1
+      VIEWER_RESLICE_TO: R32Uint
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test ${{ matrix.tests }}
+      - name: Time of both kinds of targets
+        if: matrix.part == 'render'
+        run: cargo test -p viewer-render --test gpu -- --ignored --nocapture time_of_the_targets
   # A test build and installers to download, for the main line only. For others there is
   # installer.yml.
   package:

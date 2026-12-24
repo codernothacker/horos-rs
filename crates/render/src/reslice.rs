@@ -18,17 +18,15 @@ pub const PASS_SAMPLES: u64 = 64 << 20;
 /// volumes in more than two bricks it is a quarter of this.
 pub const SOFTWARE_PASS_SAMPLES: u64 = 8 << 20;
 
-/// Where the adapter can only render to R16Float, the largest rounding error that is accepted,
-/// as a part of the range of values in the volume. A quarter of a grey level with a window
-/// over the whole range. For CT values from -1024 to 3071 the error is at most 2 HU, and at
+/// The largest rounding error that is accepted where a volume is stored as R16Float, as a part of
+/// the range of its values. For CT values from -1024 to 3071 the error is at most 2 HU, and at
 /// most 0.5 HU between -1024 and 1024.
 pub const HALF_TOLERANCE: f64 = 1e-3;
 
-/// Whether a volume with these values may be resliced to R16Float.
-pub(crate) fn fits_half([min, max]: [f32; 2], outside: f32) -> bool {
+/// Whether a volume with these values may be stored as R16Float.
+pub(crate) fn fits_half([min, max]: [f32; 2]) -> bool {
     let largest = f64::from(min.abs().max(max.abs()));
-    let limit = f64::from(half::f16::MAX);
-    if !outside.is_finite() || largest.max(f64::from(outside).abs()) > limit {
+    if largest > f64::from(half::f16::MAX) {
         return false;
     }
     // The distance between neighbours, because the GPU may round either way.
@@ -301,18 +299,17 @@ pub struct ResliceTarget {
 }
 
 impl ResliceTarget {
-    /// For every volume and the [`Reslicer::new`] of the same device. [`Reslicer::target`]
-    /// takes less memory for some volumes.
     pub fn new(device: &wgpu::Device, size: [u32; 2]) -> Result<Self, RenderError> {
-        let formats = support::formats(device)?;
-        Self::with_format(device, size, formats[formats.len() - 1])
+        Self::with_format(device, size, support::format(device)?)
     }
 
+    /// For a [`Reslicer::with_format`] of the same one.
     pub fn with_format(
         device: &wgpu::Device,
         size: [u32; 2],
         format: ScalarFormat,
     ) -> Result<Self, RenderError> {
+        let format = target_format(format)?;
         if size.contains(&0) {
             return Err(RenderError::Empty([size[0], size[1], 1]));
         }
@@ -384,11 +381,7 @@ impl ResliceTarget {
         &self.image
     }
 
-    pub fn format(&self) -> ScalarFormat {
-        self.format
-    }
-
-    /// R32Float, or R16Float or R32Uint on adapters that cannot render to it. See
+    /// R32Float, or R32Uint on adapters that cannot render to it. See
     /// [`crate::headless::read_values`]. Only the first layer has a meaning.
     pub fn texture(&self) -> &wgpu::Texture {
         &self.texture
@@ -510,65 +503,42 @@ fn areas(size: [u32; 2], samples: u32, limit: u64) -> impl Iterator<Item = [u32;
     })
 }
 
+/// Only what keeps every value.
+pub(crate) fn target_format(format: ScalarFormat) -> Result<ScalarFormat, RenderError> {
+    match format {
+        ScalarFormat::R16Float => Err(RenderError::Unsupported {
+            what: "results in half precision",
+        }),
+        ScalarFormat::R32Float | ScalarFormat::R32Uint => Ok(format),
+    }
+}
+
 pub struct Reslicer {
-    pub(crate) formats: support::Formats,
-    /// For each of the formats, by the logarithm of [`brick_places`]. All but the first are made
-    /// when a volume needs them.
-    pub(crate) pipelines: [[OnceLock<Pipeline>; PLACES]; 2],
+    pub(crate) format: ScalarFormat,
+    /// By the logarithm of [`brick_places`]. All but the first are made when a volume needs
+    /// them.
+    pub(crate) pipelines: [OnceLock<Pipeline>; PLACES],
     /// Unless the caller chose it, less for volumes in many bricks.
     pass_samples: Option<u64>,
     software: bool,
 }
 
 impl Reslicer {
-    /// [`RenderError::Unsupported`] when the adapter can render to none of the formats.
+    /// [`RenderError::Unsupported`] when the adapter can render to neither format.
     pub fn new(device: &wgpu::Device) -> Result<Self, RenderError> {
-        Self::with_formats(device, support::formats(device)?)
+        Self::with_format(device, support::format(device)?)
     }
 
-    /// With R16Float, [`Self::encode`] refuses volumes that would lose more than
-    /// [`HALF_TOLERANCE`].
+    /// R32Float or R32Uint, whatever is best on the adapter.
     pub fn with_format(device: &wgpu::Device, format: ScalarFormat) -> Result<Self, RenderError> {
-        Self::with_formats(device, format.alone())
-    }
-
-    fn with_formats(device: &wgpu::Device, formats: support::Formats) -> Result<Self, RenderError> {
         let made = Self {
-            formats,
+            format: target_format(format)?,
             pipelines: Default::default(),
             pass_samples: None,
             software: device.adapter_info().device_type == wgpu::DeviceType::Cpu,
         };
-        for &format in formats {
-            made.pipeline(device, format, 1)?;
-        }
+        made.pipeline(device, 1)?;
         Ok(made)
-    }
-
-    /// Of the target that keeps the values of a volume.
-    pub fn format_for(
-        &self,
-        volume: &GpuVolume,
-        outside: f32,
-    ) -> Result<ScalarFormat, RenderError> {
-        support::format_for(self.formats, volume.range, outside).ok_or(RenderError::Unsupported {
-            what: "reslicing this volume, whose values need R32Float",
-        })
-    }
-
-    pub fn target(
-        &self,
-        device: &wgpu::Device,
-        volume: &GpuVolume,
-        outside: f32,
-        size: [u32; 2],
-    ) -> Result<ResliceTarget, RenderError> {
-        ResliceTarget::with_format(device, size, self.format_for(volume, outside)?)
-    }
-
-    /// The `outside` that is black or white in every window. `range` is that of the volume.
-    pub fn beyond(&self, range: [f32; 2], high: bool) -> f32 {
-        support::beyond(self.formats, range, high)
     }
 
     /// Changes how much one pass may do; see [`PASS_SAMPLES`]. The result is the same.
@@ -648,28 +618,17 @@ impl Reslicer {
         volume: &GpuVolume,
     ) -> Result<Duration, RenderError> {
         let started = Instant::now();
-        for &format in self.formats {
-            self.pipeline(device, format, volume.brick_count())?;
-        }
+        self.pipeline(device, volume.brick_count())?;
         Ok(started.elapsed())
     }
 
-    fn pipeline(
-        &self,
-        device: &wgpu::Device,
-        format: ScalarFormat,
-        bricks: usize,
-    ) -> Result<&Pipeline, RenderError> {
-        let place = self.formats.iter().position(|f| *f == format);
-        let place = place.ok_or(RenderError::Unsupported {
-            what: "a reslice target of another format than the pipeline",
-        })?;
+    fn pipeline(&self, device: &wgpu::Device, bricks: usize) -> Result<&Pipeline, RenderError> {
         let places = brick_places(bricks);
-        let slot = &self.pipelines[place][places.ilog2() as usize];
+        let slot = &self.pipelines[places.ilog2() as usize];
         if let Some(made) = slot.get() {
             return Ok(made);
         }
-        let made = pipeline(device, format, places, &brick_source(places, 1))?;
+        let made = pipeline(device, self.format, places, &brick_source(places, 1))?;
         Ok(slot.get_or_init(|| made))
     }
 
@@ -702,13 +661,12 @@ impl Reslicer {
                 actual: u64::from(target.image.size[0]) * u64::from(target.image.size[1]),
             });
         }
-        let bricks = volume.brick_count();
-        let (layout, pipeline) = self.pipeline(device, target.format, bricks)?;
-        if target.format == ScalarFormat::R16Float && !fits_half(volume.range, outside) {
+        if target.format != self.format {
             return Err(RenderError::Unsupported {
-                what: "reslicing this volume, whose values need R32Float",
+                what: "a reslice target of another format than the pipeline",
             });
         }
+        let (layout, pipeline) = self.pipeline(device, volume.brick_count())?;
         let map = mapping(
             volume.dims(),
             &volume.shape.first_slice,
@@ -742,7 +700,7 @@ impl Reslicer {
             half: half as f32,
             pad: 0,
         };
-        let places = brick_places(bricks) as usize;
+        let places = brick_places(volume.brick_count()) as usize;
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
             resource: target.params.as_entire_binding(),
@@ -819,7 +777,7 @@ mod tests {
     fn half_precision_only_for_values_that_survive_it() {
         // CT, and SUV as large and as small numbers.
         for good in [[-1024.0, 3071.0], [0.0, 12.5], [0.0, 1e-3], [-65504.0, 0.0]] {
-            assert!(fits_half(good, -2000.0), "{good:?}");
+            assert!(fits_half(good), "{good:?}");
         }
         for bad in [
             [0.0, 65505.0],     // no room
@@ -827,10 +785,8 @@ mod tests {
             [0.0, 1e-5],        // steps of 6e-8
             [5.3, 5.3],
         ] {
-            assert!(!fits_half(bad, 0.0), "{bad:?}");
+            assert!(!fits_half(bad), "{bad:?}");
         }
-        assert!(!fits_half([0.0, 1.0], 1e6));
-        assert!(!fits_half([0.0, 1.0], f32::NAN));
         // The bound holds for every value: compare with real conversions.
         let worst = (-1024 * 8..3071 * 8)
             .map(|i| f64::from(i) / 8.0)

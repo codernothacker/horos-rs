@@ -61,7 +61,7 @@ type Made = Result<Arc<Gfx>, RenderError>;
 #[derive(Default)]
 pub struct Cpr {
     /// Number of the newest tab.
-    last: u32,
+    pub(crate) last: u32,
     windows: BTreeMap<u32, Window>,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
     gfx: Option<Arc<Gfx>>,

@@ -828,3 +828,43 @@ fn curved_pictures_and_cross_sections_become_images() {
         assert!((value - wanted).abs() < 0.2, "{value} {wanted}");
     }
 }
+
+/// The adapter only has to put on the screen what is there.
+#[test]
+fn a_frame_without_a_change_computes_no_picture() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let pace = crate::mpr::gpu::Pace::HARDWARE;
+    let Some((_guard, gfx)) = crate::mpr::tests::adapter(&p, pace) else {
+        return;
+    };
+    let ours = &mut app(&mut p).features.cpr;
+    (ours.gfx, ours.has_gpu) = (Some(gfx), true);
+    let tab = with_path(&mut p);
+    p.run_steps(5);
+    until(&mut p, "all pictures", settled);
+    let numbers = |p: &mut Program| {
+        let window = window(p, tab);
+        let scene = window.scene().unwrap();
+        let planes = scene.places.iter();
+        let planes = planes.map(|(v, _)| scene.pictures[*v as usize].number());
+        let curve = &window.curve;
+        let sections = curve.cross.iter().map(|c| c.number());
+        let curved = curve.curved.made.as_ref().map(|m| m.number);
+        let all = planes.chain(sections).chain([curved]);
+        all.collect::<Vec<_>>()
+    };
+    let before = numbers(&mut p);
+    assert_eq!(before.len(), 7);
+    assert!(before.iter().all(Option::is_some), "{before:?}");
+    p.run_steps(30);
+    assert_eq!(numbers(&mut p), before);
+    // Neither do the controls that go and come again, except where they take room.
+    p.key_press(Key::J);
+    p.run_steps(5);
+    until(&mut p, "all pictures", settled);
+    let hidden = numbers(&mut p);
+    p.run_steps(30);
+    assert_eq!(numbers(&mut p), hidden);
+}

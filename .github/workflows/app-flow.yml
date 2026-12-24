@@ -7,7 +7,7 @@ on:
         description: One part, or all
         default: all
       before:
-        description: Instead, compare the times of the viewer part with those of this commit
+        description: Instead, compare the times of the part, or of viewer, with those of this commit
         default: ""
 permissions:
   contents: read
@@ -165,7 +165,9 @@ jobs:
   speed:
     if: inputs.before != ''
     runs-on: windows-latest
-    timeout-minutes: 60
+    timeout-minutes: 150
+    env:
+      PART: ${{ inputs.part == 'all' && 'viewer' || inputs.part }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -176,7 +178,7 @@ jobs:
       - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
       - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
         working-directory: before
-      - name: Viewer part, before and after in turns
+      - name: One part, before and after in turns
         shell: pwsh
         run: |
           New-Item -ItemType Directory out | Out-Null
@@ -186,11 +188,11 @@ jobs:
             Push-Location $folder
             . crates/app/ci/windows.ps1
             Remove-Item -Recurse -Force data, library -ErrorAction SilentlyContinue
-            & target/release/examples/make_test_data.exe viewer data | Out-Null
+            & target/release/examples/make_test_data.exe $env:PART data | Out-Null
             New-Item -ItemType Directory -Force "out/$run" | Out-Null
             $p = Start-Viewer @("--library", "library", "--import", "data", "--flow", "out/$run",
-                 "--flow-part", "viewer", "--flow-limit", "600", "--backend", "dx12", "--software") "out/$run-output"
-            if (-not $p.WaitForExit(11 * 60 * 1000)) { $p.Kill(); throw "$run did not end" }
+                 "--flow-part", $env:PART, "--flow-limit", "1200", "--backend", "dx12", "--software") "out/$run-output"
+            if (-not $p.WaitForExit(21 * 60 * 1000)) { $p.Kill(); throw "$run did not end" }
             if ($p.ExitCode -ne 0) { Get-Content "out/$run-output.err.txt"; throw "$run failed" }
             if ($folder -ne $top) { Copy-Item "out/$run-output.txt" "$top/out" }
             Pop-Location

@@ -234,7 +234,7 @@ impl Renderer {
         };
         made.pipeline(device, [false; 2])?;
         // Compiling takes time that the first reslice should not wait for.
-        if support::formats(device).is_ok_and(|f| f.contains(&crate::ScalarFormat::R32Uint)) {
+        if support::format(device) == Ok(crate::ScalarFormat::R32Uint) {
             for bits in [[true, true], [false, true], [true, false]] {
                 made.pipeline(device, bits)?;
             }

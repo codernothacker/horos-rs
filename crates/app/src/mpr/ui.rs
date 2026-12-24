@@ -53,12 +53,19 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         keys(ui, w, f);
     }
     let stage = floating::Stage::of(ui, id, f.controls_hidden);
-    ui.painter().rect_filled(ui.max_rect(), 0.0, theme::IMAGE);
+    ground(ui, w, &stage);
     let builder = egui::UiBuilder::new().max_rect(stage.images());
     ui.scope_builder(builder, |ui| self::stage(ui, w, f));
     if !w.scene().is_some_and(|s| s.bare) {
         bar::controls(ui, w, f, &stage);
     }
+}
+
+/// Dark where the planes will not be: they and the lines between them fill the rest.
+pub fn ground(ui: &Ui, w: &Window, stage: &floating::Stage) {
+    let planes = w.scene().is_some_and(|s| s.gpu_error().is_none());
+    let images = planes.then(|| stage.images());
+    theme::fill_around(ui, ui.max_rect(), images.as_slice(), theme::IMAGE);
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
@@ -432,11 +439,9 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mut 
     .into_iter()
     .filter(|(_, r)| r.width() >= 8.0 && r.height() >= 8.0)
     .collect();
-    if places.len() > 1 {
-        let area = ui.max_rect();
-        ui.painter().rect_filled(area, 0.0, theme::LINE);
-    }
     let points = |r: Rect| Rect::from_min_max(r.min / scale, r.max / scale);
+    let covered: Vec<_> = places.iter().map(|p| points(p.1)).collect();
+    theme::fill_around(ui, ui.max_rect(), &covered, theme::LINE);
     scene.begin_frame(f.settings);
     let responses: Vec<_> = places
         .iter()
