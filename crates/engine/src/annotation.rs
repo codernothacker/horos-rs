@@ -6,7 +6,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 use viewer_dicom_core::ImageSides;
-use viewer_types::{Pixels, PlaneGeometry, Vec3, dot};
+use viewer_types::{Pixels, PlaneGeometry, Vec3, dot, person_name};
 
 use crate::source::{FrameHeader, LoadedFrame, PixelUnit};
 use crate::spatial::Slice;
@@ -270,23 +270,6 @@ fn length(mm: f64) -> String {
         format!("{:.1} µm", mm * 1000.0)
     } else {
         format!("{mm:.2} mm")
-    }
-}
-
-/// `Family^Given^Middle` to `Family, Given Middle`. Uses the first filled group of the
-/// alphabetic, ideographic and phonetic ones.
-pub fn person_name(value: &str) -> String {
-    let group = value
-        .split('=')
-        .find(|g| g.chars().any(|c| c != '^' && c != ' '))
-        .unwrap_or("");
-    let mut parts = group.split('^').map(str::trim);
-    let family = parts.next().unwrap_or("");
-    let given: Vec<&str> = parts.filter(|p| !p.is_empty()).collect();
-    match (family, given.join(" ")) {
-        (family, given) if given.is_empty() => family.to_owned(),
-        ("", given) => given,
-        (family, given) => format!("{family}, {given}"),
     }
 }
 

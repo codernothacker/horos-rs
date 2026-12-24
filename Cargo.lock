@@ -4544,6 +4544,7 @@ dependencies = [
  "viewer-dicom-core",
  "viewer-roi",
  "viewer-roi-store",
+ "viewer-types",
  "windows-sys 0.61.2",
  "zip",
 ]

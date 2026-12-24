@@ -494,7 +494,7 @@ fn study_fields() {
         (StudyStatus::Dictated, "Größe prüfen")
     );
     assert!(study.date_opened.unwrap() >= study.date_added);
-    assert_eq!(display_name(&study.patient_name), "Test Patient1");
+    assert_eq!(display_name(&study.patient_name), "Test, Patient1");
     let filter = StudyFilter {
         comment: "GROSSE".into(),
         statuses: vec![StudyStatus::Dictated],

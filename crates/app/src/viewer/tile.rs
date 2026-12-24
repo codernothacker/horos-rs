@@ -606,18 +606,16 @@ impl Content {
         inside.then(|| (hit, plane.pixel_to_patient(pixel[0], pixel[1])))
     }
 
-    /// `free` is where no controls are. There the image is fitted, and text goes there.
-    pub fn leave_free(&mut self, rect: Rect, free: Rect, scale: f64) {
-        self.free = if free.width() > 60.0 && free.height() > 60.0 {
-            free
-        } else {
-            rect
-        };
+    /// `free` is where no controls are. There the text goes, and the image is fitted into `fit`.
+    pub fn leave_free(&mut self, rect: Rect, free: Rect, fit: Rect, scale: f64) {
+        let large = |r: Rect| r.width() > 60.0 && r.height() > 60.0;
+        self.free = if large(free) { free } else { rect };
+        let fit = if large(fit) { fit } else { self.free };
         let sides = [
-            self.free.left() - rect.left(),
-            self.free.top() - rect.top(),
-            rect.right() - self.free.right(),
-            rect.bottom() - self.free.bottom(),
+            fit.left() - rect.left(),
+            fit.top() - rect.top(),
+            rect.right() - fit.right(),
+            rect.bottom() - fit.bottom(),
         ];
         self.margins = sides.map(|v| (f64::from(v) * scale).round().max(0.0));
         self.viewport.set_margins(self.margins);

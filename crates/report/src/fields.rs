@@ -169,27 +169,16 @@ fn value(data: &InMemDicomObject, tag: Tag, dates: DateFormat) -> Option<String>
         let parts = parts.iter().map(|part| {
             let part = part.trim_matches(|c: char| c.is_whitespace() || c == '\0');
             match vr {
-                VR::PN => name(part),
+                VR::PN => viewer_types::person_name(part),
                 VR::DA => Day::parse(part).map_or(part.to_owned(), dates.short),
                 _ => part.to_owned(),
             }
         });
         let parts: Vec<_> = parts.filter(|p| !p.is_empty()).collect();
-        parts.join(", ")
+        // Names have a comma themselves.
+        parts.join(if vr == VR::PN { "; " } else { ", " })
     };
     (!text.is_empty()).then_some(text)
-}
-
-/// `Family^Given=Ideographic` as `Family Given`, as in the study list.
-fn name(text: &str) -> String {
-    let groups = text.split('=').map(|group| {
-        let parts = group.split(['^', ' ']).filter(|p| !p.is_empty());
-        parts.collect::<Vec<_>>().join(" ")
-    });
-    groups
-        .into_iter()
-        .find(|g| !g.is_empty())
-        .unwrap_or_default()
 }
 
 /// The attribute with this name or number.
@@ -283,8 +272,8 @@ mod tests {
 
     #[test]
     fn names_of_people() {
-        assert_eq!(name("Doe^Jane^^Dr"), "Doe Jane Dr");
-        assert_eq!(name("=山田^太郎=やまだ"), "山田 太郎");
-        assert_eq!(name("^^="), "");
+        assert_eq!(viewer_types::person_name("Doe^Jane^^Dr"), "Doe, Jane Dr");
+        assert_eq!(viewer_types::person_name("=山田^太郎=やまだ"), "山田, 太郎");
+        assert_eq!(viewer_types::person_name("^^="), "");
     }
 }

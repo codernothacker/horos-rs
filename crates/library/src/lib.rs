@@ -68,16 +68,5 @@ pub use rebuild::Rebuilt;
 pub use text::file_name;
 pub use thumbs::{NoPicture, Videos};
 
-/// `Family^Given^Middle^Prefix^Suffix=Ideographic=Phonetic` as
-/// `Family Given Middle Prefix Suffix`, like Horos. The first group that is
-/// not blank is used.
-pub fn display_name(patient_name: &str) -> String {
-    patient_name
-        .split('=')
-        .map(|group| {
-            let parts = group.split(['^', ' ']).filter(|p| !p.is_empty());
-            parts.collect::<Vec<_>>().join(" ")
-        })
-        .find(|group| !group.is_empty())
-        .unwrap_or_default()
-}
+/// How a name is written, the same in the whole program.
+pub use viewer_types::person_name as display_name;
