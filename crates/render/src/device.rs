@@ -4,6 +4,7 @@ use crate::{RenderError, memory};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 /// Whether the device is lost: the driver was reset or updated, the graphics card was removed,
 /// or the device was destroyed. Nothing made with it is of any use then. See the crate's
@@ -77,22 +78,52 @@ pub(crate) fn deferred<T>(device: &wgpu::Device, calls: impl FnOnce() -> T) -> T
     scoped(device, calls).0
 }
 
+/// With OpenGL, waiting in one go would keep every other thread from using the device, also the
+/// one that draws the windows. So it is asked again and again.
+const PIECE: Duration = Duration::from_millis(1);
+
 /// Waits for a submission, or for everything submitted.
 pub(crate) fn wait(
     device: &wgpu::Device,
     submission_index: Option<wgpu::SubmissionIndex>,
 ) -> Result<(), RenderError> {
-    let poll = wgpu::PollType::Wait {
-        submission_index,
-        timeout: None,
-    };
-    // wgpu panics here when the driver says that the device is lost.
-    match catch_unwind(AssertUnwindSafe(|| device.poll(poll))) {
-        Ok(Ok(_)) => Ok(()),
-        Err(_) => Err(RenderError::DeviceLost),
-        Ok(Err(_)) if is_lost(device) => Err(RenderError::DeviceLost),
-        Ok(Err(e)) => Err(RenderError::Gpu(e.to_string())),
+    // Without an index the end would move on with everything that others submit.
+    let in_pieces =
+        submission_index.is_some() && device.adapter_info().backend == wgpu::Backend::Gl;
+    for i in 1u64.. {
+        let poll = wgpu::PollType::Wait {
+            submission_index: submission_index.clone(),
+            timeout: in_pieces.then_some(PIECE),
+        };
+        // wgpu panics here when the driver says that the device is lost.
+        match catch_unwind(AssertUnwindSafe(|| device.poll(poll))) {
+            Ok(Ok(_)) => return Ok(()),
+            Err(_) => return Err(RenderError::DeviceLost),
+            // Asking whether it is lost takes the device as well.
+            Ok(Err(wgpu::PollError::Timeout)) if in_pieces && !i.is_multiple_of(100) => {
+                std::thread::sleep(PIECE);
+            }
+            Ok(Err(_)) if is_lost(device) => return Err(RenderError::DeviceLost),
+            Ok(Err(wgpu::PollError::Timeout)) if in_pieces => {}
+            Ok(Err(e)) => return Err(RenderError::Gpu(e.to_string())),
+        }
     }
+    unreachable!()
+}
+
+/// Keeps every other thread from using a device of OpenGL for so long, like a slow call of the
+/// driver. To try out what happens then. False with other devices.
+#[doc(hidden)]
+pub fn occupy(device: &wgpu::Device, time: Duration) -> bool {
+    #[cfg(windows)]
+    // SAFETY: Nothing is done with the context.
+    if let Some(device) = unsafe { device.as_hal::<wgpu::hal::api::Gles>() } {
+        let _context = device.context().lock();
+        std::thread::sleep(time);
+        return true;
+    }
+    let _ = (device, time);
+    false
 }
 
 /// A texture that is counted in [`memory::used`].

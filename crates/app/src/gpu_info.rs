@@ -3,7 +3,8 @@
 use crate::args::Args;
 use crate::prototype::synthetic;
 use crate::timing::Summary;
-use std::time::Instant;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
 use viewer_render::wgpu::{self, Features, TextureFormat, TextureUsages};
 use viewer_render::{
     DisplayParams, GpuImage, GpuVolume, Interpolation, Layer, RenderError, Renderer, ReslicePlane,
@@ -80,6 +81,69 @@ pub fn report(args: &Args) -> Result<(), String> {
         0 => Ok(()),
         n => Err(format!("{n} of {} adapters failed", adapters.len())),
     }
+}
+
+/// `--gpu-threads`: one thread keeps the device for three seconds, as a slow call of the driver
+/// does, while another one draws and a third one asks whether the device is there. All of them
+/// have to go on afterwards. `original`: with the limit of wgpu, where they panic.
+pub fn threads(args: &Args, original: bool) -> Result<(), String> {
+    if original {
+        wgpu::hal::patient::set_limit(Duration::from_secs(1));
+    }
+    const LONG: Duration = Duration::from_secs(3);
+    let mut descriptor = wgpu::InstanceDescriptor::new_without_display_handle();
+    descriptor.backends = args.backends;
+    let instance = wgpu::Instance::new(descriptor);
+    let found = pollster::block_on(instance.enumerate_adapters(args.backends));
+    let adapter = found.into_iter().find(|a| !args.software || is_software(a));
+    let adapter = adapter.ok_or("no matching adapter")?;
+    let info = adapter.get_info();
+    println!("{} [{}]", info.name, info.backend);
+    let gpu = pollster::block_on(adapter.request_device(&device_descriptor(&adapter)));
+    let (device, queue) = gpu.map_err(|e| e.to_string())?;
+    let done = AtomicBool::new(false);
+    let started = Instant::now();
+    let failed = || "a thread ended".to_owned();
+    std::thread::scope(|scope| {
+        let long = scope.spawn(|| {
+            let mut held = false;
+            for _ in 0..3 {
+                std::thread::sleep(Duration::from_millis(500));
+                held = viewer_render::occupy(&device, LONG);
+            }
+            done.store(true, Ordering::Release);
+            held
+        });
+        let asking = scope.spawn(|| {
+            let mut longest = Duration::ZERO;
+            while !done.load(Ordering::Acquire) {
+                let began = Instant::now();
+                if viewer_render::is_lost(&device) {
+                    return Err("the device is lost".to_owned());
+                }
+                longest = longest.max(began.elapsed());
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Ok(longest)
+        });
+        let drawing = scope.spawn(|| {
+            let (mut longest, mut pictures) = (Duration::ZERO, 0);
+            while !done.load(Ordering::Acquire) {
+                let began = Instant::now();
+                time_display(&device, &queue).map_err(|e| e.to_string())?;
+                longest = longest.max(began.elapsed());
+                pictures += 1;
+            }
+            Ok::<_, String>((longest, pictures))
+        });
+        let held = long.join().map_err(|_| failed())?;
+        let asked = asking.join().map_err(|_| failed())??;
+        let (drawn, rounds) = drawing.join().map_err(|_| failed())??;
+        println!("kept for {LONG:?}, three times: {held}");
+        println!("longest question {asked:.1?}, longest of {rounds} rounds of drawing {drawn:.1?}");
+        println!("all threads went on; {:.1?}", started.elapsed());
+        Ok(())
+    })
 }
 
 fn describe(index: usize, adapter: &wgpu::Adapter) {

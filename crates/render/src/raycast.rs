@@ -728,6 +728,7 @@ impl Retrial {
             queue,
             &self.pipeline,
             self.most,
+            Trial::LONGEST_AGAIN,
         )
     }
 
@@ -1047,7 +1048,7 @@ impl Raycaster {
         let first_use = trial.first_use(device, queue, &pipeline)?;
         let speed = match kind {
             Kind::Pick => None,
-            _ => Some(trial.speed(device, queue, &pipeline, self.pass_samples)?),
+            _ => Some(trial.speed(device, queue, &pipeline, self.pass_samples, Trial::LONGEST)?),
         };
         let pass_samples = speed.map_or(self.pass_samples, |s| fitting(s, self.pass_samples));
         let preparation = Preparation {
@@ -1216,9 +1217,12 @@ impl Trial {
     /// of what the software adapter of Windows does.
     const FIRST: u64 = 32 << 10;
     /// Long enough to measure.
-    const ENOUGH: Duration = Duration::from_millis(20);
+    const ENOUGH: Duration = Duration::from_millis(10);
     /// A window has to wait for about so long, a few times at most.
     const LONGEST: Duration = Duration::from_millis(800);
+    /// The same beside a picture, which has to wait as well. That is less exact beside a slow
+    /// window, but the first trial was much too low then.
+    const LONGEST_AGAIN: Duration = Duration::from_millis(200);
     /// Two speeds are the same when neither is more than so many times the other.
     const SAME: f64 = 1.25;
     /// So many submissions of the largest size in all.
@@ -1282,7 +1286,7 @@ impl Trial {
             });
             texture.create_view(&wgpu::TextureViewDescriptor::default())
         };
-        let (attachment, group) = checked(device, "a 3D view", || {
+        let (attachment, group, index) = checked(device, "a 3D view", || {
             let attachment = texture(
                 wgpu::TextureDimension::D2,
                 [Self::SIZE, Self::SIZE, 1],
@@ -1308,10 +1312,10 @@ impl Trial {
                 &table,
             );
             // What waits in the queue must not be counted.
-            queue.submit([]);
-            (attachment, group)
+            let index = queue.submit([]);
+            (attachment, group, index)
         })?;
-        wait(device, None)?;
+        wait(device, Some(index))?;
         Ok(Self {
             attachment,
             group,
@@ -1366,11 +1370,12 @@ impl Trial {
         queue: &wgpu::Queue,
         pipeline: &wgpu::RenderPipeline,
         most: u64,
+        longest: Duration,
     ) -> Result<f64, RenderError> {
         let all = u64::from(Self::SIZE).pow(2);
         let pixels = |samples: u64| (samples / self.samples).clamp(1, all);
         let first = pixels(Self::FIRST.min(most));
-        let speed = best_speed(first, pixels(most), |pixels, part| {
+        let speed = best_speed(first, pixels(most), longest, |pixels, part| {
             self.time(device, queue, pipeline, pixels, part)
         })?;
         Ok(speed * self.samples as f64)
@@ -1383,12 +1388,15 @@ impl Trial {
 /// get a better one: then waiting is no large part of the time any more. A long wait by chance
 /// says nothing, and neither does work that is done at once.
 ///
+/// The passes grow until they take about `longest`.
+///
 /// `time` gets the pixels, and how many of them, at most `most`, may be in one submission: as
 /// many as fit into [`PASS_TIME`], as far as those before tell. So a busy adapter gets more
 /// submissions and not larger ones.
 fn best_speed<E>(
     first: u64,
     most: u64,
+    longest: Duration,
     mut time: impl FnMut(u64, u64) -> Result<Duration, E>,
 ) -> Result<f64, E> {
     let all = most.saturating_mul(Trial::PARTS);
@@ -1397,20 +1405,23 @@ fn best_speed<E>(
     loop {
         let took = time(now, part)?;
         let speed = now as f64 / took.as_secs_f64().max(1e-6);
-        if speed > best * Trial::SAME {
+        let better = speed > best * Trial::SAME;
+        if better {
             same = 0;
         } else if speed * Trial::SAME >= best && took >= Trial::ENOUGH {
             same += 1;
         }
         best = best.max(speed);
-        long += u32::from(took >= Trial::LONGEST.mul_f64(0.8) || now == all);
+        long += u32::from(took >= longest.mul_f64(0.8) || now == all);
         if same == 2 || long == 3 {
             return Ok(best);
         }
         part = part.max((best * PASS_TIME.as_secs_f64()) as u64).min(most);
         // As if all of the time had been work.
-        let factor = 1.25 * Trial::LONGEST.as_secs_f64() / took.as_secs_f64().max(1e-6);
-        now = ((now as f64 * factor.clamp(1.0, 4.0)).ceil() as u64).min(all);
+        let factor = 1.25 * longest.as_secs_f64() / took.as_secs_f64().max(1e-6);
+        // On an adapter without other work it is over soon then, and somebody waits for that.
+        let most_factor = if better { 4.0 } else { 3.0 };
+        now = ((now as f64 * factor.clamp(1.0, most_factor)).ceil() as u64).min(all);
     }
 }
 
@@ -1672,20 +1683,24 @@ mod tests {
     #[test]
     fn the_trial_measures_work_and_not_waiting() {
         let ms = Duration::from_millis;
-        for (frame, speed) in [
-            (ms(0), 2e4),
-            (ms(0), 6e4),
-            (ms(0), 1e7),
-            (ms(20), 1e7),
+        let (first, again) = (Trial::LONGEST, Trial::LONGEST_AGAIN);
+        for (longest, frame, speed) in [
+            (first, ms(0), 2e4),
+            (first, ms(0), 6e4),
+            (first, ms(0), 1e7),
+            (first, ms(20), 1e7),
             // The software adapter of Windows: small windows, and one that fills the screen. The
             // trial once said 1/190 of the truth there.
-            (ms(60), 2e4),
-            (ms(60), 6e4),
-            (ms(165), 2e4),
-            (ms(165), 6e4),
-            (ms(250), 6e4),
+            (first, ms(60), 2e4),
+            (first, ms(60), 6e4),
+            (first, ms(165), 2e4),
+            (first, ms(165), 6e4),
+            (first, ms(250), 6e4),
             // Much slower than anything seen.
-            (ms(250), 1e3),
+            (first, ms(250), 1e3),
+            // Beside a picture, with a short queue, on both adapters.
+            (again, ms(30), 6e4),
+            (again, ms(5), 1e7),
         ] {
             let mut chance = 1u32;
             let mut chance = |n: u32| {
@@ -1695,7 +1710,7 @@ mod tests {
             let mut all: Vec<(f64, Duration)> = (0..2000)
                 .map(|_| {
                     let mut sum = Duration::ZERO;
-                    let found = best_speed(100, 1 << 14, |pixels, part| {
+                    let found = best_speed(100, 1 << 14, longest, |pixels, part| {
                         assert!((1..=1 << 14).contains(&part));
                         let work = |pixels: u64| Duration::from_secs_f64(pixels as f64 / speed);
                         // No submission is too long, whatever it waits for.
@@ -1718,14 +1733,14 @@ mod tests {
             assert!(all[20].0 > rare && all[1000].0 > 0.9, "{what}");
             all.sort_by_key(|a| a.1);
             assert!(
-                all[1000].1 < ms(3000) && all[1999].1 < ms(8000),
+                all[1000].1 < longest * 4 && all[1999].1 < longest * 10,
                 "{what} {:?}",
                 all[1999]
             );
         }
         // Whatever the adapter does, it ends.
-        assert!(best_speed(1, 1, |_, _| Ok::<_, ()>(ms(500))).is_ok());
-        assert!(best_speed(9, 99, |_, _| Err::<Duration, _>(())).is_err());
+        assert!(best_speed(1, 1, first, |_, _| Ok::<_, ()>(ms(500))).is_ok());
+        assert!(best_speed(9, 99, first, |_, _| Err::<Duration, _>(())).is_err());
     }
 
     #[test]

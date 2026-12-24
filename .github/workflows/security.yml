@@ -12,13 +12,13 @@ on:
       only:
         description: What to run
         type: choice
-        options: [all, fuzz, privacy]
+        options: [all, dependencies, fuzz, privacy]
         default: all
 permissions:
   contents: read
 jobs:
   dependencies:
-    if: inputs.only != 'fuzz'
+    if: inputs.only != 'fuzz' && inputs.only != 'privacy'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     env:
@@ -34,9 +34,12 @@ jobs:
           mkdir "$RUNNER_TEMP/deny"
           tar xzf deny.tar.gz -C "$RUNNER_TEMP/deny" --strip-components 1
       - run: $RUNNER_TEMP/deny/cargo-deny --locked check
+      - name: Known defects of the copies in vendor
+        if: always()
+        run: vendor/advisories.sh "$RUNNER_TEMP/deny/cargo-deny"
 
   build-fuzz:
-    if: inputs.only != 'privacy'
+    if: inputs.only != 'privacy' && inputs.only != 'dependencies'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -107,7 +110,7 @@ jobs:
           retention-days: 3
 
   privacy:
-    if: inputs.only != 'fuzz'
+    if: inputs.only != 'fuzz' && inputs.only != 'dependencies'
     strategy:
       fail-fast: false
       matrix:

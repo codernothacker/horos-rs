@@ -40,6 +40,8 @@ egui_system_font_provider = "0.38"
 getrandom = "0.4"
 # For the pictures that are exported. The version of egui.
 image = { version = "0.25", default-features = false, features = ["jpeg", "tiff"] }
+# The lock of vendor/wgpu-hal.
+parking_lot = "0.12"
 png = "0.18"
 pollster = "0.4"
 rfd = { version = "0.18", default-features = false }

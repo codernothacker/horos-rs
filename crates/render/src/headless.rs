@@ -30,7 +30,7 @@ pub fn read_texture(
     let row = texture.width() * texel;
     let stride = row.next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT);
     let (send, receive) = std::sync::mpsc::channel();
-    let buffer = checked(device, "a readback", || {
+    let (buffer, index) = checked(device, "a readback", || {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("readback"),
             size: u64::from(stride) * u64::from(texture.height()),
@@ -54,14 +54,14 @@ pub fn read_texture(
                 depth_or_array_layers: 1,
             },
         );
-        queue.submit([encoder.finish()]);
+        let index = queue.submit([encoder.finish()]);
         buffer.map_async(wgpu::MapMode::Read, .., move |r| {
             // The receiver only goes away if this function already failed.
             let _ = send.send(r);
         });
-        buffer
+        (buffer, index)
     })?;
-    wait(device, None)?;
+    wait(device, Some(index))?;
     receive.recv().map_err(|e| gpu(&e))?.map_err(|e| gpu(&e))?;
     let mapped = buffer.get_mapped_range(..).map_err(|e| gpu(&e))?;
     Ok(mapped

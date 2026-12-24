@@ -108,6 +108,9 @@ pub fn run(args: &Args) -> Result<u8, String> {
     let outcome = flow.as_ref().map(Flow::outcome);
     let restart = Arc::new(Restart::new(args, folder.clone()));
     let for_shell = Arc::clone(&restart);
+    let for_stuck = Arc::clone(&restart);
+    viewer_render::wgpu::hal::patient::on_stuck(move || for_stuck.end_stuck());
+    let stuck = args.stuck;
     let unattended = args.unattended();
     // wgpu panics in some calls when the device is lost.
     let ended = catch_unwind(AssertUnwindSafe(|| {
@@ -120,6 +123,9 @@ pub fn run(args: &Args) -> Result<u8, String> {
                 app.open_paths(paths.open);
                 app.set_desk(desk);
                 let shell = Shell::new(cc, app, session, flow, for_shell)?;
+                if let Some(state) = cc.wgpu_render_state.as_ref().filter(|_| stuck) {
+                    crate::restart::try_stuck(state.device.clone());
+                }
                 Ok(Box::new(shell))
             }),
         )
@@ -248,6 +254,7 @@ impl eframe::App for Shell {
     }
 
     fn on_exit(&mut self) {
+        self.restart.closing();
         if let Some(app) = &mut self.app {
             app.close();
         }

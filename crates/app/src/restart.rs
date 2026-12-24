@@ -12,10 +12,12 @@ use eframe::egui::{self, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use std::ffi::OsString;
 use std::path::PathBuf;
+use std::process::{Child, Command};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use viewer_render::wgpu::Device;
+use viewer_render::wgpu::hal::patient;
 
 /// More restarts than this within [`WITHIN`] are no help.
 const MOST: usize = 2;
@@ -33,6 +35,10 @@ pub struct Restart {
     flow: bool,
     device: OnceLock<Device>,
     lost: Arc<AtomicBool>,
+    /// The user closed the program.
+    closing: AtomicBool,
+    /// A frame was drawn since the watch looked last. Each frame asks the device itself.
+    drawn: Arc<AtomicBool>,
     /// What was open a moment ago, for a loss in the middle of a frame.
     latest: Mutex<Session>,
 }
@@ -45,6 +51,8 @@ impl Restart {
             flow: args.flow.is_some(),
             device: OnceLock::new(),
             lost: Arc::default(),
+            closing: AtomicBool::new(false),
+            drawn: Arc::default(),
             latest: Mutex::default(),
         }
     }
@@ -60,10 +68,13 @@ impl Restart {
             wake.request_repaint_of(ViewportId::ROOT);
         });
         let (lost, wake) = (Arc::downgrade(&self.lost), ctx.clone());
+        let drawn = Arc::clone(&self.drawn);
         let watch = std::thread::Builder::new().name("graphics-watch".into());
         watch.spawn(move || {
             while let Some(lost) = lost.upgrade() {
-                if viewer_render::is_lost(&device) {
+                // With OpenGL only one thread at a time can use the device.
+                let drawn = drawn.swap(false, Ordering::Relaxed);
+                if !drawn && viewer_render::is_lost(&device) {
                     lost.store(true, Ordering::Release);
                     wake.request_repaint_of(ViewportId::ROOT);
                     return;
@@ -84,14 +95,55 @@ impl Restart {
         self.is_lost() || self.device.get().is_some_and(viewer_render::is_lost)
     }
 
+    /// After each frame, and before the end.
     pub fn note(&self, session: Session) {
+        self.drawn.store(true, Ordering::Relaxed);
         *lock(&self.latest) = session;
+    }
+
+    /// From now on it is not started again when the device does not answer.
+    pub fn closing(&self) {
+        self.closing.store(true, Ordering::Relaxed);
+    }
+
+    /// A call of the driver never returned, and every other thread waits for it: possibly the
+    /// one of the windows too, so nothing can be closed in order. For OpenGL only, where one
+    /// thread at a time uses the device.
+    pub fn end_stuck(&self) -> ! {
+        static FIRST: AtomicBool = AtomicBool::new(true);
+        if !FIRST.swap(false, Ordering::Relaxed) {
+            // Another thread does it.
+            loop {
+                std::thread::park();
+            }
+        }
+        eprintln!("graphics: the device does not answer any more");
+        // A flow has no use for it: whoever started that waits for this program, and the new one
+        // would wait for the library of this one.
+        if !self.flow
+            && !self.closing.load(Ordering::Relaxed)
+            && let Err(message) = self.launch()
+        {
+            crate::report_error(&message, false);
+        }
+        end_now()
     }
 
     /// Starts the program again with what was noted last. This one has to end afterwards, with
     /// the exit code given back. The library should be closed already, as `--flow` waits for
     /// the new program here.
     pub fn start(&self) -> Result<u8, String> {
+        let mut child = self.launch()?;
+        if !self.flow {
+            return Ok(0);
+        }
+        // Whoever started the flow waits for this program only.
+        let status = child.wait().map_err(failed)?;
+        let code = status.code().and_then(|c| u8::try_from(c).ok());
+        Ok(code.unwrap_or(1))
+    }
+
+    fn launch(&self) -> Result<Child, String> {
         let now = SystemTime::now().duration_since(UNIX_EPOCH);
         let now = now.map_or(0, |d| d.as_secs());
         let Some(times) = next(&self.times, now) else {
@@ -105,23 +157,42 @@ impl Restart {
             // Then the new one shows the study list.
             eprintln!("graphics: what was open could not be noted: {}", e.kind());
         }
-        let failed = |e: std::io::Error| {
-            format!("The graphics device stopped working. Please start the program again. ({e})")
-        };
         let program = std::env::current_exe().map_err(failed)?;
         let args = arguments(std::env::args_os().skip(1), &times);
-        let mut child = std::process::Command::new(program)
-            .args(args)
-            .spawn()
-            .map_err(failed)?;
-        if !self.flow {
-            return Ok(0);
-        }
-        // Whoever started the flow waits for this program only.
-        let status = child.wait().map_err(failed)?;
-        let code = status.code().and_then(|c| u8::try_from(c).ok());
-        Ok(code.unwrap_or(1))
+        Command::new(program).args(args).spawn().map_err(failed)
     }
+}
+
+fn failed(e: std::io::Error) -> String {
+    format!("The graphics device stopped working. Please start the program again. ({e})")
+}
+
+/// Without the end of the libraries: that of the driver would wait for the same call.
+fn end_now() -> ! {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+        // SAFETY: it is this process.
+        unsafe { TerminateProcess(GetCurrentProcess(), 1) };
+    }
+    std::process::abort()
+}
+
+/// `--gpu-stuck`: a call that never returns, soon after the start, and a short limit.
+pub fn try_stuck(device: Device) {
+    patient::set_limit(Duration::from_secs(3));
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_secs(5));
+        if viewer_render::occupy(&device, Duration::from_secs(3600)) {
+            return;
+        }
+        // No OpenGL here. The rest can still be tried.
+        let context = parking_lot::Mutex::new(());
+        let _held = context.lock();
+        std::thread::scope(|scope| {
+            scope.spawn(|| drop(patient::lock(&context)));
+        });
+    });
 }
 
 /// The times to hand over, or None when it has been tried often enough.
@@ -148,7 +219,7 @@ fn arguments(old: impl Iterator<Item = OsString>, times: &[u64]) -> Vec<OsString
         }
         let value = args::WITH_VALUE.iter().any(|a| arg == **a);
         let value = value.then(|| old.next()).flatten();
-        if arg != "--import" && arg != FLAG {
+        if arg != "--import" && arg != "--gpu-stuck" && arg != FLAG {
             new.push(arg);
             new.extend(value);
         }
@@ -174,8 +245,7 @@ mod tests {
 
     #[test]
     fn arguments_without_the_import() {
-        let old =
-            "a.dcm --library l --import a --software --restarted 1 --import b c --flow f d -- -e";
+        let old = "a.dcm --library l --gpu-stuck --import a --software --restarted 1 --import b --flow f d -- -e";
         let new = arguments(old.split(' ').map(OsString::from), &[1, 2]);
         let line: Vec<_> = new.iter().map(|a| a.to_str().unwrap()).collect();
         assert_eq!(
