@@ -67,6 +67,9 @@ pub struct FileHeader {
     /// The frames are one compressed film. Their number is what the file says, and the film
     /// can have another one.
     pub video: bool,
+    /// Compression has lost something, at some time.
+    pub lossy: bool,
+    pub lossy_ratio: Option<f64>,
 }
 
 /// Everything known about one frame without decoding it.
@@ -485,6 +488,8 @@ impl OpenFile {
                 frame_count: file.frame_count(),
                 cine: CineTiming::default(),
                 video: viewer_dicom_core::is_video(&m.transfer_syntax_uid),
+                lossy: m.lossy,
+                lossy_ratio: m.lossy_ratio,
             }),
             suv: (m.modality.as_deref() == Some("PT"))
                 .then(|| file.suv_factor().ok())

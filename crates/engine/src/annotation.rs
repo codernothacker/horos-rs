@@ -36,6 +36,8 @@ pub enum AnnotationField {
     Zoom,
     /// Shown only when the image is rotated.
     Rotation,
+    /// Shown only when compression has lost something.
+    Lossy,
     Thickness,
     /// Coordinate of the image centre on the patient axis nearest to the slice normal.
     Location,
@@ -57,7 +59,7 @@ impl AnnotationField {
     /// 0 never. Who it is, which image, and how the grey values came about always stay.
     fn rank(self) -> u8 {
         match self {
-            Self::PatientName | Self::Image | Self::Window => 0,
+            Self::PatientName | Self::Image | Self::Window | Self::Lossy => 0,
             Self::PatientId | Self::PatientBirthDate => 1,
             Self::StudyDate | Self::Rotation => 2,
             Self::Location | Self::SeriesNumber => 3,
@@ -96,7 +98,12 @@ impl Default for AnnotationLayout {
                 vec![StudyDescription],
                 vec![Modality, SeriesNumber, SeriesDescription],
             ],
-            bottom_left: vec![vec![Zoom, Rotation], vec![Image], vec![Thickness, Location]],
+            bottom_left: vec![
+                vec![Zoom, Rotation],
+                vec![Lossy],
+                vec![Image],
+                vec![Thickness, Location],
+            ],
             bottom_right: vec![vec![StudyDate]],
         }
     }
@@ -225,6 +232,11 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
             }
             format!("Angle: {degrees}°")
         }
+        AnnotationField::Lossy if !file.lossy => return None,
+        AnnotationField::Lossy => match file.lossy_ratio.filter(|r| *r > 1.0) {
+            Some(ratio) => format!("Lossy compression {:.0}:1", ratio),
+            None => "Lossy compression".into(),
+        },
         AnnotationField::Thickness => format!("Thickness: {}", length(header.slice_thickness?)),
         AnnotationField::Location => {
             let first = location(header, header.geometry)?;

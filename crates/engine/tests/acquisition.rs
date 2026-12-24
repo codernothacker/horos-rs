@@ -298,3 +298,27 @@ fn colour_is_known_from_the_header() {
         .save("acquisition_rgb.dcm");
     assert!(header(&rgb, 0).color);
 }
+
+#[test]
+fn lost_details_are_told() {
+    let whole = image(1).save("acquisition_whole.dcm");
+    assert!(!header(&whole, 0).file.lossy);
+    let lossy = image(1)
+        .text(0x0028_2110, "CS", "01")
+        .text(0x0028_2112, "DS", "10.2")
+        .save("acquisition_lossy.dcm");
+    let header = header(&lossy, 0);
+    assert_eq!(
+        (header.file.lossy, header.file.lossy_ratio),
+        (true, Some(10.2))
+    );
+    let viewport = viewer_engine::Viewport::new(1, [200.0; 2]);
+    let input = viewer_engine::AnnotationInput {
+        header: &header,
+        viewport: &viewport,
+        identity: viewer_engine::Identity::Hide,
+    };
+    let field = viewer_engine::AnnotationField::Lossy;
+    let text = viewer_engine::annotation_field(field, &input);
+    assert_eq!(text.as_deref(), Some("Lossy compression 10:1"));
+}
