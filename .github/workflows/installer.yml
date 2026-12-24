@@ -26,6 +26,9 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+        with:
+          # A failed test must not cost the next run another half hour of building.
+          cache-on-failure: true
       - run: cargo build --release --locked -p viewer-app --bin viewer-app --example make_test_data
       # cargo-about looks at the packages for both kinds of Windows.
       - run: cargo fetch --locked

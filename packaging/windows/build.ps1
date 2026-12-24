@@ -106,7 +106,7 @@ function Write-Licences($folder, $metadata) {
     $name, $crate, $files = $entry
     $package = @($metadata.packages | Where-Object name -eq $crate)
     if ($package.Count -ne 1) { throw "$($package.Count) versions of $crate; see build.ps1" }
-    $text += "=" * 80, "$name (in $crate $($package[0].version))", ("-" * 80)
+    $text += ("=" * 80), "$name (in $crate $($package[0].version))", ("-" * 80)
     if ($name -eq "libjpeg-turbo") {
       $text += "This software is based in part on the work of the Independent JPEG Group.", ""
     }
