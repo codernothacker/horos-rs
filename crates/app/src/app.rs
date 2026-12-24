@@ -1051,6 +1051,7 @@ impl App {
                 if let Some(summary) = summary
                     && let Some(importing) = self.importing.take()
                 {
+                    let studies = summary.studies.clone();
                     let report = importing.into_report(summary);
                     match self.opening.take() {
                         Some(paths) if report.summary.stopped.is_none() => {
@@ -1059,6 +1060,9 @@ impl App {
                         _ => self.add_report(report),
                     }
                     self.browser.refresh();
+                    for study in studies {
+                        self.on_views_of(study, StudyView::follow_arrivals);
+                    }
                 }
             }
             Message::Opened(study, report) => {
@@ -1358,7 +1362,8 @@ impl App {
             }
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
-            R::StudyChanged(study) => self.study_changed(study),
+            R::StudyChanged(study) => self.on_views_of(study, StudyView::read),
+            R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
             R::SaveSettings => self.save_settings(),
             R::Trouble(text) => self.trouble = Some(text),
             R::Show(tab) => {
@@ -1379,11 +1384,11 @@ impl App {
         }
     }
 
-    fn study_changed(&mut self, study: StudyId) {
+    fn on_views_of(&mut self, study: StudyId, work: impl Fn(&mut StudyView, Services)) {
         let views = self.views.values().filter(|v| v.study == study);
         let views: Vec<ViewId> = views.map(|v| v.id).collect();
         for view in views {
-            self.with_view(view, StudyView::read);
+            self.with_view(view, &work);
         }
     }
 
@@ -1453,7 +1458,7 @@ impl App {
                 // Images in memory would keep their place although nobody can see them.
                 self.loader.forget_closed();
             }
-            Request::StudyChanged(study) => self.study_changed(study),
+            Request::StudyChanged(study) => self.on_views_of(study, StudyView::read),
             Request::SaveSettings => self.save_settings(),
         }
     }

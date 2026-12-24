@@ -12,13 +12,14 @@ use eframe::egui::{
     self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
     Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
+use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationLine, Command, CursorHit, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
     Interpolation, LoadedFrame, Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport,
     color_table, probe,
 };
-use viewer_library::{SeriesId, SeriesRow};
+use viewer_library::{FrameEntry, SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
 
 /// Scroll distance on a trackpad, in points, that counts as one step of a wheel.
@@ -216,6 +217,44 @@ impl Content {
             }
         }
         self.go_to(place.unwrap_or(old.frame));
+    }
+
+    /// Takes over the images that the series has now. The image on screen stays, and so does
+    /// all that the user has set.
+    pub fn renew(&mut self, row: SeriesRow, entries: Vec<FrameEntry>, loader: &FrameLoader) {
+        self.row = row;
+        self.key_images = self.key_images.renewed(entries);
+        let frames = self.key_images.frames();
+        let old = (0..self.series.len()).filter_map(|i| self.series.frame_ref(i));
+        if frames.iter().eq(old.clone()) {
+            return;
+        }
+        let mut now: HashMap<&FrameRef, usize> = HashMap::new();
+        for (i, frame) in frames.iter().enumerate() {
+            now.entry(frame).or_insert(i);
+        }
+        let (count, last) = (frames.len(), frames.len().saturating_sub(1));
+        // One that is gone gives its place to its successor.
+        let places = old.enumerate();
+        let places = places.map(|(i, f)| now.get(f).copied().unwrap_or(i.min(last)));
+        let places: Vec<usize> = places.collect();
+        let place = |i: usize| places.get(i).copied().unwrap_or(last);
+        // The old one is closed after this, so that decoded images stay in memory.
+        self.series = loader.open(frames);
+        let cell = (self.viewport.state().frame).saturating_sub(self.tiling.first);
+        self.viewport.renumber(count, place);
+        let frame = self.viewport.state().frame;
+        self.tiling.first = frame.saturating_sub(cell);
+        self.tiling.show(frame, count);
+        for cell in &mut self.cells {
+            cell.renumber(place);
+        }
+        if let Some(player) = &mut self.player {
+            player.renumber(count, frame, place);
+        }
+        if self.focus.take().is_some() {
+            self.aim();
+        }
     }
 
     /// The file and frame asked for.

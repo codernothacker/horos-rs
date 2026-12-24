@@ -66,6 +66,32 @@ impl KeyImages {
         self.shown.iter().map(frame).collect()
     }
 
+    /// The image at a place of the tile, and its frame in the file.
+    pub fn at(&self, index: usize) -> Option<(ImageId, u32)> {
+        let entry = &self.all[*self.shown.get(index)?].entry;
+        Some((entry.image, entry.source.frame))
+    }
+
+    /// Of the whole series.
+    pub fn images(&self) -> impl Iterator<Item = ImageId> {
+        self.all.iter().map(|i| i.entry.image)
+    }
+
+    /// The images of a series that has got more since it was read. Marks that are being
+    /// written stay as the user set them.
+    pub fn renewed(&self, entries: Vec<FrameEntry>) -> Self {
+        let mut images = Self::new(entries, false);
+        for old in self.all.iter().filter(|i| i.writing > 0) {
+            for new in images.of(old.entry.image, old.entry.source.frame) {
+                new.entry.key_image = old.entry.key_image;
+                new.saved = old.saved;
+                new.writing = old.writing;
+            }
+        }
+        images.choose(self.only);
+        images
+    }
+
     pub fn is_key(&self, index: usize) -> bool {
         self.shown
             .get(index)
