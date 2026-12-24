@@ -1270,6 +1270,7 @@ fn another_rule_makes_the_list_invalid() {
 fn nothing_overlaps_in_a_narrow_window() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 5);
+    show_menu_bar(&mut p);
     app(&mut p).browser.search("e");
     idle(&mut p);
     for width in [480.0, 520.0, 560.0, 620.0, 760.0, 1200.0] {

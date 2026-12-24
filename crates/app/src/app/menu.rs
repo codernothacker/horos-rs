@@ -214,7 +214,9 @@ impl App {
         // All of them have room in the smallest window.
         if ui.available_width() < 560.0 {
             ui.spacing_mut().item_spacing.x = 0.0;
-            ui.spacing_mut().button_padding.x = 3.0;
+            if let Some(font) = ui.style_mut().text_styles.get_mut(&egui::TextStyle::Button) {
+                font.size -= 0.5;
+            }
         }
         search::sub(ui, "File", |ui| self.file_menu(ui, front));
         search::sub(ui, "Network", |ui| self.network_menu(ui, front));

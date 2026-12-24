@@ -36,8 +36,9 @@ pub type Program = Harness<'static, Option<App>>;
 pub fn start(library: PathBuf, import: Vec<PathBuf>) -> Program {
     let settings = library.join("viewer-settings.json");
     if !settings.exists() {
-        std::fs::create_dir_all(&library).unwrap();
-        std::fs::write(settings, r#"{"browser":{"view":"table"}}"#).unwrap();
+        // Some tests begin with a place where no library can be.
+        let _ = std::fs::create_dir_all(&library);
+        let _ = std::fs::write(settings, r#"{"browser":{"view":"table"}}"#);
     }
     Harness::builder()
         .with_size([1200.0, 800.0])
