@@ -84,5 +84,10 @@ pub(crate) fn each_part<T: Send>(
                 None => return Ok(()),
             }
         }
-    })
+    })?;
+    // The others may have finished the last parts, so this is the first time that all are done.
+    if threads > 1 {
+        report(progress, stage, total, total)?;
+    }
+    Ok(())
 }
