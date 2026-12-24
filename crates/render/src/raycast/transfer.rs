@@ -106,8 +106,8 @@ impl TransferFunction {
     }
 }
 
-/// Light from the viewer on surfaces, which are where values change. The first three are
-/// 0..=1.
+/// Light from the viewer on surfaces, which are where values change. Even material keeps its
+/// colour. The first three are 0..=1.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Shading {
     /// Colour that is seen in any position.

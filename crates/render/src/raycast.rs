@@ -110,6 +110,15 @@ fn voxel_distance(volume: &GpuVolume) -> f64 {
     used.into_iter().fold(f64::INFINITY, f64::min)
 }
 
+/// The difference between neighbours from which on shading has its full strength: a thousandth
+/// of all values, 4 HU in a CT. Below it fades, as even material has no surface to light.
+fn steep([min, max]: [f32; 2]) -> f64 {
+    let largest = f64::from(min.abs().max(max.abs()));
+    ((f64::from(max) - f64::from(min)) * 1e-3)
+        .max(largest * 1e-5)
+        .max(1e-30)
+}
+
 /// What [`Raycaster::pick`] found.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pick {
@@ -241,7 +250,8 @@ struct Params {
     threshold: f32,
     first: f32,
     scale: f32,
-    pad: [u32; 2],
+    steep: f32,
+    pad: u32,
 }
 
 /// The `mode` of the shader for volume rendering; projections have 0 to 2.
@@ -376,7 +386,8 @@ impl RaycastJob<'_> {
             threshold: VISIBLE_OPACITY,
             first,
             scale,
-            pad: [0; 2],
+            steep: (steep(self.volume.range) / voxel_distance(self.volume)) as f32,
+            pad: 0,
         };
         let mut numbers = params.origin.iter().chain(&params.crop).flatten();
         if !numbers.all(|v| v.is_finite()) {

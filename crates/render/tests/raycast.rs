@@ -12,8 +12,10 @@ use viewer_render::wgpu;
 use viewer_render::*;
 use viewer_types::*;
 
-/// Of projections of values within ±1000 that differ by up to 2000 between neighbours.
-const NOISE_TOLERANCE: f64 = 0.15;
+/// Of projections of values within ±1000 that differ by up to 2000 between neighbours, where
+/// this is one 6000th of a voxel. Rounding where a ray enters at a flat angle moves all of its
+/// samples by almost that. Metal has 0.14.
+const NOISE_TOLERANCE: f64 = 0.3;
 /// Of colours in 0..=1: rounding to 8 bits, and what the table and early ends of rays add.
 const COLOR_TOLERANCE: f64 = 1.5 / 255.0;
 
@@ -246,11 +248,18 @@ impl Scene<'_> {
                     let rows = std::array::from_fn(|i| [xyz[0][i], xyz[1][i], xyz[2][i]]);
                     let slope = solve(rows, change);
                     let size = inner(slope, slope).sqrt();
-                    if size > 1e-9 {
+                    if size > 0.0 {
                         let facing = inner(slope, along).abs() / size;
                         let gloss = f64::from(s.specular) * facing.powf(f64::from(s.power));
                         let lit = f64::from(s.ambient) + f64::from(s.diffuse) * facing;
-                        rgb = rgb.map(|c| (c * lit + gloss).min(1.0));
+                        // Full from a thousandth of the range between the nearest voxels on.
+                        let nearest = xyz.map(|a| inner(a, a).sqrt()).into_iter();
+                        let nearest = nearest.fold(f64::MAX, f64::min);
+                        let voxels = self.volume.voxels.iter().map(|&v| f64::from(v));
+                        let range = voxels.clone().fold(f64::MIN, f64::max)
+                            - voxels.fold(f64::MAX, f64::min);
+                        let strength = (size * nearest / (range * 1e-3)).min(1.0);
+                        rgb = rgb.map(|c| c + ((c * lit + gloss).min(1.0) - c) * strength);
                     }
                 }
                 let opacity = 1.0 - (1.0 - a).powf(step);
@@ -443,7 +452,8 @@ fn colorful(shading: Option<Shading>) -> RayMode {
 
 /// Views from outside, from near by, from inside, and along an axis.
 fn cameras(shape: &VolumeShape, size: [u32; 2]) -> Vec<Camera> {
-    // Not on the middle, where symmetry puts many samples exactly between two voxels.
+    // Not on the middle, where symmetry puts many samples exactly between two voxels. For the
+    // same reason the phantoms have odd numbers of voxels.
     let fit = |from, projection| {
         let camera = Camera::fit(shape, from, projection, size);
         Camera {
@@ -512,7 +522,7 @@ fn some_mask(volume: &Volume) -> Vec<u8> {
 #[test]
 fn projections_match_the_cpu_and_bricks_match_one_texture() {
     gpu_or_skip!();
-    let data = tilted([30, 26, 15], noise);
+    let data = tilted([31, 27, 15], noise);
     let mask = some_mask(&data);
     let whole = upload(&data);
     let split = in_bricks(&data, 14);
@@ -538,10 +548,10 @@ fn projections_match_the_cpu_and_bricks_match_one_texture() {
 fn volume_rendering_matches_the_cpu_and_bricks_match_one_texture() {
     gpu_or_skip!();
     let waves = |i: u32| {
-        let [x, y, z] = [i % 30, i / 30 % 26, i / 780].map(f64::from);
+        let [x, y, z] = [i % 31, i / 31 % 27, i / 837].map(f64::from);
         (((x * 0.5).sin() + (y * 0.4 + 1.0).cos() + (z * 0.7).sin()) * 330.0) as f32
     };
-    let data = tilted([30, 26, 15], waves);
+    let data = tilted([31, 27, 15], waves);
     let mask = some_mask(&data);
     let whole = upload(&data);
     let split = in_bricks(&data, 14);
@@ -626,6 +636,31 @@ fn opacity_of_an_even_cube_follows_the_formula() {
         }
     }
     eprintln!("even cube: worst difference from the formula {worst:.1e}");
+}
+
+/// Rounding errors in even material must not look like a surface.
+#[test]
+fn even_material_is_not_shaded() {
+    gpu_or_skip!();
+    let volume = upload(&plain([24; 3], |p| if p[0] < 1.0 { -1000.0 } else { 40.0 }));
+    let size = [32, 32];
+    let camera = Camera::fit(
+        volume.shape(),
+        ViewFrom::Anterior,
+        Projection::Perspective { distance: 50.0 },
+        size,
+    );
+    let grey = look(&[point(40.0, [0.5; 3], 1.0)], Some(Shading::default()));
+    let mut job = RaycastJob::new(&volume, camera, grey, FULL);
+    job.crop = Some(CropBox::voxels(volume.shape(), [6, 6, 6], [20, 20, 20]));
+    let shown = drawn(raycaster(), &job, size);
+    let middle = shown[16 * 32 + 16][0];
+    assert!((middle - 0.5).abs() < 1.0 / 255.0, "{middle}");
+    let wrong = shown.iter().filter(|p| {
+        let background = (p[2] - 0.3).abs() < 0.01 && p[0] < 0.2;
+        !background && (p[0] - 0.5).abs() > 2.0 / 255.0
+    });
+    assert_eq!(wrong.count(), 0);
 }
 
 /// Small cubes at known places of a patient, of different values. Nothing is symmetric.
@@ -897,10 +932,58 @@ fn picks_known_positions() {
     );
 }
 
+/// A picture goes to the screen as a layer, pixel for pixel and the right way up.
+#[test]
+fn pictures_are_display_layers() {
+    let (device, queue) = gpu_or_skip!();
+    let volume = upload(&patient_phantom(
+        [1.0, 0.0, 0.0],
+        [0.0, 1.0, 0.0],
+        [0.0, 0.0, 1.0],
+    ));
+    let size = [50, 40];
+    let near = Projection::Perspective { distance: 200.0 };
+    let camera = Camera::fit(volume.shape(), ViewFrom::Left, near, size);
+    let mode = look(
+        &[
+            point(100.0, [0.9, 0.1, 0.1], 0.0),
+            point(1000.0, [0.2, 0.9, 0.5], 1.0),
+        ],
+        None,
+    );
+    let job = RaycastJob::new(&volume, camera, mode, FULL);
+    let target = raycaster().target(device, &job.mode, size).unwrap();
+    raycaster()
+        .submit_job(device, queue, &job, &target)
+        .unwrap();
+    let params = DisplayParams {
+        base: Layer {
+            image: target.image(),
+            window: Window {
+                center: 0.0,
+                width: 1.0,
+            },
+            voi: VoiFunction::Linear,
+            invert: false,
+            clut: None,
+            interpolation: Interpolation::Linear,
+        },
+        overlay: None,
+        view: ViewTransform::fit(size, 1.0, size.map(f64::from)),
+        background: [0.0; 3],
+    };
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let shown = headless::render(device, queue, &params, size, format).unwrap();
+    let raw = headless::read_texture(device, queue, target.texture()).unwrap();
+    assert!(raw.chunks(4).any(|p| p[1] > 150));
+    let worst = shown.iter().zip(&raw).map(|(a, b)| a.abs_diff(*b)).max();
+    assert!(worst <= Some(1), "{worst:?}");
+}
+
 #[test]
 fn passes_and_drafts_show_the_same() {
     let (device, queue) = gpu_or_skip!();
-    let data = tilted([30, 26, 15], noise);
+    let data = tilted([31, 27, 15], noise);
     let volume = upload(&data);
     let size = [64, 48];
     let camera = Camera::fit(
@@ -1023,7 +1106,7 @@ fn no_submission_comes_near_the_driver_timeout() {
 #[test]
 fn half_precision_where_nothing_else_can_be_drawn() {
     let (device, queue) = gpu_or_skip!();
-    let data = tilted([30, 26, 15], |i| (noise(i) * 1.5).round());
+    let data = tilted([31, 27, 15], |i| (noise(i) * 1.5).round());
     let volume = upload(&data);
     let size = [40, 30];
     let shape = volume.shape();

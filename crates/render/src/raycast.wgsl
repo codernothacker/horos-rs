@@ -37,7 +37,9 @@ struct Params {
     // The value of the first entry of the table, and entries per value.
     first: f32,
     scale: f32,
-    pad: vec2u,
+    // The slope per mm from which on material counts as a surface.
+    steep: f32,
+    pad: u32,
 }
 
 const MEAN: u32 = 0u;
@@ -166,13 +168,14 @@ fn shade(color: vec3f, v: vec3f, direction: vec3f) -> vec3f {
         slope += side * sample_volume(v + offset) * row;
     }
     let size = length(slope);
-    // Even material has no surface.
-    if size < 1e-12 {
+    if size == 0.0 {
         return color;
     }
     let facing = min(abs(dot(slope / size, direction)), 1.0);
     let shine = params.light.z * exp(params.light.w * log(max(facing, 1e-6)));
-    return min(color * (params.light.x + params.light.y * facing) + shine, vec3f(1.0));
+    let lit = min(color * (params.light.x + params.light.y * facing) + shine, vec3f(1.0));
+    // Even material has no surface, only rounding errors in any direction.
+    return mix(color, lit, min(size / params.steep, 1.0));
 }
 
 fn project(p: vec2f) -> vec4f {
