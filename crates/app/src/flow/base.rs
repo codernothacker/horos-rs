@@ -224,7 +224,6 @@ impl Step for OpenStudy {
     }
 
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        app.show_studies();
         let row = app.browser.row(self.place).ok_or("no such study")?;
         let study: StudyId = row.id;
         app.browser.select(self.place, study);

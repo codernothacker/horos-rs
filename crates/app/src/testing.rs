@@ -41,11 +41,20 @@ pub fn start(library: PathBuf, import: Vec<PathBuf>) -> Program {
 
 /// A program with the made-up studies.
 pub fn with_studies(folder: &Path) -> Program {
+    with_data(folder, 3, |data| make_test_data::base::make(data, SLICES))
+}
+
+/// A program with other studies, for example those of a part of the flow.
+pub fn with_data(
+    folder: &Path,
+    studies: u32,
+    make: impl Fn(&Path) -> std::io::Result<usize>,
+) -> Program {
     let data = folder.join("data");
-    make_test_data::base::make(&data, SLICES).unwrap();
+    make(&data).unwrap();
     let mut p = start(folder.join("library"), vec![data]);
     until(&mut p, "import", |a| a.report.is_some());
-    until(&mut p, "list", |a| a.browser.total() == Some(3));
+    until(&mut p, "list", |a| a.browser.total() == Some(studies));
     p
 }
 

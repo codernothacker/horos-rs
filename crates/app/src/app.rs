@@ -324,6 +324,11 @@ impl App {
 
     /// Opens a study, or shows it when it is open already.
     pub fn open(&mut self, study: StudyId, series: Option<SeriesId>) -> Option<ViewId> {
+        // Another study would stay behind the one that covers the screen.
+        let covering = self.full_screen.and_then(|f| self.view(f.0));
+        if covering.is_some_and(|v| v.study != study) {
+            self.set_full_screen(None);
+        }
         let Shelf::Open(library) = &self.shelf else {
             return None;
         };

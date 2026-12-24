@@ -354,6 +354,16 @@ fn one_view_can_cover_the_screen() {
     system(&mut p, false);
     assert!(!app(&mut p).covers_screen(id));
 
+    // Another study is opened.
+    app(&mut p).view_request(id, ViewRequest::FullScreen(true));
+    p.step();
+    let study = view(app(&mut p)).unwrap().study;
+    let other = (0..3).map(|i| app(&mut p).browser.row(i).unwrap().id);
+    let other = other.collect::<Vec<_>>().into_iter().find(|s| *s != study);
+    app(&mut p).open(other.unwrap(), None).unwrap();
+    assert!(!app(&mut p).covers_screen(id));
+    p.step();
+
     // A view that goes away leaves the screen.
     app(&mut p).view_request(id, ViewRequest::FullScreen(true));
     p.step();

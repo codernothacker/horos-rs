@@ -145,3 +145,19 @@ fn layouts_windows_and_a_broken_image() {
     p.step();
     assert!(view(app(&mut p)).is_none());
 }
+
+#[test]
+fn scrolling_moves_the_active_tile_only() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0100");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 2);
+    until(&mut p, "two series", |a| view(a).unwrap().settled());
+    p.key_press(Key::ArrowDown);
+    until(&mut p, "image", |a| view(a).unwrap().settled());
+    let tiles = view(app(&mut p)).unwrap().record();
+    let shown: Vec<_> = tiles.iter().map(|t| t.shown).collect();
+    assert_eq!(shown, [Some(2), Some(1)]);
+}

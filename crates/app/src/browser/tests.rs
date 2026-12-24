@@ -44,3 +44,16 @@ fn import_search_and_filter() {
     until(&mut p, "sorted", |a| a.browser.row(0).is_some());
     assert_ne!(first, app(&mut p).browser.row(0).unwrap().patient_id);
 }
+
+#[test]
+fn the_end_of_a_long_list_is_read_when_it_is_shown() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 120, make_test_data::browser::make);
+    app(&mut p).report = None;
+    p.step();
+    assert!(app(&mut p).browser.row(119).is_none());
+    app(&mut p).browser.reveal(119);
+    until(&mut p, "last study", |a| a.browser.row(119).is_some());
+    let last = app(&mut p).browser.row(119).unwrap().patient_id.clone();
+    p.get_by_label_contains(&last);
+}
