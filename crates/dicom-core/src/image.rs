@@ -8,6 +8,7 @@ use crate::attrs::{self, Attr, Obj, items, need_uint, number, numbers, text, uin
 use crate::error::{DicomError, Result};
 use crate::layout::SampleKind;
 use crate::lut;
+use crate::orientation::{self, ImageSides};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -200,6 +201,8 @@ pub enum GeometryError {
 pub struct FrameInfo {
     pub index: u32,
     pub geometry: Result<PlaneGeometry, GeometryError>,
+    /// Also without a position. None when nothing usable is known.
+    pub sides: Option<ImageSides>,
     pub spacing: Option<PixelSpacing>,
     pub slice_thickness: Option<f64>,
     pub rescale: Rescale,
@@ -266,6 +269,7 @@ impl FrameInfo {
         Ok(Self {
             index,
             geometry: geometry(&scopes, spacing)?,
+            sides: sides(&scopes)?,
             spacing,
             slice_thickness,
             rescale,
@@ -310,6 +314,15 @@ fn geometry(
     Ok(plane(position.as_deref(), orientation.as_deref(), spacing))
 }
 
+fn sides(scopes: &Scopes) -> Result<Option<ImageSides>> {
+    let vectors = scopes.numbers(attrs::PLANE_ORIENTATION, attrs::IMAGE_ORIENTATION)?;
+    if let Ok(vectors) = directions(vectors.as_deref()) {
+        return Ok(Some(ImageSides::Vectors(vectors)));
+    }
+    let stated = scopes.of(orientation::ORIENTATION_IN_FRAME);
+    Ok(orientation::letters(scopes.root, stated).map(ImageSides::Letters))
+}
+
 fn plane(
     position: Option<&[f64]>,
     orientation: Option<&[f64]>,
@@ -318,10 +331,25 @@ fn plane(
     let Some(&[x, y, z]) = position else {
         return Err(GeometryError::MissingPosition);
     };
+    if orientation.is_none_or(|o| o.len() != 6) {
+        return Err(GeometryError::MissingOrientation);
+    }
+    let spacing = spacing.ok_or(GeometryError::MissingSpacing)?;
+    let [row_dir, col_dir] = directions(orientation)?;
+    Ok(PlaneGeometry {
+        origin: [x, y, z],
+        row_dir,
+        col_dir,
+        col_spacing: spacing.column,
+        row_spacing: spacing.row,
+    })
+}
+
+/// Unit vectors along the rows and the columns.
+fn directions(orientation: Option<&[f64]>) -> Result<[Vec3; 2], GeometryError> {
     let Some(&[a, b, c, d, e, f]) = orientation else {
         return Err(GeometryError::MissingOrientation);
     };
-    let spacing = spacing.ok_or(GeometryError::MissingSpacing)?;
     // Decimal strings are often rounded to three or four digits.
     let unit = |v: Vec3| {
         let length = dot(v, v).sqrt();
@@ -332,13 +360,7 @@ fn plane(
     if dot(row_dir, col_dir).abs() > 0.01 {
         return Err(GeometryError::InvalidOrientation);
     }
-    Ok(PlaneGeometry {
-        origin: [x, y, z],
-        row_dir,
-        col_dir,
-        col_spacing: spacing.column,
-        row_spacing: spacing.row,
-    })
+    Ok([row_dir, col_dir])
 }
 
 fn rescale(scopes: &Scopes) -> Result<Rescale> {

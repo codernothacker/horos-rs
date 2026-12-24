@@ -1,0 +1,11 @@
+viewer-engine
+Licensed under LGPL-3.0-only.
+
+src/color_tables.txt holds colour tables of Horos
+(https://github.com/horosproject/horos, Horos/Resources/CLUTs, LGPL-3.0),
+Copyright the Horos Project and the OsiriX Team. Changed: written as one text
+file, "PPU Inferno", "PPU Magma", "PPU Plasma" and "PPU Viridis" without "PPU",
+"ired" renamed to "Inverse Red". The tables for volume rendering are left out.
+
+Inferno, Magma, Plasma and Viridis were made for matplotlib by Nathaniel J.
+Smith, Stefan van der Walt and Eric Firing, who released them under CC0.

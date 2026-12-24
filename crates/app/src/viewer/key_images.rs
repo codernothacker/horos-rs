@@ -1,0 +1,195 @@
+//! Images that somebody marked as important.
+
+use super::{Answer, Content, StudyView, Tile, ViewId};
+use crate::tasks::{Bus, Message, Services};
+use viewer_engine::{Command, FrameLoader};
+use viewer_library::{FrameEntry, ImageId};
+use viewer_types::FrameRef;
+
+struct Image {
+    entry: FrameEntry,
+    /// What the library is known to hold.
+    saved: bool,
+    /// Changes that are being written.
+    writing: u32,
+}
+
+/// All images of a series, and which of them the tile shows.
+pub struct KeyImages {
+    all: Vec<Image>,
+    /// Places in `all`.
+    shown: Vec<usize>,
+    only: bool,
+}
+
+/// A mark that was set or removed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyChange {
+    pub image: ImageId,
+    pub frame: u32,
+    pub key: bool,
+}
+
+impl KeyImages {
+    pub fn new(entries: Vec<FrameEntry>, only: bool) -> Self {
+        let all = entries.into_iter().map(|entry| Image {
+            saved: entry.key_image,
+            entry,
+            writing: 0,
+        });
+        let mut images = Self {
+            all: all.collect(),
+            shown: Vec::new(),
+            only,
+        };
+        images.choose(only);
+        images
+    }
+
+    fn choose(&mut self, only: bool) {
+        self.only = only && self.any();
+        let wanted = |i: &usize| !self.only || self.all[*i].entry.key_image;
+        self.shown = (0..self.all.len()).filter(wanted).collect();
+    }
+
+    pub fn any(&self) -> bool {
+        self.all.iter().any(|i| i.entry.key_image)
+    }
+
+    /// Only these are shown.
+    pub fn only(&self) -> bool {
+        self.only
+    }
+
+    pub fn frames(&self) -> Vec<FrameRef> {
+        let frame = |i: &usize| self.all[*i].entry.source.clone();
+        self.shown.iter().map(frame).collect()
+    }
+
+    pub fn is_key(&self, index: usize) -> bool {
+        self.shown
+            .get(index)
+            .is_some_and(|i| self.all[*i].entry.key_image)
+    }
+
+    /// Number in the whole series, from 1.
+    pub fn number(&self, index: usize) -> Option<usize> {
+        Some(self.shown.get(index)? + 1)
+    }
+
+    /// Indices of those that the tile shows.
+    pub fn indices(&self) -> impl Iterator<Item = usize> {
+        (0..self.shown.len()).filter(|i| self.is_key(*i))
+    }
+
+    fn of(&mut self, image: ImageId, frame: u32) -> impl Iterator<Item = &mut Image> {
+        let same = move |i: &&mut Image| (i.entry.image, i.entry.source.frame) == (image, frame);
+        self.all.iter_mut().filter(same)
+    }
+
+    fn begin(&mut self, change: KeyChange) {
+        for image in self.of(change.image, change.frame) {
+            image.entry.key_image = change.key;
+            image.writing += 1;
+        }
+    }
+
+    /// The mark goes back to what the library has when the last of several changes failed.
+    fn end(&mut self, change: KeyChange, written: bool) {
+        for image in self.of(change.image, change.frame) {
+            image.writing = image.writing.saturating_sub(1);
+            if written {
+                image.saved = change.key;
+            }
+            if image.writing == 0 {
+                image.entry.key_image = image.saved;
+            }
+        }
+    }
+}
+
+impl Content {
+    pub fn is_key(&self) -> bool {
+        self.key_images.is_key(self.viewport.state().frame)
+    }
+
+    /// The other way round for the current image.
+    fn key_change(&self) -> Option<KeyChange> {
+        let index = self.viewport.state().frame;
+        let image = &self.key_images.all[*self.key_images.shown.get(index)?];
+        Some(KeyChange {
+            image: image.entry.image,
+            frame: image.entry.source.frame,
+            key: !image.entry.key_image,
+        })
+    }
+
+    /// Hides all other images of the series, or shows them again.
+    pub fn show_only_keys(&mut self, only: bool, loader: &FrameLoader) {
+        if only == self.key_images.only() || (only && !self.key_images.any()) {
+            return;
+        }
+        let kept = self.keep();
+        let mut images = std::mem::replace(&mut self.key_images, KeyImages::new(Vec::new(), false));
+        images.choose(only);
+        *self = Self::with(self.row.clone(), images, loader);
+        self.restore(&kept);
+    }
+
+    /// The next key image, or the one before. Does nothing when there is none.
+    pub fn step_to_key(&mut self, forward: bool) {
+        let now = self.viewport.state().frame;
+        let to = if forward {
+            self.key_images.indices().find(|i| *i > now)
+        } else {
+            self.key_images.indices().filter(|i| *i < now).last()
+        };
+        if let Some(to) = to {
+            self.apply(Command::GoTo(to));
+        }
+    }
+}
+
+impl StudyView {
+    /// Marks the current image, or removes its mark. It is shown at once and written on
+    /// another thread.
+    pub fn toggle_key(&mut self, services: Services) {
+        let Some(change) = self.active().and_then(Content::key_change) else {
+            return;
+        };
+        // The series can be in several tiles.
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            content.key_images.begin(change);
+        }
+        self.problem = None;
+        let (view, library): (ViewId, _) = (self.id, services.library.clone());
+        services.tasks.query(move |bus: &Bus| {
+            let KeyChange { image, frame, key } = change;
+            let result = library.set_key_image(image, frame, key);
+            let result = result.map_err(|e| e.to_string());
+            bus.send(Message::View(view, Answer::KeyImage(change, result)));
+        });
+    }
+
+    pub(super) fn key_written(&mut self, change: KeyChange, result: Result<(), String>) {
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            content.key_images.end(change, result.is_ok());
+        }
+        match result {
+            Ok(()) => self.library_changed = true,
+            Err(e) => self.problem = Some(format!("The key image was not saved: {e}")),
+        }
+    }
+
+    pub fn show_only_keys(&mut self, only: bool, services: Services) {
+        if let Some(content) = self.active_mut() {
+            content.show_only_keys(only, services.loader);
+        }
+    }
+
+    pub fn step_to_key(&mut self, forward: bool) {
+        if let Some(content) = self.active_mut() {
+            content.step_to_key(forward);
+        }
+    }
+}

@@ -16,6 +16,13 @@ pub enum Icon {
     OwnWindow,
     Dock,
     Text,
+    Play,
+    Stop,
+    FullScreen,
+    KeyImage,
+    Overlay,
+    Smooth,
+    Help,
 }
 
 impl Symbol for Icon {
@@ -132,6 +139,51 @@ impl Symbol for Icon {
                     tip,
                     tip - vec2(0.0, 4.5 * s),
                 ]);
+            }
+            Icon::Play => filled(vec![at(-4.0, -6.5), at(7.0, 0.0), at(-4.0, 6.5)]),
+            Icon::FullScreen => {
+                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
+                for s in [-1.0, 1.0] {
+                    open(vec![at(1.0 * s, -0.8 * s), at(4.8 * s, -3.8 * s)]);
+                    open(vec![
+                        at(1.8 * s, -3.8 * s),
+                        at(4.8 * s, -3.8 * s),
+                        at(4.8 * s, -s),
+                    ]);
+                }
+            }
+            Icon::KeyImage => {
+                let point = |i: i32| {
+                    let r = if i % 2 == 0 { 7.5 } else { 3.2 };
+                    let a = (36.0 * i as f32 - 90.0).to_radians();
+                    at(r * a.cos(), r * a.sin() + 0.5)
+                };
+                painter.add(Shape::closed_line((0..10).map(point).collect(), stroke));
+            }
+            Icon::Overlay => {
+                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
+                painter.circle_stroke(at(-1.5, 0.0), 3.2, stroke);
+                open(vec![at(2.0, 2.5), at(5.0, 4.5)]);
+            }
+            Icon::Smooth => {
+                // Steps, and the curve through them.
+                open(vec![
+                    at(-7.0, 5.5),
+                    at(-3.0, 5.5),
+                    at(-3.0, 0.5),
+                    at(2.0, 0.5),
+                    at(2.0, -4.5),
+                    at(7.0, -4.5),
+                ]);
+                open(vec![at(-7.0, 2.5), at(7.0, -7.0)]);
+            }
+            Icon::Help => {
+                let middle = Align2::CENTER_CENTER;
+                painter.text(center, middle, "?", theme::font(15.0), color);
+            }
+            Icon::Stop => {
+                let square = Rect::from_center_size(center, vec2(10.0, 10.0));
+                painter.rect_filled(square, 1.0, color);
             }
             Icon::Text => {
                 painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);

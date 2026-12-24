@@ -3,6 +3,7 @@ mod conflicts;
 mod crash;
 mod dicom;
 mod large;
+mod lost;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -126,6 +127,21 @@ fn copy_is_complete_and_repeatable() {
     assert_consistent(&t.library);
     // Sources are never touched.
     assert_eq!(files_in(&t.source()).len(), 5);
+}
+
+/// The text of SQLite would name the folder.
+#[test]
+fn errors_do_not_name_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Qzwfolder");
+    std::fs::create_dir_all(root.join("library.sqlite")).unwrap();
+    let text = Library::open(&root).err().unwrap().to_string();
+    // Which code it is depends on the system.
+    assert!(text.starts_with("database error (Some("), "{text}");
+    assert!(
+        !text.contains("folder") && !text.contains("sqlite"),
+        "{text}"
+    );
 }
 
 #[test]

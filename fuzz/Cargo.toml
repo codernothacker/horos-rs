@@ -1,0 +1,117 @@
+# Fuzz tests of everything that reads files and network data. See README.md.
+[package]
+name = "viewer-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "LGPL-3.0-only"
+publish = false
+
+# Not part of the normal build: the members of the root workspace are crates/*.
+[workspace]
+members = ["app"]
+
+[dependencies]
+libfuzzer-sys = "=0.4.13"
+viewer-deid = { path = "../crates/deid" }
+viewer-dicom-core = { path = "../crates/dicom-core" }
+viewer-library = { path = "../crates/library" }
+viewer-net = { path = "../crates/net" }
+viewer-roi = { path = "../crates/roi" }
+viewer-roi-store = { path = "../crates/roi-store" }
+viewer-types = { path = "../crates/types" }
+viewer-media = { path = "../crates/media" }
+
+# To encode the seeds.
+charls = { version = "0.4.2", features = ["static"] }
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10"
+dicom-object = "0.10.1"
+flate2 = "1"
+openjp2 = { version = "0.7.2", default-features = false }
+turbojpeg-sys = { version = "1.2", default-features = false, features = ["cmake"] }
+
+# What `viewer-net` uses: `net_server` includes its modules, as they are private.
+bytes = "1.11"
+dicom-encoding = "0.10.1"
+dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }
+dicom-ul = { version = "0.10.1", default-features = false }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
+rustls-native-certs = "0.8"
+tempfile = "3"
+thiserror = "2"
+tokio = { version = "1.38", features = ["fs", "io-util", "macros", "net", "rt", "sync", "test-util", "time"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc_rs", "tls12"] }
+tokio-util = "0.7"
+tracing = "0.1"
+uuid = { version = "1", features = ["v4"] }
+
+[profile.release]
+opt-level = 2
+debug = "line-tables-only"
+debug-assertions = true
+overflow-checks = true
+
+[[bin]]
+name = "seeds"
+path = "src/seeds.rs"
+test = false
+
+[[bin]]
+name = "bounded"
+path = "targets/bounded.rs"
+test = false
+
+[[bin]]
+name = "dicom_file"
+path = "targets/dicom_file.rs"
+test = false
+
+[[bin]]
+name = "codecs"
+path = "targets/codecs.rs"
+test = false
+
+[[bin]]
+name = "attributes"
+path = "targets/attributes.rs"
+test = false
+
+[[bin]]
+name = "net_server"
+path = "targets/net_server.rs"
+test = false
+
+[[bin]]
+name = "net_client"
+path = "targets/net_client.rs"
+test = false
+
+[[bin]]
+name = "transcode"
+path = "targets/transcode.rs"
+test = false
+
+[[bin]]
+name = "library_import"
+path = "targets/library_import.rs"
+test = false
+
+[[bin]]
+name = "deid"
+path = "targets/deid.rs"
+test = false
+
+[[bin]]
+name = "roi_archive"
+path = "targets/roi_archive.rs"
+test = false
+
+[[bin]]
+name = "roi_read"
+path = "targets/roi_read.rs"
+test = false
+
+[[bin]]
+name = "media"
+path = "targets/media.rs"
+test = false

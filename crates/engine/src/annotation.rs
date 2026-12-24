@@ -5,6 +5,7 @@ use std::f64::consts::TAU;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
+use viewer_dicom_core::ImageSides;
 use viewer_types::{Pixels, PlaneGeometry, Vec3, dot};
 
 use crate::source::{FrameHeader, LoadedFrame, PixelUnit};
@@ -48,6 +49,23 @@ impl AnnotationField {
                 | Self::PatientSex
                 | Self::AccessionNumber
         )
+    }
+
+    /// How soon a line is left out when there is little room: the highest number first, and
+    /// 0 never. Who it is, which image, and how the grey values came about always stay.
+    fn rank(self) -> u8 {
+        match self {
+            Self::PatientName | Self::Image | Self::Window => 0,
+            Self::PatientId => 1,
+            Self::StudyDate | Self::Rotation => 2,
+            Self::Location | Self::SeriesNumber => 3,
+            Self::Modality | Self::PatientBirthDate => 4,
+            Self::SeriesDescription | Self::PatientSex => 5,
+            Self::StudyDescription | Self::Thickness => 6,
+            Self::Zoom => 7,
+            Self::AccessionNumber => 8,
+            Self::ImageSize => 9,
+        }
     }
 }
 
@@ -114,22 +132,46 @@ pub struct Annotations {
     pub bottom_right: Vec<String>,
 }
 
-pub fn annotate(layout: &AnnotationLayout, input: &AnnotationInput) -> Annotations {
-    let corner = |lines: &[Vec<AnnotationField>]| {
-        lines
-            .iter()
-            .map(|line| {
-                let fields: Vec<String> = line.iter().filter_map(|f| field(*f, input)).collect();
-                fields.join(" ")
+/// A line of a corner, and how much it matters.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AnnotationLine {
+    pub text: String,
+    /// See [`crate::fit_text`]. That of its most important field.
+    pub rank: u8,
+}
+
+/// Lines from top to bottom at the top left, top right, bottom left and bottom right.
+pub fn annotation_lines(
+    layout: &AnnotationLayout,
+    input: &AnnotationInput,
+) -> [Vec<AnnotationLine>; 4] {
+    [
+        &layout.top_left,
+        &layout.top_right,
+        &layout.bottom_left,
+        &layout.bottom_right,
+    ]
+    .map(|lines| {
+        let line = |fields: &Vec<AnnotationField>| {
+            let filled = |f: &AnnotationField| Some((field(*f, input)?, f.rank()));
+            let (texts, ranks): (Vec<_>, Vec<_>) = fields.iter().filter_map(filled).unzip();
+            Some(AnnotationLine {
+                text: texts.join(" "),
+                rank: ranks.into_iter().min()?,
             })
-            .filter(|line| !line.is_empty())
-            .collect()
-    };
+        };
+        lines.iter().filter_map(line).collect()
+    })
+}
+
+pub fn annotate(layout: &AnnotationLayout, input: &AnnotationInput) -> Annotations {
+    let [top_left, top_right, bottom_left, bottom_right] = annotation_lines(layout, input)
+        .map(|lines| lines.into_iter().map(|line| line.text).collect());
     Annotations {
-        top_left: corner(&layout.top_left),
-        top_right: corner(&layout.top_right),
-        bottom_left: corner(&layout.bottom_left),
-        bottom_right: corner(&layout.bottom_right),
+        top_left,
+        top_right,
+        bottom_left,
+        bottom_right,
     }
 }
 
@@ -289,6 +331,88 @@ pub fn edge_labels(plane: &PlaneGeometry, view: &ViewTransform) -> EdgeLabels {
         right: direction_label(patient([1.0, 0.0])),
         top: direction_label(patient([0.0, -1.0])),
         bottom: direction_label(patient([0.0, 1.0])),
+    }
+}
+
+/// The letters for any image: from its position or its orientation, or else from what the file
+/// says about its rows and columns. Empty when nothing usable is known.
+///
+/// Between two quarter turns the letters of both directions are combined as for a calculated
+/// direction. When the file gives several letters for one direction their shares are not known,
+/// and nothing is shown until the image is turned to an edge again.
+pub fn header_edge_labels(header: &FrameHeader, view: &ViewTransform) -> EdgeLabels {
+    // A direction needs neither a place nor a real spacing.
+    let plane = |[row_dir, col_dir]: [Vec3; 2]| PlaneGeometry {
+        origin: [0.0; 3],
+        row_dir,
+        col_dir,
+        col_spacing: 1.0,
+        row_spacing: view.pixel_aspect,
+    };
+    if let Some(geometry) = &header.geometry {
+        return edge_labels(geometry, view);
+    }
+    match &header.sides {
+        None => EdgeLabels::default(),
+        Some(ImageSides::Vectors(vectors)) => edge_labels(&plane(*vectors), view),
+        Some(ImageSides::Letters(letters)) => {
+            let axes = letters.each_ref().map(|l| axis(l));
+            match axes {
+                [Some(row), Some(column)] => edge_labels(&plane([row, column]), view),
+                _ => stated_labels(letters, view),
+            }
+        }
+    }
+}
+
+/// The direction of a single letter.
+fn axis(letter: &str) -> Option<Vec3> {
+    Some(match letter {
+        "L" => [1.0, 0.0, 0.0],
+        "R" => [-1.0, 0.0, 0.0],
+        "P" => [0.0, 1.0, 0.0],
+        "A" => [0.0, -1.0, 0.0],
+        "H" => [0.0, 0.0, 1.0],
+        "F" => [0.0, 0.0, -1.0],
+        _ => return None,
+    })
+}
+
+fn stated_labels(letters: &[String; 2], view: &ViewTransform) -> EdgeLabels {
+    let opposite = |letters: &str| -> String {
+        let other = |c| match c {
+            'L' => 'R',
+            'R' => 'L',
+            'A' => 'P',
+            'P' => 'A',
+            'H' => 'F',
+            'F' => 'H',
+            other => other,
+        };
+        letters.chars().map(other).collect()
+    };
+    let map = view.screen_to_pixel([0.0; 2]);
+    let label = |screen: [f64; 2]| {
+        let [c, r] = map.vector(screen);
+        // In units of length, not of pixels.
+        let along = [c, r * view.pixel_aspect];
+        let length = along[0].hypot(along[1]);
+        // As far from the axis as a component is left out in `direction_label`.
+        let i = usize::from(along[1].abs() > along[0].abs());
+        if along[1 - i].abs() > 0.2 * length || !length.is_finite() {
+            return String::new();
+        }
+        if along[i] < 0.0 {
+            opposite(&letters[i])
+        } else {
+            letters[i].clone()
+        }
+    };
+    EdgeLabels {
+        left: label([-1.0, 0.0]),
+        right: label([1.0, 0.0]),
+        top: label([0.0, -1.0]),
+        bottom: label([0.0, 1.0]),
     }
 }
 

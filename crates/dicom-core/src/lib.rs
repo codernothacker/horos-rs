@@ -17,6 +17,7 @@ mod image;
 mod jpeg12;
 mod layout;
 mod lut;
+mod orientation;
 mod overlay;
 mod pixel;
 mod stream;
@@ -32,6 +33,7 @@ pub use image::{
     FrameInfo, GeometryError, ImageInfo, Photometric, PixelSpacing, Rescale, SpacingSource,
     VoiLutFunction,
 };
+pub use orientation::ImageSides;
 pub use overlay::Overlay;
 pub use pixel::StoredFrame;
 pub use stream::EncodedStream;

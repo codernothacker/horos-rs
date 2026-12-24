@@ -71,6 +71,9 @@ pub(crate) fn import(
     sources: Vec<PathBuf>,
     options: &ImportOptions,
 ) -> Result<ImportJob> {
+    if library.loss.is_some() {
+        return Err(Error::ReadOnly);
+    }
     let mode = match options.mode {
         ImportMode::Copy => Mode::Copy,
         ImportMode::Index => Mode::Index,
@@ -82,6 +85,9 @@ pub(crate) fn import(
 }
 
 pub(crate) fn watch(library: Arc<Inner>, options: WatchOptions) -> Result<ImportJob> {
+    if library.loss.is_some() {
+        return Err(Error::ReadOnly);
+    }
     let limits = Limits::new(Mode::Take, options.workers, options.min_free_bytes);
     start(move |cancel, events| {
         let mut seen: HashMap<PathBuf, (Stamp, Instant)> = HashMap::new();
@@ -256,6 +262,9 @@ fn run(
         && summary.stopped.is_none()
     {
         summary.stopped = Some(reason(e));
+    }
+    if summary.imported + summary.restored + summary.conflicts > 0 {
+        library.checkpoint();
     }
     let _ = events.send(ImportEvent::Finished(summary.clone()));
     summary
@@ -540,6 +549,9 @@ fn unreadable(path: &Path, problem: FileProblem) -> Result<Received> {
 
 /// One file from the network, on the thread of the caller.
 pub(crate) fn receive(library: &Inner, path: &Path) -> Result<Received> {
+    if library.loss.is_some() {
+        return Err(Error::ReadOnly);
+    }
     let missing = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound;
     let path = match full_path(path) {
         Err(e) if missing(&e) => return Ok(Received::AlreadyTaken),

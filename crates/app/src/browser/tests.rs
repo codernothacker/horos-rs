@@ -1300,9 +1300,23 @@ fn nothing_is_drawn_while_nothing_changes() {
     let mut p = small(folder.path(), 5);
     select(&mut p, &[0]);
     until(&mut p, "pictures", App::pictures_ready);
-    p.run_steps(5);
-    let delay = p.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
-    assert!(delay > Duration::from_secs(1), "{delay:?}");
+    // Work in the background may still end and be drawn once. After that it stays quiet.
+    let started = Instant::now();
+    let mut quiet = 0;
+    while quiet < 30 {
+        assert!(
+            started.elapsed() < Duration::from_secs(20),
+            "drawn all the time"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+        p.step();
+        let delay = p.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        quiet = if delay > Duration::from_secs(1) {
+            quiet + 1
+        } else {
+            0
+        };
+    }
 }
 
 // What other features do with the selection

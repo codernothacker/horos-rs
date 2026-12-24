@@ -373,14 +373,24 @@ impl<T: Read + Seek> Source for T {}
 /// Where the encoded data set is read from.
 enum Data {
     File(PathBuf),
-    Inflated(Arc<[u8]>),
+    Inflated(Inflated),
+}
+
+/// Not `Arc<[u8]>`, for which the data would be copied once more.
+#[derive(Clone)]
+struct Inflated(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Inflated {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 impl Data {
     fn open(&self) -> io::Result<Box<dyn Source>> {
         Ok(match self {
             Self::File(path) => Box::new(File::open(path)?),
-            Self::Inflated(bytes) => Box::new(Cursor::new(Arc::clone(bytes))),
+            Self::Inflated(bytes) => Box::new(Cursor::new(bytes.clone())),
         })
     }
 }
@@ -411,8 +421,10 @@ impl Side {
         let (data, start) = if syntax == DEFLATED {
             let mut source = File::open(path)?;
             source.seek(SeekFrom::Start(start))?;
-            let bytes = bounded::inflate(source).map_err(refused)?;
-            (Data::Inflated(bytes.into()), 0)
+            let packed = source.metadata()?.len().saturating_sub(start);
+            let limit = bounded::inflated_limit(packed);
+            let bytes = bounded::inflate_file(source, limit).map_err(refused)?;
+            (Data::Inflated(Inflated(Arc::new(bytes))), 0)
         } else {
             (Data::File(path.to_owned()), start)
         };
