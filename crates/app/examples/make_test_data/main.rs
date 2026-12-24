@@ -1,16 +1,24 @@
 //! Writes made-up DICOM studies, for tests and pictures of the program:
 //!
-//! `cargo run -p viewer-app --example make_test_data -- base|viewer|browser|pacs|mpr FOLDER [CT SLICES]`
+//! `cargo run -p viewer-app --example make_test_data -- PART FOLDER [CT SLICES]`
+//!
+//! The parts are those of `--flow-part`; `restart` uses the data of `base`
 //!
 //! Nothing here comes from a patient. Every image carries its number, so that a picture
 //! proves which one is shown.
 
 pub mod base;
 pub mod browser;
+pub mod cpr;
 pub mod dicom;
+pub mod media;
+pub mod migrate;
 pub mod mpr;
 pub mod pacs;
+pub mod print;
+pub mod report;
 pub mod viewer;
+pub mod volume3d;
 
 use std::path::PathBuf;
 
@@ -28,6 +36,12 @@ fn main() {
         Some("browser") => Some(browser::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
         Some("mpr") => Some(mpr::make(&folder)),
+        Some("volume3d") => Some(volume3d::make(&folder)),
+        Some("cpr") => Some(cpr::make(&folder)),
+        Some("print") => Some(print::make(&folder)),
+        Some("media") => Some(media::make(&folder)),
+        Some("report") => Some(report::make(&folder)),
+        Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };
     match made {
@@ -37,7 +51,7 @@ fn main() {
             std::process::exit(1);
         }
         None => {
-            eprintln!("usage: make_test_data base|viewer|browser|pacs|mpr FOLDER [CT SLICES]");
+            eprintln!("usage: make_test_data PART FOLDER [CT SLICES]");
             std::process::exit(2);
         }
     }
