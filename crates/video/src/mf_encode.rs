@@ -183,8 +183,15 @@ impl Writer {
             input
                 .SetUINT32(&MF_MT_DEFAULT_STRIDE, shape.width)
                 .map_err(failed)?;
+            // Without pictures that need a later one, which would move all of them by one place.
+            // Any object with attributes will do for the wish.
+            let wish: IMFMediaType =
+                created(|out| (platform.0.create_media_type)(out)).map_err(failed)?;
+            wish.SetUINT32(&CODECAPI_AVEncMPVDefaultBPictureCount, 0)
+                .map_err(failed)?;
             writer
-                .SetInputMediaType(stream, &input, None)
+                .SetInputMediaType(stream, &input, &wish)
+                .or_else(|_| writer.SetInputMediaType(stream, &input, None))
                 .map_err(no_encoder)?;
             writer.BeginWriting().map_err(failed)?;
             Ok(Self {
@@ -313,6 +320,7 @@ mod tests {
         if found.pictures != count
             || (found.width, found.height) != (shape.width, shape.height)
             || (found.seconds - seconds).abs() > 0.01
+            || found.start.abs() > 0.001
         {
             return Err("the tables are wrong".into());
         }
@@ -328,10 +336,11 @@ mod tests {
         let stream = EncodedStream::from_bytes(bytes);
         let stream = FilmStream::new(stream, &info, &|| Ok(())).map_err(text)?;
         let mut reader = Reader::open(stream, &info).map_err(text)?;
-        let (mut largest, mut worst) = (0.0f64, 0);
+        let (mut largest, mut worst, mut first) = (0.0f64, 0, None);
         for i in 0..count {
             let raw = reader.picture().map_err(text)?.ok_or("too few pictures")?;
-            let late = raw.time - shape.time(i);
+            // The system does not subtract the beginning that the list of edits gives.
+            let late = raw.time - *first.get_or_insert(raw.time) - shape.time(i);
             if late.abs() > 10_000 {
                 return Err(format!("picture {i} is {late} units late"));
             }
@@ -351,7 +360,9 @@ mod tests {
         if reader.picture().map_err(text)?.is_some() {
             return Err("too many pictures".into());
         }
-        say!("{shape:?}: off by {largest:.2} of 255 on average, {worst} at most");
+        say!(
+            "{shape:?}: first at {first:?}, off by {largest:.2} of 255 on average, {worst} at most"
+        );
         if largest > 3.0 {
             return Err(format!("the pictures are off by {largest}"));
         }

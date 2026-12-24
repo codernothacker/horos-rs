@@ -157,6 +157,8 @@ pub struct Written {
     pub height: u32,
     /// From the first picture to the end of the last.
     pub seconds: f64,
+    /// When the first picture comes, which should be at once.
+    pub start: f64,
 }
 
 /// Reads the tables of an MP4 file with one video, for a look at what was written.
@@ -165,14 +167,16 @@ pub fn written(path: &Path) -> Result<Written> {
     let mut file = File::open(path).map_err(failed)?;
     let moov = find_moov(&mut file).map_err(failed)?.ok_or_else(broken)?;
     let mut tracks = boxes(&moov).filter(|b| &b.0 == b"trak");
-    let track = tracks
+    let (media, edits) = tracks
         .find_map(|(_, track)| {
             let media = inside(track, b"mdia")?;
             // The kind of the track.
-            (inside(media, b"hdlr")?.get(8..12)? == b"vide").then_some(media)
+            let edits = inside(track, b"edts").and_then(|e| inside(e, b"elst"));
+            (inside(media, b"hdlr")?.get(8..12)? == b"vide").then_some((media, edits))
         })
         .ok_or_else(broken)?;
-    read_track(track).ok_or_else(broken)
+    let units = inside(&moov, b"mvhd").and_then(units);
+    read_track(media, edits, units.unwrap_or(0)).ok_or_else(broken)
 }
 
 fn broken() -> VideoError {
@@ -235,12 +239,45 @@ fn inside<'a>(data: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     boxes(data).find(|b| &b.0 == name).map(|b| b.1)
 }
 
-fn read_track(media: &[u8]) -> Option<Written> {
-    let head = inside(media, b"mdhd")?;
+/// In a second, from the head of the film or of a track.
+fn units(head: &[u8]) -> Option<u32> {
     let units = match head.first()? {
         0 => word(head, 12)?,
         _ => word(head, 20)?,
     };
+    (units > 0).then_some(units)
+}
+
+/// Seconds until the time `first` of a track comes, by its list of edits.
+fn begins(first: i64, units: u32, edits: Option<&[u8]>, film_units: u32) -> Option<f64> {
+    let (mut wait, mut from) = (0.0, 0);
+    if let Some(edits) = edits {
+        let long = *edits.first()? == 1;
+        let value = |at: usize| {
+            let high = word(edits, at)?;
+            Some(match long {
+                true => i64::from(high as i32) << 32 | i64::from(word(edits, at + 4)?),
+                false => i64::from(high as i32),
+            })
+        };
+        let (each, second) = if long { (20, 8) } else { (12, 4) };
+        for i in 0..word(edits, 4)? as usize {
+            let at = 8 + i.checked_mul(each)?;
+            match value(at + second)? {
+                // Nothing is shown for a while.
+                -1 if film_units > 0 => wait += value(at)? as f64 / f64::from(film_units),
+                time => {
+                    from = time;
+                    break;
+                }
+            }
+        }
+    }
+    Some(wait + first.saturating_sub(from) as f64 / f64::from(units))
+}
+
+fn read_track(media: &[u8], edits: Option<&[u8]>, film_units: u32) -> Option<Written> {
+    let units = units(inside(media, b"mdhd")?)?;
     let table = inside(inside(media, b"minf")?, b"stbl")?;
     let pictures = word(inside(table, b"stsz")?, 8)?;
     let times = inside(table, b"stts")?;
@@ -252,14 +289,21 @@ fn read_track(media: &[u8]) -> Option<Written> {
         count += u64::from(n);
         length += u64::from(n) * u64::from(each);
     }
+    // The first one stands for itself, so none is shown before it.
+    let first = match inside(table, b"ctts") {
+        Some(offsets) if word(offsets, 4)? > 0 => i64::from(word(offsets, 12)? as i32),
+        _ => 0,
+    };
+    let start = begins(first, units, edits, film_units)?;
     let format = inside(table, b"stsd")?;
     let (name, format) = boxes(format.get(8..)?).next()?;
     let size = word(format, 24)?;
-    (units > 0 && count == u64::from(pictures) && &name == b"avc1").then_some(Written {
+    (count == u64::from(pictures) && &name == b"avc1").then_some(Written {
         pictures,
         width: size >> 16,
         height: size & 0xFFFF,
         seconds: length as f64 / f64::from(units),
+        start,
     })
 }
 
@@ -274,6 +318,8 @@ mod tests {
         let film = written(Path::new(&format!("{folder}h264_25.mp4"))).unwrap();
         assert_eq!((film.pictures, film.width, film.height), (60, 160, 90));
         assert!((film.seconds - 2.4).abs() < 0.001, "{}", film.seconds);
+        // Its pictures are not in the order in which they are shown.
+        assert!(film.start.abs() < 0.001, "{}", film.start);
         for other in ["hevc_25.mp4", "h264_25.ts"] {
             assert!(written(Path::new(&format!("{folder}{other}"))).is_err());
         }
