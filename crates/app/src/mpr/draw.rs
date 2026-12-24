@@ -539,7 +539,7 @@ pub fn view(
             texts.push(write(
                 &painter,
                 rect,
-                &what(scene),
+                &series(&painter, scene, text_size(rect), rect),
                 Align2::RIGHT_TOP,
                 text_size(rect),
                 &mut taken,
@@ -653,12 +653,13 @@ pub struct Ruler {
 
 /// Ten centimetres, or less when that does not fit. One length for both directions, across and
 /// down, each with its points for a millimetre. `None` is a direction without a scale.
-fn rulers_of(rect: Rect, per_mm: [Option<f64>; 2]) -> [Option<Ruler>; 2] {
+/// `share` makes them shorter, where texts leave less room.
+fn rulers_of(rect: Rect, per_mm: [Option<f64>; 2], share: f64) -> [Option<Ruler>; 2] {
     // Beside the lower one is its label, above and below the left one are the corners.
     let room = [rect.width() - 90.0, rect.height() - 116.0].map(f64::from);
     // In a very low view only the lower one has a place.
     let per_mm = [per_mm[0], per_mm[1].filter(|_| room[1] >= 30.0)];
-    let fits = |i: usize| per_mm[i].map(|points| room[i].max(20.0) / points);
+    let fits = |i: usize| per_mm[i].map(|points| (room[i] * share).max(20.0) / points);
     let most = [fits(0), fits(1)]
         .into_iter()
         .flatten()
@@ -702,7 +703,6 @@ pub fn rulers(
     taken: &mut Vec<Rect>,
 ) {
     let line = Stroke::new(1.0, SCALE);
-    let mut found = rulers_of(rect, per_mm);
     // What is free between the letters above and below.
     let middle = rect.center();
     let over = taken.iter().filter(|t| t.x_range().contains(middle.x));
@@ -714,10 +714,65 @@ pub fn rulers(
             bottom = bottom.min(t.top());
         }
     }
-    if bottom - top < LOW && found[1].is_some() {
-        // One of them says it, and both would be in the middle of the picture.
-        found[0] = None;
+    // Shorter ones rather than one through a text.
+    let mut placed = Vec::new();
+    for share in [1.0, 0.6, 0.35] {
+        let mut found = rulers_of(rect, per_mm, share);
+        if bottom - top < LOW && found[1].is_some() {
+            // One of them says it, and both would be in the middle of the picture.
+            found[0] = None;
+        }
+        placed = place_rulers(painter, rect, found, what, taken);
+        if placed.iter().all(|r| r.free) {
+            break;
+        }
     }
+    if placed.iter().any(|r| r.free) {
+        placed.retain(|r| r.free);
+    }
+    for Placed {
+        ends,
+        text,
+        beside,
+        marks,
+        there,
+        ..
+    } in placed
+    {
+        taken.push(there);
+        painter.line_segment(ends, line);
+        for mark in 0..=10_u8 {
+            let at = ends[0] + (ends[1] - ends[0]) * (f32::from(mark) / 10.0);
+            let length = if mark % 5 == 0 { 1.0 } else { 0.5 };
+            painter.line_segment([at, at + marks * length], line);
+        }
+        let at = ends[1] + beside;
+        image_text(painter, at, Align2::LEFT_BOTTOM, &text, 10.5, SCALE);
+    }
+}
+
+/// A ruler with its place.
+struct Placed {
+    ends: [Pos2; 2],
+    text: String,
+    /// Where the text is, from the second end.
+    beside: egui::Vec2,
+    marks: egui::Vec2,
+    /// All of it, with the text.
+    there: Rect,
+    /// It meets no text and no control.
+    free: bool,
+}
+
+fn place_rulers(
+    painter: &Painter,
+    rect: Rect,
+    found: [Option<Ruler>; 2],
+    what: &str,
+    taken: &[Rect],
+) -> Vec<Placed> {
+    let mut taken = taken.to_vec();
+    let mut placed = Vec::new();
     for (i, ruler) in found.into_iter().enumerate() {
         let Some(Ruler { ends, label }) = ruler else {
             continue;
@@ -737,27 +792,29 @@ pub fn rulers(
             vec2(10.0, 0.0)
         };
         let whole = Rect::from_two_pos(ends[0], ends[1] + marks).union(words);
-        let mut there = settle(whole, rect, true, taken);
+        let mut there = settle(whole, rect, true, &taken);
         if i == 1 && there.left() != whole.left() {
             // Not in the middle either, but at the other edge.
             let other = whole.translate(vec2(rect.right() - MARGIN - whole.right(), 0.0));
-            let other = settle(other, rect, true, taken);
+            let other = settle(other, rect, true, &taken);
             if other.right() == rect.right() - MARGIN {
                 there = other;
             }
         }
+        let meets = |t: &Rect| t.shrink(0.5).intersects(there);
+        let free = rect.contains_rect(there) && !taken.iter().any(meets);
         taken.push(there);
         let by = there.min - whole.min;
-        let ends = ends.map(|end| end + by);
-        painter.line_segment(ends, line);
-        for mark in 0..=10_u8 {
-            let at = ends[0] + (ends[1] - ends[0]) * (f32::from(mark) / 10.0);
-            let length = if mark % 5 == 0 { 1.0 } else { 0.5 };
-            painter.line_segment([at, at + marks * length], line);
-        }
-        let at = ends[1] + beside;
-        image_text(painter, at, Align2::LEFT_BOTTOM, text, 10.5, SCALE);
+        placed.push(Placed {
+            ends: ends.map(|end| end + by),
+            text: text.to_owned(),
+            beside,
+            marks,
+            there,
+            free,
+        });
     }
+    placed
 }
 
 /// A name that leaves room for the other corner. It never disappears without being asked for.
@@ -829,8 +886,25 @@ fn plain(text: String) -> (String, Color32) {
     (text, theme::ANNOTATION)
 }
 
-/// The series that are shown.
-fn what(scene: &Scene) -> Vec<(String, Color32)> {
+/// The series that are shown. In a narrow view how strong the other one is has its own line, so
+/// that no line reaches the other corner.
+fn series(painter: &Painter, scene: &Scene, size: f32, rect: Rect) -> Vec<(String, Color32)> {
+    let lines = what(scene, ", ");
+    let wide = |(line, _): &(String, Color32)| shortened(painter, line, size, rect) != *line;
+    if !lines.iter().any(wide) {
+        return lines;
+    }
+    let lines = what(scene, "\n").into_iter();
+    let lines = lines.flat_map(|(line, color)| {
+        let parts = line
+            .lines()
+            .map(|l| (shortened(painter, l, size, rect), color));
+        parts.collect::<Vec<_>>()
+    });
+    lines.collect()
+}
+
+fn what(scene: &Scene, between: &str) -> Vec<(String, Color32)> {
     let mut lines = Vec::new();
     let over = scene.over.as_ref();
     if scene.show != Show::Over || over.is_none() {
@@ -838,7 +912,10 @@ fn what(scene: &Scene) -> Vec<(String, Color32)> {
     }
     if let Some(o) = over.filter(|_| scene.show != Show::Base) {
         let share = if scene.show == Show::Both {
-            format!(", {}", opacity_text(o.opacity, o.layer.look.by_value))
+            format!(
+                "{between}{}",
+                opacity_text(o.opacity, o.layer.look.by_value)
+            )
         } else {
             String::new()
         };
@@ -861,7 +938,7 @@ fn right_corner(
     let size = text_size(rect);
     let who = who_lines(painter, who, size, rect);
     let mut lines: Vec<_> = who.into_iter().map(plain).collect();
-    lines.extend(what(scene));
+    lines.extend(series(painter, scene, size, rect));
     write(painter, rect, &lines, Align2::RIGHT_TOP, size, taken)
 }
 
@@ -1053,6 +1130,31 @@ mod tests {
         assert_eq!(beside(free, &texts), [free]);
     }
 
+    /// As in the small planes of a narrow window, with four lines above and three below.
+    #[test]
+    fn rulers_leave_the_texts_free_in_low_planes() {
+        eframe::egui::__run_test_ui(|ui| {
+            for height in [190.0, 240.0, 300.0, 420.0] {
+                let rect = Rect::from_min_size(pos2(600.0, 300.0), vec2(400.0, height));
+                let painter = ui.painter_at(rect);
+                let inner = rect.shrink(MARGIN);
+                let high = Rect::from_min_size(inner.min, vec2(120.0, 54.0));
+                let low = vec2(170.0, 40.0);
+                let low = Rect::from_min_size(inner.left_bottom() - vec2(0.0, low.y), low);
+                let texts = vec![high, low];
+                let mut taken = texts.clone();
+                rulers(&painter, rect, [Some(1.6), Some(1.6)], "", &mut taken);
+                let rulers = &taken[texts.len()..];
+                assert!(!rulers.is_empty(), "{height}");
+                for r in rulers {
+                    assert!(rect.contains_rect(*r), "{height}: {r:?}");
+                    let free = texts.iter().all(|t| !t.shrink(0.5).intersects(*r));
+                    assert!(free, "{height}: {r:?} meets a text");
+                }
+            }
+        });
+    }
+
     #[test]
     fn rulers_have_the_length_of_their_labels() {
         for size in [
@@ -1065,7 +1167,7 @@ mod tests {
             for across in [0.3, 1.0, 2.74, 9.5, 180.0, 40_000.0] {
                 // The same, and unequal spacing in both ways.
                 for down in [across, across * 0.4, across * 3.1] {
-                    let found = rulers_of(rect, [Some(across), Some(down)]);
+                    let found = rulers_of(rect, [Some(across), Some(down)], 1.0);
                     assert_eq!(found[1].is_some(), size[1] >= 146.0);
                     for (ruler, per_mm) in found.iter().zip([across, down]) {
                         let Some(Ruler { ends, label }) = ruler else {

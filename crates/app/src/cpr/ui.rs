@@ -28,7 +28,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     let builder = egui::UiBuilder::new().max_rect(stage.images());
     ui.scope_builder(builder, |ui| {
         if matches!(w.planes.stage, Stage::Ready(_)) {
-            views(ui, w, f);
+            views(ui, w, f, stage.dock_top());
         } else {
             mpr_ui::stage(ui, &mut w.planes, f);
         }
@@ -183,7 +183,9 @@ fn places(area: Rect, layout: Layout, enlarged: Option<View>, free: f32) -> Plac
     }
 }
 
-fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+/// `dock_top` is calculated and not remembered: what the dock was in the window before would let
+/// all pictures be made twice when the size changes.
+fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame, dock_top: f32) {
     let study = w.planes.study.as_ref();
     let patient = study.map(|s| planes::who(&s.row));
     let Stage::Ready(scene) = &mut w.planes.stage else {
@@ -204,9 +206,11 @@ fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         (area.max.to_vec2() * scale).round().to_pos2(),
     );
     let mut places = if curve.path.is_some() {
-        let dock = floating::dock_place(ui.ctx(), floating::id(super::bar::NAME, w.planes.tab));
-        let dock = dock.filter(|_| !f.controls_hidden && !scene.bare);
-        let free = dock.map_or(area.bottom(), |d| ((d.top() - 6.0) * scale).round());
+        let free = if f.controls_hidden || scene.bare {
+            area.bottom()
+        } else {
+            ((dock_top - 6.0) * scale).round()
+        };
         places(area, curve.layout, scene.enlarged, free)
     } else {
         // There is nothing to show beside the planes before two points are set.
