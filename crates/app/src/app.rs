@@ -807,6 +807,7 @@ impl App {
         self.thumbnails.update(ctx);
         self.close_when_ready(ctx);
         self.with_features(|features, cx| {
+            features.volume3d.know(&features.mpr);
             for kind in Kind::ALL {
                 features.get_mut(*kind).logic(cx);
             }

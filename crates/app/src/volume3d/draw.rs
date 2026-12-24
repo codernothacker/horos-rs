@@ -1,0 +1,401 @@
+//! The picture, what is written and drawn on it, and the mouse. Everything on the picture
+//! follows [`Scene::seen`], the camera of the picture that is on the screen.
+
+use super::crop::{self, Side};
+use super::gpu::Gfx;
+use super::scene::{Grab, Mode, Scene, Tool};
+use crate::theme;
+use crate::theme::font;
+use eframe::egui::{
+    self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
+    Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
+};
+use eframe::egui_wgpu;
+use std::sync::Arc;
+use viewer_engine::{ViewTransform, scale_bar};
+
+/// Points of a trackpad that count as one step of a wheel, as in the other views.
+const POINTS_PER_STEP: f32 = 12.0;
+/// Larger by one step of the wheel.
+const STEP: f64 = 1.1;
+/// How near the pointer has to be to a handle, in points.
+const NEAR: f32 = 10.0;
+
+pub struct Input<'a> {
+    pub gfx: Option<&'a Arc<Gfx>>,
+    /// Text in the corners, and who the patient is.
+    pub text: bool,
+    pub patient: Option<&'a str>,
+}
+
+/// Pixels of the picture and points of the window.
+#[derive(Clone, Copy)]
+struct Place {
+    rect: Rect,
+    scale: f32,
+}
+
+impl Place {
+    /// Pixel centres are whole numbers.
+    fn point(&self, pixel: [f64; 2]) -> Pos2 {
+        self.rect.min + vec2(pixel[0] as f32 + 0.5, pixel[1] as f32 + 0.5) / self.scale
+    }
+
+    fn pixel(&self, point: Pos2) -> [f64; 2] {
+        let d = (point - self.rect.min) * self.scale;
+        [d.x - 0.5, d.y - 0.5].map(f64::from)
+    }
+}
+
+/// Text that stays readable on any image.
+fn image_text(painter: &Painter, at: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+    let galley = painter.layout_no_wrap(text.to_owned(), font(size), color);
+    let rect = align.anchor_size(at, galley.size());
+    let px = 1.0 / painter.pixels_per_point();
+    let shadow = Color32::from_black_alpha(230);
+    for (x, y) in [(1.0, 1.0), (-1.0, 1.0), (1.0, -1.0), (-1.0, -1.0)] {
+        painter.galley_with_override_text_color(rect.min + vec2(x, y) * px, galley.clone(), shadow);
+    }
+    painter.galley(rect.min, galley, color);
+}
+
+/// The sides of the crop box that can be moved: where the handle is, and [`crop::along`].
+fn handles(scene: &Scene, place: Place) -> Vec<(Side, Pos2, [f64; 2])> {
+    if !scene.crop.on {
+        return Vec::new();
+    }
+    let (camera, size) = (scene.seen(), scene.size());
+    let handle = |side: Side| {
+        let way = crop::along(&scene.crop, side, &scene.whole, &camera, size)?;
+        let middle = scene.crop.middle(side, &scene.whole);
+        let pixel = camera.pixel_of(size, middle).ok()??;
+        Some((side, place.point(pixel), way))
+    };
+    Side::ALL.into_iter().filter_map(handle).collect()
+}
+
+fn handle_at(scene: &Scene, place: Place, at: Pos2) -> Option<(Side, [f64; 2])> {
+    handles(scene, place)
+        .into_iter()
+        .map(|(side, p, way)| (p.distance(at), side, way))
+        .filter(|h| h.0 <= NEAR)
+        .min_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, side, way)| (side, way))
+}
+
+/// The mouse, before the picture is made, so that it answers in this frame.
+pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect) -> Response {
+    let place = Place {
+        rect,
+        scale: ui.pixels_per_point(),
+    };
+    let id = ui.scope_id().with("view3d");
+    let response = ui.interact(rect, id, Sense::click_and_drag());
+    if response.drag_started() {
+        let from = ui.input(|i| i.pointer.press_origin());
+        let from = from.unwrap_or(rect.center());
+        let keys = ui.input(|i| i.modifiers);
+        scene.grab = Some(if !response.drag_started_by(PointerButton::Primary) {
+            Grab::Pan
+        } else if let Some((side, way)) = handle_at(scene, place, from) {
+            Grab::Side {
+                side,
+                from: scene.crop.get(side),
+                pointer: place.pixel(from),
+                way,
+            }
+        } else if keys.command || keys.ctrl {
+            Grab::Window
+        } else if keys.shift {
+            Grab::Roll
+        } else {
+            match scene.tool {
+                Tool::Turn => Grab::Turn,
+                Tool::Window => Grab::Window,
+                Tool::Pan => Grab::Pan,
+                Tool::Zoom => Grab::Zoom(place.pixel(from)),
+            }
+        });
+    }
+    if let Some(grab) = scene.grab {
+        drag(ui, scene, grab, place, &response);
+        if response.drag_stopped() || !response.is_pointer_button_down_on() {
+            scene.grab = None;
+        }
+    }
+    let Some(pointer) = response.hover_pos() else {
+        return response;
+    };
+    let factor = wheel(ui) * f64::from(ui.input(|i| i.zoom_delta()));
+    if factor != 1.0 {
+        scene.zoom_at(factor, place.pixel(pointer));
+    }
+    if scene.grab.is_none() && handle_at(scene, place, pointer).is_some() {
+        ui.ctx().set_cursor_icon(CursorIcon::Grab);
+    }
+    response
+}
+
+/// How much larger the wheel makes the picture.
+fn wheel(ui: &Ui) -> f64 {
+    let mut steps = 0.0;
+    // Raw events: egui spreads a notch over several frames, and each would need a picture.
+    ui.input(|i| {
+        for event in &i.events {
+            if let egui::Event::MouseWheel {
+                unit,
+                delta,
+                modifiers,
+                ..
+            } = event
+                && !modifiers.command
+                && !modifiers.ctrl
+            {
+                steps += match unit {
+                    egui::MouseWheelUnit::Point => delta.y / POINTS_PER_STEP,
+                    egui::MouseWheelUnit::Line => delta.y,
+                    egui::MouseWheelUnit::Page => delta.y * 5.0,
+                };
+            }
+        }
+    });
+    STEP.powf(f64::from(steps.clamp(-20.0, 20.0)))
+}
+
+fn drag(ui: &Ui, scene: &mut Scene, grab: Grab, place: Place, response: &Response) {
+    let by = response.drag_delta();
+    if by == egui::Vec2::ZERO {
+        return;
+    }
+    let Some(pointer) = response.interact_pointer_pos() else {
+        return;
+    };
+    let pixels = [by.x, by.y].map(|v| f64::from(v * place.scale));
+    match grab {
+        Grab::Turn => scene.turn(pixels),
+        Grab::Roll => {
+            let center = place.rect.center();
+            let angle = |p: Pos2| f64::from((p - center).angle());
+            let turn = angle(pointer) - angle(pointer - by);
+            // The short way round.
+            let half = std::f64::consts::PI;
+            scene.roll((turn + half).rem_euclid(2.0 * half) - half);
+        }
+        Grab::Window => scene.drag_window(by.x.into(), by.y.into()),
+        Grab::Pan => scene.pan(pixels),
+        Grab::Zoom(at) => scene.zoom_at((-f64::from(by.y) * 0.01).exp(), at),
+        Grab::Side {
+            side,
+            from,
+            pointer: start,
+            way,
+        } => {
+            let now = place.pixel(pointer);
+            let by = [now[0] - start[0], now[1] - start[1]];
+            scene.set_side(side, from + crop::moved(way, by));
+        }
+    }
+    if !matches!(grab, Grab::Window) {
+        ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+    }
+}
+
+/// Draws the picture and everything on it.
+pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Input) {
+    let place = Place {
+        rect,
+        scale: ui.pixels_per_point(),
+    };
+    let title = scene.title();
+    let marks = scene.marks();
+    response.widget_info(|| {
+        let mut text = title.clone();
+        for mark in &marks {
+            text += &format!(". {mark}");
+        }
+        WidgetInfo::labeled(Role::Image, true, text)
+    });
+    let painter = ui.painter_at(rect);
+    let picture = &scene.picture;
+    let inverted = scene.volume.inverted();
+    let paint = input
+        .gfx
+        .and_then(|gfx| picture.paint(gfx, rect, &scene.look, inverted));
+    let error = picture.error();
+    if paint.is_none() || error.is_some() {
+        painter.rect_filled(rect, 0.0, theme::IMAGE);
+    }
+    let has_picture = paint.is_some() && error.is_none();
+    if let Some(paint) = paint {
+        painter.add(egui_wgpu::Callback::new_paint_callback(rect, paint));
+    }
+    if let Some(error) = error {
+        let title = "The volume cannot be shown like this";
+        theme::notice(ui, rect, title, &error.to_string(), theme::ERROR);
+    }
+    if scene.bare {
+        return;
+    }
+    // Without a GPU, in tests, there is never a picture.
+    if has_picture || input.gfx.is_none() {
+        crop_box(&painter, scene, place);
+    }
+    letters(&painter, scene, rect);
+    if input.text {
+        corners(&painter, scene, place, &title, input);
+    }
+    scale(&painter, scene, place);
+    banner(&painter, rect, &marks);
+    if let Some(part) = picture.progress() {
+        // The picture gets better: a thin line that is in nobody's way.
+        let end = rect.left() + rect.width() * part;
+        let line = Rect::from_min_max(
+            pos2(rect.left(), rect.bottom() - 2.0),
+            pos2(end, rect.bottom()),
+        );
+        painter.rect_filled(line, 0.0, theme::ACCENT);
+    }
+}
+
+fn crop_box(painter: &Painter, scene: &Scene, place: Place) {
+    if !scene.crop.on {
+        return;
+    }
+    let (camera, size) = (scene.seen(), scene.size());
+    let corners = crop::corners(&scene.crop.of(&scene.whole))
+        .map(|c| camera.pixel_of(size, c).ok().flatten());
+    let facing: Vec<Side> = Side::ALL
+        .into_iter()
+        .filter(|s| crop::faces(&scene.crop, *s, &scene.whole, &camera))
+        .collect();
+    for (a, b) in crop::edges() {
+        let (Some(from), Some(to)) = (corners[a], corners[b]) else {
+            continue;
+        };
+        // An edge is in front when a side next to it faces the viewer.
+        let on = |corner: usize, s: &Side| (corner >> s.axis & 1 == 1) == s.high;
+        let front = facing.iter().any(|s| on(a, s) && on(b, s));
+        let color = theme::ACCENT.gamma_multiply(if front { 1.0 } else { 0.35 });
+        let line = [from, to].map(|p| place.point(p));
+        painter.line_segment(line, Stroke::new(2.5, Color32::from_black_alpha(90)));
+        painter.line_segment(line, Stroke::new(1.0, color));
+    }
+    for (side, at, _) in handles(scene, place) {
+        let held = matches!(scene.grab, Some(Grab::Side { side: s, .. }) if s == side);
+        let handle = Rect::from_center_size(at, egui::Vec2::splat(if held { 11.0 } else { 9.0 }));
+        let front = facing.contains(&side) || held;
+        let color = theme::ACCENT.gamma_multiply(if front { 1.0 } else { 0.5 });
+        painter.rect_filled(handle, 1.0, color);
+        let edge = Stroke::new(1.0, theme::IMAGE);
+        painter.rect_stroke(handle, 1.0, edge, StrokeKind::Outside);
+    }
+}
+
+/// Patient directions at the edges, always, also in drafts.
+fn letters(painter: &Painter, scene: &Scene, rect: Rect) {
+    let labels = scene.letters();
+    let inner = rect.shrink(6.0);
+    let size = if rect.width() < 260.0 { 13.0 } else { 15.0 };
+    for (text, align) in [
+        (&labels.left, Align2::LEFT_CENTER),
+        (&labels.right, Align2::RIGHT_CENTER),
+        (&labels.top, Align2::CENTER_TOP),
+        (&labels.bottom, Align2::CENTER_BOTTOM),
+    ] {
+        let at = align.pos_in_rect(&inner);
+        let galley = painter.layout_no_wrap(text.clone(), font(size), theme::ANNOTATION);
+        let behind = align.anchor_size(at, galley.size()).expand2(vec2(3.0, 0.0));
+        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(200));
+        image_text(painter, at, align, text, size, theme::ANNOTATION);
+    }
+}
+
+fn text_size(rect: Rect) -> f32 {
+    let small = rect.width() < 340.0 || rect.height() < 240.0;
+    if small { 10.5 } else { 12.0 }
+}
+
+fn corners(painter: &Painter, scene: &Scene, place: Place, title: &str, input: &Input) {
+    let rect = place.rect;
+    let size = text_size(rect);
+    let step = size + 3.0;
+    let inner = rect.shrink(6.0);
+    let write = |lines: &[String], align: Align2| {
+        let corner = align.pos_in_rect(&inner);
+        for (i, line) in lines.iter().enumerate() {
+            let dy = if align.y() == egui::Align::Min {
+                i as f32 * step
+            } else {
+                (i + 1) as f32 * step - lines.len() as f32 * step
+            };
+            let at = corner + vec2(0.0, dy);
+            image_text(painter, at, align, line, size, theme::ANNOTATION);
+        }
+    };
+    let zoom = format!("Zoom {:.0} %", scene.eye.zoom(&scene.body) * 100.0);
+    write(&[title.to_owned(), zoom], Align2::LEFT_TOP);
+    let patient = input.patient.filter(|_| size > 11.0);
+    let mut lines: Vec<String> = patient.map(str::to_owned).into_iter().collect();
+    lines.push(scene.name.clone());
+    write(&lines, Align2::RIGHT_TOP);
+    let unit = scene.unit();
+    let lines = if scene.mode == Mode::Volume {
+        vec![
+            "Rendering: not for measurements".to_owned(),
+            unit.window(scene.curve.window()),
+        ]
+    } else {
+        vec![unit.window(scene.look.window)]
+    };
+    write(&lines, Align2::LEFT_BOTTOM);
+}
+
+/// The bar is there only when a length is the same everywhere in the picture.
+fn scale(painter: &Painter, scene: &Scene, place: Place) {
+    let inner = place.rect.shrink(6.0);
+    let size = text_size(place.rect);
+    let align = Align2::RIGHT_BOTTOM;
+    let Some(mm) = scene.pixel_mm() else {
+        let at = inner.right_bottom();
+        let text = "Perspective: no scale";
+        image_text(painter, at, align, text, size, theme::ANNOTATION);
+        return;
+    };
+    let view = ViewTransform {
+        center: [0.0; 2],
+        zoom: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+        pixel_aspect: 1.0,
+    };
+    let Some(bar) = scale_bar([mm, mm], &view, f64::from(scene.size()[0]) / 4.0) else {
+        return;
+    };
+    let length = bar.pixels as f32 / place.scale;
+    let end = pos2(inner.right(), inner.bottom() - 2.0);
+    let start = end - vec2(length, 0.0);
+    for (width, color) in [(3.5, Color32::BLACK), (1.2, theme::ANNOTATION)] {
+        let line = Stroke::new(width, color);
+        painter.line_segment([start, end], line);
+        for x in [start, end] {
+            painter.line_segment([x, x - vec2(0.0, 5.0)], line);
+        }
+    }
+    let at = end - vec2(0.0, 7.0);
+    image_text(painter, at, align, &bar.label, size, theme::ANNOTATION);
+}
+
+/// What limits the picture, where nobody overlooks it.
+fn banner(painter: &Painter, rect: Rect, marks: &[&str]) {
+    // Below the text in the corners, which reaches the middle of a narrow window.
+    let mut top = rect.top() + 40.0;
+    for mark in marks {
+        let galley = painter.layout_no_wrap((*mark).to_owned(), font(11.5), theme::WARN);
+        let at = pos2(rect.center().x - galley.size().x / 2.0, top);
+        let behind = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 1.5));
+        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(185));
+        painter.galley(at, galley, theme::WARN);
+        top = behind.bottom() + 3.0;
+    }
+}
