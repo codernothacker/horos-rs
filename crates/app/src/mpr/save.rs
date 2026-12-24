@@ -4,7 +4,7 @@
 //! computed on the processor from the volume in main memory, whatever the screen shows.
 
 use super::gpu::{Looks, display, plain_frame, slab};
-use super::look::CLUTS;
+use super::look::{CLUTS, Opacity};
 use super::scene::{Scene, Show, name};
 use crate::feature::Request;
 use crate::tasks::{Message, Services};
@@ -604,7 +604,7 @@ impl Writer<'_> {
                 self.looks.base.invert ^ self.looks.base_inverted
             } else {
                 let over = self.looks.over.as_ref();
-                over.is_some_and(|(look, inverted, _)| look.invert ^ inverted)
+                over.is_some_and(|(look, inverted, _)| look.outside_is_high(*inverted))
             };
             if look { 1e30 } else { -1e30 }
         };
@@ -617,9 +617,9 @@ impl Writer<'_> {
             plain_frame(flat.size, values)
         });
         let frames: Vec<_> = frames.collect();
-        let tables = [false, true].map(|over| CLUTS.iter().map(|c| c.table(over)).collect());
-        let tables: [Vec<Clut>; 2] = tables;
-        let clut = |i: usize, over: bool| -> &Clut { &tables[usize::from(over)][i] };
+        let tables = Opacity::ALL.map(|o| CLUTS.iter().map(|c| c.table(o)).collect());
+        let tables: [Vec<Clut>; 4] = tables;
+        let clut = |i: usize, opacity: Opacity| -> &Clut { &tables[opacity as usize][i] };
         let params = display(&frames, flat.size, self.looks, clut).ok_or("nothing is shown")?;
         let pixels = reference::render(&params, flat.size).map_err(|e| e.to_string())?;
         let bytes = pixels.iter().flatten();

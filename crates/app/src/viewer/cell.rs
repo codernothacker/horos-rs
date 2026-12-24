@@ -322,10 +322,12 @@ impl Cell {
     /// How the other series is drawn.
     pub fn fused(&self, over: Option<&Over>) -> Option<Fused> {
         let (slice, over) = (self.slice.as_ref()?, over?);
-        slice.slice.frame.as_ref()?;
+        let inverted = slice.slice.frame.as_ref()?.inverted;
+        let look = over.look.clone()?;
         Some(Fused {
             map: slice.map,
-            look: over.look.clone()?,
+            table: look.opacity(inverted),
+            look,
             opacity: over.opacity,
         })
     }

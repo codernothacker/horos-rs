@@ -6,7 +6,7 @@ use crate::app::App;
 use crate::browser::date;
 use crate::testing::make_test_data::compare;
 use crate::testing::*;
-use eframe::egui::{Key, Modifiers};
+use eframe::egui::{Key, Modifiers, vec2};
 use egui_kittest::kittest::Queryable;
 use viewer_engine::{Command, Zoom};
 
@@ -120,7 +120,9 @@ fn an_earlier_study_opens_beside_and_follows_by_position() {
     let left = place(&mut p, a, "1 June 2026");
     let right = place(&mut p, b, "1 December 2025");
     assert!(left.height() > 20.0 && left.right() < right.left());
-    assert!(p.get_by_label("LATER").rect().left() < p.get_by_label("EARLIER").rect().left());
+    // What is said about both stands between them, once.
+    assert_eq!(p.get_all_by_label("End the link").count(), 1);
+    assert!(p.query_by_label("LATER").is_none() && p.query_by_label("EARLIER").is_none());
     // 0 mm is 10 mm below the first slice there, and that is too far.
     p.get_by_label("Image 1 of 30");
     assert_eq!(z(&mut p, a), 0.0);
@@ -181,7 +183,7 @@ fn lines_only_in_one_frame_of_reference() {
     go(&mut p, a, Command::GoTo(14));
     assert_eq!(at(&mut p, c).active().unwrap().viewport.state().frame, 0);
     let asked = p.get_all_by_label("Different patients? Not the same: name");
-    assert_eq!(asked.count(), 2);
+    assert_eq!(asked.count(), 1);
     p.get_all_by_label("Link all the same")
         .next()
         .unwrap()
@@ -189,9 +191,9 @@ fn lines_only_in_one_frame_of_reference() {
     p.run_steps(4);
     assert_eq!(status(&mut p, c), "Not linked: the planes are not parallel");
     assert_eq!(lines(&mut p, c), [0]);
-    // The warning stays in both.
+    // The warning stays.
     let warned = p.get_all_by_label("Different patients? Not the same: name");
-    assert_eq!(warned.count(), 2);
+    assert_eq!(warned.count(), 1);
     assert!(p.query_by_label("Link all the same").is_none());
     // The study before is alone again, behind the new one.
     assert!(!app(&mut p).is_in_front(b) && app(&mut p).is_in_front(a));
@@ -215,7 +217,7 @@ fn a_match_by_hand_goes_on_in_millimetres() {
     assert_eq!((z(&mut p, a), z(&mut p, b)), (45.0, 45.0 + compare::OFFSET));
 
     let buttons = p.get_all_by_label("Match these images");
-    assert_eq!(buttons.count(), 2);
+    assert_eq!(buttons.count(), 1);
     p.get_all_by_label("Match these images")
         .next()
         .unwrap()
@@ -346,4 +348,83 @@ fn windows_closing_and_a_new_start() {
     p.key_press(Key::End);
     p.step();
     assert_eq!(z(&mut p, a), 145.0);
+}
+
+/// Also where the tabs above one of them have a scroll bar, and the thumbnails take room at one
+/// side only.
+#[test]
+fn both_studies_have_the_same_area() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let a = study(&mut p, "Now");
+    // These stay behind it, and their tabs beside its own.
+    for name in ["Without positions", "Sagittal only", "Other coordinates"] {
+        tab(&mut p, name);
+    }
+    let a = {
+        let study = at(&mut p, a).study;
+        app(&mut p).open(study, None).unwrap()
+    };
+    let other = {
+        let a = app(&mut p);
+        let mut rows = (0..compare::STUDIES).filter_map(|i| a.browser.row(i));
+        let row = rows.find(|r| r.description == "Same coordinates");
+        row.unwrap().id
+    };
+    let b = app(&mut p).open_beside(a, other).unwrap();
+    for hidden in [false, true] {
+        app(&mut p).settings_mut().viewer.controls_hidden = hidden;
+        for width in [1920.0, 1400.0, 1000.0, 800.0] {
+            p.set_size(vec2(width, 760.0));
+            p.run_steps(4);
+            placed(&mut p);
+            let place = |p: &mut Program, id| {
+                let content = at(p, id).active().unwrap();
+                let written = &content.cells()[0].written;
+                // The first and the last line in the corners.
+                let tops = written.iter().map(|w| w.1.top());
+                let bottoms = written.iter().map(|w| w.1.bottom());
+                let image = content.viewport.image().unwrap().size[0];
+                let zoom = content.viewport.view().unwrap().zoom;
+                let sides = [
+                    tops.fold(f32::INFINITY, f32::min),
+                    bottoms.fold(0.0, f32::max),
+                ];
+                (sides, f64::from(image) * zoom)
+            };
+            let (left, right) = (place(&mut p, a), place(&mut p, b));
+            let what = format!("{width}, hidden: {hidden}: {left:?} and {right:?}");
+            assert!((left.1 - right.1).abs() < 1.0, "{what}");
+            for i in 0..2 {
+                assert!((left.0[i] - right.0[i]).abs() < 1.0, "{what}");
+            }
+        }
+    }
+}
+
+/// Without a common frame of reference nothing is matched, but it begins at about the same part.
+#[test]
+fn unknown_positions_begin_at_the_same_share() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let a = study(&mut p, "Now");
+    go(&mut p, a, Command::GoTo(12));
+    let b = tab(&mut p, "Other coordinates");
+    app(&mut p).link(a, b);
+    placed(&mut p);
+    p.run_steps(4);
+    let shown = |p: &mut Program, id| {
+        let v = &at(p, id).active().unwrap().viewport;
+        v.state().frame as f64 / (v.frame_count() - 1) as f64
+    };
+    let (first, second) = (shown(&mut p, a), shown(&mut p, b));
+    assert!(
+        first > 0.2 && (first - second).abs() < 0.03,
+        "{first} {second}"
+    );
+    let refused = "Not linked: the series have different or unknown frames of reference";
+    assert_eq!(status(&mut p, b), refused);
+    // It stays there when the other one goes on.
+    go(&mut p, a, Command::GoTo(3));
+    assert_eq!(shown(&mut p, b), second);
 }

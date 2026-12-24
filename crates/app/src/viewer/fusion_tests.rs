@@ -4,7 +4,7 @@ use super::fusion::Laid;
 use super::slab::Slab;
 use super::{State, StudyView};
 use crate::app::App;
-use crate::mpr::look::HOT as HOT_COLOURS;
+use crate::mpr::look::PET as PET_COLOURS;
 use crate::testing::make_test_data::mpr::{self as data, HOT, HOT_SUV, SUV_FACTOR};
 use crate::testing::*;
 use eframe::egui;
@@ -104,8 +104,8 @@ fn both_values_are_under_the_pointer() {
     assert!(texts.iter().any(probe), "{value}: {texts:?}");
     let mark = |t: &String| {
         // Level and width are not torn from their numbers.
-        t.starts_with("PT PET on top, 50 %")
-            && t.ends_with("WL:\u{a0}4.00 WW:\u{a0}8.00\u{a0}SUVbw")
+        t.starts_with("PT PET on top, up to 100 % by value")
+            && t.ends_with("WL:\u{a0}3.00 WW:\u{a0}6.00\u{a0}SUVbw")
     };
     assert!(texts.iter().any(mark), "{texts:?}");
 
@@ -122,7 +122,7 @@ fn both_values_are_under_the_pointer() {
         (below, content.over().unwrap().look.clone().unwrap())
     };
     let before = window(&mut p);
-    assert_eq!(before.1.clut, HOT_COLOURS);
+    assert_eq!((before.1.clut, before.1.by_value), (PET_COLOURS, true));
     drag(&mut p, PointerButton::Primary, place, vec2(40.0, 10.0));
     let below = window(&mut p);
     assert!(below.0 != before.0 && below.1 == before.1);

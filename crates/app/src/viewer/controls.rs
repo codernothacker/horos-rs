@@ -22,6 +22,9 @@ const STRIP: f32 = 26.0;
 /// Of what gives way while the mouse draws on the image.
 const FADED: f32 = 0.2;
 
+/// Room for the warnings of each of two studies.
+const NOTED: f32 = 44.0;
+
 /// What the pill above the tools is about.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Panel {
@@ -57,7 +60,8 @@ impl Stage {
     /// are many small images, they stay beside them.
     pub fn free(&self, view: Rect) -> Rect {
         if self.hidden {
-            return view.with_max_y(view.bottom() - STRIP);
+            let top = view.top().max(self.all.top());
+            return view.with_min_y(top).with_max_y(view.bottom() - STRIP);
         }
         let (edge, control) = (self.size.edge(), self.size.control());
         let left = if self.series {
@@ -66,7 +70,7 @@ impl Stage {
             self.all.left() + edge
         };
         let told = if self.told {
-            self.told_height.max(self.size.segments()) + 6.0
+            self.told_height + 6.0
         } else {
             0.0
         };
@@ -218,8 +222,14 @@ impl StudyView {
 
     pub(super) fn stage(&self, ui: &Ui, cx: &ViewContext) -> Stage {
         let own = ui.max_rect();
-        let all = cx.stage.map_or(own, |s| s.with_min_y(own.top()));
+        // The tabs above can have different heights, and the images begin at the same one.
+        let partner = cx.pair.as_ref().map(|p| p.view);
+        let top = partner.map_or(own.top(), |v| v.own.top().max(own.top()));
+        let all = cx.stage.map_or(own, |s| s.with_min_y(top));
         let one = cx.pair.is_none() && (self.enlarged.is_some() || self.tiles.len() == 1);
+        // Each has its own warnings, in a line below what is said about both.
+        let beside = cx.stage.is_some() && partner.is_some();
+        let noted = self.is_noted(cx.settings) || partner.is_some_and(|v| v.is_noted(cx.settings));
         let mut stage = Stage {
             all,
             leads: cx.leads,
@@ -229,7 +239,9 @@ impl StudyView {
             told: cx.pair.is_some() || self.is_noted(cx.settings),
             told_height: self
                 .told_height
-                .max(cx.pair.as_ref().map_or(0.0, |p| p.view.told_height)),
+                .max(partner.map_or(0.0, |v| v.told_height))
+                .max(Size::of(all.size()).segments())
+                + if beside && noted { NOTED } else { 0.0 },
             one,
             options: one,
         };
@@ -774,45 +786,77 @@ impl StudyView {
     /// What the two studies have to do with each other, and what is not as it should be.
     fn pair_pill(&mut self, ui: &Ui, own: Rect, stage: Stage, cx: &mut ViewContext) {
         let noted = self.is_noted(cx.settings);
-        if cx.pair.is_none() && !noted {
+        // Side by side, one of them says it for both, in the middle.
+        let beside = cx.stage.is_some() && cx.pair.is_some();
+        let has_pair = cx.pair.is_some() && (stage.leads || !beside);
+        if !has_pair && !noted {
             return;
         }
         // Hidden controls leave the images free, but not without the warnings.
-        let float = if stage.hidden {
+        if stage.hidden {
             let at = own.center_bottom() - vec2(0.0, 3.0);
-            self.float("pair", at, Align2::CENTER_BOTTOM)
-        } else {
-            let top = stage.all.top() + stage.size.edge() + stage.size.control() + 8.0;
-            let at = pos2(stage.free(own).center().x, top);
-            let mut float = self.float("pair", at, Align2::CENTER_TOP);
-            float.faded = self.draws(ui);
-            float
-        };
-        let height = stage.size.segments();
-        float.show(ui, |ui| {
-            if stage.hidden {
-                let row = |ui: &mut Ui| {
+            let float = self.float("pair", at, Align2::CENTER_BOTTOM);
+            float.show(ui, |ui| {
+                ui.horizontal(|ui| {
                     self.warnings(ui, cx);
-                    self.pair_row(ui, true, cx);
-                };
-                ui.horizontal(row);
-                return;
-            }
-            let room = stage.free(own).width() - 16.0;
+                    self.pair_row(ui, true, false, cx);
+                });
+            });
+            return;
+        }
+        let height = stage.size.segments();
+        let top = stage.all.top() + stage.size.edge() + stage.size.control() + 8.0;
+        let area = if beside { stage.all } else { own };
+        let faded = self.draws(ui);
+        // Beside each other, or below when the window is small. Never cut.
+        let room = stage.free(area).width() - 16.0;
+        // In a small window all of it still fits into one line this way.
+        let (side, gap) = if room < 520.0 { (9, 4.0) } else { (14, 8.0) };
+        let pill = |ui: &mut Ui, content: &mut dyn FnMut(&mut Ui)| {
             let round = (height / 2.0).min(20.0);
-            let shown = widgets::floating(ui, round, Margin::symmetric(14, 4), |ui| {
-                // Beside each other, or below when the window is small. Never cut.
-                ui.set_max_width(room - 28.0);
+            let shown = widgets::floating(ui, round, Margin::symmetric(side, 4), |ui| {
+                ui.set_max_width(room - 2.0 * f32::from(side));
                 ui.set_min_height(height - 8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.set_min_height(height - 8.0);
-                    ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
-                    self.warnings(ui, cx);
-                    self.pair_row(ui, false, cx);
+                    ui.spacing_mut().item_spacing = vec2(gap, 2.0);
+                    if room < 520.0 {
+                        ui.spacing_mut().button_padding.x = 6.0;
+                    }
+                    content(ui);
                 });
             });
-            self.told_height = shown.response.rect.height();
-        });
+            shown.response.rect.height()
+        };
+        self.told_height = 0.0;
+        if has_pair {
+            let middle = if beside { stage.all } else { stage.free(own) };
+            let at = pos2(middle.center().x, top);
+            let mut float = self.float("pair", at, Align2::CENTER_TOP);
+            float.faded = faded;
+            self.told_height = float.show(ui, |ui| {
+                pill(ui, &mut |ui| {
+                    if !beside {
+                        self.warnings(ui, cx);
+                    }
+                    self.pair_row(ui, false, beside, cx);
+                })
+            });
+        }
+        if noted && (beside || !has_pair) {
+            let below = if beside {
+                stage.told_height - NOTED + 4.0
+            } else {
+                0.0
+            };
+            let at = pos2(stage.free(own).center().x, top + below);
+            let mut float = self.float("noted", at, Align2::CENTER_TOP);
+            float.faded = faded;
+            let height = float.show(ui, |ui| pill(ui, &mut |ui| self.warnings(ui, cx)));
+            if !beside {
+                self.told_height = height;
+            }
+        }
     }
 }
 

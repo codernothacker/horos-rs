@@ -18,12 +18,15 @@ impl Colours {
         Self { name, colours }
     }
 
-    /// The lowest values of a volume `over` another one are transparent: where nothing is
-    /// taken up, the base stays as it is.
-    pub fn table(&self, over: bool) -> Clut {
+    pub fn table(&self, opacity: Opacity) -> Clut {
         Clut(std::array::from_fn(|i| {
             let [r, g, b] = self.colours[i];
-            let alpha = if over { (i * 8).min(255) as u8 } else { 255 };
+            let alpha = match opacity {
+                Opacity::Solid => 255,
+                Opacity::Even => (i * 8).min(255) as u8,
+                Opacity::Rising => i as u8,
+                Opacity::Falling => 255 - i as u8,
+            };
             [r, g, b, alpha]
         }))
     }
@@ -32,6 +35,25 @@ impl Colours {
     pub fn colour(&self, i: usize) -> [u8; 3] {
         self.colours[i]
     }
+}
+
+/// How opaque the steps of a colour table are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Opacity {
+    /// Of a volume on its own.
+    Solid,
+    /// The same everywhere over another volume. Only the lowest steps are transparent: where
+    /// nothing is taken up, the base stays as it is.
+    Even,
+    /// Over another volume, in proportion to the value: nothing at the lower end of the
+    /// window, all at the upper end.
+    Rising,
+    /// The same where the grey is inverted, so that large values have the low steps.
+    Falling,
+}
+
+impl Opacity {
+    pub const ALL: [Self; 4] = [Self::Solid, Self::Even, Self::Rising, Self::Falling];
 }
 
 fn ramp(i: usize, start: usize, length: usize) -> u8 {
@@ -52,6 +74,10 @@ pub static CLUTS: LazyLock<Vec<Colours>> = LazyLock::new(|| {
         Colours::made("Green", |i| {
             [ramp(i, 170, 85), ramp(i, 0, 170), ramp(i, 170, 85)]
         }),
+        // From black over red and yellow to white, as Horos lays PET over CT.
+        Colours::made("PET", |i| {
+            [ramp(i, 0, 128), ramp(i, 128, 64), ramp(i, 192, 63)]
+        }),
     ];
     for name in color_table_names() {
         if let Some(table) = color_table(name) {
@@ -66,6 +92,7 @@ pub static CLUTS: LazyLock<Vec<Colours>> = LazyLock::new(|| {
 /// As Horos calls plain grey.
 const NO_CLUT: &str = "No CLUT";
 pub const HOT: usize = 1;
+pub const PET: usize = 4;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Look {
@@ -75,6 +102,9 @@ pub struct Look {
     pub invert: bool,
     /// Into [`CLUTS`].
     pub clut: usize,
+    /// Over another volume the opacity grows with the value, instead of being the same
+    /// everywhere.
+    pub by_value: bool,
 }
 
 impl Default for Look {
@@ -88,6 +118,7 @@ impl Default for Look {
             voi: VoiFunction::LinearExact,
             invert: false,
             clut: 0,
+            by_value: false,
         }
     }
 }
@@ -99,18 +130,45 @@ pub struct SavedLook {
     width: f64,
     invert: bool,
     clut: String,
+    #[serde(default)]
+    by_value: bool,
 }
 
 impl Look {
     pub fn of(volume: &SeriesVolume) -> Self {
         let from_file = volume.window().map(|w| (w, volume.voi_function()));
-        let (window, voi) = from_file.unwrap_or((full_range(volume), VoiFunction::LinearExact));
+        let (window, voi) = from_file.unwrap_or((usual_range(volume), VoiFunction::LinearExact));
         Self {
             window,
             voi,
             invert: false,
             clut: 0,
+            by_value: false,
         }
+    }
+
+    /// The start of a volume over another one, and its opacity.
+    pub fn on_top(volume: &SeriesVolume, pet_over_ct: bool) -> Self {
+        Self {
+            clut: if pet_over_ct { PET } else { HOT },
+            by_value: pet_over_ct,
+            ..Self::of(volume)
+        }
+    }
+
+    /// Of a volume over another one, whose own grey is `inverted`.
+    pub fn opacity(&self, inverted: bool) -> Opacity {
+        match (self.by_value, self.invert != inverted) {
+            (false, _) => Opacity::Even,
+            (true, false) => Opacity::Rising,
+            (true, true) => Opacity::Falling,
+        }
+    }
+
+    /// Whether what lies outside of a volume over another one is transparent as a very large
+    /// value, not as a very small one.
+    pub fn outside_is_high(&self, inverted: bool) -> bool {
+        !self.by_value && self.invert != inverted
     }
 
     /// As in the 2D viewer: right widens, up raises the level, and the speed follows the
@@ -138,6 +196,7 @@ impl Look {
             width: self.window.width,
             invert: self.invert,
             clut: CLUTS[self.clut].name.into(),
+            by_value: self.by_value,
         }
     }
 
@@ -151,11 +210,39 @@ impl Look {
         self.invert = saved.invert;
         let clut = CLUTS.iter().position(|c| c.name == saved.clut);
         self.clut = clut.unwrap_or(0);
+        self.by_value = saved.by_value;
+    }
+}
+
+pub fn is_pet_over_ct(top: &str, base: &str) -> bool {
+    top == "PT" && base == "CT"
+}
+
+/// Opacity of a volume over another one at the start. Growing with the value it needs no
+/// limit: the base is seen wherever little is taken up.
+pub fn first_opacity(by_value: bool) -> f32 {
+    if by_value { 1.0 } else { 0.5 }
+}
+
+/// The opacity in words, for the image.
+pub fn opacity_text(opacity: f32, by_value: bool) -> String {
+    let percent = (opacity * 100.0).round();
+    match by_value {
+        true => format!("up to {percent} % by value"),
+        false => format!("{percent} % everywhere"),
     }
 }
 
 pub fn full_range(volume: &SeriesVolume) -> Window {
-    let [min, max] = volume.range().map(f64::from);
+    between(volume.range().map(f64::from))
+}
+
+/// For a series whose files name no window.
+pub fn usual_range(volume: &SeriesVolume) -> Window {
+    between(volume.usual_range())
+}
+
+fn between([min, max]: [f64; 2]) -> Window {
     Window {
         center: (min + max) / 2.0,
         width: (max - min).max(1e-6),
@@ -321,11 +408,97 @@ mod tests {
     #[test]
     fn colour_tables_start_clear_and_end_solid() {
         for c in CLUTS.iter() {
-            assert!(c.table(false).0.iter().all(|e| e[3] == 255));
-            let table = c.table(true).0;
+            assert!(c.table(Opacity::Solid).0.iter().all(|e| e[3] == 255));
+            let table = c.table(Opacity::Even).0;
             assert_eq!(table[0][3], 0, "{}", c.name);
             assert!(table[32..].iter().all(|e| e[3] == 255), "{}", c.name);
         }
         assert_eq!(CLUTS[0].colour(255), [255; 3]);
+        assert_eq!((CLUTS[HOT].name, CLUTS[PET].name), ("Hot", "PET"));
+        let pet = [0, 64, 128, 160, 192, 255].map(|i| CLUTS[PET].colour(i));
+        let [black, dark, red, orange, yellow, white] = pet;
+        assert_eq!((black, dark, red), ([0; 3], [127, 0, 0], [255, 0, 0]));
+        assert_eq!((orange, yellow), ([255, 127, 0], [255, 255, 0]));
+        assert_eq!(white, [255; 3]);
+    }
+
+    /// By hand, on a base of 100: none at the lower end of the window, a fifth at a fifth of
+    /// it, and all at the upper end. Also where the grey is inverted: large values are still
+    /// the ones that are seen.
+    #[test]
+    fn opacity_grows_with_the_value() {
+        use crate::mpr::gpu::{Looks, display, plain_frame};
+        let window = Window {
+            center: 127.5,
+            width: 255.0,
+        };
+        let look = |clut, invert, by_value| Look {
+            window,
+            invert,
+            clut,
+            by_value,
+            ..Look::default()
+        };
+        let size = [4, 1];
+        let base = plain_frame(size, vec![100.0; 4]);
+        let render = |top: Look, opacity: f32, inverted: bool| {
+            let low = if top.outside_is_high(inverted) {
+                1e30
+            } else {
+                -1e30
+            };
+            let frames = [base.clone(), plain_frame(size, vec![low, 0.0, 51.0, 255.0])];
+            let looks = Looks {
+                base: look(0, false, false),
+                base_inverted: false,
+                over: Some((top, inverted, opacity)),
+            };
+            let tables = Opacity::ALL.map(|o| {
+                let all = CLUTS.iter().map(|c| c.table(o));
+                all.collect::<Vec<_>>()
+            });
+            let clut = |i: usize, o: Opacity| &tables[o as usize][i];
+            let params = display(&frames, size, &looks, clut).unwrap();
+            let all = viewer_render::reference::render(&params, size).unwrap();
+            all.into_iter()
+                .map(|p| p.map(|v| (v * 255.0).round() as u8))
+                .collect::<Vec<_>>()
+        };
+        let same = [100; 3];
+        // Step 51 of the table is (101, 0, 0): 80 + 20.2 and 80.
+        let rising = render(look(PET, false, true), 1.0, false);
+        assert_eq!(rising, [same, same, [100, 80, 80], [255; 3]]);
+        let half = render(look(PET, false, true), 0.5, false);
+        assert_eq!(half, [same, same, [100, 90, 90], [178; 3]]);
+        // Inverted, 51 has the grey 204 and 255 is black.
+        for (invert, inverted) in [(true, false), (false, true)] {
+            let falling = render(look(0, invert, true), 1.0, inverted);
+            assert_eq!(falling, [same, same, [121; 3], [0; 3]]);
+        }
+        let even = render(look(PET, false, false), 0.5, false);
+        assert_eq!(even, [same, same, [101, 50, 50], [178; 3]]);
+        let even = render(look(0, true, false), 0.5, false);
+        assert_eq!(even, [same, [178; 3], [152; 3], same]);
+    }
+
+    /// Those that were saved before this choice existed stay as they were.
+    #[test]
+    fn old_looks_have_the_same_opacity_everywhere() {
+        let old = r#"{"center":1.0,"width":2.0,"invert":false,"clut":"Hot"}"#;
+        let mut look = Look {
+            by_value: true,
+            ..Look::default()
+        };
+        look.restore(&serde_json::from_str(old).unwrap());
+        assert_eq!((look.clut, look.by_value), (HOT, false));
+        let new = Look {
+            by_value: true,
+            clut: PET,
+            ..look
+        };
+        let text = serde_json::to_string(&new.save()).unwrap();
+        let mut back = Look::default();
+        back.restore(&serde_json::from_str(&text).unwrap());
+        assert_eq!((back.clut, back.by_value), (PET, true));
     }
 }

@@ -3,7 +3,7 @@
 
 use super::draw::{Drag, mode_name};
 use super::icons::Icon;
-use super::look::{CLUTS, Look, Unit, full_range, presets};
+use super::look::{CLUTS, Look, Unit, first_opacity, full_range, presets};
 use super::measure::Kind;
 use super::scene::{Layer, PhaseState, Scene, Show};
 use super::ui::{Frame, Wish};
@@ -556,6 +556,34 @@ pub fn numbers(ui: &mut Ui, look: &mut Look, unit: &Unit, names: f32) {
     });
 }
 
+/// How the opacity of a series over another one depends on its values.
+pub fn opacity_kind(ui: &mut Ui, look: &mut Look, opacity: &mut f32) {
+    ui.label("Opacity");
+    for (by_value, text, hint) in [
+        (
+            true,
+            "Grows with the value",
+            "None at the lower end of the window, the percentage at the upper end",
+        ),
+        (
+            false,
+            "Same everywhere",
+            "The percentage for every value but the very lowest",
+        ),
+    ] {
+        let radio = ui
+            .radio(look.by_value == by_value, text)
+            .on_hover_text(hint);
+        if radio.clicked() && look.by_value != by_value {
+            // All of the top one everywhere would hide the images below.
+            if *opacity == first_opacity(look.by_value) {
+                *opacity = first_opacity(by_value);
+            }
+            look.by_value = by_value;
+        }
+    }
+}
+
 /// All colour tables. Returns the clicked one.
 pub fn cluts(ui: &mut Ui, on: impl Fn(usize) -> bool) -> Option<usize> {
     let mut clicked = None;
@@ -844,6 +872,10 @@ fn on_top(ui: &mut Ui, scene: &mut Scene) {
     }
     ui.add_enabled_ui(*show == Show::Both, |ui| {
         ui.checkbox(of_over, "Dragging changes the window on top");
+    });
+    ui.separator();
+    ui.add_enabled_ui(*show == Show::Both, |ui| {
+        opacity_kind(ui, &mut over.layer.look, &mut over.opacity);
     });
     ui.separator();
     ui.label("Alignment by points");

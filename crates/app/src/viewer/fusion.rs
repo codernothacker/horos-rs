@@ -4,7 +4,9 @@ use super::cell::Cell;
 use super::tile::{Content, Tile};
 use super::{Answer, StudyView, is_shown};
 use crate::feature::Planes;
-use crate::mpr::look::{HOT, Look, SavedLook, Unit, notes, reading, short_notes};
+use crate::mpr::look::{
+    Look, SavedLook, Unit, first_opacity, is_pet_over_ct, notes, opacity_text, reading, short_notes,
+};
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
 use eframe::egui::{self, Color32, Pos2, Ui, Vec2};
@@ -29,6 +31,7 @@ pub struct Over {
     pub own_window: bool,
     /// The user has said that the series fit although the files do not.
     by_choice: bool,
+    pet_over_ct: bool,
     stage: Stage,
 }
 
@@ -93,10 +96,7 @@ impl Over {
     }
 
     fn ready(&mut self, volume: Arc<SeriesVolume>) {
-        let mut look = Look {
-            clut: HOT,
-            ..Look::of(&volume)
-        };
+        let mut look = Look::on_top(&volume, self.pet_over_ct);
         if let Some(saved) = self.saved.take() {
             look.restore(&saved);
         }
@@ -109,7 +109,7 @@ impl Over {
         let look = self.look.as_ref()?;
         let volume = self.volume()?;
         Some(Wanted {
-            white: look.invert != volume.inverted(),
+            white: look.outside_is_high(volume.inverted()),
             volume: Arc::clone(volume),
             by_choice: self.by_choice,
         })
@@ -304,13 +304,13 @@ impl Content {
         if let Some(why) = why.or_else(|| cell.slice_problem()) {
             return vec![Mark::warning(format!("{name} is not laid over: {why}"))];
         }
-        let percent = (over.opacity * 100.0).round();
+        let opacity = opacity_text(over.opacity, look.by_value);
         // Level and width stay on the line of their numbers.
         let window = Unit::of(volume).window(look.window);
         let window = window.replace(' ', "\u{a0}").replace("\u{a0}WW", " WW");
         let middle = shown.frame.header.slab.as_ref().filter(|s| s.images > 1);
         let middle = middle.map_or("", |_| ", in the middle of the slab");
-        let text = format!("{name} on top, {percent} %{middle}  {window}");
+        let text = format!("{name} on top, {opacity}{middle}  {window}");
         let mut hint = vec![text.clone()];
         hint.extend(notes(volume));
         let hint = hint.join("\n");
@@ -382,6 +382,8 @@ impl StudyView {
         let Some(row) = row else {
             return;
         };
+        let base = self.tiles.get(tile).and_then(Tile::content);
+        let pet_over_ct = base.is_some_and(|c| is_pet_over_ct(&row.modality, &c.row.modality));
         self.requests += 1;
         let request = self.requests;
         let opacity = saved.opacity.filter(|o| (0.0..=1.0).contains(o));
@@ -389,9 +391,10 @@ impl StudyView {
             row,
             look: None,
             saved: saved.look,
-            opacity: opacity.unwrap_or(0.5),
+            opacity: opacity.unwrap_or(first_opacity(pet_over_ct)),
             own_window: saved.own_window,
             by_choice: saved.by_choice,
+            pet_over_ct,
             stage: Stage::Asked(request),
         };
         if let Some(volume) = self.volumes.get(&id).and_then(Weak::upgrade) {

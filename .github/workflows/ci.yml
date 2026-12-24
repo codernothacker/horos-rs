@@ -3,13 +3,34 @@ on:
   pull_request:
     paths-ignore: ["**.md"]
   workflow_dispatch:
+    inputs:
+      stable:
+        description: Only the tests of the app, three times side by side, to find those that depend on time
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.ref }}${{ inputs.stable && '-stable' || '' }}
   cancel-in-progress: true
 jobs:
+  stable:
+    if: inputs.stable
+    strategy:
+      fail-fast: false
+      matrix:
+        run: [1, 2, 3]
+    name: app, run ${{ matrix.run }}
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      VIEWER_REQUIRE_GPU: 1
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p viewer-app --no-fail-fast
   lint:
+    if: ${{ !inputs.stable }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -35,6 +56,7 @@ jobs:
   # Side by side: the app, library, network and Horos import, and all others.
   # The last one is made by leaving out, so that no package can be forgotten.
   test:
+    if: ${{ !inputs.stable }}
     strategy:
       fail-fast: false
       matrix:
@@ -60,6 +82,19 @@ jobs:
         run: |
           if (Select-String -Quiet LNK4098 build.log) { throw "mixed C runtimes, see .cargo/config.toml" }
       - run: cargo test ${{ matrix.packages }} --no-fail-fast
+      # Adapters of OpenGL that cannot draw to R32Float, as in old computers and virtual
+      # machines: with half-float targets, and with integers only.
+      - name: Without targets of 32-bit floats
+        if: matrix.part != 'data'
+        shell: bash
+        run: |
+          if [ "${{ matrix.part }}" = app ]; then
+            for kind in R16Float R32Uint; do
+              VIEWER_RESLICE_TO=$kind cargo test -p viewer-app --no-fail-fast -- mpr:: volume3d:: fusion cpr::
+            done
+          else
+            VIEWER_RESLICE_TO=R32Uint cargo test -p viewer-render --no-fail-fast
+          fi
       - name: DX12 adapter report (software)
         if: matrix.part == 'app'
         run: |
@@ -68,5 +103,5 @@ jobs:
   # A test build and installers to download, for the main line only. For others there is
   # installer.yml.
   package:
-    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["main", "next"]'), github.ref_name)
+    if: github.event_name == 'workflow_dispatch' && !inputs.stable && contains(fromJSON('["main", "next"]'), github.ref_name)
     uses: ./.github/workflows/installer.yml

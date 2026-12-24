@@ -704,7 +704,10 @@ impl App {
     /// Opens what was open before a restart. What does not exist any more is left out.
     pub fn restore(&mut self, session: Session) {
         let mut order = Vec::new();
-        for open in session.studies {
+        for mut open in session.studies {
+            if let Some(library) = self.library() {
+                open.view.follow_order(library);
+            }
             let study = open.view.study();
             let id = study.and_then(|study| self.open(study, None));
             if let Some(view) = id.and_then(|id| self.views.get_mut(&id.0)) {

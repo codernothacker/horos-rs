@@ -278,6 +278,23 @@ fn varying_gaps_get_their_common_step() {
     }
 }
 
+/// The viewer shows a series from the end where its numbers begin. The volume is the same.
+#[test]
+fn the_order_of_the_frames_does_not_change_the_volume() {
+    for heights in [even(9, 2.5), vec![0.0, 1.0, 2.37, 3.52, 5.11, 6.83, 8.0]] {
+        let mut planes = axial(&heights);
+        let up = Phantom::new([12, 20], planes.clone(), ramp)
+            .build()
+            .unwrap();
+        planes.reverse();
+        let down = Phantom::new([12, 20], planes, ramp).build().unwrap();
+        let (a, b) = (up.volume(), down.volume());
+        assert_eq!(a.voxels, b.voxels);
+        assert_eq!((a.dims, &a.first_slice), (b.dims, &b.first_slice));
+        assert_eq!(a.slice_step, b.slice_step);
+    }
+}
+
 #[test]
 fn rounded_positions_are_even() {
     let heights: Vec<f64> = even(200, 0.625)

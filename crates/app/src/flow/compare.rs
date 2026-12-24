@@ -63,8 +63,9 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                 go(stage, app, 0, Command::GoTo(9))
             },
             check: |stage, app| {
-                // Not by position, although nothing else speaks against it.
-                heights(stage, app, [45.0, OFFSET], 0.001)?;
+                // Not by position, although nothing else speaks against it. It begins at the same
+                // share of the series: image 19 of 60 beside 10 of 30, 3 mm apart.
+                heights(stage, app, [45.0, 54.0 + OFFSET], 0.001)?;
                 let text = "Not linked: the series have different or unknown frames of reference";
                 says(stage, app, [text; 2])
             },

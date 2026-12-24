@@ -210,8 +210,8 @@ fn values_of_a_study() {
     );
     let is = |name: &str| fields[name].clone();
     assert_eq!(fields.len(), FIELDS.len());
-    assert_eq!(is("name"), "Example Ann");
-    assert_eq!(is("performingPhysician"), "One A, Two B");
+    assert_eq!(is("name"), "Example, Ann");
+    assert_eq!(is("performingPhysician"), "One, A; Two, B");
     assert_eq!([is("date"), is("today")], ["2026-07-02", "2026-12-24"]);
     assert_eq!(
         [is("longtoday"), is("numberOfImages")],
@@ -230,7 +230,7 @@ fn values_of_a_study() {
     let filled = fill(&odt(body), &content).unwrap();
     assert_eq!(
         text(&filled.odt),
-        ["EX-1|Example Ann|Weiß Eva Dr|Thorax &||"]
+        ["EX-1|Example, Ann|Weiß, Eva Dr|Thorax &||"]
     );
     assert_eq!(
         filled.missing,
@@ -374,7 +374,7 @@ fn our_own_template_has_only_fields_that_exist() {
         ]
     );
     let lines = text(&filled.odt);
-    for expected in ["Example Ann", "EX-1", "A < B", "24 December 2026"] {
+    for expected in ["Example, Ann", "EX-1", "A < B", "24 December 2026"] {
         assert!(lines.iter().any(|l| l == expected), "{expected}: {lines:?}");
     }
     assert!(!xml(&filled.odt).contains('«'));

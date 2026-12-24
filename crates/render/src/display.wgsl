@@ -1,3 +1,5 @@
+// display.rs adds the functions of display_layer.wgsl for each layer.
+
 struct Layer {
     // Viewport pixels -> image (column, row). Integers are pixel centres.
     row0: vec4f,
@@ -32,9 +34,7 @@ const VOI_LUT: u32 = 32u;
 const LUT_ROW: i32 = 256;
 
 @group(0) @binding(0) var<uniform> params: Params;
-@group(0) @binding(1) var base_pixels: texture_2d_array<f32>;
 @group(0) @binding(2) var base_clut: texture_2d<f32>;
-@group(0) @binding(3) var overlay_pixels: texture_2d_array<f32>;
 @group(0) @binding(4) var overlay_clut: texture_2d<f32>;
 @group(0) @binding(5) var base_lut: texture_2d<f32>;
 @group(0) @binding(6) var overlay_lut: texture_2d<f32>;
@@ -43,28 +43,6 @@ const LUT_ROW: i32 = 256;
 fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
     let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
     return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
-}
-
-fn fetch(pixels: texture_2d_array<f32>, l: Layer, at: vec2i) -> vec4f {
-    let p = clamp(at, vec2i(0), l.size - 1);
-    // The usual case. Software adapters are slow at dividing integers.
-    if all(l.tile == l.size) {
-        return textureLoad(pixels, p, 0, 0);
-    }
-    let t = p / l.tile;
-    return textureLoad(pixels, p - t * l.tile, t.y * l.tiles_x + t.x, 0);
-}
-
-fn sample_pixels(pixels: texture_2d_array<f32>, l: Layer, p: vec2f) -> vec4f {
-    if (l.flags & LINEAR) == 0u {
-        return fetch(pixels, l, vec2i(floor(p + 0.5)));
-    }
-    let lo = floor(p);
-    let f = p - lo;
-    let i = vec2i(lo);
-    let top = mix(fetch(pixels, l, i), fetch(pixels, l, i + vec2i(1, 0)), f.x);
-    let bottom = mix(fetch(pixels, l, i + vec2i(0, 1)), fetch(pixels, l, i + vec2i(1, 1)), f.x);
-    return mix(top, bottom, f.y);
 }
 
 // PS3.3 C.11.2.1.2.1 LINEAR, C.11.2.1.3.1 SIGMOID and C.11.2.1.3.2 LINEAR_EXACT, with the
@@ -95,38 +73,6 @@ fn apply_lut(x: f32, lut: texture_2d<f32>, w: vec4f) -> f32 {
     return mix(lut_entry(lut, i), lut_entry(lut, next), at - floor(at));
 }
 
-// Straight-alpha colour. Alpha is 0 outside the image.
-fn shade(
-    pixels: texture_2d_array<f32>,
-    clut: texture_2d<f32>,
-    lut: texture_2d<f32>,
-    l: Layer,
-    s: vec2f,
-) -> vec4f {
-    let p = vec2f(dot(l.row0.xy, s) + l.row0.z, dot(l.row1.xy, s) + l.row1.z);
-    if any(p < vec2f(-0.5)) || any(p >= vec2f(l.size) - 0.5) {
-        return vec4f(0.0);
-    }
-    let v = sample_pixels(pixels, l, p);
-    let invert = (l.flags & INVERT) != 0u;
-    if (l.flags & COLOR) != 0u {
-        return vec4f(select(v.rgb, 1.0 - v.rgb, invert), v.a);
-    }
-    var g = 0.0;
-    if (l.flags & VOI_LUT) != 0u {
-        g = apply_lut(v.r, lut, l.window);
-    } else {
-        g = apply_window(v.r, l.window, (l.flags & SIGMOID) != 0u);
-    }
-    if invert {
-        g = 1.0 - g;
-    }
-    if (l.flags & CLUT) != 0u {
-        return textureLoad(clut, vec2i(i32(floor(g * 255.0 + 0.5)), 0), 0);
-    }
-    return vec4f(g, g, g, 1.0);
-}
-
 fn srgb_to_linear(c: vec3f) -> vec3f {
     return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
 }
@@ -135,10 +81,10 @@ fn srgb_to_linear(c: vec3f) -> vec3f {
 fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
     let s = position.xy - params.origin;
     var rgb = params.background.rgb;
-    let base = shade(base_pixels, base_clut, base_lut, params.base, s);
+    let base = shade_base(base_clut, base_lut, params.base, s);
     rgb = mix(rgb, base.rgb, base.a);
     if params.has_overlay != 0u {
-        let over = shade(overlay_pixels, overlay_clut, overlay_lut, params.overlay, s);
+        let over = shade_overlay(overlay_clut, overlay_lut, params.overlay, s);
         rgb = mix(rgb, over.rgb, over.a * params.overlay.opacity);
     }
     // Display values are already in the monitor's code-value space. An sRGB target would

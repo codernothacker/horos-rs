@@ -105,7 +105,7 @@ pub struct Mpr {
     last: u32,
     windows: BTreeMap<u32, Window>,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
-    gfx: Option<Arc<Gfx>>,
+    pub gfx: Option<Arc<Gfx>>,
     /// The shaders are being compiled.
     making: Option<Receiver<Made>>,
     gfx_error: Option<String>,

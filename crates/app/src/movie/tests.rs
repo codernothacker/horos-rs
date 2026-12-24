@@ -397,6 +397,90 @@ fn a_study_gets_folders_and_nobody_is_named_unasked() {
     assert!(png(&all(&saved.path)[0]) == before);
 }
 
+/// A file without a window begins with one that is made of its values, in both.
+#[test]
+fn a_series_without_a_window_looks_as_in_the_viewer() {
+    use crate::testing::make_test_data::mpr;
+    use viewer_types::{Pixels, VoiFunction};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), mpr::STUDIES, mpr::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-3001");
+    let id = view(app(&mut p)).unwrap().id;
+    let a = app(&mut p);
+    let pet = a.view_mut(id).unwrap().series_named("PET").unwrap();
+    a.set_layout(id, 1, 1);
+    a.with_view(id, |v, s| v.show_series(0, pet, s));
+    until(&mut p, "view", |a| view(a).unwrap().settled());
+    let view_now = app(&mut p).view_mut(id).unwrap();
+    let middle = view_now.active().unwrap().viewport.frame_count() / 2;
+    view_now.apply(Change::GoTo(middle));
+    until(&mut p, "view", |a| view(a).unwrap().settled());
+    let content = view(app(&mut p)).unwrap().active().unwrap();
+    let now = content.viewport.windowing().unwrap();
+    let inverted = content.viewport.state().invert;
+    for movie in [false, true] {
+        let view = app(&mut p).view_mut(id).unwrap();
+        let command = if movie {
+            view.movie(10.0)
+        } else {
+            view.images(Format::Png)
+        };
+        app(&mut p).request(Request::To(Kind::Movie, command.unwrap()));
+        p.run_steps(3);
+        settle(&mut p);
+        change(&mut p, |page, _| {
+            page.form.height = Height::File;
+            (page.form.text, page.form.rois) = (false, false);
+            if movie {
+                (page.form.first, page.form.last) = (middle + 1, middle + 1);
+            }
+        });
+        settle(&mut p);
+        let film = page(app(&mut p)).film().unwrap().clone();
+        let picture = film.on_page(0).next().unwrap().0.clone();
+        let to = folder.path().join(format!("out-{movie}"));
+        fs::create_dir(&to).unwrap();
+        let to = if movie { to } else { to.join("0001.png") };
+        let saved = save(&mut p, Format::Png, &to).unwrap();
+        let file = if movie {
+            saved.path.join("0001.png")
+        } else {
+            to
+        };
+        let (rgb, [width, _]) = png(&file);
+        let columns = picture.header.width;
+        let more = width / columns;
+        let source = crate::films::source();
+        let frame =
+            viewer_engine::FrameSource::decode(&source, &picture.source, &Default::default());
+        let frame = frame.unwrap();
+        let Pixels::Gray(values) = &frame.frame.pixels else {
+            panic!("not grey");
+        };
+        assert_ne!(now.function, VoiFunction::Lut);
+        let mut seen = std::collections::BTreeSet::new();
+        for y in picture.header.height / 4..picture.header.height * 3 / 4 {
+            for x in columns / 4..columns * 3 / 4 {
+                let value = f64::from(values[(y * columns + x) as usize]);
+                let from = now.window.center - now.window.width / 2.0;
+                let grey = ((value - from) / now.window.width).clamp(0.0, 1.0) * 255.0;
+                let wanted = if inverted { 255.0 - grey } else { grey };
+                let place = (y * more + more / 2) * width + x * more + more / 2;
+                let is = rgb[(place * 3) as usize];
+                assert!(
+                    (f64::from(is) - wanted).abs() < 2.0,
+                    "{value}: {is}, {wanted}"
+                );
+                seen.insert(is);
+            }
+        }
+        // Also between black and white, where the window counts.
+        let grey = seen.iter().any(|g| (1..255).contains(g));
+        assert!(grey, "{seen:?}");
+    }
+}
+
 #[test]
 fn an_image_with_the_pixels_of_its_file_keeps_them() {
     let folder = tempfile::tempdir().unwrap();

@@ -46,6 +46,9 @@ impl Default for Turning {
 struct Film {
     /// Where the window looked from, and will again.
     eye: Eye,
+    /// The same, with the size of the first picture. A volume that fills the window would get
+    /// another size from each side.
+    held: Eye,
     count: u32,
     /// Pictures that were taken over.
     done: u32,
@@ -170,6 +173,7 @@ impl Scene {
         })?;
         self.turning.film = Some(Film {
             eye: self.eye,
+            held: self.eye,
             count,
             done: 0,
             to: Some(sender),
@@ -233,6 +237,7 @@ impl Scene {
                     field && Wanted { camera, ..now } == *first
                 }
                 (None, Some(now)) => {
+                    film.held.hold(&self.body, now.size);
                     film.first = Some(now);
                     true
                 }
@@ -248,7 +253,7 @@ impl Scene {
                 Some(Ok(())) => {
                     film.done += 1;
                     let part = f64::from(film.done) / f64::from(film.count);
-                    self.eye = film.eye;
+                    self.eye = film.held;
                     self.eye.turn_by(part * std::f64::consts::TAU, &self.body);
                     if film.done == film.count {
                         self.eye = film.eye;

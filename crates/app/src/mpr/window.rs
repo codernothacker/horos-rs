@@ -4,7 +4,7 @@
 use super::Loaded;
 use super::gpu::{Detail, Gfx};
 use super::load::{Answer, Found, Loading, Opened, Study, find, load};
-use super::look::{Look, SavedLook};
+use super::look::{Look, SavedLook, is_pet_over_ct};
 use super::measure::Store;
 use super::scene::{Layer, Over, PhaseState, SavedScene, Scene, Time};
 use super::turns::Planes;
@@ -498,10 +498,17 @@ impl Window {
                 return;
             }
         };
+        let name = self.name_of(series);
+        let base = match &self.stage {
+            Stage::Ready(scene) => scene.base.volume.as_ref(),
+            _ => None,
+        };
+        let modality = |v: &SeriesVolume| v.modality().unwrap_or_default().to_owned();
+        let base = base.map(|v| modality(v)).unwrap_or_default();
         let mut layer = Layer {
             series,
-            name: self.name_of(series),
-            look: Over::first_look(&volume),
+            name,
+            look: Look::on_top(&volume, is_pet_over_ct(&modality(&volume), &base)),
             volume: Some(Arc::from(volume)),
             on_gpu: None,
         };

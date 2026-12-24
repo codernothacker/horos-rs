@@ -28,6 +28,8 @@ const TRIES: usize = 5;
 /// program may read it.
 const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
 
+const SEGMENTATION: &str = "1.2.840.10008.5.1.4.1.1.66.4";
+
 /// Why there is no picture of a video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NoPicture {
@@ -109,7 +111,12 @@ pub(crate) fn thumbnail(
     if let Some(picture) = std::fs::read(&cached).ok().and_then(|b| read_png(&b, size)) {
         return Ok(picture);
     }
-    let decoded = decode(library, id, frame, videos)?;
+    for old in library.old_thumbnail_paths(file, frame) {
+        if old.exists() {
+            let _ = library.remove_file(&old);
+        }
+    }
+    let (decoded, empty) = decode(library, id, frame, videos)?;
     // Only a cache: made again next time if writing fails.
     let keep = |path: &Path, bytes: &[u8]| {
         let _ = library.write_cache(path, bytes);
@@ -120,19 +127,23 @@ pub(crate) fn thumbnail(
     };
     // A file that is not there or in use may be readable later.
     let for_now = matches!(&decoded, Err(e) if matches!(parse::problem(e), FileProblem::Io(_)));
-    let Some(picture) = decoded.ok().flatten().and_then(|f| shrink(&f, size)) else {
+    let Some(mut picture) = decoded.ok().flatten().and_then(|f| shrink(&f, size)) else {
         if !for_now {
             keep(&library.no_thumbnail_path(file, frame), b"");
         }
         return Err(Error::Decode);
     };
+    if empty {
+        cross_out(&mut picture);
+    }
     if let Some(png) = write_png(&picture) {
         keep(&cached, &png);
     }
     Ok(picture)
 }
 
-type Decoded = Result<Option<Frame>, viewer_dicom_core::DicomError>;
+/// The picture of a frame, and whether it is one of a segmentation in which nothing is marked.
+type Decoded = (Result<Option<Frame>, viewer_dicom_core::DicomError>, bool);
 
 fn decode(library: &Inner, id: ImageId, frame: u32, videos: Videos) -> Result<Decoded> {
     let source = {
@@ -144,7 +155,8 @@ fn decode(library: &Inner, id: ImageId, frame: u32, videos: Videos) -> Result<De
         let found = frames.find(|f| f.source.frame == frame);
         found.ok_or(Error::NotFound("frame"))?.source
     };
-    Ok(match DicomFile::open(&source.path) {
+    let mut empty = false;
+    let decoded = match DicomFile::open(&source.path) {
         Ok(f) if is_video(&f.metadata().transfer_syntax_uid) => {
             match videos(&source.path, &f, frame) {
                 Ok(frame) => Ok(Some(frame)),
@@ -153,8 +165,13 @@ fn decode(library: &Inner, id: ImageId, frame: u32, videos: Videos) -> Result<De
                 Err(NoPicture::Video) => return Err(Error::Video),
             }
         }
-        file => file.and_then(|f| f.decode_frame(frame)).map(Some),
-    })
+        file => file.and_then(|f| {
+            let picture = f.decode_frame(frame)?;
+            empty = is_blank(&picture) && is_empty_segmentation(&f);
+            Ok(Some(picture))
+        }),
+    };
+    Ok((decoded, empty))
 }
 
 pub(crate) fn frame_picture(
@@ -164,8 +181,13 @@ pub(crate) fn frame_picture(
     size: u32,
     videos: Videos,
 ) -> Result<Thumbnail> {
-    let decoded = decode(library, id, frame, videos)?.ok().flatten();
-    decoded.and_then(|f| shrink(&f, size)).ok_or(Error::Decode)
+    let (decoded, empty) = decode(library, id, frame, videos)?;
+    let picture = decoded.ok().flatten().and_then(|f| shrink(&f, size));
+    let mut picture = picture.ok_or(Error::Decode)?;
+    if empty {
+        cross_out(&mut picture);
+    }
+    Ok(picture)
 }
 
 // Large pictures of series
@@ -242,6 +264,36 @@ pub(crate) fn keep_large_picture(
     let _ = library.write_cache(&path, &bytes);
     if !current() {
         let _ = library.remove_file(&path);
+    }
+}
+
+fn is_blank(frame: &Frame) -> bool {
+    matches!(&frame.pixels, Pixels::Gray(values) if values.iter().all(|v| *v == 0.0))
+}
+
+/// Whether no pixel of any frame is set.
+fn is_empty_segmentation(file: &DicomFile) -> bool {
+    let blank = |frame| file.decode_frame(frame).is_ok_and(|f| is_blank(&f));
+    file.metadata().sop_class_uid.as_deref() == Some(SEGMENTATION)
+        && (0..file.frame_count()).all(blank)
+}
+
+/// A grey ring with a stroke through it, for what holds nothing.
+fn cross_out(picture: &mut Thumbnail) {
+    let (w, h) = (f64::from(picture.width), f64::from(picture.height));
+    let radius = w.min(h) * 0.3;
+    let half = (radius * 0.07).max(0.75);
+    let places = (0..picture.height).flat_map(|y| (0..picture.width).map(move |x| (x, y)));
+    for (pixel, (x, y)) in picture.rgba.as_chunks_mut::<4>().0.iter_mut().zip(places) {
+        let (x, y) = (f64::from(x) + 0.5 - w / 2.0, f64::from(y) + 0.5 - h / 2.0);
+        let from_middle = x.hypot(y);
+        let ring = (from_middle - radius).abs() <= half;
+        let stroke = (x + y).abs() / 2f64.sqrt() <= half && from_middle <= radius * 1.3;
+        pixel.copy_from_slice(if ring || stroke {
+            &[150, 150, 150, 255]
+        } else {
+            &[0, 0, 0, 255]
+        });
     }
 }
 
@@ -323,6 +375,13 @@ fn full_range(values: &[f32]) -> Window {
     if low > high {
         return Window {
             center: 0.0,
+            width: 1.0,
+        };
+    }
+    // Nothing is black, not white.
+    if low == 0.0 && high == 0.0 {
+        return Window {
+            center: 1.0,
             width: 1.0,
         };
     }

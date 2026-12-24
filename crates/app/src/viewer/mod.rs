@@ -29,7 +29,7 @@ pub mod slab;
 #[cfg(test)]
 mod slab_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod text;
 mod tile;
 mod toolbar;
@@ -164,6 +164,8 @@ pub struct StudyView {
     last_panel: Option<controls::Panel>,
     /// Of what is told about the other study, see `controls.rs`.
     told_height: f32,
+    /// Its part of the window when it was drawn last.
+    own: egui::Rect,
     /// Beside another study: the tile that is used is alone at first.
     begins_alone: bool,
     /// The mouse is used on an image.
@@ -265,6 +267,7 @@ impl StudyView {
             last_panel: None,
             begins_alone: false,
             told_height: 0.0,
+            own: egui::Rect::ZERO,
             dragging: false,
             dropped: None,
             pairing: pair::Pairing::default(),
@@ -743,7 +746,7 @@ impl StudyView {
         self.series.iter().map(|s| s.id).collect()
     }
 
-    #[cfg(test)]
+    /// For the steps of `--flow`.
     pub fn series_rows(&self) -> &[SeriesRow] {
         &self.series
     }
@@ -850,6 +853,13 @@ impl StudyView {
                 return;
             }
             let stage = self.stage(ui, cx);
+            if self.own != ui.max_rect() {
+                self.own = ui.max_rect();
+                if cx.pair.is_some() {
+                    // The other study was drawn beside what was here before.
+                    ui.ctx().request_repaint();
+                }
+            }
             self.tile_grid(ui, stage, cx);
             self.controls(ui, stage, cx);
         });
@@ -978,8 +988,14 @@ impl StudyView {
                 content.hide();
             }
         }
+        // Both studies write in the same size, also where the thumbnails take some of the room.
+        let partner = cx.pair.as_ref().filter(|_| cx.stage.is_some());
+        let partner = partner.map(|p| p.view.own).filter(|r| r.is_positive());
+        let narrower = partner.map(|other| stage.free(other).width().min(free.width()));
+        let text_width = narrower;
         let mut drawn = Vec::new();
         let mut canvases = Vec::new();
+        let places_count = places.len();
         for (i, r) in places {
             let pt = |v: f64| (v / scale) as f32;
             let rect =
@@ -990,8 +1006,15 @@ impl StudyView {
             let id = ui.scope_id().with(("tile", self.id, i));
             let response = ui.interact(rect, id, Sense::click_and_drag());
             if let Some(content) = self.tiles[i].content_mut() {
-                content.leave_free(rect, free.intersect(rect), scale);
+                let free = free.intersect(rect);
+                // One image beside one of the other study has the same area as that.
+                let fit = match narrower.filter(|_| places_count == 1) {
+                    Some(width) => free.shrink2(vec2((free.width() - width).max(0.0) / 2.0, 0.0)),
+                    None => free,
+                };
+                content.leave_free(rect, free, fit, scale);
                 content.text_line = line;
+                content.text_width = text_width.unwrap_or(f32::INFINITY);
             }
             let content = self.tiles[i].content();
             let mut on = content.map_or_else(Vec::new, |c| c.canvases(rect, scale));

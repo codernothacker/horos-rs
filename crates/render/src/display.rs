@@ -1,5 +1,6 @@
 use crate::device::{checked, deferred};
 use crate::{Affine2, GpuImage, RenderError, ViewTransform, memory::Reservation, support};
+use std::sync::OnceLock;
 use viewer_types::{VoiFunction, Window};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -194,6 +195,7 @@ pub struct ViewSlot {
 }
 
 struct Bound {
+    pipeline: wgpu::RenderPipeline,
     views: [wgpu::TextureView; 6],
     group: wgpu::BindGroup,
     /// The group keeps its textures, so they stay counted.
@@ -201,8 +203,9 @@ struct Bound {
 }
 
 pub struct Renderer {
-    pipeline: wgpu::RenderPipeline,
-    layout: wgpu::BindGroupLayout,
+    /// By which of the two layers are [`crate::ScalarFormat::R32Uint`].
+    pipelines: [OnceLock<(wgpu::BindGroupLayout, wgpu::RenderPipeline)>; 4],
+    target: wgpu::TextureFormat,
     no_clut: GpuClut,
     srgb_target: bool,
 }
@@ -215,7 +218,6 @@ impl Renderer {
         queue: &wgpu::Queue,
         target: wgpu::TextureFormat,
     ) -> Result<Self, RenderError> {
-        use wgpu::TextureViewDimension::{D2, D2Array};
         if !support::allows(device, target, wgpu::TextureUsages::RENDER_ATTACHMENT) {
             return Err(support::lost_or(
                 device,
@@ -224,27 +226,63 @@ impl Renderer {
                 },
             ));
         }
-        let (layout, pipeline) = fullscreen_pipeline(
+        let made = Self {
+            pipelines: Default::default(),
+            target,
+            no_clut: GpuClut::upload(device, queue, &Clut([[0; 4]; 256])),
+            srgb_target: target.is_srgb(),
+        };
+        made.pipeline(device, [false; 2])?;
+        // Compiling takes time that the first reslice should not wait for.
+        if support::formats(device).is_ok_and(|f| f.contains(&crate::ScalarFormat::R32Uint)) {
+            for bits in [[true, true], [false, true], [true, false]] {
+                made.pipeline(device, bits)?;
+            }
+        }
+        Ok(made)
+    }
+
+    /// `bits` says of the base and of the overlay whether they are R32Uint.
+    fn pipeline(
+        &self,
+        device: &wgpu::Device,
+        bits: [bool; 2],
+    ) -> Result<&(wgpu::BindGroupLayout, wgpu::RenderPipeline), RenderError> {
+        use wgpu::TextureViewDimension::{D2, D2Array};
+        let slot = &self.pipelines[usize::from(bits[0]) + 2 * usize::from(bits[1])];
+        if let Some(made) = slot.get() {
+            return Ok(made);
+        }
+        let pixels = |binding, bits| wgpu::BindGroupLayoutEntry {
+            ty: wgpu::BindingType::Texture {
+                sample_type: match bits {
+                    true => wgpu::TextureSampleType::Uint,
+                    false => wgpu::TextureSampleType::Float { filterable: false },
+                },
+                view_dimension: D2Array,
+                multisampled: false,
+            },
+            ..texture_entry(binding, D2Array)
+        };
+        let source = String::from(include_str!("display.wgsl"))
+            + &layer_source("base", 1, bits[0])
+            + &layer_source("overlay", 3, bits[1]);
+        let made = fullscreen_pipeline(
             device,
             "display",
-            include_str!("display.wgsl"),
+            &source,
             &[
                 uniform_entry(0),
-                texture_entry(1, D2Array),
+                pixels(1, bits[0]),
                 texture_entry(2, D2),
-                texture_entry(3, D2Array),
+                pixels(3, bits[1]),
                 texture_entry(4, D2),
                 texture_entry(5, D2),
                 texture_entry(6, D2),
             ],
-            target,
+            self.target,
         )?;
-        Ok(Self {
-            pipeline,
-            layout,
-            no_clut: GpuClut::upload(device, queue, &Clut([[0; 4]; 256])),
-            srgb_target: target.is_srgb(),
-        })
+        Ok(slot.get_or_init(|| made))
     }
 
     pub fn new_slot(&self, device: &wgpu::Device) -> ViewSlot {
@@ -316,6 +354,7 @@ impl Renderer {
             lut(over),
         ];
         let bound = slot.bound.as_ref().is_some_and(|b| b.views == views);
+        let (layout, pipeline) = self.pipeline(device, [base.image.bits, over.image.bits])?;
         let group = checked(device, "the display", || {
             queue.write_buffer(&slot.uniform, 0, bytemuck::bytes_of(&uniform));
             if bound {
@@ -335,7 +374,7 @@ impl Renderer {
             );
             Some(device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("display"),
-                layout: &self.layout,
+                layout,
                 entries: &entries,
             }))
         })?;
@@ -347,6 +386,7 @@ impl Renderer {
                 held.extend(l.image.voi_lut.as_ref().map(|lut| lut._memory.clone()));
             }
             slot.bound = Some(Bound {
+                pipeline: pipeline.clone(),
                 views,
                 group,
                 _memory: held,
@@ -357,12 +397,34 @@ impl Renderer {
 
     /// Fills the current viewport. Draws nothing if the slot was never prepared.
     pub fn draw(&self, pass: &mut wgpu::RenderPass, slot: &ViewSlot) {
-        if let Some(Bound { group, .. }) = &slot.bound {
-            pass.set_pipeline(&self.pipeline);
+        if let Some(Bound {
+            pipeline, group, ..
+        }) = &slot.bound
+        {
+            pass.set_pipeline(pipeline);
             pass.set_bind_group(0, group, &[]);
             pass.draw(0..3, 0..1);
         }
     }
+}
+
+/// Everything about the pixels of the layer `name`.
+fn layer_source(name: &str, binding: u32, bits: bool) -> String {
+    let (kind, load) = match bits {
+        true => (
+            "u32",
+            "vec4f(bitcast<f32>(textureLoad(pixels, p, layer, 0).r), 0.0, 0.0, 1.0)",
+        ),
+        false => ("f32", "textureLoad(pixels, p, layer, 0)"),
+    };
+    let source = format!(
+        "
+        @group(0) @binding({binding}) var pixels_LAYER: texture_2d_array<{kind}>;
+        fn load_LAYER(p: vec2i, layer: i32) -> vec4f {{ return {load}; }}
+        "
+    );
+    (source.replace("(pixels,", "(pixels_LAYER,") + include_str!("display_layer.wgsl"))
+        .replace("LAYER", name)
 }
 
 pub(crate) fn uniform_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {

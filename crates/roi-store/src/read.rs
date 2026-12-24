@@ -128,6 +128,9 @@ pub enum Problem {
     /// The rest was not read.
     #[error("the ROIs exceed the size limit")]
     TooLarge,
+    /// None of its pixels is set, so that it has no ROIs.
+    #[error("the segmentation is empty: none of its pixels is set")]
+    EmptySegmentation,
     #[error("ROI {index} was left out: {error}")]
     Roi { index: usize, error: RoiError },
     #[error("ROI {index} was shown on all images of its series in Horos")]
@@ -710,6 +713,7 @@ impl Tree<'_> {
             _ => None,
         };
         let mut group = Some(group);
+        let (mut blank, mut drawn) = (false, false);
         for reference in segments {
             let Some(uid) = text(reference, tags::REFERENCED_SOP_INSTANCE_UID) else {
                 self.report
@@ -754,6 +758,12 @@ impl Tree<'_> {
                     self.files.insert(uid, None);
                     return;
                 };
+                // An empty brush is an ROI only when this program wrote it.
+                if entry.is_none() && pixels.iter().all(|&v| v == 0) {
+                    blank = true;
+                    continue;
+                }
+                drawn = true;
                 let color = masks.color_of(frame);
                 let hash = mask_digest(&pixels, masks.columns, masks.rows);
                 let mask = crop(&pixels, masks.columns);
@@ -793,6 +803,10 @@ impl Tree<'_> {
                     }
                 }
             }
+        }
+        let known = self.report.problems.contains(&Problem::EmptySegmentation);
+        if blank && !drawn && !known {
+            self.report.problems.push(Problem::EmptySegmentation);
         }
     }
 }
@@ -950,18 +964,24 @@ impl Masks {
     /// Each frame as an ROI.
     fn all(mut self, report: &mut Report) {
         let mut budget = MAX_MASK_PIXELS;
+        let (mut blank, before) = (0, report.problems.len());
         for i in 0..self.frames.len() {
             if report.full {
                 return;
+            }
+            let Some(pixels) = self.pixels(i as u32, &mut budget) else {
+                report.problems.push(Problem::TooLarge);
+                return;
+            };
+            // Many programs write a frame for each image, also where there is nothing.
+            if pixels.iter().all(|&v| v == 0) {
+                blank += 1;
+                continue;
             }
             let source = self.frames[i].source.take();
             let Some(image) = source else {
                 report.problems.push(Problem::NoImage { group: i });
                 continue;
-            };
-            let Some(pixels) = self.pixels(i as u32, &mut budget) else {
-                report.problems.push(Problem::TooLarge);
-                return;
             };
             let mut roi = Roi::new(Shape::Brush(crop(&pixels, self.columns)));
             let segment = self.frames[i].segment;
@@ -983,6 +1003,9 @@ impl Masks {
                 text_changed: false,
             };
             report.add(image, loaded);
+        }
+        if blank == self.frames.len() && report.problems.len() == before {
+            report.problems.push(Problem::EmptySegmentation);
         }
     }
 }

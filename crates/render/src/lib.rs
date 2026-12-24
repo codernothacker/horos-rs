@@ -53,7 +53,7 @@ pub use reslice::{
     HALF_TOLERANCE, MAX_SLAB_SAMPLES, PASS_SAMPLES, ResliceJob, ReslicePlane, ResliceTarget,
     Reslicer, SOFTWARE_PASS_SAMPLES, Slab, SlabMode,
 };
-pub use support::Support;
+pub use support::{Formats, Support};
 pub use upload::{GpuImage, ScalarFormat, UploadOptions};
 pub use view::{Affine2, ViewTransform, plane_pixel_map};
 pub use volume::{GpuVolume, UploadProgress, VolumeOptions, VolumeShape};

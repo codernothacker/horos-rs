@@ -28,14 +28,17 @@ mod slab;
 mod source;
 mod spatial;
 mod sync;
+mod usual;
 mod view;
 mod viewport;
 
 pub use acquisition::AcquisitionInfo;
+pub use viewer_types::person_name;
+
 pub use annotation::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Annotations, EdgeLabels,
     Identity, Probe, ProbeValue, ScaleBar, annotate, annotation_field, annotation_lines,
-    direction_label, edge_labels, header_edge_labels, person_name, probe, scale_bar,
+    direction_label, edge_labels, header_edge_labels, probe, scale_bar,
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
 pub use color_table::{ColorTable, color_table, color_table_names};
@@ -57,6 +60,7 @@ pub use source::{
 };
 pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
 pub use sync::{FrameSync, SyncOutcome, SyncPeer, SyncSettings, sync_frame, sync_viewport};
+pub use usual::usual_range;
 pub use view::{Affine2, ViewTransform};
 pub use viewer_dicom_core::{ImageSides, Overlay};
 pub use viewport::{

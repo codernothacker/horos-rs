@@ -81,6 +81,7 @@ impl WindowPreset {
             ],
             "PT" => &[
                 ("SUV 0-5", 2.5, 5.0),
+                ("SUV 0-6", 3.0, 6.0),
                 ("SUV 0-7", 3.5, 7.0),
                 ("SUV 0-10", 5.0, 10.0),
             ],
@@ -105,8 +106,8 @@ impl WindowPreset {
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub enum WindowChoice {
-    /// The window of the first frame that was shown, from its file or else from its smallest
-    /// and largest value. It stays the same while scrolling.
+    /// The window of the first frame that was shown, from its file or else its usual
+    /// range. It stays the same while scrolling.
     #[default]
     Default,
     /// The window each frame has in its file, or else its smallest to largest value.
@@ -187,6 +188,8 @@ pub struct ImageInfo {
     pub lut_range: Option<[f64; 2]>,
     /// Smallest and largest value; `None` for colour.
     pub range: Option<[f64; 2]>,
+    /// What to show at first without a window in the file. `None` for all of `range`.
+    pub usual: Option<[f64; 2]>,
     /// The values are not whole numbers.
     pub fractional: bool,
 }
@@ -207,6 +210,7 @@ impl ImageInfo {
                 [first, first + (lut.entries().len() - 1) as f64]
             }),
             range: loaded.range.map(|r| r.map(f64::from)),
+            usual: loaded.usual,
             fractional: loaded.fractional,
         }
     }
@@ -229,6 +233,11 @@ impl ImageInfo {
 
     fn auto_window(&self) -> Option<Windowing> {
         let [min, max] = self.range?;
+        Some(Windowing::from_range(min, max, self.fractional))
+    }
+
+    fn usual_window(&self) -> Option<Windowing> {
+        let [min, max] = self.usual.filter(|_| self.range.is_some())?;
         Some(Windowing::from_range(min, max, self.fractional))
     }
 
@@ -393,9 +402,12 @@ impl Viewport {
         if self.base.is_none() {
             // The range of a blank first slice would not suit the others.
             let varied = image.range.is_some_and(|[min, max]| max > min);
-            self.base = image
-                .file_window()
-                .or_else(|| image.auto_window().filter(|_| varied));
+            self.base = image.file_window().or_else(|| {
+                image
+                    .usual_window()
+                    .or(image.auto_window())
+                    .filter(|_| varied)
+            });
         }
         self.image = Some(image);
     }
@@ -649,6 +661,11 @@ impl Viewport {
         .or_else(|| {
             image
                 .file_window()
+                .filter(|_| self.state.window != WindowChoice::AutoRange)
+        })
+        .or_else(|| {
+            image
+                .usual_window()
                 .filter(|_| self.state.window != WindowChoice::AutoRange)
         })
         .or_else(|| image.auto_window())

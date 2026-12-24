@@ -4,10 +4,10 @@ use super::link::{Changed, Marks};
 use super::{Content, State, StudyView, Tile, ViewContext, ViewId, ViewRequest, settings_menu};
 use crate::browser::date;
 use crate::theme;
-use eframe::egui::{self, Button, Ui};
+use eframe::egui::{self, Button, Role, Ui, WidgetInfo};
 use serde::{Deserialize, Serialize};
 use viewer_engine::{
-    HandMatch, PairSettings, Place, Refusal, Relation, SyncPeer, check_size, follow_pair,
+    Command, HandMatch, PairSettings, Place, Refusal, Relation, SyncPeer, check_size, follow_pair,
     pair_lines,
 };
 use viewer_library::{PatientDifference, SeriesId, StudyId, StudyRow};
@@ -230,6 +230,8 @@ pub(super) struct Pairing {
     waiting: Vec<(usize, Follow)>,
     /// The user has clicked an image.
     pub touched: bool,
+    /// The comparison begins, and nothing says yet which images belong together.
+    begins: bool,
     /// Screen pixels per point.
     density: f64,
     /// What the bar says.
@@ -385,6 +387,7 @@ impl StudyView {
         }
         let mut told = other.pairing.told.clone();
         if partner.follows() && std::mem::take(&mut partner.pair.begin) {
+            self.pairing.begins = partner.pair.hand.is_none();
             told.extend(other.active().map(|c| Follow {
                 tile: other.active,
                 series: c.row.id,
@@ -460,6 +463,14 @@ impl StudyView {
                 },
                 density,
             );
+            if i == self.active && std::mem::take(&mut self.pairing.begins) {
+                let unknown = relation == Err(Refusal::DifferentFrameOfReference);
+                if unknown && on.frame && target.viewport.state().frame == 0 {
+                    // No match, but about the same part of the body to begin with.
+                    let frame = same_share(source, target);
+                    target.viewport.apply(Command::GoTo(frame));
+                }
+            }
             target.changed_from(&before);
         }
     }
@@ -598,13 +609,22 @@ impl StudyView {
         }
     }
 
-    /// What connects it with the other study. With `brief` only what one has to know.
-    pub(super) fn pair_row(&mut self, ui: &mut Ui, brief: bool, cx: &mut ViewContext) {
+    /// What connects it with the other study. With `brief` only what one has to know. When it is
+    /// `shared` it stands between both, and the dates are on the images.
+    pub(super) fn pair_row(
+        &mut self,
+        ui: &mut Ui,
+        brief: bool,
+        shared: bool,
+        cx: &mut ViewContext,
+    ) {
         let Some(partner) = &mut cx.pair else {
             return;
         };
         if let (Some(mine), Some(other)) = (&self.row, &partner.view.row)
             && let Some(age) = age(mine, other)
+            // Of which one the offset is.
+            && (!shared || partner.pair.hand.is_some())
         {
             theme::chip(ui, age, theme::ACCENT);
         }
@@ -639,9 +659,19 @@ impl StudyView {
                 true => theme::TEXT,
                 false => theme::WARN,
             };
-            let label = ui.colored_label(color, &status.text);
-            if !status.detail.is_empty() {
-                label.on_hover_text(&status.detail);
+            // Two lines of it would take the place of the images in a small window.
+            let small = !brief && ui.max_rect().width() < 520.0;
+            let short = status.text.split_once(": ").filter(|_| small);
+            let label = ui.colored_label(color, short.map_or(status.text.as_str(), |s| s.0));
+            let enabled = ui.is_enabled();
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, enabled, &status.text));
+            let mut more = vec![status.detail.as_str()];
+            if short.is_some() {
+                more.insert(0, &status.text);
+            }
+            more.retain(|t| !t.is_empty());
+            if !more.is_empty() {
+                label.on_hover_text(more.join("\n"));
             }
         }
         if !brief {
@@ -782,6 +812,27 @@ impl StudyView {
     pub(super) fn pair_settled(&self) -> bool {
         self.pairing.waiting.is_empty()
     }
+}
+
+/// The image as far into its series as the other one is into that, counted from the same end of
+/// the body where the slices say so.
+fn same_share(from: &Content, to: &Content) -> usize {
+    let last = |c: &Content| c.viewport.frame_count().saturating_sub(1);
+    if last(from) == 0 {
+        return 0;
+    }
+    let way = |c: &Content| {
+        let slices = c.geometry();
+        let origin = |i| slices.slice(i).map(|s| s.plane.origin);
+        let (first, end) = (origin(0)?, origin(last(c))?);
+        Some(std::array::from_fn::<f64, 3, _>(|i| end[i] - first[i]))
+    };
+    let turned = way(from)
+        .zip(way(to))
+        .is_some_and(|(a, b)| viewer_types::dot(a, b) < 0.0);
+    let share = from.viewport.state().frame as f64 / last(from) as f64;
+    let share = if turned { 1.0 - share } else { share };
+    (share * last(to) as f64).round() as usize
 }
 
 /// The match of the images that both show now.

@@ -6,10 +6,14 @@ on:
       part:
         description: One part, or all
         default: all
+      before:
+        description: Instead, compare the times of the viewer part with those of this commit
+        default: ""
 permissions:
   contents: read
 jobs:
   windows:
+    if: inputs.before == ''
     strategy:
       fail-fast: false
       matrix:
@@ -155,5 +159,46 @@ jobs:
         if: always()
         with:
           name: app-flow-${{ matrix.part }}
+          path: out
+          retention-days: 14
+  # The machines differ a lot, so both programs run on the same one, in turns.
+  speed:
+    if: inputs.before != ''
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ inputs.before }}
+          path: before
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
+      - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
+        working-directory: before
+      - name: Viewer part, before and after in turns
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out | Out-Null
+          $top = "$PWD"
+          foreach ($run in "before-1", "after-1", "after-2", "before-2", "before-3", "after-3") {
+            $folder = if ($run -like "before*") { "$top/before" } else { $top }
+            Push-Location $folder
+            . crates/app/ci/windows.ps1
+            Remove-Item -Recurse -Force data, library -ErrorAction SilentlyContinue
+            & target/release/examples/make_test_data.exe viewer data | Out-Null
+            New-Item -ItemType Directory -Force "out/$run" | Out-Null
+            $p = Start-Viewer @("--library", "library", "--import", "data", "--flow", "out/$run",
+                 "--flow-part", "viewer", "--flow-limit", "600", "--backend", "dx12", "--software") "out/$run-output"
+            if (-not $p.WaitForExit(11 * 60 * 1000)) { $p.Kill(); throw "$run did not end" }
+            if ($p.ExitCode -ne 0) { Get-Content "out/$run-output.err.txt"; throw "$run failed" }
+            if ($folder -ne $top) { Copy-Item "out/$run-output.txt" "$top/out" }
+            Pop-Location
+          }
+          python crates/app/ci/speed.py out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: app-flow-speed
           path: out
           retention-days: 14

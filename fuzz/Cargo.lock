@@ -4382,6 +4382,7 @@ dependencies = [
  "unicode-normalization",
  "viewer-dicom-core",
  "viewer-roi-store",
+ "viewer-types",
  "windows-sys 0.61.2",
  "zip",
 ]

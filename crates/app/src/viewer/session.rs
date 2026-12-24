@@ -14,10 +14,12 @@ use crate::tasks::Services;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use viewer_engine::{Clut, Command, Grid, Interpolation, Viewport, WindowChoice, Windowing, Zoom};
-use viewer_library::{SeriesId, StudyId};
+use viewer_library::{FrameEntry, Library, SeriesId, StudyId};
 use viewer_types::{VoiFunction, Window};
 
 const VERSION: u32 = 1;
+/// 0 was along the normal, whatever the numbers of the images are.
+const ORDER: u32 = 1;
 /// More rows or columns than any layout has. The file may be damaged.
 const MOST: u32 = 16;
 
@@ -28,6 +30,10 @@ pub struct SavedView {
     version: u32,
     #[serde(deserialize_with = "lenient")]
     study: i64,
+    /// The rule that puts the images of a series in order, which [`SavedTile::image`] counts
+    /// by. See [`SavedView::follow_order`].
+    #[serde(deserialize_with = "lenient")]
+    order: u32,
     /// Rows and columns.
     #[serde(deserialize_with = "lenient")]
     layout: [u32; 2],
@@ -126,6 +132,43 @@ impl SavedView {
     /// None when the values may have another meaning.
     pub fn study(&self) -> Option<StudyId> {
         (self.version == VERSION).then_some(StudyId(self.study))
+    }
+
+    /// Views of versions before count the images in another order. Afterwards they show the same
+    /// images as then; where those cannot be found, the first one of the series. Asks the
+    /// library, but only once for each view.
+    pub fn follow_order(&mut self, library: &Library) {
+        if self.order >= ORDER {
+            return;
+        }
+        self.order = ORDER;
+        for tile in self.tiles.iter_mut().flatten() {
+            let series = SeriesId(tile.series);
+            let places = |entries: Vec<FrameEntry>| -> Vec<_> {
+                let shown = entries
+                    .into_iter()
+                    .filter(|e| e.key_image || !tile.only_key_images);
+                shown.map(|e| (e.image, e.source.frame)).collect()
+            };
+            let before = library.frame_entries_before(series).map(places);
+            let now = library.frame_entries(series).map(places);
+            let image = match (before, now) {
+                (Ok(before), Ok(now)) if before == now => continue,
+                (Ok(before), Ok(now)) => {
+                    // A slab begins with the image that is on the screen, and now it goes on
+                    // the other way.
+                    let slab = tile.slab.map_or(1, |s| s.slab().images.max(1));
+                    let shown = before.iter().skip(tile.image).take(slab);
+                    let places = shown.map(|p| now.iter().position(|n| n == p));
+                    places.min().flatten()
+                }
+                _ => None,
+            };
+            // The image stays in its place among those beside it, as far as there are any.
+            let left = tile.image.saturating_sub(tile.first);
+            tile.image = image.unwrap_or(0);
+            tile.first = tile.image.saturating_sub(left);
+        }
     }
 
     /// Rows and columns, for example for a page that shows the same. One tile when that one
@@ -341,6 +384,7 @@ impl StudyView {
         };
         SavedView {
             version: VERSION,
+            order: ORDER,
             study: self.study.0,
             layout: [self.grid.rows(), self.grid.columns()],
             active: self.active,

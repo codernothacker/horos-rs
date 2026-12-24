@@ -324,3 +324,63 @@ fn window_series(p: &mut Program, tab: u32) -> usize {
         .with_features(|_, cx| cx.services.library.series(study).unwrap().len())
         .unwrap()
 }
+
+/// A series whose images are numbered from the head to the feet runs against its volume. What
+/// is measured and what is added is the same as with one that runs along it.
+#[test]
+fn a_series_that_is_turned_round_has_everything_at_its_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let made = crate::viewer::tests::opposite;
+    let mut p = testing::with_data(folder.path(), 1, made);
+    let point: Vec3 = [3.0, -5.0, 90.0];
+    let mut planes = Vec::new();
+    for description in ["To the feet", "To the head"] {
+        let tab = open(&mut p, 190, description);
+        scene(&mut p, tab).apply(Move::MoveCrosshair { to: point });
+        p.step();
+        // Each pixel of the images has its height as the value.
+        let volume = volume(&mut p, tab);
+        assert!((volume.sample(point).unwrap().value - 90.0).abs() < 1e-3);
+
+        let known = scene(&mut p, tab).measured();
+        if known.is_empty() {
+            let [c, r] = scene(&mut p, tab).planes.output(View::Axial).crosshair;
+            let from = at(scene(&mut p, tab), View::Axial, [c - 40.0, r - 40.0]);
+            p.key_press(Key::L);
+            p.step();
+            drag(&mut p, PointerButton::Primary, from, vec2(80.0, 60.0));
+            p.key_press(Key::Escape);
+            p.run_steps(2);
+        }
+        let known = scene(&mut p, tab).measured();
+        assert_eq!(known.len(), 1);
+        assert!(known[0].points.iter().all(|m| (m[2] - 90.0).abs() < 1e-6));
+        scene(&mut p, tab).apply(Move::MoveCrosshair {
+            to: [3.0, -5.0, 40.0],
+        });
+        scene(&mut p, tab).show_measure(&known[0]);
+        assert!((crosshair(scene(&mut p, tab))[2] - 90.0).abs() < 1e-6);
+
+        let s = scene(&mut p, tab);
+        s.saving.range = None;
+        let range = s.range(View::Axial);
+        let order = s.several_planes(View::Axial, &range).unwrap();
+        let (new, images) = save(&mut p, tab, order);
+        assert_eq!(images.len(), 12);
+        for image in &images {
+            values_are_right(&volume, image, 0.01);
+        }
+        let library = app(&mut p).library().unwrap().clone();
+        let entries = library.frame_entries(new).unwrap();
+        let numbers: Vec<_> = entries.iter().map(|e| e.instance_number).collect();
+        assert_eq!(numbers, (1..=12).map(Some).collect::<Vec<_>>());
+        planes.push(images.iter().map(|i| i.frame.geometry).collect::<Vec<_>>());
+
+        let order = scene(&mut p, tab).one_plane(View::Axial).unwrap();
+        let (_, images) = save(&mut p, tab, order);
+        let image = images.last().unwrap();
+        values_are_right(&volume, image, 0.01);
+        assert!((image.frame.geometry.unwrap().origin[2] - 90.0).abs() < 1e-6);
+    }
+    assert_eq!(planes[0], planes[1]);
+}

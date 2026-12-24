@@ -158,7 +158,7 @@ fn every_command_of_the_window() {
     p.hover_at(there);
     wheel(&mut p, 3.0, Modifiers::NONE);
     let s = scene(&mut p, tab);
-    assert!((s.eye.zoom(&s.body) - 1.1f64.powi(3)).abs() < 1e-6);
+    assert!((s.zoom() - 1.1f64.powi(3)).abs() < 1e-6);
     let after = pixel_of(s, point);
     assert!((0..2).all(|i| (after[i] - before[i]).abs() < 1.0));
     drag(&mut p, PointerButton::Middle, middle, vec2(20.0, 10.0));
@@ -170,11 +170,11 @@ fn every_command_of_the_window() {
     assert!((moved[1] - after[1] - 10.0).abs() < 1e-3);
     drag(&mut p, PointerButton::Secondary, middle, vec2(0.0, -20.0));
     let s = scene(&mut p, tab);
-    assert!(s.eye.zoom(&s.body) > 1.5);
+    assert!(s.zoom() > 1.5);
     p.key_press(Key::F);
     p.step();
     let s = scene(&mut p, tab);
-    assert!((s.eye.zoom(&s.body) - 1.0).abs() < 1e-9);
+    assert!((s.zoom() - 1.0).abs() < 1e-9);
 
     // A scale would not be true with a perspective.
     tool(&mut p, "Perspective: near parts are larger");
@@ -625,27 +625,36 @@ fn drafts_never_stay_and_letters_belong_to_the_picture() {
         };
         p.hover_at(middle);
         press(&mut p, middle, true);
+        let field = scene(&mut p, tab).camera().field;
         let (mut drafts, mut cameras) = (0, Vec::new());
-        for i in 1..=25 {
-            p.hover_at(middle + vec2(9.0, 2.0) * i as f32);
+        // It moves with the mouse, though the adapter gets little work. How many frames there
+        // are from one picture to the next is up to the adapter, so the mouse goes on and on,
+        // and never waits.
+        let (began, mut moves) = (Instant::now(), 0);
+        let mut last = middle;
+        while moves < 25 || drafts <= 5 || cameras.len() <= 3 {
+            let late = began.elapsed() > Duration::from_secs(120);
+            let state = scene(&mut p, tab).state();
+            assert!(!late, "{moves} moves, {} pictures: {state}", cameras.len());
+            moves += 1;
+            // There and back again, inside the window.
+            let part = (moves + 24) % 48 - 24_i32;
+            last = middle + vec2(9.0, 2.0) * part.abs() as f32;
+            p.hover_at(last);
             p.step();
             let s = scene(&mut p, tab);
             let shown = s.picture.shown().expect("always a picture");
             drafts += u32::from(!shown.is_full());
             let camera = shown.wanted.camera;
             assert_eq!(s.seen(), camera);
+            // Nothing but the mouse asks for another picture.
+            assert_eq!((shown.wanted.size, camera.field), (s.size(), field));
             assert_eq!(s.letters(), super::eye::letters(&camera).unwrap());
             if cameras.last() != Some(&camera) {
                 cameras.push(camera);
             }
         }
-        // It moved with the mouse, though the adapter gets little work.
-        println!("{mode:?}: {} pictures in 25 frames", cameras.len());
-        assert!(
-            drafts > 5 && cameras.len() > 3,
-            "{drafts} {}",
-            cameras.len()
-        );
+        println!("{mode:?}: {} pictures in {moves} frames", cameras.len());
         // The button is still down, but nothing moves.
         until(&mut p, "the full picture", settled);
         assert!(!mark(&mut p));
@@ -653,7 +662,7 @@ fn drafts_never_stay_and_letters_belong_to_the_picture() {
         assert_eq!(s.seen(), s.camera());
         assert!(s.picture.shown().is_some_and(Shown::is_full));
         compare(&mut p, tab, "after a drag");
-        press(&mut p, middle + vec2(225.0, 50.0), false);
+        press(&mut p, last, false);
     }
     // A window needs no new picture.
     let s = scene(&mut p, tab);
@@ -1231,7 +1240,7 @@ fn a_click_removes_bone_and_only_that() {
         scene(&mut p, tab)
             .notices()
             .iter()
-            .any(|n| n.contains("below"))
+            .any(|n| n.contains("at any depth"))
     );
     assert_eq!(scene(&mut p, tab).cuts.state.ml, ml);
     // Only the sphere stays.
@@ -1244,6 +1253,78 @@ fn a_click_removes_bone_and_only_that() {
     assert_eq!(scene(&mut p, tab).cuts.state.undo, 2);
     // It covers half a percent of the picture.
     compare_with(&mut p, tab, "only the sphere", 3);
+}
+
+/// With a window in which soft tissue is half transparent, the click meets that first.
+#[test]
+fn a_click_goes_through_soft_tissue_to_the_bone_behind() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    p.set_size(vec2(560.0, 800.0));
+    let tab = open(&mut p, 4000, "Straight");
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    let s = scene(&mut p, tab);
+    s.mode = Mode::Volume;
+    s.look_from(ViewFrom::Anterior);
+    s.curve.set_window(viewer_types::Window {
+        center: 100.0,
+        width: 400.0,
+    });
+    p.step();
+    until(&mut p, "the picture", settled);
+    let click_on = |p: &mut Program, point: Vec3| {
+        let s = scene(p, tab);
+        let pixel = pixel_of(s, point);
+        s.press();
+        s.pick(&gfx, pixel);
+        until(p, "the answer", settled);
+        p.step();
+        until(p, "the cut", settled);
+        p.step();
+    };
+    // What a plain click marks is the skin.
+    scene(&mut p, tab).tool = super::scene::Tool::Turn;
+    click_on(&mut p, data::CUBE);
+    let Some(Marked::Point(skin, _)) = scene(&mut p, tab).marked.clone() else {
+        panic!("nothing was marked");
+    };
+    let front = data::CUBE[1] - 12.0;
+    assert!(skin[1] < front - 10.0, "{skin:?}");
+
+    let s = scene(&mut p, tab);
+    s.tool = super::scene::Tool::Connected;
+    s.cutting.low = 600.0;
+    click_on(&mut p, data::CUBE);
+    let s = scene(&mut p, tab);
+    assert_eq!(s.notices(), [""; 0]);
+    let ml = s.cuts.state.ml;
+    assert!((13.0..24.0).contains(&ml), "{ml} ml");
+    // The mark is on the first voxel of the cube, and that is what went.
+    let Some(Marked::Point(at, value)) = s.marked.clone() else {
+        panic!("nothing was marked");
+    };
+    assert!((at[1] - front).abs() < 2.0, "{at:?}");
+    assert!((at[0] - data::CUBE[0]).abs() < 2.0 && (at[2] - data::CUBE[2]).abs() < 2.0);
+    assert_eq!(value, "700.0 HU");
+    let voxel = s.volume.grid().to_voxel(at).map(|v| v.round() as u32);
+    assert!(!s.cuts.edit().unwrap().is_shown(voxel));
+    // How much is hidden is said once.
+    assert_eq!(p.query_all_by_label_contains("Hidden").count(), 1);
+
+    // There is nothing like that behind the sphere, and what is outside the crop box or hidden
+    // already does not count.
+    click_on(&mut p, data::CUBE);
+    let refused = |p: &mut Program| {
+        let s = scene(p, tab);
+        let told = s.notices().iter().any(|n| n.contains("at any depth"));
+        assert!(told && s.marked.is_none() && s.cuts.state.ml == ml);
+    };
+    refused(&mut p);
+    click_on(&mut p, data::SPHERE);
+    refused(&mut p);
 }
 
 /// A thread hides something, so that no adapter is needed.
@@ -1749,6 +1830,48 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
         found.sort();
         assert_eq!(found, if named { vec!["NO", "YES"] } else { vec!["NO"] });
     }
+}
+
+/// The volume fills the window at the start, and would have another size from each side.
+#[test]
+fn a_turning_film_keeps_the_size_of_a_volume_that_fills_the_window() {
+    use crate::movie::Format;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    p.set_size(vec2(560.0, 800.0));
+    let tab = open(&mut p, 4000, "Straight");
+    until(&mut p, "the picture", settled);
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    let to = folder.path().join("films");
+    std::fs::create_dir(&to).unwrap();
+    let s = scene(&mut p, tab);
+    let (eye, size, body) = (s.eye, s.size(), s.body);
+    let field = |part: f64| {
+        let mut eye = eye;
+        eye.turn_by(part * std::f64::consts::TAU, &body);
+        eye.camera(&body, size).field[0]
+    };
+    assert!(
+        (field(0.125) / field(0.0) - 1.0).abs() > 0.05,
+        "the size of the window decides nothing here"
+    );
+    let done = app(&mut p).with_features(|f, cx| {
+        let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+        scene.turning.count = 8;
+        scene.film(to.clone(), Format::Png, 1.0, None, &gfx, &cx.services)
+    });
+    assert_eq!(done, Some(Ok(())));
+    until(&mut p, "the movie", |a| {
+        let window = a.features.volume3d.window(tab).unwrap();
+        !window.scene().unwrap().turning.is_busy()
+    });
+    let s = scene(&mut p, tab);
+    assert_eq!(s.turning.said, Some(Ok("The movie is saved.".into())));
+    assert_eq!(s.eye, eye);
+    assert_eq!(std::fs::read_dir(to.join("Movie")).unwrap().count(), 8);
 }
 
 #[test]

@@ -74,6 +74,8 @@ pub struct Content {
     margins: [f64; 4],
     /// Where the lowest text ends at most, see [`ImageText::line`].
     pub(super) text_line: f32,
+    /// The size of the text is for this width at most.
+    pub(super) text_width: f32,
     /// The reason why it does not follow, and since when that is written there, in seconds.
     told: Option<(String, f64)>,
     /// Of the last step: positive, negative, or 0.
@@ -226,6 +228,7 @@ impl Content {
             free: Rect::EVERYTHING,
             margins: [0.0; 4],
             text_line: f32::INFINITY,
+            text_width: f32::INFINITY,
             told: None,
             direction: 0,
             wheel: 0.0,
@@ -568,6 +571,11 @@ impl Content {
         self.series.header(self.viewport.state().frame)?.ok()
     }
 
+    /// Of any image, for `--flow`.
+    pub fn header_of(&self, index: usize) -> Option<Arc<FrameHeader>> {
+        self.series.header(index)?.ok()
+    }
+
     /// Whether a window means the same for both.
     pub fn same_unit(&self, other: &Self) -> bool {
         let (Some(a), Some(b)) = (self.header(), other.header()) else {
@@ -603,18 +611,16 @@ impl Content {
         inside.then(|| (hit, plane.pixel_to_patient(pixel[0], pixel[1])))
     }
 
-    /// `free` is where no controls are. There the image is fitted, and text goes there.
-    pub fn leave_free(&mut self, rect: Rect, free: Rect, scale: f64) {
-        self.free = if free.width() > 60.0 && free.height() > 60.0 {
-            free
-        } else {
-            rect
-        };
+    /// `free` is where no controls are. There the text goes, and the image is fitted into `fit`.
+    pub fn leave_free(&mut self, rect: Rect, free: Rect, fit: Rect, scale: f64) {
+        let large = |r: Rect| r.width() > 60.0 && r.height() > 60.0;
+        self.free = if large(free) { free } else { rect };
+        let fit = if large(fit) { fit } else { self.free };
         let sides = [
-            self.free.left() - rect.left(),
-            self.free.top() - rect.top(),
-            rect.right() - self.free.right(),
-            rect.bottom() - self.free.bottom(),
+            fit.left() - rect.left(),
+            fit.top() - rect.top(),
+            rect.right() - fit.right(),
+            rect.bottom() - fit.bottom(),
         ];
         self.margins = sides.map(|v| (f64::from(v) * scale).round().max(0.0));
         self.viewport.set_margins(self.margins);
@@ -1069,6 +1075,7 @@ impl Content {
             obstacles: controls::taken(ui.ctx()),
             free: self.free.intersect(rect),
             line: self.text_line,
+            width: self.text_width,
             header: &o.frame.header,
             viewport,
             settings,

@@ -249,7 +249,7 @@ fn nodes_answer_each_for_itself() {
     assert_eq!(end(&mut p, "nobody"), (0, nobody));
     p.get_by_label_contains("rejects: the node does not know our AE title");
     p.get_by_label_contains("nobody: no connection to the node");
-    assert!(p.query_all_by_label_contains("Example Remote2010").count() > 0);
+    assert!(p.query_all_by_label_contains("Example, Remote2010").count() > 0);
 
     // What was typed arrives there, and the rows are those of the new search only.
     with_desk(&mut p, |d, _| {

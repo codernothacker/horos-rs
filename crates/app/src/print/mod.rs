@@ -287,7 +287,11 @@ impl Feature for Print {
                 continue;
             };
             let shown = Option::<SavedView>::deserialize(&value["shown"]);
-            self.open(tab, StudyId(study), shown.unwrap_or_default(), cx);
+            let mut shown = shown.unwrap_or_default();
+            if let Some(view) = &mut shown {
+                view.follow_order(cx.services.library);
+            }
+            self.open(tab, StudyId(study), shown, cx);
             let Some(page) = self.pages.get_mut(&tab) else {
                 continue;
             };

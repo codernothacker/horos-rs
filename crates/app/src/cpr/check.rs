@@ -4,7 +4,7 @@ use super::curve::Curve;
 use super::draw::{Map, placed};
 use super::work::make;
 use crate::mpr::gpu::{display, plain_frame};
-use crate::mpr::look::CLUTS;
+use crate::mpr::look::{CLUTS, Opacity};
 use crate::mpr::scene::Scene;
 use eframe::egui::{Rect, pos2, vec2};
 use viewer_render::{Clut, reference};
@@ -32,7 +32,10 @@ impl Curve {
     /// are not included.
     pub fn expected(&self, scene: &Scene) -> Result<Vec<Expected>, String> {
         let looks = scene.looks().ok_or("nothing is shown")?;
-        let tables = CLUTS.iter().map(|c| c.table(false)).collect::<Vec<_>>();
+        let tables = CLUTS
+            .iter()
+            .map(|c| c.table(Opacity::Solid))
+            .collect::<Vec<_>>();
         let made = self.curved.made.as_ref().ok_or("no curved picture")?;
         if self.curved.is_behind() {
             return Err("the curved view shows a draft".into());
@@ -44,7 +47,7 @@ impl Curve {
         let mut add = |name, place: [u32; 4], frame: Frame, view| {
             let size = [place[2], place[3]];
             let frames = [frame];
-            let clut = |i: usize, _: bool| -> &Clut { &tables[i] };
+            let clut = |i: usize, _: Opacity| -> &Clut { &tables[i] };
             let mut params = display(&frames, size, &looks, clut).ok_or("nothing is shown")?;
             if let Some((view, interpolation)) = view {
                 (params.view, params.base.interpolation) = (view, interpolation);

@@ -1,6 +1,6 @@
 //! Images on the GPU and the paint callback of a tile.
 
-use crate::mpr::look::{CLUTS, Look};
+use crate::mpr::look::{CLUTS, Look, Opacity};
 use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
@@ -37,7 +37,7 @@ pub struct Gfx {
     /// Colour tables that were needed until now.
     tables: Mutex<BTreeMap<&'static str, GpuClut>>,
     /// Those of [`CLUTS`] with transparent low values.
-    over_tables: Mutex<BTreeMap<usize, GpuClut>>,
+    over_tables: Mutex<BTreeMap<(usize, Opacity), GpuClut>>,
     ctx: egui::Context,
 }
 
@@ -145,10 +145,10 @@ impl Gfx {
     }
 
     /// For a series over another one.
-    pub fn over_table(&self, clut: usize) -> GpuClut {
+    pub fn over_table(&self, clut: usize, opacity: Opacity) -> GpuClut {
         let mut tables = lock(&self.over_tables);
-        let table = tables.entry(clut).or_insert_with(|| {
-            let table = CLUTS[clut].table(true);
+        let table = tables.entry((clut, opacity)).or_insert_with(|| {
+            let table = CLUTS[clut].table(opacity);
             GpuClut::upload(&self.device, &self.queue, &table)
         });
         table.clone()
@@ -321,6 +321,8 @@ pub struct Fused {
     /// From pixels of the image to those of the other one.
     pub map: Affine2,
     pub look: Look,
+    /// Of the steps of its colour table.
+    pub table: Opacity,
     pub opacity: f32,
 }
 
@@ -427,7 +429,9 @@ impl TilePaint {
         let name = table_name(&self.viewport);
         let table = name.and_then(|n| self.gfx.table(n));
         let above_table = match &self.above {
-            Some(OnTop::Fused(_, fused, _)) => Some(self.gfx.over_table(fused.look.clut)),
+            Some(OnTop::Fused(_, fused, _)) => {
+                Some(self.gfx.over_table(fused.look.clut, fused.table))
+            }
             _ => None,
         };
         let layer = match &self.above {
