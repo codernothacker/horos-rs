@@ -16,15 +16,93 @@ pub fn draw(_: &[u8], _: usize, _: u32) -> Result<Drawn, String> {
 /// Not on the UI thread. `width` is in dots.
 #[cfg(windows)]
 pub fn draw(pdf: &[u8], page: usize, width: u32) -> Result<Drawn, String> {
-    let failed =
-        |e: windows::core::Error| format!("Windows cannot show this PDF ({:08X}).", e.code().0);
-    let (png, pages) = render(pdf, page, width).map_err(failed)?;
-    let picture = decode(&png).ok_or("The picture of the page cannot be read.")?;
+    let failed = "Windows cannot show this PDF.";
+    let out = child::ask(pdf, page, width).ok_or(failed)?;
+    let (pages, png) = out.split_first_chunk().ok_or(failed)?;
+    let picture = decode(png).ok_or(failed)?;
     Ok(Drawn {
         page,
-        pages,
+        pages: u32::from_le_bytes(*pages) as usize,
         picture,
     })
+}
+
+/// Draws a page if this program was started for that, and ends.
+pub fn if_child() {
+    #[cfg(windows)]
+    child::run();
+}
+
+/// Another start of this program draws the page. A PDF can come from anywhere, so whatever it
+/// does to the part of Windows that reads it, the viewer goes on. That part also makes the
+/// end of a program fail that has used it.
+#[cfg(windows)]
+mod child {
+    use std::io::{Read, Write};
+    use std::os::windows::process::CommandExt;
+    use std::process::{Command, Stdio};
+    use std::time::{Duration, Instant};
+    use windows_sys::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
+
+    const FLAG: &str = "--draw-page";
+    const LIMIT: Duration = Duration::from_secs(60);
+    /// Of what comes back.
+    const MOST: u64 = 256 << 20;
+
+    pub fn ask(pdf: &[u8], page: usize, width: u32) -> Option<Vec<u8>> {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        let mut child = Command::new(std::env::current_exe().ok()?)
+            .args([FLAG, &page.to_string(), &width.to_string()])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .ok()?;
+        let (stdin, stdout) = (child.stdin.take(), child.stdout.take());
+        let mut out = Vec::new();
+        let ended = std::thread::scope(|scope| {
+            // It may end before it has read everything.
+            scope.spawn(move || stdin.map(|mut to| to.write_all(pdf)));
+            scope.spawn(|| stdout.map(|from| from.take(MOST).read_to_end(&mut out)));
+            let started = Instant::now();
+            let ended = loop {
+                match child.try_wait() {
+                    Ok(Some(status)) => break status.success(),
+                    Ok(None) if started.elapsed() < LIMIT => {
+                        std::thread::sleep(Duration::from_millis(5));
+                    }
+                    _ => break false,
+                }
+            };
+            // The pipes close with it, so both threads end.
+            let _ = child.kill();
+            let _ = child.wait();
+            ended
+        });
+        ended.then_some(out)
+    }
+
+    pub fn run() {
+        let mut args = std::env::args().skip(1);
+        if args.next().as_deref() != Some(FLAG) {
+            return;
+        }
+        let mut number = || args.next()?.parse().ok();
+        let done = number().zip(number()).and_then(|(page, width)| {
+            let mut pdf = Vec::new();
+            std::io::stdin().read_to_end(&mut pdf).ok()?;
+            let (png, pages) = super::render(&pdf, page as usize, width).ok()?;
+            let mut out = std::io::stdout().lock();
+            out.write_all(&u32::try_from(pages).ok()?.to_le_bytes())
+                .ok()?;
+            out.write_all(&png).ok()?;
+            out.flush().ok()
+        });
+        // Without the end of the libraries, which fails.
+        // SAFETY: it is this process, and nothing is left to be written.
+        unsafe { TerminateProcess(GetCurrentProcess(), done.is_none().into()) };
+    }
 }
 
 #[cfg(windows)]
@@ -75,16 +153,5 @@ fn decode(png: &[u8]) -> Option<ColorImage> {
         png::ColorType::Rgba => Some(ColorImage::from_rgba_unmultiplied(size, bytes)),
         png::ColorType::Grayscale => Some(ColorImage::from_gray(size, bytes)),
         _ => None,
-    }
-}
-
-#[cfg(all(test, windows))]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn what_is_no_pdf_is_an_error() {
-        assert!(draw(b"%PDF-1.4 nothing %%EOF", 0, 400).is_err());
-        assert!(draw(b"", 0, 400).is_err());
     }
 }

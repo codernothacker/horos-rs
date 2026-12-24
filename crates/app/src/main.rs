@@ -43,6 +43,7 @@ use args::Mode;
 use std::process::ExitCode;
 
 fn main() -> ExitCode {
+    report::pages::if_child();
     attach_console();
     let args = match args::parse(std::env::args_os().skip(1)) {
         Ok(args) => args,

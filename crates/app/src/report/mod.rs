@@ -6,7 +6,7 @@
 
 mod dates;
 mod page;
-mod pages;
+pub mod pages;
 mod states;
 #[cfg(test)]
 mod tests;

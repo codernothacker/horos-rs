@@ -106,12 +106,10 @@ fn pick(p: &mut Program, folder: &Path, text: &str) {
     p.run_steps(2);
 }
 
-/// Where the page cannot be drawn, it must be opened in another program.
+/// The program that the tests are in cannot draw a page, so the PDF must be opened in another.
 fn look(p: &mut Program) {
-    if !cfg!(windows) {
-        assert!(!page(app(p)).may_finish());
-        click(p, "Open the PDF in another program");
-    }
+    assert!(!page(app(p)).may_finish());
+    click(p, "Open the PDF in another program");
 }
 
 #[test]
