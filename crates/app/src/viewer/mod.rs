@@ -35,6 +35,7 @@ pub use tile::{Content, Kept, State, Tile};
 
 use crate::browser::{CARD, Thumbnails, date, series_card};
 use crate::feature;
+use crate::films;
 use crate::roi::{self, Leaving, Rois};
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
@@ -343,6 +344,7 @@ impl StudyView {
         }
         // A file may have another content than before.
         services.loader.forget_closed();
+        films::films().close();
         for (i, id, shown) in again {
             self.show_series(i, id, services);
             if let (Some(kept), Some(Tile::Waiting(request, _))) = (shown, self.tiles.get(i)) {
@@ -831,6 +833,7 @@ impl StudyView {
         let points = self.points(ui, &drawn);
         for (i, ..) in &drawn {
             if let Some(content) = self.tiles[*i].content_mut() {
+                content.learn(cx.services.loader);
                 content.update(ui, cx.gfx);
             }
         }

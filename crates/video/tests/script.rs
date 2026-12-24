@@ -4,9 +4,12 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use viewer_engine::{CancelToken, DicomSource, FrameSource};
+use viewer_types::{FrameRef, Pixels};
 use viewer_video::decoder::{Decoder, Known, Packet, RawPicture};
 use viewer_video::{
-    Codec, Container, Film, FilmInfo, Layout, Limits, Matrix, Picture, Result, VideoError,
+    Codec, Container, Film, FilmInfo, Films, Layout, Limits, Matrix, Picture, Result, VideoError,
+    VideoSource,
 };
 
 const STEP: i64 = 400_000; // 25 in a second
@@ -905,4 +908,127 @@ fn play_check_with_ffmpeg() {
         };
         assert_eq!(common::play_with(example, true, &open), Ok(Some(())));
     }
+}
+
+/// A folder with DICOM files that say they have 3 frames. The films in them have 5.
+fn files(name: &str, count: usize) -> (std::path::PathBuf, Vec<std::path::PathBuf>) {
+    let folder = std::env::temp_dir().join(format!("viewer-video-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let files = (0..count).map(|i| {
+        let path = folder.join(format!("{i}.dcm"));
+        let h264 = "1.2.840.10008.1.2.4.102";
+        std::fs::write(&path, common::dicom(h264, &[1; 64], 4096, "3")).unwrap();
+        path
+    });
+    (folder.clone(), files.collect())
+}
+
+#[test]
+fn the_engine_gets_every_frame_that_there_is() {
+    let (folder, paths) = files("engine", 1);
+    let films = Films::with_opener(|_, limits| Ok(film_with(Script::new(5, 2), limits).0));
+    let source = VideoSource::new(DicomSource::default(), films.clone());
+    let at = |frame| FrameRef {
+        path: paths[0].clone(),
+        frame,
+    };
+    assert_eq!(films.facts(&paths[0]), None);
+    assert!(source.header(&at(0)).unwrap().file.video);
+    for frame in [0, 2, 4] {
+        assert_eq!(source.header(&at(frame)).unwrap().frame, frame);
+        let loaded = source.decode(&at(frame), &CancelToken::default()).unwrap();
+        assert_eq!((loaded.header.frame, loaded.frame.width), (frame, 8));
+        let Pixels::Rgba8(rgba) = &loaded.frame.pixels else {
+            panic!("a film is in colour");
+        };
+        assert_eq!(u32::from(rgba[0]), frame);
+    }
+    let e = source.decode(&at(5), &CancelToken::default()).unwrap_err();
+    assert!(
+        e.to_string().contains("5 frames, there is no frame 6"),
+        "{e}"
+    );
+    let facts = films.facts(&paths[0]).unwrap();
+    assert_eq!((facts.frames, facts.rate), (5, Some(25.0)));
+    assert!(facts.notes[0].contains("header says 100 frames, the video has 5"));
+    let loaded = source.decode(&at(1), &CancelToken::default()).unwrap();
+    assert_eq!(loaded.film.as_ref(), Some(&facts));
+    assert_eq!(films.read_facts(&paths[0], &never), Some(Ok(facts)));
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_film_that_failed_can_be_tried_again() {
+    let (folder, paths) = files("again", 1);
+    let opened = Arc::new(AtomicU32::new(0));
+    let count = Arc::clone(&opened);
+    let films = Films::with_opener(move |_, limits| {
+        if count.fetch_add(1, SeqCst) > 0 {
+            return Ok(film_with(Script::new(5, 2), limits).0);
+        }
+        let open =
+            |_: &dyn Fn() -> Result<()>| Err::<Player, _>(VideoError::NoDecoder(Codec::H264));
+        Ok(Film::new(info(5), limits, open))
+    });
+    let source = VideoSource::new(DicomSource::default(), films);
+    let decode = |frame| {
+        let path = paths[0].clone();
+        source.decode(&FrameRef { path, frame }, &CancelToken::default())
+    };
+    // Many frames fail together, and the film is not read for each.
+    for frame in 0..3 {
+        let e = decode(frame).unwrap_err().to_string();
+        assert!(e.contains("no decoder for H.264"), "{e}");
+    }
+    assert_eq!(opened.load(SeqCst), 1);
+    std::thread::sleep(Duration::from_millis(3100));
+    assert!(decode(1).is_ok());
+    assert_eq!(opened.load(SeqCst), 2);
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn only_some_films_stay_open() {
+    let (folder, paths) = files("open", 12);
+    let logs = Arc::new(Mutex::new(Vec::new()));
+    let kept = Arc::clone(&logs);
+    let films = Films::with_opener(move |_, limits| {
+        let (film, log) = film_with(Script::new(5, 2), limits);
+        kept.lock().unwrap().push(log);
+        Ok(film)
+    });
+    for path in &paths {
+        films
+            .open(path)
+            .unwrap()
+            .unwrap()
+            .picture(3, &never)
+            .unwrap();
+    }
+    assert_eq!(films.reserved_bytes(), 9 * (32 << 20));
+    let gone = || {
+        let logs = logs.lock().unwrap();
+        logs.iter().filter(|l| l.gone.load(SeqCst)).count()
+    };
+    let wait = |n| {
+        let started = Instant::now();
+        while gone() < n {
+            assert!(
+                started.elapsed() < Duration::from_secs(20),
+                "{} closed",
+                gone()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    wait(3);
+    assert_eq!(gone(), 3);
+    let file = viewer_dicom_core::DicomFile::open(&paths[0]).unwrap();
+    let frame = films.single(&paths[0], &file, 4, &never).unwrap();
+    assert_eq!(frame.width, 8);
+    assert!(films.film(&paths[0]).is_none());
+    films.close();
+    assert_eq!(films.reserved_bytes(), 0);
+    wait(13);
+    std::fs::remove_dir_all(folder).unwrap();
 }

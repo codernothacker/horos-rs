@@ -550,17 +550,25 @@ impl Library {
     /// [`Self::THUMBNAIL_SIZE`] pixels wide and high. Kept on disk; the first
     /// call decodes the frame, so call it from a background thread.
     pub fn thumbnail(&self, image: ImageId, frame: u32) -> Result<Thumbnail> {
-        thumbs::thumbnail(&self.inner, image, frame, Self::THUMBNAIL_SIZE)
+        thumbs::thumbnail(
+            &self.inner,
+            image,
+            frame,
+            Self::THUMBNAIL_SIZE,
+            &thumbs::no_videos,
+        )
     }
 
     /// Picture for a whole series, made as by [`Self::thumbnail`]: its middle
     /// frame, or when that cannot be decoded the nearest one that can, of at
     /// most five. Frames that failed are remembered for a day, so asking again
     /// is cheap. [`Error::Decode`] when all of them failed, and
-    /// [`Error::NotFound`] when there are no pixels.
-    pub fn series_thumbnail(&self, series: SeriesId) -> Result<SeriesThumbnail> {
+    /// [`Error::NotFound`] when there are no pixels. `videos` decodes the frames
+    /// of videos. [`Error::Video`] when one cannot be played; that is not
+    /// remembered.
+    pub fn series_thumbnail(&self, series: SeriesId, videos: Videos) -> Result<SeriesThumbnail> {
         let frames = self.frame_entries(series)?;
-        thumbs::series_thumbnail(&self.inner, &frames, Self::THUMBNAIL_SIZE)
+        thumbs::series_thumbnail(&self.inner, &frames, Self::THUMBNAIL_SIZE, videos)
     }
 
     fn attachments_where(&self, column: &'static str, value: i64) -> Result<Vec<Attachment>> {

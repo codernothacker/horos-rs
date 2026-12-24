@@ -38,6 +38,13 @@ pub enum VideoError {
     Cancelled,
 }
 
+impl VideoError {
+    /// Other pictures of the film can be all right.
+    pub fn is_about_one_frame(&self) -> bool {
+        matches!(self, Self::Frame(_) | Self::OutOfRange { .. })
+    }
+}
+
 fn hint(codec: Codec) -> &'static str {
     match codec {
         Codec::H264 => {

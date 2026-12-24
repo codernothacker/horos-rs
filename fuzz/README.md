@@ -36,6 +36,7 @@ This folder is a workspace of its own, so the normal build knows nothing of it. 
 | `roi_archive` | ROIs of Horos and OsiriX (`typedstream`, property lists) |
 | `roi_read` | stored ROIs: SR, presentation states, segmentations |
 | `settings` | session, settings, filters and the other files of the program |
+| `video_ts`, `video_ps`, `video_bare` | films: the pictures in transport streams, program streams and without a container, and the MP4 file that Windows gets. Films that are MP4 files go to Windows as they are, so there is no reader of ours |
 | `media` | DICOMDIR; no file outside of the disc may come back |
 
 An input has 2 GB of memory, a stack of 2 MB and 10 seconds. A panic counts even where the
@@ -55,6 +56,7 @@ what is found with `SEED_CORPUS` stays in `target/`.
 | 3 | A deflated file of 1 MB becomes 1 GB in memory, for a moment twice, and the import reads four files at once. Made by hand, no file here | repaired in `crates/dicom-core/src/bounded.rs`: this file is refused, and small ones end at 256 MB |
 | 4 | When the database of the library cannot be opened, the error holds the whole path. `privacy.ps1` shows it | repaired: `Error::Database` has only the code |
 | 5 | A damaged `library.sqlite-wal` is taken for an empty one, so the library opens without its studies and says nothing. The main file stays nearly empty, as `db` is closed before `reader`, which may only read. By hand | repaired in `crates/library`: a damaged log is noticed |
+| 6 | A sequence header of MPEG-2 that is too short ends in an index out of range. The program catches it on the thread of the film and says that the decoder failed, but the reason is wrong | repaired in `crates/video/src/units.rs`: refused as damaged |
 
 When one is repaired: remove it from `KNOWN`, and say so here.
 

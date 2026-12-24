@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Lets `fuzz/` reach the readers of the streams, also where there is no decoder.
+fuzzing = []
+
 [dependencies]
 viewer-types = { path = "../types" }
 viewer-dicom-core = { path = "../dicom-core" }

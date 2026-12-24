@@ -10,6 +10,7 @@ pub const IMPLICIT: &str = "1.2.840.10008.1.2";
 pub const BIG: &str = "1.2.840.10008.1.2.2";
 pub const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
 pub const RLE: &str = "1.2.840.10008.1.2.5";
+pub const H264: &str = "1.2.840.10008.1.2.4.102";
 pub const CT: &str = "1.2.840.10008.5.1.4.1.1.2";
 
 #[derive(Clone)]

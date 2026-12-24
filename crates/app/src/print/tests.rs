@@ -673,6 +673,166 @@ fn rois_beside_the_enlarged_part_and_hidden_ones_are_announced() {
     assert_eq!(about(&mut p), [elsewhere]);
 }
 
+/// The pages are locked, say so with the number, and one button makes them again.
+fn locked(p: &mut Program, changed: usize) {
+    until(p, "change", |a| page(a).changed() == changed);
+    let ready = |p: &mut Program| [Target::Printer, Target::Pdf].map(|to| page(app(p)).ready(to));
+    assert_eq!(ready(p), [false; 2]);
+    p.run_steps(2);
+    p.get_by_label(&match changed {
+        1 => "1 ROI has changed since these pages were made. They cannot be printed.".into(),
+        n => format!("{n} ROIs have changed since these pages were made. They cannot be printed."),
+    });
+    // Not by a file that was asked for before either.
+    change(p, |page, cx| {
+        page.save_to("not-written.pdf".into(), cx);
+        assert!(page.wrong.take().is_some() && !page.is_running());
+        page.start(Target::Printer, cx);
+        assert!(!page.is_running() && page.asking.is_none());
+    });
+    p.get_by_label("Take the present ROIs").click();
+    p.run_steps(3);
+    settle(p);
+    assert_eq!((page(app(p)).changed(), ready(p)), (0, [true; 2]));
+}
+
+/// Opens the study with its lines and puts all kinds of ROIs there.
+fn with_rois(p: &mut Program) -> (StudyId, crate::viewer::ViewId) {
+    open(p, "EX-6001");
+    let study = study(p, "EX-6001");
+    let id = view(app(p)).unwrap().id;
+    until(p, "image", |a| view(a).unwrap().settled());
+    let v = app(p).view_mut(id).unwrap();
+    v.rois_mut().put(0, crate::roi::all_kinds(), [0.0; 2]);
+    p.run_steps(3);
+    until(p, "values", |a| view(a).unwrap().settled());
+    (study, id)
+}
+
+fn saved(p: &mut Program) {
+    until(p, "saved", |a| !view(a).unwrap().rois().is_unsaved());
+}
+
+#[test]
+fn rois_that_change_in_the_viewer_lock_the_pages() {
+    let folder = tempfile::tempdir().unwrap();
+    let printer = MadeUp::default();
+    let got = Arc::clone(&printer.got);
+    let mut p = program(folder.path(), Some(printer));
+    let (study, id) = with_rois(&mut p);
+    let shown = app(&mut p).view_mut(id).unwrap().save();
+    ask(&mut p, study, Some(shown));
+    let old = texts(&marks(&mut p));
+    assert_eq!(old.len(), 12);
+
+    let rois = |p: &mut Program, by| {
+        let v = app(p).view_mut(id).unwrap();
+        v.rois_mut().change_first(by);
+    };
+    // Moved, and in the next round deleted.
+    for (by, count) in [(Some(7.0), 12), (None, 11)] {
+        rois(&mut p, by);
+        locked(&mut p, 1);
+        assert_eq!(texts(&marks(&mut p)).len(), count);
+    }
+    // The same ROIs, but saved, and then read from the library.
+    saved(&mut p);
+    p.run_steps(3);
+    assert_eq!(page(app(&mut p)).changed(), 0);
+    app(&mut p).close_view(id);
+    std::thread::sleep(Duration::from_millis(2100));
+    p.run_steps(5);
+    settle(&mut p);
+    assert_eq!(page(app(&mut p)).changed(), 0);
+    assert!(page(app(&mut p)).ready(Target::Printer));
+    assert!(got.lock().unwrap().pages.is_empty());
+}
+
+#[test]
+fn rois_that_change_in_the_library_lock_the_pages() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), Some(MadeUp::default()));
+    let (study, id) = with_rois(&mut p);
+    saved(&mut p);
+    app(&mut p).close_view(id);
+    ask(&mut p, study, None);
+    assert_eq!(texts(&marks(&mut p)).len(), 12);
+    let library = app(&mut p).library().unwrap().clone();
+    // One is moved, one is deleted. The tab finds it by itself.
+    crate::roi::save_elsewhere(&library, study, |rois| {
+        rois[4].shape = rois[4].shape.translated(3.0, 0.0);
+        rois.remove(7);
+    });
+    locked(&mut p, 2);
+    assert_eq!(texts(&marks(&mut p)).len(), 11);
+
+    // Changed right before the click.
+    crate::roi::save_elsewhere(&library, study, |rois| rois.truncate(8));
+    let out = folder.path().join("late.pdf");
+    change(&mut p, |page, cx| page.save_to(out.clone(), cx));
+    let Report::Failed(why) = finished(&mut p) else {
+        panic!("an old state was saved")
+    };
+    assert!(why.contains("nothing was printed"), "{why}");
+    assert!(!out.exists());
+    locked(&mut p, 3);
+    change(&mut p, |page, cx| page.save_to(out.clone(), cx));
+    until(&mut p, "file", |a| {
+        matches!(page(a).report, Some(Report::Printed { .. }))
+    });
+    assert!(out.exists());
+}
+
+#[test]
+fn what_somebody_else_saves_reaches_an_open_study_and_its_pages() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), Some(MadeUp::default()));
+    let (study, id) = with_rois(&mut p);
+    saved(&mut p);
+    let shown = app(&mut p).view_mut(id).unwrap().save();
+    ask(&mut p, study, Some(shown));
+    let library = app(&mut p).library().unwrap().clone();
+    crate::roi::save_elsewhere(&library, study, |rois| rois.truncate(9));
+    // Before anybody has looked.
+    let out = folder.path().join("late.pdf");
+    change(&mut p, |page, cx| page.save_to(out.clone(), cx));
+    assert!(matches!(finished(&mut p), Report::Failed(_)));
+    assert!(!out.exists());
+    locked(&mut p, 3);
+    crate::roi::save_elsewhere(&library, study, |rois| rois.truncate(8));
+    locked(&mut p, 1);
+    assert_eq!(texts(&marks(&mut p)).len(), 8);
+}
+
+#[test]
+fn rois_that_change_while_the_preview_is_made_lock_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), Some(MadeUp::default()));
+    let (study, id) = with_rois(&mut p);
+    let shown = Some(Box::new(app(&mut p).view_mut(id).unwrap().save()));
+    let command = Command::Print { study, shown };
+    app(&mut p).request(Request::To(Kind::Print, command));
+    // Nothing is collected or drawn yet.
+    assert!(!page(app(&mut p)).settled());
+    let v = app(&mut p).view_mut(id).unwrap();
+    v.rois_mut().change_first(Some(7.0));
+    p.step();
+    p.step();
+    settle(&mut p);
+    locked(&mut p, 1);
+
+    // The same while it is made again.
+    change(&mut p, |page, _| page.renew());
+    p.step();
+    assert!(!page(app(&mut p)).settled());
+    let v = app(&mut p).view_mut(id).unwrap();
+    v.rois_mut().change_first(None);
+    p.step();
+    settle(&mut p);
+    locked(&mut p, 1);
+    assert_eq!(texts(&marks(&mut p)).len(), 11);
+}
+
 #[test]
 fn several_pages_on_a_sheet_are_no_true_size() {
     let ticket = |n: &str| {

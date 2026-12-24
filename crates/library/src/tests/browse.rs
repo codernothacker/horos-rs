@@ -638,7 +638,10 @@ fn a_series_shows_the_nearest_frame_that_can_be_decoded() {
     let study = t.only_study().id;
     let series = t.library.series(study).unwrap()[0].id;
     let frames = t.library.frame_entries(series).unwrap();
-    let found = t.library.series_thumbnail(series).unwrap();
+    let found = t
+        .library
+        .series_thumbnail(series, &crate::thumbs::no_videos)
+        .unwrap();
     assert_eq!((found.image, found.frame), (frames[5].image, 0));
     assert!(!found.is_middle);
     let direct = t.library.thumbnail(frames[5].image, 0).unwrap();
@@ -647,7 +650,12 @@ fn a_series_shows_the_nearest_frame_that_can_be_decoded() {
     // The choice is kept: none of the files is opened again.
     let aside = t.dir.path().join("aside");
     std::fs::rename(t.library.root().join("files"), &aside).unwrap();
-    assert_eq!(t.library.series_thumbnail(series).unwrap(), found);
+    assert_eq!(
+        t.library
+            .series_thumbnail(series, &crate::thumbs::no_videos)
+            .unwrap(),
+        found
+    );
     std::fs::rename(&aside, t.library.root().join("files")).unwrap();
 
     // A file that is only missing is passed over, but not noted.
@@ -659,10 +667,18 @@ fn a_series_shows_the_nearest_frame_that_can_be_decoded() {
         .for_each(|f| std::fs::remove_file(f).unwrap());
     let path = &frames[5].source.path;
     std::fs::rename(path, &aside).unwrap();
-    let next = t.library.series_thumbnail(series).unwrap();
+    let next = t
+        .library
+        .series_thumbnail(series, &crate::thumbs::no_videos)
+        .unwrap();
     assert_eq!(next.image, frames[1].image);
     std::fs::rename(&aside, path).unwrap();
-    assert_eq!(t.library.series_thumbnail(series).unwrap(), found);
+    assert_eq!(
+        t.library
+            .series_thumbnail(series, &crate::thumbs::no_videos)
+            .unwrap(),
+        found
+    );
 
     // When the middle gets a good file, its note goes with the damaged one.
     write(4, false);
@@ -670,11 +686,67 @@ fn a_series_shows_the_nearest_frame_that_can_be_decoded() {
     let conflict = t.library.conflicts().unwrap()[0].id;
     t.library.use_new(conflict).unwrap();
     assert_eq!(notes(), 2);
-    let middle = t.library.series_thumbnail(series).unwrap();
+    let middle = t
+        .library
+        .series_thumbnail(series, &crate::thumbs::no_videos)
+        .unwrap();
     assert_eq!((middle.image, middle.is_middle), (frames[3].image, true));
     t.library.delete_studies(&[study]).unwrap();
     assert!(files_in(&t.library.root().join("thumbs")).is_empty());
     assert_consistent(&t.library);
+}
+
+#[test]
+fn a_video_needs_a_player() {
+    use crate::NoPicture;
+    let t = Setup::new();
+    let film = Dicom::new(1, 1, 1).set(0x0028, 0x0008, "IS", "9");
+    std::fs::create_dir_all(t.source()).unwrap();
+    let bytes = film.encoded("1.2.840.10008.1.2.4.102", &[]);
+    std::fs::write(t.source().join("film"), bytes).unwrap();
+    t.import();
+    let study = t.library.studies(&StudyQuery::default()).unwrap().rows[0].id;
+    let series = t.library.series(study).unwrap()[0].id;
+    let asked = std::cell::RefCell::new(Vec::new());
+    let none = |why| {
+        let asked = &asked;
+        move |_: &std::path::Path, _: &viewer_dicom_core::DicomFile, frame| {
+            asked.borrow_mut().push(frame);
+            Err(why)
+        }
+    };
+    // Without a player nothing is remembered, and one frame is enough to know it.
+    for _ in 0..2 {
+        let got = t.library.series_thumbnail(series, &none(NoPicture::Video));
+        assert!(matches!(got, Err(Error::Video)), "{got:?}");
+    }
+    assert_eq!(asked.take(), [4, 4]);
+    let got = t.library.thumbnail(ImageId(1), 4);
+    assert!(matches!(got, Err(Error::Video)), "{got:?}");
+    // A frame that is damaged gives its place to its neighbour.
+    let red = |_: &std::path::Path, _: &viewer_dicom_core::DicomFile, frame| {
+        if frame == 4 {
+            return Err(NoPicture::Frame);
+        }
+        Ok(viewer_types::Frame {
+            width: 2,
+            height: 2,
+            pixels: viewer_types::Pixels::Rgba8([255, 0, 0, 255].repeat(4).into()),
+            inverted: false,
+            geometry: None,
+            pixel_spacing: None,
+            default_window: None,
+            voi_function: Default::default(),
+            voi_lut: None,
+        })
+    };
+    let got = t.library.series_thumbnail(series, &red).unwrap();
+    assert_eq!((got.frame, got.is_middle), (5, false));
+    assert_eq!(got.picture.rgba[..4], [255, 0, 0, 255]);
+    // From the disk.
+    let again = t.library.series_thumbnail(series, &none(NoPicture::Video));
+    assert_eq!(again.unwrap(), got);
+    assert!(asked.take().is_empty());
 }
 
 #[test]
@@ -691,7 +763,9 @@ fn a_series_without_a_picture() {
     for study in t.library.studies(&StudyQuery::default()).unwrap().rows {
         let series = t.library.series(study.id).unwrap().remove(0);
         for _ in 0..2 {
-            let got = t.library.series_thumbnail(series.id);
+            let got = t
+                .library
+                .series_thumbnail(series.id, &crate::thumbs::no_videos);
             let expected = if series.frame_count > 0 {
                 matches!(got, Err(Error::Decode))
             } else {
@@ -706,7 +780,8 @@ fn a_series_without_a_picture() {
     // No more than five were tried.
     assert_eq!(files_in(&t.library.root().join("thumbs")).len(), 5);
     assert!(matches!(
-        t.library.series_thumbnail(SeriesId(99)),
+        t.library
+            .series_thumbnail(SeriesId(99), &crate::thumbs::no_videos),
         Err(Error::NotFound("series"))
     ));
 }
