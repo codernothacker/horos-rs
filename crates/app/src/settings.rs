@@ -39,6 +39,8 @@ pub struct Settings {
     pub migrate: migrate::Settings,
     pub meta_data: metadata::Settings,
     pub movie: movie::Settings,
+    /// Pictures as files.
+    pub images: movie::Settings,
     // REGISTER: settings of other features.
 }
 
@@ -67,6 +69,7 @@ impl Settings {
             migrate: part(&all["migrate"]),
             meta_data: part(&all["meta_data"]),
             movie: part(&all["movie"]),
+            images: part(&all["images"]),
         }
     }
 

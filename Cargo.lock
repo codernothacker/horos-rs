@@ -1959,6 +1959,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -4286,6 +4288,7 @@ dependencies = [
  "egui_kittest",
  "egui_system_font_provider",
  "getrandom 0.4.4",
+ "image",
  "png",
  "pollster 0.4.0",
  "rfd",

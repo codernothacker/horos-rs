@@ -42,6 +42,8 @@ pub struct Order {
 /// An image of a series, from 0.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Place {
+    /// Which of the series that were collected.
+    pub part: usize,
     pub place: usize,
     pub key_image: bool,
 }
@@ -53,6 +55,8 @@ pub struct Collected {
     pub unreadable: usize,
     /// Which image each of the pictures is.
     pub places: Vec<Place>,
+    /// Number and description of each series.
+    pub series: Vec<(Option<i32>, String)>,
     /// The images that cannot be read.
     pub lost: Vec<(Place, FrameRef)>,
     /// What the user has to know about the videos among them.
@@ -166,12 +170,16 @@ pub fn collect(
     let total = parts.iter().map(|p| p.places.len()).sum();
     let mut collected = Collected {
         notes: videos.notes,
+        series: parts
+            .iter()
+            .map(|p| (p.row.series_number, p.row.description.clone()))
+            .collect(),
         ..Collected::default()
     };
     let mut done = 0;
     let mut seen = HashSet::new();
     let mut rois_here = 0;
-    for part in &parts {
+    for (number, part) in parts.iter().enumerate() {
         let mut viewport: Option<Viewport> = None;
         for place in &part.places {
             if cancel.is_cancelled() {
@@ -179,6 +187,7 @@ pub fn collect(
             }
             let entry = &part.entries[*place];
             let of_series = Place {
+                part: number,
                 place: *place,
                 key_image: entry.key_image,
             };

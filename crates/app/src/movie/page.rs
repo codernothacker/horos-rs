@@ -1,11 +1,11 @@
 //! The tab: which images, how they look, and the way into a file.
 
-use super::work::{self, Format, Saved, Size, Target, Trouble};
-use super::{Answer, Height, Settings};
+use super::work::{self, DPI, Format, Names, Saved, Size, Sizes, Target, Trouble};
+use super::{Answer, Height, Settings, files};
 use crate::feature::{FeatureContext, Request};
 use crate::films;
 use crate::pacs::widgets::{self, count, hint, main_button, title, warn};
-use crate::print::{Collected, Images, Order, What, collect, typesetter, with_rois};
+use crate::print::{Collected, Images, Order, Place, What, collect, typesetter, with_rois};
 use crate::roi::{InLibrary, Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::Post;
 use crate::theme;
@@ -20,11 +20,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{CancelToken, Identity};
 use viewer_film::{Error, Film, Layout, Picture};
-use viewer_library::{SeriesId, StudyId};
+use viewer_library::{SeriesId, StudyId, StudyRow};
 use viewer_video::encode::{RATES, SIDES};
 
-/// Points of the screen in an inch, so that text is as large as in the viewer.
-const DPI: f64 = 96.0;
+const JPEG_LOSES: &str = "JPEG loses quality: the files are smaller, but the pixels are not \
+     exactly those of the image. PNG and TIFF keep them.";
 /// The place of an image that no viewer shows, in points.
 const USUAL: [f64; 2] = [768.0; 2];
 /// Horos has this one when nothing says the speed.
@@ -33,7 +33,11 @@ const USUAL_RATE: f64 = 10.0;
 pub enum Step {
     Encoder(Result<(), String>),
     Collecting(u32, usize, usize),
-    Collected(u32, Result<Collected, String>, Result<Arc<Sheet>, String>),
+    Collected(
+        u32,
+        Box<(Result<Collected, String>, Option<StudyRow>)>,
+        Result<Arc<Sheet>, String>,
+    ),
     Preview((u32, usize), viewer_film::Result<ColorImage>),
     Picked(Option<PathBuf>),
     Progress(usize),
@@ -54,10 +58,20 @@ pub enum Pictures {
     KeyImages,
 }
 
+/// Which images there are to choose from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Extent {
+    /// The one that was in front in the viewer.
+    Image,
+    Series,
+    Study,
+}
+
 /// All that the film depends on.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Form {
     images: u32,
+    pub extent: Extent,
     pub pictures: Pictures,
     /// From 1, as in the viewer.
     pub first: usize,
@@ -68,6 +82,8 @@ pub struct Form {
     pub overlays: bool,
     pub rois: bool,
     pub patient: bool,
+    /// Also in the names of files and folders.
+    pub named_files: bool,
     pub format: Format,
     pub rate: f64,
 }
@@ -78,6 +94,7 @@ impl Form {
         Self {
             format: Format::default(),
             rate: 0.0,
+            named_files: false,
             ..self.clone()
         }
     }
@@ -91,10 +108,24 @@ struct Running {
 
 type Drawn = ((u32, usize), TextureHandle);
 
+/// What a tab begins with.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Purpose {
+    Movie,
+    /// Pictures as files, in this format.
+    Images(Format),
+}
+
 pub struct MoviePage {
     number: u32,
+    purpose: Purpose,
     pub study: StudyId,
-    series: SeriesId,
+    /// None for a study of the list.
+    series: Option<SeriesId>,
+    /// The study in the library, for the names of files.
+    row: Option<StudyRow>,
+    /// What the images were collected for.
+    asked: (Extent, bool),
     shown: Option<Shown>,
     post: Post<Answer>,
     writing: Arc<()>,
@@ -142,8 +173,9 @@ impl MoviePage {
     #[allow(clippy::too_many_arguments)]
     pub fn new(
         number: u32,
+        purpose: Purpose,
         study: StudyId,
-        series: SeriesId,
+        series: Option<SeriesId>,
         shown: Option<Shown>,
         sheet: Option<Sheet>,
         post: Post<Answer>,
@@ -155,10 +187,29 @@ impl MoviePage {
             height,
             text,
             overlays,
-        } = cx.settings.movie.clone();
+        } = match purpose {
+            Purpose::Movie => cx.settings.movie.clone(),
+            Purpose::Images(format) => Settings {
+                format,
+                ..cx.settings.images.clone()
+            },
+        };
+        // Without a viewer there is no screen to compare with.
+        let height = match purpose {
+            Purpose::Images(_) if shown.is_none() => Height::File,
+            _ => height,
+        };
+        let extent = match (purpose, series) {
+            (_, None) => Extent::Study,
+            (Purpose::Images(_), Some(_)) if shown.is_some() => Extent::Image,
+            _ => Extent::Series,
+        };
         let rois = &cx.settings.viewer.rois;
         let mut page = Self {
             number,
+            purpose,
+            row: None,
+            asked: (extent, true),
             study,
             series,
             post,
@@ -174,6 +225,7 @@ impl MoviePage {
             renew: false,
             form: Form {
                 images: 0,
+                extent,
                 pictures: Pictures::Range,
                 first: 1,
                 last: usize::MAX,
@@ -183,6 +235,7 @@ impl MoviePage {
                 overlays,
                 rois: sheet.as_ref().map_or(rois.shown, |s| s.shown),
                 patient: false,
+                named_files: false,
                 format,
                 rate: shown.as_ref().map_or(0.0, |s| s.rate),
             },
@@ -200,7 +253,12 @@ impl MoviePage {
             report: None,
             wrong: None,
         };
-        page.work(cx, "movie-encoder", || Step::Encoder(work::encoder()));
+        match purpose {
+            Purpose::Movie => {
+                page.work(cx, "movie-encoder", || Step::Encoder(work::encoder()));
+            }
+            Purpose::Images(_) => page.encoder = Some(Ok(())),
+        }
         page.collect(cx);
         page
     }
@@ -225,6 +283,14 @@ impl MoviePage {
 
     pub fn film(&self) -> Option<&Arc<Film>> {
         self.film.as_ref()?.1.as_ref().ok()
+    }
+
+    pub fn is_movie(&self) -> bool {
+        self.purpose == Purpose::Movie
+    }
+
+    fn noun(&self) -> &'static str {
+        if self.is_movie() { "movie" } else { "pictures" }
     }
 
     /// Images in the film.
@@ -258,6 +324,7 @@ impl MoviePage {
         self.encoder.is_some()
             && self.collecting.is_none()
             && !self.renew
+            && self.asked == self.wanted()
             && self.drawing.is_none()
             && self.running.is_none()
             && (seen || self.trouble().is_some())
@@ -290,14 +357,21 @@ impl MoviePage {
             && self.collecting.is_none()
             && self.changed == 0
             && !self.renew
+            && self.asked == self.wanted()
             && self.running.is_none()
             && !self.picking
+    }
+
+    /// The images, and whether enlarged ones stay enlarged.
+    fn wanted(&self) -> (Extent, bool) {
+        (self.form.extent, self.form.height != Height::File)
     }
 
     fn tile(&self) -> Option<SavedPicture> {
         let view = &self.shown.as_ref()?.view;
         let pictures = view.pictures();
-        let of_series = |p: &&SavedPicture| p.series == self.series;
+        let any = self.form.extent == Extent::Study;
+        let of_series = |p: &&SavedPicture| any || Some(p.series) == self.series;
         let active = pictures.get(view.active()).and_then(Option::as_ref);
         let mut all = active.into_iter().chain(pictures.iter().flatten());
         all.find(of_series).cloned()
@@ -314,6 +388,7 @@ impl MoviePage {
         let scale = match self.form.height {
             Height::View if screen[0] > 1.0 => (screen[0] / points[0]).clamp(0.5, 4.0),
             Height::View => 1.0,
+            Height::File => 1.0,
             Height::P720 => 720.0 / high,
             Height::P1080 => 1080.0 / high,
         };
@@ -323,6 +398,13 @@ impl MoviePage {
         Size {
             pixels: [even(points[0]), even(high)],
             dpi: DPI * scale,
+        }
+    }
+
+    pub fn sizes(&self) -> Sizes {
+        match self.form.height {
+            Height::File => Sizes::OfFile,
+            _ => Sizes::Same(self.size()),
         }
     }
 
@@ -336,7 +418,7 @@ impl MoviePage {
         let lost: Vec<String> = chosen
             .iter()
             .filter(|(_, p)| p.is_none())
-            .map(|(place, _)| (place + 1).to_string())
+            .map(|(place, _)| (place.place + 1).to_string())
             .collect();
         if !lost.is_empty() {
             let more = lost.len().saturating_sub(10);
@@ -347,18 +429,24 @@ impl MoviePage {
             if more > 0 {
                 text += &format!(" and {more} more");
             }
-            out.push(format!("{text}. The movie says so in their places."));
+            let where_ = if self.is_movie() {
+                "The movie says so in their places."
+            } else {
+                "Their pictures say so."
+            };
+            out.push(format!("{text}. {where_}"));
         }
         out.extend(collected.notes.iter().cloned());
         match &self.sheet {
             Some(Err(why)) if self.form.rois => {
                 out.push(format!(
-                    "The ROIs of the study cannot be read, so none is in the movie: {why}"
+                    "The ROIs of the study cannot be read, so none is in the {}: {why}",
+                    self.noun()
                 ));
             }
             Some(Ok(sheet)) if self.form.rois => {
                 let drawings = || {
-                    let of = |(_, p): &(usize, Option<usize>)| Some(&collected.drawings[(*p)?]);
+                    let of = |(_, p): &(Place, Option<usize>)| Some(&collected.drawings[(*p)?]);
                     chosen.iter().filter_map(of).flat_map(|d| d.iter())
                 };
                 if !self.form.patient {
@@ -391,26 +479,24 @@ impl MoviePage {
     }
 
     /// The places in the series that are wanted, each with its picture if it can be read.
-    fn chosen(&self, collected: &Collected) -> Vec<(usize, Option<usize>)> {
+    fn chosen(&self, collected: &Collected) -> Vec<(Place, Option<usize>)> {
         let read = collected.places.iter().enumerate();
-        let read = read.map(|(i, p)| (p.place, p.key_image, Some(i)));
-        let lost = collected
-            .lost
-            .iter()
-            .map(|(p, _)| (p.place, p.key_image, None));
+        let read = read.map(|(i, p)| (*p, Some(i)));
+        let lost = collected.lost.iter().map(|(p, _)| (*p, None));
         let mut all: Vec<_> = read.chain(lost).collect();
-        all.sort_by_key(|p| p.0);
+        all.sort_by_key(|p| (p.0.part, p.0.place));
         let form = &self.form;
         let from = form.first.saturating_sub(1);
-        let wanted = |(place, key, _): &(usize, bool, Option<usize>)| match form.pictures {
-            Pictures::KeyImages => *key,
+        let wanted = |(place, _): &(Place, Option<usize>)| match form.pictures {
+            _ if form.extent == Extent::Image => true,
+            Pictures::KeyImages => place.key_image,
+            Pictures::Range if form.extent == Extent::Study => true,
             Pictures::Range => {
-                (from..form.last).contains(place)
-                    && (place - from).is_multiple_of(form.every.max(1))
+                (from..form.last).contains(&place.place)
+                    && (place.place - from).is_multiple_of(form.every.max(1))
             }
         };
-        let all = all.into_iter().filter(wanted);
-        all.map(|(place, _, picture)| (place, picture)).collect()
+        all.into_iter().filter(wanted).collect()
     }
 
     // Work
@@ -438,12 +524,17 @@ impl MoviePage {
         let cancel = CancelToken::default();
         self.collecting = Some((cancel.clone(), 0, 0));
         self.renew = false;
+        self.asked = self.wanted();
         let order = Order {
             study: self.study,
             shown: self.shown.as_ref().map(|s| s.view.clone()),
-            what: What::Series(self.series),
+            what: match (self.form.extent, self.series) {
+                (Extent::Image, _) => What::Image,
+                (Extent::Series, Some(series)) => What::Series(series),
+                _ => What::AllSeries,
+            },
             every: 1,
-            same_part: true,
+            same_part: self.asked.1,
             smooth: cx.settings.viewer.smooth,
         };
         let number = self.orders;
@@ -461,9 +552,10 @@ impl MoviePage {
                     post.send(Answer(tab, Step::Collecting(number, done, total)));
                 }
             };
+            let row = library.study(order.study).ok().flatten();
             let rois = sheet.as_deref().ok();
             let all = collect(&library, &*images, &order, rois, &cancel, &mut progress);
-            Step::Collected(number, all, sheet)
+            Step::Collected(number, Box::new((all, row)), sheet)
         });
     }
 
@@ -472,8 +564,11 @@ impl MoviePage {
         if self.renew && self.collected.is_none() && self.collecting.is_none() {
             self.collect(cx);
         }
+        if self.asked != self.wanted() && self.collecting.is_none() {
+            self.renew = true;
+        }
         let images = self.images();
-        if images > 0 {
+        if images > 0 && self.form.extent == Extent::Series && !self.renew {
             let form = &mut self.form;
             form.last = form.last.clamp(1, images);
             form.first = form.first.clamp(1, form.last);
@@ -495,13 +590,11 @@ impl MoviePage {
     fn make(&self, collected: &Collected) -> Result<Arc<Film>, String> {
         let form = &self.form;
         let ready = with_rois(collected, form.rois, form.patient);
-        let any = ready
-            .first()
-            .ok_or("No image of this series can be read.")?;
-        let picture = |(place, picture): (usize, Option<usize>)| match picture {
+        let any = ready.first().ok_or("No image can be read.")?;
+        let picture = |(place, picture): (Place, Option<usize>)| match picture {
             Some(i) => ready.get(i).cloned(),
             None => {
-                let lost = collected.lost.iter().find(|l| l.0.place == place)?;
+                let lost = collected.lost.iter().find(|l| l.0 == place)?;
                 // Its file cannot be read, and the picture will say that.
                 Some(Picture {
                     source: lost.1.clone(),
@@ -545,8 +638,10 @@ impl MoviePage {
                     (c.1, c.2) = (done, all);
                 }
             }
-            Step::Collected(number, collected, sheet) => {
+            Step::Collected(number, found, sheet) => {
                 if number == self.orders {
+                    let (collected, row) = *found;
+                    self.row = row;
                     self.collecting = None;
                     if let Ok(collected) = &collected
                         && self.form.rate <= 0.0
@@ -612,13 +707,56 @@ impl MoviePage {
         }
         let cancel = CancelToken::default();
         self.drawing = Some((of, cancel.clone()));
-        let (images, fonts, size) = (Arc::clone(&self.images), self.fonts.clone(), self.size());
+        let (images, fonts) = (Arc::clone(&self.images), self.fonts.clone());
+        let sizes = self.sizes();
         self.work(cx, "movie-preview", move || {
             let mut texts = typesetter(fonts);
+            let size = sizes.of(&film, of.1);
             let drawn = work::draw(&film, of.1, size, &*images, &mut texts, &cancel);
             let pixels = size.pixels.map(|n| n as usize);
             Step::Preview(of, drawn.map(|(rgb, _)| ColorImage::from_rgb(pixels, &rgb)))
         });
+    }
+
+    /// The name that the dialog begins with, for a file. None when a folder is made.
+    pub fn file_name(&self) -> Option<String> {
+        if self.form.format == Format::Mp4 {
+            return Some("Movie.mp4".into());
+        }
+        if self.names() != Names::One {
+            return None;
+        }
+        let place = self.collected().map(|c| self.chosen(c));
+        let place = place.and_then(|c| Some(c.first()?.0.place + 1));
+        let study = self.row.as_ref().filter(|_| self.form.named_files);
+        let name = study.map_or("Image".into(), files::of_study);
+        let extension = self.form.format.extension();
+        Some(format!("{name} {:04}.{extension}", place.unwrap_or(1)))
+    }
+
+    /// What the files will be called. Nobody is named unless it was chosen.
+    pub fn names(&self) -> Names {
+        let Some(collected) = self.collected().filter(|_| !self.is_movie()) else {
+            return Names::Movie;
+        };
+        let chosen = self.chosen(collected);
+        if chosen.len() == 1 {
+            return Names::One;
+        }
+        let named = self.form.named_files;
+        let study = self.row.as_ref().filter(|_| named);
+        let folder = study.map_or("Images".into(), files::of_study);
+        let extension = self.form.format.extension();
+        let name = |(place, _): (Place, Option<usize>)| {
+            let file = format!("Image {:04}.{extension}", place.place + 1);
+            let series = collected.series.get(place.part);
+            let about = |s| files::of_series(place.part, s, named);
+            match series.filter(|_| collected.series.len() > 1).map(about) {
+                Some(folder) => PathBuf::from(folder).join(file),
+                None => file.into(),
+            }
+        };
+        Names::Images(folder, chosen.into_iter().map(name).collect())
     }
 
     /// The button, before the user is asked for a file.
@@ -639,10 +777,13 @@ impl MoviePage {
     /// Into this file, or into a new folder within this one, without a dialog.
     pub fn save_to(&mut self, path: PathBuf, cx: &FeatureContext) {
         (self.report, self.wrong) = (None, None);
-        let to = match self.form.format {
+        let names = self.names();
+        let format = self.form.format;
+        let to = match names {
             // The dialog has asked about this very name only.
-            Format::Mp4 => with_extension(&path, "mp4"),
-            Format::Png => Ok(path),
+            _ if format == Format::Mp4 => with_extension(&path, "mp4"),
+            Names::One => with_extension(&path, format.extension()),
+            Names::Movie | Names::Images(..) => Ok(path),
         };
         let to = match to {
             Ok(to) => to,
@@ -659,8 +800,8 @@ impl MoviePage {
             all: film.pages(),
         });
         let (post, tab) = (self.post.clone(), self.number);
-        let (fonts, size, writing) = (self.fonts.clone(), self.size(), Arc::clone(&self.writing));
-        let (format, rate, replace) = (self.form.format, self.form.rate, to.exists());
+        let (fonts, sizes, writing) = (self.fonts.clone(), self.sizes(), Arc::clone(&self.writing));
+        let (rate, replace) = (self.form.rate, to.exists());
         let library = cx.services.library.clone();
         let sheet = self.sheet.clone().and_then(Result::ok);
         let (study, in_viewer) = (self.study, self.in_viewer);
@@ -681,6 +822,7 @@ impl MoviePage {
             let target = Target {
                 format,
                 to: &to,
+                names: &names,
                 replace,
                 library: library.root(),
             };
@@ -688,7 +830,7 @@ impl MoviePage {
             let (source, mut texts) = (films::source(), typesetter(fonts));
             let done = work::write(
                 &film,
-                size,
+                sizes,
                 rate,
                 &target,
                 &source,
@@ -727,29 +869,56 @@ impl MoviePage {
                 self.preview_ui(ui, cx);
             });
         });
-        let settings = self.settings();
-        if cx.settings.movie != settings && self.encoder.as_ref().is_some_and(Result::is_ok) {
-            cx.settings.movie = settings;
+        self.keep_settings(cx);
+    }
+
+    fn keep_settings(&self, cx: &mut FeatureContext) {
+        let now = self.settings();
+        let kept = match self.purpose {
+            Purpose::Movie => &mut cx.settings.movie,
+            Purpose::Images(_) => &mut cx.settings.images,
+        };
+        if *kept != now && self.encoder.as_ref().is_some_and(Result::is_ok) {
+            *kept = now;
         }
     }
 
     fn form_ui(&mut self, ui: &mut Ui) {
+        let is_movie = self.is_movie();
+        let (viewed, has_series) = (self.shown.is_some(), self.series.is_some());
         let images = self.images();
         let keys = self.collected().map_or(0, |c| {
             let lost = c.lost.iter().map(|l| &l.0);
             c.places.iter().chain(lost).filter(|p| p.key_image).count()
         });
-        let size = self.size();
+        let size = match self.film() {
+            Some(film) => self.sizes().of(film, self.at),
+            None => self.size(),
+        };
         let form = &mut self.form;
         title(ui, "Images");
-        ui.radio_value(
-            &mut form.pictures,
-            Pictures::Range,
-            format!("Images of the series ({images})"),
-        );
-        ui.add_enabled_ui(form.pictures == Pictures::Range, |ui| {
+        if !is_movie {
             ui.horizontal(|ui| {
-                if images == 0 {
+                for (extent, text, can) in [
+                    (Extent::Image, "This image", viewed),
+                    (Extent::Series, "This series", has_series),
+                    (Extent::Study, "The whole study", true),
+                ] {
+                    ui.add_enabled_ui(can, |ui| ui.radio_value(&mut form.extent, extent, text));
+                }
+            });
+        }
+        let text = match form.extent {
+            Extent::Study => format!("All images ({images})"),
+            _ => format!("Images of the series ({images})"),
+        };
+        if form.extent != Extent::Image {
+            ui.radio_value(&mut form.pictures, Pictures::Range, text);
+        }
+        let range = form.pictures == Pictures::Range && form.extent == Extent::Series;
+        ui.add_enabled_ui(range, |ui| {
+            ui.horizontal(|ui| {
+                if images == 0 || form.extent != Extent::Series {
                     return;
                 }
                 ui.label("From");
@@ -760,27 +929,38 @@ impl MoviePage {
                 ui.add(DragValue::new(&mut form.every).range(1..=images));
             });
         });
-        ui.add_enabled_ui(keys > 0, |ui| {
-            let text = format!("Key images ({keys})");
-            ui.radio_value(&mut form.pictures, Pictures::KeyImages, text);
-        });
+        if form.extent != Extent::Image {
+            ui.add_enabled_ui(keys > 0, |ui| {
+                let text = format!("Key images ({keys})");
+                ui.radio_value(&mut form.pictures, Pictures::KeyImages, text);
+            });
+        }
 
-        ui.add_space(6.0);
-        title(ui, "Speed");
-        ui.horizontal(|ui| {
-            let rate = DragValue::new(&mut form.rate)
-                .range(RATES[0]..=RATES[1])
-                .max_decimals(1)
-                .speed(0.2);
-            ui.add(rate);
-            ui.label("images per second");
-        });
+        if is_movie {
+            ui.add_space(6.0);
+            title(ui, "Speed");
+            ui.horizontal(|ui| {
+                let rate = DragValue::new(&mut form.rate)
+                    .range(RATES[0]..=RATES[1])
+                    .max_decimals(1)
+                    .speed(0.2);
+                ui.add(rate);
+                ui.label("images per second");
+            });
+        }
 
         ui.add_space(6.0);
         title(ui, "Look");
         hint(
             ui,
             match self.shown {
+                Some(_) if form.height == Height::File => {
+                    "Window, colours and turns are those of the viewer. All of each image is shown."
+                }
+                Some(_) if form.extent == Extent::Study => {
+                    "Series that the viewer shows look as they do there, the others have the \
+                     window of their first image."
+                }
                 Some(_) => "Window, colours, turns and zoom are those of the viewer.",
                 None => "All of each image, with the window of the first one.",
             },
@@ -792,13 +972,46 @@ impl MoviePage {
         if !form.patient {
             hint(
                 ui,
-                "Names that are part of the images themselves stay in the movie. Look at it \
-                 before you pass it on.",
+                if is_movie {
+                    "Names that are part of the images themselves stay in the movie. Look at it \
+                     before you pass it on."
+                } else {
+                    "Names that are part of the images themselves stay in the pictures. Look at \
+                     them before you pass them on."
+                },
             );
         }
 
         ui.add_space(6.0);
         title(ui, "File");
+        if !is_movie {
+            ui.horizontal(|ui| {
+                for format in [Format::Jpeg, Format::Png, Format::Tiff] {
+                    ui.radio_value(&mut form.format, format, format.name());
+                }
+            });
+            if form.format == Format::Jpeg {
+                warn(ui, JPEG_LOSES);
+            }
+            for (value, name) in [
+                (Height::View, "As large as on the screen"),
+                (Height::File, "With the pixels of the file"),
+            ] {
+                let can = viewed || value == Height::File;
+                ui.add_enabled_ui(can, |ui| ui.radio_value(&mut form.height, value, name));
+            }
+            let [width, height] = size.pixels;
+            hint(ui, &format!("{width} x {height} pixels"));
+            let text = "Names in the names of the files, too";
+            ui.checkbox(&mut form.named_files, text);
+            if form.named_files {
+                warn(
+                    ui,
+                    "The patient, the study and the series are in the names of files and folders.",
+                );
+            }
+            return;
+        }
         ui.horizontal(|ui| {
             let mp4 = self.encoder.as_ref().is_none_or(Result::is_ok);
             ui.add_enabled_ui(mp4, |ui| {
@@ -848,7 +1061,7 @@ impl MoviePage {
                     let images = count(saved.missing, "image", "images");
                     warn(
                         ui,
-                        &format!("{images} could not be read. The movie says so in their places."),
+                        &format!("{images} could not be read. Their pictures say so."),
                     );
                 }
             }
@@ -876,12 +1089,14 @@ impl MoviePage {
         let images = count(self.count(), "image", "images");
         if self.form.format == Format::Mp4 {
             hint(ui, &format!("{images}, {seconds:.1} s"));
+        } else if self.names() == Names::One {
+            hint(ui, &images);
         } else {
             hint(ui, &format!("{images}, in a new folder"));
         }
         let ready = self.ready() && self.encoder.is_some();
         if main_button(ui, "Save\u{2026}", ready).clicked() {
-            cx.settings.movie = self.settings();
+            self.keep_settings(cx);
             self.start(cx);
         }
     }
@@ -896,7 +1111,11 @@ impl MoviePage {
                 let mut at = self.at + 1;
                 let slider = ui.add(Slider::new(&mut at, 1..=all).show_value(false));
                 let enabled = ui.is_enabled();
-                slider.widget_info(|| WidgetInfo::slider(enabled, at as f64, "Image of the movie"));
+                let name = match self.is_movie() {
+                    true => "Image of the movie",
+                    false => "Picture",
+                };
+                slider.widget_info(|| WidgetInfo::slider(enabled, at as f64, name));
                 self.at = at - 1;
             }
             if all > 0 {

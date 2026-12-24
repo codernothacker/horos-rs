@@ -19,7 +19,7 @@ use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
 use crate::theme;
 use crate::viewer::SavedView;
-pub use collect::{Collected, Order, What, collect};
+pub use collect::{Collected, Order, Place, What, collect};
 use eframe::egui::Ui;
 use page::{PrintPage, Step};
 pub use page::{typesetter, with_rois};

@@ -6,7 +6,7 @@ use crate::browser::{Browser, BrowserContext, Request, TOOLBAR};
 use crate::feature::{self, Command, FeatureTab, Kind};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{pacs, theme, toolbar};
+use crate::{movie, pacs, theme, toolbar};
 use eframe::egui::{
     self, Button, Key, KeyboardShortcut, Margin, MenuBar, Modifiers, Ui, ViewportCommand,
     ViewportId,
@@ -23,6 +23,11 @@ enum Act {
     Import,
     Send,
     Export,
+    Movie,
+    Jpeg,
+    Png,
+    Tiff,
+    MetaData,
     Burn,
     Anonymize,
     Delete,
@@ -36,9 +41,11 @@ enum Act {
 
 /// The keys of Horos with Ctrl instead of Cmd. Those with shift come first, because the others
 /// also take the key with it.
-const KEYS: [(Act, Modifiers, Key); 10] = [
+const KEYS: [(Act, Modifiers, Key); 12] = [
     (Act::Report, SHIFT, Key::O),
     (Act::Send, SHIFT, Key::S),
+    (Act::Jpeg, SHIFT, Key::E),
+    (Act::Tiff, COMMAND.plus(Modifiers::ALT), Key::E),
     (Act::CloseAll, SHIFT, Key::W),
     (Act::ShowDatabase, COMMAND, Key::D),
     (Act::Import, COMMAND, Key::O),
@@ -158,7 +165,10 @@ impl App {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
             Act::Send | Act::Export | Act::Burn | Act::Anonymize => open && studies() > 0,
-            Act::Print | Act::Report => open && studies() == 1,
+            Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff | Act::MetaData => {
+                open && studies() == 1
+            }
+            Act::Movie => open && studies() == 1 && self.series_for_movie(front).is_some(),
             Act::Delete => open && front.is_list() && studies() > 0,
             Act::CloseWindow => front.tab.is_some() && !front.is_list(),
             Act::Minimize => true,
@@ -186,6 +196,27 @@ impl App {
                 self.in_browser(|browser, cx| browser.export(cx));
             }
             Act::Export => self.ask(to(Kind::Media, Command::Export(studies))),
+            Act::Jpeg => self.export_images(front, movie::Format::Jpeg),
+            Act::Png => self.export_images(front, movie::Format::Png),
+            Act::Tiff => self.export_images(front, movie::Format::Tiff),
+            Act::Movie => {
+                let rate = self.settings.viewer.cine_rate;
+                let of_view = front.view.and_then(|id| self.view_mut(id)?.movie(rate));
+                if let Some(command) = of_view {
+                    self.ask(to(Kind::Movie, command));
+                } else if let (Some(series), [study]) = (self.series_for_movie(front), &studies[..])
+                {
+                    self.ask(movie::ask(*study, series));
+                }
+            }
+            Act::MetaData => {
+                let of_view = front.view.and_then(|id| self.view_mut(id)?.meta_data());
+                if let Some(command) = of_view {
+                    self.ask(to(Kind::MetaData, command));
+                } else if let [study] = studies[..] {
+                    self.ask(crate::metadata::ask(study, None));
+                }
+            }
             Act::Burn => self.ask(to(Kind::Media, Command::Burn(studies))),
             Act::Anonymize => self.ask(to(Kind::Pacs, Command::Anonymize(studies))),
             Act::Delete => self.browser.delete_selection(),
@@ -214,6 +245,23 @@ impl App {
                     self.view_request(view, ViewRequest::Close);
                 }
             }
+        }
+    }
+
+    fn export_images(&mut self, front: Front, format: movie::Format) {
+        let of_view = front.view.and_then(|id| self.view_mut(id)?.images(format));
+        if let Some(command) = of_view {
+            self.ask(feature::Request::To(Kind::Movie, command));
+        } else if let [study] = self.about(front)[..] {
+            let series = match front.is_list() {
+                true => self.browser.chosen_series(),
+                false => Vec::new(),
+            };
+            let series = match series[..] {
+                [one] => Some(one),
+                _ => None,
+            };
+            self.ask(movie::ask_images(study, series, format));
         }
     }
 
@@ -266,11 +314,16 @@ impl App {
         });
         ui.menu_button("Export", |ui| {
             self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
+            self.entry(ui, "Export to Movie…", Act::Movie, front);
+            self.entry(ui, "Export to JPEG…", Act::Jpeg, front);
+            self.entry(ui, "Export to PNG…", Act::Png, front);
+            self.entry(ui, "Export to TIFF…", Act::Tiff, front);
             self.entry(ui, "Export to DICOM File(s)…", Act::Export, front);
         });
         ui.separator();
         self.entry(ui, "Burn…", Act::Burn, front);
         self.entry(ui, "Anonymize…", Act::Anonymize, front);
+        self.entry(ui, "Meta-Data…", Act::MetaData, front);
         let search = keyed(ui, "Search", COMMAND, Key::F);
         if ui.add_enabled(front.is_list(), search).clicked() {
             self.browser.begin_search();
@@ -352,6 +405,17 @@ impl App {
             None => return None,
         };
         (row.frame_count > 1).then_some(row.id)
+    }
+
+    /// For a film, which a series of marked images can be as well.
+    fn series_for_movie(&self, front: Front) -> Option<SeriesId> {
+        match front.view {
+            Some(id) => {
+                let content = self.views.get(&id.0)?.active()?;
+                (content.viewport.frame_count() > 1).then_some(content.row.id)
+            }
+            None => self.series_for_volume(front),
+        }
     }
 
     fn volume_menu(&mut self, ui: &mut Ui, series: Option<SeriesId>) {

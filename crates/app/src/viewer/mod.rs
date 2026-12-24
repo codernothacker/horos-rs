@@ -600,6 +600,23 @@ impl StudyView {
         })
     }
 
+    /// The same for pictures as files. It begins with the image in front.
+    pub fn images(&mut self, format: crate::movie::Format) -> Option<feature::Command> {
+        match self.movie(1.0)? {
+            feature::Command::Movie {
+                study,
+                series,
+                shown,
+            } => Some(feature::Command::Images {
+                study,
+                series: Some(series),
+                shown,
+                format,
+            }),
+            _ => None,
+        }
+    }
+
     /// Asks for all elements of that image. None without images.
     pub fn meta_data(&self) -> Option<feature::Command> {
         let (series, image) = self.front()?;

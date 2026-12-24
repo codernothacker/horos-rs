@@ -88,7 +88,7 @@ impl Scene {
                         .set_file_name("3d-turning.mp4")
                         .save_file(),
                 ),
-                Format::Png => Box::pin(
+                _ => Box::pin(
                     dialog
                         .set_title("No MP4 on this computer: where to make a folder for the images")
                         .pick_folder(),
@@ -130,7 +130,7 @@ impl Scene {
         }
         let to = match format {
             Format::Mp4 => super::save::with_extension(&to, "mp4")?,
-            Format::Png => to,
+            _ => to,
         };
         let count = self.turning.count.clamp(2, 720);
         let rate = f64::from(count) / self.turning.seconds.clamp(1.0, 60.0);
@@ -142,6 +142,7 @@ impl Scene {
             let target = Target {
                 format,
                 to: &to,
+                names: &crate::movie::Names::Movie,
                 replace: to.exists(),
                 library: library.root(),
             };
@@ -157,7 +158,7 @@ impl Scene {
                         Some(output) => output,
                         None => output.insert(Output::create(&target, size, rate)?),
                     };
-                    output.picture(rgb)?;
+                    output.picture(rgb, size)?;
                     wake();
                 }
                 output.ok_or(Trouble::Stopped)?.finish()

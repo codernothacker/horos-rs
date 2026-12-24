@@ -253,6 +253,13 @@ pub enum Command {
         series: SeriesId,
         shown: Option<Box<movie::Shown>>,
     },
+    /// Images as files, as a viewer shows them, or all of a study or series.
+    Images {
+        study: StudyId,
+        series: Option<SeriesId>,
+        shown: Option<Box<movie::Shown>>,
+        format: movie::Format,
+    },
     /// All elements of an image: that of the viewer, which it then follows, the first of a
     /// series, or the first of a study.
     MetaData {
@@ -305,6 +312,11 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
         _ => {}
     }
     if let [one] = series {
+        let export = Button::new("Export as JPEG, PNG or TIFF\u{2026}");
+        if ui.add_enabled(one.frame_count > 0, export).clicked() {
+            let format = movie::Format::Jpeg;
+            services.ask(movie::ask_images(one.study, Some(one.id), format));
+        }
         let export = Button::new("Movie Export\u{2026}");
         if ui.add_enabled(one.frame_count > 1, export).clicked() {
             services.ask(movie::ask(one.study, one.id));
@@ -363,5 +375,11 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
     if export.on_hover_text(hint).clicked() {
         let command = Command::Export(studies.to_vec());
         services.ask(Request::To(Kind::Media, command));
+    }
+    let pictures = Button::new("Export as JPEG, PNG or TIFF\u{2026}");
+    if ui.add_enabled(studies.len() == 1, pictures).clicked()
+        && let [study] = studies
+    {
+        services.ask(movie::ask_images(*study, None, movie::Format::Jpeg));
     }
 }

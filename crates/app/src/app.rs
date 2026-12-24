@@ -1751,7 +1751,10 @@ impl App {
             R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
             R::DeviceLost => self.device_lost = true,
             R::To(kind, command) => {
-                if let Command::Print { study, .. } | Command::Movie { study, .. } = &command {
+                if let Command::Print { study, .. }
+                | Command::Movie { study, .. }
+                | Command::Images { study, .. } = &command
+                {
                     // As they are now, not as they were saved last.
                     let view = self.views.values().find(|v| v.study == *study);
                     let settings = &self.settings.viewer.rois;

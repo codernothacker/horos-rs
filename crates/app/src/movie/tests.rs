@@ -7,9 +7,10 @@ use crate::app::App;
 use crate::testing::make_test_data::dicom::{Dicom, ENDOSCOPY_CLASS, H264};
 use crate::testing::make_test_data::print::make;
 use crate::testing::*;
+use egui_kittest::kittest::Queryable;
 use std::fs;
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use viewer_dicom_core::DicomFile;
 use viewer_engine::Command as Change;
 use viewer_library::StudyQuery;
@@ -41,7 +42,7 @@ fn opened(folder: &Path) -> Program {
     let mut p = with_data(folder, 2, make);
     app(&mut p).report = None;
     app(&mut p).with_features(|f, _| {
-        f.movie.dialog = |_, _, _, _| Err("no dialogs in tests".into());
+        f.movie.dialog = |_, _, _, _, _| Err("no dialogs in tests".into());
     });
     open(&mut p, "EX-6000");
     tool(&mut p, BUTTON);
@@ -279,4 +280,173 @@ fn an_mp4_has_the_right_images_in_order_and_time() {
         "MP4: off by {largest:.2} of 255 on average"
     );
     assert!(largest < 3.0, "{largest}");
+}
+
+/// The tab for pictures, from the viewer.
+fn images(folder: &Path, format: Format) -> Program {
+    let mut p = with_data(folder, 2, make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-6000");
+    let id = view(app(&mut p)).unwrap().id;
+    let command = app(&mut p).view_mut(id).unwrap().images(format).unwrap();
+    app(&mut p).request(Request::To(Kind::Movie, command));
+    p.run_steps(3);
+    settle(&mut p);
+    p
+}
+
+#[test]
+fn one_image_becomes_one_file_and_replaces_none_unasked() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = images(folder.path(), Format::Jpeg);
+    p.get_by_label_contains("JPEG loses quality");
+    let now = page(app(&mut p));
+    assert_eq!((now.count(), now.names()), (1, Names::One));
+    assert_eq!(now.file_name().as_deref(), Some("Image 0001.jpg"));
+    assert!(!now.form.patient && !now.form.named_files);
+
+    let to = folder.path().join("out");
+    fs::create_dir(&to).unwrap();
+    let mut before = None;
+    for format in [Format::Jpeg, Format::Png, Format::Tiff] {
+        let file = to.join(format!("one.{}", format.extension()));
+        let saved = save(&mut p, format, &file).unwrap();
+        assert_eq!((saved.pictures, &saved.path), (1, &file));
+        let read = image::open(&file).unwrap().to_rgb8();
+        let size = page(app(&mut p)).size().pixels;
+        assert_eq!(<[u32; 2]>::from(read.dimensions()), size);
+        let old = before.replace(read.clone());
+        if let Some(old) = old {
+            let off = old.iter().zip(read.iter());
+            let off: u64 = off.map(|(a, b)| u64::from(a.abs_diff(*b))).sum();
+            assert!(off / (read.len() as u64) < 3);
+        }
+    }
+    assert_eq!(names(&to), ["one.jpg", "one.png", "one.tif"]);
+
+    // The system has asked about "two", not about "two.tif".
+    fs::write(to.join("two.tif"), "something else").unwrap();
+    change(&mut p, |page, cx| page.save_to(to.join("two"), cx));
+    let wrong = page(app(&mut p)).wrong.clone().unwrap();
+    assert!(wrong.contains("already"), "{wrong}");
+    let left = fs::read_to_string(to.join("two.tif")).unwrap();
+    assert_eq!(left, "something else");
+}
+
+#[test]
+fn a_study_gets_folders_and_nobody_is_named_unasked() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = images(folder.path(), Format::Png);
+    let row = {
+        let of = view(app(&mut p)).unwrap().study;
+        app(&mut p).library().unwrap().study(of).unwrap().unwrap()
+    };
+    let to = folder.path().join("out");
+    fs::create_dir(&to).unwrap();
+    change(&mut p, |page, _| {
+        page.form.extent = page::Extent::Study;
+        page.form.height = Height::File;
+    });
+    settle(&mut p);
+    let count = page(app(&mut p)).count();
+    assert!(count >= 24);
+    let saved = save(&mut p, Format::Png, &to).unwrap();
+    assert_eq!((saved.pictures, saved.missing), (count, 0));
+    assert_eq!(saved.path, to.join("Images"));
+    let name = viewer_library::display_name(&row.patient_name);
+    assert!(!name.is_empty());
+    let all = |folder: &Path| {
+        let mut out = Vec::new();
+        let mut rest = vec![folder.to_owned()];
+        while let Some(next) = rest.pop() {
+            for file in fs::read_dir(next).unwrap() {
+                let path = file.unwrap().path();
+                if path.is_dir() {
+                    rest.push(path.clone());
+                } else {
+                    out.push(path);
+                }
+            }
+        }
+        out.sort();
+        out
+    };
+    let files = all(&saved.path);
+    assert_eq!(files.len(), count);
+    let within = |f: &PathBuf| f.strip_prefix(&to).unwrap().to_string_lossy().into_owned();
+    for file in files.iter().map(within) {
+        assert!(
+            !file.contains(&name) && !file.contains(&row.patient_id),
+            "{file}"
+        );
+        assert!(file.contains("Image 0"), "{file}");
+    }
+
+    // Not the names on the pictures, and not those of the files: each is a choice of its own.
+    let before = png(&files[0]);
+    change(&mut p, |page, _| page.form.named_files = true);
+    settle(&mut p);
+    let saved = save(&mut p, Format::Png, &to).unwrap();
+    let named = saved
+        .path
+        .file_name()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(named.starts_with(&format!("Images {name}")), "{named}");
+    assert!(png(&all(&saved.path)[0]) == before);
+}
+
+#[test]
+fn an_image_with_the_pixels_of_its_file_keeps_them() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = images(folder.path(), Format::Png);
+    let id = view(app(&mut p)).unwrap().id;
+    let nearest = Change::SetInterpolation(viewer_engine::Interpolation::Nearest);
+    app(&mut p).view_mut(id).unwrap().apply(nearest);
+    let command = app(&mut p)
+        .view_mut(id)
+        .unwrap()
+        .images(Format::Png)
+        .unwrap();
+    app(&mut p).request(Request::To(Kind::Movie, command));
+    p.run_steps(3);
+    settle(&mut p);
+    change(&mut p, |page, _| {
+        page.form.height = Height::File;
+        (page.form.text, page.form.rois) = (false, false);
+    });
+    settle(&mut p);
+    let film = page(app(&mut p)).film().unwrap().clone();
+    let picture = film.on_page(0).next().unwrap().0.clone();
+    let [columns, rows] = [picture.header.width, picture.header.height];
+    let file = folder.path().join("one.png");
+    save(&mut p, Format::Png, &file).unwrap();
+    let (rgb, [width, height]) = png(&file);
+    let more = width / columns;
+    assert_eq!((more * columns, more >= 1), (width, true));
+    // The line below says what every picture says.
+    assert!(height > more * rows);
+    let source = crate::films::source();
+    let frame = viewer_engine::FrameSource::decode(&source, &picture.source, &Default::default());
+    let viewer_types::Pixels::Gray(values) = &frame.unwrap().frame.pixels else {
+        panic!("not grey");
+    };
+    // The middles of the pixels are as in the file, in the same order from dark to bright.
+    let at = |x: u32, y: u32| {
+        let (x, y) = (x * more + more / 2, y * more + more / 2);
+        rgb[((y * width + x) * 3) as usize]
+    };
+    let value = |x: u32, y: u32| values[(y * columns + x) as usize];
+    let mut pairs = Vec::new();
+    // Away from the letters of the sides and the line below.
+    for y in rows / 4..rows * 3 / 4 {
+        for x in columns / 4..columns * 3 / 4 {
+            pairs.push((value(x, y), at(x, y)));
+        }
+    }
+    pairs.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let same = |w: &[(f32, u8)]| (w[0].0 == w[1].0) == (w[0].1 == w[1].1) && w[0].1 <= w[1].1;
+    assert!(pairs.windows(2).all(same), "{pairs:?}");
+    assert_ne!(pairs[0].1, pairs[pairs.len() - 1].1);
 }

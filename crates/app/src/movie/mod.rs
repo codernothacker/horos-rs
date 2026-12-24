@@ -4,6 +4,7 @@
 //! diagnostic use" are in all of them. Patients are only named when somebody asks for it, each
 //! time anew.
 
+mod files;
 mod page;
 #[cfg(test)]
 mod tests;
@@ -15,13 +16,13 @@ use crate::tasks::{Post, Tasks};
 use crate::theme;
 use eframe::egui::Ui;
 use page::Step;
-pub use page::{MoviePage, Shown};
+pub use page::{Extent, MoviePage, Purpose, Shown};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use viewer_library::{SeriesId, StudyId};
-pub use work::{Format, Output, Target, Trouble, encoder};
+pub use work::{Format, Names, Output, Target, Trouble, encoder};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Height {
@@ -30,6 +31,8 @@ pub enum Height {
     View,
     P720,
     P1080,
+    /// Each image with its own pixels. Not for films.
+    File,
 }
 
 /// The choices of the last film. Whether it names the patient is not among them.
@@ -57,7 +60,8 @@ impl Default for Settings {
 pub struct Answer(u32, Step);
 
 /// Asks for a file, or for a folder. The answer comes as [`Step::Picked`].
-type Dialog = fn(&Tasks, u32, Format, Post<Answer>) -> Result<(), String>;
+/// With the name that it begins with, or none for a folder.
+type Dialog = fn(&Tasks, u32, Format, Option<String>, Post<Answer>) -> Result<(), String>;
 
 pub struct Movie {
     pub pages: BTreeMap<u32, MoviePage>,
@@ -83,25 +87,34 @@ impl Default for Movie {
     }
 }
 
-fn dialog(tasks: &Tasks, tab: u32, format: Format, post: Post<Answer>) -> Result<(), String> {
+fn dialog(
+    tasks: &Tasks,
+    tab: u32,
+    format: Format,
+    name: Option<String>,
+    post: Post<Answer>,
+) -> Result<(), String> {
     // Made on this thread, as macOS demands, and awaited on another one. The system asks before
     // a file is replaced.
     let dialog = rfd::AsyncFileDialog::new();
-    let chosen: std::pin::Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> =
-        match format {
-            Format::Mp4 => Box::pin(
-                dialog
-                    .set_title("Save the movie")
-                    .add_filter("MP4", &["mp4"])
-                    .set_file_name("Movie.mp4")
-                    .save_file(),
-            ),
-            Format::Png => Box::pin(
-                dialog
-                    .set_title("Where to make a folder for the images")
-                    .pick_folder(),
-            ),
-        };
+    let chosen: std::pin::Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> = match name
+    {
+        Some(name) => Box::pin(
+            dialog
+                .set_title(match format {
+                    Format::Mp4 => "Save the movie",
+                    _ => "Save the image",
+                })
+                .add_filter(format.name(), &[format.extension()])
+                .set_file_name(name)
+                .save_file(),
+        ),
+        None => Box::pin(
+            dialog
+                .set_title("Where to make a folder for the images")
+                .pick_folder(),
+        ),
+    };
     tasks.detached("movie-dialog", move |_| {
         let picked = pollster::block_on(chosen).map(|f| f.path().to_owned());
         post.send(Answer(tab, Step::Picked(picked)));
@@ -114,6 +127,17 @@ pub fn ask(study: StudyId, series: SeriesId) -> Request {
         study,
         series,
         shown: None,
+    };
+    Request::To(Kind::Movie, command)
+}
+
+/// The same for pictures: of a series, or of the whole study.
+pub fn ask_images(study: StudyId, series: Option<SeriesId>, format: Format) -> Request {
+    let command = Command::Images {
+        study,
+        series,
+        shown: None,
+        format,
     };
     Request::To(Kind::Movie, command)
 }
@@ -137,6 +161,13 @@ impl Feature for Movie {
         "Movie Export"
     }
 
+    fn title(&self, tab: u32) -> String {
+        match self.pages.get(&tab) {
+            Some(page) if !page.is_movie() => "Export Images".into(),
+            _ => self.name().into(),
+        }
+    }
+
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
     }
@@ -152,8 +183,8 @@ impl Feature for Movie {
             if std::mem::take(&mut page.wants_file)
                 && let Some((post, _)) = &self.mail
             {
-                let format = page.form.format;
-                match (self.dialog)(cx.services.tasks, *tab, format, post.clone()) {
+                let (format, name) = (page.form.format, page.file_name());
+                match (self.dialog)(cx.services.tasks, *tab, format, name, post.clone()) {
                     Ok(()) => page.picking = true,
                     Err(e) => page.wrong = Some(e),
                 }
@@ -162,13 +193,19 @@ impl Feature for Movie {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
-        let Command::Movie {
-            study,
-            series,
-            shown,
-        } = command
-        else {
-            return;
+        let (purpose, study, series, shown) = match command {
+            Command::Movie {
+                study,
+                series,
+                shown,
+            } => (Purpose::Movie, study, Some(series), shown),
+            Command::Images {
+                study,
+                series,
+                shown,
+                format,
+            } => (Purpose::Images(format), study, series, shown),
+            _ => return,
         };
         let Some((post, _)) = &self.mail else {
             return;
@@ -178,7 +215,9 @@ impl Feature for Movie {
         let writing = Arc::clone(&self.writing);
         let rois = self.rois.take();
         let shown = shown.map(|s| *s);
-        let page = MoviePage::new(self.last, study, series, shown, rois, post, writing, cx);
+        let page = MoviePage::new(
+            self.last, purpose, study, series, shown, rois, post, writing, cx,
+        );
         self.pages.insert(self.last, page);
         let tab = FeatureTab(Kind::Movie, self.last);
         cx.services.ask(Request::Show(tab));
@@ -199,7 +238,10 @@ impl Feature for Movie {
     fn status(&mut self, ui: &mut Ui, _: &mut FeatureContext) {
         for page in self.pages.values() {
             if let Some([done, all]) = page.progress() {
-                ui.colored_label(theme::DIM, format!("Movie, {done} of {all} images"));
+                ui.colored_label(theme::DIM, {
+                    let what = if page.is_movie() { "Movie" } else { "Export" };
+                    format!("{what}, {done} of {all} images")
+                });
             }
         }
     }
@@ -218,6 +260,6 @@ impl Feature for Movie {
     }
 
     fn closing(&self) -> Option<&'static str> {
-        (Arc::strong_count(&self.writing) > 1 + self.pages.len()).then_some("Stopping the movie")
+        (Arc::strong_count(&self.writing) > 1 + self.pages.len()).then_some("Stopping the export")
     }
 }

@@ -33,8 +33,7 @@ enum Tool {
 /// Name of the toolbar, for its sheet.
 pub const TOOLBAR: &str = "studies";
 
-/// What Horos has as well, but this program not yet, is not here: e-mail, movies, meta-data
-/// and the 4D viewer.
+/// What Horos has as well, but this program not, is not here: e-mail and the 4D viewer.
 fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
     let item = |what, key, name, place, rank, active| {
         Entry::Item(Item {
@@ -293,7 +292,7 @@ impl Browser {
     // What the toolbar and the menus do with the selection
 
     /// The series whose lines are selected, or none for the whole studies.
-    fn chosen_series(&self) -> Vec<viewer_library::SeriesId> {
+    pub fn chosen_series(&self) -> Vec<viewer_library::SeriesId> {
         match self.on_series {
             Some(_) => self.series_selected.iter().copied().collect(),
             None => Vec::new(),

@@ -1,18 +1,22 @@
 //! Drawing the pictures of a film and writing them, away from the UI thread.
 
+use super::files::write_picture;
 use crate::metadata::outside_library;
-use crate::volume3d::{Pixels, write_png};
+use crate::volume3d::Pixels;
 use std::fmt;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
 use viewer_engine::{CancelToken, FrameSource};
-use viewer_film::{Error, Film, Surface, Typesetter};
+use viewer_film::{Error, Film, Picture, Surface, Typesetter};
 use viewer_video::VideoError;
 use viewer_video::encode::{Encoder, Shape, can_encode, written};
 
 /// Rows that are drawn at once.
 const ROWS: u32 = 256;
+/// Points of the screen in an inch, so that text is as large as in the viewer.
+pub const DPI: f64 = 96.0;
+const BY_NOW: &str = "there is a file with this name by now";
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Format {
@@ -20,6 +24,9 @@ pub enum Format {
     Mp4,
     /// Numbered pictures in a folder of their own.
     Png,
+    /// Smaller, but some of the picture is lost.
+    Jpeg,
+    Tiff,
 }
 
 /// How large each picture is, and how long it stays.
@@ -41,6 +48,75 @@ impl Size {
     /// In mm, as the size of a sheet.
     pub fn mm(&self) -> [f64; 2] {
         self.pixels.map(|n| f64::from(n) / self.dpi * 25.4)
+    }
+}
+
+fn off(a: [f64; 2], b: [f64; 2]) -> bool {
+    (0..2).any(|i| (a[i] - b[i]).abs() > 1e-6)
+}
+
+/// The sizes of all pictures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Sizes {
+    Same(Size),
+    /// Each image with its own pixels.
+    OfFile,
+}
+
+/// The shorter side of an image with its own pixels has at least so many, so that there is
+/// room for text. Smaller images get a whole number of pixels for each of theirs.
+const SMALLEST: f64 = 512.0;
+/// JPEG ends at 65535, and memory earlier.
+const LARGEST: f64 = 16_384.0;
+
+impl Sizes {
+    pub fn of(self, film: &Film, picture: usize) -> Size {
+        match self {
+            Self::Same(size) => size,
+            Self::OfFile => {
+                let picture = film.on_page(picture).next().map(|p| p.0);
+                picture.map_or(
+                    Size {
+                        pixels: [512; 2],
+                        dpi: DPI,
+                    },
+                    of_file,
+                )
+            }
+        }
+    }
+}
+
+fn of_file(picture: &Picture) -> Size {
+    let header = &picture.header;
+    let aspect = header.pixel_aspect;
+    let aspect = if aspect.is_finite() && aspect > 0.0 {
+        aspect.clamp(0.05, 20.0)
+    } else {
+        1.0
+    };
+    let mut sides = [header.width.max(1), header.height.max(1)].map(f64::from);
+    // No row and no column is lost.
+    if aspect >= 1.0 {
+        sides[1] *= aspect;
+    } else {
+        sides[0] /= aspect;
+    }
+    // Lying on its side.
+    let turned = picture.viewport.state().rotation.rem_euclid(180.0);
+    if (45.0..135.0).contains(&turned) {
+        sides.reverse();
+    }
+    let shorter = sides[0].min(sides[1]);
+    let more = (SMALLEST / shorter).ceil().max(1.0);
+    let more = more.min(LARGEST / sides[0].max(sides[1]));
+    let sides = sides.map(|n| (n * more).round().max(200.0));
+    // The line below the image gets whole pixels, so that those of the image are not moved.
+    let scale = (sides[0].min(sides[1]) / 768.0).max(1.0);
+    let below = (Film::BELOW / 25.4 * DPI * scale).ceil();
+    Size {
+        pixels: [sides[0] as u32, (sides[1] + below) as u32],
+        dpi: below / Film::BELOW * 25.4,
     }
 }
 
@@ -106,6 +182,15 @@ pub fn draw(
     texts: &mut Typesetter,
     cancel: &CancelToken,
 ) -> viewer_film::Result<(Vec<u8>, bool)> {
+    let of_file;
+    let (film, picture) = match film.on_page(picture).next() {
+        // One of its own size.
+        Some((only, _)) if off(film.paper().size, size.mm()) => {
+            of_file = Film::pictures(size.mm(), film.layout().clone(), vec![only.clone()])?;
+            (&of_file, 0)
+        }
+        _ => (film, picture),
+    };
     let [width, height] = size.pixels.map(|n| n as usize);
     let mut rgb = Vec::with_capacity(width * height * 3);
     let surface = size.surface();
@@ -141,9 +226,29 @@ enum Kind {
         to: PathBuf,
         replace: bool,
     },
-    Png {
+    Folder {
         folder: PathBuf,
+        /// Of each picture, with folders. Without them they are numbered.
+        names: Option<Vec<PathBuf>>,
+        format: Format,
     },
+    /// One picture.
+    File {
+        to: PathBuf,
+        replace: bool,
+        format: Format,
+    },
+}
+
+/// What the files are called.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Names {
+    /// A folder "Movie" with numbers.
+    Movie,
+    /// The only picture, or the film, becomes the file that was chosen.
+    One,
+    /// A new folder of this name, and a name for each of the pictures in it.
+    Images(String, Vec<PathBuf>),
 }
 
 /// What a film is made for.
@@ -151,6 +256,7 @@ pub struct Target<'a> {
     pub format: Format,
     /// The file, or the folder in which one is made for the pictures.
     pub to: &'a Path,
+    pub names: &'a Names,
     /// The user has agreed that the file is replaced.
     pub replace: bool,
     /// Its files are the originals.
@@ -183,11 +289,27 @@ impl Output {
                     replace: target.replace,
                 }
             }
-            Format::Png => {
-                let inside = target.to.join("Movie");
+            format if *target.names == Names::One => {
+                outside_library(target.to, library).map_err(Trouble::Failed)?;
+                Kind::File {
+                    to: target.to.to_owned(),
+                    replace: target.replace,
+                    format,
+                }
+            }
+            format => {
+                let (name, names) = match target.names {
+                    Names::Images(folder, names) => (folder.as_str(), Some(names.clone())),
+                    Names::Movie | Names::One => ("Movie", None),
+                };
+                let inside = target.to.join(name);
                 outside_library(&inside, library).map_err(Trouble::Failed)?;
-                let folder = new_folder(target.to).map_err(failed)?;
-                Kind::Png { folder }
+                let folder = new_folder(target.to, name).map_err(failed)?;
+                Kind::Folder {
+                    folder,
+                    names,
+                    format,
+                }
             }
         };
         Ok(Self {
@@ -200,7 +322,7 @@ impl Output {
     }
 
     /// Red, green and blue of the next one.
-    pub fn picture(&mut self, rgb: Vec<u8>) -> Result<(), Trouble> {
+    pub fn picture(&mut self, rgb: Vec<u8>, size: [u32; 2]) -> Result<(), Trouble> {
         self.done += 1;
         match &mut self.kind {
             Kind::Mp4 { encoder, .. } => {
@@ -209,10 +331,30 @@ impl Output {
                 }
                 Ok(())
             }
-            Kind::Png { folder } => {
-                let path = folder.join(format!("{:04}.png", self.done));
-                let size = self.size;
-                write_png(&path, &Pixels { rgb, size }).map_err(Trouble::Failed)
+            Kind::Folder {
+                folder,
+                names,
+                format,
+            } => {
+                let name = match names {
+                    Some(names) => names.get(self.done - 1).cloned(),
+                    None => Some(format!("{:04}.{}", self.done, format.extension()).into()),
+                };
+                let path = folder.join(name.unwrap_or_default());
+                if let Some(within) = path.parent() {
+                    fs::create_dir_all(within).map_err(failed)?;
+                }
+                write_picture(&path, &Pixels { rgb, size }, *format).map_err(Trouble::Failed)
+            }
+            Kind::File {
+                to,
+                replace,
+                format,
+            } => {
+                if !*replace && to.exists() {
+                    return Err(Trouble::Failed(BY_NOW.into()));
+                }
+                write_picture(to, &Pixels { rgb, size }, *format).map_err(Trouble::Failed)
             }
         }
     }
@@ -220,7 +362,8 @@ impl Output {
     /// Looks at the file again before it gets its name.
     pub fn finish(mut self) -> Result<PathBuf, Trouble> {
         let path = match &mut self.kind {
-            Kind::Png { folder } => folder.clone(),
+            Kind::Folder { folder, .. } => folder.clone(),
+            Kind::File { to, .. } => to.clone(),
             Kind::Mp4 {
                 encoder,
                 part,
@@ -245,8 +388,7 @@ impl Output {
                     )));
                 }
                 if !*replace && to.exists() {
-                    let why = "there is a file with this name by now";
-                    return Err(Trouble::Failed(why.into()));
+                    return Err(Trouble::Failed(BY_NOW.into()));
                 }
                 fs::rename(&*part, &*to).map_err(failed)?;
                 to.clone()
@@ -269,7 +411,9 @@ impl Drop for Output {
                 fs::remove_file(part)
             }
             // It was made for these pictures, so nothing else is in it.
-            Kind::Png { folder } => fs::remove_dir_all(folder),
+            Kind::Folder { folder, .. } => fs::remove_dir_all(folder),
+            // It is written as a whole, or not at all.
+            Kind::File { .. } => Ok(()),
         };
     }
 }
@@ -278,7 +422,7 @@ impl Drop for Output {
 #[allow(clippy::too_many_arguments)]
 pub fn write(
     film: &Film,
-    size: Size,
+    sizes: Sizes,
     rate: f64,
     target: &Target,
     source: &dyn FrameSource,
@@ -286,15 +430,22 @@ pub fn write(
     cancel: &CancelToken,
     progress: &mut dyn FnMut(usize),
 ) -> Result<Saved, Trouble> {
-    let mut output = Output::create(target, size.pixels, rate)?;
+    let first = sizes.of(film, 0);
+    let mut output = Output::create(target, first.pixels, rate)?;
     let mut missing = 0;
     for picture in 0..film.pages() {
+        let size = sizes.of(film, picture);
         let (rgb, failed) = draw(film, picture, size, source, texts, cancel)?;
         missing += usize::from(failed);
-        output.picture(rgb)?;
+        // After the last look at the button, a single file is written at once.
+        if cancel.is_cancelled() {
+            return Err(Trouble::Stopped);
+        }
+        output.picture(rgb, size.pixels)?;
         progress(picture + 1);
     }
-    if cancel.is_cancelled() {
+    // A single file is there already.
+    if cancel.is_cancelled() && *target.names != Names::One {
         return Err(Trouble::Stopped);
     }
     Ok(Saved {
@@ -304,13 +455,13 @@ pub fn write(
     })
 }
 
-/// "Movie", or the first "Movie 2" and so on that is not there yet.
-fn new_folder(within: &Path) -> std::io::Result<PathBuf> {
+/// With this name, or with the first number after it that is not there yet.
+fn new_folder(within: &Path, name: &str) -> std::io::Result<PathBuf> {
     let mut number = 1;
     loop {
         let path = within.join(match number {
-            1 => "Movie".to_owned(),
-            n => format!("Movie {n}"),
+            1 => name.to_owned(),
+            n => format!("{name} {n}"),
         });
         match fs::create_dir(&path) {
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists && number < 10_000 => {
