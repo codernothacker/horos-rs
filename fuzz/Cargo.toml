@@ -19,8 +19,7 @@ viewer-net = { path = "../crates/net" }
 viewer-roi = { path = "../crates/roi" }
 viewer-roi-store = { path = "../crates/roi-store" }
 viewer-types = { path = "../crates/types" }
-# For the MED-1 target, see targets/media.rs.
-# viewer-media = { path = "../crates/media" }
+viewer-media = { path = "../crates/media" }
 
 # To encode the seeds.
 charls = { version = "0.4.2", features = ["static"] }
@@ -112,7 +111,7 @@ name = "roi_read"
 path = "targets/roi_read.rs"
 test = false
 
-# [[bin]]
-# name = "media"
-# path = "targets/media.rs"
-# test = false
+[[bin]]
+name = "media"
+path = "targets/media.rs"
+test = false

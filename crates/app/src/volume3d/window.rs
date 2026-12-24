@@ -3,6 +3,7 @@
 use super::gpu::{Detail, Gfx};
 use super::scene::{SavedScene, Scene};
 use crate::browser::date;
+use crate::feature::{Command, Kind, Request};
 use crate::mpr::Loaded;
 use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load};
 use crate::tasks::{Post, Services};
@@ -295,6 +296,10 @@ impl Window {
         }
         if let Stage::Ready(scene) = &mut self.stage {
             scene.logic(env.gfx);
+            if let Some(position) = scene.picked() {
+                let show = Command::ShowPosition(self.series, position);
+                env.services.ask(Request::To(Kind::Mpr, show));
+            }
         }
     }
 
