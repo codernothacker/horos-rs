@@ -330,7 +330,7 @@ impl Rois {
             .collapsible(false)
             .resizable(false)
             .open(&mut open)
-            .default_pos(ui.max_rect().right_top() + egui::vec2(-340.0, 130.0));
+            .default_pos(ui.max_rect().right_top() + egui::vec2(-330.0 - super::LIST_WIDTH, 130.0));
         window.show(ui.ctx(), |ui| {
             ui.set_width(300.0);
             fields(ui, &mut limits, &unit);

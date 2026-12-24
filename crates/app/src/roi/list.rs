@@ -156,7 +156,12 @@ impl Rois {
         egui::ScrollArea::vertical()
             .id_salt("roi-details")
             .auto_shrink([false, false])
-            .show(ui, |ui| self.details(ui));
+            .show(ui, |ui| {
+                // Lines of text and no buttons: close together, the histogram is in sight.
+                ui.spacing_mut().interact_size.y = 14.0;
+                ui.spacing_mut().item_spacing.y = 2.0;
+                self.details(ui);
+            });
     }
 
     fn row(&self, ui: &mut Ui, id: RoiId, roi: &Roi, place: &str, short: &str) -> bool {
