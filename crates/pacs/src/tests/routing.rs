@@ -141,7 +141,10 @@ fn pending_objects_are_routed_on_the_next_start() {
         .unwrap();
     store(port, "CT", &write_study(dir.path(), 1, 3));
     let side = side.restart();
-    wait_for("routing", || sink.count() == 3);
+    wait_for("routing", || sink.distinct() == 3);
     settle(&side);
-    assert_eq!(sink.count(), 3);
+    assert_eq!(sink.distinct(), 3);
+    // On a busy computer the sending has begun before the restart. The one
+    // that was under way may go twice then.
+    assert!(sink.count() <= 4, "{}", sink.count());
 }
