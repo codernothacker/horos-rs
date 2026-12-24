@@ -1,6 +1,6 @@
 //! What `--flow` and the tests ask a window about.
 
-use super::gpu::{display, plain_frame};
+use super::gpu::{LayerJob, display, plain_frame};
 use super::look::CLUTS;
 use super::scene::Scene;
 use viewer_mpr::View;
@@ -17,6 +17,15 @@ pub struct Expected {
 }
 
 impl Scene {
+    /// What the lower volume on the screen is computed from, for each view with a picture.
+    pub fn shown_layers(&self) -> Vec<(View, &LayerJob)> {
+        let shown = self.places.iter().filter_map(|(view, _)| {
+            let wanted = self.pictures[*view as usize].wanted()?;
+            Some((*view, wanted.layers.first()?))
+        });
+        shown.collect()
+    }
+
     /// Every view on screen as the CPU computes it from the volume in main memory. Lines and
     /// text on top are not included.
     pub fn expected(&self) -> Result<Vec<Expected>, String> {

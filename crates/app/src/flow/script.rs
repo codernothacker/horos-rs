@@ -22,10 +22,11 @@ use std::time::Duration;
 use viewer_engine::{Command, EdgeLabels, ViewTransform, Zoom, header_edge_labels};
 use viewer_library::{SeriesRow, StudyId};
 use viewer_mpr::{Command as Move, SlabMode};
-use viewer_render::ViewFrom;
+use viewer_render::headless::reslice;
+use viewer_render::{ReslicePlane, Slab, ViewFrom};
 use viewer_roi::{Channel, Roi, Shape, Spacing};
 use viewer_roi_tools::Tool;
-use viewer_types::{Pixels, Window};
+use viewer_types::{Pixels, PlaneGeometry, Window};
 
 /// Large volumes on a software adapter.
 const LIMIT: Duration = Duration::from_secs(300);
@@ -105,6 +106,9 @@ enum Do {
         window: Option<[f64; 2]>,
         /// Thickness in mm, and `mean`, `max` or `min`.
         slab: Option<(f64, String)>,
+        /// More planes to compute as those on the screen, without a slab.
+        #[serde(default)]
+        planes: Vec<Plane>,
     },
     Volume {
         series: String,
@@ -118,6 +122,17 @@ enum Do {
         remove: Option<([f64; 3], f64)>,
     },
     Close,
+}
+
+/// The middle of the first pixel, and the directions along a row and down a column.
+#[derive(Clone, Debug, Deserialize)]
+struct Plane {
+    name: String,
+    origin: [f64; 3],
+    row: [f64; 3],
+    column: [f64; 3],
+    spacing: f64,
+    size: [u32; 2],
 }
 
 pub fn steps(file: Option<&Path>) -> Result<Vec<Box<dyn Step>>, String> {
@@ -332,7 +347,9 @@ impl Step for Work {
             Do::Order { tile } => order(content(stage.view(app), *tile)?),
             Do::Measure { tile, points, .. } => measured(stage, app, *tile, points)?,
             Do::Walk { .. } => json!({ "shown": self.walked }),
-            Do::Mpr { points, at, .. } => {
+            Do::Mpr {
+                points, at, planes, ..
+            } => {
                 let window = app.features.mpr.window(self.tab);
                 let scene = window.and_then(mpr::Window::scene).ok_or("no volume")?;
                 let volume = scene.base.volume.as_ref().ok_or("no volume")?;
@@ -343,8 +360,11 @@ impl Step for Work {
                     }
                     None => json!({ "at": p, "value": sample(volume.sample(*p)) }),
                 };
+                let gfx = app.features.mpr.gfx.as_ref().ok_or("no shaders")?;
+                let planes = self.planes(stage, gfx, scene, planes)?;
                 json!({
                     "wanted": at,
+                    "planes": planes,
                     "crosshair": scene.planes.get().crosshair(),
                     "dims": volume.grid().dims(),
                     "points": points.iter().map(of).collect::<Vec<_>>(),
@@ -460,6 +480,50 @@ impl Work {
             scene.set_slab(*thickness, mode);
         }
         Ok(())
+    }
+
+    /// Writes the values of the lower series in the views and on `more` planes, as the adapter
+    /// computes them, into files of 32-bit numbers, row by row.
+    fn planes(
+        &self,
+        stage: &Stage,
+        gfx: &mpr::gpu::Gfx,
+        scene: &mpr::Scene,
+        more: &[Plane],
+    ) -> Result<Vec<Value>, String> {
+        let views = scene.shown_layers();
+        let (_, any) = views.first().ok_or("no view has a picture")?;
+        let (volume, outside) = (any.volume.clone(), any.outside);
+        let mut jobs: Vec<_> = views
+            .iter()
+            .map(|(view, l)| (format!("{view:?}").to_lowercase(), l.plane, l.slab))
+            .collect();
+        jobs.extend(more.iter().map(|p| {
+            let geometry = PlaneGeometry {
+                origin: p.origin,
+                row_dir: p.row,
+                col_dir: p.column,
+                row_spacing: p.spacing,
+                col_spacing: p.spacing,
+            };
+            let size = p.size;
+            (p.name.clone(), ReslicePlane { geometry, size }, Slab::THIN)
+        }));
+        let mut all = Vec::new();
+        for (name, plane, slab) in jobs {
+            let values = reslice(&gfx.device, &gfx.queue, &volume, &plane, &slab, outside)
+                .map_err(|e| format!("{name}: {e}"))?;
+            let file = format!("{}-{name}.f32", self.entry.name);
+            let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+            std::fs::write(stage.dir.join(&file), bytes).map_err(|e| format!("{file}: {e}"))?;
+            let g = plane.geometry;
+            all.push(json!({
+                "file": file, "size": plane.size, "outside": outside, "slab_mm": slab.thickness,
+                "origin": g.origin, "row": g.row_dir, "column": g.col_dir,
+                "spacing_along_row_column": [g.col_spacing, g.row_spacing],
+            }));
+        }
+        Ok(all)
     }
 
     fn set_camera(&self, app: &mut App) -> Result<(), String> {
