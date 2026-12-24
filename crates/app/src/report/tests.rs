@@ -1,0 +1,303 @@
+//! The way of a report, with made-up studies and without LibreOffice.
+
+use super::*;
+use crate::app::App;
+use crate::testing::make_test_data::report::{make, pdf};
+use crate::testing::*;
+use egui_kittest::kittest::{NodeT, Queryable};
+use std::cell::RefCell;
+use std::fs;
+use std::io::Read;
+use viewer_dicom_core::DicomFile;
+use viewer_report::{Compared, Content, Found, default_template, fill, pdf_of};
+
+thread_local! {
+    /// The file that the user picks.
+    static PICKED: RefCell<Option<PathBuf>> = const { RefCell::new(None) };
+}
+/// What was opened in other programs, by all tests.
+static OPENED: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
+
+fn quiet(p: &mut Program) {
+    let app = app(p);
+    app.report = None;
+    let report = &mut app.features.report;
+    report.office = || None;
+    report.opener = |path| {
+        lock(&OPENED).push(path.to_owned());
+        Ok(())
+    };
+    report.dialog = |_, _, done| {
+        done(PICKED.with(|p| p.borrow().clone()));
+        Ok(())
+    };
+}
+
+fn program(folder: &Path) -> Program {
+    let mut p = with_data(folder, 1, make);
+    quiet(&mut p);
+    p
+}
+
+fn study(p: &mut Program) -> StudyRow {
+    app(p).browser.row(0).unwrap().clone()
+}
+
+fn page(app: &App) -> &ReportPage {
+    app.features.report.pages.values().last().expect("a tab")
+}
+
+fn drafts(app: &App) -> Vec<Info> {
+    let uid = page(app).uid();
+    app.features.report.of_study(uid.as_deref())
+}
+
+fn show(p: &mut Program) {
+    let study = study(p).id;
+    app(p).request(Request::To(Kind::Report, Command::Reports(study)));
+    until(p, "tab", |a| {
+        !a.features.report.pages.is_empty() && a.features.report.settled()
+    });
+    p.run_steps(2);
+}
+
+fn click(p: &mut Program, label: &str) {
+    p.get_by_label(label).click();
+    p.run_steps(3);
+}
+
+fn odt(text: &str) -> Vec<u8> {
+    let content = Content {
+        fields: [("institutionName".to_owned(), text.to_owned())].into(),
+        ..Content::default()
+    };
+    fill(&default_template().unwrap(), &content).unwrap().odt
+}
+
+fn text_of(odt: &Path) -> String {
+    let mut zip = zip::ZipArchive::new(fs::File::open(odt).unwrap()).unwrap();
+    let mut text = String::new();
+    let mut content = zip.by_name("content.xml").unwrap();
+    content.read_to_string(&mut text).unwrap();
+    text
+}
+
+fn state(p: &mut Program) -> &'static str {
+    until(p, "list", |a| a.browser.idle());
+    p.run_steps(3);
+    let row = study(p);
+    app(p).features.report.states.of(&row)
+}
+
+/// Finishes the newest draft with a PDF that says this.
+fn pick(p: &mut Program, folder: &Path, text: &str) {
+    let path = folder.join("mine.pdf");
+    fs::write(&path, pdf(text)).unwrap();
+    PICKED.with(|p| *p.borrow_mut() = Some(path));
+    click(p, "Finish with a PDF of yours…");
+    until(p, "PDF", |a| page(a).pdf().is_some() && page(a).settled());
+    p.run_steps(2);
+}
+
+/// Where the page cannot be drawn, it must be opened in another program.
+fn look(p: &mut Program) {
+    if !cfg!(windows) {
+        assert!(!page(app(p)).may_finish());
+        click(p, "Open the PDF in another program");
+    }
+}
+
+#[test]
+fn a_report_is_written_finished_and_replaced() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let row = study(&mut p);
+    assert_eq!(state(&mut p), "");
+    let library = app(&mut p).library().unwrap().clone();
+    let series = library.series(row.id).unwrap()[0].id;
+    let entry = library.frame_entries(series).unwrap()[4].clone();
+    let key = (entry.image, entry.source.frame);
+    library.set_key_image(key.0, key.1, true).unwrap();
+    show(&mut p);
+    p.get_by_label("There is no draft for this study.");
+    click(&mut p, "New report");
+    until(&mut p, "draft", |a| drafts(a).len() == 1);
+    until(&mut p, "copy", |a| {
+        matches!(drafts(a)[0].state, State::Kept(_))
+    });
+    let draft = drafts(app(&mut p)).remove(0);
+    let text = text_of(&draft.document);
+    let name = viewer_library::display_name(&row.patient_name);
+    assert!(
+        text.contains(&name) && text.contains(&row.patient_id),
+        "{text}"
+    );
+    assert!(
+        text.contains("Pictures/key-image-1.png") && text.contains("image 5"),
+        "{text}"
+    );
+    assert!(text.contains(&dates::of(&row.study_date)));
+    assert_eq!(state(&mut p), "Draft");
+    assert_eq!(page(app(&mut p)).error, None);
+
+    // It is opened in the program of the user.
+    click(&mut p, "Edit");
+    until(&mut p, "editor", |_| {
+        lock(&OPENED).contains(&draft.document)
+    });
+
+    // The PDF of somebody else.
+    pick(&mut p, folder.path(), "Sample, Bob EX-9");
+    let no = Found::No;
+    assert_eq!(
+        page(app(&mut p)).compared(),
+        Some(Compared::Text { name: no, id: no })
+    );
+    look(&mut p);
+    assert!(!page(app(&mut p)).may_finish());
+    p.get_by_label_contains("The name of the patient is not in the text of the PDF.");
+    p.get_by_label_contains("The ID of the patient is not in the text of the PDF.");
+    p.get_by_label(&dates::of(&row.study_date));
+    let finish = p.get_by_label("Finish the report");
+    assert!(finish.accesskit_node().is_disabled());
+    click(
+        &mut p,
+        "I have compared the PDF with the study. It is the right patient.",
+    );
+    assert!(page(app(&mut p)).may_finish());
+    click(&mut p, "Cancel");
+    assert_eq!(page(app(&mut p)).versions.len(), 0);
+
+    // The right one.
+    let words = format!("{name} {}", row.patient_id);
+    pick(&mut p, folder.path(), &words);
+    look(&mut p);
+    assert!(
+        page(app(&mut p)).may_finish(),
+        "{:?}",
+        page(app(&mut p)).compared()
+    );
+    click(&mut p, "Finish the report");
+    until(&mut p, "finished", |a| {
+        page(a).done == Some(1) && page(a).versions.len() == 1
+    });
+    p.run_steps(2);
+    p.get_by_label("Version 1 is finished and in the library.");
+    let first = page(app(&mut p)).versions[0].clone();
+    let bytes = fs::read(&first.path).unwrap();
+    assert_eq!(
+        pdf_of(&DicomFile::open(&first.path).unwrap()),
+        Some(pdf(&words))
+    );
+    until(&mut p, "nothing open", |a| !drafts(a)[0].open);
+    until(&mut p, "row", |a| {
+        a.browser
+            .row(0)
+            .is_some_and(|r| r.image_count == row.image_count + 1)
+    });
+    assert_eq!(state(&mut p), "Finished");
+
+    // It is written again, and the new version names the first.
+    fs::write(&draft.document, odt("Again")).unwrap();
+    until(&mut p, "second state", |a| drafts(a)[0].kept.len() == 2);
+    assert_eq!(state(&mut p), "New draft");
+    pick(&mut p, folder.path(), &words);
+    look(&mut p);
+    click(&mut p, "Finish the report");
+    until(&mut p, "second", |a| {
+        page(a).done == Some(2) && page(a).versions.len() == 2
+    });
+    let versions = page(app(&mut p)).versions.clone();
+    let second = versions.iter().find(|v| !v.replaced).unwrap();
+    let uid = first.version.object.sop_instance_uid.clone();
+    assert_eq!(second.version.before, [uid]);
+    assert_eq!(fs::read(&first.path).unwrap(), bytes);
+
+    // A finished one is opened as a copy, which is gone afterwards.
+    app(&mut p).with_features(|f, cx| {
+        f.report.want(1, Wanted::Open(second.path.clone()), cx);
+    });
+    let work = library.root().join(WORK);
+    let is_copy =
+        |path: &PathBuf| path.starts_with(&work) && fs::read(path).is_ok_and(|b| b == pdf(&words));
+    until(&mut p, "copy", |_| lock(&OPENED).iter().any(is_copy));
+    app(&mut p).close();
+    assert!(!work.exists());
+}
+
+#[test]
+fn drafts_outlive_the_program() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    show(&mut p);
+    click(&mut p, "New report");
+    until(&mut p, "draft", |a| drafts(a).len() == 1);
+    let draft = drafts(app(&mut p)).remove(0);
+    // Saved right before the end.
+    fs::write(&draft.document, odt("Last")).unwrap();
+    let library = app(&mut p).library().unwrap().root().to_owned();
+    app(&mut p).close();
+    drop(p);
+    // And once more while the program does not run. A version had no time to be imported.
+    fs::write(&draft.document, odt("Later")).unwrap();
+    let id = library.join(DRAFTS).join(&draft.id);
+    let mut waits = Draft::open(&id).unwrap();
+    assert_eq!(waits.kept().len(), 2);
+    let image = {
+        let opened = Library::open(&library).unwrap();
+        let study = opened.studies(&Default::default()).unwrap().rows[0].id;
+        let files = opened.study_files(study).unwrap();
+        DicomFile::open(&files[0].path).unwrap()
+    };
+    let (reference, bytes) = viewer_report::finish(&viewer_report::NewReport {
+        image: &image,
+        pdf: &pdf("Waits"),
+        title: "Report",
+        sources: &[],
+        before: &[],
+        software: &work::software(),
+        now: (viewer_report::Day::new(2026, 12, 24).unwrap(), [1, 2, 3]),
+    })
+    .unwrap();
+    waits
+        .finish(1, &reference.sop_instance_uid, &bytes)
+        .unwrap();
+    drop(waits);
+
+    let mut p = start(library, Vec::new());
+    until(&mut p, "library", |a| a.library_open() && a.browser.idle());
+    quiet(&mut p);
+    show(&mut p);
+    until(&mut p, "copy", |a| drafts(a)[0].kept.len() == 3);
+    let info = drafts(app(&mut p)).remove(0);
+    assert!(info.finished[0].waits.is_none() && info.open);
+    assert_eq!(page(app(&mut p)).versions.len(), 1);
+
+    // An earlier state, and the end of the draft.
+    click(&mut p, "Saved states");
+    p.run_steps(30);
+    app(&mut p).with_features(|f, cx| {
+        let wanted = Wanted::GoBack {
+            draft: info.id.clone(),
+            copy: 1,
+            is_closed: false,
+        };
+        f.report.want(1, wanted, cx);
+    });
+    until(&mut p, "fourth state", |a| drafts(a)[0].kept.len() == 4);
+    let kept = drafts(app(&mut p)).remove(0).kept;
+    assert_eq!(
+        fs::read(&kept[0].path).unwrap(),
+        fs::read(&info.document).unwrap()
+    );
+    click(&mut p, "Discard…");
+    click(&mut p, "Discard");
+    until(&mut p, "discarded", |a| drafts(a).is_empty());
+    assert!(
+        id.parent()
+            .unwrap()
+            .join("discarded")
+            .join(&info.id)
+            .is_dir()
+    );
+}

@@ -29,6 +29,7 @@ mod paint;
 mod panel;
 mod settings;
 mod store;
+pub use store::{Measured, measured};
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]

@@ -494,3 +494,47 @@ fn a_roi_stays_on_its_image_when_others_arrive() {
         assert_eq!(drawn(&mut p).len(), count);
     }
 }
+
+#[test]
+fn rois_of_all_kinds_make_a_table_with_units() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    settle(&mut p);
+    let store = store(&mut p);
+    let none = super::measured(&store.library, store.study).unwrap();
+    assert!(none.set.is_none() && none.notes.is_empty());
+    let snapshot = elsewhere(&mut p, all_kinds(), false);
+    store.save(&snapshot).unwrap();
+    let measured = super::measured(&store.library, store.study).unwrap();
+    assert_eq!(measured.notes, [""; 0]);
+    let table = viewer_report::measurement_table(&measured.set.unwrap(), |i| {
+        assert!(!i.image.sop_instance_uid.is_empty());
+        "Image 1".into()
+    });
+    println!("{table:#?}");
+    let has = |name: &str, what: &str, ends: &str| {
+        table
+            .rows
+            .iter()
+            .any(|r| r[0] == name && r[2].contains(what) && r[3].ends_with(ends))
+    };
+    for (name, what, unit) in [
+        ("Region 0", "Length", " mm"),
+        ("Region 2", "Angle", "°"),
+        ("Region 3", "Angle", "°"),
+        ("Region 4", "Area", " mm²"),
+        ("Region 5", "Area", " mm²"),
+        ("Region 6", "Area", " mm²"),
+        ("Region 8", "Area", " mm²"),
+        ("Region 11", "Area", " mm²"),
+        ("Region 5", "Mean", " HU"),
+    ] {
+        assert!(has(name, what, unit), "{name} {what} {unit}");
+    }
+    assert!(
+        table
+            .rows
+            .iter()
+            .all(|r| r[1] == "Image 1" && !r[3].contains("NaN"))
+    );
+}

@@ -324,6 +324,12 @@ impl Draft {
         Ok(draft)
     }
 
+    /// The name of its folder.
+    pub fn id(&self) -> &str {
+        let id = self.folder.file_name().and_then(|n| n.to_str());
+        id.unwrap_or_default()
+    }
+
     /// What the user edits. Open it in another program, and leave it alone otherwise.
     pub fn document(&self) -> PathBuf {
         self.folder.join(&self.name)
@@ -596,7 +602,7 @@ impl Draft {
 
     /// Takes the report out of the list. Its folder is moved and not deleted. Gives its new
     /// place.
-    pub fn discard(self) -> Result<PathBuf> {
+    pub fn discard(&self) -> Result<PathBuf> {
         if self.stamp()?.is_some() && self.is_held()? {
             return Err(DraftError::Open);
         }
@@ -659,38 +665,81 @@ fn is_passing(e: &io::Error) -> bool {
     is_held(e) || matches!(e.kind(), NotFound | PermissionDenied)
 }
 
-/// Looks at a draft on a thread of its own.
+/// Those that nothing has happened to for this time are looked at only now and then.
+const AWAKE: Duration = Duration::from_secs(600);
+/// For these, how many looks at the others lie between two looks.
+const SELDOM: u32 = 16;
+
+/// A draft that is watched, and may be used on any thread.
+#[derive(Clone)]
+pub struct Shared(Arc<Mutex<Draft>>);
+
+impl Shared {
+    /// Waits for a look that goes on, so not for the UI thread.
+    pub fn lock(&self) -> MutexGuard<'_, Draft> {
+        // Nothing is half done in a draft after a panic: its files are the truth.
+        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+}
+
+struct Watched {
+    draft: Shared,
+    until: Instant,
+    told: Option<State>,
+}
+
+type List = Arc<Mutex<Vec<Watched>>>;
+
+/// Looks at drafts on a thread of its own.
 pub struct Watch {
-    draft: Arc<Mutex<Draft>>,
+    list: List,
     stop: Option<Sender<()>>,
     thread: Option<JoinHandle<()>>,
 }
 
+fn locked(list: &List) -> MutexGuard<'_, Vec<Watched>> {
+    list.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 impl Watch {
     /// `tell` hears of each new state, on the thread.
-    pub fn start(draft: Draft, tell: impl FnMut(State) + Send + 'static) -> io::Result<Self> {
-        let draft = Arc::new(Mutex::new(draft));
+    pub fn start(tell: impl FnMut(&Draft, State) + Send + 'static) -> io::Result<Self> {
+        let list = List::default();
         let (stop, stopped) = channel();
-        let watched = Arc::clone(&draft);
+        let watched = Arc::clone(&list);
         let thread = std::thread::Builder::new()
-            .name("report".into())
+            .name("reports".into())
             .spawn(move || watch(&watched, &stopped, tell))?;
         Ok(Self {
-            draft,
+            list,
             stop: Some(stop),
             thread: Some(thread),
         })
     }
 
-    /// Waits for a look that goes on, so not for the UI thread.
-    pub fn draft(&self) -> MutexGuard<'_, Draft> {
-        // Nothing is half done in a draft after a panic: its files are the truth.
-        self.draft.lock().unwrap_or_else(PoisonError::into_inner)
+    /// Never waits long.
+    pub fn add(&self, draft: Draft) -> Shared {
+        let draft = Shared(Arc::new(Mutex::new(draft)));
+        locked(&self.list).push(Watched {
+            draft: draft.clone(),
+            until: Instant::now() + AWAKE,
+            told: None,
+        });
+        draft
     }
 
-    /// For threads that work with the draft while it is watched.
-    pub fn shared(&self) -> Arc<Mutex<Draft>> {
-        Arc::clone(&self.draft)
+    /// The user is about to work with it.
+    pub fn wake(&self, draft: &Shared) {
+        for watched in locked(&self.list).iter_mut() {
+            if Arc::ptr_eq(&watched.draft.0, &draft.0) {
+                watched.until = Instant::now() + AWAKE;
+            }
+        }
+    }
+
+    /// Before it is discarded.
+    pub fn remove(&self, draft: &Shared) {
+        locked(&self.list).retain(|w| !Arc::ptr_eq(&w.draft.0, &draft.0));
     }
 
     /// Ends after a last look, which [`Self::has_ended`] tells.
@@ -703,19 +752,45 @@ impl Watch {
     }
 }
 
-fn watch(draft: &Mutex<Draft>, stop: &Receiver<()>, mut tell: impl FnMut(State)) {
-    let draft = || draft.lock().unwrap_or_else(PoisonError::into_inner);
-    let mut told = None;
-    loop {
-        let state = draft().look(Instant::now());
-        if told.as_ref() != Some(&state) {
-            told = Some(state.clone());
-            tell(state);
+fn watch(list: &List, stop: &Receiver<()>, mut tell: impl FnMut(&Draft, State)) {
+    for round in (0..SELDOM).cycle() {
+        // Files are read without the list, since others may want to add to it.
+        let now = Instant::now();
+        let due = |w: &&Watched| round == 0 || w.until > now;
+        let drafts: Vec<Shared> = locked(list)
+            .iter()
+            .filter(due)
+            .map(|w| w.draft.clone())
+            .collect();
+        for shared in drafts {
+            let mut draft = shared.lock();
+            let state = draft.look(Instant::now());
+            let news = {
+                let mut list = locked(list);
+                let found = list.iter_mut().find(|w| Arc::ptr_eq(&w.draft.0, &shared.0));
+                found.is_some_and(|w| {
+                    let news = w.told.as_ref() != Some(&state);
+                    if news && w.told.replace(state.clone()).is_some() {
+                        w.until = Instant::now() + AWAKE;
+                    }
+                    news
+                })
+            };
+            if news {
+                tell(&draft, state);
+            }
         }
         if stop.recv_timeout(EVERY) != Err(RecvTimeoutError::Timeout) {
-            // Dropped. Nobody is there for an error; the document itself stays.
-            let _ = draft().look_last();
-            return;
+            break;
+        }
+    }
+    let now = Instant::now();
+    for watched in locked(list).iter() {
+        let mut draft = watched.draft.lock();
+        // Reading them all could take long.
+        if watched.until > now || draft.stamp().is_ok_and(|s| s != draft.done) {
+            // Nobody is there for an error; the document itself stays.
+            let _ = draft.look_last();
         }
     }
 }

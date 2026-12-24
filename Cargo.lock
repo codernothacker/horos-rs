@@ -4301,14 +4301,17 @@ dependencies = [
  "viewer-net",
  "viewer-pacs",
  "viewer-render",
+ "viewer-report",
  "viewer-roi",
  "viewer-roi-store",
  "viewer-roi-tools",
  "viewer-surface",
  "viewer-types",
  "viewer-volume-edit",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
+ "zip",
 ]
 
 [[package]]

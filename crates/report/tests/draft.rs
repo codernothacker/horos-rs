@@ -199,21 +199,35 @@ fn a_watch_tells_and_ends() {
     let folder = tempfile::tempdir().unwrap();
     let (draft, _) = start(folder.path());
     let (sender, told) = std::sync::mpsc::channel();
-    let mut watch = Watch::start(draft, move |s| drop(sender.send(s))).unwrap();
-    let wait = |number| {
+    let mut watch = Watch::start(move |d, s| drop(sender.send((d.id().to_owned(), s)))).unwrap();
+    let draft = watch.add(draft);
+    let id = draft.lock().id().to_owned();
+    let wait = |id: &str, number| {
         let kept = |s: &State| matches!(s, State::Kept(k) if k.number == number);
-        while !kept(&told.recv_timeout(Duration::from_secs(20)).unwrap()) {}
+        while !matches!(told.recv_timeout(Duration::from_secs(20)).unwrap(), (i, s) if i == id && kept(&s))
+        {
+        }
     };
-    wait(1);
-    save(&watch.draft(), &odt(1));
-    wait(2);
+    wait(&id, 1);
+    save(&draft.lock(), &odt(1));
+    wait(&id, 2);
+    // Another one.
+    let other = Drafts::new(folder.path())
+        .create(subject(), &odt(7))
+        .unwrap();
+    let name = other.id().to_owned();
+    let other = watch.add(other);
+    wait(&name, 1);
+    save(&other.lock(), &odt(8));
+    wait(&name, 2);
+    watch.remove(&other);
     // Saved just before the end of the program.
-    save(&watch.draft(), &odt(2));
+    save(&draft.lock(), &odt(2));
     watch.end();
     while !watch.has_ended() {
         std::thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(state(&watch.draft().kept().last().unwrap().path), Some(2));
+    assert_eq!(state(&draft.lock().kept().last().unwrap().path), Some(2));
 }
 
 /// Kills a process that saves, again and again at another moment.
