@@ -2,12 +2,16 @@
 
 use super::store::{ImageSnapshot, RoiSnapshot, SaveFailure, Snapshot, Stop, Store};
 use super::tests::{at, button, lines, program, pull, rois, settle, study, take};
+use super::value_of;
 use crate::app::App;
+use crate::films;
 use crate::testing::{Program, app, open, until, view};
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::Queryable;
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
+use viewer_engine::CancelToken;
 use viewer_library::Library;
 use viewer_roi::{Mask, Point, Roi, Shape};
 use viewer_roi_store::is_roi_file;
@@ -501,32 +505,80 @@ fn rois_of_all_kinds_make_a_table_with_units() {
     let mut p = program(folder.path());
     settle(&mut p);
     let store = store(&mut p);
-    let none = super::measured(&store.library, store.study).unwrap();
-    assert!(none.set.is_none() && none.notes.is_empty());
+    let none = super::measured(&store.library, store.study, true).unwrap();
+    assert!(none.set.is_none() && none.notes.is_empty() && none.sheet.len() == 0);
     let snapshot = elsewhere(&mut p, all_kinds(), false);
     store.save(&snapshot).unwrap();
-    let measured = super::measured(&store.library, store.study).unwrap();
+    let measured = super::measured(&store.library, store.study, true).unwrap();
     assert_eq!(measured.notes, [""; 0]);
-    let table = viewer_report::measurement_table(&measured.set.unwrap(), |i| {
-        assert!(!i.image.sop_instance_uid.is_empty());
-        "Image 1".into()
-    });
+    let table = viewer_report::measurement_table(
+        &measured.set.unwrap(),
+        |i| {
+            assert!(!i.image.sop_instance_uid.is_empty());
+            "Image 1".into()
+        },
+        value_of,
+    );
     let rows: Vec<String> = table.rows.iter().map(|r| r.join("|")).collect();
     for wanted in [
-        "Region 0|Image 1|Length|34.5 mm",
-        "Region 2|Image 1|Angle|90°",
+        "Region 0|Image 1|Length|3.452 cm",
+        "Region 2|Image 1|Angle|90.0°",
         "Region 3|Image 1|Cobb angle|26.4°",
-        "Region 4|Image 1|Area|80 mm²",
-        "Region 4|Image 1|Perimeter|36 mm",
-        "Region 5|Image 1|Area|251.3 mm²",
-        "Region 5|Image 1|Mean|110.0 HU",
-        "Region 5|Image 1|Standard Deviation|20.9 HU",
+        "Region 4|Image 1|Area|80.000 mm²",
+        "Region 4|Image 1|Perimeter|3.600 cm",
+        "Region 5|Image 1|Area|2.513 cm²",
         "Region 5|Image 1|Maximum|151 HU",
-        "Region 6|Image 1|Area|583.8 mm²",
     ] {
         assert!(rows.iter().any(|r| r == wanted), "{wanted}: {rows:#?}");
     }
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("Region 7|Image 1|Path length"))
+    );
     let any = |text: &str| rows.iter().any(|r| r.contains(text));
+    assert!(any("Region 5|Image 1|Mean|110") && any("Region 6|Image 1|Area|5.83"));
     assert!(any("Region 8|Image 1|Area") && any("Region 11|Image 1|Mean"));
     assert!(!any("pixels") && !any("Total") && !any("NaN"), "{rows:#?}");
+
+    // The picture says the same.
+    let sheet = measured.sheet;
+    assert_eq!((sheet.len(), sheet.left_out), (12, 0));
+    let place = &snapshot.images[0].place;
+    let cancel = CancelToken::default();
+    let images = films::source();
+    let (image, frame) = (place.image, place.source.frame);
+    let drawings = sheet.drawings(image, frame, &images, &cancel, &|_| None);
+    let mut beside = HashMap::new();
+    for drawing in &drawings {
+        for mark in drawing.marks(true).unwrap() {
+            if let viewer_film::Mark::Label { lines, .. } = mark {
+                beside.insert(lines[0].clone(), lines[1..].join("  "));
+            }
+        }
+    }
+    let mut compared = 0;
+    for row in &table.rows {
+        let [name, _, what, value] = &row[..] else {
+            panic!("{row:?}")
+        };
+        let on_picture = &beside[name];
+        let is_point = name == "Region 9";
+        let wanted = match (&**what, value.trim_end_matches(" HU")) {
+            // Of one pixel there is only its value.
+            ("Mean", _) if is_point => format!("Value {value}"),
+            _ if is_point => continue,
+            ("Median", _) => continue,
+            ("Mean", _) => format!("Mean {value}"),
+            ("Standard Deviation", number) => format!("SD {number}"),
+            ("Minimum", number) => format!("Min {number}"),
+            ("Maximum", _) => format!("Max {value}"),
+            ("Path length", _) => format!("Length {value}"),
+            _ => format!("{what} {value}"),
+        };
+        // Whole, and not the beginning of a longer number.
+        let whole = format!("{on_picture}  ");
+        assert!(whole.contains(&format!("{wanted}  ")), "{wanted}: {whole}");
+        compared += 1;
+    }
+    assert!(compared > 25, "{compared}");
 }

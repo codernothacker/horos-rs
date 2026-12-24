@@ -36,6 +36,7 @@ mod settings;
 mod store;
 pub use store::{SavedRois, measured};
 mod slab;
+pub use values::of_measurement as value_of;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]

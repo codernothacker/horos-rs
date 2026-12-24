@@ -224,11 +224,21 @@ impl Slice {
     }
 }
 
-/// Texts for the image, the longest that fits is taken, and what the pointer says over it.
+/// A text on the image, and what the pointer says over it.
 pub struct Mark {
-    pub texts: Vec<String>,
+    pub text: String,
     pub hint: String,
     pub color: Color32,
+}
+
+impl Mark {
+    fn warning(text: String) -> Self {
+        Self {
+            hint: text.clone(),
+            text,
+            color: theme::WARN,
+        }
+    }
 }
 
 impl Content {
@@ -269,29 +279,12 @@ impl Content {
             return Vec::new();
         };
         let name = over.name();
-        let one = |texts: Vec<String>, hint: String, color| {
-            let hint = if hint.is_empty() {
-                texts[0].clone()
-            } else {
-                hint
-            };
-            vec![Mark { texts, hint, color }]
-        };
-        let short = over.row.modality.clone();
         let volume = match &over.stage {
             Stage::Ready(volume) => volume,
-            Stage::Failed(reason) => {
-                let texts = vec![
-                    format!("{name} is not laid over: {reason}"),
-                    format!("{name} is not laid over"),
-                    format!("No {short}"),
-                ];
-                return one(texts, String::new(), theme::WARN);
+            Stage::Failed(why) => {
+                return vec![Mark::warning(format!("{name} is not laid over: {why}"))];
             }
-            _ => {
-                let texts = vec![format!("Loading {name}"), format!("Loading {short}")];
-                return one(texts, String::new(), theme::WARN);
-            }
+            _ => return vec![Mark::warning(format!("Loading {name}"))],
         };
         let (Some(slice), Some(look)) = (cell.slice(), &over.look) else {
             return Vec::new();
@@ -302,40 +295,33 @@ impl Content {
             Laid::Beyond => Some("it does not reach this image".into()),
             Laid::NoPlace => Some("the place of this image is not known".into()),
         };
-        let why = why.or_else(|| cell.slice_problem());
-        if let Some(why) = why {
-            let texts = vec![
-                format!("{name} is not laid over: {why}"),
-                format!("{name} is not laid over"),
-                format!("No {short}"),
-            ];
-            return one(texts, String::new(), theme::WARN);
+        if let Some(why) = why.or_else(|| cell.slice_problem()) {
+            return vec![Mark::warning(format!("{name} is not laid over: {why}"))];
         }
         let percent = (over.opacity * 100.0).round();
         let window = Unit::of(volume).window(look.window);
         let middle = shown.frame.header.slab.as_ref().filter(|s| s.images > 1);
         let middle = middle.map_or("", |_| ", in the middle of the slab");
-        let texts = vec![
-            format!("{name} on top, {percent} %{middle}  {window}"),
-            format!("{name} on top, {percent} %{middle}"),
-            format!("{short} on top{middle}"),
-            format!("{short} on top"),
-        ];
-        let mut hint = vec![texts[0].clone()];
+        let text = format!("{name} on top, {percent} %{middle}  {window}");
+        let mut hint = vec![text.clone()];
         hint.extend(notes(volume));
-        let mut marks = one(texts, hint.join("\n"), theme::ANNOTATION);
+        let hint = hint.join("\n");
+        let mut marks = vec![Mark {
+            text,
+            hint: hint.clone(),
+            color: theme::ANNOTATION,
+        }];
         if let Laid::Despite(refusal) = slice.laid() {
             let text = format!("Fused by user choice: {refusal}");
-            let texts = vec![text, "Fused by user choice".into(), "By choice".into()];
-            marks.extend(one(texts, String::new(), theme::WARN));
+            marks.push(Mark::warning(text));
         }
         let notes = short_notes(volume);
         if !notes.is_empty() {
-            let texts = vec![
-                format!("{short}: {}", notes.join(", ")),
-                format!("{short}: !"),
-            ];
-            marks.extend(one(texts, hint.join("\n"), theme::WARN));
+            let text = format!("{}: {}", over.row.modality, notes.join(", "));
+            marks.push(Mark {
+                hint,
+                ..Mark::warning(text)
+            });
         }
         marks
     }

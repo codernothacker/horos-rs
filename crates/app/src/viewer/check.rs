@@ -119,7 +119,7 @@ impl StudyView {
                     place: cell.place,
                     pixels: viewer_render::reference::render(&params, [width, height])
                         .map_err(|e| e.to_string())?,
-                    notice: (cell.chips > 0).then(|| [24.0, 28.0 + 22.0 * f32::from(cell.chips)]),
+                    notice: cell.notice,
                 });
             }
         }

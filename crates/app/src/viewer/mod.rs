@@ -159,6 +159,14 @@ pub struct ViewContext<'a> {
     pub requests: Vec<ViewRequest>,
 }
 
+impl ViewContext<'_> {
+    fn toggle_propagate(&mut self) {
+        let on = !self.settings.propagates();
+        (self.settings.sync_window, self.settings.sync_zoom) = (on, on);
+        self.requests.push(ViewRequest::SaveSettings);
+    }
+}
+
 /// The usual ones, rows first.
 pub const LAYOUTS: [(u32, u32); 11] = [
     (1, 1),

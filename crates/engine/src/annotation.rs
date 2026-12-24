@@ -58,10 +58,10 @@ impl AnnotationField {
     fn rank(self) -> u8 {
         match self {
             Self::PatientName | Self::Image | Self::Window => 0,
-            Self::PatientId => 1,
+            Self::PatientId | Self::PatientBirthDate => 1,
             Self::StudyDate | Self::Rotation => 2,
             Self::Location | Self::SeriesNumber => 3,
-            Self::Modality | Self::PatientBirthDate => 4,
+            Self::Modality => 4,
             Self::SeriesDescription | Self::PatientSex => 5,
             Self::StudyDescription | Self::Thickness => 6,
             Self::Zoom => 7,

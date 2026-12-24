@@ -3,7 +3,7 @@
 use super::Settings;
 use super::cell::Cell;
 use super::cine::Player;
-use super::fusion::{Over, SavedOver};
+use super::fusion::{Mark, Over, SavedOver};
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
@@ -105,8 +105,10 @@ pub struct TileInput<'a> {
     pub mark_active: bool,
 }
 
-/// The cell, all of the text, and its place with what fits there.
-type Fault = (usize, String, (Rect, String));
+/// The place of a warning, and it in lines.
+type Notice = (Rect, Arc<egui::Galley>);
+/// The cell, the text, and how it is shown.
+type Fault = (usize, String, Notice);
 
 impl Tile {
     pub fn series(&self) -> Option<SeriesId> {
@@ -709,26 +711,28 @@ impl Content {
         let refused = marks.refused.as_deref();
         let refused = refused.filter(|_| input.settings.annotations);
         let mut refused = refused.zip(places.first().map(|p| p.0));
-        let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, &reason(text), 0.0)));
-        let faults = self.faults(ui, &places, chip.is_some());
-        let slabs = self.slab_marks(ui, &places, chip.is_some(), &faults);
-        let above = |cell: usize| {
-            let refused = usize::from(chip.is_some() && cell == 0);
-            let more = faults.iter().chain(&slabs).filter(|f| f.0 == cell);
-            refused + more.count()
-        };
-        let mut fusions = Vec::new();
-        for (cell, (rect, _)) in places.iter().enumerate() {
-            let mut rows = above(cell);
-            for mark in self.over_marks(&self.cells[cell]) {
-                let place = refusal_place(ui, *rect, &mark.texts, 22.0 * rows as f32);
-                fusions.push((cell, mark, place));
-                rows += 1;
+        let chip =
+            refused.map(|(text, rect)| (text, refusal_place(ui, rect, text, theme::WARN, 0.0)));
+        // How far down the next one goes, for each cell.
+        let mut down = vec![0.0; places.len()];
+        let mut placed = |cell: usize, place: &Notice| {
+            if let (Some(down), Some((rect, _))) = (down.get_mut(cell), places.get(cell)) {
+                *down = place.0.bottom() - rect.top() - 26.0 + 4.0;
             }
-            self.cells[cell].chips = rows as u8;
+        };
+        if let Some((_, place)) = &chip {
+            placed(0, place);
         }
+        let faults = self.faults(ui, &places, chip.as_ref().map(|c| c.1.0.height()));
+        faults.iter().for_each(|f| placed(f.0, &f.2));
+        let more = self.kinds(ui, &places, &down);
         for (i, (rect, place)) in places.iter().enumerate() {
             let cell = &mut self.cells[i];
+            let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
+            let kinds = more.iter().filter(|m| m.0 == i).map(|m| m.2.0);
+            let fault = fault.chain(kinds).reduce(|a, b| a.union(b));
+            cell.notice =
+                fault.map(|r| [r.top() - rect.top() - 1.0, r.bottom() - rect.top() + 1.0]);
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
             #[cfg(test)]
             cell.written.clear();
@@ -768,10 +772,8 @@ impl Content {
                 }
                 let chip = refused.take().and(chip.as_ref()).map(|c| c.1.0);
                 let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
-                let slab = slabs.iter().filter(|s| s.0 == i).map(|s| s.2.0);
-                let fusion = fusions.iter().filter(|f| f.0 == i).map(|f| f.2.0);
-                let taken = chip.into_iter().chain(fault).chain(slab);
-                let taken = taken.chain(fusion).collect();
+                let kinds = more.iter().filter(|m| m.0 == i).map(|m| m.2.0);
+                let taken = chip.into_iter().chain(fault).chain(kinds).collect();
                 self.annotate(
                     ui,
                     i,
@@ -792,68 +794,64 @@ impl Content {
         self.position_mark(ui, rect);
         self.status(ui, &places, response);
         if let Some((text, place)) = chip {
-            refusal(ui, "refusal", text, place, theme::WARN);
+            refusal(ui, "refusal", text, place, text);
         }
         for (cell, text, place) in faults {
-            refusal(ui, ("film", cell), &text, place, theme::WARN);
+            refusal(ui, ("film", cell), &text, place, &text);
         }
-        for (cell, text, place) in slabs {
-            let facts = self.cells[cell].on_screen();
-            let facts = facts.and_then(|o| o.frame.header.slab.as_ref());
-            // Where less is in it than the user may think.
-            let less = facts.is_some_and(|f| f.is_short() || f.gap.is_some());
-            let color = if less { theme::WARN } else { theme::ANNOTATION };
+        for (i, (cell, mark, place)) in more.into_iter().enumerate() {
             #[cfg(test)]
-            self.cells[cell].written.push((text.clone(), place.0));
-            refusal(ui, ("slab", cell), &text, place, color);
-        }
-        for (i, (cell, mark, place)) in fusions.into_iter().enumerate() {
-            #[cfg(test)]
-            {
-                let text = mark.texts[0].clone();
-                self.cells[cell].written.push((text, place.0));
-            }
-            refusal(ui, ("fusion", cell, i), &mark.hint, place, mark.color);
+            self.cells[cell].written.push((mark.text.clone(), place.0));
+            refusal(ui, ("kind", cell, i), &mark.text, place, &mark.hint);
         }
         self.marks = marks;
     }
 
     /// What is wrong with the videos on the screen, with the number of the cell. This is not an
     /// annotation that can be hidden.
-    fn faults(&self, ui: &Ui, places: &[(Rect, Area)], below: bool) -> Vec<Fault> {
+    fn faults(&self, ui: &Ui, places: &[(Rect, Area)], below: Option<f32>) -> Vec<Fault> {
         let fault = |(index, cell): (usize, usize)| {
             let film = self.key_images.film(self.key_images.entry(index)?.image)?;
             if film.notes.is_empty() {
                 return None;
             }
             let text = format!("This video has faults: {}", film.notes.join(" "));
-            let down = if below && cell == 0 { 22.0 } else { 0.0 };
-            let place = refusal_place(ui, places.get(cell)?.0, &reason(&text), down);
+            let down = below
+                .filter(|_| cell == 0)
+                .map_or(0.0, |height| height + 4.0);
+            let place = refusal_place(ui, places.get(cell)?.0, &text, theme::WARN, down);
             Some((cell, text, place))
         };
         self.wanted().into_iter().filter_map(fault).collect()
     }
 
-    /// Images that are made of several ones say so all the time, also without annotations.
-    fn slab_marks(
-        &self,
-        ui: &Ui,
-        places: &[(Rect, Area)],
-        below: bool,
-        faults: &[Fault],
-    ) -> Vec<Fault> {
-        let mark = |(cell, (rect, _)): (usize, &(Rect, Area))| {
-            let shown = self.cells.get(cell)?.on_screen()?;
-            let facts = shown.frame.header.slab.as_ref()?;
-            let text = facts.text();
-            let above = usize::from(below && cell == 0);
-            let above = above + usize::from(faults.iter().any(|f| f.0 == cell));
-            let main = text.split(':').next().unwrap_or_default().to_owned();
-            let texts = [text.clone(), main, facts.short_text()];
-            let place = refusal_place(ui, *rect, &texts, 22.0 * above as f32);
-            Some((cell, text, place))
-        };
-        places.iter().enumerate().filter_map(mark).collect()
+    /// Images that are made of several ones say so all the time, also without annotations: a
+    /// thick slab, and then a fusion. `down` is how much of the top is taken in each cell.
+    fn kinds(&self, ui: &Ui, places: &[(Rect, Area)], down: &[f32]) -> Vec<(usize, Mark, Notice)> {
+        let mut all = Vec::new();
+        for ((cell, (rect, _)), down) in places.iter().enumerate().zip(down) {
+            let Some(cell_shown) = self.cells.get(cell) else {
+                continue;
+            };
+            let shown = cell_shown.on_screen();
+            let slab = shown.and_then(|o| o.frame.header.slab.as_ref());
+            let slab = slab.map(|facts| {
+                // Where less is in it than the user may think.
+                let less = facts.is_short() || facts.gap.is_some();
+                Mark {
+                    text: facts.text(),
+                    hint: facts.text(),
+                    color: if less { theme::WARN } else { theme::ANNOTATION },
+                }
+            });
+            let mut down = *down;
+            for mark in slab.into_iter().chain(self.over_marks(cell_shown)) {
+                let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
+                down += place.0.height() + 4.0;
+                all.push((cell, mark, place));
+            }
+        }
+        all
     }
 
     /// `cell` is the place of the image under the pointer.
@@ -1094,42 +1092,36 @@ fn cross(painter: &Painter, at: Pos2) {
     }
 }
 
-/// All of it, or only what it is about.
-fn reason(text: &str) -> [String; 2] {
-    let short = text.split(':').next().unwrap_or_default();
-    [text, short].map(str::to_owned)
-}
-
-/// Below the letter at the top. The first of the texts that there is room for.
-fn refusal_place(ui: &Ui, rect: Rect, texts: &[String], down: f32) -> (Rect, String) {
-    let place = |text: &str| {
+/// Below the letter at the top. A long reason takes two lines, so that the corners keep their
+/// room, and more only in a small tile. It is never cut.
+fn refusal_place(ui: &Ui, rect: Rect, reason: &str, color: Color32, down: f32) -> Notice {
+    let lay = |width: f32| {
         let font = theme::font(theme::SMALL);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(text.to_owned(), font, theme::WARN);
-        let size = galley.size() + vec2(10.0, 3.0);
-        let top = pos2(rect.center().x - size.x / 2.0, rect.top() + 26.0 + down);
-        (Rect::from_min_size(top, size), text.to_owned())
+        let mut job = egui::text::LayoutJob::simple(reason.to_owned(), font, color, width);
+        job.halign = egui::Align::Center;
+        ui.painter().layout_job(job)
     };
-    let fits = |p: &(Rect, String)| p.0.width() < rect.width() - 12.0;
-    let mut places = texts.iter().map(|text| place(text));
-    places.find(fits).unwrap_or_else(|| place("!"))
+    let whole = (rect.width() - 22.0).max(20.0);
+    let widths = [0.44 * rect.width(), 0.6 * rect.width(), whole];
+    let galley = widths.map(|w| w.min(whole)).into_iter().map(lay);
+    let mut galley = galley.skip_while(|g| g.rows.len() > 2);
+    let galley = galley.next().unwrap_or_else(|| lay(whole));
+    let size = galley.size() + vec2(10.0, 3.0);
+    let top = pos2(rect.center().x - size.x / 2.0, rect.top() + 26.0 + down);
+    (Rect::from_min_size(top, size), galley)
 }
 
-fn refusal(
-    ui: &Ui,
-    id: impl egui::AsIdSalt,
-    reason: &str,
-    (rect, text): (Rect, String),
-    color: Color32,
-) {
+fn refusal(ui: &Ui, id: impl egui::AsIdSalt, reason: &str, (rect, galley): Notice, hint: &str) {
     let mark = ui.interact(rect, ui.scope_id().with(id), Sense::hover());
     mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, reason));
     let painter = ui.painter();
     painter.rect_filled(rect, theme::RADIUS, Color32::from_black_alpha(190));
-    let font = theme::font(theme::SMALL);
-    painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
-    mark.on_hover_text(reason);
+    // Its lines are around its place.
+    let at = rect.center() - galley.rect.center().to_vec2();
+    painter.galley(at, galley, theme::WARN);
+    if hint != reason {
+        mark.on_hover_text(hint);
+    }
 }
 
 /// Width of the colour bar.

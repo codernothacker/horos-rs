@@ -7,6 +7,7 @@ use viewer_engine::{FrameHeader, PixelUnit};
 use viewer_roi::{
     Histogram, LengthUnit, Roi, Shape, Spacing, Stats, StatsError, angle_degrees, format_length_mm,
 };
+use viewer_roi_store::Measurement;
 
 /// Beside a length that is larger than it was in the patient.
 pub const AT_DETECTOR: &str = "at the detector";
@@ -44,16 +45,44 @@ pub fn number(v: f64) -> String {
 /// With a unit always, in pixels when nothing else is known.
 pub fn length(value: f64, spacing: Spacing) -> String {
     match spacing.unit() {
-        LengthUnit::Millimetre => note(format_length_mm(value), spacing),
-        LengthUnit::Pixel => format!("{value:.1} pixels"),
+        LengthUnit::Millimetre => note(format_length_mm(value), spacing.may_be_magnified()),
+        LengthUnit::Pixel => in_pixels(value),
     }
 }
 
 pub fn area(value: f64, spacing: Spacing) -> String {
     match spacing.unit() {
-        LengthUnit::Millimetre if value < 100.0 => note(format!("{value:.3} mm\u{b2}"), spacing),
-        LengthUnit::Millimetre => note(format!("{:.3} cm\u{b2}", value / 100.0), spacing),
-        LengthUnit::Pixel => format!("{value:.1} pixels"),
+        LengthUnit::Millimetre => note(area_mm2(value), spacing.may_be_magnified()),
+        LengthUnit::Pixel => in_pixels(value),
+    }
+}
+
+fn in_pixels(value: f64) -> String {
+    format!("{value:.1} pixels")
+}
+
+fn area_mm2(value: f64) -> String {
+    match value {
+        v if v < 100.0 => format!("{v:.3} mm\u{b2}"),
+        v => format!("{:.3} cm\u{b2}", v / 100.0),
+    }
+}
+
+/// A value for the table of a report. Reads as it does beside the ROI on the image.
+pub fn of_measurement(m: &Measurement) -> String {
+    let Some(value) = m.value else {
+        return "cannot be measured".into();
+    };
+    let magnified = (m.method.as_ref()).is_some_and(|c| c.value == "AT_DETECTOR");
+    match &*m.unit.value {
+        "mm" => note(format_length_mm(value), magnified),
+        "mm2" => note(area_mm2(value), magnified),
+        "{pixels}" => in_pixels(value),
+        "deg" => format!("{value:.1}\u{b0}"),
+        "1" => number(value),
+        "[hnsf'U]" => format!("{} HU", number(value)),
+        "g/ml{SUVbw}" => format!("{} SUV", number(value)),
+        unit => format!("{} {unit}", number(value)),
     }
 }
 
@@ -65,8 +94,8 @@ pub fn volume(mm3: f64) -> String {
     }
 }
 
-fn note(text: String, spacing: Spacing) -> String {
-    if spacing.may_be_magnified() {
+fn note(text: String, magnified: bool) -> String {
+    if magnified {
         format!("{text} {AT_DETECTOR}")
     } else {
         text

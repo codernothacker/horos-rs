@@ -86,7 +86,15 @@ pub fn fit_text(
         let bad = |i: usize| {
             let r = &rects[i];
             let outside = r.y < area.y - 1e-6 || r.y + r.height > area.y + area.height + 1e-6;
+            // One that has stepped aside so far that it is in the other half belongs to nothing.
+            let middle = area.y + area.height / 2.0;
+            let away = if kept[i].0.is_top() {
+                r.y > middle
+            } else {
+                r.y + r.height < middle
+            };
             outside
+                || away
                 || taken.iter().any(|t| meet(r, t, gap))
                 || (0..kept.len()).any(|j| kept[j].0 != kept[i].0 && meet(r, &rects[j], gap))
         };
