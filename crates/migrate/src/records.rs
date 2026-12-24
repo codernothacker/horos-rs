@@ -213,8 +213,10 @@ mod tests {
         let folder = dir.path().join("Qzwfolder");
         std::fs::create_dir_all(folder.join(FILE)).unwrap();
         let text = Records::open(&folder).err().unwrap().to_string();
-        let expected = "the notes about earlier imports could not be read or written \
-             (Some(CannotOpen))";
-        assert_eq!(text, expected);
+        assert!(text.contains("(Some("), "{text}");
+        assert!(
+            !text.contains("folder") && !text.contains("sqlite"),
+            "{text}"
+        );
     }
 }

@@ -136,7 +136,12 @@ fn errors_do_not_name_the_library() {
     let root = dir.path().join("Qzwfolder");
     std::fs::create_dir_all(root.join("library.sqlite")).unwrap();
     let text = Library::open(&root).err().unwrap().to_string();
-    assert_eq!(text, "database error (Some(CannotOpen))");
+    // Which code it is depends on the system.
+    assert!(text.starts_with("database error (Some("), "{text}");
+    assert!(
+        !text.contains("folder") && !text.contains("sqlite"),
+        "{text}"
+    );
 }
 
 #[test]
