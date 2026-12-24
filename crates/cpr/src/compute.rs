@@ -72,15 +72,27 @@ impl<V: CurvedView> CurvedImage<V> {
 
 /// Trilinear, with the same support as the reslicer: up to half a voxel beyond the outermost
 /// centres.
-struct Sampler<'a> {
-    voxels: &'a [f32],
+pub(crate) struct Sampler<'a> {
+    pub voxels: &'a [f32],
     dims: [usize; 3],
     /// Highest index on every axis.
     last: [f64; 3],
 }
 
-impl Sampler<'_> {
-    fn at(&self, v: Vec3) -> Option<f64> {
+impl<'a> Sampler<'a> {
+    /// `None` when the volume has not as many values as its size says.
+    pub fn new(volume: &'a Volume) -> Option<Self> {
+        let dims = volume.dims.map(|n| n as usize);
+        let expected = dims.iter().try_fold(1usize, |n, d| n.checked_mul(*d));
+        (expected == Some(volume.voxels.len()) && !dims.contains(&0)).then(|| Self {
+            voxels: &volume.voxels,
+            dims,
+            last: dims.map(|n| n as f64 - 1.0),
+        })
+    }
+
+    /// `v` is in voxels. `None` out of the volume.
+    pub fn at(&self, v: Vec3) -> Option<f64> {
         let mut low = [0usize; 3];
         let mut high = [0usize; 3];
         let mut part = [0.0; 3];
@@ -131,7 +143,8 @@ fn slab_samples(grid: &Grid, thickness: f64, reduced: bool) -> u32 {
 /// several threads before every row.
 ///
 /// The image takes 5 bytes per pixel, with [`crate::MAX_PIXELS`] as the limit; other than that
-/// only a few numbers per thread are held.
+/// only a few numbers per thread are held. Voxels that are not finite give pixels that are not;
+/// a [`viewer_mpr::SeriesVolume`] has none.
 pub fn compute<V: CurvedView + Clone>(
     view: &V,
     volume: &Volume,
@@ -139,18 +152,7 @@ pub fn compute<V: CurvedView + Clone>(
     cancelled: &(dyn Fn() -> bool + Sync),
 ) -> Result<CurvedImage<V>, ComputeError> {
     let grid = Grid::of(volume).ok_or(ComputeError::BadVolume)?;
-    let expected = volume
-        .dims
-        .iter()
-        .try_fold(1usize, |n, d| n.checked_mul(*d as usize));
-    if expected != Some(volume.voxels.len()) {
-        return Err(ComputeError::BadVolume);
-    }
-    let sampler = Sampler {
-        voxels: &volume.voxels,
-        dims: volume.dims.map(|n| n as usize),
-        last: volume.dims.map(|n| f64::from(n) - 1.0),
-    };
+    let sampler = Sampler::new(volume).ok_or(ComputeError::BadVolume)?;
     let slab = view.slab();
     let samples = slab_samples(&grid, slab.thickness, view.sheet().reduced);
     let [columns, rows] = view.size().map(|n| n as usize);

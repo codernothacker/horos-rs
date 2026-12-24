@@ -7,6 +7,7 @@
 //!    [`compute`] fills in the values: a [`CurvedImage`]. While a point is dragged use
 //!    [`CurvedView::draft`].
 //! 3. A [`CrossSection`] is a plane at a right angle to the path, for the reslicer.
+//! 4. [`find_centreline`] proposes the points between two places in a vessel with contrast.
 //!
 //! Patient space is DICOM LPS in millimetres. Pixel coordinates are `[column, row]`, whole at
 //! the centres. The path runs down the image; Horos draws it from left to right.
@@ -29,6 +30,7 @@
 //! to 2 mm and 0.1 radians, about 100 bytes each: a few hundred kilobytes for a vessel, and
 //! about 10 MB for the worst path that is accepted (tested: under 30 MB). An image has at most [`MAX_PIXELS`].
 
+mod centreline;
 mod compute;
 mod editor;
 mod math;
@@ -38,6 +40,7 @@ mod straightened;
 mod stretched;
 mod view;
 
+pub use centreline::{Centreline, CentrelineError, CentrelineOptions, find_centreline};
 pub use compute::{ComputeError, CurvedImage, compute};
 pub use editor::{Edit, PathEditor};
 pub use measure::{

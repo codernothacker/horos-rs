@@ -8,6 +8,30 @@ use viewer_mpr::SlabMode;
 use crate::common::*;
 
 #[test]
+fn time_for_a_centreline() {
+    // A straight tube of 1 cm through 500 slices, slanted.
+    let first = viewer_types::PlaneGeometry {
+        origin: [-89.0, -89.0, 0.0],
+        row_dir: [1.0, 0.0, 0.0],
+        col_dir: [0.0, 1.0, 0.0],
+        col_spacing: 0.35,
+        row_spacing: 0.35,
+    };
+    let volume = fill([512, 512, 500], first, [0.0, 0.0, 0.7], |p| {
+        tube(5.0, (p[0] - 0.2 * p[2] + 30.0).hypot(p[1]) / 1.04f64.sqrt())
+    });
+    let started = Instant::now();
+    let options = CentrelineOptions::default();
+    let ends = ([-29.0, 1.0, 5.0], [38.0, 0.0, 340.0]);
+    let found = find_centreline(&volume, ends.0, ends.1, &options, &|| false).unwrap();
+    println!(
+        "centreline of {:.0} mm: {:.0} ms",
+        found.path.length().mm(),
+        started.elapsed().as_secs_f64() * 1e3
+    );
+}
+
+#[test]
 fn time_for_512_by_1024() {
     // 512 x 512 x 300 voxels as in a CT of the chest.
     let first = viewer_types::PlaneGeometry {

@@ -86,6 +86,37 @@ fn memory_is_bounded() {
     assert_eq!(image.values().len(), pixels);
     println!("largest image: {:.1} MB", bytes as f64 / 1e6);
     assert!(bytes < 5 * pixels + 200_000);
+    drop(image);
+
+    // All of a volume of two million voxels is taken for the vessel, which is the worst case;
+    // then a sponge, with a wall everywhere.
+    for sponge in [false, true] {
+        let side = 128u32;
+        let count = side.pow(3) as usize;
+        let hole = |i: usize| {
+            let v = [i % 128, i / 128 % 128, i / 128 / 128];
+            sponge && v.iter().all(|n| n % 2 == 1)
+        };
+        let volume = Volume {
+            dims: [side; 3],
+            voxels: (0..count)
+                .map(|i| if hole(i) { 0.0 } else { 100.0 })
+                .collect(),
+            ..volume.clone()
+        };
+        let options = CentrelineOptions {
+            range: Some([50.0, 150.0]),
+            ..Default::default()
+        };
+        let far = [f64::from(side) - 2.0; 3];
+        let (found, bytes) = peak(|| find_centreline(&volume, [0.0; 3], far, &options, &|| false));
+        println!(
+            "centreline, sponge {sponge}: {:.1} bytes per voxel, {:?}",
+            bytes as f64 / count as f64,
+            found.map(|f| f.points.len())
+        );
+        assert!(bytes < 60 * count);
+    }
     // One column more is refused before anything is allocated for it.
     let (refused, bytes) = peak(|| Straightened::new(path, options(409.7)).is_err());
     assert!(refused && bytes < 1000);
