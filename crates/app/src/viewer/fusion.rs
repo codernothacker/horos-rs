@@ -120,6 +120,8 @@ pub fn name(row: &SeriesRow) -> String {
     let about = match (row.description.trim(), row.series_number) {
         ("", Some(number)) => format!("series {number}"),
         ("", None) => "series".into(),
+        // It says so itself.
+        (text, _) if text.eq_ignore_ascii_case(row.modality.trim()) => return text.into(),
         (text, _) => text.into(),
     };
     format!("{} {about}", row.modality).trim().to_owned()
@@ -262,6 +264,10 @@ impl Content {
             view,
             at: middle,
             window: self.viewport.windowing(),
+            look_on_top: self
+                .over
+                .as_ref()
+                .and_then(|o| Some((o.look.as_ref()?.save(), o.opacity))),
         }
     }
 
@@ -299,7 +305,9 @@ impl Content {
             return vec![Mark::warning(format!("{name} is not laid over: {why}"))];
         }
         let percent = (over.opacity * 100.0).round();
+        // Level and width stay on the line of their numbers.
         let window = Unit::of(volume).window(look.window);
+        let window = window.replace(' ', "\u{a0}").replace("\u{a0}WW", " WW");
         let middle = shown.frame.header.slab.as_ref().filter(|s| s.images > 1);
         let middle = middle.map_or("", |_| ", in the middle of the slab");
         let text = format!("{name} on top, {percent} %{middle}  {window}");

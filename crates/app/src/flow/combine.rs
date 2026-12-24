@@ -4,13 +4,17 @@ use super::base::{CloseStudy, OpenStudy, Pixels};
 use super::viewer::{Act, expect};
 use super::{Picture, Stage, Step};
 use crate::app::App;
+use crate::feature::{self, FeatureTab, Kind, Planes, Request};
 use crate::mpr::look::CLUTS;
 use crate::timing::Action;
 use crate::viewer::fusion::Laid;
 use crate::viewer::slab::Slab;
-use crate::viewer::{Content, State};
+use crate::viewer::{Content, State, ViewId};
 use eframe::egui;
+use std::cell::RefCell;
+use std::rc::Rc;
 use viewer_engine::{CancelToken, Command, FrameSource, Refusal, SlabKind, Zoom};
+use viewer_mpr::View;
 use viewer_roi_tools::Tool;
 use viewer_types::Pixels as Values;
 
@@ -126,7 +130,8 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 fn fusion() -> Vec<Box<dyn Step>> {
     let mut steps: Vec<Box<dyn Step>> = vec![
         Box::new(OpenStudy {
-            place: 2,
+            // They are sorted by name.
+            place: 1,
             layout: Some((1, 2)),
             name: "pet-and-ct".into(),
         }),
@@ -207,6 +212,21 @@ fn fusion() -> Vec<Box<dyn Step>> {
         },
         check: |_, _| Ok(()),
     }));
+    let from = From2d::default();
+    for (name, pixels, tab, view) in [
+        ("coronal-view", "pixels-coronal", 1, Some(View::Coronal)),
+        ("orthogonal-mpr", "pixels-orthogonal", 2, None),
+    ] {
+        let from = from.clone();
+        steps.push(Box::new(OtherPlanes {
+            name,
+            tab,
+            view,
+            from,
+        }));
+        steps.push(super::mpr::pixels(pixels, tab));
+    }
+    steps.push(Box::new(Back(from)));
     steps.push(Box::new(Act {
         name: "another-frame-of-reference",
         begin: |stage, app, _| {
@@ -232,6 +252,103 @@ fn fusion() -> Vec<Box<dyn Step>> {
     steps.push(Box::new(Pixels));
     steps.push(Box::new(CloseStudy { then_all: false }));
     steps
+}
+
+/// The view with the fusion, and what it gave to MPR. It is behind that tab then, and its
+/// images are not kept there.
+type From2d = Rc<RefCell<Option<(ViewId, Planes)>>>;
+
+/// As the buttons of "Orientation" and the menu do, from the tile with the fusion.
+struct OtherPlanes {
+    name: &'static str,
+    tab: u32,
+    view: Option<View>,
+    from: From2d,
+}
+
+impl Step for OtherPlanes {
+    fn name(&self) -> String {
+        self.name.into()
+    }
+
+    fn action(&self) -> Option<Action> {
+        Some(Action::Open)
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        if stage.view.is_some() {
+            let planes = content(stage, app, 1)?.planes(None);
+            *self.from.borrow_mut() = stage.view.take().map(|id| (id, planes));
+        }
+        let from = self.from.borrow();
+        let planes = Planes {
+            view: self.view,
+            ..from.as_ref().ok_or("no open study")?.1.clone()
+        };
+        stage.tab = Some(FeatureTab(Kind::Mpr, self.tab));
+        app.request(Request::To(Kind::Mpr, feature::Command::OpenPlanes(planes)));
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let tab = FeatureTab(Kind::Mpr, self.tab);
+        Ok(app.feature_window(tab) == Some(false) && stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let from = self.from.borrow();
+        let planes = &from.as_ref().ok_or("no open study")?.1;
+        let scene = app.features.mpr.window(self.tab).and_then(|w| w.scene());
+        let scene = scene.ok_or("the MPR window shows no volume")?;
+        expect("large view", &[scene.enlarged], &[self.view])?;
+        let window = planes.window.ok_or("no window")?.window;
+        expect("window", &[scene.base.look.window], &[window])?;
+        let over = scene.over.as_ref().ok_or("nothing over the CT")?;
+        let look = Some((over.layer.look.save(), over.opacity));
+        expect("look on top", &[&look], &[&planes.look_on_top])?;
+        let z = scene.planes.get().crosshair()[2];
+        let at = planes.at.ok_or("no place")?[2];
+        if (z - at).abs() > 1e-3 || (z - HOT[2]).abs() > 1.1 {
+            return Err(format!("the crosshair is at {z} instead of {at}"));
+        }
+        stage.note = Some(format!("crosshair at {z:.1} mm, same window levels"));
+        Ok(())
+    }
+}
+
+/// To the images again.
+struct Back(From2d);
+
+impl Step for Back {
+    fn name(&self) -> String {
+        "back-to-the-images".into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        stage.tab = None;
+        stage.view = self.0.borrow().as_ref().map(|f| f.0);
+        let study = stage.view_mut(app)?.study;
+        app.open(study, None);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        expect("fusion", &[laid(stage, app)?], &[Laid::Shown])
+    }
 }
 
 fn fuse(stage: &Stage, app: &mut App, description: &str) -> Result<(), String> {

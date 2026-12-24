@@ -1,15 +1,18 @@
 //! PET over CT in the viewer, on the made-up study of the MPR part.
 
 use super::fusion::Laid;
+use super::slab::Slab;
 use super::{State, StudyView};
 use crate::app::App;
 use crate::mpr::look::HOT as HOT_COLOURS;
 use crate::testing::make_test_data::mpr::{self as data, HOT, HOT_SUV, SUV_FACTOR};
 use crate::testing::*;
+use eframe::egui;
 use eframe::egui::{PointerButton, Pos2, vec2};
-use egui_kittest::kittest::Queryable;
+use egui::accesskit::Toggled;
+use egui_kittest::kittest::{NodeT, Queryable};
 use std::path::Path;
-use viewer_engine::{Command, Refusal};
+use viewer_engine::{Command, Refusal, SlabKind};
 use viewer_library::SeriesId;
 use viewer_mpr::View;
 
@@ -99,7 +102,11 @@ fn both_values_are_under_the_pointer() {
     let value = format!("PT {HOT_SUV:.2} SUVbw ({:.0} Bq/ml)", HOT_SUV / SUV_FACTOR);
     let probe = |t: &String| t.contains(" HU") && t.contains(&value);
     assert!(texts.iter().any(probe), "{value}: {texts:?}");
-    let mark = |t: &String| t.starts_with("PT PET on top, 50 %") && t.ends_with("SUVbw");
+    let mark = |t: &String| {
+        // Level and width are not torn from their numbers.
+        t.starts_with("PT PET on top, 50 %")
+            && t.ends_with("WL:\u{a0}4.00 WW:\u{a0}8.00\u{a0}SUVbw")
+    };
     assert!(texts.iter().any(mark), "{texts:?}");
 
     // Also without annotations.
@@ -158,6 +165,7 @@ fn another_frame_of_reference_needs_the_choice_of_the_user() {
     fuse(&mut p, "PET moved");
     assert_eq!(laid(&mut p), Some(Laid::Refused(refused)));
     p.get_by_label("These series may not fit");
+    p.get_by_label_contains("over \"CT\":");
     p.get_by_label("Cancel").click();
     p.run_steps(3);
     assert!(study(&mut p).active().unwrap().over().is_none());
@@ -219,6 +227,12 @@ fn other_planes_open_in_mpr_at_the_same_place_with_the_same_window() {
     study(&mut p).apply(Command::DragWindow { dx: 30.0, dy: 5.0 });
     p.run_steps(2);
     let window = study(&mut p).active().unwrap().viewport.windowing();
+    let over = study(&mut p).active_mut().unwrap().over_mut().unwrap();
+    over.opacity = 0.7;
+    let above = over.look.as_mut().unwrap();
+    above.window.width /= 2.0;
+    above.invert = true;
+    let above = above.clone();
     let id = study(&mut p).study;
     // The images are axial already.
     tool(&mut p, "Axial");
@@ -239,8 +253,107 @@ fn other_planes_open_in_mpr_at_the_same_place_with_the_same_window() {
         let look = &scene.base.look;
         let now = window.unwrap();
         assert_eq!((look.window, look.voi), (now.window, now.function));
+        let on_top = &scene.over.as_ref().unwrap();
+        assert_eq!((&on_top.layer.look, on_top.opacity), (&above, 0.7));
         assert!((scene.planes.get().crosshair()[2] - HOT[2]).abs() < 1.1);
         app(&mut p).open(id, None);
         p.run_steps(3);
+    }
+}
+
+/// What is on may push other tools into the menu, and they say there whether they are on.
+#[test]
+fn tools_in_the_menu_say_whether_they_are_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    p.set_size(vec2(1000.0, 668.0));
+    fuse(&mut p, "PET");
+    let slab = Slab {
+        kind: SlabKind::Mean,
+        images: 3,
+    };
+    study(&mut p).slab_in(0, Some(slab)).unwrap();
+    settle(&mut p);
+    let sync = "Sync: the other images of the study show the same position";
+    let is_on = |p: &Program, name: &str| {
+        let node = p.get_by_label(name);
+        node.accesskit_node().toggled() == Some(Toggled::True)
+    };
+    for name in ["Series on top", "Thick slab"] {
+        p.get_by_label(name);
+    }
+    for name in ["Full", sync] {
+        assert!(p.query_by_label(name).is_none(), "{name}");
+    }
+    p.get_by_label(crate::overflow::MORE).click();
+    p.run_steps(4);
+    p.get_by_label("Annotations");
+    assert!(is_on(&p, "Full") && !is_on(&p, "None"));
+    let before = app(&mut p).settings_mut().viewer.sync_position;
+    assert_eq!(is_on(&p, sync), before);
+    p.get_by_label(sync).scroll_to_me();
+    p.run_steps(4);
+    p.get_by_label(sync).click();
+    p.run_steps(3);
+    assert_eq!(app(&mut p).settings_mut().viewer.sync_position, !before);
+    assert_eq!(is_on(&p, sync), !before);
+}
+
+#[test]
+fn the_menu_bar_has_them_too() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    go_to(&mut p, HOT[2]);
+    let pick = |p: &mut Program, menu: &str, sub: Option<&str>, entry: &str| {
+        // Toolbars have some of the names, too, but below.
+        let all = p.query_all_by_label(menu);
+        let top = all.min_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+        top.unwrap().click();
+        p.run_steps(4);
+        if let Some(sub) = sub {
+            entry_with_menu(p, sub);
+            p.run_steps(4);
+        }
+        let all = p.query_all_by_label(entry);
+        all.last().expect(entry).click();
+        p.run_steps(3);
+    };
+    pick(&mut p, "2D Viewer", Some("Fusion"), "PT 2  PET");
+    settle(&mut p);
+    let pet = series(&mut p, "PET");
+    let over = |p: &mut Program| study(p).active().unwrap().over().map(|o| o.row.id);
+    assert_eq!(over(&mut p), Some(pet));
+    pick(&mut p, "2D Viewer", Some("Thick Slab"), "MIP - Maximum");
+    settle(&mut p);
+    let slab = study(&mut p).active().unwrap().slab().unwrap();
+    assert_eq!(slab.kind, SlabKind::Max);
+    pick(&mut p, "2D Viewer", Some("Fusion"), "Off");
+    settle(&mut p);
+    assert_eq!(over(&mut p), None);
+    pick(&mut p, "2D Viewer", Some("Thick Slab"), "Off");
+    settle(&mut p);
+    assert_eq!(study(&mut p).active().unwrap().slab(), None);
+
+    let id = study(&mut p).study;
+    pick(&mut p, "2D Viewer", Some("Orientation"), "Sagittal");
+    app(&mut p).open(id, None);
+    p.run_steps(3);
+    pick(&mut p, "3D Viewer", None, "2D Orthogonal MPR");
+    for (tab, view) in [(1, Some(View::Sagittal)), (2, None)] {
+        until(&mut p, "planes", |a| {
+            a.features
+                .mpr
+                .window(tab)
+                .is_some_and(|w| w.scene().is_some())
+        });
+        let scene = app(&mut p)
+            .features
+            .mpr
+            .window(tab)
+            .unwrap()
+            .scene()
+            .unwrap();
+        assert_eq!(scene.enlarged, view);
+        assert!((scene.planes.get().crosshair()[2] - HOT[2]).abs() < 1.1);
     }
 }

@@ -4,7 +4,7 @@
 use super::Loaded;
 use super::gpu::{Detail, Gfx};
 use super::load::{Answer, Found, Loading, Opened, Study, find, load};
-use super::look::Look;
+use super::look::{Look, SavedLook};
 use super::scene::{Layer, Over, PhaseState, SavedScene, Scene, Time};
 use super::turns::Planes;
 use crate::browser::date;
@@ -21,6 +21,18 @@ use viewer_mpr::{
 };
 use viewer_types::Vec3;
 use viewer_types::VoiFunction;
+
+/// The look that the series has in the window from which this one was opened.
+fn begin_on_top(
+    over: &mut Over,
+    series: SeriesId,
+    look: &mut Option<(SeriesId, (SavedLook, f32))>,
+) {
+    if let Some((_, (look, opacity))) = look.take_if(|l| l.0 == series) {
+        over.layer.look.restore(&look);
+        over.opacity = opacity.clamp(0.0, 1.0);
+    }
+}
 
 /// What a window needs from outside in each frame.
 pub struct Env<'a> {
@@ -82,6 +94,8 @@ pub struct Window {
     saved: Option<SavedScene>,
     /// How it is to begin.
     begin: Option<FirstPlanes>,
+    /// For the first series on top.
+    look_on_top: Option<(SeriesId, (SavedLook, f32))>,
     /// A place in the series that waits for the volume.
     place: Option<(SeriesId, Vec3)>,
     requests: u64,
@@ -125,6 +139,7 @@ impl Window {
             stack: None,
             saved: None,
             begin: None,
+            look_on_top: None,
             place: None,
             requests: 0,
             drawn: false,
@@ -149,6 +164,8 @@ impl Window {
     /// As another window wants it. For one that was just opened.
     pub fn begin_with(&mut self, planes: FirstPlanes) {
         self.place = planes.at.map(|at| (planes.series, at));
+        let look = planes.look_on_top.clone();
+        self.look_on_top = planes.over.zip(look);
         self.begin = Some(planes);
     }
 
@@ -503,6 +520,7 @@ impl Window {
             layer.look.restore(&saved.look);
         }
         let mut over = Over::new(layer, fusion);
+        begin_on_top(&mut over, series, &mut self.look_on_top);
         if let Some((show, saved)) = saved {
             over.opacity = saved.opacity.clamp(0.0, 1.0);
             let pairs = saved.pairs.into_iter();
@@ -527,7 +545,10 @@ impl Window {
             && let (Some(base), Some(volume)) = (&scene.base.volume, &layer.volume)
         {
             let fusion = Fusion::by_user_choice(Arc::clone(base), Arc::clone(volume));
-            scene.over = Some(Over::new(*layer, fusion));
+            let mut over = Over::new(*layer, fusion);
+            let series = over.layer.series;
+            begin_on_top(&mut over, series, &mut self.look_on_top);
+            scene.over = Some(over);
         }
     }
 

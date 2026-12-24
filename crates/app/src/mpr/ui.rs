@@ -1,29 +1,19 @@
 //! The widgets of an MPR window: tools, the panel at the side, the views, and the time line.
 
 use super::Settings;
-use super::draw::{self, colour, mode_name};
+use super::bar::{self, Arrangement};
+use super::draw;
 use super::gpu::Detail;
-use super::icons::Icon;
-use super::look::{CLUTS, Look, Unit, full_range, presets};
-use super::scene::{Layer, PhaseState, Scene, Show};
+use super::scene::{PhaseState, Scene};
 use super::window::{Adding, Env, Stage, Window, waiting_phase};
-use crate::overflow::{self, Part};
-use crate::theme;
-use eframe::egui::{
-    self, Align, Button, Color32, ComboBox, Key, Layout, Modifiers, Rect, RichText, Slider, Ui,
-    pos2, vec2,
-};
+use crate::{theme, toolbar};
+use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, Rect, RichText, Ui, pos2, vec2};
 use viewer_library::display_name;
-use viewer_mpr::{Command, SlabMode, Start, View};
+use viewer_mpr::{Command, View};
 use viewer_render::RenderError;
 
-const PANEL: f32 = 236.0;
-/// The buttons at the right end of the tools.
-pub const RIGHT: f32 = 2.0 * 32.0;
 /// Lines between the views, in screen pixels.
 const GAP: f32 = 2.0;
-/// Thicker slabs need the number field.
-const SLIDER_MM: f64 = 60.0;
 
 /// What only the application or the other windows can do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,162 +45,11 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         keys(ui, w, f);
     }
     egui::Panel::top(ui.scope_id().with((salt, "tools")))
-        .frame(theme::bar(f.own_window))
+        .frame(toolbar::frame(f.own_window))
         .show_separator_line(true)
-        .show(ui, |ui| tools(ui, w, f));
-    if matches!(w.stage, Stage::Ready(_)) {
-        egui::Panel::left(ui.scope_id().with((salt, "side")))
-            .frame(theme::well().inner_margin(8))
-            .exact_size(PANEL)
-            .resizable(false)
-            .show(ui, |ui| {
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| side(ui, w, f));
-            });
-    }
+        .show(ui, |ui| bar::tools(ui, w, f));
     notices(ui, w, f);
-    if w.scene().is_some_and(|s| s.time.is_some()) {
-        egui::Panel::bottom(ui.scope_id().with((salt, "time")))
-            .frame(theme::bar(f.own_window))
-            .show_separator_line(true)
-            .show(ui, |ui| {
-                if let Some(scene) = w.scene_mut() {
-                    time_line(ui, scene, f.env.needs_gpu);
-                }
-            });
-    }
     egui::CentralPanel::no_frame().show(ui, |ui| stage(ui, w, f));
-}
-
-// Tools
-
-fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 2.0;
-        if let Some(scene) = w.scene_mut() {
-            scene_tools(ui, scene, f);
-        } else {
-            ui.label("MPR");
-        }
-        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            if theme::tool(ui, theme::Close, false, "Close MPR").clicked() {
-                f.wishes.push(Wish::Close);
-            }
-            let (icon, hint, wish) = if f.own_window {
-                (Icon::Dock, "Back to the main window", Wish::Dock)
-            } else {
-                (Icon::OwnWindow, "Own window", Wish::TearOff)
-            };
-            if theme::tool(ui, icon, false, hint).clicked() {
-                f.wishes.push(wish);
-            }
-            // The title of a native window names nobody, and small views have no room.
-            if let Some(name) = patient.filter(|_| f.own_window && !f.hide_identity) {
-                theme::gap(ui);
-                ui.add(egui::Label::new(name).truncate());
-            }
-        });
-    });
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Tool {
-    /// One view alone, or all three.
-    Show(Option<View>),
-    Undo,
-    Redo,
-    Fit,
-    Reset,
-    TurnOne,
-    Text,
-}
-
-/// What goes into the menu first has the lowest rank.
-fn scene_tools(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
-    use Tool as T;
-    let part = |(group, rank, what)| Part {
-        what,
-        group,
-        rank,
-        active: match what {
-            T::Show(view) => scene.enlarged == view,
-            T::TurnOne => scene.turn_one,
-            _ => false,
-        },
-    };
-    let parts = [
-        (0, 10, T::Show(None)),
-        (0, 9, T::Show(Some(View::Axial))),
-        (0, 8, T::Show(Some(View::Coronal))),
-        (0, 7, T::Show(Some(View::Sagittal))),
-        (1, 6, T::Undo),
-        (1, 1, T::Redo),
-        (1, 3, T::Fit),
-        (1, 4, T::Reset),
-        (2, 5, T::TurnOne),
-        (2, 0, T::Text),
-    ];
-    let parts = parts.map(part);
-    let room = ui.available_width() - RIGHT;
-    overflow::line(ui, &parts, room, |ui, tool| scene_tool(ui, scene, f, tool));
-}
-
-fn scene_tool(ui: &mut Ui, scene: &mut Scene, f: &mut Frame, tool: Tool) {
-    match tool {
-        Tool::Show(view) => {
-            let text = match view {
-                None => "Three views",
-                Some(View::Axial) => "Axial",
-                Some(View::Coronal) => "Coronal",
-                Some(View::Sagittal) => "Sagittal",
-            };
-            if ui.selectable_label(scene.enlarged == view, text).clicked() {
-                scene.enlarged = view;
-                scene.active = view.unwrap_or(scene.active);
-            }
-        }
-        Tool::Undo => {
-            ui.add_enabled_ui(scene.planes.get().can_undo(), |ui| {
-                if theme::tool(ui, Icon::Undo, false, "Undo").clicked() {
-                    scene.planes.undo();
-                }
-            });
-        }
-        Tool::Redo => {
-            ui.add_enabled_ui(scene.planes.get().can_redo(), |ui| {
-                if theme::tool(ui, Icon::Redo, false, "Redo").clicked() {
-                    scene.planes.redo();
-                }
-            });
-        }
-        Tool::Fit => {
-            let hint = "Whole volume in the active view (F)";
-            if theme::tool(ui, Icon::Fit, false, hint).clicked() {
-                scene.planes.fit(scene.active);
-            }
-        }
-        Tool::Reset => {
-            if theme::tool(ui, Icon::Reset, false, "Planes as at the start (R)").clicked() {
-                scene.apply(Command::Reset);
-            }
-        }
-        Tool::TurnOne => {
-            let hint = "Turn one plane only: a line that is dragged leaves the third plane as \
-                        it is (or hold Alt)";
-            if theme::tool(ui, Icon::TurnOne, scene.turn_one, hint).clicked() {
-                scene.turn_one = !scene.turn_one;
-            }
-        }
-        Tool::Text => {
-            if theme::tool(ui, Icon::Text, f.settings.text, "Text on images").clicked() {
-                f.settings.text = !f.settings.text;
-                f.wishes.push(Wish::SaveSettings);
-            }
-        }
-    }
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
@@ -239,10 +78,10 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
         look.invert = !look.invert;
     }
     if pressed(Modifiers::NONE, Key::F) > 0 {
-        scene.planes.fit(view);
+        scene.fit(view);
     }
     if pressed(Modifiers::NONE, Key::R) > 0 {
-        scene.apply(Command::Reset);
+        scene.reset();
     }
     if let Some(time) = &mut scene.time
         && pressed(Modifiers::NONE, Key::Space) % 2 == 1
@@ -264,346 +103,6 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     }
 }
 
-// Side
-
-pub fn heading(ui: &mut Ui, text: &str) {
-    ui.add_space(4.0);
-    ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
-}
-
-fn side(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    ui.spacing_mut().slider_width = 118.0;
-    {
-        let Some(scene) = w.scene_mut() else {
-            return;
-        };
-        slab(ui, scene);
-        ui.separator();
-        starting_planes(ui, scene, f);
-        ui.separator();
-        let several = scene.over.is_some();
-        heading(ui, &scene.base.name);
-        look(ui, &mut scene.base, "base");
-        if several {
-            ui.separator();
-        }
-    }
-    fusion(ui, w, f);
-}
-
-fn slab(ui: &mut Ui, scene: &mut Scene) {
-    heading(ui, "Slab");
-    let view = scene.active;
-    let (mut thickness, mode) = scene.planes.get().slab(view);
-    ui.horizontal(|ui| {
-        for m in [SlabMode::Mean, SlabMode::Max, SlabMode::Min] {
-            let hint = match m {
-                SlabMode::Mean => "Mean of the values",
-                SlabMode::Max => "Maximum intensity projection",
-                SlabMode::Min => "Minimum intensity projection",
-            };
-            let button = ui.selectable_label(mode == m, mode_name(m));
-            if button.on_hover_text(hint).clicked() {
-                scene.set_slab(thickness, m);
-            }
-        }
-    });
-    ui.horizontal(|ui| {
-        let slider = Slider::new(&mut thickness, 0.0..=SLIDER_MM)
-            .clamping(egui::SliderClamping::Never)
-            .fixed_decimals(1)
-            .suffix(" mm");
-        let slider = ui
-            .add(slider)
-            .on_hover_text("Thickness, 0 for a thin plane");
-        if slider.drag_started() {
-            scene.planes.begin_drag();
-        }
-        if slider.changed() {
-            scene.set_slab(thickness, mode);
-        }
-        if slider.drag_stopped() {
-            scene.planes.end_drag();
-        }
-    });
-    let text = format!("Only in the {} view", view_name(view));
-    ui.checkbox(&mut scene.slab_one, text);
-}
-
-fn view_name(view: View) -> &'static str {
-    match view {
-        View::Axial => "axial",
-        View::Coronal => "coronal",
-        View::Sagittal => "sagittal",
-    }
-}
-
-fn starting_planes(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
-    heading(ui, "Start with the planes of the");
-    ui.horizontal(|ui| {
-        for (start, text) in [(Start::Acquisition, "images"), (Start::Patient, "patient")] {
-            if ui
-                .selectable_label(scene.start == start, text)
-                .on_hover_text("Begins again: turned planes and slabs are lost")
-                .clicked()
-                && scene.start != start
-            {
-                scene.set_start(start);
-                f.settings.patient_axes = start == Start::Patient;
-                f.wishes.push(Wish::SaveSettings);
-            }
-        }
-    });
-}
-
-/// As numbers, in the unit on screen.
-pub fn level_and_width(ui: &mut Ui, look: &mut Look, unit: &Unit) {
-    ui.horizontal(|ui| {
-        let width = look.window.width.abs().max(1e-9) * unit.factor;
-        for (name, value) in [
-            ("L", &mut look.window.center),
-            ("W", &mut look.window.width),
-        ] {
-            let mut shown = *value * unit.factor;
-            ui.label(name);
-            let mut field = egui::DragValue::new(&mut shown)
-                .speed(width / 200.0)
-                .max_decimals(if width >= 200.0 { 0 } else { 3 });
-            if name == "W" {
-                field = field.range(1e-6..=f64::MAX);
-            }
-            let hint = if name == "L" { "Level" } else { "Width" };
-            if ui.add(field).on_hover_text(hint).changed() && shown.is_finite() {
-                *value = shown / unit.factor;
-            }
-        }
-        ui.label(RichText::new(&unit.name).color(theme::DIM));
-    });
-}
-
-/// Window and colours of a volume.
-pub fn look(ui: &mut Ui, layer: &mut Layer, salt: &str) {
-    let Some(volume) = layer.volume.clone() else {
-        ui.colored_label(theme::DIM, "Loading");
-        return;
-    };
-    let unit = Unit::of(&volume);
-    let look = &mut layer.look;
-    level_and_width(ui, look, &unit);
-    ui.horizontal(|ui| {
-        ui.menu_button("Window", |ui| {
-            if ui.button("As at the start").clicked() {
-                let new = Look::of(&volume);
-                (look.window, look.voi) = (new.window, new.voi);
-                ui.close();
-            }
-            if ui.button("Full range").clicked() {
-                look.window = full_range(&volume);
-                ui.close();
-            }
-            for list in presets(&volume) {
-                if list.is_empty() {
-                    continue;
-                }
-                ui.separator();
-                for p in list {
-                    if ui.button(unit.preset(&p)).clicked() {
-                        look.window = p.window();
-                        ui.close();
-                    }
-                }
-            }
-        });
-        let chosen = CLUTS[look.clut].name;
-        ComboBox::from_id_salt((salt, "colours"))
-            .selected_text(chosen)
-            .width(76.0)
-            .show_ui(ui, |ui| {
-                for (i, colours) in CLUTS.iter().enumerate() {
-                    ui.horizontal(|ui| {
-                        sample(ui, i);
-                        ui.selectable_value(&mut look.clut, i, colours.name);
-                    });
-                }
-            });
-        if theme::tool(ui, Icon::Invert, look.invert, "Invert (I)").clicked() {
-            look.invert = !look.invert;
-        }
-    });
-}
-
-/// The colours from low to high.
-pub fn sample(ui: &mut Ui, clut: usize) {
-    const STEPS: usize = 16;
-    let (rect, _) = ui.allocate_exact_size(vec2(48.0, 10.0), egui::Sense::hover());
-    let width = rect.width() / STEPS as f32;
-    for i in 0..STEPS {
-        let [r, g, b] = CLUTS[clut].colour(i * 255 / (STEPS - 1));
-        let left = pos2(rect.left() + width * i as f32, rect.top());
-        let part = Rect::from_min_size(left, vec2(width + 0.5, rect.height()));
-        ui.painter()
-            .rect_filled(part, 0.0, Color32::from_rgb(r, g, b));
-    }
-}
-
-fn fusion(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    let candidates = w.candidates();
-    let mut chosen = None;
-    let mut stop = false;
-    match &w.adding {
-        Adding::Nothing => {}
-        Adding::Finding(..) => {
-            ui.label("Loading the other series");
-            stop = ui.button("Cancel the other series").clicked();
-        }
-        Adding::Loading(_, job) => {
-            ui.label("Loading the other series");
-            let p = job.progress();
-            theme::progress(ui, 200.0, fraction(p.done, p.total));
-            stop = ui.button("Cancel the other series").clicked();
-        }
-        // Asked over the images.
-        Adding::Refused(..) => {}
-        Adding::Failed(reason) => {
-            let text = format!("The other series cannot be laid over this one. {reason}");
-            ui.colored_label(theme::ERROR, text);
-            stop = ui.button("Close message").clicked();
-        }
-    }
-    if stop {
-        w.stop_adding();
-    }
-    let idle = matches!(w.adding, Adding::Nothing | Adding::Failed(_));
-    let Some(scene) = w.scene_mut() else {
-        return;
-    };
-    if scene.over.is_some() {
-        over(ui, scene);
-        ui.separator();
-    } else if scene.time.is_none() {
-        ui.separator();
-    }
-    if scene.time.is_none() && idle {
-        let text = if scene.over.is_some() {
-            "Other series"
-        } else {
-            "Lay a series over"
-        };
-        ui.add_enabled_ui(!candidates.is_empty(), |ui| {
-            ui.menu_button(text, |ui| {
-                for (id, name) in &candidates {
-                    if ui.button(name).clicked() {
-                        chosen = Some(*id);
-                        ui.close();
-                    }
-                }
-            })
-            .response
-            .on_disabled_hover_text("The study has no other series with several images");
-        });
-    }
-    if let Some(series) = chosen {
-        w.fuse(series, &f.env);
-    }
-}
-
-/// The volume on top: how much of it, its colours, and how it is aligned.
-fn over(ui: &mut Ui, scene: &mut Scene) {
-    let mut remove = false;
-    let crosshair = scene.planes.get().crosshair();
-    let (show, of_over) = (&mut scene.show, &mut scene.window_of_over);
-    let Some(over) = &mut scene.over else {
-        return;
-    };
-    heading(ui, &over.layer.name);
-    look(ui, &mut over.layer, "over");
-    ui.horizontal(|ui| {
-        let mut percent = over.opacity * 100.0;
-        let slider = Slider::new(&mut percent, 0.0..=100.0)
-            .fixed_decimals(0)
-            .suffix(" %");
-        if ui.add(slider).on_hover_text("Opacity").changed() {
-            over.opacity = percent / 100.0;
-        }
-    });
-    heading(ui, "Shown");
-    ui.horizontal(|ui| {
-        for (value, text) in [
-            (Show::Both, "Both"),
-            (Show::Base, "Base only"),
-            (Show::Over, "Top only"),
-        ] {
-            ui.selectable_value(show, value, text);
-        }
-    });
-    if *show == Show::Both {
-        ui.checkbox(of_over, "Dragging changes the window on top");
-    }
-    egui::CollapsingHeader::new("Alignment by points")
-        .id_salt("alignment")
-        .default_open(!over.pairs.is_empty())
-        .show(ui, |ui| {
-            ui.label(
-                RichText::new(
-                    "Put the crosshair on the same landmark in each series, at least three times.",
-                )
-                .size(theme::SMALL)
-                .color(theme::DIM),
-            );
-            ui.horizontal(|ui| {
-                for (in_base, text, marked) in [
-                    (true, "Point in base", over.mark_base.is_some()),
-                    (false, "Point on top", over.mark_over.is_some()),
-                ] {
-                    if ui.selectable_label(marked, text).clicked() {
-                        over.mark(crosshair, in_base);
-                    }
-                }
-            });
-            let each = over.fusion.residuals().map(|r| r.each_mm.clone());
-            let mut gone = None;
-            for i in 0..over.pairs.len() {
-                ui.horizontal(|ui| {
-                    // Only as long as the pairs are those that were used.
-                    let error = each.as_ref().filter(|e| e.len() == over.pairs.len());
-                    let error = error.map(|e| format!(", off by {:.1} mm", e[i]));
-                    ui.label(format!("Pair {}{}", i + 1, error.unwrap_or_default()));
-                    let hint = format!("Remove pair {}", i + 1);
-                    if theme::tool(ui, theme::Close, false, &hint).clicked() {
-                        gone = Some(i);
-                    }
-                });
-            }
-            if let Some(i) = gone {
-                over.pairs.remove(i);
-            }
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(!over.pairs.is_empty(), Button::new("Align"))
-                    .clicked()
-                {
-                    over.align();
-                }
-                let aligned = over.fusion.residuals().is_some();
-                if ui
-                    .add_enabled(aligned, Button::new("Undo alignment"))
-                    .clicked()
-                {
-                    over.fusion.clear_registration();
-                }
-            });
-            if let Some(e) = &over.align_error {
-                ui.colored_label(theme::ERROR, e);
-            }
-        });
-    if ui.button("Remove series on top").clicked() {
-        remove = true;
-    }
-    if remove {
-        scene.remove_over();
-    }
-}
-
 // Notices
 
 pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
@@ -612,7 +111,7 @@ pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
         _ => None,
     };
     let texts = w.scene().map(Scene::notices).unwrap_or_default();
-    if refusal.is_none() && texts.is_empty() {
+    if matches!(w.adding, Adding::Nothing) && texts.is_empty() {
         return;
     }
     let (mut anyway, mut stop) = (false, false);
@@ -622,6 +121,27 @@ pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
         .show(ui, |ui| {
             for text in &texts {
                 ui.add(egui::Label::new(RichText::new(text).color(theme::WARN).size(12.0)).wrap());
+            }
+            match &w.adding {
+                Adding::Finding(..) | Adding::Loading(..) => {
+                    ui.horizontal(|ui| {
+                        ui.label("Loading the other series");
+                        if let Adding::Loading(_, job) = &w.adding {
+                            let p = job.progress();
+                            theme::progress(ui, 200.0, fraction(p.done, p.total));
+                        }
+                        stop = ui.button("Cancel the other series").clicked();
+                    });
+                }
+                Adding::Failed(reason) => {
+                    ui.horizontal_wrapped(|ui| {
+                        let text = "The other series cannot be laid over this one.";
+                        ui.colored_label(theme::ERROR, format!("{text} {reason}"));
+                        stop = ui.button("Close message").clicked();
+                    });
+                }
+                // Asked below, or nothing to say.
+                Adding::Refused(..) | Adding::Nothing => {}
             }
             if let Some((name, refusal)) = &refusal {
                 ui.horizontal_wrapped(|ui| {
@@ -641,47 +161,6 @@ pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
     } else if stop {
         w.stop_adding();
     }
-}
-
-// Time
-
-pub fn time_line(ui: &mut Ui, scene: &mut Scene, needs_gpu: bool) {
-    let Some(time) = &mut scene.time else {
-        return;
-    };
-    ui.horizontal(|ui| {
-        let (icon, hint) = if time.playing {
-            (Icon::Pause, "Stop (space)")
-        } else {
-            (Icon::Play, "Play (space)")
-        };
-        if theme::tool(ui, icon, time.playing, hint).clicked() {
-            time.playing = !time.playing;
-        }
-        ui.add(
-            egui::DragValue::new(&mut time.per_second)
-                .range(0.5..=30.0)
-                .speed(0.1)
-                .fixed_decimals(1)
-                .suffix(" / s"),
-        )
-        .on_hover_text("Phases per second");
-        let label = time.label(time.store.current());
-        let rest = ui.available_width() - 330.0;
-        ui.spacing_mut().slider_width = rest.clamp(80.0, 700.0);
-        let mut phase = time.store.current() + 1;
-        let slider = Slider::new(&mut phase, 1..=time.len()).show_value(false);
-        let slider = ui.add(slider).on_hover_text("Phase");
-        if slider.changed() {
-            time.playing = false;
-            time.go(phase - 1);
-        }
-        let shown = time.state(needs_gpu) == PhaseState::Shown;
-        let color = if shown { theme::TEXT } else { theme::WARN };
-        let what = &time.store.plan().dimension().attribute;
-        ui.colored_label(color, label)
-            .on_hover_text(format!("In the order of {what}"));
-    });
 }
 
 // Views
@@ -787,21 +266,36 @@ fn memory(ui: &mut Ui, f: &mut Frame) {
     });
 }
 
-/// Where each view goes: one large, two beside it.
-fn places(area: Rect, enlarged: Option<View>, gap: f32) -> Vec<(View, Rect)> {
+/// Where each view goes. Usually two are one above the other at the left, and the third is
+/// at the right of them, or below them in an area that is higher than wide.
+fn places(area: Rect, how: Arrangement, enlarged: Option<View>, gap: f32) -> Vec<(View, Rect)> {
     if let Some(view) = enlarged {
         return vec![(view, area)];
     }
-    let middle = area.left() + (area.width() * 0.55).round();
-    let half = area.top() + (area.height() / 2.0).round();
-    let left = Rect::from_min_max(area.min, pos2(middle - gap, area.bottom()));
-    let upper = Rect::from_min_max(pos2(middle, area.top()), pos2(area.right(), half - gap));
-    let lower = Rect::from_min_max(pos2(middle, half), area.max);
-    vec![
-        (View::Axial, left),
-        (View::Coronal, upper),
-        (View::Sagittal, lower),
-    ]
+    // Between parts of its width or height, on whole pixels.
+    let part = |i: usize, n: usize| -> [f32; 2] {
+        let at = |of: f32, i: usize| (of * i as f32 / n as f32).round();
+        [at(area.width(), i), at(area.height(), i)]
+    };
+    let cell = |[column, columns]: [usize; 2], [row, rows]: [usize; 2]| {
+        let (left, right) = (part(column, columns)[0], part(column + 1, columns)[0]);
+        let (top, bottom) = (part(row, rows)[1], part(row + 1, rows)[1]);
+        let before = |i: usize, n: usize| if i + 1 < n { gap } else { 0.0 };
+        Rect::from_min_max(
+            area.min + vec2(left, top),
+            area.min + vec2(right - before(column, columns), bottom - before(row, rows)),
+        )
+    };
+    let cells = match how {
+        Arrangement::Normal if area.height() > area.width() => {
+            [([0, 2], [0, 2]), ([1, 2], [0, 2]), ([0, 1], [1, 2])]
+        }
+        Arrangement::Normal => [([0, 2], [0, 2]), ([0, 2], [1, 2]), ([1, 2], [0, 1])],
+        Arrangement::Horizontal => [0, 1, 2].map(|i| ([0, 1], [i, 3])),
+        Arrangement::Vertical => [0, 1, 2].map(|i| ([i, 3], [0, 1])),
+    };
+    let views = View::ALL.into_iter().zip(cells);
+    views.map(|(v, (c, r))| (v, cell(c, r))).collect()
 }
 
 fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
@@ -819,7 +313,7 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
         (area.min.to_vec2() * scale).round().to_pos2(),
         (area.max.to_vec2() * scale).round().to_pos2(),
     );
-    let places: Vec<(View, Rect)> = places(area, scene.enlarged, GAP)
+    let places: Vec<(View, Rect)> = places(area, f.settings.arrangement, scene.enlarged, GAP)
         .into_iter()
         .filter(|(_, r)| r.width() >= 8.0 && r.height() >= 8.0)
         .collect();
@@ -828,6 +322,7 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
         ui.painter().rect_filled(area, 0.0, theme::LINE);
     }
     let points = |r: Rect| Rect::from_min_max(r.min / scale, r.max / scale);
+    scene.begin_frame(f.settings);
     let responses: Vec<_> = places
         .iter()
         .map(|(view, r)| {
@@ -853,14 +348,11 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
         gfx: f.env.gfx,
         text: f.settings.text,
         patient: patient.filter(|_| !f.hide_identity),
+        mouse_position: f.settings.mouse_position,
+        framed: places.len() > 1,
     };
-    for ((out, response), (view, r)) in outs.iter().zip(&responses).zip(&places) {
+    for ((out, response), (_, r)) in outs.iter().zip(&responses).zip(&places) {
         draw::view(ui, scene, out, points(*r), response, &input);
-        if places.len() > 1 && *view == scene.active && !scene.bare {
-            let line = egui::Stroke::new(1.0, colour(*view));
-            let inside = egui::StrokeKind::Inside;
-            ui.painter().rect_stroke(points(*r), 0.0, line, inside);
-        }
     }
     waiting(ui, scene, f);
 }
@@ -963,22 +455,34 @@ mod tests {
 
     #[test]
     fn places_fill_the_area_without_overlap() {
-        let area = Rect::from_min_size(pos2(236.0, 71.0), vec2(1001.0, 613.0));
-        let three = places(area, None, GAP);
-        for (i, (_, a)) in three.iter().enumerate() {
-            assert!(area.contains_rect(*a));
-            for n in [a.min.x, a.min.y, a.max.x, a.max.y] {
-                assert_eq!(n, n.round());
+        let wide = Rect::from_min_size(pos2(236.0, 71.0), vec2(1001.0, 613.0));
+        let high = Rect::from_min_size(pos2(236.0, 71.0), vec2(613.0, 1001.0));
+        use Arrangement as A;
+        for (area, how) in [
+            (wide, A::Normal),
+            (high, A::Normal),
+            (wide, A::Horizontal),
+            (wide, A::Vertical),
+        ] {
+            let three = places(area, how, None, GAP);
+            for (i, (_, a)) in three.iter().enumerate() {
+                assert!(area.contains_rect(*a) && a.is_positive());
+                for n in [a.min.x, a.min.y, a.max.x, a.max.y] {
+                    assert_eq!(n, n.round());
+                }
+                for (_, b) in &three[i + 1..] {
+                    assert!(!a.intersect(*b).is_positive());
+                }
             }
-            for (_, b) in &three[i + 1..] {
-                assert!(!a.intersect(*b).is_positive());
-            }
+            let gaps = 1001.0 * 613.0 - three.iter().map(|p| p.1.area()).sum::<f32>();
+            assert!(gaps < 3.0 * 2004.0, "{gaps}");
+            let one = places(area, how, Some(View::Coronal), GAP);
+            assert_eq!(one, [(View::Coronal, area)]);
         }
-        let gaps = 1001.0 * 613.0 - three.iter().map(|p| p.1.area()).sum::<f32>();
-        assert!(gaps < 3.0 * 2000.0, "{gaps}");
-        assert_eq!(
-            places(area, Some(View::Coronal), GAP),
-            [(View::Coronal, area)]
-        );
+        // As in Horos: axial above coronal, and sagittal beside both.
+        let three = places(wide, A::Normal, None, GAP);
+        assert!(three[0].1.bottom() < three[1].1.top());
+        assert!(three[1].1.right() < three[2].1.left());
+        assert_eq!(three[2].1.height(), wide.height());
     }
 }

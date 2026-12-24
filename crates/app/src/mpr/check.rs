@@ -21,7 +21,10 @@ impl Scene {
     /// text on top are not included.
     pub fn expected(&self) -> Result<Vec<Expected>, String> {
         let looks = self.looks().ok_or("nothing is shown")?;
-        let tables = [false, true].map(|over| CLUTS.each_ref().map(|c| c.table(over)));
+        let tables = [false, true].map(|over| {
+            let tables = CLUTS.iter().map(|c| c.table(over));
+            tables.collect::<Vec<_>>()
+        });
         let mut all = Vec::new();
         for (view, place) in &self.places {
             let picture = &self.pictures[*view as usize];

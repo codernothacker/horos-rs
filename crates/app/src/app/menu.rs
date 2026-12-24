@@ -3,7 +3,7 @@
 
 use super::{App, Tab};
 use crate::browser::{Browser, BrowserContext, Request, TOOLBAR};
-use crate::feature::{self, Command, FeatureTab, Kind};
+use crate::feature::{self, Command, FeatureTab, Kind, Planes};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
 use crate::{pacs, theme, toolbar};
@@ -107,7 +107,7 @@ impl App {
         });
         let series = self.series_for_volume(front);
         ui.add_enabled_ui(series.is_some(), |ui| {
-            ui.menu_button("3D Viewer", |ui| self.volume_menu(ui, series));
+            ui.menu_button("3D Viewer", |ui| self.volume_menu(ui, front, series));
         });
         ui.add_enabled_ui(view, |ui| {
             ui.menu_button("ROI", |ui| {
@@ -354,25 +354,30 @@ impl App {
         (row.frame_count > 1).then_some(row.id)
     }
 
-    fn volume_menu(&mut self, ui: &mut Ui, series: Option<SeriesId>) {
+    fn volume_menu(&mut self, ui: &mut Ui, front: Front, series: Option<SeriesId>) {
         ui.set_min_width(180.0);
         let Some(series) = series else {
             return;
         };
-        type Make = fn(SeriesId) -> Command;
-        let entries: [(&str, Kind, Make); 4] = [
-            ("3D MPR", Kind::Mpr, Command::OpenSeries),
-            ("3D Curved-MPR", Kind::Cpr, Command::OpenSeries),
-            ("3D MIP", Kind::Volume3d, Command::OpenSeries),
+        let content = front.view.and_then(|id| self.views.get(&id.0)?.active());
+        let planes = match content {
+            Some(content) => content.planes(None),
+            None => Planes::of(series),
+        };
+        let entries = [
+            ("3D MPR", Kind::Mpr, Command::OpenSeries(series)),
+            ("3D Curved-MPR", Kind::Cpr, Command::OpenSeries(series)),
+            ("2D Orthogonal MPR", Kind::Mpr, Command::OpenPlanes(planes)),
+            ("3D MIP", Kind::Volume3d, Command::OpenSeries(series)),
             (
                 "3D Volume Rendering",
                 Kind::Volume3d,
-                Command::OpenRendering,
+                Command::OpenRendering(series),
             ),
         ];
-        for (text, kind, make) in entries {
+        for (text, kind, command) in entries {
             if ui.button(text).clicked() {
-                self.ask(feature::Request::To(kind, make(series)));
+                self.ask(feature::Request::To(kind, command));
             }
         }
     }

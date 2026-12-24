@@ -4,7 +4,7 @@
 use super::curve::{Curve, MOST};
 use super::gpu::BARS;
 use super::scene::Chosen;
-use crate::mpr::look::{CLUTS, Unit};
+use crate::mpr::look::Unit;
 use crate::theme;
 use eframe::egui::{
     self, Color32, DragValue, Key, Mesh, PointerButton, Pos2, Rect, Response, Role, Sense, Shape,
@@ -291,19 +291,5 @@ fn details(ui: &mut Ui, curve: &mut Curve, chosen: &mut Option<Chosen>, unit: &U
     });
     if curve.opacity().len() >= MOST || curve.colors().len() >= MOST {
         ui.label(egui::RichText::new("No more points are possible").color(theme::DIM));
-    }
-}
-
-/// The colours of a table from low to high, for menus.
-pub fn sample(ui: &mut Ui, clut: usize) {
-    const STEPS: usize = 16;
-    let (rect, _) = ui.allocate_exact_size(vec2(48.0, 10.0), Sense::hover());
-    let width = rect.width() / STEPS as f32;
-    for i in 0..STEPS {
-        let [r, g, b] = CLUTS[clut].colour(i * 255 / (STEPS - 1));
-        let left = pos2(rect.left() + width * i as f32, rect.top());
-        let part = Rect::from_min_size(left, vec2(width + 0.5, rect.height()));
-        ui.painter()
-            .rect_filled(part, 0.0, Color32::from_rgb(r, g, b));
     }
 }

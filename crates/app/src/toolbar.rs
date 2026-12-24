@@ -214,6 +214,15 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
     large(ui, name, icon, on, hint).on_hover_text(hint)
 }
 
+/// The same for something that is on or off. In the menu a box says which.
+pub fn switch(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) -> Response {
+    if is_in_menu(ui) {
+        let mut checked = on;
+        return ui.checkbox(&mut checked, hint);
+    }
+    button(ui, name, icon, on, hint)
+}
+
 /// `spoken` is its name for screen readers.
 fn large(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, spoken: &str) -> Response {
     let only = icons_only(ui);
