@@ -834,3 +834,41 @@ fn other_windows_get_the_volumes_of_whole_series() {
     scene(&mut p, tab).note = Some("Only one stack".into());
     assert!(app(&mut p).features.mpr.loaded().is_empty());
 }
+
+#[test]
+fn a_position_that_is_not_in_the_volume_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let show = |p: &mut Program, series, to| {
+        start(p, Command::ShowPosition(series, to));
+        p.step();
+    };
+    let tab = open(&mut p, 3000, "Straight");
+    let id = series(&mut p, 3000, "Straight");
+    let grid = *scene(&mut p, tab).planes.get().grid();
+    // The outer half of the first slice is inside, and its centre is the nearest there is.
+    show(&mut p, id, grid.to_patient([10.0, 20.0, -0.4]));
+    let edge = grid.to_patient([10.0, 20.0, 0.0]);
+    let there = crosshair(scene(&mut p, tab));
+    assert!(far(there, edge) < 1e-9);
+    let last = f64::from(grid.dims()[2]);
+    for outside in [[10.0, 20.0, -0.6], [-3.0, 20.0, 5.0], [10.0, 20.0, last]] {
+        show(&mut p, id, grid.to_patient(outside));
+        assert_eq!(crosshair(scene(&mut p, tab)), there, "{outside:?}");
+    }
+    close(&mut p, tab);
+
+    // Two frames of reference, laid over each other because the user said so.
+    let tab = fuse(&mut p, "PET moved");
+    p.get_by_label("Fuse anyway").click();
+    p.step();
+    p.step();
+    let before = crosshair(scene(&mut p, tab));
+    let moved = series(&mut p, 3001, "PET moved");
+    show(&mut p, moved, data::HOT);
+    assert_eq!(crosshair(scene(&mut p, tab)), before);
+    // The base is known all the same.
+    let ct = series(&mut p, 3001, "CT");
+    show(&mut p, ct, data::HOT);
+    assert!(far(crosshair(scene(&mut p, tab)), data::HOT) < 1e-6);
+}
