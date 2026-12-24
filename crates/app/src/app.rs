@@ -437,6 +437,8 @@ pub struct App {
     pub trouble: Option<String>,
     /// Something that the user should know, but nothing is wrong now.
     pub notice: Option<String>,
+    /// Where the copy of a library is that was upgraded. Too long for the status bar.
+    pub copy_notice: Option<String>,
     /// To be opened as soon as the library is.
     restoring: Option<Session>,
     /// Somebody noticed it before the device was asked.
@@ -513,6 +515,7 @@ impl App {
             picking: false,
             trouble: None,
             notice: None,
+            copy_notice: None,
             restoring: None,
             device_lost: false,
             film_bytes: 0,
@@ -1336,7 +1339,7 @@ impl App {
             }
             Message::Library(Ok(library)) => {
                 if let Some(done) = library.upgraded() {
-                    self.notice = Some(lost::upgraded(done));
+                    self.copy_notice = Some(lost::upgraded(done));
                 }
                 self.use_library(library);
             }
@@ -1418,11 +1421,11 @@ impl App {
             .frame(theme::bar(false))
             .show_separator_line(true)
             .show(ui, |ui| self.status_bar(ui));
-        if self.notice.is_some() {
-            egui::Panel::bottom("notice")
+        if self.copy_notice.is_some() {
+            egui::Panel::bottom("copy-notice")
                 .frame(theme::bar(false))
                 .show_separator_line(true)
-                .show(ui, |ui| self.notice_ui(ui));
+                .show(ui, |ui| self.copy_notice_ui(ui));
         }
         let show_report = self.report.is_some() && (self.show_report || !self.shows_images());
         if show_report && self.shows_images() {
@@ -2005,12 +2008,13 @@ impl App {
         }
     }
 
-    /// Above the status bar, because it can be long. All of it has to be readable.
-    fn notice_ui(&mut self, ui: &mut Ui) {
+    /// Above the status bar, because all of the path has to be readable. Other messages do not
+    /// come here: the images would change their size each time.
+    fn copy_notice_ui(&mut self, ui: &mut Ui) {
         ui.horizontal_top(|ui| {
             if theme::tool(ui, theme::Close, false, "Close message").clicked() {
-                self.notice = None;
-            } else if let Some(notice) = &self.notice {
+                self.copy_notice = None;
+            } else if let Some(notice) = &self.copy_notice {
                 ui.add(egui::Label::new(notice).wrap());
             }
         });
@@ -2024,6 +2028,12 @@ impl App {
                 ui.colored_label(theme::ERROR, trouble);
                 if theme::tool(ui, theme::Close, false, "Close message").clicked() {
                     self.trouble = None;
+                }
+            }
+            if let Some(notice) = &self.notice {
+                ui.colored_label(theme::TEXT, notice);
+                if theme::tool(ui, theme::Close, false, "Close message").clicked() {
+                    self.notice = None;
                 }
             }
             self.with_features(|features, cx| {

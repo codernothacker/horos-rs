@@ -826,7 +826,7 @@ fn what_is_open_comes_back_after_a_restart() {
     p.get_by_label_contains("the program started again. A running import was stopped");
     p.get_by_label("Close message").click();
     p.step();
-    assert!(app(&mut p).notice.is_none());
+    assert!(app(&mut p).copy_notice.is_none());
 
     // Nothing of it exists, or the file is damaged.
     let gone = r#"{ "studies": [{ "view": { "version": 1, "study": 99999 } }, 5], "front": 40 }"#;
