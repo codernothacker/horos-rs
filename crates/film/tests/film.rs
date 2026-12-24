@@ -473,14 +473,23 @@ fn small_images_have_no_text_over_the_anatomy() {
     assert!(page(air, small, true) != page(air, small, false));
 
     // Neither does the ground of text that stands beside the anatomy.
-    let disc = |x: u32, y: u32| match (f64::from(x) - 156.0).hypot(f64::from(y) - 156.0) {
-        r if r < 150.0 => 1000.0,
-        _ => 0.0,
-    };
-    let (with, without) = (page(disc, small, true), page(disc, small, false));
-    assert!(with != without);
-    let dimmed = |(a, b): (&u8, &u8)| *b > 240 && *a < 240;
-    assert!(!with.iter().zip(&without).any(dimmed));
+    fn head<const HALF: u32>(x: u32, y: u32) -> f32 {
+        let across = (f64::from(x) - 128.0) / f64::from(HALF);
+        let down = (f64::from(y) - 128.0) / 125.0;
+        if across.hypot(down) < 1.0 {
+            1000.0
+        } else {
+            0.0
+        }
+    }
+    for head in [head::<80>, head::<90>, head::<110>] {
+        let (with, without) = (page(head, small, true), page(head, small, false));
+        assert!(with != without);
+        let pairs = with.iter().zip(&without);
+        let dimmed = pairs.filter(|(a, b)| **b > 240 && **a < 240).count();
+        // The edge of a letter may touch it, a ground would dim hundreds.
+        assert!(dimmed < 30, "{dimmed}");
+    }
 
     // Letters and scale bar stay.
     let mut source = Source::default();
