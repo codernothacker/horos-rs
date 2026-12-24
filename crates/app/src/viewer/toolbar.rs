@@ -202,7 +202,8 @@ impl StudyView {
             }
             Tool::Browse => return self.browse(ui, cx),
             Tool::Rate => {
-                let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+                let ready = |c: &Content| c.viewport.frame_count() > 1 && c.speed_known();
+                let several = self.active().is_some_and(ready);
                 return bar::group(ui, "Rate", |ui| {
                     ui.add_enabled_ui(several, |ui| self.rate(ui, cx));
                 });
@@ -725,7 +726,7 @@ impl StudyView {
             let real = self.active().and_then(|c| c.player.as_ref()?.behind());
             let mut rate = usual;
             let mut mode = CineMode::Loop;
-            if let Some(content) = self.active_mut() {
+            if let Some(content) = self.active_mut().filter(|c| c.speed_known()) {
                 let cine = &content.player(usual).cine;
                 (rate, mode) = (cine.rate(), cine.mode());
             }

@@ -63,6 +63,12 @@ impl Player {
 }
 
 impl Content {
+    /// Before the first image is there nobody knows what its file says. A player made then would
+    /// keep the wrong speed.
+    pub fn speed_known(&self) -> bool {
+        self.player.is_some() || self.header().is_some()
+    }
+
     /// Made when it is first needed, because the file knows how fast it should be. `usual` is
     /// the speed for files that do not say.
     pub fn player(&mut self, usual: f64) -> &mut Player {
