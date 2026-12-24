@@ -82,6 +82,8 @@ pub enum Done {
         result: std::result::Result<Vec<super::autoclean::Candidate>, String>,
     },
     Deleted(delete::Outcome),
+    /// An attached file was opened or saved, or why not.
+    Paper(Option<String>),
 }
 
 /// What is shown around the list.
@@ -290,6 +292,8 @@ impl Browser {
                 }
             }
             Done::Deleted(outcome) => self.deleted(outcome),
+            Done::Paper(None) => {}
+            Done::Paper(Some(why)) => self.say(format!("The attached file: {why}"), true),
         }
     }
 

@@ -12,6 +12,7 @@ enum Dates {
     Any,
     Between,
     Last,
+    Since,
 }
 
 /// What the user has typed. Dates and numbers may be unfinished.
@@ -66,6 +67,10 @@ impl From<&StudyFilter> for FilterForm {
                 form.dates = Dates::Last;
                 form.last = n.to_string();
             }
+            Some(DateRange::SinceDays(n)) => {
+                form.dates = Dates::Since;
+                form.last = n.to_string();
+            }
             Some(DateRange::Between { from, to }) => {
                 form.dates = Dates::Between;
                 form.from = date(from.as_deref().unwrap_or_default());
@@ -82,6 +87,7 @@ impl FilterForm {
         let study_date = match self.dates {
             Dates::Any => None,
             Dates::Last => days(&self.last, "Study date")?.map(DateRange::LastDays),
+            Dates::Since => days(&self.last, "Study date")?.map(DateRange::SinceDays),
             Dates::Between => {
                 let (from, to) = (day(&self.from)?, day(&self.to)?);
                 match (&from, &to) {
@@ -164,12 +170,13 @@ impl FilterForm {
                 Dates::Any => "Any date",
                 Dates::Between => "From … to",
                 Dates::Last => "In the last days",
+                Dates::Since => "Last days or later",
             };
             ComboBox::from_id_salt("dates")
                 .selected_text(name(self.dates))
                 .width(112.0)
                 .show_ui(ui, |ui| {
-                    for d in [Dates::Any, Dates::Between, Dates::Last] {
+                    for d in [Dates::Any, Dates::Between, Dates::Last, Dates::Since] {
                         ui.selectable_value(&mut self.dates, d, name(d));
                     }
                 })
@@ -181,7 +188,7 @@ impl FilterForm {
                 hinted(ui, "From", &mut self.from, 88.0, "YYYY-MM-DD");
                 hinted(ui, "To", &mut self.to, 88.0, "YYYY-MM-DD");
             }
-            Dates::Last => {
+            Dates::Last | Dates::Since => {
                 hinted(ui, "Days", &mut self.last, 60.0, "30");
             }
         }
@@ -251,6 +258,10 @@ pub fn conditions(f: &StudyFilter) -> Vec<(Field, String)> {
     match study_date {
         None => {}
         Some(DateRange::LastDays(n)) => all.push((Field::Date, within("Study", *n))),
+        Some(DateRange::SinceDays(n)) => {
+            let text = within("Study", *n) + " or later";
+            all.push((Field::Date, text));
+        }
         Some(DateRange::Between { from, to }) => {
             let text = match (from, to) {
                 (Some(a), Some(b)) => format!("Study {} to {}", date(a), date(b)),
@@ -491,6 +502,15 @@ mod tests {
             let left = conditions(&form.read().unwrap());
             assert_eq!(left.len(), FIELDS.len() - 1);
             assert!(left.iter().all(|c| c.0 != field), "{field:?}");
+        }
+        for range in [DateRange::LastDays(3), DateRange::SinceDays(0)] {
+            let filter = StudyFilter {
+                study_date: Some(range),
+                ..Default::default()
+            };
+            let form = FilterForm::from(&filter);
+            assert!(form.read().is_ok_and(|f| f == filter));
+            assert_eq!(conditions(&filter).len(), 1);
         }
         let mut none = form;
         FIELDS.into_iter().for_each(|f| none.clear(f));

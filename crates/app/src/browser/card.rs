@@ -119,6 +119,12 @@ impl Browser {
                 return;
             }
         };
+        if let Some(text) = self.papers().map(super::Papers::text) {
+            let hint = "Taken over from another program";
+            if ui.button(text).on_hover_text(hint).clicked() {
+                self.show_papers();
+            }
+        }
         egui::ScrollArea::horizontal()
             .id_salt(("series", study))
             .auto_shrink([false, false])

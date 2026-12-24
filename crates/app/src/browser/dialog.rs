@@ -5,6 +5,7 @@ use super::autoclean::CleanDialog;
 use super::changes::CommentDialog;
 use super::decide::DecideDialog;
 use super::delete::DeleteDialog;
+use super::papers::PapersDialog;
 use super::{Browser, BrowserContext};
 use crate::theme;
 use eframe::egui::{self, Button, Color32, Frame, Id, Key, Modal, Modifiers, RichText, Stroke, Ui};
@@ -17,6 +18,7 @@ pub enum Dialog {
     Delete(DeleteDialog),
     Decide(DecideDialog),
     Clean(CleanDialog),
+    Papers(PapersDialog),
 }
 
 impl Dialog {
@@ -24,7 +26,7 @@ impl Dialog {
         match self {
             Self::Name(_) | Self::DeleteAlbum(_) => 400.0,
             Self::Comment(_) => 460.0,
-            Self::Delete(_) => 560.0,
+            Self::Delete(_) | Self::Papers(_) => 560.0,
             Self::Smart(_) => 640.0,
             Self::Clean(_) => 680.0,
             Self::Decide(_) => 900.0,
@@ -142,6 +144,7 @@ impl Browser {
                     Dialog::Delete(d) => d.ui(ui, self, cx),
                     Dialog::Decide(d) => d.ui(ui, self),
                     Dialog::Clean(d) => d.ui(ui, self, cx),
+                    Dialog::Papers(d) => d.ui(ui, self, cx),
                 }
             });
         // A click beside the dialog does nothing: it would throw away what was typed.

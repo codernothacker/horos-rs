@@ -107,6 +107,12 @@ impl Browser {
         if ui.button("Unlock").clicked() {
             self.set_locked(false);
         }
+        if studies.len() == 1 && self.papers().is_some() {
+            let show = ui.button("Notes and attachments…");
+            if show.clicked() {
+                self.show_papers();
+            }
+        }
         ui.menu_button("Add to album", |ui| {
             let overview = Arc::clone(&self.overview);
             for album in &overview.albums {
@@ -200,6 +206,11 @@ impl Browser {
         }
         if ui.button("Clean up the library…").clicked() {
             self.clean_up(&cx.settings.clean);
+        }
+        if ui.button("Take over a Horos database…").clicked() {
+            let open = feature::Command::Open;
+            cx.services
+                .ask(feature::Request::To(feature::Kind::Migrate, open));
         }
     }
 
