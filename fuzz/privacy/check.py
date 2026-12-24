@@ -12,8 +12,8 @@ import pathlib
 import re
 import sys
 
-# Of crates/app/examples/make_test_data. The ids of the part "pacs" are fixed in
-# crates/app/src/flow/pacs.rs, so they stay and are looked for as they are.
+# Of crates/app/examples/make_test_data. The ids of the parts "pacs" and "mpr" stay, as the first are fixed in
+# crates/app/src/flow/pacs.rs. They are looked for as they are.
 CHANGES = [
     (b"Example^", b"Qzwname^"),
     (b"EX-0", b"QZI0"),
@@ -23,7 +23,7 @@ CHANGES = [
 # Without regard to capitals, in UTF-8 and UTF-16.
 WORDS = {
     "name": r"qzwname",
-    "id": r"qzi0\d\d\d|ex-20\d\d",
+    "id": r"qzi0\d\d\d|ex-[23]0\d\d",
     "description": r"qzwd",
     # The root of all identifiers of the made-up images.
     "uid": r"301794261948172",

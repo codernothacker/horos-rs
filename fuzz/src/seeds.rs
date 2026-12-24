@@ -9,7 +9,6 @@ use dicom_object::InMemDicomObject;
 use viewer_fuzz::writer::*;
 use viewer_roi_store::RoiEntry;
 
-#[allow(dead_code)]
 #[path = "../../crates/roi-store/tests/common/mod.rs"]
 mod rois;
 

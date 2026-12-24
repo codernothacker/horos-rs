@@ -86,7 +86,7 @@ fn accepted(contexts: u8) -> Vec<u8> {
 
 /// As in `net_server`.
 fn answers(kind: u8, contexts: u8, data: &[u8]) -> Vec<u8> {
-    let mut out = if kind % 3 == 0 {
+    let mut out = if kind.is_multiple_of(3) {
         Vec::new()
     } else {
         accepted(contexts)
@@ -151,7 +151,7 @@ async fn client(operation: u8, address: SocketAddr, file: &PathBuf) {
                 .err()
         }
         _ => client
-            .store(&[file.clone()], None, |_| {}, &token)
+            .store(std::slice::from_ref(file), None, |_| {}, &token)
             .await
             .err(),
     };
