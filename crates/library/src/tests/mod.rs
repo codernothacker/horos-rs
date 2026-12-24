@@ -128,6 +128,16 @@ fn copy_is_complete_and_repeatable() {
     assert_eq!(files_in(&t.source()).len(), 5);
 }
 
+/// The text of SQLite would name the folder.
+#[test]
+fn errors_do_not_name_the_library() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Qzwfolder");
+    std::fs::create_dir_all(root.join("library.sqlite")).unwrap();
+    let text = Library::open(&root).err().unwrap().to_string();
+    assert_eq!(text, "database error (Some(CannotOpen))");
+}
+
 #[test]
 fn files_indexed_in_place_are_never_deleted() {
     let t = Setup::new();

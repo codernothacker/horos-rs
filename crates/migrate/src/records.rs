@@ -201,3 +201,20 @@ impl Records {
         rows.collect::<rusqlite::Result<_>>().map_err(failed)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The text of SQLite would name the folder.
+    #[test]
+    fn errors_do_not_name_the_library() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("Qzwfolder");
+        std::fs::create_dir_all(folder.join(FILE)).unwrap();
+        let text = Records::open(&folder).err().unwrap().to_string();
+        let expected = "the notes about earlier imports could not be read or written \
+             (Some(CannotOpen))";
+        assert_eq!(text, expected);
+    }
+}
