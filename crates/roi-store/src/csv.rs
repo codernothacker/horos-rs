@@ -116,7 +116,9 @@ impl Column {
                 }
                 .to_owned()
             }
-            Column::ValueUnit if entry.stats.is_some() => safe(&image.image.value_unit.unit().value),
+            Column::ValueUnit if entry.stats.is_some() => {
+                safe(&image.image.value_unit.unit().value)
+            }
             Column::ValueUnit => String::new(),
             Column::Comment => match &entry.roi.shape {
                 Shape::Text { text, .. } if entry.roi.comments.is_empty() => safe(text),
@@ -163,8 +165,10 @@ fn quoted(text: &str) -> String {
 fn safe(text: &str) -> String {
     let text = text.replace('\0', "");
     let first = text.trim_start().chars().next();
-    let formula = matches!(first, Some('=' | '+' | '-' | '@' | '＝' | '＋' | '－' | '＠'))
-        || text.starts_with(['\t', '\r', '\n']);
+    let formula = matches!(
+        first,
+        Some('=' | '+' | '-' | '@' | '＝' | '＋' | '－' | '＠')
+    ) || text.starts_with(['\t', '\r', '\n']);
     if formula {
         return quoted(&format!("'{text}"));
     }

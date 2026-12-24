@@ -78,7 +78,11 @@ mod tests {
         // White: L* 100, a* 0, b* 0. Red in D50: 54.29, 80.80, 69.89 (Lindbloom).
         assert_eq!(to_cielab([1.0; 3]), [65535, 32896, 32896]);
         let red = to_cielab([1.0, 0.0, 0.0]).map(f64::from);
-        let expected = [54.29 / 100.0, (80.80 + 128.0) / 255.0, (69.89 + 128.0) / 255.0];
+        let expected = [
+            54.29 / 100.0,
+            (80.80 + 128.0) / 255.0,
+            (69.89 + 128.0) / 255.0,
+        ];
         for (got, want) in red.into_iter().zip(expected) {
             assert!((got / 65535.0 - want).abs() < 2e-4, "{got} {want}");
         }

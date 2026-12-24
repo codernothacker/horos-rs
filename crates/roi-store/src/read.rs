@@ -6,9 +6,7 @@ use viewer_roi::{Mask, Roi, Shape, horos::ConvertError, horos::ImportError};
 
 use crate::codes::{self, Code};
 use crate::color::from_cielab;
-use crate::data::{
-    self, Obj, SEGMENTATION, clean, code, integer, integers, items, number, text,
-};
+use crate::data::{self, Obj, SEGMENTATION, clean, code, integer, integers, items, number, text};
 use crate::geometry::{self, Found, Graphic, GraphicType, are_arms, cobb, digest, mask_digest};
 use crate::private::{self, Content, Entry, MAX_MASK_PIXELS};
 use crate::{ImageRef, Measurement, Version, horos};
@@ -181,13 +179,9 @@ pub fn read(
             let content = private::read(obj);
             report.version.written_here = !matches!(content, Content::Absent);
             let entries = match content {
-                Content::Block(block) => Private::Known(
-                    block
-                        .rois
-                        .into_iter()
-                        .map(|e| (e.uid.clone(), e))
-                        .collect(),
-                ),
+                Content::Block(block) => {
+                    Private::Known(block.rois.into_iter().map(|e| (e.uid.clone(), e)).collect())
+                }
                 Content::Newer => Private::Newer,
                 Content::Absent => Private::None,
                 Content::Damaged => {
@@ -224,9 +218,8 @@ fn version(file: &DicomFile) -> Version {
             .flat_map(|study| items(study, tags::REFERENCED_SERIES_SEQUENCE))
     };
     let instances = |series| items(series, tags::REFERENCED_SOP_SEQUENCE).iter();
-    let is_mask = |i: &Obj| {
-        text(i, tags::REFERENCED_SOP_CLASS_UID).as_deref() == Some(SEGMENTATION)
-    };
+    let is_mask =
+        |i: &Obj| text(i, tags::REFERENCED_SOP_CLASS_UID).as_deref() == Some(SEGMENTATION);
     Version {
         sop_class_uid: own(&meta.sop_class_uid),
         sop_instance_uid: own(&meta.sop_instance_uid),
@@ -286,7 +279,7 @@ struct Group {
     graphics: Vec<(Found, Option<ImageRef>)>,
     seen: HashSet<(String, Option<ImageRef>)>,
     segments: Vec<Obj>,
-    segment_source: Option<ImageRef>,
+    segment_sources: Vec<ImageRef>,
     several_frames: bool,
     unsupported: bool,
 }
@@ -366,7 +359,8 @@ impl Tree<'_> {
                             group.segments.push(reference.clone());
                         }
                     } else if named(&codes::SOURCE_FOR_SEGMENTATION) {
-                        group.segment_source = image_ref(reference).map(|(image, _)| image);
+                        let source = image_ref(reference);
+                        group.segment_sources.extend(source.map(|(image, _)| image));
                     }
                 }
                 _ => {}
@@ -527,7 +521,13 @@ impl Tree<'_> {
                 measurements: group.measurements.clone(),
                 ..Group::default()
             };
-            self.add(std::mem::replace(&mut group, next), image, roi, label, fidelity);
+            self.add(
+                std::mem::replace(&mut group, next),
+                image,
+                roi,
+                label,
+                fidelity,
+            );
         }
     }
 
@@ -603,17 +603,26 @@ impl Tree<'_> {
 
     fn brushes(&mut self, group: Group, mut entry: Option<Entry>, segments: &[Obj]) {
         let n = self.groups;
+        // One image named by the report stands for the single frame of a planar ROI. For
+        // more frames only the segmentation knows which image belongs to which.
+        let only = match group.segment_sources.as_slice() {
+            [one] => Some(one.clone()),
+            _ => None,
+        };
         let mut group = Some(group);
         for reference in segments {
             let Some(uid) = text(reference, tags::REFERENCED_SOP_INSTANCE_UID) else {
-                self.report.problems.push(Problem::SegmentMissing { group: n });
+                self.report
+                    .problems
+                    .push(Problem::SegmentMissing { group: n });
                 continue;
             };
             let numbers = integers(reference, tags::REFERENCED_SEGMENT_NUMBER);
             let named = integers(reference, tags::REFERENCED_FRAME_NUMBER);
             let Some(masks) = self.masks(&uid) else {
                 // The private element still knows the pixels.
-                let source = group.as_ref().and_then(|g| g.segment_source.clone());
+                let source = group.as_ref().and_then(|g| g.segment_sources.first());
+                let source = source.cloned();
                 if let (Some(entry), Some(image)) = (entry.take(), source)
                     && let label = entry.label.clone()
                     && let Some(roi) = entry.restore(&mut self.budget)
@@ -625,8 +634,11 @@ impl Tree<'_> {
                 continue;
             };
             let frames = masks.chosen(&numbers, &named);
+            let single = frames.len() == 1;
             if frames.is_empty() {
-                self.report.problems.push(Problem::SegmentMissing { group: n });
+                self.report
+                    .problems
+                    .push(Problem::SegmentMissing { group: n });
             }
             for frame in frames {
                 let Some(masks) = self.files.get(&uid).and_then(Option::as_ref) else {
@@ -640,8 +652,11 @@ impl Tree<'_> {
                 let color = masks.color_of(frame);
                 let hash = mask_digest(&pixels, masks.columns, masks.rows);
                 let mask = crop(&pixels, masks.columns);
-                let of_group = group.as_ref().and_then(|g| g.segment_source.clone());
-                let Some(image) = of_group.or(source) else {
+                let source = match single {
+                    true => only.clone().or(source),
+                    false => source.or(only.clone()),
+                };
+                let Some(image) = source else {
                     self.report.problems.push(Problem::NoImage { group: n });
                     continue;
                 };
@@ -682,9 +697,8 @@ fn measurement(item: &Obj) -> Option<Measurement> {
             .find(|c| name_of(c).is_some_and(|n| n.is(name)))
             .and_then(|c| code(c, tags::CONCEPT_CODE_SEQUENCE))
     };
-    let number = |v| {
-        number(v, tags::FLOATING_POINT_VALUE).or_else(|| number(v, tags::NUMERIC_VALUE))
-    };
+    let number =
+        |v| number(v, tags::FLOATING_POINT_VALUE).or_else(|| number(v, tags::NUMERIC_VALUE));
     let unit = value.and_then(|v| code(v, tags::MEASUREMENT_UNITS_CODE_SEQUENCE));
     Some(Measurement {
         quantity: name_of(item)?,

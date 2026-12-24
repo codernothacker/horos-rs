@@ -195,11 +195,25 @@ fn write_file(
     let mut dimension = Obj::new_empty();
     let uid = tags::DIMENSION_ORGANIZATION_UID;
     put(&mut dimension, uid, VR::UI, organization.as_str());
-    put_items(o, tags::DIMENSION_ORGANIZATION_SEQUENCE, vec![dimension.clone()]);
+    put_items(
+        o,
+        tags::DIMENSION_ORGANIZATION_SEQUENCE,
+        vec![dimension.clone()],
+    );
     let pointer = tags::REFERENCED_SEGMENT_NUMBER;
-    put(&mut dimension, tags::DIMENSION_INDEX_POINTER, VR::AT, pointer);
+    put(
+        &mut dimension,
+        tags::DIMENSION_INDEX_POINTER,
+        VR::AT,
+        pointer,
+    );
     let pointer = tags::SEGMENT_IDENTIFICATION_SEQUENCE;
-    put(&mut dimension, tags::FUNCTIONAL_GROUP_POINTER, VR::AT, pointer);
+    put(
+        &mut dimension,
+        tags::FUNCTIONAL_GROUP_POINTER,
+        VR::AT,
+        pointer,
+    );
     let tag = tags::DIMENSION_DESCRIPTION_LABEL;
     put(&mut dimension, tag, VR::LO, "Segment Number");
     put_items(o, tags::DIMENSION_INDEX_SEQUENCE, vec![dimension]);
@@ -210,7 +224,12 @@ fn write_file(
         crate::data::put_empty(o, tags::POSITION_REFERENCE_INDICATOR, VR::LO);
         let mut measures = Obj::new_empty();
         let spacing = [geometry.row_spacing, geometry.col_spacing];
-        put(&mut measures, tags::PIXEL_SPACING, VR::DS, decimals(&spacing));
+        put(
+            &mut measures,
+            tags::PIXEL_SPACING,
+            VR::DS,
+            decimals(&spacing),
+        );
         if let Some(thickness) = first.slice_thickness {
             let thickness = decimal(thickness);
             put(&mut measures, tags::SLICE_THICKNESS, VR::DS, thickness);
@@ -228,7 +247,11 @@ fn write_file(
     let images = group.iter().map(|(item, _)| {
         let i = &item.image.image;
         let (class, instance) = (&i.image.sop_class_uid, &i.image.sop_instance_uid);
-        (i.series_instance_uid.as_str(), class.as_str(), instance.as_str())
+        (
+            i.series_instance_uid.as_str(),
+            class.as_str(),
+            instance.as_str(),
+        )
     });
     let images = by_series(images, tags::REFERENCED_INSTANCE_SEQUENCE);
     put_items(o, tags::REFERENCED_SERIES_SEQUENCE, images);
@@ -256,7 +279,12 @@ fn describe(item: &Item, segment: u16) -> Obj {
     let tag = tags::SEGMENTED_PROPERTY_TYPE_CODE_SEQUENCE;
     put_code(&mut s, tag, &codes::IMAGE_REGION);
     let color = PrimitiveValue::U16(to_cielab(roi.color).into_iter().collect());
-    put(&mut s, tags::RECOMMENDED_DISPLAY_CIE_LAB_VALUE, VR::US, color);
+    put(
+        &mut s,
+        tags::RECOMMENDED_DISPLAY_CIE_LAB_VALUE,
+        VR::US,
+        color,
+    );
     put(&mut s, tags::TRACKING_ID, VR::UT, item.label.as_str());
     put(&mut s, tags::TRACKING_UID, VR::UI, item.uid.as_str());
     s
@@ -278,12 +306,21 @@ fn frame_groups(item: &Item, segment: u16) -> Obj {
     let mut source = image_reference(image);
     let tag = tags::PURPOSE_OF_REFERENCE_CODE_SEQUENCE;
     put_code(&mut source, tag, &codes::SOURCE_IMAGE);
-    put(&mut source, tags::SPATIAL_LOCATIONS_PRESERVED, VR::CS, "YES");
+    put(
+        &mut source,
+        tags::SPATIAL_LOCATIONS_PRESERVED,
+        VR::CS,
+        "YES",
+    );
     let mut derivation = Obj::new_empty();
     let tag = tags::DERIVATION_CODE_SEQUENCE;
     put_code(&mut derivation, tag, &codes::SEGMENTATION);
     put_items(&mut derivation, tags::SOURCE_IMAGE_SEQUENCE, vec![source]);
-    put_items(&mut frame, tags::DERIVATION_IMAGE_SEQUENCE, vec![derivation]);
+    put_items(
+        &mut frame,
+        tags::DERIVATION_IMAGE_SEQUENCE,
+        vec![derivation],
+    );
     let mut identification = Obj::new_empty();
     let tag = tags::REFERENCED_SEGMENT_NUMBER;
     put(&mut identification, tag, VR::US, segment);

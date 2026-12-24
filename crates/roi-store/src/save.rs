@@ -154,7 +154,9 @@ pub fn save(
         now,
         number,
     };
-    let old = ours.clone().find_map(|v| v.segmentation_series_uid.as_ref());
+    let old = ours
+        .clone()
+        .find_map(|v| v.segmentation_series_uid.as_ref());
     let seg_series = series(old).ok_or(SaveError::NoRandomNumbers)?;
     let old = ours.map(|v| &v.series_instance_uid).next();
     let sr_series = series(old).ok_or(SaveError::NoRandomNumbers)?;
@@ -195,8 +197,8 @@ fn check_numbers(roi: &viewer_roi::Roi) -> Option<()> {
     let style = [r, g, b, roi.opacity, roi.thickness].map(f64::from);
     // The handles are all points of every shape.
     let points = roi.shape.handles();
-    let ok = style.iter().chain(&sizes).all(|v| v.is_finite())
-        && points.iter().all(|p| p.is_finite());
+    let ok =
+        style.iter().chain(&sizes).all(|v| v.is_finite()) && points.iter().all(|p| p.is_finite());
     ok.then_some(())
 }
 
@@ -350,7 +352,12 @@ pub(crate) fn by_series<'a>(
 pub(crate) fn reference(class: &str, instance: &str) -> Obj {
     let mut item = Obj::new_empty();
     put(&mut item, tags::REFERENCED_SOP_CLASS_UID, VR::UI, class);
-    put(&mut item, tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, instance);
+    put(
+        &mut item,
+        tags::REFERENCED_SOP_INSTANCE_UID,
+        VR::UI,
+        instance,
+    );
     item
 }
 

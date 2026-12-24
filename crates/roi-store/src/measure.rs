@@ -9,6 +9,7 @@ pub struct Measurement {
     pub quantity: Code,
     /// `None` if it cannot be computed, such as an angle with an arm of no length.
     pub value: Option<f64>,
+    /// In a file the unit belongs to the value. Read without one, it is "no units".
     pub unit: Code,
     /// How one value was made of many: mean, maximum and so on.
     pub derivation: Option<Code>,
@@ -35,7 +36,8 @@ fn geometric(roi: &Roi, spacing: Spacing) -> Vec<Measurement> {
     let magnified = spacing.may_be_magnified().then_some(codes::AT_DETECTOR);
     let make = |quantity, value: Option<f64>, unit: &Code, method: Option<Code>| Measurement {
         quantity,
-        value: value.filter(|v| v.is_finite()),
+        // An empty sum is -0, which nobody should have to read.
+        value: value.filter(|v| v.is_finite()).map(|v| v + 0.0),
         unit: unit.clone(),
         derivation: None,
         method: magnified.clone().or(method),
@@ -54,7 +56,11 @@ fn geometric(roi: &Roi, spacing: Spacing) -> Vec<Measurement> {
         }
         Shape::Angle { .. } | Shape::Cobb { .. } => {
             let cobb = matches!(roi.shape, Shape::Cobb { .. });
-            let quantity = if cobb { codes::COBB_ANGLE } else { codes::ANGLE };
+            let quantity = if cobb {
+                codes::COBB_ANGLE
+            } else {
+                codes::ANGLE
+            };
             let value = angle_degrees(&roi.shape, spacing);
             // An angle does not change with the magnification.
             vec![Measurement {

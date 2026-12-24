@@ -227,7 +227,9 @@ pub(crate) fn shapes(found: &Found) -> Vec<Shape> {
         (GraphicType::Polyline, [_, _, ..]) if measures(&codes::PATH_LENGTH) => {
             Shape::OpenPolygon(p)
         }
-        (GraphicType::Polyline, [ring @ .., _]) if ring.len() > 1 && points[0] == points[p.len() - 1] => {
+        (GraphicType::Polyline, [ring @ .., _])
+            if ring.len() > 1 && points[0] == points[p.len() - 1] =>
+        {
             Shape::ClosedPolygon(ring.to_vec())
         }
         (GraphicType::Polyline, &[a, b]) => Shape::Length { a, b },

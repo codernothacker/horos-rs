@@ -198,11 +198,19 @@ pub(crate) fn write(
     let images = items.iter().map(|item| {
         let i = &item.image.image;
         let (class, instance) = (&i.image.sop_class_uid, &i.image.sop_instance_uid);
-        (i.series_instance_uid.as_str(), class.as_str(), instance.as_str())
+        (
+            i.series_instance_uid.as_str(),
+            class.as_str(),
+            instance.as_str(),
+        )
     });
     let masks = segments.files.iter().map(|f| {
         let (class, instance) = (&f.sop_class_uid, &f.sop_instance_uid);
-        (f.series_instance_uid.as_str(), class.as_str(), instance.as_str())
+        (
+            f.series_instance_uid.as_str(),
+            class.as_str(),
+            instance.as_str(),
+        )
     });
     let evidence = by_series(images.chain(masks), tags::REFERENCED_SOP_SEQUENCE);
     if !evidence.is_empty() {
@@ -211,7 +219,11 @@ pub(crate) fn write(
     }
     let before = before.iter().map(|v| {
         let (class, instance) = (&v.sop_class_uid, &v.sop_instance_uid);
-        (v.series_instance_uid.as_str(), class.as_str(), instance.as_str())
+        (
+            v.series_instance_uid.as_str(),
+            class.as_str(),
+            instance.as_str(),
+        )
     });
     let before = by_series(before, tags::REFERENCED_SOP_SEQUENCE);
     if !before.is_empty() {
@@ -235,7 +247,11 @@ pub(crate) fn write(
         text(CONTEXT, &codes::DEVICE_NAME, &known(&software.name)),
         text(CONTEXT, &codes::DEVICE_MANUFACTURER, &maker),
         text(CONTEXT, &codes::DEVICE_MODEL, &model),
-        coded(MODIFIER, &codes::PROCEDURE_REPORTED, &codes::IMAGING_PROCEDURE),
+        coded(
+            MODIFIER,
+            &codes::PROCEDURE_REPORTED,
+            &codes::IMAGING_PROCEDURE,
+        ),
         measurements,
     ];
     put(o, tags::VALUE_TYPE, VR::CS, "CONTAINER");

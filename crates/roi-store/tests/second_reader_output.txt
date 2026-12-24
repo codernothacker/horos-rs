@@ -1,0 +1,114 @@
+$ python -I second_reader.py out
+v1: 125 groups agree: {'angle': 10, 'arrow': 10, 'brush': 15, 'closed': 30, 'cobb': 10, 'length': 10, 'open': 10, 'oval': 10, 'point': 10, 'text': 10}
+v1: largest coordinate difference 1.9e-06 pixel
+v1: 16 curves cut at the border, the rest of them agrees
+v1: 1 angles with an arm of no length have no value
+v1: 3 segmentations, 15 masks agree
+v2: 125 groups agree: {'angle': 10, 'arrow': 10, 'brush': 15, 'closed': 30, 'cobb': 10, 'length': 10, 'open': 10, 'oval': 10, 'point': 10, 'text': 10}
+v2: largest coordinate difference 1.9e-06 pixel
+v2: 16 curves cut at the border, the rest of them agrees
+v2: 1 angles with an arm of no length have no value
+v2: 3 segmentations, 15 masks agree
+v2 names v1 as its predecessor
+csv: 125 lines
+pydicom 3.0.2 highdicom 0.29.1
+
+$ validate_iods out/v2_sr.dcm   (dicom-validator 0.9.1)
+Using DICOM edition 2026e
+SOP class is "1.2.840.10008.5.1.4.1.1.88.33" (Comprehensive SR IOD)
+
+Errors
+======
+
+Module "SR Document Content":
+(0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0008,1199) (Referenced SOP Sequence):
+  Tag (0008,1160) (Referenced Frame Number) is unexpected
+  Tag (0062,000B) (Referenced Segment Number) is unexpected
+(0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0008,1199) (Referenced SOP Sequence):
+  Tag (0008,1160) (Referenced Frame Number) is unexpected
+(0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0008,1199) (Referenced SOP Sequence):
+  Tag (0008,1160) (Referenced Frame Number) is unexpected
+
+======
+
+$ validate_iods out/v2_seg0.dcm   (dicom-validator 0.9.1)
+Using DICOM edition 2026e
+SOP class is "1.2.840.10008.5.1.4.1.1.66.4" (Segmentation IOD)
+
+Errors
+======
+
+Module "Multi-frame Functional Groups":
+(5200,9229) (Shared Functional Groups Sequence):
+  Tag (0020,9116) (Plane Orientation Sequence) is unexpected
+  Tag (0028,9110) (Pixel Measures Sequence) is unexpected
+(5200,9230) (Per-Frame Functional Groups Sequence):
+  Tag (0008,9124) (Derivation Image Sequence) is unexpected
+  Tag (0020,9111) (Frame Content Sequence) is unexpected
+  Tag (0020,9113) (Plane Position Sequence) is unexpected
+  Tag (0062,000A) (Segment Identification Sequence) is unexpected
+
+======
+
+$ validate_iods out/v2_seg1.dcm   (dicom-validator 0.9.1)
+Using DICOM edition 2026e
+SOP class is "1.2.840.10008.5.1.4.1.1.66.4" (Segmentation IOD)
+
+Errors
+======
+
+Module "Multi-frame Functional Groups":
+(5200,9230) (Per-Frame Functional Groups Sequence):
+  Tag (0008,9124) (Derivation Image Sequence) is unexpected
+  Tag (0020,9111) (Frame Content Sequence) is unexpected
+  Tag (0062,000A) (Segment Identification Sequence) is unexpected
+
+======
+
+$ validate_iods out/v2_seg2.dcm   (dicom-validator 0.9.1)
+Using DICOM edition 2026e
+SOP class is "1.2.840.10008.5.1.4.1.1.66.4" (Segmentation IOD)
+
+Errors
+======
+
+Module "Multi-frame Functional Groups":
+(5200,9230) (Per-Frame Functional Groups Sequence):
+  Tag (0008,9124) (Derivation Image Sequence) is unexpected
+  Tag (0020,9111) (Frame Content Sequence) is unexpected
+  Tag (0062,000A) (Segment Identification Sequence) is unexpected
+
+======
+
+$ validate_iods fixtures/foreign_sr.dcm   (dicom-validator 0.9.1)
+Using DICOM edition 2026e
+SOP class is "1.2.840.10008.5.1.4.1.1.88.34" (Comprehensive 3D SR IOD)
+
+Errors
+======
+
+Module "SR Document Content":
+(0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0040,A730) (Content Sequence) / (0008,1199) (Referenced SOP Sequence):
+  Tag (0008,1160) (Referenced Frame Number) is unexpected
+  Tag (0062,000B) (Referenced Segment Number) is unexpected
+
+======
+
+$ validate_iods fixtures/foreign_seg.dcm   (dicom-validator 0.9.1)
+Using DICOM edition 2026e
+SOP class is "1.2.840.10008.5.1.4.1.1.66.4" (Segmentation IOD)
+
+Errors
+======
+
+Module "Multi-frame Functional Groups":
+(5200,9229) (Shared Functional Groups Sequence):
+  Tag (0020,9116) (Plane Orientation Sequence) is unexpected
+  Tag (0028,9110) (Pixel Measures Sequence) is unexpected
+  Tag (0062,000A) (Segment Identification Sequence) is unexpected
+(5200,9230) (Per-Frame Functional Groups Sequence):
+  Tag (0008,9124) (Derivation Image Sequence) is unexpected
+  Tag (0020,9111) (Frame Content Sequence) is unexpected
+  Tag (0020,9113) (Plane Position Sequence) is unexpected
+
+======

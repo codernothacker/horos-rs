@@ -22,9 +22,7 @@ pub(crate) fn is_horos(obj: &Obj) -> bool {
 pub(crate) fn read(obj: &Obj, report: &mut Report) -> Result<(), ReadError> {
     let image = items(obj, tags::CONTENT_SEQUENCE)
         .iter()
-        .find(|i| {
-            code(i, tags::CONCEPT_NAME_CODE_SEQUENCE).is_some_and(|c| c.is(&IMAGE_REFERENCE))
-        })
+        .find(|i| code(i, tags::CONCEPT_NAME_CODE_SEQUENCE).is_some_and(|c| c.is(&IMAGE_REFERENCE)))
         .and_then(|i| items(i, tags::REFERENCED_SOP_SEQUENCE).first())
         .and_then(|r| {
             Some(ImageRef {
