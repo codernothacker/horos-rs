@@ -531,6 +531,10 @@ fn rois_of_all_kinds_make_a_table_with_units() {
     ] {
         assert!(rows.iter().any(|r| r == wanted), "{wanted}: {rows:#?}");
     }
+    assert!(
+        rows.iter()
+            .any(|r| r.contains("Region 7|Image 1|Path length"))
+    );
     let any = |text: &str| rows.iter().any(|r| r.contains(text));
     assert!(any("Region 5|Image 1|Mean|110") && any("Region 6|Image 1|Area|5.83"));
     assert!(any("Region 8|Image 1|Area") && any("Region 11|Image 1|Mean"));

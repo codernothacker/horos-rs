@@ -213,7 +213,12 @@ pub fn measured(library: &Library, study: StudyId, values: bool) -> Result<Saved
         images,
         ..Snapshot::default()
     };
-    let set = store.set(&snapshot).map_err(|e| e.to_string())?;
+    let mut set = store.set(&snapshot).map_err(|e| e.to_string())?;
+    // As on the image, where an open line has no values of what it would enclose.
+    let all = set.images.iter_mut().flat_map(|i| &mut i.rois);
+    for entry in all.filter(|e| !super::values::shows_pixels(&e.roi.shape)) {
+        entry.stats = None;
+    }
     Ok(SavedRois {
         set: Some(set),
         sheet,

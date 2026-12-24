@@ -157,6 +157,11 @@ impl ReportPage {
         self.look().map(|l| Arc::clone(&l.ready.pdf))
     }
 
+    /// The page of the PDF that is shown, from 0.
+    pub fn page(&self) -> Option<usize> {
+        self.look().map(|l| l.page)
+    }
+
     /// Whether the PDF names the patient of the study.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn compared(&self) -> Option<Compared> {
