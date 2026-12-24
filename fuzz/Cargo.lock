@@ -4221,6 +4221,7 @@ dependencies = [
  "getrandom 0.4.4",
  "image",
  "libfuzzer-sys",
+ "parking_lot",
  "png",
  "pollster 0.4.0",
  "rfd",
