@@ -814,6 +814,9 @@ impl Flow {
         } else if let Some(ms) = inputs.first() {
             say(format!("   input to picture: {ms:.1} ms"));
         }
+        if let Some(note) = &record.note {
+            say(format!("   {note}"));
+        }
         for ms in &record.windows_made_ms {
             say(format!("   native window made in {ms:.0} ms"));
         }

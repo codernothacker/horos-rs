@@ -9,6 +9,7 @@ use crate::volume3d::{
     Action as Action3d, Cut as CutKind, Mode, Outline, Scene, Side, Stage as Content, Tool, Window,
 };
 use eframe::egui::{self, ViewportId};
+use std::time::Duration;
 use viewer_library::SeriesId;
 use viewer_render::ViewFrom;
 use viewer_types::Window as Levels;
@@ -21,6 +22,9 @@ const PIXEL_TOLERANCE: u8 = 2;
 const EDGES: usize = 5;
 /// The reference takes every so many pixels in both directions.
 const STEP: u32 = 5;
+
+/// For full pictures on a software adapter. There are drafts long before.
+const FULL_LIMIT: Duration = Duration::from_secs(150);
 
 type Steps = Vec<Box<dyn Step>>;
 type Work = fn(&mut Scene);
@@ -160,6 +164,15 @@ fn scene(app: &mut App, tab: u32) -> Result<&mut Scene, String> {
     scene.ok_or_else(|| "the 3D window shows no volume".into())
 }
 
+/// When the drafts and the full picture came.
+fn steps_of(scene: &Scene) -> String {
+    let steps = scene.picture.steps.iter().map(|(pixels, ms)| match pixels {
+        1 => format!("full after {ms} ms"),
+        n => format!("1/{n} after {ms} ms"),
+    });
+    steps.collect::<Vec<_>>().join(", ")
+}
+
 fn no_draft(scene: &Scene) -> Result<(), String> {
     match scene.picture.shown() {
         Some(shown) if shown.is_full() => Ok(()),
@@ -224,6 +237,10 @@ impl Step for Open {
         self.tab == 1
     }
 
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         let command = Command::OpenSeries(series(app, self.series)?);
         stage.tab = Some(FeatureTab(Kind::Volume3d, self.tab));
@@ -243,7 +260,8 @@ impl Step for Open {
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         let scene = scene(app, self.tab)?;
-        stage.note = Some(format!("{} notices", scene.notices().len()));
+        let (steps, notices) = (steps_of(scene), scene.notices().len());
+        stage.note = Some(format!("{steps}, {notices} notices"));
         no_draft(scene)
     }
 }
@@ -264,6 +282,10 @@ impl Step for Seen {
     /// The full picture begins only when nothing has moved for a while.
     fn slow_by_nature(&self) -> bool {
         true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
     }
 
     fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
@@ -295,8 +317,7 @@ impl Step for Seen {
         if [&*l.left, &*l.right, &*l.top, &*l.bottom] != self.letters {
             return Err(format!("wrong letters: {l:?}"));
         }
-        let full = scene.picture.full_ms;
-        stage.note = full.map(|ms| format!("full picture in {ms} ms"));
+        stage.note = Some(steps_of(scene));
         no_draft(scene)
     }
 }
@@ -317,6 +338,10 @@ impl Step for Do {
         true
     }
 
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
     fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         (self.work)(scene(app, self.tab)?);
         Ok(())
@@ -331,8 +356,10 @@ impl Step for Do {
         Ok(stage.settled(app))
     }
 
-    fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
-        no_draft(scene(app, self.tab)?)
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let scene = scene(app, self.tab)?;
+        stage.note = Some(steps_of(scene));
+        no_draft(scene)
     }
 }
 
@@ -346,6 +373,10 @@ impl Step for Cut {
 
     fn slow_by_nature(&self) -> bool {
         true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
     }
 
     fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
@@ -396,6 +427,10 @@ impl Step for Bone {
         true
     }
 
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
     fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         let gfx = app.features.volume3d.gfx.clone().ok_or("no shaders")?;
         let scene = scene(app, self.0)?;
@@ -437,6 +472,10 @@ impl Step for Drag {
 
     fn slow_by_nature(&self) -> bool {
         true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
     }
 
     fn done(

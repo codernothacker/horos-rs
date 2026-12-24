@@ -30,28 +30,36 @@ use viewer_types::{Volume, dot};
 /// How much work the adapter gets, in samples as `viewer-render` counts them.
 #[derive(Clone, Copy, Debug)]
 pub struct Pace {
-    /// In one submission.
+    /// In one submission, at most.
     pub piece: u64,
-    /// In a frame, until the speed is known.
+    /// In a frame of a full picture, until it is known how long that takes.
     pub frame: u64,
-    /// In a frame, once it is known: for a full picture, and for a draft.
-    pub full: Duration,
-    pub draft: Duration,
+    /// Never less than this part of it. Frames can be slow for other reasons, and with less
+    /// and less work the picture would never be done.
+    pub least: f64,
+    /// Frames that come faster than this get more work, and those that take longer than twice
+    /// as long get less.
+    pub gap: Duration,
+    /// Work of a draft, compared with that of a frame of a full picture.
+    pub draft: f64,
 }
 
 impl Pace {
     pub const HARDWARE: Self = Self {
         piece: 8 << 20,
         frame: 32 << 20,
-        full: Duration::from_millis(12),
-        draft: Duration::from_millis(16),
+        least: 0.125,
+        gap: Duration::from_millis(24),
+        draft: 1.3,
     };
-    /// About 50 ms for a million samples.
+    /// About 26 million samples in a second on a computer of GitHub, where the rest of a frame
+    /// takes 90 ms.
     pub const SOFTWARE: Self = Self {
         piece: 1 << 20,
         frame: 1 << 20,
-        full: Duration::from_millis(50),
-        draft: Duration::from_millis(150),
+        least: 1.0,
+        gap: Duration::from_millis(200),
+        draft: 1.5,
     };
 }
 
@@ -59,8 +67,12 @@ impl Pace {
 const QUIET: Duration = Duration::from_millis(150);
 /// The adapter has not done the work of so many frames before: it gets no more.
 const WAITING: u32 = 2;
-/// Longer than frames take while a picture is made.
-const PAUSE: Duration = Duration::from_millis(500);
+/// A full picture that needs more frames than this is preceded by a better draft ...
+const SOON: u64 = 8;
+/// ... which may take so many times the work of the draft before.
+const FINER: u64 = 4;
+/// In one frame, at most. Each takes some time of this thread.
+const PIECES: u32 = 256;
 /// Bars of a histogram.
 pub const BARS: usize = 96;
 
@@ -99,36 +111,36 @@ pub struct Gfx {
     pace: Pace,
     /// For projections and for volume rendering.
     speeds: Mutex<[Speed; 2]>,
+    /// What `viewer-render` measured, samples in a second.
+    trials: Mutex<[Option<f64>; 2]>,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-#[derive(Clone, Copy)]
-struct Speed {
-    /// Samples in a second, of rays that end nowhere early. `None` until the shaders are made.
-    least: Option<f64>,
-    /// How many times faster real pictures are. Learned while they are made: rays miss the
-    /// volume, end early and pass over empty parts.
-    better: f64,
-}
-
-impl Default for Speed {
-    fn default() -> Self {
-        Self {
-            least: None,
-            better: 1.0,
-        }
-    }
-}
+/// How many times the work of [`Pace::frame`] fits into a frame. This is learned from the
+/// frames themselves. The speed that `viewer-render` measures is not enough: while the window
+/// draws, the trial waits behind the frames, and a software adapter seemed 190 times slower
+/// than it was.
+#[derive(Clone, Copy, Debug)]
+struct Speed(f64);
 
 impl Speed {
-    /// The work of a frame was done after `took`, and frames come every `frame`. That is only
-    /// learned once in a frame, so nothing is known to be faster than one.
-    fn learn(&mut self, took: Duration, frame: Duration, wanted: Duration) {
-        if took <= wanted.max(frame * 5 / 4) {
-            self.better = (self.better * 1.4).min(64.0);
-        } else if took > 2 * wanted.max(frame) {
-            self.better = (self.better * 0.6).max(0.125);
+    const MOST: f64 = 256.0;
+
+    /// The work of a frame was seen to be done after `took`, and the frame came `gap` after the
+    /// one before.
+    fn learn(&mut self, took: Duration, gap: Duration, pace: &Pace) {
+        let slowest = took.max(gap);
+        if slowest <= pace.gap {
+            self.0 = (self.0 * 1.4).min(Self::MOST);
+        } else if slowest > 2 * pace.gap {
+            self.0 = (self.0 * 0.6).max(pace.least);
         }
+    }
+
+    /// The trial says that the adapter is faster than expected.
+    fn measured(&mut self, samples: f64, pace: &Pace) {
+        let frame = samples * pace.gap.as_secs_f64() / 2.0;
+        self.0 = self.0.max(frame / pace.frame as f64).min(Self::MOST);
     }
 }
 
@@ -171,7 +183,8 @@ impl Gfx {
             cluts: tables.map(|t| GpuClut::upload(device, queue, &t)).collect(),
             half,
             pace,
-            speeds: Mutex::default(),
+            speeds: Mutex::new([Speed(1.0); 2]),
+            trials: Mutex::default(),
             device: device.clone(),
             queue: queue.clone(),
             wake,
@@ -193,22 +206,21 @@ impl Gfx {
         }
     }
 
-    /// For the output of `--flow`: samples in a second, and how much faster pictures are.
+    /// For the output of `--flow`: how much work a frame gets, and what the trial said.
     fn state(&self) -> String {
-        let speeds = lock(&self.speeds).map(|s| (s.least.map(|l| l.round()), s.better));
-        format!("speeds {speeds:?}, half {}, {:?}", self.half, self.pace)
+        let (speeds, trials) = (lock(&self.speeds).map(|s| s.0), lock(&self.trials));
+        let half = self.half;
+        format!(
+            "speeds {speeds:.2?}, trials {trials:.0?}, half {half}, {:?}",
+            self.pace
+        )
     }
 
     /// Samples for one frame.
     fn budget(&self, mode: &RayMode, draft: bool) -> u64 {
-        let speed = lock(&self.speeds)[kind(mode)];
-        let time = if draft {
-            self.pace.draft
-        } else {
-            self.pace.full
-        };
-        let least = speed.least.map(|s| s * time.as_secs_f64());
-        (least.unwrap_or(self.pace.frame as f64) * speed.better) as u64
+        let speed = lock(&self.speeds)[kind(mode)].0;
+        let part = if draft { self.pace.draft } else { 1.0 };
+        (self.pace.frame as f64 * speed * part) as u64
     }
 }
 
@@ -343,8 +355,9 @@ impl OnGpu {
 fn prepare(gfx: &Gfx, volume: &GpuVolume) -> Result<(), RenderError> {
     for made in gfx.caster.prepare(&gfx.device, &gfx.queue, volume, false)? {
         let kind = usize::from(made.what == "volume rendering");
-        if made.speed.is_some() {
-            lock(&gfx.speeds)[kind].least = made.speed;
+        if let Some(speed) = made.speed {
+            lock(&gfx.trials)[kind] = made.speed;
+            lock(&gfx.speeds)[kind].measured(speed, &gfx.pace);
         }
     }
     Ok(())
@@ -469,6 +482,10 @@ struct Work {
     quality: Quality,
     target: RaycastTarget,
     passes: RaycastPasses,
+    /// Samples of all of it.
+    cost: u64,
+    /// Made because nothing moved, so it is of no use when something does.
+    finer: bool,
     began: Instant,
 }
 
@@ -532,6 +549,9 @@ pub struct Picture {
     gpu: Arc<Mutex<ViewGpu>>,
     /// Milliseconds from the start of the last full picture to its last piece.
     pub full_ms: Option<u32>,
+    /// The pictures of what is wanted now: pixels of the screen for one of theirs, and when
+    /// the last work for them was handed out, in milliseconds.
+    pub steps: Vec<(u32, u32)>,
 }
 
 impl Picture {
@@ -540,6 +560,7 @@ impl Picture {
         if self.asked.as_ref().is_none_or(|a| a.0 != wanted) {
             self.asked = Some((wanted.clone(), Instant::now()));
             self.counts.asked += 1;
+            self.steps.clear();
             self.error = None;
         }
         if self.error.is_some() {
@@ -559,9 +580,9 @@ impl Picture {
         wanted: &Wanted,
         ctx: &egui::Context,
     ) -> Result<(), RenderError> {
-        // A full picture of something else is of no use. A draft is finished, as otherwise a
-        // slow adapter would show nothing during a long movement.
-        let outdated = |w: &Work| w.wanted != *wanted && w.quality == FULL;
+        // A full picture of something else is of no use. The first draft is finished, as
+        // otherwise a slow adapter would show nothing during a long movement.
+        let outdated = |w: &Work| w.wanted != *wanted && w.finer;
         if self.work.as_ref().is_some_and(outdated)
             && let Some(work) = self.work.take()
         {
@@ -602,7 +623,15 @@ impl Picture {
             ctx.request_repaint_after_for(QUIET - quiet, ViewportId::ROOT);
             return None;
         }
-        Some(FULL)
+        // On a slow adapter the picture gets better in steps, each of which is worth waiting for.
+        let budget = gfx.budget(&wanted.mode, false).max(1);
+        let soon = (SOON * budget).max(FINER * wanted.cost(shown.quality));
+        if wanted.cost(FULL) <= soon {
+            return Some(FULL);
+        }
+        let finer =
+            |q: &&Quality| (wanted.cost(shown.quality) + 1..=soon).contains(&wanted.cost(**q));
+        Some(*DRAFTS.iter().find(finer).unwrap_or(&FULL))
     }
 
     fn start(&mut self, gfx: &Gfx, wanted: &Wanted, quality: Quality) -> Result<(), RenderError> {
@@ -623,7 +652,10 @@ impl Picture {
         } else {
             self.counts.drafts += 1;
         }
+        let shown = self.shown.as_ref().is_some_and(|s| s.wanted == *wanted);
         self.work = Some(Work {
+            cost: wanted.cost(quality),
+            finer: shown || quality == FULL,
             wanted: wanted.clone(),
             quality,
             target,
@@ -648,10 +680,9 @@ impl Picture {
             (waiting.frames, waiting.took.take())
         };
         let last = self.last.map(|l| l.elapsed());
-        // After a pause it is not known when the work was done.
-        if let (Some(took), Some(frame)) = (took, last.filter(|l| *l < PAUSE)) {
+        if let (Some(took), Some(gap)) = (took, last) {
             let mut speeds = lock(&gfx.speeds);
-            speeds[kind(&work.wanted.mode)].learn(took, frame, gfx.pace.full);
+            speeds[kind(&work.wanted.mode)].learn(took, gap, &gfx.pace);
         }
         self.counts.took = took.unwrap_or(self.counts.took);
         if frames >= WAITING {
@@ -659,15 +690,23 @@ impl Picture {
             return Ok(());
         }
         let budget = gfx.budget(&work.wanted.mode, work.quality != FULL);
-        // Pieces can be smaller than allowed at the end of a row, so a few more.
-        let pieces = (budget / gfx.pace.piece.max(1)).clamp(1, 4096) + 1;
+        // By their samples and not by their number: `viewer-render` makes them as small as it
+        // thinks is right for the adapter.
+        let samples = |passes: &RaycastPasses| {
+            let (done, all) = passes.progress();
+            (work.cost as f64 * done as f64 / all.max(1) as f64) as u64
+        };
+        let before = samples(&work.passes);
         let mut finished = false;
-        for _ in 0..pieces {
+        for _ in 0..PIECES {
             if work.passes.submit_next(&gfx.device, &gfx.queue)?.is_none() {
                 finished = true;
                 break;
             }
             self.counts.pieces += 1;
+            if samples(&work.passes) - before >= budget {
+                break;
+            }
         }
         // The one after the last pixel says that there is no more.
         let (done, all) = work.passes.progress();
@@ -679,12 +718,17 @@ impl Picture {
         gfx.queue.on_submitted_work_done(move || {
             let mut waiting = lock(&waiting);
             waiting.frames -= 1;
-            waiting.took = Some(begun.elapsed());
+            // Nobody may look for a long time after the last one.
+            waiting.took = (!finished).then(|| begun.elapsed());
         });
         if finished && let Some(work) = self.work.take() {
             if work.quality == FULL {
                 let ms = work.began.elapsed().as_millis();
                 self.full_ms = Some(ms.min(u32::MAX.into()) as u32);
+            }
+            if let Some((_, since)) = self.asked.as_ref().filter(|a| a.0 == work.wanted) {
+                let ms = since.elapsed().as_millis().min(u32::MAX.into()) as u32;
+                self.steps.push((work.quality.pixels, ms));
             }
             // The adapter works in the order of submissions, so it is done before it is drawn.
             let before = self.shown.replace(Shown {
@@ -924,26 +968,57 @@ impl egui_wgpu::CallbackTrait for Paint {
 mod tests {
     use super::*;
 
-    /// An adapter that does ten times what was promised gets about that much, and one that
-    /// does half as much is not flooded.
+    /// Frames until `work` samples are done, their time, and the longest one. The adapter needs
+    /// `rest` for everything else in a frame and does so many samples in a second.
+    fn run(
+        pace: Pace,
+        trial: f64,
+        real: f64,
+        rest: Duration,
+        mut work: f64,
+    ) -> (Duration, Duration) {
+        let mut speed = Speed(1.0);
+        speed.measured(trial, &pace);
+        let (mut all, mut longest) = (Duration::ZERO, Duration::ZERO);
+        while work > 0.0 {
+            let now = (pace.frame as f64 * speed.0).min(work);
+            let gap = rest + Duration::from_secs_f64(now / real);
+            work -= now;
+            all += gap;
+            longest = longest.max(gap);
+            // It is seen at the next frame, or at the one after that.
+            speed.learn(gap, gap, &pace);
+            assert!(all < Duration::from_secs(1000), "it does not end");
+        }
+        (all, longest)
+    }
+
+    /// Numbers of a run on Windows without a graphics card: the trial said 138 574 samples in a
+    /// second, there were 26 million, and a full projection had 149 million.
+    #[test]
+    fn a_wrong_measurement_does_not_starve_the_picture() {
+        let ms = Duration::from_millis;
+        let (all, longest) = run(Pace::SOFTWARE, 138_574.0, 26e6, ms(92), 149e6);
+        assert!(all < ms(13_000), "{all:?}");
+        assert!(longest < ms(400), "{longest:?}");
+        // The same with a right one.
+        let (all, longest) = run(Pace::SOFTWARE, 26e6, 26e6, ms(92), 149e6);
+        assert!(all < ms(12_000) && longest < ms(400), "{all:?} {longest:?}");
+        // A computer on which everything else is slow already.
+        let (all, _) = run(Pace::SOFTWARE, 1e5, 10e6, ms(600), 149e6);
+        assert!(all < ms(120_000), "{all:?}");
+    }
+
+    /// A graphics card gets much work, and frames stay fluent also when it does less than was
+    /// promised.
     #[test]
     fn work_follows_the_adapter() {
-        let wanted = Pace::HARDWARE.full;
-        for (real, range) in [(10.0, 5.0..25.0), (0.5, 0.2..1.3)] {
-            for frame in [4, 16].map(Duration::from_millis) {
-                let mut speed = Speed::default();
-                for _ in 0..60 {
-                    let took = wanted.mul_f64(speed.better / real);
-                    // Seen at the next frame after it was done.
-                    let frames = (took.as_secs_f64() / frame.as_secs_f64()).ceil();
-                    speed.learn(frame.mul_f64(frames.max(1.0)), frame, wanted);
-                }
-                assert!(
-                    range.contains(&speed.better),
-                    "{real} {frame:?} {}",
-                    speed.better
-                );
-            }
+        let ms = Duration::from_millis;
+        for (trial, real) in [(3e9, 30e9), (3e9, 1.5e9), (1e6, 3e9), (3e9, 3e9)] {
+            let (all, longest) = run(Pace::HARDWARE, trial, real, ms(8), 1.2e9);
+            let pure = Duration::from_secs_f64(1.2e9 / real);
+            assert!(all < pure * 4 + ms(400), "{trial} {real}: {all:?}");
+            assert!(longest < ms(60), "{trial} {real}: {longest:?}");
         }
     }
 }

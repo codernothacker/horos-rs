@@ -418,8 +418,9 @@ fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
 const SLOW: Pace = Pace {
     piece: 1 << 20,
     frame: 1 << 20,
-    full: Duration::from_micros(1),
-    draft: Duration::from_micros(1),
+    least: 0.0,
+    gap: Duration::ZERO,
+    draft: 1.0,
 };
 
 /// The picture as it is drawn, red, green, blue and alpha of each pixel.
@@ -441,6 +442,11 @@ fn screen(p: &mut Program, tab: u32) -> (Vec<u8>, [u32; 2]) {
 }
 
 fn compare(p: &mut Program, tab: u32, what: &str) {
+    compare_with(p, tab, what, 10);
+}
+
+/// Of a thousand pixels, more than `bright` must not be black.
+fn compare_with(p: &mut Program, tab: u32, what: &str, least: usize) {
     let (shown, [width, _]) = screen(p, tab);
     let reference = scene(p, tab).reference(3).unwrap();
     let (mut wrong, mut bright) = (0, 0);
@@ -453,7 +459,10 @@ fn compare(p: &mut Program, tab: u32, what: &str) {
     let all = reference.points.len();
     println!("{what}: {wrong} of {all} pixels differ");
     assert!(wrong * 200 <= all, "{what}: {wrong} of {all}");
-    assert!(bright * 100 > all, "{what} is black");
+    assert!(
+        bright * 1000 > all * least,
+        "{what}: {bright} of {all} are bright"
+    );
 }
 
 #[test]
@@ -1091,7 +1100,8 @@ fn a_click_removes_bone_and_only_that() {
     assert!(shown(&mut p, data::SPHERE));
     assert!(!shown(&mut p, data::FIRST) && !shown(&mut p, [0.0, 30.0, 70.0]));
     assert_eq!(scene(&mut p, tab).cuts.state.undo, 2);
-    compare(&mut p, tab, "only the sphere");
+    // It covers half a percent of the picture.
+    compare_with(&mut p, tab, "only the sphere", 3);
 }
 
 /// A thread hides something, so that no adapter is needed.
