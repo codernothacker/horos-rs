@@ -443,16 +443,25 @@ impl Rois {
             // Text over text cannot be read, text over an ROI only hides it.
             let cost = |at: Rect| {
                 let others = self.labels.iter().filter(|l| l.tile == tile);
-                let text: f32 = others.map(|l| covered(at, l.rect)).sum();
+                let others = others.map(|l| &l.rect).chain(&canvas.texts);
+                let text: f32 = others.map(|r| covered(at, *r)).sum();
                 let rois: f32 = boxes.iter().map(|b| covered(at, *b)).sum();
                 text * 100.0 + rois
             };
+            // Beside a text on the image where all of these would cover one.
+            let around = canvas.texts.iter().flat_map(|t| {
+                [
+                    pos2(base.x, t.bottom() + 4.0),
+                    pos2(base.x, t.top() - size.y - 4.0),
+                    pos2(t.right() + 4.0, base.y),
+                    pos2(t.left() - size.x - 4.0, base.y),
+                ]
+            });
             // The first of the best.
-            let places = places.map(|at| (inside(at), cost(inside(at))));
-            let best = places
-                .iter()
-                .fold(places[0], |a, b| if b.1 < a.1 { *b } else { a });
-            best.0
+            let all = places.into_iter().chain(around).map(&inside);
+            let all = all.map(|at| (at, cost(at)));
+            let best = all.reduce(|a, b| if b.1 < a.1 { b } else { a });
+            best.map_or(inside(base), |b| b.0)
         };
         if card || moved.is_some() {
             tie(painter, at, of, color);

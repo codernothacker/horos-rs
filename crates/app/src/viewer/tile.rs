@@ -641,6 +641,7 @@ impl Content {
             let frame = Arc::clone(&shown.frame);
             let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
             canvas.room = self.free.intersect(rect);
+            canvas.texts = cell.written.iter().map(|w| w.1).collect();
             Some(canvas)
         };
         places.zip(&self.cells).filter_map(canvas).collect()
@@ -794,7 +795,6 @@ impl Content {
             cell.notice =
                 fault.map(|r| [r.top() - rect.top() - 1.0, r.bottom() - rect.top() + 1.0]);
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
-            #[cfg(test)]
             cell.written.clear();
             let viewport = cell.viewport(&self.viewport, [place.width, place.height]);
             if let Some(viewport) = &viewport {
@@ -852,7 +852,6 @@ impl Content {
             refusal(ui, ("film", cell), &text, place, "");
         }
         for (i, (cell, mark, place)) in more.into_iter().enumerate() {
-            #[cfg(test)]
             self.cells[cell].written.push((mark.text.clone(), place.0));
             refusal(ui, ("kind", cell, i), &mark.text, place, &mark.hint);
         }
@@ -1087,10 +1086,7 @@ impl Content {
             scale,
         };
         let written = text.draw(&ui.painter().with_clip_rect(rect), rect);
-        #[cfg(test)]
         cell.written.extend(written);
-        #[cfg(not(test))]
-        drop(written);
     }
 
     /// Where the image is in the series, along the right edge.

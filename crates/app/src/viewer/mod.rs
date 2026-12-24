@@ -164,6 +164,11 @@ pub struct StudyView {
     last_panel: Option<controls::Panel>,
     /// Of what is told about the other study, see `controls.rs`.
     told_height: f32,
+    /// The series of the active tile when the thumbnails were drawn last.
+    in_sight: Option<SeriesId>,
+    /// The list in sight, and the thumbnail of the active tile.
+    #[cfg(test)]
+    seen_thumbnail: Option<(egui::Rect, egui::Rect)>,
     /// Its part of the window when it was drawn last.
     own: egui::Rect,
     /// Beside another study: the tile that is used is alone at first.
@@ -267,6 +272,9 @@ impl StudyView {
             last_panel: None,
             begins_alone: false,
             told_height: 0.0,
+            in_sight: None,
+            #[cfg(test)]
+            seen_thumbnail: None,
             own: egui::Rect::ZERO,
             dragging: false,
             dropped: None,
@@ -992,7 +1000,15 @@ impl StudyView {
         let partner = cx.pair.as_ref().filter(|_| cx.stage.is_some());
         let partner = partner.map(|p| p.view.own).filter(|r| r.is_positive());
         let narrower = partner.map(|other| stage.free(other).width().min(free.width()));
-        let text_width = narrower;
+        // The same for the tiles of one study.
+        let width = |r: &Area| {
+            let x = [r.x, r.x + r.width].map(|v| (v / scale) as f32);
+            free.x_range()
+                .intersection(egui::Rangef::new(x[0], x[1]))
+                .span()
+        };
+        let text_width = places.iter().map(|(_, r)| width(r)).chain(narrower);
+        let text_width = text_width.fold(f32::INFINITY, f32::min);
         let mut drawn = Vec::new();
         let mut canvases = Vec::new();
         let places_count = places.len();
@@ -1014,7 +1030,7 @@ impl StudyView {
                 };
                 content.leave_free(rect, free, fit, scale);
                 content.text_line = line;
-                content.text_width = text_width.unwrap_or(f32::INFINITY);
+                content.text_width = text_width;
             }
             let content = self.tiles[i].content();
             let mut on = content.map_or_else(Vec::new, |c| c.canvases(rect, scale));

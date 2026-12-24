@@ -18,6 +18,8 @@ pub struct Canvas {
     pub rect: Rect,
     /// The part of it where nothing floats, for the cards with the values.
     pub room: Rect,
+    /// Where text is written on it: who it is, the sides and the rest.
+    pub texts: Vec<Rect>,
     view: ViewTransform,
     /// In screen pixels.
     size: [f64; 2],
@@ -40,6 +42,7 @@ impl Canvas {
             frame,
             rect,
             room: rect,
+            texts: Vec::new(),
             view,
             size,
             density,

@@ -358,6 +358,9 @@ impl ImageText<'_> {
         let state = self.viewport.state();
         let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
         lines.push((number, Weight::Semi, white));
+        // A mammogram of the left breast has an "R" at one edge too, so this is on every image.
+        let side = annotation_field(AnnotationField::Projection, &input);
+        lines.extend(side.map(|words| (words, Weight::Semi, white)));
         let lines = lines.into_iter();
         let lines: Vec<_> = lines
             .map(|(words, weight, color)| (line(&words, body, weight, color, whole * 0.6), color))
@@ -487,6 +490,7 @@ impl ImageText<'_> {
         }
         // The rest upwards from the corners, where nothing is.
         let window = [
+            AnnotationField::Projection,
             AnnotationField::Instance,
             AnnotationField::Lossy,
             AnnotationField::Window,

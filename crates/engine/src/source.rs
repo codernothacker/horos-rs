@@ -67,6 +67,9 @@ pub struct FileHeader {
     /// The frames are one compressed film. Their number is what the file says, and the film
     /// can have another one.
     pub video: bool,
+    /// `L`, `R` or `B` for both sides, and how a projection was taken.
+    pub laterality: Option<char>,
+    pub projection: Option<String>,
     /// Compression has lost something, at some time.
     pub lossy: bool,
     pub lossy_ratio: Option<f64>,
@@ -495,6 +498,8 @@ impl OpenFile {
                 frame_count: file.frame_count(),
                 cine: CineTiming::default(),
                 video: viewer_dicom_core::is_video(&m.transfer_syntax_uid),
+                laterality: m.laterality,
+                projection: m.projection.clone(),
                 lossy: m.lossy,
                 lossy_ratio: m.lossy_ratio,
             }),

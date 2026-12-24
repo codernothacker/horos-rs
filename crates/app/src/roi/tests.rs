@@ -618,3 +618,44 @@ fn marked_images_are_opened_together_from_the_list() {
     assert_eq!(images(&mut p), (1, "Images with ROIs".into()));
     assert_eq!(rois(&mut p).on_image(0).len(), 1);
 }
+
+/// Wherever an ROI lies, its values leave the name, the sides and the other texts free.
+#[test]
+fn values_cover_no_text_of_the_image() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let id = study(&mut p).series_ids()[0];
+    let a = app(&mut p);
+    let v = view(a).unwrap().id;
+    a.set_layout(v, 1, 2);
+    a.with_view(v, |view, services| view.show_series(1, id, services));
+    settle(&mut p);
+    let (w, h) = (f64::from(WIDTH), f64::from(HEIGHT));
+    for (x, y) in (0..5).flat_map(|x| (0..5).map(move |y| (x, y))) {
+        let middle = [
+            w * (0.1 + 0.2 * f64::from(x)),
+            h * (0.1 + 0.2 * f64::from(y)),
+        ];
+        let to = [middle[0] + 16.0, middle[1] + 12.0];
+        rois(&mut p).set_tool(Some(Tool::Oval));
+        p.step();
+        pull(&mut p, &[middle.into(), to.into()]);
+        settle(&mut p);
+        let cards: Vec<_> = rois(&mut p)
+            .labels
+            .iter()
+            .map(|l| (l.tile, l.rect))
+            .collect();
+        assert_eq!(cards.len(), 2, "{middle:?}");
+        for (tile, card) in cards {
+            let content = study(&mut p).tiles()[tile].content().unwrap();
+            for (text, at) in &content.cells()[0].written {
+                let both = at.intersect(card);
+                let apart = both.width() < 1.0 || both.height() < 1.0;
+                assert!(apart, "{middle:?}, tile {tile}: {text} {at} below {card}");
+            }
+        }
+        p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        settle(&mut p);
+    }
+}

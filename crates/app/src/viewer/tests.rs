@@ -1184,3 +1184,102 @@ fn full_texts_lie_beside_the_controls() {
         }
     }
 }
+
+/// Where the keys lead to a series far below, its thumbnail comes into sight. After that the
+/// list stays where the user scrolls it to.
+#[test]
+fn the_shown_series_is_in_sight_among_the_thumbnails() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    p.set_size(vec2(1000.0, 380.0));
+    open(&mut p, "EX-0101");
+    let study = view(app(&mut p)).unwrap();
+    let (id, all) = (study.id, study.series_rows().to_vec());
+    let last = all.iter().rfind(|s| s.frame_count > 0).unwrap();
+    let place = |p: &mut Program| {
+        p.run_steps(4);
+        let study = view(app(p)).unwrap();
+        study.seen_thumbnail
+    };
+    for wanted in [last, &all[0]] {
+        app(&mut p).with_view(id, |v, services| v.show_series(0, wanted.id, services));
+        let (list, thumbnail) = place(&mut p).unwrap();
+        assert!(list.contains_rect(thumbnail), "{thumbnail} not in {list}");
+        assert!(
+            all.len() as f32 * 60.0 > list.height(),
+            "{} in {list}",
+            all.len()
+        );
+    }
+}
+
+/// One image of a breast, with the spacing at the detector.
+fn mammogram(folder: &std::path::Path) -> std::io::Result<usize> {
+    use make_test_data::dicom::{Canvas, Dicom, EXPLICIT, Files};
+    let mut files = Files::new(folder);
+    for i in 1..=2 {
+        let class = "1.2.840.10008.5.1.4.1.1.1.2";
+        let image = Dicom::new(191, 1, i, class, "MG", "Breast")
+            .patient("Example^Breast", "EX-0191", "19700101", "F")
+            .study("20260403", "Breast")
+            .set(0x0018, 0x1164, "DS", "0.5\\0.5")
+            .set(0x0018, 0x5101, "CS", if i == 1 { "CC" } else { "MLO" })
+            .set(0x0020, 0x0062, "CS", "L")
+            .set(0x0028, 0x0030, "DS", "0.5\\0.5")
+            .signed(&Canvas::new(64, 96, 3000.0), 0.0, 1.0);
+        files.write(&format!("{i}.dcm"), image.bytes(EXPLICIT))?;
+    }
+    Ok(files.count)
+}
+
+/// Which breast and which view is told on every image, however small, and that lengths are
+/// those at the detector.
+#[test]
+fn a_mammogram_tells_its_side_and_view() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, mammogram);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0191");
+    let id = view(app(&mut p)).unwrap().id;
+    for simple in [true, false] {
+        app(&mut p).settings_mut().viewer.simple = simple;
+        for (rows, columns) in [(1, 1), (1, 2), (4, 4)] {
+            app(&mut p).set_layout(id, rows, columns);
+            p.run_steps(3);
+            until(&mut p, "images", |a| view(a).unwrap().settled());
+            p.run_steps(2);
+            let content = view(app(&mut p)).unwrap().tiles()[0].content().unwrap();
+            let written = &content.cells()[0].written;
+            let has = |text: &str| written.iter().any(|w| w.0.contains(text));
+            assert!(has("Left CC"), "{simple} {rows}x{columns}: {written:?}");
+            if rows == 1 {
+                assert!(has("at the detector"), "{simple}: {written:?}");
+            }
+        }
+    }
+}
+
+/// The thumbnails take room from the first tile only, and the dates are of one size.
+#[test]
+fn dates_have_the_same_size_in_all_tiles() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, opposite);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0190");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 2);
+    for width in (1000..1500).step_by(50) {
+        p.set_size(vec2(width as f32, 760.0));
+        p.run_steps(3);
+        until(&mut p, "images", |a| view(a).unwrap().settled());
+        let tiles = view(app(&mut p)).unwrap().tiles();
+        let heights = tiles.iter().map(|t| {
+            let written = &t.content().unwrap().cells()[0].written;
+            let date = written.iter().find(|w| w.0.contains("April 2026"));
+            date.unwrap_or_else(|| panic!("{written:?}")).1.height()
+        });
+        let heights: Vec<f32> = heights.collect();
+        assert_eq!(heights[0], heights[1], "{width} points");
+    }
+}

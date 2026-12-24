@@ -31,6 +31,7 @@ attrs! {
     PIXEL_SPACING = (0x0028, 0x0030) "PixelSpacing";
     IMAGER_PIXEL_SPACING = (0x0018, 0x1164) "ImagerPixelSpacing";
     MAGNIFICATION = (0x0018, 0x1114) "EstimatedRadiographicMagnificationFactor";
+    PIXEL_SPACING_CALIBRATION = (0x0028, 0x0A02) "PixelSpacingCalibrationType";
     SLICE_THICKNESS = (0x0018, 0x0050) "SliceThickness";
     IMAGE_POSITION = (0x0020, 0x0032) "ImagePositionPatient";
     IMAGE_ORIENTATION = (0x0020, 0x0037) "ImageOrientationPatient";
@@ -67,6 +68,12 @@ attrs! {
     STUDY_DESCRIPTION = (0x0008, 0x1030) "StudyDescription";
     SERIES_DESCRIPTION = (0x0008, 0x103E) "SeriesDescription";
     LOSSY = (0x0028, 0x2110) "LossyImageCompression";
+    LATERALITY = (0x0020, 0x0060) "Laterality";
+    IMAGE_LATERALITY = (0x0020, 0x0062) "ImageLaterality";
+    VIEW_POSITION = (0x0018, 0x5101) "ViewPosition";
+    VIEW_CODES = (0x0054, 0x0220) "ViewCodeSequence";
+    CODE_VALUE = (0x0008, 0x0100) "CodeValue";
+    CODE_MEANING = (0x0008, 0x0104) "CodeMeaning";
     LOSSY_RATIO = (0x0028, 0x2112) "LossyImageCompressionRatio";
     ACCESSION_NUMBER = (0x0008, 0x0050) "AccessionNumber";
     SERIES_NUMBER = (0x0020, 0x0011) "SeriesNumber";

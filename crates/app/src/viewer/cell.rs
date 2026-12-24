@@ -66,7 +66,6 @@ pub struct Cell {
     /// Top and bottom, in points from the top, of a warning that stays without annotations too.
     pub notice: Option<[f32; 2]>,
     /// Texts and their places.
-    #[cfg(test)]
     pub written: Vec<(String, Rect)>,
 }
 

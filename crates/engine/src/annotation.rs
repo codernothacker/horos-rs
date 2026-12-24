@@ -42,6 +42,8 @@ pub enum AnnotationField {
     Zoom,
     /// Shown only when the image is rotated.
     Rotation,
+    /// Left or right of a pair, and how a projection was taken: `Left CC`.
+    Projection,
     /// Shown only when compression has lost something.
     Lossy,
     Thickness,
@@ -65,7 +67,8 @@ impl AnnotationField {
     /// 0 never. Who it is, which image, and how the grey values came about always stay.
     fn rank(self) -> u8 {
         match self {
-            Self::PatientName | Self::Image | Self::Instance | Self::Window | Self::Lossy => 0,
+            Self::PatientName | Self::Image | Self::Instance | Self::Window => 0,
+            Self::Lossy | Self::Projection => 0,
             Self::PatientId | Self::PatientBirthDate => 1,
             Self::StudyDate | Self::ImageTime | Self::Rotation => 2,
             Self::Location | Self::SeriesNumber => 3,
@@ -106,6 +109,7 @@ impl Default for AnnotationLayout {
             ],
             bottom_left: vec![
                 vec![Zoom, Rotation],
+                vec![Projection],
                 vec![Lossy],
                 vec![Image],
                 vec![Instance],
@@ -240,6 +244,16 @@ pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Opti
                 return None;
             }
             format!("Angle: {degrees}°")
+        }
+        AnnotationField::Projection => {
+            let side = match file.laterality {
+                Some('L') => "Left",
+                Some('R') => "Right",
+                Some('B') => "Both sides",
+                _ => "",
+            };
+            let view = file.projection.as_deref().unwrap_or("");
+            format!("{side} {view}").trim().to_owned()
         }
         AnnotationField::Lossy if !file.lossy => return None,
         AnnotationField::Lossy => match file.lossy_ratio.filter(|r| *r > 1.0) {

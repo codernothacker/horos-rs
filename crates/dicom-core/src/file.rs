@@ -62,6 +62,10 @@ pub struct Metadata {
     /// Estimated Radiographic Magnification Factor. It is not applied to the
     /// pixel spacing.
     pub magnification: Option<f64>,
+    /// `L`, `R` or `B` for both: which of a pair of organs or limbs it shows.
+    pub laterality: Option<char>,
+    /// How a projection was taken, such as `CC` or `AP`: a short code, or the words of the file.
+    pub projection: Option<String>,
     /// Something was lost when the image was compressed, now or before: the file says so, or
     /// its transfer syntax always loses something.
     pub lossy: bool,
@@ -608,6 +612,8 @@ fn metadata(obj: &Obj, transfer_syntax_uid: String, image: Option<ImageInfo>) ->
     let integer = |a| attrs::text(obj, a).and_then(|s| s.parse().ok());
     let said = get(attrs::LOSSY).is_some_and(|v| v.trim() == "01");
     Metadata {
+        laterality: laterality(obj),
+        projection: projection(obj),
         lossy: said || crate::codec::is_lossy(&transfer_syntax_uid),
         lossy_ratio: attrs::number(obj, attrs::LOSSY_RATIO).ok().flatten(),
         transfer_syntax_uid,
@@ -633,4 +639,39 @@ fn metadata(obj: &Obj, transfer_syntax_uid: String, image: Option<ImageInfo>) ->
         has_modality_lut: !items(obj, attrs::MODALITY_LUT).is_empty(),
         image,
     }
+}
+
+fn laterality(obj: &Obj) -> Option<char> {
+    [attrs::IMAGE_LATERALITY, attrs::LATERALITY]
+        .into_iter()
+        .filter_map(|a| attrs::text(obj, a))
+        .find_map(|text| match text.trim() {
+            "L" => Some('L'),
+            "R" => Some('R'),
+            "B" => Some('B'),
+            _ => None,
+        })
+}
+
+/// View Position, or the code of the view. Mammograms have the code for certain, and the short
+/// words are those that are used for them everywhere (PS3.16 CID 4014).
+fn projection(obj: &Obj) -> Option<String> {
+    let said = |obj: &Obj, a| {
+        let text = attrs::text(obj, a)?;
+        let text = text.trim();
+        (!text.is_empty()).then(|| text.to_owned())
+    };
+    if let Some(position) = said(obj, attrs::VIEW_POSITION) {
+        return Some(position);
+    }
+    let code = items(obj, attrs::VIEW_CODES).first()?;
+    let short = match said(code, attrs::CODE_VALUE).as_deref() {
+        Some("R-10242" | "399162004") => "CC",
+        Some("R-10226" | "399368009") => "MLO",
+        Some("R-10224" | "399260004") => "ML",
+        Some("R-10228" | "399352003") => "LM",
+        Some("R-10230" | "399099002") => "LMO",
+        _ => return said(code, attrs::CODE_MEANING),
+    };
+    Some(short.to_owned())
 }

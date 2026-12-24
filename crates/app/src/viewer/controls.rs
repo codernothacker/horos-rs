@@ -516,6 +516,18 @@ impl StudyView {
                         series_thumbnail(ui, s, side, frame, cx.thumbnails)
                     });
                     let response = row.inner;
+                    #[cfg(test)]
+                    if on == Some(self.active) {
+                        self.seen_thumbnail = Some((ui.clip_rect(), response.rect));
+                    }
+                    // Where the arrow keys or a menu have led, but not away from where the user
+                    // has scrolled to.
+                    if on == Some(self.active) && self.in_sight != Some(s.id) {
+                        self.in_sight = Some(s.id);
+                        let around = response.rect.expand(SPACE);
+                        let at_once = egui::style::ScrollAnimation::none();
+                        ui.scroll_to_rect_animation(around, None, at_once);
+                    }
                     if let Some(tile) = on {
                         tile_mark(ui, response.rect, tile, tile == self.active, color);
                     }

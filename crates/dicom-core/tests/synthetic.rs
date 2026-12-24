@@ -191,6 +191,18 @@ fn spacing_source_and_order() {
     let both = plane(imager, "1\\2\\3", AXIAL, "0.5\\0.6");
     let info = open(&both, EXPLICIT).frame_info(0).unwrap();
     assert_eq!(info.spacing.unwrap().source, SpacingSource::PixelSpacing);
+    // The same in both means the detector, unless the file speaks of a calibration.
+    let same =
+        base.clone()
+            .text(0x0018_1164, "DS", "0.14\\0.14")
+            .text(0x0028_0030, "DS", "0.140\\0.1400");
+    let source = |set| {
+        let info = open(set, EXPLICIT).frame_info(0).unwrap();
+        info.spacing.unwrap().source
+    };
+    assert_eq!(source(&same), SpacingSource::ImagerPixelSpacing);
+    let calibrated = same.clone().text(0x0028_0A02, "CS", "FIDUCIAL");
+    assert_eq!(source(&calibrated), SpacingSource::PixelSpacing);
     let g = info.geometry.unwrap();
     assert_eq!((g.row_spacing, g.col_spacing), (0.5, 0.6));
     assert_eq!(g.origin, [1.0, 2.0, 3.0]);
@@ -1342,4 +1354,27 @@ fn overlapping_ultrasound_regions() {
     // The same priority and scale is no conflict, another scale is.
     assert_eq!(mm(vec![of(2, 0.2), of(0, 0.2)]), (2, Some([2.0, 2.0])));
     assert_eq!(mm(vec![of(2, 0.2), of(0, 0.1)]), (2, None));
+}
+
+/// Mammograms name their view by a code.
+#[test]
+fn the_view_of_a_mammogram_has_a_short_name() {
+    let base = gray16(1, 1, 16, false).put(PIXELS, "OW", words(&[0]));
+    let view = |code: &str, meaning: &str| {
+        let item =
+            DataSet::default()
+                .text(0x0008_0100, "SH", code)
+                .text(0x0008_0104, "LO", meaning);
+        let set = base.clone().text(0x0020_0062, "CS", "R");
+        let file = open(&set.seq(0x0054_0220, vec![item]), EXPLICIT);
+        let m = file.metadata();
+        (m.laterality, m.projection.clone())
+    };
+    let short = |text: &str| (Some('R'), Some(text.to_owned()));
+    assert_eq!(view("R-10242", "cranio-caudal"), short("CC"));
+    assert_eq!(view("399368009", "medio-lateral oblique"), short("MLO"));
+    assert_eq!(view("R-99999", "tangential"), short("tangential"));
+    let plain = open(&base, EXPLICIT);
+    let m = plain.metadata();
+    assert_eq!((m.laterality, m.projection.as_deref()), (None, None));
 }

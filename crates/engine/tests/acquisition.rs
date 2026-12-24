@@ -371,3 +371,27 @@ fn lost_details_are_told() {
     let text = viewer_engine::annotation_field(field, &input);
     assert_eq!(text.as_deref(), Some("Lossy compression 10:1"));
 }
+
+#[test]
+fn side_and_projection_are_told() {
+    let text = |name: &str, set: &[(u32, &'static str, &'static str)]| {
+        let image = set.iter().fold(image(1), |i, (t, vr, v)| i.text(*t, vr, v));
+        let header = header(&image.save(name), 0);
+        let input = viewer_engine::AnnotationInput {
+            header: &header,
+            viewport: &viewer_engine::Viewport::new(1, [200.0; 2]),
+            identity: viewer_engine::Identity::Hide,
+        };
+        viewer_engine::annotation_field(viewer_engine::AnnotationField::Projection, &input)
+    };
+    assert_eq!(text("side_none.dcm", &[]), None);
+    let left = (0x0020_0062, "CS", "L");
+    let mlo = (0x0018_5101, "CS", "MLO");
+    assert_eq!(text("side_left.dcm", &[left]).as_deref(), Some("Left"));
+    let both = text("side_mlo.dcm", &[mlo, left]);
+    assert_eq!(both.as_deref(), Some("Left MLO"));
+    let series = (0x0020_0060, "CS", "R");
+    let ap = (0x0018_5101, "CS", "AP");
+    let hand = text("side_ap.dcm", &[ap, series]);
+    assert_eq!(hand.as_deref(), Some("Right AP"));
+}

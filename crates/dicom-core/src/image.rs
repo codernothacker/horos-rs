@@ -294,6 +294,22 @@ fn spacing(scopes: &Scopes) -> Result<Option<PixelSpacing>> {
                 && *row > 0.0
                 && *column > 0.0
             {
+                // The same number in both, and no calibration: it was measured at the detector
+                // (PS3.3 10.7.1.3).
+                let calibrated = || attrs::text(scopes.root, attrs::PIXEL_SPACING_CALIBRATION);
+                let same = |at: Vec<f64>| {
+                    let same = |a: f64, b: f64| (a / b - 1.0).abs() < 1e-6;
+                    matches!(at[..], [r, c] if same(r, *row) && same(c, *column))
+                };
+                let imager = numbers(scopes.root, attrs::IMAGER_PIXEL_SPACING);
+                let source = match source {
+                    SpacingSource::PixelSpacing
+                        if calibrated().is_none() && imager.ok().flatten().is_some_and(same) =>
+                    {
+                        SpacingSource::ImagerPixelSpacing
+                    }
+                    other => other,
+                };
                 return Ok(Some(PixelSpacing {
                     row: *row,
                     column: *column,
