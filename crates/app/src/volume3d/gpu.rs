@@ -40,6 +40,9 @@ pub struct Pace {
     /// How long the adapter should have to do with it in a frame. The rest of the frame comes on
     /// top of that.
     pub work: Duration,
+    /// How many times [`Self::work`] a frame may take when its rays are the heaviest there are,
+    /// after rows that cost less.
+    pub beyond: f64,
     /// Work of a draft, compared with that of a frame of a full picture.
     pub draft: f64,
 }
@@ -50,6 +53,7 @@ impl Pace {
         frame: 32 << 20,
         least: 0.125,
         work: Duration::from_millis(12),
+        beyond: 4.0,
         draft: 1.3,
     };
     /// About 26 million samples in a second on a computer of GitHub, where the rest of a frame
@@ -59,6 +63,7 @@ impl Pace {
         frame: 1 << 20,
         least: 0.125,
         work: Duration::from_millis(120),
+        beyond: 2.0,
         draft: 1.5,
     };
 }
@@ -130,6 +135,9 @@ struct Speed {
     known: Option<f64>,
     /// The two lowest of this picture. One alone can be a disturbance.
     low: [f64; 2],
+    /// What the adapter has shown to do with the heaviest rays, or 0. A picture during which the
+    /// computer was busy must not make the next ones slow.
+    trial: f64,
 }
 
 impl Speed {
@@ -138,6 +146,7 @@ impl Speed {
         now: 1.0,
         known: None,
         low: [f64::INFINITY; 2],
+        trial: 0.0,
     };
 
     /// The adapter did `samples` in `took`. `whole` when that was all a frame may have.
@@ -151,7 +160,9 @@ impl Speed {
             let most = self.known.map_or(quick, |known| {
                 // Quickly to what is known, slowly beyond it, and never far: there can be many
                 // frames of empty rows. The next picture may begin from there.
-                quick.min(known * 1.3).max(self.now * 1.05).min(known * 2.0)
+                let safe = known.max(self.trial);
+                let far = (known * 2.0).max(self.trial * pace.beyond);
+                quick.min(safe * 1.3).max(self.now * 1.05).min(far)
             });
             self.now = new.min(most).clamp(pace.least, Self::MOST);
             self.low = match self.low {
@@ -170,10 +181,17 @@ impl Speed {
         self.low = [f64::INFINITY; 2];
     }
 
-    /// The trial says that the adapter is faster than expected.
+    /// What a trial says, in samples in a second. Only the best one counts, as they are never
+    /// too fast.
+    fn tried(&mut self, samples: f64, pace: &Pace) {
+        let fits = samples * pace.work.as_secs_f64() / pace.frame as f64;
+        self.trial = self.trial.max(fits).min(Self::MOST);
+    }
+
+    /// The first trial: the adapter may be faster than expected.
     fn measured(&mut self, samples: f64, pace: &Pace) {
-        let frame = samples * pace.work.as_secs_f64();
-        self.now = self.now.max(frame / pace.frame as f64).min(Self::MOST);
+        self.tried(samples, pace);
+        self.now = self.now.max(self.trial);
     }
 }
 
@@ -776,6 +794,12 @@ impl Picture {
                 return Ok(false);
             }
         }
+        // There can be another trial during a picture.
+        if let Some(speed) = work.passes.speed() {
+            let kind = kind(&work.wanted.mode);
+            lock(&gfx.speeds)[kind].tried(speed, &gfx.pace);
+            lock(&gfx.trials)[kind] = Some(speed);
+        }
         let budget = gfx.budget(&work.wanted.mode, work.quality != FULL);
         // By their samples and not by their number: `viewer-render` makes them as small as it
         // thinks is right for the adapter.
@@ -1183,6 +1207,76 @@ mod tests {
             let pure = Duration::from_secs_f64(1.2e9 / real);
             assert!(all < pure * 4 + ms(400), "{trial} {real}: {all:?}");
             assert!(longest < ms(60), "{trial} {real}: {longest:?}");
+        }
+    }
+
+    /// The computer was busy during a picture, so that the adapter seemed to do hardly anything.
+    /// Then there is as much work in a frame as before, or as much as is safe for the heaviest
+    /// rays, within this many frames.
+    #[test]
+    fn a_busy_time_is_forgotten() {
+        let ms = Duration::from_millis;
+        for (pace, trial, real, frames) in [
+            // Through a virtual machine: numbers of a run, where rays end early.
+            (Pace::HARDWARE, 1.0e9, 7e9, 45),
+            (Pace::HARDWARE, 3e9, 3e9, 10),
+            (Pace::SOFTWARE, 26e6, 26e6, 12),
+            (Pace::SOFTWARE, 6e6, 9e6, 5),
+        ] {
+            let mut speed = Speed::START;
+            speed.measured(trial, &pace);
+            let frame = |speed: &mut Speed, real: f64, n: u32| {
+                let samples = pace.frame as f64 * speed.now;
+                // Times are never quite the same.
+                let noise = [1.0, 1.1, 0.95, 1.05][n as usize % 4];
+                let took = Duration::from_secs_f64(samples / real * noise);
+                speed.learn(samples as u64, took, true, &pace);
+                took
+            };
+            for n in 0..60 {
+                frame(&mut speed, real, n);
+            }
+            speed.finish(&pace);
+            let before = speed.now;
+            for n in 0..40 {
+                frame(&mut speed, real / 100.0, n);
+            }
+            speed.finish(&pace);
+            assert_eq!(speed.now, pace.least, "it is slow at once");
+            let what = format!("{pace:?} {trial}: {before}");
+            // Then the next picture goes on from there.
+            let enough = (before * 0.7).min(speed.trial * pace.beyond * 0.95);
+            let mut needed = 0;
+            while speed.now < enough {
+                let took = frame(&mut speed, real, needed);
+                assert!(took < pace.work * 2 + ms(1), "{took:?} {what}");
+                needed += 1;
+                assert!(needed <= frames, "{} {what}", speed.now);
+            }
+        }
+    }
+
+    /// A trial that was much too low, and then another one during the picture.
+    #[test]
+    fn a_better_trial_helps_the_picture_on_its_way() {
+        let pace = Pace::SOFTWARE;
+        let mut speed = Speed {
+            now: pace.least,
+            known: Some(pace.least),
+            ..Speed::START
+        };
+        speed.tried(0.13e6, &pace);
+        assert!(speed.trial < 0.02 && speed.now == pace.least);
+        speed.tried(26e6, &pace);
+        // A lower one later changes nothing.
+        speed.tried(1e6, &pace);
+        let mut frames = 0;
+        while speed.now < 2.5 {
+            let samples = pace.frame as f64 * speed.now;
+            let took = Duration::from_secs_f64(samples / 26e6);
+            speed.learn(samples as u64, took, true, &pace);
+            frames += 1;
+            assert!(frames <= 10, "{}", speed.now);
         }
     }
 }

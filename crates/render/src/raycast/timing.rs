@@ -117,7 +117,9 @@ fn measure_way(
     let bindings = (&layout, places, false);
     let trial = Trial::new(device, queue, kind, volume, bindings, format).unwrap();
     let time = |pixels| {
-        let time = trial.time(device, queue, &pipeline, pixels).unwrap();
+        let time = trial
+            .time(device, queue, &pipeline, pixels, pixels)
+            .unwrap();
         time.as_secs_f64() * 1e3
     };
     let (first, second) = (time(1), time(1));
@@ -326,6 +328,128 @@ fn where_the_time_goes() {
         for volume in &volumes {
             let job = RaycastJob::new(volume, camera, mode.clone(), FULL);
             picture(gpu, &caster, &job);
+        }
+    }
+}
+
+/// What a spoiled trial costs, and that the frames of a window do not spoil one.
+#[test]
+#[ignore = "measures times; run alone"]
+fn a_spoiled_trial_costs_little() {
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
+    let software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+    let gpu = adapter.request_device(&Default::default());
+    let (device, queue) = pollster::block_on(gpu).unwrap();
+    let volume = volume(&device, &queue, VolumeOptions::default());
+    let most = if software { 1 << 20 } else { 8 << 20 };
+    let caster = || Raycaster::new(&device).unwrap().with_pass_limit(most);
+    let mode = RayMode::Projection {
+        mode: SlabMode::Max,
+        outside: 0.0,
+    };
+    let speeds = |caster: &Raycaster| {
+        let made = caster.prepare(&device, &queue, &volume, false).unwrap();
+        [made[0], made[1]].map(|p| p.speed.unwrap() / 1e6)
+    };
+    let quiet = caster();
+    let alone = speeds(&quiet);
+
+    // Frames of a window, of a quarter of a second each.
+    let kind = quiet.kind_of(&mode).unwrap();
+    let made = quiet.made(&device, &queue, kind, &volume, false).unwrap();
+    let trial = Trial::new(
+        &device,
+        &queue,
+        kind,
+        &volume,
+        (&made.layout, 1, false),
+        kind.format(),
+    )
+    .unwrap();
+    let stop = std::sync::atomic::AtomicBool::new(false);
+    let beside = std::thread::scope(|scope| {
+        scope.spawn(|| {
+            let relaxed = std::sync::atomic::Ordering::Relaxed;
+            let mut waiting = std::collections::VecDeque::new();
+            while !stop.load(relaxed) {
+                let mut encoder = device.create_command_encoder(&Default::default());
+                let mut pixels = (alone[0] * 1e6 * 0.25) as u64 / trial.samples;
+                while pixels > 0 {
+                    let part = pixels.min(u64::from(Trial::SIZE).pow(2));
+                    let rows = (part as u32).div_ceil(Trial::SIZE);
+                    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+                        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                            view: &trial.attachment,
+                            depth_slice: None,
+                            resolve_target: None,
+                            ops: Default::default(),
+                        })],
+                        ..Default::default()
+                    });
+                    pass.set_pipeline(&made.pipeline);
+                    pass.set_bind_group(0, &trial.group, &[]);
+                    pass.set_scissor_rect(0, 0, Trial::SIZE, rows);
+                    pass.draw(0..3, 0..1);
+                    pixels -= part;
+                }
+                waiting.push_back(queue.submit([encoder.finish()]));
+                if waiting.len() > 2 {
+                    wait(&device, waiting.pop_front()).unwrap();
+                }
+            }
+        });
+        std::thread::sleep(Duration::from_millis(600));
+        let speeds = speeds(&caster());
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        speeds
+    });
+    wait(&device, None).unwrap();
+    eprintln!("projection and rendering, M/s: alone {alone:.2?}, beside frames {beside:.2?}");
+
+    let size = [1024, 768];
+    let camera = Camera::fit(
+        volume.shape(),
+        ViewFrom::Left,
+        Projection::Orthographic,
+        size,
+    );
+    let job = RaycastJob::new(&volume, camera, mode.clone(), FULL);
+    let target = quiet.target(&device, &mode, size).unwrap();
+    let pictures = |count: u32| {
+        let started = Instant::now();
+        for _ in 0..count {
+            quiet.submit_job(&device, &queue, &job, &target).unwrap();
+        }
+        wait(&device, None).unwrap();
+        started.elapsed().as_secs_f64()
+    };
+    pictures(1);
+    // One where that takes long, or as many as are needed for a trial beside them.
+    let count = (5.0 / pictures(1)).ceil().min(500.0) as u32;
+    let spoil = || *lock(&made.limit) = Limit::new(0.13e6, most);
+    let mut shares = Vec::new();
+    for _ in 0..3 {
+        let good = pictures(count);
+        spoil();
+        let spoiled = pictures(count);
+        let after = lock(&made.limit).speed / 1e6;
+        eprintln!(
+            "{count} pictures: {good:.2} s, after a spoiled trial {spoiled:.2} s, then {after:.2} M/s"
+        );
+        shares.push(spoiled / good);
+    }
+    assert!(sorted(&shares)[1] < 1.3, "{shares:.2?}");
+    for (alone, beside) in alone.iter().zip(beside) {
+        if software {
+            assert!(
+                (alone * 0.4..alone * 1.3).contains(&beside),
+                "{alone} {beside}"
+            );
+        } else {
+            // It gets no more submissions than are enough to know that they may be large.
+            assert_eq!(fitting(beside * 1e6, most), most, "{alone} {beside}");
         }
     }
 }
