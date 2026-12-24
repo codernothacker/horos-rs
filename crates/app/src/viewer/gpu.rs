@@ -42,12 +42,18 @@ struct Wanted {
 /// An image on its way to the GPU.
 pub struct Upload {
     wanted: Wanted,
+    /// Place in the series.
+    pub index: usize,
     done: Arc<OnceLock<Uploaded>>,
 }
 
 impl Upload {
     pub fn is_of(&self, frame: &Arc<LoadedFrame>) -> bool {
         Arc::ptr_eq(&self.wanted.frame, frame)
+    }
+
+    pub fn frame(&self) -> &Arc<LoadedFrame> {
+        &self.wanted.frame
     }
 
     pub fn result(&self) -> Option<Uploaded> {
@@ -105,7 +111,7 @@ impl Gfx {
         let _ = self.device.poll(wgpu::PollType::Poll);
     }
 
-    pub fn upload(&self, frame: &Arc<LoadedFrame>) -> Upload {
+    pub fn upload(&self, frame: &Arc<LoadedFrame>, index: usize) -> Upload {
         let wanted = Wanted {
             frame: Arc::clone(frame),
         };
@@ -119,7 +125,11 @@ impl Gfx {
         } else {
             let _ = self.uploads.send((wanted.clone(), Arc::downgrade(&done)));
         }
-        Upload { wanted, done }
+        Upload {
+            wanted,
+            index,
+            done,
+        }
     }
 }
 

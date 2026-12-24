@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use viewer_engine::Cine;
 
 /// Remembered between starts. A value that is missing in the file gets its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -17,6 +18,8 @@ pub struct Settings {
     pub reference_lines: bool,
     /// Those of its first and last slice too.
     pub reference_ends: bool,
+    /// Images per second of a loop when the files do not say.
+    pub cine_rate: f64,
 }
 
 impl Default for Settings {
@@ -29,6 +32,7 @@ impl Default for Settings {
             sync_zoom: false,
             reference_lines: true,
             reference_ends: false,
+            cine_rate: Cine::DEFAULT_RATE,
         }
     }
 }

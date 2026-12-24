@@ -1,11 +1,14 @@
 //! What the keys do.
 
-use super::StudyView;
+use super::{StudyView, ViewContext};
 use eframe::egui::{Key, Modifiers, Ui};
 use viewer_engine::{Command, Zoom};
 
 impl StudyView {
-    pub(super) fn keys(&mut self, ui: &Ui) {
+    pub(super) fn keys(&mut self, ui: &Ui, cx: &ViewContext) {
+        if ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Space)) {
+            self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
+        }
         let commands = [
             (Key::ArrowUp, Command::Scroll(-1)),
             (Key::ArrowLeft, Command::Scroll(-1)),

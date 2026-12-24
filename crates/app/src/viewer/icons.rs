@@ -16,6 +16,8 @@ pub enum Icon {
     OwnWindow,
     Dock,
     Text,
+    Play,
+    Stop,
 }
 
 impl Symbol for Icon {
@@ -132,6 +134,11 @@ impl Symbol for Icon {
                     tip,
                     tip - vec2(0.0, 4.5 * s),
                 ]);
+            }
+            Icon::Play => filled(vec![at(-4.0, -6.5), at(7.0, 0.0), at(-4.0, 6.5)]),
+            Icon::Stop => {
+                let square = Rect::from_center_size(center, vec2(10.0, 10.0));
+                painter.rect_filled(square, 1.0, color);
             }
             Icon::Text => {
                 painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);

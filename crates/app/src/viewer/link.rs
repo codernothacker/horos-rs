@@ -156,6 +156,7 @@ impl StudyView {
                 &RULES,
             );
             if let Ok(hit) = &place {
+                target.stop();
                 target.go_to(hit.index);
             }
             *found = Some(place);
@@ -235,7 +236,8 @@ fn follow_now(source: &Content, target: &mut Content, changed: Changed) -> bool 
     // Without a header there is nothing to compare.
     if let (Some(from_header), Some(to_header)) = (source.header(), target.header()) {
         let settings = SyncSettings {
-            frame: if changed.frame {
+            // One that plays by itself goes on.
+            frame: if changed.frame && !target.playing() {
                 FrameSync::Position
             } else {
                 FrameSync::Off

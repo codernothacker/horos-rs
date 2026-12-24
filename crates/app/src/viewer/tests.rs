@@ -288,12 +288,11 @@ fn the_same_point_in_all_tiles() {
     let (hit, _) = content(&mut p, 0);
     let (_, at) = hit.expect("a point on the image itself");
     assert!((at[0] - 63.5).abs() < 0.6 && (at[1] - 63.5).abs() < 0.6);
-    let x = -127.0 + 2.0 * at[0];
     let (sagittal, _) = content(&mut p, 1);
     let (number, pixel) = sagittal.unwrap();
-    // Eleven images: 1 to 5 at -55 to -15, then 6 to 11 at 5 to 55.
+    // Eleven images from x = 55 down: 1 to 6 to 5, and the rest from -15.
     assert_eq!((number, shown[1]), (6, 6));
-    assert!((pixel[0] - at[1]).abs() < 1e-3, "{x} {pixel:?}");
+    assert!((pixel[0] - at[1]).abs() < 1e-3, "{pixel:?}");
     // The axial slice is at z = -55, row (127 + 55) / 2.
     assert!((pixel[1] - 91.0).abs() < 1e-6);
     let (coronal, _) = content(&mut p, 2);
@@ -411,4 +410,70 @@ fn corner_text_never_meets() {
             assert!(written.len() >= 6, "{side}: {written:?}");
         }
     }
+}
+
+#[test]
+fn a_loop_follows_the_clock_and_rests_when_stopped() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    // How long until the main window is drawn again.
+    let rest = |p: &Program| p.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    let state = |p: &mut Program| {
+        let time = super::cine::clock(&p.ctx).as_secs_f64();
+        let content = view(app(p)).unwrap().active().unwrap();
+        (time, content.viewport.state().frame, content.playing())
+    };
+    p.key_press(Key::ArrowDown);
+    p.step();
+    p.key_press(Key::Space);
+    p.step();
+    let (start, first, playing) = state(&mut p);
+    assert!(playing);
+    p.get_by_label("Stop (space bar)");
+    // The files ask for 20 images per second, and a step here takes 0.25 s or so: images are
+    // left out, and the loop keeps its speed.
+    let mut seen = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        p.step();
+        let (time, frame, _) = state(&mut p);
+        assert_eq!(
+            frame,
+            (first + ((time - start) * 20.0 + 1e-3) as usize) % 12
+        );
+        assert!(rest(&p).as_secs_f64() <= 0.05, "{:?}", rest(&p));
+        seen.insert(frame);
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert!(seen.len() >= 4, "{seen:?}");
+
+    p.key_press(Key::Space);
+    p.step();
+    let (_, stopped, playing) = state(&mut p);
+    assert!(!playing);
+    assert!(shown(&mut p).2);
+    // Tooltips and hover effects end first.
+    p.run_steps(10);
+    for _ in 0..5 {
+        p.step();
+        assert!(rest(&p).as_secs() > 3600, "{:?}", rest(&p));
+        assert_eq!(state(&mut p).1, stopped);
+    }
+
+    // Behind another tab nothing plays.
+    p.key_press(Key::Space);
+    p.step();
+    assert!(state(&mut p).2);
+    app(&mut p).show_studies();
+    p.run_steps(3);
+    assert!(!state(&mut p).2);
+    // Going to an image by hand stops the loop too.
+    let id = view(app(&mut p)).unwrap().id;
+    let ctx = p.ctx.clone();
+    let view = app(&mut p).view_mut(id).unwrap();
+    view.toggle_cine(&ctx, 5.0);
+    assert!(view.active().unwrap().playing());
+    view.apply(viewer_engine::Command::Scroll(1));
+    assert!(!view.active().unwrap().playing());
 }

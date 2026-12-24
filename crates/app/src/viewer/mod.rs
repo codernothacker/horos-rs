@@ -2,6 +2,7 @@
 
 mod cell;
 mod check;
+mod cine;
 mod gpu;
 mod icons;
 mod keys;
@@ -365,7 +366,7 @@ impl StudyView {
         self.drawn = true;
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {
-            self.keys(ui);
+            self.keys(ui, cx);
         }
         egui::Panel::top(ui.scope_id().with((salt, "tools")))
             .frame(theme::bar(cx.own_window))
@@ -477,6 +478,7 @@ impl StudyView {
             }
             drawn.push((i, rect, response));
         }
+        self.tick(ui.ctx());
         // One frame shows all that follows from the input.
         self.follow(cx.settings);
         let points = self.points(ui, &drawn);

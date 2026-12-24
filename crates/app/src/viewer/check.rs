@@ -1,5 +1,6 @@
 //! What `--flow` asks a view about, so that it need not know how a view is made.
 
+use super::cine::Player;
 use super::gpu::{display, without_gaps};
 use super::{State, StudyView, Tile};
 use serde::Serialize;
@@ -20,6 +21,8 @@ pub struct TileRecord {
     pub lines: usize,
     /// Why it does not follow the active tile.
     pub refused: Option<String>,
+    /// Images per second that really come on screen, while it plays.
+    pub rate: Option<f64>,
 }
 
 /// A place on the screen and what should be there.
@@ -52,6 +55,11 @@ impl StudyView {
                     failed: matches!(state, State::Failed(_)),
                     lines: c.marks.lines.len(),
                     refused: c.marks.refused.clone(),
+                    rate: c
+                        .player
+                        .as_ref()
+                        .filter(|p| p.playing())
+                        .and_then(Player::real_rate),
                     state: match state {
                         // Reasons do not name patients, see `LoadError`.
                         State::Failed(reason) => format!("failed: {reason}"),

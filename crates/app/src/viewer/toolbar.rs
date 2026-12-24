@@ -1,12 +1,13 @@
 //! The bar above the images.
 
+use super::cine::clock;
 use super::icons::Icon;
-use super::{LAYOUTS, StudyView, Tile, ViewContext, ViewRequest};
+use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest};
 use crate::theme;
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
-use eframe::egui::{Align, Layout, PopupCloseBehavior, Ui};
+use eframe::egui::{Align, DragValue, Layout, PopupCloseBehavior, Ui};
 use std::f64::consts::FRAC_PI_2;
-use viewer_engine::{Command, Grid, WindowChoice, WindowPreset, Zoom};
+use viewer_engine::{Cine, CineMode, Command, Direction, Grid, WindowChoice, WindowPreset, Zoom};
 
 impl StudyView {
     /// Why a tile does not follow, for when the images have no text.
@@ -70,6 +71,8 @@ impl StudyView {
                 cx.requests.push(ViewRequest::SaveSettings);
             }
             link_menu(ui, cx);
+            theme::gap(ui);
+            self.cine_tools(ui, cx);
             if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
                 theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
             }
@@ -124,6 +127,100 @@ impl StudyView {
         if let Some(command) = chosen {
             self.apply(command);
             ui.close();
+        }
+    }
+}
+
+impl StudyView {
+    fn cine_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+        ui.add_enabled_ui(several, |ui| {
+            let on = self.active().is_some_and(Content::playing);
+            let (icon, hint) = if on {
+                (Icon::Stop, "Stop (space bar)")
+            } else {
+                (Icon::Play, "Play (space bar)")
+            };
+            if theme::tool(ui, icon, on, hint).clicked() {
+                self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
+            }
+            settings_menu(ui, "Cine", |ui| self.cine_menu(ui, cx));
+        });
+        let content = self.active().filter(|c| c.playing());
+        if let Some(player) = content.and_then(|c| c.player.as_ref())
+            && !cx.settings.annotations
+        {
+            theme::chip(ui, &player.speed(), theme::TEXT);
+        }
+    }
+
+    fn cine_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let now = clock(ui.ctx());
+        let usual = cx.settings.cine_rate;
+        let Some(content) = self.active_mut() else {
+            return;
+        };
+        let from_file = content.header().is_some_and(|h| h.file.cine.rate.is_some());
+        let frame = content.viewport.state().frame;
+        let cine = &mut content.player(usual).cine;
+        let mut rate = cine.rate();
+        let speed = DragValue::new(&mut rate)
+            .range(Cine::MIN_RATE..=120.0)
+            .speed(0.2)
+            .max_decimals(1)
+            .update_while_editing(false)
+            .suffix(" images/s");
+        if ui.add(speed).on_hover_text("Speed (+ and -)").changed() {
+            cine.set_rate(rate, now);
+            if !from_file {
+                cx.settings.cine_rate = rate;
+                cx.requests.push(ViewRequest::SaveSettings);
+            }
+        }
+        ui.separator();
+        for (name, direction) in [
+            ("Forward", Direction::Forward),
+            ("Backward", Direction::Reverse),
+        ] {
+            if ui.radio(cine.direction() == direction, name).clicked() {
+                cine.set_direction(direction, now);
+            }
+        }
+        ui.separator();
+        for (name, mode) in [
+            ("Again from the start", CineMode::Loop),
+            ("Back and forth", CineMode::Bounce),
+            ("Once", CineMode::Once),
+        ] {
+            if ui.radio(cine.mode() == mode, name).clicked() {
+                cine.set_mode(mode, now);
+            }
+        }
+        ui.separator();
+        let range = cine.range();
+        let count = content.viewport.frame_count();
+        let cine = &mut content.player(usual).cine;
+        let (mut first, mut last) = (range.start() + 1, range.end() + 1);
+        ui.horizontal(|ui| {
+            fn end(v: &mut usize) -> DragValue<'_> {
+                DragValue::new(v).speed(0.1).update_while_editing(false)
+            }
+            ui.label("Images");
+            let a = ui.add(end(&mut first).range(1..=last)).changed();
+            ui.label("to");
+            let b = ui.add(end(&mut last).range(first..=count)).changed();
+            if a || b {
+                cine.set_range(first - 1..=last - 1, now);
+            }
+        });
+        for (name, range) in [
+            ("Begin with this image", frame..=(*range.end()).max(frame)),
+            ("End with this image", (*range.start()).min(frame)..=frame),
+            ("All images", 0..=count - 1),
+        ] {
+            if ui.button(name).clicked() {
+                cine.set_range(range, now);
+            }
         }
     }
 }

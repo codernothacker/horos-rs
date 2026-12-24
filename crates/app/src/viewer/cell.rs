@@ -47,8 +47,27 @@ impl Cell {
         self.on_screen.take().is_some()
     }
 
-    /// Puts an image on screen once it is decoded and on the GPU.
-    pub fn update(&mut self, series: &Series, index: usize, gfx: Option<&Arc<Gfx>>, ui: &Ui) {
+    /// Puts an image on screen once it is decoded and on the GPU. While a series is `playing`,
+    /// an image that is on its way there is shown even when its time is over. Otherwise large
+    /// ones would never be seen on a slow computer.
+    pub fn update(
+        &mut self,
+        series: &Series,
+        index: usize,
+        gfx: Option<&Arc<Gfx>>,
+        playing: bool,
+        ui: &Ui,
+    ) {
+        if let Some(upload) = self.upload.as_ref().filter(|_| playing) {
+            match upload.result() {
+                None if !gfx.is_some_and(|g| g.is_lost()) => return,
+                Some(Ok(image)) => {
+                    let (index, frame) = (upload.index, Arc::clone(upload.frame()));
+                    self.show(index, &frame, image);
+                }
+                _ => {}
+            }
+        }
         let status = series.get(index);
         let Some(frame) = status.ready() else {
             if matches!(status, FrameStatus::Failed(_)) {
@@ -74,7 +93,7 @@ impl Cell {
             .as_ref()
             .is_none_or(|u| !u.is_of(frame) || refused(u))
         {
-            self.upload = Some(gfx.upload(frame));
+            self.upload = Some(gfx.upload(frame, index));
         }
         let mut result = self.upload.as_ref().and_then(Upload::result);
         if let Some(Err(e)) = &result
@@ -82,7 +101,7 @@ impl Cell {
             && self.clear()
         {
             // The image shown until now may have taken the room.
-            self.upload = Some(gfx.upload(frame));
+            self.upload = Some(gfx.upload(frame, index));
             result = self.upload.as_ref().and_then(Upload::result);
             // Views that were hidden just now give theirs back at the end of this frame.
             ui.ctx().request_repaint();

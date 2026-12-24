@@ -2,6 +2,7 @@
 
 use super::Settings;
 use super::cell::Cell;
+use super::cine::Player;
 use super::gpu::Gfx;
 use super::link::{Changed, Follow, Marks};
 use super::text::{ImageText, image_text};
@@ -12,8 +13,8 @@ use eframe::egui::{
 };
 use std::sync::Arc;
 use viewer_engine::{
-    Command, CursorHit, Focus, FrameHeader, FrameLoader, ImageInfo, LoadedFrame, Rect as Area,
-    Series, SeriesGeometry, Tiling, ViewState, Viewport, Zoom, probe,
+    AnnotationLine, Command, CursorHit, Focus, FrameHeader, FrameLoader, ImageInfo, LoadedFrame,
+    Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport, Zoom, probe,
 };
 use viewer_library::{SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
@@ -42,6 +43,7 @@ pub struct Content {
     pub follow: Option<Follow>,
     /// Drawn on top.
     pub marks: Marks,
+    pub player: Option<Player>,
 }
 
 /// What the image asked for is doing.
@@ -156,6 +158,7 @@ impl Content {
             changed: Changed::NOTHING,
             follow: None,
             marks: Marks::default(),
+            player: None,
         }
     }
 
@@ -194,8 +197,12 @@ impl Content {
         self.series.frame_ref(self.viewport.state().frame)
     }
 
-    /// Something that the user does to this tile, and that others may follow.
+    /// Something that the user does to this tile, and that others may follow. Going to another
+    /// image by hand stops a loop.
     pub fn apply(&mut self, command: Command) {
+        if matches!(command, Command::GoTo(_) | Command::Scroll(_)) {
+            self.stop();
+        }
         let before = self.viewport.state().clone();
         self.apply_alone(command);
         self.note(&before);
@@ -221,12 +228,23 @@ impl Content {
 
     /// Shows another image because of something outside this tile.
     pub fn go_to(&mut self, frame: usize) {
+        self.go(frame, None);
+    }
+
+    /// `ahead` says where the next images are, if it is not in the direction of this step.
+    pub fn go(&mut self, frame: usize, ahead: Option<i32>) {
         let before = self.viewport.state().clone();
         self.viewport.apply_unrecorded(Command::GoTo(frame));
         // Also when nothing changed, for a viewport that was just put in here.
         let (frame, count) = (self.viewport.state().frame, self.viewport.frame_count());
         self.tiling.show(frame, count);
         self.changed_from(&before);
+        if let Some(ahead) = ahead {
+            self.direction = ahead;
+            if self.focus.is_some() {
+                self.aim();
+            }
+        }
     }
 
     /// A step of several images is a row of them. No other tile follows.
@@ -263,7 +281,7 @@ impl Content {
             first: self.tiling.first,
             count: self.tiling.grid.cells(),
             direction: self.direction,
-            wrap: false,
+            wrap: self.loops(),
         };
         if self.focus != Some(focus) {
             self.focus = Some(focus);
@@ -274,6 +292,7 @@ impl Content {
     /// The tile is not visible any more: it needs no memory, neither for decoded images nor on
     /// the graphics card.
     pub fn hide(&mut self) {
+        self.stop();
         if self.focus.take().is_some() {
             self.series.set_focus(Focus::default());
             for cell in &mut self.cells {
@@ -398,14 +417,16 @@ impl Content {
                 self.cells.swap(i, from);
             }
         }
+        let playing = self.playing();
         for (cell, frame) in self.cells.iter_mut().zip(&frames) {
             match frame {
-                Some(frame) => cell.update(&self.series, *frame, gfx, ui),
+                Some(frame) => cell.update(&self.series, *frame, gfx, playing, ui),
                 None => {
                     cell.clear();
                 }
             }
         }
+        self.count_images();
         // The window for the series comes from the current image, or from another one when that
         // cannot be shown.
         let failed = matches!(self.state(), State::Failed(_));
@@ -610,6 +631,11 @@ impl Content {
         settings: &Settings,
         taken: Option<Rect>,
     ) {
+        let player = self.player.as_ref().filter(|p| at == 0 && p.playing());
+        let playing = player.map(|p| AnnotationLine {
+            text: p.speed(),
+            rank: 0,
+        });
         let cell = &mut self.cells[at];
         let Some(o) = cell.on_screen() else {
             return;
@@ -627,7 +653,7 @@ impl Content {
             settings,
             repeated: at > 0,
             probe,
-            more: Vec::new(),
+            more: playing.into_iter().collect(),
             taken: taken.into_iter().collect(),
             right: 0.0,
             scale,
@@ -664,6 +690,8 @@ impl Content {
                     theme::notice(ui, rect, &title, &reason, theme::ERROR);
                     failed = true;
                 }
+                // The image before stays until this one is there or its time is over.
+                State::Loading if self.playing() => {}
                 state => {
                     let text = match state {
                         State::Stalled => "The disk does not answer",
