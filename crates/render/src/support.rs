@@ -7,7 +7,6 @@
 use crate::{
     RenderError, ScalarFormat,
     device::{checked, is_lost},
-    reslice::fits_half,
 };
 use wgpu::{TextureFormat, TextureUsages};
 
@@ -21,31 +20,24 @@ const RESLICE_TARGET: TextureUsages = TextureUsages::RENDER_ATTACHMENT
 pub struct Support {
     /// Showing images, windowed and fused, in a target of the caller's choice.
     pub display: Result<(), RenderError>,
-    /// [`crate::Reslicer`] and projections, with the formats of the results: for each volume the
-    /// first one that keeps its values.
-    pub reslice: Result<Formats, RenderError>,
+    /// [`crate::Reslicer`] and projections, with the format of the results. Both that are
+    /// possible keep every value.
+    pub reslice: Result<ScalarFormat, RenderError>,
 }
 
-/// Not empty. The last one is the most exact.
-pub type Formats = &'static [ScalarFormat];
-
-/// `VIEWER_RESLICE_TO` makes any adapter work like one that cannot render to R32Float, for
-/// tests: `R16Float` like one of OpenGL with half-float targets, `R32Uint` like one without.
-fn forced() -> Option<Formats> {
-    use ScalarFormat::{R16Float, R32Uint};
-    match std::env::var("VIEWER_RESLICE_TO").ok()?.as_str() {
-        "R16Float" => Some(&[R16Float, R32Uint]),
-        "R32Uint" => Some(&[R32Uint]),
-        _ => None,
-    }
+/// `VIEWER_RESLICE_TO=R32Uint` makes any adapter work like one that cannot render to R32Float,
+/// for tests.
+fn forced() -> Option<ScalarFormat> {
+    let to = std::env::var("VIEWER_RESLICE_TO").ok()?;
+    (to == "R32Uint").then_some(ScalarFormat::R32Uint)
 }
 
 impl Support {
     pub fn of(adapter: &wgpu::Adapter) -> Self {
         let mut support =
             Self::from_usages(|format| adapter.get_texture_format_features(format).allowed_usages);
-        if let (Ok(formats), Some(forced)) = (&mut support.reslice, forced()) {
-            *formats = forced;
+        if let (Ok(format), Some(forced)) = (&mut support.reslice, forced()) {
+            *format = forced;
         }
         support
     }
@@ -69,47 +61,21 @@ impl Support {
     }
 }
 
-/// Full precision where possible. Desktop OpenGL without `GL_ARB_color_buffer_float` has half
-/// precision, for the volumes that lose nothing by it, and the bits of the numbers as integers,
-/// which every OpenGL ES 3 can render to.
-fn choose(can_render: impl Fn(TextureFormat) -> bool) -> Result<Formats, RenderError> {
-    use ScalarFormat::{R16Float, R32Float, R32Uint};
-    let can = |f: ScalarFormat| can_render(f.texture_format());
-    match (can(R32Float), can(R16Float), can(R32Uint)) {
-        (true, ..) => Ok(&[R32Float]),
-        (_, true, true) => Ok(&[R16Float, R32Uint]),
-        (_, true, false) => Ok(&[R16Float]),
-        (_, false, true) => Ok(&[R32Uint]),
-        (false, false, false) => Err(RenderError::Unsupported {
-            what: "rendering to R32Float, R16Float or R32Uint textures",
-        }),
-    }
+/// R32Float, or else its bits as integers, which every OpenGL ES 3 and desktop OpenGL 3 can render
+/// to. Never R16Float: a colour table makes several grey levels of what it loses.
+fn choose(can_render: impl Fn(TextureFormat) -> bool) -> Result<ScalarFormat, RenderError> {
+    let mut formats = [ScalarFormat::R32Float, ScalarFormat::R32Uint].into_iter();
+    let found = formats.find(|f| can_render(f.texture_format()));
+    found.ok_or(RenderError::Unsupported {
+        what: "rendering to R32Float or R32Uint textures",
+    })
 }
 
 /// The same choice for a device, whose adapter is not known here.
-pub(crate) fn formats(device: &wgpu::Device) -> Result<Formats, RenderError> {
+pub(crate) fn format(device: &wgpu::Device) -> Result<ScalarFormat, RenderError> {
     match choose(|format| allows(device, format, RESLICE_TARGET)) {
-        Ok(formats) => Ok(forced().unwrap_or(formats)),
+        Ok(format) => Ok(forced().unwrap_or(format)),
         Err(e) => Err(lost_or(device, e)),
-    }
-}
-
-/// The first of the `formats` that keeps the values of a volume and what lies `outside`.
-pub(crate) fn format_for(formats: Formats, range: [f32; 2], outside: f32) -> Option<ScalarFormat> {
-    let fits = |f: &&ScalarFormat| **f != ScalarFormat::R16Float || fits_half(range, outside);
-    formats.iter().find(fits).copied()
-}
-
-/// What pixels beside a volume get, so that they are at the lower or at the upper end of every
-/// window: far away where the format of its results has room for that, else the least or the
-/// largest value of the volume.
-pub(crate) fn beyond(formats: Formats, range: [f32; 2], high: bool) -> f32 {
-    let [min, max] = range;
-    match (format_for(formats, range, min), high) {
-        (Some(ScalarFormat::R16Float), false) => min,
-        (Some(ScalarFormat::R16Float), true) => max,
-        (_, false) => -1e30,
-        (_, true) => 1e30,
     }
 }
 
@@ -179,19 +145,19 @@ mod tests {
 
     #[test]
     fn decision_for_made_up_adapters() {
-        use ScalarFormat::{R16Float, R32Float, R32Uint};
+        use ScalarFormat::{R32Float, R32Uint};
         let all = TextureUsages::all();
         let full = support(all, all, all);
-        assert_eq!((full.display, full.reslice), (Ok(()), Ok(&[R32Float][..])));
+        assert_eq!((full.display, full.reslice), (Ok(()), Ok(R32Float)));
 
         // OpenGL with half-float targets, as in Parallels, and without any.
         let half = support(UPLOAD, all, all);
         assert_eq!(half.display, Ok(()));
-        assert_eq!(half.reslice, Ok(&[R16Float, R32Uint][..]));
+        assert_eq!(half.reslice, Ok(R32Uint));
         let bits = support(UPLOAD, UPLOAD, all);
-        assert_eq!(bits.reslice, Ok(&[R32Uint][..]));
-        // Not known to exist.
-        assert_eq!(support(UPLOAD, all, UPLOAD).reslice, Ok(&[R16Float][..]));
+        assert_eq!(bits.reslice, Ok(R32Uint));
+        // Half-float targets alone would lose something. Not known to exist.
+        assert!(support(UPLOAD, all, UPLOAD).reslice.is_err());
         let flat = support(UPLOAD, UPLOAD, UPLOAD);
         assert_eq!(flat.display, Ok(()));
         assert!(matches!(flat.reslice, Err(RenderError::Unsupported { .. })));
@@ -206,22 +172,6 @@ mod tests {
         // Colour lookup tables are needed for display only.
         let grey = with_colours(all, all, all, NONE);
         assert!(grey.display.is_err() && grey.reslice.is_ok());
-    }
-
-    #[test]
-    fn half_precision_only_where_nothing_is_lost() {
-        use ScalarFormat::{R16Float, R32Float, R32Uint};
-        let (ct, pet) = ([-1024.0, 3071.0], [0.0, 250_000.0]);
-        let parallels: Formats = &[R16Float, R32Uint];
-        assert_eq!(format_for(parallels, ct, -1024.0), Some(R16Float));
-        assert_eq!(format_for(parallels, ct, -1e30), Some(R32Uint));
-        assert_eq!(format_for(parallels, pet, 0.0), Some(R32Uint));
-        assert_eq!(format_for(&[R16Float], pet, 0.0), None);
-        assert_eq!(format_for(&[R32Float], pet, 1e30), Some(R32Float));
-        let ends = |formats, range| [false, true].map(|high| beyond(formats, range, high));
-        assert_eq!(ends(parallels, ct), ct);
-        assert_eq!(ends(parallels, pet), [-1e30, 1e30]);
-        assert_eq!(ends(&[R32Float], ct), [-1e30, 1e30]);
     }
 
     #[test]

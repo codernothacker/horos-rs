@@ -347,7 +347,7 @@ impl<'a> Upload<'a> {
         if self.done != self.shape.dims[2] {
             return Err(self.wrong_size(0));
         }
-        if self.format == ScalarFormat::R16Float && !reslice::fits_half(self.range, 0.0) {
+        if self.format == ScalarFormat::R16Float && !reslice::fits_half(self.range) {
             return Err(RenderError::Unsupported {
                 what: "storing this volume, whose values need R32Float, as R16Float",
             });

@@ -121,7 +121,7 @@ fn lost_device_gives_typed_errors_and_everything_can_be_rebuilt() {
         Projection::Orthographic,
         [16; 2],
     );
-    let view = caster.target(&device, &volumes[0], &mode, [16; 2]).unwrap();
+    let view = caster.target(&device, &mode, [16; 2]).unwrap();
     // Every shader exists before, and one picture is half done.
     let jobs = volumes
         .each_ref()
@@ -176,12 +176,7 @@ fn lost_device_gives_typed_errors_and_everything_can_be_rebuilt() {
         let prepared = caster.prepare(&device, &queue, &volumes[0], true);
         assert_eq!(prepared.map(|_| ()), Err(LOST));
         assert_eq!(Raycaster::new(&device).map(|_| ()), Err(LOST));
-        assert_eq!(
-            caster
-                .target(&device, &volumes[0], &mode, [4; 2])
-                .map(|_| ()),
-            Err(LOST)
-        );
+        assert_eq!(caster.target(&device, &mode, [4; 2]).map(|_| ()), Err(LOST));
         let mask = VolumeMask::upload(&device, &queue, [16; 3], &[1; 256]);
         assert_eq!(mask.map(|_| ()), Err(LOST));
         assert_eq!(whole(&device, &queue).map(|_| ()), Err(LOST));

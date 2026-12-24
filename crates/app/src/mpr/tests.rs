@@ -663,14 +663,7 @@ fn compare(p: &mut Program, tab: u32) {
         }
         let all = expected.pixels.len();
         println!("{:?}: {edges} of {all} pixels differ", expected.view);
-        // Half precision moves a few more values over an edge between two grey levels.
-        let half = std::env::var_os("VIEWER_RESLICE_TO").is_some_and(|v| v == "R16Float");
-        let share = if half { 2000 } else { 5000 };
-        assert!(
-            edges * share <= all,
-            "{:?}: {edges} of {all}",
-            expected.view
-        );
+        assert!(edges * 5000 <= all, "{:?}: {edges} of {all}", expected.view);
         assert!(bright > 100, "{:?} is black", expected.view);
     }
 }

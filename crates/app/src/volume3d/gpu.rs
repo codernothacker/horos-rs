@@ -237,7 +237,7 @@ impl Gfx {
     /// What pixels beside the volume get: black, whatever the window.
     pub fn outside(&self, volume: &SeriesVolume, invert: bool) -> f32 {
         let white = invert ^ volume.inverted();
-        self.caster.beyond(volume.range(), white)
+        if white { 1e30 } else { -1e30 }
     }
 
     /// For the output of `--flow`: how much work a frame gets, and what the trial said.
@@ -725,14 +725,11 @@ impl Picture {
 
     fn start(&mut self, gfx: &Gfx, wanted: &Wanted, quality: Quality) -> Result<(), RenderError> {
         let size = quality.size(wanted.size);
-        let format = gfx.caster.format_of(&wanted.volume, &wanted.mode)?;
+        let format = gfx.caster.format_of(&wanted.mode)?;
         let fits = |t: &RaycastTarget| t.image().size() == size && t.texture().format() == format;
         let target = match self.spare.take().filter(fits) {
             Some(target) => target,
-            None => {
-                let (volume, mode) = (&wanted.volume, &wanted.mode);
-                gfx.caster.target(&gfx.device, volume, mode, size)?
-            }
+            None => gfx.caster.target(&gfx.device, &wanted.mode, size)?,
         };
         let job = wanted.job(quality);
         let passes = gfx.caster.start(&gfx.device, &gfx.queue, &job, &target)?;
