@@ -4210,15 +4210,20 @@ name = "viewer-fuzz-app"
 version = "0.0.0"
 dependencies = [
  "chrono",
+ "dicom-core",
+ "dicom-dictionary-std",
+ "dicom-object",
  "eframe",
  "egui_dock",
  "egui_system_font_provider",
+ "getrandom 0.4.4",
  "libfuzzer-sys",
  "png",
  "pollster 0.4.0",
  "rfd",
  "serde",
  "serde_json",
+ "tempfile",
  "viewer-cpr",
  "viewer-deid",
  "viewer-dicom-core",
@@ -4231,6 +4236,7 @@ dependencies = [
  "viewer-mpr",
  "viewer-pacs",
  "viewer-render",
+ "viewer-report",
  "viewer-roi",
  "viewer-roi-store",
  "viewer-roi-tools",
@@ -4355,6 +4361,26 @@ dependencies = [
  "thiserror 2.0.24",
  "viewer-types",
  "wgpu",
+]
+
+[[package]]
+name = "viewer-report"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "flate2",
+ "getrandom 0.4.4",
+ "quick-xml",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.24",
+ "unicode-normalization",
+ "viewer-dicom-core",
+ "viewer-roi-store",
+ "windows-sys 0.61.2",
+ "zip",
 ]
 
 [[package]]
