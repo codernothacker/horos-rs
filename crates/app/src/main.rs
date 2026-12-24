@@ -14,6 +14,8 @@ mod gpu_info;
 mod mpr;
 mod pacs;
 mod prototype;
+mod restart;
+mod session;
 mod settings;
 mod tasks;
 #[cfg(test)]
@@ -36,27 +38,32 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let done = |result: Result<(), String>| result.map(|()| 0);
     let result = match args.mode {
         Mode::Help => {
             println!("{}", args::HELP);
-            Ok(())
+            Ok(0)
         }
-        Mode::GpuInfo => gpu_info::report(&args),
-        Mode::Prototype => prototype::run(&args),
+        Mode::GpuInfo => done(gpu_info::report(&args)),
+        Mode::Prototype => done(prototype::run(&args)),
         Mode::Viewer => match args.bench {
-            Some(frames) => bench::run(&args, frames),
+            Some(frames) => done(bench::run(&args, frames)),
             None => app::run(&args),
         },
     };
     match result {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => ExitCode::from(code),
         Err(message) => {
-            eprintln!("error: {message}");
-            if args.mode == Mode::Viewer && !args.unattended() {
-                show_error(&message);
-            }
+            report_error(&message, args.mode != Mode::Viewer || args.unattended());
             ExitCode::FAILURE
         }
+    }
+}
+
+pub fn report_error(message: &str, unattended: bool) {
+    eprintln!("error: {message}");
+    if !unattended {
+        show_error(message);
     }
 }
 
@@ -78,6 +85,7 @@ fn attach_console() {
 #[cfg(not(windows))]
 fn attach_console() {}
 
+/// In a window, as nobody sees the output of a program without a console.
 fn show_error(message: &str) {
     // On macOS dialogs need a running application, and this can come after its end.
     if cfg!(windows) {

@@ -7,6 +7,8 @@ use crate::args::Args;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::feature::{self, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::flow::{Flow, Outcome};
+use crate::restart::Restart;
+use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
 use crate::settings::{self, Settings};
 use crate::tasks::{Message, Services, Tasks};
 use crate::theme;
@@ -17,27 +19,37 @@ use eframe::egui_wgpu::{RenderState, WgpuError};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{DicomSource, FrameLoader, LoaderConfig};
 use viewer_library::{ImportEvent, Library, SeriesId, StudyId};
+use viewer_render::memory;
 
 /// How long closing the program waits for a running import. What is cut off then is cleaned
 /// up at the next start.
 const IMPORT_GRACE: Duration = Duration::from_secs(3);
 /// How long it waits for the features, for example for transfers that are being cut off.
 const FEATURE_GRACE: Duration = Duration::from_secs(10);
+/// How long a new start waits for the library. The program before may still be closing it,
+/// after a restart or because the user was quick.
+const LIBRARY_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 
-pub fn run(args: &Args) -> Result<(), String> {
+pub fn run(args: &Args) -> Result<u8, String> {
     let folder = match &args.library {
         Some(folder) => folder.clone(),
         None => settings::default_library()?,
     };
+    let session = Session::take(&folder).filter(|_| !args.restarted.is_empty());
+    let window = session.as_ref().map(|s| s.window).unwrap_or_default();
     let options = eframe::NativeOptions {
         viewport: ViewportBuilder::default()
             .with_title("Viewer")
-            .with_inner_size([1280.0, 800.0])
+            // Own windows inherit it.
+            .with_icon(theme::program_icon())
+            .with_inner_size(window.size().unwrap_or([1280.0, 800.0]))
+            .with_maximized(window.maximised)
             .with_min_inner_size([480.0, 360.0]),
         renderer: eframe::Renderer::Wgpu,
         wgpu_options: adapter::wgpu_options(args.backends, args.software, false),
@@ -52,12 +64,26 @@ pub fn run(args: &Args) -> Result<(), String> {
         None => None,
     };
     let outcome = flow.as_ref().map(Flow::outcome);
-    eframe::run_native(
-        "viewer",
-        options,
-        Box::new(move |cc| Ok(Box::new(Shell::new(cc, folder, import, flow)?))),
-    )
-    .map_err(|e| match e {
+    let restart = Arc::new(Restart::new(args, folder.clone()));
+    let for_shell = Arc::clone(&restart);
+    // wgpu panics in some calls when the device is lost.
+    let ended = catch_unwind(AssertUnwindSafe(|| {
+        eframe::run_native(
+            "viewer",
+            options,
+            Box::new(move |cc| {
+                let shell = Shell::new(cc, folder, import, session, flow, for_shell)?;
+                Ok(Box::new(shell))
+            }),
+        )
+    }));
+    let ended = match ended {
+        Err(panic) if !restart.ask() => resume_unwind(panic),
+        Err(_) => return restart.start(),
+        Ok(Err(_)) if restart.ask() => return restart.start(),
+        Ok(ended) => ended,
+    };
+    ended.map_err(|e| match e {
         eframe::Error::Wgpu(WgpuError::CreateSurfaceError(e)) => {
             // For the log only. It would tell a user nothing.
             eprintln!("graphics: {e}");
@@ -67,13 +93,16 @@ pub fn run(args: &Args) -> Result<(), String> {
         }
         e => e.to_string(),
     })?;
-    outcome.as_ref().map_or(Ok(()), Outcome::result)
+    outcome.as_ref().map_or(Ok(()), Outcome::result)?;
+    Ok(0)
 }
 
 /// What eframe drives.
 struct Shell {
-    app: App,
+    /// None once the device is lost.
+    app: Option<App>,
     flow: Option<Flow>,
+    restart: Arc<Restart>,
 }
 
 impl Shell {
@@ -81,7 +110,9 @@ impl Shell {
         cc: &eframe::CreationContext,
         folder: PathBuf,
         import: Vec<PathBuf>,
+        session: Option<Session>,
         flow: Option<Flow>,
+        restart: Arc<Restart>,
     ) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let state = cc
             .wgpu_render_state
@@ -93,15 +124,39 @@ impl Shell {
             info.name, info.backend, info.device_type, state.target_format
         );
         let mut app = App::new(&cc.egui_ctx, folder, import)?;
-        app.gfx = Some(Arc::new(Gfx::new(state, &cc.egui_ctx)?));
-        app.gpu = Some(state.clone());
+        restart.watch(state, &cc.egui_ctx)?;
+        app.set_gpu(state)?;
+        if let Some(session) = session {
+            app.restore_when_open(session);
+        }
         let adapter = adapter::in_use(&info);
         app.graphics_note = adapter.note();
         if let Some(flow) = &flow {
             let name = format!("{} [{}]", info.name, info.backend);
             flow.set_adapter(name, adapter.software());
         }
-        Ok(Self { app, flow })
+        Ok(Self {
+            app: Some(app),
+            flow,
+            restart,
+        })
+    }
+
+    /// The device is lost: notes what is open, closes everything and starts the program again.
+    fn start_again(&mut self) -> ! {
+        if let Some(mut app) = self.app.take() {
+            self.restart.note(app.session());
+            app.close();
+        }
+        if let Some(flow) = &mut self.flow {
+            flow.hand_over();
+        }
+        let code = self.restart.start().unwrap_or_else(|message| {
+            crate::report_error(&message, self.flow.is_some());
+            1
+        });
+        // Not through eframe, which would draw once more.
+        std::process::exit(code.into())
     }
 }
 
@@ -111,21 +166,35 @@ impl eframe::App for Shell {
         if let Some(seconds) = frame.info().cpu_usage {
             timing::record("frame", f64::from(seconds) * 1e3);
         }
-        timing::timed("logic", || self.app.logic(ctx));
-        if let Some(flow) = &mut self.flow {
-            flow.tick(&mut self.app, ctx);
+        if let Some(app) = &mut self.app {
+            timing::timed("logic", || app.logic(ctx));
+            if let Some(flow) = &mut self.flow {
+                flow.tick(app, ctx);
+            }
+            // Before anything is drawn, as egui panics when it draws with a lost device.
+            let lost = timing::timed("lost", || self.restart.ask());
+            if !app.device_lost && !lost {
+                self.restart.note(app.session());
+                return;
+            }
         }
+        self.start_again();
     }
 
     fn ui(&mut self, ui: &mut Ui, _: &mut eframe::Frame) {
-        timing::timed("ui", || self.app.ui(ui));
+        let Some(app) = &mut self.app else {
+            return;
+        };
+        timing::timed("ui", || app.ui(ui));
         if let Some(flow) = &mut self.flow {
-            flow.drawn(&self.app);
+            flow.drawn(app);
         }
     }
 
     fn on_exit(&mut self) {
-        self.app.close();
+        if let Some(app) = &mut self.app {
+            app.close();
+        }
     }
 
     fn clear_color(&self, _: &egui::Visuals) -> [f32; 4] {
@@ -155,6 +224,8 @@ impl Tab {
 struct Windows {
     dock: DockState<Tab>,
     torn_off: Vec<Tab>,
+    /// Of native windows that were open before a restart.
+    sizes: Vec<(Tab, OpenWindow)>,
 }
 
 impl Windows {
@@ -162,6 +233,7 @@ impl Windows {
         Self {
             dock: DockState::new(vec![Tab::Studies]),
             torn_off: Vec::new(),
+            sizes: Vec::new(),
         }
     }
 
@@ -176,6 +248,7 @@ impl Windows {
 
     fn remove(&mut self, tab: Tab) {
         self.torn_off.retain(|t| *t != tab);
+        self.sizes.retain(|s| s.0 != tab);
         if let Some(path) = self.dock.find_tab(&tab) {
             self.dock.remove_tab(path);
         }
@@ -254,6 +327,16 @@ pub struct App {
     picking: bool,
     /// Something went wrong that the user should know.
     pub trouble: Option<String>,
+    /// Something that the user should know, but nothing is wrong now.
+    pub notice: Option<String>,
+    /// To be opened as soon as the library is.
+    restoring: Option<Session>,
+    /// Somebody noticed it before the device was asked.
+    device_lost: bool,
+    /// Of the main window.
+    window: OpenWindow,
+    /// For graphics memory, when the settings name none.
+    budget: Option<u64>,
     views: BTreeMap<u32, StudyView>,
     next_view: u32,
     windows: Windows,
@@ -301,6 +384,11 @@ impl App {
             import_next: import,
             picking: false,
             trouble: None,
+            notice: None,
+            restoring: None,
+            device_lost: false,
+            window: OpenWindow::default(),
+            budget: None,
             views: BTreeMap::new(),
             next_view: 1,
             windows: Windows::new(),
@@ -323,13 +411,141 @@ impl App {
         self.shelf = Shelf::Opening;
         let folder = self.folder.clone();
         let started = self.tasks.detached("library-open", move |bus| {
-            bus.send(Message::Library(
-                Library::open(&folder).map_err(|e| e.to_string()),
-            ));
+            let started = Instant::now();
+            let library = loop {
+                match Library::open(&folder) {
+                    Err(viewer_library::Error::InUse) if started.elapsed() < LIBRARY_WAIT => {
+                        std::thread::sleep(Duration::from_millis(100));
+                    }
+                    library => break library,
+                }
+            };
+            bus.send(Message::Library(library.map_err(|e| {
+                match e {
+                viewer_library::Error::InUse => {
+                    "Another copy of the viewer is running and uses it. Use that one, or close it \
+                     and try again."
+                        .into()
+                }
+                e => e.to_string(),
+            }
+            })));
         });
         if let Err(e) = started {
             self.shelf = Shelf::Failed(e);
         }
+    }
+
+    /// Before the library is open.
+    pub fn set_gpu(&mut self, state: &RenderState) -> std::io::Result<()> {
+        self.gfx = Some(Arc::new(Gfx::new(state, self.tasks.bus.ctx())?));
+        self.gpu = Some(state.clone());
+        self.budget = Some(adapter::memory_budget(&state.adapter.get_info()));
+        memory::set_budget(self.budget);
+        Ok(())
+    }
+
+    /// The setting, within limits that let the program work.
+    fn use_memory_setting(&self) {
+        if let Some(budget) = self.budget {
+            let mb = self.settings.program.graphics_memory_mb;
+            let bytes = mb.map(|mb| u64::from(mb.max(256)) << 20);
+            memory::set_budget(Some(bytes.unwrap_or(budget)));
+        }
+    }
+
+    /// What is open, for [`Self::restore`] after a new start.
+    pub fn session(&self) -> Session {
+        if let Some(waiting) = &self.restoring {
+            return waiting.clone();
+        }
+        let own_window = |tab: &Tab| {
+            self.windows.torn_off.contains(tab).then(|| {
+                let ctx = self.tasks.bus.ctx();
+                ctx.input_for(tab.viewport(), |i| open_window(i.viewport()))
+            })
+        };
+        let mut session = Session {
+            window: self.window,
+            import_stopped: self.importing.is_some() || !self.import_next.is_empty(),
+            ..Default::default()
+        };
+        let mut order = Vec::new();
+        for view in self.views.values() {
+            let tab = Tab::View(view.id);
+            order.push(tab);
+            session.studies.push(OpenStudy {
+                view: view.save(),
+                own_window: own_window(&tab),
+            });
+        }
+        let docked = self.windows.dock.iter_all_tabs().map(|t| *t.1);
+        for tab in docked.chain(self.windows.torn_off.iter().copied()) {
+            if let Tab::Feature(FeatureTab(kind, number)) = tab {
+                order.push(tab);
+                session.tabs.push(OpenTab {
+                    feature: session::name(kind),
+                    number,
+                    own_window: own_window(&tab),
+                });
+            }
+        }
+        for kind in Kind::ALL {
+            let saved = self.features.get(*kind).save();
+            if !saved.is_null() {
+                session.features.insert(session::name(*kind), saved);
+            }
+        }
+        let leaf = self.windows.dock.iter_leaves().next();
+        let front = leaf.and_then(|(_, leaf)| leaf.tabs().get(leaf.active.0));
+        session.front = front.and_then(|tab| order.iter().position(|t| t == tab));
+        session
+    }
+
+    /// Call before the first frame.
+    pub fn restore_when_open(&mut self, session: Session) {
+        self.restoring = Some(session);
+    }
+
+    /// Opens what was open before a restart. What does not exist any more is left out.
+    pub fn restore(&mut self, session: Session) {
+        let mut order = Vec::new();
+        for open in session.studies {
+            let study = open.view.study();
+            let id = study.and_then(|study| self.open(study, None));
+            if let Some(view) = id.and_then(|id| self.views.get_mut(&id.0)) {
+                view.restore(open.view);
+            }
+            order.push((id.map(Tab::View), open.own_window));
+        }
+        self.with_features(|features, cx| {
+            for kind in Kind::ALL {
+                if let Some(saved) = session.features.get(&session::name(*kind)) {
+                    features.get_mut(*kind).restore(saved, cx);
+                }
+            }
+        });
+        for open in session.tabs {
+            let tab = open.tab().map(Tab::Feature);
+            if let Some(tab) = tab {
+                self.windows.show_tab(tab);
+            }
+            order.push((tab, open.own_window));
+        }
+        for (tab, own_window) in &order {
+            if let (Some(tab), Some(window)) = (tab, own_window) {
+                self.windows.sizes.push((*tab, *window));
+                self.tear_off_tab(*tab);
+            }
+        }
+        let front = session.front.and_then(|i| order.get(i)?.0);
+        self.show(front.unwrap_or(Tab::Studies));
+        let mut text =
+            "The graphics device stopped working, so the program started again.".to_owned();
+        if session.import_stopped {
+            text += " A running import was stopped. What it had copied is in the library.";
+        }
+        self.notice = Some(text);
     }
 
     // Commands, used by the widgets, the tests and `--flow`.
@@ -463,6 +679,22 @@ impl App {
         }
     }
 
+    /// For the steps of `--flow`.
+    pub fn gpu(&self) -> Option<&RenderState> {
+        self.gpu.as_ref()
+    }
+
+    pub fn views_settled(&self) -> bool {
+        self.restoring.is_none() && self.views.values().all(StudyView::settled)
+    }
+
+    pub fn first_own_window(&self) -> Option<ViewId> {
+        self.windows.torn_off.iter().find_map(|t| match t {
+            Tab::View(id) => Some(*id),
+            _ => None,
+        })
+    }
+
     #[cfg(test)]
     pub fn library(&self) -> Option<&Library> {
         match &self.shelf {
@@ -594,6 +826,7 @@ impl App {
         match message {
             Message::Library(Ok(library)) => {
                 self.settings = Settings::load(library.root());
+                self.use_memory_setting();
                 self.thumbnails.set_library(library.clone());
                 self.shelf = Shelf::Open(library);
                 self.with_features(|features, cx| {
@@ -601,6 +834,9 @@ impl App {
                         features.get_mut(*kind).start(cx);
                     }
                 });
+                if let Some(session) = self.restoring.take() {
+                    self.restore(session);
+                }
             }
             Message::Library(Err(e)) => self.shelf = Shelf::Failed(e),
             Message::Browser(answer) => self.browser.receive(answer),
@@ -641,6 +877,7 @@ impl App {
 
     pub fn ui(&mut self, ui: &mut Ui) {
         self.width = ui.max_rect().width();
+        self.window = ui.input(|i| open_window(i.viewport()));
         self.take_dropped_files(ui.ctx());
         egui::Panel::bottom("status")
             .frame(theme::bar(false))
@@ -741,9 +978,12 @@ impl App {
                 }
                 Tab::Studies => continue,
             };
+            let before = self.windows.sizes.iter().find(|s| s.0 == tab);
+            let before = before.map(|s| s.1).unwrap_or_default();
             let builder = ViewportBuilder::default()
                 .with_title(title)
-                .with_inner_size([820.0 - step, 700.0 - step])
+                .with_inner_size(before.size().unwrap_or([820.0 - step, 700.0 - step]))
+                .with_maximized(before.maximised)
                 .with_min_inner_size([420.0, 320.0]);
             let started = Instant::now();
             let requests = ctx.show_viewport_immediate(tab.viewport(), builder, |ui, _| {
@@ -868,6 +1108,7 @@ impl App {
             R::TearOff(tab) => self.tear_off_tab(Tab::Feature(tab)),
             R::Dock(tab) => self.dock_tab(Tab::Feature(tab)),
             R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
+            R::DeviceLost => self.device_lost = true,
             R::To(kind, command) => {
                 self.with_features(|features, cx| features.get_mut(kind).command(command, cx));
             }
@@ -1013,6 +1254,12 @@ impl App {
                     self.trouble = None;
                 }
             }
+            if let Some(notice) = &self.notice {
+                ui.colored_label(theme::TEXT, notice);
+                if theme::tool(ui, theme::Close, false, "Close message").clicked() {
+                    self.notice = None;
+                }
+            }
             self.with_features(|features, cx| {
                 for kind in Kind::ALL {
                     features.get_mut(*kind).status(ui, cx);
@@ -1089,6 +1336,13 @@ fn folder_dialog(tasks: &Tasks) -> Result<(), String> {
         let folder = pollster::block_on(dialog);
         bus.send(Message::Picked(folder.map(|f| f.path().to_owned())));
     })
+}
+
+fn open_window(info: &egui::ViewportInfo) -> OpenWindow {
+    OpenWindow {
+        size: info.inner_rect.map_or([0.0; 2], |r| r.size().into()),
+        maximised: info.maximized == Some(true),
+    }
 }
 
 pub fn viewport_id(view: ViewId) -> ViewportId {

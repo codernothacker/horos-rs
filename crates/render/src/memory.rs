@@ -4,7 +4,7 @@
 //! so the caller has to choose the budget. Counted are the texels of images, volumes, lookup
 //! tables and render targets, from creation until the last clone and the last
 //! [`crate::ViewSlot`] that shows them are dropped. Not counted are
-//! the padding that a driver adds, small buffers, and what an upload needs on its way: about
+//! the padding that a driver adds, small buffers, a 64 KiB picture while a [`crate::Raycaster`] prepares, and what an upload needs on its way: about
 //! 128 MiB in main memory. A driver frees the memory only after the GPU has finished with it.
 
 use crate::RenderError;

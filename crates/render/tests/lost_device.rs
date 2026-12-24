@@ -172,6 +172,9 @@ fn lost_device_gives_typed_errors_and_everything_can_be_rebuilt() {
             let pick = caster.pick(&device, &queue, job, [16; 2], [7.5; 2]);
             assert_eq!(pick, Err(LOST));
         }
+        // Shaders with a mask were not made before.
+        let prepared = caster.prepare(&device, &queue, &volumes[0], true);
+        assert_eq!(prepared.map(|_| ()), Err(LOST));
         assert_eq!(Raycaster::new(&device).map(|_| ()), Err(LOST));
         assert_eq!(caster.target(&device, &mode, [4; 2]).map(|_| ()), Err(LOST));
         let mask = VolumeMask::upload(&device, &queue, [16; 3], &[1; 4096]);
