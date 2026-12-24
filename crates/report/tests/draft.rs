@@ -293,7 +293,7 @@ fn killed_child() {
         .filter_map(|k| state(&k.path))
         .max()
         .unwrap();
-    for i in 0.. {
+    for i in 0..u32::MAX {
         n += 1;
         let bytes = odt(n);
         if i % 2 == 0 {
