@@ -30,7 +30,10 @@ jobs:
         run: cargo test -p viewer-render --lib raycast::timing::where -- --ignored --nocapture
       - name: The timeout test without the others
         if: always()
-        run: cargo test -p viewer-render --test raycast no_submission -- --nocapture
+        run: cargo test -p viewer-render --test raycast_timeout -- --nocapture
+      - name: All tests of the crate, together
+        if: always()
+        run: cargo test -p viewer-render --no-fail-fast
       - name: What fxc makes of the shaders
         if: always()
         run: |
@@ -39,9 +42,9 @@ jobs:
           cargo test -p viewer-render --lib raycast::timing::write -- --ignored
           $fxc = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\fxc.exe" | Select-Object -Last 1
           foreach ($file in Get-ChildItem shaders\*.hlsl) {
-            foreach ($how in "/O1", "/Od") {
+            foreach ($how in "/O1") {
               $out = "$($file.FullName)$($how.Substring(1)).asm"
-              $time = Measure-Command { & $fxc.FullName /nologo /T ps_5_1 /E fs_main $how /Fc $out $file.FullName | Out-Null }
+              $time = Measure-Command { & $fxc.FullName /nologo /T ps_5_1 /E fs_main $how /Fc $out $file.FullName 2>&1 | Out-Null }
               if (-not (Test-Path $out)) { "$($file.Name) $how failed"; continue }
               $asm = Get-Content $out
               $count = { param($p) ($asm | Select-String -Pattern $p).Count }

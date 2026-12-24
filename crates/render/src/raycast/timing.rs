@@ -6,39 +6,56 @@
 //! `VIEWER_SHADERS` is a folder for the shaders in the language of Direct3D, to look at with fxc.
 
 use super::*;
-use crate::{VolumeOptions, VolumeShape};
+use crate::reslice::brick_textures;
+use crate::{ResliceJob, ReslicePlane, ResliceTarget, Reslicer, Slab, VolumeOptions, VolumeShape};
 use std::ops::ControlFlow;
-use std::time::Instant;
 use viewer_types::PlaneGeometry;
 
-/// Differs from the shader of the crate in how a sample finds its brick.
+/// How a sample finds its brick.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Way {
     /// As in the crate.
-    Now,
-    /// The eight voxels in a loop, which a compiler cannot turn into reading all bricks.
+    Tree,
+    /// As it was: one `switch` over all bricks.
+    Switch,
+    /// The switch around a loop over the eight voxels. Not in the crate, as it rounds otherwise.
     Loop,
 }
 
-fn source(kind: Kind, places: u32, way: Way) -> String {
-    let source = shader(kind, places, false);
-    match way {
-        Way::Now => source,
-        Way::Loop => {
-            let from = source.find("fn trilinear").unwrap();
-            let to = source.find("fn sample_volume").unwrap();
-            let body = "fn trilinear(t: texture_3d<f32>, a: vec3i, b: vec3i, f: vec3f) -> f32 {
-                var sum = 0.0;
-                for (var i = 0; i < 8; i++) {
-                    let far = vec3<bool>((i & 1) != 0, (i & 2) != 0, (i & 4) != 0);
-                    let w = select(1.0 - f, f, far);
-                    sum += w.x * w.y * w.z * textureLoad(t, select(a, b, far), 0).r;
-                }
-                return sum;
-            }\n";
-            source[..from].to_owned() + body + &source[to..]
-        }
+fn bricks_in(way: Way, places: u32, first: u32) -> String {
+    if way == Way::Tree || places == 1 {
+        return brick_source(places, first);
     }
+    let mut source = brick_textures(places, first)
+        + "fn interpolate(a: vec3i, b: vec3i, f: vec3f) -> f32 {
+            let brick = min(a / params.step, params.grid - 1);
+            let start = brick * params.step;
+            switch brick.x + params.grid.x * (brick.y + params.grid.y * brick.z) {\n";
+    for i in 1..places {
+        source +=
+            &format!("case {i}: {{ return trilinear(brick{i}, a - start, b - start, f); }}\n");
+    }
+    source + "default: { return trilinear(brick0, a - start, b - start, f); }}}"
+}
+
+fn source(kind: Kind, places: u32, way: Way) -> String {
+    let source =
+        shader(kind, places, false).replace(&brick_source(places, 2), &bricks_in(way, places, 2));
+    if way != Way::Loop {
+        return source;
+    }
+    let from = source.find("fn trilinear").unwrap();
+    let to = source.find("fn sample_volume").unwrap();
+    let body = "fn trilinear(t: texture_3d<f32>, a: vec3i, b: vec3i, f: vec3f) -> f32 {
+        var sum = 0.0;
+        for (var i = 0; i < 8; i++) {
+            let far = vec3<bool>((i & 1) != 0, (i & 2) != 0, (i & 4) != 0);
+            let w = select(1.0 - f, f, far);
+            sum += w.x * w.y * w.z * textureLoad(t, select(a, b, far), 0).r;
+        }
+        return sum;
+    }\n";
+    source[..from].to_owned() + body + &source[to..]
 }
 
 fn milliseconds(started: Instant) -> f64 {
@@ -71,77 +88,56 @@ fn volume(device: &wgpu::Device, queue: &wgpu::Queue, options: VolumeOptions) ->
     .unwrap()
 }
 
-/// One line: making the pipeline, two passes of one pixel, and up to `most` passes of a
-/// picture with `limit` samples each.
-fn measure(
+fn sorted(times: &[f64]) -> Vec<f64> {
+    let mut sorted = times.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    sorted
+}
+
+/// One line for a shader: making it, its first and second pixel, and a pass of a picture.
+fn measure_way(
     (device, queue): (&wgpu::Device, &wgpu::Queue),
-    job: &RaycastJob,
+    volume: &GpuVolume,
+    kind: Kind,
     (places, way): (u32, Way),
-    limit: u64,
-    most: usize,
 ) {
-    let kind = match job.mode {
-        RayMode::Projection { .. } => Kind::Project,
-        RayMode::Volume(_) => Kind::Render,
-    };
     let caster = Raycaster::new(device).unwrap();
-    let format = caster.format_of(&job.mode).unwrap();
-    let target = RaycastTarget::new(device, SIZE, format).unwrap();
-    let mut entries = vec![
-        crate::display::uniform_entry(0),
-        crate::display::uniform_entry(1),
-    ];
-    entries.extend((2..places + 2).map(brick_entry));
-    let text = source(kind, places, way);
+    let format = match kind {
+        Kind::Project => caster.format.clone().unwrap().texture_format(),
+        _ => wgpu::TextureFormat::Rgba8Unorm,
+    };
     let started = Instant::now();
-    let (layout, pipeline) =
-        crate::display::fullscreen_pipeline(device, "timing", &text, &entries, format).unwrap();
+    let text = source(kind, places, way);
+    let (layout, pipeline) = pipeline(device, &text, places, false, format).unwrap();
     let made = milliseconds(started);
-
-    let (params, table) = job.params(SIZE, None).unwrap();
-    let buffer = |bytes: &[u8]| {
-        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: None,
-            size: bytes.len() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
-        queue.write_buffer(&buffer, 0, bytes);
-        buffer
+    let bindings = (&layout, places, false);
+    let trial = Trial::new(device, queue, kind, volume, bindings, format).unwrap();
+    let time = |pixels| {
+        let time = trial.time(device, queue, &pipeline, pixels).unwrap();
+        time.as_secs_f64() * 1e3
     };
-    let uniforms = [
-        buffer(bytemuck::bytes_of(&params)),
-        buffer(bytemuck::cast_slice(&table)),
-    ];
-    let views = job.volume.views.iter().cycle().take(places as usize);
-    let resources = uniforms
-        .iter()
-        .map(|b| b.as_entire_binding())
-        .chain(views.map(wgpu::BindingResource::TextureView));
-    let entries: Vec<_> = (0..)
-        .zip(resources)
-        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
-        .collect();
-    let group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-        label: None,
-        layout: &layout,
-        entries: &entries,
-    });
-    // Uploads are not part of the first pass.
-    queue.submit([]);
-    wait(device, None).unwrap();
+    let (first, second) = (time(1), time(1));
+    // Rays along the slices see few bricks; see `picture` for others.
+    let pixels = ((1 << 20) / trial.samples).clamp(1, 1 << 14);
+    let times = [time(pixels), time(pixels), time(pixels)];
+    let samples = pixels * trial.samples;
+    eprintln!(
+        "  {:2} bricks, {places:2} places, {way:?}: made {made:.0}, pixel {first:.1} then \
+         {second:.1}, {:.2} M samples {:.1} {:.1} {:.1}, {:.1} M/s",
+        volume.brick_count(),
+        samples as f64 / 1e6,
+        times[0],
+        times[1],
+        times[2],
+        samples as f64 / sorted(&times)[0] / 1e3,
+    );
+}
 
-    let samples = params.max_count as u32 * job.cost();
-    let mut all = vec![[0, 0, 1, 1], [1, 0, 1, 1]];
-    all.extend(areas(SIZE, samples, limit).take(most));
-    let pixels: u32 = all[2..].iter().map(|a| a[2] * a[3]).sum();
-    let mut passes = RaycastPasses {
-        attachment: target.attachment.clone(),
-        pipeline,
-        group,
-        areas: all,
-        next: 0,
-    };
+/// A whole picture as the application gets it, through bricks at an angle, with each pass
+/// waited for.
+fn picture((device, queue): (&wgpu::Device, &wgpu::Queue), caster: &Raycaster, job: &RaycastJob) {
+    let target = caster.target(device, &job.mode, SIZE).unwrap();
+    let mut passes = caster.start(device, queue, job, &target).unwrap();
     let mut times = Vec::new();
     loop {
         let started = Instant::now();
@@ -151,24 +147,67 @@ fn measure(
         wait(device, Some(index)).unwrap();
         times.push(milliseconds(started));
     }
-    let (tiny, rest) = times.split_at(2);
-    let first = rest[0];
-    let mut sorted = rest.to_vec();
-    sorted.sort_by(f64::total_cmp);
-    let sum: f64 = rest.iter().sum();
+    let samples = passes.pixel_samples * u64::from(SIZE[0] * SIZE[1]);
+    let total: f64 = times.iter().sum();
+    let order = sorted(&times);
     eprintln!(
-        "{:2} bricks {places:2} places {way:?} {kind:?} cost {}: made {made:6.0} | pixel {:7.1} \
-         then {:6.1} | {} passes of {:.2} M: first {first:7.1} median {:7.1} max {:7.1} | \
-         {:6.1} M/s",
+        "  {:2} bricks: {} passes, first {:.1}, median {:.1}, maximum {:.1}, all {total:.0}, \
+         {:.1} M/s",
         job.volume.brick_count(),
-        job.cost(),
-        tiny[0],
-        tiny[1],
-        rest.len(),
-        f64::from(pixels) * f64::from(samples) / rest.len() as f64 / 1e6,
-        sorted[sorted.len() / 2],
-        sorted[sorted.len() - 1],
-        f64::from(pixels) * f64::from(samples) / sum / 1e3,
+        times.len(),
+        times[0],
+        order[order.len() / 2],
+        order[order.len() - 1],
+        samples as f64 / total / 1e3,
+    );
+}
+
+/// A slab of 64 samples at an angle, in one pass.
+fn slab((device, queue): (&wgpu::Device, &wgpu::Queue), volume: &GpuVolume, places: u32, way: Way) {
+    let reslicer = Reslicer::new(device).unwrap().with_pass_limit(u64::MAX);
+    let started = Instant::now();
+    if places > 1 {
+        let text = bricks_in(way, places, 1);
+        let made = crate::reslice::pipeline(device, reslicer.format, places, &text).unwrap();
+        // The place that the reslicer looks at for this volume.
+        let real = brick_places(volume.brick_count()).ilog2() as usize;
+        assert!(places == 1 << real && reslicer.pipelines[real].set(made).is_ok());
+    }
+    let made = milliseconds(started);
+    let (s, c) = 0.4f64.sin_cos();
+    let time = |size: [u32; 2]| {
+        let plane = ReslicePlane {
+            geometry: PlaneGeometry {
+                origin: [6.0, 8.0, 10.0],
+                row_dir: [0.0, s, c],
+                col_dir: [0.0, c, -s],
+                col_spacing: 0.25,
+                row_spacing: 0.25,
+            },
+            size,
+        };
+        let slab = Slab {
+            mode: SlabMode::Max,
+            thickness: 32.0,
+            samples: 64,
+        };
+        let target = ResliceTarget::new(device, size).unwrap();
+        let job = ResliceJob::new(volume, plane, slab);
+        let started = Instant::now();
+        reslicer.submit_job(device, queue, &job, &target).unwrap();
+        wait(device, None).unwrap();
+        milliseconds(started)
+    };
+    let size = [256, 64];
+    let (first, times) = (time([1, 1]), [time(size), time(size), time(size)]);
+    eprintln!(
+        "  {:2} bricks, {places:2} places, {way:?}: made {made:.0}, pixel {first:.1}, 1.05 M \
+         samples {:.1} {:.1} {:.1}, {:.1} M/s",
+        volume.brick_count(),
+        times[0],
+        times[1],
+        times[2],
+        1048.576 / sorted(&times)[0],
     );
 }
 
@@ -188,16 +227,20 @@ fn where_the_time_goes() {
     let (device, queue) = pollster::block_on(gpu).unwrap();
     let gpu = (&device, &queue);
 
-    let axis = |n| VolumeOptions {
-        max_axis: Some(n),
+    let cut = |max_axis, max_texture_bytes| VolumeOptions {
+        max_axis,
+        max_texture_bytes,
         ..Default::default()
     };
     let volumes = [
-        volume(&device, &queue, axis(96)),
-        volume(&device, &queue, axis(49)),
-        volume(&device, &queue, axis(25)),
+        volume(&device, &queue, cut(None, None)),
+        volume(&device, &queue, cut(Some(49), None)),
+        volume(&device, &queue, cut(None, Some(240_000))),
+        volume(&device, &queue, cut(None, Some(135_000))),
+        volume(&device, &queue, cut(Some(25), None)),
     ];
-    assert_eq!(volumes.each_ref().map(|v| v.brick_count()), [1, 2, 16]);
+    let counts = volumes.each_ref().map(|v| v.brick_count());
+    assert_eq!(counts, [1, 2, 4, 8, 16]);
     let camera = Camera::fit(
         volumes[0].shape(),
         ViewFrom::Left,
@@ -224,35 +267,61 @@ fn where_the_time_goes() {
         mode: SlabMode::Max,
         outside: 0.0,
     };
+    let ways = |bricks: usize| match bricks {
+        1 => vec![(1, Way::Tree)],
+        2 => vec![(2, Way::Tree), (2, Way::Switch)],
+        n => [Way::Tree, Way::Switch, Way::Loop]
+            .map(|way| (n as u32, way))
+            .to_vec(),
+    };
+    eprintln!("times in ms; samples count as those of a reslice");
+    for kind in [Kind::Project, Kind::Render] {
+        eprintln!("shaders for {kind:?}");
+        for volume in &volumes {
+            for way in ways(volume.brick_count()) {
+                measure_way(gpu, volume, kind, way);
+            }
+        }
+    }
+    eprintln!("slabs of the reslicer");
+    for volume in &volumes {
+        for (places, way) in ways(volume.brick_count()) {
+            slab(gpu, volume, places, way);
+        }
+    }
+    let caster = Arc::new(Raycaster::new(&device).unwrap());
+    eprintln!("prepared in the background");
+    for volume in &volumes {
+        for masked in [false, true] {
+            if masked && volume.brick_count() == 16 {
+                continue;
+            }
+            let started = Instant::now();
+            let thread = caster.prepare_in_background(&device, &queue, volume, masked);
+            for p in thread.join().unwrap().unwrap() {
+                eprintln!(
+                    "  {}, {} bricks, mask {masked}: shader {:.0?}, first use {:.1?}, {:.1} M/s, \
+                     passes of {:.2} M",
+                    p.what,
+                    p.bricks,
+                    p.shader,
+                    p.first_use,
+                    p.speed.unwrap_or(0.0) / 1e6,
+                    p.pass_samples as f64 / 1e6,
+                );
+            }
+            eprintln!("    all of it {:.0} ms", milliseconds(started));
+        }
+    }
     for (name, mode) in [
         ("maximum", maximum),
         ("colour", faint(None)),
         ("shaded", faint(Some(Shading::default()))),
     ] {
-        eprintln!("{name}, times in ms");
-        for (volume, cases) in [
-            (
-                &volumes[0],
-                &[(1, Way::Now), (1, Way::Loop), (16, Way::Now)][..],
-            ),
-            (
-                &volumes[1],
-                &[
-                    (2, Way::Now),
-                    (2, Way::Loop),
-                    (4, Way::Now),
-                    (16, Way::Now),
-                    (16, Way::Loop),
-                ],
-            ),
-            (&volumes[2], &[(16, Way::Now), (16, Way::Loop)]),
-        ] {
+        eprintln!("pictures, {name}");
+        for volume in &volumes {
             let job = RaycastJob::new(volume, camera, mode.clone(), FULL);
-            for &case in cases {
-                measure(gpu, &job, case, 1 << 20, 6);
-            }
-            // Whether time grows with the size of a pass.
-            measure(gpu, &job, cases[0], 4 << 20, 2);
+            picture(gpu, &caster, &job);
         }
     }
 }
@@ -264,8 +333,8 @@ fn write_shaders() {
     use naga::back::hlsl;
     let folder = std::env::var_os("VIEWER_SHADERS").expect("VIEWER_SHADERS is a folder");
     for kind in [Kind::Project, Kind::Render] {
-        for places in [1, 2, 16] {
-            for way in [Way::Now, Way::Loop] {
+        for places in [4, 16] {
+            for way in [Way::Tree, Way::Switch] {
                 let module = naga::front::wgsl::parse_str(&source(kind, places, way)).unwrap();
                 let info = naga::valid::Validator::new(
                     naga::valid::ValidationFlags::all(),
