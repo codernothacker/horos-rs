@@ -38,29 +38,10 @@ pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
-/// A ring with a cross on a dark square. Drawn here, so that no file has to be shipped.
 pub fn program_icon() -> egui::IconData {
     const SIZE: u32 = 64;
-    let mut rgba = Vec::new();
-    for y in 0..SIZE {
-        for x in 0..SIZE {
-            let (x, y) = (f64::from(x) - 31.5, f64::from(y) - 31.5);
-            let r = x.hypot(y);
-            let cross = x.abs().min(y.abs()) < 2.0 && (5.0..29.0).contains(&r);
-            let corner = (x.abs() - 23.0).max(0.0).hypot((y.abs() - 23.0).max(0.0)) > 8.5;
-            rgba.extend(
-                match () {
-                    () if corner => Color32::TRANSPARENT,
-                    () if (15.0..19.5).contains(&r) => TEXT,
-                    () if cross => ACCENT,
-                    () => PANEL,
-                }
-                .to_array(),
-            );
-        }
-    }
     egui::IconData {
-        rgba,
+        rgba: crate::icon::rgba(SIZE),
         width: SIZE,
         height: SIZE,
     }

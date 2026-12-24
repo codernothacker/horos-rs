@@ -39,9 +39,16 @@ impl Data {
     }
 
     fn item(self, tag: u32, item: Data) -> Self {
-        let mut bytes = vec![0xFE, 0xFF, 0x00, 0xE0];
-        bytes.extend((item.0.len() as u32).to_le_bytes());
-        bytes.extend(item.0);
+        self.items(tag, [item])
+    }
+
+    fn items(self, tag: u32, items: impl IntoIterator<Item = Data>) -> Self {
+        let mut bytes = Vec::new();
+        for item in items {
+            bytes.extend([0xFE, 0xFF, 0x00, 0xE0]);
+            bytes.extend((item.0.len() as u32).to_le_bytes());
+            bytes.extend(item.0);
+        }
         self.put(tag, "SQ", &bytes)
     }
 
@@ -148,6 +155,173 @@ fn gray(f: &LoadedFrame) -> &[f32] {
         Pixels::Gray(v) => v,
         Pixels::Rgba8(_) => panic!("expected grayscale"),
     }
+}
+
+/// A made-up X-ray without a position. `more` comes before the attributes of the image.
+fn x_ray(name: &str, animal: Option<&str>, more: impl Fn(Data) -> Data) -> FrameHeader {
+    let mut set = Data::default().text(0x0008_0060, "CS", "DX");
+    if let Some(kind) = animal {
+        set = set.text(0x0010_2210, "CS", kind);
+    }
+    let path = more(set).image(bits, &[0, 1, 2, 3]).save(name);
+    let frame = FrameRef { path, frame: 0 };
+    DicomSource::default().header(&frame).unwrap()
+}
+
+/// Left, right, top and bottom.
+fn edges(header: &FrameHeader, viewport: &Viewport) -> [String; 4] {
+    let e = header_edge_labels(header, &viewport.view().unwrap());
+    [e.left, e.right, e.top, e.bottom]
+}
+
+fn shown(rotation: f64, flip: bool, aspect: f64) -> Viewport {
+    let mut v = Viewport::new(1, [500.0, 300.0]);
+    v.set_image(ImageInfo {
+        size: [2, 2],
+        pixel_aspect: aspect,
+        window: None,
+        function: VoiFunction::Linear,
+        lut_range: None,
+        range: Some([0.0, 3.0]),
+        fractional: false,
+    });
+    if flip {
+        v.apply(Command::FlipHorizontal);
+    }
+    v.apply(Command::Rotate(rotation));
+    v
+}
+
+#[test]
+fn letters_of_x_rays_follow_every_turn_and_flip() {
+    // Right and bottom edge as stored, and all four by hand.
+    for (value, stored) in [
+        ("L\\F", ["R", "L", "H", "F"]),
+        ("A\\F", ["P", "A", "H", "F"]),
+        ("AL\\FP", ["PR", "AL", "HA", "FP"]),
+        ("P\\FL", ["A", "P", "HR", "FL"]),
+    ] {
+        let header = x_ray("turns", None, |set| set.text(0x0020_0020, "CS", value));
+        assert_eq!(header.geometry, None);
+        for flip in [false, true] {
+            let [mut left, mut right, mut top, mut bottom] = stored;
+            if flip {
+                (left, right) = (right, left);
+            }
+            for quarter in 0..4 {
+                let turn = f64::from(quarter) * std::f64::consts::FRAC_PI_2;
+                for (aspect, more) in [(1.0, 0.0), (0.5, 0.0), (1.0, 0.15), (2.0, -0.15)] {
+                    let v = shown(turn + more, flip, aspect);
+                    let expected = [left, right, top, bottom];
+                    assert_eq!(
+                        edges(&header, &v),
+                        expected,
+                        "{value} {flip} {quarter} {more}"
+                    );
+                }
+                // A quarter turn clockwise.
+                (top, right, bottom, left) = (left, top, right, bottom);
+            }
+        }
+    }
+}
+
+#[test]
+fn letters_between_the_edges_are_combined_or_left_out() {
+    let header = |value: &str| x_ray("between", None, |set| set.text(0x0020_0020, "CS", value));
+    // As for a calculated direction: 30 degrees clockwise.
+    let v = shown(std::f64::consts::FRAC_PI_6, false, 1.0);
+    assert_eq!(edges(&header("L\\F"), &v), ["RF", "LH", "HR", "FL"]);
+    let v = shown(std::f64::consts::FRAC_PI_3, false, 1.0);
+    assert_eq!(edges(&header("L\\F"), &v), ["FR", "HL", "RH", "LF"]);
+    // The shares of A and L are not known.
+    assert_eq!(edges(&header("AL\\F"), &v), [""; 4]);
+}
+
+#[test]
+fn doubtful_letters_are_not_shown() {
+    let none = |header: FrameHeader| {
+        assert_eq!(header.sides, None);
+        assert_eq!(edges(&header, &shown(0.0, false, 1.0)), [""; 4]);
+    };
+    for value in [
+        "", "L", "\\F", "L\\", "L\\F\\H", "LR\\F", "ALP\\F", "LL\\F", "L\\R", "L\\L", "AL\\PF",
+        "l\\f", "LE\\V", "RT\\CD", "CR\\V", "LAHF\\F", "X\\Y", "L/F",
+    ] {
+        none(x_ray("doubtful", None, |set| {
+            set.text(0x0020_0020, "CS", value)
+        }));
+    }
+    // Of an animal these are plantar and distal, or left and right of something else.
+    for value in ["PL\\A", "R\\L", "L\\F"] {
+        let animal = Some("QUADRUPED");
+        none(x_ray("animal", animal, |set| {
+            set.text(0x0020_0020, "CS", value)
+        }));
+    }
+    let biped = x_ray("biped", Some("BIPED"), |set| {
+        set.text(0x0020_0020, "CS", "L\\F")
+    });
+    assert!(biped.sides.is_some());
+    // The side of the body that is shown says nothing about the edges.
+    none(x_ray("laterality", None, |set| {
+        set.text(0x0020_0060, "CS", "R")
+            .text(0x0020_0062, "CS", "L")
+    }));
+    let both = x_ray("both", None, |set| {
+        set.text(0x0020_0020, "CS", "P\\F")
+            .text(0x0020_0062, "CS", "R")
+    });
+    let letters = ["P", "F"].map(String::from);
+    assert_eq!(both.sides, Some(ImageSides::Letters(letters)));
+}
+
+#[test]
+fn a_calculated_side_wins() {
+    let with = |vectors: &str| {
+        x_ray("wins", None, |set| {
+            set.text(0x0020_0020, "CS", "L\\F")
+                .text(0x0020_0037, "DS", vectors)
+        })
+    };
+    let v = shown(0.0, false, 1.0);
+    // No position, so there is no geometry, but the directions are known: sagittal.
+    let header = with("0\\1\\0\\0\\0\\-1");
+    assert_eq!(header.geometry, None);
+    assert_eq!(edges(&header, &v), ["A", "P", "H", "F"]);
+    for invalid in ["0\\0\\0\\0\\0\\0", "1\\0\\0\\1\\0\\0", "1\\0\\0"] {
+        assert_eq!(edges(&with(invalid), &v), ["R", "L", "H", "F"], "{invalid}");
+    }
+}
+
+#[test]
+fn letters_of_single_frames() {
+    let stated = |value: &str| {
+        let item = Data::default().text(0x0020_0020, "CS", value);
+        Data::default().item(0x0020_9450, item)
+    };
+    let path = Data::default()
+        .text(0x0008_0060, "CS", "XA")
+        .image(
+            |set| {
+                bits(set).item(0x5200_9229, stated("L\\F")).items(
+                    0x5200_9230,
+                    [stated("P\\F"), Data::default(), stated("Q\\F")],
+                )
+            },
+            &[0; 12],
+        )
+        .save("frames");
+    let source = DicomSource::default();
+    let v = shown(0.0, false, 1.0);
+    let of = |frame| {
+        let path = path.clone();
+        edges(&source.header(&FrameRef { path, frame }).unwrap(), &v)
+    };
+    assert_eq!(of(0), ["A", "P", "H", "F"]);
+    assert_eq!(of(1), ["R", "L", "H", "F"]);
+    // Its own value is unusable. That of the others is not taken for it.
+    assert_eq!(of(2), [""; 4]);
 }
 
 #[test]
@@ -296,6 +470,7 @@ fn corpus() {
     assert!(!files.is_empty(), "no files in the corpus");
     let source = DicomSource::new(true);
     let (mut shown, mut failed, mut with_overlays) = (0, 0, 0);
+    let mut stated = Vec::new();
     for path in &files {
         let frame = at(path, 0);
         let f = match source.decode(&frame, &CancelToken::default()) {
@@ -337,10 +512,19 @@ fn corpus() {
             let e = edge_labels(plane, &v.view().unwrap());
             assert!(!e.left.is_empty() && !e.top.is_empty(), "{path:?}");
         }
+        if let Some(ImageSides::Letters(letters)) = &f.header.sides {
+            let e = header_edge_labels(&f.header, &v.view().unwrap());
+            assert_eq!([e.right, e.bottom], *letters, "{path:?}");
+            stated.push(format!("{} {}", letters.join("/"), e.left + &e.top));
+        }
     }
     eprintln!(
         "corpus: {shown} files shown, {failed} without a first frame, {with_overlays} with overlays"
     );
+    eprintln!("sides from Patient Orientation: {stated:?}");
     assert!(with_overlays >= 2);
+    // Read with pydicom: two X-rays with L/F, and three with R/F.
+    stated.sort();
+    assert_eq!(stated.join(","), "L/F RH,L/F RH,R/F LH,R/F LH,R/F LH");
     assert!(shown > failed);
 }

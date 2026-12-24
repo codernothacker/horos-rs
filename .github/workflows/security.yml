@@ -64,9 +64,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # `media` comes with crates/media.
-        target: [attributes, bounded, codecs, deid, dicom_file, library_import, net_client,
-          net_server, roi_archive, roi_read, settings, transcode]
+        target: [attributes, bounded, codecs, deid, dicom_file, library_import, media,
+          net_client, net_server, roi_archive, roi_read, settings, transcode]
     name: fuzz ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7

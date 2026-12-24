@@ -1,0 +1,21 @@
+[package]
+name = "viewer-film"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+viewer-types = { path = "../types" }
+viewer-engine = { path = "../engine" }
+viewer-render = { path = "../render" }
+# The text of egui without egui: names look on paper as they do on the screen.
+epaint = { version = "0.38", default-features = false, features = ["default_fonts"] }
+flate2 = "1"
+thiserror = "2"
+
+[dev-dependencies]
+png = "0.18"

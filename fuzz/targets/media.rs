@@ -1,5 +1,4 @@
-//! DICOMDIR of a disc. Not part of the build yet, as `crates/media` is not on main: after
-//! that, enable the target and the dependency in Cargo.toml. It has run with branch med1.
+//! DICOMDIR of a disc.
 #![no_main]
 
 use std::path::Path;

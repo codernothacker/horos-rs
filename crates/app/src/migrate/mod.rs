@@ -4,6 +4,7 @@ use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request
 use crate::theme;
 use eframe::egui::Ui;
 use serde::{Deserialize, Serialize};
+use viewer_migrate as _;
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

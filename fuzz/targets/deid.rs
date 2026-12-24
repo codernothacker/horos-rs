@@ -3,6 +3,7 @@
 //! mapping file is read as well.
 #![no_main]
 
+use dicom_core::Tag;
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 use viewer_deid::{Dates, Profile, Session};
@@ -11,29 +12,58 @@ use viewer_dicom_core::DicomFile;
 /// Name and number of the patient in the seeds.
 const MARKERS: [&str; 2] = ["Qzwxnamek", "Qzwxident"];
 
-/// Whether the source names the patient where names belong. If a damaged length puts that
-/// into the value of another element, the name can be left there: finding 2.
-fn known(source: &[u8]) -> bool {
-    let Ok(file) = DicomFile::from_bytes(source) else {
-        return false;
-    };
-    let clean = |tag, marker: &str| {
-        let value = file
-            .data_set()
-            .element(tag)
-            .ok()
-            .and_then(|e| e.to_str().ok());
-        value.is_some_and(|v| v.split(['^', '=', ' ', '\\']).any(|part| part == marker))
-    };
-    clean(tags::PATIENT_NAME, MARKERS[0]) && clean(tags::PATIENT_ID, MARKERS[1])
+/// Whether a name or, as a whole, a number is this one.
+fn is_marker(value: &[u8], tag: Tag, marker: &str) -> bool {
+    let separator =
+        |b: &u8| *b < 0x20 || *b == b'\\' || tag == tags::PATIENT_NAME && b"^= ,.".contains(b);
+    let mut parts = value.split(separator);
+    parts.any(|part| part.trim_ascii() == marker.as_bytes())
 }
 
-fn search(object: &InMemDicomObject) {
+/// Whether the source names the patient, in an element for that or, after a damaged length,
+/// with the header of one inside of another value. Elsewhere a word is only a word.
+fn known(object: &InMemDicomObject, tag: Tag, marker: &str) -> bool {
+    object.iter().any(|e| {
+        if let Some(items) = e.items() {
+            return items.iter().any(|i| known(i, tag, marker));
+        }
+        if e.header().tag == tags::PIXEL_DATA {
+            return false;
+        }
+        let Ok(bytes) = e.to_bytes() else {
+            return false;
+        };
+        if e.header().tag == tag {
+            return is_marker(&bytes, tag, marker);
+        }
+        let vr: &[u8; 2] = if tag == tags::PATIENT_NAME {
+            b"PN"
+        } else {
+            b"LO"
+        };
+        let header = [&tag.0.to_le_bytes()[..], &tag.1.to_le_bytes(), vr].concat();
+        let places = bytes.windows(header.len()).enumerate();
+        places.filter(|(_, w)| *w == header).any(|(at, _)| {
+            let rest = &bytes[at + 6..];
+            let len = rest
+                .get(..2)
+                .map_or(0, |l| u16::from_le_bytes([l[0], l[1]]));
+            let value = rest.get(2..).unwrap_or_default();
+            is_marker(&value[..value.len().min(len.into())], tag, marker)
+        })
+    })
+}
+
+fn search(object: &InMemDicomObject, markers: &[&str]) {
     for element in object {
+        // A viewer cannot tell a name in the pixels from noise.
+        if element.header().tag == tags::PIXEL_DATA {
+            continue;
+        }
         if let Some(items) = element.items() {
-            items.iter().for_each(search);
+            items.iter().for_each(|i| search(i, markers));
         } else if let Ok(bytes) = element.to_bytes() {
-            for marker in MARKERS {
+            for marker in markers {
                 let found = bytes.windows(marker.len()).any(|w| w == marker.as_bytes());
                 assert!(!found, "{marker} is left in {}", element.header().tag);
             }
@@ -57,8 +87,16 @@ libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
     profile.allow_encapsulated_documents = kind & 32 != 0;
     let Ok((copy, _)) = Session::new(profile).deidentify_bytes(data) else { return };
     match DicomFile::from_bytes(copy) {
-        Ok(file) if viewer_fuzz::with_known() || known(data) => search(file.data_set()),
-        Ok(_) => {}
+        Ok(file) => {
+            let Ok(source) = DicomFile::from_bytes(data) else {
+                return;
+            };
+            let tags = [tags::PATIENT_NAME, tags::PATIENT_ID];
+            let named = MARKERS.iter().zip(tags);
+            let named = named.filter(|(marker, tag)| known(source.data_set(), *tag, marker));
+            let markers: Vec<_> = named.map(|(marker, _)| *marker).collect();
+            search(file.data_set(), &markers);
+        }
         // It may be as damaged as the source, but not more.
         Err(e) => assert!(DicomFile::from_bytes(data).is_err(), "the copy is damaged: {e}"),
     }
