@@ -1,0 +1,223 @@
+//! "Movie Export": the images of a series as a film, as they look in the viewer.
+//!
+//! The pictures are drawn by `viewer-film`, as those on paper are. Side letters and "Not for
+//! diagnostic use" are in all of them. Patients are only named when somebody asks for it, each
+//! time anew.
+
+mod page;
+#[cfg(test)]
+mod tests;
+mod work;
+
+use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::roi::{Rois, Settings as RoiSettings, Sheet};
+use crate::tasks::{Post, Tasks};
+use crate::theme;
+use eframe::egui::Ui;
+use page::Step;
+pub use page::{MoviePage, Shown};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use viewer_library::{SeriesId, StudyId};
+pub use work::{Format, Output, Target, Trouble, encoder};
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Height {
+    /// As many pixels as the image has on the screen.
+    #[default]
+    View,
+    P720,
+    P1080,
+}
+
+/// The choices of the last film. Whether it names the patient is not among them.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Settings {
+    pub format: Format,
+    pub height: Height,
+    pub text: bool,
+    pub overlays: bool,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            format: Format::Mp4,
+            height: Height::View,
+            text: true,
+            overlays: true,
+        }
+    }
+}
+
+/// Results of work on other threads, with the number of the tab.
+pub struct Answer(u32, Step);
+
+/// Asks for a file, or for a folder. The answer comes as [`Step::Picked`].
+type Dialog = fn(&Tasks, u32, Format, Post<Answer>) -> Result<(), String>;
+
+pub struct Movie {
+    pub pages: BTreeMap<u32, MoviePage>,
+    last: u32,
+    mail: Option<(Post<Answer>, Receiver<Answer>)>,
+    dialog: Dialog,
+    /// Every thread that writes has a copy.
+    writing: Arc<()>,
+    /// Those of the study that is asked for, if a viewer shows it.
+    pub rois: Option<Sheet>,
+}
+
+impl Default for Movie {
+    fn default() -> Self {
+        Self {
+            pages: BTreeMap::new(),
+            last: 0,
+            mail: None,
+            dialog,
+            writing: Arc::default(),
+            rois: None,
+        }
+    }
+}
+
+fn dialog(tasks: &Tasks, tab: u32, format: Format, post: Post<Answer>) -> Result<(), String> {
+    // Made on this thread, as macOS demands, and awaited on another one. The system asks before
+    // a file is replaced.
+    let dialog = rfd::AsyncFileDialog::new();
+    let chosen: std::pin::Pin<Box<dyn Future<Output = Option<rfd::FileHandle>> + Send>> =
+        match format {
+            Format::Mp4 => Box::pin(
+                dialog
+                    .set_title("Save the movie")
+                    .add_filter("MP4", &["mp4"])
+                    .set_file_name("Movie.mp4")
+                    .save_file(),
+            ),
+            Format::Png => Box::pin(
+                dialog
+                    .set_title("Where to make a folder for the images")
+                    .pick_folder(),
+            ),
+        };
+    tasks.detached("movie-dialog", move |_| {
+        let picked = pollster::block_on(chosen).map(|f| f.path().to_owned());
+        post.send(Answer(tab, Step::Picked(picked)));
+    })
+}
+
+/// A menu entry of the study list.
+pub fn ask(study: StudyId, series: SeriesId) -> Request {
+    let command = Command::Movie {
+        study,
+        series,
+        shown: None,
+    };
+    Request::To(Kind::Movie, command)
+}
+
+impl Movie {
+    /// Before each frame: compares the films with the ROIs of the studies that are open.
+    pub fn look_at_rois<'a>(
+        &mut self,
+        rois: impl Fn(StudyId) -> Option<&'a Rois>,
+        settings: &RoiSettings,
+    ) {
+        for page in self.pages.values_mut() {
+            let rois = rois(page.study).filter(|r| r.can_be_printed());
+            page.look_at_rois(rois, settings);
+        }
+    }
+}
+
+impl Feature for Movie {
+    fn name(&self) -> &'static str {
+        "Movie Export"
+    }
+
+    fn start(&mut self, cx: &mut FeatureContext) {
+        self.mail = Some(cx.services.tasks.bus.mailbox());
+    }
+
+    fn logic(&mut self, cx: &mut FeatureContext) {
+        while let Some(Answer(tab, step)) = self.mail.as_ref().and_then(|m| m.1.try_recv().ok()) {
+            if let Some(page) = self.pages.get_mut(&tab) {
+                page.receive(step, cx);
+            }
+        }
+        for (tab, page) in &mut self.pages {
+            page.logic(cx);
+            if std::mem::take(&mut page.wants_file)
+                && let Some((post, _)) = &self.mail
+            {
+                let format = page.form.format;
+                match (self.dialog)(cx.services.tasks, *tab, format, post.clone()) {
+                    Ok(()) => page.picking = true,
+                    Err(e) => page.wrong = Some(e),
+                }
+            }
+        }
+    }
+
+    fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let Command::Movie {
+            study,
+            series,
+            shown,
+        } = command
+        else {
+            return;
+        };
+        let Some((post, _)) = &self.mail else {
+            return;
+        };
+        self.last += 1;
+        let post = post.clone();
+        let writing = Arc::clone(&self.writing);
+        let rois = self.rois.take();
+        let shown = shown.map(|s| *s);
+        let page = MoviePage::new(self.last, study, series, shown, rois, post, writing, cx);
+        self.pages.insert(self.last, page);
+        let tab = FeatureTab(Kind::Movie, self.last);
+        cx.services.ask(Request::Show(tab));
+    }
+
+    fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext) {
+        match self.pages.get_mut(&tab) {
+            Some(page) => page.ui(ui, cx),
+            None => theme::notice(ui, ui.max_rect(), "Nothing to export", "", theme::DIM),
+        }
+    }
+
+    /// A film that is being written is given up.
+    fn tab_closed(&mut self, tab: u32) {
+        self.pages.remove(&tab);
+    }
+
+    fn status(&mut self, ui: &mut Ui, _: &mut FeatureContext) {
+        for page in self.pages.values() {
+            if let Some([done, all]) = page.progress() {
+                ui.colored_label(theme::DIM, format!("Movie, {done} of {all} images"));
+            }
+        }
+    }
+
+    fn settled(&self) -> bool {
+        self.pages.values().all(MoviePage::settled)
+    }
+
+    fn state(&self) -> String {
+        let states = self.pages.values().map(MoviePage::state);
+        states.collect::<Vec<_>>().join("; ")
+    }
+
+    fn begin_close(&mut self) {
+        self.pages.values().for_each(MoviePage::cancel);
+    }
+
+    fn closing(&self) -> Option<&'static str> {
+        (Arc::strong_count(&self.writing) > 1 + self.pages.len()).then_some("Stopping the movie")
+    }
+}

@@ -322,6 +322,18 @@ fn element(out: &mut Vec<u8>, tag: (u16, u16), vr: &str, value: &[u8], undefined
     out.extend(value);
 }
 
+/// An item of a sequence with these elements.
+pub fn item(elements: &[(u16, u16, &str, &[u8])]) -> Vec<u8> {
+    let mut content = Vec::new();
+    for (group, number, vr, value) in elements {
+        element(&mut content, (*group, *number), vr, value, false);
+    }
+    let mut out = vec![0xFE, 0xFF, 0x00, 0xE0];
+    out.extend((content.len() as u32).to_le_bytes());
+    out.extend(content);
+    out
+}
+
 /// ROIs as Horos stores them, after `SRAnnotation.mm`: `archive` holds those of one image.
 pub fn horos_rois(file: Dicom, of_class: &str, of_image: &str, archive: &[u8]) -> Dicom {
     let sequence = |item: Vec<u8>| {

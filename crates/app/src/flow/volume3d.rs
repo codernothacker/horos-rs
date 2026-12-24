@@ -4,6 +4,7 @@ use super::base::{Dock, TearOff};
 use super::{Picture, PixelCheck, Stage, Step};
 use crate::app::App;
 use crate::feature::{Command, FeatureTab, Kind, Request};
+use crate::movie::Format;
 use crate::timing::Action;
 use crate::volume3d::{
     Action as Action3d, Cut as CutKind, Mode, Outline, Scene, Side, Stage as Content, Tool, Window,
@@ -132,6 +133,7 @@ pub fn steps() -> Steps {
         look("everything-again", 1, |s| s.cut(Action3d::ShowAll)),
         Box::new(Surface(1)),
         Box::new(Save(1)),
+        Box::new(Turn(1)),
         open("tilted-gantry", 2, "Tilted"),
         equal("pixels-tilted", 2),
         look("tilted-volume", 2, |s| {
@@ -692,6 +694,61 @@ impl Step for Refused {
     fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         app.request(Request::Close(FeatureTab(Kind::Volume3d, self.0)));
         Ok(())
+    }
+}
+
+/// Once around as a film, and as images where Windows has no encoder.
+struct Turn(u32);
+
+impl Step for Turn {
+    fn name(&self) -> String {
+        "turning-film".into()
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let dir = std::path::absolute(&stage.dir).map_err(|e| e.kind().to_string())?;
+        let tab = self.0;
+        let done = app.with_features(|f, cx| {
+            let gfx = f.volume3d.gfx.clone().ok_or("no graphics")?;
+            let window = f.volume3d.window_mut(tab).ok_or("no window")?;
+            let scene = window.scene_mut().ok_or("no volume")?;
+            (scene.turning.count, scene.turning.seconds) = (12, 2.0);
+            let (to, format) = match crate::movie::encoder() {
+                Ok(()) => (dir.join("turning.mp4"), Format::Mp4),
+                Err(_) => (dir, Format::Png),
+            };
+            scene.film(to, format, 1.0, None, &gfx, &cx.services)
+        });
+        done.ok_or("the library is not open")?
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(!scene(app, self.0)?.turning.is_busy() && stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let said = scene(app, self.0)?.turning.said.clone();
+        said.ok_or("nothing was said")??;
+        if let Err(e) = crate::movie::encoder() {
+            stage.note = Some(format!("MP4 NOT TESTED: {e}"));
+            return Ok(());
+        }
+        let film = viewer_video::encode::written(&stage.dir.join("turning.mp4"));
+        let film = film.map_err(|e| e.to_string())?;
+        stage.note = Some(format!("{film:?}"));
+        match film.pictures {
+            12 => Ok(()),
+            n => Err(format!("{n} images")),
+        }
     }
 }
 

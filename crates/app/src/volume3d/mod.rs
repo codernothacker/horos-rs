@@ -27,11 +27,13 @@ mod scene;
 mod surface;
 #[cfg(test)]
 mod tests;
+mod turning;
 mod ui;
 mod window;
 
 pub use crop::Side;
 pub use cuts::{Action, Cut};
+pub use save::{Pixels, with_extension, write_png};
 pub use scene::{Mode, Outline, Scene, Tool};
 pub use window::{Stage, Window};
 

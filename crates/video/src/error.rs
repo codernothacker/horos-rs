@@ -33,6 +33,13 @@ pub enum VideoError {
     Panicked,
     #[error("the DICOM file could not be read: {0}")]
     File(String),
+    #[error(
+        "this computer has no H.264 encoder. On Windows N install the Media Feature Pack, on \
+         Windows Server the feature Media Foundation"
+    )]
+    NoEncoder,
+    #[error("the video encoder of Windows failed (0x{0:08X})")]
+    Encoder(u32),
     /// Nobody wants the picture any more. Never kept.
     #[error("cancelled")]
     Cancelled,

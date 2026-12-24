@@ -140,6 +140,13 @@ impl Eye {
         }
     }
 
+    /// Around the vertical line of the picture through the middle: the front goes to the right.
+    pub fn turn_by(&mut self, radians: f64, body: &Body) {
+        if let Ok(camera) = self.camera(body, [100, 100]).orbited(radians, 0.0) {
+            (self.direction, self.up) = (camera.direction, camera.up);
+        }
+    }
+
     /// Turns the picture itself, clockwise.
     pub fn roll(&mut self, radians: f64, body: &Body, size: [u32; 2]) {
         if let Ok([right, down, _]) = self.camera(body, size).axes() {

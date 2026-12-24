@@ -27,7 +27,7 @@ mod tile;
 mod toolbar;
 
 pub use check::TileRecord;
-pub use gpu::Gfx;
+pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
 pub use session::{SavedPicture, SavedView};
 pub use settings::Settings;
@@ -50,7 +50,7 @@ use viewer_engine::{
     Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
     Zoom, hang, select_protocol,
 };
-use viewer_library::{FrameEntry, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
+use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u32);
@@ -573,6 +573,43 @@ impl StudyView {
     }
 
     // State
+
+    /// The series of the active tile and its image, which may be on its way still.
+    pub fn front(&self) -> Option<(SeriesId, ImageId)> {
+        let content = self.active()?;
+        let entry = content.key_images.entry(content.viewport.state().frame)?;
+        Some((self.tile_series(self.active)?, entry.image))
+    }
+
+    /// Asks for the active series as a film. None without images.
+    pub fn movie(&mut self, usual: f64) -> Option<feature::Command> {
+        let content = self.active_mut()?;
+        if content.viewport.frame_count() == 0 {
+            return None;
+        }
+        let rate = content.player(usual).cine.rate();
+        let series = self.tile_series(self.active)?;
+        let shown = crate::movie::Shown {
+            view: self.save(),
+            rate,
+        };
+        Some(feature::Command::Movie {
+            study: self.study,
+            series,
+            shown: Some(Box::new(shown)),
+        })
+    }
+
+    /// Asks for all elements of that image. None without images.
+    pub fn meta_data(&self) -> Option<feature::Command> {
+        let (series, image) = self.front()?;
+        Some(feature::Command::MetaData {
+            study: self.study,
+            series: Some(series),
+            image: Some(image),
+            view: Some(self.id),
+        })
+    }
 
     pub fn active(&self) -> Option<&Content> {
         self.tiles.get(self.active)?.content()

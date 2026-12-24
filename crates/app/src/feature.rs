@@ -6,15 +6,16 @@
 //! Work on other threads reports through a mailbox of the feature, see
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
-use crate::browser::{self, Activity};
+use crate::browser::Activity;
 use crate::settings::Settings;
 use crate::tasks::Services;
-use crate::viewer::SavedView;
+use crate::viewer::{SavedView, ViewId};
+use crate::{browser, metadata, movie};
 use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
 use std::path::PathBuf;
-use viewer_library::{SeriesId, SeriesRow, StudyId};
+use viewer_library::{ImageId, SeriesId, SeriesRow, StudyId};
 
 /// Defines [`Kind`] and [`Features`].
 macro_rules! features {
@@ -58,6 +59,8 @@ features! {
     Media, media: crate::media::Media;
     Report, report: crate::report::Report;
     Migrate, migrate: crate::migrate::Migrate;
+    Movie, movie: crate::movie::Movie;
+    MetaData, meta_data: crate::metadata::MetaData;
     // REGISTER: features with tabs.
     #[cfg(test)]
     Probe, probe: crate::testing::Probe;
@@ -244,6 +247,20 @@ pub enum Command {
     /// Files, folders and discs. Those with a DICOMDIR let the user choose, the others are
     /// imported.
     ReadMedia(Vec<PathBuf>),
+    /// A series as a film, as a viewer shows it.
+    Movie {
+        study: StudyId,
+        series: SeriesId,
+        shown: Option<Box<movie::Shown>>,
+    },
+    /// All elements of an image: that of the viewer, which it then follows, the first of a
+    /// series, or the first of a study.
+    MetaData {
+        study: StudyId,
+        series: Option<SeriesId>,
+        image: Option<ImageId>,
+        view: Option<ViewId>,
+    },
     /// The reports of a study, and the way to a new one.
     Reports(StudyId),
 }
@@ -287,6 +304,17 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
         }
         _ => {}
     }
+    if let [one] = series {
+        let export = Button::new("Movie Export\u{2026}");
+        if ui.add_enabled(one.frame_count > 1, export).clicked() {
+            services.ask(movie::ask(one.study, one.id));
+        }
+    }
+    if let [one] = series
+        && ui.button("Meta-Data\u{2026}").clicked()
+    {
+        services.ask(metadata::ask(one.study, Some(one.id)));
+    }
     let what = if series.len() == 1 {
         "series"
     } else {
@@ -322,6 +350,13 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
         && let [study] = studies
     {
         services.ask(Request::To(Kind::Report, Command::Reports(*study)));
+    }
+    if ui
+        .add_enabled(studies.len() == 1, Button::new("Meta-Data\u{2026}"))
+        .clicked()
+        && let [study] = studies
+    {
+        services.ask(metadata::ask(*study, None));
     }
     let hint = "To a folder, disc image or zip file with a DICOMDIR";
     let export = ui.add_enabled(!studies.is_empty(), Button::new("Export…"));

@@ -382,6 +382,50 @@ fn save_picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame
     if let Some(Ok(text)) = &scene.saving.said {
         ui.label(RichText::new(text).size(theme::SMALL));
     }
+    save_film(ui, scene, patient, full, f);
+}
+
+/// The volume turning once around, as a film.
+fn save_film(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, full: bool, f: &Frame) {
+    if let Some([done, all]) = scene.turning.progress() {
+        ui.label(format!("Movie, {done} of {all} images"));
+        ui.horizontal(|ui| {
+            theme::progress(ui, 130.0, Some(done as f32 / all as f32));
+            if ui.button("Stop the movie").clicked() {
+                scene.stop_film();
+            }
+        });
+        return;
+    }
+    let turning = &mut scene.turning;
+    ui.horizontal(|ui| {
+        ui.label("Once around in");
+        ui.add(
+            egui::DragValue::new(&mut turning.seconds)
+                .range(1.0..=60.0)
+                .max_decimals(1)
+                .suffix(" s"),
+        );
+        ui.label("with");
+        ui.add(egui::DragValue::new(&mut turning.count).range(12..=360));
+        ui.label("images");
+    });
+    let ready = full && !turning.is_busy();
+    let button = ui.add_enabled(ready, egui::Button::new("Save as movie\u{2026}"));
+    let mut done = Ok(());
+    if button.clicked() {
+        done = scene.ask_for_film(&f.env.services);
+    }
+    if let (Some((to, format)), Some(gfx)) = (scene.film_file(), f.env.gfx) {
+        let scale = ui.pixels_per_point();
+        done = scene.film(to, format, scale, patient, gfx, &f.env.services);
+    }
+    if let Err(e) = done {
+        scene.turning.said = Some(Err(e));
+    }
+    if let Some(Ok(text)) = &scene.turning.said {
+        ui.label(RichText::new(text).size(theme::SMALL));
+    }
 }
 
 /// Triangles for other programs.

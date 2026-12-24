@@ -17,10 +17,13 @@
 pub mod decoder;
 #[cfg(any(windows, test, feature = "fuzzing"))]
 mod demux;
+pub mod encode;
 mod error;
 mod film;
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+mod mf_encode;
 #[cfg(any(windows, test, feature = "fuzzing"))]
 mod mp4;
 mod picture;
