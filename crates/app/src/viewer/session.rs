@@ -65,6 +65,8 @@ struct SavedTile {
     /// Rows and columns of images side by side.
     #[serde(deserialize_with = "lenient")]
     images: [u32; 2],
+    #[serde(deserialize_with = "lenient")]
+    only_key_images: bool,
     /// Name of the colour table.
     #[serde(deserialize_with = "lenient")]
     colors: Option<String>,
@@ -136,6 +138,7 @@ impl SavedTile {
             interpolation: state.interpolation,
             center: state.center,
             images: [kept.grid.rows(), kept.grid.columns()],
+            only_key_images: kept.only_keys,
             colors: match &state.clut {
                 Clut::Gray => None,
                 Clut::Named(name) => Some(name.clone()),
@@ -241,6 +244,7 @@ impl StudyView {
                     viewport: tile.viewport(),
                     source: None,
                     grid: Grid::new(rows, columns),
+                    only_keys: tile.only_key_images,
                 };
                 self.before.push((request, kept));
             }

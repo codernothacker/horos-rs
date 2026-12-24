@@ -578,3 +578,70 @@ fn a_study_opens_as_its_kind_needs() {
         p.run_steps(2);
     }
 }
+
+#[test]
+fn key_images_are_marked_found_and_shown_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let series = view(app(&mut p)).unwrap().active().unwrap().row.id;
+    let in_library = |p: &mut Program| -> Vec<usize> {
+        let entries = app(p).library().unwrap().frame_entries(series).unwrap();
+        let keys = entries.iter().enumerate().filter(|(_, e)| e.key_image);
+        keys.map(|(i, _)| i + 1).collect()
+    };
+    let key = |a: &App| view(a).unwrap().active().unwrap().is_key();
+    p.key_press(Key::ArrowDown);
+    p.step();
+    p.key_press(Key::K);
+    p.step();
+    // At once, before it is written.
+    assert!(key(app(&mut p)));
+    p.key_press(Key::End);
+    p.step();
+    p.get_by_label("Key image (K)").click();
+    p.step();
+    let started = std::time::Instant::now();
+    while in_library(&mut p) != [2, 12] {
+        assert!(started.elapsed().as_secs() < 20);
+        p.step();
+    }
+    p.key_press(Key::P);
+    p.step();
+    assert_eq!(shown(&mut p).0, 2);
+    p.key_press(Key::P);
+    p.step();
+    assert_eq!(shown(&mut p).0, 2);
+    p.key_press(Key::N);
+    p.step();
+    assert_eq!(shown(&mut p).0, 12);
+
+    // Only these two, still at the same image, and all again.
+    p.get_by_label("Key images").click();
+    p.run_steps(2);
+    p.get_by_label("Key images only").click();
+    p.run_steps(2);
+    assert_eq!(shown(&mut p), (2, 400.0, true));
+    p.get_by_label("Image 2 of 2");
+    p.get_by_label("Key images only").click();
+    p.run_steps(2);
+    assert_eq!(shown(&mut p).0, 12);
+    p.key_press(Key::Escape);
+    p.run_steps(2);
+
+    // The mark goes back when it cannot be written, and the reason is shown.
+    let library = app(&mut p).library().unwrap().clone();
+    library.delete_series(&[series]).unwrap();
+    assert!(key(app(&mut p)));
+    HOLD.set(true);
+    p.key_press(Key::K);
+    p.step();
+    assert!(!key(app(&mut p)));
+    HOLD.set(false);
+    until(&mut p, "failure", key);
+    p.get_by_label_contains("The key image was not saved");
+    p.get_by_label("Close message").click();
+    p.run_steps(2);
+    assert!(p.query_by_label_contains("was not saved").is_none());
+}

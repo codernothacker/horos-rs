@@ -2,6 +2,7 @@
 
 use super::cine::clock;
 use super::icons::Icon;
+use super::key_images::KeyImages;
 use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest};
 use crate::theme;
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
@@ -85,6 +86,8 @@ impl StudyView {
             link_menu(ui, cx);
             theme::gap(ui);
             self.cine_tools(ui, cx);
+            theme::gap(ui);
+            self.key_tools(ui, cx);
             if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
                 theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
             }
@@ -148,6 +151,31 @@ impl StudyView {
 }
 
 impl StudyView {
+    fn key_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        ui.add_enabled_ui(self.active().is_some(), |ui| {
+            let on = self.active().is_some_and(Content::is_key);
+            if theme::tool(ui, Icon::KeyImage, on, "Key image (K)").clicked() {
+                self.toggle_key(cx.services);
+            }
+            settings_menu(ui, "Key images", |ui| {
+                let images = self.active().map(|c| &c.key_images);
+                let any = images.is_some_and(KeyImages::any);
+                let mut only = images.is_some_and(KeyImages::only);
+                ui.add_enabled_ui(any || only, |ui| {
+                    if ui.button("Next (N)").clicked() {
+                        self.step_to_key(true);
+                    }
+                    if ui.button("Previous (P)").clicked() {
+                        self.step_to_key(false);
+                    }
+                    if ui.checkbox(&mut only, "Key images only").changed() {
+                        self.show_only_keys(only, cx.services);
+                    }
+                });
+            });
+        });
+    }
+
     fn cine_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
         ui.add_enabled_ui(several, |ui| {

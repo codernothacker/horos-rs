@@ -4,6 +4,7 @@ use super::Settings;
 use super::cell::Cell;
 use super::cine::Player;
 use super::gpu::Gfx;
+use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
 use super::text::{ImageText, image_text};
 use crate::theme;
@@ -32,6 +33,7 @@ pub struct Kept {
     pub source: Option<FrameRef>,
     /// Images side by side.
     pub grid: Grid,
+    pub only_keys: bool,
 }
 
 /// A series in a tile.
@@ -54,6 +56,7 @@ pub struct Content {
     /// Drawn on top.
     pub marks: Marks,
     pub player: Option<Player>,
+    pub key_images: KeyImages,
 }
 
 /// What the image asked for is doing.
@@ -155,7 +158,8 @@ impl Tile {
 }
 
 impl Content {
-    pub fn new(row: SeriesRow, frames: Vec<FrameRef>, loader: &FrameLoader) -> Self {
+    pub fn with(row: SeriesRow, key_images: KeyImages, loader: &FrameLoader) -> Self {
+        let frames = key_images.frames();
         Self {
             viewport: Viewport::new(frames.len(), [1.0; 2]),
             series: loader.open(frames),
@@ -169,6 +173,7 @@ impl Content {
             follow: None,
             marks: Marks::default(),
             player: None,
+            key_images,
         }
     }
 
@@ -177,6 +182,7 @@ impl Content {
             viewport: self.viewport.clone(),
             source: self.source().cloned(),
             grid: self.tiling.grid,
+            only_keys: self.key_images.only(),
         }
     }
 
@@ -663,10 +669,20 @@ impl Content {
         taken: Option<Rect>,
     ) {
         let player = self.player.as_ref().filter(|p| at == 0 && p.playing());
-        let playing = player.map(|p| AnnotationLine {
-            text: p.speed(),
-            rank: 0,
-        });
+        let shown = self.cells[at].on_screen().map(|o| o.index);
+        let line = |text: String, rank| AnnotationLine { text, rank };
+        let mut more = Vec::new();
+        more.extend(player.map(|p| line(p.speed(), 0)));
+        if let Some(index) = shown {
+            if self.key_images.is_key(index) {
+                more.push(line("Key image".into(), 0));
+            }
+            // The other number counts key images only.
+            let number = self.key_images.number(index);
+            if let Some(number) = number.filter(|_| self.key_images.only()) {
+                more.push(line(format!("Image {number} of the series"), 1));
+            }
+        }
         let cell = &mut self.cells[at];
         let Some(o) = cell.on_screen() else {
             return;
@@ -684,7 +700,7 @@ impl Content {
             settings,
             repeated: at > 0,
             probe,
-            more: playing.into_iter().collect(),
+            more,
             taken: taken.into_iter().collect(),
             right: 0.0,
             scale,
@@ -701,6 +717,13 @@ impl Content {
         let count = self.viewport.frame_count();
         if count < 2 {
             return;
+        }
+        let height = (rect.height() / count as f32).max(2.0);
+        for i in self.key_images.indices() {
+            let top = rect.top() + rect.height() * i as f32 / count as f32;
+            let at = pos2(rect.right() - 3.0, top);
+            let mark = Rect::from_min_size(at, vec2(3.0, height));
+            ui.painter().rect_filled(mark, 0.0, theme::WARN);
         }
         let at = self.viewport.state().frame as f32 / (count - 1) as f32;
         let length = (rect.height() / count as f32).clamp(6.0, 60.0);

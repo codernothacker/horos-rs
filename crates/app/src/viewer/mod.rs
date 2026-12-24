@@ -5,6 +5,7 @@ mod check;
 mod cine;
 mod gpu;
 mod icons;
+mod key_images;
 mod keys;
 mod link;
 #[allow(dead_code)] // Until the application uses it, with the restart.
@@ -26,14 +27,14 @@ use crate::browser::{CARD, Thumbnails, date, series_card};
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
 use eframe::egui::{self, Key, Stroke, Ui, pos2, vec2};
+use key_images::{KeyChange, KeyImages};
 use std::sync::Arc;
 use tile::TileInput;
 use viewer_engine::{
     Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
     Zoom, hang, select_protocol,
 };
-use viewer_library::{SeriesId, SeriesRow, StudyId, StudyRow, display_name};
-use viewer_types::FrameRef;
+use viewer_library::{FrameEntry, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u32);
@@ -45,11 +46,9 @@ pub enum ViewRequest {
     Dock,
     Close,
     /// Something in the library is different now, so the study list reads it again.
-    #[allow(dead_code)] // For key images.
     LibraryChanged,
     SaveSettings,
     /// The window with this view covers the screen, and the main window shows nothing else.
-    #[allow(dead_code)] // For layouts.
     FullScreen(bool),
 }
 
@@ -57,7 +56,9 @@ pub enum ViewRequest {
 pub enum Answer {
     Study(u64, Result<Box<(StudyRow, Vec<SeriesRow>)>, String>),
     /// Images for a tile.
-    Frames(u64, Result<Vec<FrameRef>, String>),
+    Frames(u64, Result<Vec<FrameEntry>, String>),
+    /// A mark was written, or not.
+    KeyImage(KeyChange, Result<(), String>),
 }
 
 /// Dragged from the list of series onto a tile.
@@ -78,6 +79,10 @@ pub struct StudyView {
     enlarged: Option<usize>,
     /// The layout was chosen, so none is made for the kind of study.
     laid_out: bool,
+    /// Something could not be saved.
+    problem: Option<String>,
+    /// To be told to the application.
+    library_changed: bool,
     error: Option<String>,
     requests: u64,
     /// The request for the study and its series whose answer counts.
@@ -99,7 +104,6 @@ pub struct ViewContext<'a> {
     pub own_window: bool,
     /// Keys go to one view per window.
     pub keys: bool,
-    #[allow(dead_code)] // For layouts.
     pub full_screen: bool,
     /// For the application.
     pub requests: Vec<ViewRequest>,
@@ -121,6 +125,8 @@ impl StudyView {
             active: 0,
             enlarged: None,
             laid_out: false,
+            problem: None,
+            library_changed: false,
             error: None,
             requests: 0,
             reading: None,
@@ -179,6 +185,7 @@ impl StudyView {
             // Asked for once more since then.
             Answer::Study(..) => {}
             Answer::Frames(request, frames) => self.frames_arrived(request, frames, services),
+            Answer::KeyImage(change, result) => self.key_written(change, result),
         }
     }
 
@@ -273,7 +280,7 @@ impl StudyView {
     fn frames_arrived(
         &mut self,
         request: u64,
-        frames: Result<Vec<FrameRef>, String>,
+        entries: Result<Vec<FrameEntry>, String>,
         services: Services,
     ) {
         let before = self.before.iter().position(|b| b.0 == request);
@@ -283,12 +290,14 @@ impl StudyView {
                 && *id == request
             {
                 let row = row.clone();
-                *tile = match frames {
-                    Ok(frames) if frames.is_empty() => {
+                *tile = match entries {
+                    Ok(entries) if entries.is_empty() => {
                         Tile::Failed(row, "It has no images.".into())
                     }
-                    Ok(frames) => {
-                        let mut content = Content::new(row, frames, services.loader);
+                    Ok(entries) => {
+                        let only = before.as_ref().is_some_and(|b| b.1.only_keys);
+                        let images = KeyImages::new(entries, only);
+                        let mut content = Content::with(row, images, services.loader);
                         if let Some((_, kept)) = before {
                             content.restore(&kept);
                         }
@@ -314,7 +323,7 @@ impl StudyView {
         *place = Tile::Waiting(self.requests, row.clone());
         let (view, request, library) = (self.id, self.requests, services.library.clone());
         services.tasks.query(move |bus: &Bus| {
-            let frames = library.frames(id).map_err(|e| e.to_string());
+            let frames = library.frame_entries(id).map_err(|e| e.to_string());
             bus.send(Message::View(view, Answer::Frames(request, frames)));
         });
     }
@@ -430,6 +439,9 @@ impl StudyView {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         self.drawn = true;
+        if std::mem::take(&mut self.library_changed) {
+            cx.requests.push(ViewRequest::LibraryChanged);
+        }
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {
             self.keys(ui, cx);
@@ -444,6 +456,18 @@ impl StudyView {
                 .exact_size(CARD.x + 26.0)
                 .resizable(false)
                 .show(ui, |ui| self.series_list(ui, cx));
+        }
+        if let Some(problem) = self.problem.clone() {
+            egui::Panel::bottom(ui.scope_id().with((salt, "problem")))
+                .frame(theme::bar(cx.own_window))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(theme::ERROR, problem);
+                        if theme::tool(ui, theme::Close, false, "Close message").clicked() {
+                            self.problem = None;
+                        }
+                    });
+                });
         }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if let Some(error) = &self.error {

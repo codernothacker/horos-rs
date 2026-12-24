@@ -10,6 +10,14 @@ impl StudyView {
         if pressed(Key::F11) {
             cx.requests.push(ViewRequest::FullScreen(!cx.full_screen));
         }
+        if pressed(Key::K) {
+            self.toggle_key(cx.services);
+        }
+        for (key, forward) in [(Key::N, true), (Key::P, false)] {
+            if pressed(key) {
+                self.step_to_key(forward);
+            }
+        }
         // One step back: to all tiles, then to the usual window.
         if (self.enlarged.is_some() || cx.full_screen) && pressed(Key::Escape) {
             if self.enlarged.is_some() {

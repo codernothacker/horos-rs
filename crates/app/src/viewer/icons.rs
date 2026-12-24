@@ -19,6 +19,7 @@ pub enum Icon {
     Play,
     Stop,
     FullScreen,
+    KeyImage,
 }
 
 impl Symbol for Icon {
@@ -147,6 +148,14 @@ impl Symbol for Icon {
                         at(4.8 * s, -1.0 * s),
                     ]);
                 }
+            }
+            Icon::KeyImage => {
+                let point = |i: i32| {
+                    let r = if i % 2 == 0 { 7.5 } else { 3.2 };
+                    let a = (36.0 * i as f32 - 90.0).to_radians();
+                    at(r * a.cos(), r * a.sin() + 0.5)
+                };
+                painter.add(Shape::closed_line((0..10).map(point).collect(), stroke));
             }
             Icon::Stop => {
                 let square = Rect::from_center_size(center, vec2(10.0, 10.0));
