@@ -1,6 +1,7 @@
 use crate::bits::for_each_bit;
+use crate::crop::Seen;
 use crate::work::{Callback, Stage, each_part};
-use crate::{Change, EditError, VolumeEdit};
+use crate::{Change, Crop, EditError, VolumeEdit};
 use viewer_types::{Vec3, dot};
 
 /// A picture of the volume, as plain numbers.
@@ -69,6 +70,9 @@ pub struct Scissor<'a> {
     /// Voxels whose centre is further behind the focus than this many mm do not change, see
     /// [`View::depth_of`]. `None` cuts through the whole depth.
     pub deepest: Option<f64>,
+    /// Give the crop box of the picture whenever it has one: a user must not cut what cannot be
+    /// seen.
+    pub crop: Option<Crop>,
 }
 
 pub const MAX_POINTS: usize = 1 << 16;
@@ -231,41 +235,55 @@ impl VolumeEdit {
         }
         let outline = Outline::new(scissor.outline)?;
         let projection = Projection::new(self, scissor);
+        let seen = scissor.crop.map(|c| Seen::new(self, &c)).transpose()?;
         let inside = scissor.cut != Cut::RemoveOutside;
         let hides = scissor.cut != Cut::RestoreInside;
         let grid = self.grid;
         let [last_x, ..] = grid.dims.map(|n| n - 1);
 
         let mut changed = self.empty_bits()?;
-        let stage = Stage::Marking;
-        each_part(&mut changed, grid.slice_words, stage, progress, |z, out| {
-            let slice = projection.first.plus(z as u32, projection.steps[2]);
-            for (y, out) in out.chunks_exact_mut(grid.row_words).enumerate() {
-                let start = slice.plus(y as u32, projection.steps[1]);
-                self.candidates(y as u32, z as u32, hides, out);
-                // A row is a straight line in the picture, and most of them miss the outline.
-                let ends =
-                    [0, last_x].map(|x| projection.pixel(start.plus(x, projection.steps[0])));
-                if let [Some(a), Some(b)] = ends
-                    && outline.misses(a, b)
-                {
-                    if inside {
-                        out.fill(0);
+        let (stage, voxels) = (Stage::Marking, self.voxels());
+        each_part(
+            &mut changed,
+            grid.slice_words,
+            voxels,
+            stage,
+            progress,
+            |z, out| {
+                let slice = projection.first.plus(z as u32, projection.steps[2]);
+                for (y, out) in out.chunks_exact_mut(grid.row_words).enumerate() {
+                    let start = slice.plus(y as u32, projection.steps[1]);
+                    self.candidates(y as u32, z as u32, hides, out);
+                    if let Some(seen) = &seen {
+                        seen.limit(grid.dims[0], y as u32, z as u32, out);
                     }
-                    continue;
+                    if out.iter().all(|w| *w == 0) {
+                        continue;
+                    }
+                    // A row is a straight line in the picture, and most of them miss the outline.
+                    let ends =
+                        [0, last_x].map(|x| projection.pixel(start.plus(x, projection.steps[0])));
+                    if let [Some(a), Some(b)] = ends
+                        && outline.misses(a, b)
+                    {
+                        if inside {
+                            out.fill(0);
+                        }
+                        continue;
+                    }
+                    for (i, word) in out.iter_mut().enumerate() {
+                        let mut changes = 0;
+                        for_each_bit(&[*word], |bit| {
+                            let x = (i * 64 + bit) as u32;
+                            let pixel = projection.pixel(start.plus(x, projection.steps[0]));
+                            let hit = pixel.is_some_and(|p| outline.contains(p) == inside);
+                            changes |= u64::from(hit) << bit;
+                        });
+                        *word = changes;
+                    }
                 }
-                for (i, word) in out.iter_mut().enumerate() {
-                    let mut changes = 0;
-                    for_each_bit(&[*word], |bit| {
-                        let x = (i * 64 + bit) as u32;
-                        let pixel = projection.pixel(start.plus(x, projection.steps[0]));
-                        let hit = pixel.is_some_and(|p| outline.contains(p) == inside);
-                        changes |= u64::from(hit) << bit;
-                    });
-                    *word = changes;
-                }
-            }
-        })?;
+            },
+        )?;
         self.change(&changed, hides)
     }
 }

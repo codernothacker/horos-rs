@@ -51,6 +51,7 @@ fn find(
         outline,
         cut,
         deepest,
+        crop: None,
     };
     edit.cut(&scissor, &mut go()).unwrap()
 }
@@ -337,6 +338,7 @@ fn many_slices_at_once() {
         outline: &outline,
         cut: Cut::RemoveInside,
         deepest: None,
+        crop: None,
     };
     let mut last = 0;
     let mut half = |p: Progress| {
@@ -396,6 +398,7 @@ fn cameras_that_make_no_sense() {
             outline,
             cut: Cut::RemoveInside,
             deepest,
+            crop: None,
         };
         edit.cut(&scissor, &mut go()).map(|c| c.voxels())
     };

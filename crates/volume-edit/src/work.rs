@@ -5,14 +5,14 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Stage {
-    /// Copying the shown voxels, when some are hidden.
-    Preparing,
     /// `done` counts the voxels found, which rarely get to `total`.
     Growing,
     /// Adding the margin.
     Widening,
-    /// Finding the voxels that change.
+    /// Finding the voxels that can or do change.
     Marking,
+    /// Reading all voxels, to know the volume again.
+    Comparing,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -36,21 +36,22 @@ pub(crate) fn report(
     }
 }
 
-/// Below this many values of `data` one thread is faster.
-const FEW: usize = 1 << 14;
+/// Up to this many voxels one thread is faster.
+const FEW: u64 = 1 << 20;
 
 /// Calls `work` with the number and the content of every part of `size` elements, on several
-/// threads.
+/// threads when they stand for many voxels.
 pub(crate) fn each_part<T: Send>(
     data: &mut [T],
     size: usize,
+    voxels: u64,
     stage: Stage,
     progress: Callback<'_>,
     work: impl Fn(usize, &mut [T]) + Sync,
 ) -> Result<(), EditError> {
     let total = data.len().div_ceil(size) as u64;
-    let threads = match data.len() {
-        0..FEW => 1,
+    let threads = match voxels {
+        0..=FEW => 1,
         _ => std::thread::available_parallelism().map_or(1, |n| n.get().min(8)),
     };
     let parts = Mutex::new(data.chunks_mut(size).enumerate());

@@ -145,6 +145,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             outline: &outline,
             cut: Cut::RemoveOutside,
             deepest: None,
+            crop: None,
         };
         let _ = timed(&format!("remove outside, {name}"), || {
             edit.cut(&scissor, &mut go)
@@ -165,10 +166,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         timed("  undo", || edit.undo());
     }
 
-    let options = PickOptions::new(Criterion::Range {
+    let criterion = Criterion::Range {
         low: 300.0,
         high: f64::INFINITY,
-    });
+    };
+    let options = PickOptions::new(criterion, None);
     let seed = [256, 366, slices / 2];
     let whole = timed("bone, nothing hidden", || {
         edit.pick(&volume, seed, &options, &mut go)
@@ -187,12 +189,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "  step of {:.2} MiB",
         bone.change.bytes() as f64 / f64::from(1 << 20)
     );
-    let applied = timed("  apply", || edit.apply(bone.change))?;
+    timed("  apply", || edit.apply(bone.change))?;
 
-    let mut visible = timed("bytes for the mask", || edit.visible())?;
-    timed("bytes again, within the box", || {
-        edit.update_visible(&mut visible, &applied.bounds)
+    drop(timed("bytes for a surface", || edit.visible())?);
+    // Half of the volume, at an angle.
+    let crop = Crop {
+        center: [0.0, 0.0, middle],
+        half_axes: [
+            [100.0, 60.0, 0.0],
+            [-60.0, 100.0, 0.0],
+            [0.0, 0.0, middle * 0.8],
+        ],
+    };
+    let cropped = PickOptions::new(criterion, Some(crop));
+    timed("bone in a crop box", || {
+        VolumeEdit::new(&volume, 0)?.pick(&volume, seed, &cropped, &mut go)
     })?;
+    let bytes = timed("save", || edit.save(&volume, &mut go))?;
+    println!("  {:.2} MiB", bytes.len() as f64 / f64::from(1 << 20));
+    timed("load", || VolumeEdit::load(&volume, 0, &bytes, &mut go))?;
     drop(timed("masked copy", || edit.masked(&volume, f32::NAN))?);
     let all = timed("restore all", || edit.restore_all())?;
     timed("  apply", || edit.apply(all))?;
@@ -206,17 +221,37 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let adapter = pollster::block_on(instance.request_adapter(&Default::default()))?;
     println!("{}", adapter.get_info().name);
     let (device, queue) = pollster::block_on(adapter.request_device(&Default::default()))?;
+    let wait = || {
+        queue.submit([]);
+        device.poll(wgpu::PollType::wait_indefinitely())
+    };
     for depth in [slices, 1000] {
         let dims = [512, 512, depth];
-        visible.clear();
-        visible.extend((0..512usize * 512 * depth as usize).map(|i| u8::from(i / 40 % 44 >= 24)));
-        for _ in 0..3 {
-            timed(&format!("upload of a mask of {depth} slices"), || {
-                let mask = VolumeMask::upload(&device, &queue, dims, &visible)?;
-                queue.submit([]);
-                device.poll(wgpu::PollType::wait_indefinitely())?;
-                Ok::<_, Box<dyn std::error::Error>>(mask)
-            })?;
+        let shown: Vec<u64> = (0..8 * 512 * u64::from(depth))
+            .map(|i| i.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .collect();
+        let mut mask = VolumeMask::upload(&device, &queue, dims, &shown)?;
+        wait()?;
+        println!("mask of {depth} slices");
+        let middle = depth / 2;
+        let parts = [
+            ("the whole", [0..512, 0..512, 0..depth]),
+            ("half", [128..384, 0..512, 0..depth]),
+            (
+                "60 x 60 through all rows",
+                [200..260, 0..512, middle - 30..middle + 30],
+            ),
+            ("60 x 60 through all slices", [200..260, 200..260, 0..depth]),
+            ("one voxel", [200..201, 200..201, middle..middle + 1]),
+        ];
+        for (name, part) in parts {
+            for _ in 0..3 {
+                timed(&format!("  {name}"), || {
+                    mask.update(&device, &queue, &shown, &part)?;
+                    wait()?;
+                    Ok::<_, Box<dyn std::error::Error>>(())
+                })?;
+            }
         }
     }
     Ok(())

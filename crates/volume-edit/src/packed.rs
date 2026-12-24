@@ -46,35 +46,69 @@ impl Packed {
         content as u64
     }
 
-    /// Turns every bit of the set.
-    pub fn flip(&self, target: &mut [u64]) {
+    pub fn runs_from(bytes: &[u8]) -> Result<Self, EditError> {
+        let mut copy = reserved(bytes.len())?;
+        copy.extend_from_slice(bytes);
+        Ok(Self::Runs(copy))
+    }
+
+    pub fn words_from(first: usize, bytes: &[u8]) -> Result<Self, EditError> {
+        let (parts, []) = bytes.as_chunks::<8>() else {
+            return Err(EditError::Damaged);
+        };
+        let mut words = reserved(parts.len())?;
+        words.extend(parts.iter().map(|part| u64::from_le_bytes(*part)));
+        Ok(Self::Words { first, words })
+    }
+
+    /// Turns every bit of the set. `false`, after a part of it, if the set is damaged or
+    /// larger than the target.
+    #[must_use]
+    pub fn flip(&self, target: &mut [u64]) -> bool {
         match self {
             Self::Words { first, words } => {
-                for (t, w) in target[*first..].iter_mut().zip(words) {
-                    *t ^= w;
-                }
+                let end = first.checked_add(words.len());
+                let Some(part) = end.and_then(|end| target.get_mut(*first..end)) else {
+                    return false;
+                };
+                part.iter_mut().zip(words).for_each(|(t, w)| *t ^= w);
             }
             Self::Runs(bytes) => {
-                let mut bytes = bytes.iter();
-                let mut next = || {
-                    let (mut n, mut shift) = (0usize, 0);
-                    loop {
-                        let b = *bytes.next()?;
-                        n |= usize::from(b & 0x7F) << shift;
-                        shift += 7;
-                        if b < 0x80 {
-                            return Some(n);
+                let mut rest = &bytes[..];
+                let mut at = 0usize;
+                while !rest.is_empty() {
+                    let (Some(gap), Some(run)) = (number(&mut rest), number(&mut rest)) else {
+                        return false;
+                    };
+                    let start = at.checked_add(gap);
+                    let end = start.and_then(|start| start.checked_add(run));
+                    match (start, end) {
+                        (Some(start), Some(end)) if start < end && end <= target.len() * 64 => {
+                            flip_run(target, start, end);
+                            at = end;
                         }
+                        _ => return false,
                     }
-                };
-                let mut at = 0;
-                while let (Some(gap), Some(run)) = (next(), next()) {
-                    flip_run(target, at + gap, at + gap + run);
-                    at += gap + run;
                 }
             }
         }
+        true
     }
+}
+
+/// `None` if it does not end or is too large.
+fn number(bytes: &mut &[u8]) -> Option<usize> {
+    let mut n = 0u64;
+    // Nine times seven bits.
+    for i in 0..9 {
+        let (&b, rest) = bytes.split_first()?;
+        *bytes = rest;
+        n |= u64::from(b & 0x7F) << (7 * i);
+        if b < 0x80 {
+            return usize::try_from(n).ok();
+        }
+    }
+    None
 }
 
 fn reserved<T>(n: usize) -> Result<Vec<T>, EditError> {
@@ -139,9 +173,9 @@ mod tests {
         // 138 = 0b1_0001010, 54 = 255 - 201.
         assert_eq!(bytes[..], [2, 3, 58, 0x8A, 1, 54, 1]);
         let mut back = [0; 4];
-        packed.flip(&mut back);
+        assert!(packed.flip(&mut back));
         assert_eq!(back, words);
-        packed.flip(&mut back);
+        assert!(packed.flip(&mut back));
         assert_eq!(back, [0; 4]);
     }
 
@@ -153,9 +187,28 @@ mod tests {
         assert!(matches!(&packed, Packed::Words { first: 1, words } if words.len() == 1));
         assert_eq!(packed.bytes(), 8);
         let mut back = [0; 4];
-        packed.flip(&mut back);
+        assert!(packed.flip(&mut back));
         assert_eq!(back, words);
         assert_eq!(Packed::new(&[0; 4]).unwrap().bytes(), 0);
+        for damaged in [
+            &[2][..],
+            &[2, 0],
+            &[200, 1, 57],
+            &[0x80],
+            &[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0x7F],
+            &[0, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 1],
+        ] {
+            let packed = Packed::runs_from(damaged).unwrap();
+            assert!(!packed.flip(&mut [0; 4]), "{damaged:?}");
+        }
+        assert!(Packed::runs_from(&[200, 1, 56]).unwrap().flip(&mut [0; 4]));
+        assert!(!Packed::words_from(4, &[1; 8]).unwrap().flip(&mut [0; 4]));
+        assert!(
+            !Packed::words_from(usize::MAX, &[1; 8])
+                .unwrap()
+                .flip(&mut [0; 4])
+        );
+        assert!(Packed::words_from(0, &[1; 9]).is_err());
         assert_eq!([0, 127, 128, 16384].map(length), [1, 1, 2, 3]);
     }
 }
