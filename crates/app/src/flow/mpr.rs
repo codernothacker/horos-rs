@@ -323,7 +323,11 @@ impl Step for Moves {
         self.left -= 1;
         stage.input();
         // To and fro, so that every view changes and none leaves the volume.
-        let by = if self.left % 2 == 0 { 7.0 } else { -7.0 };
+        let by = if self.left.is_multiple_of(2) {
+            7.0
+        } else {
+            -7.0
+        };
         let to = s.planes.get().crosshair().map(|v| v + by);
         s.apply(Move::MoveCrosshair { to });
         stage.restart_clock();

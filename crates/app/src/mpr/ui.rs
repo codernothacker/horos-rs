@@ -83,6 +83,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
 // Tools
 
 fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+    let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 2.0;
         if let Some(scene) = w.scene_mut() {
@@ -102,6 +103,11 @@ fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             };
             if theme::tool(ui, icon, false, hint).clicked() {
                 f.wishes.push(wish);
+            }
+            // The title of a native window names nobody, and small views have no room.
+            if let Some(name) = patient.filter(|_| f.own_window && !f.hide_identity) {
+                theme::gap(ui);
+                ui.add(egui::Label::new(name).truncate());
             }
         });
     });

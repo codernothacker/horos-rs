@@ -489,11 +489,8 @@ fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size: f32
 /// What limits the picture, in the middle where nobody overlooks it.
 fn banner(painter: &Painter, rect: Rect, marks: &[String]) {
     let width = (rect.width() * 0.62).max(120.0);
-    let mut top = rect.top() + 26.0;
-    if rect.width() < 520.0 {
-        // Below the text in the corners.
-        top += 34.0;
-    }
+    // Below the text in the corners.
+    let mut top = rect.top() + 60.0;
     for mark in marks {
         let mut job = egui::text::LayoutJob::simple(mark.clone(), font(11.5), theme::WARN, width);
         job.halign = egui::Align::Center;
