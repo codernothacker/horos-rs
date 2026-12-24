@@ -1,0 +1,276 @@
+// raycast.rs adds the textures of the volume, `interpolate`, `hidden` and `fs_main`, which
+// calls one of `project`, `render` and `pick`.
+
+struct Params {
+    // Voxel coordinates of a pixel's ray at 0 mm: origin + column * origin_col + row * origin_row.
+    origin: vec4f,
+    origin_col: vec4f,
+    origin_row: vec4f,
+    // Its direction in patient space, of any length.
+    ray: vec4f,
+    ray_col: vec4f,
+    ray_row: vec4f,
+    // Rows of the matrix from patient directions to voxels; also from a gradient per voxel
+    // to one per mm, when it multiplies from the left.
+    inverse: array<vec4f, 3>,
+    // From voxels to the crop box, which reaches from -1 to 1.
+    crop: array<vec4f, 3>,
+    dims: vec3i,
+    max_count: i32,
+    // Bricks per axis, and voxels from one to the next; see volume.rs.
+    grid: vec3i,
+    // Samples taken in place of one.
+    refine: i32,
+    step: vec3i,
+    mode: u32,
+    // Ambient, diffuse, specular, power.
+    light: vec4f,
+    background: vec3f,
+    shaded: u32,
+    // The longest distance between samples, in mm.
+    gap: f32,
+    // No sample is before this many mm.
+    near: f32,
+    outside: f32,
+    // The opacity that `pick` looks for.
+    threshold: f32,
+    // The value of the first entry of the table, and entries per value.
+    first: f32,
+    scale: f32,
+    pad: vec2u,
+}
+
+const MEAN: u32 = 0u;
+const MAX: u32 = 1u;
+const MIN: u32 = 2u;
+const TABLE_LAST: i32 = 1023;
+
+@group(0) @binding(0) var<uniform> params: Params;
+// Colour, and the opacity of 1 mm.
+@group(0) @binding(1) var<uniform> transfer: array<vec4f, 1024>;
+
+@vertex
+fn vs_main(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u));
+    return vec4f(p * 2.0 - 1.0, 0.0, 1.0);
+}
+
+fn trilinear(t: texture_3d<f32>, a: vec3i, b: vec3i, f: vec3f) -> f32 {
+    let y0z0 = mix(textureLoad(t, a, 0).r, textureLoad(t, vec3i(b.x, a.y, a.z), 0).r, f.x);
+    let y1z0 = mix(textureLoad(t, vec3i(a.x, b.y, a.z), 0).r, textureLoad(t, vec3i(b.x, b.y, a.z), 0).r, f.x);
+    let y0z1 = mix(textureLoad(t, vec3i(a.x, a.y, b.z), 0).r, textureLoad(t, vec3i(b.x, a.y, b.z), 0).r, f.x);
+    let y1z1 = mix(textureLoad(t, vec3i(a.x, b.y, b.z), 0).r, textureLoad(t, b, 0).r, f.x);
+    return mix(mix(y0z0, y1z0, f.y), mix(y0z1, y1z1, f.y), f.z);
+}
+
+fn sample_volume(v: vec3f) -> f32 {
+    let lo = floor(v);
+    let i = vec3i(lo);
+    let last = params.dims - 1;
+    return interpolate(clamp(i, vec3i(0), last), clamp(i + 1, vec3i(0), last), v - lo);
+}
+
+struct Ray {
+    // In voxels, and voxels per mm.
+    start: vec3f,
+    move_by: vec3f,
+    // Unit vector in patient space.
+    direction: vec3f,
+    // In mm: where the ray enters, and between samples.
+    enter: f32,
+    gap: f32,
+    // 0 when it misses.
+    count: i32,
+}
+
+// The part of the range that is between `low` and `high` on every axis.
+fn clip(start: vec3f, move_by: vec3f, low: vec3f, high: vec3f, range: vec2f) -> vec2f {
+    var part = range;
+    for (var i = 0; i < 3; i++) {
+        if abs(move_by[i]) < 1e-7 {
+            if start[i] < low[i] || start[i] > high[i] {
+                return vec2f(1.0, 0.0);
+            }
+            continue;
+        }
+        let a = (low[i] - start[i]) / move_by[i];
+        let b = (high[i] - start[i]) / move_by[i];
+        part = vec2f(max(part.x, min(a, b)), min(part.y, max(a, b)));
+    }
+    return part;
+}
+
+// Every ray is cut into equal parts, no longer than `gap`, with a sample in the middle of
+// each. So neither the opacity nor the mean of an even material depends on `gap`.
+fn ray_of(p: vec2f) -> Ray {
+    var ray: Ray;
+    ray.start = params.origin.xyz + p.x * params.origin_col.xyz + p.y * params.origin_row.xyz;
+    ray.direction = normalize(params.ray.xyz + p.x * params.ray_col.xyz + p.y * params.ray_row.xyz);
+    ray.move_by = vec3f(
+        dot(params.inverse[0].xyz, ray.direction),
+        dot(params.inverse[1].xyz, ray.direction),
+        dot(params.inverse[2].xyz, ray.direction),
+    );
+    var part = vec2f(params.near, 1e9);
+    part = clip(ray.start, ray.move_by, vec3f(-0.5), vec3f(params.dims) - 0.5, part);
+    let at = vec4f(ray.start, 1.0);
+    let to = vec4f(ray.move_by, 0.0);
+    part = clip(
+        vec3f(dot(params.crop[0], at), dot(params.crop[1], at), dot(params.crop[2], at)),
+        vec3f(dot(params.crop[0], to), dot(params.crop[1], to), dot(params.crop[2], to)),
+        vec3f(-1.0),
+        vec3f(1.0),
+        part,
+    );
+    let length = part.y - part.x;
+    ray.enter = part.x;
+    ray.gap = 0.0;
+    ray.count = 0;
+    if length > 0.0 {
+        // The subtraction keeps rounding from adding a sample.
+        let count = clamp(i32(ceil(length / params.gap - 1e-3)), 1, params.max_count);
+        ray.count = count * params.refine;
+        ray.gap = length / f32(ray.count);
+    }
+    return ray;
+}
+
+fn distance_of(ray: Ray, j: i32) -> f32 {
+    return ray.enter + (f32(j) + 0.5) * ray.gap;
+}
+
+fn classify(x: f32) -> vec4f {
+    let at = clamp((x - params.first) * params.scale, 0.0, f32(TABLE_LAST));
+    let i = i32(at);
+    return mix(transfer[i], transfer[min(i + 1, TABLE_LAST)], at - f32(i));
+}
+
+// Opacity over the length of one sample, from that of 1 mm.
+fn over(opacity: f32, gap: f32) -> f32 {
+    if opacity >= 1.0 {
+        return 1.0;
+    }
+    return 1.0 - exp(gap * log(1.0 - opacity));
+}
+
+// A light at the viewer, on both sides of a surface.
+fn shade(color: vec3f, v: vec3f, direction: vec3f) -> vec3f {
+    var slope = vec3f(0.0);
+    // Differences over two voxels. One loop, because Direct3D copies the sampling of 16
+    // bricks to every place that calls it.
+    for (var i = 0; i < 6; i++) {
+        let axis = i / 2;
+        let side = f32(i % 2) * 2.0 - 1.0;
+        let offset = side * vec3f(f32(axis == 0), f32(axis == 1), f32(axis == 2));
+        let row = params.inverse[axis].xyz;
+        slope += side * sample_volume(v + offset) * row;
+    }
+    let size = length(slope);
+    // Even material has no surface.
+    if size < 1e-12 {
+        return color;
+    }
+    let facing = min(abs(dot(slope / size, direction)), 1.0);
+    let shine = params.light.z * exp(params.light.w * log(max(facing, 1e-6)));
+    return min(color * (params.light.x + params.light.y * facing) + shine, vec3f(1.0));
+}
+
+fn project(p: vec2f) -> vec4f {
+    let ray = ray_of(p);
+    var acc = 0.0;
+    var count = 0.0;
+    for (var j = 0; j < ray.count; j++) {
+        let v = ray.start + distance_of(ray, j) * ray.move_by;
+        if hidden(v) {
+            continue;
+        }
+        let x = sample_volume(v);
+        if count == 0.0 {
+            acc = x;
+        } else if params.mode == MEAN {
+            acc += x;
+        } else if params.mode == MAX {
+            acc = max(acc, x);
+        } else {
+            acc = min(acc, x);
+        }
+        count += 1.0;
+    }
+    if count == 0.0 {
+        return vec4f(params.outside, 0.0, 0.0, 1.0);
+    }
+    if params.mode == MEAN {
+        acc /= count;
+    }
+    return vec4f(acc, 0.0, 0.0, 1.0);
+}
+
+fn render(p: vec2f) -> vec4f {
+    let ray = ray_of(p);
+    var color = vec3f(0.0);
+    var clear = 1.0;
+    for (var j = 0; j < ray.count; j++) {
+        let v = ray.start + distance_of(ray, j) * ray.move_by;
+        if hidden(v) {
+            continue;
+        }
+        let material = classify(sample_volume(v));
+        if material.a <= 0.0 {
+            continue;
+        }
+        var lit = material.rgb;
+        if params.shaded != 0u {
+            lit = shade(lit, v, ray.direction);
+        }
+        let opacity = over(material.a, ray.gap);
+        color += clear * opacity * lit;
+        clear *= 1.0 - opacity;
+        // What is behind changes the picture by a quarter of a step of 8 bits at most.
+        if clear < 1e-3 {
+            break;
+        }
+    }
+    return vec4f(color + clear * params.background, 1.0);
+}
+
+// Three pixels: whether there is something, its distance in mm, and its value. Each is the
+// four bytes of a number, as not every adapter can render to exact floats.
+fn pick(pixel: i32) -> vec4f {
+    // The parameters are those of one ray.
+    let ray = ray_of(vec2f(0.0));
+    var found = false;
+    var place = 0.0;
+    var value = 0.0;
+    var clear = 1.0;
+    for (var j = 0; j < ray.count; j++) {
+        let t = distance_of(ray, j);
+        let v = ray.start + t * ray.move_by;
+        if hidden(v) {
+            continue;
+        }
+        let x = sample_volume(v);
+        if params.mode == MAX || params.mode == MIN {
+            let better = select((x < value), (x > value), params.mode == MAX);
+            if !found || better {
+                found = true;
+                place = t;
+                value = x;
+            }
+            continue;
+        }
+        clear *= 1.0 - over(classify(x).a, ray.gap);
+        if 1.0 - clear >= params.threshold {
+            found = true;
+            place = t;
+            value = x;
+            break;
+        }
+    }
+    var bits = u32(found);
+    if pixel == 1 {
+        bits = bitcast<u32>(place);
+    } else if pixel == 2 {
+        bits = bitcast<u32>(value);
+    }
+    return unpack4x8unorm(bits);
+}

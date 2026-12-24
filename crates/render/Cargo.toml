@@ -16,3 +16,6 @@ pollster = "0.4"
 thiserror = "2"
 wgpu = "30"
 
+[dev-dependencies]
+# The one inside wgpu, to translate shaders for Direct3D and OpenGL on any machine.
+naga = { version = "30", features = ["wgsl-in", "hlsl-out", "glsl-out"] }

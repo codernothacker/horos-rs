@@ -331,23 +331,19 @@ impl ResliceTarget {
     }
 }
 
-type Pipeline = (wgpu::BindGroupLayout, wgpu::RenderPipeline);
+pub(crate) type Pipeline = (wgpu::BindGroupLayout, wgpu::RenderPipeline);
 
-/// For volumes of `bricks` textures at most.
-fn pipeline(
-    device: &wgpu::Device,
-    format: ScalarFormat,
-    bricks: u32,
-) -> Result<Pipeline, RenderError> {
-    let mut source = String::from(include_str!("reslice.wgsl"));
-    let mut entries = vec![crate::display::uniform_entry(0)];
+pub(crate) fn brick_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
+    crate::display::texture_entry(binding, wgpu::TextureViewDimension::D3)
+}
+
+/// The textures of up to `bricks` bricks from binding `first` on, and `interpolate`, for a
+/// shader with `trilinear` and with `grid` and `step` in its `params`.
+pub(crate) fn brick_source(bricks: u32, first: u32) -> String {
+    let mut source = String::new();
     for i in 0..bricks {
-        let binding = i + 1;
+        let binding = first + i;
         source += &format!("@group(0) @binding({binding}) var brick{i}: texture_3d<f32>;\n");
-        entries.push(crate::display::texture_entry(
-            binding,
-            wgpu::TextureViewDimension::D3,
-        ));
     }
     if bricks == 1 {
         source += "fn interpolate(a: vec3i, b: vec3i, f: vec3f) -> f32 {
@@ -365,6 +361,18 @@ fn pipeline(
         }
         source += "default: { return trilinear(brick0, a - start, b - start, f); }}}";
     }
+    source
+}
+
+/// For volumes of `bricks` textures at most.
+fn pipeline(
+    device: &wgpu::Device,
+    format: ScalarFormat,
+    bricks: u32,
+) -> Result<Pipeline, RenderError> {
+    let source = String::from(include_str!("reslice.wgsl")) + &brick_source(bricks, 1);
+    let mut entries = vec![crate::display::uniform_entry(0)];
+    entries.extend((1..=bricks).map(brick_entry));
     crate::display::fullscreen_pipeline(
         device,
         "reslice",
@@ -376,7 +384,7 @@ fn pipeline(
 
 /// `[x, y, width, height]` of the areas that together make up `size`, each with at most
 /// `limit` samples, or one pixel.
-fn areas(size: [u32; 2], samples: u32, limit: u64) -> impl Iterator<Item = [u32; 4]> {
+pub(crate) fn areas(size: [u32; 2], samples: u32, limit: u64) -> impl Iterator<Item = [u32; 4]> {
     let pixels = (limit / u64::from(samples)).max(1);
     let clip = |n: u64, max: u32| n.clamp(1, u64::from(max)) as u32;
     let width = clip(pixels, size[0]);

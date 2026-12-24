@@ -124,6 +124,15 @@ impl GpuVolume {
         self.shape.dims
     }
 
+    pub fn shape(&self) -> &VolumeShape {
+        &self.shape
+    }
+
+    /// Smallest and largest voxel.
+    pub fn range(&self) -> [f32; 2] {
+        self.range
+    }
+
     /// Graphics memory taken, as counted in [`crate::memory::used`].
     pub fn bytes(&self) -> u64 {
         self.bytes

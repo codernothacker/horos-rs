@@ -18,6 +18,8 @@ pub enum RenderError {
     DegenerateGeometry,
     #[error("invalid slab: {0}")]
     InvalidSlab(&'static str),
+    #[error("cannot cast rays: {0}")]
+    InvalidRaycast(&'static str),
     #[error("view transform is not usable (zoom, aspect and centre must be finite, scale > 0)")]
     InvalidView,
     #[error("window centre and width must be finite")]
