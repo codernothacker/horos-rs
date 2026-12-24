@@ -103,7 +103,8 @@ impl Browser {
 
         let heights = Heights::of(size);
         let start = rect.top() + size.edge() + size.control();
-        let body = Rect::from_min_max(pos2(rect.left(), start), rect.max);
+        let low = rect.bottom() - self.room_for_notice(ui, rect, size);
+        let body = Rect::from_min_max(pos2(rect.left(), start), pos2(rect.right(), low));
         let who = name(&row.patient_name);
         let room = body.height() - heights.rest(size);
         let most = (room / (2.0 * LEADING + 0.2)).clamp(LEAST_NAME, look::NAME);
@@ -178,13 +179,34 @@ impl Browser {
         self.say_what_it_is_for(ui, rect, size);
     }
 
-    /// Always there, as the bar at the bottom does not say it below a patient.
-    fn say_what_it_is_for(&mut self, ui: &Ui, rect: Rect, size: Size) {
-        let low = rect.bottom() - if size == Size::Usual { 28.0 } else { 6.0 };
-        let words = match self.hero_caption.take() {
+    fn notice(&self) -> String {
+        match &self.hero_caption {
             Some(caption) => format!("{caption}. Not for diagnostic use"),
             None => "Not for diagnostic use".into(),
+        }
+    }
+
+    /// Below the names of the series, when these go on to where the notice is.
+    fn room_for_notice(&self, ui: &Ui, rect: Rect, size: Size) -> f32 {
+        let heights = Heights::of(size);
+        let count = match &self.preview {
+            Some((_, Ok(rows))) => rows.len(),
+            _ => 0,
         };
+        let series = rect.left() + count as f32 * (heights.series + 16.0);
+        let words = self.notice();
+        let words = widgets::line(ui, &words, look::SMALL, Weight::Medium, WARN, f32::INFINITY);
+        if series < rect.right() - words.size().x - 12.0 {
+            return 0.0;
+        }
+        (notice_low(size) + words.size().y + 6.0 - heights.bottom).max(0.0)
+    }
+
+    /// Always there, as the bar at the bottom does not say it below a patient.
+    fn say_what_it_is_for(&mut self, ui: &Ui, rect: Rect, size: Size) {
+        let low = rect.bottom() - notice_low(size);
+        let words = self.notice();
+        self.hero_caption = None;
         widgets::warning(ui, pos2(rect.right(), low), Align2::RIGHT_BOTTOM, &words);
     }
 
@@ -475,6 +497,11 @@ impl Browser {
         }
         card.on_hover_text(hint);
     }
+}
+
+/// Below the notice.
+fn notice_low(size: Size) -> f32 {
+    if size == Size::Usual { 28.0 } else { 6.0 }
 }
 
 /// Without its number, which is in the hint.

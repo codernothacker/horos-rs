@@ -380,3 +380,35 @@ fn everything_has_room_in_windows_of_any_size() {
         }
     }
 }
+
+#[test]
+fn the_notice_lies_on_no_caption() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = patients(folder.path());
+    app(&mut p).browser.search("Maria");
+    idle(&mut p);
+    let mut near = 0;
+    for (h, wide) in [(600.0, 480..1100), (940.0, 1300..1500)] {
+        for w in wide.step_by(20) {
+            p.set_size(vec2(w as f32, h));
+            idle(&mut p);
+            let texts = p.output().shapes.iter().filter_map(|s| match &s.shape {
+                eframe::egui::Shape::Text(t) if !t.galley.text().is_empty() => {
+                    let seen = t.visual_bounding_rect().intersect(s.clip_rect);
+                    Some((t.galley.text().to_owned(), seen))
+                }
+                _ => None,
+            });
+            let texts: Vec<(String, Rect)> = texts.collect();
+            let is_notice = |t: &&(String, Rect)| t.0.contains("Not for diagnostic use");
+            let notice = texts.iter().find(is_notice).expect("a notice").1;
+            for (text, place) in texts.iter().filter(|t| !is_notice(t)) {
+                let both = place.intersect(notice);
+                let apart = both.width() < 0.5 || both.height() < 0.5;
+                assert!(apart, "{w} x {h}: {text} {place} and {notice}");
+                near += u32::from(text.ends_with("images") && place.right() > notice.left());
+            }
+        }
+    }
+    assert!(near > 0, "no window was narrow enough");
+}
