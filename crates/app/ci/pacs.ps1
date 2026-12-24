@@ -39,6 +39,7 @@ if (-not $answers) { throw "dcmqrscp does not answer" }
 & "$dcmtk\bin\storescu.exe" -v -aec ARCHIVE +sd 127.0.0.1 21112 data-archive *> out/storescu.txt
 if ($LASTEXITCODE -ne 0) { Get-Content out/storescu.txt; throw "storescu failed" }
 # For flow/pacs.rs.
-@("VIEWER_FLOW_ARCHIVE_PORT=21112", "VIEWER_FLOW_LISTENER_PORT=21113",
-  "VIEWER_FLOW_ARCHIVE_AREA=$PWD\area", "VIEWER_FLOW_ARCHIVE_DATA=$PWD\data-archive") |
-  Add-Content $env:GITHUB_ENV
+$env:VIEWER_FLOW_ARCHIVE_PORT = "21112"
+$env:VIEWER_FLOW_LISTENER_PORT = "21113"
+$env:VIEWER_FLOW_ARCHIVE_AREA = "$PWD\area"
+$env:VIEWER_FLOW_ARCHIVE_DATA = "$PWD\data-archive"
