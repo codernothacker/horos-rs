@@ -11,6 +11,7 @@ use super::link::{Changed, Follow, Marks};
 use super::mouse::{Buttons, Drag};
 use super::settings::Annotations;
 use super::slab::Slab;
+use super::text;
 use super::text::{ImageText, Title, image_text};
 use crate::browser::series_title;
 use crate::films;
@@ -759,7 +760,9 @@ impl Content {
         let refused = marks.refused.as_deref();
         let refused = refused.filter(|_| input.settings.annotations);
         let mut refused = refused.zip(spots.first().map(|p| p.0));
-        let short = self.is_told(ui, refused.map(|r| r.0));
+        let told = self.is_told(ui, refused.map(|r| r.0));
+        // In a very small tile all of it would lie on the texts.
+        let short = told || refused.is_some_and(|(_, at)| text::is_tiny(at));
         let chip = refused.map(|(text, rect)| {
             let shown = if short { "Not linked" } else { text };
             (text, refusal_place(ui, rect, shown, theme::WARN, 0.0))
@@ -880,7 +883,9 @@ impl Content {
         let spot = |(at, (rect, area)): (usize, &(Rect, Area))| {
             let mut free = self.free.intersect(*rect);
             // In a wide image they have room between these.
-            if simple && at == 0 && free.width() < 800.0 {
+            if simple && text::is_tiny(free) {
+                *free.top_mut() += 26.0;
+            } else if simple && at == 0 && free.width() < 800.0 {
                 let height = if free.width() < 330.0 { 30.0 } else { 40.0 };
                 *free.top_mut() += height;
             }

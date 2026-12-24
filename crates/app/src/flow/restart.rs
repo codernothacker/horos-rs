@@ -33,8 +33,11 @@ pub fn steps(restarts: usize) -> Vec<Box<dyn Step>> {
             }),
             Box::new(Lose { drawing: false }),
         ],
-        1 => vec![Box::new(Restored), Box::new(Lose { drawing: true })],
-        _ => vec![Box::new(Restored)],
+        1 => vec![
+            Box::new(Restored::default()),
+            Box::new(Lose { drawing: true }),
+        ],
+        _ => vec![Box::new(Restored::default())],
     }
 }
 
@@ -65,7 +68,11 @@ impl Step for Lose {
     }
 }
 
-struct Restored;
+#[derive(Default)]
+struct Restored {
+    /// Whether the user was told about the new start.
+    told: Option<bool>,
+}
 
 impl Step for Restored {
     fn name(&self) -> String {
@@ -79,7 +86,14 @@ impl Step for Restored {
         _: &egui::Context,
     ) -> Result<bool, String> {
         stage.view = app.first_own_window();
-        Ok(app.views_settled() && app.pictures_ready())
+        let ready = app.views_settled() && app.pictures_ready();
+        if ready && self.told.is_none() {
+            self.told = Some(app.notice.is_some());
+            // The images have their size again when the message is read and closed.
+            app.close_messages();
+            return Ok(false);
+        }
+        Ok(ready)
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
@@ -111,7 +125,7 @@ impl Step for Restored {
         if log.matches(super::HANDED_OVER).count() != 1 {
             return Err("the first loss did not end the program in order".into());
         }
-        if app.notice.is_none() {
+        if self.told != Some(true) {
             return Err("nobody is told about the new start".into());
         }
         Ok(())
