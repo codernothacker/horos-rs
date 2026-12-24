@@ -108,7 +108,7 @@ impl Column {
     /// The least width with which it is still worth to be shown without being asked for.
     fn tight(self) -> f32 {
         match self {
-            Self::Name => 168.0,
+            Self::Name => 172.0,
             Self::Description => 105.0,
             _ => self.info().width,
         }
@@ -670,21 +670,19 @@ impl Browser {
                     icons::Triangle(open).draw(ui.painter(), center, theme::DIM);
                 }
                 cell.min.x = whole.left() + INDENT + 2.0;
-                if let Some(fresh) = fresh {
-                    let center = pos2(cell.left() + 5.0, cell.center().y);
-                    fresh.draw(ui.painter(), center, theme::ACCENT);
-                    cell.min.x += 14.0;
-                }
+                // Before the name, so that they do not cut its end.
                 let mut mark = |icon: &dyn Symbol, color| {
-                    let center = pos2(cell.right() - 6.0, cell.center().y);
+                    let center = pos2(cell.left() + 5.0, cell.center().y);
                     icon.draw(ui.painter(), center, color);
-                    cell.max.x -= 16.0;
+                    cell.min.x += 14.0;
                 };
-                if locked && !input.places.iter().any(|p| p.column == Column::Lock) {
-                    mark(&icons::Lock, theme::DIM);
-                }
                 if clash {
                     mark(&icons::Attention, theme::WARN);
+                } else if let Some(fresh) = fresh {
+                    mark(&fresh, theme::ACCENT);
+                }
+                if locked && !input.places.iter().any(|p| p.column == Column::Lock) {
+                    mark(&icons::Lock, theme::DIM);
                 }
             }
             let text = cells[i].as_str();
@@ -1156,7 +1154,7 @@ mod tests {
         use Column as C;
         let columns = |room| Column::fitting(room);
         let width = |s: &[Shown]| s.iter().map(|s| s.width).sum::<f32>();
-        for room in (170..2200).step_by(7) {
+        for room in (C::Name.tight() as i32..2200).step_by(7) {
             let shown = columns(room as f32);
             assert!(width(&shown) <= room as f32 && shown[0].column == C::Name);
         }

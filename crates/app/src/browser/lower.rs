@@ -332,12 +332,15 @@ impl Browser {
                     single.play(ui, play, cx.viewer.cine_rate);
                 }
             }
+            if count < 2 {
+                return;
+            }
             ui.spacing_mut().slider_width = (ui.available_width() - 4.0).max(20.0);
             let mut number = image + 1;
-            let slider = egui::Slider::new(&mut number, 1..=count.max(1)).show_value(false);
-            let slider = ui.add_enabled(count > 1, slider);
+            let slider = egui::Slider::new(&mut number, 1..=count).show_value(false);
+            let slider = ui.add(slider);
             slider.widget_info(|| {
-                WidgetInfo::slider(count > 1, number as f64, "Image of the large picture")
+                WidgetInfo::slider(true, number as f64, "Image of the large picture")
             });
             if slider.changed()
                 && let Some(single) = self.single()
