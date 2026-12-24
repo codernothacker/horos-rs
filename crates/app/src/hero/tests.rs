@@ -170,7 +170,7 @@ fn sides_are_right_whatever_the_order_of_the_images_is() {
     for picture in &pictures {
         let (w, h) = (picture.width as usize, picture.height as usize);
         let pixels = picture.rgba.as_chunks::<4>().0;
-        let red = |p: &[u8; 4]| p[3] > 200 && p[0] > 100 && p[0] > 2 * p[2];
+        let red = |p: &[u8; 4]| p[3] > 200 && p[0] > 100 && p[0] / 2 > p[2];
         let bone = |p: &[u8; 4]| p[3] > 200 && p[2] > 90;
         // The middle and the width of what is so between two heights.
         let across = |from: usize, to: usize, is: &dyn Fn(&[u8; 4]) -> bool| {

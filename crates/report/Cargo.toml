@@ -11,6 +11,7 @@ workspace = true
 [dependencies]
 viewer-dicom-core = { path = "../dicom-core" }
 viewer-roi-store = { path = "../roi-store" }
+viewer-types = { path = "../types" }
 dicom-core = "0.10.1"
 dicom-dictionary-std = "0.10"
 flate2 = "1"

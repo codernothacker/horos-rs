@@ -3,6 +3,9 @@
 //! Conventions: patient space is DICOM LPS in millimetres. Pixel coordinates are
 //! `(column, row)` and an integer coordinate is the *centre* of that pixel.
 
+mod name;
+pub use name::person_name;
+
 use std::path::PathBuf;
 use std::sync::Arc;
 
