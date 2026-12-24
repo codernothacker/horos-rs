@@ -60,24 +60,28 @@ When one is repaired: remove it from `KNOWN`, and say so here.
 
 ## Runs
 
-On 24 December 2026 on an M4, two minutes each if not noted. The last three began with real images as
-well, which are not here.
+On 24 December 2026 on GitHub (Linux), 20 minutes each, from the made-up files only. No
+target found a fault.
 
 | Target | Inputs | Coverage at the start, at the end |
 | --- | --- | --- |
-| `bounded` | 2 358 304 | 1295, 1778 |
-| `codecs` | 297 821 | 4729, 6936 |
-| `attributes` | 1 090 449 | 2030, 3218 |
-| `net_server`, 20 minutes | 73 641 | 3948, 5507 |
-| `net_client` | 223 948 | 4040, 4443 |
-| `deid`, 20 minutes, after the repair | 1 211 969 | 3025, 5111 |
-| `roi_archive` | 625 561 | 1033, 1221 |
-| `roi_read` | 186 659 | 4608, 5462 |
-| `settings` | 156 831 | 857, 1927 |
-| `media`, with branch med1 | 132 924 | 1427, 2524 |
-| `dicom_file`, 18 minutes, with JPEG-LS | 22 261 | 8308, not noted |
-| `transcode` | 8 410 | 7191, 7606 |
-| `library_import` | 2 796 | 10900, 11366 |
+| `bounded` | 15 089 011 | 747, 1951 |
+| `attributes` | 19 332 223 | 1784, 3992 |
+| `settings` | 7 357 241 | 959, 2846 |
+| `dicom_file` | 5 801 548 | 4977, 9315 |
+| `roi_read` | 5 793 638 | 3347, 7081 |
+| `roi_archive` | 3 965 430 | 801, 1278 |
+| `media` | 3 784 442 | 1427, 3276 |
+| `net_client` | 3 675 452 | 3554, 4956 |
+| `codecs` | 2 444 129 | 4410, 7956 |
+| `transcode` | 1 883 842 | 4865, 8602 |
+| `deid` | 1 525 134 | 3060, 5260 |
+| `library_import` | 471 174 | 7340, 12009 |
+| `net_server` | 447 302 | 3967, 6123 |
+
+With real images as well, which are not here, on an M4 the same day: `dicom_file` 22 261
+inputs in 18 minutes with JPEG-LS files; `transcode` 8 410 and `library_import` 2 796 in two
+minutes without them.
 
 ## Patient data in logs
 
