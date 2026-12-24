@@ -156,7 +156,7 @@ pub fn steps() -> Steps {
         Box::new(Pick("EX-3003")),
         Box::new(Stacks(9)),
         Box::new(Pick("EX-3000")),
-        Box::new(ShowAdded { turned: false }),
+        Box::new(ShowAdded::default()),
     ];
     steps.extend(more);
     steps
@@ -378,7 +378,11 @@ impl Step for AddPlanes {
 }
 
 /// The images that were added in the viewer, beside those they were computed from.
+#[derive(Default)]
 struct ShowAdded {
+    /// The series on the left and on the right.
+    wanted: Option<[SeriesId; 2]>,
+    chosen: bool,
     turned: bool,
 }
 
@@ -396,10 +400,7 @@ impl Step for ShowAdded {
         let view = app.open(study, None).ok_or("the study did not open")?;
         stage.view = Some(view);
         app.set_layout(view, 1, 2);
-        app.with_view(view, |v, s| {
-            v.show_series(0, from, s);
-            v.show_series(1, added, s);
-        });
+        self.wanted = Some([from, added]);
         Ok(())
     }
 
@@ -411,6 +412,22 @@ impl Step for ShowAdded {
     ) -> Result<bool, String> {
         if !stage.settled(app) || !app.pictures_ready() {
             return Ok(false);
+        }
+        let wanted = self.wanted.ok_or("no series")?;
+        if !self.chosen {
+            // Only now, because the study has its own choice when it opens.
+            self.chosen = true;
+            let id = stage.view.ok_or("no open study")?;
+            app.with_view(id, |v, s| {
+                for (tile, series) in wanted.into_iter().enumerate() {
+                    v.show_series(tile, series, s);
+                }
+            });
+            return Ok(false);
+        }
+        let view = stage.view(app).ok_or("no open study")?;
+        if [0, 1].map(|tile| view.tile_series(tile)) != wanted.map(Some) {
+            return Err("the added series is not on the screen".into());
         }
         if self.turned {
             return Ok(true);
