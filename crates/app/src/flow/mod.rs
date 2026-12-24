@@ -17,6 +17,7 @@ mod print;
 mod report;
 mod restart;
 mod roi;
+mod video;
 mod viewer;
 mod volume3d;
 mod writer;
@@ -437,6 +438,7 @@ impl Flow {
         steps.extend(match args.flow_part {
             FlowPart::Base => base::steps(),
             FlowPart::Viewer => viewer::steps(),
+            FlowPart::Video => video::steps(),
             FlowPart::Browser => browser::steps(),
             FlowPart::Compare => compare::steps(),
             FlowPart::Pacs => pacs::steps(),

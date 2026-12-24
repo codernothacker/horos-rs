@@ -5,6 +5,7 @@ use super::order::Order;
 use super::store::{Loaded, SaveFailure, Saved, Snapshot, Store};
 use super::values::Measured;
 use super::{growing, horos_file, list};
+use crate::films;
 use crate::tasks::{Bus, Message, lock};
 use crate::viewer::{self, ViewId};
 use std::collections::{HashMap, HashSet};
@@ -13,7 +14,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
-use viewer_engine::{CancelToken, DicomSource, FrameSource, LoadedFrame};
+use viewer_engine::{CancelToken, FrameSource, LoadedFrame};
 use viewer_library::ImageId;
 use viewer_roi::{Channel, Roi, SeriesVolume, volume_over_series};
 use viewer_roi_store::{CsvOptions, Version};
@@ -98,7 +99,7 @@ impl Worker {
         std::thread::Builder::new()
             .name("rois".into())
             .spawn(move || {
-                let images = DicomSource::default();
+                let images = films::source();
                 for job in work {
                     let saves = matches!(job, Job::Save(..));
                     let done = AssertUnwindSafe(|| run(job, &store, &state, &images));
@@ -123,7 +124,7 @@ impl Worker {
     }
 }
 
-fn run(job: Job, store: &Store, shared: &Shared, images: &DicomSource) -> Option<Answer> {
+fn run(job: Job, store: &Store, shared: &Shared, images: &films::Source) -> Option<Answer> {
     match job {
         Job::Load => Some(Answer::Loaded(store.load().map(Box::new))),
         Job::Look => Some(Answer::Files(store.files())),

@@ -4310,6 +4310,7 @@ dependencies = [
  "viewer-roi-tools",
  "viewer-surface",
  "viewer-types",
+ "viewer-video",
  "viewer-volume-edit",
  "windows-sys 0.61.2",
  "winresource",

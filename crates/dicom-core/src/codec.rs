@@ -45,6 +45,12 @@ impl Codec {
     }
 }
 
+/// Whether the pixel data of this transfer syntax is one film, and not one stream for each
+/// frame.
+pub fn is_video(transfer_syntax_uid: &str) -> bool {
+    unsupported_name(transfer_syntax_uid).is_some_and(|n| n.ends_with("video"))
+}
+
 /// What a transfer syntax that is not decoded is called, for the user.
 pub(crate) fn unsupported_name(uid: &str) -> Option<&'static str> {
     let number = uid.strip_prefix("1.2.840.10008.1.2.")?;
@@ -652,6 +658,9 @@ mod tests {
             assert!(name(&format!("4.{n}")).ends_with("video"));
         }
         assert_eq!(name("4.103.1"), name("4.103"));
+        for (n, video) in [("100", true), ("106.1", true), ("108", true), ("90", false)] {
+            assert_eq!(is_video(&format!("1.2.840.10008.1.2.4.{n}")), video, "{n}");
+        }
         assert_eq!(name("4.110"), "JPEG XL");
         assert_eq!(unsupported_name("1.2.840.10008.1.2.4.1"), None);
         assert_eq!(unsupported_name("1.2.3"), None);

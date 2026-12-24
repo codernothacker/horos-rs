@@ -10,7 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::OptionalExtension;
-use viewer_dicom_core::DicomFile;
+use viewer_dicom_core::{DicomFile, is_video};
 use viewer_types::{Frame, Pixels, Window};
 
 use crate::error::{Error, Result};
@@ -25,11 +25,29 @@ const TRIES: usize = 5;
 /// program may read it.
 const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
 
+/// Why there is no picture of a video.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoPicture {
+    /// Only this frame cannot be decoded.
+    Frame,
+    /// The video cannot be played here, which may change: a decoder can be
+    /// installed.
+    Video,
+}
+
+/// Decodes a frame of a video, for which the library has no decoder.
+pub type Videos<'a> = &'a dyn Fn(&Path, &DicomFile, u32) -> Result<Frame, NoPicture>;
+
+pub(crate) fn no_videos(_: &Path, _: &DicomFile, _: u32) -> Result<Frame, NoPicture> {
+    Err(NoPicture::Video)
+}
+
 /// `frames` are those of the series, in display order.
 pub(crate) fn series_thumbnail(
     library: &Inner,
     frames: &[FrameEntry],
     size: u32,
+    videos: Videos,
 ) -> Result<SeriesThumbnail> {
     if frames.is_empty() {
         return Err(Error::NotFound("frame"));
@@ -47,7 +65,7 @@ pub(crate) fn series_thumbnail(
         if known.is_none_or(|file| failed_lately(library, file, frame)) {
             continue;
         }
-        match thumbnail(library, image, frame, size) {
+        match thumbnail(library, image, frame, size, videos) {
             Ok(picture) => {
                 return Ok(SeriesThumbnail {
                     picture,
@@ -56,7 +74,7 @@ pub(crate) fn series_thumbnail(
                     is_middle: index == middle,
                 });
             }
-            // Deleted meanwhile, or damaged.
+            // Deleted meanwhile, damaged, or a video that cannot be played.
             Err(Error::NotFound(_) | Error::Decode) => {}
             Err(e) => return Err(e),
         }
@@ -76,7 +94,13 @@ fn file_of(library: &Inner, id: ImageId) -> Result<Option<FileId>> {
     Ok(query.query_row([id], |r| r.get(0)).optional()?)
 }
 
-pub(crate) fn thumbnail(library: &Inner, id: ImageId, frame: u32, size: u32) -> Result<Thumbnail> {
+pub(crate) fn thumbnail(
+    library: &Inner,
+    id: ImageId,
+    frame: u32,
+    size: u32,
+    videos: Videos,
+) -> Result<Thumbnail> {
     let file = file_of(library, id)?.ok_or(Error::NotFound("frame"))?;
     let cached = library.thumbnail_path(file, frame);
     if let Some(picture) = std::fs::read(&cached).ok().and_then(|b| read_png(&b, size)) {
@@ -91,7 +115,17 @@ pub(crate) fn thumbnail(library: &Inner, id: ImageId, frame: u32, size: u32) -> 
         let found = frames.find(|f| f.source.frame == frame);
         found.ok_or(Error::NotFound("frame"))?.source
     };
-    let decoded = DicomFile::open(&source.path).and_then(|f| f.decode_frame(frame));
+    let decoded = match DicomFile::open(&source.path) {
+        Ok(f) if is_video(&f.metadata().transfer_syntax_uid) => {
+            match videos(&source.path, &f, frame) {
+                Ok(frame) => Ok(Some(frame)),
+                Err(NoPicture::Frame) => Ok(None),
+                // Not remembered, and the other frames would fail too.
+                Err(NoPicture::Video) => return Err(Error::Video),
+            }
+        }
+        file => file.and_then(|f| f.decode_frame(frame)).map(Some),
+    };
     // Only a cache: made again next time if writing fails.
     let keep = |path: &Path, bytes: &[u8]| {
         let _ = library.write_cache(path, bytes);
@@ -102,7 +136,7 @@ pub(crate) fn thumbnail(library: &Inner, id: ImageId, frame: u32, size: u32) -> 
     };
     // A file that is not there or in use may be readable later.
     let for_now = matches!(&decoded, Err(e) if matches!(parse::problem(e), FileProblem::Io(_)));
-    let Some(picture) = decoded.ok().and_then(|f| shrink(&f, size)) else {
+    let Some(picture) = decoded.ok().flatten().and_then(|f| shrink(&f, size)) else {
         if !for_now {
             keep(&library.no_thumbnail_path(file, frame), b"");
         }

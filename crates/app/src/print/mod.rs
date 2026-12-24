@@ -19,6 +19,8 @@ use crate::tasks::{Post, Tasks};
 use crate::theme;
 use crate::viewer::SavedView;
 pub use collect::What;
+#[cfg(test)]
+pub use collect::{Order, collect};
 use eframe::egui::Ui;
 use page::{PrintPage, Step};
 use printer::{Printer, Printing};

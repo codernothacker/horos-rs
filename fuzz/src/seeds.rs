@@ -57,12 +57,71 @@ fn main() {
     rois(&mut out);
     dicomdir(&mut out);
     settings(&mut out);
+    films(&mut out);
     out.choice(
         "deid",
         0x80,
         b"viewer-deid mapping 1. IDENTIFYING DATA: links copies to patients.\nuid\t312e32\t2.25.77\npatient\t4142\tDEID-ABCDEFGHJK\t-12\n",
     );
     println!("{} files", out.count);
+}
+
+/// The films of `crates/video/films`, in all containers that there are.
+fn films(out: &mut Out) {
+    let ts: [(u8, &[u8]); 3] = [
+        (0, include_bytes!("../../crates/video/films/h264_25.ts")),
+        (1, include_bytes!("../../crates/video/films/hevc_25.ts")),
+        (2, include_bytes!("../../crates/video/films/mpeg2_25.ts")),
+    ];
+    let mp4 = include_bytes!("../../crates/video/films/h264_25.mp4");
+    let ps = include_bytes!("../../crates/video/films/mpeg2_29.mpg");
+    out.choice("video_ps", 2, ps);
+    out.choice("video_ps", 6, &ps[..ps.len() / 3]);
+    for (codec, film) in ts {
+        let bare = without_packets(film);
+        for (target, film) in [("video_ts", film), ("video_bare", &bare)] {
+            out.choice(target, codec, film);
+            // Short ones are changed more often in the same time.
+            out.choice(target, codec | 4, &film[..film.len() / 8]);
+        }
+        out.file(&film_file(&film[..film.len() / 4]));
+    }
+    // With a time in front of each packet.
+    let long = ts[0].1.chunks(188).flat_map(|p| [&[0; 4], p].concat());
+    out.choice("video_ts", 0, &long.collect::<Vec<u8>>());
+    out.file(&film_file(mp4));
+}
+
+fn film_file(stream: &[u8]) -> Vec<u8> {
+    let mut stream = stream.to_vec();
+    stream.resize(stream.len().next_multiple_of(2), 0);
+    identity(color8(90, 160, "YBR_PARTIAL_420", 0), 90)
+        .text(0x0028_0008, "IS", "60")
+        .fragments(vec![], vec![stream])
+        .file("1.2.840.10008.1.2.4.102")
+}
+
+/// What the packets of the video hold, one after the other.
+fn without_packets(ts: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    // The film has the packets of the video under one number, which is the most frequent.
+    let number = |p: &[u8]| [p[1] & 0x1F, p[2]];
+    let count = |n| ts.chunks(188).filter(|p| number(p) == n).count();
+    let video = ts.chunks(188).map(number).max_by_key(|n| count(*n));
+    for packet in ts.chunks(188).filter(|p| Some(number(p)) == video) {
+        let mut at = 4;
+        if packet[3] & 0x20 != 0 {
+            at += 1 + usize::from(packet[4]);
+        }
+        if packet[3] & 0x10 == 0 {
+            continue;
+        }
+        if packet[1] & 0x40 != 0 {
+            at += 9 + usize::from(packet[at + 8]);
+        }
+        out.extend_from_slice(&packet[at..]);
+    }
+    out
 }
 
 fn identity(set: DataSet, instance: u32) -> DataSet {

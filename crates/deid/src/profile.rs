@@ -49,6 +49,9 @@ pub struct Profile {
     /// Encapsulated documents are refused without this. The document is
     /// replaced by a blank one.
     pub allow_encapsulated_documents: bool,
+    /// Videos are refused without this. The video itself is not changed: names in
+    /// its pictures, its sound and the text inside it stay, and are not found.
+    pub allow_videos: bool,
     replacements: BTreeMap<Tag, String>,
 }
 
@@ -63,6 +66,7 @@ impl Default for Profile {
             keep_overlays: false,
             allow_structured_reports: false,
             allow_encapsulated_documents: false,
+            allow_videos: false,
             replacements: BTreeMap::new(),
         }
     }

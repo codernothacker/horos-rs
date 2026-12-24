@@ -54,6 +54,7 @@ pub enum Mode {
 pub enum FlowPart {
     Base,
     Viewer,
+    Video,
     Browser,
     /// Two studies side by side.
     Compare,
@@ -185,6 +186,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                     args.flow_part = match value.as_str() {
                         "base" => FlowPart::Base,
                         "viewer" => FlowPart::Viewer,
+                        "video" => FlowPart::Video,
                         "browser" => FlowPart::Browser,
                         "compare" => FlowPart::Compare,
                         "pacs" => FlowPart::Pacs,

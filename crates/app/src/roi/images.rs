@@ -1,10 +1,11 @@
 //! The images of a study as the ROI tools know them. The only place that gives out
 //! [`ImageKey`]s.
 
+use crate::films;
 use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_dicom_core::DicomFile;
-use viewer_engine::{DicomSource, FrameHeader, FrameSource, PixelUnit};
+use viewer_engine::{FrameHeader, FrameSource, PixelUnit};
 use viewer_library::ImageId;
 use viewer_roi::{Roi, Spacing};
 use viewer_roi_store::{Header, SourceImage, ValueUnit};
@@ -31,7 +32,7 @@ pub struct Facts {
 
 impl Facts {
     /// Reads the file. The text of an error names nobody.
-    pub fn read(key: ImageKey, place: &Place, images: &DicomSource) -> Result<Self, String> {
+    pub fn read(key: ImageKey, place: &Place, images: &films::Source) -> Result<Self, String> {
         let file = DicomFile::open(&place.source.path).map_err(|_| "The file cannot be read.")?;
         let failed = |_| "The description of the image cannot be read.".to_owned();
         let mut source = SourceImage::of_file(&file, place.source.frame).map_err(failed)?;

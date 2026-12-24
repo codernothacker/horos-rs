@@ -1,10 +1,11 @@
 //! Drawing pages for the screen and for the printer, away from the UI thread.
 
 use super::printer::Output;
+use crate::films;
 use eframe::egui::{Color32, ColorImage};
 use std::collections::VecDeque;
 use std::sync::Mutex;
-use viewer_engine::{CancelToken, DicomSource, FrameHeader, FrameSource, LoadError, LoadedFrame};
+use viewer_engine::{CancelToken, FrameHeader, FrameSource, LoadError, LoadedFrame};
 use viewer_film::{Error, Film, Typesetter};
 use viewer_types::FrameRef;
 
@@ -15,11 +16,19 @@ const ROOM: usize = 128 << 20;
 
 /// Files, and the images that were read last, so that a page is there at once when something
 /// else about it is changed.
-#[derive(Default)]
 pub struct Images {
-    files: DicomSource,
+    files: films::Source,
     /// The latest at the end.
     kept: Mutex<VecDeque<(FrameRef, LoadedFrame)>>,
+}
+
+impl Default for Images {
+    fn default() -> Self {
+        Self {
+            files: films::source(),
+            kept: Mutex::default(),
+        }
+    }
 }
 
 fn bytes(frame: &LoadedFrame) -> usize {

@@ -71,7 +71,7 @@ fn assert_lost(root: &Path) -> Loss {
     for study in library.studies(&StudyQuery::default()).unwrap().rows {
         assert!(library.delete_studies(&[study.id]).is_err());
         for series in library.series(study.id).unwrap() {
-            let _ = library.series_thumbnail(series.id);
+            let _ = library.series_thumbnail(series.id, &crate::thumbs::no_videos);
         }
     }
     for entry in library.quarantined().unwrap() {

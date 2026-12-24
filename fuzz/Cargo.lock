@@ -4158,6 +4158,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-film"
+version = "0.0.1"
+dependencies = [
+ "epaint",
+ "flate2",
+ "thiserror 2.0.24",
+ "viewer-engine",
+ "viewer-render",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -4190,6 +4202,7 @@ dependencies = [
  "viewer-roi",
  "viewer-roi-store",
  "viewer-types",
+ "viewer-video",
 ]
 
 [[package]]
@@ -4199,6 +4212,7 @@ dependencies = [
  "chrono",
  "eframe",
  "egui_dock",
+ "egui_system_font_provider",
  "libfuzzer-sys",
  "png",
  "pollster 0.4.0",
@@ -4207,7 +4221,9 @@ dependencies = [
  "serde_json",
  "viewer-cpr",
  "viewer-deid",
+ "viewer-dicom-core",
  "viewer-engine",
+ "viewer-film",
  "viewer-fuzz",
  "viewer-library",
  "viewer-media",
@@ -4215,9 +4231,12 @@ dependencies = [
  "viewer-mpr",
  "viewer-pacs",
  "viewer-render",
+ "viewer-roi",
  "viewer-roi-store",
+ "viewer-roi-tools",
  "viewer-surface",
  "viewer-types",
+ "viewer-video",
  "viewer-volume-edit",
 ]
 
@@ -4384,6 +4403,18 @@ dependencies = [
 [[package]]
 name = "viewer-types"
 version = "0.0.1"
+
+[[package]]
+name = "viewer-video"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-engine",
+ "viewer-types",
+ "windows",
+ "windows-core",
+]
 
 [[package]]
 name = "viewer-volume-edit"

@@ -8,7 +8,7 @@ use super::{Reading, Rois, Settings, paint};
 use crate::theme;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
-use viewer_engine::{CancelToken, DicomSource, FrameSource};
+use viewer_engine::{CancelToken, FrameSource};
 use viewer_film::{Ends, Mark};
 use viewer_library::{ImageId, Library, StudyId};
 use viewer_roi::{Channel, Point, Roi, Shape};
@@ -332,7 +332,7 @@ impl Sheet {
             }
             let place = &entry.place;
             let facts = facts
-                .get_or_insert_with(|| Facts::read(ImageKey(0), place, &DicomSource::default()));
+                .get_or_insert_with(|| Facts::read(ImageKey(0), place, &crate::films::source()));
             let facts = match facts {
                 Ok(facts) => facts,
                 Err(why) => return vec![format!("Not measured: {why}")],

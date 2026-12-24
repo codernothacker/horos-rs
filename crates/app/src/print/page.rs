@@ -6,6 +6,7 @@ use super::work::{Images, preview, print};
 use super::{Answer, Settings};
 use crate::browser::series_title;
 use crate::feature::{FeatureContext, Request};
+use crate::films;
 use crate::pacs::widgets::{
     Answered, button, count, hint, main_button, named, page, question, title, warn,
 };
@@ -23,7 +24,7 @@ use egui_system_font_provider::SystemFontProvider;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use viewer_engine::{CancelToken, DicomSource, Grid, Identity};
+use viewer_engine::{CancelToken, Grid, Identity};
 use viewer_film::{Error, Film, Layout, Paper, Picture, Scale, Scaling, Typesetter, Unseen};
 use viewer_library::{SeriesRow, StudyId};
 
@@ -467,7 +468,7 @@ impl PrintPage {
                 let output = open()?;
                 let mut texts = typesetter(fonts);
                 // Nothing that is printed comes from the memory of the preview.
-                let source = DicomSource::default();
+                let source = films::source();
                 let progress = |done| post.send(Answer(number, Step::Progress(done)));
                 print(&film, &source, output, &mut texts, &stop, progress)
                     .map_err(|e| e.to_string())
@@ -1022,6 +1023,11 @@ impl PrintPage {
                 ui,
                 &format!("{files} not printed, because the file cannot be read."),
             );
+        }
+        if let Some(Ok(c)) = &self.collected {
+            for note in &c.notes {
+                warn(ui, note);
+            }
         }
         if let Some(Err(e)) = &self.series {
             ui.colored_label(theme::ERROR, e);

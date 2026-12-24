@@ -12,6 +12,7 @@ mod browser;
 mod cpr;
 mod desktop;
 mod feature;
+mod films;
 mod flow;
 mod gpu_info;
 mod handover;

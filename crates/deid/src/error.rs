@@ -30,6 +30,11 @@ pub enum Error {
     StructuredReport,
     #[error("encapsulated documents are refused unless the profile allows them")]
     EncapsulatedDocument,
+    #[error(
+        "videos are refused unless the profile allows them: a name in the pictures, the sound or \
+         the text inside a video cannot be found"
+    )]
+    Video,
     /// Found when the finished copy was searched.
     #[error(
         "the copy would still hold a name, number or birth date of the patient, in {tag}; \

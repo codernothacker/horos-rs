@@ -174,6 +174,11 @@ pub enum LeftOut {
     TransferSyntax,
     #[error("the file cannot be converted for the media profile")]
     NotConvertible,
+    #[error(
+        "a video cannot be written without compression, and the media profile does not allow \
+         videos; choose to keep the files as they are"
+    )]
+    Video,
     /// The reason of `viewer_deid`, without patient data.
     #[error("the file could not be de-identified: {0}")]
     Deidentify(String),
@@ -347,6 +352,7 @@ fn room(
         if converts
             && let Ok(file) = DicomFile::open(path)
             && convert::is_compressed(&file.metadata().transfer_syntax_uid)
+            && !viewer_dicom_core::is_video(&file.metadata().transfer_syntax_uid)
             && !request.profile.allows(&file.metadata().transfer_syntax_uid)
         {
             size = size.max(convert::pixel_bytes(&file).unwrap_or(0));
@@ -766,6 +772,8 @@ impl<'a> Run<'a> {
             None
         } else if self.request.forbidden == Forbidden::LeaveOut {
             return Err(LeftOut::TransferSyntax.into());
+        } else if viewer_dicom_core::is_video(&syntax) {
+            return Err(LeftOut::Video.into());
         } else {
             let source = match bytes.take() {
                 Some(bytes) => bytes,
