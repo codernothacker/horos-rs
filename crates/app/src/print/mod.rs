@@ -1,18 +1,133 @@
-//! Film layout and printing. Only the place for it until package PRT-1.
+//! Film layout and printing. The pages are made in `viewer-film`; here are the choices, the
+//! preview, and the way to the printer or into a PDF.
+//!
+//! Nothing is printed that was not shown in the preview, and only after a click on the button
+//! that says so.
+
+mod collect;
+pub mod page;
+pub mod printer;
+#[cfg(test)]
+mod tests;
+#[cfg(windows)]
+pub mod windows;
+mod work;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::tasks::{Post, Tasks};
 use crate::theme;
+use crate::viewer::SavedView;
+pub use collect::What;
 use eframe::egui::Ui;
+use page::{PrintPage, Step};
+use printer::{Printer, Printing};
 use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use viewer_library::{SeriesId, StudyId};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+/// As they were for the last pages.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Settings {}
+pub struct Settings {
+    pub rows: u32,
+    pub columns: u32,
+    pub landscape: bool,
+    pub true_size: bool,
+    /// Text in the corners.
+    pub text: bool,
+    pub overlays: bool,
+    /// Name of a size for files. A printer has its own.
+    pub paper: String,
+}
 
-#[derive(Default)]
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            rows: 5,
+            columns: 4,
+            landscape: false,
+            true_size: false,
+            text: true,
+            overlays: true,
+            paper: "A4".into(),
+        }
+    }
+}
+
+/// Results of work on other threads, with the number of the tab.
+pub struct Answer(pub u32, pub Step);
+
+/// Asks for the name of a PDF. The answer comes as [`Step::Picked`].
+pub type Dialog = fn(&Tasks, u32, Post<Answer>) -> Result<(), String>;
+
 pub struct Print {
+    pub pages: BTreeMap<u32, PrintPage>,
     /// Number of the newest tab.
     last: u32,
+    mail: Option<(Post<Answer>, Receiver<Answer>)>,
+    /// None where only files can be written.
+    pub printing: Option<Arc<dyn Printing>>,
+    /// The one that was used last.
+    printer: Option<Printer>,
+    pub dialog: Dialog,
+    /// Every thread that prints has a copy.
+    writing: Arc<()>,
+    closed: BTreeSet<u32>,
+}
+
+impl Default for Print {
+    fn default() -> Self {
+        #[cfg(windows)]
+        let printing: Option<Arc<dyn Printing>> = Some(Arc::new(windows::Windows));
+        #[cfg(not(windows))]
+        let printing = None;
+        Self {
+            pages: BTreeMap::new(),
+            last: 0,
+            mail: None,
+            printing,
+            printer: None,
+            dialog,
+            writing: Arc::default(),
+            closed: BTreeSet::new(),
+        }
+    }
+}
+
+fn dialog(tasks: &Tasks, tab: u32, post: Post<Answer>) -> Result<(), String> {
+    // Made on this thread, as macOS demands, and awaited on another one.
+    let file = rfd::AsyncFileDialog::new()
+        .set_title("Save the pages as PDF")
+        .add_filter("PDF", &["pdf"])
+        .set_file_name("Images.pdf")
+        .save_file();
+    tasks.detached("print-dialog", move |_| {
+        let picked = pollster::block_on(file).map(|f| f.path().to_owned());
+        post.send(Answer(tab, Step::Picked(picked)));
+    })
+}
+
+impl Print {
+    fn open(&mut self, tab: u32, study: StudyId, shown: Option<SavedView>, cx: &FeatureContext) {
+        let Some(post) = self.mail.as_ref().map(|m| m.0.clone()) else {
+            return;
+        };
+        self.last = self.last.max(tab);
+        let page = PrintPage::new(
+            tab,
+            study,
+            shown,
+            post,
+            Arc::clone(&self.writing),
+            self.printing.clone(),
+            self.printer.clone(),
+            cx,
+        );
+        self.pages.insert(tab, page);
+    }
 }
 
 impl Feature for Print {
@@ -20,18 +135,134 @@ impl Feature for Print {
         "Print"
     }
 
-    fn command(&mut self, command: Command, cx: &mut FeatureContext) {
-        if let Command::Print { .. } = command {
-            self.last += 1;
-            cx.services
-                .ask(Request::Show(FeatureTab(Kind::Print, self.last)));
+    fn start(&mut self, cx: &mut FeatureContext) {
+        self.mail = Some(cx.services.tasks.bus.mailbox());
+    }
+
+    fn logic(&mut self, cx: &mut FeatureContext) {
+        while let Some(Answer(tab, step)) = self.mail.as_ref().and_then(|m| m.1.try_recv().ok()) {
+            if let Step::Chosen(Ok(Some(printer))) = &step {
+                self.printer = Some(printer.clone());
+            }
+            if let Some(page) = self.pages.get_mut(&tab) {
+                page.receive(step, cx);
+            }
+        }
+        let gone = |tab: &u32, page: &PrintPage| self.closed.contains(tab) && !page.is_running();
+        self.pages.retain(|tab, page| !gone(tab, page));
+        for (tab, page) in &mut self.pages {
+            if self.closed.contains(tab) {
+                continue;
+            }
+            page.logic(cx);
+            if std::mem::take(&mut page.wants_file)
+                && let Some((post, _)) = &self.mail
+            {
+                match (self.dialog)(cx.services.tasks, *tab, post.clone()) {
+                    Ok(()) => page.picking = true,
+                    Err(e) => page.wrong = Some(e),
+                }
+            }
         }
     }
 
-    fn ui(&mut self, _: u32, ui: &mut Ui, cx: &mut FeatureContext) {
-        if cx.own_window {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
+    fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        if let Command::Print { study, shown } = command {
+            let tab = self.last + 1;
+            self.open(tab, study, shown.map(|s| *s), cx);
+            cx.services.ask(Request::Show(FeatureTab(Kind::Print, tab)));
         }
-        theme::notice(ui, ui.max_rect(), "Not ready yet", "", theme::DIM);
+    }
+
+    fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext) {
+        match self.pages.get_mut(&tab) {
+            Some(page) => page.ui(ui, cx),
+            None => theme::notice(ui, ui.max_rect(), "Nothing to print", "", theme::DIM),
+        }
+    }
+
+    /// What is being printed goes on.
+    fn tab_closed(&mut self, tab: u32) {
+        if let Some(page) = self.pages.get_mut(&tab) {
+            page.hide();
+            self.closed.insert(tab);
+        }
+    }
+
+    fn status(&mut self, ui: &mut Ui, _: &mut FeatureContext) {
+        for page in self.pages.values() {
+            if let Some([done, pages]) = page.progress() {
+                ui.colored_label(theme::DIM, format!("Printing, {done} of {pages} pages"));
+            }
+        }
+    }
+
+    fn settled(&self) -> bool {
+        let open = self
+            .pages
+            .iter()
+            .filter(|(tab, _)| !self.closed.contains(tab));
+        open.into_iter().all(|(_, page)| page.settled())
+    }
+
+    fn begin_close(&mut self) {
+        self.pages.values().for_each(PrintPage::cancel);
+    }
+
+    fn closing(&self) -> Option<&'static str> {
+        (Arc::strong_count(&self.writing) > 1 + self.pages.len()).then_some("Stopping the printing")
+    }
+
+    fn save(&self) -> Value {
+        let open = self
+            .pages
+            .iter()
+            .filter(|(tab, _)| !self.closed.contains(tab));
+        let pages = open.map(|(tab, page)| {
+            let (what, series) = match page.what {
+                What::Shown => ("shown", None),
+                What::Image => ("image", None),
+                What::KeyImages => ("keys", None),
+                What::AllSeries => ("all", None),
+                What::Series(id) => ("series", Some(id.0)),
+            };
+            json!({
+                "tab": tab,
+                "study": page.study.0,
+                "shown": page.shown,
+                "what": what,
+                "series": series,
+                "every": page.every,
+                "patient": page.patient,
+            })
+        });
+        Value::Array(pages.collect())
+    }
+
+    fn restore(&mut self, saved: &Value, cx: &mut FeatureContext) {
+        for value in saved.as_array().into_iter().flatten() {
+            let tab = value["tab"].as_u64().and_then(|n| u32::try_from(n).ok());
+            let (Some(tab), Some(study)) = (tab, value["study"].as_i64()) else {
+                continue;
+            };
+            let shown = Option::<SavedView>::deserialize(&value["shown"]);
+            self.open(tab, StudyId(study), shown.unwrap_or_default(), cx);
+            let Some(page) = self.pages.get_mut(&tab) else {
+                continue;
+            };
+            let what = match (value["what"].as_str(), value["series"].as_i64()) {
+                (Some("shown"), _) if page.shown.is_some() => What::Shown,
+                (Some("image"), _) if page.shown.is_some() => What::Image,
+                (Some("keys"), _) => What::KeyImages,
+                (Some("series"), Some(id)) => What::Series(SeriesId(id)),
+                _ => What::AllSeries,
+            };
+            page.choose(what, cx);
+            page.every = value["every"]
+                .as_u64()
+                .map_or(1, |n| n.clamp(1, 1000) as usize);
+            // Hidden stays hidden.
+            page.patient &= value["patient"].as_bool().unwrap_or(false);
+        }
     }
 }

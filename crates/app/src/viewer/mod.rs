@@ -20,7 +20,7 @@ mod toolbar;
 
 pub use check::TileRecord;
 pub use gpu::Gfx;
-pub use session::SavedView;
+pub use session::{SavedPicture, SavedView};
 pub use settings::Settings;
 pub use text::image_text;
 pub use tile::{Content, Kept, State, Tile};
