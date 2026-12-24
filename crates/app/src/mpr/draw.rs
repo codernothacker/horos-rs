@@ -7,28 +7,78 @@ use super::scene::{Grab, Scene, Show, name, position};
 use crate::theme;
 use crate::theme::font;
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
-    Shape, Stroke, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CursorIcon, Modifiers, Painter, PointerButton, Pos2, Rect, Response,
+    Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use eframe::egui_wgpu;
 use std::sync::Arc;
 use viewer_engine::{Line, ViewTransform, scale_bar};
 use viewer_mpr::{Command, SlabMode, View, ViewOutput};
+use viewer_types::Vec3;
 
 /// As in the 2D viewer: points of a trackpad that count as one step of a wheel.
-const POINTS_PER_SLICE: f32 = 12.0;
+pub const POINTS_PER_SLICE: f32 = 12.0;
 /// How near the pointer has to be, in points.
 const NEAR_CROSSHAIR: f32 = 12.0;
 const NEAR_LINE: f32 = 6.0;
-/// The lines leave the crosshair free, so that they hide nothing there. Points.
-const FREE: f32 = 14.0;
+/// Of the frame of the active view, as far as it is inside, and of the coloured corner.
+const FRAME: f32 = 4.0;
+const CORNER: f32 = 12.5;
+/// Between the text in the corners and the edge, so that the frame does not cover it.
+pub const MARGIN: f32 = 8.0;
+/// The scales, as far from the left and from the lower edge as in Horos.
+const SCALE_AT: [f32; 2] = [32.0, 24.0];
+pub const SCALE: Color32 = Color32::from_rgb(0, 255, 0);
 
-/// Each plane has its colour, for its title and for its line in the other views.
+/// Each plane has its colour, for its frame and corner, and for its line in the other views.
+/// These are the ones that Horos starts with: orange, purple and blue.
 pub fn colour(view: View) -> Color32 {
-    match view {
-        View::Axial => Color32::from_rgb(0x6f, 0xb4, 0xff),
-        View::Coronal => Color32::from_rgb(0x86, 0xd6, 0x86),
-        View::Sagittal => Color32::from_rgb(0xe8, 0x92, 0xd2),
+    let [r, g, b] = match view {
+        View::Axial => [255, 171, 0],
+        View::Coronal => [153, 0, 255],
+        View::Sagittal => [0, 128, 255],
+    };
+    Color32::from_rgba_unmultiplied(r, g, b, 204)
+}
+
+/// What the mouse does on a view, away from the lines. Keys that are held and the other
+/// buttons choose the same for one drag.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Drag {
+    #[default]
+    Levels,
+    Move,
+    Zoom,
+    Next,
+}
+
+impl Drag {
+    /// As in the 2D viewer: Ctrl moves, Shift zooms, Alt changes the window.
+    pub fn held(modifiers: Modifiers) -> Option<Self> {
+        match () {
+            _ if modifiers.command || modifiers.ctrl => Some(Self::Move),
+            _ if modifiers.shift => Some(Self::Zoom),
+            _ if modifiers.alt => Some(Self::Levels),
+            _ => None,
+        }
+    }
+
+    /// The other buttons: right zooms, the middle one moves.
+    pub fn of_button(response: &Response) -> Option<Self> {
+        match () {
+            _ if response.drag_started_by(PointerButton::Primary) => None,
+            _ if response.drag_started_by(PointerButton::Middle) => Some(Self::Move),
+            _ => Some(Self::Zoom),
+        }
+    }
+
+    fn grab(self, pixel: [f64; 2]) -> Grab {
+        match self {
+            Self::Levels => Grab::Window,
+            Self::Move => Grab::Pan,
+            Self::Zoom => Grab::Zoom(pixel),
+            Self::Next => Grab::Next,
+        }
     }
 }
 
@@ -37,6 +87,10 @@ pub struct Input<'a> {
     /// Text in the corners, and who the patient is.
     pub text: bool,
     pub patient: Option<&'a str>,
+    /// The place under the pointer is shown in the other views.
+    pub mouse_position: bool,
+    /// There are several views, so the active one has a frame.
+    pub framed: bool,
 }
 
 /// Pixels of a view and points of the window.
@@ -93,12 +147,26 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
     }
     if response.drag_started() {
         let from = ui.input(|i| i.pointer.press_origin());
-        let grab = if response.drag_started_by(PointerButton::Primary) {
-            let at = from.unwrap_or(rect.center());
-            let anywhere = ui.input(|i| i.modifiers.shift);
-            grab_at(&scene.planes.output(view), place, at, anywhere)
+        let at = from.unwrap_or(rect.center());
+        let pixel = place.pixel(at);
+        let grab = if let Some(drag) = Drag::of_button(&response) {
+            drag.grab(pixel)
         } else {
-            Grab::Pan
+            let keys = ui.input(|i| i.modifiers);
+            let anywhere = keys.command && keys.shift;
+            let held = Drag::held(keys);
+            let near = grab_at(
+                &scene.planes.output(view),
+                place,
+                at,
+                scene.axis[view as usize],
+            );
+            match near {
+                _ if anywhere => Grab::Crosshair,
+                // With Alt only one line turns.
+                Some(grab) if held.is_none() || keys.alt => grab,
+                _ => held.unwrap_or(scene.tool).grab(pixel),
+            }
         };
         scene.planes.begin_drag();
         scene.grab = Some((view, grab));
@@ -127,24 +195,33 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
     let Some(pointer) = response.hover_pos() else {
         return response;
     };
+    let pixel = place.pixel(pointer);
+    let plane = scene.planes.output(view).plane;
+    scene.pointer = Some((view, plane.pixel_to_patient(pixel[0], pixel[1])));
     let zoom = ui.input(|i| i.zoom_delta());
     if zoom != 1.0 {
         scene.apply(Command::Zoom {
             view,
             factor: zoom.into(),
-            anchor: place.pixel(pointer),
+            anchor: pixel,
         });
     }
     wheel(ui, scene, view);
     if scene.grab.is_none() {
-        let icon = match grab_at(&scene.planes.output(view), place, pointer, false) {
-            Grab::Crosshair => CursorIcon::Move,
-            Grab::Line(..) => CursorIcon::Grab,
+        let shown = scene.axis[view as usize];
+        let icon = match grab_at(&scene.planes.output(view), place, pointer, shown) {
+            Some(Grab::Crosshair) => CursorIcon::Move,
+            Some(Grab::Line(..)) => CursorIcon::Grab,
             _ => return response,
         };
         ui.ctx().set_cursor_icon(icon);
     }
     response
+}
+
+/// How much larger a drag makes things: up is larger, as in the 3D window.
+pub fn zoomed_by(by: egui::Vec2) -> f64 {
+    (-f64::from(by.y) * 0.01).exp()
 }
 
 pub fn wheel(ui: &Ui, scene: &mut Scene, view: View) {
@@ -168,6 +245,11 @@ pub fn wheel(ui: &Ui, scene: &mut Scene, view: View) {
             }
         }
     });
+    scroll(scene, view);
+}
+
+/// The whole steps of what was turned or dragged.
+fn scroll(scene: &mut Scene, view: View) {
     let whole = scene.wheel.trunc();
     if whole != 0.0 {
         scene.wheel -= whole;
@@ -176,21 +258,22 @@ pub fn wheel(ui: &Ui, scene: &mut Scene, view: View) {
     }
 }
 
-/// What a drag from here does.
-fn grab_at(out: &ViewOutput, place: Place, at: Pos2, anywhere: bool) -> Grab {
+/// The line or the crosshair that a drag from here takes, if they are `shown`.
+fn grab_at(out: &ViewOutput, place: Place, at: Pos2, shown: bool) -> Option<Grab> {
     let cross = place.point(out.crosshair);
-    if anywhere || cross.distance(at) <= NEAR_CROSSHAIR {
-        return Grab::Crosshair;
+    if !shown {
+        return None;
+    }
+    if cross.distance(at) <= NEAR_CROSSHAIR {
+        return Some(Grab::Crosshair);
     }
     let near = out.lines.iter().filter_map(|l| {
         let line = l.center?;
         let d = distance(at, place.point(line.from), place.point(line.to));
         (d <= NEAR_LINE).then_some((d, l.view))
     });
-    match near.min_by(|a, b| a.0.total_cmp(&b.0)) {
-        Some((_, other)) => Grab::Line(other, angle(cross, at)),
-        None => Grab::Window,
-    }
+    let nearest = near.min_by(|a, b| a.0.total_cmp(&b.0));
+    nearest.map(|(_, other)| Grab::Line(other, angle(cross, at)))
 }
 
 /// From a point to a piece of a line.
@@ -241,6 +324,18 @@ fn drag(ui: &Ui, scene: &mut Scene, view: View, grab: Grab, place: Place, respon
             scene.apply(Command::Pan { view, by });
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
+        Grab::Zoom(anchor) => {
+            let factor = zoomed_by(by);
+            scene.apply(Command::Zoom {
+                view,
+                factor,
+                anchor,
+            });
+        }
+        Grab::Next => {
+            scene.wheel += by.y / POINTS_PER_SLICE;
+            scroll(scene, view);
+        }
     }
 }
 
@@ -286,44 +381,125 @@ pub fn view(
         return;
     }
     // Lines without a picture would point to nothing. Without a GPU, in tests, they stay.
-    if has_picture || input.gfx.is_none() {
+    if (has_picture || input.gfx.is_none()) && scene.axis[out.view as usize] {
         lines(&painter, out, place);
+        if input.mouse_position && scene.grab.is_none() {
+            pointer(&painter, scene, out, place);
+        }
+    }
+    if input.text {
+        scales(&painter, out, place);
     }
     letters(&painter, out, rect);
+    frame(
+        &painter,
+        rect,
+        out.view,
+        input.framed && scene.active == out.view,
+    );
     if input.text {
         corners(&painter, scene, out, place, response, &title, input);
     }
     banner(&painter, rect, &marks);
 }
 
+/// Where the other planes are: one line for each, and thinner ones for the faces of a slab.
 fn lines(painter: &Painter, out: &ViewOutput, place: Place) {
-    let cross = place.point(out.crosshair);
     for line in &out.lines {
-        let color = colour(line.view);
         let ends = |l: &Line| [place.point(l.from), place.point(l.to)];
+        let color = colour(line.view);
         for edge in line.slab_edges.iter().flatten() {
-            let stroke = Stroke::new(1.0, color.gamma_multiply(0.6));
-            painter.extend(Shape::dashed_line(&ends(edge), stroke, 5.0, 4.0));
+            painter.line_segment(ends(edge), Stroke::new(1.0, color));
         }
-        let Some(center) = &line.center else {
-            continue;
-        };
-        let [a, b] = ends(center);
-        let along = (b - a).normalized();
-        let middle = (cross - a).dot(along);
-        let length = (b - a).length();
-        for (from, to) in [(0.0, middle - FREE), (middle + FREE, length)] {
-            let (from, to) = (from.clamp(0.0, length), to.clamp(0.0, length));
-            if to > from {
-                let part = [a + along * from, a + along * to];
-                painter.line_segment(part, Stroke::new(2.5, Color32::from_black_alpha(110)));
-                painter.line_segment(part, Stroke::new(1.0, color));
-            }
+        if let Some(center) = &line.center {
+            painter.line_segment(ends(center), Stroke::new(2.0, color));
         }
     }
-    let ring = [(2.5, Color32::from_black_alpha(140)), (1.0, theme::TEXT)];
-    for (width, color) in ring {
-        painter.circle_stroke(cross, 3.5, Stroke::new(width, color));
+}
+
+/// The place under the pointer: a dot in the other views, and in its own one what the other
+/// planes see of it, on their lines.
+fn pointer(painter: &Painter, scene: &Scene, out: &ViewOutput, place: Place) {
+    let Some((view, at)) = scene.pointer else {
+        return;
+    };
+    let dot = |point: Vec3, of: View| {
+        let (c, r, _) = out.plane.patient_to_pixel(point);
+        painter.circle_filled(place.point([c, r]), 5.0, colour(of));
+    };
+    if view != out.view {
+        dot(at, out.view);
+        return;
+    }
+    for line in &out.lines {
+        let plane = scene.planes.output(line.view).plane;
+        let (c, r, _) = plane.patient_to_pixel(at);
+        dot(plane.pixel_to_patient(c, r), line.view);
+    }
+}
+
+/// The corner that shows the colour of a view, and the frame of the active one.
+pub fn frame(painter: &Painter, rect: Rect, view: View, active: bool) {
+    let corner = Rect::from_min_max(
+        pos2(rect.right() - CORNER, rect.top()),
+        pos2(rect.right(), rect.top() + CORNER),
+    );
+    painter.rect_filled(corner, 0.0, colour(view));
+    if active {
+        let line = Stroke::new(FRAME, colour(view));
+        painter.rect_stroke(rect, 0.0, line, StrokeKind::Inside);
+    }
+}
+
+/// Ten centimetres with a mark for each, at the left and below, as in the 2D viewer of
+/// Horos.
+fn scales(painter: &Painter, out: &ViewOutput, place: Place) {
+    // Points for a centimetre.
+    let [across, down] =
+        [out.plane.col_spacing, out.plane.row_spacing].map(|mm| (10.0 / mm) as f32 / place.scale);
+    scale(painter, place.rect, across, false, "");
+    scale(painter, place.rect, down, true, "");
+}
+
+/// One scale, `upright` at the left or level at the lower edge.
+pub fn scale(painter: &Painter, rect: Rect, centimetre: f32, upright: bool, what: &str) {
+    let [x, y] = [rect.left() + SCALE_AT[0], rect.bottom() - SCALE_AT[1]];
+    let line = Stroke::new(1.0, SCALE);
+    let middle = rect.center();
+    let (middle, end) = if upright {
+        (middle.y, rect.bottom())
+    } else {
+        (middle.x, rect.right())
+    };
+    let half = 5.0 * centimetre;
+    if upright {
+        painter.vline(x, middle - half..=middle + half, line);
+    } else {
+        painter.hline(middle - half..=middle + half, y, line);
+    }
+    for i in -5..=5_i8 {
+        let length = if i % 5 == 0 { 10.0 } else { 5.0 };
+        let at = middle + f32::from(i) * centimetre;
+        if upright {
+            painter.hline(x..=x + length, at, line);
+        } else {
+            painter.vline(at, y - length..=y, line);
+        }
+    }
+    // What does not fit is cut off, and then its length is not that of the line on screen.
+    let fits = middle + half < end - 3.0 * MARGIN;
+    let (at, text) = if fits {
+        (middle + half, format!("10 cm {what}"))
+    } else {
+        (middle + centimetre, format!("1 cm {what}"))
+    };
+    if at < end - MARGIN {
+        let (at, align) = if upright {
+            (pos2(x + 13.0, at), Align2::LEFT_BOTTOM)
+        } else {
+            (pos2(at + 3.0, y - 1.0), Align2::LEFT_BOTTOM)
+        };
+        image_text(painter, at, align, text.trim(), 10.5, SCALE);
     }
 }
 
@@ -350,7 +526,7 @@ pub fn mode_name(mode: SlabMode) -> &'static str {
     match mode {
         SlabMode::Mean => "Mean",
         SlabMode::Max => "MIP",
-        SlabMode::Min => "MinIP",
+        SlabMode::Min => "minIP",
     }
 }
 
@@ -377,7 +553,7 @@ fn corners(
     let small = rect.width() < 340.0 || rect.height() < 240.0;
     let size = if small { 10.5 } else { 12.0 };
     let step = size + 3.0;
-    let inner = rect.shrink(6.0);
+    let inner = rect.shrink(MARGIN);
     let write = |lines: &[(String, Color32)], align: Align2| {
         let corner = align.pos_in_rect(&inner);
         for (i, (line, color)) in lines.iter().enumerate() {
@@ -398,9 +574,15 @@ fn corners(
     };
     let plain = |text: String| (text, theme::ANNOTATION);
 
-    let mut lines = vec![(title.to_owned(), colour(out.view))];
-    lines.push(plain(slab_text(scene, out.view)));
-    lines.push(plain(position(scene.planes.get().crosshair())));
+    let mut lines = vec![plain(title.to_owned())];
+    let [width, height] = out.size;
+    lines.push(plain(format!("View size: {width} x {height}")));
+    for layer in scene.layers() {
+        if let Some(unit) = layer.unit() {
+            lines.push(plain(unit.window(layer.look.window)));
+        }
+    }
+    lines.extend(values(scene, out, place, response));
     write(&lines, Align2::LEFT_TOP);
 
     let mut lines = Vec::new();
@@ -424,14 +606,15 @@ fn corners(
     }
     write(&lines, Align2::RIGHT_TOP);
 
-    let mut lines = values(scene, out, place, response);
-    for layer in scene.layers() {
-        if let Some(unit) = layer.unit() {
-            lines.push(plain(unit.window(layer.look.window)));
-        }
-    }
-    write(&lines, Align2::LEFT_BOTTOM);
-    bar(painter, out, inner, place, size);
+    // What a pixel of the volume is on the screen.
+    let grid = scene.planes.get().grid();
+    let zoom = grid.first_slice().col_spacing / out.plane.col_spacing * 100.0;
+    let lines = [
+        position(scene.planes.get().crosshair()),
+        slab_text(scene, out.view),
+        format!("Zoom: {zoom:.0}%"),
+    ];
+    write(&lines.map(plain), Align2::LEFT_BOTTOM);
 }
 
 /// What the volumes hold under the pointer. For a slab it is the value in the plane itself.
@@ -446,7 +629,7 @@ fn values(
     };
     let [c, r] = place.pixel(pointer);
     let point = out.plane.pixel_to_patient(c, r);
-    let mut lines = Vec::new();
+    let mut lines = vec![(position(point), theme::ANNOTATION)];
     let mut add = |name: &str, sample: Option<viewer_mpr::Sample>| {
         if let Some(sample) = sample {
             let color = theme::ANNOTATION;
@@ -466,8 +649,8 @@ fn values(
         _ => {}
     }
     let in_slab = scene.planes.get().slab(out.view).0 > 0.0;
-    if in_slab && !lines.is_empty() {
-        lines.insert(0, ("In the middle of the slab:".into(), theme::DIM));
+    if in_slab && lines.len() > 1 {
+        lines.insert(1, ("In the middle of the slab:".into(), theme::DIM));
     }
     lines
 }

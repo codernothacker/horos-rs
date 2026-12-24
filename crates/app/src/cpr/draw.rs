@@ -1,8 +1,8 @@
 //! The path on the planes, the curved view, the cross sections, and the mouse on all of them.
 
-use super::curve::{Curve, Grab, Length, Measure, NAMES, Tool, ZOOM, words};
+use super::curve::{Curve, FIELD_MM, Grab, Length, Measure, NAMES, Tool, ZOOM, words};
 use super::work::{Kind, Made, Part, Sheet};
-use crate::mpr::draw::{self as planes, Input, Place, image_text};
+use crate::mpr::draw::{self as planes, Drag, Input, Place, image_text};
 use crate::mpr::gpu::{Gfx, Paint, Placed};
 use crate::mpr::look::reading;
 use crate::mpr::scene::Scene;
@@ -12,9 +12,10 @@ use eframe::egui::{
     Shape, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 use eframe::egui_wgpu;
+use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
 use viewer_cpr::Edit;
-use viewer_engine::{EdgeLabels, ViewTransform as Turned, edge_labels, scale_bar};
+use viewer_engine::{EdgeLabels, ViewTransform as Turned, edge_labels};
 use viewer_mpr::{Command, View, ViewOutput, Warning};
 use viewer_render::{Interpolation, ViewTransform};
 use viewer_types::{PlaneGeometry, Vec3, cross, dot};
@@ -23,10 +24,10 @@ use viewer_types::{PlaneGeometry, Vec3, cross, dot};
 const NEAR: f32 = 6.0;
 const NEAR_POINT: f32 = 8.0;
 
-/// The path and its points.
-const PATH: Color32 = Color32::from_rgb(0xff, 0x9a, 0x3d);
+/// The path and its points on the planes. In the curved view it is green, as in Horos.
+const PATH: Color32 = Color32::from_rgb(0xff, 0x30, 0x10);
 /// Cross sections and the position.
-const SECTION: Color32 = Color32::from_rgb(0xf0, 0xe4, 0x6a);
+const SECTION: Color32 = Color32::from_rgb(0xff, 0xff, 0x00);
 const MEASURE: Color32 = Color32::from_rgb(0x7f, 0xe0, 0xb0);
 /// Where the volume does not reach. No value has this colour, whatever the window.
 const OUTSIDE: Color32 = Color32::from_rgb(0x1f, 0x2b, 0x45);
@@ -136,7 +137,7 @@ pub fn plane_mouse(
                 }
             }
         }
-        Tool::Automatic => {}
+        Tool::Automatic | Tool::View => {}
         Tool::Position | Tool::Measure => {
             scene.apply(Command::MoveInView { view, pixel });
         }
@@ -304,32 +305,50 @@ pub struct Map {
     mm: f64,
     /// In the middle of the view.
     center: [f64; 2],
+    /// The path runs from left to right, and what is at the right of it is up.
+    pub lies: bool,
 }
 
 impl Map {
     /// The whole sheet is in sight at a zoom of 1.
     pub fn new(rect: Rect, scale: f32, extent: [f64; 2], curve: &Curve) -> Self {
         let size = [rect.width(), rect.height()].map(|v| f64::from(v * scale).max(1.0));
-        let fit = (extent[0] / size[0]).max(extent[1] / size[1]);
+        let lies = curve.layout.lies();
+        let [across, along] = if lies { [size[1], size[0]] } else { size };
+        let fit = (extent[0] / across).max(extent[1] / along);
         Self {
             rect,
             scale,
             mm: fit / curve.zoom,
             center: curve.center.unwrap_or([0.0, extent[1] / 2.0]),
+            lies,
         }
     }
 
     pub fn point(&self, place: [f64; 2]) -> Pos2 {
         let d = [0, 1].map(|i| ((place[i] - self.center[i]) / self.mm) as f32 / self.scale);
-        self.rect.center() + vec2(d[0], d[1])
+        self.rect.center()
+            + if self.lies {
+                vec2(d[1], -d[0])
+            } else {
+                vec2(d[0], d[1])
+            }
     }
 
     fn place(&self, point: Pos2) -> [f64; 2] {
-        let d = (point - self.rect.center()) * self.scale;
-        [
-            self.center[0] + f64::from(d.x) * self.mm,
-            self.center[1] + f64::from(d.y) * self.mm,
-        ]
+        let d = self.sheet_mm(point - self.rect.center());
+        [self.center[0] + d[0], self.center[1] + d[1]]
+    }
+
+    /// A way on the screen as one across and along the sheet, in millimetres.
+    fn sheet_mm(&self, by: egui::Vec2) -> [f64; 2] {
+        let [x, y] = [by.x, by.y].map(|v| f64::from(v * self.scale) * self.mm);
+        if self.lies { [-y, x] } else { [x, y] }
+    }
+
+    /// How far a point is along the picture, in points of the window.
+    fn along(&self, p: Pos2) -> f32 {
+        if self.lies { p.x } else { p.y }
     }
 
     pub fn mm(&self) -> f64 {
@@ -342,7 +361,10 @@ impl Map {
         if !self.is_exact(sheet) {
             return self;
         }
-        let size = [self.rect.width(), self.rect.height()].map(|v| f64::from(v * self.scale));
+        let mut size = [self.rect.width(), self.rect.height()].map(|v| f64::from(v * self.scale));
+        if self.lies {
+            size.reverse();
+        }
         let pixel = sheet.pixel_of(self.center);
         self.center = sheet.place(std::array::from_fn(|i| {
             // The middle of the first screen pixel is on a whole pixel of the picture.
@@ -362,7 +384,8 @@ impl Map {
         let view = ViewTransform {
             center: sheet.pixel_of(self.center),
             zoom: if exact { 1.0 } else { sheet.pixel / self.mm },
-            rotation: 0.0,
+            // Clockwise.
+            rotation: if self.lies { -FRAC_PI_2 } else { 0.0 },
             flip_h: false,
             flip_v: false,
             pixel_aspect: 1.0,
@@ -446,10 +469,14 @@ pub fn curved_mouse(
         curve.grab = None;
     }
     if response.double_clicked() && curve.tool != Tool::Measure {
-        curve.layout = match curve.layout {
+        let other = match curve.layout {
             super::Layout::Curved => super::Layout::All,
             _ => super::Layout::Curved,
         };
+        if curve.layout.lies() != other.lies() {
+            (curve.zoom, curve.center) = (1.0, None);
+        }
+        curve.layout = other;
     }
     response
 }
@@ -465,7 +492,7 @@ fn picture_mouse(
     let view = made.geometry.view();
     let position = map.point(made.sheet.place(view.pixel_at(curve.arc)));
     let near_position = |at: Pos2| match made.order.shape.kind {
-        Kind::Straightened => (at.y - position.y).abs() <= NEAR,
+        Kind::Straightened => (map.along(at) - map.along(position)).abs() <= NEAR,
         Kind::Stretched => at.distance(position) <= 2.0 * NEAR,
     };
     let go = |scene: &mut Scene, curve: &mut Curve, at: Pos2| {
@@ -477,20 +504,29 @@ fn picture_mouse(
     if response.drag_started() {
         let from = ui.input(|i| i.pointer.press_origin());
         let from = from.unwrap_or(response.rect.center());
-        curve.grab = Some(if !response.drag_started_by(PointerButton::Primary) {
-            Grab::Pan
+        let keys = ui.input(|i| i.modifiers);
+        let drag = |d: Drag| match d {
+            Drag::Levels => Grab::Window,
+            Drag::Move => Grab::Pan,
+            Drag::Zoom => Grab::Zoom(from),
+            Drag::Next => Grab::Next,
+        };
+        curve.grab = Some(if let Some(other) = Drag::of_button(response) {
+            drag(other)
+        } else if let Some(held) = Drag::held(keys) {
+            drag(held)
         } else if curve.tool == Tool::Measure {
             let place = made.sheet.place(made.sheet.nearest(map.place(from)));
             curve.begin_measure(None, place);
             Grab::Measure
-        } else if near_position(from) {
+        } else if curve.axis && near_position(from) {
             Grab::Position
         } else {
-            Grab::Window
+            drag(scene.tool)
         });
     }
     if response.clicked()
-        && curve.tool != Tool::Measure
+        && !matches!(curve.tool, Tool::Measure | Tool::View)
         && let Some(at) = response.interact_pointer_pos()
     {
         go(scene, curve, at);
@@ -509,13 +545,20 @@ fn picture_mouse(
             }
             Grab::Window => scene.windowed().look.drag(by.x.into(), by.y.into()),
             Grab::Pan => {
-                let mm = [by.x, by.y].map(|v| f64::from(v * map.scale) * map.mm);
+                let mm = map.sheet_mm(by);
                 let [width, height] = made.sheet.size.map(|n| f64::from(n) * made.sheet.pixel);
                 curve.center = Some([
                     (map.center[0] - mm[0]).clamp(-width / 2.0, width / 2.0),
                     (map.center[1] - mm[1]).clamp(0.0, height),
                 ]);
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
+            }
+            Grab::Zoom(about) => zoom_by(curve, map, about, planes::zoomed_by(by)),
+            Grab::Next => {
+                curve.wheel += by.y / planes::POINTS_PER_SLICE;
+                let steps = whole_steps(curve);
+                let step = scene.planes.get().grid().smallest_voxel_side();
+                curve.go(scene, curve.arc + steps * step, None);
             }
             Grab::Measure => {
                 if let Some(m) = &mut curve.measuring {
@@ -534,6 +577,7 @@ fn picture_mouse(
     if response.hover_pos().is_some_and(near_position)
         && curve.grab.is_none()
         && curve.tool != Tool::Measure
+        && curve.axis
     {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
@@ -541,9 +585,12 @@ fn picture_mouse(
 
 fn zoom(ui: &Ui, curve: &mut Curve, map: &Map, pointer: Pos2) {
     let factor = f64::from(ui.input(|i| i.zoom_delta()));
-    if factor == 1.0 {
-        return;
+    if factor != 1.0 {
+        zoom_by(curve, map, pointer, factor);
     }
+}
+
+fn zoom_by(curve: &mut Curve, map: &Map, pointer: Pos2, factor: f64) {
     let zoom = (curve.zoom * factor).clamp(ZOOM[0], ZOOM[1]);
     // What is under the pointer stays there.
     let keep = curve.zoom / zoom;
@@ -576,6 +623,10 @@ fn wheel_steps(ui: &Ui, curve: &mut Curve) -> f64 {
             }
         }
     });
+    whole_steps(curve)
+}
+
+fn whole_steps(curve: &mut Curve) -> f64 {
     let whole = curve.wheel.trunc();
     curve.wheel -= whole;
     whole.into()
@@ -591,7 +642,9 @@ pub fn marks(scene: &Scene, curve: &Curve) -> Vec<String> {
         marks.push("Automatic path: check that it stays in the vessel".into());
     }
     if made.order.shape.kind == Kind::Stretched {
-        marks.push("Stretched: lengths are true only along the path and along a row".into());
+        marks.push(
+            "Stretched: lengths are true only along the path and along the green scale".into(),
+        );
     }
     if !made.folded.is_empty() {
         marks.push("Bend too tight for this width: the striped part repeats tissue".into());
@@ -689,7 +742,9 @@ pub fn curved(
         return;
     }
     parts(&painter, made, &map);
-    along(&painter, curve, made, &map);
+    if curve.axis {
+        along(&painter, curve, made, &map);
+    }
     letters(&painter, curve, made, &map);
     for m in curve.measures.iter().chain(&curve.measuring) {
         if curve.is_on(m, None) {
@@ -708,6 +763,7 @@ pub fn curved(
             &map,
             response,
             [title, &slab, &at],
+            curve.sections(),
             input,
         );
     }
@@ -717,7 +773,8 @@ pub fn curved(
 /// At the side, because the vessel is in the middle.
 fn warnings(painter: &Painter, rect: Rect, marks: &[String]) {
     let width = (rect.width() * 0.34).max(110.0);
-    let mut top = rect.top() + 60.0;
+    // Below the text in the corner.
+    let mut top = rect.top() + 104.0;
     for mark in marks {
         let font = theme::font(11.5);
         let galley = painter.layout(mark.clone(), font, theme::WARN, width);
@@ -759,7 +816,8 @@ fn parts(painter: &Painter, made: &Made, map: &Map) {
         let corner = |i: usize| map.point(made.sheet.place([p.columns[i], p.rows[i]]));
         // On whole pixels of the screen, else there are seams between two parts.
         let whole = |p: Pos2| (p * map.scale).round() / map.scale;
-        Rect::from_min_max(whole(corner(0)), whole(corner(1))).intersect(visible)
+        let rect = Rect::from_two_pos(whole(corner(0)), whole(corner(1)));
+        rect.intersect(visible)
     };
     for part in made.outside.iter().map(area).filter(Rect::is_positive) {
         painter.rect_filled(part, 0.0, OUTSIDE);
@@ -769,9 +827,14 @@ fn parts(painter: &Painter, made: &Made, map: &Map) {
     let mut last = f32::NEG_INFINITY;
     for part in made.folded.iter().map(area).filter(Rect::is_positive) {
         painter.rect_filled(part, 0.0, theme::WARN.gamma_multiply(0.22));
-        if part.top() >= last + 6.0 {
-            last = part.top();
-            painter.hline(part.x_range(), last, stroke);
+        let at = map.along(part.min);
+        if at >= last + 6.0 {
+            last = at;
+            if map.lies {
+                painter.vline(last, part.y_range(), stroke);
+            } else {
+                painter.hline(part.x_range(), last, stroke);
+            }
         }
     }
 }
@@ -784,7 +847,7 @@ fn along(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
     let points: Vec<Pos2> = line.iter().map(|l| map.point(l.1)).collect();
     painter.add(Shape::line(
         points,
-        Stroke::new(1.0, PATH.gamma_multiply(0.55)),
+        Stroke::new(2.0, planes::SCALE.gamma_multiply(0.35)),
     ));
     let length = made.geometry.path().length().mm();
     // Ticks at least 7 points apart, in steps that are easy to count.
@@ -804,16 +867,17 @@ fn along(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
         let large = i % 5 == 0;
         let half = if large { 5.0 } else { 2.5 };
         let ends = [p - side * half, p + side * half];
-        painter.line_segment(ends, Stroke::new(1.0, PATH.gamma_multiply(0.8)));
+        painter.line_segment(ends, Stroke::new(1.0, planes::SCALE.gamma_multiply(0.8)));
         if large && step * points_per_mm >= 7.0 {
             let text = format!("{arc:.0}");
             let beside = p - side * 8.0;
-            let align = if side.x >= 0.0 {
-                Align2::RIGHT_CENTER
-            } else {
-                Align2::LEFT_CENTER
+            let align = match side {
+                s if s.y.abs() > s.x.abs() && s.y > 0.0 => Align2::CENTER_BOTTOM,
+                s if s.y.abs() > s.x.abs() => Align2::CENTER_TOP,
+                s if s.x >= 0.0 => Align2::RIGHT_CENTER,
+                _ => Align2::LEFT_CENTER,
             };
-            image_text(painter, beside, align, &text, 10.0, PATH);
+            image_text(painter, beside, align, &text, 10.0, planes::SCALE);
         }
     }
     for (i, _) in made.geometry.path().points().iter().enumerate() {
@@ -833,17 +897,22 @@ fn along(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
         };
         let p = at(arc);
         let main = *name == NAMES[1];
-        let color = SECTION.gamma_multiply(if main { 1.0 } else { 0.55 });
-        let stroke = Stroke::new(1.0, color);
+        let color = SECTION;
+        let stroke = Stroke::new(if main { 2.0 } else { 1.0 }, color);
         match made.order.shape.kind {
             // A row is the cut through the cross section.
             Kind::Straightened => {
-                let free = 16.0;
-                painter.hline(rect.left()..=p.x - free, p.y, stroke);
-                painter.hline(p.x + free..=rect.right(), p.y, stroke);
-                // Beside the letters for the direction.
-                let beside = pos2(rect.left() + 56.0, p.y - 1.0);
-                image_text(painter, beside, Align2::LEFT_BOTTOM, name, 11.0, color);
+                if map.lies {
+                    let third = rect.height() / 3.0;
+                    painter.vline(p.x, rect.y_range(), stroke);
+                    let beside = pos2(p.x - 2.0, rect.top() + third);
+                    image_text(painter, beside, Align2::RIGHT_CENTER, name, 13.0, color);
+                } else {
+                    painter.hline(rect.x_range(), p.y, stroke);
+                    // Beside the letters for the direction.
+                    let beside = pos2(rect.left() + 56.0, p.y - 1.0);
+                    image_text(painter, beside, Align2::LEFT_BOTTOM, name, 13.0, color);
+                }
             }
             Kind::Stretched => {
                 painter.circle_stroke(p, 5.0, stroke);
@@ -904,7 +973,8 @@ fn sides(right: Vec3) -> EdgeLabels {
 
 /// Patient directions, only where they are right. In a stretched view left and right are the
 /// same everywhere. In a straightened one every row has its own, so they stand at the row of
-/// the position. Up and down follow the path and have none.
+/// the position. The other two sides follow the path and have none. When the path lies, right
+/// is up.
 fn letters(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
     let view = made.geometry.view();
     let row = view.pixel_at(curve.arc)[1];
@@ -919,19 +989,39 @@ fn letters(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
         return;
     }
     let labels = sides(to.map(|v| v / length));
-    let y = match made.order.shape.kind {
-        Kind::Straightened => map.point(made.sheet.place([0.0, row])).y,
-        Kind::Stretched => map.rect.center().y,
+    let at = match made.order.shape.kind {
+        Kind::Straightened => map.point(made.sheet.place([0.0, row])),
+        Kind::Stretched => map.rect.center(),
     };
-    if !map.rect.y_range().contains(y) {
+    let inner = map.rect.shrink(6.0);
+    let range = if map.lies {
+        map.rect.x_range()
+    } else {
+        map.rect.y_range()
+    };
+    if !range.contains(map.along(at)) {
         return;
     }
-    let inner = map.rect.shrink(6.0);
-    for (text, x, align) in [
-        (&labels.left, inner.left(), Align2::LEFT_CENTER),
-        (&labels.right, inner.right(), Align2::RIGHT_CENTER),
-    ] {
-        let at = pos2(x, y);
+    let places = if map.lies {
+        [
+            (
+                &labels.left,
+                pos2(at.x, inner.bottom()),
+                Align2::CENTER_BOTTOM,
+            ),
+            (&labels.right, pos2(at.x, inner.top()), Align2::CENTER_TOP),
+        ]
+    } else {
+        [
+            (&labels.left, pos2(inner.left(), at.y), Align2::LEFT_CENTER),
+            (
+                &labels.right,
+                pos2(inner.right(), at.y),
+                Align2::RIGHT_CENTER,
+            ),
+        ]
+    };
+    for (text, at, align) in places {
         let galley = painter.layout_no_wrap(text.clone(), theme::font(14.0), theme::ANNOTATION);
         let behind = align.anchor_size(at, galley.size()).expand2(vec2(3.0, 0.0));
         painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(200));
@@ -976,7 +1066,7 @@ fn measure(painter: &Painter, curve: &Curve, m: &Measure, at: impl Fn([f64; 2]) 
 fn write(painter: &Painter, rect: Rect, lines: &[(String, Color32)], align: Align2) {
     let size = if rect.width() < 340.0 { 10.5 } else { 12.0 };
     let step = size + 3.0;
-    let corner = align.pos_in_rect(&rect.shrink(6.0));
+    let corner = align.pos_in_rect(&rect.shrink(planes::MARGIN));
     for (i, (line, color)) in lines.iter().enumerate() {
         let dy = if align.y() == egui::Align::Min {
             i as f32 * step
@@ -997,10 +1087,6 @@ fn values(scene: &Scene, point: Option<Vec3>, in_slab: bool) -> Vec<(String, Col
         }
         lines.push((reading(&sample), theme::ANNOTATION));
     }
-    if let Some(unit) = scene.base.unit() {
-        let text = unit.window(scene.base.look.window);
-        lines.push((text, theme::ANNOTATION));
-    }
     lines
 }
 
@@ -1011,12 +1097,25 @@ fn curved_corners(
     map: &Map,
     response: &Response,
     [title, slab, at]: [&str; 3],
+    curve_sections: [Option<f64>; 3],
     input: &Input,
 ) {
     let rect = map.rect;
     crosshair(painter, scene, made, map);
     let plain = |text: &str| (text.to_owned(), theme::ANNOTATION);
-    let lines = [(title.to_owned(), PATH), plain(slab), plain(at)];
+    let [width, height] = [rect.width(), rect.height()].map(|v| (v * map.scale).round());
+    let mut lines = vec![
+        plain(title),
+        plain(&format!("View size: {width} x {height}")),
+    ];
+    if let Some(unit) = scene.base.unit() {
+        lines.push(plain(&unit.window(scene.base.look.window)));
+    }
+    if let [Some(a), Some(b), Some(c)] = curve_sections {
+        for (name, mm) in [("A-B", b - a), ("B-C", c - b), ("A-C", c - a)] {
+            lines.push(plain(&format!("{name}: {:.2} cm", mm / 10.0)));
+        }
+    }
     write(painter, rect, &lines, Align2::LEFT_TOP);
     let mut lines = Vec::new();
     if let Some(patient) = input.patient.filter(|_| rect.width() >= 340.0) {
@@ -1027,30 +1126,17 @@ fn curved_corners(
     let view = made.geometry.view();
     let pointer = response.hover_pos().map(|p| map.place(p));
     let point = pointer.and_then(|p| view.to_patient(made.sheet.pixel_of(p)));
-    let lines = values(scene, point, view.slab().thickness > 0.0);
+    let mut lines = values(scene, point, view.slab().thickness > 0.0);
+    lines.extend([plain(slab), plain(at)]);
     write(painter, rect, &lines, Align2::LEFT_BOTTOM);
 
-    // Down the picture there is no common scale: that is on the centreline.
-    let screen = f64::from(rect.width() * map.scale);
-    if let Some(bar) = scale_bar([map.mm; 2], &UNTURNED, screen / 4.0) {
-        let what = match made.order.shape.kind {
-            Kind::Straightened => "across",
-            Kind::Stretched => "along a row",
-        };
-        let end = pos2(rect.right() - 6.0, rect.bottom() - 8.0);
-        let start = end - vec2(bar.pixels as f32 / map.scale, 0.0);
-        for (width, color) in [(3.5, Color32::BLACK), (1.2, theme::ANNOTATION)] {
-            let line = Stroke::new(width, color);
-            painter.line_segment([start, end], line);
-            for x in [start, end] {
-                painter.line_segment([x, x - vec2(0.0, 5.0)], line);
-            }
-        }
-        let text = format!("{} {what}", bar.label);
-        let at = end - vec2(0.0, 7.0);
-        let align = Align2::RIGHT_BOTTOM;
-        image_text(painter, at, align, &text, 11.0, theme::ANNOTATION);
-    }
+    // Along the picture there is no common scale: that is on the centreline.
+    let what = match made.order.shape.kind {
+        Kind::Straightened => "across",
+        Kind::Stretched => "along this scale",
+    };
+    let centimetre = (10.0 / map.mm) as f32 / map.scale;
+    planes::scale(painter, rect, centimetre, map.lies, what);
 }
 
 // Cross sections
@@ -1101,6 +1187,10 @@ pub fn section_mouse(
         scale: ui.pixels_per_point(),
     };
     if response.hovered() {
+        let factor = f64::from(ui.input(|i| i.zoom_delta()));
+        if factor != 1.0 {
+            field_by(curve, factor);
+        }
         let steps = wheel_steps(ui, curve);
         if steps != 0.0 {
             let step = scene.planes.get().grid().smallest_voxel_side();
@@ -1108,7 +1198,13 @@ pub fn section_mouse(
         }
     }
     let by = response.drag_delta();
-    if curve.tool == Tool::Measure {
+    if response.drag_started() {
+        let keys = ui.input(|i| i.modifiers);
+        let other = Drag::of_button(&response).or(Drag::held(keys));
+        curve.section_drag = other;
+    }
+    let other = curve.section_drag;
+    if curve.tool == Tool::Measure && other.is_none() {
         if response.drag_started_by(PointerButton::Primary) {
             let from = ui.input(|i| i.pointer.press_origin());
             let from = place.pixel(from.unwrap_or(rect.center()));
@@ -1123,8 +1219,20 @@ pub fn section_mouse(
             curve.end_measure();
         }
     } else if response.dragged() && by != egui::Vec2::ZERO {
-        scene.windowed().look.drag(by.x.into(), by.y.into());
+        match other.unwrap_or(scene.tool) {
+            Drag::Levels => scene.windowed().look.drag(by.x.into(), by.y.into()),
+            Drag::Zoom => field_by(curve, planes::zoomed_by(by)),
+            Drag::Next => {
+                curve.wheel += by.y / planes::POINTS_PER_SLICE;
+                let steps = whole_steps(curve);
+                let step = scene.planes.get().grid().smallest_voxel_side();
+                curve.go(scene, curve.arc + steps * step, None);
+            }
+            // The path stays in the middle.
+            Drag::Move => {}
+        }
     } else if response.clicked()
+        && curve.tool != Tool::View
         && let (Some(at), Some(arc)) = (response.interact_pointer_pos(), curve.sections()[which])
     {
         let [c, r] = place.pixel(at);
@@ -1132,6 +1240,12 @@ pub fn section_mouse(
         curve.go(scene, arc, Some(point));
     }
     response
+}
+
+/// Zooms the cross sections, about the path.
+fn field_by(curve: &mut Curve, factor: f64) {
+    let field = curve.field_mm / factor;
+    curve.field_mm = field.clamp(*FIELD_MM.start(), *FIELD_MM.end());
 }
 
 /// One cross section. `out` is None beyond an end of the path.
@@ -1212,10 +1326,7 @@ pub fn section(
         let pointer = response.hover_pos().map(|p| place.pixel(p));
         let point = pointer.map(|[c, r]| out.plane.pixel_to_patient(c, r));
         let lines = values(scene, point, false);
-        if point.is_some() && lines.len() > 1 {
-            write(&painter, rect, &lines[..1], Align2::LEFT_BOTTOM);
-        }
-        planes::bar(&painter, out, rect.shrink(6.0), place, 10.5);
+        write(&painter, rect, &lines, Align2::LEFT_BOTTOM);
     }
 }
 

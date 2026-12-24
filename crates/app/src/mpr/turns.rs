@@ -139,6 +139,23 @@ impl Planes {
         self.end_drag();
     }
 
+    /// Gives the other views the magnification of this one. Their crosshair stays where it is.
+    /// Not a step of its own for undo.
+    pub fn same_zoom(&mut self, view: View) {
+        let mm = self.output(view).plane.col_spacing;
+        for other in View::ALL.into_iter().filter(|v| *v != view) {
+            let out = self.output(other);
+            let (factor, anchor) = (out.plane.col_spacing / mm, out.crosshair);
+            if (factor - 1.0).abs() > 1e-9 {
+                self.apply(Command::Zoom {
+                    view: other,
+                    factor,
+                    anchor,
+                });
+            }
+        }
+    }
+
     fn bring_to_middle(&mut self, view: View, point: Vec3) {
         let out = self.output(view);
         let (c, r, _) = out.plane.patient_to_pixel(point);

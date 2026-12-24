@@ -130,8 +130,12 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
         let from = ui.input(|i| i.pointer.press_origin());
         let from = from.unwrap_or(rect.center());
         let keys = ui.input(|i| i.modifiers);
-        scene.grab = Some(if !response.drag_started_by(PointerButton::Primary) {
+        let zoom = Grab::Zoom(place.pixel(from));
+        // As in all windows of the program, which follow Horos.
+        scene.grab = Some(if response.drag_started_by(PointerButton::Middle) {
             Grab::Pan
+        } else if !response.drag_started_by(PointerButton::Primary) {
+            zoom
         } else if let Some((side, way)) = handle_at(scene, seen, from) {
             Grab::Side {
                 side,
@@ -140,15 +144,22 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
                 way,
             }
         } else if keys.command || keys.ctrl {
-            Grab::Window
+            match (keys.alt, keys.shift) {
+                (true, _) => Grab::Turn,
+                (_, true) => Grab::Roll,
+                _ => Grab::Pan,
+            }
         } else if keys.shift {
-            Grab::Roll
+            zoom
+        } else if keys.alt {
+            Grab::Window
         } else {
             match scene.tool {
                 Tool::Turn | Tool::Connected => Grab::Turn,
                 Tool::Window => Grab::Window,
                 Tool::Pan => Grab::Pan,
-                Tool::Zoom => Grab::Zoom(place.pixel(from)),
+                Tool::Zoom => zoom,
+                Tool::Roll => Grab::Roll,
                 Tool::Scissor => {
                     scene.outline = Some(Outline {
                         seen: scene.view(),
@@ -494,7 +505,7 @@ fn corners(
     painter: &Painter,
     scene: &Scene,
     rect: Rect,
-    left: Vec<String>,
+    mut left: Vec<String>,
     right: Vec<String>,
     marked: Vec<String>,
 ) -> Vec<Rect> {
@@ -521,17 +532,18 @@ fn corners(
             ));
         }
     };
+    let window = if scene.seen_mode() == Mode::Volume {
+        scene.curve.window()
+    } else {
+        scene.look.window
+    };
+    left.insert(1, scene.unit().window(window));
     write(&left, Align2::LEFT_TOP);
     write(&right, Align2::RIGHT_TOP);
-    let unit = scene.unit();
-    let mut lines = if scene.seen_mode() == Mode::Volume {
-        vec![
-            "Rendering: not for measurements".to_owned(),
-            unit.window(scene.curve.window()),
-        ]
-    } else {
-        vec![unit.window(scene.look.window)]
-    };
+    let mut lines = Vec::new();
+    if scene.seen_mode() == Mode::Volume {
+        lines.push("Rendering: not for measurements".to_owned());
+    }
     lines.extend(marked);
     write(&lines, Align2::LEFT_BOTTOM);
     texts

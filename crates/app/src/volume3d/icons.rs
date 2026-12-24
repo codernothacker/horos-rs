@@ -1,8 +1,8 @@
 //! Icons for what the mouse does.
 
-use super::scene::Tool;
+use super::scene::{Panel, Tool};
 use crate::theme::{Symbol, icon_stroke};
-use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, vec2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
 
 impl Symbol for Tool {
     fn draw(&self, painter: &Painter, center: Pos2, color: Color32) {
@@ -42,6 +42,10 @@ impl Symbol for Tool {
                 painter.circle_stroke(at(-1.5, -1.5), 4.8, stroke);
                 painter.line_segment([at(2.0, 2.0), at(6.8, 6.8)], stroke);
             }
+            Self::Roll => {
+                painter.add(Shape::line(arc(-60.0, 210.0, 6.4, 6.4), stroke));
+                filled(vec![at(-0.6, -8.2), at(-0.6, -2.4), at(5.4, -5.4)]);
+            }
             Self::Scissor => {
                 painter.line_segment([at(-3.2, 2.6), at(5.0, -7.0)], stroke);
                 painter.line_segment([at(3.2, 2.6), at(-5.0, -7.0)], stroke);
@@ -57,6 +61,49 @@ impl Symbol for Tool {
                 }
                 painter.line_segment([at(-7.0, -6.6), at(-2.6, -2.2)], stroke);
                 painter.line_segment([at(-2.6, -6.6), at(-7.0, -2.2)], stroke);
+            }
+        }
+    }
+}
+
+impl Symbol for Panel {
+    fn draw(&self, painter: &Painter, center: Pos2, color: Color32) {
+        let stroke = icon_stroke(color);
+        let at = |x: f32, y: f32| center + vec2(x, y);
+        let line = |points: &[Pos2]| {
+            painter.add(Shape::line(points.to_vec(), stroke));
+        };
+        match self {
+            // A curve with its points, over a strip of colours.
+            Self::Editor => {
+                let curve = [
+                    at(-6.5, 2.0),
+                    at(-2.5, 0.5),
+                    at(1.0, -5.0),
+                    at(6.5, -6.0),
+                ];
+                line(&curve);
+                for p in curve {
+                    painter.circle_filled(p, 1.6, color);
+                }
+                for (i, part) in [0.3, 0.55, 0.8, 1.0].into_iter().enumerate() {
+                    let corner = at(-7.0 + 3.5 * i as f32, 4.2);
+                    let strip = Rect::from_min_size(corner, vec2(3.5, 2.8));
+                    painter.rect_filled(strip, 0.0, color.gamma_multiply(part));
+                }
+            }
+            Self::Surface => {
+                let [top, left, right, low] =
+                    [at(0.0, -7.0), at(-7.0, 1.0), at(7.0, 1.0), at(0.0, 7.0)];
+                line(&[top, left, low, right, top]);
+                line(&[left, at(-0.6, -0.4), right]);
+                line(&[top, at(-0.6, -0.4), low]);
+            }
+            Self::Crop => {
+                let front = Rect::from_min_max(at(-7.0, -3.0), at(3.0, 7.0));
+                painter.rect_stroke(front, 0.0, stroke, StrokeKind::Middle);
+                line(&[at(-7.0, -3.0), at(-3.0, -7.0), at(7.0, -7.0), at(3.0, -3.0)]);
+                line(&[at(7.0, -7.0), at(7.0, 3.0), at(3.0, 7.0)]);
             }
         }
     }
