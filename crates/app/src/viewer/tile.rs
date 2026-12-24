@@ -169,7 +169,7 @@ impl Tile {
             Self::Open(content) => content.draw(ui, rect, response, input),
         }
         if input.active && input.mark_active {
-            let line = Stroke::new(1.0, theme::ACCENT);
+            let line = Stroke::new(FRAME, theme::ACTIVE);
             ui.painter()
                 .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
         }
@@ -714,6 +714,13 @@ impl Content {
                 cross(&painter, to_screen(hit.pixel));
             }
             if input.settings.annotations {
+                let index = cell.on_screen().map(|o| o.index);
+                if index.is_some_and(|i| self.key_images.is_key(i)) {
+                    let line = Stroke::new(FRAME, theme::KEY);
+                    // Beside the frame of the view.
+                    let place = rect.shrink(FRAME);
+                    painter.rect_stroke(place, 0.0, line, StrokeKind::Inside);
+                }
                 let chip = refused.take().and(chip.as_ref()).map(|c| c.1.0);
                 let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
                 let taken = chip.into_iter().chain(fault).collect();
@@ -729,7 +736,7 @@ impl Content {
                 );
             }
             if places.len() > 1 && current == Some(i) {
-                let line = Stroke::new(1.0, theme::DIM);
+                let line = Stroke::new(2.0, theme::ACTIVE);
                 ui.painter()
                     .rect_stroke(*rect, 0.0, line, StrokeKind::Inside);
             }
@@ -946,12 +953,15 @@ impl Content {
     }
 }
 
+/// Width of the frames of the view that is used and of key images.
+const FRAME: f32 = 3.0;
+
 /// Where the image of another tile cuts this one.
 fn reference_line(painter: &Painter, ends: [Pos2; 2], main: bool) {
     let (width, color) = if main {
-        (1.5, theme::ACCENT)
+        (1.5, theme::CUT)
     } else {
-        (1.0, theme::ACCENT.gamma_multiply(0.7))
+        (1.0, theme::CUT.gamma_multiply(0.8))
     };
     painter.line_segment(
         ends,

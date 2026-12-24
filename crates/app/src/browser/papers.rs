@@ -167,7 +167,7 @@ pub fn copy_to(library: &Library, id: AttachmentId, to: &Path) -> Result<(), Str
 
 /// The program that the user has chosen for this kind of file.
 #[cfg(windows)]
-fn start_program(path: &Path) -> Result<(), String> {
+pub fn start_program(path: &Path) -> Result<(), String> {
     use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::UI::Shell::ShellExecuteW;
     use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
@@ -187,7 +187,7 @@ fn start_program(path: &Path) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn start_program(path: &Path) -> Result<(), String> {
+pub fn start_program(path: &Path) -> Result<(), String> {
     let mut open = std::process::Command::new("open");
     match open.arg(path).status() {
         Ok(status) if status.success() => Ok(()),

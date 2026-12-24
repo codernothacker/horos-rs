@@ -58,8 +58,13 @@ impl Day {
         fine.then_some(Self { year, month, day })
     }
 
+    /// Year, month and day.
+    pub fn parts(self) -> (u16, u8, u8) {
+        (self.year, self.month, self.day)
+    }
+
     /// From DICOM: `YYYYMMDD`, or the old `YYYY.MM.DD`.
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         let digits: String = text.trim().split('.').collect();
         if digits.len() != 8 || !digits.bytes().all(|b| b.is_ascii_digit()) {
             return None;
@@ -73,12 +78,12 @@ impl Day {
     }
 
     /// `2026-07-02`, which means the same in every country.
-    fn short(self) -> String {
+    pub fn short(self) -> String {
         format!("{:04}-{:02}-{:02}", self.year, self.month, self.day)
     }
 
     /// `2 July 2026`
-    fn long(self) -> String {
+    pub fn long(self) -> String {
         const MONTHS: [&str; 12] = [
             "January",
             "February",
@@ -98,11 +103,33 @@ impl Day {
     }
 }
 
+/// How dates are written. The year must have four digits: a date of birth has to be clear.
+#[derive(Clone, Copy)]
+pub struct DateFormat {
+    pub short: fn(Day) -> String,
+    pub long: fn(Day) -> String,
+}
+
+/// `2026-07-02` and `2 July 2026`.
+impl Default for DateFormat {
+    fn default() -> Self {
+        Self {
+            short: Day::short,
+            long: Day::long,
+        }
+    }
+}
+
 /// The values of all [`FIELDS`]. Those that the file does not have are empty. `file` is any
 /// image of the study.
-pub fn study_fields(file: &DicomFile, images: usize, today: Day) -> BTreeMap<String, String> {
+pub fn study_fields(
+    file: &DicomFile,
+    images: usize,
+    today: Day,
+    dates: DateFormat,
+) -> BTreeMap<String, String> {
     let data = file.data_set();
-    let get = |tag| value(data, tag).unwrap_or_default();
+    let get = |tag| value(data, tag, dates).unwrap_or_default();
     let values = [
         get(tags::PATIENT_NAME),
         get(tags::PATIENT_ID),
@@ -117,15 +144,15 @@ pub fn study_fields(file: &DicomFile, images: usize, today: Day) -> BTreeMap<Str
         get(tags::INSTITUTION_NAME),
         get(tags::STUDY_INSTANCE_UID),
         images.to_string(),
-        today.short(),
-        today.long(),
+        (dates.short)(today),
+        (dates.long)(today),
     ];
     let names = FIELDS.iter().map(|n| (*n).to_owned());
     names.zip(values).collect()
 }
 
 /// As it is read by people. `None` when there is nothing.
-fn value(data: &InMemDicomObject, tag: Tag) -> Option<String> {
+fn value(data: &InMemDicomObject, tag: Tag, dates: DateFormat) -> Option<String> {
     let element = data.get(tag)?;
     let vr = element.header().vr;
     if matches!(
@@ -143,7 +170,7 @@ fn value(data: &InMemDicomObject, tag: Tag) -> Option<String> {
             let part = part.trim_matches(|c: char| c.is_whitespace() || c == '\0');
             match vr {
                 VR::PN => name(part),
-                VR::DA => Day::parse(part).map_or(part.to_owned(), Day::short),
+                VR::DA => Day::parse(part).map_or(part.to_owned(), dates.short),
                 _ => part.to_owned(),
             }
         });
@@ -196,7 +223,11 @@ fn tag(text: &str) -> Option<Tag> {
 
 /// The value for `DICOM_FIELD:path`. `None` when there is no such attribute at all, and an
 /// empty text when the file has no value for it.
-pub(crate) fn dicom_field(file: Option<&DicomFile>, path: &str) -> Option<String> {
+pub(crate) fn dicom_field(
+    file: Option<&DicomFile>,
+    path: &str,
+    dates: DateFormat,
+) -> Option<String> {
     let path = path.split(':').map(tag).collect::<Option<Vec<_>>>()?;
     let (last, sequences) = path.split_last()?;
     let mut data = file.map(DicomFile::data_set);
@@ -204,7 +235,10 @@ pub(crate) fn dicom_field(file: Option<&DicomFile>, path: &str) -> Option<String
         let items = data.and_then(|d| d.get(*sequence)).and_then(|e| e.items());
         data = items.and_then(|i| i.first());
     }
-    Some(data.and_then(|d| value(d, *last)).unwrap_or_default())
+    Some(
+        data.and_then(|d| value(d, *last, dates))
+            .unwrap_or_default(),
+    )
 }
 
 #[cfg(test)]

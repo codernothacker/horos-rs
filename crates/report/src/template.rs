@@ -6,7 +6,7 @@ use std::ops::Range;
 use viewer_dicom_core::DicomFile;
 
 use crate::error::{Error, Result};
-use crate::fields::{DICOM_FIELD, KEY_IMAGES, MEASUREMENTS, dicom_field};
+use crate::fields::{DICOM_FIELD, DateFormat, KEY_IMAGES, MEASUREMENTS, dicom_field};
 use crate::package::{Package, Removed};
 use crate::table::Table;
 use crate::text::{Found, find};
@@ -27,6 +27,8 @@ pub struct Content<'a> {
     pub fields: BTreeMap<String, String>,
     /// For `«DICOM_FIELD:…»`.
     pub file: Option<&'a DicomFile>,
+    /// For the dates among them.
+    pub dates: DateFormat,
     pub measurements: Table,
     pub key_images: Vec<KeyImage>,
 }
@@ -132,7 +134,7 @@ impl Filler<'_> {
                 }
                 name => {
                     let value = match name.strip_prefix(DICOM_FIELD) {
-                        Some(path) => dicom_field(self.content.file, path),
+                        Some(path) => dicom_field(self.content.file, path, self.content.dates),
                         None => self.content.fields.get(name).cloned(),
                     };
                     let Some(value) = value else {

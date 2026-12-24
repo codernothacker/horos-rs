@@ -62,8 +62,6 @@ pub struct ImageText<'a> {
 
 /// Space between texts beside each other.
 const GAP: f64 = 6.0;
-/// Room below the label of the scale bar.
-const BAR: f32 = 9.0;
 
 impl ImageText<'_> {
     /// Returns every text that was drawn and its place.
@@ -74,7 +72,8 @@ impl ImageText<'_> {
         let small = rect.width() < 300.0 || rect.height() < 240.0;
         let size = if small { 10.5 } else { 12.0 };
         let step = size + 3.0;
-        let mut inner = rect.shrink(6.0);
+        // Frames are at the edge.
+        let mut inner = rect.shrink(8.0);
         inner.max.x -= self.right;
         let width = |text: &str, size: f32| {
             painter
@@ -102,6 +101,12 @@ impl ImageText<'_> {
             written.push((text, place));
         }
 
+        if !self.repeated {
+            let (label, places) = self.rulers(painter, rect, size);
+            taken.extend(places);
+            written.extend(label);
+        }
+
         let input = AnnotationInput {
             header: self.header,
             viewport: self.viewport,
@@ -118,9 +123,9 @@ impl ImageText<'_> {
             mut bottom_right,
         ] = annotation_lines(&AnnotationLayout::default(), &input);
         if self.repeated {
-            top_left.clear();
             top_right.clear();
             bottom_right.clear();
+            top_left.retain(|line| line.rank == 0);
             bottom_left.retain(|line| line.rank == 0);
         }
         if self.settings.graphic_only {
@@ -134,36 +139,21 @@ impl ImageText<'_> {
             }
         }
         bottom_left.splice(0..0, self.more.iter().cloned());
-        // The value under the pointer comes last, so that the lines below it do not move.
+        // The value under the pointer comes last, so that the lines above it do not move.
         let probe = self.probe.as_ref();
         if let Some(text) = probe.filter(|_| !self.settings.graphic_only) {
-            let line = AnnotationLine {
+            top_left.push(AnnotationLine {
                 text: text.clone(),
                 rank: 4,
-            };
-            bottom_left.insert(0, line);
+            });
         }
         let fit = |line: AnnotationLine| FitLine {
             size: [width(&line.text, size).into(), step.into()],
             rank: line.rank,
             text: line.text,
         };
-        let mut lines = [top_left, top_right, bottom_left, bottom_right]
+        let lines = [top_left, top_right, bottom_left, bottom_right]
             .map(|l| l.into_iter().map(fit).collect());
-        let bar = (!self.repeated).then(|| self.bar(rect)).flatten();
-        if let Some((length, label)) = &bar {
-            let [_, _, _, last]: &mut [Vec<FitLine>; 4] = &mut lines;
-            last.push(FitLine {
-                size: [
-                    f64::from(width(label, size).max(*length)),
-                    f64::from(step + BAR),
-                ],
-                rank: 5,
-                text: label.clone(),
-            });
-        }
-        let bar_at = lines[3].len().wrapping_sub(1);
-
         let to_area = |r: &Rect| Area {
             x: r.left().into(),
             y: r.top().into(),
@@ -184,38 +174,71 @@ impl ImageText<'_> {
             );
             let at = align.pos_in_rect(&place);
             image_text(painter, at, align, &line.text, size, theme::ANNOTATION);
-            if let Some((length, _)) = &bar
-                && line.corner == Corner::BottomRight
-                && line.index == bar_at
-            {
-                draw_bar(painter, place.right_bottom() - vec2(0.0, 2.0), *length);
-            }
             written.push((line.text, place));
         }
         written
     }
 
-    /// Length in points and label of the scale bar.
-    fn bar(&self, rect: Rect) -> Option<(f32, String)> {
-        let spacing = self.header.pixel_spacing?;
-        let view = self.viewport.view()?;
-        let bar = scale_bar(spacing, &view, f64::from(rect.width()) * self.scale / 4.0)?;
+    /// Below the middle of the image and at its left. Returns the text and the places.
+    fn rulers(
+        &self,
+        painter: &Painter,
+        rect: Rect,
+        size: f32,
+    ) -> (Option<(String, Rect)>, Vec<Rect>) {
+        let none = (None, Vec::new());
+        let (Some(spacing), Some(view)) = (self.header.pixel_spacing, self.viewport.view()) else {
+            return none;
+        };
+        // Ten centimetres, or less when they do not fit.
+        let usual = 100.0 * view.zoom / spacing[0];
+        let room = f64::from(rect.width()) * self.scale * 0.4;
+        let Some(bar) = scale_bar(spacing, &view, room.min(usual)) else {
+            return none;
+        };
+        let length = (bar.pixels / self.scale) as f32;
         let label = if self.header.spacing_at_detector {
             format!("{} at the detector", bar.label)
         } else {
             bar.label
         };
-        Some(((bar.pixels / self.scale) as f32, label))
+        let middle = pos2(rect.center().x, rect.bottom() - 28.0);
+        let half = vec2(length / 2.0, 0.0);
+        ruler(painter, middle - half, middle + half);
+        let mut places = vec![Rect::from_center_size(middle, vec2(length + 6.0, 12.0))];
+        // Beside the ruler, or above it when the side has no room.
+        let width = painter
+            .layout_no_wrap(label.clone(), font(size), theme::RULER)
+            .size()
+            .x;
+        let (at, align) = if middle.x + half.x + 6.0 + width < rect.right() - 6.0 - self.right {
+            (middle + half + vec2(6.0, 0.0), Align2::LEFT_CENTER)
+        } else {
+            (middle - vec2(0.0, 7.0), Align2::CENTER_BOTTOM)
+        };
+        let place = image_text(painter, at, align, &label, size, theme::RULER);
+        places.push(place);
+        // The corners need the rest of the height.
+        if rect.height() > length + 12.0 * size {
+            let middle = pos2(rect.left() + 32.0, rect.center().y);
+            let half = vec2(0.0, length / 2.0);
+            ruler(painter, middle - half, middle + half);
+            places.push(Rect::from_center_size(middle, vec2(12.0, length + 6.0)));
+        }
+        (Some((label, place)), places)
     }
 }
 
-fn draw_bar(painter: &Painter, end: Pos2, length: f32) {
-    let start = end - vec2(length, 0.0);
-    for (width, color) in [(3.5, Color32::BLACK), (1.2, theme::ANNOTATION)] {
+/// A line with eleven marks, the first, middle and last of them longer.
+fn ruler(painter: &Painter, from: Pos2, to: Pos2) {
+    let across = (to - from).normalized().rot90();
+    for (width, color) in [(3.0, Color32::BLACK), (1.0, theme::RULER)] {
         let line = Stroke::new(width, color);
-        painter.line_segment([start, end], line);
-        for x in [start, end] {
-            painter.line_segment([x, x - vec2(0.0, 5.0)], line);
+        painter.line_segment([from, to], line);
+        for i in 0..=10_u8 {
+            let at = from + (to - from) * (f32::from(i) / 10.0);
+            let long = if i % 5 == 0 { 5.0 } else { 2.5 };
+            painter.line_segment([at - across * long, at + across * long], line);
         }
     }
 }

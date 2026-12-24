@@ -122,6 +122,13 @@ pub fn tool(p: &mut Program, name: &str) {
 
 /// Clicks an entry of a menu.
 pub fn choose(p: &mut Program, menu: &str, entry: &str) {
+    open_menu(p, menu);
+    p.get_by_label(entry).click();
+    p.run_steps(3);
+}
+
+/// Opens a menu of the toolbar, wherever the width of the window has put it.
+pub fn open_menu(p: &mut Program, menu: &str) {
     if p.query_by_label(menu).is_none() {
         p.get_by_label(crate::overflow::MORE).click();
         p.run_steps(4);
@@ -130,8 +137,6 @@ pub fn choose(p: &mut Program, menu: &str, entry: &str) {
         p.get_by_label(menu).click();
     }
     p.run_steps(4);
-    p.get_by_label(entry).click();
-    p.run_steps(3);
 }
 
 /// Clicks an entry that has a menu itself. Its name ends with an arrow.

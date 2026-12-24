@@ -35,6 +35,18 @@ pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0x58, 0xd0);
 pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb4, 0x58);
 pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x8b, 0x7a);
 /// Text on images.
+/// The frame of the view that is used, among several.
+pub const ACTIVE: Color32 = Color32::from_rgb(222, 22, 22);
+/// The frame of key images.
+pub const KEY: Color32 = Color32::from_rgb(255, 255, 0);
+/// Rulers on images.
+pub const RULER: Color32 = Color32::from_rgb(0, 255, 0);
+/// Where another plane cuts an image.
+pub const CUT: Color32 = Color32::from_rgb(0, 190, 0);
+/// Behind the series that is in the view that is used, and those in the others.
+pub const SERIES_ACTIVE: Color32 = Color32::from_rgb(252, 177, 141);
+pub const WARN_ON_LIGHT: Color32 = Color32::from_rgb(140, 40, 0);
+pub const SERIES_SHOWN: Color32 = Color32::from_rgb(249, 240, 140);
 pub const ANNOTATION: Color32 = Color32::WHITE;
 
 /// The type sizes of the Mac: lists and controls, and what is below icons and in small
