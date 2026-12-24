@@ -8,7 +8,7 @@ use crate::browser::series_title;
 use crate::feature::{FeatureContext, Request};
 use crate::films;
 use crate::pacs::widgets::{
-    Answered, button, count, hint, main_button, named, page, question, title, warn,
+    Answered, button, count, hint, main_button, named, page, page_look, part, question, title, warn,
 };
 use crate::roi::{Drawing, InLibrary, Rois, Settings as RoiSettings, Sheet, is_roi_series};
 use crate::tasks::Post;
@@ -931,26 +931,33 @@ impl PrintPage {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         self.fonts = ui.ctx().fonts(|f| f.definitions().clone());
         page(ui, cx.own_window, |ui| {
+            ui.painter()
+                .rect_filled(ui.max_rect(), 0.0, crate::look::GROUND);
+            page_look(ui);
             egui::Panel::left(egui::Id::unique(("print-choices", self.number)))
-                .frame(Frame::new().inner_margin(Margin::symmetric(12, 8)))
-                .exact_size(330.0)
+                .frame(
+                    part()
+                        .inner_margin(Margin::symmetric(12, 10))
+                        .outer_margin(8),
+                )
+                .exact_size(348.0)
                 .resizable(false)
+                .show_separator_line(false)
                 .show(ui, |ui| {
                     egui::Panel::bottom(egui::Id::unique(("print-go", self.number)))
                         .frame(Frame::new().inner_margin(Margin::symmetric(0, 8)))
-                        .show_separator_line(true)
+                        .show_separator_line(false)
                         .show(ui, |ui| self.go_ui(ui, cx));
                     ScrollArea::vertical()
                         .id_salt("print-choices")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
-                            ui.spacing_mut().item_spacing.y = 6.0;
                             self.what_ui(ui, cx);
-                            ui.add_space(6.0);
+                            ui.add_space(10.0);
                             self.form_ui(ui, cx);
                         });
                 });
-            Frame::new().fill(theme::WELL).show(ui, |ui| {
+            Frame::new().show(ui, |ui| {
                 ui.set_min_size(ui.available_size());
                 self.pages_ui(ui, cx);
             });

@@ -1,5 +1,6 @@
 //! Fields, lists and questions that all tabs of PACS use.
 
+use crate::look::{self, Weight};
 use crate::theme;
 use eframe::egui::{
     self, Align2, Button, Color32, Frame, Margin, Rect, Response, RichText, Role, Sense, Stroke,
@@ -40,9 +41,30 @@ pub fn page(ui: &mut Ui, own_window: bool, content: impl FnOnce(&mut Ui)) {
         .show(ui, content);
 }
 
+/// Type, spacing and buttons as in the windows with images, for all of a page.
+pub fn page_look(ui: &mut Ui) {
+    crate::viewer::floating_style(ui);
+    let style = ui.style_mut();
+    style.visuals.selection.bg_fill = look::chosen();
+    let heading = look::text(24.0, Weight::Semi);
+    style.text_styles.insert(egui::TextStyle::Heading, heading);
+    style.spacing.button_padding = vec2(12.0, 4.0);
+    style.spacing.item_spacing = vec2(8.0, 6.0);
+}
+
+/// The ground of a part of a page.
+pub fn part() -> Frame {
+    Frame::new()
+        .fill(look::glass())
+        .stroke(Stroke::new(1.0, Color32::from_white_alpha(0x1f)))
+        .corner_radius(look::radius(16.0))
+        .inner_margin(Margin::symmetric(16, 12))
+}
+
 /// The name of a part of a page.
 pub fn title(ui: &mut Ui, text: &str) {
-    ui.label(RichText::new(text).size(14.0).color(Color32::WHITE));
+    let font = look::text(look::BODY, Weight::Semi);
+    ui.label(RichText::new(text).font(font).color(look::INK));
 }
 
 /// Explanation in small letters.
@@ -84,9 +106,11 @@ pub fn named<R>(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui) -> R) -> 
 
 /// The button that does what the page is for.
 pub fn main_button(ui: &mut Ui, text: &str, ready: bool) -> Response {
-    let button = Button::new(RichText::new(text).color(Color32::WHITE))
-        .fill(theme::SELECTED)
-        .stroke(Stroke::new(1.0, theme::ACCENT))
+    let words = RichText::new(text).font(look::text(look::NOTE, Weight::Semi));
+    let button = Button::new(words.color(look::ON_LIGHT))
+        .fill(Color32::WHITE)
+        .stroke(Stroke::NONE)
+        .corner_radius(look::radius(13.0))
         .min_size(vec2(84.0, theme::CONTROL));
     ui.add_enabled(ready, button)
 }

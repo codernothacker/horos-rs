@@ -4,7 +4,9 @@
 use super::pages::Drawn;
 use super::work::{Prepared, Ready, Shown};
 use super::{Info, Settings, Wanted, dates};
-use crate::pacs::widgets::{Answered, button, field, hint, main_button, question, title, warn};
+use crate::pacs::widgets::{
+    Answered, button, field, hint, main_button, page_look, part, question, title, warn,
+};
 use crate::theme;
 use eframe::egui::{
     self, CollapsingHeader, Frame, Grid, Image, RichText, ScrollArea, Sense, TextureHandle,
@@ -337,7 +339,10 @@ impl ReportPage {
 
     pub fn ui(&mut self, ui: &mut Ui, more: More) -> Vec<Wanted> {
         let mut wanted = Vec::new();
-        Frame::new().inner_margin(14).show(ui, |ui| {
+        let ground = Frame::new().fill(crate::look::GROUND).inner_margin(16);
+        ground.show(ui, |ui| {
+            page_look(ui);
+            ui.set_min_size(ui.available_size());
             let Some(row) = self.row.clone() else {
                 let (title, why) = match (&self.error, self.read) {
                     (Some(e), _) => ("The study cannot be read", e.as_str()),
@@ -351,9 +356,8 @@ impl ReportPage {
                 .id_salt("reports")
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.0;
                     who(ui, &row);
-                    ui.add_space(6.0);
+                    ui.add_space(8.0);
                     if let Some(e) = &self.error {
                         ui.colored_label(theme::ERROR, e);
                     } else if self.asked {
@@ -363,7 +367,10 @@ impl ReportPage {
                         warn(ui, note);
                     }
                     if self.finishing.is_some() {
-                        self.finishing_ui(ui, &row, &more, &mut wanted);
+                        part().show(ui, |ui| {
+                            ui.set_width(ui.available_width());
+                            self.finishing_ui(ui, &row, &more, &mut wanted);
+                        });
                     } else {
                         self.lists(ui, &row, more, &mut wanted);
                     }
@@ -377,6 +384,26 @@ impl ReportPage {
             let text = format!("Version {number} is finished and in the library.");
             ui.colored_label(theme::TEXT, text);
         }
+        let whole = |ui: &mut Ui| ui.set_width(ui.available_width());
+        part().show(ui, |ui| {
+            whole(ui);
+            self.being_written(ui, &more, wanted);
+        });
+        ui.add_space(4.0);
+        let settings = more.settings;
+        let possible = more.loaded && !self.creating && row.study_instance_uid.is_some();
+        part().show(ui, |ui| {
+            whole(ui);
+            new_report(ui, row, settings, possible, wanted);
+        });
+        ui.add_space(4.0);
+        part().show(ui, |ui| {
+            whole(ui);
+            self.finished(ui, more.drafts, more.loaded, possible, wanted);
+        });
+    }
+
+    fn being_written(&mut self, ui: &mut Ui, more: &More, wanted: &mut Vec<Wanted>) {
         title(ui, "Being written");
         if !more.loaded {
             hint(ui, "Looking for drafts");
@@ -392,52 +419,12 @@ impl ReportPage {
         for draft in more.drafts {
             self.draft(ui, draft, more.has_office, wanted);
         }
-        ui.add_space(8.0);
-        title(ui, "New report");
-        let settings = more.settings;
-        let before = settings.clone();
-        ui.checkbox(
-            &mut settings.measurements,
-            "Table with the saved measurements",
-        );
-        ui.checkbox(&mut settings.key_images, "Key images with the saved ROIs");
-        ui.add_enabled_ui(settings.key_images, |ui| {
-            let text = "Names of the ROIs and texts on the key images";
-            ui.checkbox(&mut settings.names, text);
-        });
-        ui.horizontal_wrapped(|ui| {
-            let name = settings.template.as_ref().and_then(|t| t.file_name());
-            let name = name.map(|n| n.to_string_lossy().into_owned());
-            let name = name.unwrap_or_else(|| "the one of this program".into());
-            ui.label(format!("Template: {name}"));
-            if button(ui, "Choose a template…", true).clicked() {
-                wanted.push(Wanted::Template);
-            }
-            if settings.template.is_some() && button(ui, "Use ours", true).clicked() {
-                settings.template = None;
-            }
-        });
-        if *settings != before {
-            wanted.push(Wanted::SaveSettings);
-        }
-        let possible = more.loaded && !self.creating && row.study_instance_uid.is_some();
-        if main_button(ui, "New report", possible).clicked() {
-            let replaces = Vec::new();
-            wanted.push(Wanted::New { replaces });
-        }
-        if row.study_instance_uid.is_none() {
-            hint(
-                ui,
-                "The images have no Study Instance UID, so no report can belong to them.",
-            );
-        }
-        ui.add_space(8.0);
-        self.finished(ui, more.drafts, more.loaded, possible, wanted);
     }
-
     fn draft(&mut self, ui: &mut Ui, draft: &Info, has_office: bool, wanted: &mut Vec<Wanted>) {
         let id = &draft.id;
-        theme::well().inner_margin(10).show(ui, |ui| {
+        let ground = Frame::new().fill(crate::look::hovered()).inner_margin(12);
+        let ground = ground.corner_radius(crate::look::radius(12.0));
+        ground.show(ui, |ui| {
             ui.set_width(ui.available_width());
             let begun = dates::moment(draft.created);
             let copies = draft.kept.len();
@@ -648,6 +635,52 @@ impl ReportPage {
 
 const CLOSED: &str = "There is a lock file, so the document may still be open in another program. \
                       Is it saved and closed?";
+
+/// What a new one gets, and the button for it.
+fn new_report(
+    ui: &mut Ui,
+    row: &StudyRow,
+    settings: &mut Settings,
+    possible: bool,
+    wanted: &mut Vec<Wanted>,
+) {
+    title(ui, "New report");
+    let before = settings.clone();
+    ui.checkbox(
+        &mut settings.measurements,
+        "Table with the saved measurements",
+    );
+    ui.checkbox(&mut settings.key_images, "Key images with the saved ROIs");
+    ui.add_enabled_ui(settings.key_images, |ui| {
+        let text = "Names of the ROIs and texts on the key images";
+        ui.checkbox(&mut settings.names, text);
+    });
+    ui.horizontal_wrapped(|ui| {
+        let name = settings.template.as_ref().and_then(|t| t.file_name());
+        let name = name.map(|n| n.to_string_lossy().into_owned());
+        let name = name.unwrap_or_else(|| "the one of this program".into());
+        ui.label(format!("Template: {name}"));
+        if button(ui, "Choose a template…", true).clicked() {
+            wanted.push(Wanted::Template);
+        }
+        if settings.template.is_some() && button(ui, "Use ours", true).clicked() {
+            settings.template = None;
+        }
+    });
+    if *settings != before {
+        wanted.push(Wanted::SaveSettings);
+    }
+    if main_button(ui, "New report", possible).clicked() {
+        let replaces = Vec::new();
+        wanted.push(Wanted::New { replaces });
+    }
+    if row.study_instance_uid.is_none() {
+        hint(
+            ui,
+            "The images have no Study Instance UID, so no report can belong to them.",
+        );
+    }
+}
 
 fn who(ui: &mut Ui, row: &StudyRow) {
     let name = match display_name(&row.patient_name) {
