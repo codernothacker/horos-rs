@@ -10,6 +10,7 @@ use crate::mpr::icons::Icon as PlaneIcon;
 use crate::mpr::scene::Scene;
 use crate::mpr::ui::{self as mpr_ui, Frame, Wish, heading};
 use crate::mpr::window::Stage;
+use crate::overflow::{self, Part};
 use crate::theme;
 use eframe::egui::{self, Align, Key, Layout as Flow, Modifiers, Rect, RichText, Slider, Ui, pos2};
 use viewer_library::display_name;
@@ -119,42 +120,99 @@ fn choose(curve: &mut Curve, tool: Tool) {
     curve.not_measured = None;
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Item {
+    /// The place in [`TOOLS`].
+    Tool(usize),
+    Undo,
+    Redo,
+    /// The place in [`LAYOUTS`].
+    Layout(usize),
+    Fit,
+    Text,
+}
+
+const LAYOUTS: [(Layout, &str); 3] = [
+    (Layout::All, "All views"),
+    (Layout::Planes, "Planes"),
+    (Layout::Curved, "Curved view"),
+];
+
+/// What goes into the menu first has the lowest rank.
 fn path_tools(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve, f: &mut Frame) {
-    for (tool, icon, hint) in TOOLS {
-        if theme::tool(ui, icon, curve.tool == tool, hint).clicked() {
-            choose(curve, tool);
-        }
-    }
-    theme::gap(ui);
-    let (undo, redo) = (curve.editor().can_undo(), curve.editor().can_redo());
-    ui.add_enabled_ui(undo, |ui| {
-        if theme::tool(ui, PlaneIcon::Undo, false, "Undo the change of the path").clicked() {
-            curve.undo();
-        }
+    use Item as I;
+    let part = |(group, rank, what)| Part {
+        what,
+        group,
+        rank,
+        active: match what {
+            I::Tool(i) => curve.tool == TOOLS[i].0,
+            I::Layout(i) => curve.layout == LAYOUTS[i].0,
+            _ => false,
+        },
+    };
+    let parts = [
+        (0, 10, I::Tool(0)),
+        (0, 9, I::Tool(1)),
+        (0, 7, I::Tool(2)),
+        (0, 8, I::Tool(3)),
+        (1, 6, I::Undo),
+        (1, 1, I::Redo),
+        (2, 5, I::Layout(0)),
+        (2, 3, I::Layout(1)),
+        (2, 4, I::Layout(2)),
+        (3, 2, I::Fit),
+        (3, 0, I::Text),
+    ];
+    let parts = parts.map(part);
+    let room = ui.available_width() - mpr_ui::RIGHT;
+    overflow::line(ui, &parts, room, |ui, item| {
+        path_tool(ui, scene, curve, f, item);
     });
-    ui.add_enabled_ui(redo, |ui| {
-        if theme::tool(ui, PlaneIcon::Redo, false, "Redo the change of the path").clicked() {
-            curve.redo();
+}
+
+fn path_tool(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve, f: &mut Frame, item: Item) {
+    match item {
+        Item::Tool(i) => {
+            let (tool, icon, hint) = TOOLS[i];
+            if theme::tool(ui, icon, curve.tool == tool, hint).clicked() {
+                choose(curve, tool);
+            }
         }
-    });
-    theme::gap(ui);
-    for (layout, text) in [
-        (Layout::All, "All views"),
-        (Layout::Planes, "Planes"),
-        (Layout::Curved, "Curved view"),
-    ] {
-        if ui.selectable_label(curve.layout == layout, text).clicked() {
-            curve.layout = layout;
-            scene.enlarged = None;
+        Item::Undo => {
+            ui.add_enabled_ui(curve.editor().can_undo(), |ui| {
+                let hint = "Undo the change of the path";
+                if theme::tool(ui, PlaneIcon::Undo, false, hint).clicked() {
+                    curve.undo();
+                }
+            });
         }
-    }
-    theme::gap(ui);
-    if theme::tool(ui, PlaneIcon::Fit, false, "Everything in sight (F)").clicked() {
-        fit(scene, curve);
-    }
-    if theme::tool(ui, PlaneIcon::Text, f.settings.text, "Text on images").clicked() {
-        f.settings.text = !f.settings.text;
-        f.wishes.push(Wish::SaveSettings);
+        Item::Redo => {
+            ui.add_enabled_ui(curve.editor().can_redo(), |ui| {
+                let hint = "Redo the change of the path";
+                if theme::tool(ui, PlaneIcon::Redo, false, hint).clicked() {
+                    curve.redo();
+                }
+            });
+        }
+        Item::Layout(i) => {
+            let (layout, text) = LAYOUTS[i];
+            if ui.selectable_label(curve.layout == layout, text).clicked() {
+                curve.layout = layout;
+                scene.enlarged = None;
+            }
+        }
+        Item::Fit => {
+            if theme::tool(ui, PlaneIcon::Fit, false, "Everything in sight (F)").clicked() {
+                fit(scene, curve);
+            }
+        }
+        Item::Text => {
+            if theme::tool(ui, PlaneIcon::Text, f.settings.text, "Text on images").clicked() {
+                f.settings.text = !f.settings.text;
+                f.wishes.push(Wish::SaveSettings);
+            }
+        }
     }
 }
 

@@ -13,6 +13,8 @@ use super::surface::Parts;
 use super::window::{Env, Stage, Window};
 use crate::mpr::icons::Icon;
 use crate::mpr::look::{CLUTS, Look, full_range, presets};
+use crate::mpr::ui::RIGHT;
+use crate::overflow::{self, Part};
 use crate::theme;
 use eframe::egui::{
     self, Align, Color32, ComboBox, DragValue, Key, Layout, Modifiers, Rect, RichText, Slider, Ui,
@@ -123,42 +125,97 @@ fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     });
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Item {
+    /// The place in [`Mode::ALL`].
+    Mode(usize),
+    /// The place in [`TOOLS`].
+    Tool(usize),
+    Fit,
+    Reset,
+    Text,
+}
+
+const TOOLS: [(Tool, &str); 6] = [
+    (Tool::Turn, "Turn (T). With Shift: turn the picture"),
+    (Tool::Window, "Level and width (W, or hold Ctrl)"),
+    (Tool::Pan, "Move (M, or the right mouse button)"),
+    (Tool::Zoom, "Zoom (Z, or the wheel)"),
+    (
+        Tool::Scissor,
+        "Scissor: draw around what is to be hidden (S)",
+    ),
+    (
+        Tool::Connected,
+        "Remove bone: click it to hide all that is connected (B)",
+    ),
+];
+
+/// What goes into the menu first has the lowest rank.
 fn scene_tools(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
-    for mode in Mode::ALL {
-        let button = ui.selectable_label(scene.mode == mode, mode.name());
-        if button.on_hover_text(mode.hint()).clicked() {
-            scene.mode = mode;
+    use Item as I;
+    let part = |(group, rank, what)| Part {
+        what,
+        group,
+        rank,
+        active: match what {
+            I::Mode(i) => scene.mode == Mode::ALL[i],
+            I::Tool(i) => scene.tool == TOOLS[i].0,
+            _ => false,
+        },
+    };
+    let parts = [
+        (0, 6, I::Mode(0)),
+        (0, 2, I::Mode(1)),
+        (0, 1, I::Mode(2)),
+        (0, 7, I::Mode(3)),
+        (1, 12, I::Tool(0)),
+        (1, 11, I::Tool(1)),
+        (1, 5, I::Tool(2)),
+        (1, 4, I::Tool(3)),
+        (1, 10, I::Tool(4)),
+        (1, 9, I::Tool(5)),
+        (2, 3, I::Fit),
+        (2, 8, I::Reset),
+        (2, 0, I::Text),
+    ];
+    let parts = parts.map(part);
+    let room = ui.available_width() - RIGHT;
+    overflow::line(ui, &parts, room, |ui, item| scene_tool(ui, scene, f, item));
+}
+
+fn scene_tool(ui: &mut Ui, scene: &mut Scene, f: &mut Frame, item: Item) {
+    match item {
+        Item::Mode(i) => {
+            let mode = Mode::ALL[i];
+            let button = ui.selectable_label(scene.mode == mode, mode.name());
+            if button.on_hover_text(mode.hint()).clicked() {
+                scene.mode = mode;
+            }
         }
-    }
-    theme::gap(ui);
-    for (tool, hint) in [
-        (Tool::Turn, "Turn (T). With Shift: turn the picture"),
-        (Tool::Window, "Level and width (W, or hold Ctrl)"),
-        (Tool::Pan, "Move (M, or the right mouse button)"),
-        (Tool::Zoom, "Zoom (Z, or the wheel)"),
-        (
-            Tool::Scissor,
-            "Scissor: draw around what is to be hidden (S)",
-        ),
-        (
-            Tool::Connected,
-            "Remove bone: click it to hide all that is connected (B)",
-        ),
-    ] {
-        if theme::tool(ui, tool, scene.tool == tool, hint).clicked() {
-            scene.tool = tool;
+        Item::Tool(i) => {
+            let (tool, hint) = TOOLS[i];
+            if theme::tool(ui, tool, scene.tool == tool, hint).clicked() {
+                scene.tool = tool;
+            }
         }
-    }
-    theme::gap(ui);
-    if theme::tool(ui, Icon::Fit, false, "Whole volume in the picture (F)").clicked() {
-        scene.fit();
-    }
-    if theme::tool(ui, Icon::Reset, false, "View as at the start (R)").clicked() {
-        scene.reset();
-    }
-    if theme::tool(ui, Icon::Text, f.settings.text, "Text on images").clicked() {
-        f.settings.text = !f.settings.text;
-        f.wishes.push(Wish::SaveSettings);
+        Item::Fit => {
+            let hint = "Whole volume in the picture (F)";
+            if theme::tool(ui, Icon::Fit, false, hint).clicked() {
+                scene.fit();
+            }
+        }
+        Item::Reset => {
+            if theme::tool(ui, Icon::Reset, false, "View as at the start (R)").clicked() {
+                scene.reset();
+            }
+        }
+        Item::Text => {
+            if theme::tool(ui, Icon::Text, f.settings.text, "Text on images").clicked() {
+                f.settings.text = !f.settings.text;
+                f.wishes.push(Wish::SaveSettings);
+            }
+        }
     }
 }
 

@@ -209,6 +209,16 @@ fn finished(p: &mut Program) -> Report {
     page(app(p)).report.clone().unwrap()
 }
 
+/// The button of the viewer. It is in a menu when the window is narrow.
+fn click_print(p: &mut Program) {
+    let name = "Print or save as PDF";
+    if p.query_by_label(name).is_none() {
+        p.get_by_label(crate::overflow::MORE).click();
+        p.run_steps(4);
+    }
+    p.get_by_label(name).click();
+}
+
 #[test]
 fn a_study_is_printed_as_the_preview_shows_it() {
     let folder = tempfile::tempdir().unwrap();
@@ -359,7 +369,7 @@ fn what_a_view_shows_comes_out_with_its_window_and_part() {
     let content = view(app(&mut p)).unwrap().active().unwrap();
     let on_screen = content.viewport.clone();
     // By the button of the viewer.
-    p.get_by_label("Print or save as PDF").click();
+    click_print(&mut p);
     p.run_steps(3);
     settle(&mut p);
     let print = page(app(&mut p));
@@ -559,7 +569,7 @@ fn rois_are_printed_with_the_texts_of_the_screen() {
         sorted
     };
     assert_eq!(on_screen.len(), 12);
-    p.get_by_label("Print or save as PDF").click();
+    click_print(&mut p);
     p.run_steps(3);
     settle(&mut p);
     let all = marks(&mut p);
@@ -644,7 +654,7 @@ fn rois_beside_the_enlarged_part_and_hidden_ones_are_announced() {
     v.apply(Change::SetZoom(Zoom::Scale(40.0)));
     p.run_steps(3);
     until(&mut p, "image", |a| view(a).unwrap().settled());
-    p.get_by_label("Print or save as PDF").click();
+    click_print(&mut p);
     p.run_steps(3);
     settle(&mut p);
     let outside = "2 ROIs are outside the part of the image that is printed.";

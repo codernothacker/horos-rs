@@ -189,6 +189,8 @@ pub enum Request {
     StudyChanged(StudyId),
     /// Open views of the study show what was added, and leave what is on the screen.
     ImagesArrived(StudyId),
+    /// The same for all open studies, when it is not known which ones have got more.
+    StudiesArrived,
     SaveSettings,
     /// A message for the user in the status bar. Without patient data.
     Trouble(String),

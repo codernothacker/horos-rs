@@ -623,7 +623,7 @@ impl Browser {
                 }
             }
             let text = cells[i].as_str();
-            let galley = theme::bold_line(ui, text, theme::BODY - 0.5, theme::TEXT, cell.width());
+            let galley = theme::bold_line(ui, text, theme::SMALL + 1.0, theme::TEXT, cell.width());
             draw_text(ui, galley, cell, place.info.right, theme::TEXT);
         }
         // Over the row, because they lie on it.

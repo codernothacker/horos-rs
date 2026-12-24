@@ -21,6 +21,7 @@ mod media;
 mod migrate;
 mod mpr;
 mod opening;
+mod overflow;
 mod pacs;
 mod print;
 mod prototype;
@@ -36,6 +37,8 @@ mod testing;
 mod tests;
 mod theme;
 mod timing;
+#[allow(dead_code)] // Until all windows have it.
+mod toolbar;
 mod viewer;
 mod volume3d;
 

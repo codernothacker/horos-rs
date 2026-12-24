@@ -3,7 +3,8 @@
 use super::*;
 use crate::app::App;
 use crate::testing::make_test_data::migrate::{horos, make};
-use crate::testing::*;
+use crate::testing::{Program, app, until, view, with_data};
+use crate::viewer::StudyView;
 use eframe::egui::Key;
 use egui_kittest::kittest::Queryable;
 use std::fs;
@@ -243,4 +244,33 @@ fn wrong_folders_and_stopped_work_leave_the_page_usable() {
     p.get_by_label_contains("Taken over, but not all of it");
     let library = app(&mut p).library().unwrap();
     assert_eq!(library.studies(&StudyQuery::default()).unwrap().total, 6);
+}
+
+#[test]
+fn an_open_study_shows_what_was_taken_over() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let base = horos(&folder.path().join("data"));
+    // Three images of the second study are there already, and it is open.
+    let some = [17, 19, 20].map(|n| base.join(format!("DATABASE.noindex/10000/{n}.dcm")));
+    app(&mut p).open_paths(some.to_vec());
+    until(&mut p, "study", |a| view(a).is_some_and(StudyView::settled));
+    let images = |a: &App| {
+        let content = view(a).unwrap().active().unwrap();
+        content.key_images.images().count()
+    };
+    assert_eq!(images(app(&mut p)), 3);
+    let (id, study) = view(app(&mut p)).map(|v| (v.id, v.study)).unwrap();
+    let v = app(&mut p).view_mut(id).unwrap();
+    v.apply(viewer_engine::Command::GoTo(1));
+    open(&mut p);
+    look(&mut p, &base);
+    click(&mut p, "Take over");
+    until(&mut p, "import", |a| done(a).is_some());
+    // It is behind the tab of the import.
+    until(&mut p, "the rest", |a| images(a) == 8);
+    let v = view(app(&mut p)).unwrap();
+    assert_eq!((v.id, v.study), (id, study));
+    // The third image is still the one on the screen.
+    assert_eq!(v.active().unwrap().viewport.state().frame, 2);
 }

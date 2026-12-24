@@ -1,0 +1,327 @@
+use super::*;
+use crate::feature::{Command, Feature, Kind, Request};
+use crate::testing::*;
+use eframe::egui::{Key, Rect};
+use egui_kittest::kittest::Queryable;
+use viewer_engine::Clut;
+use viewer_library::{StudyQuery, StudyRow};
+
+#[test]
+fn the_least_used_goes_first_and_what_is_in_use_stays() {
+    let part = |(rank, active)| Part {
+        what: (),
+        group: 0,
+        rank,
+        active,
+    };
+    let parts = [(3, false), (0, true), (1, false), (2, false)].map(part);
+    let widths = [30.0; 4];
+    assert_eq!(hidden(&parts, &widths, Spacing::TOOLS, 128.0), [false; 4]);
+    assert_eq!(
+        hidden(&parts, &widths, Spacing::TOOLS, 127.0),
+        [false, false, true, true]
+    );
+    assert_eq!(
+        hidden(&parts, &widths, Spacing::TOOLS, 95.0),
+        [true, false, true, true]
+    );
+    assert_eq!(
+        hidden(&parts, &widths, Spacing::TOOLS, 10.0),
+        [true, false, true, true]
+    );
+}
+
+/// A window with tools, and how to know it.
+struct Bar {
+    make: fn(&std::path::Path) -> std::io::Result<usize>,
+    studies: u32,
+    patient: &'static str,
+    series: &'static str,
+    kind: Option<Kind>,
+    /// At its right end.
+    close: &'static str,
+    /// In their order.
+    tools: &'static [&'static str],
+    /// In use when the window opens.
+    active: &'static [&'static str],
+    /// The last ones to go.
+    last: &'static [&'static str],
+}
+
+const VIEWER: Bar = Bar {
+    make: |data| make_test_data::base::make(data, SLICES),
+    studies: 3,
+    patient: "EX-0001",
+    series: "",
+    kind: None,
+    close: "Close study",
+    tools: &[
+        "Layout 1 x 1",
+        "Layout",
+        "Images",
+        "Window",
+        "Colours",
+        "Invert (I)",
+        "Flip left to right (H)",
+        "Flip top to bottom (V)",
+        "Rotate clockwise",
+        "Fit (F)",
+        "One screen pixel per image pixel",
+        "Reset (R)",
+        "Text on images",
+        "Overlays (O)",
+        "Smooth pixels (S)",
+        "Link",
+        "ROI",
+        "Play (space bar)",
+        "Key images",
+        "Print or save as PDF",
+    ],
+    active: &[],
+    last: &["Window", "ROI"],
+};
+
+const MPR: Bar = Bar {
+    make: make_test_data::mpr::make,
+    studies: make_test_data::mpr::STUDIES,
+    patient: "EX-3000",
+    series: "Straight",
+    kind: Some(Kind::Mpr),
+    close: "Close MPR",
+    tools: &[
+        "Three views",
+        "Axial",
+        "Coronal",
+        "Sagittal",
+        "Undo",
+        "Redo",
+        "Whole volume in the active view (F)",
+        "Planes as at the start (R)",
+        "Text on images",
+    ],
+    active: &["Three views"],
+    last: &["Axial"],
+};
+
+const VOLUME: Bar = Bar {
+    make: make_test_data::volume3d::make,
+    studies: make_test_data::volume3d::STUDIES,
+    patient: "EX-4000",
+    series: "Straight",
+    kind: Some(Kind::Volume3d),
+    close: "Close 3D",
+    tools: &[
+        "MIP",
+        "MinIP",
+        "Mean",
+        "Volume",
+        "Turn (T). With Shift: turn the picture",
+        "Level and width (W, or hold Ctrl)",
+        "Move (M, or the right mouse button)",
+        "Zoom (Z, or the wheel)",
+        "Scissor: draw around what is to be hidden (S)",
+        "Remove bone: click it to hide all that is connected (B)",
+        "Whole volume in the picture (F)",
+        "View as at the start (R)",
+        "Text on images",
+    ],
+    active: &["Turn (T). With Shift: turn the picture"],
+    last: &["Level and width (W, or hold Ctrl)"],
+};
+
+const CURVED: Bar = Bar {
+    make: make_test_data::cpr::make,
+    studies: make_test_data::cpr::STUDIES,
+    patient: "",
+    series: "Curved tube",
+    kind: Some(Kind::Cpr),
+    close: "Close curved MPR",
+    tools: &[
+        "Undo the change of the path",
+        "Redo the change of the path",
+        "All views",
+        "Planes",
+        "Curved view",
+        "Everything in sight (F)",
+        "Text on images",
+    ],
+    active: &["All views"],
+    last: &["Undo the change of the path"],
+};
+
+fn show(bar: &Bar) -> (tempfile::TempDir, Program) {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), bar.studies, bar.make);
+    let Some(kind) = bar.kind else {
+        open(&mut p, bar.patient);
+        return (folder, p);
+    };
+    let found = app(&mut p).with_features(|_, cx| {
+        let library = cx.services.library;
+        let rows = library.studies(&StudyQuery::default()).unwrap().rows;
+        let of = |s: &StudyRow| s.patient_id.contains(bar.patient);
+        let series = rows.iter().filter(|s| of(s));
+        let mut series = series.flat_map(|s| library.series(s.id).unwrap());
+        series.find(|s| s.description.contains(bar.series) && s.frame_count > 8)
+    });
+    let series = found.flatten().expect("a series").id;
+    app(&mut p).request(Request::To(kind, Command::OpenSeries(series)));
+    p.run_steps(2);
+    until(&mut p, "the window", move |a| {
+        let f = &a.features;
+        f.mpr.settled() && f.volume3d.settled() && f.cpr.settled()
+    });
+    p.run_steps(3);
+    (folder, p)
+}
+
+fn places(p: &Program, name: &str) -> Vec<Rect> {
+    p.query_all_by_label(name).map(|n| n.rect()).collect()
+}
+
+fn size(p: &mut Program, width: f32, scale: f32) {
+    p.set_pixels_per_point(scale);
+    p.run_steps(2);
+    p.set_size(vec2(width, 800.0));
+    p.run_steps(5);
+    assert_eq!(p.ctx.content_rect().width(), width);
+}
+
+/// What of the tools is in the line. All of it has one line of text and a place of its own.
+fn in_line(p: &Program, bar: &Bar, width: f32) -> Vec<&'static str> {
+    let end = p.get_by_label(bar.close).rect();
+    let in_line = |r: &Rect| (r.center().y - end.center().y).abs() < 10.0;
+    let mut right = 0.0;
+    let mut found = Vec::new();
+    for name in bar.tools.iter().chain([&MORE]) {
+        let Some(rect) = places(p, name).into_iter().find(in_line) else {
+            continue;
+        };
+        assert!(rect.height() <= theme::CONTROL + 1.0, "{name}: {rect:?}");
+        assert!(rect.left() >= right, "{name} is over the one before it");
+        right = rect.right();
+        found.push(*name);
+    }
+    // Three more buttons are before the last one in the viewer, and one in the others.
+    let others = if bar.kind.is_none() { 3.0 } else { 1.0 };
+    let room = end.left() - others * 32.0;
+    assert!(right <= room + 0.5, "{right} is after {room}");
+    assert!(end.right() <= width);
+    found
+}
+
+fn look(bar: &Bar) {
+    let (_folder, mut p) = show(bar);
+    for scale in [1.0, 2.0] {
+        let mut before = usize::MAX;
+        for width in [1400.0, 1000.0, 700.0, 420.0] {
+            size(&mut p, width, scale);
+            let shown = in_line(&p, bar, width);
+            for name in bar.active.iter().chain(bar.last) {
+                assert!(shown.contains(name), "{name} at {width}");
+            }
+            assert!(shown.len() <= before);
+            before = shown.len();
+            let hidden: Vec<_> = bar.tools.iter().filter(|t| !shown.contains(t)).collect();
+            assert_eq!(!hidden.is_empty(), shown.contains(&MORE), "{hidden:?}");
+            if hidden.is_empty() {
+                continue;
+            }
+            let count =
+                |p: &Program| -> Vec<usize> { hidden.iter().map(|n| places(p, n).len()).collect() };
+            let closed = count(&p);
+            p.get_by_label(MORE).click();
+            p.run_steps(4);
+            let opened = count(&p);
+            for (i, name) in hidden.iter().enumerate() {
+                assert_eq!(opened[i], closed[i] + 1, "{name} at {width}");
+            }
+            p.key_press(Key::Escape);
+            p.run_steps(3);
+            assert_eq!(count(&p), closed);
+        }
+    }
+}
+
+#[test]
+fn the_viewer_fits_into_windows_of_any_width() {
+    look(&VIEWER);
+}
+
+#[test]
+fn mpr_fits_into_windows_of_any_width() {
+    look(&MPR);
+}
+
+#[test]
+fn volumes_fit_into_windows_of_any_width() {
+    look(&VOLUME);
+}
+
+#[test]
+fn curved_mpr_fits_into_windows_of_any_width() {
+    look(&CURVED);
+}
+
+#[test]
+fn tools_in_the_menu_work_with_mouse_and_keys() {
+    let (_folder, mut p) = show(&VIEWER);
+    size(&mut p, 700.0, 1.0);
+    assert!(!in_line(&p, &VIEWER, 700.0).contains(&"Colours"));
+    p.get_by_label(MORE).click();
+    p.run_steps(4);
+    // A menu in the menu.
+    p.get_by_label_contains("Colours").click();
+    p.run_steps(4);
+    p.get_by_label("GEcolor").click();
+    p.run_steps(4);
+    let clut = |p: &mut Program| {
+        let content = view(app(p)).unwrap().active().unwrap();
+        content.viewport.state().clut.clone()
+    };
+    assert_eq!(clut(&mut p), Clut::Named("GEcolor".into()));
+    if p.query_by_label("Smooth pixels (S)").is_none() {
+        p.get_by_label(MORE).click();
+        p.run_steps(4);
+    }
+    let smooth = |p: &mut Program| view(app(p)).unwrap().active().unwrap().is_smooth();
+    let before = smooth(&mut p);
+    p.get_by_label("Smooth pixels (S)").click();
+    p.run_steps(2);
+    assert_eq!(smooth(&mut p), !before);
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    assert!(p.query_by_label("Smooth pixels (S)").is_none());
+
+    // The same without a mouse.
+    p.get_by_label(MORE).focus();
+    p.run_steps(2);
+    p.key_press(Key::Enter);
+    p.run_steps(4);
+    for _ in 0..40 {
+        if p.get_by_label("Smooth pixels (S)").is_focused() {
+            break;
+        }
+        p.key_press(Key::Tab);
+        p.run_steps(2);
+    }
+    assert!(p.get_by_label("Smooth pixels (S)").is_focused());
+    p.key_press(Key::Enter);
+    p.run_steps(2);
+    assert_eq!(smooth(&mut p), before);
+}
+
+#[test]
+fn a_tool_in_use_comes_back_into_the_line() {
+    let (_folder, mut p) = show(&VOLUME);
+    size(&mut p, 360.0, 1.0);
+    let zoom = "Zoom (Z, or the wheel)";
+    assert!(!in_line(&p, &VOLUME, 360.0).contains(&zoom));
+    p.get_by_label(MORE).click();
+    p.run_steps(4);
+    p.get_by_label(zoom).click();
+    p.run_steps(4);
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    assert!(in_line(&p, &VOLUME, 360.0).contains(&zoom));
+}

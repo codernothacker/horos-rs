@@ -1,40 +1,49 @@
 //! Colours, type and the few widgets of our own. Everything about the look is here.
 
+use eframe::egui::containers::menu::is_in_menu;
 use eframe::egui::{
     self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Galley, Margin,
     Painter, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui,
-    Vec2, WidgetInfo, WidgetText, pos2, vec2,
+    WidgetInfo, WidgetText, pos2, vec2,
 };
 use std::sync::Arc;
+
+// The grey of the Mac in its dark look. The images are the brightest there is.
 
 /// Behind the images. Nothing else is black.
 pub const IMAGE: Color32 = Color32::BLACK;
 /// Lists and thumbnails.
-pub const WELL: Color32 = Color32::from_rgb(0x12, 0x14, 0x17);
+pub const WELL: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
 /// Every second line of a list.
-pub const STRIPE: Color32 = Color32::from_rgb(0x19, 0x1c, 0x20);
+pub const STRIPE: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
 /// Bars and panels. The main window starts with this colour, so nothing there fills an area
 /// with it: each layer over the whole window costs a software adapter tens of milliseconds.
-pub const PANEL: Color32 = Color32::from_rgb(0x1b, 0x1e, 0x22);
+pub const PANEL: Color32 = Color32::from_rgb(0x36, 0x36, 0x36);
 /// Controls on a panel, and hovered rows.
-pub const RAISED: Color32 = Color32::from_rgb(0x27, 0x2b, 0x30);
-pub const HOVER: Color32 = Color32::from_rgb(0x32, 0x37, 0x3d);
-pub const LINE: Color32 = Color32::from_rgb(0x30, 0x35, 0x3b);
-pub const TEXT: Color32 = Color32::from_rgb(0xd8, 0xdc, 0xe0);
-pub const DIM: Color32 = Color32::from_rgb(0x94, 0x9c, 0xa5);
-/// Selection and the active image.
-pub const ACCENT: Color32 = Color32::from_rgb(0x6c, 0xb0, 0xc4);
-pub const SELECTED: Color32 = Color32::from_rgb(0x22, 0x44, 0x50);
-pub const WARN: Color32 = Color32::from_rgb(0xe0, 0xae, 0x55);
-pub const ERROR: Color32 = Color32::from_rgb(0xe5, 0x82, 0x72);
+pub const RAISED: Color32 = Color32::from_rgb(0x4d, 0x4d, 0x4d);
+pub const HOVER: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x5a);
+/// A tool that is on or held down.
+pub const PRESSED: Color32 = Color32::from_rgb(0x74, 0x74, 0x74);
+pub const LINE: Color32 = Color32::from_rgb(0x4a, 0x4a, 0x4a);
+pub const TEXT: Color32 = Color32::from_rgb(0xe4, 0xe4, 0xe4);
+pub const DIM: Color32 = Color32::from_rgb(0xa8, 0xa8, 0xa8);
+/// Marks, and what has the keyboard.
+pub const ACCENT: Color32 = Color32::from_rgb(0x4c, 0xa3, 0xff);
+/// Behind the chosen line of a list. White is readable on it.
+pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0x58, 0xd0);
+pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb4, 0x58);
+pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x8b, 0x7a);
 /// Text on images.
-pub const ANNOTATION: Color32 = Color32::from_rgb(0xe6, 0xdf, 0xc8);
+pub const ANNOTATION: Color32 = Color32::WHITE;
 
+/// The type sizes of the Mac: lists and controls, and what is below icons and in small
+/// controls.
 pub const BODY: f32 = 13.0;
-pub const SMALL: f32 = 11.5;
-pub const ROW: f32 = 24.0;
-pub const CONTROL: f32 = 26.0;
-pub const RADIUS: CornerRadius = CornerRadius::same(3);
+pub const SMALL: f32 = 11.0;
+/// Of a list.
+pub const ROW: f32 = 20.0;
+pub const CONTROL: f32 = 24.0;
+pub const RADIUS: CornerRadius = CornerRadius::same(4);
 
 pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
@@ -123,7 +132,7 @@ pub fn apply(ctx: &egui::Context) {
         v.extreme_bg_color = WELL;
         v.faint_bg_color = WELL;
         v.selection.bg_fill = SELECTED;
-        v.selection.stroke = Stroke::new(1.0, ACCENT);
+        v.selection.stroke = Stroke::new(1.0, Color32::WHITE);
         v.warn_fg_color = WARN;
         v.error_fg_color = ERROR;
         for (w, fill, line, text) in [
@@ -254,6 +263,11 @@ pub trait Symbol {
     /// Drawn from lines, so that it is sharp at every display scale. It has about 15 x 13
     /// points around `center`.
     fn draw(&self, painter: &Painter, center: Pos2, color: Color32);
+
+    /// The larger side of its drawing, for those that are drawn for a larger place.
+    fn extent(&self) -> f32 {
+        16.0
+    }
 }
 
 pub fn icon_stroke(color: Color32) -> Stroke {
@@ -273,15 +287,20 @@ impl Symbol for Close {
     }
 }
 
-/// A square button. `hint` is its name for screen readers and tests, and its tooltip.
+/// A square button. `hint` is its name for screen readers and tests, and its tooltip. In a
+/// menu it is a line with these words.
 pub fn tool(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
-    let (rect, response) = ui.allocate_exact_size(Vec2::new(30.0, CONTROL), Sense::click());
+    let words = is_in_menu(ui).then(|| line(ui, hint, BODY, TEXT, 360.0));
+    let size = match &words {
+        Some(words) => vec2(words.size().x + 42.0, CONTROL),
+        None => vec2(30.0, CONTROL),
+    };
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, hint));
     let (fill, color) = match () {
         _ if !enabled => (Color32::TRANSPARENT, DIM.gamma_multiply(0.5)),
-        _ if on => (SELECTED, Color32::WHITE),
-        _ if response.is_pointer_button_down_on() => (SELECTED, Color32::WHITE),
+        _ if on || response.is_pointer_button_down_on() => (PRESSED, Color32::WHITE),
         _ if response.hovered() => (HOVER, Color32::WHITE),
         _ => (Color32::TRANSPARENT, TEXT),
     };
@@ -291,7 +310,18 @@ pub fn tool(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
         ui.painter()
             .rect_stroke(rect, RADIUS, line, StrokeKind::Inside);
     }
-    icon.draw(ui.painter(), rect.center(), color);
+    if let Some(words) = words {
+        icon.draw(
+            ui.painter(),
+            pos2(rect.left() + 17.0, rect.center().y),
+            color,
+        );
+        let at = pos2(rect.left() + 34.0, rect.center().y - words.size().y / 2.0);
+        ui.painter()
+            .galley_with_override_text_color(at, words, color);
+    } else {
+        icon.draw(ui.painter(), rect.center(), color);
+    }
     response.on_hover_text(hint)
 }
 
