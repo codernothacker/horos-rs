@@ -12,7 +12,7 @@ use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use make_test_data::volume3d as data;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard};
+use std::sync::MutexGuard;
 use std::time::{Duration, Instant};
 use viewer_render::{ViewFrom, headless, memory, wgpu};
 use viewer_types::Vec3;
@@ -388,11 +388,12 @@ fn a_new_start_brings_everything_back() {
 
 // With an adapter
 
-/// One at a time, because the budget is for the whole process.
-static GPU: Mutex<()> = Mutex::new(());
+/// Large enough for the tools, and a quarter of the pixels of the usual window: what the tests
+/// prove does not depend on the size, but the time on a software adapter does.
+const SMALL: eframe::egui::Vec2 = vec2(640.0, 560.0);
 
 fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
-    let guard = crate::tasks::lock(&GPU);
+    let guard = crate::tasks::lock(&testing::GPU);
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let options = wgpu::RequestAdapterOptions::default();
@@ -408,7 +409,14 @@ fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
     let ctx = p.ctx.clone();
     let wake = Arc::new(move || ctx.request_repaint_of(ViewportId::ROOT));
     let format = wgpu::TextureFormat::Rgba8Unorm;
+    // As the program does.
+    let software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
+    let pace = match software && pace.piece == Pace::HARDWARE.piece {
+        true => Pace::SOFTWARE,
+        false => pace,
+    };
     let gfx = Gfx::new(&device, &queue, format, pace, wake).unwrap();
+    p.set_size(SMALL);
     let ours = &mut app(p).features.volume3d;
     (ours.gfx, ours.has_gpu) = (Some(gfx), true);
     Some(guard)
@@ -417,8 +425,8 @@ fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
 /// Everything is a draft first, and full pictures come in many pieces, on every adapter.
 const SLOW: Pace = Pace {
     piece: 1 << 20,
-    frame: 1 << 20,
-    least: 0.0,
+    frame: 2 << 20,
+    least: 1.0,
     gap: Duration::ZERO,
     draft: 1.0,
 };
@@ -448,7 +456,7 @@ fn compare(p: &mut Program, tab: u32, what: &str) {
 /// Of a thousand pixels, more than `bright` must not be black.
 fn compare_with(p: &mut Program, tab: u32, what: &str, least: usize) {
     let (shown, [width, _]) = screen(p, tab);
-    let reference = scene(p, tab).reference(3).unwrap();
+    let reference = scene(p, tab).reference(2).unwrap();
     let (mut wrong, mut bright) = (0, 0);
     for point in &reference.points {
         let i = (point.pixel[1] * width + point.pixel[0]) as usize * 4;
@@ -517,6 +525,8 @@ fn the_first_and_the_last_slice_are_drawn_in_their_places() {
     let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
         return;
     };
+    // Fractions of a millimetre need small pixels.
+    p.set_size(vec2(1200.0, 800.0));
     let tab = open(&mut p, 4000, "Straight");
     for mode in [Mode::Mip, Mode::Volume] {
         for from in [
@@ -805,9 +815,17 @@ fn a_click_finds_the_point_and_moves_mpr() {
 fn a_window_that_changes_keeps_its_picture() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
-    let Some(_guard) = gfx(&mut p, SLOW) else {
+    // Not even a draft fits into a frame.
+    let slower = Pace {
+        piece: 1 << 19,
+        frame: 1 << 18,
+        ..SLOW
+    };
+    let Some(_guard) = gfx(&mut p, slower) else {
         return;
     };
+    let size = vec2(500.0, 440.0);
+    p.set_size(size);
     let tab = open(&mut p, 4000, "Straight");
     let old = scene(&mut p, tab).size();
     scene(&mut p, tab).mode = Mode::Volume;
@@ -815,8 +833,7 @@ fn a_window_that_changes_keeps_its_picture() {
     until(&mut p, "the picture", settled);
     let mut scaled = 0;
     for i in 1..=30 {
-        let size = vec2(1280.0 - 14.0 * i as f32, 800.0 - 3.0 * i as f32);
-        p.set_size(size);
+        p.set_size(size - vec2(2.0, 1.0) * i as f32);
         p.step();
         let s = scene(&mut p, tab);
         let then = s.picture.shown().expect("never black").wanted.size;
@@ -948,6 +965,8 @@ fn a_cut_hides_what_lies_under_the_outline() {
     let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
         return;
     };
+    // With all tools of the side in reach.
+    p.set_size(vec2(560.0, 800.0));
     let tab = open(&mut p, 4000, "Tilted");
     let mark = "Cut away: parts are hidden";
     for (perspective, mode, cropped) in [
@@ -1019,7 +1038,7 @@ fn a_cut_hides_what_lies_under_the_outline() {
         assert!(cut > 5000, "{cut}");
         assert_eq!(wrong, 0, "{mode:?} {perspective} {cropped}");
         // On the screen, too.
-        compare(&mut p, tab, &format!("{mode:?} with a cut"));
+        compare_with(&mut p, tab, &format!("{mode:?} with a cut"), 5);
 
         p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         p.step();
@@ -1044,6 +1063,8 @@ fn a_click_removes_bone_and_only_that() {
     let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
         return;
     };
+    // With all tools of the side in reach.
+    p.set_size(vec2(560.0, 800.0));
     let tab = open(&mut p, 4000, "Straight");
     let s = scene(&mut p, tab);
     s.mode = Mode::Volume;
