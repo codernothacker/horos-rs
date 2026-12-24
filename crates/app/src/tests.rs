@@ -504,6 +504,23 @@ fn a_second_import_keeps_the_first_report() {
     assert!(app(&mut p).report.is_none());
 }
 
+/// Every feature has its own name, by which its tabs are found again after a restart.
+#[test]
+fn features_are_told_apart() {
+    let features = feature::Features::default();
+    let names = feature::Kind::ALL.iter().map(|k| features.get(*k).name());
+    let names: std::collections::BTreeSet<_> = names.collect();
+    assert_eq!(names.len(), feature::Kind::ALL.len());
+    for kind in feature::Kind::ALL {
+        let tab = crate::session::OpenTab {
+            feature: crate::session::name(*kind),
+            number: 4,
+            own_window: None,
+        };
+        assert_eq!(tab.tab(), Some(feature::FeatureTab(*kind, 4)));
+    }
+}
+
 /// The report must cover neither the image nor what is written on it, and stay in reach.
 #[test]
 fn an_import_report_never_lies_over_an_image() {

@@ -1,6 +1,6 @@
 //! Where the library is, and the few things that are remembered between starts.
 
-use crate::{browser, mpr, pacs, viewer};
+use crate::{browser, cpr, media, migrate, mpr, pacs, print, report, viewer, volume3d};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -29,6 +29,12 @@ pub struct Settings {
     pub browser: browser::Settings,
     pub pacs: pacs::Settings,
     pub mpr: mpr::Settings,
+    pub volume3d: volume3d::Settings,
+    pub cpr: cpr::Settings,
+    pub print: print::Settings,
+    pub media: media::Settings,
+    pub report: report::Settings,
+    pub migrate: migrate::Settings,
     // REGISTER: settings of other features.
 }
 
@@ -49,6 +55,12 @@ impl Settings {
             browser: part(&all["browser"]),
             pacs: part(&all["pacs"]),
             mpr: part(&all["mpr"]),
+            volume3d: part(&all["volume3d"]),
+            cpr: part(&all["cpr"]),
+            print: part(&all["print"]),
+            media: part(&all["media"]),
+            report: part(&all["report"]),
+            migrate: part(&all["migrate"]),
         }
     }
 

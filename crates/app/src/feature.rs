@@ -8,9 +8,11 @@
 
 use crate::settings::Settings;
 use crate::tasks::Services;
+use crate::viewer::SavedView;
 use eframe::egui::{Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
+use std::path::PathBuf;
 use viewer_library::{SeriesId, StudyId};
 
 /// Defines [`Kind`] and [`Features`].
@@ -49,6 +51,12 @@ macro_rules! features {
 features! {
     Pacs, pacs: crate::pacs::Pacs;
     Mpr, mpr: crate::mpr::Mpr;
+    Volume3d, volume3d: crate::volume3d::Volume3d;
+    Cpr, cpr: crate::cpr::Cpr;
+    Print, print: crate::print::Print;
+    Media, media: crate::media::Media;
+    Report, report: crate::report::Report;
+    Migrate, migrate: crate::migrate::Migrate;
     // REGISTER: features with tabs.
     #[cfg(test)]
     Probe, probe: crate::testing::Probe;
@@ -175,12 +183,28 @@ pub enum Request {
 
 /// What features can do for the study list, the viewer and each other.
 #[derive(Clone, Debug, PartialEq)]
-#[allow(dead_code)] // Until PACS and MPR use them.
+#[allow(dead_code)] // Until the study list, the viewer and the features use them.
 pub enum Command {
-    /// For MPR and later 3D.
+    /// The feature without anything to work on, for example from a menu.
+    Open,
+    /// For MPR, 3D and curved reformation.
     OpenSeries(SeriesId),
+    /// Moves the crosshair of open tabs with this series. The position is that of the patient
+    /// in mm, as in DICOM.
+    ShowPosition(SeriesId, [f64; 3]),
     /// The base, and the series over it.
     Fuse(SeriesId, SeriesId),
     /// For PACS.
     SendStudies(Vec<StudyId>),
+    /// With `shown`, printing can begin with what a view has on the screen.
+    Print {
+        study: StudyId,
+        shown: Option<Box<SavedView>>,
+    },
+    /// To a folder, disc image or archive.
+    Export(Vec<StudyId>),
+    /// A folder or disc that may have a DICOMDIR.
+    ReadMedia(PathBuf),
+    /// The reports of a study, and the way to a new one.
+    Reports(StudyId),
 }

@@ -6,10 +6,16 @@
 
 mod base;
 mod browser;
+mod cpr;
+mod media;
+mod migrate;
 mod mpr;
 mod pacs;
+mod print;
+mod report;
 mod restart;
 mod viewer;
+mod volume3d;
 
 use crate::app::{App, viewport_id};
 use crate::args::{Args, FlowPart};
@@ -416,6 +422,12 @@ impl Flow {
             FlowPart::Browser => browser::steps(),
             FlowPart::Pacs => pacs::steps(),
             FlowPart::Mpr => mpr::steps(),
+            FlowPart::Volume3d => volume3d::steps(),
+            FlowPart::Cpr => cpr::steps(),
+            FlowPart::Print => print::steps(),
+            FlowPart::Media => media::steps(),
+            FlowPart::Report => report::steps(),
+            FlowPart::Migrate => migrate::steps(),
             FlowPart::Restart => restart::steps(restarts),
         });
         Ok(Self {
