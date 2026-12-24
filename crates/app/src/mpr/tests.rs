@@ -749,7 +749,14 @@ fn a_lost_device_is_handed_to_the_program() {
     };
     let tab = open(&mut p, 3000, "Straight");
     assert!(!window(&mut p, tab).lost_device());
-    app(&mut p).features.mpr.gfx.as_ref().unwrap().device.destroy();
+    app(&mut p)
+        .features
+        .mpr
+        .gfx
+        .as_ref()
+        .unwrap()
+        .device
+        .destroy();
     scene(&mut p, tab).set_slab(20.0, SlabMode::Max);
     until(&mut p, "the loss", |a| {
         a.features.mpr.window(tab).unwrap().lost_device()
