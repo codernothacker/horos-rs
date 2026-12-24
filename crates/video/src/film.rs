@@ -7,8 +7,10 @@
 //! out, that number has an error and all others stay right.
 
 use std::collections::BTreeMap;
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
+
+use viewer_engine::FilmFacts;
 
 use crate::decoder::Decoder;
 use crate::picture::Picture;
@@ -181,6 +183,7 @@ impl Shared {
 pub struct Film {
     shared: Arc<Shared>,
     info: FilmInfo,
+    facts: OnceLock<Arc<FilmFacts>>,
 }
 
 impl Drop for Film {
@@ -220,7 +223,11 @@ impl Film {
         if started.is_err() {
             shared.die(VideoError::Panicked);
         }
-        Self { shared, info }
+        Self {
+            shared,
+            info,
+            facts: OnceLock::new(),
+        }
     }
 
     pub fn info(&self) -> &FilmInfo {
@@ -275,6 +282,30 @@ impl Film {
             ));
         }
         Ok(notes)
+    }
+
+    /// What the stream says. Waits until that is known.
+    pub fn facts(&self, cancelled: &dyn Fn() -> bool) -> Result<Arc<FilmFacts>> {
+        if let Some(facts) = self.facts.get() {
+            return Ok(Arc::clone(facts));
+        }
+        let facts = FilmFacts {
+            frames: self.frame_count(cancelled)?,
+            rate: self.rate(cancelled)?,
+            notes: self.notes(cancelled)?,
+        };
+        Ok(Arc::clone(self.facts.get_or_init(|| Arc::new(facts))))
+    }
+
+    /// As [`Self::facts`], `None` while it is not known.
+    pub fn facts_now(&self) -> Option<Arc<FilmFacts>> {
+        let known = self.shared.lock().index.is_some();
+        known.then(|| self.facts(&|| false).ok()).flatten()
+    }
+
+    /// Why no more pictures can come, when that is so.
+    pub fn failure(&self) -> Option<VideoError> {
+        self.shared.lock().dead.clone()
     }
 
     /// A decoded picture. Waits for it, and may be called by several threads.
