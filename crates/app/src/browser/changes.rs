@@ -1,0 +1,159 @@
+//! Status, comments and locks.
+
+use super::dialog::{Asked, Dialog, choose};
+use super::{Browser, delete::Facts, words};
+use crate::theme;
+use eframe::egui::{self, Ui};
+use viewer_library::{Error, Library, SeriesRow, StudyId, StudyStatus};
+
+/// Comments that are edited.
+pub enum Commented {
+    Studies(Vec<StudyId>),
+    Series(Box<SeriesRow>),
+}
+
+pub struct CommentDialog {
+    target: Commented,
+    text: String,
+    /// `None` while the comments of the studies are being read.
+    loaded: Option<Result<(), String>>,
+    /// The studies have different ones.
+    mixed: bool,
+    focused: bool,
+}
+
+impl CommentDialog {
+    pub fn arrived(&mut self, facts: Result<Facts, String>) {
+        self.loaded = Some(facts.map(|facts| {
+            let mut comments = facts.studies.into_iter().map(|s| s.comment);
+            self.text = comments.next().unwrap_or_default();
+            self.mixed = comments.any(|c| c != self.text);
+            if self.mixed {
+                self.text.clear();
+            }
+        }));
+    }
+
+    pub fn ui(&mut self, ui: &mut Ui, list: &mut Browser) -> bool {
+        let title = match &self.target {
+            Commented::Studies(ids) if ids.len() == 1 => "Comment on the study".to_owned(),
+            Commented::Studies(ids) => format!("Comment on {}", words::studies(ids.len())),
+            Commented::Series(s) => format!("Comment on series {}", words::series(s)),
+        };
+        ui.heading(title);
+        match &self.loaded {
+            None => {
+                ui.colored_label(theme::DIM, "Reading the comments");
+            }
+            Some(Err(e)) => {
+                ui.colored_label(theme::ERROR, format!("The comments cannot be read: {e}"));
+            }
+            Some(Ok(())) => {
+                if self.mixed {
+                    let text = "These studies have different comments. Saving replaces them all.";
+                    ui.colored_label(theme::WARN, text);
+                }
+                let edit = egui::TextEdit::multiline(&mut self.text)
+                    .desired_rows(4)
+                    .desired_width(f32::INFINITY);
+                let edit = ui.add(edit);
+                if !std::mem::replace(&mut self.focused, true) {
+                    edit.request_focus();
+                }
+            }
+        }
+        ui.add_space(8.0);
+        let ready = matches!(self.loaded, Some(Ok(())));
+        match choose(ui, "Save", ready, false, &mut true) {
+            Asked::Yes => {
+                list.set_comment(&self.target, self.text.trim().to_owned());
+                true
+            }
+            Asked::Cancel => true,
+            Asked::Open => false,
+        }
+    }
+}
+
+impl Browser {
+    pub fn set_status(&mut self, status: StudyStatus) {
+        self.for_each("status", move |library, id| library.set_status(id, status));
+    }
+
+    /// Locked studies cannot be deleted.
+    pub fn set_locked(&mut self, locked: bool) {
+        self.for_each("lock", move |library, id| library.set_locked(id, locked));
+    }
+
+    fn for_each(
+        &mut self,
+        what: &'static str,
+        change: impl Fn(&Library, StudyId) -> Result<(), Error> + Send + 'static,
+    ) {
+        let ids = self.selected();
+        self.change_all(what, ids, change);
+    }
+
+    /// Each study by itself, so that one that is gone does not hold up the others.
+    fn change_all(
+        &mut self,
+        what: &'static str,
+        ids: Vec<StudyId>,
+        change: impl Fn(&Library, StudyId) -> Result<(), Error> + Send + 'static,
+    ) {
+        if ids.is_empty() {
+            return;
+        }
+        self.change(move |library| {
+            let failed = ids.iter().filter_map(|id| change(library, *id).err());
+            let failed: Vec<Error> = failed.collect();
+            super::Done::Changed(failed.first().map(|e| {
+                let (n, all) = (failed.len(), words::studies(ids.len()));
+                format!("The {what} of {n} of {all} was not changed: {e}")
+            }))
+        });
+    }
+
+    pub fn edit_comment(&mut self) {
+        let ids = self.selected();
+        if ids.is_empty() {
+            return;
+        }
+        self.read_facts(ids.clone(), Vec::new());
+        self.dialog = Some(Dialog::Comment(CommentDialog {
+            target: Commented::Studies(ids),
+            text: String::new(),
+            loaded: None,
+            mixed: false,
+            focused: false,
+        }));
+    }
+
+    pub(super) fn edit_series_comment(&mut self, series: SeriesRow) {
+        self.dialog = Some(Dialog::Comment(CommentDialog {
+            text: series.comment.clone(),
+            target: Commented::Series(Box::new(series)),
+            loaded: Some(Ok(())),
+            mixed: false,
+            focused: false,
+        }));
+    }
+
+    pub(super) fn set_comment(&mut self, target: &Commented, text: String) {
+        match target {
+            Commented::Studies(ids) => {
+                self.change_all("comment", ids.clone(), move |library, id| {
+                    library.set_study_comment(id, &text)
+                });
+            }
+            Commented::Series(series) => {
+                let id = series.id;
+                self.change(move |library| {
+                    let failed = library.set_series_comment(id, &text).err();
+                    let text = |e| format!("The comment of the series was not changed: {e}");
+                    super::Done::Changed(failed.map(text))
+                });
+            }
+        }
+    }
+}
