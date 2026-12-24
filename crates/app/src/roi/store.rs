@@ -10,6 +10,8 @@
 //! stays in any case.
 
 use super::images::{self, Facts, Place};
+use super::paper::Sheet;
+use super::settings::Settings;
 use crate::films;
 use crate::tasks::lock;
 use chrono::{Datelike, Local, Timelike};
@@ -137,27 +139,46 @@ pub struct Store {
 }
 
 /// The measurements of a study as they were saved last.
+#[derive(Default)]
 pub struct SavedRois {
+    /// With the values, if they were asked for.
     pub set: Option<RoiSet>,
+    /// The same ROIs, to be drawn.
+    pub sheet: Sheet,
     /// What is not among them.
     pub notes: Vec<String>,
 }
 
-/// Reads the ROIs, and measures those that have no values in the file.
-pub fn measured(library: &Library, study: StudyId) -> Result<SavedRois, String> {
+/// Reads the ROIs for a document, and measures them if that is wanted.
+pub fn measured(library: &Library, study: StudyId, values: bool) -> Result<SavedRois, String> {
     let store = Store {
         library: library.clone(),
         study,
     };
-    let loaded = store.load()?;
-    let mut notes = loaded.notes;
-    if !loaded.choices.is_empty() {
-        let text = "There are two versions of the ROIs, so their measurements are left out. \
-                    Open the study to choose one.";
-        notes.push(text.into());
+    let mut loaded = store.load()?;
+    let mut notes = std::mem::take(&mut loaded.notes);
+    let choices = std::mem::take(&mut loaded.choices);
+    if !choices.is_empty() {
+        let numbers: Vec<String> = choices.iter().map(|c| c.rois.len().to_string()).collect();
+        notes.push(format!(
+            "There are {} versions of the same ROIs, with {} of them. None of these is in the \
+             document. Open the study and choose one, then begin a new report.",
+            numbers.len(),
+            numbers.join(" and ")
+        ));
     }
-    if loaded.rois.is_empty() {
-        return Ok(SavedRois { set: None, notes });
+    let settings = Settings {
+        shown: true,
+        values: true,
+        ..Settings::default()
+    };
+    let sheet = Sheet::of(loaded.clone(), &settings);
+    if loaded.rois.is_empty() || !values {
+        return Ok(SavedRois {
+            set: None,
+            sheet,
+            notes,
+        });
     }
     let mut images: Vec<ImageSnapshot> = Vec::new();
     // Only to have ids.
@@ -195,6 +216,7 @@ pub fn measured(library: &Library, study: StudyId) -> Result<SavedRois, String> 
     let set = store.set(&snapshot).map_err(|e| e.to_string())?;
     Ok(SavedRois {
         set: Some(set),
+        sheet,
         notes,
     })
 }
