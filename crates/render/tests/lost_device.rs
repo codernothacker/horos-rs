@@ -110,6 +110,27 @@ fn lost_device_gives_typed_errors_and_everything_can_be_rebuilt() {
     let reslicer = Reslicer::new(&device).unwrap();
     let target = ResliceTarget::new(&device, [16; 2]).unwrap();
 
+    let caster = Raycaster::new(&device).unwrap();
+    let mode = RayMode::Projection {
+        mode: SlabMode::Max,
+        outside: 0.0,
+    };
+    let camera = Camera::fit(
+        &(&data).into(),
+        ViewFrom::Anterior,
+        Projection::Orthographic,
+        [16; 2],
+    );
+    let view = caster.target(&device, &mode, [16; 2]).unwrap();
+    // Every shader exists before, and one picture is half done.
+    let jobs = volumes
+        .each_ref()
+        .map(|v| RaycastJob::new(v, camera, mode.clone(), FULL));
+    for job in &jobs {
+        caster.submit_job(&device, &queue, job, &view).unwrap();
+    }
+    let mut passes = caster.start(&device, &queue, &jobs[0], &view).unwrap();
+
     // Lost in the middle of an upload.
     let slices = data.voxels.chunks(256);
     let shape = VolumeShape::from(&data);
@@ -145,6 +166,16 @@ fn lost_device_gives_typed_errors_and_everything_can_be_rebuilt() {
             headless::read_values(&device, &queue, target.texture()),
             Err(LOST)
         );
+        assert_eq!(passes.submit_next(&device, &queue).map(|_| ()), Err(LOST));
+        for job in &jobs {
+            assert_eq!(caster.submit_job(&device, &queue, job, &view), Err(LOST));
+            let pick = caster.pick(&device, &queue, job, [16; 2], [7.5; 2]);
+            assert_eq!(pick, Err(LOST));
+        }
+        assert_eq!(Raycaster::new(&device).map(|_| ()), Err(LOST));
+        assert_eq!(caster.target(&device, &mode, [4; 2]).map(|_| ()), Err(LOST));
+        let mask = VolumeMask::upload(&device, &queue, [16; 3], &[1; 4096]);
+        assert_eq!(mask.map(|_| ()), Err(LOST));
         assert_eq!(whole(&device, &queue).map(|_| ()), Err(LOST));
         assert_eq!(bricks(&device, &queue).map(|_| ()), Err(LOST));
         assert_eq!(picture(&device, &queue), Err(LOST));
@@ -175,6 +206,7 @@ fn lost_device_gives_typed_errors_and_everything_can_be_rebuilt() {
     }
 
     // The way back that lib.rs describes.
+    drop((passes, caster, view));
     drop((volumes, image, renderer, slot, reslicer, target));
     assert_eq!(memory::used(), 0);
     let (device, queue) = common::device().unwrap();

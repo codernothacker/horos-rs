@@ -97,6 +97,50 @@ fn budget_is_kept_and_given_back() {
     assert_eq!(cancelled.map(|_| ()), Err(RenderError::Cancelled));
     assert_eq!(memory::used(), 0);
 
+    // Three-dimensional views: two kinds of pictures, and masks of one bit per voxel.
+    let caster = Raycaster::new(&device).unwrap();
+    let gray = RayMode::Projection {
+        mode: SlabMode::Max,
+        outside: 0.0,
+    };
+    let window = Window {
+        center: 0.0,
+        width: 1.0,
+    };
+    let color = RayMode::Volume(Preset::CtBone.look(window).unwrap());
+    let targets = [&gray, &color].map(|mode| caster.target(&device, mode, [64, 64]).unwrap());
+    assert_eq!(memory::used(), 2 * 4 * 64 * 64 * (1 + gl));
+    drop(targets);
+    let every = vec![1; 32 * 32 * 32];
+    let mask = VolumeMask::upload(&device, &queue, [32; 3], &every).unwrap();
+    assert_eq!((mask.bytes(), memory::used()), (32 * 32 * 4, 32 * 32 * 4));
+    memory::set_budget(Some(32 * 32 * 4 + 10));
+    assert!(matches!(
+        caster.target(&device, &color, [64, 64]),
+        Err(RenderError::OverBudget { .. })
+    ));
+    assert!(matches!(
+        VolumeMask::upload(&device, &queue, [32; 3], &every),
+        Err(RenderError::OverBudget { .. })
+    ));
+    drop(mask);
+    memory::set_budget(Some(2 * whole + 100));
+    // A picture and a pick leave nothing behind.
+    let small = upload().unwrap();
+    let camera = Camera::fit(
+        small.shape(),
+        ViewFrom::Anterior,
+        Projection::Orthographic,
+        [16, 16],
+    );
+    let job = RaycastJob::new(&small, camera, gray, FULL);
+    let target = caster.target(&device, &job.mode, [16, 16]).unwrap();
+    caster.submit_job(&device, &queue, &job, &target).unwrap();
+    let pick = caster.pick(&device, &queue, &job, [16, 16], [7.5, 7.5]);
+    assert_eq!(pick.unwrap().unwrap().value, 1.0);
+    drop((target, small));
+    assert_eq!(memory::used(), 0);
+
     let target = ResliceTarget::new(&device, [64, 64]).unwrap();
     assert_eq!(memory::used(), 4 * 64 * 64 * (1 + gl));
     drop(target);
