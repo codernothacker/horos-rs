@@ -47,7 +47,8 @@ jobs:
         run: |
           cargo build -p viewer-app --bins
           target/debug/viewer-app.exe --gpu-info --backend dx12 --software
-  # A test build and installers to download. Only when started by hand, to save build minutes.
+  # A test build and installers to download, for the main line only. For others there is
+  # installer.yml.
   package:
-    if: github.event_name == 'workflow_dispatch'
+    if: github.event_name == 'workflow_dispatch' && contains(fromJSON('["main", "next"]'), github.ref_name)
     uses: ./.github/workflows/installer.yml
