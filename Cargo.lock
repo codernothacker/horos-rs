@@ -4360,6 +4360,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-film"
+version = "0.0.1"
+dependencies = [
+ "epaint",
+ "flate2",
+ "png",
+ "thiserror 2.0.24",
+ "viewer-engine",
+ "viewer-render",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-library"
 version = "0.0.1"
 dependencies = [
