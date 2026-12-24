@@ -14,8 +14,8 @@
 //!   other images by patient position.
 //! - [`grow`] and [`morphology`] work on voxels and masks and know no document.
 //!
-//! No call takes a value it cannot handle for a reason to panic: coordinates that are
-//! not finite are ignored or refused with a [`Refusal`].
+//! Coordinates that are not finite or far too large never cause a panic. They are ignored
+//! or refused with a [`Refusal`].
 
 mod clipboard;
 mod document;
