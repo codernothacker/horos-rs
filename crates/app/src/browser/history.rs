@@ -1,7 +1,6 @@
 //! All studies of the patient whose study is selected, beside the list.
 
 use super::split::{self, PADDING};
-use super::work::Done;
 use super::{Browser, BrowserContext, dates, table::Reveal, words};
 use crate::theme;
 use eframe::egui::{self, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2};
@@ -27,16 +26,7 @@ impl Browser {
             return;
         }
         self.asked_place = true;
-        let (query, generation) = (self.whole_query(), self.generation);
-        self.long(move |library| {
-            let page = library.studies(&query).map_err(|e| e.to_string());
-            let place = page.map(|p| p.rows.iter().position(|r| r.id == study));
-            Done::Found {
-                generation,
-                study,
-                place: place.map(|p| p.map(|p| p as u32)),
-            }
-        });
+        self.ask_place(study);
     }
 
     pub(super) fn found_place(&mut self, study: StudyId, place: Option<u32>) {
@@ -104,6 +94,26 @@ impl Browser {
             rows.iter().map(|r| r.id).zip(places)
         });
         rows.collect()
+    }
+
+    /// As [`Self::loaded_places`], and in the list of patients also for the other studies of the
+    /// one who is selected: they are where the patient is. Not after studies were deleted.
+    pub(super) fn places_with_history(&self) -> HashMap<StudyId, u32> {
+        let mut places = self.loaded_places();
+        if self.view == super::View::Patients
+            && let Some(patient) = self.history.first().map(|r| r.patient)
+        {
+            let mut rows = self
+                .pages
+                .iter()
+                .flat_map(|(p, rows)| rows.iter().zip(p * super::PAGE..));
+            if let Some((_, place)) = rows.find(|(r, _)| r.patient == patient) {
+                for row in &self.history {
+                    places.entry(row.id).or_insert(place);
+                }
+            }
+        }
+        places
     }
 }
 

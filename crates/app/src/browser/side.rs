@@ -163,7 +163,7 @@ fn activities(ui: &mut Ui, cx: &BrowserContext) {
     });
 }
 
-fn activity_row(ui: &mut Ui, line: u32, activity: &Activity, cx: &BrowserContext) {
+pub(super) fn activity_row(ui: &mut Ui, line: u32, activity: &Activity, cx: &BrowserContext) {
     let size = vec2(ui.available_width(), ACTIVITY_ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let Activity {

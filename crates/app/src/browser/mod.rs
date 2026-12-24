@@ -15,8 +15,11 @@ mod icons;
 mod importing;
 mod lower;
 mod menus;
+mod names;
 mod outline;
+mod page;
 mod papers;
+mod patients;
 mod selection;
 mod settings;
 mod side;
@@ -35,6 +38,7 @@ pub use importing::{Importing, Report};
 #[cfg(test)]
 pub use papers::copy_to;
 pub use papers::{Papers, start_program};
+pub use patients::View;
 pub use settings::{Clean, Settings};
 pub use side::{Activity, Source};
 pub use table::more_columns;
@@ -42,6 +46,7 @@ pub use thumbnails::Thumbnails;
 pub use tools::TOOLBAR;
 pub use words::{count, series as series_title, size, study as study_name, time};
 
+use crate::hero::Heroes;
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
 use crate::viewer::marked::Marked;
@@ -59,7 +64,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 use table::{Reach, Reveal};
 use viewer_library::{
-    AlbumId, FrameEntry, SeriesId, SeriesRow, StudyId, StudyPage, StudyQuery, StudyRow, StudySort,
+    AlbumId, FrameEntry, PatientDifference, SeriesId, SeriesRow, StudyId, StudyPage, StudyQuery,
+    StudyRow, StudySort,
 };
 use work::{Changes, Done, Job, Overview};
 
@@ -67,6 +73,8 @@ use work::{Changes, Done, Job, Overview};
 pub const PAGE: u32 = 100;
 /// Pages kept while scrolling through a long list.
 const KEEP_PAGES: usize = 20;
+/// Among so many is the one that is offered for comparing.
+const EARLIER: usize = 20;
 /// Messages shown at the same time.
 const NOTES: usize = 4;
 
@@ -84,6 +92,8 @@ pub enum Request {
     },
     /// The key images, or those with ROIs, of these studies or of one series.
     OpenMarked(Marked, Vec<StudyId>, Option<SeriesId>),
+    /// The first one, and beside it the earlier one of the same patient.
+    Compare(StudyId, StudyId),
     /// Closes tabs and windows that show these studies. They are gone in the next frame, see
     /// [`BrowserContext::open_studies`].
     CloseStudies(Vec<StudyId>),
@@ -108,6 +118,10 @@ pub enum Answer {
     Preview(StudyId, Result<Vec<SeriesRow>, String>, Papers),
     /// The selected study and all others of its patient.
     History(Vec<StudyRow>),
+    /// The study, and an earlier one that can be compared with it.
+    Earlier(StudyId, Option<StudyId>),
+    /// What the visible rows of the patients need.
+    Faces(Vec<(StudyId, patients::Face)>),
     /// Series of a study that is open in the list.
     Series(StudyId, Result<Vec<SeriesRow>, String>),
     /// The images of the series that is shown in large.
@@ -125,6 +139,9 @@ pub enum Answer {
 pub struct BrowserContext<'a> {
     pub services: Services<'a>,
     pub thumbnails: &'a mut Thumbnails,
+    pub heroes: &'a mut Heroes,
+    /// Nothing else needs the computer: no import, and no window with images.
+    pub quiet: bool,
     pub settings: &'a mut Settings,
     /// For the large picture, which looks as in the viewer.
     pub viewer: &'a viewer::Settings,
@@ -229,6 +246,17 @@ pub struct Browser {
     forget_pictures: bool,
     notes: Vec<Note>,
     open_actions: bool,
+    view: View,
+    faces: patients::Faces,
+    /// Albums, sources and activity are in the place of the patients.
+    drawer: bool,
+    earlier: Option<(StudyId, StudyId)>,
+    /// Of the large picture that is drawn.
+    hero_caption: Option<String>,
+    /// The page of a patient was drawn since the last frame.
+    page_seen: bool,
+    /// Scrolls to the selected study as soon as its place is known.
+    to_selection: bool,
 }
 
 impl Browser {
@@ -284,12 +312,20 @@ impl Browser {
             forget_pictures: false,
             notes: Vec::new(),
             open_actions: false,
+            view: View::Table,
+            faces: Default::default(),
+            drawer: false,
+            earlier: None,
+            hero_caption: None,
+            page_seen: false,
+            to_selection: false,
         }
     }
 
     /// The order from the last time. Before the first query.
     pub fn use_settings(&mut self, settings: &Settings) {
         (self.query.sort, self.query.descending) = (settings.sort, settings.descending);
+        self.view = settings.view;
         self.read_again(Again::Order);
     }
 
@@ -356,6 +392,7 @@ impl Browser {
         let pending = self.shown != self.generation && self.shown != 0;
         self.read_again(if pending { self.again } else { Again::Data });
         self.overview_due = true;
+        self.faces.read_again();
     }
 
     fn read_again(&mut self, why: Again) {
@@ -426,6 +463,7 @@ impl Browser {
             && self.counted == self.generation
             && self.images.is_some()
             && self.large_is_read()
+            && self.faces_settled()
     }
 
     pub fn total(&self) -> Option<u32> {
@@ -523,6 +561,8 @@ impl Browser {
                 }
             }
             Answer::History(rows) => self.history = rows,
+            Answer::Earlier(study, other) => self.earlier = other.map(|o| (study, o)),
+            Answer::Faces(faces) => self.faces.arrived(faces),
             Answer::Series(study, result) => {
                 if let Err(e) = &result {
                     self.say(format!("The series cannot be read: {e}"), true);
@@ -574,7 +614,10 @@ impl Browser {
         self.locating = false;
         self.preview_due = self.selection.focus().is_some();
         self.outline.read_again();
-        let places = self.loaded_places();
+        let places = match self.again {
+            Again::Data => self.loaded_places(),
+            Again::Order | Again::Filter => self.places_with_history(),
+        };
         let known = |id| places.contains_key(&id);
         let all = self.selection.all_in(known) && self.outline.all_in(known);
         let all = all || self.again == Again::Filter;
@@ -597,7 +640,7 @@ impl Browser {
         let query = StudyQuery {
             offset: page * PAGE,
             limit: Some(PAGE),
-            ..self.query.clone()
+            ..self.asked()
         };
         let (library, generation) = (services.library.clone(), self.generation);
         let latest = Arc::clone(&self.latest);
@@ -647,6 +690,11 @@ impl Browser {
         }
     }
 
+    /// Whether the page of a patient was drawn since this was asked last.
+    pub fn page_was_seen(&mut self) -> bool {
+        std::mem::take(&mut self.page_seen)
+    }
+
     /// Asks for what is missing. Call once per frame, also while the list is hidden.
     pub fn update(&mut self, services: Services) {
         if self.shown != self.generation {
@@ -667,6 +715,12 @@ impl Browser {
                 // Without it there is no list beside the table, and nothing else is missing.
                 let history = library.studies_of_patient(study).unwrap_or_default();
                 bus.send(Message::Browser(Answer::History(history)));
+                let earlier = library.study(study).ok().flatten().and_then(|this| {
+                    let same = |r: &StudyRow| !PatientDifference::between(&this, r).any();
+                    let rows = library.earlier_studies(study, EARLIER).ok()?;
+                    rows.into_iter().find(same).map(|r| r.id)
+                });
+                bus.send(Message::Browser(Answer::Earlier(study, earlier)));
             });
         }
         for study in self.outline.wanted() {
@@ -677,6 +731,14 @@ impl Browser {
             });
         }
         self.count_images(services);
+        self.choose_somebody();
+        if self.to_selection && self.settled() && !self.locating {
+            self.to_selection = false;
+            if let Some((index, _)) = self.selection.focus() {
+                self.reveal(index);
+            }
+        }
+        self.follow_faces(services);
         self.go_on_finding();
         self.follow_large(services);
         if self.overview_due && !self.overview_waits {
@@ -691,11 +753,25 @@ impl Browser {
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         if std::mem::take(&mut self.forget_pictures) {
             cx.thumbnails.forget();
+            cx.heroes.forget();
         }
         cx.requests.append(&mut self.outbox);
-        self.tool_bar(ui, cx);
-        self.notes_ui(ui);
-        self.parts(ui, cx);
+        // The settings are read after the program has started.
+        if self.view != cx.settings.view {
+            self.show_view(cx.settings.view);
+        }
+        match self.view {
+            View::Patients => {
+                self.filter_bar(ui);
+                self.notes_ui(ui);
+                self.patients_ui(ui, cx);
+            }
+            View::Table => {
+                self.tool_bar(ui, cx);
+                self.notes_ui(ui);
+                self.parts(ui, cx);
+            }
+        }
         self.dragged(ui.ctx());
         self.dialogs(ui.ctx(), cx);
         self.go_on_deleting(ui.ctx(), cx);

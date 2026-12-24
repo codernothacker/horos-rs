@@ -7,7 +7,7 @@ use super::outline::Line;
 use super::settings::Shown;
 use super::split::{self, PADDING, ROW};
 use super::work::Done;
-use super::{Browser, BrowserContext, PAGE, Request, dates, icons, words};
+use super::{Browser, BrowserContext, PAGE, Request, View, dates, icons, words};
 use crate::theme::{self, Symbol};
 use eframe::egui::{
     self, Align2, CursorIcon, EventFilter, Key, Modifiers, Popup, Rect, Role, Sense, Stroke,
@@ -401,7 +401,7 @@ impl Browser {
             if total == 0 {
                 self.empty(ui, body);
             } else {
-                self.focus_area(ui, body, total, cx);
+                self.focus_area(ui, body, total, ROW, cx);
                 offset = self.rows(ui, total, width, &places, cx);
             }
         }
@@ -873,7 +873,7 @@ impl Browser {
         }
     }
 
-    fn row_input(
+    pub(super) fn row_input(
         &mut self,
         ui: &Ui,
         response: &egui::Response,
@@ -939,7 +939,7 @@ impl Browser {
         let query = StudyQuery {
             offset: first,
             limit: Some(last - first + 1),
-            ..self.query.clone()
+            ..self.asked()
         };
         self.long(move |library| {
             let page = library.studies(&query).map_err(|e| e.to_string());
@@ -974,7 +974,7 @@ impl Browser {
     }
 
     /// The place that the keys went to is loaded now.
-    fn arrive(&mut self) {
+    pub(super) fn arrive(&mut self) {
         if let Some((index, reach)) = self.go_to
             && let Some(study) = self.row(index).map(|r| r.id)
         {
@@ -989,7 +989,14 @@ impl Browser {
     // Keys
 
     /// The table as one widget that can have the focus.
-    fn focus_area(&mut self, ui: &mut Ui, body: Rect, total: u32, cx: &mut BrowserContext) {
+    pub(super) fn focus_area(
+        &mut self,
+        ui: &mut Ui,
+        body: Rect,
+        total: u32,
+        row: f32,
+        cx: &mut BrowserContext,
+    ) {
         let area = ui.interact(body, focus_id(), Sense::focusable_noninteractive());
         area.widget_info(|| WidgetInfo::labeled(Role::Unknown, true, "List of studies"));
         let arrows = EventFilter {
@@ -1007,7 +1014,7 @@ impl Browser {
         if !cx.keys || elsewhere || self.dialog.is_some() || Popup::is_any_open(ui.ctx()) {
             return;
         }
-        let page = (body.height() / ROW).max(2.0) as u32 - 1;
+        let page = (body.height() / row).max(2.0) as u32 - 1;
         self.move_keys(ui, total, page, typing);
         let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
         if let Some((_, study)) = self.selection.focus()
@@ -1028,7 +1035,14 @@ impl Browser {
                 self.select(index, study);
             }
         }
-        if let Some((index, study)) = self.selection.focus() {
+        if self.view == View::Patients {
+            // In time, as on the line.
+            for (key, by) in [(Key::ArrowLeft, 1), (Key::ArrowRight, -1)] {
+                if pressed(Modifiers::NONE, key) {
+                    self.step_in_time(by);
+                }
+            }
+        } else if let Some((index, study)) = self.selection.focus() {
             if pressed(Modifiers::NONE, Key::ArrowRight) {
                 self.set_open(index, study, true);
             } else if pressed(Modifiers::NONE, Key::ArrowLeft) {

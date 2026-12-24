@@ -89,6 +89,12 @@ impl Selection {
         }
     }
 
+    /// Everything that [`Self::follow`] asks for.
+    pub fn all(&self) -> Vec<StudyId> {
+        let marks = [self.focus, self.anchor].into_iter().flatten().map(|m| m.1);
+        self.ids.iter().copied().chain(marks).collect()
+    }
+
     /// Whether `place` knows everything that is selected.
     pub fn all_in(&self, place: impl Fn(StudyId) -> bool) -> bool {
         let marks = [self.focus, self.anchor].into_iter().flatten().map(|m| m.1);

@@ -169,7 +169,10 @@ impl App {
 
     fn menu_keys(&mut self, ui: &Ui, front: Front) {
         if ui.input_mut(|i| i.consume_key(COMMAND, Key::K)) {
-            self.begin_search(ui.ctx(), front);
+            // First the field for patients, where it stands. From there all functions.
+            if !(front.is_list() && self.browser.go_to_search(ui.ctx())) {
+                self.begin_search(ui.ctx(), front);
+            }
         }
         for (act, modifiers, key) in KEYS {
             // In Horos it resets the image there, and with another key it is for the query.

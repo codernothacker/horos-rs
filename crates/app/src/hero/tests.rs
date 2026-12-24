@@ -7,7 +7,7 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 pub struct Setup {
-    pub program: crate::testing::Program,
+    _program: crate::testing::Program,
     pub library: Library,
     folder: tempfile::TempDir,
 }
@@ -17,7 +17,7 @@ pub fn setup() -> Setup {
     let mut program = with_data(folder.path(), data::STUDIES, data::make);
     let library = app(&mut program).with_features(|_, cx| cx.services.library.clone());
     Setup {
-        program,
+        _program: program,
         library: library.unwrap(),
         folder,
     }

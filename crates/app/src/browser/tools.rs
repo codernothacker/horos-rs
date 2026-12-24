@@ -97,10 +97,15 @@ impl Browser {
                     !plain.text.is_empty(),
                 ];
                 let mut look: Look = cx.settings.toolbar.clone();
-                let changed =
-                    toolbar::show(ui, TOOLBAR, &mut look, &entries(filtered), |ui, tool| {
-                        self.tool(ui, tool, cx);
-                    });
+                let changed = ui
+                    .horizontal(|ui| {
+                        // Not one of the tools, which the user may take away.
+                        self.view_switch(ui, crate::look::Size::Small, cx);
+                        toolbar::show(ui, TOOLBAR, &mut look, &entries(filtered), |ui, tool| {
+                            self.tool(ui, tool, cx);
+                        })
+                    })
+                    .inner;
                 if changed {
                     cx.settings.toolbar = look;
                     cx.requests.push(Request::SaveSettings);
@@ -110,13 +115,28 @@ impl Browser {
                 }
                 if self.show_filters {
                     ui.add_space(4.0);
-                    let overview = Arc::clone(&self.overview);
-                    if self.form.ui(ui, &overview.modalities, false) {
-                        self.apply_filter();
-                    }
+                    self.filter_fields(ui);
                 }
                 self.active_filters(ui);
             });
+    }
+
+    fn filter_fields(&mut self, ui: &mut Ui) {
+        let overview = Arc::clone(&self.overview);
+        if self.form.ui(ui, &overview.modalities, false) {
+            self.apply_filter();
+        }
+    }
+
+    /// The fields above the patients, while they are wanted.
+    pub(super) fn filter_bar(&mut self, ui: &mut Ui) {
+        if !self.show_filters {
+            return;
+        }
+        egui::Panel::top("filter-fields")
+            .frame(toolbar::frame(false))
+            .show_separator_line(true)
+            .show(ui, |ui| self.filter_fields(ui));
     }
 
     fn tool(&mut self, ui: &mut Ui, tool: Tool, cx: &mut BrowserContext) {
@@ -198,15 +218,7 @@ impl Browser {
         let button = ui.add_enabled_ui(enabled, |ui| toolbar::button(ui, name, icon, on, hint));
         let button = button.inner;
         if tool == Tool::Import {
-            // The dialogs of Windows choose either files or a folder.
-            Popup::menu(&button).show(|ui| {
-                if ui.button("Import Files…").clicked() {
-                    cx.requests.push(Request::PickFiles);
-                }
-                if ui.button("Import Folder…").clicked() {
-                    cx.requests.push(Request::PickFolder);
-                }
-            });
+            Popup::menu(&button).show(|ui| super::patients::import_entries(ui, cx));
             return;
         }
         if !button.clicked() {
@@ -338,6 +350,17 @@ impl Browser {
         }
     }
 
+    /// In the list of patients the field is what looks for something. Tells whether it did not
+    /// have the keys yet.
+    pub fn go_to_search(&mut self, ctx: &egui::Context) -> bool {
+        let there = ctx.text_edit_focused() || self.focus_search;
+        if self.view != super::View::Patients || self.dialog.is_some() || there {
+            return false;
+        }
+        self.focus_search = true;
+        true
+    }
+
     pub fn begin_search(&mut self) {
         self.focus_search = true;
     }
@@ -414,7 +437,7 @@ impl Browser {
     }
 
     /// Every condition that keeps studies out of the list.
-    fn active_filters(&mut self, ui: &mut Ui) {
+    pub(super) fn active_filters(&mut self, ui: &mut Ui) {
         let active = conditions(&self.query.filter);
         let album = self.query.album.map(|id| {
             let album = self.overview.album(id);

@@ -3,7 +3,7 @@
 
 use super::card::picture;
 use super::split::{self, divider, part};
-use super::{Answer, Browser, BrowserContext, Request, words};
+use super::{Answer, Browser, BrowserContext, Request, View, words};
 use crate::roi::is_roi_series;
 use crate::tasks::{Bus, Message, Services};
 use crate::theme::{self, DIM, HOVER, PANEL, SELECTED, SMALL, TEXT, WARN};
@@ -57,7 +57,9 @@ impl Browser {
     /// Reads what the large picture needs. Images of a study that is not selected any more go
     /// at once.
     pub(super) fn follow_large(&mut self, services: Services) {
-        let Some(wanted) = self.shown_series().cloned() else {
+        // The page of a patient does not have it.
+        let wanted = self.shown_series().filter(|_| self.view == View::Table);
+        let Some(wanted) = wanted.cloned() else {
             self.large = None;
             return;
         };
@@ -118,9 +120,8 @@ impl Browser {
     /// Whether the entries of the large series are known.
     pub(super) fn large_is_read(&self) -> bool {
         let read = |l: &Large| matches!(l.state, State::Here(..));
-        self.large
-            .as_ref()
-            .map_or_else(|| self.shown_series().is_none(), read)
+        let none = || self.view == View::Patients || self.shown_series().is_none();
+        self.large.as_ref().map_or_else(none, read)
     }
 
     /// Nothing in the large picture is on its way, or it is not on the screen.

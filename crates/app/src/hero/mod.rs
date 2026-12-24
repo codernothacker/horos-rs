@@ -17,6 +17,7 @@ use eframe::egui::{self, ColorImage, TextureHandle, ViewportId};
 use eframe::wgpu;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
+use std::time::{Duration, Instant};
 use viewer_engine::{CancelToken, DicomSource, EdgeLabels, FrameSource, header_edge_labels};
 use viewer_library::{FrameEntry, LargePicture, Library, SeriesId, SeriesRow, StudyId, Thumbnail};
 
@@ -24,6 +25,9 @@ use viewer_library::{FrameEntry, LargePicture, Library, SeriesId, SeriesRow, Stu
 const VERSION: u32 = 1;
 /// Of a single image, in pixels.
 const IMAGE: u32 = 1200;
+/// So long is a study shown before its picture is made, so that the keys can run through the
+/// list.
+const PAUSE: Duration = Duration::from_millis(150);
 /// Pictures that stay in memory, about 4 MB each.
 const KEPT: usize = 6;
 
@@ -58,6 +62,10 @@ pub struct Hero {
 }
 
 impl Hero {
+    pub fn is_body(&self) -> bool {
+        self.kind == Kind::Body
+    }
+
     /// What is said below it.
     pub fn caption(&self) -> String {
         match self.kind {
@@ -110,6 +118,9 @@ pub struct Heroes {
     entries: Vec<Entry>,
     job: Option<Job>,
     gpu: Option<Gpu>,
+    /// What was asked for last, and since when.
+    since: Option<(StudyId, Instant)>,
+    waits: bool,
     /// Held by the thread that works, so that there is only one at a time.
     turn: std::sync::Arc<std::sync::Mutex<()>>,
 }
@@ -128,13 +139,9 @@ impl Heroes {
         self.gpu = gpu.map(|(device, queue)| Gpu::new(device, queue));
     }
 
-    pub fn can_draw_bodies(&self) -> bool {
-        self.gpu.is_some()
-    }
-
     /// Ends all work: images are being read, or nobody sees the picture.
     pub fn rest(&mut self) {
-        self.job = None;
+        (self.job, self.waits) = (None, false);
     }
 
     /// The pictures may show what is no longer there.
@@ -144,7 +151,7 @@ impl Heroes {
     }
 
     pub fn is_busy(&self) -> bool {
-        self.job.is_some()
+        self.job.is_some() || self.waits
     }
 
     /// Call in every frame that shows it. `quiet` is false while something is going on that
@@ -164,6 +171,7 @@ impl Heroes {
             study,
             content: content.collect(),
         };
+        self.waits = false;
         self.receive(ctx);
         let has_bodies = self.gpu.is_some() && !body::candidates(series).is_empty();
         let whole = quiet || !has_bodies;
@@ -175,7 +183,17 @@ impl Heroes {
                 self.job = None;
             }
         } else if !self.job.as_ref().is_some_and(works) {
-            self.start(ctx, library, key, series, whole);
+            self.job = None;
+            if self.since.is_none_or(|s| s.0 != study) {
+                self.since = Some((study, Instant::now()));
+            }
+            let passed = self.since.map_or(PAUSE, |s| s.1.elapsed());
+            if passed < PAUSE {
+                self.waits = true;
+                ctx.request_repaint_after(PAUSE - passed);
+            } else {
+                self.start(ctx, library, key, series, whole);
+            }
         }
         let Some(i) = place else {
             return Seen::Waiting;

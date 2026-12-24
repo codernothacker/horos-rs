@@ -338,9 +338,16 @@ impl Browser {
     pub(super) fn locate(&mut self) {
         self.locating = true;
         let (query, generation) = (self.whole_query(), self.generation);
+        let wanted = self.selection.all();
         self.long(move |library| {
             let page = library.studies(&query).map_err(|e| e.to_string());
-            let places = page.map(|p| p.rows.iter().map(|r| r.id).zip(0..).collect());
+            let places = page.map(|p| {
+                let mut places = p.rows.iter().map(|r| r.id).zip(0..).collect();
+                if query.one_of_each_patient {
+                    Self::places_of_patients(library, &p.rows, &wanted, &mut places);
+                }
+                places
+            });
             Done::Places {
                 generation,
                 result: places,
@@ -352,7 +359,7 @@ impl Browser {
         StudyQuery {
             offset: 0,
             limit: None,
-            ..self.query.clone()
+            ..self.asked()
         }
     }
 }

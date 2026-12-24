@@ -234,6 +234,12 @@ impl Library {
         search::of_patient(&self.inner.read(), study)
     }
 
+    /// Those of these patients whose name another patient has as well, without looking at case
+    /// and accents. A missing name is not one.
+    pub fn namesakes(&self, patients: &[PatientId]) -> Result<Vec<PatientId>> {
+        search::namesakes(&self.inner.read(), patients)
+    }
+
     /// `None` when it does not exist.
     pub fn study(&self, study: StudyId) -> Result<Option<StudyRow>> {
         search::study(&self.inner.read(), study)

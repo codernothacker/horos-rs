@@ -310,6 +310,21 @@ pub(crate) fn of_patient(db: &Connection, study_id: StudyId) -> Result<Vec<Study
     Ok(rows)
 }
 
+/// See `Library::namesakes`.
+pub(crate) fn namesakes(db: &Connection, patients: &[PatientId]) -> Result<Vec<PatientId>> {
+    let ids: Vec<String> = patients.iter().map(|p| p.0.to_string()).collect();
+    let ids = ids.join(",");
+    let mut query = db.prepare(&format!(
+        "WITH shared AS (SELECT name_fold FROM patient
+            WHERE name_fold <> ''
+                AND name_fold IN (SELECT name_fold FROM patient WHERE id IN ({ids}))
+            GROUP BY name_fold HAVING count(*) > 1)
+         SELECT id FROM patient WHERE id IN ({ids}) AND name_fold IN shared ORDER BY id"
+    ))?;
+    let rows = query.query_map([], |r| r.get(0))?;
+    Ok(rows.collect::<rusqlite::Result<_>>()?)
+}
+
 fn order_of(query: &StudyQuery) -> String {
     let (key, blank) = sort_key(query.sort);
     let direction = if query.descending { "DESC" } else { "ASC" };

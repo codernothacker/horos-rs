@@ -114,6 +114,85 @@ pub fn taken(date: &str, time: &str) -> String {
     }
 }
 
+/// As people write it: `14 March 1961`. Anything else as it is.
+pub fn long(value: &str) -> String {
+    match day_of(value) {
+        Some(day) => write("d MMMM yyyy", &day.into()),
+        None => value.to_owned(),
+    }
+}
+
+/// `November 2025`.
+pub fn month(value: &str) -> Option<String> {
+    Some(write("MMMM yyyy", &day_of(value)?.into()))
+}
+
+/// For the time line: `Today`, `Nov 2025`, or with the day when `exact`.
+pub fn brief(value: &str, exact: bool) -> String {
+    let Some(day) = day_of(value) else {
+        return "No date".into();
+    };
+    if day == chrono::Local::now().date_naive() {
+        return "Today".into();
+    }
+    write(if exact { "d MMM yyyy" } else { "MMM yyyy" }, &day.into())
+}
+
+/// For a narrow place: the time of today, the day of this year, or the month.
+pub fn short(date: &str, time: &str) -> String {
+    let today = chrono::Local::now().date_naive();
+    match day_of(date) {
+        None => String::new(),
+        Some(day) if day == today => match time_of(time) {
+            Some(time) => write(&form().time, &day.and_time(time)),
+            None => "Today".into(),
+        },
+        Some(day) if day.year() == today.year() => write("d MMM", &day.into()),
+        Some(day) => write("MMM yyyy", &day.into()),
+    }
+}
+
+/// `Today 09:42`, or `14 March 2024 09:42`.
+pub fn at(date: &str, time: &str) -> String {
+    let Some(day) = day_of(date) else {
+        return date.to_owned();
+    };
+    let words = if day == chrono::Local::now().date_naive() {
+        "Today".to_owned()
+    } else {
+        long(date)
+    };
+    match time_of(time) {
+        Some(time) => format!("{words} {}", write(&form().time, &day.and_time(time))),
+        None => words,
+    }
+}
+
+/// Days, for places on a line.
+pub fn number(value: &str) -> Option<i32> {
+    day_of(value).map(|d| d.num_days_from_ce())
+}
+
+/// The age in words today, or on another day.
+pub fn age_in_words(born: &str, on: Option<&str>) -> Option<String> {
+    let on = match on {
+        Some(day) => day_of(day)?,
+        None => chrono::Local::now().date_naive(),
+    };
+    let age = age_on(day_of(born)?, on)?;
+    let words = age.split(' ').collect::<Vec<_>>();
+    let words = words.chunks(2).filter_map(|p| {
+        let (n, unit) = (*p.first()?, *p.get(1)?);
+        let unit = match unit {
+            "y" => "year",
+            "m" => "month",
+            _ => "day",
+        };
+        Some(format!("{n} {unit}{}", if n == "1" { "" } else { "s" }))
+    });
+    Some(words.collect::<Vec<_>>().join(" "))
+}
+
 /// Local date and time.
 pub fn time(seconds: i64) -> String {
     let local = chrono::Local.timestamp_opt(seconds, 0).single();
@@ -186,6 +265,29 @@ mod tests {
         ] {
             assert_eq!(write(form, &at), text);
         }
+    }
+
+    #[test]
+    fn dates_in_words() {
+        assert_eq!(long("19610314"), "14 March 1961");
+        assert_eq!((long("1961"), long("")), ("1961".into(), String::new()));
+        assert_eq!(month("20251103").as_deref(), Some("November 2025"));
+        assert_eq!(brief("20251103", true), "3 Nov 2025");
+        assert_eq!(brief("20251103", false), "Nov 2025");
+        assert_eq!(brief("", false), "No date");
+        let today = chrono::Local::now().format("%Y%m%d").to_string();
+        assert_eq!(brief(&today, true), "Today");
+        assert_eq!(
+            at(&today, "094200"),
+            format!("Today {}", short(&today, "0942"))
+        );
+        assert_eq!(at("20190102", ""), "2 January 2019");
+        assert_eq!(short("20190102", "0942"), "Jan 2019");
+        let age = |on| age_in_words("19610314", Some(on));
+        assert_eq!(age("20260314").as_deref(), Some("65 years"));
+        assert_eq!(age("19620415").as_deref(), Some("1 year 1 month"));
+        assert_eq!(age("19600101"), None);
+        assert_eq!(age_in_words("", None), None);
     }
 
     #[test]

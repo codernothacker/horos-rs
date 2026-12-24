@@ -15,6 +15,7 @@ use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Feature
 use crate::films;
 use crate::flow::{Flow, Outcome};
 use crate::handover::{self, Desk, Paths, Start};
+use crate::hero::Heroes;
 use crate::look::{self, search::Search};
 use crate::lost::{self, Lost};
 use crate::opening;
@@ -405,6 +406,7 @@ pub struct App {
     tasks: Tasks,
     loader: FrameLoader,
     thumbnails: Thumbnails,
+    heroes: Heroes,
     pub gfx: Option<Arc<Gfx>>,
     gpu: Option<RenderState>,
     /// About an adapter that is not the best kind: a short text and an explanation.
@@ -496,6 +498,7 @@ impl App {
             settings: Settings::default(),
             loader,
             thumbnails: Thumbnails::new(ctx)?,
+            heroes: Heroes::default(),
             gfx: None,
             gpu: None,
             graphics_note: None,
@@ -571,7 +574,12 @@ impl App {
     pub fn set_gpu(&mut self, state: &RenderState) -> std::io::Result<()> {
         self.gfx = Some(Arc::new(Gfx::new(state, self.tasks.bus.ctx())?));
         self.gpu = Some(state.clone());
-        self.budget = Some(adapter::memory_budget(&state.adapter.get_info()));
+        let info = state.adapter.get_info();
+        self.budget = Some(adapter::memory_budget(&info));
+        // A processor would need all of its time for the large pictures.
+        let fast = !adapter::in_use(&info).software();
+        let device = fast.then(|| (state.device.clone(), state.queue.clone()));
+        self.heroes.set_gpu(device);
         memory::set_budget(self.budget);
         Ok(())
     }
@@ -1152,7 +1160,7 @@ impl App {
 
     /// All small pictures asked for are made.
     pub fn pictures_ready(&self) -> bool {
-        self.thumbnails.settled() && self.browser.large_settled()
+        self.thumbnails.settled() && self.browser.large_settled() && !self.heroes.is_busy()
     }
 
     pub fn settings_mut(&mut self) -> &mut Settings {
@@ -1287,6 +1295,9 @@ impl App {
         if self.importing.as_mut().is_some_and(Importing::follow) {
             self.browser.refresh();
         }
+        if !self.browser.page_was_seen() {
+            self.heroes.rest();
+        }
         self.browser.next_frame();
         self.browser.update(Services {
             library,
@@ -1302,6 +1313,7 @@ impl App {
         self.use_memory_setting();
         self.browser.use_settings(&self.settings.browser);
         self.thumbnails.set_library(library.clone());
+        self.heroes.forget();
         self.shelf = Shelf::Open(library);
         self.with_features(|features, cx| {
             for kind in Kind::ALL {
@@ -1631,7 +1643,11 @@ impl App {
         let importing = self.importing.as_ref().map(Importing::activity);
         let features = Kind::ALL.iter();
         let features = features.flat_map(|k| self.features.get(*k).activity());
-        let activity = importing.into_iter().chain(features).collect();
+        let activity: Vec<_> = importing.into_iter().chain(features).collect();
+        // Windows with images that can be seen beside the list.
+        let beside = self.windows.dock.main_surface().iter();
+        let beside = beside.filter(|n| n.is_leaf()).count() > 1;
+        let quiet = activity.is_empty() && !beside && self.windows.torn_off.is_empty();
         let name = library.root().file_name().unwrap_or_default();
         let mut cx = BrowserContext {
             services: Services {
@@ -1640,6 +1656,8 @@ impl App {
                 loader: &self.loader,
             },
             thumbnails: &mut self.thumbnails,
+            heroes: &mut self.heroes,
+            quiet,
             settings: &mut self.settings.browser,
             reports: &mut self.features.report.states,
             viewer: &self.settings.viewer,
@@ -1732,7 +1750,9 @@ impl App {
             ViewRequest::OtherPatient(next) => {
                 let study = self.views.get(&id.0).map(|v| v.study);
                 if let (Some(study), Shelf::Open(library)) = (study, &self.shelf) {
-                    let (library, query) = (library.clone(), self.browser.whole_query());
+                    let (library, mut query) = (library.clone(), self.browser.whole_query());
+                    // The one that is open may not be the latest of its patient.
+                    query.one_of_each_patient = false;
                     self.tasks.query(move |bus| {
                         let found = library.other_patient(&query, study, next);
                         let found = found.map_err(|e| e.to_string());
@@ -1864,6 +1884,11 @@ impl App {
             Request::CancelImport => self.cancel_import(),
             Request::Open { study, series } => {
                 self.open(study, series);
+            }
+            Request::Compare(study, earlier) => {
+                if let Some(view) = self.open(study, None) {
+                    self.open_beside(view, earlier);
+                }
             }
             Request::OpenMarked(marked, studies, within) => {
                 self.open_marked(marked, studies, within);

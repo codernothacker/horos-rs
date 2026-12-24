@@ -184,6 +184,11 @@ impl FilterForm {
         Some(named.map_or("Custom", |n| n.1).to_owned())
     }
 
+    /// The words that [`Self::set_last`] was called with.
+    pub fn last_days(&self) -> Option<&str> {
+        (self.dates == Dates::Last).then_some(self.last.trim())
+    }
+
     /// One of [`INTERVALS`].
     pub fn set_last(&mut self, last: Option<&str>) {
         self.clear(Field::Date);

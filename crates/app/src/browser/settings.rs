@@ -1,3 +1,4 @@
+use super::patients::View;
 use super::split::Panes;
 use super::table::Column;
 use serde::{Deserialize, Serialize};
@@ -21,6 +22,7 @@ impl From<Column> for Shown {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    pub view: View,
     /// Columns that are shown, from left to right. The name is always the first. None until
     /// the user has changed something: then as many as there is room for. Versions before had
     /// other columns under another name.
@@ -38,6 +40,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            view: View::default(),
             columns: Vec::new(),
             sort: StudySort::PatientName,
             descending: false,
