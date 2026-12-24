@@ -194,6 +194,14 @@ pub(crate) fn check_version(found: i64) -> Result<()> {
     check(found, MIGRATIONS)
 }
 
+/// The version of a database that this one has to upgrade.
+pub(crate) fn older(db: &Connection) -> Result<Option<i64>> {
+    let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
+    Ok((1..MIGRATIONS.len() as i64)
+        .contains(&found)
+        .then_some(found))
+}
+
 fn check(found: i64, migrations: &[&str]) -> Result<()> {
     let known = migrations.len() as i64;
     if found > known {
@@ -210,11 +218,15 @@ pub(crate) fn migrate(db: &mut Connection) -> Result<()> {
 pub(crate) fn migrate_with(db: &mut Connection, migrations: &[&str]) -> Result<()> {
     let found: i64 = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     check(found, migrations)?;
-    for (index, sql) in migrations.iter().enumerate().skip(found.max(0) as usize) {
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        tx.execute_batch(sql)?;
-        tx.pragma_update(None, "user_version", index as i64 + 1)?;
-        tx.commit()?;
+    if found == migrations.len() as i64 {
+        return Ok(());
     }
+    // All of them or none, so that it always is one of the versions that were released.
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    for sql in &migrations[found.max(0) as usize..] {
+        tx.execute_batch(sql)?;
+    }
+    tx.pragma_update(None, "user_version", migrations.len() as i64)?;
+    tx.commit()?;
     Ok(())
 }

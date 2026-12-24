@@ -38,8 +38,23 @@ impl Library {
     /// elsewhere, and fail with [`Error::InUse`] after that. For a program
     /// that starts again while its former process is ending. Blocks.
     pub fn open_within(root: impl AsRef<Path>, limit: Duration) -> Result<Self> {
-        let inner = Arc::new(Inner::open(root.as_ref(), Box::new(RealFs), limit)?);
+        let inner = Arc::new(Inner::open(root.as_ref(), Box::new(RealFs), limit, true)?);
         Ok(Self { inner })
+    }
+
+    /// The same, but a library of an older version is upgraded without a copy of its
+    /// database. The way back to that version is lost then, so ask the user. For when the
+    /// others fail with [`Error::NoRoomForCopy`] or [`Error::NoCopy`].
+    pub fn open_without_copy(root: impl AsRef<Path>, limit: Duration) -> Result<Self> {
+        let inner = Inner::open(root.as_ref(), Box::new(RealFs), limit, false)?;
+        let inner = Arc::new(inner);
+        Ok(Self { inner })
+    }
+
+    /// `Some` if the library was of an older version until it was opened now. Before that, its
+    /// database was copied to the folder `backups`.
+    pub fn upgraded(&self) -> Option<&Upgraded> {
+        self.inner.upgraded.as_ref()
     }
 
     /// `Some` if the database is damaged or older than the files beside it, for example
@@ -781,7 +796,7 @@ impl Library {
 
     /// With replaceable file operations, for tests.
     pub(crate) fn open_with(root: &Path, fs: Box<dyn FileSystem>) -> Result<Self> {
-        let inner = Arc::new(Inner::open(root, fs, Duration::ZERO)?);
+        let inner = Arc::new(Inner::open(root, fs, Duration::ZERO, true)?);
         Ok(Self { inner })
     }
 }
