@@ -1,7 +1,8 @@
 //! Icons that the MPR window does not have.
 
+use super::curve::Layout;
 use crate::theme::{Symbol, icon_stroke};
-use eframe::egui::{Color32, Painter, Pos2, Shape, vec2};
+use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, StrokeKind, vec2};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -9,6 +10,8 @@ pub enum Icon {
     Automatic,
     Position,
     Measure,
+    Layout(Layout),
+    CurvedAxis,
 }
 
 impl Symbol for Icon {
@@ -48,6 +51,53 @@ impl Symbol for Icon {
                 line(&[at(-7.0, 0.0), at(7.0, 0.0)]);
                 for x in [-7.0, 7.0] {
                     line(&[at(x, -4.0), at(x, 4.0)]);
+                }
+            }
+            Self::CurvedAxis => {
+                line(&[at(-7.5, 0.0), at(7.5, 0.0)]);
+                for x in [-3.0, 0.5, 4.0] {
+                    line(&[at(x, -6.0), at(x, 6.0)]);
+                }
+            }
+            Self::Layout(layout) => {
+                let frame = Rect::from_center_size(center, vec2(15.0, 13.0));
+                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
+                let halves = |x: f32| line(&[at(x, -6.5), at(x, 6.5)]);
+                let level = |from: f32, to: f32| line(&[at(from, 0.0), at(to, 0.0)]);
+                // A wave for the curved view.
+                let wave = |from: f32, to: f32, y: f32| {
+                    let points = (0..=8).map(|i| {
+                        let part = i as f32 / 8.0;
+                        let up = (part * std::f32::consts::TAU).sin() * 1.4;
+                        at(from + (to - from) * part, y + up)
+                    });
+                    line(&points.collect::<Vec<_>>());
+                };
+                match layout {
+                    Layout::All => {
+                        halves(0.0);
+                        level(-7.5, 7.5);
+                        wave(1.5, 6.0, 3.2);
+                    }
+                    Layout::Horizontal => {
+                        level(-7.5, 7.5);
+                        wave(-5.5, 5.5, 3.2);
+                    }
+                    Layout::Vertical => {
+                        halves(0.0);
+                        level(-7.5, 0.0);
+                        let up = (0..=8).map(|i| {
+                            let part = i as f32 / 8.0;
+                            let aside = (part * std::f32::consts::TAU).sin() * 1.4;
+                            at(3.8 + aside, -4.8 + 9.6 * part)
+                        });
+                        line(&up.collect::<Vec<_>>());
+                    }
+                    Layout::Planes => {
+                        halves(0.0);
+                        level(-7.5, 0.0);
+                    }
+                    Layout::Curved => wave(-5.0, 5.0, 0.0),
                 }
             }
         }

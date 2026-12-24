@@ -6,9 +6,10 @@
 //! - `window.rs`: the series and the path of a window,
 //! - `curve.rs`: the path, the position on it, measuring, and saving,
 //! - `work.rs`, `curved.rs`: pictures and the search for a vessel on other threads,
-//! - `ui.rs`, `draw.rs`, `icons.rs`: widgets, the views and the mouse,
+//! - `bar.rs`, `ui.rs`, `draw.rs`, `icons.rs`: the toolbar, widgets, the views and the mouse,
 //! - `check.rs`: comparisons with the reference on the CPU, for `--flow` and tests.
 
+mod bar;
 mod check;
 #[cfg(test)]
 mod corpus;

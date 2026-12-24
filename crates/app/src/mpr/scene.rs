@@ -1,6 +1,7 @@
 //! What an MPR window shows once its series is there: the volumes, the planes, and how they
 //! are drawn. No widgets.
 
+use super::draw::Drag;
 use super::gpu::{Detail, Gfx, LayerJob, Looks, OnGpu, Pictures, Wanted, slab};
 use super::look::{HOT, Look, SavedLook, Unit, no_suv};
 use super::turns::{Planes, SavedPlanes};
@@ -247,6 +248,9 @@ pub enum Grab {
     Line(View, f64),
     Window,
     Pan,
+    /// About this pixel.
+    Zoom([f64; 2]),
+    Next,
 }
 
 pub struct Scene {
@@ -269,6 +273,14 @@ pub struct Scene {
     /// The mouse changes the window of the volume on top.
     pub window_of_over: bool,
     pub grab: Option<(View, Grab)>,
+    /// What a drag beside the lines does.
+    pub tool: Drag,
+    /// Whether a view shows the lines of the other planes.
+    pub axis: [bool; 3],
+    /// See [`super::Settings::sync_zoom`].
+    sync_zoom: bool,
+    /// The view and the place under the pointer.
+    pub pointer: Option<(View, Vec3)>,
     pub wheel: f32,
     /// Pictures without anything on them, for a comparison with the reference.
     pub bare: bool,
@@ -299,6 +311,10 @@ impl Scene {
             turn_one: false,
             window_of_over: false,
             grab: None,
+            tool: Drag::Levels,
+            axis: [true; 3],
+            sync_zoom: false,
+            pointer: None,
             wheel: 0.0,
             bare: false,
             note: None,
@@ -310,7 +326,47 @@ impl Scene {
     }
 
     pub fn apply(&mut self, command: Command) -> bool {
-        self.planes.apply(command)
+        match command {
+            Command::Zoom { view, .. } if self.sync_zoom => {
+                self.one_step(view, |planes| planes.apply(command))
+            }
+            _ => self.planes.apply(command),
+        }
+    }
+
+    /// `work` on a view and the same magnification for the others are one step for undo, or
+    /// part of the drag that goes on.
+    fn one_step<R>(&mut self, view: View, work: impl FnOnce(&mut Planes) -> R) -> R {
+        let dragged = self.grab.is_some();
+        self.planes.begin_drag();
+        let result = work(&mut self.planes);
+        if self.sync_zoom {
+            self.planes.same_zoom(view);
+        }
+        if !dragged {
+            self.planes.end_drag();
+        }
+        result
+    }
+
+    pub fn set_sync_zoom(&mut self, on: bool) {
+        self.sync_zoom = on;
+        self.one_step(self.active, |_| ());
+    }
+
+    /// Before the mouse is asked in a new frame.
+    pub fn begin_frame(&mut self, settings: &super::Settings) {
+        self.sync_zoom = settings.sync_zoom;
+        self.pointer = None;
+    }
+
+    /// The whole volume in a view.
+    pub fn fit(&mut self, view: View) {
+        self.one_step(view, |planes| planes.fit(view));
+    }
+
+    pub fn reset(&mut self) {
+        self.one_step(self.active, |planes| planes.apply(Command::Reset));
     }
 
     /// False when neither the base nor the one over it is this series. The crosshair stays when

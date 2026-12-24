@@ -2,9 +2,10 @@
 
 use super::curved::Curved;
 use super::work::{Geometry, Kind, Order, Search, Shape, Trouble};
+use crate::mpr::draw::Drag;
 use crate::mpr::gpu::Pictures;
 use crate::mpr::scene::Scene;
-use eframe::egui;
+use eframe::egui::{self, Pos2};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
@@ -36,14 +37,28 @@ pub enum Tool {
     Automatic,
     Position,
     Measure,
+    /// Nothing. A drag moves, zooms or changes the window, as [`Scene::tool`] says.
+    View,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Layout {
+    /// Two planes at the left, the third at the right, and the curved view below that.
     #[default]
     All,
+    /// The third plane above the curved view.
+    Horizontal,
+    /// Two planes, and beside them the curved view, which is upright.
+    Vertical,
     Planes,
     Curved,
+}
+
+impl Layout {
+    /// The path runs from left to right in the curved view, else from top to bottom.
+    pub fn lies(self) -> bool {
+        self != Self::Vertical
+    }
 }
 
 /// Where a line was drawn.
@@ -87,8 +102,8 @@ impl Length {
                          it are true. Beside it a bend stretches or squeezes the tissue."
                     }
                     Kind::Stretched => {
-                        "Not measured: here only lengths along the drawn centreline and along a \
-                         row are true. For a diameter use a cross section."
+                        "Not measured: here only lengths along the drawn centreline and along the \
+                         green scale are true. For a diameter use a cross section."
                     }
                 });
             }
@@ -115,6 +130,8 @@ pub enum Grab {
     Position,
     Window,
     Pan,
+    Zoom(Pos2),
+    Next,
     Measure,
 }
 
@@ -132,6 +149,8 @@ pub struct Curve {
     reference: Option<Vec3>,
     pub tool: Tool,
     pub layout: Layout,
+    /// The path and the positions of the cross sections are drawn in the curved view.
+    pub axis: bool,
     pub selected: Option<usize>,
     pub shape: Shape,
     pub zoom: f64,
@@ -157,6 +176,8 @@ pub struct Curve {
     /// Points that were found and not looked at since.
     proposed: Option<Vec<Vec3>>,
     pub grab: Option<Grab>,
+    /// What the drag on a cross section does, when not the tool says it.
+    pub section_drag: Option<Drag>,
     pub wheel: f32,
     /// Left, top, width and height of the curved view and of the cross sections, in screen
     /// pixels, when they were last drawn.
@@ -176,6 +197,7 @@ impl Default for Curve {
             reference: None,
             tool: Tool::Path,
             layout: Layout::All,
+            axis: true,
             selected: None,
             shape: Shape {
                 kind: Kind::Straightened,
@@ -199,6 +221,7 @@ impl Default for Curve {
             search_error: None,
             proposed: None,
             grab: None,
+            section_drag: None,
             wheel: 0.0,
             place: None,
             cross_places: [None; 3],

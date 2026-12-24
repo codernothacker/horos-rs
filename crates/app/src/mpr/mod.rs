@@ -6,9 +6,10 @@
 //! - `load.rs`, `window.rs`: from the library to volumes, with all refusals,
 //! - `scene.rs`, `turns.rs`, `look.rs`: what is shown and how,
 //! - `gpu.rs`, `coarse.rs`: uploads, drafts and full pictures,
-//! - `ui.rs`, `draw.rs`, `icons.rs`: widgets, the views and the mouse,
+//! - `bar.rs`, `ui.rs`, `draw.rs`, `icons.rs`: the toolbar, widgets, the views and the mouse,
 //! - `check.rs`: comparisons with the reference on the CPU, for `--flow` and tests.
 
+pub mod bar;
 mod check;
 pub mod coarse;
 #[cfg(test)]
@@ -54,6 +55,16 @@ pub struct Settings {
     pub patient_axes: bool,
     /// Main memory for the volumes of all windows.
     pub memory_mb: u64,
+    pub arrangement: bar::Arrangement,
+    /// The place under the pointer is shown in the other views.
+    pub mouse_position: bool,
+    /// All planes have the same magnification.
+    pub sync_zoom: bool,
+    pub toolbar: crate::toolbar::Look,
+    /// Of the window for curved reformation.
+    pub curved_toolbar: crate::toolbar::Look,
+    /// Of the 3D window.
+    pub volume_toolbar: crate::toolbar::Look,
 }
 
 impl Default for Settings {
@@ -62,6 +73,12 @@ impl Default for Settings {
             text: true,
             patient_axes: false,
             memory_mb: 3072,
+            arrangement: Default::default(),
+            mouse_position: false,
+            sync_zoom: false,
+            toolbar: Default::default(),
+            curved_toolbar: Default::default(),
+            volume_toolbar: Default::default(),
         }
     }
 }

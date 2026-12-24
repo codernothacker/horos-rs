@@ -4,7 +4,7 @@
 use super::gpu::{Detail, Gfx, Pace, display};
 use super::*;
 use crate::app::App;
-use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
+use crate::testing::{self, Program, app, choose, drag, make_test_data, tool, until, wheel};
 use eframe::egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use make_test_data::mpr as data;
@@ -110,6 +110,10 @@ fn normals(scene: &Scene) -> [Vec3; 3] {
     View::ALL.map(|v| scene.planes.get().normal(v))
 }
 
+fn s_zoom(p: &mut Program, tab: u32) -> f64 {
+    scene(p, tab).planes.get().zoom(View::Axial)
+}
+
 #[test]
 fn every_command_of_the_window() {
     let folder = tempfile::tempdir().unwrap();
@@ -169,8 +173,7 @@ fn every_command_of_the_window() {
     assert_eq!(normals(scene(&mut p, tab)), straight);
 
     // Only one of them.
-    p.get_by_label_contains("Turn one plane only").click();
-    p.step();
+    scene(&mut p, tab).turn_one = true;
     drag(&mut p, PointerButton::Primary, on_line, vec2(0.0, 40.0));
     let one = normals(scene(&mut p, tab));
     assert!(one[1] != straight[1] && one[2] == straight[2]);
@@ -198,25 +201,37 @@ fn every_command_of_the_window() {
     assert!(zoom > 1.05, "{zoom}");
     let origin = |p: &mut Program| scene(p, tab).planes.output(View::Axial).plane.origin;
     let zoomed = origin(&mut p);
-    drag(&mut p, PointerButton::Secondary, beside, vec2(15.0, 0.0));
+    drag(&mut p, PointerButton::Middle, beside, vec2(15.0, 0.0));
     assert!(far(origin(&mut p), zoomed) > 1.0);
+    drag(&mut p, PointerButton::Secondary, beside, vec2(0.0, -20.0));
+    let larger = scene(&mut p, tab).planes.get().zoom(View::Axial);
+    assert!(larger > zoom * 1.1, "{larger} {zoom}");
+    // The other tools of the left button.
+    for (hint, by) in [
+        ("Move (Ctrl, or the middle button)", vec2(15.0, 0.0)),
+        ("Zoom (Shift, or the right button)", vec2(0.0, 20.0)),
+        ("Next image (or the wheel)", vec2(0.0, 40.0)),
+    ] {
+        tool(&mut p, hint);
+        let before = (origin(&mut p), s_zoom(&mut p, tab));
+        drag(&mut p, PointerButton::Primary, beside, by);
+        assert_ne!((origin(&mut p), s_zoom(&mut p, tab)), before, "{hint}");
+    }
+    tool(&mut p, "Window Level (or hold Alt)");
     p.key_press(Key::F);
     p.step();
     let zoom = scene(&mut p, tab).planes.get().zoom(View::Axial);
     assert!((zoom - 1.0).abs() < 1e-9);
 
     // Slabs say their kind and thickness.
-    p.get_by_label("MIP").click();
-    p.step();
-    p.step();
+    let mode = "Mode of the slab";
+    choose(&mut p, mode, "MIP - Max Intensity Projection");
     scene(&mut p, tab).set_slab(12.0, SlabMode::Max);
     p.step();
     assert_eq!(p.query_all_by_label_contains("MIP slab 12.0 mm").count(), 3);
     p.get_by_label_contains("Only in the axial view").click();
     p.step();
-    p.get_by_label("Mean").click();
-    p.step();
-    p.step();
+    choose(&mut p, mode, "Mean");
     assert_eq!(p.query_all_by_label_contains("MIP slab 12.0 mm").count(), 2);
     assert_eq!(
         p.query_all_by_label_contains("Mean slab 12.0 mm").count(),
@@ -248,9 +263,14 @@ fn every_command_of_the_window() {
     }
     assert_eq!(scene(&mut p, tab).enlarged, None);
 
-    p.get_by_label("patient").click();
-    p.step();
-    p.step();
+    // Three rows, and all views with the same magnification.
+    tool(&mut p, "Views one below the other");
+    let places = scene(&mut p, tab).places.clone();
+    assert!(places.iter().all(|(_, r)| r[0] == places[0].1[0]));
+    tool(&mut p, "Sync zoom: all planes with the same magnification");
+    scene(&mut p, tab).active = View::Coronal;
+    p.hover_at(beside);
+    tool(&mut p, "patient");
     assert!(app(&mut p).settings_mut().mpr.patient_axes);
     p.get_by_label("Close MPR").click();
     p.step();
@@ -326,15 +346,17 @@ fn fusion_needs_one_frame_of_reference_or_a_choice() {
     let old = (s.base.look.clone(), over.layer.look.clone());
     s.window_of_over = true;
     let place = s.places[0].1;
-    let corner = pos2(place[0] as f32 + 40.0, place[1] as f32 + 160.0);
+    let corner = pos2(place[0] as f32 + 40.0, place[1] as f32 + 70.0);
     drag(&mut p, PointerButton::Primary, corner, vec2(25.0, 0.0));
     let s = scene(&mut p, tab);
     assert_eq!(s.base.look, old.0);
     assert_ne!(s.over.as_ref().unwrap().layer.look, old.1);
-    assert!(p.query_all_by_label("SUVbw").count() > 0);
-    p.get_by_label("Remove series on top").click();
-    p.step();
-    p.step();
+    p.get_by_label("Series on top").click();
+    p.run_steps(4);
+    assert!(p.query_by_label("SUVbw").is_some());
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    choose(&mut p, "Lay a series over", "Remove series on top");
     assert!(scene(&mut p, tab).over.is_none());
     close(&mut p, tab);
 
@@ -368,11 +390,8 @@ fn fusion_needs_one_frame_of_reference_or_a_choice() {
     let moved = over.fusion.base_to_overlay().point([5.0, 0.0, 0.0]);
     assert!(far(moved, [0.0; 3]) < 1e-6, "{moved:?}");
     p.step();
-    p.get_by_label("Alignment by points").click();
-    // It opens slowly.
-    for _ in 0..60 {
-        p.step();
-    }
+    p.get_by_label("Series on top").click();
+    p.run_steps(4);
     assert!(p.query_all_by_label_contains("off by 0.0 mm").count() == 3);
     close(&mut p, tab);
 
@@ -868,4 +887,123 @@ fn a_position_that_is_not_in_the_volume_is_refused() {
     let ct = series(&mut p, 3001, "CT");
     show(&mut p, ct, data::HOT);
     assert!(far(crosshair(scene(&mut p, tab)), data::HOT) < 1e-6);
+}
+
+/// The drawn length of every ruler, on the plane that is under it, is what its label says.
+fn check_rulers(p: &mut Program, tab: u32, scale: f32, what: &str) {
+    p.run_steps(2);
+    for view in View::ALL {
+        let s = scene(p, tab);
+        let Some(place) = s.places.iter().find(|p| p.0 == view).map(|p| p.1) else {
+            continue;
+        };
+        let out = s.planes.output(view);
+        let [x, y, w, h] = place.map(|n| n as f32 / scale);
+        let rect = eframe::egui::Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let rulers = testing::rulers(p, rect);
+        assert_eq!(rulers.len(), 2, "{what}, {view:?}: {rulers:?}");
+        let mut upright = 0;
+        for (ends, label) in rulers {
+            let [a, b] = ends.map(|end| {
+                let d = (end - rect.min) * scale;
+                out.plane.pixel_to_patient(f64::from(d.x), f64::from(d.y))
+            });
+            let mm = far(a, b);
+            println!(
+                "{what}, {view:?}: {:.2} pixels, {mm:.3} mm, label {label} mm",
+                ends[0].distance(ends[1]) * scale
+            );
+            // As much as a coordinate can be off as an `f32`.
+            assert!(
+                (mm / label - 1.0).abs() < 2e-3,
+                "{what}, {view:?}: {mm} and {label}"
+            );
+            assert!(
+                ends.iter().all(|e| rect.contains(*e)),
+                "{what}, {view:?}: cut off"
+            );
+            upright += u32::from(ends[0].x == ends[1].x);
+        }
+        assert_eq!(upright, 1);
+    }
+}
+
+#[test]
+fn rulers_are_as_long_as_their_labels_say() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    for (size, scale) in [
+        ([1000.0, 700.0], 1.0),
+        ([1920.0, 1080.0], 1.0),
+        ([1000.0, 700.0], 2.0),
+    ] {
+        p.set_pixels_per_point(scale);
+        p.run_steps(2);
+        p.set_size(vec2(size[0], size[1]));
+        p.run_steps(4);
+        check_rulers(&mut p, tab, scale, "at the start");
+        for factor in [0.05, 7.0, 11.0, 13.0] {
+            for view in View::ALL {
+                let s = scene(&mut p, tab);
+                let anchor = s.planes.output(view).crosshair;
+                s.apply(Move::Zoom {
+                    view,
+                    factor,
+                    anchor,
+                });
+            }
+            check_rulers(&mut p, tab, scale, "zoomed");
+        }
+        scene(&mut p, tab).apply(Move::Reset);
+        for view in View::ALL {
+            scene(&mut p, tab).apply(Move::RotateLines {
+                view,
+                radians: 0.4,
+                only: None,
+            });
+        }
+        check_rulers(&mut p, tab, scale, "turned");
+        scene(&mut p, tab).apply(Move::Reset);
+    }
+}
+
+#[test]
+fn a_name_is_left_out_only_when_the_user_wants_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let hide = |p: &mut Program, on: bool| {
+        app(p).with_features(|_, cx| cx.settings.viewer.hide_identity = on);
+    };
+    let written = |p: &mut Program, view: View| {
+        p.run_steps(3);
+        let s = scene(p, tab);
+        let place = s.places.iter().find(|p| p.0 == view).unwrap().1;
+        let [x, y, w, h] = place.map(|n| n as f32);
+        let rect = eframe::egui::Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let texts: Vec<String> = testing::texts(p, rect);
+        let name = texts.iter().any(|t| t.starts_with("Example"));
+        let letters = scene(p, tab).planes.output(view).labels;
+        let letters = [letters.left, letters.right, letters.top, letters.bottom];
+        assert!(
+            letters.iter().all(|l| texts.contains(l)),
+            "{letters:?} {texts:?}"
+        );
+        name
+    };
+    for width in [520.0, 1000.0] {
+        p.set_size(vec2(width, 700.0));
+        for view in View::ALL {
+            hide(&mut p, false);
+            assert!(written(&mut p, view), "{view:?} at {width}");
+            hide(&mut p, true);
+            assert!(!written(&mut p, view), "{view:?} at {width}");
+        }
+        hide(&mut p, false);
+        tool(&mut p, "Text on images");
+        assert!(!written(&mut p, View::Axial));
+        tool(&mut p, "Text on images");
+        p.key_press(Key::Escape);
+    }
 }
