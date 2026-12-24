@@ -108,7 +108,8 @@ impl Shown {
     }
 }
 
-/// The part of the main window with the image.
+/// The part of the main window with the image. Without the text on it: that has the value
+/// under the pointer, which may lie anywhere.
 fn image_part(stage: &Stage, app: &App, pictures: &[Picture]) -> Result<ColorImage, String> {
     let main = pictures.iter().find(|p| p.0 == ViewportId::ROOT);
     let picture = &main.ok_or("no picture")?.1;
@@ -184,6 +185,7 @@ impl Step for Draw {
     }
 
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        app.settings_mut().viewer.annotations = false;
         let rois = stage.view_mut(app)?.rois_mut();
         if self.put_away {
             rois.set_tool(None);
@@ -253,6 +255,11 @@ struct Again {
 impl Step for Again {
     fn name(&self) -> String {
         self.name.into()
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        app.settings_mut().viewer.annotations = false;
+        Ok(())
     }
 
     fn done(
