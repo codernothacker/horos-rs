@@ -97,8 +97,10 @@ pub struct TileInput<'a> {
     pub mark_active: bool,
 }
 
-/// The cell, all of the text, and its place with what fits there.
-type Fault = (usize, String, (Rect, String));
+/// The place of a warning, and it in lines.
+type Notice = (Rect, Arc<egui::Galley>);
+/// The cell, the text, and how it is shown.
+type Fault = (usize, String, Notice);
 
 impl Tile {
     pub fn series(&self) -> Option<SeriesId> {
@@ -681,9 +683,12 @@ impl Content {
         let refused = refused.filter(|_| input.settings.annotations);
         let mut refused = refused.zip(places.first().map(|p| p.0));
         let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, text, 0.0)));
-        let faults = self.faults(ui, &places, chip.is_some());
+        let faults = self.faults(ui, &places, chip.as_ref().map(|c| c.1.0.height()));
         for (i, (rect, place)) in places.iter().enumerate() {
             let cell = &mut self.cells[i];
+            let fault = faults.iter().find(|f| f.0 == i).map(|f| f.2.0);
+            cell.notice =
+                fault.map(|r| [r.top() - rect.top() - 1.0, r.bottom() - rect.top() + 1.0]);
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
             #[cfg(test)]
             cell.written.clear();
@@ -754,14 +759,16 @@ impl Content {
 
     /// What is wrong with the videos on the screen, with the number of the cell. This is not an
     /// annotation that can be hidden.
-    fn faults(&self, ui: &Ui, places: &[(Rect, Area)], below: bool) -> Vec<Fault> {
+    fn faults(&self, ui: &Ui, places: &[(Rect, Area)], below: Option<f32>) -> Vec<Fault> {
         let fault = |(index, cell): (usize, usize)| {
             let film = self.key_images.film(self.key_images.entry(index)?.image)?;
             if film.notes.is_empty() {
                 return None;
             }
             let text = format!("This video has faults: {}", film.notes.join(" "));
-            let down = if below && cell == 0 { 22.0 } else { 0.0 };
+            let down = below
+                .filter(|_| cell == 0)
+                .map_or(0.0, |height| height + 4.0);
             let place = refusal_place(ui, places.get(cell)?.0, &text, down);
             Some((cell, text, place))
         };
@@ -990,39 +997,33 @@ fn cross(painter: &Painter, at: Pos2) {
     }
 }
 
-/// Below the letter at the top. The whole reason if there is room, else only what it is about.
-fn refusal_place(ui: &Ui, rect: Rect, reason: &str, down: f32) -> (Rect, String) {
-    let short = reason.split(':').next().unwrap_or_default();
-    let place = |text: &str| {
+/// Below the letter at the top. A long reason takes two lines, so that the corners keep their
+/// room, and more only in a small tile. It is never cut.
+fn refusal_place(ui: &Ui, rect: Rect, reason: &str, down: f32) -> Notice {
+    let lay = |width: f32| {
         let font = theme::font(theme::SMALL);
-        let galley = ui
-            .painter()
-            .layout_no_wrap(text.to_owned(), font, theme::WARN);
-        let size = galley.size() + vec2(10.0, 3.0);
-        let top = pos2(rect.center().x - size.x / 2.0, rect.top() + 26.0 + down);
-        (Rect::from_min_size(top, size), text.to_owned())
+        let mut job = egui::text::LayoutJob::simple(reason.to_owned(), font, theme::WARN, width);
+        job.halign = egui::Align::Center;
+        ui.painter().layout_job(job)
     };
-    let fits = |p: &(Rect, String)| p.0.width() < rect.width() - 12.0;
-    let whole = Some(place(reason)).filter(fits);
-    whole
-        .or_else(|| Some(place(short)).filter(fits))
-        .unwrap_or_else(|| place("!"))
+    let whole = (rect.width() - 22.0).max(20.0);
+    let widths = [0.44 * rect.width(), 0.6 * rect.width(), whole];
+    let galley = widths.map(|w| w.min(whole)).into_iter().map(lay);
+    let mut galley = galley.skip_while(|g| g.rows.len() > 2);
+    let galley = galley.next().unwrap_or_else(|| lay(whole));
+    let size = galley.size() + vec2(10.0, 3.0);
+    let top = pos2(rect.center().x - size.x / 2.0, rect.top() + 26.0 + down);
+    (Rect::from_min_size(top, size), galley)
 }
 
-fn refusal(ui: &Ui, id: impl egui::AsIdSalt, reason: &str, (rect, text): (Rect, String)) {
+fn refusal(ui: &Ui, id: impl egui::AsIdSalt, reason: &str, (rect, galley): Notice) {
     let mark = ui.interact(rect, ui.scope_id().with(id), Sense::hover());
     mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, reason));
     let painter = ui.painter();
     painter.rect_filled(rect, theme::RADIUS, Color32::from_black_alpha(190));
-    let font = theme::font(theme::SMALL);
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font,
-        theme::WARN,
-    );
-    mark.on_hover_text(reason);
+    // Its lines are around its place.
+    let at = rect.center() - galley.rect.center().to_vec2();
+    painter.galley(at, galley, theme::WARN);
 }
 
 /// Width of the colour bar.

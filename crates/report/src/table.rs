@@ -9,8 +9,12 @@ pub struct Table {
 }
 
 /// One row for each measured value. `image` names an image for people, such as
-/// `Series 2, image 14`.
-pub fn measurement_table(set: &RoiSet, image: impl Fn(&SourceImage) -> String) -> Table {
+/// `Series 2, image 14`, and `value` writes a value with its unit.
+pub fn measurement_table(
+    set: &RoiSet,
+    image: impl Fn(&SourceImage) -> String,
+    value: impl Fn(&Measurement) -> String,
+) -> Table {
     let columns = ["Name", "Image", "Measurement", "Value"];
     let mut rows = Vec::new();
     for source in &set.images {
@@ -23,7 +27,7 @@ pub fn measurement_table(set: &RoiSet, image: impl Fn(&SourceImage) -> String) -
             let place = image(&source.image);
             for m in measurements(&source.image, entry) {
                 if let Some(what) = what(&m) {
-                    rows.push(vec![name.clone(), place.clone(), what, amount(&m)]);
+                    rows.push(vec![name.clone(), place.clone(), what, value(&m)]);
                 }
             }
         }
@@ -47,32 +51,4 @@ const LEFT_OUT: [&str; 2] = [
 fn what(m: &Measurement) -> Option<String> {
     let code = m.derivation.as_ref().unwrap_or(&m.quantity);
     (!LEFT_OUT.contains(&&*code.value)).then(|| code.meaning.to_string())
-}
-
-fn amount(m: &Measurement) -> String {
-    let Some(value) = m.value else {
-        return "cannot be measured".into();
-    };
-    // More would look more exact than it is. Small values keep three digits.
-    let places = match value.abs() {
-        _ if value.fract() == 0.0 => 0,
-        v if v >= 1.0 => 1,
-        v if v >= 0.1 => 3,
-        _ => 5,
-    };
-    let unit = match &*m.unit.value {
-        "mm2" => "mm²",
-        "deg" => "°",
-        "1" => "",
-        "[hnsf'U]" => "HU",
-        "{pixels}" => "pixels",
-        "g/ml{SUVbw}" => "g/ml (SUVbw)",
-        other => other,
-    };
-    let space = if unit.is_empty() || unit == "°" {
-        ""
-    } else {
-        " "
-    };
-    format!("{value:.places$}{space}{unit}")
 }

@@ -1,12 +1,63 @@
 //! For the part `report` of the flow. Studies are numbered from 8000.
 
 use super::dicom::{Files, numbered_slices};
+use std::io::Error;
 use std::path::Path;
+use viewer_dicom_core::DicomFile;
+use viewer_roi::{Point, Roi, Shape};
+use viewer_roi_store::{Header, ImageRois, RoiSet, Software, SourceImage, Timestamp, save};
+
+/// The image with the ROIs, from 1.
+const WITH_ROIS: u32 = 4;
 
 pub fn make(folder: &Path) -> std::io::Result<usize> {
     let mut files = Files::new(folder);
     numbered_slices(&mut files, 8000, "Letter")?;
+    let image = std::fs::read(folder.join(format!("volume/{WITH_ROIS:02}.dcm")))?;
+    files.write("rois.dcm", rois(image)?)?;
     Ok(files.count)
+}
+
+/// A length, an area and a text as this program saves them.
+fn rois(image: Vec<u8>) -> std::io::Result<Vec<u8>> {
+    let named = |shape, name: &str| {
+        let mut roi = Roi::new(shape);
+        roi.name = name.into();
+        roi
+    };
+    let at = Point::new;
+    let (a, b) = (at(10.0, 14.0), at(44.0, 14.0));
+    let oval = Shape::Oval {
+        center: at(32.0, 46.0),
+        rx: 11.3,
+        ry: 6.2,
+    };
+    let text = Shape::Text {
+        at: at(12.0, 24.0),
+        text: "Seen before".into(),
+    };
+    let rois = [
+        named(Shape::Length { a, b }, "Diameter"),
+        named(oval, "Region 1"),
+        Roi::new(text),
+    ];
+    let missing = || Error::other("the image cannot have ROIs");
+    let file = DicomFile::from_bytes(image).map_err(Error::other)?;
+    let set = RoiSet {
+        header: Header::of_file(&file).ok_or_else(missing)?,
+        images: vec![ImageRois {
+            image: SourceImage::of_file(&file, 0).map_err(Error::other)?,
+            rois: rois.into_iter().map(Into::into).collect(),
+        }],
+    };
+    let software = Software {
+        name: "Test data".into(),
+        manufacturer: String::new(),
+        version: "1".into(),
+    };
+    let now = Timestamp::new(2026, 7, 2, 9, 30, 0).ok_or_else(missing)?;
+    let saved = save(&set, &[], &software, now).map_err(Error::other)?;
+    Ok(saved.report.bytes)
 }
 
 /// One page with a word on it.
