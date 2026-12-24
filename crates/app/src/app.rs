@@ -6,7 +6,7 @@ use crate::adapter;
 use crate::args::Args;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
-use crate::feature::{self, Feature, FeatureContext, FeatureTab, Features, Kind};
+use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::flow::{Flow, Outcome};
 use crate::restart::Restart;
 use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
@@ -337,6 +337,8 @@ pub struct App {
     closed_report: Option<Report>,
     /// Paths to import as soon as that is possible.
     import_next: Vec<PathBuf>,
+    /// Chosen by the user, and perhaps with a DICOMDIR.
+    media_next: Vec<PathBuf>,
     picking: bool,
     /// Something went wrong that the user should know.
     pub trouble: Option<String>,
@@ -398,6 +400,7 @@ impl App {
             text_shown: true,
             closed_report: None,
             import_next: import,
+            media_next: Vec::new(),
             picking: false,
             trouble: None,
             notice: None,
@@ -562,8 +565,18 @@ impl App {
         self.import_next.extend(paths);
     }
 
+    /// What a person has chosen. A single folder may have a DICOMDIR, and then the user can
+    /// choose from it. Without one it is imported as it is.
+    fn import_chosen(&mut self, mut paths: Vec<PathBuf>) {
+        match paths.len() {
+            1 => self.media_next.append(&mut paths),
+            _ => self.import(paths),
+        }
+    }
+
     pub fn cancel_import(&mut self) {
         self.import_next.clear();
+        self.media_next.clear();
         if let Some(importing) = &mut self.importing {
             importing.cancel();
         }
@@ -806,6 +819,11 @@ impl App {
         self.text_shown = self.settings.share_text(self.text_shown);
         self.thumbnails.update(ctx);
         self.close_when_ready(ctx);
+        if self.library_open() {
+            for path in std::mem::take(&mut self.media_next) {
+                self.request(feature::Request::To(Kind::Media, Command::ReadMedia(path)));
+            }
+        }
         self.with_features(|features, cx| {
             for kind in Kind::ALL {
                 features.get_mut(*kind).logic(cx);
@@ -881,7 +899,7 @@ impl App {
             }
             Message::Picked(folder) => {
                 self.picking = false;
-                self.import(folder.into_iter().collect());
+                self.import_chosen(folder.into_iter().collect());
             }
         }
     }
@@ -1150,6 +1168,7 @@ impl App {
                 self.open(study, series);
             }
             R::LibraryChanged => self.browser.refresh(),
+            R::Import(paths) => self.import(paths),
             R::StudyChanged(study) => self.study_changed(study),
             R::SaveSettings => self.save_settings(),
             R::Trouble(text) => self.trouble = Some(text),
@@ -1273,7 +1292,7 @@ impl App {
             self.trouble = Some(text.into());
         } else {
             // While the library is being opened, they wait.
-            self.import(dropped);
+            self.import_chosen(dropped);
         }
     }
 

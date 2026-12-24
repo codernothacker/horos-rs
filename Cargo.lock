@@ -4291,6 +4291,7 @@ dependencies = [
  "viewer-deid",
  "viewer-engine",
  "viewer-library",
+ "viewer-media",
  "viewer-mpr",
  "viewer-net",
  "viewer-pacs",

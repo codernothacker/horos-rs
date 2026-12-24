@@ -479,7 +479,7 @@ fn files_that_cannot_be_exported() {
     let s = Setup::new();
     for sources in [&sources[1..5], &[]] {
         let failed = go(&request(sources, s.out()));
-        assert!(matches!(failed, Err(Error::NothingToExport)));
+        assert!(matches!(failed, Err(Error::NothingToExport(_))));
         s.assert_clean();
     }
 }
