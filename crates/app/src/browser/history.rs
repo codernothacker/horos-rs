@@ -140,15 +140,16 @@ fn history_row(ui: &mut Ui, row: &StudyRow, line: u32, on: bool) -> egui::Respon
         (top, title, modality.as_str(), true),
         (bottom, date.as_str(), count.as_str(), false),
     ] {
-        two_ends(ui, inner, y, left, right, bold);
+        two_ends(ui, inner, y, left, right, bold, on);
     }
     response
 }
 
 /// Text at the left and at the right of a line. The right one stays whole.
-fn two_ends(ui: &Ui, rect: Rect, y: f32, left: &str, right: &str, bold: bool) {
-    let color = if bold { theme::TEXT } else { theme::DIM };
-    let end = theme::line(ui, right, theme::SMALL, theme::DIM, rect.width());
+fn two_ends(ui: &Ui, rect: Rect, y: f32, left: &str, right: &str, bold: bool, on: bool) {
+    let dim = if on { theme::TEXT } else { theme::DIM };
+    let color = if bold { theme::TEXT } else { dim };
+    let end = theme::line(ui, right, theme::SMALL, dim, rect.width());
     let room = rect.width() - end.size().x - PADDING;
     let start = if bold {
         theme::bold_line(ui, left, theme::SMALL, color, room)
@@ -158,5 +159,5 @@ fn two_ends(ui: &Ui, rect: Rect, y: f32, left: &str, right: &str, bold: bool) {
     let painter = ui.painter();
     painter.galley(egui::pos2(rect.left(), y), start, color);
     let at = egui::pos2(rect.right() - end.size().x, y);
-    painter.galley(at, end, theme::DIM);
+    painter.galley(at, end, dim);
 }

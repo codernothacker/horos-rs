@@ -726,6 +726,11 @@ impl Browser {
         response.context_menu(|ui| self.series_actions(ui, cx));
     }
 
+    /// Of a study that is open in the list.
+    pub fn series_of(&self, study: StudyId) -> &[SeriesRow] {
+        self.outline.series(study)
+    }
+
     /// Opens or closes a study in the list.
     pub fn set_open(&mut self, index: u32, study: StudyId, open: bool) {
         if open {

@@ -21,6 +21,12 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     let step = |name, begin: Begin, end: End| -> Box<dyn Step> { Box::new(Do(name, begin, end)) };
     vec![
         step("small-pictures", small_pictures, pictures),
+        step("series-in-list", open_study, series_shown),
+        step("series-line", choose_series, images_shown),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1920.0)),
+        Box::new(Narrow(1200.0)),
+        step("study-closed", close_study, idle),
         Box::new(LastStudy),
         Box::new(Scroll(None)),
         step("select-all", select_all, all_selected),
@@ -67,6 +73,43 @@ fn pictures(app: &mut App) -> Result<Option<String>, String> {
     app.browser.select(0, study);
     let series = app.browser.preview().map_or(0, <[_]>::len);
     Ok((series > 0 && app.pictures_ready()).then(|| format!("{series} series")))
+}
+
+/// The first study and its series below it.
+fn open_study(app: &mut App) -> Result<(), String> {
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    app.browser.select(0, study);
+    app.browser.set_open(0, study, true);
+    Ok(())
+}
+
+fn series_shown(app: &mut App) -> Result<Option<String>, String> {
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    let series = app.browser.series_of(study).len();
+    Ok(idle(app)?
+        .filter(|_| series > 0)
+        .map(|_| format!("{series} series below the study")))
+}
+
+fn choose_series(app: &mut App) -> Result<(), String> {
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    let series = app.browser.series_of(study).iter();
+    let most = series.max_by_key(|s| s.frame_count).ok_or("no series")?.id;
+    app.browser.select_series(0, study, most, false);
+    Ok(())
+}
+
+fn images_shown(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    Ok(ready
+        .and(app.browser.large_image())
+        .map(|(image, all)| format!("image {} of {all} is large", image + 1)))
+}
+
+fn close_study(app: &mut App) -> Result<(), String> {
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    app.browser.set_open(0, study, false);
+    Ok(())
 }
 
 /// Everything asked for is on the screen, with the time of the latest query.
@@ -356,7 +399,8 @@ impl Step for Narrow {
 
     fn begin(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<(), String> {
         app.browser.close_dialog();
-        let size = ViewportCommand::InnerSize(vec2(self.0, 640.0));
+        let height = if self.0 > 1500.0 { 1000.0 } else { 640.0 };
+        let size = ViewportCommand::InnerSize(vec2(self.0, height));
         ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
         Ok(())
     }

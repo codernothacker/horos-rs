@@ -139,6 +139,11 @@ impl Browser {
         }
     }
 
+    /// The large image from 0, and how many there are in its series.
+    pub fn large_image(&mut self) -> Option<(usize, usize)> {
+        self.single()?.place()
+    }
+
     fn single(&mut self) -> Option<&mut Single> {
         match &mut self.large.as_mut()?.state {
             State::Here(_, single) => Some(single),
@@ -247,7 +252,7 @@ impl Browser {
         columns: usize,
         cx: &mut BrowserContext,
     ) {
-        let place = self.single().and_then(|s| s.place()).map(|p| p.0);
+        let place = self.large_image().map(|p| p.0);
         let entries = match &mut self.large {
             Some(Large {
                 row,
@@ -316,7 +321,7 @@ impl Browser {
 
     /// Goes through the images of the large picture.
     pub(super) fn slider(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
-        let place = self.single().and_then(|s| s.place());
+        let place = self.large_image();
         let (image, count) = place.unwrap_or((0, 1));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let mut play = self.playing;
