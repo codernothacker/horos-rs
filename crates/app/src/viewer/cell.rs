@@ -1,6 +1,7 @@
 //! One image on screen: from the loader to the GPU and into the picture.
 
 use super::gpu::{Gfx, TileGpu, TilePaint, Upload, has_room, is_short_of_memory};
+use super::slab::{Maker, Slab};
 use super::tile::State;
 use crate::tasks::lock;
 use eframe::egui::{Rect, Ui};
@@ -42,6 +43,7 @@ pub fn overlay_scale(viewport: &Viewport) -> u32 {
 pub struct Cell {
     on_screen: Option<OnScreen>,
     upload: Option<Upload>,
+    slab: Maker,
     gpu: Arc<Mutex<TileGpu>>,
     images: u64,
     overlay: Option<OverlayImage>,
@@ -62,6 +64,7 @@ impl Cell {
     /// Gives the memory on the graphics card back.
     pub fn clear(&mut self) {
         self.upload = None;
+        self.slab.clear();
         self.overlay = None;
         self.next_overlay = None;
         // It holds the texture that it drew last.
@@ -86,6 +89,7 @@ impl Cell {
         &mut self,
         series: &Series,
         index: usize,
+        slab: Option<Slab>,
         gfx: Option<&Arc<Gfx>>,
         playing: bool,
         ui: &Ui,
@@ -100,7 +104,13 @@ impl Cell {
                 _ => {}
             }
         }
-        let status = series.get(index);
+        let (index, status) = match slab {
+            Some(slab) => self.slab.get(series, index, slab, playing, ui.ctx()),
+            None => {
+                self.slab.clear();
+                (index, series.get(index))
+            }
+        };
         let Some(frame) = status.ready() else {
             if matches!(status, FrameStatus::Failed(_)) {
                 self.on_screen = None;
@@ -162,13 +172,24 @@ impl Cell {
         });
     }
 
-    pub fn state(&self, series: &Series, index: usize) -> State {
+    pub fn state(&self, series: &Series, index: usize, slab: Option<Slab>) -> State {
         if let Some(e) = lock(&self.gpu).error() {
             return failed(e);
         }
-        match series.get(index) {
+        let status = match slab {
+            Some(slab) => self.slab.status(index, slab),
+            None => series.get(index),
+        };
+        // While the slab is switched on or off, the image from before is still there.
+        let is_it = |o: &OnScreen| {
+            let made = o.frame.header.slab.as_ref();
+            o.index == index && made.is_some() == slab.is_some() && {
+                made.zip(slab).is_none_or(|(facts, slab)| slab.is_of(facts))
+            }
+        };
+        match status {
             FrameStatus::Ready(_) => match (&self.on_screen, &self.upload) {
-                (Some(o), _) if o.index == index => State::Shown,
+                (Some(o), _) if is_it(o) => State::Shown,
                 (_, Some(u)) => match u.result() {
                     Some(Err(e)) => failed(&e),
                     _ => State::Loading,

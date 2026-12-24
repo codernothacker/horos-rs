@@ -225,13 +225,20 @@ fn field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
             format!("Angle: {degrees}°")
         }
         AnnotationField::Thickness => format!("Thickness: {}", length(header.slice_thickness?)),
-        AnnotationField::Location => format!("Location: {:.2} mm", location(header)?),
+        AnnotationField::Location => {
+            let first = location(header, header.geometry)?;
+            let last = header.slab.as_ref().and_then(|s| s.last);
+            match last.and_then(|plane| location(header, Some(plane))) {
+                Some(last) => format!("Location: {first:.2} to {last:.2} mm"),
+                None => format!("Location: {first:.2} mm"),
+            }
+        }
     };
     (!text.is_empty()).then_some(text)
 }
 
-fn location(header: &FrameHeader) -> Option<f64> {
-    let Some(plane) = header.geometry else {
+fn location(header: &FrameHeader, plane: Option<PlaneGeometry>) -> Option<f64> {
+    let Some(plane) = plane else {
         return header.slice_location;
     };
     let slice = Slice {

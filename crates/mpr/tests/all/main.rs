@@ -6,5 +6,6 @@ mod corpus;
 mod dimension;
 mod fusion;
 mod planes;
+mod slab;
 mod time;
 mod volume;

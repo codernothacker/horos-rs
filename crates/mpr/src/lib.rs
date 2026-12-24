@@ -28,6 +28,7 @@ mod grid;
 mod job;
 mod math;
 mod planes;
+mod slab;
 mod source;
 mod time;
 mod view;
@@ -38,6 +39,7 @@ pub use fusion::{Fusion, PointPair, Reading, RegistrationError, Residuals, Rigid
 pub use grid::Grid;
 pub use job::{Job, Progress};
 pub use planes::{Command, MprPlanes, Start, View};
+pub use slab::{SlabError, slab_facts, slab_reach};
 pub use source::{Frames, Selection, SeriesFrames, SourceFrames};
 pub use time::{PhaseStatus, PhaseStore, TimeError, TimePlan, split_repeated};
 pub use view::{

@@ -7,6 +7,7 @@ use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
 use super::mouse::{Buttons, Drag};
+use super::slab::Slab;
 use super::text::{ImageText, image_text};
 use crate::films;
 use crate::roi::{Canvas, Place};
@@ -40,6 +41,7 @@ pub struct Kept {
     pub grid: Grid,
     pub first: usize,
     pub only_keys: bool,
+    pub slab: Option<Slab>,
     /// Screen pixels per point.
     pub scale: f64,
 }
@@ -53,6 +55,8 @@ pub struct Content {
     /// Screen pixels per point when it was last drawn, or 0.
     scale: f64,
     tiling: Tiling,
+    /// Several images in one, see `slab.rs`.
+    pub(super) slab: Option<Slab>,
     cells: Vec<Cell>,
     /// What the loader was last told. `None` while the tile is not visible.
     focus: Option<Focus>,
@@ -185,6 +189,7 @@ impl Content {
             row,
             scale: 0.0,
             tiling: Tiling::default(),
+            slab: None,
             cells: vec![Cell::default()],
             focus: None,
             direction: 0,
@@ -205,6 +210,7 @@ impl Content {
             grid: self.tiling.grid,
             first: self.tiling.first,
             only_keys: self.key_images.only(),
+            slab: self.slab,
             scale: self.scale,
         }
     }
@@ -214,6 +220,7 @@ impl Content {
         let (before, last) = (&kept.viewport, kept.source.as_ref());
         self.set_grid(kept.grid);
         self.tiling.first = kept.first;
+        self.slab = kept.slab;
         let at = |i: &usize| self.series.frame_ref(*i);
         let place = (0..self.series.len()).find(|i| last.is_some() && at(i) == last);
         let old = before.state();
@@ -418,13 +425,21 @@ impl Content {
     fn aim(&mut self) {
         let focus = Focus {
             first: self.tiling.first,
-            count: self.tiling.grid.cells(),
+            // All images of a slab have to be there.
+            count: self.tiling.grid.cells() + self.slab.map_or(0, |s| s.images - 1),
             direction: self.direction,
             wrap: self.loops(),
         };
         if self.focus != Some(focus) {
             self.focus = Some(focus);
             self.series.set_focus(focus);
+        }
+    }
+
+    /// After something that says which images are needed.
+    pub(super) fn aim_again(&mut self) {
+        if self.focus.is_some() {
+            self.aim();
         }
     }
 
@@ -441,8 +456,9 @@ impl Content {
     }
 
     pub fn retry(&mut self) {
+        let more = self.slab.map_or(1, |s| s.images);
         for (i, _) in self.wanted() {
-            self.series.retry(i);
+            (i..i + more).for_each(|i| self.series.retry(i));
         }
     }
 
@@ -457,7 +473,7 @@ impl Content {
     pub fn state(&self) -> State {
         let frame = self.viewport.state().frame;
         match self.current() {
-            Some(cell) => cell.state(&self.series, frame),
+            Some(cell) => cell.state(&self.series, frame, self.slab),
             None => State::Failed("the series has no images".into()),
         }
     }
@@ -467,7 +483,7 @@ impl Content {
         let done = |s| matches!(s, State::Shown | State::Failed(_));
         self.wanted()
             .iter()
-            .all(|(i, cell)| done(self.cells[*cell].state(&self.series, *i)))
+            .all(|(i, cell)| done(self.cells[*cell].state(&self.series, *i, self.slab)))
     }
 
     /// The cell of the current image.
@@ -592,7 +608,7 @@ impl Content {
         let playing = self.playing();
         for (cell, frame) in self.cells.iter_mut().zip(&frames) {
             match frame {
-                Some(frame) => cell.update(&self.series, *frame, gfx, playing, ui),
+                Some(frame) => cell.update(&self.series, *frame, self.slab, gfx, playing, ui),
                 None => cell.clear(),
             }
         }
@@ -680,8 +696,9 @@ impl Content {
         let refused = marks.refused.as_deref();
         let refused = refused.filter(|_| input.settings.annotations);
         let mut refused = refused.zip(places.first().map(|p| p.0));
-        let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, text, 0.0)));
+        let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, &reason(text), 0.0)));
         let faults = self.faults(ui, &places, chip.is_some());
+        let slabs = self.slab_marks(ui, &places, chip.is_some(), &faults);
         for (i, (rect, place)) in places.iter().enumerate() {
             let cell = &mut self.cells[i];
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
@@ -723,7 +740,8 @@ impl Content {
                 }
                 let chip = refused.take().and(chip.as_ref()).map(|c| c.1.0);
                 let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
-                let taken = chip.into_iter().chain(fault).collect();
+                let slab = slabs.iter().filter(|s| s.0 == i).map(|s| s.2.0);
+                let taken = chip.into_iter().chain(fault).chain(slab).collect();
                 self.annotate(
                     ui,
                     i,
@@ -744,10 +762,20 @@ impl Content {
         self.position_mark(ui, rect);
         self.status(ui, &places, response);
         if let Some((text, place)) = chip {
-            refusal(ui, "refusal", text, place);
+            refusal(ui, "refusal", text, place, theme::WARN);
         }
         for (cell, text, place) in faults {
-            refusal(ui, ("film", cell), &text, place);
+            refusal(ui, ("film", cell), &text, place, theme::WARN);
+        }
+        for (cell, text, place) in slabs {
+            let facts = self.cells[cell].on_screen();
+            let facts = facts.and_then(|o| o.frame.header.slab.as_ref());
+            // Where less is in it than the user may think.
+            let less = facts.is_some_and(|f| f.is_short() || f.gap.is_some());
+            let color = if less { theme::WARN } else { theme::ANNOTATION };
+            #[cfg(test)]
+            self.cells[cell].written.push((text.clone(), place.0));
+            refusal(ui, ("slab", cell), &text, place, color);
         }
         self.marks = marks;
     }
@@ -762,10 +790,32 @@ impl Content {
             }
             let text = format!("This video has faults: {}", film.notes.join(" "));
             let down = if below && cell == 0 { 22.0 } else { 0.0 };
-            let place = refusal_place(ui, places.get(cell)?.0, &text, down);
+            let place = refusal_place(ui, places.get(cell)?.0, &reason(&text), down);
             Some((cell, text, place))
         };
         self.wanted().into_iter().filter_map(fault).collect()
+    }
+
+    /// Images that are made of several ones say so all the time, also without annotations.
+    fn slab_marks(
+        &self,
+        ui: &Ui,
+        places: &[(Rect, Area)],
+        below: bool,
+        faults: &[Fault],
+    ) -> Vec<Fault> {
+        let mark = |(cell, (rect, _)): (usize, &(Rect, Area))| {
+            let shown = self.cells.get(cell)?.on_screen()?;
+            let facts = shown.frame.header.slab.as_ref()?;
+            let text = facts.text();
+            let above = usize::from(below && cell == 0);
+            let above = above + usize::from(faults.iter().any(|f| f.0 == cell));
+            let main = text.split(':').next().unwrap_or_default().to_owned();
+            let texts = [text.clone(), main, facts.short_text()];
+            let place = refusal_place(ui, *rect, &texts, 22.0 * above as f32);
+            Some((cell, text, place))
+        };
+        places.iter().enumerate().filter_map(mark).collect()
     }
 
     /// `cell` is the place of the image under the pointer.
@@ -840,7 +890,14 @@ impl Content {
         more.extend(player.map(|p| line(p.speed(), 0)));
         if let Some(index) = shown {
             if self.key_images.is_key(index) {
-                more.push(line("Key image".into(), 0));
+                // It is marked alone, and shown alone wherever key images are collected.
+                let alone = self.slab.is_some();
+                let text = if alone {
+                    format!("Key image: image {} alone, without the slab", index + 1)
+                } else {
+                    "Key image".into()
+                };
+                more.push(line(text, 0));
             }
             // The other number counts key images only.
             let number = self.key_images.number(index);
@@ -869,7 +926,9 @@ impl Content {
             let at = (p - rect.min) * scale as f32;
             let pixel = viewport.screen_to_pixel([at.x, at.y].map(f64::from));
             let value = pixel.and_then(|pixel| probe(&o.frame, pixel));
-            value.map_or(String::new(), |v| v.to_string())
+            let slab = o.frame.header.slab.as_ref();
+            let slab = slab.map_or(String::new(), |s| format!(" ({})", s.short_text()));
+            value.map_or(String::new(), |v| format!("{v}{slab}"))
         });
         let text = ImageText {
             header: &o.frame.header,
@@ -914,10 +973,14 @@ impl Content {
         let mut failed = false;
         for (index, cell) in self.wanted() {
             let (rect, number) = (places[cell].0, index + 1);
-            match self.cells[cell].state(&self.series, index) {
+            match self.cells[cell].state(&self.series, index, self.slab) {
                 State::Shown => {}
                 State::Failed(reason) => {
-                    let title = format!("Image {number} of {count} cannot be shown");
+                    let title = if self.slab.is_some() {
+                        format!("No thick slab from image {number} of {count} on")
+                    } else {
+                        format!("Image {number} of {count} cannot be shown")
+                    };
                     theme::notice(ui, rect, &title, &reason, theme::ERROR);
                     failed = true;
                 }
@@ -990,9 +1053,14 @@ fn cross(painter: &Painter, at: Pos2) {
     }
 }
 
-/// Below the letter at the top. The whole reason if there is room, else only what it is about.
-fn refusal_place(ui: &Ui, rect: Rect, reason: &str, down: f32) -> (Rect, String) {
-    let short = reason.split(':').next().unwrap_or_default();
+/// All of it, or only what it is about.
+fn reason(text: &str) -> [String; 2] {
+    let short = text.split(':').next().unwrap_or_default();
+    [text, short].map(str::to_owned)
+}
+
+/// Below the letter at the top. The first of the texts that there is room for.
+fn refusal_place(ui: &Ui, rect: Rect, texts: &[String], down: f32) -> (Rect, String) {
     let place = |text: &str| {
         let font = theme::font(theme::SMALL);
         let galley = ui
@@ -1003,25 +1071,23 @@ fn refusal_place(ui: &Ui, rect: Rect, reason: &str, down: f32) -> (Rect, String)
         (Rect::from_min_size(top, size), text.to_owned())
     };
     let fits = |p: &(Rect, String)| p.0.width() < rect.width() - 12.0;
-    let whole = Some(place(reason)).filter(fits);
-    whole
-        .or_else(|| Some(place(short)).filter(fits))
-        .unwrap_or_else(|| place("!"))
+    let mut places = texts.iter().map(|text| place(text));
+    places.find(fits).unwrap_or_else(|| place("!"))
 }
 
-fn refusal(ui: &Ui, id: impl egui::AsIdSalt, reason: &str, (rect, text): (Rect, String)) {
+fn refusal(
+    ui: &Ui,
+    id: impl egui::AsIdSalt,
+    reason: &str,
+    (rect, text): (Rect, String),
+    color: Color32,
+) {
     let mark = ui.interact(rect, ui.scope_id().with(id), Sense::hover());
     mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, reason));
     let painter = ui.painter();
     painter.rect_filled(rect, theme::RADIUS, Color32::from_black_alpha(190));
     let font = theme::font(theme::SMALL);
-    painter.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        text,
-        font,
-        theme::WARN,
-    );
+    painter.text(rect.center(), Align2::CENTER_CENTER, text, font, color);
     mark.on_hover_text(reason);
 }
 

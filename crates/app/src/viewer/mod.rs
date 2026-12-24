@@ -17,6 +17,9 @@ mod pair;
 mod pair_tests;
 mod session;
 mod settings;
+pub mod slab;
+#[cfg(test)]
+mod slab_tests;
 #[cfg(test)]
 mod tests;
 mod text;

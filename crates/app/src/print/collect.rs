@@ -84,6 +84,21 @@ pub fn collect(
         active.into_iter().chain(all).find(|t| t.series == id)
     };
 
+    // Paper has the images of the files. It must not show less than the view without a word.
+    let slab = |t: &&SavedPicture| t.slab.is_some();
+    let refused = match order.what {
+        What::Shown => tiles.iter().flatten().any(|t| slab(&t)),
+        What::Image => active.as_ref().is_some_and(slab),
+        _ => false,
+    };
+    if refused {
+        return Err(
+            "The view shows a thick slab, which cannot be printed. Switch it off to print \
+                    single images, or print the series."
+                .into(),
+        );
+    }
+
     let mut parts = Vec::new();
     let mut videos = Videos::default();
     let mut add =
@@ -148,8 +163,12 @@ pub fn collect(
     }
 
     let total = parts.iter().map(|p| p.places.len()).sum();
+    let mut notes = videos.notes;
+    if parts.iter().any(|p| p.tile.as_ref().is_some_and(slab)) {
+        notes.push("The single images are printed, not the thick slab of the view.".into());
+    }
     let mut collected = Collected {
-        notes: videos.notes,
+        notes,
         ..Collected::default()
     };
     let mut done = 0;

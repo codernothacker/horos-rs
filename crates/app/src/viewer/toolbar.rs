@@ -5,6 +5,7 @@ use super::icons::Icon;
 use super::key_images::KeyImages;
 use super::mouse::MouseTool;
 use super::settings::Annotations;
+use super::slab::{Slab, USUAL};
 use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
 use crate::toolbar::{self as bar, Entry, Item, Place};
@@ -16,7 +17,7 @@ use eframe::egui::{
 };
 use std::f64::consts::FRAC_PI_2;
 use viewer_engine::{
-    Cine, CineMode, Clut, Command, Direction, Grid, WindowChoice, Zoom, color_table,
+    Cine, CineMode, Clut, Command, Direction, Grid, SlabKind, WindowChoice, Zoom, color_table,
     color_table_names,
 };
 
@@ -30,6 +31,7 @@ enum Tool {
     Mouse,
     Window,
     Volume,
+    ThickSlab,
     Sync,
     Propagate,
     Browse,
@@ -68,7 +70,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 27] = {
+const ENTRIES: [Entry<Tool>; 28] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -79,6 +81,7 @@ const ENTRIES: [Entry<Tool>; 27] = {
         item(T::Mouse, "mouse", "Mouse button function", 26),
         item(T::Window, "window", "WL/WW & CLUT", 25),
         item(T::Volume, "volume", "2D/3D", 22),
+        item(T::ThickSlab, "thick-slab", "Thick Slab", 10),
         Entry::Space,
         item(T::Sync, "sync", "Sync", 20),
         item(T::Propagate, "propagate", "Propagate", 17),
@@ -114,6 +117,15 @@ const ENTRIES: [Entry<Tool>; 27] = {
         }),
     ]
 };
+
+/// As it is called in the bar.
+fn long_name(kind: SlabKind) -> &'static str {
+    match kind {
+        SlabKind::Mean => "Mean",
+        SlabKind::Max => "MIP - Maximum",
+        SlabKind::Min => "MinIP - Minimum",
+    }
+}
 
 /// The windows at the top of their menu, as they are called there and in the bar.
 const AS_IN_FILE: &str = "Default WL & WW";
@@ -182,6 +194,12 @@ impl StudyView {
                 });
             }
             Tool::Volume => return self.volume_menu(ui, cx),
+            Tool::ThickSlab => {
+                let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+                return bar::group(ui, "Thick Slab", |ui| {
+                    ui.add_enabled_ui(several, |ui| self.slab_tools(ui));
+                });
+            }
             Tool::Sync => {
                 let hint = "Sync: the other images of the study show the same position";
                 let on = cx.settings.sync_position;
@@ -394,6 +412,62 @@ impl StudyView {
                 }
             });
         });
+    }
+
+    /// The images of the active tile together with those after them.
+    fn slab_tools(&mut self, ui: &mut Ui) {
+        const WIDTH: f32 = 104.0;
+        const OFF: &str = "Off";
+        let count = self.active().map_or(0, |c| c.viewport.frame_count());
+        let now = self.active().and_then(Content::slab);
+        let mut chosen = now;
+        let usual = Slab::range(count);
+        let usual = USUAL.clamp(*usual.start(), *usual.end());
+        let id = egui::Id::unique("images of a slab that is off");
+        let kept = ui.data(|d| d.get_temp::<usize>(id)).unwrap_or(usual);
+        let mut images = now.map_or(kept, |s| s.images);
+        bar::rows(ui, |ui| {
+            ui.set_min_width(WIDTH);
+            let shown = now.map_or(OFF, |s| long_name(s.kind));
+            bar::popup(ui, "Thick slab", shown, WIDTH, false, |ui| {
+                if ui.selectable_label(now.is_none(), OFF).clicked() {
+                    chosen = None;
+                }
+                for kind in SlabKind::ALL {
+                    let on = now.is_some_and(|s| s.kind == kind);
+                    if ui.selectable_label(on, long_name(kind)).clicked() {
+                        chosen = Some(Slab { kind, images });
+                    }
+                }
+            });
+            ui.add_enabled_ui(now.is_some(), |ui| {
+                ui.spacing_mut().slider_width = WIDTH;
+                let range = Slab::range(count);
+                let slider = Slider::new(&mut images, range)
+                    .logarithmic(true)
+                    .show_value(false);
+                let slider = ui.add(slider);
+                let enabled = ui.is_enabled();
+                slider.widget_info(|| {
+                    WidgetInfo::slider(enabled, images as f64, "Images in the slab")
+                });
+                if slider.on_hover_text("Images in the slab").changed() {
+                    chosen = now.map(|s| Slab { images, ..s });
+                }
+                let height = ui.spacing().interact_size.y;
+                let (place, _) = ui.allocate_exact_size(vec2(WIDTH, height), Sense::hover());
+                let text = format!("{images} images");
+                let words = theme::line(ui, &text, theme::SMALL, theme::TEXT, WIDTH);
+                let at = place.center() - words.size() / 2.0;
+                ui.painter().galley(at, words, theme::TEXT);
+            });
+        });
+        if chosen != now {
+            ui.data_mut(|d| d.insert_temp(id, images));
+            if let Some(content) = self.active_mut() {
+                content.set_slab(chosen);
+            }
+        }
     }
 
     /// The tools as Horos shows them: the icons, and below them the button they are for.

@@ -211,12 +211,7 @@ fn finished(p: &mut Program) -> Report {
 
 /// The button of the viewer. It is in a menu when the window is narrow.
 fn click_print(p: &mut Program) {
-    let name = "Print or save as PDF";
-    if p.query_by_label(name).is_none() {
-        p.get_by_label(crate::overflow::MORE).click();
-        p.run_steps(4);
-    }
-    p.get_by_label(name).click();
+    crate::testing::tool(p, "Print or save as PDF");
 }
 
 #[test]

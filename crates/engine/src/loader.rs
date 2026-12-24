@@ -980,6 +980,11 @@ impl Series {
         geometry
     }
 
+    /// The limit of the cache for decoded pixels, which all series share.
+    pub fn cache_bytes(&self) -> usize {
+        self.shared.lock().limit
+    }
+
     /// Number of frames that can be shown at once.
     pub fn frames_ready(&self) -> usize {
         let state = self.shared.lock();
