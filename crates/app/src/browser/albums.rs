@@ -160,6 +160,34 @@ impl DeleteAlbum {
     }
 }
 
+const INTERESTING: &str = "Interesting Cases";
+
+fn default_albums() -> Vec<(String, StudyFilter)> {
+    let day = |added, opened| StudyFilter {
+        added_within_days: added,
+        opened_within_days: opened,
+        ..Default::default()
+    };
+    let mut albums = vec![
+        ("Just Added (last day)".to_owned(), day(Some(1), None)),
+        ("Just Opened (last day)".to_owned(), day(None, Some(1))),
+    ];
+    albums.extend(["MR", "CT", "US", "MG", "CR", "XA", "RF"].map(|modality| {
+        let filter = StudyFilter {
+            modalities: vec![modality.into()],
+            study_date: Some(viewer_library::DateRange::LastDays(0)),
+            ..Default::default()
+        };
+        (format!("Today {modality}"), filter)
+    }));
+    let commented = StudyFilter {
+        has_comment: Some(true),
+        ..Default::default()
+    };
+    albums.push(("Cases with comments".into(), commented));
+    albums
+}
+
 impl Browser {
     // Commands
 
@@ -187,6 +215,29 @@ impl Browser {
                 let text = |e| format!("The smart album was not changed: {e}");
                 Done::Changed(changed.err().map(text))
             }
+        });
+    }
+
+    /// Those that Horos makes for a new database, as far as the conditions of smart albums
+    /// allow it. Albums that are there already stay as they are.
+    pub fn create_default_albums(&mut self) {
+        self.change(|library| {
+            let make = || {
+                let there = library.albums()?;
+                let missing = |name: &str| !there.iter().any(|a| a.name == name);
+                for (name, filter) in default_albums() {
+                    if missing(&name) {
+                        library.create_smart_album(&name, &filter)?;
+                    }
+                }
+                if missing(INTERESTING) {
+                    library.create_album(INTERESTING)?;
+                }
+                Ok(())
+            };
+            let failed: Result<(), viewer_library::Error> = make();
+            let text = |e| format!("Not all albums were made: {e}");
+            Done::Changed(failed.err().map(text))
         });
     }
 

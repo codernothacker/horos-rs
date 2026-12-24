@@ -21,7 +21,8 @@ pub enum Message {
     Library(Result<Library, String>),
     Rebuilt(Result<viewer_library::Rebuilt, String>),
     Import(ImportEvent),
-    Picked(Option<PathBuf>),
+    /// Files or a folder, or nothing.
+    Picked(Vec<PathBuf>),
     /// The files that the program was to open are imported. The study, if it is only one.
     Opened(Option<StudyId>, browser::Report),
     Browser(browser::Answer),

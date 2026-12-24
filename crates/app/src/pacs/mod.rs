@@ -450,6 +450,12 @@ impl Feature for Pacs {
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
         let (studies, node) = match command {
+            Command::Anonymize(studies) => {
+                if let Some(desk) = &mut self.desk {
+                    desk.export.choose(studies);
+                }
+                return show(cx, EXPORT);
+            }
             Command::SendStudies(studies) => (studies, None),
             Command::SendTo(node, studies) => (studies, Some(node)),
             _ => return,

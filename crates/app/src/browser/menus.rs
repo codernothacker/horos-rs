@@ -152,7 +152,7 @@ impl Browser {
     }
 
     /// For the selected studies.
-    pub(super) fn actions(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+    pub fn actions(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         ui.set_min_width(190.0);
         let studies = self.selected();
         if studies.is_empty() {
@@ -245,34 +245,48 @@ impl Browser {
     /// What is not about the selection.
     pub(super) fn list_menu(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         ui.set_min_width(210.0);
-        ui.menu_button("Album", |ui| {
+        self.album_menu_of_bar(ui);
+        let panes = &mut cx.settings.panes;
+        let history = ui.checkbox(&mut panes.show_history, "History Drawer");
+        let sources = ui.checkbox(&mut cx.settings.albums, "Albums & Sources Drawer");
+        if sources.changed() || history.changed() {
+            cx.requests.push(Request::SaveSettings);
+        }
+        ui.separator();
+        self.library_entries(ui, cx);
+    }
+
+    /// The menu "Albums".
+    pub fn album_menu_of_bar(&mut self, ui: &mut Ui) {
+        ui.menu_button("Albums", |ui| {
             let overview = Arc::clone(&self.overview);
-            if ui.button("Database").clicked() {
-                self.show_album(None);
-            }
-            for album in &overview.albums {
-                let text = format!("{} ({})", album.name, album.study_count);
-                if ui.button(text).clicked() {
-                    self.show_album(Some(album.id));
-                }
-            }
-            ui.separator();
             self.new_album_entries(ui);
             if let Some(album) = self.query.album.and_then(|a| overview.album(a)) {
                 ui.separator();
                 self.album_menu(ui, album);
             }
+            ui.separator();
+            if ui.button("Create Default Albums").clicked() {
+                self.create_default_albums();
+            }
+            ui.separator();
+            let all = self.query.album.is_none();
+            if ui.radio(all, "Database").clicked() {
+                self.show_album(None);
+            }
+            for album in &overview.albums {
+                let text = format!("{} ({})", album.name, album.study_count);
+                let on = self.query.album == Some(album.id);
+                if ui.radio(on, text).clicked() {
+                    self.show_album(Some(album.id));
+                }
+            }
         });
+    }
+
+    /// About the library and how the list looks.
+    pub fn library_entries(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         ui.menu_button("Columns", |ui| columns_menu(ui, cx));
-        if ui
-            .checkbox(&mut cx.settings.albums, "Albums, Sources and Activity")
-            .changed()
-            | ui.checkbox(&mut cx.settings.panes.show_history, "History")
-                .changed()
-        {
-            cx.requests.push(Request::SaveSettings);
-        }
-        ui.separator();
         if ui.button("Files that need a decision…").clicked() {
             self.decide();
         }
@@ -283,6 +297,20 @@ impl Browser {
             let open = feature::Command::Open;
             cx.services
                 .ask(feature::Request::To(feature::Kind::Migrate, open));
+        }
+    }
+
+    /// The studies that were opened last.
+    pub fn recent_menu(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        ui.set_min_width(260.0);
+        let overview = Arc::clone(&self.overview);
+        if overview.recent.is_empty() {
+            ui.label("No study was opened yet");
+        }
+        for row in &overview.recent {
+            if ui.button(words::study(row)).clicked() {
+                self.open(row.id, None, &mut cx.requests);
+            }
         }
     }
 

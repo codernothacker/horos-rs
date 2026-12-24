@@ -28,6 +28,7 @@ pub struct Settings {
     pub sort: StudySort,
     pub descending: bool,
     pub panes: Panes,
+    pub toolbar: crate::toolbar::Look,
     /// Albums, sources and activity at the left.
     pub albums: bool,
     pub clean: Clean,
@@ -40,6 +41,7 @@ impl Default for Settings {
             sort: StudySort::PatientName,
             descending: false,
             panes: Panes::default(),
+            toolbar: Default::default(),
             albums: true,
             clean: Clean::default(),
         }

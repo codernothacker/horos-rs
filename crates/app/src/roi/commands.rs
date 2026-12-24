@@ -58,6 +58,16 @@ pub struct Table {
     pub busy: bool,
 }
 
+impl Table {
+    pub fn new() -> Self {
+        Self {
+            scope: Scope::Study,
+            patient: false,
+            busy: false,
+        }
+    }
+}
+
 impl Rois {
     // Where
 
@@ -160,11 +170,7 @@ impl Rois {
         }
         ui.checkbox(&mut settings.list, "List and statistics");
         if ui.button("Save values as a table (CSV)\u{2026}").clicked() {
-            self.table = Some(Table {
-                scope: Scope::Study,
-                patient: false,
-                busy: false,
-            });
+            self.table = Some(Table::new());
         }
         let open = Button::new("Open ROI file of Horos\u{2026}");
         if ui.add_enabled(edits, open).clicked() {
@@ -172,7 +178,7 @@ impl Rois {
         }
     }
 
-    fn brush_menu(&mut self, ui: &mut Ui, settings: &mut Settings) {
+    pub(super) fn brush_menu(&mut self, ui: &mut Ui, settings: &mut Settings) {
         let some = !self.editor.selection().is_empty();
         ui.add_enabled_ui(some, |ui| {
             if ui.button("Make brushes of outlines").clicked() {
@@ -718,7 +724,7 @@ impl Rois {
 
     // Files of Horos
 
-    fn pick_files(&mut self) {
+    pub(super) fn pick_files(&mut self) {
         let Some(canvas) = self.active_canvas() else {
             self.notes.push(horos_file::NO_IMAGE.into());
             return;

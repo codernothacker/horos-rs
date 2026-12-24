@@ -11,6 +11,7 @@ mod icons;
 mod key_images;
 mod keys;
 mod link;
+mod menu;
 mod pair;
 #[cfg(test)]
 mod pair_tests;

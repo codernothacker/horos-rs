@@ -1142,7 +1142,7 @@ fn cleaning_up_is_off_until_a_rule_is_set() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 3);
     assert!(Clean::default().is_off());
-    click(&mut p, "More");
+    click(&mut p, "File");
     click(&mut p, "Clean up the library…");
     p.get_by_label_contains("No rule is on");
     assert!(!enabled(&p, "Show what would be deleted"));
@@ -1243,18 +1243,20 @@ fn nothing_overlaps_in_a_narrow_window() {
         p.run_steps(3);
         let field = p.get_by_role(egui::accesskit::Role::TextInput).rect();
         let mut places = vec![field];
-        for label in [
-            "Import folder",
-            "Clear search",
-            "Modality",
-            "More filters",
-            "More",
-        ] {
+        for label in ["Clear search", "More filters"] {
             places.push(p.get_by_label(label).rect());
         }
-        let number = p.query_by_label("5 studies").map(|n| n.rect());
-        assert_eq!(number.is_some(), width > 700.0 || number.is_some());
-        places.extend(number);
+        let others = [
+            "Import a DICOM file or folder",
+            "Delete selected images from the database",
+            "Modality",
+            "Time Interval",
+            "More tools",
+            "Actions",
+        ];
+        for label in others {
+            places.extend(p.query_all_by_label(label).map(|n| n.rect()));
+        }
         for (i, a) in places.iter().enumerate() {
             assert!(a.left() >= 0.0 && a.right() <= width, "{width}: {a:?}");
             for b in &places[i + 1..] {

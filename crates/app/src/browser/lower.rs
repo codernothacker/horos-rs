@@ -46,7 +46,7 @@ enum State {
 impl Browser {
     /// The series that belongs into the large picture: the one clicked last, or the first with
     /// images.
-    fn wanted_series(&self) -> Option<&SeriesRow> {
+    pub fn shown_series(&self) -> Option<&SeriesRow> {
         let rows = self.preview()?;
         let fits = |s: &&SeriesRow| s.frame_count > 0 && !is_roi_series(s);
         let chosen = self.looked.and_then(|id| rows.iter().find(|s| s.id == id));
@@ -57,7 +57,7 @@ impl Browser {
     /// Reads what the large picture needs. Images of a study that is not selected any more go
     /// at once.
     pub(super) fn follow_large(&mut self, services: Services) {
-        let Some(wanted) = self.wanted_series().cloned() else {
+        let Some(wanted) = self.shown_series().cloned() else {
             self.large = None;
             return;
         };
@@ -120,7 +120,7 @@ impl Browser {
         let read = |l: &Large| matches!(l.state, State::Here(..));
         self.large
             .as_ref()
-            .map_or_else(|| self.wanted_series().is_none(), read)
+            .map_or_else(|| self.shown_series().is_none(), read)
     }
 
     /// Nothing in the large picture is on its way, or it is not on the screen.
@@ -217,7 +217,7 @@ impl Browser {
         columns: usize,
         cx: &mut BrowserContext,
     ) {
-        let shown = self.wanted_series().map(|s| s.id);
+        let shown = self.shown_series().map(|s| s.id);
         let area = egui::ScrollArea::vertical().id_salt(("series", rows.first().map(|s| s.study)));
         cells(ui, area, rows.len(), columns, |ui, i, rect| {
             let series = &rows[i];

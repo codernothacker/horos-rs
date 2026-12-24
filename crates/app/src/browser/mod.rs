@@ -25,6 +25,7 @@ mod table;
 #[cfg(test)]
 mod tests;
 mod thumbnails;
+mod tool_icons;
 mod tools;
 mod words;
 mod work;
@@ -37,6 +38,7 @@ pub use papers::copy_to;
 pub use settings::{Clean, Settings};
 pub use side::{Activity, Source};
 pub use thumbnails::Thumbnails;
+pub use tools::TOOLBAR;
 pub use words::{count, series as series_title, size, study as study_name, time};
 
 use crate::tasks::{Bus, Message, Services};
@@ -70,6 +72,9 @@ const NOTES: usize = 4;
 #[derive(Clone, Debug, PartialEq)]
 pub enum Request {
     PickFolder,
+    PickFiles,
+    /// Brings all windows and tabs with studies to the front.
+    ShowViewers,
     CancelImport,
     Open {
         study: StudyId,
@@ -153,6 +158,7 @@ pub struct Browser {
     /// The fields behind the filter of `query`. An unfinished date is only here.
     form: FilterForm,
     show_filters: bool,
+    focus_search: bool,
     /// Counts changes of the query, so that late answers to old ones are recognised.
     generation: u64,
     latest: Arc<AtomicU64>,
@@ -223,6 +229,7 @@ impl Browser {
             query: StudyQuery::default(),
             form: FilterForm::default(),
             show_filters: false,
+            focus_search: false,
             generation: 1,
             latest: Arc::new(AtomicU64::new(1)),
             shown: 0,

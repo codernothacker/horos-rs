@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use viewer_library::{
     Album, AlbumId, Conflict, ConflictId, Differences, Library, QuarantineEntry, Replaced, Result,
-    StudyId, StudyQuery, StudyRow,
+    StudyId, StudyQuery, StudyRow, StudySort,
 };
 
 type Run = Box<dyn FnOnce(&Library) -> Done + Send>;
@@ -92,11 +92,16 @@ pub enum Done {
     Paper(Option<String>),
 }
 
+/// In the menu with the studies that were opened last.
+const RECENT: u32 = 15;
+
 /// What is shown around the list.
 #[derive(Default, PartialEq)]
 pub struct Overview {
     pub albums: Vec<Album>,
     pub modalities: Vec<String>,
+    /// The studies that were opened last.
+    pub recent: Vec<StudyRow>,
     pub conflicts: Vec<Clash>,
     pub quarantine: Vec<Quarantined>,
 }
@@ -134,7 +139,16 @@ impl Overview {
             let size = std::fs::metadata(&entry.path).ok().map(|m| m.len());
             Quarantined { entry, size }
         });
+        let recent = StudyQuery {
+            sort: StudySort::DateOpened,
+            descending: true,
+            limit: Some(RECENT),
+            ..Default::default()
+        };
+        let mut recent = library.studies(&recent)?.rows;
+        recent.retain(|r| r.date_opened.is_some());
         Ok(Self {
+            recent,
             albums: library.albums()?,
             modalities: library.modalities()?,
             conflicts,

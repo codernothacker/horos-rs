@@ -1,21 +1,109 @@
-//! The bar above the list: import, search and filters.
+//! The bar above the list, with the tools of Horos in its order, and the filters.
 
-use super::filter::{conditions, modality_box, removable};
-use super::{Browser, BrowserContext, Request, icons, words};
+use super::filter::{conditions, modality_choices, modality_text, removable};
+use super::tool_icons::Icon;
+use super::{Browser, BrowserContext, Request, icons};
+use crate::feature::{self, Command, FeatureTab, Kind};
 use crate::theme;
-use eframe::egui::{self, Align, Key, Layout, Popup, Ui};
+use crate::toolbar::{self, Entry, Item, Look, Place};
+use eframe::egui::{self, Key, Popup, Ui, vec2};
 use std::sync::Arc;
 
-/// Below this width the words on the import button go.
-const NARROW: f32 = 560.0;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Tool {
+    Import,
+    Export,
+    Query,
+    Send,
+    Anonymize,
+    Burn,
+    Delete,
+    Viewers,
+    Viewer,
+    Interval,
+    Modality,
+    Search,
+    Sources,
+    More,
+}
+
+/// Name of the toolbar, for its sheet.
+pub const TOOLBAR: &str = "studies";
+
+/// What Horos has as well, but this program not yet, is not here: e-mail, movies, meta-data,
+/// "ROIs & Keys" and the 4D viewer.
+fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 15] {
+    let item = |what, key, name, place, rank, active| {
+        Entry::Item(Item {
+            what,
+            key,
+            name,
+            place,
+            rank,
+            active,
+        })
+    };
+    let usual = |what, key, name, rank| item(what, key, name, Place::Usual, rank, false);
+    let offered = |what, key, name| item(what, key, name, Place::Offered, 1, false);
+    let [interval, modality, search] = filtered;
+    use Tool as T;
+    [
+        usual(T::Import, "import", "Import", 11),
+        usual(T::Export, "export", "Export", 7),
+        usual(T::Query, "query", "Query", 10),
+        usual(T::Send, "send", "Send", 9),
+        usual(T::Anonymize, "anonymize", "Anonymize", 3),
+        usual(T::Burn, "burn", "Burn", 2),
+        usual(T::Delete, "delete", "Delete", 6),
+        Entry::Space,
+        usual(T::Viewers, "viewers", "Viewers", 4),
+        usual(T::Viewer, "viewer", "2D Viewer", 8),
+        item(
+            T::Interval,
+            "interval",
+            "Time Interval",
+            Place::Usual,
+            5,
+            interval,
+        ),
+        item(
+            T::Modality,
+            "modality",
+            "Modality",
+            Place::Usual,
+            6,
+            modality,
+        ),
+        item(T::Search, "search", "Search", Place::Usual, 20, search),
+        offered(T::Sources, "sources", "Albums & Sources"),
+        offered(T::More, "more", "More"),
+    ]
+}
 
 impl Browser {
     pub(super) fn tool_bar(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         egui::Panel::top("list-tools")
-            .frame(theme::bar(false))
+            .frame(toolbar::frame(false))
             .show_separator_line(true)
             .show(ui, |ui| {
-                self.tools(ui, cx);
+                let plain = &self.form.plain;
+                let filtered = [
+                    self.form.interval().is_some(),
+                    !plain.modalities.is_empty(),
+                    !plain.text.is_empty(),
+                ];
+                let mut look: Look = cx.settings.toolbar.clone();
+                let changed =
+                    toolbar::show(ui, TOOLBAR, &mut look, &entries(filtered), |ui, tool| {
+                        self.tool(ui, tool, cx);
+                    });
+                if changed {
+                    cx.settings.toolbar = look;
+                    cx.requests.push(Request::SaveSettings);
+                }
+                if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
+                    self.focus_search = true;
+                }
                 if self.show_filters {
                     ui.add_space(4.0);
                     let overview = Arc::clone(&self.overview);
@@ -27,73 +115,235 @@ impl Browser {
             });
     }
 
-    fn tools(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
-        let busy = cx.importing.is_some();
-        let narrow = ui.available_width() < NARROW;
-        ui.horizontal(|ui| {
-            let import = ui
-                .add_enabled_ui(!busy, |ui| {
-                    if narrow {
-                        theme::tool(ui, icons::Folder, false, "Import folder")
-                    } else {
-                        theme::action(ui, icons::Folder, "Import folder")
-                    }
-                })
-                .inner
-                .on_hover_text("Copy the images of a folder into the library. Dropping files or folders on this window does the same.");
-            if import.clicked() {
-                cx.requests.push(Request::PickFolder);
+    fn tool(&mut self, ui: &mut Ui, tool: Tool, cx: &mut BrowserContext) {
+        let some = !self.selected().is_empty();
+        let one = self.selection.focus().is_some() && some;
+        let (name, icon, enabled, hint) = match tool {
+            Tool::Interval => return self.interval_tool(ui),
+            Tool::Modality => return self.modality_tool(ui),
+            Tool::Search => return self.search_tool(ui),
+            Tool::More => {
+                let more = toolbar::button(ui, "More", Icon::More, false, "More");
+                Popup::menu(&more).show(|ui| self.list_menu(ui, cx));
+                return;
             }
-            ui.add_space(6.0);
-            self.search_field(ui);
-            let mut modalities = self.form.plain.modalities.clone();
-            modality_box(ui, "modality", &mut modalities, &self.overview.modalities);
-            if modalities != self.form.plain.modalities {
-                self.form.plain.modalities = modalities;
+            Tool::Import => (
+                "Import",
+                Icon::Import,
+                cx.importing.is_none(),
+                "Import a DICOM file or folder",
+            ),
+            Tool::Export => (
+                "Export",
+                Icon::Export,
+                some,
+                "Export selected study/series to a DICOM folder",
+            ),
+            Tool::Query => (
+                "Query",
+                Icon::Query,
+                true,
+                "Query and retrieve a DICOM study from a DICOM node",
+            ),
+            Tool::Send => (
+                "Send",
+                Icon::Send,
+                some,
+                "Send selected study/series to a DICOM node",
+            ),
+            Tool::Anonymize => (
+                "Anonymize",
+                Icon::Anonymize,
+                some,
+                "Anonymize selected study/series to a DICOM folder",
+            ),
+            Tool::Burn => (
+                "Burn",
+                Icon::Burn,
+                some,
+                "Burn a DICOM-compatible CD or DVD",
+            ),
+            Tool::Delete => (
+                "Delete",
+                Icon::Delete,
+                some && self.deleting.is_none(),
+                "Delete selected images from the database",
+            ),
+            Tool::Viewers => (
+                "Viewers",
+                Icon::Viewers,
+                !cx.open_studies.is_empty(),
+                "Bring Viewers windows to the front",
+            ),
+            Tool::Viewer => ("2D Viewer", Icon::Viewer, one, "View selected study/series"),
+            Tool::Sources => (
+                "Albums & Sources",
+                Icon::Sources,
+                true,
+                "Albums, Sources and Activity",
+            ),
+        };
+        let on = tool == Tool::Sources && cx.settings.albums;
+        let button = ui.add_enabled_ui(enabled, |ui| toolbar::button(ui, name, icon, on, hint));
+        let button = button.inner;
+        if tool == Tool::Import {
+            // The dialogs of Windows choose either files or a folder.
+            Popup::menu(&button).show(|ui| {
+                if ui.button("Import Files…").clicked() {
+                    cx.requests.push(Request::PickFiles);
+                }
+                if ui.button("Import Folder…").clicked() {
+                    cx.requests.push(Request::PickFolder);
+                }
+            });
+            return;
+        }
+        if !button.clicked() {
+            return;
+        }
+        ui.close();
+        match tool {
+            Tool::Export => self.export(cx),
+            Tool::Query => self.query_window(cx),
+            Tool::Send => {
+                let command = Command::SendStudies(self.selected());
+                cx.services.ask(feature::Request::To(Kind::Pacs, command));
+            }
+            Tool::Anonymize => self.anonymize(cx),
+            Tool::Burn => self.burn(cx),
+            Tool::Delete => self.delete_selection(),
+            Tool::Viewers => cx.requests.push(Request::ShowViewers),
+            Tool::Viewer => self.open_selection(cx),
+            Tool::Sources => {
+                cx.settings.albums ^= true;
+                cx.requests.push(Request::SaveSettings);
+            }
+            Tool::Import | Tool::Interval | Tool::Modality | Tool::Search | Tool::More => {}
+        }
+    }
+
+    // What the toolbar and the menus do with the selection
+
+    /// The series whose lines are selected, or none for the whole studies.
+    fn chosen_series(&self) -> Vec<viewer_library::SeriesId> {
+        match self.on_series {
+            Some(_) => self.series_selected.iter().copied().collect(),
+            None => Vec::new(),
+        }
+    }
+
+    pub fn export(&mut self, cx: &BrowserContext) {
+        let series = self.chosen_series();
+        let command = if series.is_empty() {
+            Command::Export(self.selected())
+        } else {
+            Command::ExportSeries(series)
+        };
+        cx.services.ask(feature::Request::To(Kind::Media, command));
+    }
+
+    pub(super) fn burn(&mut self, cx: &BrowserContext) {
+        let command = Command::Burn(self.selected());
+        cx.services.ask(feature::Request::To(Kind::Media, command));
+    }
+
+    pub(super) fn anonymize(&mut self, cx: &BrowserContext) {
+        let command = Command::Anonymize(self.selected());
+        cx.services.ask(feature::Request::To(Kind::Pacs, command));
+    }
+
+    pub(super) fn query_window(&mut self, cx: &BrowserContext) {
+        let tab = FeatureTab(Kind::Pacs, crate::pacs::QUERY);
+        cx.services.ask(feature::Request::Show(tab));
+    }
+
+    /// Asks first.
+    pub fn delete_selection(&mut self) {
+        match self.on_series {
+            Some(_) => self.ask_delete_series(),
+            None => self.ask_delete(),
+        }
+    }
+
+    pub(super) fn open_selection(&mut self, cx: &mut BrowserContext) {
+        if let Some((_, study)) = self.selection.focus() {
+            self.open(study, self.on_series, &mut cx.requests);
+        }
+    }
+
+    pub fn begin_search(&mut self) {
+        self.focus_search = true;
+    }
+
+    // Filters
+
+    fn interval_tool(&mut self, ui: &mut Ui) {
+        toolbar::group(ui, "Time Interval", |ui| {
+            let now = self.form.interval();
+            let shown = now.clone().unwrap_or_else(|| "No Time Limit".into());
+            toolbar::popup(ui, "Time Interval", &shown, 112.0, false, |ui| {
+                if ui.radio(now.is_none(), "No Time Limit").clicked() {
+                    self.form.set_last_days(None);
+                    self.apply_filter();
+                }
+                ui.separator();
+                for (days, name) in super::filter::INTERVALS {
+                    let on = now.as_deref() == Some(name);
+                    if ui.radio(on, name).clicked() {
+                        self.form.set_last_days(Some(days));
+                        self.apply_filter();
+                    }
+                }
+                ui.separator();
+                if ui.button("Custom…").clicked() {
+                    self.form.begin_custom_dates();
+                    self.show_filters = true;
+                }
+            });
+        });
+    }
+
+    fn modality_tool(&mut self, ui: &mut Ui) {
+        toolbar::group(ui, "Modality", |ui| {
+            let mut chosen = self.form.plain.modalities.clone();
+            let shown = modality_text(&chosen);
+            let overview = Arc::clone(&self.overview);
+            toolbar::popup(ui, "Modality", &shown, 96.0, true, |ui| {
+                modality_choices(ui, &mut chosen, &overview.modalities);
+            });
+            if chosen != self.form.plain.modalities {
+                self.form.plain.modalities = chosen;
                 self.apply_filter();
             }
+        });
+    }
+
+    fn search_tool(&mut self, ui: &mut Ui) {
+        toolbar::group(ui, "Search by All Fields", |ui| {
+            ui.spacing_mut().item_spacing.x = 4.0;
+            let mut text = self.form.plain.text.clone();
+            let field = egui::TextEdit::singleline(&mut text)
+                .hint_text("Name, ID or description")
+                .desired_width(170.0)
+                .align(egui::Align2::LEFT_CENTER)
+                .min_size(vec2(0.0, theme::CONTROL));
+            let field = ui.add(field);
+            if std::mem::take(&mut self.focus_search) {
+                field.request_focus();
+            }
+            if field.changed() {
+                self.search(&text);
+            }
+            ui.add_enabled_ui(!text.is_empty(), |ui| {
+                if theme::tool(ui, theme::Close, false, "Clear search").clicked() {
+                    self.search("");
+                }
+            });
             let hint = "More filters";
             if theme::tool(ui, icons::Funnel, self.show_filters, hint).clicked() {
                 self.show_filters ^= true;
             }
-            let more = theme::tool(ui, icons::More, false, "More");
-            Popup::menu(&more).show(|ui| self.list_menu(ui, cx));
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| self.number(ui));
         });
-    }
-
-    fn search_field(&mut self, ui: &mut Ui) {
-        // The controls after the field need this much.
-        let rest = 116.0 + 4.0 * 30.0 + 6.0 * ui.spacing().item_spacing.x;
-        let width = (ui.available_width() - rest).clamp(80.0, 230.0);
-        let mut text = self.form.plain.text.clone();
-        let field = egui::TextEdit::singleline(&mut text)
-            .hint_text("Name, ID or description")
-            .desired_width(width)
-            .align(egui::Align2::LEFT_CENTER)
-            .min_size(egui::vec2(0.0, theme::CONTROL));
-        let field = ui.add(field);
-        if ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, Key::F)) {
-            field.request_focus();
-        }
-        if field.changed() {
-            self.search(&text);
-        }
-        if !text.is_empty() && theme::tool(ui, theme::Close, false, "Clear search").clicked() {
-            self.search("");
-        }
-    }
-
-    /// The number of studies, when there is room for it.
-    fn number(&self, ui: &mut Ui) {
-        let text = self
-            .total
-            .map_or_else(String::new, |n| words::studies(n as usize));
-        let width = ui.available_width();
-        let galley = theme::line(ui, text, theme::BODY, theme::DIM, f32::INFINITY);
-        if galley.size().x <= width {
-            ui.label(galley);
-        }
     }
 
     /// Every condition that keeps studies out of the list.

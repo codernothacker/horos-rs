@@ -1,0 +1,402 @@
+//! The menu bar, with the menus of Horos in their order. Its words are kept where the function
+//! is the same. What this program does not have is not there; what does not apply now is grey.
+
+use super::{App, Tab};
+use crate::browser::{Browser, BrowserContext, Request, TOOLBAR};
+use crate::feature::{self, Command, FeatureTab, Kind};
+use crate::tasks::Message;
+use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
+use crate::{pacs, theme, toolbar};
+use eframe::egui::{
+    self, Button, Key, KeyboardShortcut, Margin, MenuBar, Modifiers, Ui, ViewportCommand,
+    ViewportId,
+};
+use viewer_library::{SeriesId, StudyId};
+
+const COMMAND: Modifiers = Modifiers::COMMAND;
+const SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+
+/// Works in every window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Act {
+    ShowDatabase,
+    Import,
+    Send,
+    Export,
+    Burn,
+    Anonymize,
+    Delete,
+    CloseWindow,
+    Print,
+    Query,
+    Minimize,
+    CloseAll,
+}
+
+/// The keys of Horos with Ctrl instead of Cmd. Those with shift come first, because the others
+/// also take the key with it.
+const KEYS: [(Act, Modifiers, Key); 9] = [
+    (Act::Send, SHIFT, Key::S),
+    (Act::CloseAll, SHIFT, Key::W),
+    (Act::ShowDatabase, COMMAND, Key::D),
+    (Act::Import, COMMAND, Key::O),
+    (Act::Export, COMMAND, Key::E),
+    (Act::CloseWindow, COMMAND, Key::W),
+    (Act::Print, COMMAND, Key::P),
+    (Act::Query, COMMAND, Key::R),
+    (Act::Minimize, COMMAND, Key::M),
+];
+
+/// What the menus are about: the tab in front of the window that they are in.
+#[derive(Clone, Copy)]
+struct Front {
+    tab: Option<Tab>,
+    view: Option<ViewId>,
+    own_window: bool,
+}
+
+impl Front {
+    fn is_list(self) -> bool {
+        self.tab == Some(Tab::Studies)
+    }
+}
+
+fn keyed(ui: &Ui, text: &str, modifiers: Modifiers, key: Key) -> Button<'static> {
+    let shortcut = KeyboardShortcut::new(modifiers, key);
+    let shortcut = ui.ctx().format_shortcut(&shortcut);
+    Button::new(text.to_owned()).shortcut_text(shortcut)
+}
+
+impl App {
+    /// With `own_window` for a tab that has a native window.
+    pub(super) fn menu_bar(&mut self, ui: &mut Ui, tab: Option<Tab>, own_window: bool) {
+        let view = match tab {
+            Some(Tab::View(id)) if self.views.contains_key(&id.0) => Some(id),
+            _ => None,
+        };
+        let front = Front {
+            tab,
+            view,
+            own_window,
+        };
+        egui::Panel::top("menu-bar")
+            .frame(theme::bar(own_window).inner_margin(Margin::symmetric(4, 1)))
+            .show_separator_line(true)
+            .show(ui, |ui| {
+                if self.closing.is_some() || self.browser.asks() {
+                    ui.disable();
+                } else {
+                    self.menu_keys(ui, front);
+                }
+                MenuBar::new().ui(ui, |ui| self.menus(ui, front));
+            });
+    }
+
+    fn menus(&mut self, ui: &mut Ui, front: Front) {
+        ui.menu_button("File", |ui| self.file_menu(ui, front));
+        ui.menu_button("Network", |ui| self.network_menu(ui, front));
+        ui.menu_button("Edit", |ui| self.edit_menu(ui, front));
+        ui.menu_button("Format", |ui| self.format_menu(ui, front));
+        let view = front.view.is_some();
+        ui.add_enabled_ui(view, |ui| {
+            ui.menu_button("2D Viewer", |ui| {
+                self.in_view(front, |view, cx| view.image_menu(ui, cx));
+            });
+        });
+        let series = self.series_for_volume(front);
+        ui.add_enabled_ui(series.is_some(), |ui| {
+            ui.menu_button("3D Viewer", |ui| self.volume_menu(ui, series));
+        });
+        ui.add_enabled_ui(view, |ui| {
+            ui.menu_button("ROI", |ui| {
+                self.in_view(front, |view, cx| view.roi_menu(ui, cx));
+            });
+        });
+        ui.menu_button("Recent Studies", |ui| {
+            self.in_browser(|browser, cx| browser.recent_menu(ui, cx));
+        });
+        ui.menu_button("Window", |ui| self.window_menu(ui, front));
+    }
+
+    fn menu_keys(&mut self, ui: &Ui, front: Front) {
+        for (act, modifiers, key) in KEYS {
+            // In Horos it resets the image there, and with another key it is for the query.
+            if act == Act::Query && front.view.is_some() {
+                continue;
+            }
+            if ui.input_mut(|i| i.consume_key(modifiers, key)) && self.can(act, front) {
+                self.act(act, front, ui.ctx());
+            }
+        }
+    }
+
+    fn entry(&mut self, ui: &mut Ui, text: &str, act: Act, front: Front) {
+        let button = match KEYS.iter().find(|k| k.0 == act) {
+            Some((_, modifiers, key)) => keyed(ui, text, *modifiers, *key),
+            None => Button::new(text),
+        };
+        if ui.add_enabled(self.can(act, front), button).clicked() {
+            self.act(act, front, ui.ctx());
+        }
+    }
+
+    /// The studies that a command is about: that of the view, or those selected in the list.
+    fn about(&self, front: Front) -> Vec<StudyId> {
+        match front.view.and_then(|id| self.views.get(&id.0)) {
+            Some(view) => vec![view.study],
+            None if front.is_list() => self.browser.selected(),
+            None => Vec::new(),
+        }
+    }
+
+    fn can(&self, act: Act, front: Front) -> bool {
+        let open = self.library_open();
+        let studies = || self.about(front).len();
+        match act {
+            Act::ShowDatabase | Act::Query => open,
+            Act::Import => open && self.importing.is_none(),
+            Act::Send | Act::Export | Act::Burn | Act::Anonymize => open && studies() > 0,
+            Act::Print => open && studies() == 1,
+            Act::Delete => open && front.is_list() && studies() > 0,
+            Act::CloseWindow => front.tab.is_some() && !front.is_list(),
+            Act::Minimize => true,
+            Act::CloseAll => !self.views.is_empty(),
+        }
+    }
+
+    fn ask(&self, request: feature::Request) {
+        self.tasks.bus.send(Message::Request(request));
+    }
+
+    fn act(&mut self, act: Act, front: Front, ctx: &egui::Context) {
+        let studies = self.about(front);
+        let to = feature::Request::To;
+        match act {
+            Act::ShowDatabase => {
+                self.show_studies();
+                if front.own_window {
+                    ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+                }
+            }
+            Act::Import => self.browser_request(Request::PickFiles),
+            Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
+            Act::Export if front.is_list() => {
+                self.in_browser(|browser, cx| browser.export(cx));
+            }
+            Act::Export => self.ask(to(Kind::Media, Command::Export(studies))),
+            Act::Burn => self.ask(to(Kind::Media, Command::Burn(studies))),
+            Act::Anonymize => self.ask(to(Kind::Pacs, Command::Anonymize(studies))),
+            Act::Delete => self.browser.delete_selection(),
+            Act::Print if front.view.is_some() => self.in_view(front, |view, cx| view.print(cx)),
+            Act::Print => {
+                if let [study] = studies[..] {
+                    let shown = None;
+                    self.ask(to(Kind::Print, Command::Print { study, shown }));
+                }
+            }
+            Act::Query => self.show_network(pacs::QUERY),
+            Act::CloseWindow => match front.tab {
+                Some(Tab::View(id)) => self.view_request(id, ViewRequest::Close),
+                Some(Tab::Feature(tab)) => self.close_feature_tab(tab),
+                _ => {}
+            },
+            Act::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
+            Act::CloseAll => {
+                let views: Vec<ViewId> = self.views.values().map(|v| v.id).collect();
+                for view in views {
+                    self.view_request(view, ViewRequest::Close);
+                }
+            }
+        }
+    }
+
+    fn show_network(&self, tab: u32) {
+        self.ask(feature::Request::Show(FeatureTab(Kind::Pacs, tab)));
+    }
+
+    /// Does something with the view as while it is drawn.
+    fn in_view(&mut self, front: Front, work: impl FnOnce(&mut StudyView, &mut ViewContext)) {
+        let Some(id) = front.view else {
+            return;
+        };
+        for request in self.with_drawn_view(id, front.own_window, false, work) {
+            self.view_request(id, request);
+        }
+    }
+
+    fn in_browser(&mut self, work: impl FnOnce(&mut Browser, &mut BrowserContext)) {
+        for request in self.with_browser(false, work) {
+            self.browser_request(request);
+        }
+    }
+
+    // Menus
+
+    fn file_menu(&mut self, ui: &mut Ui, front: Front) {
+        ui.set_min_width(260.0);
+        self.entry(ui, "Show Database Window", Act::ShowDatabase, front);
+        let list = &mut self.settings.browser;
+        let sources = ui.checkbox(&mut list.albums, "Albums & Sources Drawer");
+        let history = ui.checkbox(&mut list.panes.show_history, "History Drawer");
+        if sources.changed() || history.changed() {
+            self.save_settings();
+        }
+        ui.separator();
+        self.in_browser(|browser, _| browser.album_menu_of_bar(ui));
+        ui.separator();
+        ui.menu_button("Import", |ui| {
+            self.entry(ui, "Import Files…", Act::Import, front);
+            let folder = Button::new("Import Folder…");
+            if ui
+                .add_enabled(self.can(Act::Import, front), folder)
+                .clicked()
+            {
+                self.browser_request(Request::PickFolder);
+            }
+        });
+        ui.menu_button("Export", |ui| {
+            self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
+            self.entry(ui, "Export to DICOM File(s)…", Act::Export, front);
+        });
+        ui.separator();
+        self.entry(ui, "Burn…", Act::Burn, front);
+        self.entry(ui, "Anonymize…", Act::Anonymize, front);
+        let search = keyed(ui, "Search", COMMAND, Key::F);
+        if ui.add_enabled(front.is_list(), search).clicked() {
+            self.browser.begin_search();
+        }
+        self.entry(ui, "Delete Selected Exam…", Act::Delete, front);
+        let some = front.is_list() && !self.browser.selected().is_empty();
+        ui.add_enabled_ui(some, |ui| {
+            ui.menu_button("Selected Exam", |ui| {
+                self.in_browser(|browser, cx| browser.actions(ui, cx));
+            });
+        });
+        ui.separator();
+        self.in_browser(|browser, cx| browser.library_entries(ui, cx));
+        ui.separator();
+        self.entry(ui, "Close Window", Act::CloseWindow, front);
+        self.entry(ui, "Print…", Act::Print, front);
+        ui.separator();
+        if ui.button("Quit").clicked() {
+            let ctx = ui.ctx();
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Close);
+        }
+    }
+
+    fn network_menu(&mut self, ui: &mut Ui, front: Front) {
+        ui.set_min_width(240.0);
+        self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
+        ui.separator();
+        self.entry(ui, "Query / Retrieve Window…", Act::Query, front);
+        ui.separator();
+        if ui.button("Network Logs").clicked() {
+            self.show_network(pacs::TRANSFERS);
+        }
+        if ui.button("Nodes and Listener…").clicked() {
+            self.show_network(pacs::SETTINGS);
+        }
+    }
+
+    fn edit_menu(&mut self, ui: &mut Ui, front: Front) {
+        if front.view.is_some() {
+            self.in_view(front, |view, _| view.undo_entries(ui));
+        } else {
+            for text in ["Undo", "Redo"] {
+                ui.add_enabled(false, Button::new(text));
+            }
+        }
+        ui.separator();
+        let all = keyed(ui, "Select All", COMMAND, Key::A);
+        if ui.add_enabled(front.is_list(), all).clicked() {
+            self.browser.select_all();
+        }
+    }
+
+    fn format_menu(&mut self, ui: &mut Ui, front: Front) {
+        let bar = match front.tab {
+            Some(Tab::Studies) => Some(TOOLBAR),
+            _ => None,
+        };
+        let customize = Button::new("Customize Toolbar…");
+        if ui.add_enabled(bar.is_some(), customize).clicked()
+            && let Some(bar) = bar
+        {
+            toolbar::open_sheet(ui.ctx(), bar);
+        }
+        let covers = self.full_screen.is_some();
+        let full = Button::selectable(covers, "Fullscreen").shortcut_text("F11");
+        if ui.add_enabled(front.view.is_some(), full).clicked()
+            && let Some(id) = front.view
+        {
+            self.view_request(id, ViewRequest::FullScreen(!covers));
+        }
+    }
+
+    /// The series in the active tile, or the one that is shown in large below the list.
+    fn series_for_volume(&self, front: Front) -> Option<SeriesId> {
+        let row = match front.view {
+            Some(id) => &self.views.get(&id.0)?.active()?.row,
+            None if front.is_list() => self.browser.shown_series()?,
+            None => return None,
+        };
+        (row.frame_count > 1).then_some(row.id)
+    }
+
+    fn volume_menu(&mut self, ui: &mut Ui, series: Option<SeriesId>) {
+        ui.set_min_width(180.0);
+        let Some(series) = series else {
+            return;
+        };
+        for (text, kind) in [
+            ("3D MPR", Kind::Mpr),
+            ("3D Curved-MPR", Kind::Cpr),
+            ("3D MIP and Volume Rendering", Kind::Volume3d),
+        ] {
+            if ui.button(text).clicked() {
+                self.ask(feature::Request::To(kind, Command::OpenSeries(series)));
+            }
+        }
+    }
+
+    fn window_menu(&mut self, ui: &mut Ui, front: Front) {
+        ui.set_min_width(220.0);
+        self.entry(ui, "Minimize", Act::Minimize, front);
+        if let Some(tab) = front.tab.filter(|_| !front.is_list()) {
+            let text = if front.own_window {
+                "Into the Main Window"
+            } else {
+                "Into an Own Window"
+            };
+            if ui.button(text).clicked() {
+                if front.own_window {
+                    self.dock_tab(tab);
+                } else {
+                    self.tear_off_tab(tab);
+                }
+            }
+        }
+        self.entry(ui, "Close All Viewers", Act::CloseAll, front);
+        ui.separator();
+        let all = Button::new("Bring All to Front");
+        if ui.add_enabled(!self.views.is_empty(), all).clicked() {
+            self.show_viewers();
+        }
+        ui.separator();
+        let docked = self.windows.dock.iter_all_tabs().map(|t| *t.1);
+        let tabs: Vec<Tab> = docked.chain(self.windows.torn_off.clone()).collect();
+        for tab in tabs {
+            let title = match tab {
+                Tab::Studies => "Local Database".to_owned(),
+                Tab::View(id) => match self.views.get(&id.0) {
+                    Some(view) => view.title(),
+                    None => continue,
+                },
+                Tab::Feature(tab) => self.features.get(tab.0).title(tab.1),
+            };
+            if ui.radio(front.tab == Some(tab), title).clicked() {
+                self.show(tab);
+            }
+        }
+    }
+}

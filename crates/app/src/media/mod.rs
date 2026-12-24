@@ -301,6 +301,12 @@ impl Feature for Media {
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
         match command {
             Command::Export(studies) => self.open_export(What::Studies(studies), cx),
+            Command::Burn(studies) => {
+                self.open_export(What::Studies(studies), cx);
+                if let Some(Page::Export(page)) = self.pages.get_mut(&self.last) {
+                    page.make_disc();
+                }
+            }
             Command::ExportSeries(series) => self.open_export(What::Series(series), cx),
             Command::ReadMedia(paths) => self.look(paths, cx),
             _ => {}

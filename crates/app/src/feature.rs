@@ -225,6 +225,8 @@ pub enum Command {
     Fuse(SeriesId, SeriesId),
     /// For PACS.
     SendStudies(Vec<StudyId>),
+    /// De-identified copies in a folder.
+    Anonymize(Vec<StudyId>),
     /// To this node, after a question.
     SendTo(viewer_pacs::NodeId, Vec<StudyId>),
     /// With `shown`, printing can begin with what a view has on the screen.
@@ -235,6 +237,8 @@ pub enum Command {
     /// To a folder, disc image or archive.
     Export(Vec<StudyId>),
     ExportSeries(Vec<SeriesId>),
+    /// A disc image, which the system burns.
+    Burn(Vec<StudyId>),
     /// Files, folders and discs. Those with a DICOMDIR let the user choose, the others are
     /// imported.
     ReadMedia(Vec<PathBuf>),
