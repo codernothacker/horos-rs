@@ -18,6 +18,7 @@ use crate::pacs::widgets;
 use crate::tasks::{Post, Services, Tasks, lock};
 use crate::theme;
 use eframe::egui::Ui;
+use page::Reports;
 pub use page::{ReportPage, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -26,9 +27,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex, Weak};
-use viewer_library::{Library, StudyId, StudyRow};
+use viewer_library::{Library, StudyId};
 use viewer_report::{Draft, Drafts, Finished, Kept, Office, Shared, State, Watch};
-use work::{Origin, Prepared, Shown, Wish};
+use work::{Origin, Prepared, Wish};
 
 const DRAFTS: &str = "reports";
 const WORK: &str = "report-work";
@@ -294,10 +295,14 @@ impl Report {
             return;
         };
         self.run(services, move |library, post, _| {
-            let read = || -> Result<(Option<Box<StudyRow>>, Vec<Shown>, usize), String> {
+            let read = || -> Result<Reports, String> {
                 let row = library.study(study).map_err(|e| e.to_string())?;
                 let (versions, unreadable) = work::versions(library, study)?;
-                Ok((row.map(Box::new), versions, unreadable))
+                Ok(Reports {
+                    row: row.map(Box::new),
+                    versions,
+                    unreadable,
+                })
             };
             post.send(Answer::Page(tab, Step::Read(read())));
         });

@@ -11,6 +11,7 @@ use std::fs;
 use std::io::Read;
 use std::time::Duration;
 use viewer_dicom_core::DicomFile;
+use viewer_library::StudyRow;
 use viewer_report::{Compared, Content, Found, default_template, fill, pdf_of};
 
 thread_local! {

@@ -18,10 +18,17 @@ use viewer_report::{Compared, Found, State};
 
 pub type Cancel = Arc<AtomicBool>;
 
+/// The study, if it is still there, and its finished reports.
+pub struct Reports {
+    pub row: Option<Box<StudyRow>>,
+    pub versions: Vec<Shown>,
+    /// How many cannot be read.
+    pub unreadable: usize,
+}
+
 /// From other threads, for one tab.
 pub enum Step {
-    /// The study, its finished reports, and how many of them cannot be read.
-    Read(Result<(Option<Box<StudyRow>>, Vec<Shown>, usize), String>),
+    Read(Result<Reports, String>),
     AskGoBack(String, u32),
     Picked(String, bool, Option<PathBuf>),
     /// With the file that the user has picked, if there is something to ask first.
@@ -221,10 +228,10 @@ impl ReportPage {
     /// Returns whether the first page of a PDF is to be drawn.
     pub fn receive(&mut self, step: Step, ctx: &egui::Context) -> bool {
         match step {
-            Step::Read(Ok((row, versions, unreadable))) => {
+            Step::Read(Ok(read)) => {
                 self.read = true;
-                self.row = row;
-                (self.versions, self.unreadable) = (versions, unreadable);
+                self.row = read.row;
+                (self.versions, self.unreadable) = (read.versions, read.unreadable);
             }
             Step::Read(Err(e)) => {
                 self.read = true;
