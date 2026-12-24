@@ -19,6 +19,8 @@ pub fn device_descriptor(adapter: &wgpu::Adapter) -> wgpu::DeviceDescriptor<'sta
     let available = adapter.limits();
     wgpu::DeviceDescriptor {
         label: Some("viewer"),
+        // Tells the work for a picture from the time that it waited.
+        required_features: adapter.features() & Features::TIMESTAMP_QUERY,
         required_limits: wgpu::Limits::default()
             .using_resolution(available.clone())
             .or_worse_values_from(&available),

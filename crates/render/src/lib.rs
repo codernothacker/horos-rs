@@ -47,7 +47,7 @@ pub use error::RenderError;
 pub use raycast::{
     Camera, CropBox, DRAFT, FULL, MAX_RAY_SAMPLES, Pick, Preparation, Preset, Projection, Quality,
     Ray, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster, Shading, TransferFunction,
-    TransferPoint, VISIBLE_OPACITY, ViewFrom, VolumeLook, VolumeMask,
+    TransferPoint, Tried, VISIBLE_OPACITY, ViewFrom, VolumeLook, VolumeMask,
 };
 pub use reslice::{
     HALF_TOLERANCE, MAX_SLAB_SAMPLES, PASS_SAMPLES, ResliceJob, ReslicePlane, ResliceTarget,

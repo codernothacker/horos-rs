@@ -120,7 +120,7 @@ fn measure_way(
         let time = trial
             .time(device, queue, &pipeline, pixels, pixels)
             .unwrap();
-        time.as_secs_f64() * 1e3
+        time.whole.as_secs_f64() * 1e3
     };
     let (first, second) = (time(1), time(1));
     // Rays along the slices see few bricks; see `picture` for others.
@@ -350,7 +350,11 @@ fn a_spoiled_trial_costs_little() {
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
     let software = adapter.get_info().device_type == wgpu::DeviceType::Cpu;
-    let gpu = adapter.request_device(&Default::default());
+    // As in the application.
+    let gpu = adapter.request_device(&wgpu::DeviceDescriptor {
+        required_features: adapter.features() & wgpu::Features::TIMESTAMP_QUERY,
+        ..Default::default()
+    });
     let (device, queue) = pollster::block_on(gpu).unwrap();
     let volume = volume(&device, &queue, VolumeOptions::default());
     let most = if software { 1 << 20 } else { 8 << 20 };
@@ -383,6 +387,18 @@ fn a_spoiled_trial_costs_little() {
         kind.format(),
     )
     .unwrap();
+    // The clock of the adapter and ours, while nothing else happens.
+    let pixels = ((alone[0] * 1e6 * 0.05) as u64 / trial.samples).max(1);
+    let clocks: Vec<_> = (0..5)
+        .map(|_| trial.time(&device, &queue, &made.pipeline, pixels, 1 << 14))
+        .map(Result::unwrap)
+        .collect();
+    eprintln!("{pixels} pixels: {clocks:.2?}");
+    for took in &clocks {
+        if let Some(work) = took.work {
+            assert!(work <= took.whole && work > took.whole / 3, "{took:?}");
+        }
+    }
     let stop = std::sync::atomic::AtomicBool::new(false);
     let beside = std::thread::scope(|scope| {
         scope.spawn(|| {
@@ -422,6 +438,7 @@ fn a_spoiled_trial_costs_little() {
             .map(|_| {
                 let fresh = caster();
                 let speeds = speeds(&fresh);
+                fresh.trials().iter().for_each(|t| eprintln!("  {t:.2?}"));
                 let shares = [
                     (mode.clone(), [512, 256]),
                     (faint(Some(Shading::default())), [256, 64]),
