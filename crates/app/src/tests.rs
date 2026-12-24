@@ -2,6 +2,7 @@
 
 use crate::app::App;
 use crate::browser::{Importing, Request};
+use crate::feature::{self, Command, FeatureTab, Kind};
 use crate::settings::Settings;
 use crate::tasks::{Message, Tasks};
 use crate::testing::*;
@@ -371,4 +372,137 @@ fn one_view_can_cover_the_screen() {
     p.step();
     assert_eq!(full_screen_commands(&p, ViewportId::ROOT), [false]);
     assert!(app(&mut p).view(id).is_none() && !app(&mut p).covers_screen(id));
+}
+
+const PROBE: FeatureTab = FeatureTab(Kind::Probe, 1);
+
+fn ask(p: &mut Program, request: feature::Request) {
+    app(p).with_features(|_, cx| cx.services.ask(request));
+    p.step();
+}
+
+#[test]
+fn a_feature_has_tabs_windows_and_answers() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    p.step();
+    p.get_by_label("Probe status");
+    let mut studies: Vec<_> = (0..3)
+        .map(|i| app(&mut p).browser.row(i).unwrap().id)
+        .collect();
+    studies.sort();
+    let mut imported = app(&mut p).features.probe.imported.clone();
+    imported.sort();
+    imported.dedup();
+    assert_eq!(imported, studies);
+
+    // A command from anywhere, which opens a tab.
+    let command = Command::SendStudies(studies.clone());
+    ask(&mut p, feature::Request::To(Kind::Probe, command.clone()));
+    p.step();
+    p.step();
+    let calls = |p: &mut Program| std::mem::take(&mut app(p).features.probe.calls);
+    assert_eq!(calls(&mut p), ["start".to_owned(), format!("{command:?}")]);
+    assert_eq!(app(&mut p).feature_window(PROBE), Some(false));
+    p.get_by_label("Probe tab 1");
+    assert_eq!(app(&mut p).features.probe.last, Some((false, true, false)));
+    p.get_by_label("Work of tab 1").click();
+    until(&mut p, "answer", |a| a.features.probe.answers == [1]);
+
+    // Into a native window and back, also when the user closes the window.
+    ask(&mut p, feature::Request::TearOff(PROBE));
+    p.step();
+    assert_eq!(app(&mut p).feature_window(PROBE), Some(true));
+    assert_eq!(app(&mut p).own_windows(), 1);
+    assert_eq!(app(&mut p).features.probe.last, Some((true, true, false)));
+    ask(&mut p, feature::Request::Dock(PROBE));
+    p.step();
+    assert_eq!(app(&mut p).feature_window(PROBE), Some(false));
+
+    // It covers the screen until something else is asked for.
+    ask(&mut p, feature::Request::FullScreen(PROBE, true));
+    p.step();
+    assert_eq!(app(&mut p).features.probe.last, Some((false, true, true)));
+    assert!(p.query_by_label("Studies").is_none());
+    ask(&mut p, feature::Request::OpenStudy(studies[0], None));
+    p.step();
+    p.get_by_label("Studies");
+    assert_eq!(view(app(&mut p)).unwrap().study, studies[0]);
+
+    ask(&mut p, feature::Request::Trouble("No connection".into()));
+    p.get_by_label("No connection");
+    ask(&mut p, feature::Request::StudyChanged(studies[0]));
+    until(&mut p, "read again", |a| view(a).unwrap().settled());
+
+    ask(&mut p, feature::Request::Close(PROBE));
+    p.step();
+    assert_eq!(app(&mut p).feature_window(PROBE), None);
+    assert_eq!(calls(&mut p), ["closed 1"]);
+}
+
+/// What the program asked the system to do with the main window in the last frame.
+fn close_commands(p: &Program) -> (bool, bool) {
+    let commands = &p.output().viewport_output[&ViewportId::ROOT].commands;
+    let has = |wanted| commands.contains(&wanted);
+    (
+        has(ViewportCommand::CancelClose),
+        has(ViewportCommand::Close),
+    )
+}
+
+fn close_main_window(p: &mut Program) {
+    let info = p.input_mut().viewports.get_mut(&ViewportId::ROOT);
+    info.unwrap().events.push(egui::ViewportEvent::Close);
+    p.step();
+    let info = p.input_mut().viewports.get_mut(&ViewportId::ROOT);
+    info.unwrap().events.clear();
+}
+
+#[test]
+fn closing_waits_for_features() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    app(&mut p).features.probe.busy = Some("Stopping a transfer");
+    close_main_window(&mut p);
+    assert_eq!(close_commands(&p), (true, false));
+    p.get_by_label_contains("Stopping a transfer");
+    p.get_by_label("Not for diagnostic use");
+    p.step();
+    assert_eq!(close_commands(&p), (false, false));
+    let calls = &app(&mut p).features.probe.calls;
+    assert_eq!(calls.iter().filter(|c| *c == "begin close").count(), 1);
+    app(&mut p).features.probe.busy = None;
+    p.step();
+    assert_eq!(close_commands(&p), (false, true));
+    // Nothing is in the way any more.
+    let started = Instant::now();
+    app(&mut p).close();
+    assert!(started.elapsed() < Duration::from_secs(1));
+}
+
+#[test]
+fn a_second_import_keeps_the_first_report() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    let first = app(&mut p).report.as_ref().unwrap().summary.imported;
+    app(&mut p).import(vec![folder.path().join("data")]);
+    p.step();
+    until(&mut p, "second import", |a| a.importing().is_none());
+    assert_eq!(app(&mut p).report.as_ref().unwrap().summary.imported, first);
+    p.get_by_label("Close import summary").click();
+    p.step();
+    p.step();
+    let report = app(&mut p).report.as_ref().expect("the second one");
+    assert_eq!(
+        (report.summary.imported, report.summary.duplicates),
+        (0, first)
+    );
+    // The window takes its new size first.
+    p.run_steps(5);
+    p.get_by_label("Close import summary").click();
+    p.step();
+    p.step();
+    assert!(app(&mut p).report.is_none());
 }

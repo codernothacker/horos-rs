@@ -1,6 +1,7 @@
 //! Work that must not run on the UI thread: files, database, dialogs.
 
 use crate::browser;
+use crate::feature::Request;
 use crate::viewer::{self, ViewId};
 use eframe::egui::{self, ViewportId};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -22,7 +23,8 @@ pub enum Message {
     Picked(Option<PathBuf>),
     Browser(browser::Answer),
     View(ViewId, viewer::Answer),
-    // REGISTER: answers of other features.
+    /// From anybody, see [`Services::ask`].
+    Request(Request),
 }
 
 /// What features work with.
@@ -33,6 +35,39 @@ pub struct Services<'a> {
     pub loader: &'a FrameLoader,
 }
 
+impl Services<'_> {
+    /// The application does it before the next frame.
+    #[allow(dead_code)] // Until viewer and study list use it.
+    pub fn ask(&self, request: Request) {
+        self.tasks.bus.send(Message::Request(request));
+    }
+}
+
+/// Sends the answers for one feature from any thread and wakes the UI.
+#[allow(dead_code)] // For PACS and MPR.
+pub struct Post<T> {
+    sender: Sender<T>,
+    ctx: egui::Context,
+}
+
+impl<T> Clone for Post<T> {
+    fn clone(&self) -> Self {
+        Self {
+            sender: self.sender.clone(),
+            ctx: self.ctx.clone(),
+        }
+    }
+}
+
+#[allow(dead_code)] // For PACS and MPR.
+impl<T> Post<T> {
+    pub fn send(&self, answer: T) {
+        // Without a receiver nobody waits any more.
+        let _ = self.sender.send(answer);
+        self.ctx.request_repaint_of(ViewportId::ROOT);
+    }
+}
+
 /// Sends messages from any thread and wakes the UI.
 #[derive(Clone)]
 pub struct Bus {
@@ -41,6 +76,14 @@ pub struct Bus {
 }
 
 impl Bus {
+    /// For the answers of a feature, which takes them over in its `logic`.
+    #[allow(dead_code)] // For PACS and MPR.
+    pub fn mailbox<T>(&self) -> (Post<T>, Receiver<T>) {
+        let (sender, answers) = channel();
+        let ctx = self.ctx.clone();
+        (Post { sender, ctx }, answers)
+    }
+
     pub fn ctx(&self) -> &egui::Context {
         &self.ctx
     }

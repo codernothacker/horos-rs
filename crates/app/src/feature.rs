@@ -1,0 +1,185 @@
+//! What a feature with its own tabs has to offer, and how features ask for things.
+//!
+//! A new feature needs its folder, `mod` in `main.rs`, one line in [`features!`] below, and
+//! its settings in `settings.rs`. A part of `--flow` with its data is optional.
+//!
+//! Work on other threads reports through a mailbox of the feature, see
+//! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
+
+use crate::settings::Settings;
+use crate::tasks::Services;
+use eframe::egui::{Ui, ViewportId};
+use eframe::egui_wgpu::RenderState;
+use serde_json::Value;
+use viewer_library::{SeriesId, StudyId};
+
+/// Defines [`Kind`] and [`Features`].
+macro_rules! features {
+    ($($(#[$cfg:meta])* $kind:ident, $field:ident: $feature:ty;)*) => {
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Kind {
+            $($(#[$cfg])* $kind,)*
+        }
+
+        impl Kind {
+            pub const ALL: &[Kind] = &[$($(#[$cfg])* Kind::$kind,)*];
+        }
+
+        #[derive(Default)]
+        pub struct Features {
+            $($(#[$cfg])* pub $field: $feature,)*
+        }
+
+        impl Features {
+            pub fn get(&self, kind: Kind) -> &dyn Feature {
+                match kind {
+                    $($(#[$cfg])* Kind::$kind => &self.$field,)*
+                }
+            }
+
+            pub fn get_mut(&mut self, kind: Kind) -> &mut dyn Feature {
+                match kind {
+                    $($(#[$cfg])* Kind::$kind => &mut self.$field,)*
+                }
+            }
+        }
+    };
+}
+
+features! {
+    Pacs, pacs: crate::pacs::Pacs;
+    Mpr, mpr: crate::mpr::Mpr;
+    // REGISTER: features with tabs.
+    #[cfg(test)]
+    Probe, probe: crate::testing::Probe;
+}
+
+/// A tab, which can also be in a native window. The feature gives the number.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct FeatureTab(pub Kind, pub u32);
+
+impl FeatureTab {
+    /// Its native window, when it has one.
+    pub fn viewport(self) -> ViewportId {
+        ViewportId::from_hash_of(("feature", self))
+    }
+}
+
+/// Everything happens on the UI thread, so nothing here may take long.
+pub trait Feature {
+    /// For the title of native windows, which other programs can see. Never names a patient.
+    fn name(&self) -> &'static str;
+
+    /// The title of a tab. It may name the patient.
+    fn title(&self, _tab: u32) -> String {
+        self.name().into()
+    }
+
+    /// The library is open. Called once, before everything below.
+    fn start(&mut self, _: &mut FeatureContext) {}
+
+    /// Before each frame, also while no tab is open or the windows are hidden.
+    fn logic(&mut self, _: &mut FeatureContext) {}
+
+    fn command(&mut self, _: Command, _: &mut FeatureContext) {}
+
+    /// An import by the user has recorded new images of these studies.
+    fn imported(&mut self, _: &[StudyId], _: &mut FeatureContext) {}
+
+    /// Draws a tab. Behind it is [`crate::theme::PANEL`] in the main window, but nothing in a
+    /// native one, so there the feature fills what it leaves free. The application does not,
+    /// because each layer over the whole window costs 0.1 s on a software adapter.
+    fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext);
+
+    /// The tab is gone. What belongs to it only should be given back.
+    fn tab_closed(&mut self, _tab: u32) {}
+
+    /// Something for the status bar of the main window. It is also the place for a button
+    /// that opens a tab.
+    fn status(&mut self, _: &mut Ui, _: &mut FeatureContext) {}
+
+    /// Nothing that a tab shows is on its way any more. For `--flow` and tests.
+    fn settled(&self) -> bool {
+        true
+    }
+
+    /// Fails the step of `--flow`.
+    fn error(&self) -> Option<String> {
+        None
+    }
+
+    /// The program is about to end: stop what runs, without waiting for it.
+    fn begin_close(&mut self) {}
+
+    /// What the program still has to wait for, in a few words. It is asked again and again
+    /// until there is nothing or the time is up, and must not depend on [`Self::logic`].
+    fn closing(&self) -> Option<&'static str> {
+        None
+    }
+
+    /// What is needed to show the same again after a new start of the program. Ids, but no
+    /// names, as it goes into a file.
+    #[allow(dead_code)] // For the restart after a lost graphics device.
+    fn save(&self) -> Value {
+        Value::Null
+    }
+
+    /// After [`Self::start`]: makes what was saved, with the same numbers of tabs. The
+    /// application then puts the tabs where they were.
+    #[allow(dead_code)]
+    fn restore(&mut self, _saved: &Value, _: &mut FeatureContext) {}
+}
+
+/// What a feature works with.
+#[allow(dead_code)] // Until PACS and MPR use all of it.
+pub struct FeatureContext<'a> {
+    /// Also has [`Services::ask`].
+    pub services: Services<'a>,
+    /// All of them; a feature changes only its own. Save with [`Request::SaveSettings`].
+    pub settings: &'a mut Settings,
+    /// Device, queue and format of the windows. None in tests without a GPU.
+    pub gpu: Option<&'a RenderState>,
+    /// The rest is about the tab that is drawn.
+    pub own_window: bool,
+    /// Whether keys pressed now are meant for this tab.
+    pub keys: bool,
+    pub full_screen: bool,
+}
+
+/// What everybody can ask for with [`Services::ask`]. It is done before the next frame.
+#[derive(Clone, Debug)]
+#[allow(dead_code)] // Until PACS, MPR, viewer and study list use them.
+pub enum Request {
+    /// Or shows the study when it is open already.
+    OpenStudy(StudyId, Option<SeriesId>),
+    /// The study list reads the library again.
+    LibraryChanged,
+    /// Open views of the study read it again.
+    StudyChanged(StudyId),
+    SaveSettings,
+    /// A message for the user in the status bar. Without patient data.
+    Trouble(String),
+    /// Opens the tab, or brings it to the front.
+    Show(FeatureTab),
+    Close(FeatureTab),
+    /// To a native window.
+    TearOff(FeatureTab),
+    /// Back to the main window.
+    Dock(FeatureTab),
+    /// The tab covers the screen.
+    FullScreen(FeatureTab, bool),
+    /// For another feature.
+    To(Kind, Command),
+}
+
+/// What features can do for the study list, the viewer and each other.
+#[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)] // Until PACS and MPR use them.
+pub enum Command {
+    /// For MPR and later 3D.
+    OpenSeries(SeriesId),
+    /// The base, and the series over it.
+    Fuse(SeriesId, SeriesId),
+    /// For PACS.
+    SendStudies(Vec<StudyId>),
+}

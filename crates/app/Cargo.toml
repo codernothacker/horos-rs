@@ -12,6 +12,9 @@ workspace = true
 viewer-types = { path = "../types" }
 viewer-engine = { path = "../engine" }
 viewer-library = { path = "../library" }
+viewer-deid = { path = "../deid" }
+viewer-mpr = { path = "../mpr" }
+viewer-pacs = { path = "../pacs" }
 viewer-render = { path = "../render" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Without the x11 and wayland features, so the app builds on Windows and macOS only.
@@ -29,3 +32,5 @@ windows-sys = { version = "0.61", features = ["Win32_System_Console"] }
 [dev-dependencies]
 egui_kittest = "0.38"
 tempfile = "3"
+# Servers for the tests of PACS.
+viewer-net = { path = "../net" }

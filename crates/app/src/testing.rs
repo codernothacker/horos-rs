@@ -1,13 +1,18 @@
 //! What the UI tests share: the program without a GPU, with a library of made-up images.
 
 use crate::app::App;
+use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::tasks::Post;
 use crate::viewer::{StudyView, ViewId};
 use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use serde_json::{Value, json};
 use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
+use viewer_library::StudyId;
 
 #[path = "../examples/make_test_data/main.rs"]
 #[allow(dead_code)]
@@ -137,4 +142,79 @@ pub fn images_in_list(p: &mut Program) -> u64 {
     let total = app(p).browser.total().unwrap();
     let rows = (0..total).map(|i| u64::from(app(p).browser.row(i).unwrap().image_count));
     rows.sum()
+}
+
+/// A feature that notes how it is called. Its tab 1 shows a button that answers from another
+/// thread.
+#[derive(Default)]
+pub struct Probe {
+    pub calls: Vec<String>,
+    pub answers: Vec<u32>,
+    pub imported: Vec<StudyId>,
+    pub last: Option<(bool, bool, bool)>,
+    /// What it is busy with when the program ends.
+    pub busy: Option<&'static str>,
+    mail: Option<(Post<u32>, Receiver<u32>)>,
+}
+
+impl Feature for Probe {
+    fn name(&self) -> &'static str {
+        "Probe"
+    }
+
+    fn title(&self, tab: u32) -> String {
+        format!("Probe tab {tab}")
+    }
+
+    fn start(&mut self, cx: &mut FeatureContext) {
+        self.calls.push("start".into());
+        self.mail = Some(cx.services.tasks.bus.mailbox());
+    }
+
+    fn logic(&mut self, _: &mut FeatureContext) {
+        let (_, mail) = self.mail.as_ref().expect("started first");
+        self.answers.extend(mail.try_iter());
+    }
+
+    fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        self.calls.push(format!("{command:?}"));
+        cx.services.ask(Request::Show(FeatureTab(Kind::Probe, 1)));
+    }
+
+    fn imported(&mut self, studies: &[StudyId], _: &mut FeatureContext) {
+        self.imported.extend(studies);
+    }
+
+    fn ui(&mut self, tab: u32, ui: &mut egui::Ui, cx: &mut FeatureContext) {
+        self.last = Some((cx.own_window, cx.keys, cx.full_screen));
+        if ui.button(format!("Work of tab {tab}")).clicked() {
+            let post = self.mail.as_ref().expect("started").0.clone();
+            let work = move |_: &crate::tasks::Bus| post.send(tab);
+            cx.services.tasks.detached("probe", work).unwrap();
+        }
+    }
+
+    fn tab_closed(&mut self, tab: u32) {
+        self.calls.push(format!("closed {tab}"));
+    }
+
+    fn status(&mut self, ui: &mut egui::Ui, _: &mut FeatureContext) {
+        ui.label("Probe status");
+    }
+
+    fn begin_close(&mut self) {
+        self.calls.push("begin close".into());
+    }
+
+    fn closing(&self) -> Option<&'static str> {
+        self.busy
+    }
+
+    fn save(&self) -> Value {
+        json!({ "answers": self.answers })
+    }
+
+    fn restore(&mut self, saved: &Value, _: &mut FeatureContext) {
+        self.calls.push(format!("restore {saved}"));
+    }
 }

@@ -1,6 +1,6 @@
 //! Writes made-up DICOM studies, for tests and pictures of the program:
 //!
-//! `cargo run -p viewer-app --example make_test_data -- base|viewer|browser FOLDER [CT SLICES]`
+//! `cargo run -p viewer-app --example make_test_data -- base|viewer|browser|pacs|mpr FOLDER [CT SLICES]`
 //!
 //! Nothing here comes from a patient. Every image carries its number, so that a picture
 //! proves which one is shown.
@@ -8,6 +8,8 @@
 pub mod base;
 pub mod browser;
 pub mod dicom;
+pub mod mpr;
+pub mod pacs;
 pub mod viewer;
 
 use std::path::PathBuf;
@@ -24,6 +26,8 @@ fn main() {
         Some("base") => Some(base::make(&folder, slices)),
         Some("viewer") => Some(viewer::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
+        Some("pacs") => Some(pacs::make(&folder)),
+        Some("mpr") => Some(mpr::make(&folder)),
         _ => None,
     };
     match made {
@@ -33,7 +37,7 @@ fn main() {
             std::process::exit(1);
         }
         None => {
-            eprintln!("usage: make_test_data base|viewer|browser FOLDER [CT SLICES]");
+            eprintln!("usage: make_test_data base|viewer|browser|pacs|mpr FOLDER [CT SLICES]");
             std::process::exit(2);
         }
     }

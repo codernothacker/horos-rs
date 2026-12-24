@@ -2,7 +2,7 @@
 name: App flow
 on:
   push:
-    branches: [app1b, app2, app3]
+    branches: [app1c, app2, app3, app4, app6]
   workflow_dispatch:
 permissions:
   contents: read
@@ -11,7 +11,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [base, viewer, browser]
+        part: [base, viewer, browser, pacs, mpr]
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45

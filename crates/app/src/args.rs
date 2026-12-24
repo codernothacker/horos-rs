@@ -15,8 +15,8 @@ viewer-app: DICOM viewer. Not for diagnostic use.
 Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
-  --flow-part NAME   which steps: base (default), viewer or browser. Each has its own data, see
-                     examples/make_test_data
+  --flow-part NAME   which steps: base (default), viewer, browser, pacs or mpr. Each has its
+                     own data, see examples/make_test_data
   --flow-screens     with --flow, wait after each step until another program has answered
                      NAME.ready with a picture of the screen, NAME.screen.png
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
@@ -47,6 +47,8 @@ pub enum FlowPart {
     Base,
     Viewer,
     Browser,
+    Pacs,
+    Mpr,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -125,6 +127,8 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "base" => FlowPart::Base,
                         "viewer" => FlowPart::Viewer,
                         "browser" => FlowPart::Browser,
+                        "pacs" => FlowPart::Pacs,
+                        "mpr" => FlowPart::Mpr,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;
