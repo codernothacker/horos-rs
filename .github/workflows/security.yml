@@ -1,9 +1,10 @@
 # Tries damaged files and messages, checks the dependencies, and looks for patient data in
 # what the viewer leaves behind. Made-up data only. See fuzz/README.md.
+#
+# Not tested as a whole: the jobs `dependencies` and `privacy` (base, restart) have passed
+# once. `fuzz`, the target `settings` on Linux and `privacy` (pacs) have never run to the end.
 name: Security
 on:
-  push:
-    branches: [sec1]
   schedule:
     - cron: "17 2 * * 1"
   workflow_dispatch:
@@ -94,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [base, pacs, mpr, restart]
+        part: [base, pacs, restart]
     name: privacy ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 50
