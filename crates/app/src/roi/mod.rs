@@ -48,10 +48,12 @@ pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
 pub use input::Under;
 pub use list::WIDTH as LIST_WIDTH;
-pub use paper::{Drawing, Sheet};
+pub use paper::{Drawing, InLibrary, Sheet};
 pub use settings::Settings;
 pub use worker::Answer;
 
+#[cfg(test)]
+pub use paper::save_elsewhere;
 #[cfg(test)]
 pub use store_tests::all_kinds;
 

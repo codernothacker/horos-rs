@@ -1,11 +1,13 @@
 //! Which images are printed, and how each is shown.
 
+use crate::films;
 use crate::roi::{Drawing, Sheet, is_roi_series};
 use crate::viewer::{SavedPicture, SavedView};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
 use std::sync::Arc;
 use viewer_engine::{
-    CancelToken, Command, FrameHeader, FrameSource, ImageInfo, Interpolation, Viewport,
+    CancelToken, Command, FilmFacts, FrameHeader, FrameSource, ImageInfo, Interpolation, Viewport,
     WindowChoice, Zoom,
 };
 use viewer_film::Picture;
@@ -41,6 +43,8 @@ pub struct Collected {
     pub pictures: Vec<Picture>,
     /// Images whose files cannot be read.
     pub unreadable: usize,
+    /// What the user has to know about the videos among them.
+    pub notes: Vec<String>,
     /// The ROIs on each of the pictures. The choices say which of them are printed.
     pub drawings: Vec<Arc<[Drawing]>>,
     /// ROIs on other images than these.
@@ -81,6 +85,7 @@ pub fn collect(
     };
 
     let mut parts = Vec::new();
+    let mut videos = Videos::default();
     let mut add =
         |row, tile: Option<_>, places: &dyn Fn(&[FrameEntry]) -> Vec<usize>, all: bool| {
             let row: &SeriesRow = row;
@@ -89,7 +94,12 @@ pub fn collect(
             if !all && tile.is_some_and(|t: &SavedPicture| t.only_key_images) {
                 entries.retain(|e| e.key_image);
             }
-            let places = places(&entries);
+            videos.ask(&entries, source, cancel);
+            let count = |e: &FrameEntry| Some(videos.facts.get(&e.source.path)?.frames);
+            let entries = films::with_all_frames(entries, count);
+            let mut places = places(&entries);
+            // Pages of excuses are of no use.
+            places.retain(|p| !videos.failed.contains(&entries[*p].source.path));
             parts.push(Part {
                 row,
                 tile,
@@ -138,7 +148,10 @@ pub fn collect(
     }
 
     let total = parts.iter().map(|p| p.places.len()).sum();
-    let mut collected = Collected::default();
+    let mut collected = Collected {
+        notes: videos.notes,
+        ..Collected::default()
+    };
     let mut done = 0;
     let mut seen = HashSet::new();
     let mut rois_here = 0;
@@ -185,6 +198,50 @@ pub fn collect(
     }
     collected.elsewhere = rois.map_or(0, Sheet::len) - rois_here;
     Ok(collected)
+}
+
+#[derive(Default)]
+struct Videos {
+    facts: HashMap<PathBuf, Arc<FilmFacts>>,
+    /// They cannot be played.
+    failed: HashSet<PathBuf>,
+    notes: Vec<String>,
+}
+
+impl Videos {
+    /// Reads those among the files, because their headers can be wrong about the frames.
+    fn ask(&mut self, entries: &[FrameEntry], source: &dyn FrameSource, cancel: &CancelToken) {
+        let mut last = None;
+        for entry in entries {
+            let path = &entry.source.path;
+            if last.replace(path) == Some(path)
+                || cancel.is_cancelled()
+                || self.facts.contains_key(path)
+                || self.failed.contains(path)
+                || !source.header(&entry.source).is_ok_and(|h| h.file.video)
+            {
+                continue;
+            }
+            let facts = films::films().read_facts(path, &|| cancel.is_cancelled());
+            let notes = match facts {
+                Some(Ok(facts)) => {
+                    let notes = facts.notes.clone();
+                    self.facts.insert(path.clone(), facts);
+                    notes
+                }
+                Some(Err(e)) => {
+                    self.failed.insert(path.clone());
+                    vec![format!("A video is not printed: {e}")]
+                }
+                None => Vec::new(),
+            };
+            for note in notes {
+                if !self.notes.contains(&note) {
+                    self.notes.push(note);
+                }
+            }
+        }
+    }
 }
 
 impl Part<'_> {

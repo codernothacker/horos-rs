@@ -206,11 +206,14 @@ impl Scan {
             Codec::Mpeg2 => match first {
                 0xB3 => {
                     // Size, shape and rate.
-                    let main = bytes.get(1..5).ok_or_else(|| damaged("its settings"))?;
+                    let main = bytes.get(1..5).filter(|_| bytes.len() >= 8);
+                    let main = main.ok_or_else(|| damaged("its settings"))?;
                     match self.settings.first() {
-                        None => self
-                            .settings
-                            .push([&[0, 0, 1], without_zeros(bytes)].concat()),
+                        None => {
+                            // Zeros can also belong to its fixed part.
+                            let len = without_zeros(bytes).len().max(8);
+                            self.settings.push([&[0, 0, 1], &bytes[..len]].concat());
+                        }
                         Some(first) if first[4..8] == *main => {}
                         Some(_) => return Err(unsupported("a film whose settings change")),
                     }

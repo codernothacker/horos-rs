@@ -151,8 +151,9 @@ impl Speed {
         if new < self.now || whole {
             let quick = self.now * 1.5;
             let most = self.known.map_or(quick, |known| {
-                // Quickly to what is known, and slowly beyond it.
-                quick.min(known * 1.3).max(self.now * 1.05)
+                // Quickly to what is known, slowly beyond it, and never far: there can be many
+                // frames of empty rows. The next picture may begin from there.
+                quick.min(known * 1.3).max(self.now * 1.05).min(known * 2.0)
             });
             self.now = new.min(most).clamp(pace.least, Self::MOST);
             self.low = match self.low {
@@ -1157,10 +1158,10 @@ mod tests {
 
     /// Pictures whose outer rows cost a tenth of those in the middle: how long the longest work
     /// of each was, and all of it.
-    fn pictures(count: usize, disturbed: usize) -> Vec<(Duration, Duration)> {
+    fn pictures(size: f64, count: usize, disturbed: usize) -> Vec<(Duration, Duration)> {
         let (pace, mut speed) = (Pace::SOFTWARE, Speed::START);
         let picture = |n| {
-            let (size, mut done) = (600e6, 0.0);
+            let mut done = 0.0;
             let (mut all, mut longest) = (Duration::ZERO, Duration::ZERO);
             let mut frames = 0;
             while done < size {
@@ -1186,12 +1187,15 @@ mod tests {
     #[test]
     fn empty_rows_do_not_promise_that_the_next_are_empty() {
         let ms = Duration::from_millis;
-        for (longest, all) in &pictures(6, 99)[1..] {
-            assert!(*longest < ms(250), "{longest:?}");
-            assert!(*all < ms(3_500), "{all:?}");
+        // With many frames of empty rows as well.
+        for size in [600e6, 6000e6] {
+            for (longest, all) in &pictures(size, 6, 99)[1..] {
+                assert!(*longest < ms(250), "{longest:?}");
+                assert!(all.as_secs_f64() < size / 170e6, "{all:?}");
+            }
+            let after = &pictures(size, 6, 2)[3..];
+            assert!(after.iter().all(|p| p.0 < ms(250)), "{after:?}");
         }
-        let after = &pictures(6, 2)[3..];
-        assert!(after.iter().all(|p| p.0 < ms(250)), "{after:?}");
     }
 
     /// A graphics card gets much work, and frames stay fluent also when it does less than was

@@ -8,6 +8,7 @@ use crate::backup::Backups;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
+use crate::films;
 use crate::flow::{Flow, Outcome};
 use crate::handover::{self, Desk, Paths, Start};
 use crate::lost::{self, Lost};
@@ -31,7 +32,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
-use viewer_engine::{DicomSource, FrameLoader, LoaderConfig};
+use viewer_engine::{FrameLoader, LoaderConfig};
 use viewer_library::{ImportEvent, Library, SeriesId, StudyId};
 use viewer_render::memory;
 
@@ -425,6 +426,8 @@ pub struct App {
     restoring: Option<Session>,
     /// Somebody noticed it before the device was asked.
     device_lost: bool,
+    /// Taken from the memory for images, for the videos that are open.
+    film_bytes: usize,
     /// Of the main window.
     window: OpenWindow,
     /// For graphics memory, when the settings name none.
@@ -462,7 +465,7 @@ impl App {
         let tasks = Tasks::new(ctx)?;
         let repaint = ctx.clone();
         let loader = FrameLoader::new(
-            Arc::new(DicomSource::default()),
+            Arc::new(films::source()),
             LoaderConfig::default(),
             move || repaint.request_repaint_of(ViewportId::ROOT),
         )?;
@@ -493,6 +496,7 @@ impl App {
             notice: None,
             restoring: None,
             device_lost: false,
+            film_bytes: 0,
             window: OpenWindow::default(),
             budget: None,
             views: BTreeMap::new(),
@@ -823,6 +827,9 @@ impl App {
         self.windows.remove(Tab::View(id));
         self.views.remove(&id.0);
         self.end_link(id);
+        if self.views.is_empty() {
+            films::films().close();
+        }
     }
 
     /// The studies are scrolled together from now on, as far as their positions allow it. A
@@ -1103,6 +1110,16 @@ impl App {
         Some(work(&mut self.features, &mut cx))
     }
 
+    /// Decoded images and the pictures of open videos have one limit together.
+    fn share_memory(&mut self) {
+        let films = films::films().reserved_bytes();
+        if films != self.film_bytes {
+            self.film_bytes = films;
+            let all = LoaderConfig::default().cache_bytes;
+            self.loader.set_cache_bytes(all.saturating_sub(films));
+        }
+    }
+
     // Work of each frame
 
     /// Takes over results and starts what is due. Never waits.
@@ -1113,6 +1130,7 @@ impl App {
         self.take_handed_over();
         self.text_shown = self.settings.share_text(self.text_shown);
         self.thumbnails.update(ctx);
+        self.share_memory();
         self.close_when_ready(ctx);
         for id in self.views.keys().copied().map(ViewId).collect::<Vec<_>>() {
             let mut left = None;
@@ -1125,6 +1143,13 @@ impl App {
             let paths = std::mem::take(&mut self.media_next);
             self.request(feature::Request::To(Kind::Media, Command::ReadMedia(paths)));
         }
+        let views = &self.views;
+        let rois = |study| {
+            let view = views.values().find(|v| v.study == study);
+            view.map(StudyView::rois)
+        };
+        let settings = &self.settings.viewer.rois;
+        self.features.print.look_at_rois(rois, settings);
         self.with_features(|features, cx| {
             features.cpr.know(&features.mpr);
             features.volume3d.know(&features.mpr);
@@ -1662,6 +1687,7 @@ impl App {
                 }
                 // Images in memory would keep their place although nobody can see them.
                 self.loader.forget_closed();
+                films::films().close();
             }
             Request::StudyChanged(study) => self.on_views_of(study, StudyView::read),
             Request::SaveSettings => self.save_settings(),

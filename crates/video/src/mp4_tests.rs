@@ -390,3 +390,86 @@ fn h264_in_halves() {
         .unwrap();
     assert!(e.to_string().contains("when each picture is shown"), "{e}");
 }
+
+/// As `use_film` in `fuzz/src/lib.rs`: whatever is not refused can be read.
+fn check(bytes: &[u8], codec: Codec, container: Container, cut_off: bool) {
+    let info = FilmInfo {
+        cut_off,
+        ..info(codec, container)
+    };
+    let stream = EncodedStream::from_bytes(bytes.to_vec());
+    let Ok(film) = FilmStream::new(stream, &info, &|| Ok(())) else {
+        return;
+    };
+    let known = film.known().unwrap();
+    assert!(known.count > 0 && known.broken.iter().all(|b| b.0 <= b.1 && b.1 < known.count));
+    assert!(film.len() <= 4096 + 64 * bytes.len() as u64);
+    all(&film).unwrap();
+}
+
+/// Zeros at the end of its fixed part, and nothing behind it.
+#[test]
+fn a_short_sequence_header() {
+    let film = include_bytes!("../../../fuzz/findings/06-video_bare-short-sequence-header");
+    check(&film[1..], Codec::Mpeg2, Container::Elementary, true);
+    let e = mpeg2(&film[1..]).err();
+    assert_eq!(e, Some(VideoError::Damaged("its settings".into())));
+}
+
+/// A small search of its own, for changes made here. `fuzz/` searches better. VIEWER_ROUNDS
+/// makes it longer.
+#[test]
+fn random_damage() {
+    use Container::*;
+    let rounds = std::env::var("VIEWER_ROUNDS").map_or(300, |n| n.parse().unwrap());
+    let bare = |film: &[u8], codec| {
+        let data = EncodedStream::from_bytes(film.to_vec());
+        let track = Demux::find(&data, TransportStream).unwrap();
+        let mut demux = Demux::new(&data, track, 0);
+        let mut out = Vec::new();
+        while demux.next(&mut out).unwrap().is_some() {}
+        (out, codec, Elementary)
+    };
+    let films = [
+        (TS.to_vec(), Codec::H264, TransportStream),
+        (TS2.to_vec(), Codec::Mpeg2, TransportStream),
+        (HEVC.to_vec(), Codec::Hevc, TransportStream),
+        (PS.to_vec(), Codec::Mpeg2, ProgramStream),
+        bare(TS, Codec::H264),
+        bare(TS2, Codec::Mpeg2),
+        bare(HEVC, Codec::Hevc),
+    ];
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut random = |below: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state >> 16) as usize % below
+    };
+    for round in 0..rounds {
+        let (film, codec, container) = &films[round % films.len()];
+        let mut film = film[..film.len() / [1, 4, 16][random(3)]].to_vec();
+        for _ in 0..1 + random(6) {
+            // Mostly where the heads are.
+            let near = if random(2) == 0 {
+                film.len()
+            } else {
+                film.len().min(600)
+            };
+            let at = random(near);
+            let len = (1 + random(12)).min(film.len() - at);
+            match random(5) {
+                0 => film[at] = random(256) as u8,
+                1 => film[at] ^= 1 << random(8),
+                2 => film[at..at + len].fill([0, 255][random(2)]),
+                3 => drop(film.drain(at..at + len)),
+                _ => {
+                    let from = random(film.len());
+                    let part = film[from..(from + 4 * len).min(film.len())].to_vec();
+                    film.splice(at..at, part);
+                }
+            }
+        }
+        check(&film, *codec, *container, random(2) == 0);
+    }
+}

@@ -9,6 +9,9 @@ pub const CT_CLASS: &str = "1.2.840.10008.5.1.4.1.1.2";
 pub const MR_CLASS: &str = "1.2.840.10008.5.1.4.1.1.4";
 pub const DX_CLASS: &str = "1.2.840.10008.5.1.4.1.1.1.1";
 pub const US_CLASS: &str = "1.2.840.10008.5.1.4.1.1.6.1";
+pub const H264: &str = "1.2.840.10008.1.2.4.102";
+pub const MPEG2: &str = "1.2.840.10008.1.2.4.100";
+pub const ENDOSCOPY_CLASS: &str = "1.2.840.10008.5.1.4.1.1.77.1.1.1";
 pub const US_MULTI_CLASS: &str = "1.2.840.10008.5.1.4.1.1.3.1";
 
 /// Writes files below a folder and counts them.
@@ -245,6 +248,28 @@ impl Dicom {
             .number(0x0101, 8)
             .number(0x0102, 7)
             .number(0x0103, 0)
+    }
+
+    /// A video in one fragment. The number of frames and the time of one in milliseconds are
+    /// what the header says.
+    pub fn video(mut self, size: [u16; 2], frames: u32, time: u32, stream: &[u8]) -> Self {
+        let mut bytes = Vec::new();
+        let mut item = |tag: u16, value: &[u8]| {
+            bytes.extend(0xFFFEu16.to_le_bytes());
+            bytes.extend(tag.to_le_bytes());
+            bytes.extend((value.len().next_multiple_of(2) as u32).to_le_bytes());
+            bytes.extend(value);
+            bytes.resize(bytes.len().next_multiple_of(2), 0);
+        };
+        item(0xE000, &[]);
+        item(0xE000, stream);
+        item(0xE0DD, &[]);
+        self = self
+            .pixels(size[0], size[1], 3, "YBR_PARTIAL_420", 8, Vec::new())
+            .set(0x0028, 0x0008, "IS", &frames.to_string())
+            .set(0x0018, 0x1063, "DS", &time.to_string());
+        self.fields.insert((0x7FE0, 0x0010), ("OB", bytes));
+        self
     }
 
     pub fn bytes(&self, transfer_syntax: &str) -> Vec<u8> {

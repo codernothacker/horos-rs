@@ -7,6 +7,7 @@ use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
 use super::text::{ImageText, image_text};
+use crate::films;
 use crate::roi::{Canvas, Place};
 use crate::theme;
 use eframe::egui::{
@@ -93,6 +94,9 @@ pub struct TileInput<'a> {
     /// Only with several tiles does the active one need a mark.
     pub mark_active: bool,
 }
+
+/// The cell, all of the text, and its place with what fits there.
+type Fault = (usize, String, (Rect, String));
 
 impl Tile {
     pub fn series(&self) -> Option<SeriesId> {
@@ -263,6 +267,39 @@ impl Content {
         if self.focus.take().is_some() {
             self.aim();
         }
+    }
+
+    /// Takes over what the videos on the screen say about themselves: frames that the file
+    /// header does not count, the speed, and faults.
+    pub fn learn(&mut self, loader: &FrameLoader) {
+        let mut longer = false;
+        for (index, cell) in self.wanted() {
+            let Some(entry) = self.key_images.entry(index) else {
+                continue;
+            };
+            let shown = self.cells.get(cell).and_then(Cell::on_screen);
+            let film = match shown.filter(|o| o.index == index) {
+                Some(shown) => shown.frame.film.clone(),
+                // This frame may be the only one that cannot be decoded.
+                None if self.is_video(index) => films::films().facts(&entry.source.path),
+                None => None,
+            };
+            let image = entry.image;
+            if let Some(film) = film
+                && self.key_images.learn(image, &film)
+            {
+                longer = true;
+            }
+        }
+        if longer {
+            self.renew(self.row.clone(), self.key_images.entries(), loader);
+            self.take_film_rate();
+        }
+    }
+
+    fn is_video(&self, index: usize) -> bool {
+        let header = self.series.header(index);
+        header.is_some_and(|h| h.is_ok_and(|h| h.file.video))
     }
 
     pub fn index_of(&self, place: &Place) -> Option<usize> {
@@ -625,7 +662,8 @@ impl Content {
         let refused = marks.refused.as_deref();
         let refused = refused.filter(|_| input.settings.annotations);
         let mut refused = refused.zip(places.first().map(|p| p.0));
-        let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, text)));
+        let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, text, 0.0)));
+        let faults = self.faults(ui, &places, chip.is_some());
         for (i, (rect, place)) in places.iter().enumerate() {
             let cell = &mut self.cells[i];
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
@@ -658,7 +696,9 @@ impl Content {
                 cross(&painter, to_screen(hit.pixel));
             }
             if input.settings.annotations {
-                let taken = refused.take().and(chip.as_ref()).map(|c| c.1.0);
+                let chip = refused.take().and(chip.as_ref()).map(|c| c.1.0);
+                let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
+                let taken = chip.into_iter().chain(fault).collect();
                 self.annotate(
                     ui,
                     i,
@@ -679,9 +719,28 @@ impl Content {
         self.position_mark(ui, rect);
         self.status(ui, &places, response);
         if let Some((text, place)) = chip {
-            refusal(ui, text, place);
+            refusal(ui, "refusal", text, place);
+        }
+        for (cell, text, place) in faults {
+            refusal(ui, ("film", cell), &text, place);
         }
         self.marks = marks;
+    }
+
+    /// What is wrong with the videos on the screen, with the number of the cell. This is not an
+    /// annotation that can be hidden.
+    fn faults(&self, ui: &Ui, places: &[(Rect, Area)], below: bool) -> Vec<Fault> {
+        let fault = |(index, cell): (usize, usize)| {
+            let film = self.key_images.film(self.key_images.entry(index)?.image)?;
+            if film.notes.is_empty() {
+                return None;
+            }
+            let text = format!("This video has faults: {}", film.notes.join(" "));
+            let down = if below && cell == 0 { 22.0 } else { 0.0 };
+            let place = refusal_place(ui, places.get(cell)?.0, &text, down);
+            Some((cell, text, place))
+        };
+        self.wanted().into_iter().filter_map(fault).collect()
     }
 
     /// `origin` is the corner of the image under the pointer.
@@ -764,7 +823,7 @@ impl Content {
         response: &Response,
         scale: f64,
         settings: &Settings,
-        taken: Option<Rect>,
+        mut taken: Vec<Rect>,
     ) {
         let player = self.player.as_ref().filter(|p| at == 0 && p.playing());
         let shown = self.cells[at].on_screen().map(|o| o.index);
@@ -784,7 +843,6 @@ impl Content {
         let painter = ui.painter().with_clip_rect(rect);
         let bar = table_name(viewport).and_then(color_table);
         let bar = bar.and_then(|t| color_bar(&painter, rect, t, viewport, &self.cells[at]));
-        let mut taken: Vec<Rect> = taken.into_iter().collect();
         let right = if let Some(labels) = bar {
             taken.extend(labels);
             BAR + 6.0
@@ -859,6 +917,8 @@ impl Content {
                 State::Loading if self.playing() => {}
                 state => {
                     let text = match state {
+                        // All of it can have to be read before its first frame.
+                        State::Stalled if self.is_video(index) => "Reading the video",
                         State::Stalled => "The disk does not answer",
                         _ => "Loading",
                     };
@@ -920,7 +980,7 @@ fn cross(painter: &Painter, at: Pos2) {
 }
 
 /// Below the letter at the top. The whole reason if there is room, else only what it is about.
-fn refusal_place(ui: &Ui, rect: Rect, reason: &str) -> (Rect, String) {
+fn refusal_place(ui: &Ui, rect: Rect, reason: &str, down: f32) -> (Rect, String) {
     let short = reason.split(':').next().unwrap_or_default();
     let place = |text: &str| {
         let font = theme::font(theme::SMALL);
@@ -928,7 +988,7 @@ fn refusal_place(ui: &Ui, rect: Rect, reason: &str) -> (Rect, String) {
             .painter()
             .layout_no_wrap(text.to_owned(), font, theme::WARN);
         let size = galley.size() + vec2(10.0, 3.0);
-        let top = pos2(rect.center().x - size.x / 2.0, rect.top() + 26.0);
+        let top = pos2(rect.center().x - size.x / 2.0, rect.top() + 26.0 + down);
         (Rect::from_min_size(top, size), text.to_owned())
     };
     let fits = |p: &(Rect, String)| p.0.width() < rect.width() - 12.0;
@@ -938,8 +998,8 @@ fn refusal_place(ui: &Ui, rect: Rect, reason: &str) -> (Rect, String) {
         .unwrap_or_else(|| place("!"))
 }
 
-fn refusal(ui: &Ui, reason: &str, (rect, text): (Rect, String)) {
-    let mark = ui.interact(rect, ui.scope_id().with("refusal"), Sense::hover());
+fn refusal(ui: &Ui, id: impl egui::AsIdSalt, reason: &str, (rect, text): (Rect, String)) {
+    let mark = ui.interact(rect, ui.scope_id().with(id), Sense::hover());
     mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, reason));
     let painter = ui.painter();
     painter.rect_filled(rect, theme::RADIUS, Color32::from_black_alpha(190));

@@ -2,7 +2,8 @@
 
 use crate::theme;
 use eframe::egui::{
-    self, Color32, Id, Painter, Popup, PopupCloseBehavior, Pos2, TextWrapMode, Ui, UiBuilder, vec2,
+    self, Align, Color32, Id, Layout, Painter, Popup, PopupCloseBehavior, Pos2, TextWrapMode, Ui,
+    UiBuilder, vec2,
 };
 use std::collections::HashMap;
 use std::fmt::Debug;
@@ -39,19 +40,43 @@ impl theme::Symbol for More {
     }
 }
 
-/// Which parts are in the menu. `widths` are those of the parts.
-fn hidden<T>(parts: &[Part<T>], widths: &[f32], room: f32) -> Vec<bool> {
-    let mut hidden = vec![false; parts.len()];
-    let whole = |hidden: &[bool]| {
-        let (mut sum, mut last) = (0.0, None);
-        for (i, part) in parts.iter().enumerate().filter(|(i, _)| !hidden[*i]) {
-            sum += widths[i] + SPACE;
-            if last.replace(part.group).is_some_and(|l| l != part.group) {
-                sum += GAP;
-            }
-        }
-        sum
+/// How the parts stand beside each other.
+#[derive(Clone, Copy, Debug)]
+pub struct Spacing {
+    pub between: f32,
+    /// A thin line between groups.
+    pub line: bool,
+    /// The room that is left is before this part.
+    pub spring: Option<usize>,
+    pub height: f32,
+}
+
+impl Spacing {
+    const TOOLS: Self = Self {
+        between: SPACE,
+        line: true,
+        spring: None,
+        height: theme::CONTROL,
     };
+}
+
+/// The width of what is not hidden.
+fn whole<T>(parts: &[Part<T>], widths: &[f32], spacing: Spacing, hidden: &[bool]) -> f32 {
+    let (mut sum, mut last) = (0.0, None);
+    for (i, part) in parts.iter().enumerate().filter(|(i, _)| !hidden[*i]) {
+        sum += widths[i] + spacing.between;
+        let other = last.replace(part.group).is_some_and(|l| l != part.group);
+        if other && spacing.line {
+            sum += GAP;
+        }
+    }
+    sum
+}
+
+/// Which parts are in the menu. `widths` are those of the parts.
+fn hidden<T>(parts: &[Part<T>], widths: &[f32], spacing: Spacing, room: f32) -> Vec<bool> {
+    let mut hidden = vec![false; parts.len()];
+    let whole = |hidden: &[bool]| whole(parts, widths, spacing, hidden);
     if whole(&hidden) <= room {
         return hidden;
     }
@@ -71,9 +96,19 @@ pub fn line<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     ui: &mut Ui,
     parts: &[Part<T>],
     room: f32,
+    draw: impl FnMut(&mut Ui, T),
+) {
+    line_with(ui, parts, room, Spacing::TOOLS, draw);
+}
+
+pub fn line_with<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
+    ui: &mut Ui,
+    parts: &[Part<T>],
+    room: f32,
+    spacing: Spacing,
     mut draw: impl FnMut(&mut Ui, T),
 ) {
-    ui.spacing_mut().item_spacing.x = SPACE;
+    ui.spacing_mut().item_spacing.x = spacing.between;
     // At the end of a line a word would be broken into letters.
     ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
     let id: Id = ui.scope_id().with("overflow");
@@ -92,16 +127,28 @@ pub fn line<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
         });
     }
     let widths: Vec<f32> = parts.iter().map(|p| known[&p.what]).collect();
-    let hidden = hidden(parts, &widths, room);
+    let hidden = hidden(parts, &widths, spacing, room);
+    let used = whole(parts, &widths, spacing, &hidden);
+    let button = if hidden.contains(&true) { BUTTON } else { 0.0 };
+    let mut left = spacing
+        .spring
+        .map(|at| (at, room - used - button + spacing.between));
     let mut last = None;
     let mut changed = false;
-    for (part, _) in parts.iter().zip(&hidden).filter(|p| !p.1) {
-        if last.replace(part.group).is_some_and(|l| l != part.group) {
+    for (i, part) in parts.iter().enumerate().filter(|p| !hidden[p.0]) {
+        let other = last.replace(part.group).is_some_and(|l| l != part.group);
+        if other && spacing.line {
             theme::gap(ui);
+        }
+        if let Some((_, left)) = left.take_if(|(at, _)| i >= *at) {
+            ui.add_space(left.max(0.0));
         }
         // The same name whatever is hidden before it, so that its menu stays open.
         let shown = ui.push_id(part.what, |ui| {
-            ui.horizontal(|ui| draw(ui, part.what)).response.rect
+            let size = vec2(ui.available_width(), spacing.height);
+            let layout = Layout::left_to_right(Align::Center);
+            let part = ui.allocate_ui_with_layout(size, layout, |ui| draw(ui, part.what));
+            part.response.rect
         });
         let width = shown.inner.width();
         changed |= (known.insert(part.what, width).unwrap_or(0.0) - width).abs() > 0.5;

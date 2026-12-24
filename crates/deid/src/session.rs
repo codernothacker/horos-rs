@@ -43,6 +43,8 @@ pub enum Warning {
     /// The compressed pixel data has comment or application segments, which
     /// can hold any text.
     TextInPixelData,
+    /// The object is a video, which was copied as it is.
+    Video,
 }
 
 impl fmt::Display for Warning {
@@ -57,6 +59,10 @@ impl fmt::Display for Warning {
             Self::OverlaysKept => "overlays were kept and can show patient data",
             Self::OverlayInPixelData => "an overlay is still inside the pixel data",
             Self::TextInPixelData => "the compressed image has embedded comments",
+            Self::Video => {
+                "a name in the pictures, the sound or the text inside a video is not removed and \
+                 cannot be found; play all of it"
+            }
         })
     }
 }
@@ -157,6 +163,14 @@ impl Session {
             return Err(Error::MissingSopClass);
         }
         let mut warnings = self.inspect(&class, &set)?;
+        if viewer_dicom_core::is_video(&source.transfer_syntax) {
+            if !self.profile.allow_videos {
+                return Err(Error::Video);
+            }
+            // This says all that the search for comments of an image can say.
+            warnings.retain(|w| *w != Warning::TextInPixelData);
+            warnings.push(Warning::Video);
+        }
         // A mapped UID, unless the profile keeps UIDs.
         let meta_instance = find(&source.meta, tags::MEDIA_STORAGE_SOP_INSTANCE_UID)
             .map(|e| Element::text(tags::SOP_INSTANCE_UID, VR::UI, e.bytes()));

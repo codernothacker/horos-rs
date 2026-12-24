@@ -39,6 +39,9 @@ pub enum Error {
     Filter,
     #[error("the image could not be decoded")]
     Decode,
+    /// Nothing about its single frames is known.
+    #[error("the video could not be played")]
+    Video,
     /// Nothing was changed.
     #[error("a stored file is damaged or was changed")]
     Damaged,

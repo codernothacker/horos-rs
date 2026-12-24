@@ -12,6 +12,7 @@ mod browser;
 mod cpr;
 mod desktop;
 mod feature;
+mod films;
 mod flow;
 mod gpu_info;
 mod handover;
@@ -37,6 +38,8 @@ mod testing;
 mod tests;
 mod theme;
 mod timing;
+#[allow(dead_code)] // Until all windows have it.
+mod toolbar;
 mod viewer;
 mod volume3d;
 

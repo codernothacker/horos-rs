@@ -63,6 +63,9 @@ pub struct FileHeader {
     pub instance_number: Option<i32>,
     pub frame_count: u32,
     pub cine: CineTiming,
+    /// The frames are one compressed film. Their number is what the file says, and the film
+    /// can have another one.
+    pub video: bool,
 }
 
 /// Everything known about one frame without decoding it.
@@ -120,6 +123,16 @@ impl Default for FrameHeader {
     }
 }
 
+/// What the stream of a film says about itself. The file header can say something else.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FilmFacts {
+    pub frames: u32,
+    /// Frames in a second, `None` for a single one.
+    pub rate: Option<f64>,
+    /// Faults that the user has to know about, in whole sentences.
+    pub notes: Vec<String>,
+}
+
 /// One decoded frame with its header.
 #[derive(Clone, Debug)]
 pub struct LoadedFrame {
@@ -134,6 +147,8 @@ pub struct LoadedFrame {
     pub overlays: Vec<Overlay>,
     /// The file has overlays that cannot be read. The image itself is fine.
     pub overlay_error: Option<String>,
+    /// The film that it is a part of.
+    pub film: Option<Arc<FilmFacts>>,
 }
 
 impl LoadedFrame {
@@ -157,6 +172,7 @@ impl LoadedFrame {
             range,
             overlays: Vec::new(),
             overlay_error: None,
+            film: None,
         }
     }
 
@@ -463,6 +479,7 @@ impl OpenFile {
                 instance_number: m.instance_number,
                 frame_count: file.frame_count(),
                 cine: CineTiming::default(),
+                video: viewer_dicom_core::is_video(&m.transfer_syntax_uid),
             }),
             suv: (m.modality.as_deref() == Some("PT"))
                 .then(|| file.suv_factor().ok())

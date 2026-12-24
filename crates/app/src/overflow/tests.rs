@@ -16,10 +16,19 @@ fn the_least_used_goes_first_and_what_is_in_use_stays() {
     };
     let parts = [(3, false), (0, true), (1, false), (2, false)].map(part);
     let widths = [30.0; 4];
-    assert_eq!(hidden(&parts, &widths, 128.0), [false; 4]);
-    assert_eq!(hidden(&parts, &widths, 127.0), [false, false, true, true]);
-    assert_eq!(hidden(&parts, &widths, 95.0), [true, false, true, true]);
-    assert_eq!(hidden(&parts, &widths, 10.0), [true, false, true, true]);
+    assert_eq!(hidden(&parts, &widths, Spacing::TOOLS, 128.0), [false; 4]);
+    assert_eq!(
+        hidden(&parts, &widths, Spacing::TOOLS, 127.0),
+        [false, false, true, true]
+    );
+    assert_eq!(
+        hidden(&parts, &widths, Spacing::TOOLS, 95.0),
+        [true, false, true, true]
+    );
+    assert_eq!(
+        hidden(&parts, &widths, Spacing::TOOLS, 10.0),
+        [true, false, true, true]
+    );
 }
 
 /// A window with tools, and how to know it.

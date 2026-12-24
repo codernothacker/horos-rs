@@ -14,11 +14,13 @@ pub mod windows;
 mod work;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
-use crate::roi::Sheet;
+use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
 use crate::theme;
 use crate::viewer::SavedView;
 pub use collect::What;
+#[cfg(test)]
+pub use collect::{Order, collect};
 use eframe::egui::Ui;
 use page::{PrintPage, Step};
 use printer::{Printer, Printing};
@@ -115,6 +117,21 @@ fn dialog(tasks: &Tasks, tab: u32, post: Post<Answer>) -> Result<(), String> {
 }
 
 impl Print {
+    /// Before each frame, and before anything that waits is printed: compares the pages with
+    /// the ROIs of the studies that are open.
+    pub fn look_at_rois<'a>(
+        &mut self,
+        rois: impl Fn(StudyId) -> Option<&'a Rois>,
+        settings: &RoiSettings,
+    ) {
+        for (tab, page) in &mut self.pages {
+            if !self.closed.contains(tab) {
+                let rois = rois(page.study).filter(|r| r.can_be_printed());
+                page.look_at_rois(rois, settings);
+            }
+        }
+    }
+
     fn open(&mut self, tab: u32, study: StudyId, shown: Option<SavedView>, cx: &FeatureContext) {
         let Some(post) = self.mail.as_ref().map(|m| m.0.clone()) else {
             return;

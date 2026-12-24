@@ -546,12 +546,13 @@ fn profiles() {
         file("rle", &d(4), RLE),
         file("big", &d(5), BIG),
         file("jpeg", &d(6), "1.2.840.10008.1.2.4.70"),
+        file("video", &d(7), H264),
     ];
     let mut request = request(&paths, s.out());
     let report = go(&request).unwrap();
-    assert_eq!((report.files, report.left_out.len()), (6, 0));
+    assert_eq!((report.files, report.left_out.len()), (7, 0));
     let beyond: Vec<_> = report.beyond_profiles.keys().map(String::as_str).collect();
-    assert_eq!(beyond, [IMPLICIT, DEFLATED, BIG, RLE]);
+    assert_eq!(beyond, [IMPLICIT, DEFLATED, BIG, H264, RLE]);
     assert!(report.notes.is_empty());
 
     request.profile = MediaProfile::GeneralPurposeCd;
@@ -559,7 +560,7 @@ fn profiles() {
     let report = go(&request).unwrap();
     assert!(report.beyond_profiles.is_empty());
     let not = LeftOut::NotConvertible;
-    assert_eq!(reasons(&report), [not.clone(), not]);
+    assert_eq!(reasons(&report), [not.clone(), not, LeftOut::Video]);
     let converted: Vec<_> = report.notes.iter().map(|(p, n)| (p, *n)).collect();
     let expected: Vec<_> = paths[1..4].iter().map(|p| (p, Note::Converted)).collect();
     assert_eq!(converted, expected);
@@ -590,7 +591,7 @@ fn profiles() {
     request.target = s.target.path().join("jpeg");
     let report = go(&request).unwrap();
     assert_eq!(report.files, 2);
-    assert_eq!(reasons(&report), vec![LeftOut::TransferSyntax; 4]);
+    assert_eq!(reasons(&report), vec![LeftOut::TransferSyntax; 5]);
 }
 
 /// Sequences, unknown elements and the sign of a value in Implicit VR.
