@@ -2,6 +2,8 @@
 
 mod common;
 
+use std::slice::from_ref;
+
 use common::{dicom, keep, study};
 use viewer_dicom_core::DicomFile;
 use viewer_report::*;
@@ -98,7 +100,7 @@ fn the_same_pdf_comes_back() {
 fn a_later_version_names_the_ones_before() {
     let image = study();
     let first = version(&make(&image, &pdf("One"), &[]).unwrap().1);
-    let second = version(&make(&image, &pdf("Two"), &[first.clone()]).unwrap().1);
+    let second = version(&make(&image, &pdf("Two"), from_ref(&first)).unwrap().1);
     assert_ne!(
         first.object.sop_instance_uid,
         second.object.sop_instance_uid
@@ -111,7 +113,7 @@ fn a_later_version_names_the_ones_before() {
     assert_eq!(second.number, Some(2));
 
     // Two people made a second version. The third settles it and names both.
-    let other = version(&make(&image, &pdf("Zwei"), &[first.clone()]).unwrap().1);
+    let other = version(&make(&image, &pdf("Zwei"), from_ref(&first)).unwrap().1);
     let bytes = make(&image, &pdf("Three"), &[second.clone(), other.clone()])
         .unwrap()
         .1;
@@ -124,7 +126,7 @@ fn a_later_version_names_the_ones_before() {
     // The series of another program is left alone.
     let mut foreign = first;
     foreign.ours = false;
-    let next = version(&make(&image, &pdf("Four"), &[foreign.clone()]).unwrap().1);
+    let next = version(&make(&image, &pdf("Four"), from_ref(&foreign)).unwrap().1);
     assert_ne!(
         next.object.series_instance_uid,
         foreign.object.series_instance_uid
@@ -145,7 +147,7 @@ fn what_is_no_report_is_refused() {
     }
     let mut other = version(&make(&image, &good, &[]).unwrap().1);
     other.study_instance_uid = "1.2.9".into();
-    let refused = make(&image, &good, &[other]).unwrap_err();
+    let refused = make(&image, &good, from_ref(&other)).unwrap_err();
     assert_eq!(refused, ObjectError::OtherStudy);
     let without = dicom(&[(8, 0x18, "UI", b"1.2.3")]);
     assert_eq!(

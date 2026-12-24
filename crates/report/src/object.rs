@@ -233,8 +233,8 @@ pub fn finish(report: &NewReport) -> Result<(Reference, Vec<u8>), ObjectError> {
     let instance = uid()?;
     // A series of another program is not ours to add to.
     let old = report.before.iter().filter(|v| v.ours);
-    let old = old.map(|v| &v.object.series_instance_uid);
-    let series = match old.filter(|s| !s.is_empty()).next_back() {
+    let mut old = old.map(|v| &v.object.series_instance_uid);
+    let series = match old.rfind(|s| !s.is_empty()) {
         Some(series) => series.clone(),
         None => uid()?,
     };

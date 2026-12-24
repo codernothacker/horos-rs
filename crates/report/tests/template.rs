@@ -59,29 +59,41 @@ fn names(odt: &[u8]) -> Vec<String> {
     zip.file_names().map(|n| n.unwrap().into_owned()).collect()
 }
 
+fn is_paragraph(name: &[u8]) -> bool {
+    [&b"text:p"[..], b"text:h"].contains(&name)
+}
+
 /// What a reader sees: one line for each paragraph.
 fn text(odt: &[u8]) -> Vec<String> {
     let source = xml(odt);
     let mut reader = quick_xml::Reader::from_str(&source);
     let mut out = vec![String::new()];
+    // White space between paragraphs is not shown.
+    let mut inside = 0;
     loop {
         use quick_xml::events::Event;
-        match reader.read_event().unwrap() {
-            Event::Text(t) => out.last_mut().unwrap().push_str(&t.decode().unwrap()),
+        let more = match reader.read_event().unwrap() {
+            Event::Start(e) if is_paragraph(e.name().as_ref()) => {
+                inside += 1;
+                continue;
+            }
+            Event::End(e) if is_paragraph(e.name().as_ref()) => {
+                inside -= 1;
+                out.push(String::new());
+                continue;
+            }
+            Event::Text(t) => t.decode().unwrap().into_owned(),
             Event::GeneralRef(r) => {
                 let r = format!("&{};", r.decode().unwrap());
-                let r = quick_xml::escape::unescape(&r).unwrap().into_owned();
-                out.last_mut().unwrap().push_str(&r);
+                quick_xml::escape::unescape(&r).unwrap().into_owned()
             }
-            Event::Empty(e) if e.name().as_ref() == b"text:s" => out.last_mut().unwrap().push(' '),
-            Event::Empty(e) if e.name().as_ref() == b"text:line-break" => {
-                out.last_mut().unwrap().push('\n');
-            }
-            Event::End(e) if [&b"text:p"[..], b"text:h"].contains(&e.name().as_ref()) => {
-                out.push(String::new());
-            }
+            Event::Empty(e) if e.name().as_ref() == b"text:s" => " ".into(),
+            Event::Empty(e) if e.name().as_ref() == b"text:line-break" => "\n".into(),
             Event::Eof => break,
-            _ => {}
+            _ => continue,
+        };
+        if inside > 0 {
+            out.last_mut().unwrap().push_str(&more);
         }
     }
     out.pop();
@@ -268,10 +280,9 @@ fn table_and_images_are_placed() {
     assert!(source.contains("svg:width=\"12.00cm\" svg:height=\"6.00cm\""));
     assert!(source.contains("svg:width=\"0.10cm\" svg:height=\"10.00cm\""));
     // The styles of the table are there once, and every row has all its cells.
-    assert_eq!(
-        source.matches("style:name=\"ViewerReportCell\"").count(),
-        2 * 3 + 1
-    );
+    let count = |what: &str| source.matches(what).count();
+    assert_eq!(count(" style:name=\"ViewerReportCell\""), 1);
+    assert_eq!(count("table:style-name=\"ViewerReportCell\""), 3 * 2);
     assert_eq!(
         text(&filled.odt)[1..7],
         ["Name", "Value", "A < B", "12.5 mm", "C", ""]
@@ -350,7 +361,6 @@ fn our_own_template_has_only_fields_that_exist() {
             "dateOfBirth",
             "institutionName",
             "patientSex",
-            "referringPhysician"
         ]
     );
     let lines = text(&filled.odt);

@@ -76,7 +76,7 @@ pub fn fill(template: &[u8], content: &Content) -> Result<Filled> {
     for (i, image) in content.key_images.iter().enumerate() {
         let mut name = format!("Pictures/key-image-{}.png", i + 1);
         while package.pictures.contains_key(&name) {
-            name.insert_str("Pictures/".len(), "x");
+            name.insert("Pictures/".len(), 'x');
         }
         images += &key_image(image, i + 1, &name)?;
         pictures.push((name, image.png.clone()));
