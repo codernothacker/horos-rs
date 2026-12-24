@@ -16,6 +16,7 @@ use crate::layout::{Fragment, PixelLayout, ReadSeek, SampleKind, Walker};
 use crate::lut::{ModalityLut, Palette};
 use crate::overlay::{self, Overlay};
 use crate::pixel::{self, StoredFrame};
+use crate::stream::EncodedStream;
 use crate::suv::{self, LocalTime, SuvError, SuvFactor};
 use crate::text::{self, CharacterSets};
 use crate::ultrasound::UsRegion;
@@ -73,7 +74,16 @@ enum Source {
     Path(PathBuf),
     Memory(Arc<[u8]>),
     /// Not an `Arc<[u8]>`, which would need a copy.
-    Inflated(Vec<u8>),
+    Inflated(Arc<Vec<u8>>),
+}
+
+/// Inflated bytes that a stream can hold on to.
+struct Shared(Arc<Vec<u8>>);
+
+impl AsRef<[u8]> for Shared {
+    fn as_ref(&self) -> &[u8] {
+        &self.0
+    }
 }
 
 /// An open DICOM file. The header is in memory; pixel data stays on disk and
@@ -114,7 +124,7 @@ impl DicomFile {
             })?;
             let len = bytes.len() as u64;
             let mut file = Self::parse(&mut Cursor::new(&bytes), 0, len, uid)?;
-            file.source = Source::Inflated(bytes);
+            file.source = Source::Inflated(Arc::new(bytes));
             return Ok(file);
         }
         let mut file = Self::parse(reader, start, len, uid)?;
@@ -147,7 +157,7 @@ impl DicomFile {
         let data_set = contain("data set", || Ok(text::repair(data_set, sets.as_ref())))?;
         let image = read_image(&data_set, layout.pixels.as_ref()).ok();
         Ok(Self {
-            source: Source::Inflated(Vec::new()), // set by the caller
+            source: Source::Inflated(Arc::default()), // set by the caller
             metadata: metadata(&data_set, uid, image),
             data_set,
             big_endian: encoding == Encoding::ExplicitBe,
@@ -270,6 +280,30 @@ impl DicomFile {
     /// When this image was acquired.
     pub fn acquisition_time(&self) -> Result<LocalTime, SuvError> {
         suv::acquisition_time(&self.data_set)
+    }
+
+    /// The compressed pixel data as it is, all fragments joined. For video,
+    /// whose frames are not separate and cannot be decoded here.
+    pub fn encoded_stream(&self) -> Result<EncodedStream> {
+        let Some(PixelLayout::Encapsulated {
+            fragments,
+            truncated,
+            ..
+        }) = &self.pixels
+        else {
+            return Err(DicomError::NoPixelData);
+        };
+        let source: Box<dyn ReadSeek + Send> = match &self.source {
+            Source::Path(path) => Box::new(std::fs::File::open(path)?),
+            Source::Memory(bytes) => Box::new(Cursor::new(Arc::clone(bytes))),
+            Source::Inflated(bytes) => Box::new(Cursor::new(Shared(Arc::clone(bytes)))),
+        };
+        let declared = self
+            .data_set
+            .get(attrs::TOTAL_LENGTH.0)
+            .and_then(|e| e.to_bytes().ok())
+            .and_then(|b| Some(u64::from_le_bytes(b.as_ref().try_into().ok()?)));
+        Ok(EncodedStream::new(source, fragments, *truncated, declared))
     }
 
     fn checked_image(&self, frame: u32) -> Result<ImageInfo> {
