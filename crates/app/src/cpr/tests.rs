@@ -1,0 +1,682 @@
+//! The program with windows for curved reformation, without a screen. The curved pictures are
+//! computed on the CPU here, too, so nothing is skipped.
+
+use super::curve::{Curve, Length, On};
+use super::*;
+use crate::app::App;
+use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
+use eframe::egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
+use egui_kittest::kittest::Queryable;
+use make_test_data::cpr as data;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use viewer_mpr::{SeriesVolume, View};
+use viewer_types::Vec3;
+
+/// One at a time: the pictures take all processors, and tests of other windows measure time.
+fn alone() -> MutexGuard<'static, ()> {
+    static ONE: Mutex<()> = Mutex::new(());
+    crate::tasks::lock(&ONE)
+}
+
+fn program(folder: &Path) -> Program {
+    testing::with_data(folder, data::STUDIES, data::make)
+}
+
+fn series(p: &mut Program, description: &str) -> SeriesId {
+    let found = app(p).with_features(|_, cx| {
+        let library = cx.services.library;
+        let uid = "2.25.301794261948172.5000";
+        let study = library.studies_by_study_instance_uid(uid).unwrap()[0].id;
+        let all = library.series(study).unwrap();
+        let of = all.iter().find(|s| s.description == description);
+        of.map(|s| s.id)
+    });
+    found.flatten().expect("the series is in the library")
+}
+
+fn settled(a: &App) -> bool {
+    a.features.cpr.settled()
+}
+
+fn open(p: &mut Program, description: &str) -> u32 {
+    let series = series(p, description);
+    app(p).request(Request::To(FeatureKind::Cpr, Command::OpenSeries(series)));
+    p.step();
+    until(p, "the window", settled);
+    p.step();
+    app(p).features.cpr.last
+}
+
+fn window(p: &mut Program, tab: u32) -> &mut Window {
+    app(p).features.cpr.window_mut(tab).expect("the window")
+}
+
+fn curve(p: &mut Program, tab: u32) -> &mut Curve {
+    &mut window(p, tab).curve
+}
+
+fn volume(p: &mut Program, tab: u32) -> Arc<SeriesVolume> {
+    let scene = window(p, tab).scene().expect("a volume");
+    scene.base.volume.clone().expect("a volume")
+}
+
+/// With a path through the tube, and its picture on the screen.
+fn with_path(p: &mut Program) -> u32 {
+    let tab = open(p, "Curved tube");
+    assert!(curve(p, tab).replace(&data::path()));
+    p.step();
+    until(p, "the picture", settled);
+    p.step();
+    tab
+}
+
+/// Where a place of a plane is in the window. Pixels are points here.
+fn on_plane(p: &mut Program, tab: u32, view: View, point: Vec3) -> Pos2 {
+    let scene = window(p, tab).scene().unwrap();
+    let place = scene.places.iter().find(|p| p.0 == view).unwrap().1;
+    let out = scene.planes.output(view);
+    let (c, r, off) = out.plane.patient_to_pixel(point);
+    assert!(off.abs() < 1.0, "{off} mm beside the plane");
+    let place = place.map(|n| n as f32);
+    pos2(place[0] + c as f32 + 0.5, place[1] + r as f32 + 0.5)
+}
+
+fn on_curved(p: &mut Program, tab: u32, place: [f64; 2]) -> Pos2 {
+    curve(p, tab).map().expect("a curved view").point(place)
+}
+
+fn click(p: &mut Program, at: Pos2) {
+    p.hover_at(at);
+    p.step();
+    for pressed in [true, false] {
+        p.event(eframe::egui::Event::PointerButton {
+            pos: at,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        p.step();
+    }
+    // Else the next one would be a double click.
+    for _ in 0..30 {
+        p.step();
+    }
+}
+
+fn far(a: Vec3, b: Vec3) -> f64 {
+    let d: f64 = a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
+    d.sqrt()
+}
+
+fn near(what: &str, value: f64, wanted: f64) {
+    println!("{what}: {value:.4} mm, wanted {wanted:.4} mm");
+    assert!(
+        (value / wanted - 1.0).abs() < 0.01,
+        "{what}: {value}, {wanted}"
+    );
+}
+
+#[test]
+fn points_are_set_moved_put_between_and_removed() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, "Curved tube");
+    assert!(p.query_by_label_contains("No path yet").is_some());
+    let start = window(&mut p, tab).scene().unwrap();
+    let z = start.planes.get().crosshair()[2];
+    let places = [[-30.0, 0.0, z], [0.0, 20.0, z], [30.0, 0.0, z]];
+    for (i, at) in places.into_iter().enumerate() {
+        let at = on_plane(&mut p, tab, View::Axial, at);
+        click(&mut p, at);
+        assert_eq!(curve(&mut p, tab).points().len(), i + 1);
+    }
+    let points = curve(&mut p, tab).points().to_vec();
+    for (a, b) in points.iter().zip(places) {
+        assert!(far(*a, b) < 0.5, "{a:?} {b:?}");
+    }
+    until(&mut p, "the picture", settled);
+    p.step();
+    let length = curve(&mut p, tab).length_mm();
+    assert!(
+        p.query_by_label(&format!("{length:.1} mm along the centreline"))
+            .is_some()
+    );
+    // The crosshair is where the last point was set.
+    let scene = window(&mut p, tab).scene().unwrap();
+    assert!(far(scene.planes.get().crosshair(), points[2]) < 1e-6);
+
+    // Moving is one step to undo, and the picture follows.
+    let from = on_plane(&mut p, tab, View::Axial, points[1]);
+    drag(&mut p, PointerButton::Primary, from, vec2(0.0, 25.0));
+    let moved = curve(&mut p, tab).points()[1];
+    assert!(moved[1] > points[1][1] + 5.0, "{moved:?}");
+    assert!((moved[0] - points[1][0]).abs() < 1e-6);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.step();
+    assert_eq!(curve(&mut p, tab).points(), points);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    p.step();
+    assert_eq!(curve(&mut p, tab).points()[1], moved);
+    p.get_by_label("Undo the change of the path").click();
+    p.step();
+    p.step();
+    assert_eq!(curve(&mut p, tab).points(), points);
+
+    // A click on the path puts a point on it, between its neighbours.
+    let arc = {
+        let path = curve(&mut p, tab).path.clone().unwrap();
+        path.arc_of_point(1).unwrap() / 2.0
+    };
+    let on_path = curve(&mut p, tab).path.as_ref().unwrap().at(arc).point;
+    let at = on_plane(&mut p, tab, View::Axial, on_path);
+    click(&mut p, at);
+    let now = curve(&mut p, tab).points().to_vec();
+    assert_eq!(now.len(), 4);
+    assert!(far(now[1], on_path) < 1.0 && now[2] == points[1]);
+    assert_eq!(curve(&mut p, tab).selected, Some(1));
+    p.key_press(Key::Delete);
+    p.step();
+    assert_eq!(curve(&mut p, tab).points(), points);
+
+    // In another slice the old points cannot be taken, so a new one is set above one.
+    let above = on_plane(&mut p, tab, View::Axial, points[0]);
+    p.hover_at(above);
+    wheel(&mut p, 8.0, Modifiers::NONE);
+    let crosshair = window(&mut p, tab)
+        .scene()
+        .unwrap()
+        .planes
+        .get()
+        .crosshair();
+    assert!((crosshair[2] - z).abs() > 5.0, "{crosshair:?}");
+    click(&mut p, above);
+    assert_eq!(curve(&mut p, tab).points().len(), 4);
+
+    p.get_by_label("Remove point 4").click();
+    p.step();
+    p.step();
+    assert_eq!(curve(&mut p, tab).points(), points);
+    p.get_by_label("Reverse").click();
+    p.step();
+    p.step();
+    assert_eq!(curve(&mut p, tab).points()[0], points[2]);
+    p.get_by_label("Clear path").click();
+    p.step();
+    p.step();
+    assert!(curve(&mut p, tab).points().is_empty());
+    assert!(curve(&mut p, tab).curved.made.is_none());
+    p.get_by_label("Close curved MPR").click();
+    p.step();
+    p.step();
+    assert!(app(&mut p).features.cpr.window(tab).is_none());
+}
+
+/// Both values from the grey of the picture, at half of the height of its edges.
+#[test]
+fn length_and_diameter_of_the_tube_in_the_picture() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    let half = f64::from(data::FULL + data::AROUND) / 2.0;
+    let whole = data::length() + 2.0 * data::BEYOND;
+    near("path", curve(&mut p, tab).length_mm(), whole);
+    for turn in [0.0, 0.8, -2.0] {
+        curve(&mut p, tab).shape.turn = turn;
+        p.step();
+        until(&mut p, "the picture", settled);
+        let made = curve(&mut p, tab).curved.made.as_ref().unwrap();
+        assert!(!made.draft);
+        let [columns, rows] = made.sheet.size.map(|n| n as usize);
+        let value = |c: usize, r: usize| f64::from(made.values[r * columns + c]);
+        let middle = made.sheet.pixel_of([0.0, 0.0])[0].round() as usize;
+        let down: Vec<f64> = (0..rows).map(|r| value(middle, r)).collect();
+        let length = between_edges(&down, half).unwrap() * made.sheet.pixel;
+        near("tube, along the centreline", length, data::length());
+        for along in [20.0, 63.0, 110.0] {
+            let row = made.sheet.pixel_of([0.0, data::BEYOND + along])[1].round() as usize;
+            let across: Vec<f64> = (0..columns).map(|c| value(c, row)).collect();
+            let lumen = between_edges(&across, half).unwrap() * made.sheet.pixel;
+            near("tube, across", lumen, data::LUMEN);
+        }
+    }
+    // A cross section, through the volume itself.
+    let volume = volume(&mut p, tab);
+    let c = curve(&mut p, tab);
+    c.arc = 70.0;
+    let section = c.section(1, [401, 401]).unwrap();
+    let step = c.field_mm / 401.0;
+    for down in [false, true] {
+        let line: Vec<f64> = (0..401)
+            .map(|i| {
+                let i = f64::from(i);
+                let (c, r) = if down { (200.0, i) } else { (i, 200.0) };
+                let point = section.plane.pixel_to_patient(c, r);
+                volume.sample(point).map_or(-1000.0, |s| s.value)
+            })
+            .collect();
+        let lumen = between_edges(&line, half).unwrap() * step;
+        near("tube, in the cross section", lumen, data::LUMEN);
+    }
+}
+
+#[test]
+fn only_true_lengths_are_measured() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    curve(&mut p, tab).tool = Tool::Measure;
+    let end = data::BEYOND + data::length();
+    let measure = |p: &mut Program, from: [f64; 2], to: [f64; 2]| {
+        let (a, b) = (on_curved(p, tab, from), on_curved(p, tab, to));
+        drag(p, PointerButton::Primary, a, b - a);
+        p.step();
+        let c = curve(p, tab);
+        let last = c.measures.last().and_then(|m| c.length_of(m));
+        (c.measures.len(), last, c.not_measured)
+    };
+    let (count, length, why) = measure(&mut p, [0.0, data::BEYOND], [0.4, end]);
+    assert_eq!((count, why), (1, None));
+    let Some(Length::True { mm, text }) = length else {
+        panic!("{length:?}");
+    };
+    assert!((mm - data::length()).abs() < 0.8, "{mm}");
+    assert!(text.ends_with("mm along the centreline"), "{text}");
+
+    let (count, length, why) = measure(&mut p, [-6.0, 60.0], [6.0, 60.3]);
+    assert_eq!((count, why), (2, None));
+    let Some(Length::True { mm, text }) = length else {
+        panic!("{length:?}");
+    };
+    assert!((mm - data::LUMEN).abs() < 0.8, "{mm}");
+    assert!(text.ends_with("mm across"), "{text}");
+
+    // Oblique across the bend.
+    let (count, _, why) = measure(&mut p, [-15.0, 40.0], [15.0, 90.0]);
+    assert_eq!(count, 2);
+    assert!(why.unwrap().contains("a bend stretches"));
+    assert!(p.query_by_label(why.unwrap()).is_some());
+
+    // In the stretched view a row is no diameter, and the lines of the other view are gone.
+    p.get_by_label("Stretched").click();
+    p.step();
+    p.step();
+    until(&mut p, "the picture", settled);
+    p.step();
+    let c = curve(&mut p, tab);
+    assert_eq!(c.measures.iter().filter(|m| c.is_shown(m)).count(), 0);
+    let made = c.curved.made.as_ref().unwrap();
+    let far_side = made.sheet.size[1] as f64 * made.sheet.pixel - 25.0;
+    let (count, length, _) = measure(&mut p, [-10.0, 20.0], [8.0, 20.0]);
+    assert_eq!(count, 3);
+    assert!(length.unwrap().text().contains("no diameter"));
+    let (count, _, why) = measure(&mut p, [-20.0, 5.0], [20.0, far_side]);
+    assert_eq!(count, 3);
+    assert!(why.unwrap().contains("use a cross section"));
+
+    // In a cross section every line is true.
+    let [left, top, width, height] = curve(&mut p, tab).cross_places[1].unwrap();
+    let center = pos2((left + width / 2) as f32, (top + height / 2) as f32);
+    let shorter = width.min(height) as f32;
+    let by = vec2(shorter * 0.3, shorter * 0.2);
+    drag(&mut p, PointerButton::Primary, center - by / 2.0, by);
+    let c = curve(&mut p, tab);
+    let m = c.measures.last().unwrap();
+    assert!(matches!(m.on, On::Cross { .. }));
+    let Some(Length::True { mm, .. }) = c.length_of(m) else {
+        panic!("not true");
+    };
+    let wanted = f64::from(by.length() / shorter) * c.field_mm;
+    assert!((mm - wanted).abs() < 0.4, "{mm} {wanted}");
+
+    // Another path: nothing of this is true any more, and nothing is listed.
+    curve(&mut p, tab).delete(5);
+    p.step();
+    assert!(p.query_by_label("Remove this length").is_none());
+    curve(&mut p, tab).undo();
+    p.step();
+    p.step();
+    assert!(p.query_all_by_label("Remove this length").count() > 0);
+}
+
+#[test]
+fn a_position_is_shown_by_all_views() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    let crosshair = |p: &mut Program| {
+        let scene = window(p, tab).scene().unwrap();
+        scene.planes.get().crosshair()
+    };
+    // From the curved view to the planes, also beside the path.
+    for beside in [0.0, 9.0] {
+        let at = on_curved(&mut p, tab, [beside, 50.0]);
+        click(&mut p, at);
+        let c = curve(&mut p, tab);
+        assert!((c.arc - 50.0).abs() < 0.5, "{}", c.arc);
+        let view = c.curved.made.as_ref().unwrap().geometry.view();
+        let sheet = c.curved.made.as_ref().unwrap().sheet;
+        let point = view.to_patient(sheet.pixel_of([beside, c.arc])).unwrap();
+        let there = crosshair(&mut p);
+        assert!(far(there, point) < 0.6, "{there:?} {point:?}");
+    }
+    // The wheel follows the path.
+    let at = on_curved(&mut p, tab, [20.0, 50.0]);
+    let before = curve(&mut p, tab).arc;
+    p.hover_at(at);
+    wheel(&mut p, -5.0, Modifiers::NONE);
+    let now = curve(&mut p, tab).arc;
+    assert!((now - before - 5.0).abs() < 1e-6, "{before} {now}");
+    let path = curve(&mut p, tab).path.clone().unwrap();
+    assert!(far(crosshair(&mut p), path.at(now).point) < 1e-6);
+    // And from the planes to the curved view.
+    let to = path.at(100.0).point;
+    let scene = window(&mut p, tab).planes.scene_mut().unwrap();
+    scene.apply(viewer_mpr::Command::MoveCrosshair { to });
+    p.step();
+    assert!((curve(&mut p, tab).arc - 100.0).abs() < 1e-3);
+    // The cross sections are as far apart as is asked for, and end with the path.
+    let c = curve(&mut p, tab);
+    c.apart_mm = 8.0;
+    let [a, b, last] = c.sections().map(Option::unwrap);
+    assert!((b - a - 8.0).abs() < 1e-9 && (last - b - 8.0).abs() < 1e-9);
+    let end = c.length_mm();
+    let scene = window(&mut p, tab).planes.scene_mut().unwrap();
+    let to = path.at(end).point;
+    scene.apply(viewer_mpr::Command::MoveCrosshair { to });
+    p.step();
+    p.step();
+    assert_eq!(curve(&mut p, tab).sections()[2], None);
+}
+
+#[test]
+fn late_pictures_are_dropped_and_drafts_replaced() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    let c = curve(&mut p, tab);
+    c.shape.slab.thickness = 40.0;
+    c.shape.width_mm = 120.0;
+    let mut numbers = std::collections::BTreeSet::new();
+    let mut turned = 0.0;
+    for i in 0..25 {
+        turned = f64::from(i) * 0.05;
+        curve(&mut p, tab).shape.turn = turned;
+        p.step();
+        let made = curve(&mut p, tab).curved.made.as_ref().unwrap();
+        // A picture is always described by its own geometry.
+        assert_eq!(made.geometry.sheet(), made.sheet);
+        numbers.insert(made.number);
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    until(&mut p, "the full picture", settled);
+    let made = curve(&mut p, tab).curved.made.as_ref().unwrap();
+    assert_eq!(made.order.shape.turn, turned);
+    assert!(
+        !made.draft
+            && !made.order.is_like(&{
+                let mut other = made.order.clone();
+                other.shape.kind = Kind::Stretched;
+                other
+            })
+    );
+
+    // Two different paths at once: the first is never shown.
+    let mut points = data::path();
+    let first = {
+        points[6][0] += 3.0;
+        curve(&mut p, tab).replace(&points);
+        p.step();
+        curve(&mut p, tab).path.clone().unwrap()
+    };
+    points[6][0] -= 6.0;
+    curve(&mut p, tab).replace(&points);
+    p.step();
+    until(&mut p, "the picture", settled);
+    let c = curve(&mut p, tab);
+    let shown = &c.curved.made.as_ref().unwrap().order.path;
+    assert!(Arc::ptr_eq(shown, c.path.as_ref().unwrap()));
+    assert!(!Arc::ptr_eq(shown, &first));
+
+    // Without a path there is nothing to come late.
+    c.shape.turn = 0.1;
+    p.step();
+    curve(&mut p, tab).clear();
+    p.step();
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        p.step();
+    }
+    assert!(curve(&mut p, tab).curved.made.is_none());
+}
+
+/// A hidden tab takes no time of the processor.
+#[test]
+fn work_stops_while_the_tab_is_hidden() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    let volume = volume(&mut p, tab);
+    let ctx = p.ctx.clone();
+    let c = curve(&mut p, tab);
+    c.shape.slab.thickness = 60.0;
+    c.shape.width_mm = 200.0;
+    c.shape.turn = 0.3;
+    p.step();
+    assert!(curve(&mut p, tab).curved.is_running());
+    let ends = [data::middle(4.0), data::middle(data::length() - 4.0)];
+    curve(&mut p, tab).start_search(&volume, ends, &ctx);
+    app(&mut p).show_studies();
+    for _ in 0..4 {
+        p.step();
+    }
+    let c = curve(&mut p, tab);
+    assert!(!c.curved.is_running());
+    // At most the question that it was about to ask.
+    std::thread::sleep(std::time::Duration::from_millis(60));
+    let search = curve(&mut p, tab).search.as_ref().expect("it waits");
+    let asked = search.asked();
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert_eq!(search.asked(), asked);
+    let result = search.poll().is_none();
+    assert!(result || asked > 0);
+    // Shown again, both go on.
+    app(&mut p).request(Request::Show(FeatureTab(FeatureKind::Cpr, tab)));
+    p.step();
+    p.step();
+    if result {
+        until(&mut p, "the rest", settled);
+    }
+}
+
+#[test]
+fn an_automatic_path_and_its_refusals() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, "Curved tube");
+    p.key_press(Key::A);
+    p.step();
+    p.step();
+    assert!(p.query_by_label_contains("Click the start").is_some());
+    let ends = [data::middle(10.0), data::middle(data::length() - 10.0)];
+    let mut asked = true;
+    for point in ends {
+        let scene = window(&mut p, tab).planes.scene_mut().unwrap();
+        scene.apply(viewer_mpr::Command::MoveCrosshair { to: point });
+        p.step();
+        p.step();
+        let at = on_plane(&mut p, tab, View::Axial, point);
+        // Only two frames, to see the search at work.
+        for pressed in [true, false] {
+            p.event(eframe::egui::Event::PointerMoved(at));
+            p.event(eframe::egui::Event::PointerButton {
+                pos: at,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            p.step();
+        }
+        if asked {
+            assert!(curve(&mut p, tab).search_from.is_some());
+            p.step();
+            assert!(p.query_by_label_contains("the other end").is_some());
+            for _ in 0..30 {
+                p.step();
+            }
+        }
+        asked = false;
+    }
+    until(&mut p, "the path", settled);
+    p.step();
+    p.step();
+    let c = curve(&mut p, tab);
+    assert_eq!(c.search_error, None);
+    assert!(c.points().len() >= 2 && c.is_proposed());
+    near_loose(c.length_mm(), data::length() - 20.0);
+    // It stays in the middle of the tube.
+    let path = c.path.clone().unwrap();
+    let mut off: f64 = 0.0;
+    for i in 0..=100 {
+        let point = path.at(path.length().mm() * f64::from(i) / 100.0).point;
+        let nearest = (0..=500)
+            .map(|k| data::length() * f64::from(k) / 500.0)
+            .map(|along| far(data::middle(along), point))
+            .fold(f64::MAX, f64::min);
+        off = off.max(nearest);
+    }
+    println!("automatic path: at most {off:.2} mm beside the middle");
+    assert!(off < 2.0, "{off}");
+    assert!(p.query_by_label_contains("Found automatically").is_some());
+    // The points are like all others. Once one is moved, the path is no proposal any more.
+    let c = curve(&mut p, tab);
+    let to = c.points()[1].map(|v| v + 0.5);
+    assert!(c.edit(viewer_cpr::Edit::Move(1, to)));
+    assert!(!c.is_proposed());
+    c.undo();
+    c.undo();
+    assert!(c.points().is_empty(), "one step to undo");
+
+    // Its own words, in place of a path through the gap.
+    let volume = {
+        let tab = open(&mut p, "Interrupted tube");
+        (tab, volume(&mut p, tab))
+    };
+    let ctx = p.ctx.clone();
+    let (tab, volume) = volume;
+    curve(&mut p, tab).start_search(&volume, ends, &ctx);
+    until(&mut p, "the answer", settled);
+    p.step();
+    p.step();
+    let why = curve(&mut p, tab).search_error.clone().expect("refused");
+    println!("refused: {why}");
+    assert!(curve(&mut p, tab).points().is_empty());
+    assert!(p.query_by_label_contains(&why).is_some());
+
+    // A search that nobody waits for any more changes nothing.
+    curve(&mut p, tab).start_search(&volume, ends, &ctx);
+    assert!(curve(&mut p, tab).edit(viewer_cpr::Edit::Add([0.0, 0.0, 40.0])));
+    assert!(curve(&mut p, tab).search.is_none());
+    for _ in 0..10 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        p.step();
+    }
+    let c = curve(&mut p, tab);
+    assert_eq!((c.points().len(), c.search_error.clone()), (1, None));
+}
+
+fn near_loose(value: f64, wanted: f64) {
+    println!("automatic path: {value:.3} mm, wanted {wanted:.3} mm");
+    assert!((value / wanted - 1.0).abs() < 0.03, "{value} {wanted}");
+}
+
+#[test]
+fn refusals_folds_and_the_edge_of_the_volume_are_shown() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    let c = curve(&mut p, tab);
+    let again = *c.points().last().unwrap();
+    assert!(!c.edit(viewer_cpr::Edit::Add(again)));
+    p.step();
+    p.step();
+    let words = "Points 17 and 18 are at the same place.";
+    assert!(p.query_all_by_label(words).count() > 0);
+
+    // Wider than the bend: marked, and never without a word.
+    let c = curve(&mut p, tab);
+    c.shape.width_mm = 120.0;
+    c.shape.turn = {
+        let path = c.path.as_ref().unwrap();
+        let frame = path.at(path.length().mm() / 2.0);
+        let center: Vec3 = [0.0, 10.0, 45.0];
+        let to: Vec3 = std::array::from_fn(|i| center[i] - frame.point[i]);
+        let side = viewer_types::cross(frame.tangent, frame.normal);
+        viewer_types::dot(to, side).atan2(viewer_types::dot(to, frame.normal))
+    };
+    p.step();
+    until(&mut p, "the picture", settled);
+    p.step();
+    let made = curve(&mut p, tab).curved.made.as_ref().unwrap();
+    assert!(!made.folded.is_empty() && made.share_outside > 0.0);
+    // The fold begins at the centre of the circle.
+    let row = made.sheet.pixel_of([0.0, 71.0])[1];
+    let part = made
+        .folded
+        .iter()
+        .find(|p| p.rows[0] <= row && row <= p.rows[1])
+        .expect("folded in the middle");
+    let edges = part.columns.map(|c| made.sheet.place([c, 0.0])[0].abs());
+    let edge = edges[0].min(edges[1]);
+    assert!((edge - data::RADIUS).abs() < 1.0, "{edge}");
+    assert!(p.query_by_label_contains("Bend too tight").is_some());
+    assert!(p.query_by_label_contains("outside the volume").is_some());
+}
+
+/// The path comes back with the session, and the volume of an MPR window is used again.
+#[test]
+fn a_session_and_a_shared_volume() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let id = series(&mut p, "Curved tube");
+    app(&mut p).request(Request::To(FeatureKind::Mpr, Command::OpenSeries(id)));
+    p.step();
+    until(&mut p, "the MPR window", |a| a.features.mpr.settled());
+    let used = app(&mut p).features.mpr.bytes();
+    assert!(used > 0);
+    // There is no room for a second one, and none is needed.
+    app(&mut p).settings_mut().mpr.memory_mb = 256.max(used.div_ceil(1 << 20));
+    let tab = with_path(&mut p);
+    let own = volume(&mut p, tab);
+    let loaded = app(&mut p).features.mpr.loaded();
+    let theirs = &loaded[0].volume;
+    assert!(Arc::ptr_eq(&own.volume().voxels, &theirs.volume().voxels));
+    assert_eq!(window(&mut p, tab).bytes(&loaded), 0);
+    assert!(window(&mut p, tab).bytes(&[]) > 0);
+
+    curve(&mut p, tab).shape.turn = 0.5;
+    curve(&mut p, tab).arc = 33.0;
+    let saved = app(&mut p).features.cpr.save();
+    let text = saved.to_string();
+    assert!(!text.contains("Example") && !text.contains("EX-5000"));
+    let before = curve(&mut p, tab).save();
+    app(&mut p).request(Request::Close(FeatureTab(FeatureKind::Cpr, tab)));
+    p.step();
+    p.step();
+    app(&mut p).with_features(|features, cx| features.cpr.restore(&saved, cx));
+    app(&mut p).request(Request::Show(FeatureTab(FeatureKind::Cpr, tab)));
+    p.step();
+    until(&mut p, "the restored window", settled);
+    assert_eq!(curve(&mut p, tab).save(), before);
+    let title = app(&mut p).features.cpr.title(tab);
+    assert!(title.starts_with(NAME), "{title}");
+}

@@ -28,6 +28,7 @@ jobs:
           . crates/app/ci/windows.ps1
           # In this step, because the archive ends together with the step that starts it.
           if ("${{ matrix.part }}" -eq "pacs") { . crates/app/ci/pacs.ps1 }
+          if ("${{ matrix.part }}" -eq "print") { . crates/app/ci/print.ps1 }
           New-Item -ItemType Directory out/flow | Out-Null
           $a = @("--library", "library", "--import", "data", "--flow", "out/flow",
                  "--flow-part", "${{ matrix.part }}",
@@ -43,6 +44,11 @@ jobs:
             echo "passed $($r.passed), error '$($r.error)', $($r.adapter), longest frame $($r.longest_frame_ms) ms in $($r.longest_frame_step)"
           } else { echo "flow.json is missing"; $code = 1 }
           if ($code -ne 0) { exit 1 }
+      - name: Length of the printed lines
+        if: matrix.part == 'print'
+        run: |
+          python -m pip install --quiet pymupdf==1.26.4 numpy==2.3.3
+          python crates/app/ci/print.py out/flow/ruler.pdf out/flow/printed.pdf out/flow/printed-across.pdf
       - name: What the parts of a frame cost with software DX12
         if: always() && matrix.part == 'base'
         shell: pwsh
@@ -86,6 +92,23 @@ jobs:
           if ($p.ExitCode -ne 1) { throw "wrong exit code" }
           if (Select-String -Quiet "panicked" out/message-box.err.txt) { throw "it panicked" }
           if (-not (Select-String -Quiet "^error: " out/message-box.err.txt)) { throw "no reason was printed" }
+      - name: A lost database, and the copy that the end of the program made
+        if: matrix.part == 'migrate'
+        shell: pwsh
+        run: |
+          . crates/app/ci/windows.ps1
+          $copies = @(Get-ChildItem library/backups -Filter "library-*.sqlite")
+          echo "copies of the database: $($copies.Count)"
+          if ($copies.Count -ne 1) { throw "no copy was made at the end of the program" }
+          Remove-Item library/library.sqlite-wal, library/library.sqlite-shm -ErrorAction SilentlyContinue
+          Clear-Content library/library.sqlite
+          $p = Start-Viewer @("--library", "library", "--backend", "dx12", "--software") out/lost
+          Start-Sleep -Seconds 20
+          Save-Screen "$PWD/out/lost-database.png"
+          if ($p.HasExited) { Get-Content out/lost.err.txt; throw "it ended" }
+          $null = $p.CloseMainWindow()
+          if (-not $p.WaitForExit(30000)) { $p.Kill(); throw "it did not end" }
+          if ((Get-Item library/library.sqlite).Length -ne 0) { throw "the lost database was changed" }
       - uses: actions/upload-artifact@v7
         if: always()
         with:

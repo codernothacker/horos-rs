@@ -3,13 +3,17 @@
 
 use super::crop::{Crop, Side};
 use super::curve::{Curve, presets};
+use super::cuts::{Action, Connected, Cut, Cuts, Kept, Seen, Target};
 use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
 use crate::mpr::look::{Look, SavedLook, Unit, full_range, no_suv, reading};
 use crate::mpr::position;
+use crate::tasks::Tasks;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, channel};
 use viewer_engine::{EdgeLabels, PixelUnit};
 use viewer_mpr::{SeriesVolume, Warning};
 use viewer_render::{
@@ -68,6 +72,10 @@ pub enum Tool {
     Window,
     Pan,
     Zoom,
+    /// Draws an outline.
+    Scissor,
+    /// A click hides what is connected, such as bone.
+    Connected,
 }
 
 /// What the mouse holds.
@@ -79,6 +87,7 @@ pub enum Grab {
     Pan,
     /// Where it began, in pixels.
     Zoom([f64; 2]),
+    Outline,
     /// A side of the crop box: where the side and the pointer were, and the way of the side on
     /// the screen, both in points. See [`super::crop::along`].
     Side {
@@ -94,6 +103,45 @@ pub enum Grab {
 pub enum Chosen {
     Opacity(usize),
     Color(usize),
+}
+
+/// Drawn with the scissor. It belongs to one view: when that changes it is gone.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Outline {
+    pub seen: Seen,
+    /// In pixels of that view.
+    pub points: Vec<[f64; 2]>,
+}
+
+impl Outline {
+    /// Enough for any line that a hand draws.
+    const MOST: usize = 20_000;
+
+    /// Points nearer than two pixels change nothing that one could see.
+    pub fn add(&mut self, point: [f64; 2]) {
+        let far = |p: &[f64; 2]| (p[0] - point[0]).hypot(p[1] - point[1]) >= 2.0;
+        if self.points.last().is_none_or(far) && self.points.len() < Self::MOST {
+            self.points.push(point);
+        }
+    }
+}
+
+/// What was seen at a click that is to hide what is connected.
+#[derive(Clone, Copy)]
+struct Bone {
+    ray: Vec3,
+    crop: Option<CropBox>,
+}
+
+/// How the cuts are made.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Cutting {
+    /// The scissor leaves what is behind the clicked point.
+    pub not_behind: bool,
+    /// The smallest value of what a click hides.
+    pub low: f64,
+    pub keep_only: bool,
+    pub spare_others: bool,
 }
 
 /// What was clicked.
@@ -128,7 +176,14 @@ pub struct Scene {
     pub grab: Option<Grab>,
     pub chosen: Option<Chosen>,
     pub marked: Option<Marked>,
-    picking: Option<Picking>,
+    picking: Option<(Picking, Option<Bone>)>,
+    pub cuts: Cuts,
+    pub cutting: Cutting,
+    pub outline: Option<Outline>,
+    /// The answer to [`Self::ask_file`].
+    file_dialog: Option<Receiver<Option<Action>>>,
+    /// Asks for a frame from another thread.
+    pub wake: Arc<dyn Fn() + Send + Sync>,
     /// The name of a new preset while it is being typed.
     pub naming: Option<String>,
     /// Picture without anything on it, for a comparison with the reference.
@@ -151,7 +206,7 @@ impl Scene {
         Ok(Self {
             name,
             curve: first_curve(&volume, &look)?,
-            look,
+            look: look.clone(),
             on_gpu: None,
             offered,
             detail: Detail::Full,
@@ -167,6 +222,20 @@ impl Scene {
             chosen: None,
             marked: None,
             picking: None,
+            cuts: Cuts::default(),
+            cutting: Cutting {
+                not_behind: false,
+                // For CT with contrast: most of bone, and hardly soft tissue.
+                low: match volume.unit() {
+                    PixelUnit::Hounsfield => 200.0,
+                    _ => look.window.center,
+                },
+                keep_only: false,
+                spare_others: true,
+            },
+            outline: None,
+            file_dialog: None,
+            wake: Arc::new(|| {}),
             naming: None,
             bare: false,
             note: None,
@@ -243,19 +312,42 @@ impl Scene {
         let Some(shown) = self.picture.shown() else {
             return;
         };
+        let connected = self.tool == Tool::Connected;
+        if connected && self.cuts.is_busy() {
+            return;
+        }
         self.picking = None;
         if Mode::of(&shown.wanted.mode) == Mode::Mean {
             let text = "A mean belongs to no single position.";
             self.marked = Some(Marked::Nothing(text.into()));
             return;
         }
-        self.picking = Some(Picking::start(gfx, shown.wanted.clone(), pixel));
+        let ray = shown.wanted.camera.ray(shown.wanted.size, pixel);
+        let ray = ray.ok().filter(|_| connected);
+        let bone = ray.map(|r| Bone {
+            ray: r.direction,
+            crop: shown.wanted.crop,
+        });
+        let picking = Picking::start(gfx, shown.wanted.clone(), pixel);
+        self.picking = Some((picking, bone));
     }
 
     /// The position in the patient, once, when a click has found one.
     pub fn picked(&mut self) -> Option<Vec3> {
-        let result = self.picking.as_ref()?.result()?.clone();
+        let (picking, bone) = self.picking.as_ref()?;
+        let (result, bone) = (picking.result()?.clone(), *bone);
         self.picking = None;
+        if let (Ok(Some(pick)), Some(Bone { ray, crop })) = (&result, bone) {
+            self.cut(Action::Connected(Connected {
+                at: pick.position,
+                ray,
+                low: self.cutting.low,
+                keep_only: self.cutting.keep_only,
+                spare_others: self.cutting.spare_others,
+                crop,
+            }));
+            return None;
+        }
         let (marked, position) = match result {
             Ok(Some(pick)) => {
                 // From all voxels, also when the picture has only some of them.
@@ -284,6 +376,85 @@ impl Scene {
         }
     }
 
+    // Hiding
+
+    /// Begins to change what is hidden.
+    pub fn cut(&mut self, action: Action) {
+        let target = self.target();
+        let wake = Arc::clone(&self.wake);
+        self.cuts.start(action, &self.volume, target, wake);
+    }
+
+    /// Where the mask for the present volume on the GPU goes.
+    fn target(&self) -> Option<Target> {
+        let on_gpu = self.on_gpu.as_ref()?;
+        Some(Target {
+            gfx: Arc::clone(on_gpu.gfx()),
+            volume: on_gpu.sent()?.volume.clone(),
+            number: on_gpu.number,
+        })
+    }
+
+    /// What the user sees, for an outline or a click.
+    pub fn view(&self) -> Seen {
+        let crop = match self.picture.shown() {
+            Some(shown) => shown.wanted.crop,
+            None => self.crop_box(),
+        };
+        Seen {
+            camera: self.seen(),
+            size: self.seen_size(),
+            crop,
+        }
+    }
+
+    /// Uses the outline and takes it away.
+    pub fn cut_outline(&mut self, cut: Cut) {
+        if self.cuts.is_busy() {
+            return;
+        }
+        let Some(outline) = self.outline.take() else {
+            return;
+        };
+        let deepest = match &self.marked {
+            Some(Marked::Point(at, _)) if self.cutting.not_behind => Some(*at),
+            _ => None,
+        };
+        self.cut(Action::Cut {
+            seen: outline.seen,
+            outline: outline.points,
+            cut,
+            deepest,
+        });
+    }
+
+    /// Asks where cuts are to be saved, or which are to be opened.
+    pub fn ask_file(&mut self, save: bool, tasks: &Tasks) -> Result<(), String> {
+        // Made on this thread, as macOS demands, and awaited on another one.
+        let dialog = rfd::AsyncFileDialog::new().add_filter("Cuts of a volume", &["cuts"]);
+        let picked: Pin<Box<dyn Future<Output = _> + Send>> = if save {
+            let dialog = dialog.set_title("Save the cuts");
+            Box::pin(dialog.set_file_name("volume.cuts").save_file())
+        } else {
+            Box::pin(dialog.set_title("Open cuts").pick_file())
+        };
+        let (sender, answer) = channel();
+        let wake = Arc::clone(&self.wake);
+        tasks.detached("3d-cuts-dialog", move |_| {
+            let picked = pollster::block_on(picked).map(|f| f.path().to_owned());
+            let _ = sender.send(picked.map(|p| {
+                if save {
+                    Action::Save(p)
+                } else {
+                    Action::Load(p)
+                }
+            }));
+            wake();
+        })?;
+        self.file_dialog = Some(answer);
+        Ok(())
+    }
+
     // Drawing
 
     /// Before each frame.
@@ -299,6 +470,15 @@ impl Scene {
             let there = self.offered.take().filter(|_| self.detail == Detail::Full);
             self.on_gpu = Some(OnGpu::start(gfx, &self.volume, self.detail, there));
         }
+        let dialog = self.file_dialog.as_ref().filter(|_| !self.cuts.is_busy());
+        if let Some(picked) = dialog.and_then(|d| d.try_recv().ok()) {
+            self.file_dialog = None;
+            if let Some(action) = picked {
+                self.cut(action);
+            }
+        }
+        let (target, wake) = (self.target(), Arc::clone(&self.wake));
+        self.cuts.logic(&self.volume, target, wake);
     }
 
     /// Why the volume is not on the GPU.
@@ -341,6 +521,7 @@ impl Scene {
             camera: self.camera(),
             mode: self.ray_mode(outside).ok()?,
             crop: self.crop_box(),
+            mask: self.cuts.mask(on_gpu.number).ok()?,
             size: self.size(),
         })
     }
@@ -349,7 +530,7 @@ impl Scene {
     /// because it would wait for them.
     pub fn is_ready(&self, gfx: &Gfx) -> bool {
         self.wanted(gfx)
-            .is_some_and(|w| gfx.caster.is_ready(&w.volume, &w.mode, false))
+            .is_some_and(|w| gfx.caster.is_ready(&w.volume, &w.mode, w.mask.is_some()))
     }
 
     /// Brings the picture closer to the present state. Its size is known by now.
@@ -401,16 +582,48 @@ impl Scene {
         pixel_mm(&self.seen(), self.seen_size())
     }
 
+    /// The picture hides what is hidden now.
+    fn cuts_are_shown(&self) -> bool {
+        let number = self.on_gpu.as_ref().map_or(0, |g| g.number);
+        let Ok(mask) = self.cuts.mask(number) else {
+            return self.cuts.mask_error().is_some();
+        };
+        let shown = self.picture.shown();
+        shown.is_some_and(|s| s.wanted.cuts() == mask.map(|m| m.1))
+    }
+
     /// Everything is there and what is on the screen is no draft.
     pub fn settled(&self, needs_gpu: bool) -> bool {
-        !needs_gpu
-            || self.gpu_error().is_some()
-            || self.picture.error().is_some()
-            || self.picking.is_none() && self.picture.is_settled()
+        !self.cuts.is_busy()
+            && (!needs_gpu
+                || self.gpu_error().is_some()
+                || self.picture.error().is_some()
+                || self.picking.is_none() && self.picture.is_settled() && self.cuts_are_shown())
+    }
+
+    /// What was asked for last is on the screen, perhaps as a draft that is marked as one.
+    pub fn answered(&self, needs_gpu: bool) -> bool {
+        self.settled(needs_gpu)
+            || !self.cuts.is_busy() && self.picture.is_answered() && self.cuts_are_shown()
+    }
+
+    /// For the output of `--flow`.
+    pub fn state(&self) -> String {
+        let on_gpu = self.on_gpu.as_ref().map(OnGpu::state);
+        format!(
+            "{:?}, picking {}, cuts at work {}, place {:?}, {}, {}",
+            self.mode,
+            self.picking.is_some(),
+            self.cuts.is_busy(),
+            self.place,
+            on_gpu.unwrap_or_else(|| "nothing sent".into()),
+            self.picture.state()
+        )
     }
 
     pub fn error(&self) -> Option<String> {
         let gpu = self.gpu_error().cloned();
+        let gpu = gpu.or(self.cuts.mask_error().cloned());
         gpu.or(self.picture.error()).map(|e| e.to_string())
     }
 
@@ -419,6 +632,7 @@ impl Scene {
         self.lost
             || self.gpu_error() == Some(&RenderError::DeviceLost)
             || picture == Some(RenderError::DeviceLost)
+            || self.cuts.mask_error() == Some(&RenderError::DeviceLost)
     }
 
     /// What the reader has to know, in full sentences.
@@ -427,6 +641,14 @@ impl Scene {
         let warnings = volume.warnings().iter().map(Warning::to_string);
         let more = [no_suv(volume), tilt(volume), self.note.clone()];
         let mut all: Vec<String> = warnings.chain(more.into_iter().flatten()).collect();
+        if let Some(Err(e)) = &self.cuts.said {
+            all.push(e.clone());
+        }
+        if let Kept::Lost(why) = &self.cuts.kept {
+            all.push(format!(
+                "What is hidden would be shown again if the program had to start again: {why}"
+            ));
+        }
         if self.detail == Detail::Coarser {
             all.push(
                 "The volume is drawn with half the resolution, because graphics memory is \
@@ -443,6 +665,9 @@ impl Scene {
         let shown = self.picture.shown();
         if self.crop.hides() || shown.is_some_and(|s| s.wanted.crop.is_some()) {
             marks.push("Cropped: parts are hidden");
+        }
+        if self.cuts.hides() || shown.is_some_and(|s| s.wanted.mask.is_some()) {
+            marks.push("Cut away: parts are hidden");
         }
         for warning in self.volume.warnings() {
             match warning {
@@ -474,6 +699,11 @@ impl Scene {
             curve: self.curve.clone(),
             crop: self.crop,
             detail: self.detail,
+            cuts: match self.cuts.kept {
+                Kept::Nothing => SavedCuts::Nothing,
+                Kept::File => SavedCuts::File,
+                Kept::Lost(_) => SavedCuts::Lost,
+            },
         }
     }
 
@@ -491,6 +721,18 @@ impl Scene {
         self.mode = saved.mode;
         self.look.restore(&saved.look);
         self.detail = saved.detail;
+        match saved.cuts {
+            SavedCuts::Nothing => {}
+            SavedCuts::File => {
+                let wake = Arc::clone(&self.wake);
+                self.cuts.restore(&self.volume, wake);
+            }
+            SavedCuts::Lost => {
+                let text = "What was hidden before the program started again could not be kept. \
+                            Everything is shown.";
+                self.cuts.said = Some(Err(text.into()));
+            }
+        }
     }
 }
 
@@ -514,6 +756,17 @@ pub struct SavedScene {
     curve: Curve,
     crop: Crop,
     detail: Detail,
+    #[serde(default)]
+    cuts: SavedCuts,
+}
+
+/// The cuts themselves are in a file, which is written when they change.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+enum SavedCuts {
+    #[default]
+    Nothing,
+    File,
+    Lost,
 }
 
 /// Slices that are not perpendicular to the direction in which they are stacked.

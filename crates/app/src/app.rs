@@ -4,6 +4,7 @@
 
 use crate::adapter;
 use crate::args::Args;
+use crate::backup::Backups;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
@@ -91,13 +92,15 @@ pub fn run(args: &Args) -> Result<u8, String> {
     let outcome = flow.as_ref().map(Flow::outcome);
     let restart = Arc::new(Restart::new(args, folder.clone()));
     let for_shell = Arc::clone(&restart);
+    let unattended = args.unattended();
     // wgpu panics in some calls when the device is lost.
     let ended = catch_unwind(AssertUnwindSafe(|| {
         eframe::run_native(
             "viewer",
             options,
             Box::new(move |cc| {
-                let mut app = App::new(&cc.egui_ctx, folder, paths.import)?;
+                let mut app = App::new(&cc.egui_ctx, folder, Vec::new())?;
+                app.import_at_start(paths.import, unattended);
                 app.open_paths(paths.open);
                 app.set_desk(desk);
                 let shell = Shell::new(cc, app, session, flow, for_shell)?;
@@ -398,6 +401,7 @@ pub struct App {
     /// The tab that covers the screen, and whether the system has done that already.
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
+    backups: Backups,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
 }
@@ -455,6 +459,7 @@ impl App {
             width: 0.0,
             full_screen: None,
             features: Features::default(),
+            backups: Backups::default(),
             closing: None,
             folder,
             tasks,
@@ -517,6 +522,7 @@ impl App {
             window: self.window,
             import_stopped: self.importing.is_some()
                 || !self.import_next.is_empty()
+                || !self.media_next.is_empty()
                 || !self.open_next.is_empty(),
             ..Default::default()
         };
@@ -604,12 +610,17 @@ impl App {
         self.import_next.extend(paths);
     }
 
-    /// What a person has chosen. A single folder may have a DICOMDIR, and then the user can
-    /// choose from it. Without one it is imported as it is.
-    fn import_chosen(&mut self, mut paths: Vec<PathBuf>) {
-        match paths.len() {
-            1 => self.media_next.append(&mut paths),
-            _ => self.import(paths),
+    /// What a person has chosen. A folder may have a DICOMDIR, and then the user can choose
+    /// from it. Without one it is imported as it is.
+    fn import_chosen(&mut self, paths: Vec<PathBuf>) {
+        self.media_next.extend(paths);
+    }
+
+    /// From the command line. In a script nobody is there to choose.
+    pub fn import_at_start(&mut self, paths: Vec<PathBuf>, script: bool) {
+        match script {
+            true => self.import(paths),
+            false => self.import_chosen(paths),
         }
     }
 
@@ -639,7 +650,7 @@ impl App {
                 self.open_asked = Some(Instant::now());
             }
             self.open_paths(paths.open);
-            self.import(paths.import);
+            self.import_chosen(paths.import);
         }
         let ctx = self.tasks.bus.ctx();
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
@@ -976,17 +987,22 @@ impl App {
                 self.close_view(id);
             }
         }
-        if self.library_open() {
-            for path in std::mem::take(&mut self.media_next) {
-                self.request(feature::Request::To(Kind::Media, Command::ReadMedia(path)));
-            }
+        if self.library_open() && !self.media_next.is_empty() {
+            let paths = std::mem::take(&mut self.media_next);
+            self.request(feature::Request::To(Kind::Media, Command::ReadMedia(paths)));
         }
         self.with_features(|features, cx| {
+            features.cpr.know(&features.mpr);
             features.volume3d.know(&features.mpr);
             for kind in Kind::ALL {
                 features.get_mut(*kind).logic(cx);
             }
         });
+        if let Shelf::Open(library) = &self.shelf
+            && self.closing.is_none()
+        {
+            self.backups.logic(library, &self.tasks);
+        }
         if !self.library_open() {
             return;
         }
@@ -1624,6 +1640,10 @@ impl App {
             for view in self.views.values_mut() {
                 view.leave(Leaving::Program);
             }
+            // After the views, which may still have ROIs to save.
+            if let Shelf::Open(library) = &self.shelf {
+                self.backups.at_the_end(library, &self.tasks);
+            }
         }
     }
 
@@ -1641,6 +1661,9 @@ impl App {
         if waited < FEATURE_GRACE {
             let features = Kind::ALL.iter().map(|k| self.features.get(*k));
             busy.extend(features.filter_map(Feature::closing));
+            if self.backups.is_running() {
+                busy.push("Copying the database");
+            }
         }
         busy
     }
@@ -1653,6 +1676,7 @@ impl App {
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
+        self.backups.stop();
         // Threads that still work with it would keep it from being closed.
         if let Shelf::Open(library) = &self.shelf {
             library.checkpoint();

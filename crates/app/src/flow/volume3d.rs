@@ -5,8 +5,11 @@ use super::{Picture, PixelCheck, Stage, Step};
 use crate::app::App;
 use crate::feature::{Command, FeatureTab, Kind, Request};
 use crate::timing::Action;
-use crate::volume3d::{Mode, Scene, Side, Stage as Content, Window};
+use crate::volume3d::{
+    Action as Action3d, Cut as CutKind, Mode, Outline, Scene, Side, Stage as Content, Tool, Window,
+};
 use eframe::egui::{self, ViewportId};
+use std::time::Duration;
 use viewer_library::SeriesId;
 use viewer_render::ViewFrom;
 use viewer_types::Window as Levels;
@@ -19,6 +22,9 @@ const PIXEL_TOLERANCE: u8 = 2;
 const EDGES: usize = 5;
 /// The reference takes every so many pixels in both directions.
 const STEP: u32 = 5;
+
+/// For full pictures on a software adapter. There are drafts long before.
+const FULL_LIMIT: Duration = Duration::from_secs(150);
 
 type Steps = Vec<Box<dyn Step>>;
 type Work = fn(&mut Scene);
@@ -105,6 +111,25 @@ pub fn steps() -> Steps {
             drafts: 0,
         }),
         equal("pixels-after-mip-drag", 1),
+        look("scissor-outline", 1, |s| {
+            s.look.invert = false;
+            s.look.clut = 0;
+            s.mode = Mode::Volume;
+            s.curve.set_window(Levels {
+                center: 500.0,
+                width: 500.0,
+            });
+            s.look_from(ViewFrom::Anterior);
+            s.turn([60.0, 30.0]);
+            s.tool = Tool::Scissor;
+        }),
+        Box::new(Cut(1)),
+        equal("pixels-cut", 1),
+        look("cut-undone", 1, |s| s.cut(Action3d::Undo)),
+        equal("pixels-cut-undone", 1),
+        Box::new(Bone(1)),
+        equal("pixels-without-bone", 1),
+        look("everything-again", 1, |s| s.cut(Action3d::ShowAll)),
         open("tilted-gantry", 2, "Tilted"),
         equal("pixels-tilted", 2),
         look("tilted-volume", 2, |s| {
@@ -137,6 +162,15 @@ fn window(app: &mut App, tab: u32) -> Result<&mut Window, String> {
 fn scene(app: &mut App, tab: u32) -> Result<&mut Scene, String> {
     let scene = window(app, tab)?.scene_mut();
     scene.ok_or_else(|| "the 3D window shows no volume".into())
+}
+
+/// When the drafts and the full picture came.
+fn steps_of(scene: &Scene) -> String {
+    let steps = scene.picture.steps.iter().map(|(pixels, ms)| match pixels {
+        1 => format!("full after {ms} ms"),
+        n => format!("1/{n} after {ms} ms"),
+    });
+    steps.collect::<Vec<_>>().join(", ")
 }
 
 fn no_draft(scene: &Scene) -> Result<(), String> {
@@ -203,6 +237,10 @@ impl Step for Open {
         self.tab == 1
     }
 
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         let command = Command::OpenSeries(series(app, self.series)?);
         stage.tab = Some(FeatureTab(Kind::Volume3d, self.tab));
@@ -222,7 +260,8 @@ impl Step for Open {
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         let scene = scene(app, self.tab)?;
-        stage.note = Some(format!("{} notices", scene.notices().len()));
+        let (steps, notices) = (steps_of(scene), scene.notices().len());
+        stage.note = Some(format!("{steps}, {notices} notices"));
         no_draft(scene)
     }
 }
@@ -243,6 +282,10 @@ impl Step for Seen {
     /// The full picture begins only when nothing has moved for a while.
     fn slow_by_nature(&self) -> bool {
         true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
     }
 
     fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
@@ -274,8 +317,7 @@ impl Step for Seen {
         if [&*l.left, &*l.right, &*l.top, &*l.bottom] != self.letters {
             return Err(format!("wrong letters: {l:?}"));
         }
-        let full = scene.picture.full_ms;
-        stage.note = full.map(|ms| format!("full picture in {ms} ms"));
+        stage.note = Some(steps_of(scene));
         no_draft(scene)
     }
 }
@@ -296,6 +338,10 @@ impl Step for Do {
         true
     }
 
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
     fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         (self.work)(scene(app, self.tab)?);
         Ok(())
@@ -310,8 +356,105 @@ impl Step for Do {
         Ok(stage.settled(app))
     }
 
-    fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
-        no_draft(scene(app, self.tab)?)
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let scene = scene(app, self.tab)?;
+        stage.note = Some(steps_of(scene));
+        no_draft(scene)
+    }
+}
+
+/// Draws with the scissor and hides what lies under the line.
+struct Cut(u32);
+
+impl Step for Cut {
+    fn name(&self) -> String {
+        "cut".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let scene = scene(app, self.0)?;
+        let (seen, [w, h]) = (scene.view(), scene.size().map(f64::from));
+        let line = [[0.52, 0.2], [0.8, 0.25], [0.75, 0.6], [0.6, 0.45]];
+        let points = line.map(|p| [p[0] * w, p[1] * h]).to_vec();
+        scene.outline = Some(Outline { seen, points });
+        scene.cut_outline(CutKind::RemoveInside);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        hidden(scene(app, self.0)?, stage)
+    }
+}
+
+/// Something is hidden, and the picture says so.
+fn hidden(scene: &Scene, stage: &mut Stage) -> Result<(), String> {
+    no_draft(scene)?;
+    stage.note = Some(format!("{:.1} ml hidden", scene.cuts.state.ml));
+    if scene.cuts.state.voxels == 0 {
+        return Err("nothing is hidden".into());
+    }
+    let said = scene.marks().iter().any(|m| m.contains("hidden"));
+    said.then_some(())
+        .ok_or("it does not say that parts are hidden".into())
+}
+
+/// Clicks on the cube, which is as dense as bone.
+struct Bone(u32);
+
+impl Step for Bone {
+    fn name(&self) -> String {
+        "bone-removed".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let gfx = app.features.volume3d.gfx.clone().ok_or("no shaders")?;
+        let scene = scene(app, self.0)?;
+        scene.tool = Tool::Connected;
+        scene.cutting.low = 600.0;
+        // The middle of the cube in `examples/make_test_data/volume3d.rs`.
+        let view = scene.view();
+        let pixel = view.camera.pixel_of(view.size, [-20.0, 6.0, 45.0]);
+        let pixel = pixel.map_err(|e| e.to_string())?;
+        scene.pick(&gfx, pixel.ok_or("the cube is behind the eye")?);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        hidden(scene(app, self.0)?, stage)
     }
 }
 
@@ -329,6 +472,10 @@ impl Step for Drag {
 
     fn slow_by_nature(&self) -> bool {
         true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
     }
 
     fn done(

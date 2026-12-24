@@ -23,14 +23,15 @@ pub enum NotExact {
     NotUnderstood,
     #[error("the library compares text in another way")]
     Text,
-    /// `date >= today` also finds studies dated in the future, or at another hour.
-    #[error("the library has no such rule for days relative to today")]
+    /// `date >= today` is one of the library, but not an end that moves, or hours.
+    #[error("the library has no such rule for dates relative to now")]
     RelativeDate,
     #[error("the rule compares the time of day, and the library only the date")]
     TimeOfDay,
     #[error("the time zone of the Mac is not known")]
     TimeZone,
-    #[error("the dates when studies were added or opened are not taken over")]
+    /// The library counts whole days back from now. Horos counts hours, or from midnight.
+    #[error("the library has no such rule for when a study was added or opened")]
     AddedOrOpened,
     /// Horos leaves SR, PR, OT, SC and KO out when a study has another modality.
     #[error("Horos and the library list this modality for different studies")]
@@ -815,7 +816,22 @@ fn choices<'a>(expr: &'a Expr, out: &mut Vec<&'a Expr>) {
     }
 }
 
+fn is_relative(expr: &Expr) -> bool {
+    match expr {
+        Expr::Constant(_) => false,
+        Expr::And(all) | Expr::Or(all) => all.iter().any(is_relative),
+        Expr::Not(one) => is_relative(one),
+        Expr::Compare(_, _, _, value) => matches!(value, Value::Ago(_) | Value::DaysAgo(_)),
+    }
+}
+
 impl Rule {
+    /// Whether what it finds changes as time goes by. A list of what it finds now would be
+    /// wrong tomorrow.
+    pub fn is_relative(&self) -> bool {
+        is_relative(&self.0)
+    }
+
     /// A filter with the same meaning. Ask both about the studies all the same, see
     /// [`NotExact::OtherResult`].
     pub fn to_filter(&self, context: &Context) -> Result<StudyFilter, NotExact> {
@@ -824,6 +840,7 @@ impl Rule {
         terms(&self.0, &mut all);
         // First and last day.
         let (mut from, mut to) = (None::<i64>, None::<i64>);
+        let mut since = None::<u32>;
         let (mut not_empty, mut not_nil) = (false, false);
         for term in all {
             let mut any = Vec::new();
@@ -878,6 +895,11 @@ impl Rule {
                     (Field::Date(DateField::Added | DateField::Opened), _) => {
                         return Err(NotExact::AddedOrOpened);
                     }
+                    // Both count from midnight, and include dates in the future.
+                    (Field::Date(DateField::Study), Value::DaysAgo(n)) if *op == Op::Ge => {
+                        let n = u32::try_from(*n).map_err(|_| NotExact::RelativeDate)?;
+                        since = Some(since.map_or(n, |s| s.min(n)));
+                    }
                     (Field::Date(DateField::Study), Value::Ago(_) | Value::DaysAgo(_)) => {
                         return Err(NotExact::RelativeDate);
                     }
@@ -897,6 +919,12 @@ impl Rule {
                 },
                 _ => return Err(NotExact::Combination),
             }
+        }
+        if since.is_some() {
+            if from.is_some() || to.is_some() {
+                return Err(NotExact::Combination);
+            }
+            filter.study_date = since.map(DateRange::SinceDays);
         }
         if from.is_some() || to.is_some() {
             let date = |day: Option<i64>| {
@@ -1079,6 +1107,19 @@ mod tests {
         );
         assert_eq!(states.locked, Some(true));
         assert_eq!(filter("").unwrap(), StudyFilter::default());
+        let today = filter("(modality CONTAINS 'XC') AND (date >= $NSDATE_TODAY)").unwrap();
+        assert_eq!(today.modalities, ["XC"]);
+        assert_eq!(today.study_date, Some(DateRange::SinceDays(0)));
+        let least = filter("date >= $NSDATE_MONTH AND date >= $NSDATE_WEEK").unwrap();
+        assert_eq!(least.study_date, Some(DateRange::SinceDays(7)));
+        for (rule, relative) in [
+            ("NOT (stateText == 1 OR dateAdded < $NSDATE_LASTHOUR)", true),
+            ("date BETWEEN {$NSDATE_YESTERDAY, $NSDATE_TODAY}", true),
+            ("date >= CAST(94588200.0, 'NSDate')", false),
+            ("", false),
+        ] {
+            assert_eq!(Rule::parse(rule).unwrap().is_relative(), relative, "{rule}");
+        }
     }
 
     #[test]
@@ -1087,7 +1128,18 @@ mod tests {
             ("name CONTAINS[cd] 'x'", NotExact::Text),
             ("comment != ''", NotExact::Text),
             ("comment != NIL", NotExact::Text),
-            ("date >= $NSDATE_TODAY", NotExact::RelativeDate),
+            ("date > $NSDATE_TODAY", NotExact::RelativeDate),
+            ("date >= $NSDATE_LASTHOUR", NotExact::RelativeDate),
+            (
+                "date >= $NSDATE_YESTERDAY AND date < $NSDATE_TODAY",
+                NotExact::RelativeDate,
+            ),
+            (
+                "date >= $NSDATE_TODAY AND date >= CAST(94588200.0, 'NSDate')",
+                NotExact::Combination,
+            ),
+            ("dateAdded >= $NSDATE_WEEK", NotExact::AddedOrOpened),
+            ("dateOpened >= $NSDATE_LAST6HOURS", NotExact::AddedOrOpened),
             ("dateAdded >= $NSDATE_LASTHOUR", NotExact::AddedOrOpened),
             // A second before and after midnight.
             ("date >= CAST(94588199, 'NSDate')", NotExact::TimeOfDay),

@@ -313,11 +313,17 @@ impl Scene {
         self.planes.apply(command)
     }
 
-    /// False when neither the base nor the one over it is this series.
+    /// False when neither the base nor the one over it is this series. The crosshair stays when
+    /// the position is not in the voxels of the base, or when nobody knows where it is there,
+    /// because the series over it has another frame of reference and was not registered: the
+    /// nearest point would be a wrong one.
     pub fn show_position(&mut self, series: SeriesId, at: Vec3) -> bool {
         let to = if self.base.series == series {
             at
         } else if let Some(over) = self.over.as_ref().filter(|o| o.layer.series == series) {
+            if over.fusion.chosen_despite().is_some() && over.fusion.residuals().is_none() {
+                return true;
+            }
             // The way back: how far it is along each axis of the base.
             let there = over.fusion.base_to_overlay();
             let origin = there.point([0.0; 3]);
@@ -327,7 +333,21 @@ impl Scene {
         } else {
             return false;
         };
-        self.apply(Command::MoveCrosshair { to });
+        let grid = self.planes.get().grid();
+        let (voxel, dims) = (grid.to_voxel(to), grid.dims());
+        // Up to the faces of the outermost voxels.
+        let half = 0.5 + 1e-6;
+        let inside = |i: usize| (-half..=f64::from(dims[i]) - 1.0 + half).contains(&voxel[i]);
+        if (0..3).all(inside) {
+            // The crosshair stops at the centres of these. Left to itself it would go there on
+            // the way to its old place, and so to the side.
+            let near = |i: usize| voxel[i].clamp(0.0, f64::from(dims[i]) - 1.0);
+            let to = match (0..3).all(|i| near(i) == voxel[i]) {
+                true => to,
+                false => grid.to_patient([near(0), near(1), near(2)]),
+            };
+            self.apply(Command::MoveCrosshair { to });
+        }
         true
     }
 

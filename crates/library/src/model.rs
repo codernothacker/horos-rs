@@ -45,6 +45,7 @@ id!(
     /// `pending`, as image and conflict ids are.
     pub(crate) FileId
 );
+id!(pub AttachmentId);
 id!(
     /// A file kept next to an image with the same SOP Instance UID.
     pub ConflictId
@@ -98,7 +99,11 @@ pub struct StudyRow {
     pub referring_physician: String,
     pub institution: String,
     pub modalities: Vec<String>,
+    /// When the study was added, also when that was in another program that it was taken
+    /// over from. Searching and sorting use this one.
     pub date_added: UnixTime,
+    /// When it came into this library.
+    pub date_arrived: UnixTime,
     pub date_opened: Option<UnixTime>,
     pub status: StudyStatus,
     pub comment: String,
@@ -110,6 +115,59 @@ pub struct StudyRow {
     pub key_image_count: u32,
     /// Files waiting for a decision, see [`crate::Library::conflicts`].
     pub conflict_count: u32,
+}
+
+/// A text about a study from another program, for reading only. `Debug` prints no text.
+#[derive(Clone, PartialEq, Eq)]
+pub struct StudyNote {
+    /// What it was there, such as `Comment 2`.
+    pub title: String,
+    pub text: String,
+}
+
+/// A file that belongs to a study, for example a report as a text document.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Attachment {
+    pub id: AttachmentId,
+    pub study: StudyId,
+    /// Name when it was attached, without characters that a file system refuses. May
+    /// identify a patient.
+    pub name: String,
+    pub size: u64,
+    pub date: UnixTime,
+    /// The stored file, with a name of the library. Do not let it be changed; see
+    /// [`crate::Library::copy_attachment`].
+    pub path: std::path::PathBuf,
+}
+
+/// One value for [`crate::Library::fill_in`].
+#[derive(Clone, PartialEq)]
+pub enum Annotation {
+    /// When the study was added to another program.
+    Added(StudyId, UnixTime),
+    /// When it was opened there. The later time counts.
+    Opened(StudyId, UnixTime),
+    Status(StudyId, StudyStatus),
+    StudyComment(StudyId, String),
+    SeriesComment(SeriesId, String),
+    Lock(StudyId),
+    /// Image and frame.
+    KeyImage(ImageId, u32),
+    /// Into a manual album.
+    InAlbum(AlbumId, StudyId),
+    Note(StudyId, StudyNote),
+}
+
+/// What became of an [`Annotation`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Filled {
+    /// The library had this value, or one that makes it needless.
+    Same,
+    New,
+    /// The library has another value, which stays.
+    Kept,
+    /// There is no such study, series, frame or manual album.
+    NotFound,
 }
 
 /// One display series, see [`crate::grouping`].
@@ -325,12 +383,18 @@ macro_rules! debug_id {
         }
     )*};
 }
-debug_id!(StudyRow SeriesRow QuarantineEntry Conflict);
+debug_id!(StudyRow Attachment SeriesRow QuarantineEntry Conflict);
 
 impl fmt::Debug for AttributeDifference {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let (group, element) = self.tag;
         write!(f, "AttributeDifference({group:04X},{element:04X})")
+    }
+}
+
+impl fmt::Debug for StudyNote {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("StudyNote { .. }")
     }
 }
 

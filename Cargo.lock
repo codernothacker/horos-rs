@@ -4281,9 +4281,11 @@ dependencies = [
  "eframe",
  "egui_dock",
  "egui_kittest",
+ "egui_system_font_provider",
  "png",
  "pollster 0.4.0",
  "rfd",
+ "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
@@ -4291,6 +4293,7 @@ dependencies = [
  "viewer-deid",
  "viewer-dicom-core",
  "viewer-engine",
+ "viewer-film",
  "viewer-library",
  "viewer-media",
  "viewer-migrate",
@@ -4434,6 +4437,7 @@ dependencies = [
  "viewer-dicom-core",
  "viewer-library",
  "viewer-roi-store",
+ "zip",
 ]
 
 [[package]]
