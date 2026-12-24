@@ -53,14 +53,14 @@ what is found with `SEED_CORPUS` stays in `target/`.
 | 1 | JPEG-LS data that ends without a marker keeps CharLS busy for ten seconds a frame (`read_high_bits` in `decoder_strategy.h`) | repaired in `jpeg_ls` in `crates/dicom-core/src/codec.rs`; 3 ms now |
 | 2 | A damaged length that puts the patient's name into the value of an element before it, and the name stays in the de-identified copy: in a number, or with Retain Device Identity in the text about the device. | repaired in `crates/deid/src/known.rs` |
 | 3 | A deflated file of 1 MB becomes 1 GB in memory, for a moment twice, and the import reads four files at once. Made by hand, no file here | repaired in `crates/dicom-core/src/bounded.rs`: this file is refused, and small ones end at 256 MB |
-| 4 | When the database of the library cannot be opened, the error holds the whole path. `privacy.ps1` shows it | open, `Error::Database` in `crates/library/src/error.rs` |
-| 5 | A damaged `library.sqlite-wal` is taken for an empty one, so the library opens without its studies and says nothing. The main file stays nearly empty, as `db` is closed before `reader`, which may only read. By hand | open, `Inner` in `crates/library/src/inner.rs` |
+| 4 | When the database of the library cannot be opened, the error holds the whole path. `privacy.ps1` shows it | repaired: `Error::Database` has only the code |
+| 5 | A damaged `library.sqlite-wal` is taken for an empty one, so the library opens without its studies and says nothing. The main file stays nearly empty, as `db` is closed before `reader`, which may only read. By hand | repaired in `crates/library`: a damaged log is noticed |
 
 When one is repaired: remove it from `KNOWN`, and say so here.
 
 ## Runs
 
-On 24 December 2026 on an M4, two minutes each. The last three began with real images as
+On 24 December 2026 on an M4, two minutes each if not noted. The last three began with real images as
 well, which are not here.
 
 | Target | Inputs | Coverage at the start, at the end |
@@ -68,14 +68,14 @@ well, which are not here.
 | `bounded` | 2 358 304 | 1295, 1778 |
 | `codecs` | 297 821 | 4729, 6936 |
 | `attributes` | 1 090 449 | 2030, 3218 |
-| `net_server` | 6 695 | 4427, 4876 |
+| `net_server`, 20 minutes | 73 641 | 3948, 5507 |
 | `net_client` | 223 948 | 4040, 4443 |
-| `deid` | 274 978 | 4426, 4568 |
+| `deid`, 20 minutes, after the repair | 1 211 969 | 3025, 5111 |
 | `roi_archive` | 625 561 | 1033, 1221 |
 | `roi_read` | 186 659 | 4608, 5462 |
 | `settings` | 156 831 | 857, 1927 |
 | `media`, with branch med1 | 132 924 | 1427, 2524 |
-| `dicom_file` | 5 693 | 7290, 7677 |
+| `dicom_file`, 18 minutes, with JPEG-LS | 22 261 | 8308, not noted |
 | `transcode` | 8 410 | 7191, 7606 |
 | `library_import` | 2 796 | 10900, 11366 |
 
