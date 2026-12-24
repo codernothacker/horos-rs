@@ -49,6 +49,8 @@ pub struct Cell {
     next_overlay: Option<(u32, Upload)>,
     /// Left, top, width and height in screen pixels, when it was last drawn.
     pub place: [u32; 4],
+    /// Top and bottom, in points from the top, of a warning that stays without annotations too.
+    pub notice: Option<[f32; 2]>,
     /// Texts and their places.
     #[cfg(test)]
     pub written: Vec<(String, Rect)>,

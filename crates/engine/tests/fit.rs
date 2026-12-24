@@ -191,6 +191,22 @@ fn lines_that_must_stay_step_aside() {
     // From the bottom: the window above the letter, the image above the window.
     assert_eq!(y("window"), Some(78.0));
     assert_eq!(y("image"), Some(68.0));
+    // Something beside the middle: a line is not shown on its other side.
+    let ruler = Rect {
+        x: 0.0,
+        y: 30.0,
+        width: 10.0,
+        height: 55.0,
+    };
+    let lines = [
+        vec![line("size", 9, 30.0), line("window", 0, 30.0)],
+        vec![],
+        vec![line("zoom", 7, 30.0), line("image", 0, 30.0)],
+        vec![],
+    ];
+    let fitted = fit_text(area, &lines, &[ruler], 3.0, |t| t.len() as f64 * 10.0);
+    let shown: Vec<_> = fitted.iter().map(|f| (f.text.as_str(), f.rect.y)).collect();
+    assert_eq!(shown, [("size", 0.0), ("window", 10.0), ("image", 90.0)]);
     // Too wide even alone: the beginning stays.
     let lines = [
         vec![],

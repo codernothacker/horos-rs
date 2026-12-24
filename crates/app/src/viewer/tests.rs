@@ -256,6 +256,16 @@ fn reference_lines_and_refusals() {
             .count(),
         2
     );
+    // The long reason leaves room for who it is, also in small tiles.
+    p.set_size(vec2(1000.0, 640.0));
+    p.run_steps(4);
+    for tile in view(app(&mut p)).unwrap().tiles() {
+        let written = &tile.content().unwrap().cells()[0].written;
+        let has = |start: &str| written.iter().any(|w| w.0.starts_with(start));
+        for text in ["Example, Planes", "EX-0101", "1970-01-01", "WL: ", "Im: "] {
+            assert!(has(text), "{text}: {written:?}");
+        }
+    }
     let settings = &mut app(&mut p).settings_mut().viewer;
     (settings.sync_position, settings.reference_ends) = (false, true);
     p.step();
@@ -569,7 +579,7 @@ fn layouts_images_side_by_side_and_one_tile_alone() {
     p.run_steps(2);
     let id = view(app(&mut p)).unwrap().id;
     assert!(app(&mut p).covers_screen(id));
-    assert!(p.query_by_label("Studies").is_none());
+    assert!(p.query_by_label("Local Database").is_none());
     p.key_press(Key::Escape);
     p.run_steps(2);
     assert!(!app(&mut p).covers_screen(id));
@@ -819,6 +829,12 @@ fn database_patients_series_and_annotations() {
     p.step();
     until(&mut p, "series", |a| view(a).unwrap().settled());
     assert_eq!(series(&mut p), before);
+
+    let propagates = |p: &mut Program| app(p).settings_mut().viewer.propagates();
+    let before = propagates(&mut p);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::G);
+    p.step();
+    assert_eq!(propagates(&mut p), !before);
 
     for (name, level) in [
         ("Basic", Annotations::Basic),

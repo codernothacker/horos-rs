@@ -96,6 +96,51 @@ struct About {
     /// Finished reports that this one is to replace, by SOP Instance UID.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     replaces: Vec<String>,
+    /// Reports that were begun before this was written down have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rois: Option<Rois>,
+}
+
+/// The ROIs that a report was made of.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Rois {
+    /// Only those on these images are in the document.
+    pub images: Option<Vec<String>>,
+    pub all: Vec<RoiMark>,
+}
+
+/// An ROI in a certain state. Both texts mean something to the caller only.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RoiMark {
+    pub image: String,
+    pub state: String,
+}
+
+impl Rois {
+    pub fn new(images: Option<Vec<String>>, all: Vec<RoiMark>) -> Self {
+        let mut rois = Self { images, all };
+        rois.all = rois.among(&rois.all).cloned().collect();
+        rois
+    }
+
+    fn among<'a>(&'a self, all: &'a [RoiMark]) -> impl Iterator<Item = &'a RoiMark> {
+        let here = |m: &&RoiMark| (self.images.as_ref()).is_none_or(|i| i.contains(&m.image));
+        all.iter().filter(here)
+    }
+
+    /// How many are not as they were. One that was changed is counted once.
+    pub fn changed(&self, now: &[RoiMark]) -> usize {
+        let mut left: Vec<&RoiMark> = self.among(now).collect();
+        let count = left.len().max(self.all.len());
+        let mut kept = 0;
+        for mark in &self.all {
+            if let Some(i) = left.iter().position(|m| *m == mark) {
+                left.swap_remove(i);
+                kept += 1;
+            }
+        }
+        count - kept
+    }
 }
 
 /// A version of the report that cannot be changed any more.
@@ -149,6 +194,7 @@ struct Stamp {
 
 #[derive(Debug)]
 pub struct Draft {
+    rois: Option<Rois>,
     folder: PathBuf,
     name: String,
     subject: Subject,
@@ -190,7 +236,7 @@ impl Drafts {
 
     /// Starts a report with a filled document.
     pub fn create(&self, subject: Subject, odt: &[u8]) -> Result<Draft> {
-        self.create_after(subject, odt, Vec::new())
+        self.create_after(subject, odt, Vec::new(), None)
     }
 
     /// The same for a new version of reports that are finished.
@@ -199,6 +245,7 @@ impl Drafts {
         subject: Subject,
         odt: &[u8],
         replaces: Vec<String>,
+        rois: Option<Rois>,
     ) -> Result<Draft> {
         package::whole(odt).map_err(DraftError::NotWhole)?;
         let mut random = [0; 4];
@@ -212,6 +259,7 @@ impl Drafts {
             subject,
             created: created.map_or(0, |d| d.as_secs()),
             replaces,
+            rois,
         };
         let (new, folder) = (
             self.root.join(format!("{UNFINISHED}{id}")),
@@ -291,6 +339,7 @@ impl Draft {
             subject: about.subject,
             created: about.created,
             replaces: about.replaces,
+            rois: about.rois,
             kept: Vec::new(),
             finished: finished(&folder.join(FINISHED))?,
             seen: None,
@@ -355,6 +404,10 @@ impl Draft {
 
     pub fn replaces(&self) -> &[String] {
         &self.replaces
+    }
+
+    pub fn rois(&self) -> Option<&Rois> {
+        self.rois.as_ref()
     }
 
     /// The oldest first.

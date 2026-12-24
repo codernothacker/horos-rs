@@ -19,6 +19,7 @@ mod tests;
 mod transfers;
 pub mod widgets;
 
+use crate::browser::{self, Source};
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::tasks::Post;
 use crate::theme;
@@ -347,10 +348,12 @@ impl Desk {
         }
     }
 
-    pub fn open_send(&mut self, studies: Vec<StudyId>, cx: &FeatureContext) {
+    pub fn open_send(&mut self, studies: Vec<StudyId>, node: Option<NodeId>, cx: &FeatureContext) {
         if !studies.is_empty() && self.send.as_ref().is_none_or(|s| !s.busy) {
             self.dialogs += 1;
-            self.send = Some(Send::new(self.dialogs, studies, &self.common, cx));
+            let mut send = Send::new(self.dialogs, studies, &self.common, cx);
+            send.node = node.or(send.node);
+            self.send = Some(send);
         }
     }
 
@@ -379,6 +382,21 @@ impl Pacs {
             Ok(desk) => (self.desk, self.failed) = (Some(desk), None),
             Err(e) => self.failed = Some(e),
         }
+    }
+
+    /// The nodes that are known, for the list beside the studies.
+    pub fn sources(&self) -> Vec<Source> {
+        let nodes = self.desk.iter().flat_map(|d| &d.common.nodes);
+        let source = |n: &viewer_pacs::Node| Source {
+            node: n.id,
+            name: n.config.name.clone(),
+            address: format!(
+                "{} at {}:{}",
+                n.config.ae_title, n.config.host, n.config.port
+            ),
+            for_send: n.config.for_send,
+        };
+        nodes.map(source).collect()
     }
 
     /// Why nothing works, when that is so.
@@ -431,11 +449,19 @@ impl Feature for Pacs {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
-        let Command::SendStudies(studies) = command else {
-            return;
+        let (studies, node) = match command {
+            Command::Anonymize(studies) => {
+                if let Some(desk) = &mut self.desk {
+                    desk.export.choose(studies);
+                }
+                return show(cx, EXPORT);
+            }
+            Command::SendStudies(studies) => (studies, None),
+            Command::SendTo(node, studies) => (studies, Some(node)),
+            _ => return,
         };
         match &mut self.desk {
-            Some(desk) if desk.is_open() => desk.open_send(studies, cx),
+            Some(desk) if desk.is_open() => desk.open_send(studies, node, cx),
             _ => {
                 let text = "Nothing can be sent, because the PACS service is not running.";
                 cx.services.ask(Request::Trouble(text.into()));
@@ -540,6 +566,34 @@ impl Feature for Pacs {
                 show(cx, EXPORT);
             }
         }
+    }
+
+    fn activity(&self) -> Vec<browser::Activity> {
+        let Some(desk) = &self.desk else {
+            return Vec::new();
+        };
+        let entry = |title: &str, detail: String, part, tab| browser::Activity {
+            title: title.into(),
+            detail,
+            part,
+            tab: Some(FeatureTab(Kind::Pacs, tab)),
+        };
+        let mut all = Vec::new();
+        match desk.retrieves.active() {
+            0 => {}
+            1 => all.push(entry("Retrieving", "1 study".into(), None, TRANSFERS)),
+            n => all.push(entry("Retrieving", format!("{n} studies"), None, TRANSFERS)),
+        }
+        if let Some((sent, files)) = desk.transfers.sending() {
+            let part = sent as f32 / files.max(1) as f32;
+            let text = format!("{sent} of {files} files");
+            all.push(entry("Sending", text, Some(part), TRANSFERS));
+        }
+        if desk.export.is_writing() {
+            let text = "De-identified copies".into();
+            all.push(entry("Exporting", text, None, EXPORT));
+        }
+        all
     }
 
     fn settled(&self) -> bool {

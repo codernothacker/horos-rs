@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use viewer_library::{
     Album, AlbumId, Conflict, ConflictId, Differences, Library, QuarantineEntry, Replaced, Result,
-    StudyId, StudyQuery, StudyRow,
+    StudyId, StudyQuery, StudyRow, StudySort,
 };
 
 type Run = Box<dyn FnOnce(&Library) -> Done + Send>;
@@ -63,6 +63,12 @@ pub enum Done {
         generation: u64,
         result: std::result::Result<HashMap<StudyId, u32>, String>,
     },
+    /// Where one study is, if it is in the list.
+    Found {
+        generation: u64,
+        study: StudyId,
+        place: std::result::Result<Option<u32>, String>,
+    },
     /// The studies that a dialog is about.
     Facts {
         ticket: u64,
@@ -86,11 +92,16 @@ pub enum Done {
     Paper(Option<String>),
 }
 
+/// In the menu with the studies that were opened last.
+const RECENT: u32 = 15;
+
 /// What is shown around the list.
 #[derive(Default, PartialEq)]
 pub struct Overview {
     pub albums: Vec<Album>,
     pub modalities: Vec<String>,
+    /// The studies that were opened last.
+    pub recent: Vec<StudyRow>,
     pub conflicts: Vec<Clash>,
     pub quarantine: Vec<Quarantined>,
 }
@@ -128,7 +139,16 @@ impl Overview {
             let size = std::fs::metadata(&entry.path).ok().map(|m| m.len());
             Quarantined { entry, size }
         });
+        let recent = StudyQuery {
+            sort: StudySort::DateOpened,
+            descending: true,
+            limit: Some(RECENT),
+            ..Default::default()
+        };
+        let mut recent = library.studies(&recent)?.rows;
+        recent.retain(|r| r.date_opened.is_some());
         Ok(Self {
+            recent,
             albums: library.albums()?,
             modalities: library.modalities()?,
             conflicts,
@@ -234,14 +254,23 @@ impl Browser {
                 }
                 self.locating = false;
                 match result {
-                    Ok(places) => self.selection.follow(|id| places.get(&id).copied()),
+                    Ok(places) => {
+                        self.selection.follow(|id| places.get(&id).copied());
+                        self.outline.follow(false, |id| places.get(&id).copied());
+                    }
                     Err(e) => {
                         self.selection.clear();
+                        self.outline.follow(false, |_| None);
                         self.say(format!("Nothing is selected any more: {e}"), true);
                     }
                 }
                 self.show_series_of_focus();
             }
+            Done::Found {
+                generation,
+                study,
+                place,
+            } => self.place_answer(generation, study, place.unwrap_or(None)),
             Done::Facts { ticket, result } => {
                 if ticket != self.ticket {
                     return;

@@ -6,10 +6,11 @@
 //! Work on other threads reports through a mailbox of the feature, see
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
+use crate::browser::{self, Activity};
 use crate::settings::Settings;
 use crate::tasks::Services;
 use crate::viewer::{SavedView, ViewId};
-use crate::{browser, metadata, movie};
+use crate::{metadata, movie};
 use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
@@ -108,6 +109,11 @@ pub trait Feature {
     /// Something for the status bar of the main window. It is also the place for a button
     /// that opens a tab.
     fn status(&mut self, _: &mut Ui, _: &mut FeatureContext) {}
+
+    /// Work that goes on, for the list "Activity" beside the studies.
+    fn activity(&self) -> Vec<Activity> {
+        Vec::new()
+    }
 
     /// A warning that must be in sight in every window as long as it holds: a few words, and
     /// what they mean.
@@ -224,6 +230,10 @@ pub enum Command {
     Fuse(SeriesId, SeriesId),
     /// For PACS.
     SendStudies(Vec<StudyId>),
+    /// De-identified copies in a folder.
+    Anonymize(Vec<StudyId>),
+    /// To this node, after a question.
+    SendTo(viewer_pacs::NodeId, Vec<StudyId>),
     /// With `shown`, printing can begin with what a view has on the screen.
     Print {
         study: StudyId,
@@ -232,6 +242,8 @@ pub enum Command {
     /// To a folder, disc image or archive.
     Export(Vec<StudyId>),
     ExportSeries(Vec<SeriesId>),
+    /// A disc image, which the system burns.
+    Burn(Vec<StudyId>),
     /// Files, folders and discs. Those with a DICOMDIR let the user choose, the others are
     /// imported.
     ReadMedia(Vec<PathBuf>),

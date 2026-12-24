@@ -15,7 +15,6 @@ pub const IMAGE: Color32 = Color32::BLACK;
 /// Lists and thumbnails.
 pub const WELL: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
 /// Every second line of a list.
-#[allow(dead_code)] // Until the lists use it.
 pub const STRIPE: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
 /// Bars and panels. The main window starts with this colour, so nothing there fills an area
 /// with it: each layer over the whole window costs a software adapter tens of milliseconds.
@@ -62,6 +61,13 @@ pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
+/// For the studies in the list. The normal one where the system has none.
+const BOLD: &str = "bold";
+
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, FontFamily::Name(BOLD.into()))
+}
+
 pub fn program_icon() -> egui::IconData {
     const SIZE: u32 = 64;
     egui::IconData {
@@ -73,23 +79,43 @@ pub fn program_icon() -> egui::IconData {
 
 pub fn apply(ctx: &egui::Context) {
     // The font of the system reads best at small sizes. Its absence is no problem.
-    let files: &[&str] = if cfg!(windows) {
-        &[r"C:\Windows\Fonts\segoeui.ttf"]
+    let (normal, bold): (&[&str], &[&str]) = if cfg!(windows) {
+        (
+            &[r"C:\Windows\Fonts\segoeui.ttf"],
+            &[
+                r"C:\Windows\Fonts\seguisb.ttf",
+                r"C:\Windows\Fonts\segoeuib.ttf",
+            ],
+        )
     } else {
-        &["/System/Library/Fonts/SFNS.ttf"]
+        (
+            &["/System/Library/Fonts/SFNS.ttf"],
+            &["/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
+        )
     };
-    if let Some(bytes) = files.iter().find_map(|f| std::fs::read(f).ok()) {
-        let mut fonts = FontDefinitions::default();
-        fonts
-            .font_data
-            .insert("system-ui".into(), Arc::new(FontData::from_owned(bytes)));
-        fonts
-            .families
-            .entry(FontFamily::Proportional)
-            .or_default()
-            .insert(0, "system-ui".into());
-        ctx.set_fonts(fonts);
+    let mut fonts = FontDefinitions::default();
+    let mut names = fonts
+        .families
+        .get(&FontFamily::Proportional)
+        .cloned()
+        .unwrap_or_default();
+    let mut add = |name: &str, files: &[&str]| {
+        let bytes = files.iter().find_map(|f| std::fs::read(f).ok())?;
+        let data = Arc::new(FontData::from_owned(bytes));
+        fonts.font_data.insert(name.into(), data);
+        Some(name.to_owned())
+    };
+    if let Some(name) = add("system-ui", normal) {
+        names.insert(0, name);
     }
+    let heavy = add("system-ui-bold", bold);
+    fonts
+        .families
+        .insert(FontFamily::Proportional, names.clone());
+    // Letters that it does not have come from the normal one.
+    let heavy = heavy.into_iter().chain(names).collect();
+    fonts.families.insert(FontFamily::Name(BOLD.into()), heavy);
+    ctx.set_fonts(fonts);
     // Images are judged in the dark, whatever the system uses.
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
@@ -205,6 +231,26 @@ pub fn line(
     )
 }
 
+/// As [`line`], in heavy letters.
+pub fn bold_line(
+    ui: &Ui,
+    text: impl Into<String>,
+    size: f32,
+    color: Color32,
+    width: f32,
+) -> Arc<Galley> {
+    let text: WidgetText = egui::RichText::new(text)
+        .font(bold(size))
+        .color(color)
+        .into();
+    text.into_galley(
+        ui,
+        Some(TextWrapMode::Truncate),
+        width.max(0.0),
+        TextStyle::Body,
+    )
+}
+
 /// Small framed text on an image or bar.
 pub fn chip(ui: &mut Ui, text: &str, color: Color32) -> Response {
     let galley = ui
@@ -289,22 +335,6 @@ pub fn tool(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
         icon.draw(ui.painter(), rect.center(), color);
     }
     response.on_hover_text(hint)
-}
-
-/// The main action of a bar: icon and words.
-pub fn action(ui: &mut Ui, icon: impl Symbol, text: &str) -> Response {
-    let galley = line(ui, text, BODY, TEXT, 400.0);
-    let size = vec2(galley.size().x + 38.0, CONTROL);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let enabled = ui.is_enabled();
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
-    let fill = if response.hovered() { HOVER } else { RAISED };
-    ui.painter().rect_filled(rect, RADIUS, fill);
-    let place = pos2(rect.left() + 17.0, rect.center().y);
-    icon.draw(ui.painter(), place, ACCENT);
-    let at = pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, TEXT);
-    response
 }
 
 /// Thin divider between groups of tools.

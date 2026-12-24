@@ -98,7 +98,11 @@ pub fn view(a: &App) -> Option<&StudyView> {
 
 /// Opens a study by clicking its row and pressing Enter.
 pub fn open(p: &mut Program, name: &str) {
-    p.get_by_label_contains(name).click();
+    // The history at the right of the list may have the study as well.
+    let left = |n: &egui_kittest::Node| n.rect().left();
+    let rows = p.query_all_by_label_contains(name);
+    let row = rows.min_by(|a, b| left(a).total_cmp(&left(b)));
+    row.expect("the study in the list").click();
     p.step();
     p.key_press(Key::Enter);
     until(p, "study", |a| view(a).is_some_and(StudyView::settled));

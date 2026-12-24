@@ -54,6 +54,22 @@ const LAST_PICTURE: Duration = Duration::from_secs(5);
 const SAY_STATE: Duration = Duration::from_secs(10);
 /// After this the UI thread counts as frozen.
 const FROZEN: Duration = Duration::from_secs(60);
+
+fn events_id() -> egui::Id {
+    egui::Id::unique("events of the flow")
+}
+
+/// As if the user did it, in the next frame. This also works for the mouse.
+fn send_events(ctx: &egui::Context, events: Vec<egui::Event>) {
+    ctx.data_mut(|d| d.insert_temp(events_id(), events));
+    ctx.request_repaint();
+}
+
+pub fn add_events(ctx: &egui::Context, input: &mut egui::RawInput) {
+    let events = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(events_id()));
+    input.events.extend(events.unwrap_or_default());
+}
+
 /// One thing that the flow does. The first four functions are called in this order.
 pub trait Step {
     /// For the report and the names of the pictures. Must not hold patient data.

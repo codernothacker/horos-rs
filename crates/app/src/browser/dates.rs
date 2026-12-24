@@ -1,0 +1,217 @@
+//! Dates and ages as the study list shows them: in the short form that the user has chosen in
+//! the system, as Horos does.
+
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Timelike};
+use std::sync::OnceLock;
+
+struct Form {
+    date: String,
+    time: String,
+}
+
+/// In the letters of Windows, such as `M/d/yyyy` and `h:mm tt`.
+fn form() -> &'static Form {
+    static FORM: OnceLock<Form> = OnceLock::new();
+    FORM.get_or_init(|| {
+        let known = |text: Option<String>, sure: &str| {
+            let text = text.filter(|t| t.contains('m') || (t.contains('d') && t.contains('M')));
+            text.unwrap_or_else(|| sure.to_owned())
+        };
+        let [date, time] = of_system();
+        Form {
+            date: known(date, "yyyy-MM-dd"),
+            time: known(time, "HH:mm"),
+        }
+    })
+}
+
+#[cfg(windows)]
+fn of_system() -> [Option<String>; 2] {
+    use windows_sys::Win32::Globalization::{
+        GetLocaleInfoEx, LOCALE_SSHORTDATE, LOCALE_SSHORTTIME,
+    };
+    [LOCALE_SSHORTDATE, LOCALE_SSHORTTIME].map(|what| {
+        let mut text = [0u16; 80];
+        // SAFETY: a null name stands for the locale of the user, and the length is that of
+        // the buffer. The result counts the zero at the end.
+        let length = unsafe {
+            GetLocaleInfoEx(std::ptr::null(), what, text.as_mut_ptr(), text.len() as i32)
+        };
+        let length = usize::try_from(length).ok()?.checked_sub(1)?;
+        String::from_utf16(text.get(..length)?).ok()
+    })
+}
+
+#[cfg(not(windows))]
+fn of_system() -> [Option<String>; 2] {
+    [None, None]
+}
+
+/// Writes a time in a form of Windows. Letters in quotation marks are text.
+fn write(form: &str, at: &NaiveDateTime) -> String {
+    let mut out = String::new();
+    let mut letters = form.chars().peekable();
+    while let Some(letter) = letters.next() {
+        if letter == '\'' {
+            out.extend(letters.by_ref().take_while(|c| *c != '\''));
+            continue;
+        }
+        let mut n = 1;
+        while letters.next_if_eq(&letter).is_some() {
+            n += 1;
+        }
+        let two = |v: u32| match n {
+            1 => v.to_string(),
+            _ => format!("{v:02}"),
+        };
+        out += &match letter {
+            'd' if n <= 2 => two(at.day()),
+            'd' if n == 3 => at.format("%a").to_string(),
+            'd' => at.format("%A").to_string(),
+            'M' if n <= 2 => two(at.month()),
+            'M' if n == 3 => at.format("%b").to_string(),
+            'M' => at.format("%B").to_string(),
+            'y' if n <= 2 => format!("{:02}", at.year().rem_euclid(100)),
+            'y' => format!("{:04}", at.year()),
+            'H' => two(at.hour()),
+            'h' => two(at.hour12().1),
+            'm' => two(at.minute()),
+            's' => two(at.second()),
+            't' => if at.hour12().0 { "PM" } else { "AM" }.into(),
+            'g' => String::new(),
+            other => String::from(other).repeat(n),
+        };
+    }
+    out.trim().to_owned()
+}
+
+fn day_of(value: &str) -> Option<NaiveDate> {
+    NaiveDate::parse_from_str(value.get(..8)?, "%Y%m%d").ok()
+}
+
+fn time_of(value: &str) -> Option<NaiveTime> {
+    let part = |range: std::ops::Range<usize>| value.get(range)?.parse().ok();
+    NaiveTime::from_hms_opt(part(0..2)?, part(2..4)?, part(4..6).unwrap_or(0))
+}
+
+/// `YYYYMMDD`; anything else as it is.
+pub fn day(value: &str) -> String {
+    match day_of(value) {
+        Some(day) => write(&form().date, &day.into()),
+        None => value.to_owned(),
+    }
+}
+
+fn day_and_time(at: &NaiveDateTime) -> String {
+    format!("{} {}", write(&form().date, at), write(&form().time, at))
+}
+
+/// `YYYYMMDD` with `HHMMSS`, which may be missing.
+pub fn taken(date: &str, time: &str) -> String {
+    match day_of(date).zip(time_of(time)) {
+        Some((day, time)) => day_and_time(&day.and_time(time)),
+        None => day(date),
+    }
+}
+
+/// Local date and time.
+pub fn time(seconds: i64) -> String {
+    let local = chrono::Local.timestamp_opt(seconds, 0).single();
+    local.map_or_else(String::new, |t| day_and_time(&t.naive_local()))
+}
+
+/// Seconds since the images were taken, by the clock of this computer.
+pub fn since(date: &str, time: &str, now: i64) -> Option<i64> {
+    let at = day_of(date)?.and_time(time_of(time)?);
+    Some(
+        now - chrono::Local
+            .from_local_datetime(&at)
+            .earliest()?
+            .timestamp(),
+    )
+}
+
+/// `45 y`, below two years `1 y 3 m`, then months and days.
+fn age_on(born: NaiveDate, on: NaiveDate) -> Option<String> {
+    if on < born {
+        return None;
+    }
+    let mut months = (on.year() - born.year()) * 12 + on.month() as i32 - born.month() as i32;
+    months -= i32::from(on.day() < born.day());
+    Some(match (months / 12, months % 12) {
+        (0, 0) => format!("{} d", (on - born).num_days()),
+        (0, m) => format!("{m} m"),
+        (1, m) => format!("1 y {m} m"),
+        (y, _) => format!("{y} y"),
+    })
+}
+
+/// The age today, and with it that on the day of the images when it was another one.
+pub fn age(born: &str, taken: &str) -> String {
+    let today = chrono::Local::now().date_naive();
+    ages(born, taken, today)
+}
+
+fn ages(born: &str, taken: &str, today: NaiveDate) -> String {
+    let Some(born) = day_of(born) else {
+        return String::new();
+    };
+    let now = age_on(born, today);
+    let then = day_of(taken).and_then(|t| age_on(born, t));
+    match (now, then) {
+        (Some(now), Some(then)) if now != then => {
+            match (now.strip_suffix(" y"), then.strip_suffix(" y")) {
+                (Some(years), Some(_)) => format!("{years}/{then}"),
+                _ => format!("{now}/{then}"),
+            }
+        }
+        (now, then) => now.or(then).unwrap_or_default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn forms_of_windows() {
+        let at = day_of("20260305").unwrap().and_hms_opt(15, 7, 9).unwrap();
+        for (form, text) in [
+            ("M/d/yyyy", "3/5/2026"),
+            ("dd.MM.yy", "05.03.26"),
+            ("d. MMM yyyy", "5. Mar 2026"),
+            ("d 'de' MMMM", "5 de March"),
+            ("h:mm tt", "3:07 PM"),
+            ("HH:mm", "15:07"),
+        ] {
+            assert_eq!(write(form, &at), text);
+        }
+    }
+
+    #[test]
+    fn dates_that_are_incomplete_or_wrong() {
+        assert_eq!(day(""), "");
+        assert_eq!(day("20261399"), "20261399");
+        assert_eq!(day("März 26ß"), "März 26ß");
+        assert_eq!(taken("20260305", ""), day("20260305"));
+        assert!(taken("20260305", "1507").len() > day("20260305").len());
+        assert_eq!(since("20260305", "", 0), None);
+    }
+
+    #[test]
+    fn ages_as_in_horos() {
+        let today = day_of("20260610").unwrap();
+        for (born, taken, text) in [
+            ("19800611", "20260601", "45 y"),
+            ("19800610", "20200101", "46/39 y"),
+            ("20250301", "", "1 y 3 m"),
+            ("20260501", "20260505", "1 m/4 d"),
+            ("20260610", "20260610", "0 d"),
+            // Taken before the birth: one of the dates is wrong.
+            ("19900101", "19800101", "36 y"),
+            ("", "20200101", ""),
+        ] {
+            assert_eq!(ages(born, taken, today), text, "{born}");
+        }
+    }
+}

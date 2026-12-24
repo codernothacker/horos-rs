@@ -157,6 +157,11 @@ impl ReportPage {
         self.look().map(|l| Arc::clone(&l.ready.pdf))
     }
 
+    /// The page of the PDF that is shown, from 0.
+    pub fn page(&self) -> Option<usize> {
+        self.look().map(|l| l.page)
+    }
+
     /// Whether the PDF names the patient of the study.
     #[cfg_attr(not(test), allow(dead_code))]
     pub fn compared(&self) -> Option<Compared> {
@@ -390,7 +395,11 @@ impl ReportPage {
             &mut settings.measurements,
             "Table with the saved measurements",
         );
-        ui.checkbox(&mut settings.key_images, "Key images");
+        ui.checkbox(&mut settings.key_images, "Key images with the saved ROIs");
+        ui.add_enabled_ui(settings.key_images, |ui| {
+            let text = "Names of the ROIs and texts on the key images";
+            ui.checkbox(&mut settings.names, text);
+        });
         ui.horizontal_wrapped(|ui| {
             let name = settings.template.as_ref().and_then(|t| t.file_name());
             let name = name.map(|n| n.to_string_lossy().into_owned());
@@ -737,6 +746,19 @@ impl Look {
         } else {
             let text = "I have compared the PDF with the study. It is the right patient.";
             ui.checkbox(&mut self.sure, text);
+        }
+        match self.ready.changed {
+            0 => {}
+            n => {
+                let are = if n == 1 { "ROI is" } else { "ROIs are" };
+                warn(
+                    ui,
+                    &format!(
+                        "{n} saved {are} not as when this report was begun. Table and key images \
+                         have the earlier state, unless you have changed them."
+                    ),
+                );
+            }
         }
         if last > self.ready.copy {
             warn(

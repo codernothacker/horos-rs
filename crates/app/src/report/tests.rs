@@ -69,7 +69,10 @@ fn click(p: &mut Program, label: &str) {
         true => Role::CheckBox,
         false => Role::Button,
     };
-    p.get_by_role_and_label(role, label).click();
+    // A menu of the menu bar can have the same name.
+    let all = p.query_all_by_role_and_label(role, label);
+    let last = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    last.expect("the button").click();
     p.run_steps(3);
 }
 
@@ -252,7 +255,8 @@ fn drafts_outlive_the_program() {
         let opened = Library::open_within(&library, Duration::from_secs(20)).unwrap();
         let study = opened.studies(&Default::default()).unwrap().rows[0].id;
         let files = opened.study_files(study).unwrap();
-        DicomFile::open(&files[0].path).unwrap()
+        let image = files.iter().find(|f| f.has_pixels).unwrap();
+        DicomFile::open(&image.path).unwrap()
     };
     let (reference, bytes) = viewer_report::finish(&viewer_report::NewReport {
         image: &image,
@@ -306,4 +310,106 @@ fn drafts_outlive_the_program() {
             .join(&info.id)
             .is_dir()
     );
+}
+
+/// Dots of the first key image that are not gray.
+fn coloured(odt: &Path) -> usize {
+    let mut zip = zip::ZipArchive::new(fs::File::open(odt).unwrap()).unwrap();
+    let mut bytes = Vec::new();
+    let mut picture = zip.by_name("Pictures/key-image-1.png").unwrap();
+    picture.read_to_end(&mut bytes).unwrap();
+    let mut reader = png::Decoder::new(std::io::Cursor::new(bytes))
+        .read_info()
+        .unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+    reader.next_frame(&mut rgb).unwrap();
+    let dots = rgb.as_chunks::<3>().0;
+    dots.iter()
+        .filter(|d| d[0].abs_diff(d[1]) > 40 || d[1].abs_diff(d[2]) > 40)
+        .count()
+}
+
+#[test]
+fn saved_rois_are_on_the_key_images() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let row = study(&mut p);
+    let library = app(&mut p).library().unwrap().clone();
+    let series = library.series(row.id).unwrap();
+    let series = series.iter().find(|s| s.frame_count > 0).unwrap().id;
+    let entry = library.frame_entries(series).unwrap()[3].clone();
+    let key = library.set_key_image(entry.image, entry.source.frame, true);
+    key.unwrap();
+    show(&mut p);
+    let begin = |p: &mut Program, count: usize| {
+        p.get_by_role_and_label(Role::Button, "New report").click();
+        until(p, "draft", |a| drafts(a).len() == count);
+        until(p, "settled", |a| page(a).settled());
+        p.run_steps(2);
+        assert_eq!(page(app(p)).error, None);
+        let known: Vec<PathBuf> = drafts(app(p)).into_iter().map(|d| d.document).collect();
+        known
+    };
+
+    // Usually without names.
+    let first = begin(&mut p, 1).remove(0);
+    let text = text_of(&first);
+    // 34 pixels of 2 mm.
+    for wanted in ["Diameter", "6.800 cm", "Region 1", "cm²", " HU"] {
+        assert!(text.contains(wanted), "{wanted}: {text}");
+    }
+    let notes = page(app(&mut p)).notes.clone();
+    let said = |what: &str| notes.iter().any(|n| n.starts_with(what));
+    assert_eq!(notes.len(), 2, "{notes:?}");
+    assert!(
+        said("2 ROIs are drawn on the key images without the name")
+            && said("1 ROI is not drawn, because names and texts")
+    );
+    let without = coloured(&first);
+    assert!(without > 500, "{without}");
+    app(&mut p).settings_mut().report.names = true;
+    let both = begin(&mut p, 2);
+    let second = both.iter().find(|d| **d != first).unwrap();
+    assert_eq!(page(app(&mut p)).notes, [""; 0]);
+    let with = coloured(second);
+    assert!(with > without + 300, "{with}, {without}");
+    app(&mut p).with_features(|f, cx| {
+        let id = f.report.drafts.values();
+        let id = id.map(|k| &k.info).find(|i| i.document == first);
+        let id = id.unwrap().id.clone();
+        f.report.want(1, Wanted::Discard(id), cx);
+    });
+    until(&mut p, "one draft", |a| drafts(a).len() == 1);
+    p.run_steps(2);
+
+    // Nothing has changed.
+    let words = format!(
+        "{} {}",
+        viewer_library::display_name(&row.patient_name),
+        row.patient_id
+    );
+    pick(&mut p, folder.path(), &words);
+    assert!(p.query_by_label_contains("not as when").is_none());
+    click(&mut p, "Cancel");
+    // One is moved, and one is deleted.
+    crate::roi::save_elsewhere(&library, row.id, |rois| {
+        rois[0].shape = rois[0].shape.translated(3.0, 0.0);
+        rois.remove(2);
+    });
+    pick(&mut p, folder.path(), &words);
+    p.get_by_label_contains("2 saved ROIs are not as when this report was begun.");
+    look(&mut p);
+    // Another one while the PDF is looked at.
+    crate::roi::save_elsewhere(&library, row.id, |rois| rois.truncate(1));
+    click(&mut p, "Finish the report");
+    until(&mut p, "refused", |a| page(a).error.is_some());
+    assert_eq!(page(app(&mut p)).versions.len(), 0);
+    until(&mut p, "PDF", |a| {
+        page(a).pdf().is_some() && page(a).settled()
+    });
+    p.run_steps(2);
+    p.get_by_label_contains("3 saved ROIs are not as when this report was begun.");
+    look(&mut p);
+    click(&mut p, "Finish the report");
+    until(&mut p, "finished", |a| page(a).done == Some(1));
 }

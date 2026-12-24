@@ -27,6 +27,7 @@ mod icons;
 mod images;
 mod input;
 mod list;
+mod menu;
 mod notices;
 mod order;
 mod paint;
@@ -35,6 +36,7 @@ mod paper;
 mod settings;
 mod store;
 pub use store::{SavedRois, measured};
+pub use values::of_measurement as value_of;
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]

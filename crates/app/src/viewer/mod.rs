@@ -11,12 +11,14 @@ mod icons;
 mod key_images;
 mod keys;
 mod link;
+mod menu;
 mod mouse;
 mod pair;
 #[cfg(test)]
 mod pair_tests;
 mod session;
 mod settings;
+mod single;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -28,6 +30,7 @@ pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
 pub use session::{SavedPicture, SavedView};
 pub use settings::Settings;
+pub use single::Single;
 pub use text::image_text;
 pub use tile::{Content, Kept, State, Tile};
 
@@ -148,6 +151,14 @@ pub struct ViewContext<'a> {
     pub others: Vec<(ViewId, String)>,
     /// For the application.
     pub requests: Vec<ViewRequest>,
+}
+
+impl ViewContext<'_> {
+    fn toggle_propagate(&mut self) {
+        let on = !self.settings.propagates();
+        (self.settings.sync_window, self.settings.sync_zoom) = (on, on);
+        self.requests.push(ViewRequest::SaveSettings);
+    }
 }
 
 /// The usual ones, rows first.

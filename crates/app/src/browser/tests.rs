@@ -156,12 +156,16 @@ fn import_search_and_filter() {
     until(&mut p, "modality", |a| a.browser.total() == Some(1));
     app(&mut p).browser.filter_modality(None);
 
-    // By number of images, both ways.
-    p.get_by_label("Sort by Images").click();
+    // By number of images, both ways. That column is not in sight in a window this small.
+    app(&mut p).settings_mut().browser.columns.truncate(1);
+    let images = super::table::Column::Images.into();
+    app(&mut p).settings_mut().browser.columns.push(images);
+    p.step();
+    p.get_by_label("Sort by # im").click();
     p.step();
     until(&mut p, "sorted", |a| a.browser.row(0).is_some());
     let first = app(&mut p).browser.row(0).unwrap().patient_id.clone();
-    p.get_by_label("Sort by Images").click();
+    p.get_by_label("Sort by # im").click();
     p.step();
     until(&mut p, "sorted", |a| a.browser.row(0).is_some());
     assert_ne!(first, app(&mut p).browser.row(0).unwrap().patient_id);
@@ -446,6 +450,25 @@ fn keys_in_a_text_are_for_the_text() {
 // Albums
 
 #[test]
+fn default_albums_are_made_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    for _ in 0..2 {
+        app(&mut p).browser.create_default_albums();
+        idle(&mut p);
+        let albums = &app(&mut p).browser.overview.albums;
+        assert_eq!(albums.len(), 11);
+        let count = |name: &str| {
+            let album = albums.iter().find(|a| a.name == name);
+            album.expect(name).study_count
+        };
+        assert_eq!(count("Just Added (last day)"), 3);
+        assert_eq!(count("Just Opened (last day)"), 0);
+        assert_eq!(count("Interesting Cases"), 0);
+    }
+}
+
+#[test]
 fn albums_are_made_filled_renamed_and_deleted() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 6);
@@ -544,7 +567,8 @@ fn an_album_that_is_gone_is_explained() {
 fn a_smart_album_counts_while_it_is_edited() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 9);
-    click(&mut p, "New smart album");
+    p.get_by_label("Database").click_secondary();
+    click(&mut p, "Add a smart album…");
     idle(&mut p);
     p.get_by_label("No condition: all 9 studies match");
     type_in(&mut p, "Description", "knee");
@@ -1137,7 +1161,7 @@ fn cleaning_up_is_off_until_a_rule_is_set() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 3);
     assert!(Clean::default().is_off());
-    click(&mut p, "More");
+    click(&mut p, "File");
     click(&mut p, "Clean up the library…");
     p.get_by_label_contains("No rule is on");
     assert!(!enabled(&p, "Show what would be deleted"));
@@ -1238,18 +1262,20 @@ fn nothing_overlaps_in_a_narrow_window() {
         p.run_steps(3);
         let field = p.get_by_role(egui::accesskit::Role::TextInput).rect();
         let mut places = vec![field];
-        for label in [
-            "Import folder",
-            "Clear search",
-            "Modality",
-            "More filters",
-            "More",
-        ] {
+        for label in ["Clear search", "More filters"] {
             places.push(p.get_by_label(label).rect());
         }
-        let number = p.query_by_label("5 studies").map(|n| n.rect());
-        assert_eq!(number.is_some(), width > 700.0 || number.is_some());
-        places.extend(number);
+        let others = [
+            "Import a DICOM file or folder",
+            "Delete selected images from the database",
+            "Modality",
+            "Time Interval",
+            "More tools",
+            "Actions",
+        ];
+        for label in others {
+            places.extend(p.query_all_by_label(label).map(|n| n.rect()));
+        }
         for (i, a) in places.iter().enumerate() {
             assert!(a.left() >= 0.0 && a.right() <= width, "{width}: {a:?}");
             for b in &places[i + 1..] {
@@ -1263,16 +1289,19 @@ fn nothing_overlaps_in_a_narrow_window() {
 fn columns_are_chosen_and_remembered() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = small(folder.path(), 2);
-    assert!(p.query_by_label("Sort by Accession").is_none());
-    p.get_by_label("Sort by Images").click_secondary();
+    assert!(p.query_by_label("Sort by Patient ID").is_some());
+    p.get_by_label("Sort by Patient name").click_secondary();
     p.run_steps(2);
-    assert!(!enabled(&p, "Name"));
-    click(&mut p, "Accession");
-    p.get_by_label("Sort by Accession");
+    assert!(!enabled(&p, "Patient name"));
+    click(&mut p, "Key images");
+    p.get_by_label("Sort by Patient name").click_secondary();
+    p.run_steps(2);
+    click(&mut p, "Patient ID");
+    assert!(p.query_by_label("Sort by Patient ID").is_none());
     let root = folder.path().join("library");
     let started = Instant::now();
     let saved = || crate::settings::Settings::load(&root).browser.columns;
-    while !saved().contains(&super::table::Column::Accession) {
+    while !saved().contains(&super::table::Column::KeyImages.into()) {
         assert!(started.elapsed() < Duration::from_secs(10));
         std::thread::sleep(Duration::from_millis(5));
     }

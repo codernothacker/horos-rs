@@ -26,6 +26,7 @@ enum Act {
     Overlays,
     /// The series after the one of the active tile, or the one before.
     OtherSeries(bool),
+    Propagate,
     FullScreen,
     Back,
     Help,
@@ -100,7 +101,14 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
                     ],
                     "Play faster, slower",
                 ),
-                plain(&[(Key::K, Act::KeyImage)], "Mark as key image, or not"),
+                Shortcut {
+                    keys: vec![
+                        command(Modifiers::NONE, Key::K, Act::KeyImage),
+                        command(Modifiers::COMMAND, Key::K, Act::KeyImage),
+                    ],
+                    name: None,
+                    text: "Mark as key image, or not",
+                },
                 plain(
                     &[(Key::P, Act::NextKey(false)), (Key::N, Act::NextKey(true))],
                     "Key image before, next key image",
@@ -126,6 +134,11 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
                     ],
                     name: None,
                     text: "Redo, redo, undo; of ROIs while a tool is active",
+                },
+                Shortcut {
+                    keys: vec![command(Modifiers::COMMAND, Key::G, Act::Propagate)],
+                    name: None,
+                    text: "Propagate: the view changes in the other images, too",
                 },
                 plain(&[(Key::F11, Act::FullScreen)], "Full screen"),
                 plain(
@@ -159,11 +172,15 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
     ]
 }
 
-const MOUSE: [(&str, &str); 14] = [
+const MOUSE: [(&str, &str); 15] = [
     ("Wheel", "Change the image"),
     (
-        "Drag, right-drag",
-        "The tool that is chosen for the button in the toolbar",
+        "Drag",
+        "The tool chosen for the left button in the toolbar, at first the window",
+    ),
+    (
+        "Right-drag",
+        "The tool chosen for the right button, at first zoom (it moved the image before)",
     ),
     ("Alt + drag", "Window: right widens, up raises the level"),
     ("Ctrl or Cmd + drag", "Move the image"),
@@ -281,6 +298,7 @@ impl StudyView {
                     self.show_series(self.active, id, cx.services);
                 }
             }
+            Act::Propagate => cx.toggle_propagate(),
             Act::FullScreen => cx.requests.push(ViewRequest::FullScreen(!cx.full_screen)),
             Act::Back if self.help => self.help = false,
             Act::Back if self.enlarged.is_some() => self.toggle_enlarged(),

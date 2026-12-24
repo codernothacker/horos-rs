@@ -85,6 +85,12 @@ impl Browser {
         self.for_each("lock", move |library, id| library.set_locked(id, locked));
     }
 
+    /// Only this one, whatever is selected.
+    pub(super) fn lock_one(&mut self, study: StudyId, locked: bool) {
+        let change = move |library: &Library, id| library.set_locked(id, locked);
+        self.change_all("lock", vec![study], change);
+    }
+
     fn for_each(
         &mut self,
         what: &'static str,

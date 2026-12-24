@@ -2,16 +2,15 @@
 
 use super::dialog::{Asked, Dialog, choose};
 use super::filter::{FilterForm, conditions, input};
+use super::side::Row;
+use super::split;
 use super::work::Done;
-use super::{Browser, words};
+use super::{Browser, icons, words};
 use crate::theme;
-use eframe::egui::{
-    self, Align2, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
-};
+use eframe::egui::{self, Align2, Sense, Stroke, StrokeKind, Ui, vec2};
 use std::sync::Arc;
 use viewer_library::{Album, AlbumId, AlbumKind, StudyFilter, StudyId, StudyQuery};
 
-pub const WIDTH: f32 = 190.0;
 /// Without this much room for both, the table gets all of it.
 pub const ROOM: f32 = 720.0;
 
@@ -161,6 +160,34 @@ impl DeleteAlbum {
     }
 }
 
+const INTERESTING: &str = "Interesting Cases";
+
+fn default_albums() -> Vec<(String, StudyFilter)> {
+    let day = |added, opened| StudyFilter {
+        added_within_days: added,
+        opened_within_days: opened,
+        ..Default::default()
+    };
+    let mut albums = vec![
+        ("Just Added (last day)".to_owned(), day(Some(1), None)),
+        ("Just Opened (last day)".to_owned(), day(None, Some(1))),
+    ];
+    albums.extend(["MR", "CT", "US", "MG", "CR", "XA", "RF"].map(|modality| {
+        let filter = StudyFilter {
+            modalities: vec![modality.into()],
+            study_date: Some(viewer_library::DateRange::LastDays(0)),
+            ..Default::default()
+        };
+        (format!("Today {modality}"), filter)
+    }));
+    let commented = StudyFilter {
+        has_comment: Some(true),
+        ..Default::default()
+    };
+    albums.push(("Cases with comments".into(), commented));
+    albums
+}
+
 impl Browser {
     // Commands
 
@@ -188,6 +215,29 @@ impl Browser {
                 let text = |e| format!("The smart album was not changed: {e}");
                 Done::Changed(changed.err().map(text))
             }
+        });
+    }
+
+    /// Those that Horos makes for a new database, as far as the conditions of smart albums
+    /// allow it. Albums that are there already stay as they are.
+    pub fn create_default_albums(&mut self) {
+        self.change(|library| {
+            let make = || {
+                let there = library.albums()?;
+                let missing = |name: &str| !there.iter().any(|a| a.name == name);
+                for (name, filter) in default_albums() {
+                    if missing(&name) {
+                        library.create_smart_album(&name, &filter)?;
+                    }
+                }
+                if missing(INTERESTING) {
+                    library.create_album(INTERESTING)?;
+                }
+                Ok(())
+            };
+            let failed: Result<(), viewer_library::Error> = make();
+            let text = |e| format!("Not all albums were made: {e}");
+            Done::Changed(failed.err().map(text))
         });
     }
 
@@ -300,43 +350,60 @@ impl Browser {
 
     pub(super) fn albums(&mut self, ui: &mut Ui) {
         let overview = Arc::clone(&self.overview);
-        ui.spacing_mut().item_spacing.y = 0.0;
-        egui::Panel::bottom("album-tools")
-            .frame(egui::Frame::new().inner_margin(6))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    if ui.button("New album").clicked() {
-                        self.name_new_album(Vec::new());
+        let body = split::title(ui, ui.max_rect(), "Albums", "Albums");
+        let free = ui.interact(body, ui.scope_id().with("free"), Sense::CLICK);
+        free.context_menu(|ui| self.new_album_entries(ui));
+        split::part(ui, body, "album-rows", |ui| {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, false])
+                .show(ui, |ui| {
+                    ui.spacing_mut().item_spacing.y = 0.0;
+                    let row = Row {
+                        text: "Database",
+                        spoken: "Database".into(),
+                        count: None,
+                        on: self.query.album.is_none(),
+                        bold: true,
+                    };
+                    let all = row.ui(ui, 0, &icons::Drive);
+                    if all.clicked() {
+                        self.show_album(None);
                     }
-                    let smart = ui.button("Smart…");
-                    let hint = "New smart album: it finds its studies by conditions";
-                    smart
-                        .widget_info(|| WidgetInfo::labeled(Role::Button, true, "New smart album"));
-                    if smart.on_hover_text(hint).clicked() {
-                        self.edit_smart_album(None, "", &StudyFilter::default());
+                    all.context_menu(|ui| self.new_album_entries(ui));
+                    for (i, album) in overview.albums.iter().enumerate() {
+                        self.album_row(ui, i as u32 + 1, album);
                     }
                 });
-            });
-        egui::ScrollArea::vertical()
-            .id_salt("albums")
-            .auto_shrink([false, false])
-            .show(ui, |ui| {
-                ui.add_space(4.0);
-                let all = album_row(ui, "All studies", None, self.query.album.is_none(), false);
-                if all.clicked() {
-                    self.show_album(None);
-                }
-                for album in &overview.albums {
-                    self.album_row(ui, album);
-                }
-            });
+        });
     }
 
-    fn album_row(&mut self, ui: &mut Ui, album: &Album) {
+    /// For menus.
+    pub(super) fn new_album_entries(&mut self, ui: &mut Ui) {
+        if ui.button("Add an album…").clicked() {
+            self.name_new_album(Vec::new());
+        }
+        let smart = ui.button("Add a smart album…");
+        if smart
+            .on_hover_text("It finds its studies by conditions")
+            .clicked()
+        {
+            self.edit_smart_album(None, "", &StudyFilter::default());
+        }
+    }
+
+    fn album_row(&mut self, ui: &mut Ui, line: u32, album: &Album) {
         let shown = self.query.album == Some(album.id);
         let manual = album.kind == AlbumKind::Manual;
-        let row = album_row(ui, &album.name, Some(album.study_count), shown, !manual);
+        let kind = if manual { "Album" } else { "Smart album" };
+        let studies = words::studies(album.study_count as usize);
+        let row = Row {
+            text: &album.name,
+            spoken: format!("{kind} {}, {studies}", album.name),
+            count: Some(album.study_count),
+            on: shown,
+            bold: false,
+        };
+        let row = row.ui(ui, line, &icons::Album(!manual));
         if row.dnd_hover_payload::<DraggedStudies>().is_some() {
             let color = if manual { theme::ACCENT } else { theme::LINE };
             let line = Stroke::new(1.0, color);
@@ -354,7 +421,11 @@ impl Browser {
         if row.clicked() {
             self.show_album(Some(album.id));
         }
-        row.context_menu(|ui| self.album_menu(ui, album));
+        row.context_menu(|ui| {
+            self.album_menu(ui, album);
+            ui.separator();
+            self.new_album_entries(ui);
+        });
         let hint = match &album.kind {
             AlbumKind::Manual => return,
             AlbumKind::Unreadable => {
@@ -410,51 +481,4 @@ impl Browser {
         );
         painter.galley(place.min, galley, theme::TEXT);
     }
-}
-
-fn album_row(ui: &mut Ui, name: &str, count: Option<u32>, on: bool, smart: bool) -> egui::Response {
-    let size = vec2(ui.available_width(), theme::ROW);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let kind = if smart { "Smart album" } else { "Album" };
-    response.widget_info(|| {
-        let text = match count {
-            Some(n) => format!("{kind} {name}, {}", words::studies(n as usize)),
-            None => name.to_owned(),
-        };
-        WidgetInfo::selected(Role::Button, true, on, text)
-    });
-    let fill = match () {
-        _ if on => Some(theme::SELECTED),
-        _ if response.hovered() => Some(theme::RAISED),
-        _ => None,
-    };
-    if let Some(fill) = fill {
-        ui.painter().rect_filled(rect, 0.0, fill);
-    }
-    if response.has_focus() {
-        let line = Stroke::new(1.0, theme::ACCENT);
-        ui.painter()
-            .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
-    }
-    let number = count.map(|n| n.to_string()).unwrap_or_default();
-    let number = theme::line(ui, number, theme::SMALL, theme::DIM, 60.0);
-    let right = rect.right() - 10.0 - number.size().x;
-    let middle = rect.center().y;
-    let at = pos2(right, middle - number.size().y / 2.0);
-    ui.painter().galley(at, number, theme::DIM);
-    let mut left = rect.left() + 10.0;
-    if smart {
-        let dot = Rect::from_center_size(pos2(left + 3.0, middle), vec2(6.0, 6.0));
-        ui.painter().rect_stroke(
-            dot,
-            3.0,
-            Stroke::new(1.2, theme::ACCENT),
-            StrokeKind::Middle,
-        );
-        left += 13.0;
-    }
-    let name = theme::line(ui, name, theme::BODY, theme::TEXT, right - left - 6.0);
-    let at = pos2(left, middle - name.size().y / 2.0);
-    ui.painter().galley(at, name, theme::TEXT);
-    response
 }

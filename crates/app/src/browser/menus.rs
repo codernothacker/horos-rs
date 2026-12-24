@@ -1,29 +1,24 @@
 //! What can be done with the selected studies and series, and the bar that offers it.
 
+use super::filter::conditions;
+use super::settings::Shown;
 use super::table::Column;
-use super::{Browser, BrowserContext, Request, words};
+use super::{Browser, BrowserContext, Request, icons, split, words};
 use crate::{feature, theme};
-use eframe::egui::{self, Align, Key, Layout, Modifiers, Popup, Ui};
+use eframe::egui::{self, Align, Key, Layout, Modifiers, Popup, Rect, Stroke, Ui, vec2};
 use std::sync::Arc;
 use viewer_library::{AlbumKind, SeriesId, StudyStatus};
 
 impl Browser {
-    /// Selection and actions, work that goes on, files that need a decision, and messages.
-    pub(super) fn status_bar(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
-        egui::Panel::bottom("list-status")
+    /// Messages about what was done or went wrong.
+    pub(super) fn notes_ui(&mut self, ui: &mut Ui) {
+        if self.notes.is_empty() {
+            return;
+        }
+        egui::Panel::bottom("list-notes")
             .frame(theme::bar(false))
             .show_separator_line(true)
             .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.set_min_height(theme::CONTROL);
-                    self.selection_ui(ui, cx);
-                    if self.deleting.is_some() {
-                        ui.colored_label(theme::WARN, "Deleting");
-                    }
-                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                        self.undecided(ui);
-                    });
-                });
                 let mut close = None;
                 for (i, note) in self.notes.iter().enumerate() {
                     ui.horizontal(|ui| {
@@ -35,15 +30,87 @@ impl Browser {
                         } else {
                             theme::TEXT
                         };
-                        ui.add(
-                            egui::Label::new(egui::RichText::new(&note.text).color(color)).wrap(),
-                        );
+                        let text = egui::RichText::new(&note.text).color(color);
+                        ui.add(egui::Label::new(text).wrap());
                     });
                 }
                 if let Some(i) = close {
                     self.notes.remove(i);
                 }
             });
+    }
+
+    /// What can be done with the selection, files that need a decision, what the list shows,
+    /// and from `edge` on the slider of the large picture.
+    pub(super) fn bottom_bar(
+        &mut self,
+        ui: &mut Ui,
+        rect: Rect,
+        edge: Option<f32>,
+        cx: &mut BrowserContext,
+    ) {
+        ui.painter().rect_filled(rect, 0.0, theme::PANEL);
+        let line = Stroke::new(1.0, theme::LINE);
+        ui.painter().hline(rect.x_range(), rect.top() + 0.5, line);
+        let inner = rect.shrink2(vec2(8.0, 4.0));
+        let left = match edge {
+            Some(edge) => {
+                let right = inner.with_min_x(edge + 8.0);
+                split::part(ui, right, "slider", |ui| self.slider(ui, cx));
+                inner.with_max_x(edge - 8.0)
+            }
+            None => inner,
+        };
+        split::part(ui, left, "bottom-bar", |ui| {
+            ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                if rect.width() >= super::albums::ROOM {
+                    let on = cx.settings.albums;
+                    let hint = "Albums, Sources and Activity";
+                    if theme::tool(ui, icons::Side, on, hint).clicked() {
+                        cx.settings.albums = !on;
+                        cx.requests.push(Request::SaveSettings);
+                    }
+                }
+                self.selection_ui(ui, cx);
+                if self.deleting.is_some() {
+                    ui.colored_label(theme::WARN, "Deleting");
+                }
+                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                    self.undecided(ui);
+                    ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
+                        let text = self.info(&cx.library_name);
+                        let label = egui::Label::new(
+                            egui::RichText::new(&text)
+                                .size(theme::SMALL)
+                                .color(theme::DIM),
+                        );
+                        ui.add(label.truncate()).on_hover_text(text);
+                    });
+                });
+            });
+        });
+    }
+
+    /// What the list shows, as in Horos.
+    fn info(&self, library: &str) -> String {
+        let album = match self.query.album.and_then(|a| self.overview.album(a)) {
+            None => "No album selected".to_owned(),
+            Some(a) if a.kind == AlbumKind::Manual => format!("Album selected: {}", a.name),
+            Some(a) => format!("Smart Album selected: {}", a.name),
+        };
+        let mut parts = vec![format!("Local Database: {library}"), album];
+        parts.extend(conditions(&self.query.filter).into_iter().map(|c| c.1));
+        if let Some(total) = self.total {
+            let images = self.images.filter(|_| self.counted == self.generation);
+            let images = images.map_or_else(String::new, |n| {
+                format!(" ({})", words::count(n, "image", "images"))
+            });
+            parts.push(format!(
+                "Result = {}{images}",
+                words::studies(total as usize)
+            ));
+        }
+        parts.join(" / ")
     }
 
     fn selection_ui(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
@@ -85,7 +152,7 @@ impl Browser {
     }
 
     /// For the selected studies.
-    pub(super) fn actions(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+    pub fn actions(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         ui.set_min_width(190.0);
         let studies = self.selected();
         if studies.is_empty() {
@@ -178,37 +245,48 @@ impl Browser {
     /// What is not about the selection.
     pub(super) fn list_menu(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         ui.set_min_width(210.0);
-        ui.menu_button("Album", |ui| {
+        self.album_menu_of_bar(ui);
+        let panes = &mut cx.settings.panes;
+        let history = ui.checkbox(&mut panes.show_history, "History Drawer");
+        let sources = ui.checkbox(&mut cx.settings.albums, "Albums & Sources Drawer");
+        if sources.changed() || history.changed() {
+            cx.requests.push(Request::SaveSettings);
+        }
+        ui.separator();
+        self.library_entries(ui, cx);
+    }
+
+    /// The menu "Albums".
+    pub fn album_menu_of_bar(&mut self, ui: &mut Ui) {
+        ui.menu_button("Albums", |ui| {
             let overview = Arc::clone(&self.overview);
-            if ui.button("All studies").clicked() {
-                self.show_album(None);
-            }
-            for album in &overview.albums {
-                let text = format!("{} ({})", album.name, album.study_count);
-                if ui.button(text).clicked() {
-                    self.show_album(Some(album.id));
-                }
-            }
-            ui.separator();
-            if ui.button("New album…").clicked() {
-                self.name_new_album(Vec::new());
-            }
-            if ui.button("New smart album…").clicked() {
-                self.edit_smart_album(None, "", &Default::default());
-            }
+            self.new_album_entries(ui);
             if let Some(album) = self.query.album.and_then(|a| overview.album(a)) {
                 ui.separator();
                 self.album_menu(ui, album);
             }
+            ui.separator();
+            if ui.button("Create Default Albums").clicked() {
+                self.create_default_albums();
+            }
+            ui.separator();
+            let all = self.query.album.is_none();
+            if ui.radio(all, "Database").clicked() {
+                self.show_album(None);
+            }
+            for album in &overview.albums {
+                let text = format!("{} ({})", album.name, album.study_count);
+                let on = self.query.album == Some(album.id);
+                if ui.radio(on, text).clicked() {
+                    self.show_album(Some(album.id));
+                }
+            }
         });
-        ui.menu_button("Columns", |ui| columns_menu(ui, cx));
-        if ui
-            .checkbox(&mut cx.settings.albums, "Show albums at the left")
-            .changed()
-        {
-            cx.requests.push(Request::SaveSettings);
-        }
-        ui.separator();
+    }
+
+    /// About the library and how the list looks.
+    pub fn library_entries(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        ui.menu_button("Columns", |ui| columns_menu(ui, &self.columns, cx));
         if ui.button("Files that need a decision…").clicked() {
             self.decide();
         }
@@ -219,6 +297,20 @@ impl Browser {
             let open = feature::Command::Open;
             cx.services
                 .ask(feature::Request::To(feature::Kind::Migrate, open));
+        }
+    }
+
+    /// The studies that were opened last.
+    pub fn recent_menu(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        ui.set_min_width(260.0);
+        let overview = Arc::clone(&self.overview);
+        if overview.recent.is_empty() {
+            ui.label("No study was opened yet");
+        }
+        for row in &overview.recent {
+            if ui.button(words::study(row)).clicked() {
+                self.open(row.id, None, &mut cx.requests);
+            }
         }
     }
 
@@ -234,19 +326,31 @@ impl Browser {
     }
 }
 
-pub(super) fn columns_menu(ui: &mut Ui, cx: &mut BrowserContext) {
+/// With the columns that are shown now.
+pub(super) fn columns_menu(ui: &mut Ui, now: &[Shown], cx: &mut BrowserContext) {
+    let mut shown = now.to_vec();
+    let mut changed = false;
     for column in Column::ALL {
-        let mut on = cx.settings.columns.contains(&column);
+        let mut on = column == Column::Name || shown.iter().any(|s| s.column == column);
         // The name stays, so that every row says whose study it is.
         let free = column != Column::Name;
         let check = egui::Checkbox::new(&mut on, column.info().title);
         if ui.add_enabled(free, check).changed() {
             if on {
-                cx.settings.columns.push(column);
+                shown.push(column.into());
             } else {
-                cx.settings.columns.retain(|c| *c != column);
+                shown.retain(|s| s.column != column);
             }
-            cx.requests.push(Request::SaveSettings);
+            changed = true;
         }
+    }
+    ui.separator();
+    if ui.button("As in the beginning").clicked() {
+        shown.clear();
+        changed = true;
+    }
+    if changed {
+        cx.settings.columns = shown;
+        cx.requests.push(Request::SaveSettings);
     }
 }

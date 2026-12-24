@@ -63,6 +63,12 @@ impl Player {
 }
 
 impl Content {
+    /// Before the first image is there nobody knows what its file says. A player made then would
+    /// keep the wrong speed.
+    pub fn speed_known(&self) -> bool {
+        self.player.is_some() || self.header().is_some()
+    }
+
     /// Made when it is first needed, because the file knows how fast it should be. `usual` is
     /// the speed for files that do not say.
     pub fn player(&mut self, usual: f64) -> &mut Player {
@@ -140,7 +146,7 @@ impl Content {
     }
 
     /// Puts the image of this moment in the tile. Returns the time until the next one.
-    fn tick(&mut self, now: Duration) -> Option<Duration> {
+    pub(super) fn tick(&mut self, now: Duration) -> Option<Duration> {
         let player = self.player.as_mut().filter(|p| p.playing)?;
         player.now = now;
         let frame = player.cine.frame(now);
