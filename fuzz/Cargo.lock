@@ -4106,6 +4106,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "viewer-cpr"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-mpr",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-deid"
 version = "0.0.1"
 dependencies = [
@@ -4195,14 +4204,20 @@ dependencies = [
  "rfd",
  "serde",
  "serde_json",
+ "viewer-cpr",
  "viewer-deid",
  "viewer-engine",
  "viewer-fuzz",
  "viewer-library",
+ "viewer-media",
+ "viewer-migrate",
  "viewer-mpr",
  "viewer-pacs",
  "viewer-render",
+ "viewer-roi-store",
+ "viewer-surface",
  "viewer-types",
+ "viewer-volume-edit",
 ]
 
 [[package]]
@@ -4238,6 +4253,20 @@ dependencies = [
  "viewer-deid",
  "viewer-dicom-core",
  "zip",
+]
+
+[[package]]
+name = "viewer-migrate"
+version = "0.0.1"
+dependencies = [
+ "fs4",
+ "rusqlite",
+ "sha2",
+ "thiserror 2.0.24",
+ "unicode-normalization",
+ "viewer-dicom-core",
+ "viewer-library",
+ "viewer-roi-store",
 ]
 
 [[package]]
@@ -4333,8 +4362,33 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-roi-tools"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-roi",
+ "viewer-types",
+]
+
+[[package]]
+name = "viewer-surface"
+version = "0.0.1"
+dependencies = [
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-types"
 version = "0.0.1"
+
+[[package]]
+name = "viewer-volume-edit"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-roi-tools",
+ "viewer-types",
+]
 
 [[package]]
 name = "wasi"
