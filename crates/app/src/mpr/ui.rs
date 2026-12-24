@@ -4,6 +4,7 @@ use super::Settings;
 use super::bar::{self, Arrangement};
 use super::draw;
 use super::gpu::Detail;
+use super::measure;
 use super::scene::{PhaseState, Scene};
 use super::window::{Adding, Env, Stage, Window, waiting_phase};
 use crate::{theme, toolbar};
@@ -90,9 +91,32 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     }
     let redo = Modifiers::COMMAND | Modifiers::SHIFT;
     if pressed(redo, Key::Z) + pressed(Modifiers::COMMAND, Key::Y) > 0 {
-        scene.planes.redo();
+        scene.redo();
     } else if pressed(Modifiers::COMMAND, Key::Z) > 0 {
-        scene.planes.undo();
+        scene.undo();
+    }
+    if scene.measures.is_possible() {
+        // The keys that these tools have in the viewer.
+        for (key, kind) in [
+            (Key::L, measure::Kind::Length),
+            (Key::A, measure::Kind::Angle),
+            (Key::X, measure::Kind::Point),
+        ] {
+            if pressed(Modifiers::NONE, key) % 2 == 1 {
+                let on = scene.measures.tool() == Some(kind);
+                scene.measures.set_tool((!on).then_some(kind));
+            }
+        }
+        if scene.measures.chosen.is_some()
+            && pressed(Modifiers::NONE, Key::Delete) + pressed(Modifiers::NONE, Key::Backspace) > 0
+        {
+            scene.remove_chosen();
+        }
+        if (scene.measures.begun.is_some() || scene.measures.tool().is_some())
+            && pressed(Modifiers::NONE, Key::Escape) > 0
+        {
+            scene.measures.stop();
+        }
     }
     if (f.full_screen || scene.enlarged.is_some()) && pressed(Modifiers::NONE, Key::Escape) > 0 {
         if f.full_screen {

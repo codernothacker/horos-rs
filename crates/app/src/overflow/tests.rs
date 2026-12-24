@@ -106,6 +106,7 @@ const MPR: Bar = Bar {
     close: "Close MPR",
     tools: &[
         "Window Level (or hold Alt)",
+        "Measure",
         "Views one below the other",
         "Planes as at the start (R)",
         "Axis: lines of the other planes in the active view. With Shift: in the others",

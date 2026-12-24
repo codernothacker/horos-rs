@@ -4,7 +4,7 @@ use super::base::{Dock, TearOff};
 use super::{Picture, PixelCheck, Stage, Step};
 use crate::app::App;
 use crate::feature::{Command, FeatureTab, Kind, Request};
-use crate::mpr::{Adding, PhaseState, Scene, Show, Stage as Content, Window};
+use crate::mpr::{Adding, PhaseState, Scene, Show, Stage as Content, Window, measure};
 use crate::timing::Action;
 use eframe::egui::{self, ViewportId};
 use viewer_library::SeriesId;
@@ -35,6 +35,50 @@ pub fn steps() -> Steps {
             Ok(())
         }),
         equal("pixels-oblique", 1),
+        look("measured-on-an-oblique-plane", 1, |s| {
+            let plane = s.planes.output(View::Sagittal).plane;
+            let [c, r] = s.planes.output(View::Sagittal).crosshair;
+            let at = |x: f64, y: f64| plane.pixel_to_patient(c + x, r + y);
+            s.keep_measure(View::Sagittal, vec![at(-90.0, -70.0), at(60.0, -110.0)]);
+            let angle = vec![at(80.0, 60.0), at(150.0, 90.0), at(120.0, 20.0)];
+            s.keep_measure(View::Sagittal, angle);
+            s.keep_measure(View::Sagittal, vec![at(-60.0, 70.0)]);
+            measured(s, View::Sagittal, 3)
+        }),
+        look("measures-on-the-next-plane", 1, |s| {
+            s.apply(Move::Scroll {
+                view: View::Sagittal,
+                steps: 1.0,
+            });
+            measured(s, View::Sagittal, 0)?;
+            for _ in 0..4 {
+                s.undo();
+            }
+            match s.measured().len() {
+                0 => Ok(()),
+                n => Err(format!("{n} measurements after undo")),
+            }?;
+            for _ in 0..4 {
+                s.redo();
+            }
+            Ok(())
+        }),
+        look("measured-in-a-slab", 1, |s| {
+            s.remove_measures(|_| true);
+            s.set_slab(20.0, SlabMode::Max);
+            let plane = s.planes.output(View::Sagittal).plane;
+            let [c, r] = s.planes.output(View::Sagittal).crosshair;
+            let at = |x: f64, y: f64| plane.pixel_to_patient(c + x, r + y);
+            s.keep_measure(View::Sagittal, vec![at(-90.0, -70.0), at(60.0, -110.0)]);
+            s.measures.set_tool(Some(measure::Kind::Length));
+            measured(s, View::Sagittal, 1)
+        }),
+        look("measures-removed", 1, |s| {
+            s.measures.set_tool(None);
+            s.remove_measures(|_| true);
+            s.set_slab(0.0, SlabMode::Mean);
+            Ok(())
+        }),
         Box::new(Moves {
             name: "thin-crosshair-moves",
             slab: None,
@@ -120,6 +164,18 @@ fn turn(scene: &mut Scene, view: View, radians: f64, only: Option<View>) {
         radians,
         only,
     });
+}
+
+/// So many measurements lie in the plane of a view.
+fn measured(scene: &Scene, view: View, wanted: usize) -> Result<(), String> {
+    let all = scene.measured();
+    let on = |m: &&_| scene.lies(view, m) == Some(measure::Lies::On);
+    match all.iter().filter(on).count() {
+        n if n == wanted => Ok(()),
+        n => Err(format!(
+            "{n} measurements in the plane in place of {wanted}"
+        )),
+    }
 }
 
 fn suv(scene: &Scene, at: [f64; 3]) -> Result<(), String> {

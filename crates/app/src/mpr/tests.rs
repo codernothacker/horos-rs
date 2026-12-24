@@ -4,7 +4,9 @@
 use super::gpu::{Detail, Gfx, Pace, display};
 use super::*;
 use crate::app::App;
-use crate::testing::{self, Program, app, choose, drag, make_test_data, tool, until, wheel};
+use crate::testing::{
+    self, Program, app, choose, drag, make_test_data, open_menu, tool, until, wheel,
+};
 use eframe::egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use make_test_data::mpr as data;
@@ -14,6 +16,8 @@ use std::time::Duration;
 use viewer_mpr::{Command as Move, SlabMode, View};
 use viewer_render::{headless, memory, wgpu};
 use viewer_types::Vec3;
+
+mod measures;
 
 fn program(folder: &Path) -> Program {
     testing::with_data(folder, data::STUDIES, data::make)

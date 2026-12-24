@@ -364,7 +364,7 @@ pub fn write_beside(
     })
 }
 
-fn new_uid() -> Result<String, String> {
+pub fn new_uid() -> Result<String, String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| "the system gave no random numbers")?;
     // Marked as a random UUID, as PS3.5 B.2 asks.
