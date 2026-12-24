@@ -125,29 +125,7 @@ fn libreoffice_makes_a_pdf_of_the_right_patient() {
     let never = AtomicBool::new(false);
 
     // Somebody else's LibreOffice goes on.
-    let program = ["ProgramFiles", "ProgramW6432"].map(std::env::var_os);
-    let program = program.into_iter().flatten().map(PathBuf::from);
-    let program = program.map(|p| p.join("LibreOffice/program/soffice.exe"));
-    let program = program
-        .chain(["/usr/bin/soffice".into()])
-        .find(|p| p.is_file());
-    let profile = folder
-        .path()
-        .join("other")
-        .to_string_lossy()
-        .replace('\\', "/");
-    let profile = format!("file:///{}", profile.trim_start_matches('/'));
-    let mut other = Command::new(program.unwrap())
-        .arg(format!("-env:UserInstallation={profile}"))
-        .args([
-            "--headless",
-            "--norestore",
-            "--accept=pipe,name=viewer-test;urp;",
-        ])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut other = open_office(&folder.path().join("other"), &["--nodefault".as_ref()]);
     std::thread::sleep(Duration::from_secs(10));
     let runs = other.try_wait().unwrap().is_none();
 
@@ -178,6 +156,64 @@ fn libreoffice_makes_a_pdf_of_the_right_patient() {
     if let Ok(made) = refused {
         assert!(!compare(&made, &study()).agrees());
     }
+}
+
+/// A LibreOffice with settings of its own, as if the user had started it.
+fn open_office(profile: &Path, args: &[&std::ffi::OsStr]) -> std::process::Child {
+    let program = ["ProgramFiles", "ProgramW6432"].map(std::env::var_os);
+    let program = program.into_iter().flatten().map(PathBuf::from);
+    let program = program.map(|p| p.join("LibreOffice/program/soffice.bin"));
+    let program = program.chain(["/usr/lib/libreoffice/program/soffice.bin".into()]);
+    let profile = profile.to_string_lossy().replace('\\', "/");
+    let profile = format!("file:///{}", profile.trim_start_matches('/'));
+    Command::new(program.into_iter().find(|p| p.is_file()).unwrap())
+        .arg(format!("-env:UserInstallation={profile}"))
+        .args(["--headless", "--norestore"])
+        .args(args)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
+#[test]
+fn a_document_that_libreoffice_has_open_is_not_ready() {
+    if office().is_none() {
+        return;
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let odt = std::fs::read(report(folder.path())).unwrap();
+    let subject = Subject {
+        study_instance_uid: "1.2.3.4".into(),
+        patient_id: "EX-1".into(),
+    };
+    let drafts = Drafts::new(folder.path().join("drafts"));
+    let mut draft = drafts.create(subject, &odt).unwrap();
+    assert_eq!(draft.in_use().unwrap(), InUse::No);
+    let document = draft.document();
+    let mut other = open_office(&folder.path().join("other"), &[document.as_os_str()]);
+    let started = Instant::now();
+    let mut seen = InUse::No;
+    while seen == InUse::No && started.elapsed() < Duration::from_secs(90) {
+        std::thread::sleep(Duration::from_millis(200));
+        seen = draft.in_use().unwrap();
+    }
+    let refused = draft.ready(false);
+    let _ = other.kill();
+    let _ = other.wait();
+    println!("{seen:?} {refused:?}");
+    assert_ne!(seen, InUse::No);
+    assert!(matches!(
+        refused,
+        Err(DraftError::Open | DraftError::PerhapsOpen)
+    ));
+    // It was killed, so its lock file is still there, and the user has to say so.
+    let started = Instant::now();
+    while draft.in_use().unwrap() == InUse::Yes && started.elapsed() < Duration::from_secs(20) {
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(matches!(draft.ready(false), Err(DraftError::PerhapsOpen)));
+    assert_eq!(draft.ready(true).unwrap().number, 1);
 }
 
 /// A program that never ends, with another one that it has started.
