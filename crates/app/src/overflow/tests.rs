@@ -208,7 +208,8 @@ fn in_line(p: &Program, bar: &Bar, width: f32) -> Vec<&'static str> {
         } else {
             theme::CONTROL
         };
-        assert!(rect.height() <= most + 1.0, "{name}: {rect:?}");
+        // The font of Windows is a little higher.
+        assert!(rect.height() <= most + 2.0, "{name}: {rect:?}");
         assert!(rect.left() >= right, "{name} is over the one before it");
         found.push(*name);
         // The viewer has the menu after everything else.

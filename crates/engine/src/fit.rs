@@ -53,7 +53,7 @@ pub struct Fitted {
 /// one of the areas in `taken`, with at least `gap` between them. `measure` is the width of a
 /// text.
 ///
-/// Lines of rank 0 step aside from `taken`. Only when the area is too small for them all do
+/// Lines of rank 0 step aside from `taken` and from each other. Only when the area is too small for them all do
 /// they still meet each other.
 pub fn fit_text(
     area: Rect,
@@ -113,9 +113,9 @@ pub fn fit_text(
 
 fn stack(area: Rect, lines: &[(Corner, usize, FitLine)], taken: &[Rect], gap: f64) -> Vec<Rect> {
     let mut used = [0.0; 4];
-    lines
-        .iter()
-        .map(|(corner, _, line)| {
+    let mut places: Vec<Rect> = Vec::with_capacity(lines.len());
+    for (corner, _, line) in lines {
+        let rect = {
             let used = &mut used[*corner as usize];
             let [width, height] = line.size;
             let x = if corner.is_left() {
@@ -135,9 +135,17 @@ fn stack(area: Rect, lines: &[(Corner, usize, FitLine)], taken: &[Rect], gap: f6
             };
             let mut rect = at(*used);
             if line.rank == 0 {
-                // Each area is passed at most once, because the line only moves inwards.
-                for _ in taken {
-                    let Some(t) = taken.iter().find(|t| meet(&rect, t, gap)) else {
+                // Those in other corners that stay as well.
+                let others = lines.iter().zip(&places);
+                let others = others.filter(|(l, _)| l.0 != *corner && l.2.rank == 0);
+                let obstacles: Vec<Rect> = taken
+                    .iter()
+                    .copied()
+                    .chain(others.map(|(_, r)| *r))
+                    .collect();
+                // Each is passed at most once, because the line only moves inwards.
+                for _ in &obstacles {
+                    let Some(t) = obstacles.iter().find(|t| meet(&rect, t, gap)) else {
                         break;
                     };
                     *used = if corner.is_top() {
@@ -150,8 +158,10 @@ fn stack(area: Rect, lines: &[(Corner, usize, FitLine)], taken: &[Rect], gap: f6
             }
             *used += height;
             rect
-        })
-        .collect()
+        };
+        places.push(rect);
+    }
+    places
 }
 
 /// Closer than `gap` beside each other, or overlapping above each other.

@@ -31,7 +31,7 @@ pub use settings::Settings;
 pub use text::image_text;
 pub use tile::{Content, Kept, State, Tile};
 
-use crate::browser::{CARD, Thumbnails, date, series_card};
+use crate::browser::{CARD, Mark, Thumbnails, date, series_card};
 use crate::feature;
 use crate::films;
 use crate::roi::{self, Leaving, Rois};
@@ -717,9 +717,15 @@ impl StudyView {
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
             .show(ui, |ui| {
+                self.study_card(ui);
                 for s in &self.series {
-                    let on = self.tiles.iter().any(|t| t.series() == Some(s.id));
-                    let response = series_card(ui, s, on, cx.thumbnails);
+                    let is_it = |t: &Tile| t.series() == Some(s.id);
+                    let mark = match () {
+                        _ if self.tiles.get(self.active).is_some_and(is_it) => Mark::Active,
+                        _ if self.tiles.iter().any(is_it) => Mark::Shown,
+                        _ => Mark::None,
+                    };
+                    let response = series_card(ui, s, mark, cx.thumbnails);
                     if roi::is_roi_series(s) {
                         response.on_hover_text("ROIs of this study. They are shown on its images.");
                         continue;
@@ -738,6 +744,38 @@ impl StudyView {
             });
         if let Some(id) = open {
             self.show_series(self.active, id, cx.services);
+        }
+    }
+
+    /// What the study is, above its series.
+    fn study_card(&self, ui: &mut Ui) {
+        let Some(row) = &self.row else {
+            return;
+        };
+        let shown = self.series.iter().filter(|s| is_shown(s)).count();
+        let count = crate::browser::count(shown as u64, "series", "series");
+        let about = format!("{}: {count}", row.modalities.join(" "));
+        let lines = [
+            (row.description.clone(), theme::TEXT),
+            (date(&row.study_date), theme::TEXT),
+            (about.trim_start_matches(": ").to_owned(), theme::DIM),
+        ];
+        let lines = lines.into_iter().filter(|l| !l.0.is_empty());
+        let width = CARD.x - 12.0;
+        let small = theme::SMALL;
+        let lines: Vec<_> = lines
+            .map(|(text, color)| (theme::line(ui, &text, small, color, width), color))
+            .collect();
+        let size = vec2(CARD.x, 15.0 * lines.len() as f32 + 8.0);
+        let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+        response.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::Role::Label, true, format!("Study with {count}"))
+        });
+        let painter = ui.painter_at(rect);
+        painter.rect_filled(rect, theme::RADIUS, theme::RAISED);
+        for (i, (text, color)) in lines.into_iter().enumerate() {
+            let at = rect.min + vec2(6.0, 4.0 + 15.0 * i as f32);
+            painter.galley(at, text, color);
         }
     }
 

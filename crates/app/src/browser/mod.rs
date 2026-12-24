@@ -23,7 +23,7 @@ mod tools;
 mod words;
 mod work;
 
-pub use card::{CARD, series_card};
+pub use card::{CARD, Mark, series_card};
 pub use importing::{Importing, Report};
 pub use papers::Papers;
 #[cfg(test)]

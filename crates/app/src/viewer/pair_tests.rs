@@ -86,8 +86,7 @@ fn an_earlier_study_opens_beside_and_follows_by_position() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = compared(folder.path());
     let a = study(&mut p, "Now");
-    p.get_by_label("Link").click();
-    p.run_steps(2);
+    crate::testing::open_menu(&mut p, "Link");
     until(&mut p, "earlier studies", |_| true);
     p.run_steps(3);
     // Latest first, with a word about another patient, and only CT.
