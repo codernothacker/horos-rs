@@ -39,13 +39,15 @@
 mod cell;
 mod draw;
 mod error;
+mod marks;
 mod page;
 mod paper;
 mod pdf;
 mod text;
 
-pub use cell::{Mark, Picture};
+pub use cell::Picture;
 pub use error::{Error, Result};
+pub use marks::{Ends, Mark, Unseen};
 pub use page::{Band, Film, Layout, Outcome, Scale, Scaling};
 pub use paper::{Paper, Rect, Surface};
 pub use pdf::PdfWriter;

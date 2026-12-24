@@ -1,6 +1,7 @@
 //! One image with what is written on it.
 
 use crate::draw::{ImageOp, Op};
+use crate::marks::{Mark, Place, Unseen};
 use crate::page::{Layout, Scale, Scaling};
 use crate::paper::{Rect, Surface};
 use crate::text::{Mask, Typesetter};
@@ -24,6 +25,8 @@ const EDGE: f64 = 1.2;
 const NAMED: f64 = 80.0;
 /// Images with a side shorter than this have no text over the anatomy, mm.
 const SMALL: f64 = 45.0;
+/// Size of the side letters, in that of other text.
+const LETTER: f64 = 1.3;
 /// Room below the label of the scale bar, mm.
 const BAR: f64 = 2.2;
 
@@ -38,26 +41,11 @@ pub struct Picture {
     /// with 1 x 1 or less the whole image is shown instead of an enlarged part. For a series,
     /// one with the window of its first image already chosen, see [`Viewport::set_image`].
     pub viewport: Viewport,
-    /// Measurements and drawings of the user.
-    pub marks: Arc<[Mark]>,
-}
-
-/// Something drawn over an image, at image coordinates as in [`viewer_engine`].
-#[derive(Clone, Debug, PartialEq)]
-pub enum Mark {
-    /// From point to point.
-    Line {
-        points: Vec<[f64; 2]>,
-        /// On the paper, mm.
-        width: f64,
-        color: [u8; 3],
-    },
-    /// Beside and below its point.
-    Text {
-        at: [f64; 2],
-        text: String,
-        color: [u8; 3],
-    },
+    /// Measurements and drawings of the user, those of each ROI together.
+    pub marks: Arc<[Vec<Mark>]>,
+    /// Names and texts of ROIs that are left out because they may name the patient. The page
+    /// says so.
+    pub withheld: usize,
 }
 
 /// Puts text on a surface.
@@ -216,58 +204,100 @@ pub(crate) fn compose(
     };
     writer.fill(rect, BLACK, 1.0);
     let image = Box::new(image(rect, &viewport, view, loaded, layout.overlays));
-    let to_paper = view.pixel_to_screen([rect.width, rect.height]);
     let place_of_image = writer.ops.len();
     outline(writer, rect);
 
-    let place = |pixel: [f64; 2]| {
-        let [x, y] = to_paper.apply(pixel);
-        [rect.x + x, rect.y + y]
+    let size = text_size(rect);
+    let notes = notes(&loaded.header, scale, &view, rect);
+    let drawn = Drawn {
+        rect,
+        header: &loaded.header,
+        view: &view,
+        size,
+        notes: &notes,
     };
-    let size = (rect.width.min(rect.height) / 28.0).clamp(1.4, 2.7);
-    for mark in picture.marks.iter() {
-        match mark {
-            Mark::Line {
-                points,
-                width,
-                color,
-            } => {
-                let halo = [(width + 2.0 * HALO, BLACK), (*width, *color)];
-                for (width, color) in halo {
-                    writer.ops.extend(points.windows(2).map(|ends| Op::Line {
-                        from: place(ends[0]),
-                        to: place(ends[1]),
-                        width,
-                        color,
-                        clip: rect,
-                    }));
-                }
-            }
-            Mark::Text { at, text, color } => {
-                let style = Style {
-                    size,
-                    color: *color,
-                    halo: true,
-                };
-                let [x, mut y] = place(*at);
-                let width = |line| writer.texts.width(line, size);
-                let area = Rect {
-                    x,
-                    y,
-                    width: text.lines().map(width).fold(0.0, f64::max),
-                    height: size * LINE * text.lines().count() as f64,
-                };
-                shade(writer, &image, area);
-                for line in text.lines() {
-                    writer.text([x, y], 0.0, line, &style, rect);
-                    y += size * LINE;
-                }
-            }
-        }
-    }
+    let marks = Place {
+        rect,
+        to_paper: view.pixel_to_screen([rect.width, rect.height]),
+        to_pixel: view.screen_to_pixel([rect.width, rect.height]),
+        size,
+        marks: &picture.marks,
+    };
+    let letters = drawn.letters(writer.texts);
+    let fixed = drawn.fixed(writer.texts, &letters, layout);
+    let (labels, _) = marks.plan(writer.texts, &fixed);
+    marks.draw(writer, &mut |writer, area| shade(writer, &image, area));
+    marks.write(writer, &labels);
+    let labels: Vec<Rect> = labels.iter().map(|l| l.rect).collect();
+    drawn.write(writer, &viewport, &image, layout, &letters, &labels);
+    writer.ops.insert(place_of_image, Op::Image(image));
+    true
+}
 
+/// What will be missing of the drawings of the user. The image is not read for this.
+pub(crate) fn unseen(
+    texts: &mut Typesetter,
+    rect: Rect,
+    picture: &Picture,
+    layout: &Layout,
+) -> Unseen {
+    if picture.marks.is_empty() {
+        return Unseen::default();
+    }
+    let header = &*picture.header;
+    let info = ImageInfo {
+        size: [header.width, header.height],
+        pixel_aspect: header.pixel_aspect,
+        window: None,
+        function: VoiFunction::default(),
+        lut_range: None,
+        range: None,
+        fractional: false,
+    };
+    let viewport = picture
+        .viewport
+        .showing(picture.viewport.state().frame, info);
+    let scale = scale(header, layout.scaling);
+    let Some(view) = view(&viewport, header, scale, [rect.width, rect.height]) else {
+        return Unseen {
+            outside: picture.marks.len(),
+            no_room: 0,
+        };
+    };
+    let drawn = Drawn {
+        rect,
+        header,
+        view: &view,
+        size: text_size(rect),
+        notes: &notes(header, scale, &view, rect),
+    };
+    let marks = Place {
+        rect,
+        to_paper: view.pixel_to_screen([rect.width, rect.height]),
+        to_pixel: view.screen_to_pixel([rect.width, rect.height]),
+        size: drawn.size,
+        marks: &picture.marks,
+    };
+    let letters = drawn.letters(texts);
+    let fixed = drawn.fixed(texts, &letters, layout);
+    marks.plan(texts, &fixed).1
+}
+
+/// Font size on an image, mm.
+fn text_size(rect: Rect) -> f64 {
+    (rect.width.min(rect.height) / 28.0).clamp(1.4, 2.7)
+}
+
+/// What has to be said about an image.
+fn notes(
+    header: &FrameHeader,
+    scale: Scale,
+    view: &ViewTransform,
+    rect: Rect,
+) -> Vec<&'static str> {
+    let to_paper = view.pixel_to_screen([rect.width, rect.height]);
     // Anything of the image beyond the edges?
-    let [w, h] = [loaded.frame.width, loaded.frame.height].map(f64::from);
+    let [w, h] = [header.width, header.height].map(f64::from);
     let half_a_pixel = view.zoom / 2.0;
     let cut = [
         [-0.5, -0.5],
@@ -290,17 +320,7 @@ pub(crate) fn compose(
     if cut {
         notes.push("Part of the image");
     }
-    let drawn = Drawn {
-        rect,
-        header: &loaded.header,
-        viewport: &viewport,
-        view: &view,
-        image: &image,
-        size,
-    };
-    drawn.write(writer, &notes, layout);
-    writer.ops.insert(place_of_image, Op::Image(image));
-    true
+    notes
 }
 
 /// Where an image ends that is as white as the paper.
@@ -403,70 +423,133 @@ fn without_gaps(loaded: &LoadedFrame) -> Option<Frame> {
 struct Drawn<'a> {
     rect: Rect,
     header: &'a FrameHeader,
-    viewport: &'a Viewport,
     /// In mm of paper.
     view: &'a ViewTransform,
-    image: &'a ImageOp,
     size: f64,
+    notes: &'a [&'static str],
+}
+
+/// Tells a side of the patient.
+struct Letter {
+    text: String,
+    area: Rect,
 }
 
 impl Drawn<'_> {
-    /// Letters, corners and scale bar, in the way of the viewer.
-    fn write(&self, writer: &mut Writer, notes: &[&str], layout: &Layout) {
-        let (rect, size) = (self.rect, self.size);
-        let step = size * LINE;
-        let inner = rect.inset(EDGE);
-        let mut style = Style {
-            size,
-            color: WHITE,
-            halo: true,
-        };
-        let mut taken = Vec::new();
+    fn letters(&self, texts: &mut Typesetter) -> Vec<Letter> {
+        let inner = self.rect.inset(EDGE);
         let letters = header_edge_labels(self.header, self.view);
-        style.size = size * 1.3;
-        let high = style.size * LINE;
+        let size = self.size * LETTER;
+        let high = size * LINE;
         let (middle, down) = (
             inner.x + inner.width / 2.0,
             inner.y + (inner.height - high) / 2.0,
         );
-        for (text, x, y, align) in [
+        let all = [
             (letters.left, inner.x, down, 0.0),
             (letters.right, inner.right(), down, 1.0),
             (letters.top, middle, inner.y, 0.5),
             (letters.bottom, middle, inner.bottom() - high, 0.5),
-        ] {
-            if text.is_empty() {
-                continue;
-            }
-            let width = writer.texts.width(&text, style.size);
+        ];
+        let all = all.into_iter().filter(|l| !l.0.is_empty());
+        all.map(|(text, x, y, align)| {
+            let width = texts.width(&text, size);
             let area = Rect {
                 x: x - align * width,
                 y,
                 width,
                 height: high,
             };
-            shade(writer, self.image, area);
-            writer.text([x, y], align, &text, &style, rect);
-            taken.push(Area {
-                x: area.x,
-                y,
+            Letter { text, area }
+        })
+        .collect()
+    }
+
+    /// The scale bar, its length and text.
+    fn bar(&self) -> Option<(f64, String)> {
+        let bar = scale_bar(known(self.header)?, self.view, self.rect.width / 3.0)?;
+        let label = if self.header.spacing_at_detector {
+            format!("{} at the detector", bar.label)
+        } else {
+            bar.label
+        };
+        Some((bar.pixels, label))
+    }
+
+    /// Where no text of an ROI may be: letters, scale bar, notes, and usually the window.
+    fn fixed(&self, texts: &mut Typesetter, letters: &[Letter], layout: &Layout) -> Vec<Rect> {
+        let (inner, step) = (self.rect.inset(EDGE), self.size * LINE);
+        let mut fixed: Vec<Rect> = letters.iter().map(|l| l.area).collect();
+        if let Some((length, label)) = self.bar() {
+            let width = texts.width(&label, self.size).max(length);
+            let height = step + BAR;
+            fixed.push(Rect {
+                x: inner.right() - width,
+                y: inner.bottom() - height,
                 width,
-                height: high,
+                height,
             });
         }
+        let small = self.rect.width.min(self.rect.height) < SMALL;
+        let lines = if layout.text && !small { 3 } else { 0 } + self.notes.len();
+        if lines > 0 {
+            let widths = self.notes.iter().map(|n| texts.width(n, self.size));
+            let width = widths.fold(8.0 * self.size, f64::max);
+            let height = lines as f64 * step;
+            fixed.push(Rect {
+                x: inner.x,
+                y: inner.bottom() - height,
+                width: width.min(inner.width),
+                height,
+            });
+        }
+        fixed
+    }
+
+    /// Letters, corners and scale bar, in the way of the viewer. They make room for `labels`.
+    fn write(
+        &self,
+        writer: &mut Writer,
+        viewport: &Viewport,
+        image: &ImageOp,
+        layout: &Layout,
+        letters: &[Letter],
+        labels: &[Rect],
+    ) {
+        let (rect, size) = (self.rect, self.size);
+        let step = size * LINE;
+        let inner = rect.inset(EDGE);
+        let mut style = Style {
+            size: size * LETTER,
+            color: WHITE,
+            halo: true,
+        };
+        for letter in letters {
+            shade(writer, image, letter.area);
+            let at = [letter.area.x, letter.area.y];
+            writer.text(at, 0.0, &letter.text, &style, rect);
+        }
+        let taken = letters.iter().map(|l| &l.area).chain(labels);
+        let taken = taken.map(|r| Area {
+            x: r.x,
+            y: r.y,
+            width: r.width,
+            height: r.height,
+        });
+        let taken: Vec<Area> = taken.collect();
         style.size = size;
 
         let mut lines: [Vec<AnnotationLine>; 4] = Default::default();
         if layout.text {
             let input = AnnotationInput {
                 header: self.header,
-                viewport: self.viewport,
+                viewport,
                 identity: layout.identity,
             };
             lines = annotation_lines(&fields(rect.width >= NAMED), &input);
         }
-        let always = notes.len();
-        let notes = notes.iter().map(|note| AnnotationLine {
+        let always = self.notes.len();
+        let notes = self.notes.iter().map(|note| AnnotationLine {
             text: (*note).into(),
             rank: 0,
         });
@@ -480,20 +563,14 @@ impl Drawn<'_> {
             };
             lines.into_iter().map(fit).collect::<Vec<_>>()
         });
-        let bar = known(self.header).and_then(|s| scale_bar(s, self.view, rect.width / 3.0));
-        let bar = bar.map(|bar| {
-            let label = if self.header.spacing_at_detector {
-                format!("{} at the detector", bar.label)
-            } else {
-                bar.label
-            };
+        let bar = self.bar().map(|(length, label)| {
             lines[3].push(FitLine {
-                size: [texts.width(&label, size).max(bar.pixels), step + BAR],
+                size: [texts.width(&label, size).max(length), step + BAR],
                 // It has to be there, as the page may not be to scale.
                 rank: 0,
                 text: label,
             });
-            (lines[3].len() - 1, bar.pixels)
+            (lines[3].len() - 1, length)
         });
         let area = Area {
             x: inner.x,
@@ -518,7 +595,7 @@ impl Drawn<'_> {
                     Corner::BottomRight => bar.is_some_and(|b| b.0 == line.index),
                     _ => false,
                 };
-                needed || is_empty(self.image, place(line))
+                needed || is_empty(image, place(line))
             });
         }
         for corner in [
@@ -532,14 +609,14 @@ impl Drawn<'_> {
                 // One ground for all of them would reach over the anatomy. Those on black need
                 // none, also when something light begins beside them.
                 for area in lines {
-                    if share(self.image, area, |v| v < 0.12) <= 0.97 {
-                        shade(writer, self.image, area);
+                    if share(image, area, |v| v < 0.12) <= 0.97 {
+                        shade(writer, image, area);
                     }
                 }
                 continue;
             }
             if let Some(area) = lines.reduce(|a, b| a.join(&b)) {
-                shade(writer, self.image, area);
+                shade(writer, image, area);
             }
         }
         for line in placed {

@@ -266,6 +266,7 @@ pub mod tests {
             &library,
             &source(),
             &order,
+            None,
             &Default::default(),
             &mut |_, _| {},
         );

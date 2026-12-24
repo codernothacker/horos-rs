@@ -1,7 +1,7 @@
 //! The tab with made-up studies, a made-up printer, and files.
 
 use super::page::{MANY, Report, Target};
-use super::printer::{Output, sheet};
+use super::printer::{Output, PerSheet, per_sheet, sheet};
 use super::*;
 use crate::app::App;
 use crate::testing::make_test_data::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files};
@@ -14,8 +14,9 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::Duration;
 use viewer_engine::{Command as Change, Zoom};
-use viewer_film::{Band, Paper, Rect, Surface};
+use viewer_film::{Band, Mark, Paper, Rect, Surface};
 use viewer_library::StudyQuery;
+use viewer_roi::{Point, Roi, Shape};
 
 /// What it has got: finished pages, and jobs that were finished or not.
 #[derive(Default)]
@@ -30,6 +31,7 @@ struct MadeUp {
     got: Arc<Mutex<Got>>,
     /// Shrinks everything.
     percent: Option<i32>,
+    per_sheet: Option<PerSheet>,
     /// Has other paper once the job begins.
     changed: bool,
     /// Has no more after so many pages.
@@ -61,13 +63,24 @@ fn made_up(landscape: bool, percent: Option<i32>) -> Printer {
         paper,
         surface,
         percent,
+        per_sheet: PerSheet::Known(1),
         setup: Vec::new(),
+    }
+}
+
+impl MadeUp {
+    fn printer(&self, landscape: bool) -> Printer {
+        let printer = made_up(landscape, self.percent);
+        Printer {
+            per_sheet: self.per_sheet.unwrap_or(printer.per_sheet),
+            ..printer
+        }
     }
 }
 
 impl Printing for MadeUp {
     fn usual(&self) -> Result<Option<Printer>, String> {
-        Ok(Some(made_up(false, self.percent)))
+        Ok(Some(self.printer(false)))
     }
 
     fn choose(&self, _: Option<&Printer>) -> Result<Option<Printer>, String> {
@@ -75,7 +88,7 @@ impl Printing for MadeUp {
     }
 
     fn turned(&self, _: &Printer, landscape: bool) -> Result<Printer, String> {
-        Ok(made_up(landscape, self.percent))
+        Ok(self.printer(landscape))
     }
 
     fn open(&self, printer: &Printer) -> Result<Box<dyn Output>, String> {
@@ -490,6 +503,206 @@ fn a_printer_that_shrinks_changes_or_stops() {
     }
 }
 
+fn marks(p: &mut Program) -> Vec<Mark> {
+    let film = Arc::clone(page(app(p)).film().unwrap());
+    let pictures = (0..film.pages()).flat_map(|i| film.on_page(i));
+    pictures
+        .flat_map(|(p, _)| p.marks.iter().flatten().cloned().collect::<Vec<_>>())
+        .collect()
+}
+
+/// The texts beside ROIs, sorted.
+fn texts(marks: &[Mark]) -> Vec<Vec<String>> {
+    let text = |m: &Mark| match m {
+        Mark::Label { lines, .. } => Some(lines.clone()),
+        _ => None,
+    };
+    let mut texts: Vec<_> = marks.iter().filter_map(text).collect();
+    texts.sort();
+    texts
+}
+
+fn about(p: &mut Program) -> Vec<String> {
+    let about = page(app(p)).about_rois();
+    p.run_steps(2);
+    for text in &about {
+        p.get_by_label(text);
+    }
+    about
+}
+
+const NO_NAME: &str = "11 ROIs are printed without the name.";
+const NO_TEXT: &str = "1 text ROI is not printed, because the text may name the patient.";
+
+#[test]
+fn rois_are_printed_with_the_texts_of_the_screen() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), None);
+    open(&mut p, "EX-6001");
+    let study = study(&mut p, "EX-6001");
+    let id = view(app(&mut p)).unwrap().id;
+    let v = app(&mut p).view_mut(id).unwrap();
+    v.apply(Change::Rotate(0.4));
+    v.apply(Change::FlipHorizontal);
+    until(&mut p, "image", |a| view(a).unwrap().settled());
+    let moved = [31.0, -17.0];
+    let v = app(&mut p).view_mut(id).unwrap();
+    v.rois_mut().put(0, crate::roi::all_kinds(), moved);
+    p.run_steps(3);
+    until(&mut p, "values", |a| view(a).unwrap().settled());
+    let v = view(app(&mut p)).unwrap();
+    assert!(v.rois().is_unsaved(), "it is printed before it is saved");
+    let on_screen: Vec<_> = v.rois().labels().iter().map(|l| l.lines.clone()).collect();
+    let on_screen = {
+        let mut sorted = on_screen;
+        sorted.sort();
+        sorted
+    };
+    assert_eq!(on_screen.len(), 12);
+    p.get_by_label("Print or save as PDF").click();
+    p.run_steps(3);
+    settle(&mut p);
+    let all = marks(&mut p);
+    assert_eq!(texts(&all), on_screen);
+    assert_eq!(about(&mut p), [""; 0]);
+    // The place that the user gave to the values of the first one.
+    let ways = all.iter().filter_map(|m| match m {
+        Mark::Label { moved, .. } => *moved,
+        _ => None,
+    });
+    let ways: Vec<_> = ways.collect();
+    let tab = page(app(&mut p));
+    let tile = tab.shown.as_ref().unwrap().pictures();
+    let tile = tile[0].as_ref().unwrap();
+    let film = Arc::clone(tab.film().unwrap());
+    let (picture, _) = film.on_page(0).next().unwrap();
+    let (size, points) = (tile.viewport.size(), tile.points.unwrap());
+    let screen = picture.viewport.view().unwrap().pixel_to_screen(size);
+    let back = screen.vector(ways[0]);
+    for i in 0..2 {
+        let way = back[i] * points[i] / size[i];
+        assert!((way - f64::from(moved[i])).abs() < 1e-3, "{back:?}");
+    }
+    assert_eq!(ways.len(), 1);
+
+    // Nothing that somebody has typed.
+    change(&mut p, |page, _| page.patient = false);
+    settle(&mut p);
+    let without = marks(&mut p);
+    assert!(!without.iter().any(|m| matches!(m, Mark::Text { .. })));
+    let typed = |t: &Vec<String>| t.iter().any(|l| l.contains("Region") || l.contains("Seen"));
+    let without = texts(&without);
+    assert!(
+        without.len() > 8 && !without.iter().any(typed),
+        "{without:?}"
+    );
+    assert_eq!(about(&mut p), [NO_NAME, NO_TEXT]);
+    let film = Arc::clone(page(app(&mut p)).film().unwrap());
+    assert_eq!(film.on_page(0).next().unwrap().0.withheld, 12);
+
+    change(&mut p, |page, _| page.rois = false);
+    settle(&mut p);
+    assert!(marks(&mut p).is_empty());
+    let off = "12 ROIs are not printed, because that is switched off.";
+    assert_eq!(about(&mut p), [off]);
+
+    // From the library, without a view.
+    until(&mut p, "saved", |a| !view(a).unwrap().rois().is_unsaved());
+    app(&mut p).close_view(id);
+    ask(&mut p, study, None);
+    assert_eq!(texts(&marks(&mut p)), on_screen);
+    let film = Arc::clone(page(app(&mut p)).film().unwrap());
+    assert_eq!(film.on_page(0).count(), 1, "the saved ROIs are no image");
+    // Twenty images on a page are too small for so much text.
+    let small = about(&mut p);
+    assert!(
+        small.len() == 1 && small[0].starts_with("The text of "),
+        "{small:?}"
+    );
+    change(&mut p, |page, _| {
+        (page.form.rows, page.form.columns) = (1, 1);
+    });
+    settle(&mut p);
+    assert_eq!(about(&mut p), [""; 0]);
+}
+
+#[test]
+fn rois_beside_the_enlarged_part_and_hidden_ones_are_announced() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), None);
+    app(&mut p).settings_mut().viewer.rois.values = false;
+    open(&mut p, "EX-6000");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).view_mut(id).unwrap().apply(Change::GoTo(11));
+    until(&mut p, "image", |a| view(a).unwrap().settled());
+    let at = |x, y| Roi::new(Shape::Point(Point::new(x, y)));
+    let v = app(&mut p).view_mut(id).unwrap();
+    let size = v.active().unwrap().viewport.image().unwrap().size;
+    let middle = size.map(|n| f64::from(n) / 2.0);
+    let rois = vec![at(1.0, 1.0), at(middle[0], middle[1]), at(3.0, 1.0)];
+    v.rois_mut().put(0, rois, [0.0; 2]);
+    v.apply(Change::SetZoom(Zoom::Scale(40.0)));
+    p.run_steps(3);
+    until(&mut p, "image", |a| view(a).unwrap().settled());
+    p.get_by_label("Print or save as PDF").click();
+    p.run_steps(3);
+    settle(&mut p);
+    let outside = "2 ROIs are outside the part of the image that is printed.";
+    let values = "3 ROIs are printed without values, which are switched off in the viewer.";
+    assert_eq!(about(&mut p), [values, outside]);
+    change(&mut p, |page, _| page.same_part = false);
+    settle(&mut p);
+    assert_eq!(about(&mut p), [values]);
+    // Images 1, 6, 11 and so on. The ROIs are on the twelfth.
+    change(&mut p, |page, cx| {
+        page.choose(What::AllSeries, cx);
+        page.every = 5;
+    });
+    settle(&mut p);
+    let elsewhere = "3 ROIs are on images that are not printed.";
+    assert_eq!(about(&mut p), [elsewhere]);
+}
+
+#[test]
+fn several_pages_on_a_sheet_are_no_true_size() {
+    let ticket = |n: &str| {
+        format!(
+            "<psf:Feature name=\"psk:JobNUpAllDocumentsContiguously\"><psf:Option>\
+             <psf:ScoredProperty name=\"psk:PagesPerSheet\">\
+             <psf:Value xsi:type=\"xsd:integer\">{n}</psf:Value></psf:ScoredProperty>\
+             </psf:Option></psf:Feature>"
+        )
+    };
+    assert_eq!(per_sheet(&ticket("1")), PerSheet::Known(1));
+    assert_eq!(per_sheet(&ticket("16")), PerSheet::Known(16));
+    assert_eq!(per_sheet(&ticket("")), PerSheet::Unknown);
+    assert_eq!(per_sheet("<psf:PrintTicket/>"), PerSheet::Unknown);
+    let booklet = "<psf:Option name=\"psk:Booklet\"/>";
+    assert_eq!(per_sheet(booklet), PerSheet::Known(2));
+
+    for (several, usable) in [(PerSheet::Known(4), false), (PerSheet::Unknown, true)] {
+        let folder = tempfile::tempdir().unwrap();
+        let printer = MadeUp {
+            per_sheet: Some(several),
+            ..MadeUp::default()
+        };
+        let mut p = program(folder.path(), Some(printer));
+        let study = study(&mut p, "EX-6001");
+        ask(&mut p, study, None);
+        assert!(page(app(&mut p)).ready(Target::Printer));
+        let doubt = "This printer does not say how many pages it puts on a sheet.";
+        assert!(p.query_by_label_contains(doubt).is_none());
+        change(&mut p, |page, _| page.form.true_size = true);
+        settle(&mut p);
+        assert_eq!(page(app(&mut p)).ready(Target::Printer), usable);
+        assert!(page(app(&mut p)).ready(Target::Pdf));
+        p.get_by_label_contains(match usable {
+            true => doubt,
+            false => "The printer puts 4 pages on each sheet",
+        });
+    }
+}
+
 #[test]
 fn a_new_start_of_the_program_brings_the_tab_back() {
     let folder = tempfile::tempdir().unwrap();
@@ -498,6 +711,7 @@ fn a_new_start_of_the_program_brings_the_tab_back() {
     ask(&mut p, id, None);
     change(&mut p, |page, _| {
         page.patient = false;
+        page.rois = false;
         page.every = 7;
     });
     settle(&mut p);
@@ -511,5 +725,6 @@ fn a_new_start_of_the_program_brings_the_tab_back() {
     settle(&mut p);
     let page = page(app(&mut p));
     assert_eq!((page.study, page.every, page.patient), (id, 7, false));
+    assert!(!page.rois);
     assert_eq!(page.pages(), 1);
 }

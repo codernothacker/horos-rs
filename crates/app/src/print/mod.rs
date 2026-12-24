@@ -14,6 +14,7 @@ pub mod windows;
 mod work;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::roi::Sheet;
 use crate::tasks::{Post, Tasks};
 use crate::theme;
 use crate::viewer::SavedView;
@@ -78,6 +79,8 @@ pub struct Print {
     /// Every thread that prints has a copy.
     writing: Arc<()>,
     closed: BTreeSet<u32>,
+    /// Those of the study that is about to be printed, if a viewer shows it.
+    pub rois: Option<Sheet>,
 }
 
 impl Default for Print {
@@ -95,6 +98,7 @@ impl Default for Print {
             dialog,
             writing: Arc::default(),
             closed: BTreeSet::new(),
+            rois: None,
         }
     }
 }
@@ -126,6 +130,7 @@ impl Print {
             Arc::clone(&self.writing),
             self.printing.clone(),
             self.printer.clone(),
+            self.rois.take(),
             cx,
         );
         self.pages.insert(tab, page);
@@ -236,6 +241,7 @@ impl Feature for Print {
                 "series": series,
                 "every": page.every,
                 "patient": page.patient,
+                "rois": page.rois,
             })
         });
         Value::Array(pages.collect())
@@ -263,6 +269,7 @@ impl Feature for Print {
             page.every = value["every"]
                 .as_u64()
                 .map_or(1, |n| n.clamp(1, 1000) as usize);
+            page.rois = value["rois"].as_bool().unwrap_or(page.rois);
             // Hidden stays hidden.
             page.patient &= value["patient"].as_bool().unwrap_or(false);
         }
