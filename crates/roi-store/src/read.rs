@@ -151,6 +151,7 @@ pub fn read(
     bytes: Vec<u8>,
     segmentation: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Report, ReadError> {
+    let old = horos::implicit_archive(&bytes);
     let file = data::parse(bytes).map_err(ReadError::Dicom)?;
     let obj = file.data_set();
     let class = file.metadata().sop_class_uid.as_deref().unwrap_or_default();
@@ -174,7 +175,7 @@ pub fn read(
         Origin::Segmentation => {
             Masks::open(file)?.all(&mut report);
         }
-        Origin::Horos => horos::read(obj, &mut report)?,
+        Origin::Horos => horos::read(obj, old, &mut report)?,
         Origin::Report => {
             let content = private::read(obj);
             report.version.written_here = !matches!(content, Content::Absent);

@@ -579,7 +579,7 @@ fn versions_follow_each_other() {
     let second = write(&set, std::slice::from_ref(&a), 2);
     assert_eq!(second.images[0].rois[0].uid, uid);
     let b = second.version;
-    assert_eq!(b.predecessors, [a.sop_instance_uid.clone()]);
+    assert_eq!(b.predecessors, std::slice::from_ref(&a.sop_instance_uid));
     assert_eq!(b.series_instance_uid, a.series_instance_uid);
     assert!(a.segmentation_series_uid.is_some());
     assert_eq!(b.segmentation_series_uid, a.segmentation_series_uid);

@@ -6,7 +6,8 @@ mod common;
 use common::*;
 use dicom_core::{PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
-use dicom_object::InMemDicomObject;
+use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
+use viewer_dicom_core::DicomFile;
 use viewer_roi::horos::{ConvertError, ImportError, Kind};
 use viewer_roi::{Point, Shape};
 use viewer_roi_store::{Fidelity, Origin, Problem, ReadError, Report, RoiError, read};
@@ -114,6 +115,22 @@ fn old_element_and_frame() {
     let report = read(bytes, &mut |_| None).unwrap();
     assert_eq!(report.images[0].image.frame, 7);
     assert_eq!(report.images[0].rois.len(), 1);
+}
+
+/// Implicit VR does not say that the private element holds bytes.
+#[test]
+fn old_element_in_implicit_vr() {
+    let bytes = file(archive!("v11.bin"), Tag(0x0071, 0x0011), "0");
+    let explicit = DicomFile::from_bytes(bytes).unwrap();
+    let meta = FileMetaTableBuilder::new()
+        .media_storage_sop_class_uid(BASIC_TEXT_SR)
+        .media_storage_sop_instance_uid("2.25.5")
+        .transfer_syntax("1.2.840.10008.1.2");
+    let implicit = explicit.data_set().clone().with_meta(meta).unwrap();
+    let mut bytes = Vec::new();
+    implicit.write_all(&mut bytes).unwrap();
+    let report = read(bytes, &mut |_| None).unwrap();
+    assert_eq!(report.images[0].rois[0].roi.name, "triangle");
 }
 
 /// One ROI that has no counterpart does not take the others with it.
