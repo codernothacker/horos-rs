@@ -93,6 +93,7 @@ fn damaged_files() {
 
 fn generated() -> Vec<Vec<u8>> {
     let values = ramp(16, 16, 4095);
+    let colour: Vec<u16> = values.iter().flat_map(|v| [*v, 4095 - v, 900]).collect();
     let one = |stream: Vec<u8>| gray16(16, 16, 12, false).fragments(vec![0], vec![stream]);
     let half = |shift: u32| {
         values
@@ -112,6 +113,10 @@ fn generated() -> Vec<Vec<u8>> {
         one(rle_frame(&[half(8), half(0)])).file(RLE),
         one(jpeg(&values, 16, 1, 12, JpegKind::Lossy(90))).file(JPEG_EXTENDED),
         one(jpeg(&values, 16, 1, 12, JpegKind::Lossless(1))).file(JPEG_LOSSLESS),
+        one(jpeg(&colour, 16, 3, 12, JpegKind::Lossy(90)))
+            .us(0x0028_0002, 3)
+            .text(0x0028_0004, "CS", "YBR_FULL_422")
+            .file(JPEG_EXTENDED),
     ]
 }
 

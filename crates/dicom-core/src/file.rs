@@ -20,7 +20,13 @@ use crate::suv::{self, LocalTime, SuvError, SuvFactor};
 use crate::text::{self, CharacterSets};
 use crate::ultrasound::UsRegion;
 
-const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
+/// Data sets that are compressed as a whole. Beside the usual one these are
+/// JPIP, whose images are elsewhere.
+const DEFLATED: [&str; 3] = [
+    "1.2.840.10008.1.2.1.99",
+    "1.2.840.10008.1.2.4.95",
+    "1.2.840.10008.1.2.4.205",
+];
 /// Largest number of frames, when there are at least as many bytes of them.
 const MAX_FRAMES: u64 = 1 << 20;
 /// Number of frames that is not questioned.
@@ -94,7 +100,7 @@ impl DicomFile {
 
     fn load(reader: &mut dyn ReadSeek, len: u64, source: impl FnOnce() -> Source) -> Result<Self> {
         let (uid, start) = locate_data_set(reader, len)?;
-        if uid == DEFLATED {
+        if DEFLATED.contains(&uid.as_str()) {
             reader.seek(SeekFrom::Start(start))?;
             let bytes = bounded::inflate(std::io::BufReader::new(reader))?;
             let bytes: Arc<[u8]> = bytes.into();
@@ -262,7 +268,13 @@ impl DicomFile {
     }
 
     fn checked_image(&self, frame: u32) -> Result<ImageInfo> {
-        let image = self.image()?;
+        let image = self.image().map_err(|e| match e {
+            // JPIP: the format says why.
+            DicomError::NoPixelData => Codec::from_uid(&self.metadata.transfer_syntax_uid)
+                .err()
+                .unwrap_or(e),
+            e => e,
+        })?;
         if frame >= image.frames {
             return Err(DicomError::FrameOutOfRange {
                 frame,
@@ -355,6 +367,9 @@ impl DicomFile {
 
     fn decode_samples(&self, frame: u32, image: &ImageInfo) -> Result<Decoded> {
         let codec = Codec::from_uid(&self.metadata.transfer_syntax_uid)?;
+        if image.photometric == Photometric::YbrPartial420 {
+            return Err(pixel::partial_420());
+        }
         match (&self.pixels, codec) {
             (None, _) => Err(DicomError::NoPixelData),
             (Some(PixelLayout::Native { .. }), None) => {

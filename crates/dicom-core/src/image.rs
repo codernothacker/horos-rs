@@ -20,6 +20,8 @@ pub enum Photometric {
     YbrFull422,
     /// YBR_ICT or YBR_RCT, which only exist inside JPEG 2000.
     YbrJpeg2000,
+    /// Only in video, where the video decoder converts it.
+    YbrPartial420,
 }
 
 impl Photometric {
@@ -37,6 +39,7 @@ impl Photometric {
             Self::Rgb => "RGB",
             Self::YbrFull => "YBR_FULL",
             Self::YbrFull422 => "YBR_FULL_422",
+            Self::YbrPartial420 => "YBR_PARTIAL_420",
             Self::YbrJpeg2000 => return None,
         })
     }
@@ -76,6 +79,7 @@ impl ImageInfo {
             "RGB" => Photometric::Rgb,
             "YBR_FULL" => Photometric::YbrFull,
             "YBR_FULL_422" => Photometric::YbrFull422,
+            "YBR_PARTIAL_420" => Photometric::YbrPartial420,
             "YBR_ICT" | "YBR_RCT" => Photometric::YbrJpeg2000,
             _ => {
                 return Err(DicomError::Unsupported(format!(
