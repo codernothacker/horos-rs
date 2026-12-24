@@ -623,27 +623,36 @@ fn drafts_never_stay_and_letters_belong_to_the_picture() {
         };
         p.hover_at(middle);
         press(&mut p, middle, true);
+        let field = scene(&mut p, tab).camera().field;
         let (mut drafts, mut cameras) = (0, Vec::new());
-        for i in 1..=25 {
-            p.hover_at(middle + vec2(9.0, 2.0) * i as f32);
+        // It moves with the mouse, though the adapter gets little work. How many frames there
+        // are from one picture to the next is up to the adapter, so the mouse goes on and on,
+        // and never waits.
+        let (began, mut moves) = (Instant::now(), 0);
+        let mut last = middle;
+        while moves < 25 || drafts <= 5 || cameras.len() <= 3 {
+            let late = began.elapsed() > Duration::from_secs(120);
+            let state = scene(&mut p, tab).state();
+            assert!(!late, "{moves} moves, {} pictures: {state}", cameras.len());
+            moves += 1;
+            // There and back again, inside the window.
+            let part = (moves + 24) % 48 - 24_i32;
+            last = middle + vec2(9.0, 2.0) * part.abs() as f32;
+            p.hover_at(last);
             p.step();
             let s = scene(&mut p, tab);
             let shown = s.picture.shown().expect("always a picture");
             drafts += u32::from(!shown.is_full());
             let camera = shown.wanted.camera;
             assert_eq!(s.seen(), camera);
+            // Nothing but the mouse asks for another picture.
+            assert_eq!((shown.wanted.size, camera.field), (s.size(), field));
             assert_eq!(s.letters(), super::eye::letters(&camera).unwrap());
             if cameras.last() != Some(&camera) {
                 cameras.push(camera);
             }
         }
-        // It moved with the mouse, though the adapter gets little work.
-        println!("{mode:?}: {} pictures in 25 frames", cameras.len());
-        assert!(
-            drafts > 5 && cameras.len() > 3,
-            "{drafts} {}",
-            cameras.len()
-        );
+        println!("{mode:?}: {} pictures in {moves} frames", cameras.len());
         // The button is still down, but nothing moves.
         until(&mut p, "the full picture", settled);
         assert!(!mark(&mut p));
@@ -651,7 +660,7 @@ fn drafts_never_stay_and_letters_belong_to_the_picture() {
         assert_eq!(s.seen(), s.camera());
         assert!(s.picture.shown().is_some_and(Shown::is_full));
         compare(&mut p, tab, "after a drag");
-        press(&mut p, middle + vec2(225.0, 50.0), false);
+        press(&mut p, last, false);
     }
     // A window needs no new picture.
     let s = scene(&mut p, tab);
