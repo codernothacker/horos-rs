@@ -100,6 +100,15 @@ pub fn steps() -> Steps {
         Box::new(FuseAnyway(7)),
         Box::new(Pick("EX-3002")),
         open("heart", 8, "Cine", None),
+        // In some window sizes the edge of the volume is exactly in the middle of a row of
+        // pixels, and then both sides are right.
+        look("edge-between-pixels", 8, |s| {
+            let by = [0.3, 0.3];
+            for view in [View::Axial, View::Coronal, View::Sagittal] {
+                s.apply(Move::Pan { view, by });
+            }
+            Ok(())
+        }),
         equal("pixels-phase-1", 8),
         look("phase-3", 8, |s| {
             s.time.as_mut().ok_or("no series in time")?.go(2);

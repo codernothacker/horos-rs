@@ -32,6 +32,7 @@ dicom-dictionary-std = "0.10"
 dicom-object = "0.10.1"
 eframe = { version = "0.38", default-features = false, features = ["accesskit", "clipboard", "default_fonts", "system_fonts", "wgpu"] }
 egui_dock = "0.23"
+image = { version = "0.25", default-features = false, features = ["jpeg", "tiff"] }
 getrandom = "0.4"
 png = "0.18"
 pollster = "0.4"

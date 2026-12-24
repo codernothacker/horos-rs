@@ -527,6 +527,8 @@ fn delete_takes_what_is_selected_whichever_images_are_known() {
 fn marked_images_are_opened_together_from_the_list() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
+    // The button is in the line of tools, not in the menu at its end.
+    p.set_size(vec2(1500.0, 800.0));
     let id = study(&mut p).id;
     let none = Modifiers::NONE;
     let open_with = |p: &mut Program, held: Modifiers, name: &str| {

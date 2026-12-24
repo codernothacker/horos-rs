@@ -56,6 +56,11 @@ pub fn outlined(
     rect
 }
 
+/// Whether a tile, or what is left of it, has no room for the usual short texts.
+pub fn is_tiny(free: Rect) -> bool {
+    free.height() < 130.0 || free.width() < 200.0
+}
+
 /// What the images say about their study when they say little.
 pub struct Title {
     /// The date in words, or "Today".
@@ -231,6 +236,9 @@ impl ImageText<'_> {
         view: &ViewTransform,
     ) -> Vec<(String, Rect)> {
         let free = self.free;
+        if is_tiny(free) {
+            return self.tiny(painter, title, view);
+        }
         let (large, body) = match free.width().min(free.height() * 1.6) {
             w if w >= 480.0 => (look::TITLE, look::NOTE),
             w if w >= 330.0 => (18.0, look::SMALL),
@@ -393,6 +401,86 @@ impl ImageText<'_> {
     }
 
     /// A line of a round length at the bottom left.
+    /// In a tile for which even the short texts are too much: whose image it is, its day and
+    /// number, and the sides. Anything else only where it has room.
+    fn tiny(&self, painter: &Painter, title: &Title, view: &ViewTransform) -> Vec<(String, Rect)> {
+        const BODY: f32 = 9.5;
+        let inner = self.free.shrink(5.0);
+        let mut out = Out {
+            painter,
+            obstacles: &self.taken,
+            written: Vec::new(),
+        };
+        let (white, dim) = (Color32::WHITE, Color32::from_rgb(0xd2, 0xd8, 0xe0));
+        let line = |words: &str, size, color: Color32| {
+            let font = look::text(size, Weight::Semi);
+            let mut job = LayoutJob::simple(words.to_owned(), font, color, inner.width().max(40.0));
+            job.halign = Align::Max;
+            painter.layout_job(job)
+        };
+        let mut top = inner.top();
+        let (name, about) = title.who.as_ref().map_or(("", ""), |w| (&w.0, &w.1));
+        for (words, color) in [(name, white), (about, dim)] {
+            if !words.is_empty() {
+                let galley = line(words, BODY, color);
+                let height = galley.size().y;
+                out.put(pos2(inner.right(), top), Align2::RIGHT_TOP, galley, color);
+                top += height;
+            }
+        }
+        let state = self.viewport.state();
+        let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
+        let at = inner.right_bottom() - vec2(self.right, 0.0);
+        out.put(at, Align2::RIGHT_BOTTOM, line(&number, BODY, white), white);
+        if !self.repeated {
+            let day = line(&title.day, BODY, white);
+            let at = pos2(inner.left() + 3.0, inner.bottom() - day.size().y / 2.0);
+            painter.circle_filled(at, 4.0, Color32::BLACK);
+            painter.circle_filled(at, 3.0, title.color);
+            let at = inner.left_bottom() + vec2(9.0, 0.0);
+            out.put(at, Align2::LEFT_BOTTOM, day, white);
+        }
+        let letters = header_edge_labels(self.header, view);
+        let mut sides = inner;
+        *sides.right_mut() -= self.right;
+        for (text, align, step) in [
+            (letters.bottom, Align2::CENTER_BOTTOM, -1.0),
+            (letters.left, Align2::LEFT_CENTER, 1.0),
+            (letters.right, Align2::RIGHT_CENTER, 1.0),
+            (letters.top, Align2::CENTER_TOP, 1.0),
+        ] {
+            if !text.is_empty() {
+                let galley = line(&text, 11.0, white);
+                let place = align.anchor_size(align.pos_in_rect(&sides), galley.size());
+                let place = out.make_room(place, step, inner);
+                out.put(align.pos_in_rect(&place), align, galley, white);
+            }
+        }
+        // The rest upwards from the corners, where nothing is.
+        let input = AnnotationInput {
+            header: self.header,
+            viewport: self.viewport,
+            identity: Identity::Hide,
+        };
+        let window = annotation_field(AnnotationField::Window, &input);
+        let window = window.filter(|_| !self.repeated).map(|w| (w, true));
+        let more = self.more.iter().map(|l| (l.text.clone(), false));
+        for (words, right) in window.into_iter().chain(more) {
+            let (corner, align) = if right {
+                (sides.right_bottom(), Align2::RIGHT_BOTTOM)
+            } else {
+                (inner.left_bottom(), Align2::LEFT_BOTTOM)
+            };
+            let galley = line(&words, BODY, dim);
+            let place = align.anchor_size(corner, galley.size());
+            let place = out.make_room(place, -1.0, inner);
+            if inner.contains_rect(place) && out.is_free(place) {
+                out.put(align.pos_in_rect(&place), align, galley, dim);
+            }
+        }
+        out.written
+    }
+
     fn scale(&self, out: &mut Out, low: Rect, view: &ViewTransform, size: f32) {
         let Some(spacing) = self.header.pixel_spacing else {
             return;
