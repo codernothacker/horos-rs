@@ -1,10 +1,14 @@
 //! Building data sets, looking into them, and the one place where files are read.
 
+use std::io::Cursor;
+use std::sync::Arc;
+
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 use viewer_dicom_core::DicomFile;
+use viewer_dicom_core::bounded::{Encoding, ITEM_END, Reader, SEQUENCE_END, UNDEFINED};
 
 use crate::Code;
 
@@ -13,10 +17,51 @@ pub(crate) type Obj = InMemDicomObject;
 pub(crate) const COMPREHENSIVE_SR: &str = "1.2.840.10008.5.1.4.1.1.88.33";
 pub(crate) const SEGMENTATION: &str = "1.2.840.10008.5.1.4.1.1.66.4";
 
-/// Everything that is read as DICOM goes through here. `DicomFile` checks lengths and
-/// nesting before it allocates or recurses, and leaves pixel data alone.
-pub(crate) fn parse(bytes: Vec<u8>) -> viewer_dicom_core::Result<DicomFile> {
-    DicomFile::from_bytes(bytes)
+/// ROIs in one file. `save` keeps to it, and it bounds what a file can make of a few
+/// bytes, such as a list of frames that is named again and again.
+pub(crate) const MAX_ROIS: usize = 100_000;
+/// UIDs have 64 characters. Some programs do not keep to that.
+const MAX_UID: usize = 128;
+
+/// Everything that is read as DICOM goes through here. `DicomFile` reads with
+/// `viewer_dicom_core::bounded`, which checks lengths, nesting and the number of elements
+/// before anything is allocated or recursed into. Pixel data stays encoded.
+pub(crate) fn parse(bytes: &Arc<[u8]>) -> viewer_dicom_core::Result<DicomFile> {
+    DicomFile::from_bytes(Arc::clone(bytes))
+}
+
+/// The bytes of a top-level element of a file with Implicit VR, for one that `parse` takes
+/// for text. `None` also for other files. Nested data is passed over in the same loop.
+pub(crate) fn implicit_bytes(file: &Arc<[u8]>, wanted: Tag) -> Option<Vec<u8>> {
+    let start = match file.get(128..132) {
+        Some(b"DICM") => 132,
+        _ if file.starts_with(b"DICM") => 4,
+        _ => 0,
+    };
+    let end = file.len() as u64;
+    let mut reader = Reader::new(Cursor::new(Arc::clone(file)), start..end).ok()?;
+    // The meta group is always explicit.
+    while file.get(reader.position() as usize..)?.starts_with(&[2, 0]) {
+        let header = reader.header(Encoding::ExplicitLe, end).ok()?;
+        reader.skip(header.len.into(), end).ok()?;
+    }
+    let mut depth = 0u32;
+    while reader.left(end) > 0 {
+        let header = reader.header(Encoding::ImplicitLe, end).ok()?;
+        match header.tag {
+            ITEM_END | SEQUENCE_END => depth = depth.saturating_sub(1),
+            _ if header.len == UNDEFINED => {
+                depth += 1;
+                // An item and its sequence.
+                reader.check_depth(depth / 2).ok()?;
+            }
+            tag if tag == wanted && depth == 0 => {
+                return reader.value(header.len.into(), end).ok();
+            }
+            _ => reader.skip(header.len.into(), end).ok()?,
+        }
+    }
+    None
 }
 
 // ------------------------------------------------------------- write
@@ -107,6 +152,11 @@ pub(crate) fn text(obj: &Obj, tag: Tag) -> Option<String> {
     let value = obj.get(tag)?.to_str().ok()?;
     let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
     (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// A UID that is kept for each ROI, so its length matters.
+pub(crate) fn uid(obj: &Obj, tag: Tag) -> Option<String> {
+    text(obj, tag).filter(|uid| uid.len() <= MAX_UID)
 }
 
 pub(crate) fn number(obj: &Obj, tag: Tag) -> Option<f64> {

@@ -653,6 +653,9 @@ fn what_cannot_be_saved() {
     assert_eq!(error, Some(SaveError::TrackingUid { image, roi: 1 }));
     let error = try_save(vec![], &|i| i.study_instance_uid = "1.9".into());
     assert_eq!(error, Some(SaveError::OtherStudy { image }));
+    // `read` would not take more.
+    let error = try_save(vec![point().into(); 100_001], &|_| {});
+    assert_eq!(error, Some(SaveError::TooLarge));
     let error = try_save(vec![], &|i| i.image.sop_instance_uid.clear());
     assert!(matches!(error, Some(SaveError::ImageIncomplete { .. })));
 }
