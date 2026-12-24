@@ -130,6 +130,8 @@ pub fn steps() -> Steps {
         Box::new(Bone(1)),
         equal("pixels-without-bone", 1),
         look("everything-again", 1, |s| s.cut(Action3d::ShowAll)),
+        Box::new(Surface(1)),
+        Box::new(Save(1)),
         open("tilted-gantry", 2, "Tilted"),
         equal("pixels-tilted", 2),
         look("tilted-volume", 2, |s| {
@@ -400,6 +402,93 @@ impl Step for Cut {
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         hidden(scene(app, self.0)?, stage)
+    }
+}
+
+/// Makes the surface of what is shown.
+struct Surface(u32);
+
+impl Step for Surface {
+    fn name(&self) -> String {
+        "surface".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        scene(app, self.0)?.make_surface();
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let made = scene(app, self.0)?.surface.made.as_ref();
+        let made = made.ok_or("there is no surface")?;
+        stage.note = Some(format!("{} triangles", made.stats.triangles));
+        let closed = made.stats.closed && made.stats.triangles > 0;
+        closed.then_some(()).ok_or("the surface is open".into())
+    }
+}
+
+/// Adds the picture to the study.
+struct Save(u32);
+
+impl Step for Save {
+    fn name(&self) -> String {
+        "picture-in-the-study".into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> Duration {
+        FULL_LIMIT
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let tab = self.0;
+        app.with_features(|f, cx| {
+            let gfx = f
+                .volume3d
+                .gfx
+                .clone()
+                .ok_or("there is no graphics device")?;
+            let scene = f.volume3d.window_mut(tab).and_then(Window::scene_mut);
+            let scene = scene.ok_or("the 3D window shows no volume")?;
+            let ids = scene.ids.ok_or("the study is not known")?;
+            let drawing = scene.drawing(&gfx, 1.0, None);
+            let drawing = drawing.ok_or("the picture is not finished")?;
+            scene.save_in_study(drawing, &gfx, &cx.services, ids)
+        })
+        .ok_or("there is no library")?
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app))
+    }
+
+    fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        series(app, "3D pictures").map(|_| ())
     }
 }
 
