@@ -3,6 +3,7 @@ use crate::upload::array_view;
 use crate::volume::MAX_BRICKS;
 use crate::{GpuImage, GpuVolume, RenderError, ScalarFormat, support};
 use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 use viewer_types::{PlaneGeometry, Vec3, Volume, cross, dot};
 
 pub const MAX_SLAB_SAMPLES: u32 = 1024;
@@ -12,7 +13,8 @@ pub const MAX_SLAB_SAMPLES: u32 = 1024;
 /// this many, an integrated graphics chip of 2024 takes about 15 ms.
 pub const PASS_SAMPLES: u64 = 64 << 20;
 
-/// The same for software adapters. The one of a four-core Windows machine takes about 0.4 s.
+/// The same for software adapters. The one of a four-core Windows machine takes about 0.4 s. For
+/// volumes in more than two bricks it is a quarter of this.
 pub const SOFTWARE_PASS_SAMPLES: u64 = 8 << 20;
 
 /// Where the adapter can only render to R16Float, the largest rounding error that is accepted,
@@ -337,40 +339,70 @@ pub(crate) fn brick_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     crate::display::texture_entry(binding, wgpu::TextureViewDimension::D3)
 }
 
+/// How many bricks the shader for a volume of `count` can read. Every place costs time, so there
+/// is a shader for each of these numbers.
+pub(crate) fn brick_places(count: usize) -> u32 {
+    (count as u32).next_power_of_two()
+}
+
+/// The number of different [`brick_places`].
+pub(crate) const PLACES: usize = MAX_BRICKS.ilog2() as usize + 1;
+
 /// The textures of up to `bricks` bricks from binding `first` on, and `interpolate`, for a
 /// shader with `trilinear` and with `grid` and `step` in its `params`.
 pub(crate) fn brick_source(bricks: u32, first: u32) -> String {
-    let mut source = String::new();
-    for i in 0..bricks {
-        let binding = first + i;
-        source += &format!("@group(0) @binding({binding}) var brick{i}: texture_3d<f32>;\n");
-    }
+    let mut source = brick_textures(bricks, first);
     if bricks == 1 {
         source += "fn interpolate(a: vec3i, b: vec3i, f: vec3f) -> f32 {
             return trilinear(brick0, a, b, f);
         }";
     } else {
-        // Every brick has the voxels at `a` and at `b`; see volume.rs.
+        // Every brick has the voxels at `a` and at `b`; see volume.rs. `a` is not negative, and
+        // Direct3D divides unsigned numbers faster.
         source += "fn interpolate(a: vec3i, b: vec3i, f: vec3f) -> f32 {
-            let brick = min(a / params.step, params.grid - 1);
+            let brick = min(vec3i(vec3u(a) / vec3u(params.step)), params.grid - 1);
             let start = brick * params.step;
-            switch brick.x + params.grid.x * (brick.y + params.grid.y * brick.z) {\n";
-        for i in 1..bricks {
-            source +=
-                &format!("case {i}: {{ return trilinear(brick{i}, a - start, b - start, f); }}\n");
-        }
-        source += "default: { return trilinear(brick0, a - start, b - start, f); }}}";
+            let n = brick.x + params.grid.x * (brick.y + params.grid.y * brick.z);
+            var x: f32;
+            ";
+        choose_brick(&mut source, 0, bricks);
+        source += "return x; }";
     }
     source
 }
 
-/// For volumes of `bricks` textures at most.
-fn pipeline(
+pub(crate) fn brick_textures(bricks: u32, first: u32) -> String {
+    (0..bricks)
+        .map(|i| {
+            let binding = first + i;
+            format!("@group(0) @binding({binding}) var brick{i}: texture_3d<f32>;\n")
+        })
+        .collect()
+}
+
+/// Halves the bricks from `from` to before `to` until one is left. Not a `switch`: the software
+/// adapter of Windows takes the time of all its cases, whichever is chosen.
+fn choose_brick(source: &mut String, from: u32, to: u32) {
+    if to - from == 1 {
+        *source += &format!("x = trilinear(brick{from}, a - start, b - start, f);");
+        return;
+    }
+    let middle = from + (to - from).div_ceil(2);
+    *source += &format!("if n < {middle} {{ ");
+    choose_brick(source, from, middle);
+    *source += " } else { ";
+    choose_brick(source, middle, to);
+    *source += " }\n";
+}
+
+/// For volumes of `bricks` textures at most, with the [`brick_source`] for them.
+pub(crate) fn pipeline(
     device: &wgpu::Device,
     format: ScalarFormat,
     bricks: u32,
+    brick_source: &str,
 ) -> Result<Pipeline, RenderError> {
-    let source = String::from(include_str!("reslice.wgsl")) + &brick_source(bricks, 1);
+    let source = String::from(include_str!("reslice.wgsl")) + brick_source;
     let mut entries = vec![crate::display::uniform_entry(0)];
     entries.extend((1..=bricks).map(brick_entry));
     crate::display::fullscreen_pipeline(
@@ -384,7 +416,7 @@ fn pipeline(
 
 /// `[x, y, width, height]` of the areas that together make up `size`, each with at most
 /// `limit` samples, or one pixel.
-pub(crate) fn areas(size: [u32; 2], samples: u32, limit: u64) -> impl Iterator<Item = [u32; 4]> {
+fn areas(size: [u32; 2], samples: u32, limit: u64) -> impl Iterator<Item = [u32; 4]> {
     let pixels = (limit / u64::from(samples)).max(1);
     let clip = |n: u64, max: u32| n.clamp(1, u64::from(max)) as u32;
     let width = clip(pixels, size[0]);
@@ -397,11 +429,12 @@ pub(crate) fn areas(size: [u32; 2], samples: u32, limit: u64) -> impl Iterator<I
 }
 
 pub struct Reslicer {
-    format: ScalarFormat,
-    whole: Pipeline,
-    /// Made when the first volume in several bricks comes.
-    bricked: OnceLock<Pipeline>,
-    pass_samples: u64,
+    pub(crate) format: ScalarFormat,
+    /// By the logarithm of [`brick_places`]. All but the first are made when a volume needs them.
+    pub(crate) pipelines: [OnceLock<Pipeline>; PLACES],
+    /// Unless the caller chose it, less for volumes in many bricks.
+    pass_samples: Option<u64>,
+    software: bool,
 }
 
 impl Reslicer {
@@ -413,21 +446,20 @@ impl Reslicer {
     }
 
     pub fn with_format(device: &wgpu::Device, format: ScalarFormat) -> Result<Self, RenderError> {
-        Ok(Self {
+        let made = Self {
             format,
-            whole: pipeline(device, format, 1)?,
-            bricked: OnceLock::new(),
-            pass_samples: match device.adapter_info().device_type {
-                wgpu::DeviceType::Cpu => SOFTWARE_PASS_SAMPLES,
-                _ => PASS_SAMPLES,
-            },
-        })
+            pipelines: Default::default(),
+            pass_samples: None,
+            software: device.adapter_info().device_type == wgpu::DeviceType::Cpu,
+        };
+        made.pipeline(device, 1)?;
+        Ok(made)
     }
 
     /// Changes how much one pass may do; see [`PASS_SAMPLES`]. The result is the same.
     pub fn with_pass_limit(self, samples: u64) -> Self {
         Self {
-            pass_samples: samples,
+            pass_samples: Some(samples),
             ..self
         }
     }
@@ -465,8 +497,9 @@ impl Reslicer {
         target: &ResliceTarget,
     ) -> Result<(), RenderError> {
         let prepared = self.prepare(device, queue, job, target)?;
+        let limit = self.pass_limit(job.volume);
         checked(device, "a reslice", || {
-            for area in areas(target.image.size, prepared.chosen.count, self.pass_samples) {
+            for area in areas(target.image.size, prepared.chosen.count, limit) {
                 prepared.pass(encoder, target, area);
             }
         })
@@ -482,8 +515,9 @@ impl Reslicer {
         target: &ResliceTarget,
     ) -> Result<(), RenderError> {
         let prepared = self.prepare(device, queue, job, target)?;
+        let limit = self.pass_limit(job.volume);
         checked(device, "a reslice", || {
-            for area in areas(target.image.size, prepared.chosen.count, self.pass_samples) {
+            for area in areas(target.image.size, prepared.chosen.count, limit) {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 prepared.pass(&mut encoder, target, area);
                 queue.submit([encoder.finish()]);
@@ -491,19 +525,35 @@ impl Reslicer {
         })
     }
 
-    fn pipeline(
+    /// Makes the shader for a volume, so that its first reslice does not wait for it. Returns the
+    /// time that took. For another thread, after the upload; one texture needs nothing.
+    pub fn prepare_for(
         &self,
         device: &wgpu::Device,
         volume: &GpuVolume,
-    ) -> Result<&Pipeline, RenderError> {
-        if volume.brick_count() == 1 {
-            return Ok(&self.whole);
-        }
-        if let Some(made) = self.bricked.get() {
+    ) -> Result<Duration, RenderError> {
+        let started = Instant::now();
+        self.pipeline(device, volume.brick_count())?;
+        Ok(started.elapsed())
+    }
+
+    fn pipeline(&self, device: &wgpu::Device, bricks: usize) -> Result<&Pipeline, RenderError> {
+        let places = brick_places(bricks);
+        let slot = &self.pipelines[places.ilog2() as usize];
+        if let Some(made) = slot.get() {
             return Ok(made);
         }
-        let made = pipeline(device, self.format, MAX_BRICKS)?;
-        Ok(self.bricked.get_or_init(|| made))
+        let made = pipeline(device, self.format, places, &brick_source(places, 1))?;
+        Ok(slot.get_or_init(|| made))
+    }
+
+    fn pass_limit(&self, volume: &GpuVolume) -> u64 {
+        self.pass_samples.unwrap_or(match self.software {
+            false => PASS_SAMPLES,
+            // Choosing between many bricks takes time there.
+            true if volume.brick_count() > 2 => SOFTWARE_PASS_SAMPLES / 4,
+            true => SOFTWARE_PASS_SAMPLES,
+        })
     }
 
     fn prepare(
@@ -564,18 +614,14 @@ impl Reslicer {
             },
             pad: [0; 2],
         };
-        let (layout, pipeline) = self.pipeline(device, volume)?;
-        let bindings = if volume.brick_count() == 1 {
-            1
-        } else {
-            MAX_BRICKS as usize
-        };
+        let (layout, pipeline) = self.pipeline(device, volume.brick_count())?;
+        let places = brick_places(volume.brick_count()) as usize;
         let mut entries = vec![wgpu::BindGroupEntry {
             binding: 0,
             resource: target.params.as_entire_binding(),
         }];
         // Unused places need some texture. The shader never picks them.
-        let views = volume.views.iter().cycle().take(bindings);
+        let views = volume.views.iter().cycle().take(places);
         entries.extend(
             (1..)
                 .zip(views)

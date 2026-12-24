@@ -39,7 +39,8 @@ struct Params {
     scale: f32,
     // The slope per mm from which on material counts as a surface.
     steep: f32,
-    pad: u32,
+    // Not 0 while the speed is measured: the mask must not save any work.
+    unmasked: u32,
 }
 
 const MEAN: u32 = 0u;
@@ -161,8 +162,8 @@ fn shade(color: vec3f, v: vec3f, direction: vec3f) -> vec3f {
     // Differences over two voxels. One loop, because Direct3D copies the sampling of 16
     // bricks to every place that calls it.
     for (var i = 0; i < 6; i++) {
-        let axis = i / 2;
-        let side = f32(i % 2) * 2.0 - 1.0;
+        let axis = i >> 1u;
+        let side = f32(i & 1) * 2.0 - 1.0;
         let offset = side * vec3f(f32(axis == 0), f32(axis == 1), f32(axis == 2));
         let row = params.inverse[axis].xyz;
         slope += side * sample_volume(v + offset) * row;

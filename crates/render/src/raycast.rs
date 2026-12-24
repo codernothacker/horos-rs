@@ -5,9 +5,12 @@
 //! need a window. Volume rendering gives colours.
 //!
 //! Each picture is cut into areas with a submission of their own, because Windows resets a
-//! graphics card that is busy with one of them for two seconds.
+//! graphics card that is busy with one of them for two seconds. How large they may be is measured
+//! with the heaviest rays when a shader is made: see [`Preparation`].
 
 mod scene;
+#[cfg(test)]
+mod timing;
 mod transfer;
 
 pub use scene::{Camera, CropBox, Projection, Ray, ViewFrom};
@@ -15,7 +18,7 @@ pub use transfer::{Preset, Shading, TransferFunction, TransferPoint, VolumeLook}
 
 use crate::device::{checked, create_texture, wait};
 use crate::memory::Reservation;
-use crate::reslice::{Pipeline, areas, brick_entry, brick_source, fits_half};
+use crate::reslice::{PLACES, Pipeline, brick_entry, brick_places, brick_source, fits_half};
 use crate::upload::{array_view, element_count, expect_len, extent};
 use crate::volume::MAX_BRICKS;
 use crate::{
@@ -23,7 +26,9 @@ use crate::{
     support,
 };
 use scene::{combine, inverse, minus};
-use std::sync::OnceLock;
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 use transfer::TABLE;
 use viewer_types::{Vec3, Volume, dot};
 
@@ -33,6 +38,9 @@ pub const MAX_RAY_SAMPLES: u32 = 16384;
 /// [`Raycaster::pick`] takes the first point where a volume rendering reaches this opacity:
 /// from there on, less than half of the light comes from behind.
 pub const VISIBLE_OPACITY: f32 = 0.5;
+
+/// How long one submission should take. Windows allows two seconds.
+const PASS_TIME: Duration = Duration::from_millis(250);
 
 /// Picking takes so many samples for one of the picture. Odd, so that those are among them.
 const PICK_REFINE: u32 = 5;
@@ -251,7 +259,7 @@ struct Params {
     first: f32,
     scale: f32,
     steep: f32,
-    pad: u32,
+    unmasked: u32,
 }
 
 /// The `mode` of the shader for volume rendering; projections have 0 to 2.
@@ -387,7 +395,7 @@ impl RaycastJob<'_> {
             first,
             scale,
             steep: (steep(self.volume.range) / voxel_distance(self.volume)) as f32,
-            pad: 0,
+            unmasked: 0,
         };
         let mut numbers = params.origin.iter().chain(&params.crop).flatten();
         if !numbers.all(|v| v.is_finite()) {
@@ -506,7 +514,7 @@ fn shader(kind: Kind, bricks: u32, masked: bool) -> String {
                 let i = clamp(vec3i(floor(v + 0.5)), vec3i(0), params.dims - 1);
                 let bits = textureLoad(mask, i / vec3i(4, 4, 2), 0).r;
                 let bit = (i.x & 3) | ((i.y & 3) << 2u) | ((i.z & 1) << 4u);
-                return ((bits >> u32(bit)) & 1u) == 0u;
+                return ((bits >> u32(bit)) & 1u) == 0u && params.unmasked == 0u;
             }}"
         )
     } else {
@@ -527,24 +535,59 @@ fn shader(kind: Kind, bricks: u32, masked: bool) -> String {
         )
 }
 
-/// Bricks that the shader for divided volumes can read. Every adapter allows 16 textures, and
-/// the mask is one.
-fn brick_places(divided: bool, masked: bool) -> u32 {
-    match (divided, masked) {
-        (false, _) => 1,
-        (true, false) => MAX_BRICKS,
-        (true, true) => MAX_BRICKS - 1,
+/// Textures for the bricks of a volume. Every adapter allows 16, and the mask is one.
+fn places_beside(mask: bool, bricks: usize) -> Result<u32, RenderError> {
+    let places = brick_places(bricks).min(MAX_BRICKS - u32::from(mask));
+    if bricks > places as usize {
+        return Err(RenderError::Unsupported {
+            what: "a mask for a volume in 16 bricks",
+        });
     }
+    Ok(places)
 }
 
-/// Casts rays through volumes. Shaders are made when they are first needed, which can take
-/// some seconds with Direct3D for volumes in bricks.
+/// What it took to get a shader ready, and how much of its work fits into one submission.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Preparation {
+    /// "projection", "volume rendering" or "picking".
+    pub what: &'static str,
+    /// The number of bricks it can read.
+    pub bricks: u32,
+    /// Translating and compiling.
+    pub shader: Duration,
+    /// Drawing one pixel, when some drivers finish compiling.
+    pub first_use: Duration,
+    /// Samples that the adapter did in a second, each counted as in a reslice, along rays that
+    /// miss nothing and end nowhere. `None` for picking, which is small.
+    pub speed: Option<f64>,
+    /// How many samples a submission has at most.
+    pub pass_samples: u64,
+}
+
+struct Made {
+    layout: wgpu::BindGroupLayout,
+    pipeline: wgpu::RenderPipeline,
+    preparation: Preparation,
+}
+
+/// A second thread that needs the same shader waits for it.
+#[derive(Default)]
+struct Slot {
+    made: OnceLock<Made>,
+    making: Mutex<()>,
+}
+
+/// Casts rays through volumes.
+///
+/// The shader for a kind of picture and a number of bricks is made when it is first needed,
+/// which can take a second or two with Direct3D. So that no picture waits for that, call
+/// [`Self::prepare_in_background`] after a volume was uploaded.
 pub struct Raycaster {
     /// Of projections, if the adapter can do them.
     format: Result<ScalarFormat, RenderError>,
     pass_samples: u64,
-    /// By kind, then divided, then masked.
-    pipelines: [OnceLock<Pipeline>; 12],
+    /// By kind, then masked, then the logarithm of the places for bricks.
+    slots: [Slot; 3 * 2 * PLACES],
 }
 
 impl Raycaster {
@@ -570,11 +613,12 @@ impl Raycaster {
                 wgpu::DeviceType::Cpu => SOFTWARE_PASS_SAMPLES,
                 _ => PASS_SAMPLES,
             },
-            pipelines: Default::default(),
+            slots: Default::default(),
         }
     }
 
-    /// Changes how much one submission may do; see [`PASS_SAMPLES`]. The result is the same.
+    /// Lowers how much one submission may do, which is otherwise at most [`PASS_SAMPLES`] or
+    /// [`SOFTWARE_PASS_SAMPLES`] and as measured. The result is the same.
     pub fn with_pass_limit(self, samples: u64) -> Self {
         Self {
             pass_samples: samples,
@@ -604,6 +648,8 @@ impl Raycaster {
     /// For a window: call [`RaycastPasses::submit_next`] once or a few times per screen frame
     /// and drop the passes when the view changes. The target holds a mixture of both pictures
     /// until the last pass, so show the one before, from another target, until then.
+    ///
+    /// Waits while the shader is made, unless [`Self::is_ready`].
     pub fn start(
         &self,
         device: &wgpu::Device,
@@ -626,19 +672,18 @@ impl Raycaster {
         }
         let size = target.image.size;
         let (params, table) = job.params(size, None)?;
-        let kind = match job.mode {
-            RayMode::Projection { .. } => Kind::Project,
-            RayMode::Volume(_) => Kind::Render,
-        };
-        let (pipeline, group) = self.bind(device, queue, kind, job, &params, &table)?;
-        let samples = params.max_count as u32 * job.cost();
-        let areas: Vec<_> = areas(size, samples, self.pass_samples).collect();
+        let kind = kind_of(&job.mode);
+        let (made, group) = self.bind(device, queue, kind, job, &params, &table)?;
         Ok(RaycastPasses {
             attachment: target.attachment.clone(),
-            pipeline,
+            pipeline: made.pipeline.clone(),
             group,
-            areas,
-            next: 0,
+            size,
+            next: [0, 0],
+            pixel_samples: u64::from(params.max_count as u32 * job.cost()),
+            most: made.preparation.pass_samples,
+            now: made.preparation.pass_samples,
+            clock: Default::default(),
         })
     }
 
@@ -689,16 +734,19 @@ impl Raycaster {
         }
         let ray = job.camera.ray(size, pixel)?;
         let (params, table) = job.params(size, Some(pixel))?;
-        let (pipeline, group) = self.bind(device, queue, Kind::Pick, job, &params, &table)?;
+        let (made, group) = self.bind(device, queue, Kind::Pick, job, &params, &table)?;
         let target = RaycastTarget::new(device, [3, 1], wgpu::TextureFormat::Rgba8Unorm)?;
-        RaycastPasses {
-            attachment: target.attachment.clone(),
-            pipeline,
-            group,
-            areas: vec![[0, 0, 3, 1]],
-            next: 0,
-        }
-        .submit_next(device, queue)?;
+        checked(device, "a 3D view", || {
+            let area = [0, 0, 3, 1];
+            draw(
+                device,
+                queue,
+                &target.attachment,
+                &made.pipeline,
+                &group,
+                area,
+            );
+        })?;
         let bytes = crate::headless::read_texture(device, queue, &target.texture)?;
         let [found, distance, value] = [0, 4, 8]
             .map(|i| u32::from_le_bytes([bytes[i], bytes[i + 1], bytes[i + 2], bytes[i + 3]]));
@@ -711,42 +759,117 @@ impl Raycaster {
         }))
     }
 
-    fn pipeline(
+    /// Makes the shaders for all pictures of a volume, and for picking, and measures how fast
+    /// they are. Waits for the GPU; what is ready already costs nothing. `masked` is for jobs
+    /// with a mask.
+    pub fn prepare(
         &self,
         device: &wgpu::Device,
-        kind: Kind,
-        divided: bool,
+        queue: &wgpu::Queue,
+        volume: &GpuVolume,
         masked: bool,
-    ) -> Result<&Pipeline, RenderError> {
-        let slot =
-            &self.pipelines[kind as usize * 4 + usize::from(divided) * 2 + usize::from(masked)];
-        if let Some(made) = slot.get() {
+    ) -> Result<Vec<Preparation>, RenderError> {
+        let kinds = [Kind::Project, Kind::Render, Kind::Pick];
+        kinds
+            .into_iter()
+            .filter(|&kind| kind != Kind::Project || self.format.is_ok())
+            .map(|kind| Ok(self.made(device, queue, kind, volume, masked)?.preparation))
+            .collect()
+    }
+
+    /// [`Self::prepare`] on a thread of its own.
+    pub fn prepare_in_background(
+        self: &Arc<Self>,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        volume: &GpuVolume,
+        masked: bool,
+    ) -> JoinHandle<Result<Vec<Preparation>, RenderError>> {
+        let caster = self.clone();
+        let (device, queue, volume) = (device.clone(), queue.clone(), volume.clone());
+        std::thread::spawn(move || caster.prepare(&device, &queue, &volume, masked))
+    }
+
+    /// Whether a picture of this kind can start without waiting for its shader.
+    pub fn is_ready(&self, volume: &GpuVolume, mode: &RayMode, masked: bool) -> bool {
+        places_beside(masked, volume.brick_count()).is_ok_and(|places| {
+            self.slot(kind_of(mode), places, masked)
+                .made
+                .get()
+                .is_some()
+        })
+    }
+
+    fn slot(&self, kind: Kind, places: u32, masked: bool) -> &Slot {
+        // 15 beside a mask counts as 16.
+        let size = places.next_power_of_two().ilog2() as usize;
+        &self.slots[(kind as usize * 2 + usize::from(masked)) * PLACES + size]
+    }
+
+    fn made(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        kind: Kind,
+        volume: &GpuVolume,
+        masked: bool,
+    ) -> Result<&Made, RenderError> {
+        let places = places_beside(masked, volume.brick_count())?;
+        let slot = self.slot(kind, places, masked);
+        if let Some(made) = slot.made.get() {
             return Ok(made);
         }
-        let bricks = brick_places(divided, masked);
-        let mut entries = vec![
-            crate::display::uniform_entry(0),
-            crate::display::uniform_entry(1),
-        ];
-        entries.extend((2..bricks + 2).map(brick_entry));
-        if masked {
-            entries.push(wgpu::BindGroupLayoutEntry {
-                ty: wgpu::BindingType::Texture {
-                    sample_type: wgpu::TextureSampleType::Uint,
-                    view_dimension: wgpu::TextureViewDimension::D3,
-                    multisampled: false,
-                },
-                ..brick_entry(bricks + 2)
-            });
+        let _making = slot.making.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(made) = slot.made.get() {
+            return Ok(made);
         }
         let format = match kind {
             Kind::Project => self.format.clone()?.texture_format(),
             Kind::Render | Kind::Pick => wgpu::TextureFormat::Rgba8Unorm,
         };
-        let source = shader(kind, bricks, masked);
-        let made =
-            crate::display::fullscreen_pipeline(device, "a 3D view", &source, &entries, format)?;
-        Ok(slot.get_or_init(|| made))
+        let started = Instant::now();
+        let (layout, pipeline) = pipeline(
+            device,
+            &shader(kind, places, masked),
+            places,
+            masked,
+            format,
+        )?;
+        let shader = started.elapsed();
+        let trial = Trial::new(
+            device,
+            queue,
+            kind,
+            volume,
+            (&layout, places, masked),
+            format,
+        )?;
+        let first_use = trial.time(device, queue, &pipeline, 1)?;
+        let (speed, pass_samples) = match kind {
+            Kind::Pick => (None, self.pass_samples),
+            _ => {
+                let speed = trial.speed(device, queue, &pipeline, self.pass_samples)?;
+                let samples = (speed * PASS_TIME.as_secs_f64()) as u64;
+                (Some(speed), samples.clamp(1, self.pass_samples.max(1)))
+            }
+        };
+        let preparation = Preparation {
+            what: match kind {
+                Kind::Project => "projection",
+                Kind::Render => "volume rendering",
+                Kind::Pick => "picking",
+            },
+            bricks: places,
+            shader,
+            first_use,
+            speed,
+            pass_samples,
+        };
+        Ok(slot.made.get_or_init(|| Made {
+            layout,
+            pipeline,
+            preparation,
+        }))
     }
 
     /// The buffers belong to this one picture, so that it can be drawn over several frames
@@ -759,46 +882,302 @@ impl Raycaster {
         job: &RaycastJob,
         params: &Params,
         table: &[[f32; 4]],
-    ) -> Result<(wgpu::RenderPipeline, wgpu::BindGroup), RenderError> {
-        let divided = job.volume.brick_count() > 1;
-        let places = brick_places(divided, job.mask.is_some());
-        if job.volume.brick_count() > places as usize {
-            return Err(RenderError::Unsupported {
-                what: "a mask for a volume in 16 bricks",
-            });
-        }
-        let (layout, pipeline) = self.pipeline(device, kind, divided, job.mask.is_some())?;
+    ) -> Result<(&Made, wgpu::BindGroup), RenderError> {
+        let made = self.made(device, queue, kind, job.volume, job.mask.is_some())?;
+        let places = made.preparation.bricks;
+        let mask = job.mask.map(|m| &m.view);
         let group = checked(device, "a 3D view", || {
-            let buffer = |bytes: &[u8]| {
-                let buffer = device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("3D view"),
-                    size: bytes.len() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                });
-                queue.write_buffer(&buffer, 0, bytes);
-                buffer
-            };
-            let params = buffer(bytemuck::bytes_of(params));
-            let table = buffer(bytemuck::cast_slice(table));
-            // Unused places need some texture. The shader never picks them.
-            let views = job.volume.views.iter().cycle().take(places as usize);
-            let textures = views.chain(job.mask.map(|m| &m.view));
-            let resources = [params.as_entire_binding(), table.as_entire_binding()]
-                .into_iter()
-                .chain(textures.map(wgpu::BindingResource::TextureView));
-            let entries: Vec<_> = (0..)
-                .zip(resources)
-                .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
-                .collect();
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("3D view"),
-                layout,
-                entries: &entries,
-            })
+            group(
+                device,
+                queue,
+                &made.layout,
+                (job.volume, places),
+                mask,
+                params,
+                table,
+            )
         })?;
-        Ok((pipeline.clone(), group))
+        Ok((made, group))
     }
+}
+
+fn kind_of(mode: &RayMode) -> Kind {
+    match mode {
+        RayMode::Projection { .. } => Kind::Project,
+        RayMode::Volume(_) => Kind::Render,
+    }
+}
+
+fn pipeline(
+    device: &wgpu::Device,
+    source: &str,
+    places: u32,
+    masked: bool,
+    format: wgpu::TextureFormat,
+) -> Result<Pipeline, RenderError> {
+    let mut entries = vec![
+        crate::display::uniform_entry(0),
+        crate::display::uniform_entry(1),
+    ];
+    entries.extend((2..places + 2).map(brick_entry));
+    if masked {
+        entries.push(wgpu::BindGroupLayoutEntry {
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            ..brick_entry(places + 2)
+        });
+    }
+    crate::display::fullscreen_pipeline(device, "a 3D view", source, &entries, format)
+}
+
+fn group(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    (volume, places): (&GpuVolume, u32),
+    mask: Option<&wgpu::TextureView>,
+    params: &Params,
+    table: &[[f32; 4]],
+) -> wgpu::BindGroup {
+    let buffer = |bytes: &[u8]| {
+        let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("3D view"),
+            size: bytes.len() as u64,
+            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        });
+        queue.write_buffer(&buffer, 0, bytes);
+        buffer
+    };
+    let params = buffer(bytemuck::bytes_of(params));
+    let table = buffer(bytemuck::cast_slice(table));
+    // Unused places need some texture. The shader never picks them.
+    let views = volume.views.iter().cycle().take(places as usize);
+    let resources = [params.as_entire_binding(), table.as_entire_binding()]
+        .into_iter()
+        .chain(views.chain(mask).map(wgpu::BindingResource::TextureView));
+    let entries: Vec<_> = (0..)
+        .zip(resources)
+        .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
+        .collect();
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("3D view"),
+        layout,
+        entries: &entries,
+    })
+}
+
+/// One submission for one area. The first area of a picture clears the rest.
+fn draw(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    attachment: &wgpu::TextureView,
+    pipeline: &wgpu::RenderPipeline,
+    group: &wgpu::BindGroup,
+    [x, y, width, height]: [u32; 4],
+) -> wgpu::SubmissionIndex {
+    let load = if [x, y] == [0, 0] {
+        wgpu::LoadOp::Clear(wgpu::Color::BLACK)
+    } else {
+        wgpu::LoadOp::Load
+    };
+    let mut encoder = device.create_command_encoder(&Default::default());
+    let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("3D view"),
+        color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+            view: attachment,
+            depth_slice: None,
+            resolve_target: None,
+            ops: wgpu::Operations {
+                load,
+                store: wgpu::StoreOp::Store,
+            },
+        })],
+        ..Default::default()
+    });
+    pass.set_pipeline(pipeline);
+    pass.set_bind_group(0, group, &[]);
+    pass.set_scissor_rect(x, y, width, height);
+    pass.draw(0..3, 0..1);
+    drop(pass);
+    queue.submit([encoder.finish()])
+}
+
+/// A small picture of the heaviest kind: every ray goes through all slices, shaded and too faint
+/// to end early, and no mask hides anything. So no real pass of as many samples takes longer,
+/// whatever the first ones of a picture look like.
+struct Trial {
+    attachment: wgpu::TextureView,
+    group: wgpu::BindGroup,
+    /// Of one pixel.
+    samples: u64,
+}
+
+impl Trial {
+    const SIZE: u32 = 128;
+    /// Of the first measurement. A tenth of a second at 300 000 samples per second, a hundredth
+    /// of what the software adapter of Windows does.
+    const FIRST: u64 = 32 << 10;
+    /// Long enough to measure, and far below [`PASS_TIME`].
+    const ENOUGH: Duration = Duration::from_millis(20);
+
+    fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        kind: Kind,
+        volume: &GpuVolume,
+        (layout, places, masked): (&wgpu::BindGroupLayout, u32, bool),
+        format: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
+        let shape = &volume.shape;
+        let whole = CropBox::whole(shape);
+        let sides = whole.half_axes.map(|v| 2.0 * dot(v, v).sqrt());
+        let mode = match kind {
+            Kind::Render => RayMode::Volume(VolumeLook {
+                transfer: TransferFunction::new(vec![TransferPoint {
+                    value: 0.0,
+                    color: [1.0; 3],
+                    opacity: 1e-6,
+                }])?,
+                shading: Some(Shading::default()),
+                background: [0.0; 3],
+            }),
+            _ => RayMode::Projection {
+                mode: SlabMode::Max,
+                outside: 0.0,
+            },
+        };
+        let mut job = RaycastJob::new(
+            volume,
+            Camera {
+                focus: whole.center,
+                direction: shape.slice_step,
+                up: shape.first_slice.col_dir,
+                field: [sides[0] * 0.8, sides[1] * 0.8],
+                projection: Projection::Orthographic,
+            },
+            mode,
+            FULL,
+        );
+        // Few samples per pixel allow small steps.
+        job.gap = job.gap.max(whole.longest() / 2048.0);
+        let (mut params, table) = job.params([Self::SIZE; 2], None)?;
+        params.unmasked = 1;
+        let samples =
+            (sides[2] / job.gap).ceil() as u64 * u64::from(job.cost() + u32::from(masked));
+        // Outside the memory budget, as both are small and soon gone.
+        let texture = |dimension, size, format, usage| {
+            let texture = device.create_texture(&wgpu::TextureDescriptor {
+                label: Some("trial"),
+                size: extent(size),
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension,
+                format,
+                usage,
+                view_formats: &[],
+            });
+            texture.create_view(&wgpu::TextureViewDescriptor::default())
+        };
+        let (attachment, group) = checked(device, "a 3D view", || {
+            let attachment = texture(
+                wgpu::TextureDimension::D2,
+                [Self::SIZE, Self::SIZE, 1],
+                format,
+                wgpu::TextureUsages::RENDER_ATTACHMENT,
+            );
+            let mask = masked.then(|| {
+                texture(
+                    wgpu::TextureDimension::D3,
+                    [1; 3],
+                    wgpu::TextureFormat::R32Uint,
+                    wgpu::TextureUsages::TEXTURE_BINDING,
+                )
+            });
+            let bricks = (volume, places);
+            let group = group(
+                device,
+                queue,
+                layout,
+                bricks,
+                mask.as_ref(),
+                &params,
+                &table,
+            );
+            // What waits in the queue must not be counted.
+            queue.submit([]);
+            (attachment, group)
+        })?;
+        wait(device, None)?;
+        Ok(Self {
+            attachment,
+            group,
+            samples: samples.max(1),
+        })
+    }
+
+    fn time(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &wgpu::RenderPipeline,
+        pixels: u64,
+    ) -> Result<Duration, RenderError> {
+        let area = next_area([Self::SIZE; 2], [0, 0], pixels);
+        let started = Instant::now();
+        let index = checked(device, "a 3D view", || {
+            draw(device, queue, &self.attachment, pipeline, &self.group, area)
+        })?;
+        wait(device, Some(index))?;
+        Ok(started.elapsed())
+    }
+
+    /// Samples in a second, from passes that grow until they take [`Self::ENOUGH`].
+    fn speed(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        pipeline: &wgpu::RenderPipeline,
+        most: u64,
+    ) -> Result<f64, RenderError> {
+        let all = u64::from(Self::SIZE).pow(2);
+        let pixels = |samples: u64| (samples / self.samples).clamp(1, all);
+        let mut now = pixels(Self::FIRST.min(most));
+        let mut time = self.time(device, queue, pipeline, now)?;
+        while time < Self::ENOUGH && now < pixels(most) {
+            now = (now * 4).min(pixels(most));
+            time = self.time(device, queue, pipeline, now)?;
+        }
+        // Other work of the machine only ever makes it slower.
+        for _ in 0..2 {
+            time = time.min(self.time(device, queue, pipeline, now)?);
+        }
+        let [_, _, width, height] = next_area([Self::SIZE; 2], [0, 0], now);
+        let samples = u64::from(width * height) * self.samples;
+        Ok(samples as f64 / time.as_secs_f64().max(1e-6))
+    }
+}
+
+/// The next `[x, y, width, height]` of a picture from the pixel at `[x, y]` on, row by row, with
+/// at most `pixels`, but at least one.
+fn next_area([width, height]: [u32; 2], [x, y]: [u32; 2], pixels: u64) -> [u32; 4] {
+    let pixels = u32::try_from(pixels).unwrap_or(u32::MAX).max(1);
+    if x == 0 && pixels >= width {
+        [0, y, width, (pixels / width).min(height - y)]
+    } else {
+        [x, y, pixels.min(width - x), 1]
+    }
+}
+
+/// How long the last finished pass took.
+#[derive(Default)]
+struct Clock {
+    finished: Option<Instant>,
+    /// With its samples.
+    last: Option<(u64, Duration)>,
 }
 
 /// A picture on its way, from [`Raycaster::start`]. It keeps what it needs, also when the
@@ -807,54 +1186,88 @@ pub struct RaycastPasses {
     attachment: wgpu::TextureView,
     pipeline: wgpu::RenderPipeline,
     group: wgpu::BindGroup,
-    areas: Vec<[u32; 4]>,
-    next: usize,
+    size: [u32; 2],
+    next: [u32; 2],
+    /// At most.
+    pixel_samples: u64,
+    /// Samples of a pass, as measured before the picture, and now.
+    most: u64,
+    now: u64,
+    clock: Arc<Mutex<Clock>>,
 }
 
 impl RaycastPasses {
-    /// How many are done, and how many there are.
+    /// How many pixels were handed to the GPU, and how many there are.
     pub fn progress(&self) -> (usize, usize) {
-        (self.next, self.areas.len())
+        let [width, height] = self.size.map(|n| n as usize);
+        let [x, y] = self.next.map(|n| n as usize);
+        (y * width + x, width * height)
     }
 
     /// Hands the next area to the GPU and does not wait. `None` when all have been.
+    ///
+    /// Areas get smaller when the ones before took much longer than expected, for example
+    /// because a graphics card became slower, and then larger again. That is only noticed when
+    /// the device is polled or something else is submitted.
     pub fn submit_next(
         &mut self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
     ) -> Result<Option<wgpu::SubmissionIndex>, RenderError> {
-        let Some(&[x, y, width, height]) = self.areas.get(self.next) else {
+        if self.next[1] == self.size[1] {
             return Ok(None);
-        };
-        let load = if self.next == 0 {
-            wgpu::LoadOp::Clear(wgpu::Color::BLACK)
-        } else {
-            wgpu::LoadOp::Load
-        };
+        }
+        let last = lock(&self.clock).last.take();
+        if let Some(last) = last {
+            self.now = adapted(self.now, self.most, last);
+        }
+        let area = next_area(self.size, self.next, self.now / self.pixel_samples);
+        let [x, y, width, height] = area;
+        let samples = u64::from(width) * u64::from(height) * self.pixel_samples;
+        let clock = self.clock.clone();
+        let started = Instant::now();
         let submitted = checked(device, "a 3D view", || {
-            let mut encoder = device.create_command_encoder(&Default::default());
-            let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("3D view"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &self.attachment,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: wgpu::Operations {
-                        load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                ..Default::default()
+            let index = draw(
+                device,
+                queue,
+                &self.attachment,
+                &self.pipeline,
+                &self.group,
+                area,
+            );
+            queue.on_submitted_work_done(move || {
+                let mut clock = lock(&clock);
+                let now = Instant::now();
+                // It may have waited for the pass before.
+                let from = clock.finished.map_or(started, |f| f.max(started));
+                clock.last = Some((samples, now - from));
+                clock.finished = Some(now);
             });
-            pass.set_pipeline(&self.pipeline);
-            pass.set_bind_group(0, &self.group, &[]);
-            pass.set_scissor_rect(x, y, width, height);
-            pass.draw(0..3, 0..1);
-            drop(pass);
-            queue.submit([encoder.finish()])
+            index
         })?;
-        self.next += 1;
+        self.next = if x + width == self.size[0] {
+            [0, y + height]
+        } else {
+            [x + width, y]
+        };
         Ok(Some(submitted))
+    }
+}
+
+fn lock(clock: &Mutex<Clock>) -> std::sync::MutexGuard<'_, Clock> {
+    clock.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// The samples of the next pass after one of `samples` took `time`.
+fn adapted(now: u64, most: u64, (samples, time): (u64, Duration)) -> u64 {
+    if time > PASS_TIME * 3 / 2 {
+        let fitting = samples as f64 * PASS_TIME.as_secs_f64() / time.as_secs_f64();
+        now.min(fitting as u64).max(1)
+    } else if time < PASS_TIME / 2 {
+        // Never beyond what is safe for the heaviest rays: these may have missed the volume.
+        now.saturating_mul(2).min(most)
+    } else {
+        now
     }
 }
 
@@ -868,9 +1281,13 @@ mod tests {
     #[test]
     fn shaders_translate_for_direct3d_and_opengl() {
         for kind in [Kind::Project, Kind::Render, Kind::Pick] {
-            for (divided, masked) in [(false, false), (false, true), (true, false), (true, true)] {
-                let source = shader(kind, brick_places(divided, masked), masked);
-                let name = format!("{kind:?} {divided} {masked}");
+            let sizes = [1, 2, 4, 8, 16];
+            for (bricks, masked) in sizes
+                .into_iter()
+                .flat_map(|n| [(n, false), (n.min(15), true)])
+            {
+                let source = shader(kind, places_beside(masked, bricks).unwrap(), masked);
+                let name = format!("{kind:?} {bricks} {masked}");
                 let module = naga::front::wgsl::parse_str(&source)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
                 // Nothing optional.
@@ -927,10 +1344,53 @@ mod tests {
     /// The textures and buffers fit the smallest limits that this crate asks of an adapter.
     #[test]
     fn bindings_fit_every_adapter() {
-        for (divided, masked) in [(true, false), (true, true), (false, true)] {
-            assert!(brick_places(divided, masked) + u32::from(masked) <= 16);
+        for bricks in 1..=16 {
+            for masked in [false, true] {
+                match places_beside(masked, bricks) {
+                    Ok(places) => {
+                        assert!(places as usize >= bricks && places + u32::from(masked) <= 16);
+                    }
+                    Err(_) => assert!(masked && bricks == 16),
+                }
+            }
         }
         assert_eq!(TABLE * size_of::<[f32; 4]>(), 16 << 10);
         assert_eq!(size_of::<Params>() % 16, 0);
+    }
+
+    #[test]
+    fn areas_cover_every_pixel_once_whatever_their_sizes() {
+        for size in [[7, 5], [100, 3], [1, 9], [64, 64]] {
+            let mut seen = vec![0; (size[0] * size[1]) as usize];
+            let (mut next, mut pixels) = ([0, 0], 1u64);
+            while next[1] < size[1] {
+                let [x, y, w, h] = next_area(size, next, pixels);
+                assert!(u64::from(w * h) <= pixels.max(1) && w * h > 0);
+                for (row, col) in (y..y + h).flat_map(|r| (x..x + w).map(move |c| (r, c))) {
+                    seen[(row * size[0] + col) as usize] += 1;
+                }
+                next = if x + w == size[0] {
+                    [0, y + h]
+                } else {
+                    [x + w, y]
+                };
+                pixels = pixels * 7 % 151;
+            }
+            assert!(seen.iter().all(|&n| n == 1), "{size:?}");
+        }
+    }
+
+    #[test]
+    fn passes_follow_the_time_within_the_limit() {
+        let ms = Duration::from_millis;
+        // Four times too slow: a quarter at once.
+        assert_eq!(adapted(8000, 8000, (8000, ms(1000))), 2000);
+        // A short last pass that was slow says the same about the speed.
+        assert_eq!(adapted(8000, 8000, (800, ms(1000))), 200);
+        // On time, and slowly up again, not beyond the limit.
+        assert_eq!(adapted(2000, 8000, (2000, ms(250))), 2000);
+        assert_eq!(adapted(2000, 8000, (2000, ms(10))), 4000);
+        assert_eq!(adapted(6000, 8000, (6000, ms(1))), 8000);
+        assert_eq!(adapted(1, 8000, (1, ms(9000))), 1);
     }
 }
