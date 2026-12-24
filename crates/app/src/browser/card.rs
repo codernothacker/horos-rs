@@ -2,6 +2,7 @@
 
 use super::{Thumbnails, words};
 use crate::roi::is_roi_series;
+use crate::theme;
 use crate::theme::{DIM, HOVER, IMAGE, PANEL, RADIUS, SELECTED, SMALL, TEXT, WARN, font, line};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo,
