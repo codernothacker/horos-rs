@@ -2,6 +2,7 @@ use super::*;
 
 const TS: &[u8] = include_bytes!("../films/h264_25.ts");
 const TS2: &[u8] = include_bytes!("../films/mpeg2_25.ts");
+const HEVC: &[u8] = include_bytes!("../films/hevc_25.ts");
 const PS: &[u8] = include_bytes!("../films/mpeg2_29.mpg");
 
 fn info(codec: Codec, container: Container) -> FilmInfo {
@@ -55,6 +56,7 @@ fn every_picture_is_found() {
     let films = [
         ("h264.ts", TS, Codec::H264, TransportStream, 3600.0),
         ("mpeg2.ts", TS2, Codec::Mpeg2, TransportStream, 3600.0),
+        ("hevc.ts", HEVC, Codec::Hevc, TransportStream, 3600.0),
         ("mpeg2.mpg", PS, Codec::Mpeg2, ProgramStream, 3003.0),
     ];
     for (name, film, codec, container, step) in films {
@@ -232,6 +234,7 @@ fn damaged_streams() {
         (TS, Codec::H264, Container::TransportStream),
         (TS2, Codec::Mpeg2, Container::TransportStream),
         (PS, Codec::Mpeg2, Container::ProgramStream),
+        (HEVC, Codec::Hevc, Container::TransportStream),
         (TS, Codec::Hevc, Container::TransportStream),
         (PS, Codec::H264, Container::ProgramStream),
     ];

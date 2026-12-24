@@ -587,7 +587,7 @@ mod tests {
     fn what_the_system_gives() {
         use Codec::*;
         use Container::*;
-        let films: [(&str, &[u8], Codec, Container); 5] = [
+        let films: [(&str, &[u8], Codec, Container); 6] = [
             (
                 "h264.mp4",
                 include_bytes!("../films/h264_25.mp4"),
@@ -617,6 +617,12 @@ mod tests {
                 include_bytes!("../films/hevc_25.mp4"),
                 Hevc,
                 Mp4,
+            ),
+            (
+                "hevc.ts",
+                include_bytes!("../films/hevc_25.ts"),
+                Hevc,
+                TransportStream,
             ),
         ];
         let mut wrong = Vec::new();

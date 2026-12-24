@@ -51,6 +51,7 @@ FILMS = [
     ("mpeg2_25.ts", "25", MPEG2, "bt601"),
     ("mpeg2_29.mpg", "30000/1001", [*MPEG2, "-f", "vob"], "bt601"),
     ("hevc_25.mp4", "25", HEVC, "bt601"),
+    ("hevc_25.ts", "25", ["-c:v", "libx265", *HEVC[-2:], "-crf", "22"], "bt601"),
 ]
 SCALE = "flags=accurate_rnd+full_chroma_int+full_chroma_inp+bitexact"
 

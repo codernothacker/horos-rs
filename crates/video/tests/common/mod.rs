@@ -34,13 +34,14 @@ macro_rules! example {
     };
 }
 
-pub const EXAMPLES: [Example; 6] = [
+pub const EXAMPLES: [Example; 7] = [
     example!("h264_25.mp4", "102", 25.0),
     example!("h264_29.mp4", "104", 30_000.0 / 1001.0),
     example!("h264_25.ts", "102.1", 25.0),
     example!("mpeg2_25.ts", "100", 25.0),
     example!("mpeg2_29.mpg", "101", 30_000.0 / 1001.0),
     example!("hevc_25.mp4", "107", 25.0),
+    example!("hevc_25.ts", "107.1", 25.0),
 ];
 
 /// A DICOM file around a stream, in fragments of at most `part` bytes.
