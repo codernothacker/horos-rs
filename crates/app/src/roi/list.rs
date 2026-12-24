@@ -240,6 +240,9 @@ impl Rois {
             ui.weak("Pixel values: \u{2026}");
             return;
         }
+        if self.slab_on(key).is_some() {
+            ui.colored_label(theme::WARN, super::slab::ALONE);
+        }
         let complete = self.count_pixels(id, &roi, &place, None, true);
         let measured = self.measured.get(&id);
         let measured = measured.filter(|m| Arc::ptr_eq(&m.of, &roi));

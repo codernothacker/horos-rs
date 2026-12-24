@@ -102,6 +102,16 @@ fn turned(middle: Pos2, before: Pos2, now: Pos2) -> f64 {
 }
 
 impl Content {
+    /// The window of the series on top, if that is the one to be changed.
+    fn window_over(&mut self, by: Vec2) -> bool {
+        let over = self.over.as_mut().filter(|o| o.own_window);
+        let Some(look) = over.and_then(|o| o.look.as_mut()) else {
+            return false;
+        };
+        look.drag(by.x.into(), by.y.into());
+        true
+    }
+
     /// `cell` is the place of the image under the pointer. The main button can belong to the
     /// ROI tools.
     pub(super) fn drag(
@@ -141,6 +151,7 @@ impl Content {
         {
             let scale = f64::from(ui.pixels_per_point());
             let command = match drag.tool {
+                MouseTool::Window if self.window_over(by) => None,
                 MouseTool::Window => Some(Command::DragWindow {
                     dx: by.x.into(),
                     dy: by.y.into(),

@@ -1,5 +1,6 @@
 //! Images on the GPU and the paint callback of a tile.
 
+use crate::mpr::look::{CLUTS, Look};
 use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
@@ -35,6 +36,8 @@ pub struct Gfx {
     lost: AtomicBool,
     /// Colour tables that were needed until now.
     tables: Mutex<BTreeMap<&'static str, GpuClut>>,
+    /// Those of [`CLUTS`] with transparent low values.
+    over_tables: Mutex<BTreeMap<usize, GpuClut>>,
     ctx: egui::Context,
 }
 
@@ -91,6 +94,7 @@ impl Gfx {
             uploads,
             lost: AtomicBool::new(false),
             tables: Mutex::default(),
+            over_tables: Mutex::default(),
             ctx: ctx.clone(),
         })
     }
@@ -138,6 +142,21 @@ impl Gfx {
         let table = GpuClut::upload(&self.device, &self.queue, &table);
         tables.insert(name, table.clone());
         Some(table)
+    }
+
+    /// For a series over another one.
+    pub fn over_table(&self, clut: usize) -> GpuClut {
+        let mut tables = lock(&self.over_tables);
+        let table = tables.entry(clut).or_insert_with(|| {
+            let table = CLUTS[clut].table(true);
+            GpuClut::upload(&self.device, &self.queue, &table)
+        });
+        table.clone()
+    }
+
+    /// At once: it is small, and the image must not be seen without it.
+    pub fn upload_slice(&self, frame: &Frame) -> Result<GpuImage, RenderError> {
+        GpuImage::upload(&self.device, &self.queue, frame, UploadOptions::default())
     }
 
     fn send(&self, frame: &Arc<LoadedFrame>, index: usize, overlay: Option<u32>) -> Upload {
@@ -214,12 +233,11 @@ pub fn without_gaps(loaded: &LoadedFrame) -> Frame {
 /// How the viewport shows an image. `I` is [`GpuImage`], or [`Frame`] for the reference on
 /// the CPU, so that a check of the pixels uses the same settings.
 ///
-/// `overlay` is a second image on top, whose pixels stand for that many of the first one.
 pub fn display<'a, I>(
     viewport: &Viewport,
     image: &'a I,
     table: Option<&'a I::Clut>,
-    overlay: Option<(&'a I, u32)>,
+    above: Option<Above<'a, I>>,
 ) -> Option<DisplayParams<'a, I, I::Clut>>
 where
     I: Shown,
@@ -245,12 +263,13 @@ where
             // The renderer adds the inversion of MONOCHROME1.
             invert: state.invert,
             clut: table,
-            interpolation: match state.interpolation {
-                viewer_engine::Interpolation::Nearest => Interpolation::Nearest,
-                viewer_engine::Interpolation::Linear => Interpolation::Linear,
-            },
+            interpolation: interpolation(state),
         },
-        overlay: overlay.map(|(image, reduce)| {
+        overlay: above.map(|above| {
+            let (image, reduce) = match above {
+                Above::Lines(image, reduce) => (image, reduce),
+                Above::Fused(image, table, fused) => return fused.overlay(image, table, state),
+            };
             let part = 1.0 / f64::from(reduce);
             let shift = 0.5 * part - 0.5;
             Overlay {
@@ -288,6 +307,52 @@ where
     })
 }
 
+/// What is drawn on top of an image.
+pub enum Above<'a, I: Shown> {
+    /// Overlay planes of the file. Their pixels stand for that many of the image.
+    Lines(&'a I, u32),
+    /// Another series.
+    Fused(&'a I, &'a I::Clut, &'a Fused),
+}
+
+/// How another series is drawn over an image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Fused {
+    /// From pixels of the image to those of the other one.
+    pub map: Affine2,
+    pub look: Look,
+    pub opacity: f32,
+}
+
+impl Fused {
+    fn overlay<'a, I: Shown>(
+        &self,
+        image: &'a I,
+        table: &'a I::Clut,
+        state: &ViewState,
+    ) -> Overlay<'a, I, I::Clut> {
+        Overlay {
+            layer: Layer {
+                image,
+                window: self.look.window,
+                voi: self.look.voi,
+                invert: self.look.invert,
+                clut: Some(table),
+                interpolation: interpolation(state),
+            },
+            pixel_from_base: self.map,
+            opacity: self.opacity,
+        }
+    }
+}
+
+fn interpolation(state: &ViewState) -> Interpolation {
+    match state.interpolation {
+        viewer_engine::Interpolation::Nearest => Interpolation::Nearest,
+        viewer_engine::Interpolation::Linear => Interpolation::Linear,
+    }
+}
+
 /// The kind of colour table that belongs to a kind of image.
 pub trait Shown {
     type Clut;
@@ -300,7 +365,7 @@ impl Shown for Frame {
 }
 
 /// What the last `prepare` was for; nothing is sent when it is the same.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 struct Prepared {
     /// Counts images, because they cannot be compared.
     image: u64,
@@ -311,6 +376,7 @@ struct Prepared {
     table: Option<&'static str>,
     /// Counts overlays; 0 without one.
     overlay: u64,
+    fused: Option<Fused>,
     view: ViewTransform,
     place: [i32; 4],
 }
@@ -337,8 +403,13 @@ pub struct TilePaint {
     pub image: GpuImage,
     pub image_id: u64,
     pub viewport: Viewport,
-    /// Pixels of the image in one of the overlay, and a number for this overlay.
-    pub overlay: Option<(GpuImage, u32, u64)>,
+    pub above: Option<OnTop>,
+}
+
+/// An [`Above`] with a number that counts images.
+pub enum OnTop {
+    Lines(GpuImage, u32, u64),
+    Fused(GpuImage, Box<Fused>, u64),
 }
 
 /// The table that a viewport asks for, if there is one of this name.
@@ -355,8 +426,18 @@ impl TilePaint {
     fn encode(&self, gpu: &mut TileGpu, screen: &ScreenDescriptor) -> Result<(), RenderError> {
         let name = table_name(&self.viewport);
         let table = name.and_then(|n| self.gfx.table(n));
-        let overlay = self.overlay.as_ref();
-        let layer = overlay.map(|(image, reduce, _)| (image, *reduce));
+        let above_table = match &self.above {
+            Some(OnTop::Fused(_, fused, _)) => Some(self.gfx.over_table(fused.look.clut)),
+            _ => None,
+        };
+        let layer = match &self.above {
+            Some(OnTop::Lines(image, reduce, _)) => Some(Above::Lines(image, *reduce)),
+            Some(OnTop::Fused(image, fused, _)) => {
+                let table = above_table.as_ref();
+                table.map(|table| Above::Fused(image, table, fused))
+            }
+            None => None,
+        };
         let Some(params) = display(&self.viewport, &self.image, table.as_ref(), layer) else {
             return Ok(());
         };
@@ -375,11 +456,18 @@ impl TilePaint {
             invert: params.base.invert,
             nearest: params.base.interpolation == Interpolation::Nearest,
             table: name,
-            overlay: overlay.map_or(0, |o| o.2),
+            overlay: match &self.above {
+                Some(OnTop::Lines(.., id) | OnTop::Fused(.., id)) => *id,
+                None => 0,
+            },
+            fused: match &self.above {
+                Some(OnTop::Fused(_, fused, _)) => Some((**fused).clone()),
+                _ => None,
+            },
             view: params.view,
             place: [px.left_px, px.top_px, px.width_px, px.height_px],
         };
-        if gpu.prepared == Some(wanted) && gpu.error.is_none() {
+        if gpu.prepared.as_ref() == Some(&wanted) && gpu.error.is_none() {
             return Ok(());
         }
         gpu.prepared = None;

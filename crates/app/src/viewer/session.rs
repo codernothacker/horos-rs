@@ -7,6 +7,8 @@
 //! it is understood: unknown fields are ignored, and missing or damaged ones are the default.
 //! Raise [`VERSION`] only when an old field gets another meaning.
 
+use super::fusion::SavedOver;
+use super::slab::{SavedSlab, Slab};
 use super::{Kept, StudyView, Tile};
 use crate::tasks::Services;
 use serde::de::DeserializeOwned;
@@ -82,6 +84,12 @@ struct SavedTile {
     first: usize,
     #[serde(deserialize_with = "lenient")]
     only_key_images: bool,
+    /// Several images in one.
+    #[serde(deserialize_with = "lenient")]
+    slab: Option<SavedSlab>,
+    /// Another series on top.
+    #[serde(deserialize_with = "lenient")]
+    over: Option<SavedOver>,
     /// Name of the colour table.
     #[serde(deserialize_with = "lenient")]
     colors: Option<String>,
@@ -161,6 +169,8 @@ impl SavedView {
             images: tile.images.map(|n| n.clamp(1, MOST)),
             first: tile.first.min(tile.image),
             only_key_images: tile.only_key_images,
+            slab: tile.slab.map(SavedSlab::slab),
+            fused: tile.over.is_some(),
         };
         let mut pictures: Vec<_> = shown.map(|(_, t)| t.as_ref().map(picture)).collect();
         let [rows, columns] = self.grid();
@@ -184,6 +194,9 @@ pub struct SavedPicture {
     /// The first of them, counted as the frame of the viewport, which is among them.
     pub first: usize,
     pub only_key_images: bool,
+    pub slab: Option<Slab>,
+    /// Another series lies on top.
+    pub fused: bool,
 }
 
 impl SavedTile {
@@ -211,6 +224,8 @@ impl SavedTile {
             images: [kept.grid.rows(), kept.grid.columns()],
             first: kept.first,
             only_key_images: kept.only_keys,
+            slab: kept.slab.map(SavedSlab::from),
+            over: kept.over.clone(),
             colors: match &state.clut {
                 Clut::Gray => None,
                 Clut::Named(name) => Some(name.clone()),
@@ -367,6 +382,8 @@ impl StudyView {
                     source: None,
                     grid: Grid::new(rows, columns),
                     only_keys: tile.only_key_images,
+                    slab: tile.slab.map(SavedSlab::slab),
+                    over: tile.over.clone(),
                     scale: 0.0,
                     first: tile.first,
                 };

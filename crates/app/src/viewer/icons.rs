@@ -3,6 +3,7 @@
 use super::mouse::MouseTool;
 use crate::theme::{self, Symbol, icon_stroke};
 use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
+use viewer_mpr::View;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Icon {
@@ -28,6 +29,7 @@ pub enum Icon {
     Patient(bool),
     Mouse(MouseTool),
     Volume,
+    Plane(View),
     Sync,
     Propagate,
     Link,
@@ -57,6 +59,36 @@ impl Symbol for Icon {
                     let y = frame.top() + frame.height() * r as f32 / rows as f32;
                     painter.hline(frame.x_range(), y, stroke);
                 }
+            }
+            // A box, and the side that is seen.
+            Icon::Plane(view) => {
+                let (left, right, back) = (-7.0, 3.0, 4.0);
+                let front = vec![
+                    at(left, -2.5),
+                    at(right, -2.5),
+                    at(right, 7.0),
+                    at(left, 7.0),
+                ];
+                let top = vec![
+                    at(left, -2.5),
+                    at(left + back, -6.5),
+                    at(right + back, -6.5),
+                    at(right, -2.5),
+                ];
+                let side = vec![
+                    at(right, -2.5),
+                    at(right + back, -6.5),
+                    at(right + back, 3.0),
+                    at(right, 7.0),
+                ];
+                for face in [&front, &top, &side] {
+                    painter.add(Shape::closed_line(face.clone(), stroke));
+                }
+                filled(match view {
+                    View::Axial => top,
+                    View::Coronal => front,
+                    View::Sagittal => side,
+                });
             }
             Icon::Rotate => {
                 let arc = |i: i32| {

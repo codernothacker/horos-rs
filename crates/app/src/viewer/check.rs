@@ -2,8 +2,9 @@
 
 use super::cell::overlay_scale;
 use super::cine::Player;
-use super::gpu::{OVERLAY, display, table_name, without_gaps};
+use super::gpu::{Above, OVERLAY, display, table_name, without_gaps};
 use super::{State, StudyView, Tile};
+use crate::mpr::look::CLUTS;
 use serde::Serialize;
 use viewer_engine::color_table;
 use viewer_render::Clut;
@@ -39,8 +40,8 @@ pub struct Expected {
     pub place: [u32; 4],
     /// Row by row, 0 to 1, from the reference on the CPU.
     pub pixels: Vec<[f64; 3]>,
-    /// The rows, in points from the top, where the faults of a video are written. They stay on
-    /// the screen without annotations too.
+    /// The rows, in points from the top, where the faults of a video and the kind of a
+    /// thick slab are written. They stay on the screen without annotations too.
     pub notice: Option<[f32; 2]>,
 }
 
@@ -98,7 +99,17 @@ impl StudyView {
                 let reduce = overlay_scale(&viewport);
                 let overlay = shown.frame.overlay_image(reduce, OVERLAY);
                 let overlay = overlay.as_ref().filter(|_| cell.shows_overlay());
-                let layer = overlay.map(|o| (o, reduce));
+                let lines = overlay.map(|o| Above::Lines(o, reduce));
+                let fused = cell.fused(content.over());
+                let clut = fused.as_ref().map(|f| CLUTS[f.look.clut].table(true));
+                let slice = cell.slice();
+                let layer = match (slice.and_then(|s| s.frame.as_ref()), &fused, &clut) {
+                    (Some(frame), Some(fused), Some(clut)) => {
+                        Some(Above::Fused(frame, clut, fused))
+                    }
+                    _ if slice.is_some() => None,
+                    _ => lines,
+                };
                 let params = display(&viewport, &frame, table.as_ref(), layer);
                 let params = params.ok_or("nothing to compare")?;
                 all.push(Expected {

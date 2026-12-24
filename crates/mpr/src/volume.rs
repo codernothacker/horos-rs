@@ -923,7 +923,33 @@ impl SeriesVolume {
     /// Trilinear, with the same support as the renderer: up to half a voxel beyond the
     /// outermost centres. `None` outside.
     pub fn sample(&self, patient: Vec3) -> Option<Sample> {
-        let (v, dims) = (self.grid.to_voxel(patient), self.volume.dims);
+        let voxel = self.grid.to_voxel(patient);
+        let value = self.value_at(voxel)?;
+        let interpolated = match &self.spacing {
+            Spacing::Even => false,
+            Spacing::Resampled { interpolated, .. } => {
+                let last = f64::from(self.volume.dims[2]) - 1.0;
+                let at = voxel[2].clamp(0.0, last);
+                let is = |z: f64| {
+                    interpolated
+                        .binary_search_by_key(&(z as u32), |s| s.slice)
+                        .is_ok()
+                };
+                // On a slice, only that one counts.
+                is(at.floor()) || is(at.ceil())
+            }
+        };
+        Some(Sample {
+            value,
+            unit: self.unit.clone(),
+            suv: self.suv_factor.map(|f| value * f),
+            interpolated,
+        })
+    }
+
+    /// The value of [`Self::sample`] for a place in voxels.
+    pub(crate) fn value_at(&self, v: Vec3) -> Option<f64> {
+        let dims = self.volume.dims;
         if !(0..3).all(|i| v[i] >= -0.5 && v[i] <= f64::from(dims[i]) - 0.5) {
             return None;
         }
@@ -942,23 +968,6 @@ impl SeriesVolume {
             mix(at(x.0), at(x.1), x.2)
         };
         let slice = |z| mix(row(y.0, z), row(y.1, z), y.2);
-        let value = mix(slice(z.0), slice(z.1), z.2);
-        let interpolated = match &self.spacing {
-            Spacing::Even => false,
-            Spacing::Resampled { interpolated, .. } => {
-                let is = |z: usize| {
-                    interpolated
-                        .binary_search_by_key(&(z as u32), |s| s.slice)
-                        .is_ok()
-                };
-                (z.2 < 1.0 && is(z.0)) || (z.2 > 0.0 && is(z.1))
-            }
-        };
-        Some(Sample {
-            value,
-            unit: self.unit.clone(),
-            suv: self.suv_factor.map(|f| value * f),
-            interpolated,
-        })
+        Some(mix(slice(z.0), slice(z.1), z.2))
     }
 }

@@ -6,6 +6,7 @@
 
 mod base;
 mod browser;
+mod combine;
 mod compare;
 mod cpr;
 mod handover;
@@ -471,6 +472,7 @@ impl Flow {
             FlowPart::Movie => movie::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
+            FlowPart::Combine => combine::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {
