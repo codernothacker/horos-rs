@@ -51,6 +51,9 @@ what is found with `SEED_CORPUS` stays in `target/`.
 | | Fault | State |
 | --- | --- | --- |
 | 1 | JPEG-LS data that ends without a marker keeps CharLS busy for ten seconds a frame (`read_high_bits` in `decoder_strategy.h`) | open, `jpeg_ls` in `crates/dicom-core/src/codec.rs` |
+| 2 | A damaged length that puts the patient's name into the value of an element before it, and the name stays in the de-identified copy: in a number, or with Retain Device Identity in the text about the device. The name is not known then, and nobody checks how long a value may be | open, `check` in `crates/deid/src/clean.rs` |
+| 3 | A deflated file of 1 MB becomes 1 GB in memory, for a moment twice, and the import reads four files at once. Made by hand, no file here | open, `MAX_INFLATED` in `crates/dicom-core/src/bounded.rs` and `load` in `file.rs` |
+| 4 | When the database of the library cannot be opened, the error holds the whole path. `privacy.ps1` shows it | open, `Error::Database` in `crates/library/src/error.rs` |
 
 When one is repaired: remove it from `KNOWN` or `left_out`, and say so here.
 

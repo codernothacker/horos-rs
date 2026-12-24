@@ -27,6 +27,11 @@ rfd = { version = "0.18", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# The program itself is not made for Linux, where GitHub runs this.
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { version = "0.38", default-features = false, features = ["x11"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+
 [[bin]]
 name = "settings"
 path = "settings.rs"
