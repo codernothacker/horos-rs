@@ -143,6 +143,8 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(Narrow(700.0)),
         Box::new(Narrow(1000.0)),
         Box::new(Narrow(1400.0)),
+        // Where the screen has room for it.
+        Box::new(Narrow(1920.0)),
         Box::new(CloseStudy { then_all: false }),
     ]
 }

@@ -1,5 +1,6 @@
 //! Icons of the viewer.
 
+use super::mouse::MouseTool;
 use crate::theme::{self, Symbol, icon_stroke};
 use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
 
@@ -15,15 +16,21 @@ pub enum Icon {
     Reset,
     OwnWindow,
     Dock,
-    Text,
     Play,
     Stop,
     FullScreen,
-    KeyImage,
     Overlay,
     Smooth,
     Help,
     Print,
+    Database,
+    Series,
+    Patient(bool),
+    Mouse(MouseTool),
+    Volume,
+    Sync,
+    Propagate,
+    Link,
 }
 
 impl Symbol for Icon {
@@ -153,14 +160,6 @@ impl Symbol for Icon {
                     ]);
                 }
             }
-            Icon::KeyImage => {
-                let point = |i: i32| {
-                    let r = if i % 2 == 0 { 7.5 } else { 3.2 };
-                    let a = (36.0 * i as f32 - 90.0).to_radians();
-                    at(r * a.cos(), r * a.sin() + 0.5)
-                };
-                painter.add(Shape::closed_line((0..10).map(point).collect(), stroke));
-            }
             Icon::Overlay => {
                 painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
                 painter.circle_stroke(at(-1.5, 0.0), 3.2, stroke);
@@ -196,22 +195,176 @@ impl Symbol for Icon {
                 ]);
                 painter.rect_stroke(sheet(1.0, 7.0), 0.0, stroke, StrokeKind::Middle);
             }
+            Icon::Database => {
+                // A drawer of studies: three discs above each other.
+                let half = |y: f32, from: i32, to: i32| {
+                    let point = |i: i32| {
+                        let a = (15.0 * i as f32).to_radians();
+                        at(6.5 * a.cos(), y + 2.2 * a.sin())
+                    };
+                    open((from..=to).map(point).collect());
+                };
+                half(-5.0, 0, 24);
+                for y in [-1.3, 2.4, 6.0] {
+                    half(y, 0, 12);
+                }
+                for x in [-6.5, 6.5] {
+                    open(vec![at(x, -5.0), at(x, 6.0)]);
+                }
+            }
+            Icon::Series => {
+                for (x, y) in [(-2.5, -2.5), (0.0, 0.0)] {
+                    let sheet = Rect::from_center_size(at(x + 1.2, y + 1.2), vec2(11.0, 9.5));
+                    painter.rect_filled(sheet, 1.0, theme::PANEL);
+                    painter.rect_stroke(sheet, 1.0, stroke, StrokeKind::Middle);
+                }
+                painter.circle_filled(at(1.2, 1.2), 2.4, color);
+            }
+            Icon::Patient(next) => {
+                let side = if next { 1.0 } else { -1.0 };
+                let x = -2.5 * side;
+                painter.circle_filled(at(x, -4.0), 2.8, color);
+                let body = [
+                    (-4.5, 6.0),
+                    (-4.0, 2.0),
+                    (-2.0, 0.2),
+                    (2.0, 0.2),
+                    (4.0, 2.0),
+                ];
+                let mut body: Vec<Pos2> = body.iter().map(|(a, b)| at(x + a, *b)).collect();
+                body.push(at(x + 4.5, 6.0));
+                filled(body);
+                filled(vec![
+                    at(4.0 * side, -3.0),
+                    at(8.0 * side, 0.0),
+                    at(4.0 * side, 3.0),
+                ]);
+            }
+            Icon::Mouse(tool) => self.mouse(tool, painter, center, color),
+            Icon::Volume => {
+                let (top, front, side) = (
+                    [at(0.0, -7.5), at(6.5, -4.0), at(0.0, -0.5), at(-6.5, -4.0)],
+                    [at(-6.5, -4.0), at(0.0, -0.5), at(0.0, 7.5), at(-6.5, 4.0)],
+                    [at(6.5, -4.0), at(0.0, -0.5), at(0.0, 7.5), at(6.5, 4.0)],
+                );
+                for (face, light) in [(top, 0.75), (front, 0.45), (side, 0.2)] {
+                    let fill = color.gamma_multiply(light);
+                    painter.add(Shape::convex_polygon(face.to_vec(), fill, Stroke::NONE));
+                }
+                for face in [top, front, side] {
+                    painter.add(Shape::closed_line(face.to_vec(), Stroke::new(0.8, color)));
+                }
+            }
+            Icon::Sync => {
+                // Two series, and a slice at the same height in both.
+                for x in [-4.6, 4.6] {
+                    let sheet = Rect::from_center_size(at(x, 0.0), vec2(6.0, 12.5));
+                    painter.rect_stroke(sheet, 1.0, stroke, StrokeKind::Middle);
+                }
+                let line = Stroke::new(1.8, theme::ACCENT.gamma_multiply(color_part(color)));
+                painter.line_segment([at(-8.0, 1.5), at(8.0, 1.5)], line);
+            }
+            Icon::Propagate => {
+                let sheet = |x: f32, y: f32| Rect::from_center_size(at(x, y), vec2(5.5, 5.0));
+                painter.rect_filled(sheet(-5.0, 0.0), 0.5, color);
+                for y in [-5.0, 5.0] {
+                    painter.rect_stroke(sheet(5.0, y), 0.5, stroke, StrokeKind::Middle);
+                    open(vec![at(-2.0, 0.2 * y), at(1.2, 0.8 * y)]);
+                }
+            }
+            Icon::Link => {
+                for s in [-1.0, 1.0] {
+                    let ring = Rect::from_center_size(at(3.4 * s, 0.0), vec2(8.0, 6.0));
+                    painter.rect_stroke(ring, 3.0, stroke, StrokeKind::Middle);
+                }
+                open(vec![at(-2.6, 0.0), at(2.6, 0.0)]);
+            }
             Icon::Stop => {
                 let square = Rect::from_center_size(center, vec2(10.0, 10.0));
                 painter.rect_filled(square, 1.0, color);
             }
-            Icon::Text => {
-                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
-                painter.hline(
-                    (frame.left() + 3.0)..=(center.x + 1.0),
-                    center.y - 2.5,
-                    stroke,
-                );
-                painter.hline(
-                    (frame.left() + 3.0)..=(center.x - 1.0),
-                    center.y + 1.5,
-                    stroke,
-                );
+        }
+    }
+}
+
+/// How much of a colour is left when the tool cannot be used.
+fn color_part(color: Color32) -> f32 {
+    f32::from(color.a()) / 255.0
+}
+
+impl Icon {
+    fn mouse(self, tool: MouseTool, painter: &Painter, center: Pos2, color: Color32) {
+        let stroke = icon_stroke(color);
+        let at = |x: f32, y: f32| center + vec2(x, y);
+        let head = |tip: Pos2, to: eframe::egui::Vec2| {
+            let side = vec2(-to.y, to.x) * 0.55;
+            let points = vec![tip, tip - to + side, tip - to - side];
+            painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+        };
+        match tool {
+            MouseTool::Window => {
+                // The sun of the brightness, half of it dark.
+                for i in 0..8 {
+                    let a = (45.0 * i as f32).to_radians();
+                    let to = vec2(a.cos(), a.sin());
+                    painter.line_segment([center + to * 5.8, center + to * 8.0], stroke);
+                }
+                painter.circle_stroke(center, 4.0, stroke);
+                let half = |i: i32| {
+                    let a = (-90.0 + 15.0 * i as f32).to_radians();
+                    at(4.0 * a.cos(), 4.0 * a.sin())
+                };
+                let half = (0..=12).map(half).collect();
+                painter.add(Shape::convex_polygon(half, color, Stroke::NONE));
+            }
+            MouseTool::Move => {
+                painter.line_segment([at(-6.0, 0.0), at(6.0, 0.0)], stroke);
+                painter.line_segment([at(0.0, -6.0), at(0.0, 6.0)], stroke);
+                for (x, y) in [(1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
+                    head(at(8.0 * x, 8.0 * y), vec2(x, y) * 3.5);
+                }
+            }
+            MouseTool::Zoom => {
+                painter.circle_stroke(at(-1.5, -1.5), 5.0, stroke);
+                painter.line_segment([at(2.2, 2.2), at(7.0, 7.0)], Stroke::new(2.4, color));
+                painter.line_segment([at(-4.0, -1.5), at(1.0, -1.5)], stroke);
+                painter.line_segment([at(-1.5, -4.0), at(-1.5, 1.0)], stroke);
+            }
+            MouseTool::Rotate => {
+                let arc = |from: f32| {
+                    let point = |i: i32| {
+                        let a = (from + 13.0 * i as f32).to_radians();
+                        at(6.0 * a.cos(), 6.0 * a.sin())
+                    };
+                    painter.add(Shape::line((0..=10).map(point).collect(), stroke));
+                };
+                arc(-160.0);
+                arc(20.0);
+                head(at(6.8, 1.6), vec2(0.7, 3.4));
+                head(at(-6.8, -1.6), vec2(-0.7, -3.4));
+            }
+            MouseTool::Scroll => {
+                for i in [-1.0, 0.0, 1.0] {
+                    let middle = at(-2.0, 4.5 * i);
+                    let sheet = [
+                        middle + vec2(-6.0, 0.0),
+                        middle + vec2(-1.0, -2.4),
+                        middle + vec2(4.5, 0.0),
+                        middle + vec2(-0.5, 2.4),
+                    ];
+                    painter.add(Shape::convex_polygon(
+                        sheet.to_vec(),
+                        if i == 0.0 {
+                            color
+                        } else {
+                            Color32::TRANSPARENT
+                        },
+                        Stroke::new(1.0, color),
+                    ));
+                }
+                painter.line_segment([at(6.5, -4.0), at(6.5, 4.0)], stroke);
+                head(at(6.5, 7.5), vec2(0.0, 3.4));
+                head(at(6.5, -7.5), vec2(0.0, -3.4));
             }
         }
     }

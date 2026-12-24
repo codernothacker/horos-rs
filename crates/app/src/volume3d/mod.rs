@@ -212,7 +212,7 @@ impl Volume3d {
         Some(work(&mut self.windows, &env))
     }
 
-    fn open(&mut self, series: SeriesId, cx: &FeatureContext) {
+    fn open(&mut self, series: SeriesId, mode: Mode, cx: &FeatureContext) {
         if self.windows.is_empty() {
             window::forget_old_cuts(cx.services.library.root());
         }
@@ -220,7 +220,9 @@ impl Volume3d {
         self.last += 1;
         let tab = self.last;
         let opened = self.with_windows(cx, |windows, env| {
-            windows.insert(tab, Window::open(tab, series, env));
+            let mut window = Window::open(tab, series, env);
+            window.first = mode;
+            windows.insert(tab, window);
         });
         if opened.is_some() {
             let tab = FeatureTab(Kind::Volume3d, tab);
@@ -279,8 +281,10 @@ impl Feature for Volume3d {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
-        if let Command::OpenSeries(series) = command {
-            self.open(series, cx);
+        match command {
+            Command::OpenSeries(series) => self.open(series, Mode::Mip, cx),
+            Command::OpenRendering(series) => self.open(series, Mode::Volume, cx),
+            _ => {}
         }
     }
 

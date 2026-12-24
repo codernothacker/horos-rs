@@ -24,6 +24,8 @@ enum Act {
     Redo,
     Smooth,
     Overlays,
+    /// The series after the one of the active tile, or the one before.
+    OtherSeries(bool),
     FullScreen,
     Back,
     Help,
@@ -70,6 +72,15 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
         (
             "Images",
             vec![
+                // Before the same keys alone.
+                Shortcut {
+                    keys: vec![
+                        command(Modifiers::COMMAND, Key::ArrowLeft, Act::OtherSeries(false)),
+                        command(Modifiers::COMMAND, Key::ArrowRight, Act::OtherSeries(true)),
+                    ],
+                    name: None,
+                    text: "Previous series, next series",
+                },
                 both(Key::ArrowUp, Key::ArrowDown, 1, "Image before, next image"),
                 both(Key::ArrowLeft, Key::ArrowRight, 1, "The same"),
                 both(Key::PageUp, Key::PageDown, 10, "Ten images"),
@@ -148,10 +159,17 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
     ]
 }
 
-const MOUSE: [(&str, &str); 10] = [
+const MOUSE: [(&str, &str); 14] = [
     ("Wheel", "Change the image"),
-    ("Drag", "Window: right widens, up raises the level"),
-    ("Right-drag", "Pan"),
+    (
+        "Drag, right-drag",
+        "The tool that is chosen for the button in the toolbar",
+    ),
+    ("Alt + drag", "Window: right widens, up raises the level"),
+    ("Ctrl or Cmd + drag", "Move the image"),
+    ("Middle drag", "Move the image"),
+    ("Shift + drag", "Zoom"),
+    ("Ctrl or Cmd + Alt + drag", "Rotate the image"),
     ("Ctrl or Cmd + wheel", "Zoom"),
     ("Shift + move", "The same point in all tiles"),
     (
@@ -257,6 +275,11 @@ impl StudyView {
             Act::Overlays => {
                 cx.settings.overlays = !cx.settings.overlays;
                 cx.requests.push(ViewRequest::SaveSettings);
+            }
+            Act::OtherSeries(forward) => {
+                if let Some(id) = self.series_beside(*forward) {
+                    self.show_series(self.active, id, cx.services);
+                }
             }
             Act::FullScreen => cx.requests.push(ViewRequest::FullScreen(!cx.full_screen)),
             Act::Back if self.help => self.help = false,

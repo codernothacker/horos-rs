@@ -55,30 +55,34 @@ const VIEWER: Bar = Bar {
     series: "",
     kind: None,
     close: "Close study",
+    // One of each group.
     tools: &[
-        "Layout 1 x 1",
-        "Layout",
-        "Images",
-        "Window",
-        "Colours",
-        "Invert (I)",
+        "Database: the list of studies",
+        "Windows",
+        "Series",
+        "None",
+        "Previous Patient",
+        "Window level and width (Alt + drag)",
+        "WL/WW",
+        "2D/3D",
+        "Sync: the other images of the study show the same position",
+        "Play (space bar)",
+        "Loop",
+        "Link",
+        "Key images",
+        "Reset (R)",
+        "Fit (F)",
+        "One screen pixel per image pixel",
         "Flip left to right (H)",
         "Flip top to bottom (V)",
         "Rotate clockwise",
-        "Fit (F)",
-        "One screen pixel per image pixel",
-        "Reset (R)",
-        "Text on images",
+        "Invert (I)",
         "Overlays (O)",
         "Smooth pixels (S)",
-        "Link",
-        "ROI",
-        "Play (space bar)",
-        "Key images",
         "Print or save as PDF",
     ],
     active: &[],
-    last: &["Window", "ROI"],
+    last: &["Window level and width (Alt + drag)"],
 };
 
 const MPR: Bar = Bar {
@@ -190,17 +194,27 @@ fn size(p: &mut Program, width: f32, scale: f32) {
 /// What of the tools is in the line. All of it has one line of text and a place of its own.
 fn in_line(p: &Program, bar: &Bar, width: f32) -> Vec<&'static str> {
     let end = p.get_by_label(bar.close).rect();
-    let in_line = |r: &Rect| (r.center().y - end.center().y).abs() < 10.0;
+    // The viewer has large tools with groups of small ones.
+    let reach = if bar.kind.is_none() { 34.0 } else { 10.0 };
+    let in_line = |r: &Rect| (r.center().y - end.center().y).abs() < reach;
     let mut right = 0.0;
     let mut found = Vec::new();
     for name in bar.tools.iter().chain([&MORE]) {
         let Some(rect) = places(p, name).into_iter().find(in_line) else {
             continue;
         };
-        assert!(rect.height() <= theme::CONTROL + 1.0, "{name}: {rect:?}");
+        let most = if bar.kind.is_none() {
+            64.0
+        } else {
+            theme::CONTROL
+        };
+        assert!(rect.height() <= most + 1.0, "{name}: {rect:?}");
         assert!(rect.left() >= right, "{name} is over the one before it");
-        right = rect.right();
         found.push(*name);
+        // The viewer has the menu after everything else.
+        if *name != MORE || bar.kind.is_some() {
+            right = rect.right();
+        }
     }
     // Three more buttons are before the last one in the viewer, and one in the others.
     let others = if bar.kind.is_none() { 3.0 } else { 1.0 };
@@ -267,11 +281,11 @@ fn curved_mpr_fits_into_windows_of_any_width() {
 fn tools_in_the_menu_work_with_mouse_and_keys() {
     let (_folder, mut p) = show(&VIEWER);
     size(&mut p, 700.0, 1.0);
-    assert!(!in_line(&p, &VIEWER, 700.0).contains(&"Colours"));
+    assert!(!in_line(&p, &VIEWER, 700.0).contains(&"Smooth pixels (S)"));
     p.get_by_label(MORE).click();
     p.run_steps(4);
     // A menu in the menu.
-    p.get_by_label_contains("Colours").click();
+    entry_with_menu(&mut p, "CLUT");
     p.run_steps(4);
     p.get_by_label("GEcolor").click();
     p.run_steps(4);
@@ -286,6 +300,9 @@ fn tools_in_the_menu_work_with_mouse_and_keys() {
     }
     let smooth = |p: &mut Program| view(app(p)).unwrap().active().unwrap().is_smooth();
     let before = smooth(&mut p);
+    // The menu is longer than the window and scrolls.
+    p.get_by_label("Smooth pixels (S)").scroll_to_me();
+    p.run_steps(4);
     p.get_by_label("Smooth pixels (S)").click();
     p.run_steps(2);
     assert_eq!(smooth(&mut p), !before);
