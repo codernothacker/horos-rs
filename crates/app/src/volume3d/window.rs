@@ -353,6 +353,19 @@ impl Window {
         }
     }
 
+    /// For the output of `--flow`.
+    pub fn state(&self) -> String {
+        let stage = match &self.stage {
+            Stage::Finding => "finding".into(),
+            Stage::Loading(_) => "loading".into(),
+            Stage::Parts(_) => "asking for a part".into(),
+            Stage::Failed(..) => "failed".into(),
+            Stage::Ready(scene) => scene.state(),
+        };
+        let drawn = self.drawn || self.was_drawn;
+        format!("3D {}: drawn {drawn}, {stage}", self.tab)
+    }
+
     pub fn error(&self) -> Option<String> {
         match &self.stage {
             Stage::Failed(e, _) => Some(e.clone()),

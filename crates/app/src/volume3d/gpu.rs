@@ -193,6 +193,12 @@ impl Gfx {
         }
     }
 
+    /// For the output of `--flow`: samples in a second, and how much faster pictures are.
+    fn state(&self) -> String {
+        let speeds = lock(&self.speeds).map(|s| (s.least.map(|l| l.round()), s.better));
+        format!("speeds {speeds:?}, half {}, {:?}", self.half, self.pace)
+    }
+
     /// Samples for one frame.
     fn budget(&self, mode: &RayMode, draft: bool) -> u64 {
         let speed = lock(&self.speeds)[kind(mode)];
@@ -316,6 +322,15 @@ impl OnGpu {
     pub fn error(&self) -> Option<&RenderError> {
         let upload = self.result().and_then(|r| r.as_ref().err());
         upload.or_else(|| self.shared.prepared.get()?.as_ref().err())
+    }
+
+    /// For the output of `--flow`.
+    pub fn state(&self) -> String {
+        let made = self.shared.prepared.get().is_some();
+        let sent = self
+            .result()
+            .map(|r| r.as_ref().map(|s| s.volume.shape().dims));
+        format!("sent {sent:?}, shaders tried {made}, {}", self.gfx.state())
     }
 
     /// 0 to 1.
@@ -484,8 +499,26 @@ struct Waiting {
     took: Option<Duration>,
 }
 
+/// What was done for the pictures of a view, to see why one takes long.
+#[derive(Clone, Copy, Debug, Default)]
+struct Counts {
+    /// How often something else was wanted than before.
+    asked: u32,
+    drafts: u32,
+    fulls: u32,
+    /// Full pictures that were begun and became outdated.
+    dropped: u32,
+    /// Frames that handed out work, and those that did not because the adapter was behind.
+    frames: u32,
+    held: u32,
+    pieces: u32,
+    /// The work of a frame as it was seen last.
+    took: Duration,
+}
+
 #[derive(Default)]
 pub struct Picture {
+    counts: Counts,
     shown: Option<Shown>,
     work: Option<Work>,
     /// Used again when it has the right size and format.
@@ -506,6 +539,7 @@ impl Picture {
     pub fn update(&mut self, gfx: &Arc<Gfx>, wanted: Wanted, ctx: &egui::Context) {
         if self.asked.as_ref().is_none_or(|a| a.0 != wanted) {
             self.asked = Some((wanted.clone(), Instant::now()));
+            self.counts.asked += 1;
             self.error = None;
         }
         if self.error.is_some() {
@@ -532,6 +566,7 @@ impl Picture {
             && let Some(work) = self.work.take()
         {
             self.spare = Some(work.target);
+            self.counts.dropped += 1;
         }
         if self.work.is_none() {
             let Some(quality) = self.next(gfx, wanted, ctx) else {
@@ -583,6 +618,11 @@ impl Picture {
         };
         let job = wanted.job(quality);
         let passes = gfx.caster.start(&gfx.device, &gfx.queue, &job, &target)?;
+        if quality == FULL {
+            self.counts.fulls += 1;
+        } else {
+            self.counts.drafts += 1;
+        }
         self.work = Some(Work {
             wanted: wanted.clone(),
             quality,
@@ -613,7 +653,9 @@ impl Picture {
             let mut speeds = lock(&gfx.speeds);
             speeds[kind(&work.wanted.mode)].learn(took, frame, gfx.pace.full);
         }
+        self.counts.took = took.unwrap_or(self.counts.took);
         if frames >= WAITING {
+            self.counts.held += 1;
             return Ok(());
         }
         let budget = gfx.budget(&work.wanted.mode, work.quality != FULL);
@@ -625,11 +667,13 @@ impl Picture {
                 finished = true;
                 break;
             }
+            self.counts.pieces += 1;
         }
         // The one after the last pixel says that there is no more.
         let (done, all) = work.passes.progress();
         finished |= done == all;
         lock(&self.waiting).frames += 1;
+        self.counts.frames += 1;
         let (waiting, begun) = (Arc::clone(&self.waiting), Instant::now());
         self.last = Some(begun);
         gfx.queue.on_submitted_work_done(move || {
@@ -652,6 +696,26 @@ impl Picture {
             self.spare = before.map(|s| s.target);
         }
         Ok(())
+    }
+
+    /// For the output of `--flow`.
+    pub fn state(&self) -> String {
+        let shown = self.shown.as_ref().map(|s| (s.wanted.size, s.quality));
+        let work = self.work.as_ref().map(|w| {
+            let (done, all) = w.passes.progress();
+            let cost = w.wanted.cost(w.quality) as f64 / 1e6;
+            let (size, since) = (w.quality.size(w.wanted.size), w.began.elapsed());
+            format!(
+                "{size:?} {:?}, {done}/{all} of {cost:.0} M samples in {since:.1?}",
+                w.quality
+            )
+        });
+        let waiting = lock(&self.waiting).frames;
+        format!(
+            "shown {shown:?}, work {work:?}, {:?}, frames at the adapter {waiting}, error {:?}",
+            self.counts,
+            self.error()
+        )
     }
 
     /// Nothing can be shown at the moment.

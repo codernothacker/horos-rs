@@ -601,6 +601,20 @@ impl Scene {
                 || self.picking.is_none() && self.picture.is_settled() && self.cuts_are_shown())
     }
 
+    /// For the output of `--flow`.
+    pub fn state(&self) -> String {
+        let on_gpu = self.on_gpu.as_ref().map(OnGpu::state);
+        format!(
+            "{:?}, picking {}, cuts at work {}, place {:?}, {}, {}",
+            self.mode,
+            self.picking.is_some(),
+            self.cuts.is_busy(),
+            self.place,
+            on_gpu.unwrap_or_else(|| "nothing sent".into()),
+            self.picture.state()
+        )
+    }
+
     pub fn error(&self) -> Option<String> {
         let gpu = self.gpu_error().cloned();
         let gpu = gpu.or(self.cuts.mask_error().cloned());

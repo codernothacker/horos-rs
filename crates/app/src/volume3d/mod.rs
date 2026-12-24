@@ -306,6 +306,16 @@ impl Feature for Volume3d {
         self.making.is_none() && self.windows.values().all(|w| w.settled(self.has_gpu))
     }
 
+    fn state(&self) -> String {
+        let windows: Vec<String> = self.windows.values().map(Window::state).collect();
+        let shaders = match (&self.making, &self.gfx) {
+            (Some(_), _) => "shaders for the screen are being made",
+            (None, Some(_)) => "shaders for the screen are made",
+            (None, None) => "no shaders",
+        };
+        format!("{shaders}; {}", windows.join("; "))
+    }
+
     fn error(&self) -> Option<String> {
         let window = self.windows.values().filter_map(Window::error).next();
         self.gfx_error.clone().or(window)
