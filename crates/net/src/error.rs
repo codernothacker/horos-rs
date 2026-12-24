@@ -32,6 +32,15 @@ pub enum Error {
     PeerAborted(AbortSource),
     #[error("connection closed by the peer")]
     ConnectionClosed,
+    /// The connection ended during the TLS handshake, or after it and before
+    /// the peer had sent a PDU. With TLS 1.3 the client is done first, so a
+    /// server that refuses it may close the connection only then, and the
+    /// reason can be lost.
+    #[error(
+        "the connection ended after the TLS handshake; the peer may refuse the secure \
+         connection or require a certificate"
+    )]
+    TlsClosed,
     #[error("protocol violation: {0:?}")]
     Protocol(ProtocolError),
     /// The peer accepted the association but none of the needed contexts.
@@ -64,6 +73,14 @@ impl Error {
             | io::ErrorKind::ConnectionAborted
             | io::ErrorKind::BrokenPipe => Self::ConnectionClosed,
             _ => Self::Network(e),
+        }
+    }
+
+    /// The same when the connection uses TLS and the peer has sent no PDU.
+    pub(crate) fn after_tls(self) -> Self {
+        match self {
+            Self::ConnectionClosed => Self::TlsClosed,
+            other => other,
         }
     }
 }

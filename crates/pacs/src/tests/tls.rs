@@ -1,5 +1,8 @@
 //! TLS between two of our services, with certificates made here.
 
+use std::io::Read;
+use std::sync::atomic::{AtomicU32, Ordering};
+
 use super::*;
 
 /// Certificates for 127.0.0.1, as files.
@@ -65,14 +68,16 @@ fn our_services_over_tls() {
     assert!(send().counts.is_complete());
     assert_eq!(b.image_count(), 3);
 
-    let without = |change: &dyn Fn(&mut NodeTls)| {
+    let changed = |port: u16, change: &dyn Fn(&mut NodeTls)| {
         let mut config = config.clone();
+        config.port = port;
         change(config.tls.as_mut().unwrap());
         a.service.update_node(node, &config).unwrap();
         let job = send();
         assert_eq!(job.counts.failed, 3);
         job.problem.unwrap()
     };
+    let without = |change: &dyn Fn(&mut NodeTls)| changed(port, change);
     let missing = without(&|tls| tls.roots = Some("missing.pem".into()));
     assert_eq!(missing, Reason::TlsFiles);
     let other = tempfile::tempdir().unwrap();
@@ -81,4 +86,46 @@ fn our_services_over_tls() {
     assert_eq!(untrusted, Reason::CertificateRefused);
     let anonymous = without(&|tls| tls.identity = None);
     assert_eq!(anonymous, Reason::TlsRefused);
+
+    // A node that does not tell the reason.
+    let (port, connections) = closing_node(config.tls.as_ref().unwrap());
+    let closed = changed(port, &|_| {});
+    assert_eq!(closed, Reason::TlsClosed);
+    // It was tried again.
+    assert_eq!(connections.load(Ordering::SeqCst), 2);
+}
+
+/// Closes each connection after the handshake without telling why, as when the
+/// alert is lost. Counts them. A real reset is tested in `viewer-net`.
+fn closing_node(tls: &NodeTls) -> (u16, Arc<AtomicU32>) {
+    use rustls::pki_types::{CertificateDer, PrivateKeyDer, pem::PemObject};
+    let identity = tls.identity.as_ref().unwrap();
+    let certificate = CertificateDer::from_pem_file(&identity.certificate).unwrap();
+    let key = PrivateKeyDer::from_pem_file(&identity.key).unwrap();
+    let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+    let config = rustls::ServerConfig::builder_with_provider(provider)
+        .with_safe_default_protocol_versions()
+        .unwrap()
+        .with_no_client_auth()
+        .with_single_cert(vec![certificate], key)
+        .unwrap();
+    let config = Arc::new(config);
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let connections = Arc::new(AtomicU32::new(0));
+    let count = connections.clone();
+    std::thread::spawn(move || {
+        for tcp in listener.incoming() {
+            let mut tcp = tcp.unwrap();
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut session = rustls::ServerConnection::new(config.clone()).unwrap();
+            while session.is_handshaking() {
+                session.complete_io(&mut tcp).unwrap();
+            }
+            // A part of the association request, then no answer and no alert.
+            let mut stream = rustls::Stream::new(&mut session, &mut tcp);
+            stream.read_exact(&mut [0]).unwrap();
+        }
+    });
+    (port, connections)
 }
