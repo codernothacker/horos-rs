@@ -1,11 +1,11 @@
 //! The application: windows, tabs, and what connects the study list with the viewers.
 //!
-//! Later features live in `src/<feature>/` and are added at the places marked
-//! `REGISTER:` only.
+//! Later features live in `src/<feature>/`, see `feature.rs`.
 
 use crate::adapter;
 use crate::args::Args;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
+use crate::feature::{self, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::flow::{Flow, Outcome};
 use crate::settings::{self, Settings};
 use crate::tasks::{Message, Services, Tasks};
@@ -13,19 +13,21 @@ use crate::theme;
 use crate::timing;
 use crate::viewer::{Gfx, StudyView, ViewContext, ViewId, ViewRequest};
 use eframe::egui::{self, Align, Align2, Layout, Ui, ViewportBuilder, ViewportCommand, ViewportId};
-use eframe::egui_wgpu::WgpuError;
+use eframe::egui_wgpu::{RenderState, WgpuError};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{DicomSource, FrameLoader, LoaderConfig};
-use viewer_library::{Library, SeriesId, StudyId};
+use viewer_library::{ImportEvent, Library, SeriesId, StudyId};
 
 /// How long closing the program waits for a running import. What is cut off then is cleaned
 /// up at the next start.
 const IMPORT_GRACE: Duration = Duration::from_secs(3);
+/// How long it waits for the features, for example for transfers that are being cut off.
+const FEATURE_GRACE: Duration = Duration::from_secs(10);
 
 pub fn run(args: &Args) -> Result<(), String> {
     let folder = match &args.library {
@@ -92,6 +94,7 @@ impl Shell {
         );
         let mut app = App::new(&cc.egui_ctx, folder, import)?;
         app.gfx = Some(Arc::new(Gfx::new(state, &cc.egui_ctx)?));
+        app.gpu = Some(state.clone());
         let adapter = adapter::in_use(&info);
         app.graphics_note = adapter.note();
         if let Some(flow) = &flow {
@@ -134,13 +137,24 @@ impl eframe::App for Shell {
 enum Tab {
     Studies,
     View(ViewId),
-    // REGISTER: tabs of other features.
+    Feature(FeatureTab),
 }
 
-/// Which views are tabs and which have a native window. Every one is in exactly one place.
+impl Tab {
+    /// The native window, when the tab has one.
+    fn viewport(self) -> ViewportId {
+        match self {
+            Tab::Studies => ViewportId::ROOT,
+            Tab::View(view) => ViewportId::from_hash_of(("view", view)),
+            Tab::Feature(tab) => tab.viewport(),
+        }
+    }
+}
+
+/// Which tabs are in the main window and which have a native window. Every one is in exactly one place.
 struct Windows {
     dock: DockState<Tab>,
-    torn_off: Vec<ViewId>,
+    torn_off: Vec<Tab>,
 }
 
 impl Windows {
@@ -160,24 +174,24 @@ impl Windows {
         }
     }
 
-    fn remove(&mut self, view: ViewId) {
-        self.torn_off.retain(|v| *v != view);
-        if let Some(path) = self.dock.find_tab(&Tab::View(view)) {
+    fn remove(&mut self, tab: Tab) {
+        self.torn_off.retain(|t| *t != tab);
+        if let Some(path) = self.dock.find_tab(&tab) {
             self.dock.remove_tab(path);
         }
     }
 
-    fn tear_off(&mut self, view: ViewId) {
-        if let Some(path) = self.dock.find_tab(&Tab::View(view)) {
+    fn tear_off(&mut self, tab: Tab) {
+        if let Some(path) = self.dock.find_tab(&tab) {
             self.dock.remove_tab(path);
-            self.torn_off.push(view);
+            self.torn_off.push(tab);
         }
     }
 
-    fn dock(&mut self, view: ViewId) {
-        if self.torn_off.contains(&view) {
-            self.torn_off.retain(|v| *v != view);
-            self.show_tab(Tab::View(view));
+    fn dock(&mut self, tab: Tab) {
+        if self.torn_off.contains(&tab) {
+            self.torn_off.retain(|t| *t != tab);
+            self.show_tab(tab);
         }
     }
 
@@ -192,7 +206,7 @@ impl Windows {
             .collect();
         for tab in floating {
             match tab {
-                Tab::View(view) => self.tear_off(view),
+                Tab::View(_) | Tab::Feature(_) => self.tear_off(tab),
                 Tab::Studies => {
                     if let Some(path) = self.dock.find_tab(&tab) {
                         self.dock.remove_tab(path);
@@ -203,7 +217,7 @@ impl Windows {
         }
     }
 
-    /// The view that gets the keys pressed in the main window.
+    /// The tab that gets the keys pressed in the main window.
     fn focused(&mut self) -> Option<Tab> {
         if let Some((_, tab)) = self.dock.find_active_focused() {
             return Some(*tab);
@@ -227,11 +241,14 @@ pub struct App {
     loader: FrameLoader,
     thumbnails: Thumbnails,
     pub gfx: Option<Arc<Gfx>>,
+    gpu: Option<RenderState>,
     /// About an adapter that is not the best kind: a short text and an explanation.
     pub graphics_note: Option<(String, String)>,
     pub browser: Browser,
     importing: Option<Importing>,
     pub report: Option<Report>,
+    /// Shown when the one before has been closed.
+    later_reports: VecDeque<Report>,
     /// Paths to import as soon as that is possible.
     import_next: Vec<PathBuf>,
     picking: bool,
@@ -244,13 +261,15 @@ pub struct App {
     pub window_passes: u64,
     /// Milliseconds that it took to make each own window, without its first picture.
     pub windows_made: Vec<f64>,
-    shown_windows: Vec<ViewId>,
+    shown_windows: Vec<Tab>,
     /// Asks for a folder. Another one in tests.
     pub folder_dialog: fn(&Tasks) -> Result<(), String>,
     width: f32,
-    /// The view that covers the screen, and whether the system has done that already.
-    full_screen: Option<(ViewId, bool)>,
-    // REGISTER: state of other features.
+    /// The tab that covers the screen, and whether the system has done that already.
+    full_screen: Option<(Tab, bool)>,
+    pub features: Features,
+    /// Since when the program waits for work before it ends.
+    closing: Option<Instant>,
 }
 
 impl App {
@@ -273,10 +292,12 @@ impl App {
             loader,
             thumbnails: Thumbnails::new(ctx)?,
             gfx: None,
+            gpu: None,
             graphics_note: None,
             browser: Browser::new(),
             importing: None,
             report: None,
+            later_reports: VecDeque::new(),
             import_next: import,
             picking: false,
             trouble: None,
@@ -289,6 +310,8 @@ impl App {
             folder_dialog,
             width: 0.0,
             full_screen: None,
+            features: Features::default(),
+            closing: None,
             folder,
             tasks,
         };
@@ -325,8 +348,9 @@ impl App {
     /// Opens a study, or shows it when it is open already.
     pub fn open(&mut self, study: StudyId, series: Option<SeriesId>) -> Option<ViewId> {
         // Another study would stay behind the one that covers the screen.
-        let covering = self.full_screen.and_then(|f| self.view(f.0));
-        if covering.is_some_and(|v| v.study != study) {
+        let covering = self.full_screen.map(|f| f.0);
+        let same = |v: &StudyView| v.study == study && covering == Some(Tab::View(v.id));
+        if !self.views.values().any(same) {
             self.set_full_screen(None);
         }
         let Shelf::Open(library) = &self.shelf else {
@@ -343,9 +367,7 @@ impl App {
                 view.show_series(0, series, services);
                 view.activate(0);
             }
-            if !self.windows.torn_off.contains(&id) {
-                self.windows.show_tab(Tab::View(id));
-            }
+            self.show(Tab::View(id));
             return Some(id);
         }
         let id = ViewId(self.next_view);
@@ -357,26 +379,50 @@ impl App {
     }
 
     pub fn close_view(&mut self, id: ViewId) {
-        self.leave_full_screen(id);
-        self.windows.remove(id);
+        self.leave_full_screen(Tab::View(id));
+        self.windows.remove(Tab::View(id));
         self.views.remove(&id.0);
     }
 
-    /// Before a view goes to another window or away.
-    fn leave_full_screen(&mut self, id: ViewId) {
-        if self.full_screen.is_some_and(|f| f.0 == id) {
+    /// Opens the tab or brings it to the front.
+    fn show(&mut self, tab: Tab) {
+        if self.windows.torn_off.contains(&tab) {
+            let ctx = self.tasks.bus.ctx();
+            ctx.send_viewport_cmd_to(tab.viewport(), ViewportCommand::Focus);
+        } else {
+            self.windows.show_tab(tab);
+        }
+    }
+
+    fn close_feature_tab(&mut self, tab: FeatureTab) {
+        self.leave_full_screen(Tab::Feature(tab));
+        self.windows.remove(Tab::Feature(tab));
+        self.features.get_mut(tab.0).tab_closed(tab.1);
+    }
+
+    /// Before a tab goes to another window or away.
+    fn leave_full_screen(&mut self, tab: Tab) {
+        if self.full_screen.is_some_and(|f| f.0 == tab) {
             self.set_full_screen(None);
         }
     }
 
     pub fn tear_off(&mut self, id: ViewId) {
-        self.leave_full_screen(id);
-        self.windows.tear_off(id);
+        self.tear_off_tab(Tab::View(id));
     }
 
     pub fn dock(&mut self, id: ViewId) {
-        self.leave_full_screen(id);
-        self.windows.dock(id);
+        self.dock_tab(Tab::View(id));
+    }
+
+    fn tear_off_tab(&mut self, tab: Tab) {
+        self.leave_full_screen(tab);
+        self.windows.tear_off(tab);
+    }
+
+    fn dock_tab(&mut self, tab: Tab) {
+        self.leave_full_screen(tab);
+        self.windows.dock(tab);
     }
 
     pub fn show_studies(&mut self) {
@@ -400,7 +446,14 @@ impl App {
     }
 
     pub fn is_torn_off(&self, id: ViewId) -> bool {
-        self.windows.torn_off.contains(&id)
+        self.windows.torn_off.contains(&Tab::View(id))
+    }
+
+    /// Whether a tab of a feature is open, and if so, whether it has a native window.
+    pub fn feature_window(&self, tab: FeatureTab) -> Option<bool> {
+        let tab = Tab::Feature(tab);
+        let torn_off = self.windows.torn_off.contains(&tab);
+        (torn_off || self.windows.dock.find_tab(&tab).is_some()).then_some(torn_off)
     }
 
     pub fn library_error(&self) -> Option<&str> {
@@ -420,7 +473,7 @@ impl App {
 
     #[cfg(test)]
     pub fn covers_screen(&self, view: ViewId) -> bool {
-        self.full_screen.is_some_and(|f| f.0 == view)
+        self.full_screen.is_some_and(|f| f.0 == Tab::View(view))
     }
 
     #[cfg(test)]
@@ -469,6 +522,40 @@ impl App {
         }
     }
 
+    /// Calls `work` when the library is open.
+    pub fn with_features<R>(
+        &mut self,
+        work: impl FnOnce(&mut Features, &mut FeatureContext) -> R,
+    ) -> Option<R> {
+        self.features_of_tab(None, false, false, work)
+    }
+
+    fn features_of_tab<R>(
+        &mut self,
+        tab: Option<FeatureTab>,
+        own_window: bool,
+        keys: bool,
+        work: impl FnOnce(&mut Features, &mut FeatureContext) -> R,
+    ) -> Option<R> {
+        let Shelf::Open(library) = &self.shelf else {
+            return None;
+        };
+        let covering = self.full_screen.map(|f| f.0);
+        let mut cx = FeatureContext {
+            services: Services {
+                library,
+                tasks: &self.tasks,
+                loader: &self.loader,
+            },
+            settings: &mut self.settings,
+            gpu: self.gpu.as_ref(),
+            own_window,
+            keys,
+            full_screen: tab.is_some_and(|t| covering == Some(Tab::Feature(t))),
+        };
+        Some(work(&mut self.features, &mut cx))
+    }
+
     // Work of each frame
 
     /// Takes over results and starts what is due. Never waits.
@@ -477,12 +564,17 @@ impl App {
             self.receive(message);
         }
         self.thumbnails.update(ctx);
+        self.close_when_ready(ctx);
+        self.with_features(|features, cx| {
+            for kind in Kind::ALL {
+                features.get_mut(*kind).logic(cx);
+            }
+        });
         let Shelf::Open(library) = &self.shelf else {
             return;
         };
         if self.importing.is_none() && !self.import_next.is_empty() {
             let paths = std::mem::take(&mut self.import_next);
-            self.report = None;
             match Importing::start(library, paths, &self.tasks) {
                 Ok(importing) => self.importing = Some(importing),
                 Err(e) => self.trouble = Some(format!("The import could not start: {e}")),
@@ -496,7 +588,6 @@ impl App {
             tasks: &self.tasks,
             loader: &self.loader,
         });
-        // REGISTER: background work of other features.
     }
 
     fn receive(&mut self, message: Message) {
@@ -505,18 +596,39 @@ impl App {
                 self.settings = Settings::load(library.root());
                 self.thumbnails.set_library(library.clone());
                 self.shelf = Shelf::Open(library);
+                self.with_features(|features, cx| {
+                    for kind in Kind::ALL {
+                        features.get_mut(*kind).start(cx);
+                    }
+                });
             }
             Message::Library(Err(e)) => self.shelf = Shelf::Failed(e),
             Message::Browser(answer) => self.browser.receive(answer),
             Message::View(id, answer) => {
                 self.with_view(id, |view, services| view.receive(answer, services));
             }
+            Message::Request(request) => self.request(request),
             Message::Import(event) => {
+                if let ImportEvent::Imported(images) = &event {
+                    let studies: BTreeSet<i64> = images.iter().map(|i| i.1.0).collect();
+                    let studies: Vec<StudyId> = studies.into_iter().map(StudyId).collect();
+                    self.with_features(|features, cx| {
+                        for kind in Kind::ALL {
+                            features.get_mut(*kind).imported(&studies, cx);
+                        }
+                    });
+                }
                 let summary = self.importing.as_mut().and_then(|i| i.event(event));
                 if let Some(summary) = summary
                     && let Some(importing) = self.importing.take()
                 {
-                    self.report = Some(importing.into_report(summary));
+                    let report = importing.into_report(summary);
+                    // The one before stays until it has been read.
+                    if self.report.is_none() {
+                        self.report = Some(report);
+                    } else {
+                        self.later_reports.push_back(report);
+                    }
                     self.browser.refresh();
                 }
             }
@@ -543,7 +655,7 @@ impl App {
         if let Some(report) = &self.report
             && report.ui(ui.ctx())
         {
-            self.report = None;
+            self.report = self.later_reports.pop_front();
         }
         self.drop_hint(ui.ctx());
     }
@@ -569,8 +681,14 @@ impl App {
                 return;
             }
         }
-        if let Some((id, _)) = self.full_screen.filter(|f| !self.is_torn_off(f.0)) {
-            for request in self.draw_view(ui, id, false, true) {
+        if self.closing.is_some() {
+            let what = self.busy().join(", ");
+            theme::notice(ui, ui.max_rect(), "Closing", &what, theme::DIM);
+            return;
+        }
+        let covering = self.full_screen.map(|f| f.0);
+        if let Some(tab) = covering.filter(|t| !self.windows.torn_off.contains(t)) {
+            for (id, request) in self.draw_tab(ui, tab, false, true) {
                 self.view_request(id, request);
             }
             return;
@@ -578,6 +696,7 @@ impl App {
         let keys = self.windows.focused();
         let mut requests = Vec::new();
         let mut views = Vec::new();
+        let mut closed = Vec::new();
         let mut dock = std::mem::replace(&mut self.windows.dock, DockState::new(Vec::new()));
         let style = theme::dock_style(ui);
         DockArea::new(&mut dock)
@@ -591,12 +710,16 @@ impl App {
                     keys,
                     requests: &mut requests,
                     views: &mut views,
+                    closed: &mut closed,
                 },
             );
         self.windows.dock = dock;
         self.windows.adopt_floating();
         for (id, request) in views {
             self.view_request(id, request);
+        }
+        for tab in closed {
+            self.close_feature_tab(tab);
         }
         for request in requests {
             self.browser_request(request);
@@ -606,24 +729,32 @@ impl App {
     /// The only place that makes native windows. They are drawn within the pass of the main
     /// window: on Windows, windows that draw on their own freeze the main one.
     fn torn_off_windows(&mut self, ctx: &egui::Context) {
-        let ids = self.windows.torn_off.clone();
-        self.shown_windows.retain(|v| ids.contains(v));
-        for (n, id) in ids.into_iter().enumerate() {
+        let tabs = self.windows.torn_off.clone();
+        self.shown_windows.retain(|t| tabs.contains(t));
+        for (n, tab) in tabs.into_iter().enumerate() {
             let step = 32.0 * n as f32;
+            // Window titles are visible to other programs, so they name nobody.
+            let title = match tab {
+                Tab::View(id) => format!("Viewer - study {}", id.0),
+                Tab::Feature(FeatureTab(kind, number)) => {
+                    format!("Viewer - {} {number}", self.features.get(kind).name())
+                }
+                Tab::Studies => continue,
+            };
             let builder = ViewportBuilder::default()
-                // Window titles are visible to other programs, so they name nobody.
-                .with_title(format!("Viewer - study {}", id.0))
+                .with_title(title)
                 .with_inner_size([820.0 - step, 700.0 - step])
                 .with_min_inner_size([420.0, 320.0]);
             let started = Instant::now();
-            let requests = ctx.show_viewport_immediate(viewport_id(id), builder, |ui, _| {
+            let requests = ctx.show_viewport_immediate(tab.viewport(), builder, |ui, _| {
                 // egui makes the window before it asks what is in it.
-                if !self.shown_windows.contains(&id) {
-                    self.shown_windows.push(id);
+                if !self.shown_windows.contains(&tab) {
+                    self.shown_windows.push(tab);
                     self.windows_made
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }
                 let mut requests = Vec::new();
+                self.take_dropped_files(ui.ctx());
                 egui::Panel::bottom("window-status")
                     .frame(theme::bar(true))
                     .show_separator_line(true)
@@ -631,18 +762,42 @@ impl App {
                         ui.horizontal(|ui| self.standing_notes(ui));
                     });
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    requests = self.draw_view(ui, id, true, true);
+                    requests = self.draw_tab(ui, tab, true, true);
                 });
                 // Closing the window loses nothing: the study returns to the main window.
                 if ui.input(|i| i.viewport().close_requested()) {
-                    requests.push(ViewRequest::Dock);
+                    self.dock_tab(tab);
+                    ctx.request_repaint_of(ViewportId::ROOT);
                 }
+                self.drop_hint(ui.ctx());
                 requests
             });
             self.window_passes += 1;
-            for request in requests {
+            for (id, request) in requests {
                 self.view_request(id, request);
                 ctx.request_repaint_of(ViewportId::ROOT);
+            }
+        }
+    }
+
+    fn draw_tab(
+        &mut self,
+        ui: &mut Ui,
+        tab: Tab,
+        own_window: bool,
+        keys: bool,
+    ) -> Vec<(ViewId, ViewRequest)> {
+        match tab {
+            Tab::Studies => Vec::new(),
+            Tab::View(id) => {
+                let requests = self.draw_view(ui, id, own_window, keys);
+                requests.into_iter().map(|r| (id, r)).collect()
+            }
+            Tab::Feature(tab) => {
+                self.features_of_tab(Some(tab), own_window, keys, |features, cx| {
+                    features.get_mut(tab.0).ui(tab.1, ui, cx);
+                });
+                Vec::new()
             }
         }
     }
@@ -657,7 +812,7 @@ impl App {
         let Shelf::Open(library) = &self.shelf else {
             return Vec::new();
         };
-        let full_screen = self.full_screen.is_some_and(|f| f.0 == id);
+        let full_screen = self.full_screen.is_some_and(|f| f.0 == Tab::View(id));
         let Some(view) = self.views.get_mut(&id.0) else {
             return Vec::new();
         };
@@ -686,7 +841,44 @@ impl App {
             ViewRequest::Close => self.close_view(id),
             ViewRequest::LibraryChanged => self.browser.refresh(),
             ViewRequest::SaveSettings => self.save_settings(),
-            ViewRequest::FullScreen(on) => self.set_full_screen(on.then_some(id)),
+            ViewRequest::FullScreen(on) => {
+                self.set_full_screen(on.then_some(Tab::View(id)));
+            }
+        }
+    }
+
+    pub fn request(&mut self, request: feature::Request) {
+        use feature::Request as R;
+        match request {
+            R::OpenStudy(study, series) => {
+                self.open(study, series);
+            }
+            R::LibraryChanged => self.browser.refresh(),
+            R::StudyChanged(study) => self.study_changed(study),
+            R::SaveSettings => self.save_settings(),
+            R::Trouble(text) => self.trouble = Some(text),
+            R::Show(tab) => {
+                // It would stay behind the one that covers the screen.
+                if self.full_screen.is_some_and(|f| f.0 != Tab::Feature(tab)) {
+                    self.set_full_screen(None);
+                }
+                self.show(Tab::Feature(tab));
+            }
+            R::Close(tab) => self.close_feature_tab(tab),
+            R::TearOff(tab) => self.tear_off_tab(Tab::Feature(tab)),
+            R::Dock(tab) => self.dock_tab(Tab::Feature(tab)),
+            R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
+            R::To(kind, command) => {
+                self.with_features(|features, cx| features.get_mut(kind).command(command, cx));
+            }
+        }
+    }
+
+    fn study_changed(&mut self, study: StudyId) {
+        let views = self.views.values().filter(|v| v.study == study);
+        let views: Vec<ViewId> = views.map(|v| v.id).collect();
+        for view in views {
+            self.with_view(view, StudyView::read);
         }
     }
 
@@ -696,42 +888,44 @@ impl App {
         self.tasks.query(move |_| drop(settings.save(&folder)));
     }
 
-    fn set_full_screen(&mut self, view: Option<ViewId>) {
-        if self.full_screen.map(|f| f.0) == view {
+    fn set_full_screen(&mut self, tab: Option<Tab>) {
+        if self.full_screen.map(|f| f.0) == tab {
             return;
         }
         if let Some((old, _)) = self.full_screen.take() {
             self.cover_screen(old, false);
         }
-        if let Some(view) = view.filter(|v| self.views.contains_key(&v.0)) {
-            self.full_screen = Some((view, false));
-            self.cover_screen(view, true);
+        let is_open =
+            |t: &Tab| self.windows.torn_off.contains(t) || self.windows.dock.find_tab(t).is_some();
+        if let Some(tab) = tab.filter(is_open) {
+            self.full_screen = Some((tab, false));
+            self.cover_screen(tab, true);
         }
     }
 
-    fn cover_screen(&self, view: ViewId, on: bool) {
-        let window = if self.is_torn_off(view) {
-            viewport_id(view)
+    fn window_of(&self, tab: Tab) -> ViewportId {
+        if self.windows.torn_off.contains(&tab) {
+            tab.viewport()
         } else {
             ViewportId::ROOT
-        };
+        }
+    }
+
+    fn cover_screen(&self, tab: Tab, on: bool) {
+        let window = self.window_of(tab);
         let ctx = self.tasks.bus.ctx();
         ctx.send_viewport_cmd_to(window, ViewportCommand::Fullscreen(on));
     }
 
     /// The user can also leave the full screen with the means of the system.
     fn follow_full_screen(&mut self, ctx: &egui::Context) {
-        let Some((view, done)) = self.full_screen else {
+        let Some((tab, done)) = self.full_screen else {
             return;
         };
-        let window = if self.is_torn_off(view) {
-            viewport_id(view)
-        } else {
-            ViewportId::ROOT
-        };
+        let window = self.window_of(tab);
         let covers = ctx.input_for(window, |i| i.viewport().fullscreen);
         match covers {
-            Some(true) => self.full_screen = Some((view, true)),
+            Some(true) => self.full_screen = Some((tab, true)),
             Some(false) if done => self.full_screen = None,
             _ => {}
         }
@@ -753,13 +947,7 @@ impl App {
                 // Images in memory would keep their place although nobody can see them.
                 self.loader.forget_closed();
             }
-            Request::StudyChanged(study) => {
-                let views = self.views.values().filter(|v| v.study == study);
-                let views: Vec<ViewId> = views.map(|v| v.id).collect();
-                for view in views {
-                    self.with_view(view, StudyView::read);
-                }
-            }
+            Request::StudyChanged(study) => self.study_changed(study),
             Request::SaveSettings => self.save_settings(),
         }
     }
@@ -825,7 +1013,11 @@ impl App {
                     self.trouble = None;
                 }
             }
-            // REGISTER: status of other features.
+            self.with_features(|features, cx| {
+                for kind in Kind::ALL {
+                    features.get_mut(*kind).status(ui, cx);
+                }
+            });
             ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                 if let Some(importing) = &self.importing
                     && importing.ui(ui)
@@ -836,13 +1028,52 @@ impl App {
         });
     }
 
-    /// Stops a running import and gives it a moment to record what it has copied.
+    /// The user closes the main window. It stays until the work has ended, so that nobody
+    /// starts the program again while the library is still in use.
+    fn close_when_ready(&mut self, ctx: &egui::Context) {
+        let asked = ctx.input(|i| i.viewport().close_requested());
+        if !asked && self.closing.is_none() {
+            return;
+        }
+        self.begin_close();
+        if self.busy().is_empty() {
+            ctx.send_viewport_cmd(ViewportCommand::Close);
+        } else {
+            if asked {
+                ctx.send_viewport_cmd(ViewportCommand::CancelClose);
+            }
+            ctx.request_repaint_after(Duration::from_millis(50));
+        }
+    }
+
+    fn begin_close(&mut self) {
+        if self.closing.is_none() {
+            self.closing = Some(Instant::now());
+            self.cancel_import();
+            for kind in Kind::ALL {
+                self.features.get_mut(*kind).begin_close();
+            }
+        }
+    }
+
+    /// What the end of the program waits for. Nothing after some time, whatever happens.
+    fn busy(&self) -> Vec<&'static str> {
+        let waited = self.closing.map_or(Duration::ZERO, |c| c.elapsed());
+        let mut busy = Vec::new();
+        if waited < IMPORT_GRACE && self.importing.as_ref().is_some_and(|i| !i.is_finished()) {
+            busy.push("Stopping the import");
+        }
+        if waited < FEATURE_GRACE {
+            let features = Kind::ALL.iter().map(|k| self.features.get(*k));
+            busy.extend(features.filter_map(Feature::closing));
+        }
+        busy
+    }
+
+    /// The end, however it came about. Most often there is nothing left to wait for.
     pub fn close(&mut self) {
-        self.cancel_import();
-        let started = Instant::now();
-        while self.importing.as_ref().is_some_and(|i| !i.is_finished())
-            && started.elapsed() < IMPORT_GRACE
-        {
+        self.begin_close();
+        while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
     }
@@ -861,7 +1092,7 @@ fn folder_dialog(tasks: &Tasks) -> Result<(), String> {
 }
 
 pub fn viewport_id(view: ViewId) -> ViewportId {
-    ViewportId::from_hash_of(("view", view))
+    Tab::View(view).viewport()
 }
 
 struct Tabs<'a> {
@@ -869,6 +1100,7 @@ struct Tabs<'a> {
     keys: Option<Tab>,
     requests: &'a mut Vec<Request>,
     views: &'a mut Vec<(ViewId, ViewRequest)>,
+    closed: &'a mut Vec<FeatureTab>,
 }
 
 impl TabViewer for Tabs<'_> {
@@ -878,6 +1110,7 @@ impl TabViewer for Tabs<'_> {
         match tab {
             Tab::Studies => egui::Id::unique("studies"),
             Tab::View(id) => egui::Id::unique(("view", *id)),
+            Tab::Feature(tab) => egui::Id::unique(("feature", *tab)),
         }
     }
 
@@ -888,6 +1121,7 @@ impl TabViewer for Tabs<'_> {
                 Some(view) => view.title().into(),
                 None => "Study".into(),
             },
+            Tab::Feature(tab) => self.app.features.get(tab.0).title(tab.1).into(),
         }
     }
 
@@ -913,11 +1147,10 @@ impl TabViewer for Tabs<'_> {
                     self.requests.append(&mut cx.requests);
                 }
             }
-            Tab::View(id) => {
-                let keys = self.keys == Some(Tab::View(id));
-                for request in self.app.draw_view(ui, id, false, keys) {
-                    self.views.push((id, request));
-                }
+            Tab::View(_) | Tab::Feature(_) => {
+                let keys = self.keys == Some(*tab);
+                self.views
+                    .append(&mut self.app.draw_tab(ui, *tab, false, keys));
             }
         }
     }
@@ -927,8 +1160,10 @@ impl TabViewer for Tabs<'_> {
     }
 
     fn on_close(&mut self, tab: &mut Tab) -> OnCloseResponse {
-        if let Tab::View(id) = tab {
-            self.views.push((*id, ViewRequest::Close));
+        match tab {
+            Tab::Studies => {}
+            Tab::View(id) => self.views.push((*id, ViewRequest::Close)),
+            Tab::Feature(tab) => self.closed.push(*tab),
         }
         OnCloseResponse::Close
     }
@@ -945,19 +1180,19 @@ mod tests {
 
     #[test]
     fn every_view_is_in_one_place() {
-        let (a, b) = (ViewId(1), ViewId(2));
+        let (a, b) = (Tab::View(ViewId(1)), Tab::Feature(FeatureTab(Kind::Mpr, 1)));
         let mut w = Windows::new();
-        w.show_tab(Tab::View(a));
-        w.show_tab(Tab::View(b));
+        w.show_tab(a);
+        w.show_tab(b);
         let docked = |w: &Windows| w.dock.iter_all_tabs().map(|t| *t.1).collect::<Vec<_>>();
         assert_eq!(docked(&w).len(), 3);
         w.tear_off(a);
         w.tear_off(a);
         assert_eq!(w.torn_off, [a]);
-        assert_eq!(docked(&w), [Tab::Studies, Tab::View(b)]);
+        assert_eq!(docked(&w), [Tab::Studies, b]);
 
         // What egui_dock does when a tab is dropped outside the dock.
-        for tab in [Tab::View(b), Tab::Studies] {
+        for tab in [b, Tab::Studies] {
             let path = w.dock.find_tab(&tab).unwrap();
             w.dock.detach_tab(path, egui::Rect::EVERYTHING);
         }
@@ -968,7 +1203,7 @@ mod tests {
         w.dock(b);
         w.dock(b);
         assert_eq!((w.torn_off.clone(), docked(&w).len()), (vec![a], 2));
-        assert_eq!(w.focused(), Some(Tab::View(b)));
+        assert_eq!(w.focused(), Some(b));
         w.remove(a);
         w.remove(b);
         assert_eq!((w.torn_off.len(), docked(&w)), (0, vec![Tab::Studies]));

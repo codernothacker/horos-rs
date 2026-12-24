@@ -181,6 +181,7 @@ impl Content {
                 Command::SetInterpolation(old.interpolation),
                 Command::SetClut(old.clut.clone()),
                 Command::SetZoom(old.zoom),
+                Command::SetCenter(old.center),
             ] {
                 self.viewport.apply(command);
             }
@@ -222,6 +223,9 @@ impl Content {
     pub fn go_to(&mut self, frame: usize) {
         let before = self.viewport.state().clone();
         self.viewport.apply_unrecorded(Command::GoTo(frame));
+        // Also when nothing changed, for a viewport that was just put in here.
+        let (frame, count) = (self.viewport.state().frame, self.viewport.frame_count());
+        self.tiling.show(frame, count);
         self.changed_from(&before);
     }
 

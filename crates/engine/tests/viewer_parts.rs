@@ -260,6 +260,21 @@ fn studies_open_by_their_modality() {
 }
 
 #[test]
+fn a_view_can_be_set_up_before_its_image() {
+    let mut v = Viewport::new(9, [400.0; 2]);
+    assert!(!v.apply(Command::SetCenter(Some([f64::NAN, 1.0]))));
+    assert!(v.apply(Command::SetZoom(Zoom::Scale(3.0))));
+    assert!(v.apply(Command::SetCenter(Some([20.0, 70.5]))));
+    v.set_image(image([100, 100]));
+    assert_eq!(v.view().unwrap().center, [20.0, 70.5]);
+    // The same middle in another window.
+    v.resize([900.0, 300.0]);
+    close2(v.screen_to_pixel([450.0, 150.0]).unwrap(), [19.5, 70.0]);
+    assert!(v.apply(Command::SetCenter(None)));
+    assert_eq!(v.view().unwrap().center, [49.5; 2]);
+}
+
+#[test]
 fn another_frame_with_the_same_settings() {
     let mut v = Viewport::new(9, [400.0; 2]);
     v.set_image(image([100, 100]));

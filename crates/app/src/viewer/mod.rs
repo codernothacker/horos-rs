@@ -6,6 +6,8 @@ mod gpu;
 mod icons;
 mod keys;
 mod link;
+#[allow(dead_code)] // Until the application uses it, with the restart.
+mod session;
 mod settings;
 #[cfg(test)]
 mod tests;
@@ -15,6 +17,7 @@ mod toolbar;
 
 pub use check::TileRecord;
 pub use gpu::Gfx;
+pub use session::SavedView;
 pub use settings::Settings;
 pub use tile::{Content, State, Tile};
 
@@ -73,6 +76,8 @@ pub struct StudyView {
     reading: Option<u64>,
     /// How series that are read again were shown, by request.
     before: Vec<(u64, Viewport, Option<FrameRef>)>,
+    /// To be shown when the study has been read.
+    saved: Option<SavedView>,
     /// Drawn in this frame.
     drawn: bool,
 }
@@ -110,6 +115,7 @@ impl StudyView {
             requests: 0,
             reading: None,
             before: Vec::new(),
+            saved: None,
             drawn: false,
         };
         view.read(services);
@@ -178,6 +184,9 @@ impl StudyView {
                 self.series = series;
                 self.error = None;
                 self.read_tiles_again(services);
+                if self.show_saved(services) {
+                    return;
+                }
                 let known = |id: &SeriesId| self.series.iter().any(|s| s.id == *id);
                 if let Some(first) = self.start.take().filter(known) {
                     self.show_series(0, first, services);

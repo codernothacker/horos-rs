@@ -1,6 +1,6 @@
 //! Where the library is, and the few things that are remembered between starts.
 
-use crate::{browser, viewer};
+use crate::{browser, mpr, pacs, viewer};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -16,6 +16,8 @@ const NEW_FILE: &str = "viewer-settings.new";
 pub struct Settings {
     pub viewer: viewer::Settings,
     pub browser: browser::Settings,
+    pub pacs: pacs::Settings,
+    pub mpr: mpr::Settings,
     // REGISTER: settings of other features.
 }
 
@@ -33,6 +35,8 @@ impl Settings {
         Self {
             viewer: part(if first { &all } else { &all["viewer"] }),
             browser: part(&all["browser"]),
+            pacs: part(&all["pacs"]),
+            mpr: part(&all["mpr"]),
         }
     }
 

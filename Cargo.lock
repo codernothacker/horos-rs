@@ -4122,11 +4122,25 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "viewer-deid",
  "viewer-engine",
  "viewer-library",
+ "viewer-mpr",
+ "viewer-net",
+ "viewer-pacs",
  "viewer-render",
  "viewer-types",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "viewer-cpr"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-mpr",
+ "viewer-render",
+ "viewer-types",
 ]
 
 [[package]]

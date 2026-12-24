@@ -276,6 +276,9 @@ pub enum Command {
     },
     /// [`Zoom::Scale`] keeps the middle of the view in place; [`Zoom::Fit`] also centres.
     SetZoom(Zoom),
+    /// Puts this image coordinate in the middle of the view; `None` is the middle of the image.
+    /// It needs no image, so that a view can be set up before the first one is loaded.
+    SetCenter(Option<[f64; 2]>),
     SetInterpolation(Interpolation),
     SetClut(Clut),
     /// Back to the default view and window. The frame and the interpolation stay.
@@ -494,6 +497,8 @@ impl Viewport {
                 s.center = None;
             }
             Command::SetZoom(Zoom::Scale(z)) => s.zoom = Zoom::Scale(scale(z)?),
+            Command::SetCenter(None) => s.center = None,
+            Command::SetCenter(Some(center)) => s.center = Some(finite(center)?),
             Command::SetInterpolation(i) => s.interpolation = i,
             Command::SetClut(clut) => s.clut = clut,
             Command::Reset => {

@@ -177,7 +177,7 @@ fn fake(
         Store {
             import: Box::new(move |path| import(&library, path)),
             has_space: Box::new(has_space),
-            watch_wait: Duration::from_millis(300),
+            watch_wait: Duration::from_secs(3),
         }
     })
 }
