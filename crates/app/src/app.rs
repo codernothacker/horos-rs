@@ -985,6 +985,7 @@ impl App {
             }
         }
         self.with_features(|features, cx| {
+            features.cpr.know(&features.mpr);
             features.volume3d.know(&features.mpr);
             for kind in Kind::ALL {
                 features.get_mut(*kind).logic(cx);

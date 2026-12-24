@@ -210,7 +210,7 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
 
 // Side
 
-fn heading(ui: &mut Ui, text: &str) {
+pub fn heading(ui: &mut Ui, text: &str) {
     ui.add_space(4.0);
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
 }
@@ -301,7 +301,7 @@ fn starting_planes(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
 }
 
 /// Window and colours of a volume.
-fn look(ui: &mut Ui, layer: &mut Layer, salt: &str) {
+pub fn look(ui: &mut Ui, layer: &mut Layer, salt: &str) {
     let Some(volume) = layer.volume.clone() else {
         ui.colored_label(theme::DIM, "Loading");
         return;
@@ -545,7 +545,7 @@ fn over(ui: &mut Ui, scene: &mut Scene) {
 
 // Notices
 
-fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
+pub fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
     let refusal = match &w.adding {
         Adding::Refused(layer, refusal) => Some((layer.name.clone(), *refusal)),
         _ => None,
@@ -584,7 +584,7 @@ fn notices(ui: &mut Ui, w: &mut Window, f: &Frame) {
 
 // Time
 
-fn time_line(ui: &mut Ui, scene: &mut Scene, needs_gpu: bool) {
+pub fn time_line(ui: &mut Ui, scene: &mut Scene, needs_gpu: bool) {
     let Some(time) = &mut scene.time else {
         return;
     };
@@ -648,7 +648,7 @@ fn centred(ui: &mut Ui, title: &str, detail: &str, color: Color32, add: impl FnO
     });
 }
 
-fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+pub fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if f.own_window && !matches!(w.stage, Stage::Ready(_)) {
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
     }
@@ -805,7 +805,7 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
 }
 
 /// What the views wait for.
-fn waiting(ui: &mut Ui, scene: &Scene, f: &Frame) {
+pub fn waiting(ui: &mut Ui, scene: &Scene, f: &Frame) {
     let rect = ui.max_rect();
     let phase = waiting_phase(scene, f.env.needs_gpu);
     let (title, detail, color, progress) = match phase {
@@ -845,7 +845,7 @@ fn waiting(ui: &mut Ui, scene: &Scene, f: &Frame) {
 }
 
 /// The volume does not fit on the GPU. Nothing is closed without being asked for.
-fn no_room(ui: &mut Ui, scene: &mut Scene, error: &RenderError, f: &mut Frame) {
+pub fn no_room(ui: &mut Ui, scene: &mut Scene, error: &RenderError, f: &mut Frame) {
     let mb = |bytes: u64| bytes.div_ceil(1 << 20);
     let (detail, room) = match error {
         RenderError::OverBudget {
