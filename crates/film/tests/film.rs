@@ -3,7 +3,7 @@ mod common;
 use common::{Dots, Image, Source, draw};
 use std::sync::Arc;
 use viewer_engine::{Clut, Command, Grid, Identity, Zoom};
-use viewer_film::{Error, Film, Layout, Mark, Paper, Picture, Rect, Scale, Scaling, Surface};
+use viewer_film::{Ends, Error, Film, Layout, Mark, Paper, Picture, Rect, Scale, Scaling, Surface};
 
 const A4: [f64; 2] = [210.0, 297.0];
 
@@ -178,16 +178,44 @@ fn bands_together_are_the_page() {
         .viewport
         .apply(Command::SetClut(Clut::Named("Viridis".into())));
     pictures[3].marks = Arc::new([
-        Mark::Line {
-            points: vec![[20.0, 30.0], [150.0, 90.0], [400.0, 400.0]],
-            width: 0.3,
-            color: [255, 200, 0],
-        },
-        Mark::Text {
-            at: [40.0, 40.0],
-            text: "12.3 mm\n45°".into(),
-            color: [255, 200, 0],
-        },
+        vec![
+            Mark::Line {
+                points: vec![[20.0, 30.0], [150.0, 90.0], [400.0, 400.0]],
+                closed: true,
+                ends: Ends::Across,
+                dashed: false,
+                width: 2.0,
+                color: [255, 200, 0],
+                alpha: 0.7,
+            },
+            Mark::Label {
+                around: vec![[20.0, 30.0], [150.0, 90.0]],
+                lines: vec!["12.3 mm".into(), "45°".into()],
+                color: [255, 200, 0],
+                moved: Some([30.0, 60.0]),
+            },
+        ],
+        vec![
+            Mark::Ring {
+                at: [90.0, 90.0],
+                width: 2.0,
+                color: [0, 200, 0],
+                alpha: 0.5,
+            },
+            Mark::Text {
+                at: [40.0, 40.0],
+                text: "One\ntwo".into(),
+                size: 14.0,
+                color: [255, 200, 0],
+            },
+            Mark::Area {
+                at: [60, 80],
+                size: [30, 20],
+                inside: (0..600).map(|i| u8::from(i % 3 > 0)).collect(),
+                color: [0, 0, 255],
+                alpha: 0.5,
+            },
+        ],
     ]);
     let film = film(
         Layout {

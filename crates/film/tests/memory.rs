@@ -102,6 +102,7 @@ fn a_row_of_mammograms_does_not_need_all_of_them() {
         header: Arc::clone(&header),
         viewport: Viewport::new(1, [512.0; 2]),
         marks: [].into(),
+        withheld: 0,
     });
     let layout = Layout {
         grid: Grid::new(1, 8),
