@@ -219,11 +219,7 @@ fn conditions(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<Opti
 }
 
 /// All studies that the query finds, on all pages and in no order.
-pub(crate) fn matching(
-    db: &Connection,
-    query: &StudyQuery,
-    now: UnixTime,
-) -> Result<Vec<StudyId>> {
+pub(crate) fn matching(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<Vec<StudyId>> {
     let Some(c) = conditions(db, query, now)? else {
         return Ok(Vec::new());
     };
