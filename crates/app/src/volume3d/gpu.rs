@@ -22,8 +22,9 @@ use viewer_mpr::SeriesVolume;
 use viewer_render::wgpu;
 use viewer_render::{
     Camera, CropBox, DisplayParams, FULL, GpuClut, GpuImage, GpuVolume, Interpolation, Layer, Pick,
-    Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster, RenderError, Renderer,
-    ScalarFormat, ViewSlot, ViewTransform, VolumeMask, VolumeOptions, VolumeShape, headless,
+    Preparation, Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster,
+    RenderError, Renderer, ScalarFormat, ViewSlot, ViewTransform, VolumeMask, VolumeOptions,
+    VolumeShape, headless,
 };
 use viewer_types::{Volume, dot};
 
@@ -78,6 +79,8 @@ const SOON: u64 = 8;
 const FINER: u64 = 4;
 /// Without a sign of the adapter for this long, the next frame looks whether it is there.
 const LOST: Duration = Duration::from_secs(1);
+/// So long the shader for volume rendering waits for the first projection.
+const FIRST_PICTURE: Duration = Duration::from_millis(500);
 /// In one frame, at most. Each takes some time of this thread.
 const PIECES: u32 = 256;
 /// Bars of a histogram.
@@ -118,6 +121,10 @@ pub struct Gfx {
     speeds: Mutex<[Speed; 2]>,
     /// What `viewer-render` measured, samples in a second.
     trials: Mutex<[Option<f64>; 2]>,
+    /// How many pictures were handed out.
+    pictures: AtomicU64,
+    /// Somebody waits for the shader for volume rendering.
+    rendering_wanted: AtomicBool,
     /// As if the shader for volume rendering was still being made.
     #[cfg(test)]
     pub no_rendering: AtomicBool,
@@ -225,6 +232,8 @@ impl Gfx {
             pace,
             speeds: Mutex::new([Speed::START; 2]),
             trials: Mutex::default(),
+            pictures: AtomicU64::new(0),
+            rendering_wanted: AtomicBool::new(false),
             #[cfg(test)]
             no_rendering: AtomicBool::new(false),
             device: device.clone(),
@@ -240,7 +249,11 @@ impl Gfx {
             return false;
         }
         let masked = wanted.mask.is_some();
-        self.caster.is_ready(&wanted.volume, &wanted.mode, masked)
+        let ready = self.caster.is_ready(&wanted.volume, &wanted.mode, masked);
+        if !ready && matches!(wanted.mode, RayMode::Volume(_)) {
+            self.rendering_wanted.store(true, Ordering::Relaxed);
+        }
+        ready
     }
 
     /// The processor does the work of the adapter.
@@ -261,7 +274,17 @@ impl Gfx {
     /// For the output of `--flow`: how much work a frame gets, and what the trial said.
     fn state(&self) -> String {
         let (speeds, trials) = (lock(&self.speeds).map(|s| s.now), lock(&self.trials));
-        format!("speeds {speeds:.2?}, trials {trials:.0?}, {:?}", self.pace)
+        let each: Vec<_> = self
+            .caster
+            .trials()
+            .iter()
+            .map(|t| format!("{t:.1?}"))
+            .collect();
+        format!(
+            "speeds {speeds:.2?}, trials {trials:.0?}, {:?}, each {}",
+            self.pace,
+            each.join(" ")
+        )
     }
 
     /// Samples for one frame.
@@ -401,13 +424,26 @@ impl OnGpu {
 
 /// Makes the shaders and learns how fast they are.
 fn prepare(gfx: &Gfx, volume: &GpuVolume) -> Result<(), RenderError> {
-    for made in gfx.caster.prepare(&gfx.device, &gfx.queue, volume, false)? {
-        let kind = usize::from(made.what == "volume rendering");
-        if let Some(speed) = made.speed {
-            lock(&gfx.trials)[kind] = made.speed;
+    let (caster, device, queue) = (&gfx.caster, &gfx.device, &gfx.queue);
+    let learn = |made: Vec<Preparation>, kind: usize| {
+        for speed in made.iter().filter_map(|p| p.speed) {
+            lock(&gfx.trials)[kind] = Some(speed);
             lock(&gfx.speeds)[kind].measured(speed, &gfx.pace);
         }
+    };
+    let pictures = || gfx.pictures.load(Ordering::Relaxed);
+    let before = pictures();
+    learn(caster.prepare_projection(device, queue, volume, false)?, 0);
+    (gfx.wake)();
+    // A window begins with a projection. Its first picture goes before the next shader.
+    let begun = Instant::now();
+    while pictures() == before
+        && !gfx.rendering_wanted.load(Ordering::Relaxed)
+        && begun.elapsed() < FIRST_PICTURE
+    {
+        std::thread::sleep(Duration::from_millis(2));
     }
+    learn(caster.prepare_rendering(device, queue, volume, false)?, 1);
     Ok(())
 }
 
@@ -855,6 +891,7 @@ impl Picture {
                 let ms = since.elapsed().as_millis().min(u32::MAX.into()) as u32;
                 self.steps.push((work.quality.pixels, ms));
             }
+            gfx.pictures.fetch_add(1, Ordering::Relaxed);
             // The adapter works in the order of submissions, so it is done before it is drawn.
             let before = self.shown.replace(Shown {
                 wanted: work.wanted,
