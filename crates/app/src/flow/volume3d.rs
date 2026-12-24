@@ -705,6 +705,11 @@ impl Step for Turn {
         "turning-film".into()
     }
 
+    /// As every step here with new pictures of the volume, and these are twelve.
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
     fn limit(&self) -> Duration {
         FULL_LIMIT
     }
