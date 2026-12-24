@@ -20,7 +20,7 @@ mod curve;
 mod cuts;
 mod draw;
 mod editor;
-mod eye;
+pub mod eye;
 mod gpu;
 mod icons;
 mod save;

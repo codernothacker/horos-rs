@@ -369,6 +369,14 @@ pub struct Thumbnail {
     pub rgba: Vec<u8>,
 }
 
+/// What is kept for a series by [`crate::Library::keep_large_picture`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LargePicture {
+    Picture(Thumbnail),
+    /// It was tried, and there can be none for these images.
+    Impossible,
+}
+
 /// What [`crate::Library::series_thumbnail`] has found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SeriesThumbnail {

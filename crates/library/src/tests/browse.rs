@@ -424,6 +424,96 @@ fn deletion_spares_locked_studies() {
 }
 
 #[test]
+fn each_patient_can_be_listed_once() {
+    let t = Setup::new();
+    let study = |n: u32, who: &str, date: &str, what: &str| {
+        let file = Dicom::new(n, 1, 1)
+            .set(0x0010, 0x0010, "PN", who)
+            .set(0x0010, 0x0020, "LO", who)
+            .set(0x0008, 0x0020, "DA", date)
+            .set(0x0008, 0x1030, "LO", what);
+        t.add(&n.to_string(), &file);
+    };
+    study(1, "ONE", "20200101", "old knee");
+    study(2, "ONE", "20230101", "new chest");
+    study(3, "ONE", "20210101", "knee");
+    study(4, "TWO", "20220101", "knee");
+    // They name nobody, so nobody knows whether they belong together.
+    study(5, "", "20190101", "knee");
+    study(6, "", "20180101", "knee");
+    t.import();
+    let list = |text_of: &str, offset| {
+        let query = StudyQuery {
+            filter: text(text_of),
+            sort: StudySort::StudyDate,
+            offset,
+            limit: Some(3),
+            one_of_each_patient: true,
+            ..Default::default()
+        };
+        let page = t.library.studies(&query).unwrap();
+        let dates = page.rows.iter().map(|r| r.study_date[..4].to_owned());
+        (dates.collect::<Vec<_>>(), page.total)
+    };
+    assert_eq!(
+        list("", 0),
+        (vec!["2023".into(), "2022".into(), "2019".into()], 4)
+    );
+    assert_eq!(list("", 3), (vec!["2018".into()], 4));
+    // The latest one of those that match.
+    assert_eq!(list("knee", 0).0, ["2022", "2021", "2019"]);
+}
+
+#[test]
+fn a_large_picture_belongs_to_the_files_of_its_series() {
+    let t = Setup::new();
+    for image in 1..=3 {
+        t.add(&image.to_string(), &Dicom::new(1, 1, image));
+    }
+    t.add("other", &Dicom::new(1, 2, 1));
+    t.import();
+    let study = t.only_study().id;
+    let series = t.library.series(study).unwrap();
+    let (series, other) = (series[0].id, series[1].id);
+    let kept = || files_in(&t.library.root().join("thumbs")).len();
+    let red = LargePicture::Picture(Thumbnail {
+        width: 300,
+        height: 2,
+        rgba: [200, 0, 0, 100].repeat(600),
+    });
+    let content = t.library.content_of(series).unwrap();
+    assert_eq!(t.library.large_picture(series, 1).unwrap(), None);
+    t.library.keep_large_picture(series, 1, &content, &red);
+    assert_eq!(
+        t.library.large_picture(series, 1).unwrap(),
+        Some(red.clone())
+    );
+    assert_eq!(t.library.large_picture(series, 2).unwrap(), None);
+    assert_eq!(t.library.large_picture(other, 1).unwrap(), None);
+    // Of another version, instead of the one before.
+    let none = LargePicture::Impossible;
+    t.library.keep_large_picture(series, 2, &content, &none);
+    assert_eq!(t.library.large_picture(series, 2).unwrap(), Some(none));
+    assert_eq!(kept(), 1);
+
+    // One more image: neither the old picture nor one that was made from the old images.
+    t.add("4", &Dicom::new(1, 1, 4));
+    t.import();
+    assert_eq!(t.library.large_picture(series, 2).unwrap(), None);
+    t.library.keep_large_picture(series, 2, &content, &red);
+    assert_eq!(t.library.large_picture(series, 2).unwrap(), None);
+    let content = t.library.content_of(series).unwrap();
+    t.library.keep_large_picture(series, 2, &content, &red);
+    assert_eq!(kept(), 1);
+
+    // It goes with its series, and does not come back.
+    t.library.delete_series(&[series]).unwrap();
+    assert_eq!(kept(), 0);
+    t.library.keep_large_picture(series, 2, &content, &red);
+    assert_eq!(kept(), 0);
+}
+
+#[test]
 fn autoclean_only_proposes() {
     let t = Setup::new();
     for n in 1..=5 {

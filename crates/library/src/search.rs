@@ -37,6 +37,7 @@ const ALBUMS: &str = "ifnull((SELECT group_concat(name, ', ') FROM
 struct Conditions {
     sql: Vec<String>,
     args: Vec<Value>,
+    one_of_each_patient: bool,
 }
 
 impl Conditions {
@@ -175,6 +176,15 @@ impl Conditions {
             sql += " WHERE ";
             sql += &self.sql.join(" AND ");
         }
+        if self.one_of_each_patient {
+            sql = format!(
+                "FROM (SELECT s.id AS latest, row_number() OVER (
+                        PARTITION BY p.id, CASE p.name_fold || p.id_fold WHEN '' THEN s.id END
+                        ORDER BY s.date DESC, s.time DESC, s.id DESC) AS place {sql}) l
+                    JOIN study s ON s.id = l.latest AND l.place = 1
+                    JOIN patient p ON p.id = s.patient"
+            );
+        }
         sql
     }
 }
@@ -229,6 +239,7 @@ pub(crate) fn count_album(
     let mut c = Conditions {
         sql: Vec::new(),
         args: Vec::new(),
+        one_of_each_patient: false,
     };
     if c.album(kind, id, now).is_none() {
         return Ok(0);
@@ -242,6 +253,7 @@ fn conditions(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<Opti
     let mut c = Conditions {
         sql: Vec::new(),
         args: Vec::new(),
+        one_of_each_patient: query.one_of_each_patient,
     };
     c.filter(&query.filter, now);
     if let Some(id) = query.album {

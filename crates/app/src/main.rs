@@ -16,6 +16,7 @@ mod films;
 mod flow;
 mod gpu_info;
 mod handover;
+mod hero;
 mod icon;
 mod lost;
 mod media;

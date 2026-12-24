@@ -9,6 +9,7 @@
 //! files/<shard>/<id>.dcm    copies made by the library
 //! thumbs/<shard>/<id>-<frame>.png
 //! thumbs/<shard>/<id>-<frame>.none  could not be decoded
+//! thumbs/<shard>/<id>-large-<content>.png  large picture of a series, see thumbs.rs
 //! tmp/                  copies in progress, emptied on opening
 //! incoming/             watched
 //! conflicts/<shard>/<id>.dcm  files that differ from the image in use
@@ -417,6 +418,15 @@ impl Inner {
     pub fn thumbnail_path(&self, id: FileId, frame: u32) -> PathBuf {
         self.shard("thumbs", id)
             .join(format!("{:010x}-{frame}.png", id.0))
+    }
+
+    /// Where the large pictures of a series are, and how their names begin. `first` is the
+    /// smallest id of its files, so that they go with the files.
+    pub fn large_picture_place(&self, first: FileId) -> (PathBuf, String) {
+        (
+            self.shard("thumbs", first),
+            format!("{:010x}-large-", first.0),
+        )
     }
 
     /// Notes that a frame could not be decoded. Goes with the thumbnails.

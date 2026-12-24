@@ -8,6 +8,7 @@
 //! proves which one is shown.
 
 pub mod base;
+pub mod body;
 pub mod browser;
 pub mod compare;
 pub mod cpr;
@@ -39,6 +40,7 @@ fn main() {
         Some("viewer") => Some(viewer::make(&folder)),
         Some("video") => Some(video::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
+        Some("home") => Some(body::make(&folder)),
         Some("compare") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
         Some("mpr") => Some(mpr::make(&folder)),

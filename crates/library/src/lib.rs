@@ -66,7 +66,7 @@ pub use library::Library;
 pub use model::*;
 pub use rebuild::Rebuilt;
 pub use text::file_name;
-pub use thumbs::{NoPicture, Videos};
+pub use thumbs::{NoPicture, SeriesContent, Videos};
 
 /// `Family^Given^Middle^Prefix^Suffix=Ideographic=Phonetic` as
 /// `Family Given Middle Prefix Suffix`, like Horos. The first group that is

@@ -6,17 +6,20 @@
 //! file and frame, so a cached picture never goes stale; pixel aspect ratio;
 //! caller's thread instead of a worker pool; no colour flow marks.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use rusqlite::OptionalExtension;
+use sha2::{Digest, Sha256};
 use viewer_dicom_core::{DicomFile, is_video};
 use viewer_types::{Frame, Pixels, Window};
 
 use crate::error::{Error, Result};
 use crate::import::FileProblem;
 use crate::inner::Inner;
-use crate::model::{FileId, FrameEntry, ImageId, SeriesThumbnail, Thumbnail};
+use crate::model::{
+    FileId, FrameEntry, ImageId, LargePicture, SeriesId, SeriesThumbnail, Thumbnail,
+};
 use crate::{parse, store};
 
 /// How many frames of a series are tried.
@@ -106,26 +109,7 @@ pub(crate) fn thumbnail(
     if let Some(picture) = std::fs::read(&cached).ok().and_then(|b| read_png(&b, size)) {
         return Ok(picture);
     }
-    let source = {
-        let db = library.read();
-        let managed = |id| library.file_path(id);
-        let images = store::images_where(&db, "id", id.0, &managed)?;
-        let images: Vec<_> = images.iter().collect();
-        let mut frames = store::entries(&images, &Default::default()).into_iter();
-        let found = frames.find(|f| f.source.frame == frame);
-        found.ok_or(Error::NotFound("frame"))?.source
-    };
-    let decoded = match DicomFile::open(&source.path) {
-        Ok(f) if is_video(&f.metadata().transfer_syntax_uid) => {
-            match videos(&source.path, &f, frame) {
-                Ok(frame) => Ok(Some(frame)),
-                Err(NoPicture::Frame) => Ok(None),
-                // Not remembered, and the other frames would fail too.
-                Err(NoPicture::Video) => return Err(Error::Video),
-            }
-        }
-        file => file.and_then(|f| f.decode_frame(frame)).map(Some),
-    };
+    let decoded = decode(library, id, frame, videos)?;
     // Only a cache: made again next time if writing fails.
     let keep = |path: &Path, bytes: &[u8]| {
         let _ = library.write_cache(path, bytes);
@@ -146,6 +130,119 @@ pub(crate) fn thumbnail(
         keep(&cached, &png);
     }
     Ok(picture)
+}
+
+type Decoded = Result<Option<Frame>, viewer_dicom_core::DicomError>;
+
+fn decode(library: &Inner, id: ImageId, frame: u32, videos: Videos) -> Result<Decoded> {
+    let source = {
+        let db = library.read();
+        let managed = |id| library.file_path(id);
+        let images = store::images_where(&db, "id", id.0, &managed)?;
+        let images: Vec<_> = images.iter().collect();
+        let mut frames = store::entries(&images, &Default::default()).into_iter();
+        let found = frames.find(|f| f.source.frame == frame);
+        found.ok_or(Error::NotFound("frame"))?.source
+    };
+    Ok(match DicomFile::open(&source.path) {
+        Ok(f) if is_video(&f.metadata().transfer_syntax_uid) => {
+            match videos(&source.path, &f, frame) {
+                Ok(frame) => Ok(Some(frame)),
+                Err(NoPicture::Frame) => Ok(None),
+                // Not remembered, and the other frames would fail too.
+                Err(NoPicture::Video) => return Err(Error::Video),
+            }
+        }
+        file => file.and_then(|f| f.decode_frame(frame)).map(Some),
+    })
+}
+
+pub(crate) fn frame_picture(
+    library: &Inner,
+    id: ImageId,
+    frame: u32,
+    size: u32,
+    videos: Videos,
+) -> Result<Thumbnail> {
+    let decoded = decode(library, id, frame, videos)?.ok().flatten();
+    decoded.and_then(|f| shrink(&f, size)).ok_or(Error::Decode)
+}
+
+// Large pictures of series
+
+/// Which files a series has.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SeriesContent {
+    first: FileId,
+    /// Of all of them.
+    hash: String,
+}
+
+/// No picture is larger.
+const LARGEST: u32 = 4096;
+
+pub(crate) fn content_of(library: &Inner, series: SeriesId) -> Result<SeriesContent> {
+    let db = library.read();
+    let mut query =
+        db.prepare_cached("SELECT ifnull(file, id) FROM image WHERE series = ?1 ORDER BY 1")?;
+    let files = query.query_map([series], |r| r.get(0))?;
+    let files: Vec<FileId> = files.collect::<rusqlite::Result<_>>()?;
+    let mut hash = Sha256::new();
+    files.iter().for_each(|f| hash.update(f.0.to_le_bytes()));
+    let hash = hash.finalize();
+    Ok(SeriesContent {
+        first: *files.first().ok_or(Error::NotFound("series"))?,
+        hash: hash[..8].iter().map(|b| format!("{b:02x}")).collect(),
+    })
+}
+
+fn large_path(library: &Inner, content: &SeriesContent, version: u32) -> PathBuf {
+    let (folder, name) = library.large_picture_place(content.first);
+    folder.join(format!("{name}{version}-{}.png", content.hash))
+}
+
+pub(crate) fn large_picture(
+    library: &Inner,
+    series: SeriesId,
+    version: u32,
+) -> Result<Option<LargePicture>> {
+    let path = large_path(library, &content_of(library, series)?, version);
+    if path.with_extension("none").exists() {
+        return Ok(Some(LargePicture::Impossible));
+    }
+    let picture = std::fs::read(path).ok().and_then(|b| read_png(&b, LARGEST));
+    Ok(picture.map(LargePicture::Picture))
+}
+
+pub(crate) fn keep_large_picture(
+    library: &Inner,
+    series: SeriesId,
+    version: u32,
+    content: &SeriesContent,
+    picture: &LargePicture,
+) {
+    // The images may have been deleted or got others beside them meanwhile.
+    let current = || content_of(library, series).is_ok_and(|now| now == *content);
+    let path = large_path(library, content, version);
+    let (path, bytes) = match picture {
+        LargePicture::Picture(picture) => match write_png(picture) {
+            Some(png) => (path, png),
+            None => return,
+        },
+        LargePicture::Impossible => (path.with_extension("none"), Vec::new()),
+    };
+    if !current() {
+        return;
+    }
+    let (folder, name) = library.large_picture_place(content.first);
+    let old = folder.read_dir().into_iter().flatten().flatten();
+    for file in old.filter(|f| f.file_name().to_str().is_some_and(|n| n.starts_with(&name))) {
+        let _ = library.remove_file(&file.path());
+    }
+    let _ = library.write_cache(&path, &bytes);
+    if !current() {
+        let _ = library.remove_file(&path);
+    }
 }
 
 /// Average the pixels under each pixel of the small picture, after the window.

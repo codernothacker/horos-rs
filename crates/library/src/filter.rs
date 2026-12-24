@@ -110,6 +110,9 @@ pub struct StudyQuery {
     pub offset: u32,
     /// `None` for all.
     pub limit: Option<u32>,
+    /// Of each patient only the latest study among those that match. Studies that name nobody
+    /// all stay, as nobody knows whose they are.
+    pub one_of_each_patient: bool,
 }
 
 impl Default for StudyQuery {
@@ -122,6 +125,7 @@ impl Default for StudyQuery {
             descending: true,
             offset: 0,
             limit: None,
+            one_of_each_patient: false,
         }
     }
 }

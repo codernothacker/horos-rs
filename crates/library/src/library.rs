@@ -653,6 +653,42 @@ impl Library {
         thumbs::series_thumbnail(&self.inner, &frames, Self::THUMBNAIL_SIZE, videos)
     }
 
+    /// A frame at its default window, not enlarged, at most `size` pixels wide and high. Not
+    /// kept, so decoded with each call.
+    pub fn frame_picture(
+        &self,
+        image: ImageId,
+        frame: u32,
+        size: u32,
+        videos: Videos,
+    ) -> Result<Thumbnail> {
+        thumbs::frame_picture(&self.inner, image, frame, size, videos)
+    }
+
+    /// The picture that was kept for a series by [`Self::keep_large_picture`] with the same
+    /// `version`, as long as the series has the same files.
+    pub fn large_picture(&self, series: SeriesId, version: u32) -> Result<Option<LargePicture>> {
+        thumbs::large_picture(&self.inner, series, version)
+    }
+
+    /// Says which files a series has now, for [`Self::keep_large_picture`].
+    pub fn content_of(&self, series: SeriesId) -> Result<SeriesContent> {
+        thumbs::content_of(&self.inner, series)
+    }
+
+    /// Keeps a picture that the caller made from a series, for example in 3D, beside the
+    /// thumbnails. It is a cache: it is deleted with the images, replaces the one before,
+    /// and is not kept when `content` is not what the series has now.
+    pub fn keep_large_picture(
+        &self,
+        series: SeriesId,
+        version: u32,
+        content: &SeriesContent,
+        picture: &LargePicture,
+    ) {
+        thumbs::keep_large_picture(&self.inner, series, version, content, picture);
+    }
+
     fn attachments_where(&self, column: &'static str, value: i64) -> Result<Vec<Attachment>> {
         let db = self.inner.read();
         let mut query = db.prepare_cached(&format!(
