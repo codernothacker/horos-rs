@@ -23,8 +23,8 @@ Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
-                     pacs, mpr, volume3d, cpr, print, media, report or migrate. Each has its
-                     own data, see examples/make_test_data
+                     pacs, mpr, volume3d, cpr, print, media, report, migrate or metadata.
+                     Each has its own data, see examples/make_test_data
   --flow-screens     with --flow, also save the windows as they are on the screen, with
                      their title bars, as NAME.screen.png (Windows only)
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
@@ -66,6 +66,7 @@ pub enum FlowPart {
     Media,
     Report,
     Migrate,
+    Metadata,
     /// After a lost graphics device.
     Restart,
     Roi,
@@ -197,6 +198,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "media" => FlowPart::Media,
                         "report" => FlowPart::Report,
                         "migrate" => FlowPart::Migrate,
+                        "metadata" => FlowPart::Metadata,
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
                         other => return Err(format!("unknown part {other}")),

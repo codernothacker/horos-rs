@@ -46,7 +46,7 @@ use viewer_engine::{
     Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
     Zoom, hang, select_protocol,
 };
-use viewer_library::{FrameEntry, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
+use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u32);
@@ -549,6 +549,24 @@ impl StudyView {
     }
 
     // State
+
+    /// The series of the active tile and its image, which may be on its way still.
+    pub fn front(&self) -> Option<(SeriesId, ImageId)> {
+        let content = self.active()?;
+        let entry = content.key_images.entry(content.viewport.state().frame)?;
+        Some((self.tile_series(self.active)?, entry.image))
+    }
+
+    /// Asks for all elements of that image. None without images.
+    pub fn meta_data(&self) -> Option<feature::Command> {
+        let (series, image) = self.front()?;
+        Some(feature::Command::MetaData {
+            study: self.study,
+            series: Some(series),
+            image: Some(image),
+            view: Some(self.id),
+        })
+    }
 
     pub fn active(&self) -> Option<&Content> {
         self.tiles.get(self.active)?.content()

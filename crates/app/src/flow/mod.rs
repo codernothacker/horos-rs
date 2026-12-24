@@ -10,6 +10,7 @@ mod compare;
 mod cpr;
 mod handover;
 mod media;
+mod metadata;
 mod migrate;
 mod mpr;
 mod pacs;
@@ -449,6 +450,7 @@ impl Flow {
             FlowPart::Media => media::steps(),
             FlowPart::Report => report::steps(),
             FlowPart::Migrate => migrate::steps(),
+            FlowPart::Metadata => metadata::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
         });

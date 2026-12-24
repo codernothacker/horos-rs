@@ -19,6 +19,7 @@ mod handover;
 mod icon;
 mod lost;
 mod media;
+mod metadata;
 mod migrate;
 mod mpr;
 mod opening;

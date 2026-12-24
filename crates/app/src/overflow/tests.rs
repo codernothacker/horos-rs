@@ -68,6 +68,7 @@ const VIEWER: Bar = Bar {
         "Sync: the other images of the study show the same position",
         "Play (space bar)",
         "Loop",
+        "Meta-Data: all DICOM elements of this image",
         "Link",
         "Key images",
         "Reset (R)",

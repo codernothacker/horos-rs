@@ -1150,6 +1150,8 @@ impl App {
         };
         let settings = &self.settings.viewer.rois;
         self.features.print.look_at_rois(rois, settings);
+        let front = |id: ViewId| views.get(&id.0).and_then(StudyView::front);
+        self.features.meta_data.follow(front);
         self.with_features(|features, cx| {
             features.cpr.know(&features.mpr);
             features.volume3d.know(&features.mpr);

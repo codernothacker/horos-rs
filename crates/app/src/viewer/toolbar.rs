@@ -34,6 +34,7 @@ enum Tool {
     Propagate,
     Browse,
     Rate,
+    MetaData,
     // What Horos has in its menus or not at all.
     Link,
     KeyImages,
@@ -68,7 +69,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 27] = {
+const ENTRIES: [Entry<Tool>; 28] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -84,6 +85,7 @@ const ENTRIES: [Entry<Tool>; 27] = {
         item(T::Propagate, "propagate", "Propagate", 17),
         item(T::Browse, "browse", "Browse", 21),
         item(T::Rate, "rate", "Rate", 16),
+        item(T::MetaData, "meta-data", "Meta-Data", 11),
         item(T::Link, "link", "Link", 13),
         item(T::KeyImages, "key-images", "Key Images", 12),
         item(T::Reset, "reset", "Reset", 14),
@@ -207,6 +209,21 @@ impl StudyView {
                 return bar::group(ui, "Rate", |ui| {
                     ui.add_enabled_ui(several, |ui| self.rate(ui, cx));
                 });
+            }
+            Tool::MetaData => {
+                let hint = "Meta-Data: all DICOM elements of this image";
+                let command = self.meta_data();
+                ui.add_enabled_ui(command.is_some(), |ui| {
+                    if bar::button(ui, "Meta-Data", crate::metadata::Icon::Tree, false, hint)
+                        .clicked()
+                        && let Some(command) = command
+                    {
+                        let request = feature::Request::To(feature::Kind::MetaData, command);
+                        cx.services.ask(request);
+                        ui.close();
+                    }
+                });
+                return;
             }
             Tool::Overlays => {
                 let (hint, on) = ("Overlays (O)", cx.settings.overlays);
