@@ -1,0 +1,254 @@
+//! Which images are printed, and how each is shown.
+
+use crate::viewer::{SavedPicture, SavedView};
+use std::sync::Arc;
+use viewer_engine::{
+    CancelToken, Command, FrameHeader, FrameSource, ImageInfo, Interpolation, Viewport,
+    WindowChoice, Zoom,
+};
+use viewer_film::Picture;
+use viewer_library::{FrameEntry, Library, SeriesId, SeriesRow, StudyId};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum What {
+    /// All that a view had on the screen.
+    Shown,
+    /// The image of its active tile.
+    Image,
+    KeyImages,
+    Series(SeriesId),
+    AllSeries,
+}
+
+/// What the images depend on.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Order {
+    pub study: StudyId,
+    pub shown: Option<SavedView>,
+    pub what: What,
+    /// Of a series only the first image and every n-th after it.
+    pub every: usize,
+    /// Enlarged images stay enlarged. Otherwise all of each image is shown.
+    pub same_part: bool,
+    /// For series that no tile shows.
+    pub smooth: bool,
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Collected {
+    pub pictures: Vec<Picture>,
+    /// Images whose files cannot be read.
+    pub unreadable: usize,
+}
+
+/// Images of one series, by their place in it.
+struct Part<'a> {
+    row: &'a SeriesRow,
+    /// How its tile shows it.
+    tile: Option<&'a SavedPicture>,
+    entries: Vec<FrameEntry>,
+    places: Vec<usize>,
+}
+
+/// Reads the header of each image. `progress` gets the number of those that are done, and of
+/// all.
+pub fn collect(
+    library: &Library,
+    source: &dyn FrameSource,
+    order: &Order,
+    cancel: &CancelToken,
+    progress: &mut dyn FnMut(usize, usize),
+) -> Result<Collected, String> {
+    let tiles = order.shown.as_ref().map(SavedView::pictures);
+    let tiles = tiles.unwrap_or_default();
+    let active = order.shown.as_ref().map_or(0, SavedView::active);
+    let active = tiles.get(active).and_then(Option::as_ref);
+    let rows = library.series(order.study).map_err(|e| e.to_string())?;
+    let every = order.every.max(1);
+    let row = |id: SeriesId| rows.iter().find(|r| r.id == id);
+    let tile = |id: SeriesId| {
+        let all = tiles.iter().flatten();
+        active.into_iter().chain(all).find(|t| t.series == id)
+    };
+
+    let mut parts = Vec::new();
+    let mut add =
+        |row, tile: Option<_>, places: &dyn Fn(&[FrameEntry]) -> Vec<usize>, all: bool| {
+            let row: &SeriesRow = row;
+            let entries = library.frame_entries(row.id).map_err(|e| e.to_string())?;
+            let mut entries: Vec<FrameEntry> = entries;
+            if !all && tile.is_some_and(|t: &SavedPicture| t.only_key_images) {
+                entries.retain(|e| e.key_image);
+            }
+            let places = places(&entries);
+            parts.push(Part {
+                row,
+                tile,
+                entries,
+                places,
+            });
+            Ok::<_, String>(())
+        };
+    let some = |entries: &[FrameEntry]| (0..entries.len()).step_by(every).collect();
+    match order.what {
+        What::Shown => {
+            for tile in tiles.iter().flatten() {
+                let count = tile.images.iter().product::<u32>() as usize;
+                let shown = |e: &[FrameEntry]| (tile.first..e.len()).take(count).collect();
+                if let Some(row) = row(tile.series) {
+                    add(row, Some(tile), &shown, false)?;
+                }
+            }
+        }
+        What::Image => {
+            let tile = active.ok_or("No image was on the screen.")?;
+            let last = |e: &[FrameEntry]| e.len().checked_sub(1);
+            let one = |e: &[FrameEntry]| {
+                let at = last(e).map(|last| tile.viewport.state().frame.min(last));
+                at.into_iter().collect()
+            };
+            if let Some(row) = row(tile.series) {
+                add(row, Some(tile), &one, false)?;
+            }
+        }
+        What::KeyImages => {
+            let keys = |e: &[FrameEntry]| (0..e.len()).filter(|i| e[*i].key_image).collect();
+            for row in rows.iter().filter(|r| r.key_image_count > 0) {
+                add(row, tile(row.id), &keys, true)?;
+            }
+        }
+        What::Series(id) => {
+            let row = row(id).ok_or("The series is not in the library any more.")?;
+            add(row, tile(id), &some, true)?;
+        }
+        What::AllSeries => {
+            for row in rows.iter().filter(|r| r.frame_count > 0) {
+                add(row, tile(row.id), &some, true)?;
+            }
+        }
+    }
+
+    let total = parts.iter().map(|p| p.places.len()).sum();
+    let mut collected = Collected::default();
+    let mut done = 0;
+    for part in &parts {
+        let mut viewport: Option<Viewport> = None;
+        for place in &part.places {
+            if cancel.is_cancelled() {
+                return Err("Cancelled.".into());
+            }
+            let entry = &part.entries[*place];
+            match source.header(&entry.source) {
+                Ok(header) => {
+                    // As the first image that can be read asks for.
+                    let of_series = viewport
+                        .get_or_insert_with(|| part.viewport(source, &header, order, cancel));
+                    let mut viewport = of_series.clone();
+                    viewport.apply_unrecorded(Command::GoTo(*place));
+                    collected.pictures.push(Picture {
+                        source: entry.source.clone(),
+                        header: Arc::new(header),
+                        viewport,
+                        marks: [].into(),
+                    });
+                }
+                Err(_) => collected.unreadable += 1,
+            }
+            done += 1;
+            progress(done, total);
+        }
+    }
+    Ok(collected)
+}
+
+impl Part<'_> {
+    /// For all of its images.
+    fn viewport(
+        &self,
+        source: &dyn FrameSource,
+        header: &FrameHeader,
+        order: &Order,
+        cancel: &CancelToken,
+    ) -> Viewport {
+        debug_assert!(self.row.frame_count > 0);
+        let Some(tile) = self.tile else {
+            let mut viewport = Viewport::new(self.entries.len(), [1.0; 2]);
+            if !order.smooth {
+                viewport.apply_unrecorded(Command::SetInterpolation(Interpolation::Nearest));
+            }
+            self.base(source, &mut viewport, cancel);
+            return viewport;
+        };
+        let state = tile.viewport.state();
+        let mut viewport = Viewport::new(self.entries.len(), tile.viewport.size());
+        // The part that is enlarged was chosen on an image of this size.
+        let shown = self
+            .entries
+            .iter()
+            .filter(|e| !tile.only_key_images || e.key_image);
+        let shown = shown.clone().nth(state.frame);
+        let shown = shown.and_then(|e| source.header(&e.source).ok());
+        viewport.set_image(info(shown.as_ref().unwrap_or(header)));
+        if state.flip_h {
+            viewport.apply_unrecorded(Command::FlipHorizontal);
+        }
+        if state.flip_v {
+            viewport.apply_unrecorded(Command::FlipVertical);
+        }
+        for command in [
+            Command::SetWindow(state.window),
+            Command::SetInvert(state.invert),
+            Command::SetRotation(state.rotation),
+            Command::SetInterpolation(state.interpolation),
+            Command::SetClut(state.clut.clone()),
+        ] {
+            viewport.apply_unrecorded(command);
+        }
+        if order.same_part {
+            viewport.apply_unrecorded(Command::SetZoom(state.zoom));
+            viewport.apply_unrecorded(Command::SetCenter(state.center));
+        }
+        if state.window == WindowChoice::Default {
+            // That of the image which was opened first, whatever is printed.
+            match tile.seen {
+                Some(seen) => {
+                    let choice = WindowChoice::Fixed(seen);
+                    viewport.apply_unrecorded(Command::SetWindow(choice));
+                }
+                None => self.base(source, &mut viewport, cancel),
+            }
+        }
+        viewport
+    }
+
+    /// The window of the first image that can be read, as when the series is opened.
+    fn base(&self, source: &dyn FrameSource, viewport: &mut Viewport, cancel: &CancelToken) {
+        let mut images = self.entries.iter().take(3);
+        let first = images.find_map(|e| source.decode(&e.source, cancel).ok());
+        if let Some(first) = first {
+            viewport.set_image(ImageInfo::of(&first));
+        }
+    }
+}
+
+/// Size and shape only.
+fn info(header: &FrameHeader) -> ImageInfo {
+    ImageInfo {
+        size: [header.width, header.height],
+        pixel_aspect: header.pixel_aspect,
+        window: None,
+        function: Default::default(),
+        lut_range: None,
+        range: None,
+        fractional: false,
+    }
+}
+
+/// Whether a view has something enlarged or moved, so that there is a choice.
+pub fn has_parts(view: &SavedView) -> bool {
+    let pictures = view.pictures();
+    let states = pictures.iter().flatten().map(|p| p.viewport.state());
+    states
+        .into_iter()
+        .any(|s| s.zoom != Zoom::Fit || s.center.is_some())
+}

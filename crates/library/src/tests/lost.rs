@@ -308,6 +308,10 @@ fn conflicts_quarantine_and_leftovers() {
     let bad = t.library.incoming_dir().join("bad.dcm");
     std::fs::write(&bad, "bad").unwrap();
     t.library.import_received(&bad).unwrap();
+    let one = t.only_study().id;
+    let report = t.dir.path().join("report");
+    std::fs::write(&report, "report").unwrap();
+    assert!(t.library.attach(one, &report, "report.rtf").unwrap());
     // Deleted, which the old database does not know.
     receive(&Dicom::new(2, 1, 1));
     let root = t.dir.path().join("killed");
@@ -336,6 +340,7 @@ fn conflicts_quarantine_and_leftovers() {
         assert_eq!((done.unreadable, done.spare), (1, 1));
         assert_eq!((done.missing, done.images), (missing, images));
         assert_eq!(done.conflicts, u32::from(images > 0));
+        assert_eq!(done.attachments, u32::from(images > 0));
         let library = Library::open(&root).unwrap();
         assert_eq!(library.loss(), None);
         assert_eq!(uids(&library).len(), 2);
@@ -343,10 +348,12 @@ fn conflicts_quarantine_and_leftovers() {
         assert!(library.conflicts().unwrap()[0].path.exists());
         assert_eq!(library.quarantined().unwrap().len(), 1);
         assert_eq!(contents(&root.join("files")), kept);
+        assert_eq!(files_in(&root.join("attachments")).len(), 1);
         // And after closing and opening again.
         drop(library);
         let library = Library::open(&root).unwrap();
         assert_eq!((library.loss(), uids(&library).len()), (None, 2));
+        assert_eq!(files_in(&root.join("attachments")).len(), 1);
         assert_eq!(contents(&root.join("files")), kept);
     }
 }

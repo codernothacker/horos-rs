@@ -30,6 +30,8 @@ pub(crate) struct Head {
     pub syntax: Option<String>,
     /// Where the data set starts.
     pub data: u64,
+    /// Written by this program.
+    pub ours: bool,
 }
 
 pub(crate) fn uid_text(bytes: &[u8]) -> Option<String> {
@@ -67,6 +69,9 @@ pub(crate) fn head<R: Read + Seek>(source: R, len: u64) -> Result<Head, BoundedE
         }
         let value = reader.value(header.len.into(), len)?;
         match header.tag {
+            tags::IMPLEMENTATION_CLASS_UID => {
+                out.ours = uid_text(&value).as_deref() == Some(IMPLEMENTATION_CLASS_UID);
+            }
             tags::MEDIA_STORAGE_SOP_CLASS_UID => out.class = uid_text(&value),
             tags::MEDIA_STORAGE_SOP_INSTANCE_UID => out.instance = uid_text(&value),
             tags::TRANSFER_SYNTAX_UID => out.syntax = uid_text(&value),

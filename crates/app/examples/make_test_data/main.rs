@@ -18,6 +18,7 @@ pub mod mpr;
 pub mod pacs;
 pub mod print;
 pub mod report;
+pub mod roi;
 pub mod viewer;
 pub mod volume3d;
 
@@ -43,6 +44,7 @@ fn main() {
         Some("print") => Some(print::make(&folder)),
         Some("media") => Some(media::make(&folder)),
         Some("report") => Some(report::make(&folder)),
+        Some("roi") => Some(roi::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };

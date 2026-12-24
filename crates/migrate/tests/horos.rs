@@ -79,7 +79,7 @@ fn compare(folder: &Path, library: &Library) {
     let mut statement = db
         .prepare(
             "SELECT ZSTUDYINSTANCEUID, IFNULL(ZCOMMENT, ''), IFNULL(ZSTATETEXT, 0),
-             IFNULL(ZLOCKEDSTUDY, 0), Z_PK FROM ZSTUDY",
+             IFNULL(ZLOCKEDSTUDY, 0), Z_PK, ZDATEADDED, ZDATEOPENED FROM ZSTUDY",
         )
         .unwrap();
     let mut rows = statement.query([]).unwrap();
@@ -90,6 +90,12 @@ fn compare(folder: &Path, library: &Library) {
         let status = StudyStatus::ALL[usize::from(row.get::<_, u8>(2).unwrap())];
         assert_eq!(study.status, status);
         assert_eq!(study.locked, row.get::<_, bool>(3).unwrap());
+        let unix = |column| {
+            let time: Option<f64> = row.get(column).unwrap();
+            time.map(|t| (t + 978_307_200.0).floor() as i64)
+        };
+        assert_eq!(Some(study.date_added), unix(5));
+        assert_eq!(study.date_opened, unix(6));
         let mut keys = BTreeSet::new();
         let sql = "SELECT i.ZCOMPRESSEDSOPINSTANCEUID, IFNULL(i.ZFRAMEID, 0) FROM ZIMAGE i
                    JOIN ZSERIES s ON s.Z_PK = i.ZSERIES

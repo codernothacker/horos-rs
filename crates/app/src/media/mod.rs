@@ -5,12 +5,13 @@ mod dialogs;
 pub mod export;
 pub mod export_page;
 pub mod import_page;
+mod show;
 #[cfg(test)]
 mod tests;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::pacs::widgets::page;
-use crate::tasks::Post;
+use crate::tasks::{Message, Post};
 use crate::theme;
 use dialogs::Dialog;
 pub use dialogs::Purpose;
@@ -23,6 +24,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use viewer_library::{SeriesId, StudyId};
 use viewer_media::Dicomdir;
@@ -33,13 +35,21 @@ pub struct Settings {}
 
 /// Results of work on other threads, with the number of the tab.
 pub enum Answer {
-    /// The folder has no DICOMDIR.
-    Plain(u32, PathBuf),
-    /// It has one, which is being read.
-    Found(u32, PathBuf),
+    /// What was found for the search with this number.
+    Looked(u32, Looked),
     Read(u32, Result<Box<Dicomdir>, String>),
     Export(u32, export_page::Step),
     Picked(u32, Purpose, Option<PathBuf>),
+}
+
+/// Chosen files and folders.
+#[derive(Debug, Default, PartialEq)]
+pub struct Looked {
+    /// Without a DICOMDIR.
+    plain: Vec<PathBuf>,
+    dicomdirs: Vec<PathBuf>,
+    /// Folders without one that have folders with one: these.
+    above: Vec<(PathBuf, Vec<PathBuf>)>,
 }
 
 pub enum Page {
@@ -54,14 +64,16 @@ pub struct Media {
     /// Number of the newest tab.
     last: u32,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
-    /// Folders in which a DICOMDIR is looked for.
-    looking: BTreeSet<u32>,
+    /// Searches for a DICOMDIR, and how to stop them.
+    looking: BTreeMap<u32, Arc<AtomicBool>>,
+    looks: u32,
     /// Tabs that have been drawn and not closed.
     open: BTreeSet<u32>,
     /// Every thread that writes has a copy.
     writing: Arc<()>,
     picking: bool,
     dialog: Dialog,
+    opener: show::Opener,
 }
 
 impl Default for Media {
@@ -70,11 +82,13 @@ impl Default for Media {
             pages: BTreeMap::new(),
             last: 0,
             mail: None,
-            looking: BTreeSet::new(),
+            looking: BTreeMap::new(),
+            looks: 0,
             open: BTreeSet::new(),
             writing: Arc::default(),
             picking: false,
             dialog: dialogs::dialog,
+            opener: show::open,
         }
     }
 }
@@ -84,13 +98,35 @@ fn show(tab: u32, cx: &FeatureContext) {
     cx.services.ask(Request::Show(tab));
 }
 
-/// The DICOMDIR, when this is one or a folder with one.
-fn dicomdir(path: &Path) -> Option<PathBuf> {
-    if path.is_dir() {
-        return Dicomdir::find(path);
+/// Looks for a DICOMDIR in each folder and in the folders directly in it. None when it was
+/// stopped.
+fn look_at(paths: Vec<PathBuf>, go_on: &mut dyn FnMut() -> bool) -> Option<Looked> {
+    let mut out = Looked::default();
+    // All of a disc may have been dropped, and not only its DICOMDIR.
+    let of_disc = |p: &&PathBuf| Dicomdir::is_name_of(p) && p.is_file();
+    let discs: BTreeSet<_> = paths.iter().filter(of_disc).cloned().collect();
+    let folders: BTreeSet<_> = discs.iter().filter_map(|d| d.parent()).collect();
+    out.dicomdirs.extend(discs.iter().cloned());
+    for path in paths {
+        if !go_on() {
+            return None;
+        }
+        let known = path.parent().is_some_and(|p| folders.contains(p)) || folders.contains(&*path);
+        if known {
+            continue;
+        }
+        if !path.is_dir() {
+            out.plain.push(path);
+        } else if let Some(found) = Dicomdir::find(&path) {
+            out.dicomdirs.push(found);
+        } else {
+            match Dicomdir::find_below(&path, go_on)? {
+                below if below.is_empty() => out.plain.push(path),
+                below => out.above.push((path, below)),
+            }
+        }
     }
-    let found = Dicomdir::find(path.parent()?)?;
-    (found.file_name() == path.file_name()).then_some(found)
+    Some(out)
 }
 
 impl Media {
@@ -109,39 +145,76 @@ impl Media {
     }
 
     /// Discs are slow, so not even the first look is on this thread.
-    fn look(&mut self, path: PathBuf, cx: &FeatureContext) {
+    fn look(&mut self, paths: Vec<PathBuf>, cx: &FeatureContext) {
+        let Some(post) = self.post().filter(|_| !paths.is_empty()) else {
+            return;
+        };
+        self.looks += 1;
+        let (number, again) = (self.looks, paths.clone());
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        let started = cx.services.tasks.detached("media-look", move |_| {
+            let mut go_on = || !stopped.load(Ordering::Relaxed);
+            if let Some(looked) = look_at(paths, &mut go_on) {
+                post.send(Answer::Looked(number, looked));
+            }
+        });
+        match started {
+            Ok(()) => drop(self.looking.insert(number, stop)),
+            Err(_) => cx.services.ask(Request::Import(again)),
+        }
+    }
+
+    fn stop_looking(&mut self) {
+        for stop in std::mem::take(&mut self.looking).into_values() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn open_import(&mut self, page: impl FnOnce(u32) -> ImportPage, cx: &FeatureContext) {
+        self.last += 1;
+        let page = page(self.last);
+        self.pages.insert(self.last, Page::Import(Box::new(page)));
+        show(self.last, cx);
+    }
+
+    fn read(&mut self, dicomdir: PathBuf, cx: &FeatureContext) {
         let Some(post) = self.post() else {
             return;
         };
-        self.last += 1;
-        let (number, again) = (self.last, path.clone());
+        let folder = dicomdir.parent().map(Path::to_owned).unwrap_or_default();
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::clone(&stop);
+        self.open_import(|number| ImportPage::new(number, folder, stop), cx);
+        let number = self.last;
         let started = cx.services.tasks.detached("media-read", move |_| {
-            let Some(found) = dicomdir(&path) else {
-                post.send(Answer::Plain(number, path));
-                return;
-            };
-            let folder = found.parent().map(Path::to_owned).unwrap_or_default();
-            post.send(Answer::Found(number, folder));
-            let read = Dicomdir::open(&found).map(Box::new);
+            let mut go_on = || !stopped.load(Ordering::Relaxed);
+            let read = Dicomdir::open_while(&dicomdir, &mut go_on).map(Box::new);
             post.send(Answer::Read(number, read.map_err(|e| e.to_string())));
         });
-        match started {
-            Ok(()) => drop(self.looking.insert(number)),
-            Err(_) => cx.services.ask(Request::Import(vec![again])),
+        if let Err(e) = started
+            && let Some(Page::Import(page)) = self.pages.get_mut(&number)
+        {
+            page.receive(Err(e));
         }
     }
 
     fn receive(&mut self, answer: Answer, cx: &mut FeatureContext) {
         match answer {
-            Answer::Plain(number, path) => {
-                self.looking.remove(&number);
-                cx.services.ask(Request::Import(vec![path]));
-            }
-            Answer::Found(number, folder) => {
-                self.looking.remove(&number);
-                let page = ImportPage::new(number, folder);
-                self.pages.insert(number, Page::Import(Box::new(page)));
-                show(number, cx);
+            Answer::Looked(number, looked) => {
+                // It may have been stopped after its last question.
+                if self.looking.remove(&number).is_none() {
+                    return;
+                }
+                if !looked.plain.is_empty() {
+                    cx.services.ask(Request::Import(looked.plain));
+                }
+                for (folder, below) in looked.above {
+                    self.open_import(|number| ImportPage::above(number, folder, below), cx);
+                }
+                for dicomdir in looked.dicomdirs {
+                    self.read(dicomdir, cx);
+                }
             }
             Answer::Read(number, read) => {
                 if let Some(Page::Import(page)) = self.pages.get_mut(&number) {
@@ -203,6 +276,17 @@ impl Feature for Media {
             let Page::Export(page) = page else {
                 continue;
             };
+            if let Some(folder) = page.show.take() {
+                let open = self.opener;
+                let started = cx.services.tasks.detached("media-show", move |bus| {
+                    if let Err(e) = open(&folder) {
+                        bus.send(Message::Request(Request::Trouble(e)));
+                    }
+                });
+                if let Err(e) = started {
+                    cx.services.ask(Request::Trouble(e));
+                }
+            }
             if let Some(purpose) = page.wants.take()
                 && !std::mem::replace(&mut self.picking, true)
                 && let Err(e) = (self.dialog)(cx.services.tasks, purpose, *number, post.clone())
@@ -217,7 +301,7 @@ impl Feature for Media {
         match command {
             Command::Export(studies) => self.open_export(What::Studies(studies), cx),
             Command::ExportSeries(series) => self.open_export(What::Series(series), cx),
-            Command::ReadMedia(path) => self.look(path, cx),
+            Command::ReadMedia(paths) => self.look(paths, cx),
             _ => {}
         }
     }
@@ -249,7 +333,10 @@ impl Feature for Media {
 
     fn status(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         if !self.looking.is_empty() {
-            ui.colored_label(theme::DIM, "Looking at the folder");
+            ui.colored_label(theme::DIM, "Looking for a DICOMDIR");
+            if ui.button("Do not import").clicked() {
+                self.stop_looking();
+            }
         }
         for (number, page) in self.exports() {
             if let Some(part) = page.part() {
@@ -271,6 +358,8 @@ impl Feature for Media {
     }
 
     fn begin_close(&mut self) {
+        self.stop_looking();
+        self.pages.retain(|_, p| !matches!(p, Page::Import(_)));
         for (_, page) in self.exports() {
             page.cancel();
         }

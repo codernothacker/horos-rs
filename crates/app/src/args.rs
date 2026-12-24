@@ -13,7 +13,8 @@ viewer-app: DICOM viewer. Not for diagnostic use.
                      that one does it, and the other options have no effect
   --                 what follows are paths, also when they begin with a dash
   --library DIR      folder of the study library (default: in the user's local app data)
-  --import PATH      import a file or folder at the start; may be repeated
+  --import PATH      import a file or folder at the start; may be repeated.
+                     With a DICOMDIR it asks what to import, except in tests
   --backend NAME     auto (default), dx12, vulkan, metal or gl
   --software         use a software adapter (WARP on Windows, lavapipe on Linux)
   --gpu-info         list adapters, check their rendering against the CPU, and exit
@@ -21,7 +22,7 @@ viewer-app: DICOM viewer. Not for diagnostic use.
 Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
-  --flow-part NAME   which steps: base (default), viewer, browser, compare, restart,
+  --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
                      pacs, mpr, volume3d, cpr, print, media, report or migrate. Each has its
                      own data, see examples/make_test_data
   --flow-screens     with --flow, also save the windows as they are on the screen, with
@@ -66,6 +67,7 @@ pub enum FlowPart {
     Migrate,
     /// After a lost graphics device.
     Restart,
+    Roi,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -194,6 +196,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "report" => FlowPart::Report,
                         "migrate" => FlowPart::Migrate,
                         "restart" => FlowPart::Restart,
+                        "roi" => FlowPart::Roi,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

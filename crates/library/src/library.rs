@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
@@ -85,6 +86,20 @@ impl Library {
         if self.loss().is_none() {
             self.inner.checkpoint();
         }
+    }
+
+    /// Make a copy of the database, without the images, in the folder `backups` of the library.
+    /// [`Self::rebuild`] uses it when the database is lost. Does nothing when the newest copy
+    /// is younger than `age` or has everything. Four copies are kept: of the last three days
+    /// with changes, and one that is up to two weeks old. Each is checked before it counts.
+    ///
+    /// The library can be used meanwhile, but it takes time, so call it from a background
+    /// thread. The copies hold patient names like the database.
+    pub fn back_up(&self, age: Duration, cancel: &AtomicBool) -> Result<BackedUp> {
+        if self.loss().is_some() {
+            return Ok(BackedUp::NotNeeded);
+        }
+        backup::back_up(&self.inner.root, &*self.inner.fs, age, cancel)
     }
 
     pub fn root(&self) -> &Path {
@@ -291,7 +306,49 @@ impl Library {
         store::files_where(&self.inner.read(), "i.sop_uid", &uid, &managed)
     }
 
+    /// Texts from another program, in the order they came.
+    pub fn notes(&self, study: StudyId) -> Result<Vec<StudyNote>> {
+        let db = self.inner.read();
+        let sql = "SELECT title, text FROM study_note WHERE study = ?1 ORDER BY id";
+        let mut query = db.prepare_cached(sql)?;
+        let rows = query.query_map([study], |r| {
+            Ok(StudyNote {
+                title: r.get(0)?,
+                text: r.get(1)?,
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
+    }
+
+    /// Files that belong to a study but are not DICOM, oldest first.
+    pub fn attachments(&self, study: StudyId) -> Result<Vec<Attachment>> {
+        self.attachments_where("study", study.0)
+    }
+
+    /// A read-only copy with the name of the attachment, to open it in another program. It is
+    /// deleted when the library is opened the next time.
+    pub fn copy_attachment(&self, attachment: AttachmentId) -> Result<PathBuf> {
+        let mut found = self.attachments_where("id", attachment.0)?;
+        let found = found.pop().ok_or(Error::NotFound("attachment"))?;
+        self.inner.copy_attachment(&found)
+    }
+
     // Changes
+
+    /// Keep a copy of a file with the study. `name` is shown to the user; what a file system
+    /// refuses in it is replaced. `false` when the study has the same file already.
+    pub fn attach(&self, study: StudyId, source: &Path, name: &str) -> Result<bool> {
+        self.inner.attach(study, source, name)
+    }
+
+    /// Fill in what another program knew, all in one step: after an error nothing has changed.
+    /// Values that the library has already are never replaced. Gives the outcome of each.
+    pub fn fill_in(&self, values: &[Annotation]) -> Result<Vec<Filled>> {
+        self.inner.write(|tx| {
+            let filled = values.iter().map(|v| annotate::fill_in(tx, v));
+            filled.collect()
+        })
+    }
 
     /// Remember that the study was opened now.
     pub fn mark_opened(&self, study: StudyId) -> Result<()> {
@@ -487,6 +544,25 @@ impl Library {
     pub fn series_thumbnail(&self, series: SeriesId) -> Result<SeriesThumbnail> {
         let frames = self.frame_entries(series)?;
         thumbs::series_thumbnail(&self.inner, &frames, Self::THUMBNAIL_SIZE)
+    }
+
+    fn attachments_where(&self, column: &'static str, value: i64) -> Result<Vec<Attachment>> {
+        let db = self.inner.read();
+        let mut query = db.prepare_cached(&format!(
+            "SELECT id, study, name, size, date FROM attachment WHERE {column} = ?1 ORDER BY id"
+        ))?;
+        let rows = query.query_map([value], |r| {
+            let id = r.get(0)?;
+            Ok(Attachment {
+                id,
+                study: r.get(1)?,
+                name: r.get(2)?,
+                size: r.get::<_, i64>(3)? as u64,
+                date: r.get(4)?,
+                path: self.inner.attachment_path(id),
+            })
+        })?;
+        Ok(rows.collect::<rusqlite::Result<_>>()?)
     }
 
     fn files(

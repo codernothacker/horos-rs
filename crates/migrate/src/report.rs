@@ -114,13 +114,6 @@ impl RoiTally {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum NotTaken {
-    /// Studies. In the library they are added today, and count so in smart albums and when
-    /// it proposes studies to delete.
-    DateAdded,
-    /// Studies.
-    DateOpened,
-    /// Comments 2 to 4 of studies and series. Each is an [`Issue`] with its text.
-    MoreComments,
     /// Comments of images.
     ImageComments,
     /// Of series and images. The library has a state for studies only.
@@ -164,10 +157,10 @@ pub enum IssueKind {
     SeriesComment,
     Status,
     BadStatus,
+    /// It lies in the future, or is no date at all.
+    BadDate,
     /// The file in the library does not have this frame.
     KeyFrame,
-    /// A comment that has no place in the library.
-    MoreComment,
     // ROIs
     RoiFile(String),
     Roi(Problem),
@@ -245,13 +238,6 @@ impl Issues {
         issue.path = Some(path.into());
         self.add(issue);
     }
-
-    pub(crate) fn add_text(&mut self, kind: IssueKind, study: Option<StudyId>, text: &str) {
-        let mut issue = Issue::new(kind);
-        issue.study = study;
-        issue.text = Some(text.to_owned());
-        self.add(issue);
-    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -263,8 +249,8 @@ pub enum AlbumOutcome {
     /// A smart album whose rule cannot be kept. It became an ordinary album with the
     /// studies that Horos would show now.
     Snapshot(AlbumId, NotExact),
-    /// As before, but no album was made, because it would be empty or because its content
-    /// is not known. The rule is kept, see [`crate::Records::albums`].
+    /// No album was made, because it would be empty, its content is not known, or the rule
+    /// goes by the current time. The rule is kept, see [`crate::Records::albums`].
     OnlyRule(NotExact),
     /// An earlier import made it and the user has deleted it.
     Deleted,
@@ -304,12 +290,20 @@ pub struct Report {
     pub study_comments: Tally,
     /// Horos fills them from the images when it imports.
     pub series_comments: Tally,
+    /// Comments 2 to 4 of studies and series: notes of the study.
+    pub more_comments: Tally,
+    /// When a study was added to Horos. The library shows this date, and keeps apart when
+    /// the study arrived here, see [`viewer_library::StudyRow::date_arrived`].
+    pub dates_added: Tally,
+    /// When a study was last opened. The later date wins.
+    pub dates_opened: Tally,
     /// States other than "empty".
     pub statuses: Tally,
     pub locks: Tally,
     pub key_images: Tally,
     pub roi_files: Tally,
     pub rois: RoiTally,
+    /// Attached to their studies. A folder of Pages becomes a zip file.
     pub reports: Tally,
     /// In the order of Horos.
     pub albums: Vec<AlbumResult>,
@@ -331,6 +325,9 @@ impl Report {
             &self.studies,
             &self.study_comments,
             &self.series_comments,
+            &self.more_comments,
+            &self.dates_added,
+            &self.dates_opened,
             &self.statuses,
             &self.locks,
             &self.key_images,

@@ -28,6 +28,7 @@ pub enum Column {
     Comment,
     Added,
     Opened,
+    Arrived,
 }
 
 pub struct ColumnInfo {
@@ -43,7 +44,7 @@ pub struct ColumnInfo {
 
 impl Column {
     /// In the order in which they are shown.
-    pub const ALL: [Self; 13] = [
+    pub const ALL: [Self; 14] = [
         Self::Name,
         Self::Id,
         Self::BirthDate,
@@ -57,6 +58,7 @@ impl Column {
         Self::Comment,
         Self::Added,
         Self::Opened,
+        Self::Arrived,
     ];
     pub const DEFAULT: [Self; 8] = [
         Self::Name,
@@ -126,6 +128,10 @@ impl Column {
             }),
             Self::Opened => column("Opened", Some(S::DateOpened), 122.0, 0.0, |r| {
                 r.date_opened.map_or_else(String::new, words::time)
+            }),
+            // Another date than "added" for what was taken over from another program.
+            Self::Arrived => column("In this library since", None, 142.0, 0.0, |r| {
+                words::time(r.date_arrived)
             }),
         }
     }

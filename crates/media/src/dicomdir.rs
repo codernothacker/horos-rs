@@ -11,7 +11,7 @@ use viewer_dicom_core::DicomFile;
 use viewer_dicom_core::bounded::ITEM;
 
 use crate::error::{Error, Result};
-use crate::record::{Change, Maker, Obj, Shared, complete, fit, text};
+use crate::record::{Change, Maker, Obj, Shared, complete, fit, mark, no_id, text};
 use crate::wire;
 
 /// The File-set ID, also the name of the volume. It says nothing about the
@@ -111,8 +111,11 @@ impl Builder {
         ] {
             maker.set(tag, vr, value);
         }
-        changes.extend(maker.changes);
+        let made_up = maker.changes.iter().filter(|c| c.1 == Change::Replaced);
+        let made_up: Vec<_> = made_up.map(|c| c.0).collect();
+        mark(&mut maker.record, &made_up);
         let number = text(&maker.record, tags::INSTANCE_NUMBER);
+        changes.extend(maker.changes);
         leaves.push(Leaf {
             number: number.parse().unwrap_or(i64::MAX),
             record: maker.record,
@@ -160,7 +163,7 @@ impl Builder {
         while unique.is_empty() || self.ids.contains_key(&unique) {
             n += 1;
             unique = match id.is_empty() {
-                true => format!("NO-ID-{}", next + n - 1),
+                true => no_id(next + n - 1),
                 false => {
                     let start: String = id.chars().take(56).collect();
                     format!("{start}#{n}")
@@ -170,6 +173,10 @@ impl Builder {
         self.ids.insert(unique.clone(), next);
         if unique != id {
             maker.replace(tags::PATIENT_ID, VR::LO, &unique);
+            // Another one is still the ID in the file, with a number behind it.
+            if id.is_empty() {
+                mark(&mut maker.record, &[tags::PATIENT_ID]);
+            }
         } else {
             maker.text(tags::PATIENT_ID, VR::LO);
             maker.set(tags::PATIENT_ID, VR::LO, &unique);
@@ -291,10 +298,12 @@ impl Builder {
             patients.push(at);
             let mut studies = Vec::new();
             for study in &mut patient.studies {
+                mark(&mut study.record, &study.made_up);
                 let at = list.push(&mut study.record)?;
                 studies.push(at);
                 let mut all = Vec::new();
                 for series in &mut study.series {
+                    mark(&mut series.record, &series.made_up);
                     let at = list.push(&mut series.record)?;
                     all.push(at);
                     series.leaves.sort_by_key(|l| l.number);

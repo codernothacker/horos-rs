@@ -22,6 +22,50 @@ pub enum Change {
     Adjusted,
 }
 
+/// The study date of a record when neither the file nor its series has one.
+const NO_DAY: &str = "19000101";
+/// How a Patient ID starts that was made up, because there was none.
+const NO_ID: &str = "NO-ID-";
+/// A private block in our records: which attributes were made up. Without it a
+/// replacement looks like a value of the file.
+const CREATOR_TAG: Tag = Tag(0x0009, 0x0010);
+const OWNER: &str = "VIEWER MEDIA 1";
+const MADE_UP: Tag = Tag(0x0009, 0x1001);
+
+pub(crate) fn no_id(number: usize) -> String {
+    format!("{NO_ID}{number}")
+}
+
+/// Notes in a record which of its values were made up.
+pub(crate) fn mark(record: &mut Obj, made_up: &[Tag]) {
+    if made_up.is_empty() {
+        return;
+    }
+    let owner = PrimitiveValue::from(OWNER);
+    record.put(DataElement::new(CREATOR_TAG, VR::LO, owner));
+    let made_up = PrimitiveValue::Tags(made_up.iter().copied().collect());
+    record.put(DataElement::new(MADE_UP, VR::AT, made_up));
+}
+
+/// Whether a value of a record was made up by this program. `ours` is whether
+/// the program wrote the DICOMDIR.
+pub(crate) fn is_made_up(record: &Obj, tag: Tag, ours: bool) -> bool {
+    if text(record, CREATOR_TAG) == OWNER
+        && let Some(element) = record.get(MADE_UP)
+        && let Some(PrimitiveValue::Tags(tags)) = element.value().primitive()
+        && tags.contains(&tag)
+    {
+        return true;
+    }
+    // The first versions did not note it.
+    let value = || text(record, tag);
+    ours && match tag {
+        tags::STUDY_DATE => value() == NO_DAY,
+        tags::PATIENT_ID => value().starts_with(NO_ID),
+        _ => false,
+    }
+}
+
 /// What an attribute gets when there is no value for it.
 #[derive(Clone, Copy)]
 enum Need {
@@ -369,7 +413,7 @@ impl<'a> Maker<'a> {
                 day
             }
             None => {
-                let day = other.unwrap_or_else(|| "19000101".into());
+                let day = other.unwrap_or_else(|| NO_DAY.into());
                 self.replace(tags::STUDY_DATE, VR::DA, &day);
                 day
             }

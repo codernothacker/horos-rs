@@ -11,7 +11,7 @@ use viewer_library::SeriesId;
 use viewer_mpr::{Command as Move, SlabMode, View};
 
 /// Difference between a captured pixel and the reference, of 255.
-const PIXEL_TOLERANCE: u8 = 1;
+pub const PIXEL_TOLERANCE: u8 = 1;
 /// Pixels in a million that may differ by more. At the edge of an object the nearest sample
 /// can fall on either side, because the adapter computes with fewer digits.
 const EDGES: usize = 200;
@@ -142,7 +142,7 @@ fn scene(app: &mut App, tab: u32) -> Result<&mut Scene, String> {
 }
 
 /// The studies of a patient, and the first one selected.
-struct Pick(&'static str);
+pub struct Pick(pub &'static str);
 
 impl Step for Pick {
     fn name(&self) -> String {
@@ -167,7 +167,7 @@ impl Step for Pick {
     }
 }
 
-fn series(app: &App, description: &str) -> Result<SeriesId, String> {
+pub fn series(app: &App, description: &str) -> Result<SeriesId, String> {
     let mut all = app.browser.preview().into_iter().flatten();
     let found = all.find(|s| s.description == description);
     found.map(|s| s.id).ok_or("no such series".into())

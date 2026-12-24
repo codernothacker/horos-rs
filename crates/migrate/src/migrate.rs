@@ -7,9 +7,9 @@ use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 use viewer_dicom_core::DicomFile;
 use viewer_library::{
-    Album, AlbumId, AlbumKind, ImageId, ImportEvent, ImportMode, ImportOptions, ImportSummary,
-    Library, SeriesId, StopReason, StoredFile, StudyFilter, StudyId, StudyQuery, StudyRow,
-    StudyStatus,
+    Album, AlbumId, AlbumKind, Annotation, Filled, ImageId, ImportEvent, ImportMode, ImportOptions,
+    ImportSummary, Library, SeriesId, StopReason, StoredFile, StudyFilter, StudyId, StudyNote,
+    StudyQuery, StudyRow, StudyStatus, UnixTime, file_name,
 };
 use viewer_roi_store::Problem;
 
@@ -20,8 +20,8 @@ use crate::predicate::NotExact;
 use crate::preview::{Plan, Planner, reports_below};
 use crate::records::{KeptAlbum, Records, key};
 use crate::report::*;
-use crate::source::{Source, StudyText, refuse_nested};
-use crate::store::{TempFolder, copy_file, hash_file};
+use crate::source::{HorosTime, Source, StudyText, refuse_nested};
+use crate::store::TempFolder;
 
 #[derive(Clone, Debug)]
 pub struct Options {
@@ -95,11 +95,89 @@ struct Target {
 }
 
 /// What became of one value for one thing in the library.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 enum Settled {
     Present,
     Taken,
     Kept,
+    Failed,
+}
+
+/// Things that are counted together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum What {
+    Comment,
+    SeriesComment,
+    Note,
+    Status,
+    Lock,
+    KeyImage,
+    Added,
+    Opened,
+    /// Of the album with this index.
+    Album(usize),
+}
+
+/// A value for one thing in the library.
+struct Wish {
+    what: What,
+    /// The thing in Horos. It can be several in the library; the worst outcome counts.
+    of: usize,
+    /// So many of them at once.
+    weight: u64,
+    study: Option<StudyId>,
+    /// In [`Records`]: kind, target, and what the value is known by.
+    note: (&'static str, i64, [u8; 32]),
+    value: Annotation,
+    /// When the library has another value, or no place for this one.
+    issue: Option<(IssueKind, Option<String>)>,
+}
+
+/// Values written at once.
+const AT_ONCE: usize = 1000;
+
+/// Comments 2 to 4 with the index of their study.
+pub(crate) fn notes(source: &Source) -> Vec<(usize, StudyNote)> {
+    let mut out = Vec::new();
+    let tables = &source.tables;
+    for (index, study) in tables.studies.iter().enumerate() {
+        let more = [
+            (StudyText::Comment2, "Comment 2"),
+            (StudyText::Comment3, "Comment 3"),
+            (StudyText::Comment4, "Comment 4"),
+        ];
+        for (which, title) in more {
+            if let Some(text) = filled(study.text(which)) {
+                let (title, text) = (title.to_owned(), text.to_owned());
+                out.push((index, StudyNote { title, text }));
+            }
+        }
+        for series in study.series.iter().map(|s| &tables.series[*s]) {
+            for (number, text) in series.more_comments.iter().enumerate() {
+                let Some(text) = filled(Some(text)) else {
+                    continue;
+                };
+                let mut title = "Series".to_owned();
+                if let Some(id) = series.id {
+                    title += &format!(" {id}");
+                }
+                if let Some(name) = filled(series.name.as_deref()) {
+                    title += &format!(" {name}");
+                }
+                title += &format!(", comment {}", number + 2);
+                let text = text.to_owned();
+                out.push((index, StudyNote { title, text }));
+            }
+        }
+    }
+    out
+}
+
+/// In seconds since 1970. Neither before that nor in the future.
+fn unix_time(time: HorosTime, now: UnixTime) -> Option<UnixTime> {
+    const REFERENCE: f64 = 978_307_200.0;
+    let time = (time + REFERENCE).floor();
+    (time > 0.0 && time <= now as f64).then_some(time as i64)
 }
 
 impl Tally {
@@ -108,6 +186,7 @@ impl Tally {
             Settled::Present => self.present += 1,
             Settled::Taken => self.taken += 1,
             Settled::Kept => self.kept += 1,
+            Settled::Failed => self.failed += 1,
         }
     }
 
@@ -199,6 +278,9 @@ pub fn migrate(
         &mut report.studies,
         &mut report.study_comments,
         &mut report.series_comments,
+        &mut report.more_comments,
+        &mut report.dates_added,
+        &mut report.dates_opened,
         &mut report.statuses,
         &mut report.locks,
         &mut report.key_images,
@@ -206,6 +288,9 @@ pub fn migrate(
         &mut report.reports,
     ] {
         tally.close();
+    }
+    for album in &mut report.albums {
+        album.studies.close();
     }
     report.source_unchanged = source.is_unchanged();
     Ok(report)
@@ -231,6 +316,9 @@ impl Run<'_> {
         r.study_comments = studies(&|s| filled(s.text(StudyText::Comment)).is_some());
         r.statuses = studies(&|s| s.state.unwrap_or(0) != 0);
         r.locks = studies(&|s| s.locked.unwrap_or(0) != 0);
+        r.more_comments = some(notes(self.source).len());
+        r.dates_added = studies(&|s| s.date_added.is_some());
+        r.dates_opened = studies(&|s| s.date_opened.is_some());
         r.reports = studies(&|s| filled(s.text(StudyText::ReportUrl)).is_some());
         let comments = tables
             .series
@@ -431,129 +519,226 @@ impl Run<'_> {
 
     // Annotations
 
-    /// Apply a value unless it was applied before or the library has another.
-    fn settle(
-        &self,
-        kind: &'static str,
-        target: i64,
-        value: &[u8],
-        current: Option<bool>,
-        set: impl FnOnce() -> viewer_library::Result<()>,
-    ) -> Step<Settled> {
-        let value = key(&[value]);
-        if self.records.has(kind, target, &value)? {
-            return Ok(Settled::Present);
+    fn tally(&mut self, what: What) -> &mut Tally {
+        let r = &mut self.report;
+        match what {
+            What::Comment => &mut r.study_comments,
+            What::SeriesComment => &mut r.series_comments,
+            What::Note => &mut r.more_comments,
+            What::Status => &mut r.statuses,
+            What::Lock => &mut r.locks,
+            What::KeyImage => &mut r.key_images,
+            What::Added => &mut r.dates_added,
+            What::Opened => &mut r.dates_opened,
+            What::Album(index) => &mut r.albums[index].studies,
         }
-        let settled = match current {
-            Some(true) => Settled::Present,
-            Some(false) => return Ok(Settled::Kept),
-            None => {
-                set()?;
-                Settled::Taken
-            }
-        };
-        self.records.note(kind, target, &value)?;
-        Ok(settled)
     }
 
-    fn annotate(&mut self) -> Step {
-        let total = self.source.tables.studies.len();
-        for index in 0..total {
-            self.step(Phase::Annotations, index, total)?;
-            let targets: Vec<StudyId> = self.studies[index].iter().copied().collect();
-            self.study(index, &targets)?;
+    /// Fill in values, except those that were applied before.
+    fn settle(&mut self, wishes: Vec<Wish>) -> Step {
+        // How many are left of each thing, and the worst outcome.
+        let mut open = HashMap::<(What, usize), (usize, Settled)>::new();
+        for wish in &wishes {
+            let one = open.entry((wish.what, wish.of));
+            one.or_insert((0, Settled::Present)).0 += 1;
         }
-        self.series_comments()?;
-        self.key_images()
-    }
-
-    fn study(&mut self, index: usize, targets: &[StudyId]) -> Step {
-        let study = &self.source.tables.studies[index];
-        let comment = filled(study.text(StudyText::Comment));
-        let state = study.state.filter(|s| *s != 0);
-        let locked = study.locked.unwrap_or(0) != 0;
-        let mut rows = Vec::new();
-        for target in targets {
-            rows.extend(self.library.study(*target)?);
-        }
-        let first = rows.first().map(|r| r.id);
-        for more in [
-            StudyText::Comment2,
-            StudyText::Comment3,
-            StudyText::Comment4,
-        ] {
-            if let Some(text) = filled(study.text(more)) {
-                self.report
-                    .issues
-                    .add_text(IssueKind::MoreComment, first, text);
-            }
-        }
-        let series = study.series.iter().map(|s| &self.source.tables.series[*s]);
-        for text in series.flat_map(|s| &s.more_comments) {
-            if let Some(text) = filled(Some(text)) {
-                self.report
-                    .issues
-                    .add_text(IssueKind::MoreComment, first, text);
-            }
-        }
-        if let Some(comment) = comment {
-            let mut worst = None;
-            for row in &rows {
-                let current = (!row.comment.is_empty()).then(|| row.comment == comment);
-                let set = || self.library.set_study_comment(row.id, comment);
-                let one = self.settle("comment", row.id.0, comment.as_bytes(), current, set)?;
-                if one == Settled::Kept {
-                    self.uneven.insert(row.id);
-                    let kind = IssueKind::StudyComment;
-                    self.report.issues.add_text(kind, Some(row.id), comment);
+        let mut wishes = wishes.into_iter().peekable();
+        while wishes.peek().is_some() {
+            self.check()?;
+            let mut values = Vec::new();
+            let mut new = Vec::new();
+            let mut all = Vec::new();
+            for wish in wishes.by_ref().take(AT_ONCE) {
+                let (kind, target, value) = &wish.note;
+                if !self.records.has(kind, *target, value)? {
+                    new.push(all.len());
+                    values.push(wish.value.clone());
                 }
-                worst = worst.max(Some(one));
+                all.push((wish, Settled::Present));
             }
-            count(&mut self.report.study_comments, worst);
-        }
-        if let Some(state) = state {
-            let status = usize::try_from(state).ok();
-            match status.and_then(|s| StudyStatus::ALL.get(s)).copied() {
-                None => {
-                    self.report.statuses.failed += 1;
-                    let kind = IssueKind::BadStatus;
-                    self.report.issues.add_text(kind, first, &state.to_string());
+            let filled = self.library.fill_in(&values)?;
+            for (index, filled) in new.into_iter().zip(filled) {
+                let (wish, settled) = &mut all[index];
+                *settled = match filled {
+                    Filled::Same => Settled::Present,
+                    Filled::New => Settled::Taken,
+                    Filled::Kept => Settled::Kept,
+                    Filled::NotFound => Settled::Failed,
+                };
+                let (kind, target, value) = &wish.note;
+                if *settled <= Settled::Taken {
+                    self.records.note(kind, *target, value)?;
                 }
-                Some(status) => {
-                    let mut worst = None;
-                    for row in &rows {
-                        let current = row.status != StudyStatus::Empty;
-                        let current = current.then_some(row.status == status);
-                        let set = || self.library.set_status(row.id, status);
-                        let value = state.to_le_bytes();
-                        let one = self.settle("status", row.id.0, &value, current, set)?;
-                        if one == Settled::Kept {
-                            self.uneven.insert(row.id);
-                            let kind = IssueKind::Status;
-                            let text = state.to_string();
-                            self.report.issues.add_text(kind, Some(row.id), &text);
-                        }
-                        worst = worst.max(Some(one));
+            }
+            for (wish, settled) in all {
+                if settled > Settled::Taken {
+                    self.uneven.extend(wish.study);
+                    if let Some((kind, text)) = wish.issue {
+                        let mut issue = Issue::new(kind);
+                        issue.study = wish.study;
+                        issue.text = text;
+                        self.report.issues.add(issue);
                     }
-                    count(&mut self.report.statuses, worst);
+                }
+                let key = (wish.what, wish.of);
+                let Some((left, worst)) = open.get_mut(&key) else {
+                    continue;
+                };
+                (*left, *worst) = (*left - 1, (*worst).max(settled));
+                let (left, worst) = (*left, *worst);
+                if left == 0 {
+                    let tally = self.tally(wish.what);
+                    (0..wish.weight).for_each(|_| tally.count(worst));
                 }
             }
-        }
-        if locked {
-            let mut worst = None;
-            for row in &rows {
-                let current = row.locked.then_some(true);
-                let set = || self.library.set_locked(row.id, true);
-                worst = worst.max(Some(self.settle("lock", row.id.0, &[1], current, set)?));
-            }
-            count(&mut self.report.locks, worst);
         }
         Ok(())
     }
 
+    fn annotate(&mut self) -> Step {
+        self.step(Phase::Annotations, 0, 3)?;
+        let mut wishes = Vec::new();
+        for index in 0..self.source.tables.studies.len() {
+            self.study(index, &mut wishes);
+        }
+        for (number, (index, note)) in notes(self.source).into_iter().enumerate() {
+            let value = key(&[note.title.as_bytes(), note.text.as_bytes()]);
+            self.wish(
+                &mut wishes,
+                What::Note,
+                number,
+                index,
+                "note",
+                value,
+                None,
+                |study| Annotation::Note(study, note.clone()),
+            );
+        }
+        self.settle(wishes)?;
+        self.step(Phase::Annotations, 1, 3)?;
+        let wishes = self.series_comments();
+        self.settle(wishes)?;
+        self.step(Phase::Annotations, 2, 3)?;
+        let wishes = self.key_images();
+        self.settle(wishes)
+    }
+
+    /// A value for a study of Horos, which can be several here.
+    #[expect(clippy::too_many_arguments)]
+    fn wish(
+        &mut self,
+        wishes: &mut Vec<Wish>,
+        what: What,
+        of: usize,
+        study: usize,
+        kind: &'static str,
+        value: [u8; 32],
+        issue: Option<(IssueKind, Option<String>)>,
+        make: impl Fn(StudyId) -> Annotation,
+    ) {
+        if self.studies[study].is_empty() {
+            self.tally(what).without_target += 1;
+        }
+        wishes.extend(self.studies[study].iter().map(|target| Wish {
+            what,
+            of,
+            weight: 1,
+            study: Some(*target),
+            note: (kind, target.0, value),
+            value: make(*target),
+            issue: issue.clone(),
+        }));
+    }
+
+    fn study(&mut self, index: usize, wishes: &mut Vec<Wish>) {
+        let source = self.source;
+        let study = &source.tables.studies[index];
+        if let Some(text) = filled(study.text(StudyText::Comment)) {
+            let value = key(&[text.as_bytes()]);
+            let issue = Some((IssueKind::StudyComment, Some(text.to_owned())));
+            let make = |s| Annotation::StudyComment(s, text.to_owned());
+            self.wish(
+                wishes,
+                What::Comment,
+                index,
+                index,
+                "comment",
+                value,
+                issue,
+                make,
+            );
+        }
+        if let Some(state) = study.state.filter(|s| *s != 0) {
+            let status = usize::try_from(state).ok();
+            let text = Some(state.to_string());
+            match status.and_then(|s| StudyStatus::ALL.get(s)).copied() {
+                None => self.refuse(What::Status, index, IssueKind::BadStatus, text),
+                Some(status) => {
+                    let value = key(&[&state.to_le_bytes()]);
+                    let issue = Some((IssueKind::Status, text));
+                    let make = |s| Annotation::Status(s, status);
+                    self.wish(
+                        wishes,
+                        What::Status,
+                        index,
+                        index,
+                        "status",
+                        value,
+                        issue,
+                        make,
+                    );
+                }
+            }
+        }
+        if study.locked.unwrap_or(0) != 0 {
+            let value = key(&[&[1]]);
+            self.wish(
+                wishes,
+                What::Lock,
+                index,
+                index,
+                "lock",
+                value,
+                None,
+                Annotation::Lock,
+            );
+        }
+        let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+        let now = since.map_or(0, |d| d.as_secs() as i64);
+        type Make = fn(StudyId, UnixTime) -> Annotation;
+        let dates: [(_, _, _, Make); 2] = [
+            (What::Added, "added", study.date_added, Annotation::Added),
+            (
+                What::Opened,
+                "opened",
+                study.date_opened,
+                Annotation::Opened,
+            ),
+        ];
+        for (what, kind, date, make) in dates {
+            let Some(date) = date else { continue };
+            match unix_time(date, now) {
+                None => self.refuse(what, index, IssueKind::BadDate, None),
+                Some(date) => {
+                    let value = key(&[&date.to_le_bytes()]);
+                    let make = |s| make(s, date);
+                    self.wish(wishes, what, index, index, kind, value, None, make);
+                }
+            }
+        }
+    }
+
+    fn refuse(&mut self, what: What, study: usize, kind: IssueKind, text: Option<String>) {
+        self.tally(what).failed += 1;
+        let mut issue = Issue::new(kind);
+        issue.study = self.studies[study].first().copied();
+        issue.text = text;
+        self.report.issues.add(issue);
+    }
+
     /// A series of Horos can be split in the library, and small ones joined. A comment goes
     /// to the part with most of the images, and several for one part are put together.
-    fn series_comments(&mut self) -> Step {
+    fn series_comments(&mut self) -> Vec<Wish> {
         let mut wanted = BTreeMap::<(StudyId, SeriesId), Vec<usize>>::new();
         for (index, series) in self.source.tables.series.iter().enumerate() {
             if filled(series.comment.as_deref()).is_none() {
@@ -570,17 +755,7 @@ impl Run<'_> {
                 None => self.report.series_comments.without_target += 1,
             }
         }
-        let mut rows: Option<(StudyId, Vec<viewer_library::SeriesRow>)> = None;
-        for ((study, id), all) in wanted {
-            self.check()?;
-            if rows.as_ref().is_none_or(|r| r.0 != study) {
-                rows = Some((study, self.library.series(study)?));
-            }
-            let row = rows.iter().flat_map(|r| &r.1).find(|r| r.id == id);
-            let Some(row) = row else {
-                self.report.series_comments.without_target += all.len() as u64;
-                continue;
-            };
+        let wishes = wanted.into_iter().map(|((study, series), all)| {
             let mut texts = Vec::new();
             for index in &all {
                 let text = self.source.tables.series[*index].comment.as_deref();
@@ -590,52 +765,44 @@ impl Run<'_> {
                 }
             }
             let comment = texts.join("\n");
-            let current = (!row.comment.is_empty()).then(|| row.comment == comment);
-            let set = || self.library.set_series_comment(id, &comment);
-            let one = self.settle("series comment", id.0, comment.as_bytes(), current, set)?;
-            if one == Settled::Kept {
-                let kind = IssueKind::SeriesComment;
-                self.report.issues.add_text(kind, Some(study), &comment);
+            Wish {
+                what: What::SeriesComment,
+                of: all[0],
+                weight: all.len() as u64,
+                study: Some(study),
+                note: ("series comment", series.0, key(&[comment.as_bytes()])),
+                value: Annotation::SeriesComment(series, comment.clone()),
+                issue: Some((IssueKind::SeriesComment, Some(comment))),
             }
-            for _ in all {
-                self.report.series_comments.count(one);
-            }
-        }
-        Ok(())
+        });
+        wishes.collect()
     }
 
-    fn key_images(&mut self) -> Step {
-        let mut known = HashMap::<StudyId, HashSet<(ImageId, u32)>>::new();
+    fn key_images(&mut self) -> Vec<Wish> {
+        let mut wishes = Vec::new();
         for (index, image) in self.source.tables.images.iter().enumerate() {
             if !image.key {
                 continue;
             }
-            self.check()?;
             let Some(target) = self.targets[index] else {
                 self.report.key_images.without_target += 1;
                 continue;
             };
-            if let std::collections::hash_map::Entry::Vacant(e) = known.entry(target.study) {
-                let keys = self.library.key_images(target.study)?;
-                e.insert(keys.iter().map(|k| (k.image, k.source.frame)).collect());
-            }
-            let frame = image.frame;
-            let is_key = known[&target.study].contains(&(target.image, frame));
-            let set = || self.library.set_key_image(target.image, frame, true);
-            let value = frame.to_le_bytes();
-            let current = is_key.then_some(true);
-            match self.settle("key image", target.image.0, &value, current, set) {
-                Ok(one) => self.report.key_images.count(one),
-                Err(Halt::Failed(Error::Library(viewer_library::Error::NotFound(_)))) => {
-                    self.report.key_images.failed += 1;
-                    let mut issue = Issue::new(IssueKind::KeyFrame);
-                    issue.study = Some(target.study);
-                    self.report.issues.add(issue);
-                }
-                Err(other) => return Err(other),
-            }
+            wishes.push(Wish {
+                what: What::KeyImage,
+                of: index,
+                weight: 1,
+                study: Some(target.study),
+                note: (
+                    "key image",
+                    target.image.0,
+                    key(&[&image.frame.to_le_bytes()]),
+                ),
+                value: Annotation::KeyImage(target.image, image.frame),
+                issue: Some((IssueKind::KeyFrame, None)),
+            });
         }
-        Ok(())
+        wishes
     }
 
     // Albums
@@ -665,7 +832,7 @@ impl Run<'_> {
             if let Plan::Smart(filter) = &plan {
                 let asked = planner.ask(&album.predicate).unwrap_or_default();
                 if !self.agree(filter, &asked)? {
-                    plan = Plan::Refused(NotExact::OtherResult, Some(asked));
+                    plan = planner.refuse(album, NotExact::OtherResult);
                 }
             }
             if let Some(before) = self.records.album(&id)? {
@@ -704,7 +871,6 @@ impl Run<'_> {
                 albums = self.library.albums()?;
             }
             used.insert(made);
-            self.records.note_album(&id, &kept(Some(made)))?;
             self.report.albums[index].existing = existing;
             self.report.albums[index].outcome = match (&filter, why) {
                 (Some(_), _) => AlbumOutcome::Smart(made),
@@ -712,6 +878,8 @@ impl Run<'_> {
                 (None, Some(why)) => AlbumOutcome::Snapshot(made, why),
             };
             self.fill(index, made, &studies)?;
+            // Only now: a snapshot that was made before is not filled any more.
+            self.records.note_album(&id, &kept(Some(made)))?;
         }
         Ok(())
     }
@@ -756,23 +924,25 @@ impl Run<'_> {
     }
 
     fn fill(&mut self, index: usize, album: AlbumId, studies: &[usize]) -> Step {
-        let page = self.library.studies(&StudyQuery {
-            album: Some(album),
-            ..StudyQuery::default()
-        })?;
-        let there: HashSet<StudyId> = page.rows.iter().map(|r| r.id).collect();
         self.report.albums[index].studies.found = studies.len() as u64;
+        let mut wishes = Vec::new();
         for study in studies {
-            let mut worst = None;
             for target in &self.studies[*study] {
-                let current = there.contains(target).then_some(true);
-                let set = || self.library.add_to_album(album, &[*target]);
-                let value = target.0.to_le_bytes();
-                worst = worst.max(Some(self.settle("album", album.0, &value, current, set)?));
+                wishes.push(Wish {
+                    what: What::Album(index),
+                    of: *study,
+                    weight: 1,
+                    study: Some(*target),
+                    note: ("album", album.0, key(&[&target.0.to_le_bytes()])),
+                    value: Annotation::InAlbum(album, *target),
+                    issue: None,
+                });
             }
-            count(&mut self.report.albums[index].studies, worst);
+            if self.studies[*study].is_empty() {
+                self.report.albums[index].studies.without_target += 1;
+            }
         }
-        Ok(())
+        self.settle(wishes)
     }
 
     /// Whether the filter finds the same of the imported studies as the rule of Horos.
@@ -889,7 +1059,8 @@ impl Run<'_> {
                 }
             }
             match problem {
-                None => count(&mut self.report.reports, worst),
+                // There is at least one study.
+                None => self.report.reports.count(worst.unwrap_or(Settled::Failed)),
                 Some(kind) => {
                     self.report.reports.failed += 1;
                     let mut issue = Issue::new(kind);
@@ -904,45 +1075,27 @@ impl Run<'_> {
 
     fn copy_report(&self, study: StudyId, url: &str) -> Result<Settled, ReportProblem> {
         let from = find_report(&self.files.base, url).map_err(ReportProblem::Issue)?;
-        let hash = hash_report(&self.files.base, &from).map_err(ReportProblem::reading)?;
-        if self.records.has_report(study, &hash)? {
-            return Ok(Settled::Present);
-        }
-        let folder = self.records.reports_dir();
-        let own = study.0.to_string();
-        let writing = |e| ReportProblem::from(Error::io("store a report")(e));
-        std::fs::create_dir_all(folder.join(&own)).map_err(writing)?;
+        let files = report_files(&self.files.base, &from).map_err(ReportProblem::reading)?;
         let name = from.file_name().map(|n| n.to_string_lossy().into_owned());
-        let name = safe_name(&name.unwrap_or_default());
-        for number in 1.. {
-            let name = numbered(&name, number);
-            let path = folder.join(&own).join(&name);
-            let there = path.symlink_metadata().is_ok();
-            if there && !is_same_report(&path, &hash) {
-                continue;
+        let name = name.unwrap_or_default();
+        // The library keeps files, not folders.
+        let new = if from.is_dir() {
+            let temp = TempFolder::new(&records_dir(self.library));
+            let temp = temp.map_err(|e| Error::io("store a report")(e))?;
+            let packed = temp.path().join("report.zip");
+            pack(&files, &packed).map_err(ReportProblem::reading)?;
+            self.library.attach(study, &packed, &format!("{name}.zip"))
+        } else {
+            self.library.attach(study, &from, &name)
+        };
+        match new {
+            Ok(true) => Ok(Settled::Taken),
+            Ok(false) => Ok(Settled::Present),
+            Err(viewer_library::Error::Io { source, .. }) => {
+                Err(ReportProblem::Issue(IssueKind::ReportFailed(source.kind())))
             }
-            if !there {
-                let temp = TempFolder::new(&records_dir(self.library)).map_err(writing)?;
-                let part = temp.path().join("report");
-                copy_tree(&self.files.base, &from, &part).map_err(ReportProblem::reading)?;
-                std::fs::rename(&part, &path).map_err(writing)?;
-            }
-            self.records
-                .note_report(study, &hash, &format!("{own}/{name}"))?;
-            return Ok(if there {
-                Settled::Present
-            } else {
-                Settled::Taken
-            });
+            Err(e) => Err(Error::from(e).into()),
         }
-        unreachable!("a folder has an end")
-    }
-}
-
-fn count(tally: &mut Tally, settled: Option<Settled>) {
-    match settled {
-        Some(one) => tally.count(one),
-        None => tally.without_target += 1,
     }
 }
 
@@ -1095,96 +1248,19 @@ fn report_files(base: &Folder, from: &Path) -> std::io::Result<Vec<(Vec<String>,
     Ok(out)
 }
 
-/// Of the names and contents.
-fn hash_report(base: &Folder, from: &Path) -> std::io::Result<[u8; 32]> {
-    let mut all = Vec::new();
-    for (names, path) in report_files(base, from)? {
-        // The names as they are stored, see `copy_tree`.
-        let names: Vec<String> = names.iter().map(|n| safe_name(n)).collect();
-        all.push(key(&[names.join("/").as_bytes()]));
-        all.push(hash_file(&path)?);
+/// As a zip file that is the same each time, so that a repeated import finds it again.
+fn pack(files: &[(Vec<String>, PathBuf)], to: &Path) -> std::io::Result<()> {
+    use zip::write::SimpleFileOptions;
+    let options = SimpleFileOptions::default()
+        .compression_method(zip::CompressionMethod::Stored)
+        .last_modified_time(zip::DateTime::default());
+    let mut zip = zip::ZipWriter::new(std::fs::File::create_new(to)?);
+    for (names, path) in files {
+        let names: Vec<String> = names.iter().map(|n| file_name(n)).collect();
+        zip.start_file(names.join("/"), options)?;
+        std::io::copy(&mut std::fs::File::open(path)?, &mut zip)?;
     }
-    let all: Vec<&[u8]> = all.iter().map(|h| &h[..]).collect();
-    Ok(key(&all))
-}
-
-/// Whether a copy of an earlier, interrupted import holds the report.
-fn is_same_report(path: &Path, hash: &[u8; 32]) -> bool {
-    let Some(parent) = path.parent() else {
-        return false;
-    };
-    let same = || {
-        let folder = Folder::new(parent)?;
-        hash_report(&folder, &path.canonicalize()?)
-    };
-    same().is_ok_and(|h| h == *hash)
-}
-
-fn copy_tree(base: &Folder, from: &Path, to: &Path) -> std::io::Result<()> {
-    if from.is_dir() {
-        std::fs::create_dir(to)?;
-    }
-    for (names, path) in report_files(base, from)? {
-        let target = names
-            .iter()
-            .fold(to.to_owned(), |p, n| p.join(safe_name(n)));
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        copy_file(&path, &target)?;
-    }
-    Ok(())
-}
-
-/// A file name that Windows takes, too.
-fn safe_name(name: &str) -> String {
-    const RESERVED: [&str; 4] = ["CON", "PRN", "AUX", "NUL"];
-    let bad = |c: char| {
-        c.is_control() || matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*')
-    };
-    let name: String = name
-        .nfc()
-        .map(|c| {
-            if bad(c) || ('\u{F000}'..='\u{F0FF}').contains(&c) {
-                '_'
-            } else {
-                c
-            }
-        })
-        .collect();
-    let name = name.trim_matches(' ').trim_end_matches(['.', ' ']);
-    let (stem, end) = match name.rfind('.') {
-        Some(dot) if dot > 0 && name.len() - dot <= 10 => name.split_at(dot),
-        _ => (name, ""),
-    };
-    let device = stem
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim()
-        .to_ascii_uppercase();
-    let is_port = ["COM", "LPT"].iter().any(|p| {
-        device
-            .strip_prefix(p)
-            .is_some_and(|n| n.chars().count() == 1)
-    });
-    let mark = if RESERVED.contains(&device.as_str()) || is_port || stem.is_empty() {
-        "_"
-    } else {
-        ""
-    };
-    let stem: String = stem.chars().take(100).collect();
-    format!("{mark}{}{end}", stem.trim_end())
-}
-
-fn numbered(name: &str, number: u32) -> String {
-    if number == 1 {
-        return name.to_owned();
-    }
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => format!("{} ({number}){}", &name[..dot], &name[dot..]),
-        _ => format!("{name} ({number})"),
-    }
+    zip.finish()?.sync_all()
 }
 
 #[cfg(test)]
@@ -1192,21 +1268,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn names_of_reports() {
-        for (name, expected) in [
-            ("U\u{308}bung 1.rtf", "Übung 1.rtf"),
-            ("a:b/c?.odt", "a_b_c_.odt"),
-            ("con.rtf", "_con.rtf"),
-            ("COM1.x.rtf", "_COM1.x.rtf"),
-            ("", "_"),
-            ("..", "_"),
-            ("name. ", "name"),
-        ] {
-            assert_eq!(safe_name(name), expected);
-        }
-        let long = safe_name(&("ä".repeat(400) + ".pages"));
-        assert_eq!(long.chars().count(), 106);
-        assert_eq!(numbered("a.b.rtf", 2), "a.b (2).rtf");
-        assert_eq!(numbered("a", 3), "a (3)");
+    fn dates() {
+        let now = 1_800_000_000;
+        assert_eq!(unix_time(0.9, now), Some(978_307_200));
+        assert_eq!(unix_time(-978_307_200.0, now), None);
+        assert_eq!(unix_time(1e9, now), None);
+        assert_eq!(unix_time(f64::NAN, now), None);
+        assert_eq!(unix_time(f64::NEG_INFINITY, now), None);
     }
 }

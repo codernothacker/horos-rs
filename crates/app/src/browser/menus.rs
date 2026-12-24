@@ -58,6 +58,14 @@ impl Browser {
         }
         Popup::menu(&button).show(|ui| self.actions(ui, cx));
         ui.colored_label(theme::DIM, text);
+        if let Some(text) = self.papers().map(super::Papers::text)
+            && selected == 1
+        {
+            let hint = "Taken over from another program";
+            if ui.button(text).on_hover_text(hint).clicked() {
+                self.show_papers();
+            }
+        }
     }
 
     /// Stays until everything is decided.
@@ -106,6 +114,12 @@ impl Browser {
         }
         if ui.button("Unlock").clicked() {
             self.set_locked(false);
+        }
+        if studies.len() == 1 && self.papers().is_some() {
+            let show = ui.button("Notes and attachments…");
+            if show.clicked() {
+                self.show_papers();
+            }
         }
         ui.menu_button("Add to album", |ui| {
             let overview = Arc::clone(&self.overview);
@@ -200,6 +214,11 @@ impl Browser {
         }
         if ui.button("Clean up the library…").clicked() {
             self.clean_up(&cx.settings.clean);
+        }
+        if ui.button("Take over a Horos database…").clicked() {
+            let open = feature::Command::Open;
+            cx.services
+                .ask(feature::Request::To(feature::Kind::Migrate, open));
         }
     }
 

@@ -27,6 +27,7 @@ pub struct Settings {
     pub overlays: bool,
     /// Smooth pixels, or squares.
     pub smooth: bool,
+    pub rois: crate::roi::Settings,
     /// Images per second of a loop when the files do not say.
     pub cine_rate: f64,
 }
@@ -46,6 +47,7 @@ impl Default for Settings {
             reference_ends: false,
             overlays: true,
             smooth: true,
+            rois: Default::default(),
             cine_rate: Cine::DEFAULT_RATE,
         }
     }

@@ -6,6 +6,7 @@
 mod adapter;
 mod app;
 mod args;
+mod backup;
 mod bench;
 mod browser;
 mod cpr;
@@ -25,6 +26,7 @@ mod print;
 mod prototype;
 mod report;
 mod restart;
+mod roi;
 mod session;
 mod settings;
 mod tasks;

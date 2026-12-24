@@ -4,7 +4,7 @@ use super::cine::{MAX_RATE, clock};
 use super::icons::Icon;
 use super::key_images::KeyImages;
 use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest};
-use crate::theme;
+use crate::{feature, theme};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig};
 use eframe::egui::{
     self, Align, DragValue, Layout, PopupCloseBehavior, Role, Sense, Ui, WidgetInfo, vec2,
@@ -134,9 +134,25 @@ impl StudyView {
         }
         self.link_menu(ui, cx);
         theme::gap(ui);
+        if self.rois.button(ui, &mut cx.settings.rois) {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+        if let Some(back) = self.rois.take_undo() {
+            self.undo(back);
+        }
+        theme::gap(ui);
         self.cine_tools(ui, cx);
         theme::gap(ui);
         self.key_tools(ui, cx);
+        if theme::tool(ui, Icon::Print, false, "Print or save as PDF").clicked() {
+            let shown = Some(Box::new(self.save()));
+            let command = feature::Command::Print {
+                study: self.study,
+                shown,
+            };
+            let request = feature::Request::To(feature::Kind::Print, command);
+            cx.services.ask(request);
+        }
         if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
             theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
         }

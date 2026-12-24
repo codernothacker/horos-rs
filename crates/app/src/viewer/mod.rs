@@ -24,15 +24,17 @@ mod toolbar;
 pub use check::TileRecord;
 pub use gpu::Gfx;
 pub use pair::{Pair, Partner, SavedPair};
-pub use session::SavedView;
+pub use session::{SavedPicture, SavedView};
 pub use settings::Settings;
+pub use text::image_text;
 pub use tile::{Content, Kept, State, Tile};
 
 use crate::browser::{CARD, Thumbnails, date, series_card};
 use crate::feature;
+use crate::roi::{self, Leaving, Rois};
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
-use eframe::egui::{self, Key, Stroke, Ui, pos2, vec2};
+use eframe::egui::{self, Key, Sense, Stroke, Ui, pos2, vec2};
 use key_images::{KeyChange, KeyImages};
 use std::sync::Arc;
 use tile::TileInput;
@@ -75,6 +77,7 @@ pub enum Answer {
     KeyImage(KeyChange, Result<(), String>),
     /// Studies that can be compared with this one.
     Earlier(u64, Result<Vec<StudyRow>, String>),
+    Rois(roi::Answer),
 }
 
 /// Dragged from the list of series onto a tile.
@@ -85,6 +88,7 @@ pub struct StudyView {
     pub id: ViewId,
     pub study: StudyId,
     row: Option<StudyRow>,
+    rois: Rois,
     series: Vec<SeriesRow>,
     /// Series to show first.
     start: Option<SeriesId>,
@@ -109,6 +113,8 @@ pub struct StudyView {
     reading: Option<u64>,
     /// How series that are read again were shown, by request.
     before: Vec<(u64, Kept)>,
+    /// The image to show when this request is answered.
+    jump: Option<(u64, roi::Place)>,
     /// To be shown when the study has been read.
     saved: Option<SavedView>,
     /// Drawn in this frame.
@@ -137,12 +143,23 @@ pub struct ViewContext<'a> {
 pub const LAYOUTS: [(u32, u32); 3] = [(1, 1), (1, 2), (2, 2)];
 const TILE_GAP: f64 = 2.0;
 
+/// Files with ROIs are shown on the images, and are none themselves.
+fn is_shown(series: &SeriesRow) -> bool {
+    series.frame_count > 0 && !roi::is_roi_series(series)
+}
+
+/// Segmentations are other files with pixels. They are shown when somebody asks for them.
+fn is_shown_first(series: &SeriesRow) -> bool {
+    is_shown(series) && series.modality != "SEG"
+}
+
 impl StudyView {
     pub fn open(id: ViewId, study: StudyId, start: Option<SeriesId>, services: Services) -> Self {
         let mut view = Self {
             id,
             study,
             row: None,
+            rois: Rois::open(id, study, services),
             series: Vec::new(),
             start,
             grid: Grid::new(1, 1),
@@ -158,6 +175,7 @@ impl StudyView {
             requests: 0,
             reading: None,
             before: Vec::new(),
+            jump: None,
             saved: None,
             drawn: false,
             pairing: pair::Pairing::default(),
@@ -195,10 +213,15 @@ impl StudyView {
         };
         let name = display_name(&row.patient_name);
         let about = format!("{} {}", row.modalities.join(" "), date(&row.study_date));
-        match (name.trim(), about.trim()) {
+        let title = match (name.trim(), about.trim()) {
             ("", "") => "Unnamed study".into(),
             ("", text) | (text, "") => text.into(),
             (name, about) => format!("{name}  {about}"),
+        };
+        if self.rois.is_unsaved() {
+            format!("* {title}")
+        } else {
+            title
         }
     }
 
@@ -215,6 +238,7 @@ impl StudyView {
             Answer::Frames(request, frames) => self.frames_arrived(request, frames, services),
             Answer::KeyImage(change, result) => self.key_written(change, result),
             Answer::Earlier(request, rows) => self.pairing.earlier_arrived(request, rows),
+            Answer::Rois(answer) => self.rois.receive(answer),
         }
     }
 
@@ -226,6 +250,10 @@ impl StudyView {
         match result {
             Ok(study) => {
                 let (row, series) = *study;
+                self.rois.set_locked(row.locked);
+                if self.row.is_some() {
+                    self.rois.look_again();
+                }
                 self.row = Some(row);
                 self.series = series;
                 self.error = None;
@@ -261,7 +289,7 @@ impl StudyView {
             plane: None,
             frames: s.frame_count as usize,
         };
-        let with_images = self.series.iter().filter(|s| s.frame_count > 0);
+        let with_images = self.series.iter().filter(|s| is_shown_first(s));
         let (ids, series): (Vec<_>, Vec<_>) = with_images.map(|s| (s.id, summary(s))).unzip();
         let protocols = HangingProtocol::defaults();
         let Some(protocol) = select_protocol(&protocols, &study).filter(|_| !ids.is_empty()) else {
@@ -314,6 +342,7 @@ impl StudyView {
     ) {
         let before = self.before.iter().position(|b| b.0 == request);
         let before = before.map(|i| self.before.swap_remove(i));
+        let jump = self.jump.take_if(|j| j.0 == request).map(|j| j.1);
         for tile in &mut self.tiles {
             if let Tile::Waiting(id, row) = tile
                 && *id == request
@@ -331,6 +360,9 @@ impl StudyView {
                         if let Some((_, kept)) = before {
                             content.restore(&kept);
                         }
+                        if let Some(at) = jump.and_then(|p| content.index_of(&p)) {
+                            content.go_to(at);
+                        }
                         Tile::Open(Box::new(content))
                     }
                     Err(e) => Tile::Failed(row, e),
@@ -343,7 +375,7 @@ impl StudyView {
     // Commands, used by the widgets, the tests and `--flow`.
 
     pub fn show_series(&mut self, tile: usize, id: SeriesId, services: Services) {
-        let Some(row) = self.series.iter().find(|s| s.id == id && s.frame_count > 0) else {
+        let Some(row) = self.series.iter().find(|s| s.id == id && is_shown(s)) else {
             return;
         };
         let Some(place) = self.tiles.get_mut(tile) else {
@@ -356,6 +388,24 @@ impl StudyView {
             let frames = library.frame_entries(id).map_err(|e| e.to_string());
             bus.send(Message::View(view, Answer::Frames(request, frames)));
         });
+    }
+
+    /// Where it is shown already, else in the active tile.
+    fn show_image(&mut self, series: SeriesId, place: roi::Place, services: Services) {
+        let find = |tile: &Tile| tile.content()?.index_of(&place);
+        let mut tiles = vec![self.active];
+        tiles.extend((0..self.tiles.len()).filter(|i| self.is_visible(*i)));
+        for i in tiles {
+            if let Some(at) = self.tiles.get(i).and_then(find) {
+                self.activate(i);
+                self.apply(Command::GoTo(at));
+                return;
+            }
+        }
+        self.show_series(self.active, series, services);
+        if let Some(Tile::Waiting(request, _)) = self.tiles.get(self.active) {
+            self.jump = Some((*request, place));
+        }
     }
 
     pub fn set_layout(&mut self, rows: u32, columns: u32, services: Services) {
@@ -383,7 +433,7 @@ impl StudyView {
                 let next = self
                     .series
                     .iter()
-                    .find(|s| s.frame_count > 0 && !shown.contains(&s.id));
+                    .find(|s| is_shown_first(s) && !shown.contains(&s.id));
                 if let Some(id) = next.map(|s| s.id) {
                     self.show_series(i, id, services);
                 }
@@ -412,7 +462,12 @@ impl StudyView {
         cx.requests.push(ViewRequest::SaveSettings);
     }
 
+    /// Of the ROIs while one of their tools is active, else of the view.
     fn undo(&mut self, back: bool) {
+        if self.rois.tool().is_some() {
+            self.rois.undo(back);
+            return;
+        }
         match self.active_mut() {
             Some(content) if back => content.undo(),
             Some(content) => content.redo(),
@@ -460,6 +515,50 @@ impl StudyView {
         self.tiles.get_mut(self.active)?.content_mut()
     }
 
+    #[cfg(test)]
+    pub fn active_tile(&self) -> usize {
+        self.active
+    }
+
+    #[cfg(test)]
+    pub fn is_enlarged(&self) -> bool {
+        self.enlarged.is_some()
+    }
+
+    #[cfg(test)]
+    pub fn series_ids(&self) -> Vec<SeriesId> {
+        self.series.iter().map(|s| s.id).collect()
+    }
+
+    #[cfg(test)]
+    pub fn series_rows(&self) -> &[SeriesRow] {
+        &self.series
+    }
+
+    #[cfg(test)]
+    pub fn tile_series(&self, tile: usize) -> Option<SeriesId> {
+        self.tiles.get(tile).and_then(Tile::series)
+    }
+
+    pub fn rois(&self) -> &Rois {
+        &self.rois
+    }
+
+    #[allow(dead_code)] // For the tests and `--flow`.
+    pub fn rois_mut(&mut self) -> &mut Rois {
+        &mut self.rois
+    }
+
+    /// Before each frame, also behind another tab. Returns what can be closed now.
+    pub fn logic(&mut self, ctx: &egui::Context, services: Services) -> Option<Leaving> {
+        self.rois.logic(ctx, services)
+    }
+
+    /// Whether nothing is lost when the view is closed. Otherwise it is being saved.
+    pub fn leave(&mut self, leaving: Leaving) -> bool {
+        self.rois.leave(leaving)
+    }
+
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
     }
@@ -474,7 +573,7 @@ impl StudyView {
         let mut visible = self.tiles.iter().enumerate();
         let done =
             visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));
-        self.error.is_some() || (read && done && self.pair_settled())
+        self.error.is_some() || (read && done && self.pair_settled() && self.rois.settled())
     }
 
     /// Call after all windows are drawn. A view behind another tab gives its memory back.
@@ -483,6 +582,7 @@ impl StudyView {
             for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
                 content.hide();
             }
+            self.rois.hide();
         }
     }
 
@@ -509,6 +609,31 @@ impl StudyView {
             .show(ui, |ui| self.tools(ui, cx));
         if cx.pair.is_some() {
             self.pair_bar(ui, cx);
+        }
+        self.rois.take_settings(&cx.settings.rois);
+        if self.rois.tool().is_some() {
+            let panel = egui::Panel::top(ui.scope_id().with((salt, "roi-tools")))
+                .frame(theme::bar(cx.own_window))
+                .show_separator_line(true);
+            let changed = panel.show(ui, |ui| self.rois.bar(ui, &mut cx.settings.rois));
+            if changed.inner {
+                cx.requests.push(ViewRequest::SaveSettings);
+            }
+        }
+        if cx.settings.rois.list {
+            egui::Panel::right(ui.scope_id().with((salt, "roi-list")))
+                .frame(theme::well().inner_margin(8))
+                .exact_size(roi::LIST_WIDTH)
+                .resizable(false)
+                .show(ui, |ui| self.rois.list(ui));
+        }
+        if let Some((series, place)) = self.rois.take_jump() {
+            self.show_image(series, place, cx.services);
+        }
+        if self.rois.has_notices() {
+            egui::Panel::bottom(ui.scope_id().with((salt, "roi-notices")))
+                .frame(theme::bar(cx.own_window))
+                .show(ui, |ui| self.rois.notices(ui));
         }
         if !cx.full_screen {
             egui::Panel::left(ui.scope_id().with((salt, "series")))
@@ -537,6 +662,8 @@ impl StudyView {
             }
             self.tile_grid(ui, cx);
         });
+        self.rois.windows(ui);
+        self.rois.leaving_question(ui);
         self.help_window(ui);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             cx.requests.push(ViewRequest::Close);
@@ -551,6 +678,10 @@ impl StudyView {
                 for s in &self.series {
                     let on = self.tiles.iter().any(|t| t.series() == Some(s.id));
                     let response = series_card(ui, s, on, cx.thumbnails);
+                    if roi::is_roi_series(s) {
+                        response.on_hover_text("ROIs of this study. They are shown on its images.");
+                        continue;
+                    }
                     if s.frame_count == 0 {
                         continue;
                     }
@@ -589,7 +720,9 @@ impl StudyView {
         ui: &Ui,
         tiles: &[(usize, egui::Rect, egui::Response)],
     ) -> Vec<Option<Result<CursorHit, Refusal>>> {
-        let shift = ui.input(|i| i.modifiers.shift_only() && !i.pointer.any_down());
+        // The ROI tools have another use for the key.
+        let free = self.rois.tool().is_none();
+        let shift = free && ui.input(|i| i.modifiers.shift_only() && !i.pointer.any_down());
         let under = |t: &&(usize, egui::Rect, egui::Response)| t.2.hover_pos().is_some();
         let Some((tile, rect, response)) = tiles.iter().find(under).filter(|_| shift) else {
             return Vec::new();
@@ -630,6 +763,7 @@ impl StudyView {
             }
         }
         let mut drawn = Vec::new();
+        let mut canvases = Vec::new();
         for (i, r) in places {
             let pt = |v: f64| (v / scale) as f32;
             let rect =
@@ -637,19 +771,33 @@ impl StudyView {
             if rect.width() < 1.0 || rect.height() < 1.0 {
                 continue;
             }
-            let tile = &mut self.tiles[i];
-            let response = ui
-                .push_id(("tile", self.id, i), |ui| tile.input(ui, rect))
-                .inner;
+            let id = ui.scope_id().with(("tile", self.id, i));
+            let response = ui.interact(rect, id, Sense::click_and_drag());
+            let content = self.tiles[i].content();
+            let mut on = content.map_or_else(Vec::new, |c| c.canvases(rect, scale));
+            self.rois.prepare(&mut on);
+            canvases.push(on);
             if response.is_pointer_button_down_on() || response.clicked() {
                 self.active = i;
                 self.pairing.touched = true;
             }
             drawn.push((i, rect, response));
         }
-        if drawn
-            .iter()
-            .any(|(_, _, response)| response.double_clicked())
+        let under = drawn.iter().zip(canvases);
+        let under = under.map(|((tile, _, response), canvases)| roi::Under {
+            tile: *tile,
+            response,
+            canvases,
+        });
+        let taken = self.rois.input(ui, &under.collect::<Vec<_>>());
+        for (i, rect, response) in &drawn {
+            self.tiles[*i].input(ui, *rect, response, !taken);
+        }
+        let no_tool = self.rois.tool().is_none();
+        if no_tool
+            && drawn
+                .iter()
+                .any(|(_, _, response)| response.double_clicked())
         {
             if self.tiles.len() > 1 {
                 self.toggle_enlarged();
@@ -669,6 +817,8 @@ impl StudyView {
                 content.update(ui, cx.gfx);
             }
         }
+        self.rois.active = self.active;
+        self.rois.begin_paint();
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);
@@ -686,6 +836,11 @@ impl StudyView {
             ui.push_id(("tile", self.id, i), |ui| {
                 tile.draw(ui, rect, &response, &input);
             });
+            if let Some(content) = self.tiles[i].content() {
+                let mut canvases = content.canvases(rect, scale);
+                self.rois.prepare(&mut canvases);
+                self.rois.paint(ui, i, canvases, &cx.settings.rois);
+            }
             let mine = |d: &DraggedSeries| d.0 == self.id;
             if response
                 .dnd_hover_payload::<DraggedSeries>()
@@ -701,6 +856,7 @@ impl StudyView {
             }
         }
         self.check_status(ui, cx);
+        self.rois.end_paint();
         if let Some((tile, series)) = dropped {
             self.active = tile;
             self.show_series(tile, series, cx.services);

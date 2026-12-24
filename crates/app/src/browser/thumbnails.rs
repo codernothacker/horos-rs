@@ -52,6 +52,7 @@ pub struct Thumbnails {
 }
 
 /// What there is to show for a series.
+#[derive(Default)]
 pub struct View<'a> {
     pub texture: Option<&'a egui::TextureHandle>,
     /// There will be no picture.

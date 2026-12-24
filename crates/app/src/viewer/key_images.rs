@@ -66,6 +66,20 @@ impl KeyImages {
         self.shown.iter().map(frame).collect()
     }
 
+    /// The image at a place of the tile.
+    pub fn entry(&self, index: usize) -> Option<&FrameEntry> {
+        Some(&self.all[*self.shown.get(index)?].entry)
+    }
+
+    /// The place of an image in the tile, if it is shown there.
+    pub fn index_of(&self, image: ImageId, frame: u32) -> Option<usize> {
+        let same = |i: &usize| {
+            let entry = &self.all[*i].entry;
+            (entry.image, entry.source.frame) == (image, frame)
+        };
+        self.shown.iter().position(same)
+    }
+
     pub fn is_key(&self, index: usize) -> bool {
         self.shown
             .get(index)

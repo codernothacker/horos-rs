@@ -54,6 +54,8 @@ pub enum DateRange {
     },
     /// 0 is today, 1 is yesterday and today.
     LastDays(u32),
+    /// As `LastDays`, but dates in the future match as well. 0 is today and later.
+    SinceDays(u32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

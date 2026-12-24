@@ -4,33 +4,8 @@
 #![no_main]
 #![allow(dead_code, unused_imports)]
 
-macro_rules! modules {
-    ($($name:ident $path:literal)*) => {
-        $(#[path = $path] mod $name;)*
-    };
-}
-
-modules! {
-    adapter "../../crates/app/src/adapter.rs"
-    app "../../crates/app/src/app.rs"
-    args "../../crates/app/src/args.rs"
-    bench "../../crates/app/src/bench.rs"
-    browser "../../crates/app/src/browser/mod.rs"
-    desktop "../../crates/app/src/desktop.rs"
-    feature "../../crates/app/src/feature.rs"
-    flow "../../crates/app/src/flow/mod.rs"
-    gpu_info "../../crates/app/src/gpu_info.rs"
-    mpr "../../crates/app/src/mpr/mod.rs"
-    pacs "../../crates/app/src/pacs/mod.rs"
-    prototype "../../crates/app/src/prototype/mod.rs"
-    restart "../../crates/app/src/restart.rs"
-    session "../../crates/app/src/session.rs"
-    settings "../../crates/app/src/settings.rs"
-    tasks "../../crates/app/src/tasks.rs"
-    theme "../../crates/app/src/theme.rs"
-    timing "../../crates/app/src/timing.rs"
-    viewer "../../crates/app/src/viewer/mod.rs"
-}
+// The modules of `main.rs`, see build.rs.
+include!(concat!(env!("OUT_DIR"), "/modules.rs"));
 
 /// As in `main.rs` of the program.
 pub fn report_error(message: &str, _unattended: bool) {
