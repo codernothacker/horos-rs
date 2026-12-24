@@ -847,3 +847,43 @@ fn nothing_is_drawn_again_while_nothing_changes() {
         assert_eq!(frames(&mut p), 0, "tab {t}");
     }
 }
+
+#[test]
+fn studies_are_sent_from_the_study_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    let study = study_of(&mut p, "EX-2000");
+    until(&mut p, "row", |a| a.browser.row(0).is_some());
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().id == study);
+    app(&mut p).browser.select(place.unwrap(), study);
+    p.run_steps(3);
+    for text in ["Actions", "Send or de-identify…"] {
+        p.get_by_label(text).click();
+        p.run_steps(3);
+    }
+    until(&mut p, "dialog", |a| {
+        let send = desk(a).send.as_ref();
+        send.is_some_and(|s| s.found == Some((1, 6)))
+    });
+}
+
+#[test]
+fn an_open_listener_is_told_in_every_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    let study = study_of(&mut p, "EX-2000");
+    let view = app(&mut p).open(study, None).unwrap();
+    app(&mut p).tear_off(view);
+    let state = |exposed| ListenerState::Running {
+        address: "0.0.0.0:11112".parse().unwrap(),
+        exposed,
+    };
+    with_desk(&mut p, |d, _| d.common.listener = state(true));
+    p.run_steps(3);
+    let text = "Open to the network on port 11112";
+    assert_eq!(p.query_all_by_label(text).count(), 2);
+    with_desk(&mut p, |d, _| d.common.listener = state(false));
+    p.run_steps(3);
+    assert_eq!(p.query_all_by_label(text).count(), 0);
+    p.get_by_label("Listening on port 11112");
+}
