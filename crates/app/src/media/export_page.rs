@@ -515,7 +515,7 @@ impl ExportPage {
             ),
         ];
         for (kind, name, text) in kinds {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut self.kind, kind, name);
                 hint(ui, text);
             });
@@ -559,7 +559,7 @@ impl ExportPage {
             ),
         ];
         for (profile, name, text) in profiles {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut self.profile, profile, name);
                 hint(ui, text);
             });
