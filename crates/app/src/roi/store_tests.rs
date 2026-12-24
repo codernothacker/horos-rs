@@ -184,11 +184,9 @@ fn every_kind_comes_back_as_it_was() {
 
     // All deleted is a version, too.
     take(&mut p, Key::M);
-    let ids: Vec<_> = rois(&mut p)
-        .document
-        .rois(ImageKey(0))
-        .map(|r| r.0)
-        .collect();
+    // Keys are given in the order in which the images arrive.
+    let key = rois(&mut p).on_screen[0].1.key;
+    let ids: Vec<_> = rois(&mut p).document.rois(key).map(|r| r.0).collect();
     rois(&mut p).editor.select(ids);
     p.key_press(Key::Delete);
     p.step();

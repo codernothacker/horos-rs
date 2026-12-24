@@ -6,8 +6,11 @@ use crate::adapter;
 use crate::args::Args;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
-use crate::feature::{self, Feature, FeatureContext, FeatureTab, Features, Kind};
+use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::flow::{Flow, Outcome};
+use crate::handover::{self, Desk, Paths, Start};
+use crate::lost::{self, Lost};
+use crate::opening;
 use crate::restart::Restart;
 use crate::roi::Leaving;
 use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
@@ -38,6 +41,9 @@ const IMPORT_GRACE: Duration = Duration::from_secs(3);
 const FEATURE_GRACE: Duration = Duration::from_secs(10);
 /// Of the report of an import, until it was drawn once.
 const REPORT_HEIGHT: f32 = 320.0;
+/// Explorer starts the program once for each selected file. They are opened together when they
+/// come within this time.
+const MORE_FILES: Duration = Duration::from_millis(400);
 /// How long a new start waits for the library. The program before may still be closing it,
 /// after a restart or because the user was quick.
 const LIBRARY_WAIT: Duration = Duration::from_secs(15);
@@ -46,6 +52,20 @@ pub fn run(args: &Args) -> Result<u8, String> {
     let folder = match &args.library {
         Some(folder) => folder.clone(),
         None => settings::default_library()?,
+    };
+    let paths = Paths {
+        open: args.open.clone(),
+        import: args.import.clone(),
+    };
+    // Otherwise the folder has no name that others can find. The library makes it too.
+    let _ = std::fs::create_dir_all(&folder);
+    let desk = if args.unattended() || !args.restarted.is_empty() {
+        Desk::wait(&folder)
+    } else {
+        match handover::begin(&folder, &paths)? {
+            Start::HandedOver => return Ok(0),
+            Start::Alone(desk) => desk,
+        }
     };
     let session = Session::take(&folder).filter(|_| !args.restarted.is_empty());
     let window = session.as_ref().map(|s| s.window).unwrap_or_default();
@@ -64,7 +84,6 @@ pub fn run(args: &Args) -> Result<u8, String> {
         dithering: false,
         ..Default::default()
     };
-    let import = args.import.clone();
     let flow = match &args.flow {
         Some(dir) => Some(Flow::new(args, dir)?),
         None => None,
@@ -78,7 +97,10 @@ pub fn run(args: &Args) -> Result<u8, String> {
             "viewer",
             options,
             Box::new(move |cc| {
-                let shell = Shell::new(cc, folder, import, session, flow, for_shell)?;
+                let mut app = App::new(&cc.egui_ctx, folder, paths.import)?;
+                app.open_paths(paths.open);
+                app.set_desk(desk);
+                let shell = Shell::new(cc, app, session, flow, for_shell)?;
                 Ok(Box::new(shell))
             }),
         )
@@ -114,8 +136,7 @@ struct Shell {
 impl Shell {
     fn new(
         cc: &eframe::CreationContext,
-        folder: PathBuf,
-        import: Vec<PathBuf>,
+        mut app: App,
         session: Option<Session>,
         flow: Option<Flow>,
         restart: Arc<Restart>,
@@ -129,7 +150,6 @@ impl Shell {
             "adapter: {} [{}], {:?}, surface {:?}",
             info.name, info.backend, info.device_type, state.target_format
         );
-        let mut app = App::new(&cc.egui_ctx, folder, import)?;
         // The main window is there, but not shown yet.
         desktop::keep_titles_dark();
         restart.watch(state, &cc.egui_ctx)?;
@@ -311,6 +331,8 @@ impl Windows {
 enum Shelf {
     Opening,
     Open(Library),
+    /// Its database is not complete. Asks what to do.
+    Lost(Lost),
     Failed(String),
 }
 
@@ -338,6 +360,17 @@ pub struct App {
     closed_report: Option<Report>,
     /// Paths to import as soon as that is possible.
     import_next: Vec<PathBuf>,
+    /// Chosen by the user, and perhaps with a DICOMDIR.
+    media_next: Vec<PathBuf>,
+    /// Paths to import and to show then, and when the last of them came.
+    open_next: Vec<PathBuf>,
+    open_asked: Option<Instant>,
+    /// Those that are being imported now.
+    opening: Option<Vec<PathBuf>>,
+    /// The study in them is looked for.
+    opens: bool,
+    /// Hears of other starts of the program.
+    desk: Option<Desk>,
     picking: bool,
     /// Something went wrong that the user should know.
     pub trouble: Option<String>,
@@ -399,6 +432,12 @@ impl App {
             text_shown: true,
             closed_report: None,
             import_next: import,
+            media_next: Vec::new(),
+            open_next: Vec::new(),
+            open_asked: None,
+            opening: None,
+            opens: false,
+            desk: None,
             picking: false,
             trouble: None,
             notice: None,
@@ -476,7 +515,9 @@ impl App {
         };
         let mut session = Session {
             window: self.window,
-            import_stopped: self.importing.is_some() || !self.import_next.is_empty(),
+            import_stopped: self.importing.is_some()
+                || !self.import_next.is_empty()
+                || !self.open_next.is_empty(),
             ..Default::default()
         };
         let mut order = Vec::new();
@@ -563,8 +604,99 @@ impl App {
         self.import_next.extend(paths);
     }
 
+    /// What a person has chosen. A single folder may have a DICOMDIR, and then the user can
+    /// choose from it. Without one it is imported as it is.
+    fn import_chosen(&mut self, mut paths: Vec<PathBuf>) {
+        match paths.len() {
+            1 => self.media_next.append(&mut paths),
+            _ => self.import(paths),
+        }
+    }
+
+    /// Imports the paths and shows what is in them.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>) {
+        self.open_next.extend(paths);
+    }
+
+    pub fn set_desk(&mut self, desk: Option<Desk>) {
+        if let Some(desk) = &desk {
+            desk.wakes(self.tasks.bus.ctx());
+        }
+        self.desk = desk;
+    }
+
+    /// Another start of the program has ended in favour of this one.
+    fn take_handed_over(&mut self) {
+        let arrived: Vec<Paths> = match &self.desk {
+            Some(desk) if self.closing.is_none() => desk.inbox.try_iter().collect(),
+            _ => return,
+        };
+        if arrived.is_empty() {
+            return;
+        }
+        for paths in arrived {
+            if !paths.open.is_empty() {
+                self.open_asked = Some(Instant::now());
+            }
+            self.open_paths(paths.open);
+            self.import(paths.import);
+        }
+        let ctx = self.tasks.bus.ctx();
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Focus);
+    }
+
+    /// What to import now, if anything. What the user wants to see goes first.
+    fn next_import(&mut self) -> Option<Vec<PathBuf>> {
+        if self.importing.is_some() {
+            return None;
+        }
+        let more = self
+            .open_asked
+            .map(|a| MORE_FILES.saturating_sub(a.elapsed()));
+        if let Some(wait) = more.filter(|w| !w.is_zero()) {
+            self.tasks.bus.ctx().request_repaint_after(wait);
+        } else if !self.open_next.is_empty() {
+            self.open_asked = None;
+            let paths = std::mem::take(&mut self.open_next);
+            self.opening = Some(paths.clone());
+            return Some(paths);
+        }
+        let paths = std::mem::take(&mut self.import_next);
+        (!paths.is_empty()).then_some(paths)
+    }
+
+    /// Looks for the study of files that were to be opened.
+    fn imported_to_open(&mut self, paths: Vec<PathBuf>, report: Report) {
+        let Shelf::Open(library) = &self.shelf else {
+            return;
+        };
+        let library = library.clone();
+        let started = self.tasks.detached("opening", move |bus| {
+            let failed = report.issues.iter().map(|i| i.path.clone()).collect();
+            let known = &report.summary.studies;
+            let study = opening::only_study(&library, &paths, known, &failed);
+            bus.send(Message::Opened(study, report));
+        });
+        match started {
+            Ok(()) => self.opens = true,
+            Err(e) => self.trouble = Some(format!("The study could not be opened: {e}")),
+        }
+    }
+
+    fn add_report(&mut self, report: Report) {
+        // The one before stays until it has been read.
+        if self.report.is_none() {
+            self.report = Some(report);
+        } else {
+            self.later_reports.push_back(report);
+        }
+    }
+
     pub fn cancel_import(&mut self) {
         self.import_next.clear();
+        self.media_next.clear();
+        self.open_next.clear();
         if let Some(importing) = &mut self.importing {
             importing.cancel();
         }
@@ -662,6 +794,30 @@ impl App {
 
     // State
 
+    /// Whether paths wait to be opened, or are being imported or looked through for that.
+    pub fn is_opening(&self) -> bool {
+        self.opens || self.opening.is_some() || !self.open_next.is_empty()
+    }
+
+    #[cfg(test)]
+    pub fn views(&self) -> impl Iterator<Item = &StudyView> {
+        self.views.values()
+    }
+
+    #[cfg(test)]
+    pub fn shows_a_study(&self) -> bool {
+        self.shows_images()
+    }
+
+    pub fn view_of(&self, study: StudyId) -> Option<ViewId> {
+        self.views.values().find(|v| v.study == study).map(|v| v.id)
+    }
+
+    /// Of the library.
+    pub fn folder(&self) -> &std::path::Path {
+        &self.folder
+    }
+
     pub fn view(&self, id: ViewId) -> Option<&StudyView> {
         self.views.get(&id.0)
     }
@@ -684,6 +840,7 @@ impl App {
     pub fn library_error(&self) -> Option<&str> {
         match &self.shelf {
             Shelf::Failed(e) => Some(e),
+            Shelf::Lost(lost) => lost.error(),
             _ => None,
         }
     }
@@ -808,6 +965,7 @@ impl App {
         while let Ok(message) = self.tasks.messages.try_recv() {
             self.receive(message);
         }
+        self.take_handed_over();
         self.text_shown = self.settings.share_text(self.text_shown);
         self.thumbnails.update(ctx);
         self.close_when_ready(ctx);
@@ -818,19 +976,31 @@ impl App {
                 self.close_view(id);
             }
         }
+        if self.library_open() {
+            for path in std::mem::take(&mut self.media_next) {
+                self.request(feature::Request::To(Kind::Media, Command::ReadMedia(path)));
+            }
+        }
         self.with_features(|features, cx| {
+            features.volume3d.know(&features.mpr);
             for kind in Kind::ALL {
                 features.get_mut(*kind).logic(cx);
             }
         });
+        if !self.library_open() {
+            return;
+        }
+        let paths = self.next_import();
         let Shelf::Open(library) = &self.shelf else {
             return;
         };
-        if self.importing.is_none() && !self.import_next.is_empty() {
-            let paths = std::mem::take(&mut self.import_next);
+        if let Some(paths) = paths {
             match Importing::start(library, paths, &self.tasks) {
                 Ok(importing) => self.importing = Some(importing),
-                Err(e) => self.trouble = Some(format!("The import could not start: {e}")),
+                Err(e) => {
+                    self.opening = None;
+                    self.trouble = Some(format!("The import could not start: {e}"));
+                }
             }
         }
         if self.importing.as_mut().is_some_and(Importing::follow) {
@@ -843,24 +1013,36 @@ impl App {
         });
     }
 
+    fn use_library(&mut self, library: Library) {
+        self.settings = Settings::load(library.root());
+        self.text_shown = self.settings.viewer.annotations;
+        self.settings.mpr.text = self.text_shown;
+        self.use_memory_setting();
+        self.thumbnails.set_library(library.clone());
+        self.shelf = Shelf::Open(library);
+        self.with_features(|features, cx| {
+            for kind in Kind::ALL {
+                features.get_mut(*kind).start(cx);
+            }
+        });
+        if let Some(session) = self.restoring.take() {
+            self.restore(session);
+        }
+    }
+
     fn receive(&mut self, message: Message) {
         match message {
-            Message::Library(Ok(library)) => {
-                self.settings = Settings::load(library.root());
-                self.text_shown = self.settings.viewer.annotations;
-                self.settings.mpr.text = self.text_shown;
-                self.use_memory_setting();
-                self.thumbnails.set_library(library.clone());
-                self.shelf = Shelf::Open(library);
-                self.with_features(|features, cx| {
-                    for kind in Kind::ALL {
-                        features.get_mut(*kind).start(cx);
-                    }
-                });
-                if let Some(session) = self.restoring.take() {
-                    self.restore(session);
-                }
+            Message::Library(Ok(library)) if library.loss().is_some() => {
+                self.shelf = Shelf::Lost(Lost::new(library));
             }
+            Message::Rebuilt(result) => {
+                match result {
+                    Ok(done) => self.notice = Some(lost::outcome(&done)),
+                    Err(e) => self.trouble = Some(format!("The database was not made: {e}")),
+                }
+                self.open_library();
+            }
+            Message::Library(Ok(library)) => self.use_library(library),
             Message::Library(Err(e)) => self.shelf = Shelf::Failed(e),
             Message::Browser(answer) => self.browser.receive(answer),
             Message::View(id, answer) => {
@@ -882,18 +1064,35 @@ impl App {
                     && let Some(importing) = self.importing.take()
                 {
                     let report = importing.into_report(summary);
-                    // The one before stays until it has been read.
-                    if self.report.is_none() {
-                        self.report = Some(report);
-                    } else {
-                        self.later_reports.push_back(report);
+                    match self.opening.take() {
+                        Some(paths) if report.summary.stopped.is_none() => {
+                            self.imported_to_open(paths, report);
+                        }
+                        _ => self.add_report(report),
                     }
                     self.browser.refresh();
                 }
             }
+            Message::Opened(study, report) => {
+                self.opens = false;
+                match study.filter(|_| self.closing.is_none()) {
+                    // Nothing to read when all went well.
+                    Some(study) => {
+                        self.open(study, None);
+                        if has_problems(&report) || report.summary.not_dicom > 0 {
+                            self.add_report(report);
+                        }
+                    }
+                    None => {
+                        self.set_full_screen(None);
+                        self.show_studies();
+                        self.add_report(report);
+                    }
+                }
+            }
             Message::Picked(folder) => {
                 self.picking = false;
-                self.import(folder.into_iter().collect());
+                self.import_chosen(folder.into_iter().collect());
             }
         }
     }
@@ -965,8 +1164,16 @@ impl App {
     }
 
     fn main_window(&mut self, ui: &mut Ui) {
-        match &self.shelf {
+        match &mut self.shelf {
             Shelf::Open(_) => {}
+            Shelf::Lost(lost) => {
+                match lost.ui(ui, &self.folder, &self.tasks) {
+                    Some(lost::Choice::Look(library)) => self.use_library(library),
+                    Some(lost::Choice::Again) => self.open_library(),
+                    None => {}
+                }
+                return;
+            }
             Shelf::Opening => {
                 theme::notice(ui, ui.max_rect(), "Opening the library", "", theme::DIM);
                 return;
@@ -1171,6 +1378,7 @@ impl App {
                 self.open(study, series);
             }
             R::LibraryChanged => self.browser.refresh(),
+            R::Import(paths) => self.import(paths),
             R::StudyChanged(study) => self.study_changed(study),
             R::SaveSettings => self.save_settings(),
             R::Trouble(text) => self.trouble = Some(text),
@@ -1289,12 +1497,12 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        if matches!(self.shelf, Shelf::Failed(_)) {
+        if matches!(self.shelf, Shelf::Failed(_) | Shelf::Lost(_)) {
             let text = "Nothing was imported, because the library is not open.";
             self.trouble = Some(text.into());
         } else {
             // While the library is being opened, they wait.
-            self.import(dropped);
+            self.import_chosen(dropped);
         }
     }
 
@@ -1318,6 +1526,12 @@ impl App {
     /// What has to be visible in every window.
     fn standing_notes(&self, ui: &mut Ui) {
         theme::chip(ui, "Not for diagnostic use", theme::WARN);
+        if let Shelf::Open(library) = &self.shelf
+            && let Some(loss) = library.loss()
+        {
+            let why = format!("{loss} Start the viewer again to repair it.");
+            theme::chip(ui, "Library: only for reading", theme::WARN).on_hover_text(why);
+        }
         if let Some((text, why)) = &self.graphics_note {
             theme::chip(ui, text, theme::WARN).on_hover_text(why);
         }
@@ -1355,6 +1569,9 @@ impl App {
                 {
                     self.browser_request(Request::CancelImport);
                 }
+                if self.importing.is_some() && !self.open_next.is_empty() {
+                    ui.colored_label(theme::DIM, "More files will be opened afterwards");
+                }
             });
         });
     }
@@ -1385,6 +1602,9 @@ impl App {
     fn begin_close(&mut self) {
         if self.closing.is_none() {
             self.closing = Some(Instant::now());
+            if let Some(desk) = &self.desk {
+                desk.close();
+            }
             self.cancel_import();
             for kind in Kind::ALL {
                 self.features.get_mut(*kind).begin_close();
@@ -1420,6 +1640,10 @@ impl App {
         self.begin_close();
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
+        }
+        // Threads that still work with it would keep it from being closed.
+        if let Shelf::Open(library) = &self.shelf {
+            library.checkpoint();
         }
     }
 }

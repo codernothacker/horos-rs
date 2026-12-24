@@ -244,23 +244,9 @@ impl Export {
         // One below the other in a narrow window.
         let columns = if ui.available_width() > 760.0 { 2 } else { 1 };
         ui.columns(columns, |c| {
-            self.options(&mut c[0]);
+            options(&mut c[0], &mut self.profile);
             let last = &mut c[columns - 1];
-            let (removed, kept) = effects(&self.profile);
-            let list = |ui: &mut Ui, name: &str, color, lines: &[&str]| {
-                Frame::new()
-                    .fill(theme::WELL)
-                    .inner_margin(10)
-                    .show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(name).strong().color(color));
-                        for line in lines {
-                            ui.label(RichText::new(format!("•  {line}")).size(12.0));
-                        }
-                    });
-            };
-            list(last, "Not removed", theme::WARN, &kept);
-            list(last, "Removed or replaced", theme::ACCENT, &removed);
+            effects_ui(last, &self.profile);
         });
         ui.separator();
         ui.horizontal(|ui| {
@@ -309,42 +295,6 @@ impl Export {
         if main_button(ui, "Make the copies", true).clicked() {
             self.start(common, cx);
         }
-    }
-
-    fn options(&mut self, ui: &mut Ui) {
-        let p = &mut self.profile;
-        ui.label(RichText::new("Dates").strong());
-        ui.radio_value(&mut p.dates, Dates::Remove, "Remove them");
-        ui.radio_value(
-            &mut p.dates,
-            Dates::Shift,
-            "Move them by a secret number of days",
-        );
-        ui.radio_value(&mut p.dates, Dates::Keep, "Keep them");
-        ui.add_space(4.0);
-        ui.label(RichText::new("Keep").strong());
-        ui.checkbox(
-            &mut p.retain_patient_characteristics,
-            "Age, sex, size and weight",
-        );
-        ui.checkbox(
-            &mut p.retain_device_identity,
-            "Names and numbers of the scanner",
-        );
-        ui.checkbox(&mut p.retain_uids, "UIDs");
-        ui.checkbox(&mut p.keep_overlays, "Overlays (can show the name)");
-        ui.add_space(4.0);
-        ui.label(RichText::new("Include").strong());
-        ui.checkbox(
-            &mut p.allow_structured_reports,
-            "Structured reports, without content",
-        );
-        ui.checkbox(
-            &mut p.allow_encapsulated_documents,
-            "Documents, as blank ones",
-        );
-        ui.add_space(4.0);
-        hint(ui, "Follows the basic profile of DICOM PS3.15, Annex E.");
     }
 
     fn result(&mut self, ui: &mut Ui, common: &Common, cx: &FeatureContext) {
@@ -469,6 +419,61 @@ impl Export {
             ui.checkbox(&mut self.looked, text);
         }
     }
+}
+
+/// The choices of the user.
+pub fn options(ui: &mut Ui, p: &mut Profile) {
+    ui.label(RichText::new("Dates").strong());
+    ui.radio_value(&mut p.dates, Dates::Remove, "Remove them");
+    ui.radio_value(
+        &mut p.dates,
+        Dates::Shift,
+        "Move them by a secret number of days",
+    );
+    ui.radio_value(&mut p.dates, Dates::Keep, "Keep them");
+    ui.add_space(4.0);
+    ui.label(RichText::new("Keep").strong());
+    ui.checkbox(
+        &mut p.retain_patient_characteristics,
+        "Age, sex, size and weight",
+    );
+    ui.checkbox(
+        &mut p.retain_device_identity,
+        "Names and numbers of the scanner",
+    );
+    ui.checkbox(&mut p.retain_uids, "UIDs");
+    ui.checkbox(&mut p.keep_overlays, "Overlays (can show the name)");
+    ui.add_space(4.0);
+    ui.label(RichText::new("Include").strong());
+    ui.checkbox(
+        &mut p.allow_structured_reports,
+        "Structured reports, without content",
+    );
+    ui.checkbox(
+        &mut p.allow_encapsulated_documents,
+        "Documents, as blank ones",
+    );
+    ui.add_space(4.0);
+    hint(ui, "Follows the basic profile of DICOM PS3.15, Annex E.");
+}
+
+/// What the choices mean.
+pub fn effects_ui(ui: &mut Ui, profile: &Profile) {
+    let (removed, kept) = effects(profile);
+    let list = |ui: &mut Ui, name: &str, color, lines: &[&str]| {
+        Frame::new()
+            .fill(theme::WELL)
+            .inner_margin(10)
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.label(RichText::new(name).strong().color(color));
+                for line in lines {
+                    ui.label(RichText::new(format!("•  {line}")).size(12.0));
+                }
+            });
+    };
+    list(ui, "Not removed", theme::WARN, &kept);
+    list(ui, "Removed or replaced", theme::ACCENT, &removed);
 }
 
 struct Ending(Arc<AtomicBool>);

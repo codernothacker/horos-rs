@@ -10,11 +10,12 @@
 //! - [`MAX_DEPTH`] sequences inside each other;
 //! - [`MAX_HEADERS`] elements, items and delimiters in one data set, which
 //!   also ends a sequence without an end and trying the same data again;
-//! - [`MAX_INFLATED`] bytes from a deflated data set.
+//! - [`inflated_limit`] bytes from a deflated data set.
 
 use std::cell::Cell;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::ops::Range;
+use std::sync::{Mutex, PoisonError};
 
 use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
 use dicom_core::{Tag, VR};
@@ -28,8 +29,16 @@ pub const MAX_DEPTH: u32 = 64;
 /// Headers in one data set. An enhanced image has some 40 for each frame, so
 /// this is enough for 200 000 frames.
 pub const MAX_HEADERS: u64 = 1 << 23;
-/// Size of a deflated data set when it is inflated.
+/// Size of a deflated data set when it is inflated, whatever its file size.
 pub const MAX_INFLATED: u64 = 1 << 30;
+/// Every file may have this much. It holds 1000 images of 512 x 512 with 8 bits,
+/// which can shrink to almost nothing when they are masks.
+const ALWAYS_INFLATED: u64 = 1 << 28;
+/// Beyond that, bytes for each compressed byte. Images reach 2 to 10, with a
+/// large empty border some 60. Deflate itself ends at 1032.
+const MAX_RATIO: u64 = 200;
+/// Only one data set larger than this is inflated at a time.
+const LARGE: u64 = 1 << 24;
 
 /// The length of a value that ends with a delimiter.
 pub const UNDEFINED: u32 = u32::MAX;
@@ -51,7 +60,7 @@ pub enum BoundedError {
     TooDeep { offset: u64 },
     #[error("more than {MAX_HEADERS} elements at byte {offset}")]
     TooMany { offset: u64 },
-    #[error("the inflated data set is larger than {MAX_INFLATED} bytes")]
+    #[error("the inflated data set is larger than its limit")]
     TooLarge,
     /// Not a claim that is too large, but nothing that can be understood.
     #[error("the data set could not be parsed: {0}")]
@@ -332,14 +341,47 @@ pub fn read_object<R: Read + Seek>(
     .unwrap_or_else(|_| Err(BoundedError::Syntax("internal panic".into())))
 }
 
-/// Decompress a deflated data set.
+/// The limit for a deflated data set of `compressed` bytes.
+pub fn inflated_limit(compressed: u64) -> u64 {
+    compressed
+        .saturating_mul(MAX_RATIO)
+        .clamp(ALWAYS_INFLATED, MAX_INFLATED)
+}
+
+/// Decompress a deflated data set. The compressed data is kept in memory
+/// meanwhile; [`inflate_file`] reads it twice instead.
 pub fn inflate(source: impl Read) -> Result<Vec<u8>> {
-    let mut out = Vec::new();
-    flate2::read::DeflateDecoder::new(source)
-        .take(MAX_INFLATED + 1)
-        .read_to_end(&mut out)?;
-    if out.len() as u64 > MAX_INFLATED {
+    let mut packed = Vec::new();
+    source.take(MAX_INFLATED + 1).read_to_end(&mut packed)?;
+    if packed.len() as u64 > MAX_INFLATED {
         return Err(BoundedError::TooLarge);
+    }
+    let limit = inflated_limit(packed.len() as u64);
+    inflate_file(io::Cursor::new(packed), limit)
+}
+
+/// Decompress a deflated data set from the current position on. The first pass
+/// only counts, so the result is allocated once and in the right size.
+pub fn inflate_file(mut source: impl Read + Seek, limit: u64) -> Result<Vec<u8>> {
+    static ONE_LARGE: Mutex<()> = Mutex::new(());
+    let start = source.stream_position()?;
+    let counted = flate2::read::DeflateDecoder::new(&mut source).take(limit.saturating_add(1));
+    let size = io::copy(&mut { counted }, &mut io::sink())?;
+    if size > limit {
+        return Err(BoundedError::TooLarge);
+    }
+    let _alone = (size > LARGE).then(|| ONE_LARGE.lock().unwrap_or_else(PoisonError::into_inner));
+    let mut out = Vec::new();
+    let room = usize::try_from(size).map_err(|_| BoundedError::TooLarge)?;
+    out.try_reserve_exact(room)
+        .map_err(|_| BoundedError::TooLarge)?;
+    source.seek(SeekFrom::Start(start))?;
+    flate2::read::DeflateDecoder::new(source)
+        .take(size)
+        .read_to_end(&mut out)?;
+    if out.len() != room {
+        // The file has changed in between.
+        return Err(io::Error::from(io::ErrorKind::UnexpectedEof).into());
     }
     Ok(out)
 }

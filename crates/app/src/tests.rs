@@ -1,8 +1,9 @@
 //! Windows, imports and the start of the program. Tests of a feature are in its folder.
 
 use crate::app::App;
-use crate::browser::{Importing, Request};
+use crate::browser::{self, Importing, Request};
 use crate::feature::{self, Command, FeatureTab, Kind};
+use crate::handover::{self, Desk, Paths, Start};
 use crate::session::Session;
 use crate::settings::Settings;
 use crate::tasks::{Message, Tasks};
@@ -51,6 +52,40 @@ fn a_library_that_cannot_be_opened_is_explained() {
     p.get_by_label_contains("The library cannot be opened");
     p.get_by_label("Try again");
     p.get_by_label("Not for diagnostic use");
+}
+
+#[test]
+fn a_library_that_has_lost_its_log_is_repaired() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    make_test_data::base::make(&data, 20).unwrap();
+    let root = folder.path().join("library");
+    let mut p = start(root.clone(), vec![data]);
+    until(&mut p, "import", |a| a.report.is_some());
+    app(&mut p).close();
+    drop(p);
+    drop(Library::open_within(&root, Duration::from_secs(10)).unwrap());
+    // What is left without the log: a database without anything.
+    std::fs::write(root.join("library.sqlite"), "").unwrap();
+
+    let mut p = start(root.clone(), Vec::new());
+    until(&mut p, "error", |a| a.library_error().is_some());
+    p.get_by_label("The library is not complete");
+    p.get_by_label_contains("It lists 0 images");
+    p.get_by_label("Look at it, changing nothing").click();
+    p.step();
+    until(&mut p, "library", App::library_open);
+    p.get_by_label("Library: only for reading");
+    until(&mut p, "list", |a| a.browser.total() == Some(0));
+    drop(p);
+
+    let mut p = start(root, Vec::new());
+    until(&mut p, "error", |a| a.library_error().is_some());
+    p.get_by_label("Make the database again").click();
+    p.step();
+    until(&mut p, "library", App::library_open);
+    until(&mut p, "list", |a| a.browser.total() == Some(3));
+    p.get_by_label_contains("The database was made again. Images that came back: 64");
 }
 
 #[test]
@@ -678,4 +713,155 @@ fn what_is_open_comes_back_after_a_restart() {
     p.step();
     // In both windows.
     assert_eq!(p.query_all_by_label("Not for diagnostic use").count(), 2);
+}
+
+/// A program with the made-up studies on the disk and none in the library.
+fn with_nothing(folder: &Path) -> (Program, PathBuf) {
+    let data = folder.join("data");
+    make_test_data::base::make(&data, SLICES).unwrap();
+    let mut p = start(folder.join("library"), Vec::new());
+    until(&mut p, "library", App::library_open);
+    (p, data)
+}
+
+fn open_paths(p: &mut Program, paths: &[PathBuf]) {
+    app(p).open_paths(paths.to_vec());
+    p.step();
+    until(p, "the files", |a| !a.is_opening());
+    p.step();
+}
+
+fn open_studies(p: &mut Program) -> Vec<String> {
+    let studies: Vec<_> = app(p).views().map(|v| v.study).collect();
+    let library = app(p).library().unwrap();
+    let name = |s| library.study(s).unwrap().unwrap().modalities.join("+");
+    studies.into_iter().map(name).collect()
+}
+
+#[test]
+fn paths_open_their_study() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, data) = with_nothing(folder.path());
+
+    // A file. All went well, so there is nothing to read.
+    open_paths(&mut p, &[data.join("mr/03.dcm")]);
+    assert_eq!(open_studies(&mut p), ["MR"]);
+    assert!(app(&mut p).report.is_none());
+    assert!(app(&mut p).shows_a_study());
+
+    // The same again, with the rest of its folder, which is another way to the same study.
+    app(&mut p).show_studies();
+    open_paths(&mut p, &[data.join("mr")]);
+    assert_eq!(open_studies(&mut p), ["MR"]);
+    assert!(app(&mut p).shows_a_study());
+    app(&mut p).show_studies();
+    open_paths(&mut p, &[data.join("mr/03.dcm"), data.join("mr/04.dcm")]);
+    assert!(app(&mut p).shows_a_study());
+    assert!(app(&mut p).report.is_none());
+
+    // Several studies: the list, and what was imported.
+    open_paths(&mut p, std::slice::from_ref(&data));
+    assert!(!app(&mut p).shows_a_study());
+    assert_eq!(open_studies(&mut p), ["MR"]);
+    let summary = app(&mut p).report.take().unwrap().summary;
+    assert_eq!((summary.duplicates, summary.failed), (24, 1));
+    // Also when all of them were there before.
+    let two = [data.join("ct/0001.dcm"), data.join("mr/03.dcm")];
+    let mr = app(&mut p).views().next().unwrap().study;
+    app(&mut p).open(mr, None);
+    open_paths(&mut p, &two);
+    assert!(!app(&mut p).shows_a_study());
+    app(&mut p).report = None;
+
+    // Nothing that could be opened. The damaged file names a study that is in the library.
+    for wrong in ["notes.txt", "damaged/cut-off.dcm", "not there.dcm"] {
+        app(&mut p).open(mr, None);
+        open_paths(&mut p, &[data.join(wrong)]);
+        assert!(!app(&mut p).shows_a_study(), "{wrong}");
+        assert!(app(&mut p).report.take().is_some(), "{wrong}");
+    }
+    assert_eq!(open_studies(&mut p), ["MR"]);
+    // Next to an image that is fine, the problem is told.
+    open_paths(&mut p, &[data.join("mr/03.dcm"), data.join("notes.txt")]);
+    assert!(app(&mut p).shows_a_study());
+    assert!(app(&mut p).report.is_some());
+}
+
+#[test]
+fn another_start_opens_its_paths_here() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, data) = with_nothing(folder.path());
+    let library = folder.path().join("library");
+    app(&mut p).set_desk(Desk::wait(&library));
+    let paths = |open: Vec<PathBuf>| Paths {
+        open,
+        import: Vec::new(),
+    };
+    let hand_over = |paths: Paths| {
+        let began = Instant::now();
+        while !matches!(handover::begin(&library, &paths), Ok(Start::HandedOver)) {
+            assert!(began.elapsed() < Duration::from_secs(60));
+        }
+    };
+
+    // While it asks something, is busy with an import, and does not draw.
+    app(&mut p).import(vec![data.join("mixed")]);
+    until(&mut p, "a study", |a| a.report.is_some());
+    app(&mut p).report = None;
+    until(&mut p, "list", |a| a.browser.total() == Some(1));
+    let first = app(&mut p).browser.row(0).unwrap().id;
+    app(&mut p).browser.select(0, first);
+    app(&mut p).browser.ask_delete();
+    p.step();
+    assert!(app(&mut p).browser.asks());
+    app(&mut p).import(vec![data.join("ct"), data.join("ct-coronal")]);
+    p.step();
+    hand_over(paths(vec![data.join("mr/01.dcm")]));
+    hand_over(paths(vec![data.join("mr/02.dcm")]));
+    until(&mut p, "both", |a| {
+        a.views().count() == 1 && !a.is_opening()
+    });
+    assert_eq!(open_studies(&mut p), ["MR"]);
+    until(&mut p, "list", |a| a.browser.total() == Some(3));
+    assert!(app(&mut p).browser.asks(), "the question is still there");
+
+    let front = |p: &Program| {
+        let output = p.output();
+        let root = &output.viewport_output[&ViewportId::ROOT];
+        root.commands.contains(&ViewportCommand::Focus)
+            && root.commands.contains(&ViewportCommand::Minimized(false))
+    };
+    p.step();
+    assert!(!front(&p));
+    // Without paths it only comes to the front.
+    hand_over(Paths::default());
+    p.step();
+    assert!(front(&p));
+
+    // Nothing is taken any more when the program ends.
+    app(&mut p).close();
+    assert!(matches!(
+        handover::begin(&library, &paths(vec![data.join("ct")])),
+        Ok(Start::Alone(_))
+    ));
+}
+
+#[test]
+fn a_series_beside_the_images_opens_in_another_feature() {
+    let folder = tempfile::tempdir().unwrap();
+    let (mut p, data) = with_nothing(folder.path());
+    open_paths(&mut p, &[data.join("mr")]);
+    until(&mut p, "images", App::views_settled);
+    p.step();
+    let study = app(&mut p).views().next().unwrap().study;
+    let series = app(&mut p).library().unwrap().series(study).unwrap();
+    let name = browser::series_title(&series[0]);
+    let card = p.query_all_by_label_contains(&name).next().unwrap();
+    card.click_secondary();
+    p.step();
+    p.step();
+    p.get_by_label("Open in MPR").click();
+    p.step();
+    p.step();
+    assert!(app(&mut p).features.mpr.window(1).is_some());
 }

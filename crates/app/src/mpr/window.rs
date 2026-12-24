@@ -1,7 +1,8 @@
 //! One MPR window: its series on the way from the library to the screen, and the series that
 //! is laid over it.
 
-use super::gpu::Gfx;
+use super::Loaded;
+use super::gpu::{Detail, Gfx};
 use super::load::{Answer, Found, Loading, Opened, Study, find, load};
 use super::look::Look;
 use super::scene::{Layer, Over, PhaseState, SavedScene, Scene, Time};
@@ -17,6 +18,7 @@ use viewer_mpr::{
     BuildError, BuildOptions, Frames, Fusion, Job, PhaseStore, PointPair, Selection, SeriesVolume,
     Split, Start, TimePlan,
 };
+use viewer_types::Vec3;
 
 /// What a window needs from outside in each frame.
 pub struct Env<'a> {
@@ -76,6 +78,8 @@ pub struct Window {
     /// The stack that was picked.
     stack: Option<usize>,
     saved: Option<SavedScene>,
+    /// A place in the series that waits for the volume.
+    place: Option<(SeriesId, Vec3)>,
     requests: u64,
     pub drawn: bool,
     /// In the frame before.
@@ -116,6 +120,7 @@ impl Window {
             next_over: over,
             stack: None,
             saved: None,
+            place: None,
             requests: 0,
             drawn: false,
             was_drawn: false,
@@ -184,6 +189,48 @@ impl Window {
             Stage::Ready(scene) => Some(scene),
             _ => None,
         }
+    }
+
+    /// Moves the crosshair to a place in the patient coordinates of this series, as soon as it
+    /// is there. Nothing happens when this window has another series.
+    pub fn show_position(&mut self, series: SeriesId, at: Vec3) {
+        if at.iter().all(|x| x.is_finite()) {
+            self.place = Some((series, at));
+            self.go_to_place();
+        }
+    }
+
+    fn go_to_place(&mut self) {
+        let Some((series, at)) = self.place else {
+            return;
+        };
+        let over = match self.adding {
+            Adding::Finding(s, _) | Adding::Loading(s, _) => Some(s),
+            _ => self.next_over,
+        };
+        let done = match &mut self.stage {
+            Stage::Ready(scene) => scene.show_position(series, at) || over != Some(series),
+            Stage::Failed(..) => true,
+            _ => series != self.series && over != Some(series),
+        };
+        if done {
+            self.place = None;
+        }
+    }
+
+    /// The base, when it is the whole series.
+    pub fn loaded(&self) -> Option<Loaded> {
+        let scene = self.scene()?;
+        if scene.time.is_some() || scene.note.is_some() {
+            return None;
+        }
+        let on_gpu = scene.base.on_gpu.as_ref();
+        let on_gpu = on_gpu.filter(|g| g.detail == Detail::Full);
+        Some(Loaded {
+            series: self.series,
+            volume: Arc::clone(scene.base.volume.as_ref()?),
+            on_gpu: on_gpu.and_then(|g| g.volume().cloned()),
+        })
     }
 
     /// Main memory of its volumes, including one that waits for an answer of the user.
@@ -276,6 +323,7 @@ impl Window {
             self.add(series, result);
         }
         let ctx = env.services.tasks.bus.ctx();
+        self.go_to_place();
         if let Stage::Ready(scene) = &mut self.stage {
             scene.logic(env.gfx, env.needs_gpu, ctx);
         }

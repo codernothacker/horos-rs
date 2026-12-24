@@ -90,6 +90,16 @@ pub(crate) fn is_text(vr: VR) -> bool {
     )
 }
 
+/// Bytes of one value, 0 for text and sequences.
+pub(crate) fn unit(vr: VR) -> usize {
+    match vr {
+        VR::US | VR::SS => 2,
+        VR::UL | VR::SL | VR::FL | VR::AT | VR::OF | VR::OL => 4,
+        VR::FD | VR::OD | VR::OV | VR::SV | VR::UV => 8,
+        _ => 0,
+    }
+}
+
 fn has_long_header(vr: VR) -> bool {
     use VR::{OB, OD, OF, OL, OV, OW, SQ, SV, UC, UN, UR, UT, UV};
     matches!(

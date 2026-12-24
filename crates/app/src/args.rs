@@ -1,4 +1,4 @@
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::path::PathBuf;
 use std::time::Duration;
 use viewer_render::wgpu::Backends;
@@ -6,6 +6,12 @@ use viewer_render::wgpu::Backends;
 pub const HELP: &str = "\
 viewer-app: DICOM viewer. Not for diagnostic use.
 
+  viewer-app [options] [PATH...]
+
+  PATH               import a file or folder and open its study, or show the study list when
+                     there are several. When the program is running with the same library,
+                     that one does it, and the other options have no effect
+  --                 what follows are paths, also when they begin with a dash
   --library DIR      folder of the study library (default: in the user's local app data)
   --import PATH      import a file or folder at the start; may be repeated
   --backend NAME     auto (default), dx12, vulkan, metal or gl
@@ -66,6 +72,8 @@ pub struct Args {
     pub mode: Mode,
     pub library: Option<PathBuf>,
     pub import: Vec<PathBuf>,
+    /// To be imported and shown.
+    pub open: Vec<PathBuf>,
     pub flow: Option<PathBuf>,
     pub flow_part: FlowPart,
     pub flow_screens: bool,
@@ -88,11 +96,31 @@ impl Args {
     }
 }
 
+/// Everything else is a path.
+pub fn is_option(arg: &OsStr) -> bool {
+    arg.as_encoded_bytes().starts_with(b"-")
+}
+
+/// Options that are followed by a value.
+pub const WITH_VALUE: [&str; 10] = [
+    "--library",
+    "--import",
+    "--flow",
+    "--flow-part",
+    "--flow-limit",
+    "--backend",
+    "--volume",
+    "--bench",
+    "--capture",
+    crate::restart::FLAG,
+];
+
 pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> {
     let mut args = Args {
         mode: Mode::Viewer,
         library: None,
         import: Vec::new(),
+        open: Vec::new(),
         flow: None,
         flow_part: FlowPart::Base,
         flow_screens: false,
@@ -107,6 +135,14 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
         restarted: Vec::new(),
     };
     while let Some(arg) = input.next() {
+        if !is_option(&arg) {
+            args.open.push(arg.into());
+            continue;
+        }
+        if arg == "--" {
+            args.open.extend(input.by_ref().map(PathBuf::from));
+            break;
+        }
         let arg = arg.to_string_lossy().into_owned();
         // Paths stay as they are; on Windows they need not be valid Unicode.
         let mut path = || input.next().ok_or_else(|| format!("{arg} needs a value"));
@@ -175,6 +211,9 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
     if args.mode == Mode::Viewer && args.capture.is_some() {
         return Err("--capture needs --prototype".into());
     }
+    if args.open.iter().any(|p| p.as_os_str().is_empty()) {
+        return Err("the name of a file is empty".into());
+    }
     if args.flow_screens && !cfg!(windows) {
         return Err("--flow-screens works on Windows only".into());
     }
@@ -187,6 +226,28 @@ mod tests {
 
     fn run(line: &str) -> Result<Args, String> {
         parse(line.split_whitespace().map(OsString::from))
+    }
+
+    #[test]
+    fn paths() {
+        let a = run("--library l a.dcm --import b folder --software").unwrap();
+        assert_eq!(a.open, [PathBuf::from("a.dcm"), PathBuf::from("folder")]);
+        assert_eq!(a.import, [PathBuf::from("b")]);
+        assert!(a.software);
+        let a = run("a -- -b --software").unwrap();
+        let paths = ["a", "-b", "--software"].map(PathBuf::from);
+        assert_eq!((a.open, a.software), (paths.into(), false));
+        assert!(parse([OsString::new()].into_iter()).is_err());
+    }
+
+    #[test]
+    fn options_with_a_value() {
+        let options = HELP.split_whitespace().filter(|w| w.starts_with("--"));
+        for option in options.filter(|o| *o != "--") {
+            let result = run(option);
+            let needs = result == Err(format!("{option} needs a value"));
+            assert_eq!(needs, WITH_VALUE.contains(&option), "{option}");
+        }
     }
 
     #[test]
@@ -218,7 +279,8 @@ mod tests {
             "--prototype --bench x",
             "--capture d",
             "--library",
-            "file.dcm",
+            "--file.dcm",
+            "-x",
         ] {
             assert!(run(bad).is_err(), "{bad}");
         }

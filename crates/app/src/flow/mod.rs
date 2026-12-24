@@ -7,6 +7,7 @@
 mod base;
 mod browser;
 mod cpr;
+mod handover;
 mod media;
 mod migrate;
 mod mpr;
@@ -17,11 +18,11 @@ mod restart;
 mod roi;
 mod viewer;
 mod volume3d;
+mod writer;
 
 use crate::app::{App, viewport_id};
 use crate::args::{Args, FlowPart};
 use crate::feature::{FeatureTab, Request};
-use crate::prototype::save_png;
 use crate::tasks::lock;
 use crate::timing::{self, Action, Limits, Summary};
 use crate::viewer::{StudyView, TileRecord, ViewId};
@@ -34,6 +35,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use viewer_engine::ViewState;
+use writer::Writer;
 
 /// Passes drawn after a step before its picture is taken.
 const SETTLE: u64 = 4;
@@ -305,6 +307,7 @@ type Captures = Arc<Mutex<Vec<Picture>>>;
 
 pub struct Flow {
     shared: Arc<Shared>,
+    writer: Writer,
     screens: bool,
     steps: VecDeque<Box<dyn Step>>,
     stage: Stage,
@@ -432,8 +435,10 @@ impl Flow {
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
         });
+        let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {
             shared,
+            writer,
             screens: args.flow_screens,
             steps: steps.into(),
             stage: Stage::new(dir),
@@ -458,6 +463,9 @@ impl Flow {
     /// The device is lost, and the program started again goes on with the steps.
     pub fn hand_over(&mut self) {
         self.shared.say(HANDED_OVER);
+        if let Err(e) = self.writer.finish() {
+            self.shared.say(&e);
+        }
         self.finished = true;
         *lock(&self.shared.finished) = true;
     }
@@ -505,7 +513,8 @@ impl Flow {
             self.record.gaps_ms.push((ms * 10.0).round() / 10.0);
             self.stage.inputs.sent(app);
         }
-        let result = self.advance(app, ctx);
+        let saved = self.writer.check();
+        let result = saved.and_then(|()| self.advance(app, ctx));
         self.last_tick = Some(Instant::now());
         match result {
             Ok(false) => {}
@@ -518,6 +527,7 @@ impl Flow {
     }
 
     fn finish(&mut self, ctx: &egui::Context, error: Option<String>) {
+        let error = error.or(self.writer.finish().err());
         self.finished = true;
         *lock(&self.shared.finished) = true;
         {
@@ -704,7 +714,7 @@ impl Flow {
         for (id, image) in &captures {
             let name = self.wanted.iter().find(|w| w.0 == *id).map(|w| &w.1);
             let name = name.ok_or("a picture of an unknown window")?;
-            save_png(&self.shared.dir.join(name), image).map_err(|e| format!("{name}: {e}"))?;
+            self.writer.save(name.clone(), Arc::clone(image));
             self.record.pictures.push(name.clone());
         }
         Ok(captures)
@@ -724,8 +734,7 @@ impl Flow {
         let name = format!("{}.screen.png", self.record.name);
         let failed = |e: String| format!("no picture of the screen: {e}");
         let picture = crate::desktop::picture().map_err(failed)?;
-        let saved = save_png(&self.shared.dir.join(&name), &picture);
-        saved.map_err(|e| failed(e.to_string()))?;
+        self.writer.save(name.clone(), Arc::new(picture));
         self.record.pictures.push(name);
         Ok(())
     }

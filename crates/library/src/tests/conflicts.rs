@@ -859,7 +859,7 @@ fn a_version_1_database_is_upgraded() {
     let version: i64 = db
         .pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap();
-    assert_eq!(version, 2);
+    assert_eq!(version, 3);
     let rows = library.studies(&StudyQuery::default()).unwrap().rows;
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|r| r.comment == "old comment"));

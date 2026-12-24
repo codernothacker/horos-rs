@@ -313,6 +313,24 @@ impl Scene {
         self.planes.apply(command)
     }
 
+    /// False when neither the base nor the one over it is this series.
+    pub fn show_position(&mut self, series: SeriesId, at: Vec3) -> bool {
+        let to = if self.base.series == series {
+            at
+        } else if let Some(over) = self.over.as_ref().filter(|o| o.layer.series == series) {
+            // The way back: how far it is along each axis of the base.
+            let there = over.fusion.base_to_overlay();
+            let origin = there.point([0.0; 3]);
+            let moved = [0, 1, 2].map(|i| at[i] - origin[i]);
+            [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]
+                .map(|axis| dot(there.direction(axis), moved))
+        } else {
+            return false;
+        };
+        self.apply(Command::MoveCrosshair { to });
+        true
+    }
+
     pub fn set_slab(&mut self, thickness: f64, mode: SlabMode) {
         self.apply(Command::SetSlab {
             view: self.slab_one.then_some(self.active),

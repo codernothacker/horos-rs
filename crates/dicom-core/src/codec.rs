@@ -45,6 +45,34 @@ impl Codec {
     }
 }
 
+/// What a transfer syntax that is not decoded is called, for the user.
+pub(crate) fn unsupported_name(uid: &str) -> Option<&'static str> {
+    let number = uid.strip_prefix("1.2.840.10008.1.2.")?;
+    // The video formats exist a second time, for streams in many fragments.
+    let number = number
+        .strip_suffix(".1")
+        .filter(|n| n.len() == 5)
+        .unwrap_or(number);
+    Some(match number {
+        "4.52" | "4.54" | "4.56" => "JPEG with arithmetic coding",
+        "4.53" | "4.55" => "progressive JPEG",
+        "4.58" => "lossless JPEG with arithmetic coding",
+        "4.59" | "4.61" | "4.63" => "hierarchical JPEG",
+        "4.60" | "4.62" | "4.64" => "hierarchical JPEG with arithmetic coding",
+        "4.65" => "lossless hierarchical JPEG",
+        "4.66" => "lossless hierarchical JPEG with arithmetic coding",
+        "4.92" | "4.93" => "JPEG 2000 Part 2, multi-component",
+        "4.94" | "4.95" => "JPIP, the image is on a server and not in the file",
+        "4.204" | "4.205" => "JPIP with HTJ2K, the image is on a server and not in the file",
+        "4.100" | "4.101" => "MPEG-2 video",
+        "4.102" | "4.103" | "4.104" | "4.105" | "4.106" => "MPEG-4 AVC / H.264 video",
+        "4.107" | "4.108" => "HEVC / H.265 video",
+        "4.110" | "4.111" | "4.112" => "JPEG XL",
+        "8.1" => "deflated image frames",
+        _ => return None,
+    })
+}
+
 pub(crate) enum Samples {
     U8(Vec<u8>),
     U16(Vec<u16>),
@@ -235,6 +263,8 @@ struct JpegHeader {
     /// Identifier and sampling factors of each component.
     components: Vec<(u8, u8)>,
     adobe_transform: Option<u8>,
+    /// A JFIF marker, which means YCbCr.
+    jfif: bool,
     /// Number of components in the first scan, and the offset of its Ss byte.
     scan_components: usize,
     scan_parameters: usize,
@@ -276,6 +306,7 @@ fn jpeg_header(data: &[u8]) -> Option<JpegHeader> {
                 }
             }
             0xEE if body.starts_with(b"Adobe") => h.adobe_transform = body.get(11).copied(),
+            0xE0 if body.starts_with(b"JFIF\0") => h.jfif = true,
             0xDA => {
                 h.scan_components = usize::from(*body.first()?);
                 h.scan_parameters = at + 3 + h.scan_components * 2;
@@ -308,20 +339,35 @@ fn jpeg(data: &[u8], image: &ImageInfo) -> Result<Decoded> {
     }
 
     let lossless = header.process == 0xC3;
-    if !matches!(header.process, 0xC0..=0xC3) {
-        return Err(DicomError::Unsupported(format!(
-            "arithmetic or hierarchical JPEG (SOF{})",
-            header.process - 0xC0
-        )));
+    let kind = match header.process {
+        0xC0..=0xC3 => None,
+        0xC5..=0xC7 => Some("hierarchical JPEG"),
+        0xC9..=0xCB => Some("JPEG with arithmetic coding"),
+        0xCD..=0xCF => Some("hierarchical JPEG with arithmetic coding"),
+        _ => Some("JPEG-LS in a transfer syntax for JPEG"),
+    };
+    if let Some(kind) = kind {
+        return Err(DicomError::Unsupported(kind.into()));
     }
     let samples = if header.precision > 8 && !lossless {
-        if header.precision != 12 || components != 1 {
+        if header.precision != 12 || !matches!(components, 1 | 3) {
             return Err(DicomError::Unsupported(format!(
                 "{}-bit DCT JPEG with {components} components",
                 header.precision
             )));
         }
-        Samples::U16(jpeg12::decode(data, header.width, header.height)?)
+        if components == 3 {
+            check_colour_12(data, &header, image)?;
+            repaired = jpeg12::raw_colour(data)
+                .ok_or_else(|| DicomError::codec(CODEC, "the header is damaged"))?;
+            data = &repaired;
+        }
+        Samples::U16(jpeg12::decode(
+            data,
+            header.width,
+            header.height,
+            components,
+        )?)
     } else {
         contain(CODEC, || {
             let mut decoder = jpeg_decoder::Decoder::new(data);
@@ -353,6 +399,68 @@ fn jpeg(data: &[u8], image: &ImageInfo) -> Result<Decoded> {
     };
     check_length(CODEC, &decoded, image)?;
     Ok(decoded)
+}
+
+/// 12-bit colour is rare, so anything in it that is unusual or that contradicts
+/// itself is refused and not guessed.
+fn check_colour_12(data: &[u8], header: &JpegHeader, image: &ImageInfo) -> Result<()> {
+    const CODEC: &str = "JPEG 12-bit";
+    let refuse = |what: &str| {
+        Err(DicomError::Unsupported(format!(
+            "12-bit colour JPEG {what}"
+        )))
+    };
+    if header.process != 0xC1 {
+        return refuse("that is not sequential");
+    }
+    // Where the chroma zero is depends on the number of bits.
+    if image.bits_stored != 12 {
+        return Err(mismatch(CODEC, "Bits Stored", 12, image.bits_stored));
+    }
+    if image.signed {
+        return refuse("with signed samples");
+    }
+    let sampling = |i: usize| (header.components[i].1 >> 4, header.components[i].1 & 15);
+    let (y, c) = (sampling(0), sampling(1));
+    let ratio = |a: u8, b: u8| (b != 0 && a.is_multiple_of(b)).then(|| a / b);
+    let subsampled = match (ratio(y.0, c.0), ratio(y.1, c.1)) {
+        _ if c != sampling(2) => return refuse("with an unusual subsampling"),
+        (Some(1), Some(1)) => false,
+        (Some(2), Some(1 | 2)) => true,
+        _ => return refuse("with a subsampling other than 4:4:4, 4:2:2 and 4:2:0"),
+    };
+    let ids: Vec<u8> = header.components.iter().map(|c| c.0).collect();
+    match header.adobe_transform {
+        Some(0) if subsampled => return refuse("with subsampled RGB"),
+        Some(0 | 1) => {}
+        Some(_) => return refuse("with an unknown Adobe colour transform"),
+        // Without that marker the other signs must not speak against the
+        // file header.
+        None if subsampled && ids != *b"RGB" => {}
+        None => {
+            let ybr = match image.photometric {
+                Photometric::Rgb => false,
+                Photometric::YbrFull | Photometric::YbrFull422 => true,
+                _ => return refuse("with this Photometric Interpretation"),
+            };
+            if (ids == *b"RGB" && ybr) || (header.jfif && !ybr) {
+                return refuse("whose colour space is not the one in the file header");
+            }
+        }
+    }
+    let mut scanned =
+        jpeg12::scanned_components(data).ok_or_else(|| DicomError::codec(CODEC, "cut short"))?;
+    let mut expected = ids;
+    scanned.sort_unstable();
+    expected.sort_unstable();
+    expected.dedup();
+    if scanned != expected || expected.len() != 3 {
+        return Err(DicomError::codec(
+            CODEC,
+            "a colour component is missing or comes twice",
+        ));
+    }
+    Ok(())
 }
 
 /// PS3.5 8.2.1 makes the DICOM header decide how colours are stored. It is
@@ -411,8 +519,14 @@ fn jpeg_ls(data: &[u8], image: &ImageInfo, samples: usize) -> Result<Decoded> {
         (header.width, header.height),
         components as u32,
     )?;
+    // CharLS 2.4.5 reads zeros without end behind data that stops inside a
+    // scan. With an end marker there it notices. More bytes than the picture
+    // needs do no harm.
+    let mut ended = Vec::with_capacity(data.len() + 2);
+    ended.extend_from_slice(data);
+    ended.extend_from_slice(&[0xFF, 0xD9]);
     let bytes = charls::CharLS::default()
-        .decode(data)
+        .decode(&ended)
         .map_err(|e| DicomError::codec(CODEC, e))?;
     let samples = if header.precision <= 8 {
         Samples::U8(bytes)
@@ -530,6 +644,26 @@ fn jpeg_2000(data: &[u8], image: &ImageInfo, samples: usize) -> Result<Decoded> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_of_unsupported_formats() {
+        let name = |n: &str| unsupported_name(&format!("1.2.840.10008.1.2.{n}")).unwrap();
+        for n in 100..=108 {
+            assert!(name(&format!("4.{n}")).ends_with("video"));
+        }
+        assert_eq!(name("4.103.1"), name("4.103"));
+        assert_eq!(name("4.110"), "JPEG XL");
+        assert_eq!(unsupported_name("1.2.840.10008.1.2.4.1"), None);
+        assert_eq!(unsupported_name("1.2.3"), None);
+        // No name for what is decoded.
+        for n in [
+            "", ".1", ".1.98", ".1.99", ".2", ".5", ".4.50", ".4.51", ".4.57", ".4.70", ".4.80",
+            ".4.81", ".4.90", ".4.91", ".4.201", ".4.202", ".4.203",
+        ] {
+            let uid = format!("1.2.840.10008.1.2{n}");
+            assert!(Codec::from_uid(&uid).is_ok() && unsupported_name(&uid).is_none());
+        }
+    }
 
     #[test]
     fn pack_bits_example() {
