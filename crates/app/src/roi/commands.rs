@@ -5,6 +5,7 @@ use super::images::{Known, Place};
 use super::store::count;
 use super::worker::Job;
 use super::{Answer, Canvas, Growing, Rois, Settings, horos_file, values};
+use crate::look::search;
 use crate::tasks::{Bus, Message};
 use crate::viewer;
 use eframe::egui::{self, Button, DragValue, Ui};
@@ -135,7 +136,7 @@ impl Rois {
             if key.is_empty() {
                 button
             } else {
-                button.shortcut_text(format!("{command}{key}"))
+                button.shortcut_text(search::key(format!("{command}{key}")))
             }
         };
         if ui.add_enabled(some, keyed("Copy ROIs", "C")).clicked() {
@@ -162,7 +163,7 @@ impl Rois {
             if ui.button("Region growing\u{2026}").clicked() {
                 self.start_growing();
             }
-            ui.menu_button("Brush", |ui| self.brush_menu(ui, settings));
+            search::sub(ui, "Brush", |ui| self.brush_menu(ui, settings));
         });
         ui.separator();
         if ui.button("Volume over the series\u{2026}").clicked() {

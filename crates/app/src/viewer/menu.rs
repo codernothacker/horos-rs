@@ -5,6 +5,7 @@ use super::settings::Annotations;
 use super::toolbar::VIEWS;
 use super::{Content, KeyImages, StudyView, ViewContext, ViewRequest};
 use crate::feature::{self, Kind};
+use crate::look::search;
 use eframe::egui::{Button, ScrollArea, Ui};
 use std::f64::consts::{FRAC_PI_2, PI};
 use viewer_engine::{Clut, Command, WindowChoice, Zoom, color_table_names};
@@ -13,7 +14,8 @@ use viewer_engine::{Clut, Command, WindowChoice, Zoom, color_table_names};
 const TILES: u32 = 4;
 
 fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
-    ui.add(Button::new(text).shortcut_text(key)).clicked()
+    ui.add(Button::new(text).shortcut_text(search::key(key)))
+        .clicked()
 }
 
 impl StudyView {
@@ -25,7 +27,7 @@ impl StudyView {
             ("Previous Series", "Ctrl+Left", false),
         ] {
             let next = self.series_beside(forward);
-            let button = Button::new(text).shortcut_text(key);
+            let button = Button::new(text).shortcut_text(search::key(key));
             if ui.add_enabled(next.is_some(), button).clicked()
                 && let Some(next) = next
             {
@@ -43,7 +45,7 @@ impl StudyView {
             if entry(ui, "Reset Image View", "R") {
                 self.apply(Command::Reset);
             }
-            ui.menu_button("Scale", |ui| {
+            search::sub(ui, "Scale", |ui| {
                 if entry(ui, "No Rescale Size (100%)", "") {
                     self.apply(Command::SetZoom(Zoom::Scale(1.0)));
                 }
@@ -51,7 +53,7 @@ impl StudyView {
                     self.apply(Command::SetZoom(Zoom::Fit));
                 }
             });
-            ui.menu_button("Orientation", |ui| {
+            search::sub(ui, "Orientation", |ui| {
                 for (text, key, command) in [
                     ("Flip Image Horizontal", "H", Command::FlipHorizontal),
                     ("Flip Image Vertical", "V", Command::FlipVertical),
@@ -83,13 +85,13 @@ impl StudyView {
         }
         let mut over = None;
         ui.add_enabled_ui(active, |ui| {
-            ui.menu_button("Fusion", |ui| over = self.series_on_top(ui));
+            search::sub(ui, "Fusion", |ui| over = self.series_on_top(ui));
         });
         if let Some(series) = over {
             self.lay_over(series, cx);
         }
         ui.separator();
-        ui.menu_button("Sync Series (Same Study)", |ui| {
+        search::sub(ui, "Sync Series (Same Study)", |ui| {
             ui.checkbox(&mut cx.settings.sync_position, "Position");
             ui.checkbox(&mut cx.settings.sync_window, "Window Width & Level");
             ui.checkbox(&mut cx.settings.sync_zoom, "Zoom and Pan");
@@ -99,11 +101,11 @@ impl StudyView {
         ui.separator();
         self.annotation_menu(ui, cx);
         ui.add_enabled_ui(active, |ui| {
-            ui.menu_button("Window Width & Level", |ui| self.window_entries(ui));
-            ui.menu_button("Color Look Up Table", |ui| self.colour_entries(ui));
+            search::sub(ui, "Window Width & Level", |ui| self.window_entries(ui));
+            search::sub(ui, "Color Look Up Table", |ui| self.colour_entries(ui));
             let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
             ui.add_enabled_ui(several, |ui| {
-                ui.menu_button("Thick Slab", |ui| {
+                search::sub(ui, "Thick Slab", |ui| {
                     let slab = self.kinds_of_slab(ui);
                     self.set_slab(slab);
                 });
@@ -153,7 +155,7 @@ impl StudyView {
     fn key_entries(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {
         ui.add_enabled_ui(active, |ui| {
             let on = self.active().is_some_and(Content::is_key);
-            let mark = Button::selectable(on, "Key Image").shortcut_text("K");
+            let mark = Button::selectable(on, "Key Image").shortcut_text(search::key("K"));
             if ui.add(mark).clicked() {
                 self.toggle_key(cx.services);
             }
@@ -176,7 +178,7 @@ impl StudyView {
 
     fn annotation_menu(&self, ui: &mut Ui, cx: &mut ViewContext) {
         let s = &mut *cx.settings;
-        ui.menu_button("Annotations", |ui| {
+        search::sub(ui, "Annotations", |ui| {
             let now = s.level();
             for (text, level) in [
                 ("None", Annotations::None),
@@ -250,7 +252,7 @@ impl StudyView {
 
     fn tiling_menus(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {
         ui.add_enabled_ui(active, |ui| {
-            ui.menu_button("Image Tiling", |ui| {
+            search::sub(ui, "Image Tiling", |ui| {
                 let now = self.active().map(Content::grid).unwrap_or_default();
                 for rows in 1..=TILES {
                     if rows > 1 {
@@ -266,14 +268,14 @@ impl StudyView {
             });
         });
         let (rows, columns) = (self.grid.rows(), self.grid.columns());
-        ui.menu_button("Windows Tiling - Rows", |ui| {
+        search::sub(ui, "Windows Tiling - Rows", |ui| {
             for n in 1..=TILES {
                 if ui.radio(rows == n, n.to_string()).clicked() {
                     self.set_layout(n, columns, cx.services);
                 }
             }
         });
-        ui.menu_button("Windows Tiling - Columns", |ui| {
+        search::sub(ui, "Windows Tiling - Columns", |ui| {
             for n in 1..=TILES {
                 if ui.radio(columns == n, n.to_string()).clicked() {
                     self.set_layout(rows, n, cx.services);

@@ -17,6 +17,7 @@ mod flow;
 mod gpu_info;
 mod handover;
 mod icon;
+mod look;
 mod lost;
 mod media;
 mod migrate;

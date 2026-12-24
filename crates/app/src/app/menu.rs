@@ -4,6 +4,7 @@
 use super::{App, Tab};
 use crate::browser::{Browser, BrowserContext, Request, TOOLBAR};
 use crate::feature::{self, Command, FeatureTab, Kind, Planes};
+use crate::look::search::{self, Answer, Search};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
 use crate::{pacs, theme, toolbar};
@@ -49,6 +50,15 @@ const KEYS: [(Act, Modifiers, Key); 10] = [
     (Act::Minimize, COMMAND, Key::M),
 ];
 
+/// The ways to see a series as a volume.
+const VOLUME: [&str; 5] = [
+    "3D MPR",
+    "3D Curved-MPR",
+    "2D Orthogonal MPR",
+    "3D MIP",
+    "3D Volume Rendering",
+];
+
 /// What the menus are about: the tab in front of the window that they are in.
 #[derive(Clone, Copy)]
 struct Front {
@@ -66,7 +76,7 @@ impl Front {
 fn keyed(ui: &Ui, text: &str, modifiers: Modifiers, key: Key) -> Button<'static> {
     let shortcut = KeyboardShortcut::new(modifiers, key);
     let shortcut = ui.ctx().format_shortcut(&shortcut);
-    Button::new(text.to_owned()).shortcut_text(shortcut)
+    Button::new(text.to_owned()).shortcut_text(search::key(shortcut))
 }
 
 impl App {
@@ -92,35 +102,62 @@ impl App {
                 }
                 MenuBar::new().ui(ui, |ui| self.menus(ui, front));
             });
+        self.search_ui(ui.ctx(), front);
+    }
+
+    /// Opens the command search for the window that is drawn now.
+    fn begin_search(&mut self, ctx: &egui::Context, front: Front) {
+        let all = search::functions(|ui| self.menus(ui, front));
+        self.search = Some((ctx.viewport_id(), Search::new(all)));
+    }
+
+    fn search_ui(&mut self, ctx: &egui::Context, front: Front) {
+        let Some((window, search)) = &mut self.search else {
+            return;
+        };
+        if *window != ctx.viewport_id() {
+            return;
+        }
+        match search.ui(ctx) {
+            Answer::Open => {}
+            Answer::Closed => self.search = None,
+            Answer::Chosen(function) => {
+                self.search = None;
+                search::press(ctx, &function, |ui| self.menus(ui, front));
+            }
+        }
     }
 
     fn menus(&mut self, ui: &mut Ui, front: Front) {
-        ui.menu_button("File", |ui| self.file_menu(ui, front));
-        ui.menu_button("Network", |ui| self.network_menu(ui, front));
-        ui.menu_button("Edit", |ui| self.edit_menu(ui, front));
-        ui.menu_button("Format", |ui| self.format_menu(ui, front));
+        search::sub(ui, "File", |ui| self.file_menu(ui, front));
+        search::sub(ui, "Network", |ui| self.network_menu(ui, front));
+        search::sub(ui, "Edit", |ui| self.edit_menu(ui, front));
+        search::sub(ui, "Format", |ui| self.format_menu(ui, front));
         let view = front.view.is_some();
         ui.add_enabled_ui(view, |ui| {
-            ui.menu_button("2D Viewer", |ui| {
+            search::sub(ui, "2D Viewer", |ui| {
                 self.in_view(front, |view, cx| view.image_menu(ui, cx));
             });
         });
         let series = self.series_for_volume(front);
         ui.add_enabled_ui(series.is_some(), |ui| {
-            ui.menu_button("3D Viewer", |ui| self.volume_menu(ui, front, series));
+            search::sub(ui, "3D Viewer", |ui| self.volume_menu(ui, front, series));
         });
         ui.add_enabled_ui(view, |ui| {
-            ui.menu_button("ROI", |ui| {
+            search::sub(ui, "ROI", |ui| {
                 self.in_view(front, |view, cx| view.roi_menu(ui, cx));
             });
         });
-        ui.menu_button("Recent Studies", |ui| {
+        search::sub(ui, "Recent Studies", |ui| {
             self.in_browser(|browser, cx| browser.recent_menu(ui, cx));
         });
-        ui.menu_button("Window", |ui| self.window_menu(ui, front));
+        search::sub(ui, "Window", |ui| self.window_menu(ui, front));
     }
 
     fn menu_keys(&mut self, ui: &Ui, front: Front) {
+        if ui.input_mut(|i| i.consume_key(COMMAND, Key::K)) {
+            self.begin_search(ui.ctx(), front);
+        }
         for (act, modifiers, key) in KEYS {
             // In Horos it resets the image there, and with another key it is for the query.
             if act == Act::Query && front.view.is_some() {
@@ -251,10 +288,10 @@ impl App {
         ui.separator();
         self.in_browser(|browser, _| browser.album_menu_of_bar(ui));
         ui.separator();
-        ui.menu_button("Report", |ui| {
+        search::sub(ui, "Report", |ui| {
             self.entry(ui, "Open Report…", Act::Report, front);
         });
-        ui.menu_button("Import", |ui| {
+        search::sub(ui, "Import", |ui| {
             self.entry(ui, "Import Files…", Act::Import, front);
             let folder = Button::new("Import Folder…");
             if ui
@@ -264,7 +301,7 @@ impl App {
                 self.browser_request(Request::PickFolder);
             }
         });
-        ui.menu_button("Export", |ui| {
+        search::sub(ui, "Export", |ui| {
             self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
             self.entry(ui, "Export to DICOM File(s)…", Act::Export, front);
         });
@@ -278,7 +315,7 @@ impl App {
         self.entry(ui, "Delete Selected Exam…", Act::Delete, front);
         let some = front.is_list() && !self.browser.selected().is_empty();
         ui.add_enabled_ui(some, |ui| {
-            ui.menu_button("Selected Exam", |ui| {
+            search::sub(ui, "Selected Exam", |ui| {
                 self.in_browser(|browser, cx| browser.actions(ui, cx));
             });
         });
@@ -336,7 +373,7 @@ impl App {
             toolbar::open_sheet(ui.ctx(), bar);
         }
         let covers = self.full_screen.is_some();
-        let full = Button::selectable(covers, "Fullscreen").shortcut_text("F11");
+        let full = Button::selectable(covers, "Fullscreen").shortcut_text(search::key("F11"));
         if ui.add_enabled(front.view.is_some(), full).clicked()
             && let Some(id) = front.view
         {
@@ -357,6 +394,9 @@ impl App {
     fn volume_menu(&mut self, ui: &mut Ui, front: Front, series: Option<SeriesId>) {
         ui.set_min_width(180.0);
         let Some(series) = series else {
+            for text in VOLUME {
+                ui.add_enabled(false, Button::new(text));
+            }
             return;
         };
         let content = front.view.and_then(|id| self.views.get(&id.0)?.active());
@@ -365,15 +405,11 @@ impl App {
             None => Planes::of(series),
         };
         let entries = [
-            ("3D MPR", Kind::Mpr, Command::OpenSeries(series)),
-            ("3D Curved-MPR", Kind::Cpr, Command::OpenSeries(series)),
-            ("2D Orthogonal MPR", Kind::Mpr, Command::OpenPlanes(planes)),
-            ("3D MIP", Kind::Volume3d, Command::OpenSeries(series)),
-            (
-                "3D Volume Rendering",
-                Kind::Volume3d,
-                Command::OpenRendering(series),
-            ),
+            (VOLUME[0], Kind::Mpr, Command::OpenSeries(series)),
+            (VOLUME[1], Kind::Cpr, Command::OpenSeries(series)),
+            (VOLUME[2], Kind::Mpr, Command::OpenPlanes(planes)),
+            (VOLUME[3], Kind::Volume3d, Command::OpenSeries(series)),
+            (VOLUME[4], Kind::Volume3d, Command::OpenRendering(series)),
         ];
         for (text, kind, command) in entries {
             if ui.button(text).clicked() {

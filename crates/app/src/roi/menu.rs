@@ -3,6 +3,7 @@
 
 use super::commands::Table;
 use super::{Rois, Settings, TOOLS};
+use crate::look::search;
 use eframe::egui::{Button, Ui};
 use viewer_roi_tools::{Placement, Tool, edit};
 
@@ -20,13 +21,13 @@ impl Rois {
             self.table = Some(Table::new());
         }
         ui.separator();
-        ui.menu_button("Tools", |ui| {
+        search::sub(ui, "Tools", |ui| {
             if ui.radio(self.tool.is_none(), "None").clicked() {
                 self.set_tool(None);
             }
             for (tool, name, key) in TOOLS {
                 let on = self.tool == Some(tool);
-                let button = Button::selectable(on, name).shortcut_text(key.name());
+                let button = Button::selectable(on, name).shortcut_text(search::key(key.name()));
                 if ui.add(button).clicked() {
                     self.set_tool(Some(tool));
                 }
@@ -44,7 +45,7 @@ impl Rois {
                 self.paste(ui, placement);
             }
         }
-        let delete = Button::new("Delete Selected ROI(s)").shortcut_text("Del");
+        let delete = Button::new("Delete Selected ROI(s)").shortcut_text(search::key("Del"));
         if ui.add_enabled(some && edits, delete).clicked() {
             self.edit(ui, |r, ids, _| edit::remove(&mut r.document, ids));
         }
@@ -62,7 +63,7 @@ impl Rois {
         ui.checkbox(&mut settings.shown, "Display ROIs");
         ui.checkbox(&mut settings.values, "Display Info");
         ui.separator();
-        ui.menu_button("ROI Volume", |ui| {
+        search::sub(ui, "ROI Volume", |ui| {
             if ui.button("Compute Volume…").clicked() {
                 self.start_volume(ui);
             }
@@ -76,7 +77,7 @@ impl Rois {
             if ui.button("Grow Region (2D/3D Segmentation)…").clicked() {
                 self.start_growing();
             }
-            ui.menu_button("Brush ROIs", |ui| self.brush_menu(ui, settings));
+            search::sub(ui, "Brush ROIs", |ui| self.brush_menu(ui, settings));
         });
         *settings != before
     }

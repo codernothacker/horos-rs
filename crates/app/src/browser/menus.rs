@@ -4,6 +4,7 @@ use super::filter::conditions;
 use super::settings::Shown;
 use super::table::Column;
 use super::{Browser, BrowserContext, Request, icons, split, words};
+use crate::look::search;
 use crate::{feature, theme};
 use eframe::egui::{self, Align, Key, Layout, Modifiers, Popup, Rect, Stroke, Ui, vec2};
 use std::sync::Arc;
@@ -160,13 +161,13 @@ impl Browser {
             return;
         }
         if let Some((_, study)) = self.selection.focus() {
-            let open = egui::Button::new("Open").shortcut_text("Enter");
+            let open = egui::Button::new("Open").shortcut_text(search::key("Enter"));
             if ui.add(open).clicked() {
                 self.open(study, None, &mut cx.requests);
             }
         }
         feature::study_entries(ui, cx.services, &studies);
-        ui.menu_button("Status", |ui| {
+        search::sub(ui, "Status", |ui| {
             for status in StudyStatus::ALL {
                 if ui.button(words::status(status)).clicked() {
                     self.set_status(status);
@@ -188,7 +189,7 @@ impl Browser {
                 self.show_papers();
             }
         }
-        ui.menu_button("Add to album", |ui| {
+        search::sub(ui, "Add to album", |ui| {
             let overview = Arc::clone(&self.overview);
             for album in &overview.albums {
                 if album.kind == AlbumKind::Manual && ui.button(&album.name).clicked() {
@@ -207,7 +208,7 @@ impl Browser {
         }
         ui.separator();
         let text = format!("Delete {}…", words::studies(studies.len()));
-        let delete = egui::Button::new(text).shortcut_text("Del");
+        let delete = egui::Button::new(text).shortcut_text(search::key("Del"));
         if ui.add_enabled(self.deleting.is_none(), delete).clicked() {
             self.ask_delete();
         }
@@ -258,7 +259,7 @@ impl Browser {
 
     /// The menu "Albums".
     pub fn album_menu_of_bar(&mut self, ui: &mut Ui) {
-        ui.menu_button("Albums", |ui| {
+        search::sub(ui, "Albums", |ui| {
             let overview = Arc::clone(&self.overview);
             self.new_album_entries(ui);
             if let Some(album) = self.query.album.and_then(|a| overview.album(a)) {
@@ -286,7 +287,7 @@ impl Browser {
 
     /// About the library and how the list looks.
     pub fn library_entries(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
-        ui.menu_button("Columns", |ui| columns_menu(ui, &self.columns, cx));
+        search::sub(ui, "Columns", |ui| columns_menu(ui, &self.columns, cx));
         if ui.button("Files that need a decision…").clicked() {
             self.decide();
         }

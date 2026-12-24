@@ -110,7 +110,8 @@ function Write-Licences($folder, $metadata) {
     @("OpenJPEG (translated to Rust)", "openjp2", @("LICENSE")),
     @("SQLite", "libsqlite3-sys", @()),
     @("AWS-LC", "aws-lc-sys", @("aws-lc/LICENSE", "aws-lc/third_party/fiat/LICENSE")),
-    @("Fonts", "epaint_default_fonts", @("fonts/OFL.txt", "fonts/UFL.txt", "fonts/Hack-Regular.txt", "fonts/emoji-icon-font-mit-license.txt"))
+    @("Fonts", "epaint_default_fonts", @("fonts/OFL.txt", "fonts/UFL.txt", "fonts/Hack-Regular.txt", "fonts/emoji-icon-font-mit-license.txt")),
+    @("Instrument Sans (font)", "viewer-app", @("assets/InstrumentSans-OFL.txt"))
   )
   foreach ($entry in $bundled) {
     $name, $crate, $files = $entry
