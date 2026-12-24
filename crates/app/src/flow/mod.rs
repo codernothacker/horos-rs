@@ -8,6 +8,7 @@ mod base;
 mod browser;
 mod mpr;
 mod pacs;
+mod restart;
 mod viewer;
 
 use crate::app::{App, viewport_id};
@@ -88,6 +89,10 @@ pub type Picture = (ViewportId, Arc<ColorImage>);
 
 /// What the steps share.
 pub struct Stage {
+    /// For the pictures and the report.
+    pub dir: PathBuf,
+    /// Destroys the graphics device in the middle of the next frame.
+    pub lose_while_drawing: bool,
     pub view: Option<ViewId>,
     /// The tab of a feature that the steps are about, instead of a study.
     pub tab: Option<FeatureTab>,
@@ -105,8 +110,10 @@ pub struct Stage {
 }
 
 impl Stage {
-    fn new() -> Self {
+    fn new(dir: &Path) -> Self {
         Self {
+            dir: dir.to_owned(),
+            lose_while_drawing: false,
             view: None,
             tab: None,
             note: None,
@@ -283,6 +290,9 @@ enum Phase {
     Screen(Instant),
 }
 
+/// In `flow.txt`, when the program noticed the loss itself and no panic did.
+const HANDED_OVER: &str = "the device is lost, noticed between two frames";
+
 type Captures = Arc<Mutex<Vec<Picture>>>;
 
 pub struct Flow {
@@ -381,7 +391,10 @@ impl Outcome {
 impl Flow {
     pub fn new(args: &Args, dir: &Path) -> Result<Self, String> {
         std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        let _ = std::fs::remove_file(dir.join("flow.txt"));
+        let restarts = args.restarted.len();
+        if restarts == 0 {
+            let _ = std::fs::remove_file(dir.join("flow.txt"));
+        }
         let shared = Arc::new(Shared {
             dir: dir.to_owned(),
             started: Instant::now(),
@@ -395,22 +408,24 @@ impl Flow {
             .name("flow-watchdog".into())
             .spawn(move || watch(&watched, limit))
             .map_err(|e| e.to_string())?;
-        let mut steps = base::start(!args.import.is_empty());
+        let mut steps = base::start(!args.import.is_empty(), restarts > 0);
         steps.extend(match args.flow_part {
             FlowPart::Base => base::steps(),
             FlowPart::Viewer => viewer::steps(),
             FlowPart::Browser => browser::steps(),
             FlowPart::Pacs => pacs::steps(),
             FlowPart::Mpr => mpr::steps(),
+            FlowPart::Restart => restart::steps(restarts),
         });
         Ok(Self {
             shared,
             screens: args.flow_screens,
             steps: steps.into(),
-            stage: Stage::new(),
+            stage: Stage::new(dir),
             phase: Phase::Begin,
             record: StepRecord::default(),
-            number: 0,
+            // The pictures of the program before stay.
+            number: 100 * restarts as u32,
             passes: 0,
             begin_passes: 0,
             captures: Captures::default(),
@@ -423,6 +438,13 @@ impl Flow {
             windows_made: 0,
             finished: false,
         })
+    }
+
+    /// The device is lost, and the program started again goes on with the steps.
+    pub fn hand_over(&mut self) {
+        self.shared.say(HANDED_OVER);
+        self.finished = true;
+        *lock(&self.shared.finished) = true;
     }
 
     pub fn outcome(&self) -> Outcome {
@@ -443,6 +465,12 @@ impl Flow {
         self.drawn = true;
         let shown = self.stage.settled(app) && app.browser.settled();
         self.stage.inputs.drawn(shown);
+        if self.stage.lose_while_drawing
+            && let Some(gpu) = app.gpu()
+        {
+            gpu.device.destroy();
+            panic!("made by the flow: wgpu may panic like this when the device is lost");
+        }
     }
 
     /// Call after the logic of the application, also while its windows are hidden.

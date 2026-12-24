@@ -15,8 +15,8 @@ viewer-app: DICOM viewer. Not for diagnostic use.
 Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
-  --flow-part NAME   which steps: base (default), viewer, browser, pacs or mpr. Each has its
-                     own data, see examples/make_test_data
+  --flow-part NAME   which steps: base (default), viewer, browser, pacs, mpr or restart.
+                     Each has its own data, see examples/make_test_data
   --flow-screens     with --flow, wait after each step until another program has answered
                      NAME.ready with a picture of the screen, NAME.screen.png
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
@@ -49,6 +49,8 @@ pub enum FlowPart {
     Browser,
     Pacs,
     Mpr,
+    /// After a lost graphics device.
+    Restart,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -67,6 +69,8 @@ pub struct Args {
     pub immediate: bool,
     pub bench: Option<u32>,
     pub capture: Option<PathBuf>,
+    /// Given by the program itself, see `restart.rs`.
+    pub restarted: Vec<u64>,
 }
 
 impl Args {
@@ -92,6 +96,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
         immediate: false,
         bench: None,
         capture: None,
+        restarted: Vec::new(),
     };
     while let Some(arg) = input.next() {
         let arg = arg.to_string_lossy().into_owned();
@@ -108,6 +113,13 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
             "--software" => args.software = true,
             "--no-vsync" => args.vsync = false,
             "--immediate" => args.immediate = true,
+            crate::restart::FLAG => {
+                let times = path()?.to_string_lossy().into_owned();
+                let times = times.split(',').map(str::parse);
+                args.restarted = times
+                    .collect::<Result<_, _>>()
+                    .map_err(|e| format!("{arg}: {e}"))?;
+            }
             "--capture" => args.capture = Some(path()?.into()),
             "--backend" | "--volume" | "--bench" | "--flow-limit" | "--flow-part" => {
                 let value = path()?.to_string_lossy().into_owned();
@@ -129,6 +141,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "browser" => FlowPart::Browser,
                         "pacs" => FlowPart::Pacs,
                         "mpr" => FlowPart::Mpr,
+                        "restart" => FlowPart::Restart,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

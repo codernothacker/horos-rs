@@ -133,6 +133,14 @@ impl Candidate {
     }
 }
 
+/// Bytes for the images and volumes of `viewer-render` when the settings name none. wgpu does
+/// not say how much memory a device has.
+pub fn memory_budget(info: &wgpu::AdapterInfo) -> u64 {
+    // These take it from the main memory, which all programs share.
+    let shared = in_use(info).software() || info.device_type == DeviceType::IntegratedGpu;
+    if shared { 1 << 30 } else { 2 << 30 }
+}
+
 /// The adapter that is in use.
 pub fn in_use(info: &wgpu::AdapterInfo) -> Candidate {
     Candidate::new(info, true, true)
