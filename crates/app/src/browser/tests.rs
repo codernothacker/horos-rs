@@ -1,8 +1,120 @@
 //! The study list, with clicks and keys.
 
+use super::autoclean::Candidate;
+use super::work::Done;
+use super::{Answer, Clean, PAGE};
+use crate::app::App;
+use crate::tasks::Message;
 use crate::testing::*;
-use eframe::egui;
-use egui_kittest::kittest::Queryable;
+use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::kittest::{NodeT, Queryable};
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+use viewer_library::{
+    AlbumKind, CleanReason, ImportMode, ImportOptions, Library, Received, StudyFilter, StudyId,
+    StudyPage, StudyStatus,
+};
+
+const NONE: Modifiers = Modifiers::NONE;
+const CTRL: Modifiers = Modifiers::COMMAND;
+
+/// A library with this many made-up studies.
+fn small(folder: &Path, studies: u32) -> Program {
+    let make = |data: &Path| make_test_data::browser::make_some(data, studies);
+    let mut p = with_data(folder, studies, make);
+    app(&mut p).report = None;
+    idle(&mut p);
+    p
+}
+
+/// As [`small`], with other files for the first three studies.
+fn with_conflicts(folder: &Path) -> Program {
+    let mut p = small(folder, 5);
+    let again = folder.join("more");
+    make_test_data::browser::make_conflicts(&again).unwrap();
+    app(&mut p).import(vec![again]);
+    until(&mut p, "import", |a| a.report.is_some());
+    let summary = app(&mut p).report.take().unwrap().summary;
+    assert_eq!((summary.conflicts, summary.imported), (3, 0));
+    idle(&mut p);
+    p
+}
+
+fn idle(p: &mut Program) {
+    // What was clicked in the last step.
+    p.run_steps(2);
+    until(p, "idle", |a| a.browser.idle());
+}
+
+fn click(p: &mut Program, label: &str) {
+    p.get_by_label(label).click();
+    p.run_steps(2);
+}
+
+fn key(p: &mut Program, modifiers: Modifiers, key: Key) {
+    p.key_press_modifiers(modifiers, key);
+    p.run_steps(2);
+}
+
+fn study(p: &mut Program, index: u32) -> StudyId {
+    app(p).browser.row(index).unwrap().id
+}
+
+fn row_label(p: &mut Program, index: u32) -> String {
+    app(p).browser.row(index).unwrap().patient_id.clone()
+}
+
+fn click_row(p: &mut Program, index: u32, modifiers: Modifiers) {
+    let id = row_label(p, index);
+    p.get_by_label_contains(&id).click_modifiers(modifiers);
+    p.run_steps(2);
+}
+
+fn select(p: &mut Program, indexes: &[u32]) {
+    let ids: Vec<StudyId> = indexes.iter().map(|i| study(p, *i)).collect();
+    let list = &mut app(p).browser;
+    list.select(indexes[0], ids[0]);
+    for (index, id) in indexes.iter().zip(ids).skip(1) {
+        list.toggle(*index, id);
+    }
+    idle(p);
+}
+
+fn library(p: &mut Program) -> Library {
+    app(p).library().unwrap().clone()
+}
+
+fn total(p: &mut Program) -> u32 {
+    idle(p);
+    app(p).browser.total().unwrap()
+}
+
+fn trouble(p: &mut Program) -> String {
+    let text = app(p).browser.trouble().unwrap_or_default().to_owned();
+    app(p).browser.close_notes();
+    text
+}
+
+/// Image files below a folder.
+fn files(folder: &Path) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            found.extend(files(&path));
+        } else if path.extension().is_some_and(|e| e == "dcm") {
+            found.push(path);
+        }
+    }
+    found.sort();
+    found
+}
+
+fn enabled(p: &Program, label: &str) -> bool {
+    !p.get_by_label(label).accesskit_node().is_disabled()
+}
+
+// The list
 
 #[test]
 fn import_search_and_filter() {
@@ -48,12 +160,1105 @@ fn import_search_and_filter() {
 #[test]
 fn the_end_of_a_long_list_is_read_when_it_is_shown() {
     let folder = tempfile::tempdir().unwrap();
-    let mut p = with_data(folder.path(), 120, make_test_data::browser::make);
-    app(&mut p).report = None;
-    p.step();
+    let mut p = small(folder.path(), 120);
     assert!(app(&mut p).browser.row(119).is_none());
     app(&mut p).browser.reveal(119);
     until(&mut p, "last study", |a| a.browser.row(119).is_some());
     let last = app(&mut p).browser.row(119).unwrap().patient_id.clone();
     p.get_by_label_contains(&last);
+}
+
+#[test]
+fn a_late_answer_to_an_old_question_is_ignored() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    let old = app(&mut p).browser.generation;
+    app(&mut p).browser.search("knee");
+    idle(&mut p);
+    let found = app(&mut p).browser.total();
+    assert!(found < Some(5));
+    let send = |p: &mut Program, answer| {
+        app(p).send(Message::Browser(answer));
+        p.run_steps(2);
+    };
+    let page = StudyPage {
+        rows: Vec::new(),
+        total: 77,
+    };
+    send(
+        &mut p,
+        Answer::Page {
+            generation: old,
+            page: 0,
+            result: Ok(page),
+            took: 0.0,
+        },
+    );
+    let failed = Answer::Page {
+        generation: old,
+        page: 0,
+        result: Err("old".into()),
+        took: 0.0,
+    };
+    send(&mut p, failed);
+    assert_eq!(app(&mut p).browser.total(), found);
+    assert_eq!(app(&mut p).browser.error(), None);
+
+    // The number of studies for conditions that have changed since.
+    app(&mut p)
+        .browser
+        .edit_smart_album(None, "x", &StudyFilter::default());
+    idle(&mut p);
+    let ticket = app(&mut p).browser.ticket - 1;
+    let count = Done::Count {
+        ticket,
+        result: Ok(77),
+    };
+    send(&mut p, Answer::Done(Box::new(count)));
+    assert!(p.query_by_label_contains("77").is_none());
+    p.get_by_label("No condition: all 5 studies match");
+    // Studies selected in a list that is no longer there.
+    app(&mut p).browser.close_dialog();
+    let range = Done::Range {
+        generation: old,
+        add: false,
+        result: Ok(vec![StudyId(1)]),
+    };
+    send(&mut p, Answer::Done(Box::new(range)));
+    assert!(app(&mut p).browser.selected().is_empty());
+}
+
+#[test]
+fn failures_are_shown_and_the_list_stays() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 4);
+    select(&mut p, &[0, 1]);
+    let send = |p: &mut Program, answer| {
+        app(p).send(Message::Browser(answer));
+        p.run_steps(2);
+    };
+    let e = || "it broke".to_owned();
+    send(&mut p, Answer::Overview(Err(e())));
+    assert!(trouble(&mut p).starts_with("The albums cannot be read"));
+    let generation = app(&mut p).browser.generation;
+    let places = Done::Places {
+        generation,
+        result: Err(e()),
+    };
+    send(&mut p, Answer::Done(Box::new(places)));
+    assert!(trouble(&mut p).contains("Nothing is selected"));
+    assert!(app(&mut p).browser.selected().is_empty());
+
+    app(&mut p).browser.clean_up(&Clean {
+        older_than_days: Some(1),
+        ..Default::default()
+    });
+    p.run_steps(2);
+    let ticket = app(&mut p).browser.ticket;
+    let proposed = Done::Proposed {
+        ticket,
+        result: Err(e()),
+    };
+    send(&mut p, Answer::Done(Box::new(proposed)));
+    p.get_by_label("The list cannot be made: it broke");
+    app(&mut p).browser.close_dialog();
+    app(&mut p)
+        .browser
+        .edit_smart_album(None, "x", &StudyFilter::default());
+    idle(&mut p);
+    let ticket = app(&mut p).browser.ticket;
+    let count = Done::Count {
+        ticket,
+        result: Err(e()),
+    };
+    send(&mut p, Answer::Done(Box::new(count)));
+    p.get_by_label("The studies cannot be counted: it broke");
+    app(&mut p).browser.close_dialog();
+
+    select(&mut p, &[0]);
+    app(&mut p).browser.ask_delete();
+    idle(&mut p);
+    let ticket = app(&mut p).browser.ticket;
+    let facts = Done::Facts {
+        ticket,
+        result: Err(e()),
+    };
+    send(&mut p, Answer::Done(Box::new(facts)));
+    p.get_by_label("Nothing can be deleted now");
+    assert!(app(&mut p).browser.confirm_delete().is_err());
+    click(&mut p, "Close");
+    assert_eq!(total(&mut p), 4);
+
+    // The whole list fails, and works again.
+    let page = Answer::Page {
+        generation: app(&mut p).browser.generation,
+        page: 0,
+        result: Err(e()),
+        took: 0.0,
+    };
+    send(&mut p, page);
+    p.get_by_label_contains("The study list cannot be read");
+    app(&mut p).browser.refresh();
+    assert_eq!(total(&mut p), 4);
+}
+
+// Selection
+
+#[test]
+fn several_studies_are_selected_with_the_mouse() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 8);
+    let ids: Vec<StudyId> = (0..8).map(|i| study(&mut p, i)).collect();
+    let selected = |p: &mut Program| {
+        let selected = app(p).browser.selected();
+        let mut places: Vec<usize> = selected
+            .iter()
+            .map(|s| ids.iter().position(|i| i == s).unwrap())
+            .collect();
+        places.sort_unstable();
+        places
+    };
+    click_row(&mut p, 1, NONE);
+    click_row(&mut p, 4, CTRL);
+    assert_eq!(selected(&mut p), [1, 4]);
+    p.get_by_label("2 studies selected");
+    click_row(&mut p, 6, Modifiers::SHIFT);
+    assert_eq!(selected(&mut p), [4, 5, 6], "from the last click on");
+    click_row(&mut p, 5, CTRL);
+    assert_eq!(selected(&mut p), [4, 6]);
+    click_row(&mut p, 1, Modifiers::SHIFT | CTRL);
+    assert_eq!(selected(&mut p), [1, 2, 3, 4, 5, 6]);
+    click_row(&mut p, 0, NONE);
+    assert_eq!(selected(&mut p), [0]);
+
+    // A right click on another study is about that one.
+    let id = row_label(&mut p, 7);
+    p.get_by_label_contains(&id).click_secondary();
+    p.run_steps(2);
+    assert_eq!(selected(&mut p), [7]);
+    click(&mut p, "Lock");
+    idle(&mut p);
+    assert!(app(&mut p).browser.row(7).unwrap().locked);
+    assert_eq!(selected(&mut p), [7], "it stays selected");
+}
+
+#[test]
+fn everything_works_with_the_keyboard_beyond_what_is_loaded() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 250);
+    let count = |p: &mut Program| {
+        idle(p);
+        app(p).browser.selected().len()
+    };
+    let focus = |p: &mut Program| {
+        idle(p);
+        app(p).browser.selection.focus().unwrap().0
+    };
+    key(&mut p, NONE, Key::ArrowDown);
+    assert_eq!((focus(&mut p), count(&mut p)), (0, 1));
+    key(&mut p, NONE, Key::ArrowDown);
+    key(&mut p, Modifiers::SHIFT, Key::ArrowDown);
+    assert_eq!((focus(&mut p), count(&mut p)), (2, 2));
+    key(&mut p, CTRL, Key::ArrowDown);
+    key(&mut p, CTRL, Key::ArrowDown);
+    assert_eq!((focus(&mut p), count(&mut p)), (4, 2));
+    key(&mut p, CTRL, Key::Space);
+    assert_eq!(count(&mut p), 3);
+    key(&mut p, CTRL, Key::Space);
+    assert_eq!(count(&mut p), 2);
+    key(&mut p, NONE, Key::Space);
+    assert_eq!(count(&mut p), 1);
+
+    key(&mut p, NONE, Key::Home);
+    assert!(app(&mut p).browser.row(249).is_none());
+    key(&mut p, Modifiers::SHIFT, Key::End);
+    assert_eq!((count(&mut p), focus(&mut p)), (250, 249));
+    key(&mut p, NONE, Key::PageUp);
+    assert_eq!(count(&mut p), 1);
+    assert!(focus(&mut p) < 249 && focus(&mut p) > 200);
+    key(&mut p, NONE, Key::End);
+    assert_eq!((focus(&mut p), count(&mut p)), (249, 1));
+    key(&mut p, NONE, Key::Home);
+    key(&mut p, CTRL, Key::A);
+    assert_eq!(count(&mut p), 250);
+    let all = app(&mut p).browser.selected();
+
+    // A change of the library keeps it, in every part of the list.
+    app(&mut p).browser.refresh();
+    assert_eq!(count(&mut p), 250);
+    // Another order as well, but not what a filter hides.
+    app(&mut p)
+        .browser
+        .sort(viewer_library::StudySort::PatientName);
+    assert_eq!(count(&mut p), 250);
+    app(&mut p).browser.search("knee");
+    let found = total(&mut p) as usize;
+    assert!(found < 250 && count(&mut p) <= found.min(PAGE as usize));
+    app(&mut p).browser.search("");
+    idle(&mut p);
+
+    // Studies that others have deleted are not selected any more.
+    app(&mut p).browser.select_all();
+    idle(&mut p);
+    library(&mut p).delete_studies(&all[..3]).unwrap();
+    app(&mut p).browser.refresh();
+    assert_eq!(count(&mut p), 247);
+
+    // The menu.
+    key(&mut p, NONE, Key::Home);
+    key(&mut p, Modifiers::SHIFT, Key::F10);
+    p.run_steps(2);
+    p.get_by_label_contains("Delete 1 study…");
+    key(&mut p, NONE, Key::Escape);
+    p.run_steps(2);
+    assert!(p.query_by_label_contains("Delete 1 study…").is_none());
+}
+
+#[test]
+fn keys_in_a_text_are_for_the_text() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    click_row(&mut p, 1, NONE);
+    p.get_by_role(egui::accesskit::Role::TextInput).focus();
+    p.step();
+    for k in [Key::Delete, Key::Home, Key::End, Key::Space] {
+        key(&mut p, NONE, k);
+    }
+    key(&mut p, CTRL, Key::A);
+    assert!(!app(&mut p).browser.asks());
+    assert_eq!(app(&mut p).browser.selected().len(), 1);
+    // One can go on from the search to the list.
+    key(&mut p, NONE, Key::ArrowDown);
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.selection.focus().unwrap().0, 2);
+}
+
+// Albums
+
+#[test]
+fn albums_are_made_filled_renamed_and_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 6);
+    select(&mut p, &[0, 2]);
+    click(&mut p, "Actions");
+    click(&mut p, "Add to album");
+    p.get_all_by_label("New album…").next().unwrap().click();
+    p.run_steps(3);
+    p.get_by_label("2 studies will be in it.");
+    assert!(!enabled(&p, "Create"));
+    p.get_by_label("Name").type_text("Teaching");
+    p.run_steps(2);
+    click(&mut p, "Create");
+    idle(&mut p);
+    p.get_by_label("Album Teaching, 2 studies");
+
+    // Another one is dragged in.
+    let id = row_label(&mut p, 4);
+    let from = p.get_by_label_contains(&id).rect().center();
+    let to = p.get_by_label("Album Teaching, 2 studies").rect().center();
+    drag(&mut p, egui::PointerButton::Primary, from, to - from);
+    idle(&mut p);
+    click(&mut p, "Album Teaching, 3 studies");
+    assert_eq!(total(&mut p), 3);
+    p.get_by_label("Remove filter Album: Teaching");
+
+    select(&mut p, &[0]);
+    click(&mut p, "Actions");
+    click(&mut p, "Take out of \"Teaching\"");
+    assert_eq!(total(&mut p), 2);
+    let menu = |p: &mut Program, label: &str, what: &str| {
+        p.get_by_label(label).click_secondary();
+        p.run_steps(2);
+        click(p, what);
+    };
+    menu(&mut p, "Album Teaching, 2 studies", "Rename…");
+    p.get_by_label("Name").type_text(" 2");
+    p.run_steps(2);
+    click(&mut p, "Rename");
+    idle(&mut p);
+    let name = app(&mut p).browser.album_list()[0].name.clone();
+    assert!(name.contains("Teaching") && name.contains('2'), "{name}");
+
+    let label = format!("Album {name}, 2 studies");
+    menu(&mut p, &label, "Delete album…");
+    p.get_by_label_contains("All of its studies stay in the library");
+    // "Cancel" has the focus.
+    key(&mut p, NONE, Key::Enter);
+    idle(&mut p);
+    assert_eq!(library(&mut p).albums().unwrap().len(), 1);
+    menu(&mut p, &label, "Delete album…");
+    click(&mut p, "Delete album");
+    assert_eq!(total(&mut p), 6, "all studies are shown again");
+    assert!(library(&mut p).albums().unwrap().is_empty());
+}
+
+#[test]
+fn an_album_that_is_gone_is_explained() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    let lib = library(&mut p);
+    let album = lib.create_album("A").unwrap();
+    let smart = lib
+        .create_smart_album("S", &StudyFilter::default())
+        .unwrap();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    app(&mut p).browser.show_album(Some(album));
+    idle(&mut p);
+    p.get_by_label_contains("The album is empty");
+    lib.delete_album(album).unwrap();
+    app(&mut p).browser.refresh();
+    assert_eq!(total(&mut p), 3);
+
+    let first = study(&mut p, 0);
+    app(&mut p).browser.rename_album(album, "B");
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("not renamed"));
+    app(&mut p).browser.delete_album(album);
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("album was not deleted"));
+    app(&mut p).browser.add_to_album(smart, vec![first]);
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("Nothing was added"));
+    lib.delete_album(smart).unwrap();
+    app(&mut p)
+        .browser
+        .save_smart_album(Some(smart), "S", StudyFilter::default());
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("smart album was not changed"));
+    app(&mut p).browser.create_album("C", vec![StudyId(999)]);
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("album was not made"));
+    assert_eq!(total(&mut p), 3);
+}
+
+#[test]
+fn a_smart_album_counts_while_it_is_edited() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 9);
+    click(&mut p, "New smart album");
+    idle(&mut p);
+    p.get_by_label("No condition: all 9 studies match");
+    p.get_by_label("Description").type_text("knee");
+    idle(&mut p);
+    p.get_by_label("3 studies match");
+    p.get_by_label("Added in the last days").type_text("x");
+    idle(&mut p);
+    p.get_by_label("Not saved while a field is wrong");
+    assert!(!enabled(&p, "Save"));
+    p.get_by_label("Added in the last days").focus();
+    p.step();
+    key(&mut p, NONE, Key::Backspace);
+    p.get_by_label("Name").type_text("Knees");
+    idle(&mut p);
+    click(&mut p, "Save");
+    idle(&mut p);
+    click(&mut p, "Smart album Knees, 3 studies");
+    assert_eq!(total(&mut p), 3);
+    let album = library(&mut p).albums().unwrap().remove(0);
+    let AlbumKind::Smart(filter) = album.kind else {
+        panic!("not a smart album");
+    };
+    assert_eq!(filter.description, "knee");
+
+    // Nothing changes without "Save".
+    p.get_by_label("Smart album Knees, 3 studies")
+        .click_secondary();
+    p.run_steps(2);
+    click(&mut p, "Edit conditions…");
+    p.get_by_label("Description").type_text("x");
+    p.run_steps(2);
+    key(&mut p, NONE, Key::Escape);
+    idle(&mut p);
+    assert!(!app(&mut p).browser.asks());
+    assert_eq!(total(&mut p), 3);
+}
+
+#[test]
+fn active_filters_are_visible_and_cleared_one_by_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 30);
+    let first = study(&mut p, 0);
+    library(&mut p).set_locked(first, true).unwrap();
+    click(&mut p, "More filters");
+    p.get_by_label("Accession number").type_text("A0000");
+    p.run_steps(2);
+    app(&mut p).browser.search("knee");
+    assert_eq!(total(&mut p), 3);
+    app(&mut p).browser.form.plain.locked = Some(false);
+    app(&mut p).browser.apply_filter();
+    idle(&mut p);
+    p.get_by_label("Remove filter Not locked");
+    click(&mut p, "Remove filter Accession: A0000");
+    assert!(total(&mut p) >= 9);
+    click(&mut p, "Save as smart album…");
+    idle(&mut p);
+    let n = app(&mut p).browser.total().unwrap();
+    p.get_by_label(&format!("{n} studies match"));
+    click(&mut p, "Cancel");
+    click(&mut p, "Clear all");
+    assert_eq!(total(&mut p), 30);
+    assert!(p.query_by_label_contains("Remove filter").is_none());
+}
+
+// Status, comment, lock
+
+#[test]
+fn status_comment_and_lock_of_several_studies() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    select(&mut p, &[0, 1, 3]);
+    click(&mut p, "Actions");
+    click(&mut p, "Status");
+    p.get_all_by_label("Reviewed").last().unwrap().click();
+    idle(&mut p);
+    let status = |p: &mut Program, i| app(p).browser.row(i).unwrap().status;
+    assert_eq!(status(&mut p, 0), StudyStatus::Reviewed);
+    assert_eq!(status(&mut p, 3), StudyStatus::Reviewed);
+    assert_eq!(status(&mut p, 2), StudyStatus::Empty);
+
+    let one = study(&mut p, 1);
+    library(&mut p).set_study_comment(one, "old").unwrap();
+    click(&mut p, "Actions");
+    click(&mut p, "Comment…");
+    idle(&mut p);
+    p.get_by_label_contains("These studies have different comments");
+    p.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .type_text("seen");
+    p.run_steps(2);
+    click(&mut p, "Cancel");
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.row(0).unwrap().comment, "");
+    app(&mut p).browser.edit_comment();
+    idle(&mut p);
+    p.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .type_text("seen");
+    p.run_steps(2);
+    click(&mut p, "Save");
+    idle(&mut p);
+    let comments: Vec<String> = (0..5)
+        .map(|i| app(&mut p).browser.row(i).unwrap().comment.clone())
+        .collect();
+    assert_eq!(comments, ["seen", "seen", "", "seen", ""]);
+
+    // One of them is gone meanwhile: the others are changed, and it is said.
+    let gone = study(&mut p, 3);
+    library(&mut p).delete_studies(&[gone]).unwrap();
+    app(&mut p).browser.set_locked(true);
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("1 of 3 studies"));
+    assert_eq!(app(&mut p).browser.total(), Some(4));
+    assert!(app(&mut p).browser.row(0).unwrap().locked);
+    assert_eq!(app(&mut p).browser.selected().len(), 2);
+}
+
+#[test]
+fn a_series_has_a_comment_of_its_own() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    select(&mut p, &[0]);
+    p.get_by_label_contains("One image CT").click_secondary();
+    p.run_steps(2);
+    click(&mut p, "Comment on series…");
+    p.get_by_role(egui::accesskit::Role::MultilineTextInput)
+        .type_text("the best");
+    p.run_steps(2);
+    click(&mut p, "Save");
+    idle(&mut p);
+    assert_eq!(
+        app(&mut p).browser.preview().unwrap()[0].comment,
+        "the best"
+    );
+}
+
+// Deleting
+
+#[test]
+fn deleting_asks_first_and_leaves_the_sources_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 6);
+    let (data, root) = (folder.path().join("data"), folder.path().join("library"));
+    let sources = files(&data);
+    let inside = files(&root).len();
+    assert_eq!((sources.len(), inside), (6, 6));
+    select(&mut p, &[1, 2]);
+    let names: Vec<String> = [1, 2].map(|i| row_label(&mut p, i)).into();
+
+    let unchanged = |p: &mut Program| {
+        assert_eq!(total(p), 6);
+        assert!(!app(p).browser.asks());
+        assert_eq!(files(&root).len(), 6);
+    };
+    // Every way out but the button changes nothing.
+    key(&mut p, NONE, Key::Delete);
+    idle(&mut p);
+    p.get_by_label("Delete 2 studies with 2 images?");
+    p.get_by_label_contains("deleted for good");
+    for name in &names {
+        assert_eq!(
+            p.query_all_by_label_contains(name).count(),
+            2,
+            "row and question"
+        );
+    }
+    assert!(p.get_by_label("Cancel").is_focused());
+    key(&mut p, NONE, Key::Enter);
+    unchanged(&mut p);
+    key(&mut p, NONE, Key::Delete);
+    idle(&mut p);
+    key(&mut p, NONE, Key::Escape);
+    unchanged(&mut p);
+    key(&mut p, NONE, Key::Delete);
+    idle(&mut p);
+    // Beside the dialog.
+    drag(
+        &mut p,
+        egui::PointerButton::Primary,
+        egui::pos2(5.0, 300.0),
+        egui::Vec2::ZERO,
+    );
+    assert!(app(&mut p).browser.asks());
+    click(&mut p, "Cancel");
+    unchanged(&mut p);
+
+    key(&mut p, NONE, Key::Delete);
+    idle(&mut p);
+    click(&mut p, "Delete 2 studies");
+    assert_eq!(total(&mut p), 4);
+    p.get_by_label("Deleted 2 studies with 2 files.");
+    assert_eq!(files(&root).len(), 4);
+    assert_eq!(files(&data), sources);
+    assert!(app(&mut p).browser.selected().is_empty());
+}
+
+#[test]
+fn locked_studies_are_never_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 4);
+    let locked = study(&mut p, 1);
+    library(&mut p).set_locked(locked, true).unwrap();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    app(&mut p).browser.select_all();
+    app(&mut p).browser.ask_delete();
+    idle(&mut p);
+    p.get_by_label("Locked studies cannot be deleted");
+    p.get_by_label("1 of the 4 selected are locked. Nothing is deleted.");
+    assert!(p.query_by_label("Delete 4 studies").is_none());
+    click(&mut p, "Close");
+    assert_eq!(total(&mut p), 4);
+
+    // Locked after the question was asked.
+    select(&mut p, &[0]);
+    app(&mut p).browser.ask_delete();
+    idle(&mut p);
+    let other = study(&mut p, 0);
+    library(&mut p).set_locked(other, true).unwrap();
+    click(&mut p, "Delete 1 study");
+    idle(&mut p);
+    p.get_by_label("This study is locked. Nothing is deleted.");
+    assert_eq!(total(&mut p), 4);
+    assert_eq!(files(&folder.path().join("library")).len(), 4);
+
+    // The last guard is the library itself, also for a series.
+    let series = library(&mut p).series(other).unwrap()[0].id;
+    assert!(library(&mut p).delete_series(&[series]).is_err());
+}
+
+#[test]
+fn an_open_study_is_closed_before_it_is_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    let (first, second) = (study(&mut p, 0), study(&mut p, 1));
+    let a = app(&mut p).open(first, None).unwrap();
+    let b = app(&mut p).open(second, None).unwrap();
+    app(&mut p).tear_off(a);
+    p.run_steps(3);
+    app(&mut p).show_studies();
+    p.run_steps(2);
+    select(&mut p, &[0]);
+    app(&mut p).browser.ask_delete();
+    idle(&mut p);
+    p.get_by_label("The study is open. It is closed first.");
+    click(&mut p, "Delete 1 study");
+    // It cannot be opened again meanwhile.
+    let mut requests = Vec::new();
+    if app(&mut p).browser.deletes(first) {
+        app(&mut p).browser.open(first, None, &mut requests);
+        assert!(requests.is_empty());
+    }
+    assert_eq!(total(&mut p), 2);
+    assert!(app(&mut p).view(a).is_none() && app(&mut p).view(b).is_some());
+    assert_eq!(app(&mut p).own_windows(), 0);
+    assert_eq!(library(&mut p).study(first).unwrap(), None);
+}
+
+#[test]
+fn a_study_that_has_grown_is_asked_about_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    idle(&mut p);
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().patient_id == "EX-0001");
+    let place = place.unwrap();
+    let files_now = app(&mut p).browser.row(place).unwrap().image_count;
+    select(&mut p, &[place]);
+    app(&mut p).browser.ask_delete();
+    idle(&mut p);
+    // An import adds images of the same study after the question was asked.
+    let more = folder.path().join("more");
+    make_test_data::base::make(&more, SLICES + 5).unwrap();
+    app(&mut p).import(vec![more]);
+    until(&mut p, "import", |a| a.report.is_some());
+    app(&mut p).report = None;
+    idle(&mut p);
+    click(&mut p, "Delete 1 study");
+    idle(&mut p);
+    p.get_by_label_contains("added or changed after the last question");
+    let now = app(&mut p).browser.row(place).unwrap().image_count;
+    assert_eq!(now, files_now + 5);
+    p.get_by_label(&format!("Delete 1 study with {now} images?"));
+    assert_eq!(total(&mut p), 3);
+    click(&mut p, "Delete 1 study");
+    assert_eq!(total(&mut p), 2);
+    assert!(!files(&data).is_empty());
+}
+
+#[test]
+fn deleting_while_an_import_runs_loses_nothing_else() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    let more = folder.path().join("more");
+    make_test_data::base::make(&more, 400).unwrap();
+    select(&mut p, &[0]);
+    let gone = study(&mut p, 0);
+    app(&mut p).browser.ask_delete();
+    idle(&mut p);
+    app(&mut p).import(vec![more]);
+    until(&mut p, "first files", |a| {
+        a.importing().is_some_and(|i| i.done() > 0)
+    });
+    if app(&mut p).importing().is_some() {
+        p.get_by_label_contains("An import is running");
+    }
+    app(&mut p).browser.confirm_delete().unwrap();
+    until(&mut p, "import", |a| a.report.is_some());
+    let summary = app(&mut p).report.take().unwrap().summary;
+    assert_eq!((summary.imported, summary.failed), (good_files(400), 1));
+    assert_eq!(total(&mut p), 2 + 3);
+    assert_eq!(library(&mut p).study(gone).unwrap(), None);
+    assert_eq!(images_in_list(&mut p), 2 + good_files(400));
+}
+
+#[test]
+fn a_series_is_deleted_and_the_rest_stays() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    idle(&mut p);
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().patient_id == "EX-0001");
+    select(&mut p, &[place.unwrap()]);
+    let series = app(&mut p).browser.preview().unwrap().len();
+    p.get_by_label_contains("Coronal, tall pixels").click();
+    p.run_steps(2);
+    click(&mut p, "Actions");
+    click(&mut p, "Delete this series…");
+    idle(&mut p);
+    p.get_by_label("Delete 1 series with 12 images?");
+    click(&mut p, "Cancel");
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.preview().unwrap().len(), series);
+    app(&mut p).browser.ask_delete_series();
+    idle(&mut p);
+    click(&mut p, "Delete 1 series");
+    idle(&mut p);
+    p.get_by_label("Deleted 1 series with 12 files.");
+    assert_eq!(app(&mut p).browser.preview().unwrap().len(), series - 1);
+    assert_eq!(total(&mut p), 3);
+}
+
+#[test]
+fn files_outside_the_library_are_never_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    let outside = folder.path().join("outside");
+    make_test_data::browser::make_some(&outside, 4).unwrap();
+    let mine = files(&outside);
+    // Two are in the library already.
+    let options = ImportOptions {
+        mode: ImportMode::Index,
+        ..Default::default()
+    };
+    let job = library(&mut p).import(vec![outside.clone()], options);
+    assert_eq!(job.unwrap().wait().unwrap().imported, 2);
+    app(&mut p).browser.refresh();
+    assert_eq!(total(&mut p), 4);
+    app(&mut p).browser.select_all();
+    app(&mut p).browser.ask_delete();
+    idle(&mut p);
+    p.get_by_label_contains("Files outside the library folder are not touched");
+    click(&mut p, "Delete 4 studies");
+    assert_eq!(total(&mut p), 0);
+    p.get_by_label("Not touched: 2 files outside the library folder.");
+    assert_eq!(files(&outside), mine);
+    assert!(files(&folder.path().join("library")).is_empty());
+}
+
+#[test]
+fn a_failed_deletion_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    select(&mut p, &[0]);
+    let failed = super::delete::Outcome::Failed("it broke".into());
+    let done = Answer::Done(Box::new(Done::Deleted(failed)));
+    app(&mut p).send(Message::Browser(done));
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("Deleting did not work: it broke"));
+    assert_eq!(
+        (total(&mut p), app(&mut p).browser.selected().len()),
+        (2, 1)
+    );
+}
+
+// Decisions
+
+#[test]
+fn a_conflict_is_compared_and_the_new_file_used() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_conflicts(folder.path());
+    click(&mut p, "3 files need a decision");
+    until(&mut p, "comparison", |a| a.browser.compared());
+    p.get_by_label("Image in use");
+    p.get_by_label_contains("The image itself is");
+    let before = library(&mut p).conflicts().unwrap();
+    let root = folder.path().join("library");
+    let count = files(&root).len();
+
+    click(&mut p, "Use this file instead…");
+    p.get_by_label_contains("Nothing is deleted.");
+    assert!(p.get_by_label("Cancel").is_focused());
+    key(&mut p, NONE, Key::Enter);
+    idle(&mut p);
+    assert!(library(&mut p).conflicts().unwrap() == before);
+
+    // The view of the study reads its files again, and the pictures are made again.
+    let place = (0..5)
+        .find(|i| study(&mut p, *i) == before[0].study)
+        .unwrap();
+    app(&mut p).browser.close_dialog();
+    select(&mut p, &[place]);
+    app(&mut p).browser.decide();
+    until(&mut p, "comparison", |a| a.browser.compared());
+    click(&mut p, "Use this file instead…");
+    click(&mut p, "Use this file");
+    idle(&mut p);
+    let after = library(&mut p).conflicts().unwrap();
+    assert_eq!(after.len(), 3);
+    assert!(after.iter().all(|c| c.id != before[0].id));
+    assert_eq!(files(&root).len(), count);
+    p.get_by_label_contains("The other file is in use now.");
+    until(&mut p, "pictures", App::pictures_ready);
+
+    // It can be discarded behind our back.
+    click(&mut p, "Close");
+    let first = after[0].id;
+    library(&mut p).discard(first).unwrap();
+    app(&mut p).browser.use_new(first);
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("The other file is not used"));
+    app(&mut p).browser.discard(first);
+    idle(&mut p);
+    assert!(trouble(&mut p).contains("The file was not deleted"));
+    p.get_by_label("2 files need a decision");
+}
+
+#[test]
+fn a_file_is_discarded_only_after_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_conflicts(folder.path());
+    let root = folder.path().join("library");
+    let count = files(&root).len();
+    for left in [2, 1, 0] {
+        app(&mut p).browser.decide();
+        until(&mut p, "comparison", |a| a.browser.compared());
+        click(&mut p, "Discard this file…");
+        p.get_by_label_contains("for good? The image in use stays.");
+        click(&mut p, "Cancel");
+        assert_eq!(files(&root).len(), count - 2 + left);
+        click(&mut p, "Discard this file…");
+        click(&mut p, "Delete it");
+        idle(&mut p);
+        assert_eq!(library(&mut p).conflicts().unwrap().len(), left);
+        assert_eq!(files(&root).len(), count - 3 + left);
+        assert_eq!(total(&mut p), 5);
+        app(&mut p).browser.close_dialog();
+    }
+    p.run_steps(2);
+    assert!(p.query_by_label_contains("need a decision").is_none());
+}
+
+#[test]
+fn a_conflict_outside_the_library_is_only_forgotten() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    let again = folder.path().join("more");
+    make_test_data::browser::make_conflicts(&again).unwrap();
+    let options = ImportOptions {
+        mode: ImportMode::Index,
+        ..Default::default()
+    };
+    let job = library(&mut p).import(vec![again.clone()], options);
+    assert_eq!(job.unwrap().wait().unwrap().conflicts, 3);
+    app(&mut p).browser.refresh();
+    app(&mut p).browser.decide();
+    until(&mut p, "comparison", |a| a.browser.compared());
+    p.get_by_label_contains("outside the library folder");
+    click(&mut p, "Discard this file…");
+    p.get_by_label_contains("stays where it is");
+    click(&mut p, "Forget it");
+    idle(&mut p);
+    assert_eq!(library(&mut p).conflicts().unwrap().len(), 2);
+    assert_eq!(files(&again.join("again")).len(), 3);
+}
+
+#[test]
+fn quarantined_files_have_a_reason_and_are_deleted_on_demand() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    let file = folder.path().join("arrived.dcm");
+    let bytes = std::fs::read(files(&folder.path().join("data")).remove(0)).unwrap();
+    std::fs::write(&file, &bytes[..400]).unwrap();
+    let result = library(&mut p).import_received(&file).unwrap();
+    assert!(matches!(result, Received::Quarantined(_)), "{result:?}");
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    click(&mut p, "1 file needs a decision");
+    p.get_by_label_contains("Reason: the ");
+    p.get_by_label_contains("400 bytes");
+    click(&mut p, "Delete this file…");
+    p.get_by_label_contains("may be the only copy");
+    click(&mut p, "Cancel");
+    assert_eq!(library(&mut p).quarantined().unwrap().len(), 1);
+    click(&mut p, "Delete this file…");
+    click(&mut p, "Delete it");
+    idle(&mut p);
+    assert!(library(&mut p).quarantined().unwrap().is_empty());
+    p.get_by_label("There are none. Every file is in use or was discarded.");
+}
+
+// Cleaning up
+
+const OLD: Clean = Clean {
+    older_than_days: Some(30),
+    unopened_for_days: None,
+    free_gigabytes: None,
+    keep_commented: true,
+};
+
+/// Makes all times in the database a month older. The library has no call for it, and it
+/// never proposes what was added in the last days. Times have four bytes there, before and
+/// after, so nothing moves in the file.
+fn make_older(root: &Path) {
+    let started = Instant::now();
+    // Its threads let go of it a moment later. Closing it writes everything to one file.
+    while let Err(e) = Library::open(root) {
+        assert!(started.elapsed() < Duration::from_secs(20), "{e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    let now = std::time::SystemTime::now();
+    let now = now.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs() as u32;
+    let mut changed = 0;
+    for file in std::fs::read_dir(root).unwrap().flatten() {
+        let path = file.path();
+        if path.extension().is_none_or(|e| e != "sqlite") {
+            continue;
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        for i in 0..bytes.len() - 4 {
+            let value = u32::from_be_bytes(bytes[i..i + 4].try_into().unwrap());
+            if (now - 600..=now).contains(&value) {
+                bytes[i..i + 4].copy_from_slice(&(value - 40 * 86400).to_be_bytes());
+                changed += 1;
+            }
+        }
+        std::fs::write(&path, bytes).unwrap();
+    }
+    assert!(changed > 0);
+}
+
+#[test]
+fn cleaning_up_is_off_until_a_rule_is_set() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    assert!(Clean::default().is_off());
+    click(&mut p, "More");
+    click(&mut p, "Clean up the library…");
+    p.get_by_label_contains("No rule is on");
+    assert!(!enabled(&p, "Show what would be deleted"));
+    click(&mut p, "The last examination is older than");
+    click(&mut p, "Show what would be deleted");
+    idle(&mut p);
+    p.get_by_label("By these rules nothing would be deleted.");
+    assert!(p.query_by_label_contains("Delete these").is_none());
+    assert_eq!(total(&mut p), 3);
+    // The rule is remembered, and still deletes nothing by itself.
+    assert!(!app(&mut p).settings_mut().browser.clean.is_off());
+    click(&mut p, "Close");
+    assert_eq!(total(&mut p), 3);
+}
+
+#[test]
+fn cleaning_up_deletes_only_what_was_listed_and_is_still_allowed() {
+    let folder = tempfile::tempdir().unwrap();
+    let root = folder.path().join("library");
+    let p = small(folder.path(), 8);
+    let sources = files(&folder.path().join("data"));
+    drop(p);
+    make_older(&root);
+    let mut p = start(root.clone(), Vec::new());
+    until(&mut p, "list", |a| a.browser.total() == Some(8));
+    idle(&mut p);
+    let ids: Vec<StudyId> = (0..8).map(|i| study(&mut p, i)).collect();
+    let lib = library(&mut p);
+    lib.set_locked(ids[0], true).unwrap();
+    lib.set_study_comment(ids[1], "keep").unwrap();
+    let album = lib.create_album("A").unwrap();
+    lib.add_to_album(album, &[ids[2]]).unwrap();
+
+    app(&mut p).browser.show_found(&OLD);
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.found(), Some(5));
+    p.get_by_label_contains("Would be deleted: 5 studies with 5 images");
+    // Three more are protected after the list was made.
+    lib.set_locked(ids[3], true).unwrap();
+    lib.add_to_album(album, &[ids[4]]).unwrap();
+    lib.set_study_comment(ids[5], "keep").unwrap();
+
+    click(&mut p, "Delete these 5 studies…");
+    p.get_by_label_contains("Delete the 5 studies with 5 images");
+    assert!(p.get_by_label("Cancel").is_focused());
+    key(&mut p, NONE, Key::Enter);
+    assert_eq!(total(&mut p), 8);
+    click(&mut p, "Delete these 5 studies…");
+    click(&mut p, "Delete 5 studies");
+    assert_eq!(total(&mut p), 6);
+    p.get_by_label("Deleted 2 studies with 2 files.");
+    p.get_by_label_contains("3 studies were kept");
+    let left: Vec<StudyId> = (0..6).map(|i| study(&mut p, i)).collect();
+    assert!(ids[..6].iter().all(|id| left.contains(id)));
+    assert_eq!(files(&root).len(), 6);
+    assert_eq!(files(&folder.path().join("data")), sources);
+}
+
+#[test]
+fn another_rule_makes_the_list_invalid() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    app(&mut p).browser.clean_up(&OLD);
+    p.run_steps(2);
+    let row = app(&mut p).browser.row(0).unwrap().clone();
+    let ticket = app(&mut p).browser.ticket;
+    let candidate = Candidate {
+        study: row,
+        reason: CleanReason::Age,
+        bytes: 1,
+        last_used: 0,
+    };
+    let proposed = |ticket| {
+        let result = Ok(vec![candidate.clone()]);
+        Answer::Done(Box::new(Done::Proposed { ticket, result }))
+    };
+    app(&mut p).send(Message::Browser(proposed(ticket)));
+    p.run_steps(2);
+    p.get_by_label("Delete these 1 study…");
+    click(&mut p, "Keep studies with a comment");
+    assert!(p.query_by_label("Delete these 1 study…").is_none());
+    // Nor does a late answer bring it back.
+    app(&mut p).send(Message::Browser(proposed(ticket)));
+    p.run_steps(2);
+    assert_eq!(app(&mut p).browser.found(), None);
+}
+
+// Look
+
+#[test]
+fn nothing_overlaps_in_a_narrow_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    app(&mut p).browser.search("e");
+    idle(&mut p);
+    for width in [480.0, 520.0, 560.0, 620.0, 760.0, 1200.0] {
+        p.set_size(egui::vec2(width, 640.0));
+        p.run_steps(3);
+        let field = p.get_by_role(egui::accesskit::Role::TextInput).rect();
+        let mut places = vec![field];
+        for label in [
+            "Import folder",
+            "Clear search",
+            "Modality",
+            "More filters",
+            "More",
+        ] {
+            places.push(p.get_by_label(label).rect());
+        }
+        let number = p.query_by_label("5 studies").map(|n| n.rect());
+        assert_eq!(number.is_some(), width > 700.0 || number.is_some());
+        places.extend(number);
+        for (i, a) in places.iter().enumerate() {
+            assert!(a.left() >= 0.0 && a.right() <= width, "{width}: {a:?}");
+            for b in &places[i + 1..] {
+                assert!(!a.shrink(0.5).intersects(*b), "{width}: {a:?} {b:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn columns_are_chosen_and_remembered() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    assert!(p.query_by_label("Sort by Accession").is_none());
+    p.get_by_label("Sort by Images").click_secondary();
+    p.run_steps(2);
+    assert!(!enabled(&p, "Name"));
+    click(&mut p, "Accession");
+    p.get_by_label("Sort by Accession");
+    let root = folder.path().join("library");
+    let started = Instant::now();
+    let saved = || crate::settings::Settings::load(&root).browser.columns;
+    while !saved().contains(&super::table::Column::Accession) {
+        assert!(started.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn the_picture_of_a_damaged_series_says_which_image_it_shows() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    idle(&mut p);
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().patient_id == "EX-0003");
+    select(&mut p, &[place.unwrap()]);
+    until(&mut p, "pictures", App::pictures_ready);
+    let series = app(&mut p).browser.preview().unwrap();
+    let damaged = series.iter().find(|s| s.frame_count == 5).unwrap().clone();
+    let card = p.get_by_label_contains(&damaged.description);
+    card.hover();
+    p.run_steps(3);
+    let shown = p.get_by_label_contains("The middle image cannot be read");
+    let text = shown.accesskit_node().label().unwrap_or_default();
+    assert!(text.contains("Image 4 of 5"), "{text}");
+}
+
+#[test]
+fn nothing_is_drawn_while_nothing_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 5);
+    select(&mut p, &[0]);
+    until(&mut p, "pictures", App::pictures_ready);
+    p.run_steps(5);
+    let delay = p.output().viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+    assert!(delay > Duration::from_secs(1), "{delay:?}");
 }

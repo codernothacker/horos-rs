@@ -1,13 +1,288 @@
 //! Steps for what the study list can do beyond the base. Data:
 //! `examples/make_test_data/browser.rs`.
 
-use super::{Stage, Step};
+use super::{Picture, Stage, Step};
 use crate::app::App;
+use crate::browser::Clean;
 use crate::timing::Action;
-use eframe::egui;
+use eframe::egui::{self, ViewportCommand, ViewportId, vec2};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::time::Instant;
+use viewer_library::{AlbumKind, StudyFilter, StudySort};
+
+/// Studies in the library when this part began.
+static ALL: AtomicU32 = AtomicU32::new(0);
+
+type Begin = fn(&mut App) -> Result<(), String>;
+/// `None` while it is not done, else a line for the report.
+type End = fn(&mut App) -> Result<Option<String>, String>;
 
 pub fn steps() -> Vec<Box<dyn Step>> {
-    vec![Box::new(LastStudy)]
+    let step = |name, begin: Begin, end: End| -> Box<dyn Step> { Box::new(Do(name, begin, end)) };
+    vec![
+        step("small-pictures", small_pictures, pictures),
+        Box::new(LastStudy),
+        Box::new(Scroll(None)),
+        step("select-all", select_all, all_selected),
+        step("album", make_album, album_is_there),
+        step("album-shown", show_album, three),
+        step("smart-album-editor", edit_smart, idle),
+        step("smart-album", save_smart, smart_is_shown),
+        step("filters", filter, some),
+        step("delete-question", ask_delete, idle),
+        step("delete-cancelled", cancel, nothing_deleted),
+        step("delete", delete, one_less),
+        step("conflicts", decide, compared),
+        step("conflict-solved", use_new, still_three),
+        step("clean-up", clean_up, found),
+        Box::new(Narrow(480.0)),
+        Box::new(Narrow(1200.0)),
+    ]
+}
+
+fn select_all(app: &mut App) -> Result<(), String> {
+    app.browser.select_all();
+    Ok(())
+}
+
+fn decide(app: &mut App) -> Result<(), String> {
+    app.browser.decide();
+    Ok(())
+}
+
+fn small_pictures(app: &mut App) -> Result<(), String> {
+    app.browser.clear_filters();
+    if !app.browser.sorted_by(StudySort::StudyDate) {
+        app.browser.sort(StudySort::StudyDate);
+    }
+    Ok(())
+}
+
+fn pictures(app: &mut App) -> Result<Option<String>, String> {
+    if !app.browser.settled() {
+        return Ok(None);
+    }
+    ALL.store(app.browser.total().unwrap_or(0), Ordering::Relaxed);
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    app.browser.select(0, study);
+    let series = app.browser.preview().map_or(0, <[_]>::len);
+    Ok((series > 0 && app.pictures_ready()).then(|| format!("{series} series")))
+}
+
+/// Everything asked for is on the screen, with the time of the latest query.
+fn idle(app: &mut App) -> Result<Option<String>, String> {
+    if let Some(e) = app.browser.trouble() {
+        return Err(e.to_owned());
+    }
+    let ready = app.browser.idle() && app.pictures_ready();
+    Ok(ready.then(|| {
+        let studies = app.browser.total().unwrap_or(0);
+        format!("{studies} studies, query {:.1} ms", app.browser.query_ms())
+    }))
+}
+
+fn expect(app: &mut App, studies: u32) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    match app.browser.total() {
+        Some(n) if n != studies && ready.is_some() => {
+            Err(format!("{n} studies instead of {studies}"))
+        }
+        _ => Ok(ready),
+    }
+}
+
+fn all_selected(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let (all, selected) = (app.browser.total(), app.browser.selected().len());
+    if ready.is_some() && all != Some(selected as u32) {
+        return Err(format!("{selected} of {all:?} selected"));
+    }
+    Ok(ready)
+}
+
+fn make_album(app: &mut App) -> Result<(), String> {
+    let three = (0..3).map(|i| app.browser.row(i).map(|r| r.id)).collect();
+    let three = Option::<Vec<_>>::ok_or(three, "too few studies")?;
+    app.browser.create_album("Teaching", three);
+    Ok(())
+}
+
+fn album_is_there(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let mut albums = app.browser.album_list().iter();
+    let there = albums.any(|a| a.name == "Teaching" && a.study_count == 3);
+    Ok(ready.filter(|_| there))
+}
+
+fn show_album(app: &mut App) -> Result<(), String> {
+    let album = app.browser.album_list().first().ok_or("no album")?.id;
+    app.browser.show_album(Some(album));
+    Ok(())
+}
+
+fn three(app: &mut App) -> Result<Option<String>, String> {
+    expect(app, 3)
+}
+
+fn knees() -> StudyFilter {
+    StudyFilter {
+        description: "knee".into(),
+        modalities: vec!["MR".into()],
+        ..Default::default()
+    }
+}
+
+fn edit_smart(app: &mut App) -> Result<(), String> {
+    app.browser.show_album(None);
+    app.browser.edit_smart_album(None, "MR knees", &knees());
+    Ok(())
+}
+
+fn save_smart(app: &mut App) -> Result<(), String> {
+    app.browser.close_dialog();
+    app.browser.save_smart_album(None, "MR knees", knees());
+    Ok(())
+}
+
+fn smart_is_shown(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let mut albums = app.browser.album_list().iter();
+    let smart = albums.find(|a| matches!(a.kind, AlbumKind::Smart(_)));
+    let Some((id, count)) = smart.map(|a| (a.id, a.study_count)) else {
+        return Ok(None);
+    };
+    app.browser.show_album(Some(id));
+    match app.browser.total() {
+        Some(n) if n == count && app.browser.settled() && n > 0 => Ok(ready),
+        _ => Ok(None),
+    }
+}
+
+fn filter(app: &mut App) -> Result<(), String> {
+    app.browser.show_album(None);
+    app.browser.search("chest");
+    app.browser.set_filters_visible(true);
+    Ok(())
+}
+
+fn some(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    if ready.is_some() && app.browser.total() == Some(0) {
+        return Err("nothing was found".into());
+    }
+    Ok(ready)
+}
+
+fn ask_delete(app: &mut App) -> Result<(), String> {
+    app.browser.set_filters_visible(false);
+    // One that is in no other step.
+    let study = app.browser.row(5).ok_or("no such study")?.id;
+    app.browser.select(5, study);
+    app.browser.ask_delete();
+    Ok(())
+}
+
+fn cancel(app: &mut App) -> Result<(), String> {
+    app.browser.close_dialog();
+    app.browser.clear_filters();
+    app.browser.refresh();
+    Ok(())
+}
+
+fn nothing_deleted(app: &mut App) -> Result<Option<String>, String> {
+    expect(app, ALL.load(Ordering::Relaxed))
+}
+
+/// Of the study at the same place as in the question before.
+fn delete(app: &mut App) -> Result<(), String> {
+    let study = app.browser.row(5).ok_or("no such study")?.id;
+    app.browser.select(5, study);
+    app.browser.ask_delete();
+    Ok(())
+}
+
+fn one_less(app: &mut App) -> Result<Option<String>, String> {
+    let before = ALL.load(Ordering::Relaxed);
+    if app.browser.asks() {
+        if app.browser.idle() {
+            app.browser.confirm_delete()?;
+        }
+        return Ok(None);
+    }
+    let ready = idle(app)?;
+    Ok(ready.filter(|_| app.browser.total() == Some(before - 1)))
+}
+
+fn compared(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let n = app.browser.conflicts().len();
+    Ok(ready
+        .filter(|_| app.browser.compared())
+        .map(|_| format!("{n} conflicts")))
+}
+
+fn use_new(app: &mut App) -> Result<(), String> {
+    app.browser.close_dialog();
+    let first = app.browser.conflicts();
+    app.browser.use_new(*first.first().ok_or("no conflict")?);
+    Ok(())
+}
+
+/// The file that was in use is now the one to decide about.
+fn still_three(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let n = app.browser.conflicts().len();
+    Ok(ready.filter(|_| n == 3))
+}
+
+fn clean_up(app: &mut App) -> Result<(), String> {
+    app.browser.show_found(&Clean {
+        older_than_days: Some(30),
+        ..Default::default()
+    });
+    Ok(())
+}
+
+fn found(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let found = app.browser.found();
+    // Studies that were just imported are never proposed.
+    Ok(ready.and(found).map(|n| format!("{n} would be deleted")))
+}
+
+/// A command, and when its result is there.
+struct Do(&'static str, Begin, End);
+
+impl Step for Do {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn action(&self) -> Option<Action> {
+        Some(Action::Open)
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        (self.1)(app)
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let done = (self.2)(app)?;
+        let ready = done.is_some();
+        stage.note = done.or(stage.note.take());
+        Ok(ready)
+    }
+
+    fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        // The first pictures show it, the later ones would be full of it.
+        app.browser.close_notes();
+        Ok(())
+    }
 }
 
 /// The end of a list that is read in parts.
@@ -42,5 +317,60 @@ impl Step for LastStudy {
         app.browser.select(last, study);
         stage.note = Some(format!("study {} selected", last + 1));
         Ok(app.browser.preview().is_some_and(|p| !p.is_empty()) && app.pictures_ready())
+    }
+}
+
+/// From the end of the list to its start, a few rows with each frame.
+struct Scroll(Option<(u32, Instant, u32)>);
+
+impl Step for Scroll {
+    fn name(&self) -> String {
+        "scroll".into()
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        const FRAMES: u32 = 300;
+        let total = app.browser.total().unwrap_or(0);
+        let (at, since, frames) = self.0.get_or_insert((total, Instant::now(), 0));
+        *at = at.saturating_sub(total.div_ceil(FRAMES));
+        *frames += 1;
+        app.browser.reveal(*at);
+        let ms = since.elapsed().as_secs_f64() * 1e3 / f64::from(*frames);
+        stage.note = Some(format!("{frames} frames, {ms:.1} ms each"));
+        Ok(*at == 0 && app.browser.row(0).is_some())
+    }
+}
+
+/// Another width of the main window. Nothing may overlap.
+struct Narrow(f32);
+
+impl Step for Narrow {
+    fn name(&self) -> String {
+        format!("width-{:.0}", self.0)
+    }
+
+    fn begin(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<(), String> {
+        app.browser.close_dialog();
+        let size = ViewportCommand::InnerSize(vec2(self.0, 640.0));
+        ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let width = app.width_in_points();
+        stage.note = Some(format!("{width:.0} points wide"));
+        // A small screen may not have room for the wide one.
+        let there = (width - self.0).abs() < 40.0 || (self.0 > 800.0 && width > 800.0);
+        Ok(there && app.pictures_ready())
     }
 }

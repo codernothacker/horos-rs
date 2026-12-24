@@ -1,118 +1,145 @@
-//! A series as a card with its picture, for the study list and the viewer.
+//! A series as a card with its picture, and the row of cards below the table.
 
-use super::Thumbnails;
-use crate::theme::{DIM, HOVER, IMAGE, PANEL, RADIUS, SELECTED, SMALL, TEXT, font, line};
+use super::{Browser, BrowserContext, Thumbnails, words};
+use crate::theme::{
+    self, DIM, HOVER, IMAGE, PANEL, RADIUS, SELECTED, SMALL, TEXT, WARN, font, line,
+};
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo,
-    pos2, vec2,
+    emath::GuiRounding, pos2, vec2,
 };
 use viewer_library::SeriesRow;
 
+pub const CARD: Vec2 = vec2(124.0, 150.0);
+/// Room for the picture, in points.
+const PICTURE: Vec2 = vec2(116.0, 108.0);
+
+/// A series: picture, description and number of images.
 pub fn series_card(
     ui: &mut Ui,
     series: &SeriesRow,
     selected: bool,
     thumbnails: &mut Thumbnails,
-) -> egui::Response {
-    let next = ui.next_widget_position();
-    let visible = ui.is_rect_visible(egui::Rect::from_min_size(next, CARD));
-    let (picture, failed) = match &series.representative {
-        Some(frame) if visible => thumbnails.get((frame.image, frame.source.frame)),
-        _ => (None, false),
-    };
-    let placeholder = match series.frame_count {
-        0 => "No images",
-        _ if failed => "No preview",
-        _ => "",
-    };
-    let detail = match series.frame_count {
-        0 => format!("{} files", series.image_count),
-        1 => "1 image".to_owned(),
-        n => format!("{n} images"),
-    };
-    card(
-        ui,
-        &Card {
-            picture,
-            placeholder,
-            title: &series_title(series),
-            detail: format!("{}  {detail}", series.modality).trim(),
-            selected,
-        },
-    )
-}
-
-fn series_title(series: &SeriesRow) -> String {
-    let mut title = match series.series_number {
-        Some(n) => format!("{n}  "),
-        None => String::new(),
-    };
-    title += match (series.description.as_str(), series.protocol.as_str()) {
-        ("", "") => "Series",
-        ("", protocol) => protocol,
-        (description, _) => description,
-    };
-    if !series.split_label.is_empty() {
-        title += &format!(" ({})", series.split_label);
-    }
-    title
-}
-
-struct Card<'a> {
-    picture: Option<&'a egui::TextureHandle>,
-    /// Shown while there is no picture.
-    placeholder: &'a str,
-    title: &'a str,
-    detail: &'a str,
-    selected: bool,
-}
-
-pub const CARD: Vec2 = vec2(124.0, 150.0);
-
-/// A series: picture, description and number of images.
-fn card(ui: &mut Ui, card: &Card) -> Response {
+) -> Response {
     let (rect, response) = ui.allocate_exact_size(CARD, Sense::click_and_drag());
+    let title = words::series(series);
+    let detail = match series.frame_count {
+        0 => words::count(series.image_count.into(), "file", "files"),
+        n => words::count(n.into(), "image", "images"),
+    };
+    let detail = format!("{}  {detail}", series.modality);
+    let detail = detail.trim();
     response.widget_info(|| {
-        WidgetInfo::selected(
-            Role::Button,
-            true,
-            card.selected,
-            format!("{} {}", card.title, card.detail),
-        )
+        WidgetInfo::selected(Role::Button, true, selected, format!("{title} {detail}"))
     });
     if !ui.is_rect_visible(rect) {
         return response;
     }
     let fill = match () {
-        _ if card.selected => SELECTED,
-        _ if response.hovered() => HOVER,
+        _ if selected => SELECTED,
+        _ if response.hovered() || response.has_focus() => HOVER,
         _ => PANEL,
     };
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, RADIUS, fill);
-    let image = Rect::from_min_size(rect.min + vec2(4.0, 4.0), vec2(116.0, 108.0));
-    painter.rect_filled(image, 2.0, IMAGE);
-    match card.picture {
+    let scale = ui.pixels_per_point();
+    let space = Rect::from_min_size(rect.min + vec2(4.0, 4.0), PICTURE);
+    painter.rect_filled(space, 2.0, IMAGE);
+    let view = thumbnails.get(series, [PICTURE.x, PICTURE.y].map(|v| (v * scale) as u32));
+    match view.texture {
         Some(texture) => {
-            let size = texture.resolution_vec2();
-            let scale = (image.width() / size.x).min(image.height() / size.y);
-            let place = Rect::from_center_size(image.center(), size * scale);
+            let size = texture.resolution_vec2() / scale;
+            let fit = (space.width() / size.x).min(space.height() / size.y);
+            // A picture that was made for this space keeps its pixels.
+            let size = if fit < 1.0 + 1.5 / size.max_elem() / scale {
+                size * fit.min(1.0)
+            } else {
+                size * fit
+            };
+            let place = Rect::from_center_size(space.center(), size);
+            let place = Rect::from_min_size(place.min.round_to_pixels(scale), size);
             let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
             painter.image(texture.id(), place, uv, Color32::WHITE);
         }
         None => {
-            painter.text(
-                image.center(),
-                Align2::CENTER_CENTER,
-                card.placeholder,
-                font(SMALL),
-                DIM,
-            );
+            let text = match series.frame_count {
+                0 => "No images",
+                _ if view.failed => "No preview",
+                _ => "",
+            };
+            let middle = space.center();
+            painter.text(middle, Align2::CENTER_CENTER, text, font(SMALL), DIM);
         }
     }
-    let title = line(ui, card.title, SMALL, TEXT, rect.width() - 10.0);
-    let detail = line(ui, card.detail, SMALL, DIM, rect.width() - 10.0);
-    painter.galley(pos2(rect.left() + 5.0, image.bottom() + 4.0), title, TEXT);
-    painter.galley(pos2(rect.left() + 5.0, image.bottom() + 19.0), detail, DIM);
-    response.on_hover_cursor(CursorIcon::PointingHand)
+    if let Some(note) = view.note {
+        let note = line(ui, note, SMALL, WARN, space.width() - 8.0);
+        let bar = Rect::from_min_max(pos2(space.left(), space.bottom() - 17.0), space.max);
+        painter.rect_filled(bar, 0.0, Color32::from_black_alpha(190));
+        painter.galley(bar.min + vec2(4.0, 1.0), note, WARN);
+    }
+    let left = rect.left() + 5.0;
+    let name = line(ui, &title, SMALL, TEXT, rect.width() - 10.0);
+    let below = line(ui, detail, SMALL, DIM, rect.width() - 10.0);
+    painter.galley(pos2(left, space.bottom() + 4.0), name, TEXT);
+    painter.galley(pos2(left, space.bottom() + 19.0), below, DIM);
+    let mut hint = String::new();
+    if let Some(note) = view.note {
+        hint = format!("The picture shows {note}. The middle image cannot be read.");
+    }
+    if !series.comment.is_empty() {
+        let gap = if hint.is_empty() { "" } else { "\n" };
+        hint += &format!("{gap}Comment: {}", series.comment);
+    }
+    let response = response.on_hover_cursor(CursorIcon::PointingHand);
+    if hint.is_empty() {
+        response
+    } else {
+        response.on_hover_text(hint)
+    }
+}
+
+impl Browser {
+    pub(super) fn series(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        let (study, series) = match &self.preview {
+            Some((study, Ok(series))) => (*study, series.clone()),
+            Some((_, Err(e))) => {
+                let title = "The series cannot be read";
+                theme::notice(ui, ui.max_rect(), title, e, theme::ERROR);
+                return;
+            }
+            None if self.selection.focus().is_some() => return,
+            None => {
+                let text = "Select a study to see its series";
+                theme::notice(ui, ui.max_rect(), text, "", theme::DIM);
+                return;
+            }
+        };
+        egui::ScrollArea::horizontal()
+            .id_salt(("series", study))
+            .auto_shrink([false, false])
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    for s in &series {
+                        let on = self.series_selected.contains(&s.id);
+                        let card = series_card(ui, s, on, cx.thumbnails);
+                        if card.clicked() {
+                            let add = ui.input(|i| i.modifiers.command);
+                            if !add {
+                                self.series_selected.clear();
+                            }
+                            if !self.series_selected.remove(&s.id) {
+                                self.series_selected.insert(s.id);
+                            }
+                        }
+                        if card.secondary_clicked() && !on {
+                            self.series_selected = [s.id].into();
+                        }
+                        if card.double_clicked() && s.frame_count > 0 {
+                            self.open(study, Some(s.id), &mut cx.requests);
+                        }
+                        card.context_menu(|ui| self.series_actions(ui, cx));
+                    }
+                });
+            });
+    }
 }
