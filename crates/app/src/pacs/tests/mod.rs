@@ -878,7 +878,21 @@ fn an_open_listener_is_told_in_every_window() {
         address: "0.0.0.0:11112".parse().unwrap(),
         exposed,
     };
+    p.run_steps(3);
+    let late = |p: &mut Program| {
+        with_desk(p, |d, _| {
+            let listener = Some(ListenerState::Off);
+            let changes = Changes {
+                listener,
+                ..Changes::default()
+            };
+            d.common.post.send(Answer::Changes(changes));
+        });
+    };
+    // The state of the real listener may still be on its way.
+    HOLD.set(true);
     with_desk(&mut p, |d, _| d.common.listener = state(true));
+    late(&mut p);
     p.run_steps(3);
     let text = "Open to the network on port 11112";
     assert_eq!(p.query_all_by_label(text).count(), 2);
@@ -886,4 +900,7 @@ fn an_open_listener_is_told_in_every_window() {
     p.run_steps(3);
     assert_eq!(p.query_all_by_label(text).count(), 0);
     p.get_by_label("Listening on port 11112");
+    HOLD.set(false);
+    p.run_steps(3);
+    assert!(p.query_by_label("Listening on port 11112").is_none());
 }

@@ -10,14 +10,14 @@
 //! - `check.rs`: comparisons with the reference on the CPU, for `--flow` and tests.
 
 mod check;
-mod coarse;
+pub mod coarse;
 #[cfg(test)]
 mod corpus;
 mod draw;
-mod gpu;
-mod icons;
-mod load;
-mod look;
+pub mod gpu;
+pub mod icons;
+pub mod load;
+pub mod look;
 mod scene;
 #[cfg(test)]
 mod tests;
@@ -41,8 +41,8 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use viewer_library::SeriesId;
-use viewer_mpr::Start;
-use viewer_render::RenderError;
+use viewer_mpr::{SeriesVolume, Start};
+use viewer_render::{GpuVolume, RenderError};
 use window::{Env, SavedWindow};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -64,6 +64,16 @@ impl Default for Settings {
             memory_mb: 3072,
         }
     }
+}
+
+/// A whole series in memory, for other windows that need the same.
+#[derive(Clone)]
+#[allow(dead_code)] // For the 3D window.
+pub struct Loaded {
+    pub series: SeriesId,
+    pub volume: Arc<SeriesVolume>,
+    /// With all voxels.
+    pub on_gpu: Option<GpuVolume>,
 }
 
 type Made = Result<Arc<Gfx>, RenderError>;
@@ -88,6 +98,17 @@ impl Mpr {
 
     pub fn window_mut(&mut self, tab: u32) -> Option<&mut Window> {
         self.windows.get_mut(&tab)
+    }
+
+    /// The series that its windows show. Not those of which only a phase or a stack is there.
+    #[allow(dead_code)] // For the 3D window.
+    pub fn loaded(&self) -> Vec<Loaded> {
+        self.windows.values().filter_map(Window::loaded).collect()
+    }
+
+    /// Main memory of all its volumes.
+    pub fn bytes(&self) -> u64 {
+        self.windows.values().map(Window::bytes).sum()
     }
 
     /// The first window makes what all share.
@@ -124,8 +145,7 @@ impl Mpr {
 
     /// What is left of the memory for volumes.
     fn room(&self, settings: &Settings) -> u64 {
-        let used: u64 = self.windows.values().map(Window::bytes).sum();
-        (settings.memory_mb << 20).saturating_sub(used)
+        (settings.memory_mb << 20).saturating_sub(self.bytes())
     }
 
     /// Calls `work` with a window and what it needs.
@@ -223,6 +243,11 @@ impl Feature for Mpr {
         match command {
             Command::OpenSeries(series) => self.open(series, None, cx),
             Command::Fuse(base, over) => self.open(base, Some(over), cx),
+            Command::ShowPosition(series, at) => {
+                for window in self.windows.values_mut() {
+                    window.show_position(series, at);
+                }
+            }
             _ => {}
         }
     }
