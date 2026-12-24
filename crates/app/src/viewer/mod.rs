@@ -4,6 +4,8 @@ mod cell;
 mod check;
 mod cine;
 mod gpu;
+#[cfg(test)]
+mod gpu_tests;
 mod icons;
 mod key_images;
 mod keys;

@@ -20,6 +20,7 @@ pub enum Icon {
     Stop,
     FullScreen,
     KeyImage,
+    Overlay,
 }
 
 impl Symbol for Icon {
@@ -156,6 +157,11 @@ impl Symbol for Icon {
                     at(r * a.cos(), r * a.sin() + 0.5)
                 };
                 painter.add(Shape::closed_line((0..10).map(point).collect(), stroke));
+            }
+            Icon::Overlay => {
+                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
+                painter.circle_stroke(at(-1.5, 0.0), 3.2, stroke);
+                open(vec![at(2.0, 2.5), at(5.0, 4.5)]);
             }
             Icon::Stop => {
                 let square = Rect::from_center_size(center, vec2(10.0, 10.0));

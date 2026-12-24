@@ -20,6 +20,23 @@ pub struct OnScreen {
     id: u64,
 }
 
+/// The overlays of the image on screen, or none that are not empty.
+struct OverlayImage {
+    of: Arc<LoadedFrame>,
+    /// Pixels of the image in one of these.
+    reduce: u32,
+    image: Option<GpuImage>,
+    id: u64,
+}
+
+/// Overlays keep their thin lines when the image is shown small, see
+/// [`LoadedFrame::overlay_image`].
+pub fn overlay_scale(viewport: &Viewport) -> u32 {
+    let zoom = viewport.view().map_or(1.0, |v| v.zoom);
+    let pixels = (1.0 / zoom.max(1e-3)).ceil() as u32;
+    pixels.max(1).next_power_of_two()
+}
+
 /// A tile has one, or several with images of the series side by side.
 #[derive(Default)]
 pub struct Cell {
@@ -27,6 +44,9 @@ pub struct Cell {
     upload: Option<Upload>,
     gpu: Arc<Mutex<TileGpu>>,
     images: u64,
+    overlay: Option<OverlayImage>,
+    /// Its successor, while it is on its way.
+    next_overlay: Option<(u32, Upload)>,
     /// Left, top, width and height in screen pixels, when it was last drawn.
     pub place: [u32; 4],
     /// Texts and their places.
@@ -39,12 +59,14 @@ impl Cell {
         self.on_screen.as_ref()
     }
 
-    /// Gives the memory on the graphics card back. Returns whether there was any.
-    pub fn clear(&mut self) -> bool {
+    /// Gives the memory on the graphics card back.
+    pub fn clear(&mut self) {
         self.upload = None;
+        self.overlay = None;
+        self.next_overlay = None;
         // It holds the texture that it drew last.
         self.gpu = Arc::default();
-        self.on_screen.take().is_some()
+        self.on_screen = None;
     }
 
     /// Puts an image on screen once it is decoded and on the GPU. While a series is `playing`,
@@ -98,8 +120,9 @@ impl Cell {
         let mut result = self.upload.as_ref().and_then(Upload::result);
         if let Some(Err(e)) = &result
             && is_short_of_memory(e)
-            && self.clear()
+            && self.on_screen.is_some()
         {
+            self.clear();
             // The image shown until now may have taken the room.
             self.upload = Some(gfx.upload(frame, index));
             result = self.upload.as_ref().and_then(Upload::result);
@@ -157,6 +180,59 @@ impl Cell {
         Some(viewport)
     }
 
+    /// Sees to it that the overlays of the image are on the GPU in the right size. Until then
+    /// those of another size are shown.
+    pub fn update_overlay(&mut self, on: bool, viewport: &Viewport, gfx: Option<&Arc<Gfx>>) {
+        let frame = self.on_screen.as_ref().map(|o| &o.frame);
+        let frame = frame.filter(|f| on && !f.overlays.is_empty()).cloned();
+        let (Some(frame), Some(gfx)) = (frame, gfx) else {
+            self.overlay = None;
+            self.next_overlay = None;
+            return;
+        };
+        let reduce = overlay_scale(viewport);
+        let fits = |o: &OverlayImage| Arc::ptr_eq(&o.of, &frame) && o.reduce == reduce;
+        if self.overlay.as_ref().is_some_and(fits) {
+            self.next_overlay = None;
+            return;
+        }
+        // Those of another image must not be seen on this one.
+        self.overlay.take_if(|o| !Arc::ptr_eq(&o.of, &frame));
+        let coming = |n: &(u32, Upload)| n.0 == reduce && n.1.is_of(&frame);
+        if !self.next_overlay.as_ref().is_some_and(coming) {
+            self.next_overlay = Some((reduce, gfx.upload_overlay(&frame, reduce)));
+        }
+        let result = self.next_overlay.as_ref().and_then(|n| n.1.result());
+        let Some(result) = result else {
+            return;
+        };
+        if let Err(e) = &result {
+            gfx.note(e);
+        }
+        self.images += 1;
+        self.overlay = Some(OverlayImage {
+            of: frame,
+            reduce,
+            // Without it, `overlay_problem` says so.
+            image: result.unwrap_or_default(),
+            id: self.images,
+        });
+    }
+
+    pub fn shows_overlay(&self) -> bool {
+        self.overlay.as_ref().is_some_and(|o| o.image.is_some())
+    }
+
+    /// Why the overlays of the image are not shown although they should be.
+    pub fn overlay_problem(&self) -> Option<&'static str> {
+        let frame = &self.on_screen.as_ref()?.frame;
+        if frame.overlay_error.is_some() {
+            return Some("An overlay cannot be read");
+        }
+        let failed = self.next_overlay.as_ref().and_then(|n| n.1.result());
+        matches!(failed, Some(Err(_))).then_some("The overlay cannot be shown")
+    }
+
     /// Whether the image was drawn. It also draws the black around it.
     pub fn paint(&self, ui: &Ui, rect: Rect, viewport: &Viewport, gfx: Option<&Arc<Gfx>>) -> bool {
         let image = self.on_screen.as_ref().zip(gfx);
@@ -178,6 +254,10 @@ impl Cell {
                     image: image.clone(),
                     image_id: o.id,
                     viewport: viewport.clone(),
+                    overlay: self.overlay.as_ref().and_then(|o| {
+                        let image = o.image.clone()?;
+                        Some((image, o.reduce, o.id))
+                    }),
                 },
             ));
         lock(&self.gpu).error().is_none()

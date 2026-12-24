@@ -4,19 +4,22 @@ use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
 use eframe::egui_wgpu::{self, CallbackResources, RenderState, ScreenDescriptor};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use viewer_engine::{LoadedFrame, ViewState, Viewport};
+use viewer_engine::{LoadedFrame, ViewState, Viewport, color_table, color_table_names};
 use viewer_render::wgpu;
 use viewer_render::{
-    Clut, DisplayParams, GpuImage, Interpolation, Layer, RenderError, Renderer, UploadOptions,
-    ViewSlot, ViewTransform, memory,
+    Affine2, Clut, DisplayParams, GpuClut, GpuImage, Interpolation, Layer, Overlay, RenderError,
+    Renderer, UploadOptions, ViewSlot, ViewTransform, memory,
 };
 use viewer_types::{Frame, Pixels, VoiFunction, Window};
 
 /// Larger images are sent to the GPU by another thread, which delays them by a moment but
 /// holds nothing up. This size takes about a millisecond.
+/// Colour of overlays.
+pub const OVERLAY: [u8; 3] = [0xff, 0xd8, 0x4a];
 const INLINE_BYTES: usize = 5 << 20;
 
 /// `None` for overlays that are empty.
@@ -30,6 +33,8 @@ pub struct Gfx {
     uploads: Sender<(Wanted, Weak<OnceLock<Uploaded>>)>,
     /// The device is lost and nothing can be drawn any more.
     lost: AtomicBool,
+    /// Colour tables that were needed until now.
+    tables: Mutex<BTreeMap<&'static str, GpuClut>>,
     ctx: egui::Context,
 }
 
@@ -37,6 +42,8 @@ pub struct Gfx {
 #[derive(Clone)]
 struct Wanted {
     frame: Arc<LoadedFrame>,
+    /// Its overlays instead of the image, with this many pixels of the frame in one.
+    overlay: Option<u32>,
 }
 
 /// An image on its way to the GPU.
@@ -83,6 +90,7 @@ impl Gfx {
             queue: state.queue.clone(),
             uploads,
             lost: AtomicBool::new(false),
+            tables: Mutex::default(),
             ctx: ctx.clone(),
         })
     }
@@ -112,8 +120,30 @@ impl Gfx {
     }
 
     pub fn upload(&self, frame: &Arc<LoadedFrame>, index: usize) -> Upload {
+        self.send(frame, index, None)
+    }
+
+    pub fn upload_overlay(&self, frame: &Arc<LoadedFrame>, reduce: u32) -> Upload {
+        self.send(frame, 0, Some(reduce))
+    }
+
+    /// Sent to the adapter when it is used for the first time.
+    pub fn table(&self, name: &str) -> Option<GpuClut> {
+        let mut tables = lock(&self.tables);
+        if let Some(table) = tables.get(name) {
+            return Some(table.clone());
+        }
+        let name = color_table_names().find(|n| *n == name)?;
+        let table = Clut(*color_table(name)?);
+        let table = GpuClut::upload(&self.device, &self.queue, &table);
+        tables.insert(name, table.clone());
+        Some(table)
+    }
+
+    fn send(&self, frame: &Arc<LoadedFrame>, index: usize, overlay: Option<u32>) -> Upload {
         let wanted = Wanted {
             frame: Arc::clone(frame),
+            overlay,
         };
         let done = Arc::new(OnceLock::new());
         if self.is_lost() {
@@ -136,6 +166,12 @@ impl Gfx {
 fn upload(device: &wgpu::Device, queue: &wgpu::Queue, wanted: &Wanted) -> Uploaded {
     let loaded = &wanted.frame;
     let options = UploadOptions::default();
+    if let Some(reduce) = wanted.overlay {
+        let image = loaded.overlay_image(reduce, OVERLAY);
+        return image
+            .map(|image| GpuImage::upload(device, queue, &image, options))
+            .transpose();
+    }
     match GpuImage::upload(device, queue, &loaded.frame, options) {
         Err(RenderError::NonFinite { .. }) => {
             GpuImage::upload(device, queue, &without_gaps(loaded), options)
@@ -177,7 +213,14 @@ pub fn without_gaps(loaded: &LoadedFrame) -> Frame {
 
 /// How the viewport shows an image. `I` is [`GpuImage`], or [`Frame`] for the reference on
 /// the CPU, so that a check of the pixels uses the same settings.
-pub fn display<'a, I>(viewport: &Viewport, image: &'a I) -> Option<DisplayParams<'a, I, NoClut<I>>>
+///
+/// `overlay` is a second image on top, whose pixels stand for that many of the first one.
+pub fn display<'a, I>(
+    viewport: &Viewport,
+    image: &'a I,
+    table: Option<&'a I::Clut>,
+    overlay: Option<(&'a I, u32)>,
+) -> Option<DisplayParams<'a, I, I::Clut>>
 where
     I: Shown,
 {
@@ -201,13 +244,38 @@ where
             voi,
             // The renderer adds the inversion of MONOCHROME1.
             invert: state.invert,
-            clut: None,
+            clut: table,
             interpolation: match state.interpolation {
                 viewer_engine::Interpolation::Nearest => Interpolation::Nearest,
                 viewer_engine::Interpolation::Linear => Interpolation::Linear,
             },
         },
-        overlay: None,
+        overlay: overlay.map(|(image, reduce)| {
+            let part = 1.0 / f64::from(reduce);
+            let shift = 0.5 * part - 0.5;
+            Overlay {
+                layer: Layer {
+                    image,
+                    window: Window {
+                        center: 0.5,
+                        width: 1.0,
+                    },
+                    voi: VoiFunction::LinearExact,
+                    invert: false,
+                    clut: None,
+                    interpolation: if v.zoom >= 1.0 {
+                        Interpolation::Nearest
+                    } else {
+                        Interpolation::Linear
+                    },
+                },
+                pixel_from_base: Affine2 {
+                    m: [[part, 0.0], [0.0, part]],
+                    t: [shift, shift],
+                },
+                opacity: 1.0,
+            }
+        }),
         view: ViewTransform {
             center: v.center,
             zoom: v.zoom,
@@ -225,12 +293,11 @@ pub trait Shown {
     type Clut;
 }
 impl Shown for GpuImage {
-    type Clut = viewer_render::GpuClut;
+    type Clut = GpuClut;
 }
 impl Shown for Frame {
     type Clut = Clut;
 }
-type NoClut<I> = <I as Shown>::Clut;
 
 /// What the last `prepare` was for; nothing is sent when it is the same.
 #[derive(Clone, Copy, PartialEq)]
@@ -241,6 +308,9 @@ struct Prepared {
     voi: VoiFunction,
     invert: bool,
     nearest: bool,
+    table: Option<&'static str>,
+    /// Counts overlays; 0 without one.
+    overlay: u64,
     view: ViewTransform,
     place: [i32; 4],
 }
@@ -267,11 +337,27 @@ pub struct TilePaint {
     pub image: GpuImage,
     pub image_id: u64,
     pub viewport: Viewport,
+    /// Pixels of the image in one of the overlay, and a number for this overlay.
+    pub overlay: Option<(GpuImage, u32, u64)>,
+}
+
+/// The table that a viewport asks for, if there is one of this name.
+pub fn table_name(viewport: &Viewport) -> Option<&'static str> {
+    // Colour images have no window, and no table.
+    viewport.windowing()?;
+    match &viewport.state().clut {
+        viewer_engine::Clut::Gray => None,
+        viewer_engine::Clut::Named(name) => color_table_names().find(|n| n == name),
+    }
 }
 
 impl TilePaint {
     fn encode(&self, gpu: &mut TileGpu, screen: &ScreenDescriptor) -> Result<(), RenderError> {
-        let Some(params) = display(&self.viewport, &self.image) else {
+        let name = table_name(&self.viewport);
+        let table = name.and_then(|n| self.gfx.table(n));
+        let overlay = self.overlay.as_ref();
+        let layer = overlay.map(|(image, reduce, _)| (image, *reduce));
+        let Some(params) = display(&self.viewport, &self.image, table.as_ref(), layer) else {
             return Ok(());
         };
         // The same rounding egui applies when it sets the viewport for `paint`.
@@ -288,6 +374,8 @@ impl TilePaint {
             voi: params.base.voi,
             invert: params.base.invert,
             nearest: params.base.interpolation == Interpolation::Nearest,
+            table: name,
+            overlay: overlay.map_or(0, |o| o.2),
             view: params.view,
             place: [px.left_px, px.top_px, px.width_px, px.height_px],
         };

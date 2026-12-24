@@ -3,7 +3,7 @@
 use super::Settings;
 use super::cell::Cell;
 use super::cine::Player;
-use super::gpu::Gfx;
+use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
 use super::text::{ImageText, image_text};
@@ -15,7 +15,8 @@ use eframe::egui::{
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationLine, Command, CursorHit, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
-    LoadedFrame, Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport, probe,
+    LoadedFrame, Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport, color_table,
+    probe,
 };
 use viewer_library::{SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
@@ -461,9 +462,7 @@ impl Content {
         for (cell, frame) in self.cells.iter_mut().zip(&frames) {
             match frame {
                 Some(frame) => cell.update(&self.series, *frame, gfx, playing, ui),
-                None => {
-                    cell.clear();
-                }
+                None => cell.clear(),
             }
         }
         self.count_images();
@@ -543,6 +542,9 @@ impl Content {
             #[cfg(test)]
             cell.written.clear();
             let viewport = cell.viewport(&self.viewport, [place.width, place.height]);
+            if let Some(viewport) = &viewport {
+                cell.update_overlay(input.settings.overlays, viewport, input.gfx);
+            }
             let drawn = viewport
                 .as_ref()
                 .is_some_and(|v| cell.paint(ui, *rect, v, input.gfx));
@@ -683,7 +685,20 @@ impl Content {
                 more.push(line(format!("Image {number} of the series"), 1));
             }
         }
+        let painter = ui.painter().with_clip_rect(rect);
+        let bar = table_name(viewport).and_then(color_table);
+        let bar = bar.and_then(|t| color_bar(&painter, rect, t, viewport, &self.cells[at]));
+        let mut taken: Vec<Rect> = taken.into_iter().collect();
+        let right = if let Some(labels) = bar {
+            taken.extend(labels);
+            BAR + 6.0
+        } else {
+            0.0
+        };
         let cell = &mut self.cells[at];
+        if settings.overlays {
+            more.extend(cell.overlay_problem().map(|text| line(text.into(), 1)));
+        }
         let Some(o) = cell.on_screen() else {
             return;
         };
@@ -701,8 +716,8 @@ impl Content {
             repeated: at > 0,
             probe,
             more,
-            taken: taken.into_iter().collect(),
-            right: 0.0,
+            taken,
+            right,
             scale,
         };
         let written = text.draw(&ui.painter().with_clip_rect(rect), rect);
@@ -841,4 +856,53 @@ fn refusal(ui: &Ui, reason: &str, (rect, text): (Rect, String)) {
         theme::WARN,
     );
     mark.on_hover_text(reason);
+}
+
+/// Width of the colour bar.
+const BAR: f32 = 10.0;
+
+/// The colours beside the image, with the values at both ends. Returns the places of these.
+fn color_bar(
+    painter: &Painter,
+    rect: Rect,
+    table: &[[u8; 4]; 256],
+    viewport: &Viewport,
+    cell: &Cell,
+) -> Option<[Rect; 2]> {
+    let window = viewport.windowing()?.to_exact().window;
+    let inverted = cell.on_screen()?.frame.frame.inverted != viewport.state().invert;
+    let height = (rect.height() * 0.5).min(256.0);
+    let bar = Rect::from_center_size(
+        pos2(rect.right() - 5.0 - BAR / 2.0, rect.center().y),
+        vec2(BAR, height),
+    );
+    let mut mesh = egui::Mesh::default();
+    for i in 0..256_u16 {
+        // The highest value is at the top.
+        let place = usize::from(if inverted { i } else { 255 - i });
+        let [r, g, b, _] = table[place];
+        let y = |i: u16| bar.top() + height * f32::from(i) / 256.0;
+        let row = Rect::from_x_y_ranges(bar.x_range(), y(i)..=y(i + 1));
+        mesh.add_colored_rect(row, Color32::from_rgb(r, g, b));
+    }
+    painter.rect_filled(bar.expand(1.0), 0.0, Color32::BLACK);
+    painter.add(mesh);
+    let text = |value: f64, y: f32| {
+        let decimals = usize::from(window.width < 20.0) * 2;
+        let text = format!("{value:.decimals$}");
+        let at = pos2(bar.left() - 4.0, y);
+        image_text(
+            painter,
+            at,
+            Align2::RIGHT_CENTER,
+            text,
+            10.5,
+            theme::ANNOTATION,
+        )
+    };
+    let half = window.width / 2.0;
+    Some([
+        text(window.center + half, bar.top()),
+        text(window.center - half, bar.bottom()),
+    ])
 }

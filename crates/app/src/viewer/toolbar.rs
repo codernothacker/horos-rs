@@ -10,7 +10,10 @@ use eframe::egui::{
     self, Align, DragValue, Layout, PopupCloseBehavior, Role, Sense, Ui, WidgetInfo, vec2,
 };
 use std::f64::consts::FRAC_PI_2;
-use viewer_engine::{Cine, CineMode, Command, Direction, Grid, WindowChoice, WindowPreset, Zoom};
+use viewer_engine::{
+    Cine, CineMode, Clut, Command, Direction, Grid, WindowChoice, WindowPreset, Zoom, color_table,
+    color_table_names,
+};
 
 impl StudyView {
     /// Why a tile does not follow, for when the images have no text.
@@ -43,6 +46,7 @@ impl StudyView {
             let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
             ui.add_enabled_ui(self.active().is_some(), |ui| {
                 self.window_menu(ui);
+                self.color_menu(ui);
                 for (icon, on, hint, command) in [
                     (Icon::Invert, inverted, "Invert (I)", Command::ToggleInvert),
                     (
@@ -83,6 +87,11 @@ impl StudyView {
                 cx.settings.annotations = !cx.settings.annotations;
                 cx.requests.push(ViewRequest::SaveSettings);
             }
+            let hint = "Overlays (O)";
+            if theme::tool(ui, Icon::Overlay, cx.settings.overlays, hint).clicked() {
+                cx.settings.overlays = !cx.settings.overlays;
+                cx.requests.push(ViewRequest::SaveSettings);
+            }
             link_menu(ui, cx);
             theme::gap(ui);
             self.cine_tools(ui, cx);
@@ -110,6 +119,43 @@ impl StudyView {
                 }
             });
         });
+    }
+
+    fn color_menu(&mut self, ui: &mut Ui) {
+        let mut chosen = None;
+        ui.menu_button("Colours", |ui| {
+            let now = self.active().map(|c| &c.viewport.state().clut);
+            if ui
+                .selectable_label(now == Some(&Clut::Gray), "Grey")
+                .clicked()
+            {
+                chosen = Some(Clut::Gray);
+            }
+            ui.separator();
+            egui::ScrollArea::vertical()
+                .max_height(420.0)
+                .show(ui, |ui| {
+                    for name in color_table_names() {
+                        let (rect, _) = ui.allocate_exact_size(vec2(150.0, 20.0), Sense::hover());
+                        let strip =
+                            egui::Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(48.0, 12.0));
+                        if let Some(table) = color_table(name) {
+                            color_strip(ui, strip, table);
+                        }
+                        let on = matches!(now, Some(Clut::Named(n)) if n == name);
+                        let place = rect.with_min_x(strip.right() + 6.0);
+                        if ui.put(place, egui::Button::selectable(on, name)).clicked() {
+                            chosen = Some(Clut::Named(name.into()));
+                        }
+                    }
+                });
+            if chosen.is_some() {
+                ui.close();
+            }
+        });
+        if let Some(clut) = chosen {
+            self.apply(Command::SetClut(clut));
+        }
     }
 
     fn window_menu(&mut self, ui: &mut Ui) {
@@ -273,6 +319,18 @@ impl StudyView {
 fn settings_menu(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     MenuButton::new(title).config(config).ui(ui, content);
+}
+
+fn color_strip(ui: &Ui, rect: egui::Rect, table: &[[u8; 4]; 256]) {
+    let mut mesh = egui::Mesh::default();
+    const PARTS: usize = 32;
+    for i in 0..PARTS {
+        let [r, g, b, _] = table[i * 255 / (PARTS - 1)];
+        let x = |i: usize| rect.left() + rect.width() * i as f32 / PARTS as f32;
+        let part = egui::Rect::from_x_y_ranges(x(i)..=x(i + 1), rect.y_range());
+        mesh.add_colored_rect(part, egui::Color32::from_rgb(r, g, b));
+    }
+    ui.painter().add(mesh);
 }
 
 /// Rows and columns are chosen by pointing at the last cell.

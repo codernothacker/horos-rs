@@ -18,6 +18,8 @@ pub struct Settings {
     pub reference_lines: bool,
     /// Those of its first and last slice too.
     pub reference_ends: bool,
+    /// Drawings that come with the images.
+    pub overlays: bool,
     /// Images per second of a loop when the files do not say.
     pub cine_rate: f64,
 }
@@ -32,6 +34,7 @@ impl Default for Settings {
             sync_zoom: false,
             reference_lines: true,
             reference_ends: false,
+            overlays: true,
             cine_rate: Cine::DEFAULT_RATE,
         }
     }

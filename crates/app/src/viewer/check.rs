@@ -1,9 +1,12 @@
 //! What `--flow` asks a view about, so that it need not know how a view is made.
 
+use super::cell::overlay_scale;
 use super::cine::Player;
-use super::gpu::{display, without_gaps};
+use super::gpu::{OVERLAY, display, table_name, without_gaps};
 use super::{State, StudyView, Tile};
 use serde::Serialize;
+use viewer_engine::color_table;
+use viewer_render::Clut;
 use viewer_types::Frame;
 
 /// What a tile shows. Holds no patient data.
@@ -87,7 +90,14 @@ impl StudyView {
                     continue;
                 };
                 let frame: Frame = without_gaps(&shown.frame);
-                let params = display(&viewport, &frame).ok_or("nothing to compare")?;
+                let table = table_name(&viewport).and_then(color_table);
+                let table = table.map(|t| Clut(*t));
+                let reduce = overlay_scale(&viewport);
+                let overlay = shown.frame.overlay_image(reduce, OVERLAY);
+                let overlay = overlay.as_ref().filter(|_| cell.shows_overlay());
+                let layer = overlay.map(|o| (o, reduce));
+                let params = display(&viewport, &frame, table.as_ref(), layer);
+                let params = params.ok_or("nothing to compare")?;
                 all.push(Expected {
                     tile: n + 1,
                     image: shown.index + 1,
