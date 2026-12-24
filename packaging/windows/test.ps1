@@ -221,12 +221,12 @@ $command = Value "$classes\$($product.prog_id)\shell\open\command" ""
 $null = $command -match '^"([^"]+)" (.*)$'
 $viewer = Start-Process $Matches[1] -ArgumentList $Matches[2].Replace("%1", $copy) -PassThru
 $null = $viewer.Handle
-$stored = Wait-For 120 { $viewer.HasExited -or (Get-ChildItem "$user\Library\images" -Recurse -Filter *.dcm -ErrorAction SilentlyContinue) }
+$stored = Wait-For 120 { $viewer.HasExited -or (Get-ChildItem "$user\Library\files" -Recurse -Filter *.dcm -ErrorAction SilentlyContinue) }
 Start-Sleep -Seconds 5
 Check "the program runs" (-not $viewer.HasExited)
 $viewer.Refresh()
 Save-Window $viewer.MainWindowHandle "opened-file"
-Check "the file is in the library" ($stored -and @(Get-ChildItem "$user\Library\images" -Recurse -Filter *.dcm).Count -eq 1)
+Check "the file is in the library" ($stored -and @(Get-ChildItem "$user\Library\files" -Recurse -Filter *.dcm).Count -eq 1)
 
 Step "Upgrade and uninstall while it runs"
 $code = Install $Setup "upgrade-running"
