@@ -38,6 +38,10 @@ use viewer_render::memory;
 const IMPORT_GRACE: Duration = Duration::from_secs(3);
 /// How long it waits for the features, for example for transfers that are being cut off.
 const FEATURE_GRACE: Duration = Duration::from_secs(10);
+/// Most often all has ended in this time, and the window closes without another frame.
+const CLOSE_AT_ONCE: Duration = Duration::from_millis(700);
+/// After that the window says what it waits for, and draws itself this often.
+const CLOSE_STEP: Duration = Duration::from_millis(100);
 /// Of the report of an import, until it was drawn once.
 const REPORT_HEIGHT: f32 = 320.0;
 /// Explorer starts the program once for each selected file. They are opened together when they
@@ -1569,13 +1573,22 @@ impl App {
             return;
         }
         self.begin_close();
+        // Every look at it from a new frame costs that frame, and closing by command two more.
+        // On a busy computer or without a graphics card that is a second for each.
+        let wait = if asked { CLOSE_AT_ONCE } else { CLOSE_STEP };
+        let started = Instant::now();
+        while !self.busy().is_empty() && started.elapsed() < wait {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         if self.busy().is_empty() {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            if !asked {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         } else {
             if asked {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
-            ctx.request_repaint_after(Duration::from_millis(50));
+            ctx.request_repaint();
         }
     }
 

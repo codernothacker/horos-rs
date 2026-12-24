@@ -526,7 +526,8 @@ impl Step for TearOff {
     ) -> Result<bool, String> {
         let window = stage.own_window(app).ok_or("there is no own window")?;
         let passes = stage.own_window_passes(app);
-        if passes == 1 {
+        // The first pass can be over together with the second one.
+        if (1..=3).contains(&passes) {
             crate::desktop::check_places()?;
             // The window exists now. Beside the main one, so that pictures of the screen show
             // both.
