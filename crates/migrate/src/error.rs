@@ -14,7 +14,7 @@ pub enum UseSign {
     Locked,
 }
 
-/// The texts hold no patient data and no paths.
+/// The texts (`Display`) hold no patient data and no paths.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -42,7 +42,7 @@ pub enum Error {
     },
     #[error(transparent)]
     Library(#[from] viewer_library::Error),
-    #[error("the notes about earlier imports could not be read or written: {0}")]
+    #[error("the notes about earlier imports could not be read or written ({:?})", .0.sqlite_error_code())]
     Records(rusqlite::Error),
     #[error("the notes about earlier imports were made by a newer version")]
     NewerRecords,

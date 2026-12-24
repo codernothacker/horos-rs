@@ -1,6 +1,10 @@
+use std::fmt;
 use std::io;
+use std::path::PathBuf;
 
 use viewer_dicom_core::bounded::BoundedError;
+
+use crate::export::LeftOut;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -21,7 +25,7 @@ pub enum Error {
     #[error("the export needs {needed} bytes and only {available} are free")]
     DiskFull { needed: u64, available: u64 },
     #[error("none of the files can be exported")]
-    NothingToExport,
+    NothingToExport(Reasons),
     #[error("the export was cancelled")]
     Cancelled,
     /// The disk gave back something else than was written.
@@ -37,6 +41,16 @@ pub enum Error {
     NotADicomdir,
     #[error("malformed DICOMDIR at byte {offset}")]
     Malformed { offset: u64 },
+}
+
+/// Why each source was left out. `Debug` leaves out the paths, because they may
+/// name patients.
+pub struct Reasons(pub Vec<(PathBuf, LeftOut)>);
+
+impl fmt::Debug for Reasons {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_list().entries(self.0.iter().map(|r| &r.1)).finish()
+    }
 }
 
 impl Error {

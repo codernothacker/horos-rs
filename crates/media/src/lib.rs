@@ -53,10 +53,11 @@ mod tests;
 mod wire;
 
 pub use dicom_core::Tag;
-pub use error::{Error, Result};
+pub use disk::rename;
+pub use error::{Error, Reasons, Result};
 pub use export::{
-    Container, Forbidden, LeftOut, MediaProfile, Note, OnProgress, Progress, Report, Request,
-    Stage, export,
+    Container, Forbidden, LeftOut, MediaProfile, Note, OnProgress, Progress, Report, Request, Room,
+    Stage, export, space, syntax_name,
 };
 pub use read::{Dicomdir, ListedFile, Location, Patient, Problem, Series, Study};
 pub use record::Change;
