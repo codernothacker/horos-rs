@@ -5,7 +5,7 @@ use std::f64::consts::TAU;
 use std::fmt;
 
 use serde::{Deserialize, Serialize};
-use viewer_dicom_core::ImageSides;
+use viewer_dicom_core::{ImageSides, LocalTime};
 use viewer_types::{Pixels, PlaneGeometry, Vec3, dot};
 
 use crate::source::{FrameHeader, LoadedFrame, PixelUnit};
@@ -24,11 +24,17 @@ pub enum AnnotationField {
     AccessionNumber,
     StudyDescription,
     StudyDate,
+    /// When the image was acquired. Where the file does not say, its content, series or study
+    /// time, and which one it is.
+    ImageTime,
     Modality,
     SeriesDescription,
     SeriesNumber,
-    /// Frame number in the series, and how many there are.
+    /// Place in the series, and how many images there are.
     Image,
+    /// The number that the scanner gave the image, which reports quote. Shown only when it is
+    /// not its place in the series.
+    Instance,
     ImageSize,
     /// In screen pixels.
     ViewSize,
@@ -57,9 +63,9 @@ impl AnnotationField {
     /// 0 never. Who it is, which image, and how the grey values came about always stay.
     fn rank(self) -> u8 {
         match self {
-            Self::PatientName | Self::Image | Self::Window => 0,
+            Self::PatientName | Self::Image | Self::Instance | Self::Window => 0,
             Self::PatientId | Self::PatientBirthDate => 1,
-            Self::StudyDate | Self::Rotation => 2,
+            Self::StudyDate | Self::ImageTime | Self::Rotation => 2,
             Self::Location | Self::SeriesNumber => 3,
             Self::Modality => 4,
             Self::SeriesDescription | Self::PatientSex => 5,
@@ -83,7 +89,7 @@ pub struct AnnotationLayout {
 
 impl Default for AnnotationLayout {
     /// As in Horos: sizes and window at the top left, patient, study and series at the top
-    /// right, zoom, image and position at the bottom left, the date at the bottom right.
+    /// right, zoom, image and position at the bottom left, its time at the bottom right.
     fn default() -> Self {
         use AnnotationField::*;
         Self {
@@ -96,8 +102,13 @@ impl Default for AnnotationLayout {
                 vec![StudyDescription],
                 vec![Modality, SeriesNumber, SeriesDescription],
             ],
-            bottom_left: vec![vec![Zoom, Rotation], vec![Image], vec![Thickness, Location]],
-            bottom_right: vec![vec![StudyDate]],
+            bottom_left: vec![
+                vec![Zoom, Rotation],
+                vec![Image],
+                vec![Instance],
+                vec![Thickness, Location],
+            ],
+            bottom_right: vec![vec![ImageTime]],
         }
     }
 }
@@ -190,6 +201,7 @@ fn field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
                 None => day,
             }
         }
+        AnnotationField::ImageTime => image_time(header)?,
         AnnotationField::Modality => file.modality.clone()?,
         AnnotationField::SeriesDescription => file.series_description.clone()?,
         AnnotationField::SeriesNumber => format!("Se: {}", file.series_number?),
@@ -198,6 +210,7 @@ fn field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
             viewport.state().frame + 1,
             viewport.frame_count()
         ),
+        AnnotationField::Instance => instance(header, viewport)?,
         AnnotationField::ImageSize => {
             format!("Image size: {} x {}", header.width, header.height)
         }
@@ -235,6 +248,41 @@ fn field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
         }
     };
     (!text.is_empty()).then_some(text)
+}
+
+fn image_time(header: &FrameHeader) -> Option<String> {
+    let (file, info) = (&header.file, &header.acquisition);
+    if let Some(time) = info.acquisition_time {
+        return Some(time.to_string());
+    }
+    let others = [("Content", info.content_time), ("Series", info.series_time)];
+    if let Some((name, time)) = others.into_iter().find_map(|(n, t)| Some((n, t?))) {
+        return Some(format!("{name}: {time}"));
+    }
+    let day = file.study_date.as_deref()?;
+    let time = file.study_time.as_deref();
+    Some(match time.and_then(|t| LocalTime::from_da_tm(day, t)) {
+        Some(time) => format!("Study: {time}"),
+        None => format!("Study: {}", date(day)),
+    })
+}
+
+fn instance(header: &FrameHeader, viewport: &Viewport) -> Option<String> {
+    // A slab is made of several images.
+    if header.slab.is_some() {
+        return None;
+    }
+    let file = &header.file;
+    let (place, frame) = (viewport.state().frame + 1, header.frame as usize + 1);
+    if file.frame_count <= 1 {
+        let number = file.instance_number?;
+        return (usize::try_from(number) != Ok(place)).then(|| format!("Instance: {number}"));
+    }
+    if viewport.frame_count() == file.frame_count as usize {
+        return (frame != place).then(|| format!("Frame: {frame}"));
+    }
+    let number = file.instance_number?;
+    Some(format!("Instance: {number} Frame: {frame}"))
 }
 
 fn location(header: &FrameHeader, plane: Option<PlaneGeometry>) -> Option<f64> {

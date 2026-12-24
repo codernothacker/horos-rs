@@ -355,6 +355,7 @@ fn corner_text_never_meets() {
         series_description: text("Arterial phase, thin slices, soft tissue kernel"),
         modality: text("CT"),
         series_number: Some(1203),
+        instance_number: Some(2048),
         ..FileHeader::default()
     };
     let frame = Frame {
@@ -423,7 +424,8 @@ fn corner_text_never_meets() {
                 }
             }
             let has = |start: &str| written.iter().any(|w| w.0.starts_with(start));
-            assert!(has("Im: 1/2048") && has("WL: "), "{side}: {written:?}");
+            let numbers = has("Im: 1/2048") && has("Instance: 2048");
+            assert!(numbers && has("WL: "), "{side}: {written:?}");
             assert_eq!(has("Example-Wolfes"), !hide_identity, "{side}: {written:?}");
             // Four letters and the lines above are never left out.
             assert!(written.len() >= 6, "{side}: {written:?}");

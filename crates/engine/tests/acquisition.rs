@@ -145,6 +145,7 @@ fn classic_files() {
         acquisition_time: a.acquisition_time,
         acquisition_utc_offset_min: None,
         content_time: a.content_time,
+        series_time: None,
         frame_reference_time_ms: Some(90_000.0),
         temporal_position_identifier: Some(3),
         temporal_position_index: None,
@@ -196,6 +197,54 @@ fn absent_and_damaged_values_are_none() {
         ..AcquisitionInfo::default()
     };
     assert_eq!(read(set, "acquisition_bad.dcm"), expected);
+}
+
+/// The time on the image, and which one it is when it is not that of the acquisition.
+#[test]
+fn the_time_on_the_image() {
+    let shown = |set: Set, name: &str| {
+        let header = header(&set.save(name), 0);
+        let input = AnnotationInput {
+            header: &header,
+            viewport: &Viewport::new(1, [100.0; 2]),
+            identity: Identity::Hide,
+        };
+        annotate(&AnnotationLayout::default(), &input).bottom_right
+    };
+    let dates = [
+        (0x0008_002A, "DT", "20240105142130.5+0100"),
+        (0x0008_0022, "DA", "20240105"),
+        (0x0008_0023, "DA", "20240106"),
+        (0x0008_0021, "DA", "20240104"),
+        (0x0008_0020, "DA", "20240103"),
+    ];
+    let times = [
+        (0x0008_0032, "TM", "142125"),
+        (0x0008_0033, "TM", "081935.25"),
+        (0x0008_0031, "TM", "1420"),
+        (0x0008_0030, "TM", "141900"),
+    ];
+    let mut set = image(1);
+    for (tag, vr, value) in dates.into_iter().chain(times) {
+        set = set.text(tag, vr, value);
+    }
+    // One less each time.
+    for (i, (gone, text)) in [
+        (0, "2024-01-05 14:21:30"),
+        (0x0008_002A, "2024-01-05 14:21:25"),
+        (0x0008_0032, "Content: 2024-01-06 08:19:35"),
+        (0x0008_0023, "Series: 2024-01-04 14:20:00"),
+        (0x0008_0031, "Study: 2024-01-03 14:19:00"),
+        (0x0008_0030, "Study: 2024-01-03"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        set.0.retain(|e| e.0 != gone);
+        assert_eq!(shown(set.clone(), &format!("time_{i}.dcm")), [text]);
+    }
+    set.0.retain(|e| e.0 != 0x0008_0020);
+    assert_eq!(shown(set, "time_none.dcm"), [""; 0]);
 }
 
 #[test]

@@ -41,6 +41,8 @@ pub struct AcquisitionInfo {
     /// When the pixels were made, which for a reconstruction is not when they were acquired.
     /// Content Date and Time.
     pub content_time: Option<LocalTime>,
+    /// Series Date and Time.
+    pub series_time: Option<LocalTime>,
     /// Of PET, since the reference of the series, ms.
     pub frame_reference_time_ms: Option<f64>,
     pub temporal_position_identifier: Option<i64>,
@@ -215,6 +217,7 @@ impl AcquisitionInfo {
             acquisition_time: acquired.map(|a| a.0),
             acquisition_utc_offset_min: acquired.and_then(|a| a.1),
             content_time: date_and_time(root, Tag(0x0008, 0x0023), Tag(0x0008, 0x0033)),
+            series_time: date_and_time(root, Tag(0x0008, 0x0021), Tag(0x0008, 0x0031)),
             frame_reference_time_ms: number(root, Tag(0x0054, 0x1300)),
             temporal_position_identifier: whole(root, Tag(0x0020, 0x0100)),
             temporal_position_index: s.find(content(Tag(0x0020, 0x9128)), None, whole),
