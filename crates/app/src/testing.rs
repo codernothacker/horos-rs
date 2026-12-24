@@ -108,6 +108,48 @@ pub fn open(p: &mut Program, name: &str) {
     until(p, "study", |a| view(a).is_some_and(StudyView::settled));
 }
 
+/// Clicks a tool, wherever the width of the window has put it.
+pub fn tool(p: &mut Program, name: &str) {
+    if p.query_by_label(name).is_none() {
+        p.get_by_label(crate::overflow::MORE).click();
+        p.run_steps(4);
+        p.get_by_label(name).scroll_to_me();
+        p.run_steps(4);
+    }
+    p.get_by_label(name).click();
+    p.run_steps(2);
+    if p.query_by_label(crate::overflow::MORE).is_some() && egui::Popup::is_any_open(&p.ctx) {
+        p.key_press(Key::Escape);
+        p.run_steps(2);
+    }
+}
+
+/// Clicks an entry of a menu.
+pub fn choose(p: &mut Program, menu: &str, entry: &str) {
+    if p.query_by_label(menu).is_none() {
+        p.get_by_label(crate::overflow::MORE).click();
+        p.run_steps(4);
+        entry_with_menu(p, menu);
+    } else {
+        p.get_by_label(menu).click();
+    }
+    p.run_steps(4);
+    p.get_by_label(entry).click();
+    p.run_steps(3);
+}
+
+/// Clicks an entry that has a menu itself. Its name ends with an arrow.
+pub fn entry_with_menu(p: &mut Program, name: &str) {
+    use egui_kittest::kittest::NodeT;
+    let is_it = |n: &egui_kittest::Node| {
+        let node = n.accesskit_node();
+        let label = node.label().unwrap_or_default();
+        node.role() == egui::accesskit::Role::Button && label.starts_with(name)
+    };
+    let mut found = p.get_all_by_label_contains(name).filter(is_it);
+    found.next().expect("an entry with a menu").click();
+}
+
 /// Image number from 1, width of the window, and whether that image is really shown.
 pub fn shown(p: &mut Program) -> (usize, f64, bool) {
     until(p, "image", |a| view(a).is_some_and(StudyView::settled));

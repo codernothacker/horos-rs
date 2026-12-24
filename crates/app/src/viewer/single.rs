@@ -2,6 +2,7 @@
 
 use super::cine::clock;
 use super::key_images::KeyImages;
+use super::mouse::Buttons;
 use super::tile::TileInput;
 use super::{Content, Gfx, Settings, Tile};
 use eframe::egui::{Rect, Response, Ui};
@@ -38,7 +39,7 @@ impl Single {
         gfx: Option<&Arc<Gfx>>,
         settings: &Settings,
     ) {
-        self.0.input(ui, rect, response, true);
+        self.0.input(ui, rect, response, true, Buttons::default());
         if let Some(content) = self.0.content_mut() {
             content.set_smooth(settings.smooth);
             if let Some(next) = content.tick(clock(ui.ctx())) {

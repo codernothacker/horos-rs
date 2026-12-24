@@ -1,6 +1,7 @@
 //! The menus "2D Viewer" and "ROI" of the menu bar, in the order and with the words of Horos.
 //! They do the same as the toolbar and the keys.
 
+use super::settings::Annotations;
 use super::{Content, KeyImages, StudyView, ViewContext, ViewRequest};
 use crate::feature::{self, Kind};
 use eframe::egui::{Button, ScrollArea, Ui};
@@ -18,12 +19,21 @@ impl StudyView {
     pub fn image_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         ui.set_min_width(240.0);
         let before = cx.settings.clone();
-        for (text, forward) in [("Next Series", true), ("Previous Series", false)] {
-            let next = self.next_series(forward);
-            if ui.add_enabled(next.is_some(), Button::new(text)).clicked()
+        for (text, key, forward) in [
+            ("Next Series", "Ctrl+Right", true),
+            ("Previous Series", "Ctrl+Left", false),
+        ] {
+            let next = self.series_beside(forward);
+            let button = Button::new(text).shortcut_text(key);
+            if ui.add_enabled(next.is_some(), button).clicked()
                 && let Some(next) = next
             {
                 self.show_series(self.active_tile(), next, cx.services);
+            }
+        }
+        for (text, forward) in [("Next Patient", true), ("Previous Patient", false)] {
+            if entry(ui, text, "") {
+                cx.requests.push(ViewRequest::OtherPatient(forward));
             }
         }
         ui.separator();
@@ -114,15 +124,6 @@ impl StudyView {
         cx.services.ask(feature::Request::To(Kind::Print, command));
     }
 
-    /// The series after or before that of the active tile.
-    fn next_series(&self, forward: bool) -> Option<viewer_library::SeriesId> {
-        let shown: Vec<_> = self.series.iter().filter(|s| super::is_shown(s)).collect();
-        let now = self.active()?.row.id;
-        let at = shown.iter().position(|s| s.id == now)?;
-        let next = if forward { at + 1 } else { at.checked_sub(1)? };
-        shown.get(next).map(|s| s.id)
-    }
-
     fn key_entries(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {
         ui.add_enabled_ui(active, |ui| {
             let on = self.active().is_some_and(Content::is_key);
@@ -150,16 +151,16 @@ impl StudyView {
     fn annotation_menu(&self, ui: &mut Ui, cx: &mut ViewContext) {
         let s = &mut *cx.settings;
         ui.menu_button("Annotations", |ui| {
-            if ui.radio(!s.annotations, "None").clicked() {
-                s.annotations = false;
-            }
-            let nameless = s.annotations && s.hide_identity;
-            if ui.radio(nameless, "Basic (No Name)").clicked() {
-                (s.annotations, s.hide_identity) = (true, true);
-            }
-            let named = s.annotations && !s.hide_identity;
-            if ui.radio(named, "Full (Patient Name)").clicked() {
-                (s.annotations, s.hide_identity) = (true, false);
+            let now = s.level();
+            for (text, level) in [
+                ("None", Annotations::None),
+                ("Graphics Only", Annotations::Graphic),
+                ("Basic (No Name)", Annotations::Basic),
+                ("Full (Patient Name)", Annotations::Full),
+            ] {
+                if ui.radio(now == level, text).clicked() {
+                    s.set_level(level);
+                }
             }
             ui.separator();
             ui.checkbox(&mut s.reference_lines, "Display Cross Reference Lines");

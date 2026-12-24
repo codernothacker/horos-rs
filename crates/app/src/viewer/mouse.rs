@@ -1,0 +1,223 @@
+//! What a drag with each mouse button does to an image.
+
+use super::tile::Content;
+use eframe::egui::{CursorIcon, Modifiers, PointerButton, Pos2, Rect, Response, Ui, Vec2};
+use serde::{Deserialize, Serialize};
+use viewer_engine::Command;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MouseTool {
+    Window,
+    Move,
+    Zoom,
+    Rotate,
+    Scroll,
+}
+
+impl MouseTool {
+    pub const ALL: [Self; 5] = [
+        Self::Window,
+        Self::Move,
+        Self::Zoom,
+        Self::Rotate,
+        Self::Scroll,
+    ];
+
+    pub fn hint(self) -> &'static str {
+        match self {
+            Self::Window => "Window level and width (Alt + drag)",
+            Self::Move => "Move (Ctrl + drag, or the middle button)",
+            Self::Zoom => "Zoom (Shift + drag)",
+            Self::Rotate => "Rotate (Ctrl + Alt + drag)",
+            Self::Scroll => "Scroll through the images",
+        }
+    }
+
+    fn cursor(self) -> CursorIcon {
+        match self {
+            Self::Window => CursorIcon::Default,
+            Self::Move => CursorIcon::Grabbing,
+            Self::Zoom => CursorIcon::ZoomIn,
+            Self::Rotate => CursorIcon::Alias,
+            Self::Scroll => CursorIcon::AllScroll,
+        }
+    }
+}
+
+/// The tool of each button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Buttons {
+    pub left: MouseTool,
+    pub right: MouseTool,
+}
+
+impl Default for Buttons {
+    fn default() -> Self {
+        Self {
+            left: MouseTool::Window,
+            right: MouseTool::Zoom,
+        }
+    }
+}
+
+impl Buttons {
+    /// Keys that are held choose another tool, whatever the button is.
+    fn tool(self, button: PointerButton, keys: Modifiers) -> MouseTool {
+        let control = keys.command || keys.ctrl;
+        match button {
+            _ if control && keys.alt => MouseTool::Rotate,
+            _ if keys.shift => MouseTool::Zoom,
+            _ if control => MouseTool::Move,
+            _ if keys.alt => MouseTool::Window,
+            PointerButton::Primary => self.left,
+            PointerButton::Secondary => self.right,
+            _ => MouseTool::Move,
+        }
+    }
+}
+
+/// A drag that goes on. The keys count at its start only.
+#[derive(Clone, Copy, Debug)]
+pub struct Drag {
+    button: PointerButton,
+    tool: MouseTool,
+    from: Pos2,
+    /// Images that were not a whole step yet.
+    steps: f32,
+}
+
+/// Pointer movement in points that makes an image about 2.7 times larger.
+const ZOOM: f32 = 150.0;
+
+/// How far a point went around the middle, clockwise.
+fn turned(middle: Pos2, before: Pos2, now: Pos2) -> f64 {
+    let (a, b) = (before - middle, now - middle);
+    // Beside the middle a small step is a wild turn.
+    if a.length() < 8.0 || b.length() < 8.0 {
+        return 0.0;
+    }
+    let cross = a.x * b.y - a.y * b.x;
+    f64::from(cross.atan2(a.dot(b)))
+}
+
+impl Content {
+    /// `cell` is the place of the image under the pointer. The main button can belong to the
+    /// ROI tools.
+    pub(super) fn drag(
+        &mut self,
+        ui: &Ui,
+        cell: Rect,
+        response: &Response,
+        main_button: bool,
+        buttons: Buttons,
+    ) {
+        if response.drag_started() {
+            let pressed = [
+                PointerButton::Primary,
+                PointerButton::Secondary,
+                PointerButton::Middle,
+            ];
+            let button = pressed.into_iter().find(|b| response.dragged_by(*b));
+            let button = button.filter(|b| main_button || *b != PointerButton::Primary);
+            let from = response.interact_pointer_pos();
+            self.dragging = button.zip(from).map(|(button, from)| Drag {
+                button,
+                tool: buttons.tool(button, ui.input(|i| i.modifiers)),
+                from: from - response.drag_delta(),
+                steps: 0.0,
+            });
+            if self.dragging.is_some() {
+                self.viewport.begin_gesture();
+            }
+        }
+        let by = response.drag_delta();
+        if let Some(mut drag) = self.dragging
+            && let Some(now) = response.interact_pointer_pos()
+            && by != Vec2::ZERO
+            && response.dragged_by(drag.button)
+            // The image must stay while something is drawn on it.
+            && (main_button || drag.button != PointerButton::Primary)
+        {
+            let scale = f64::from(ui.pixels_per_point());
+            let command = match drag.tool {
+                MouseTool::Window => Some(Command::DragWindow {
+                    dx: by.x.into(),
+                    dy: by.y.into(),
+                }),
+                MouseTool::Move => Some(Command::Pan {
+                    dx: f64::from(by.x) * scale,
+                    dy: f64::from(by.y) * scale,
+                }),
+                MouseTool::Zoom => {
+                    let anchor = drag.from - cell.min;
+                    Some(Command::ZoomAbout {
+                        factor: f64::from((-by.y / ZOOM).exp()),
+                        anchor: [anchor.x, anchor.y].map(|v| f64::from(v) * scale),
+                    })
+                }
+                MouseTool::Rotate => {
+                    let angle = turned(cell.center(), now - by, now);
+                    (angle != 0.0).then_some(Command::Rotate(angle))
+                }
+                MouseTool::Scroll => {
+                    // Half of the view goes through the whole series.
+                    let part = by.x / cell.width() + by.y / cell.height();
+                    drag.steps += part * 2.0 * self.viewport.frame_count() as f32;
+                    let whole = drag.steps.trunc();
+                    drag.steps -= whole;
+                    (whole != 0.0).then_some(Command::Scroll(whole as i64))
+                }
+            };
+            if let Some(command) = command {
+                self.apply(command);
+            }
+            self.dragging = Some(drag);
+        }
+        if let Some(drag) = self.dragging {
+            ui.ctx().set_cursor_icon(drag.tool.cursor());
+        }
+        if response.drag_stopped() {
+            self.viewport.end_gesture();
+            self.dragging = None;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use eframe::egui::pos2;
+
+    #[test]
+    fn keys_come_before_the_choice_for_a_button() {
+        let buttons = Buttons {
+            left: MouseTool::Scroll,
+            right: MouseTool::Rotate,
+        };
+        let (left, right) = (PointerButton::Primary, PointerButton::Secondary);
+        let none = Modifiers::NONE;
+        assert_eq!(buttons.tool(left, none), MouseTool::Scroll);
+        assert_eq!(buttons.tool(right, none), MouseTool::Rotate);
+        assert_eq!(buttons.tool(PointerButton::Middle, none), MouseTool::Move);
+        for button in [left, right] {
+            for (keys, tool) in [
+                (Modifiers::ALT, MouseTool::Window),
+                (Modifiers::SHIFT, MouseTool::Zoom),
+                (Modifiers::COMMAND, MouseTool::Move),
+                (Modifiers::COMMAND | Modifiers::ALT, MouseTool::Rotate),
+            ] {
+                assert_eq!(buttons.tool(button, keys), tool);
+            }
+        }
+    }
+
+    #[test]
+    fn the_image_turns_with_the_pointer() {
+        let middle = pos2(100.0, 100.0);
+        let quarter = turned(middle, pos2(150.0, 100.0), pos2(100.0, 150.0));
+        assert!((quarter - std::f64::consts::FRAC_PI_2).abs() < 1e-6);
+        assert!(turned(middle, pos2(150.0, 100.0), pos2(150.0, 90.0)) < 0.0);
+        assert_eq!(turned(middle, pos2(101.0, 100.0), pos2(100.0, 101.0)), 0.0);
+    }
+}

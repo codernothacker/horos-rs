@@ -1,6 +1,6 @@
 //! Open studies, with clicks, keys and drags.
 
-use super::{State, Tile};
+use super::{State, StudyView, Tile};
 use crate::app::App;
 use crate::testing::*;
 use eframe::egui::{self, Key, Modifiers, PointerButton, vec2};
@@ -63,19 +63,19 @@ fn open_scroll_and_window() {
     drag(&mut p, PointerButton::Primary, center, vec2(80.0, 0.0));
     let (number, width, _) = shown(&mut p);
     assert!(number == 3 && width > 400.0, "{number} {width}");
-    drag(&mut p, PointerButton::Secondary, center, vec2(50.0, 30.0));
+    drag(&mut p, PointerButton::Middle, center, vec2(50.0, 30.0));
     let (moved, same) = under(&mut p);
     assert_eq!(same, larger);
     assert!(moved[0] < after[0] && moved[1] < after[1]);
 
-    p.get_by_label("Invert (I)").click();
+    tool(&mut p, "Invert (I)");
     p.step();
     let state = |p: &mut Program| {
         let v = &view(app(p)).unwrap().active().unwrap().viewport;
         v.state().clone()
     };
     assert!(state(&mut p).invert);
-    p.get_by_label("Reset (R)").click();
+    tool(&mut p, "Reset (R)");
     p.step();
     assert!(!state(&mut p).invert);
     assert_eq!(shown(&mut p).1, 400.0);
@@ -88,7 +88,7 @@ fn layouts_windows_and_a_broken_image() {
     let mut p = with_studies(folder.path());
     app(&mut p).report = None;
     open(&mut p, "EX-0003");
-    p.get_by_label("Layout 2 x 2").click();
+    choose(&mut p, "Windows", "Layout 2 x 2");
     p.step();
     until(&mut p, "tiles", |a| {
         let v = view(a).unwrap();
@@ -188,7 +188,7 @@ fn tiles_follow_each_other_when_linked() {
         );
         drag(
             &mut p,
-            PointerButton::Secondary,
+            PointerButton::Middle,
             first.center(),
             vec2(30.0, 9.0),
         );
@@ -497,8 +497,7 @@ fn layouts_images_side_by_side_and_one_tile_alone() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = planes(folder.path());
     // The chooser goes up to 4 x 4.
-    p.get_by_label("Layout").click();
-    p.run_steps(2);
+    choose(&mut p, "Windows", "Other Layout");
     p.get_by_label("Layout grid 4 x 4");
     p.get_by_label("Layout grid 1 x 3").click();
     p.run_steps(3);
@@ -506,8 +505,7 @@ fn layouts_images_side_by_side_and_one_tile_alone() {
     assert!(p.query_by_label("Layout grid 4 x 4").is_none());
 
     // Two rows of three images in the active tile. The wheel moves by a row.
-    p.get_by_label("Images").click();
-    p.run_steps(2);
+    choose(&mut p, "Windows", "Image Tiling");
     p.get_by_label("Images grid 2 x 3").click();
     p.run_steps(3);
     images(&mut p);
@@ -614,7 +612,7 @@ fn key_images_are_marked_found_and_shown_alone() {
     assert!(key(app(&mut p)));
     p.key_press(Key::End);
     p.step();
-    p.get_by_label("Key image (K)").click();
+    tool(&mut p, "Key image (K)");
     p.step();
     let started = std::time::Instant::now();
     while in_library(&mut p) != [2, 12] {
@@ -632,10 +630,7 @@ fn key_images_are_marked_found_and_shown_alone() {
     assert_eq!(shown(&mut p).0, 12);
 
     // Only these two, still at the same image, and all again.
-    p.get_by_label("Key images").click();
-    p.run_steps(2);
-    p.get_by_label("Key images only").click();
-    p.run_steps(2);
+    choose(&mut p, "Key images", "Key images only");
     assert_eq!(shown(&mut p), (2, 400.0, true));
     p.get_by_label("Image 2 of 2");
     // They come back after a new start, too.
@@ -647,10 +642,7 @@ fn key_images_are_marked_found_and_shown_alone() {
     app(&mut p).view_mut(id).unwrap().restore(saved);
     until(&mut p, "restored", |a| view(a).unwrap().settled());
     p.get_by_label("Image 2 of 2");
-    p.get_by_label("Key images").click();
-    p.run_steps(2);
-    p.get_by_label("Key images only").click();
-    p.run_steps(2);
+    choose(&mut p, "Key images", "Key images only");
     assert_eq!(shown(&mut p).0, 12);
     p.key_press(Key::Escape);
     p.run_steps(2);
@@ -740,12 +732,103 @@ fn keys_presets_and_typed_windows() {
     assert!(p.query_by_label("Keys and mouse").is_none());
 
     // The colours of the menu.
-    p.get_by_label("Colours").click();
-    p.run_steps(2);
-    p.get_by_label("GEcolor").click();
-    p.run_steps(3);
+    choose(&mut p, "CLUT", "GEcolor");
     let clut = state(&mut p).0.clut;
     assert_eq!(clut, viewer_engine::Clut::Named("GEcolor".into()));
+}
+
+#[test]
+fn the_tool_of_a_mouse_button_is_chosen_in_the_toolbar() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    open(&mut p, "EX-0001");
+    let center = p.get_by_label("Image 1 of 20").rect().center();
+    let state = |p: &mut Program| {
+        let viewport = &view(app(p)).unwrap().active().unwrap().viewport;
+        (viewport.state().clone(), viewport.view().unwrap().zoom)
+    };
+    // The right button zooms, as in Horos, and keeps the window.
+    let before = state(&mut p);
+    drag(&mut p, PointerButton::Secondary, center, vec2(0.0, -60.0));
+    let after = state(&mut p);
+    assert!(after.1 > before.1 * 1.3 && after.0.window == before.0.window);
+    p.get_by_label("Rotate (Ctrl + Alt + drag)").click();
+    p.step();
+    let side = center + vec2(100.0, 0.0);
+    drag(&mut p, PointerButton::Primary, side, vec2(0.0, 100.0));
+    let turned = state(&mut p).0.rotation;
+    assert!(
+        (turned - std::f64::consts::FRAC_PI_4).abs() < 0.02,
+        "{turned}"
+    );
+    p.get_by_label("Right Button").click();
+    p.step();
+    p.get_by_label("Scroll through the images").click();
+    p.step();
+    drag(&mut p, PointerButton::Secondary, center, vec2(0.0, 100.0));
+    assert!(shown(&mut p).0 > 3);
+    let mouse = app(&mut p).settings_mut().viewer.mouse;
+    use super::mouse::MouseTool;
+    assert_eq!(
+        (mouse.left, mouse.right),
+        (MouseTool::Rotate, MouseTool::Scroll)
+    );
+}
+
+#[test]
+fn database_patients_series_and_annotations() {
+    use super::settings::Annotations;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    open(&mut p, "EX-0003");
+    let first = view(app(&mut p)).unwrap().study;
+    let list =
+        |p: &mut Program| -> Vec<_> { (0..3).map(|i| app(p).browser.row(i).unwrap().id).collect() };
+    let list = list(&mut p);
+    let at = list.iter().position(|s| *s == first).unwrap();
+    let (name, other) = if at == 0 {
+        ("Next Patient", 1)
+    } else {
+        ("Previous Patient", at - 1)
+    };
+    tool(&mut p, name);
+    until(&mut p, "patient", |a| {
+        view(a).is_some_and(StudyView::settled)
+    });
+    assert_eq!(app(&mut p).views().count(), 1);
+    assert_eq!(view(app(&mut p)).unwrap().study, list[other]);
+    p.get_by_label("Database: the list of studies").click();
+    p.run_steps(3);
+    assert!(p.query_by_label("Database: the list of studies").is_none());
+    let study = list[other];
+    app(&mut p).open(first, None);
+    p.run_steps(3);
+    until(&mut p, "study", |a| view(a).is_some_and(StudyView::settled));
+    assert_ne!(study, view(app(&mut p)).unwrap().study);
+
+    let series = |p: &mut Program| view(app(p)).unwrap().tile_series(0);
+    let before = series(&mut p);
+    p.get_by_label("Series").click();
+    p.run_steps(4);
+    p.get_by_label_contains("Next Series").click();
+    until(&mut p, "series", |a| view(a).unwrap().settled());
+    assert_ne!(series(&mut p), before);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::ArrowLeft);
+    p.step();
+    until(&mut p, "series", |a| view(a).unwrap().settled());
+    assert_eq!(series(&mut p), before);
+
+    for (name, level) in [
+        ("Basic", Annotations::Basic),
+        ("Graphic", Annotations::Graphic),
+        ("None", Annotations::None),
+        ("Full", Annotations::Full),
+    ] {
+        tool(&mut p, name);
+        assert_eq!(app(&mut p).settings_mut().viewer.level(), level);
+    }
 }
 
 #[test]

@@ -3,23 +3,6 @@
 use crate::theme::{Symbol, icon_stroke};
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, vec2};
 
-pub struct Folder;
-
-impl Symbol for Folder {
-    fn draw(&self, painter: &Painter, center: Pos2, color: Color32) {
-        let outline = [
-            (-7.5, -5.5),
-            (-2.5, -5.5),
-            (-1.0, -3.5),
-            (7.5, -3.5),
-            (7.5, 6.0),
-            (-7.5, 6.0),
-        ];
-        let points = outline.map(|(x, y)| center + vec2(x, y));
-        painter.add(Shape::closed_line(points.to_vec(), icon_stroke(color)));
-    }
-}
-
 /// Three lines, each shorter than the one above.
 pub struct Funnel;
 
@@ -29,16 +12,6 @@ impl Symbol for Funnel {
             let at = center + vec2(0.0, y);
             let ends = [at - vec2(half, 0.0), at + vec2(half, 0.0)];
             painter.line_segment(ends, icon_stroke(color));
-        }
-    }
-}
-
-pub struct More;
-
-impl Symbol for More {
-    fn draw(&self, painter: &Painter, center: Pos2, color: Color32) {
-        for x in [-5.5, 0.0, 5.5] {
-            painter.circle_filled(center + vec2(x, 0.0), 1.6, color);
         }
     }
 }

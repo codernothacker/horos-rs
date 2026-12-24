@@ -583,6 +583,22 @@ impl Browser {
         }
     }
 
+    /// The first study of the next patient below that study in the list, or of the one above.
+    /// Studies of one patient need not be together.
+    pub fn other_patient(&self, study: StudyId, below: bool) -> Option<StudyId> {
+        let mut pages: Vec<_> = self.pages.iter().collect();
+        pages.sort_by_key(|p| p.0);
+        let rows: Vec<&StudyRow> = pages.into_iter().flat_map(|p| p.1).collect();
+        let at = rows.iter().position(|r| r.id == study)?;
+        let other = |r: &&&StudyRow| r.patient != rows[at].patient;
+        let next = if below {
+            rows[at..].iter().find(other)
+        } else {
+            rows[..at].iter().rev().find(other)
+        };
+        next.map(|r| r.id)
+    }
+
     // Queries
 
     fn want_page(&mut self, page: u32, services: Services) {

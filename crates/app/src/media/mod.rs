@@ -340,7 +340,7 @@ impl Feature for Media {
 
     fn activity(&self) -> Vec<Activity> {
         let exports = self.exports().filter_map(|(number, page)| {
-            let part = page.part()? as f32;
+            let part = page.part()?;
             Some(Activity {
                 title: "Exporting".into(),
                 detail: format!("{:.0} %", part * 100.0),

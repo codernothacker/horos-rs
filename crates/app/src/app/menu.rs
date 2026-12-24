@@ -326,6 +326,7 @@ impl App {
     fn format_menu(&mut self, ui: &mut Ui, front: Front) {
         let bar = match front.tab {
             Some(Tab::Studies) => Some(TOOLBAR),
+            Some(Tab::View(_)) => Some("viewer"),
             _ => None,
         };
         let customize = Button::new("Customize Toolbar…");
@@ -358,13 +359,20 @@ impl App {
         let Some(series) = series else {
             return;
         };
-        for (text, kind) in [
-            ("3D MPR", Kind::Mpr),
-            ("3D Curved-MPR", Kind::Cpr),
-            ("3D MIP and Volume Rendering", Kind::Volume3d),
-        ] {
+        type Make = fn(SeriesId) -> Command;
+        let entries: [(&str, Kind, Make); 4] = [
+            ("3D MPR", Kind::Mpr, Command::OpenSeries),
+            ("3D Curved-MPR", Kind::Cpr, Command::OpenSeries),
+            ("3D MIP", Kind::Volume3d, Command::OpenSeries),
+            (
+                "3D Volume Rendering",
+                Kind::Volume3d,
+                Command::OpenRendering,
+            ),
+        ];
+        for (text, kind, make) in entries {
             if ui.button(text).clicked() {
-                self.ask(feature::Request::To(kind, Command::OpenSeries(series)));
+                self.ask(feature::Request::To(kind, make(series)));
             }
         }
     }

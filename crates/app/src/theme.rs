@@ -325,22 +325,6 @@ pub fn tool(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
     response.on_hover_text(hint)
 }
 
-/// The main action of a bar: icon and words.
-pub fn action(ui: &mut Ui, icon: impl Symbol, text: &str) -> Response {
-    let galley = line(ui, text, BODY, TEXT, 400.0);
-    let size = vec2(galley.size().x + 38.0, CONTROL);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
-    let enabled = ui.is_enabled();
-    response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
-    let fill = if response.hovered() { HOVER } else { RAISED };
-    ui.painter().rect_filled(rect, RADIUS, fill);
-    let place = pos2(rect.left() + 17.0, rect.center().y);
-    icon.draw(ui.painter(), place, ACCENT);
-    let at = pos2(rect.left() + 30.0, rect.center().y - galley.size().y / 2.0);
-    ui.painter().galley(at, galley, TEXT);
-    response
-}
-
 /// Thin divider between groups of tools.
 pub fn gap(ui: &mut Ui) {
     let (rect, _) = ui.allocate_exact_size(vec2(9.0, CONTROL), Sense::hover());

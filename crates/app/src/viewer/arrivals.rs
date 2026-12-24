@@ -176,12 +176,12 @@ mod tests {
         let some = [4, 6, 8].map(|i| data.join(format!("ct/{i:04}.dcm")));
         app(&mut p).open_paths(some.to_vec());
         until(&mut p, "study", |a| view(a).is_some_and(StudyView::settled));
-        p.get_by_label("Layout 1 x 2").click();
+        crate::testing::choose(&mut p, "Windows", "Layout 1 x 2");
         p.step();
         p.get_by_label("Image 1 of 3").click();
         p.key_press(Key::ArrowDown);
         p.step();
-        p.get_by_label("Invert (I)").click();
+        crate::testing::tool(&mut p, "Invert (I)");
         p.step();
         let content = |v: &StudyView| {
             let c = v.active().unwrap();

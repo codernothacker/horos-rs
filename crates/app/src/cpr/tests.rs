@@ -239,7 +239,9 @@ fn length_and_diameter_of_the_tube_in_the_picture() {
             let row = made.sheet.pixel_of([0.0, data::BEYOND + along])[1].round() as usize;
             let across: Vec<f64> = (0..columns).map(|c| value(c, row)).collect();
             let lumen = between_edges(&across, half).unwrap() * made.sheet.pixel;
-            near("tube, across", lumen, data::LUMEN);
+            // The voxels limit this: up to 1.2 percent, in windows of every height.
+            let off = (lumen - data::LUMEN).abs();
+            assert!(off < 0.15, "tube, across: {lumen}");
         }
     }
     // A cross section, through the volume itself.

@@ -334,7 +334,7 @@ impl Feature for Migrate {
         if !w.taking {
             return Vec::new();
         }
-        let part = w.part().map(|p| p as f32);
+        let part = w.part();
         vec![Activity {
             title: "Taking over from Horos".into(),
             detail: part.map_or_else(String::new, |p| format!("{:.0} %", p * 100.0)),

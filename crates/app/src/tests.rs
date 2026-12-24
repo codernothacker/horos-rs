@@ -290,13 +290,13 @@ fn studies_close_and_are_read_again_on_request() {
     let mut p = with_studies(folder.path());
     app(&mut p).report = None;
     open(&mut p, "EX-0003");
-    p.get_by_label("Layout 2 x 2").click();
+    choose(&mut p, "Windows", "Layout 2 x 2");
     p.step();
     until(&mut p, "tiles", |a| view(a).unwrap().settled());
     p.get_by_label("Image 1 of 5").click();
     p.key_press(Key::ArrowDown);
     p.step();
-    p.get_by_label("Invert (I)").click();
+    tool(&mut p, "Invert (I)");
     p.step();
     assert_eq!(shown(&mut p).0, 2);
     let state = |a: &App| {
@@ -352,7 +352,7 @@ fn settings_are_saved_and_the_list_follows_the_library() {
     let mut p = with_studies(folder.path());
     app(&mut p).report = None;
     open(&mut p, "EX-0002");
-    p.get_by_label("Text on images").click();
+    tool(&mut p, "None");
     p.step();
     let root = folder.path().join("library");
     let started = Instant::now();
