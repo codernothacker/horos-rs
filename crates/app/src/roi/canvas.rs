@@ -18,7 +18,7 @@ pub struct Canvas {
     pub rect: Rect,
     /// The part of it where nothing floats, for the cards with the values.
     pub room: Rect,
-    /// Where text is written on it: who it is, the sides and the rest.
+    /// Where text is written on it, such as the sides, and what floats over it.
     pub texts: Vec<Rect>,
     view: ViewTransform,
     /// In screen pixels.

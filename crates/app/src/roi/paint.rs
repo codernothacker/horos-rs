@@ -440,27 +440,31 @@ impl Rois {
                 let common = at.intersect(other);
                 common.width().max(0.0) * common.height().max(0.0)
             };
-            // Text over text cannot be read, text over an ROI only hides it.
+            // What is written on the image is never covered. Text over text cannot be read, text
+            // over an ROI only hides it.
+            const NEVER: f32 = 1e9;
             let cost = |at: Rect| {
                 let others = self.labels.iter().filter(|l| l.tile == tile);
-                let others = others.map(|l| &l.rect).chain(&canvas.texts);
-                let text: f32 = others.map(|r| covered(at, *r)).sum();
+                let cards: f32 = others.map(|l| covered(at, l.rect)).sum();
                 let rois: f32 = boxes.iter().map(|b| covered(at, *b)).sum();
-                text * 100.0 + rois
+                let texts = canvas.texts.iter().filter(|t| covered(at, **t) > 0.0);
+                texts.count() as f32 * NEVER + cards * 100.0 + rois
             };
-            // Beside a text on the image where all of these would cover one.
-            let around = canvas.texts.iter().flat_map(|t| {
-                [
-                    pos2(base.x, t.bottom() + 4.0),
-                    pos2(base.x, t.top() - size.y - 4.0),
-                    pos2(t.right() + 4.0, base.y),
-                    pos2(t.left() - size.x - 4.0, base.y),
-                ]
-            });
             // The first of the best.
-            let all = places.into_iter().chain(around).map(&inside);
-            let all = all.map(|at| (at, cost(at)));
-            let best = all.reduce(|a, b| if b.1 < a.1 { b } else { a });
+            let best = |all: &mut dyn Iterator<Item = Pos2>, far: &dyn Fn(Rect) -> f32| {
+                let all = all.map(&inside).map(|at| (at, cost(at) + far(at)));
+                all.reduce(|a, b| if b.1 < a.1 { b } else { a })
+            };
+            let near = best(&mut places.into_iter(), &|_| 0.0);
+            // Anywhere on the image, but not far, where all of these would cover a text.
+            let full = near.is_none_or(|n| cost(n.0) >= NEVER);
+            let steps = |from: f32, to: f32| {
+                (0..=((to - from) / 16.0).max(0.0) as u16).map(move |i| from + f32::from(i) * 16.0)
+            };
+            let mut all = steps(room.top(), room.bottom() - size.y)
+                .flat_map(|y| steps(room.left(), room.right() - size.x).map(move |x| pos2(x, y)));
+            let far = |at: Rect| at.center().distance(of.center());
+            let best = if full { best(&mut all, &far) } else { near };
             best.map_or(inside(base), |b| b.0)
         };
         if card || moved.is_some() {

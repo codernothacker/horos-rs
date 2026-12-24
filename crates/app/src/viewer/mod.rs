@@ -1105,6 +1105,10 @@ impl StudyView {
             });
             if let Some(content) = self.tiles[i].content() {
                 let mut canvases = content.canvases(rect, scale);
+                let floating = controls::taken(ui.ctx());
+                for canvas in &mut canvases {
+                    canvas.texts.extend(&floating);
+                }
                 self.rois.prepare(&mut canvases);
                 self.rois.paint(ui, i, canvases, &cx.settings.rois);
             }

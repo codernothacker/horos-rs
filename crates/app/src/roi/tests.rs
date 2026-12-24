@@ -619,7 +619,8 @@ fn marked_images_are_opened_together_from_the_list() {
     assert_eq!(rois(&mut p).on_image(0).len(), 1);
 }
 
-/// Wherever an ROI lies, its values leave the name, the sides and the other texts free.
+/// Wherever an ROI lies, and however many there are, their values leave the name, the sides, the
+/// other texts and the controls free.
 #[test]
 fn values_cover_no_text_of_the_image() {
     let folder = tempfile::tempdir().unwrap();
@@ -630,32 +631,47 @@ fn values_cover_no_text_of_the_image() {
     a.set_layout(v, 1, 2);
     a.with_view(v, |view, services| view.show_series(1, id, services));
     settle(&mut p);
-    let (w, h) = (f64::from(WIDTH), f64::from(HEIGHT));
-    for (x, y) in (0..5).flat_map(|x| (0..5).map(move |y| (x, y))) {
-        let middle = [
-            w * (0.1 + 0.2 * f64::from(x)),
-            h * (0.1 + 0.2 * f64::from(y)),
-        ];
-        let to = [middle[0] + 16.0, middle[1] + 12.0];
-        rois(&mut p).set_tool(Some(Tool::Oval));
-        p.step();
-        pull(&mut p, &[middle.into(), to.into()]);
-        settle(&mut p);
-        let cards: Vec<_> = rois(&mut p)
-            .labels
-            .iter()
-            .map(|l| (l.tile, l.rect))
-            .collect();
-        assert_eq!(cards.len(), 2, "{middle:?}");
+    let free = |p: &mut Program, wanted: usize, what: &str| {
+        settle(p);
+        let labels = &rois(p).labels;
+        let cards: Vec<_> = labels.iter().map(|l| (l.tile, l.rect)).collect();
+        assert_eq!(cards.len(), wanted, "{what}");
+        let controls = crate::viewer::floating_places(&p.ctx);
+        assert!(!controls.is_empty());
         for (tile, card) in cards {
-            let content = study(&mut p).tiles()[tile].content().unwrap();
-            for (text, at) in &content.cells()[0].written {
+            let content = study(p).tiles()[tile].content().unwrap();
+            let written = content.cells()[0].written.iter();
+            let texts = written.map(|(text, at)| (text.as_str(), *at));
+            for (text, at) in texts.chain(controls.iter().map(|at| ("a control", *at))) {
                 let both = at.intersect(card);
                 let apart = both.width() < 1.0 || both.height() < 1.0;
-                assert!(apart, "{middle:?}, tile {tile}: {text} {at} below {card}");
+                assert!(apart, "{what}, tile {tile}: {text} {at} below {card}");
             }
         }
+    };
+    let (w, h) = (f64::from(WIDTH), f64::from(HEIGHT));
+    let places = (0..5).flat_map(|x| (0..5).map(move |y| (x, y)));
+    let places = places.map(|(x, y)| [w, h].into_iter().zip([x, y]));
+    let places: Vec<Vec<f64>> = places
+        .map(|place| {
+            place
+                .map(|(size, i)| size * (0.1 + 0.2 * f64::from(i)))
+                .collect()
+        })
+        .collect();
+    let draw = |p: &mut Program, at: &[f64]| {
+        rois(p).set_tool(Some(Tool::Oval));
+        p.step();
+        pull(p, &[(at[0], at[1]), (at[0] + 16.0, at[1] + 12.0)]);
+    };
+    for at in &places {
+        draw(&mut p, at);
+        free(&mut p, 2, &format!("{at:?}"));
         p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
         settle(&mut p);
+    }
+    for (i, at) in places.iter().step_by(4).enumerate() {
+        draw(&mut p, at);
+        free(&mut p, 2 * (i + 1), &format!("{} at once", i + 1));
     }
 }
