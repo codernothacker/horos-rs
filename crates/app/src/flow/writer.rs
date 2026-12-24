@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
+use std::time::Duration;
 
 /// Pictures that wait. Whoever makes more has to wait too, as each takes some megabytes.
 const WAITING: usize = 16;
@@ -49,9 +50,13 @@ impl Writer {
         lock(&self.error).clone().map_or(Ok(()), Err)
     }
 
-    /// Waits for the last picture.
-    pub fn finish(&mut self) -> Result<(), String> {
+    /// Waits for the last picture. That can take a while, and calls `alive` as long as it does.
+    pub fn finish(&mut self, alive: impl Fn()) -> Result<(), String> {
         self.jobs = None;
+        while self.thread.as_ref().is_some_and(|t| !t.is_finished()) {
+            alive();
+            std::thread::sleep(Duration::from_millis(5));
+        }
         if self.thread.take().is_some_and(|t| t.join().is_err()) {
             return Err("a picture could not be saved".into());
         }
@@ -72,7 +77,9 @@ mod tests {
         for i in 0..40 {
             writer.save(format!("{i}.png"), Arc::clone(&picture));
         }
-        assert_eq!(writer.finish(), Ok(()));
+        let times = std::cell::Cell::new(0);
+        assert_eq!(writer.finish(|| times.set(times.get() + 1)), Ok(()));
+        assert!(times.get() > 0, "the watch would end the program");
         for i in 0..40 {
             let file = std::fs::File::open(folder.path().join(format!("{i}.png"))).unwrap();
             let png = png::Decoder::new(std::io::BufReader::new(file));
@@ -84,6 +91,6 @@ mod tests {
 
         let mut writer = Writer::start(folder.path().join("missing")).unwrap();
         writer.save("a.png".into(), picture);
-        assert!(writer.finish().unwrap_err().starts_with("a.png: "));
+        assert!(writer.finish(|| ()).unwrap_err().starts_with("a.png: "));
     }
 }

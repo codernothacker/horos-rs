@@ -301,6 +301,12 @@ struct Shared {
 }
 
 impl Shared {
+    /// The UI thread answers, or waits for something that goes on.
+    fn live(&self) {
+        let now = self.started.elapsed().as_millis() as u64;
+        self.alive.store(now, Ordering::Relaxed);
+    }
+
     /// To the output, and to `flow.txt` beside the pictures.
     fn say(&self, line: &str) {
         println!("{line}");
@@ -508,7 +514,7 @@ impl Flow {
     /// The device is lost, and the program started again goes on with the steps.
     pub fn hand_over(&mut self) {
         self.shared.say(HANDED_OVER);
-        if let Err(e) = self.writer.finish() {
+        if let Err(e) = self.writer.finish(|| self.shared.live()) {
             self.shared.say(&e);
         }
         self.finished = true;
@@ -546,8 +552,7 @@ impl Flow {
         if self.finished {
             return;
         }
-        let now = self.shared.started.elapsed().as_millis() as u64;
-        self.shared.alive.store(now, Ordering::Relaxed);
+        self.shared.live();
         ctx.request_repaint_of(ViewportId::ROOT);
         if let Some(last) = self.last_tick.take() {
             self.gap += last.elapsed().as_secs_f64() * 1e3;
@@ -617,7 +622,7 @@ impl Flow {
     }
 
     fn finish(&mut self, ctx: &egui::Context, error: Option<String>) {
-        let error = error.or(self.writer.finish().err());
+        let error = error.or(self.writer.finish(|| self.shared.live()).err());
         self.finished = true;
         *lock(&self.shared.finished) = true;
         {

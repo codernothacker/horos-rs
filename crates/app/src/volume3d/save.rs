@@ -446,7 +446,7 @@ pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, Str
     let instance = new_uid()?;
     let named = if words.named { "YES" } else { "NO" };
     let (description, derivation) = (cut(words.description, 64), cut(words.derivation, 1024));
-    let all: [(Tag, VR, &str); 22] = [
+    let all: [(Tag, VR, &str); 23] = [
         (tags::SOP_CLASS_UID, VR::UI, SECONDARY_CAPTURE),
         (tags::SOP_INSTANCE_UID, VR::UI, &instance),
         (tags::STUDY_INSTANCE_UID, VR::UI, &study),
@@ -468,6 +468,7 @@ pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, Str
         (tags::PHOTOMETRIC_INTERPRETATION, VR::CS, words.photometric),
         (tags::SERIES_NUMBER, VR::IS, words.series_number),
         (tags::LATERALITY, VR::CS, ""),
+        (tags::MANUFACTURER, VR::LO, "Viewer"),
         (
             tags::SECONDARY_CAPTURE_DEVICE_SOFTWARE_VERSIONS,
             VR::LO,
@@ -487,6 +488,78 @@ pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, Str
         put(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01".into());
     }
     Ok((obj, instance))
+}
+
+/// Fails where a derived file lacks something that PS3.3 asks of a Secondary Capture image: a
+/// value for type 1, the element for type 2.
+#[cfg(test)]
+pub fn is_complete(file: &DicomFile) {
+    let has = |tag: Tag| file.data_set().get(tag).is_some();
+    let value = |tag: Tag| {
+        let element = file.data_set().get(tag);
+        element.is_some_and(|e| {
+            e.to_str()
+                .is_ok_and(|v| !v.trim_matches(['\0', ' ']).is_empty())
+        })
+    };
+    for tag in [
+        tags::SOP_CLASS_UID,
+        tags::SOP_INSTANCE_UID,
+        tags::STUDY_INSTANCE_UID,
+        tags::SERIES_INSTANCE_UID,
+        tags::MODALITY,
+        tags::CONVERSION_TYPE,
+        tags::IMAGE_TYPE,
+        tags::SAMPLES_PER_PIXEL,
+        tags::PHOTOMETRIC_INTERPRETATION,
+        tags::ROWS,
+        tags::COLUMNS,
+        tags::BITS_ALLOCATED,
+        tags::BITS_STORED,
+        tags::HIGH_BIT,
+        tags::PIXEL_REPRESENTATION,
+    ] {
+        assert!(value(tag), "{tag} has no value");
+    }
+    let mut there: Vec<Tag> = REQUIRED.iter().map(|r| r.0).collect();
+    there.extend([
+        tags::SERIES_NUMBER,
+        tags::INSTANCE_NUMBER,
+        tags::LATERALITY,
+        tags::MANUFACTURER,
+    ]);
+    let needs = |tag, more: &[Tag]| if has(tag) { more.to_vec() } else { Vec::new() };
+    there.extend(needs(
+        tags::RESCALE_INTERCEPT,
+        &[tags::RESCALE_SLOPE, tags::RESCALE_TYPE],
+    ));
+    there.extend(needs(tags::WINDOW_CENTER, &[tags::WINDOW_WIDTH]));
+    there.extend(needs(
+        tags::IMAGE_POSITION_PATIENT,
+        &[
+            tags::IMAGE_ORIENTATION_PATIENT,
+            tags::PIXEL_SPACING,
+            tags::SLICE_THICKNESS,
+            tags::FRAME_OF_REFERENCE_UID,
+            tags::POSITION_REFERENCE_INDICATOR,
+        ],
+    ));
+    if !has(tags::IMAGE_POSITION_PATIENT) {
+        there.push(tags::PATIENT_ORIENTATION);
+    }
+    if file
+        .data_set()
+        .get(tags::SAMPLES_PER_PIXEL)
+        .unwrap()
+        .to_int::<u16>()
+        .unwrap()
+        > 1
+    {
+        there.push(tags::PLANAR_CONFIGURATION);
+    }
+    for tag in there {
+        assert!(has(tag), "{tag} is missing");
+    }
 }
 
 /// The object as a file.

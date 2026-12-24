@@ -783,6 +783,10 @@ fn curved_pictures_and_cross_sections_become_images() {
         let new = all.iter().max_by_key(|s| s.id.0).unwrap();
         assert!(new.description.ends_with("(not for diagnostic use)"));
         let frames = library.frames(new.id).unwrap();
+        for frame in &frames {
+            let file = viewer_dicom_core::DicomFile::open(&frame.path).unwrap();
+            crate::volume3d::save::is_complete(&file);
+        }
         let source = viewer_engine::DicomSource::default();
         let images = frames.iter().map(|f| {
             use viewer_engine::FrameSource;

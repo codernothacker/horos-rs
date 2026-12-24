@@ -1818,6 +1818,7 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
         let mut found = Vec::new();
         for file in &files {
             let file = DicomFile::open(&file.path).unwrap();
+            super::save::is_complete(&file);
             let text = |tag| {
                 let element = file.data_set().get(tag);
                 element.map(|e| e.to_str().unwrap().trim().to_owned())

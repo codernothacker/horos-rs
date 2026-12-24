@@ -485,6 +485,9 @@ impl Writer<'_> {
             if let Some(step) = self.step {
                 put(tags::SPACING_BETWEEN_SLICES, VR::DS, decimal(step).into());
             }
+        } else {
+            // Has to be there where no other element tells the directions.
+            put(tags::PATIENT_ORIENTATION, VR::CS, PrimitiveValue::Empty);
         }
         let [value, meaning] = self.derivation;
         let mut code = InMemDicomObject::new_empty();
@@ -565,9 +568,9 @@ impl Writer<'_> {
             if suv.is_some() {
                 put(tags::SUV_TYPE, VR::CS, "BW".into());
             }
-        } else {
-            put(tags::RESCALE_TYPE, VR::LO, kind.into());
         }
+        // PET images have none, but this is a Secondary Capture, which needs one.
+        put(tags::RESCALE_TYPE, VR::LO, kind.into());
         let window = self.looks.base.window;
         for (tag, value) in [
             (tags::WINDOW_CENTER, window.center),

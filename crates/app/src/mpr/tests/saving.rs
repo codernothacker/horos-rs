@@ -31,6 +31,7 @@ fn save(p: &mut Program, tab: u32, order: Order) -> (SeriesId, Vec<LoadedFrame>)
     let frames = library.frames(new.id).unwrap().into_iter().map(|f| {
         let file = viewer_dicom_core::DicomFile::open(&f.path).unwrap();
         let text = |tag| file.data_set().get(tag).unwrap().to_str().unwrap();
+        crate::volume3d::save::is_complete(&file);
         assert!(text(tags::IMAGE_TYPE).starts_with("DERIVED\\SECONDARY"));
         assert!(text(tags::IMAGE_COMMENTS).starts_with("Not for diagnostic use"));
         DicomSource::default()
