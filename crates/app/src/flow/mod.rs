@@ -12,6 +12,7 @@ mod handover;
 mod media;
 mod metadata;
 mod migrate;
+mod movie;
 mod mpr;
 mod pacs;
 mod print;
@@ -451,6 +452,7 @@ impl Flow {
             FlowPart::Report => report::steps(),
             FlowPart::Migrate => migrate::steps(),
             FlowPart::Metadata => metadata::steps(),
+            FlowPart::Movie => movie::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
         });

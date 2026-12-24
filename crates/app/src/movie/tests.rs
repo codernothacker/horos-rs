@@ -1,0 +1,282 @@
+//! The tab with made-up series, and the files that come out of it.
+
+use super::page::MoviePage;
+use super::work::{Saved, Trouble};
+use super::*;
+use crate::app::App;
+use crate::testing::make_test_data::dicom::{Dicom, ENDOSCOPY_CLASS, H264};
+use crate::testing::make_test_data::print::make;
+use crate::testing::*;
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use viewer_dicom_core::DicomFile;
+use viewer_engine::Command as Change;
+use viewer_library::StudyQuery;
+use viewer_video::encode::{can_encode, written};
+use viewer_video::{Film as Video, Limits};
+
+const BUTTON: &str = "Movie Export: this series as MP4 or PNG images";
+
+fn page(app: &App) -> &MoviePage {
+    app.features.movie.pages.values().last().expect("a tab")
+}
+
+fn change<R>(p: &mut Program, work: impl FnOnce(&mut MoviePage, &mut FeatureContext) -> R) -> R {
+    let done = app(p).with_features(|f, cx| {
+        let page = f.movie.pages.values_mut().last().expect("a tab");
+        work(page, cx)
+    });
+    done.expect("the library is open")
+}
+
+fn settle(p: &mut Program) {
+    p.run_steps(3);
+    until(p, "the movie", |a| page(a).settled());
+    p.run_steps(2);
+}
+
+/// The series with 24 numbered images, and the button of the viewer.
+fn opened(folder: &Path) -> Program {
+    let mut p = with_data(folder, 2, make);
+    app(&mut p).report = None;
+    app(&mut p).with_features(|f, _| {
+        f.movie.dialog = |_, _, _, _| Err("no dialogs in tests".into());
+    });
+    open(&mut p, "EX-6000");
+    tool(&mut p, BUTTON);
+    settle(&mut p);
+    p
+}
+
+fn save(p: &mut Program, format: Format, to: &Path) -> Result<Saved, Trouble> {
+    change(p, |page, _| page.form.format = format);
+    settle(p);
+    change(p, |page, cx| page.save_to(to.to_owned(), cx));
+    settle(p);
+    let page = page(app(p));
+    assert_eq!(page.wrong, None);
+    page.report.clone().expect("a report")
+}
+
+fn png(path: &Path) -> (Vec<u8>, [u32; 2]) {
+    let file = std::io::BufReader::new(fs::File::open(path).unwrap());
+    let mut reader = png::Decoder::new(file).read_info().unwrap();
+    let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+    let info = reader.next_frame(&mut rgb).unwrap();
+    (rgb, [info.width, info.height])
+}
+
+fn names(folder: &Path) -> Vec<String> {
+    let all = fs::read_dir(folder).unwrap();
+    let mut all: Vec<_> = all
+        .map(|f| f.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    all.sort();
+    all
+}
+
+#[test]
+fn it_offers_the_whole_series_without_naming_anybody() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = opened(folder.path());
+    let page = page(app(&mut p));
+    assert_eq!((page.images(), page.count()), (24, 24));
+    assert!(!page.form.patient);
+    assert_eq!(page.form.rate, 10.0);
+    assert_eq!(page.about(), [""; 0]);
+    let [width, height] = page.size().pixels;
+    assert!(width % 2 == 0 && height % 2 == 0 && width >= 200, "{width}");
+}
+
+#[test]
+fn a_part_of_the_series_and_other_sizes() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = opened(folder.path());
+    change(&mut p, |page, _| {
+        (page.form.first, page.form.last, page.form.every) = (5, 14, 3);
+        page.form.height = Height::P720;
+    });
+    settle(&mut p);
+    let to = folder.path().join("out");
+    fs::create_dir(&to).unwrap();
+    let saved = save(&mut p, Format::Png, &to).unwrap();
+    assert_eq!((saved.pictures, saved.missing), (4, 0));
+    assert_eq!(saved.path, to.join("Movie"));
+    let files = ["0001.png", "0002.png", "0003.png", "0004.png"];
+    assert_eq!(names(&saved.path), files);
+    let pictures = files.map(|f| png(&saved.path.join(f)));
+    assert_eq!(pictures[0].1[1], 720);
+    for two in pictures.windows(2) {
+        assert_ne!(two[0].0, two[1].0, "each has another number on it");
+    }
+    // Nothing is written over.
+    let again = save(&mut p, Format::Png, &to).unwrap();
+    assert_eq!(again.path, to.join("Movie 2"));
+    assert_eq!(names(&to), ["Movie", "Movie 2"]);
+
+    // The same images, one by one.
+    change(&mut p, |page, _| {
+        (page.form.first, page.form.last, page.form.every) = (8, 8, 1);
+    });
+    settle(&mut p);
+    let one = save(&mut p, Format::Png, &to).unwrap();
+    assert!(png(&one.path.join("0001.png")) == pictures[1]);
+}
+
+#[test]
+fn it_looks_as_the_viewer_does_when_it_is_opened() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = opened(folder.path());
+    let to = folder.path().join("out");
+    fs::create_dir(&to).unwrap();
+    let mean = |p: &mut Program| {
+        change(p, |page, _| {
+            (page.form.first, page.form.last, page.form.text) = (1, 1, false);
+        });
+        settle(p);
+        let saved = save(p, Format::Png, &to).unwrap();
+        let (rgb, [width, height]) = png(&saved.path.join("0001.png"));
+        let row = (width * 3) as usize;
+        // A place inside the square, away from the number and the letters.
+        let at = (height as usize / 4) * row + row / 4 / 3 * 3;
+        rgb[at]
+    };
+    let before = mean(&mut p);
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p)
+        .view_mut(id)
+        .unwrap()
+        .apply(Change::ToggleInvert);
+    // The film that is open stays as it is.
+    assert_eq!(mean(&mut p), before);
+    app(&mut p).request(Request::Show(FeatureTab(Kind::Movie, 1)));
+    let command = app(&mut p).view_mut(id).unwrap().movie(10.0).unwrap();
+    app(&mut p).request(Request::To(Kind::Movie, command));
+    settle(&mut p);
+    let after = mean(&mut p);
+    assert!(after.abs_diff(255 - before) <= 2, "{before} and {after}");
+}
+
+#[test]
+fn an_image_that_cannot_be_read_keeps_its_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make);
+    app(&mut p).report = None;
+    let library = app(&mut p).library().unwrap().clone();
+    let rows = library.studies(&StudyQuery::default()).unwrap().rows;
+    let study = rows.iter().find(|r| r.patient_id == "EX-6000").unwrap().id;
+    let series = library.series(study).unwrap()[0].id;
+    let entries = library.frame_entries(series).unwrap();
+    fs::remove_file(&entries[6].source.path).unwrap();
+    app(&mut p).request(ask(study, series));
+    p.run_steps(3);
+    settle(&mut p);
+    assert_eq!(page(app(&mut p)).count(), 24);
+    let about = page(app(&mut p)).about();
+    assert!(
+        about[0].starts_with("Images that cannot be read: 7."),
+        "{about:?}"
+    );
+    let to = folder.path().join("out");
+    fs::create_dir(&to).unwrap();
+    let saved = save(&mut p, Format::Png, &to).unwrap();
+    assert_eq!((saved.pictures, saved.missing), (24, 1));
+}
+
+#[test]
+fn never_into_the_library_and_never_over_another_file_unasked() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = opened(folder.path());
+    let library = app(&mut p).library().unwrap().root().to_owned();
+    let before = names(&library);
+    let refused = save(&mut p, Format::Png, &library).unwrap_err();
+    assert!(refused.to_string().contains("library"), "{refused}");
+    assert_eq!(names(&library), before);
+
+    // The system has asked about "Film", not about "Film.mp4".
+    fs::write(folder.path().join("Film.mp4"), "something else").unwrap();
+    change(&mut p, |page, cx| {
+        page.form.format = Format::Mp4;
+        page.save_to(folder.path().join("Film"), cx);
+    });
+    let wrong = page(app(&mut p)).wrong.clone().unwrap();
+    assert!(wrong.contains("already"), "{wrong}");
+    let left = fs::read_to_string(folder.path().join("Film.mp4")).unwrap();
+    assert_eq!(left, "something else");
+}
+
+#[test]
+fn a_stopped_movie_leaves_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = opened(folder.path());
+    let to = folder.path().join("out");
+    fs::create_dir(&to).unwrap();
+    change(&mut p, |page, _| page.form.format = Format::Png);
+    settle(&mut p);
+    change(&mut p, |page, cx| {
+        page.save_to(to.clone(), cx);
+        page.cancel();
+    });
+    settle(&mut p);
+    assert_eq!(page(app(&mut p)).report, Some(Err(Trouble::Stopped)));
+    assert_eq!(names(&to), [""; 0]);
+}
+
+/// The film is read by the reader of this program and decoded by Windows, and compared with
+/// the pictures that were wanted.
+#[test]
+fn an_mp4_has_the_right_images_in_order_and_time() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = opened(folder.path());
+    change(&mut p, |page, _| page.form.rate = 12.5);
+    let to = folder.path().join("Film.mp4");
+    if let Err(e) = can_encode() {
+        let _ = writeln!(std::io::stderr(), "WRITING MP4 NOT TESTED: {e}");
+        assert_eq!(page(app(&mut p)).form.format, Format::Png, "the way out");
+        change(&mut p, |page, _| page.form.format = Format::Mp4);
+        settle(&mut p);
+        change(&mut p, |page, cx| page.save_to(to.clone(), cx));
+        settle(&mut p);
+        let page = page(app(&mut p));
+        let report = page.report.clone().unwrap().unwrap_err();
+        assert!(report.to_string().contains("no H.264 encoder"), "{report}");
+        assert_eq!(page.form.format, Format::Png);
+        assert!(!names(folder.path()).iter().any(|n| n.contains("ilm")));
+        return;
+    }
+    let pictures = save(&mut p, Format::Png, folder.path()).unwrap().path;
+    let saved = save(&mut p, Format::Mp4, &to).unwrap();
+    assert_eq!((saved.pictures, saved.missing), (24, 0));
+    let tables = written(&to).unwrap();
+    assert_eq!(tables.pictures, 24);
+    assert!((tables.seconds - 24.0 / 12.5).abs() < 0.01, "{tables:?}");
+
+    let size = [tables.width, tables.height].map(|n| n as u16);
+    let stream = fs::read(&to).unwrap();
+    let file = Dicom::new(1, 1, 1, ENDOSCOPY_CLASS, "ES", "Film").video(size, 24, 80, &stream);
+    let path = folder.path().join("film.dcm");
+    fs::write(&path, file.bytes(H264)).unwrap();
+    let video = Video::open(&DicomFile::open(&path).unwrap(), Limits::default()).unwrap();
+    let go_on = || false;
+    assert_eq!(video.frame_count(&go_on), Ok(24));
+    let rate = video.rate(&go_on).unwrap().unwrap();
+    assert!((rate - 12.5).abs() < 0.01, "{rate}");
+    let mut largest: f64 = 0.0;
+    for i in 0..24 {
+        let (wanted, _) = png(&pictures.join(format!("{:04}.png", i + 1)));
+        let found = video.picture(i, &go_on).unwrap().to_rgba();
+        let pairs = found
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(wanted.as_chunks::<3>().0);
+        let off = pairs.map(|(a, b)| f64::from(a[1].abs_diff(b[1])));
+        largest = largest.max(off.sum::<f64>() / f64::from(tables.width * tables.height));
+    }
+    let _ = writeln!(
+        std::io::stderr(),
+        "MP4: off by {largest:.2} of 255 on average"
+    );
+    assert!(largest < 3.0, "{largest}");
+}

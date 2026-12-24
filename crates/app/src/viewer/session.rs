@@ -170,12 +170,12 @@ impl SavedView {
 }
 
 /// One tile of a [`SavedView`].
+#[derive(Clone)]
 pub struct SavedPicture {
     pub series: SeriesId,
     /// Its size is that of one image in screen pixels, or 1 x 1 when it was never drawn.
     pub viewport: Viewport,
     /// The same size in points.
-    #[allow(dead_code)] // For drawings whose size is in points.
     pub points: Option<[f64; 2]>,
     /// The window that was on the screen. None for colours, and as long as no image was there.
     pub seen: Option<Windowing>,

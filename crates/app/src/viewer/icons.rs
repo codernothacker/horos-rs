@@ -31,6 +31,7 @@ pub enum Icon {
     Sync,
     Propagate,
     Link,
+    Movie,
 }
 
 impl Symbol for Icon {
@@ -278,6 +279,18 @@ impl Symbol for Icon {
                     painter.rect_stroke(ring, 3.0, stroke, StrokeKind::Middle);
                 }
                 open(vec![at(-2.6, 0.0), at(2.6, 0.0)]);
+            }
+            Icon::Movie => {
+                // A strip of film with holes at both edges.
+                painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
+                for x in [-4.0, 4.0] {
+                    painter.vline(center.x + x, frame.y_range(), stroke);
+                    for y in [-4.0, 0.0, 4.0] {
+                        let hole = center + vec2(x + 1.8 * x.signum(), y);
+                        painter.circle_filled(hole, 0.9, color);
+                    }
+                }
+                filled(vec![at(-1.5, -2.5), at(2.2, 0.0), at(-1.5, 2.5)]);
             }
             Icon::Stop => {
                 let square = Rect::from_center_size(center, vec2(10.0, 10.0));

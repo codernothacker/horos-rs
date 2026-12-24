@@ -145,6 +145,18 @@ fn text(read: &Read, stop: &dyn Fn() -> bool, out: &mut impl Write) -> io::Resul
     Ok(())
 }
 
+/// The folder of a new file, unless it is that of the originals.
+pub fn outside_library(path: &Path, library: &Path) -> Result<PathBuf, String> {
+    let folder = path.parent().and_then(|p| p.canonicalize().ok());
+    let folder = folder.ok_or("This folder does not exist.")?;
+    match library.canonicalize() {
+        Ok(library) if folder.starts_with(&library) => {
+            Err("This folder belongs to the library. Choose another one.".into())
+        }
+        _ => Ok(folder),
+    }
+}
+
 /// Writes all lines, as a file that is there whole or not at all. Never into the library,
 /// whose files are the originals.
 pub fn save(
@@ -153,11 +165,7 @@ pub fn save(
     library: &Path,
     stop: &dyn Fn() -> bool,
 ) -> Result<(), String> {
-    let folder = path.parent().and_then(|p| p.canonicalize().ok());
-    let folder = folder.ok_or("This folder does not exist.")?;
-    if library.canonicalize().is_ok_and(|l| folder.starts_with(l)) {
-        return Err("This folder belongs to the library. Choose another one.".into());
-    }
+    let folder = outside_library(path, library)?;
     let name = path.file_name().unwrap_or_default().to_string_lossy();
     let part = folder.join(format!("{name}.{}.part", std::process::id()));
     let write = || -> io::Result<()> {

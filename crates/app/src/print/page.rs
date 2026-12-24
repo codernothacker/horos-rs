@@ -1346,7 +1346,7 @@ fn look(
 }
 
 /// The pictures with those of their ROIs that are wanted.
-fn with_rois(collected: &Collected, rois: bool, names: bool) -> Vec<Picture> {
+pub fn with_rois(collected: &Collected, rois: bool, names: bool) -> Vec<Picture> {
     let mut pictures = collected.pictures.clone();
     for (picture, drawings) in pictures.iter_mut().zip(&collected.drawings) {
         if rois {
@@ -1359,6 +1359,6 @@ fn with_rois(collected: &Collected, rois: bool, names: bool) -> Vec<Picture> {
 }
 
 /// With the fonts of the program, and those of the system for names in other scripts.
-fn typesetter(fonts: FontDefinitions) -> Typesetter {
+pub fn typesetter(fonts: FontDefinitions) -> Typesetter {
     Typesetter::new(fonts, vec![Arc::new(SystemFontProvider::new())])
 }

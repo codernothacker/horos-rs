@@ -9,7 +9,7 @@
 use crate::settings::Settings;
 use crate::tasks::Services;
 use crate::viewer::{SavedView, ViewId};
-use crate::{browser, metadata};
+use crate::{browser, metadata, movie};
 use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
@@ -58,6 +58,7 @@ features! {
     Media, media: crate::media::Media;
     Report, report: crate::report::Report;
     Migrate, migrate: crate::migrate::Migrate;
+    Movie, movie: crate::movie::Movie;
     MetaData, meta_data: crate::metadata::MetaData;
     // REGISTER: features with tabs.
     #[cfg(test)]
@@ -234,6 +235,12 @@ pub enum Command {
     /// Files, folders and discs. Those with a DICOMDIR let the user choose, the others are
     /// imported.
     ReadMedia(Vec<PathBuf>),
+    /// A series as a film, as a viewer shows it.
+    Movie {
+        study: StudyId,
+        series: SeriesId,
+        shown: Option<Box<movie::Shown>>,
+    },
     /// All elements of an image: that of the viewer, which it then follows, the first of a
     /// series, or the first of a study.
     MetaData {
@@ -284,6 +291,12 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
             });
         }
         _ => {}
+    }
+    if let [one] = series {
+        let export = Button::new("Movie Export\u{2026}");
+        if ui.add_enabled(one.frame_count > 1, export).clicked() {
+            services.ask(movie::ask(one.study, one.id));
+        }
     }
     if let [one] = series
         && ui.button("Meta-Data\u{2026}").clicked()

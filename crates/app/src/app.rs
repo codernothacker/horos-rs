@@ -1150,6 +1150,7 @@ impl App {
         };
         let settings = &self.settings.viewer.rois;
         self.features.print.look_at_rois(rois, settings);
+        self.features.movie.look_at_rois(rois, settings);
         let front = |id: ViewId| views.get(&id.0).and_then(StudyView::front);
         self.features.meta_data.follow(front);
         self.with_features(|features, cx| {
@@ -1625,11 +1626,15 @@ impl App {
             R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
             R::DeviceLost => self.device_lost = true,
             R::To(kind, command) => {
-                if let Command::Print { study, .. } = &command {
+                if let Command::Print { study, .. } | Command::Movie { study, .. } = &command {
                     // As they are now, not as they were saved last.
                     let view = self.views.values().find(|v| v.study == *study);
                     let settings = &self.settings.viewer.rois;
-                    self.features.print.rois = view.and_then(|v| v.rois().for_paper(settings));
+                    let rois = view.and_then(|v| v.rois().for_paper(settings));
+                    match kind {
+                        Kind::Movie => self.features.movie.rois = rois,
+                        _ => self.features.print.rois = rois,
+                    }
                 }
                 self.with_features(|features, cx| features.get_mut(kind).command(command, cx));
             }

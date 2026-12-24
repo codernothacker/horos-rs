@@ -18,11 +18,10 @@ use crate::roi::{Rois, Settings as RoiSettings, Sheet};
 use crate::tasks::{Post, Tasks};
 use crate::theme;
 use crate::viewer::SavedView;
-pub use collect::What;
-#[cfg(test)]
-pub use collect::{Order, collect};
+pub use collect::{Collected, Order, What, collect};
 use eframe::egui::Ui;
 use page::{PrintPage, Step};
+pub use page::{typesetter, with_rois};
 use printer::{Printer, Printing};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -30,6 +29,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 use viewer_library::{SeriesId, StudyId};
+pub use work::Images;
 
 /// As they were for the last pages.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]

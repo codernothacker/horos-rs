@@ -12,6 +12,7 @@ use viewer_engine::{
 };
 use viewer_film::Picture;
 use viewer_library::{FrameEntry, Library, SeriesId, SeriesRow, StudyId};
+use viewer_types::FrameRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
@@ -38,11 +39,22 @@ pub struct Order {
     pub smooth: bool,
 }
 
+/// An image of a series, from 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    pub place: usize,
+    pub key_image: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Collected {
     pub pictures: Vec<Picture>,
     /// Images whose files cannot be read.
     pub unreadable: usize,
+    /// Which image each of the pictures is.
+    pub places: Vec<Place>,
+    /// The images that cannot be read.
+    pub lost: Vec<(Place, FrameRef)>,
     /// What the user has to know about the videos among them.
     pub notes: Vec<String>,
     /// The ROIs on each of the pictures. The choices say which of them are printed.
@@ -162,12 +174,16 @@ pub fn collect(
                 return Err("Cancelled.".into());
             }
             let entry = &part.entries[*place];
+            let of_series = Place {
+                place: *place,
+                key_image: entry.key_image,
+            };
             match source.header(&entry.source) {
                 Ok(header) => {
                     // As the first image that can be read asks for.
-                    let of_series = viewport
+                    let shared = viewport
                         .get_or_insert_with(|| part.viewport(source, &header, order, cancel));
-                    let mut viewport = of_series.clone();
+                    let mut viewport = shared.clone();
                     viewport.apply_unrecorded(Command::GoTo(*place));
                     let (image, frame) = (entry.image, entry.source.frame);
                     let view = viewport.showing(*place, info(&header)).view();
@@ -182,6 +198,7 @@ pub fn collect(
                     if seen.insert((image, frame)) {
                         rois_here += rois.map_or(0, |r| r.count_on(image, frame));
                     }
+                    collected.places.push(of_series);
                     collected.pictures.push(Picture {
                         source: entry.source.clone(),
                         header: Arc::new(header),
@@ -190,7 +207,10 @@ pub fn collect(
                         withheld: 0,
                     });
                 }
-                Err(_) => collected.unreadable += 1,
+                Err(_) => {
+                    collected.unreadable += 1;
+                    collected.lost.push((of_series, entry.source.clone()));
+                }
             }
             done += 1;
             progress(done, total);
@@ -231,7 +251,7 @@ impl Videos {
                 }
                 Some(Err(e)) => {
                     self.failed.insert(path.clone());
-                    vec![format!("A video is not printed: {e}")]
+                    vec![format!("A video is left out: {e}")]
                 }
                 None => Vec::new(),
             };

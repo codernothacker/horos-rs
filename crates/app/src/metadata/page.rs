@@ -111,6 +111,8 @@ pub struct MetaDataPage {
     pub read: Option<(ImageId, Result<Arc<Read>, String>)>,
     /// Sequences that are open, by their keys, also for the next file.
     open: HashSet<u64>,
+    /// Also those that only the next file has.
+    all_open: bool,
     words: String,
     searching: Option<(u64, Arc<AtomicBool>)>,
     searches: u64,
@@ -160,6 +162,7 @@ impl MetaDataPage {
             reading: None,
             read: None,
             open: HashSet::new(),
+            all_open: false,
             words: String::new(),
             searching: None,
             searches: 0,
@@ -413,7 +416,10 @@ impl MetaDataPage {
             self.selected.insert(row as u32);
         }
         self.read = Some((image, read));
-        self.arrange();
+        match self.all_open {
+            true => self.open_all(true),
+            false => self.arrange(),
+        }
     }
 
     /// Finds out which lines are to be seen.
@@ -458,6 +464,7 @@ impl MetaDataPage {
 
     pub fn open_all(&mut self, open: bool) {
         self.open.clear();
+        self.all_open = open;
         if let Some((_, Ok(read))) = &self.read
             && open
         {
@@ -477,6 +484,7 @@ impl MetaDataPage {
             self.open.insert(key);
         } else {
             self.open.remove(&key);
+            self.all_open = false;
         }
         self.arrange();
     }

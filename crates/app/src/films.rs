@@ -276,7 +276,7 @@ pub mod tests {
         for note in [
             "the video has 12.",
             "the video has 4.",
-            "A video is not printed",
+            "A video is left out",
         ] {
             assert!(notes.contains(note), "{notes}");
         }

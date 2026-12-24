@@ -21,6 +21,7 @@ mod lost;
 mod media;
 mod metadata;
 mod migrate;
+mod movie;
 mod mpr;
 mod opening;
 mod overflow;

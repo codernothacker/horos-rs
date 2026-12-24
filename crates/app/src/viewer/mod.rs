@@ -24,7 +24,7 @@ mod tile;
 mod toolbar;
 
 pub use check::TileRecord;
-pub use gpu::Gfx;
+pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
 pub use session::{SavedPicture, SavedView};
 pub use settings::Settings;
@@ -555,6 +555,25 @@ impl StudyView {
         let content = self.active()?;
         let entry = content.key_images.entry(content.viewport.state().frame)?;
         Some((self.tile_series(self.active)?, entry.image))
+    }
+
+    /// Asks for the active series as a film. None without images.
+    pub fn movie(&mut self, usual: f64) -> Option<feature::Command> {
+        let content = self.active_mut()?;
+        if content.viewport.frame_count() == 0 {
+            return None;
+        }
+        let rate = content.player(usual).cine.rate();
+        let series = self.tile_series(self.active)?;
+        let shown = crate::movie::Shown {
+            view: self.save(),
+            rate,
+        };
+        Some(feature::Command::Movie {
+            study: self.study,
+            series,
+            shown: Some(Box::new(shown)),
+        })
     }
 
     /// Asks for all elements of that image. None without images.
