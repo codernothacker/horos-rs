@@ -164,6 +164,8 @@ pub fn steps() -> Steps {
         Box::new(Film { seen: Vec::new() }),
         Box::new(Pick("EX-3003")),
         Box::new(Stacks(9)),
+        Box::new(Pick("EX-3000")),
+        Box::new(ShowAdded::default()),
     ];
     steps.extend(more);
     steps
@@ -381,6 +383,79 @@ impl Step for AddPlanes {
             Some(Err(e)) => Err(e.clone()),
             None => Err("nothing was added".into()),
         }
+    }
+}
+
+/// The images that were added in the viewer, beside those they were computed from.
+#[derive(Default)]
+struct ShowAdded {
+    /// The series on the left and on the right.
+    wanted: Option<[SeriesId; 2]>,
+    chosen: bool,
+    turned: bool,
+}
+
+impl Step for ShowAdded {
+    fn name(&self) -> String {
+        "an-added-plane-in-the-viewer".into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let from = series(app, "Straight")?;
+        let mut all = app.browser.preview().into_iter().flatten();
+        let added = all.find(|s| s.description.starts_with("MPR "));
+        let added = added.ok_or("the added series is not there")?.id;
+        let study = app.browser.row(0).ok_or("the study is not there")?.id;
+        let view = app.open(study, None).ok_or("the study did not open")?;
+        stage.view = Some(view);
+        app.set_layout(view, 1, 2);
+        self.wanted = Some([from, added]);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        if !stage.settled(app) || !app.pictures_ready() {
+            return Ok(false);
+        }
+        let wanted = self.wanted.ok_or("no series")?;
+        if !self.chosen {
+            // Only now, because the study has its own choice when it opens.
+            self.chosen = true;
+            let id = stage.view.ok_or("no open study")?;
+            app.with_view(id, |v, s| {
+                for (tile, series) in wanted.into_iter().enumerate() {
+                    v.show_series(tile, series, s);
+                }
+            });
+            return Ok(false);
+        }
+        let view = stage.view(app).ok_or("no open study")?;
+        if [0, 1].map(|tile| view.tile_series(tile)) != wanted.map(Some) {
+            return Err("the added series is not on the screen".into());
+        }
+        if self.turned {
+            return Ok(true);
+        }
+        self.turned = true;
+        // The middle of both, where the bodies are.
+        for tile in [0, 1] {
+            let view = stage.view_mut(app)?;
+            view.activate(tile);
+            let content = view.active().ok_or("no open series")?;
+            let geometry = content.geometry();
+            let slices = &geometry.slices;
+            if tile == 1 && !slices.iter().all(Option::is_some) {
+                return Err("an added image has no place in the patient".into());
+            }
+            let middle = slices.len() / 2;
+            view.apply(viewer_engine::Command::GoTo(middle));
+        }
+        Ok(false)
     }
 }
 
