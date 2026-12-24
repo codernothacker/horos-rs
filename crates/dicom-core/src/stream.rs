@@ -38,6 +38,16 @@ impl EncodedStream {
         }
     }
 
+    /// A stream that is already in memory.
+    pub fn from_bytes(bytes: Vec<u8>) -> Self {
+        Self {
+            len: bytes.len() as u64,
+            parts: vec![(0, 0)],
+            source: Mutex::new(Box::new(io::Cursor::new(bytes))),
+            cut_off: false,
+        }
+    }
+
     pub fn len(&self) -> u64 {
         self.len
     }

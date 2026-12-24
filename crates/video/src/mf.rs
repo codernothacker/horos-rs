@@ -563,3 +563,176 @@ impl Decoder for Reader {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use super::*;
+
+    macro_rules! say {
+        ($($t:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($t)*); }};
+    }
+
+    /// Prints what the system makes of the films: every packet, every
+    /// picture, and where jumps lead.
+    #[test]
+    fn what_the_system_gives() {
+        let films: [(&str, &[u8], Codec, Container); 6] = [
+            (
+                "h264.mp4",
+                include_bytes!("../films/h264_25.mp4"),
+                Codec::H264,
+                Container::Mp4,
+            ),
+            (
+                "h264.ts",
+                include_bytes!("../films/h264_25.ts"),
+                Codec::H264,
+                Container::TransportStream,
+            ),
+            (
+                "h264.ts+null",
+                include_bytes!("../films/h264_25.ts"),
+                Codec::H264,
+                Container::TransportStream,
+            ),
+            (
+                "mpeg2.ts",
+                include_bytes!("../films/mpeg2_25.ts"),
+                Codec::Mpeg2,
+                Container::TransportStream,
+            ),
+            (
+                "mpeg2.mpg",
+                include_bytes!("../films/mpeg2_29.mpg"),
+                Codec::Mpeg2,
+                Container::ProgramStream,
+            ),
+            (
+                "mpeg2.mpg+pad",
+                include_bytes!("../films/mpeg2_29.mpg"),
+                Codec::Mpeg2,
+                Container::ProgramStream,
+            ),
+        ];
+        for (name, film, codec, container) in films {
+            let mut film = film.to_vec();
+            if name.ends_with("+null") {
+                for _ in 0..2000 {
+                    film.extend([0x47, 0x1F, 0xFF, 0x10]);
+                    film.extend([0xFF; 184]);
+                }
+            }
+            if name.ends_with("+pad") {
+                for _ in 0..500 {
+                    film.extend([0, 0, 1, 0xBE, 0x07, 0xFA]);
+                    film.extend([0xFF; 2042]);
+                }
+            }
+            look(name, &film, codec, container);
+        }
+    }
+
+    fn look(name: &str, film: &[u8], codec: Codec, container: Container) {
+        let info = FilmInfo {
+            codec,
+            container,
+            width: 160,
+            height: 90,
+            declared: 60,
+            cut_off: false,
+        };
+        let _com = Com::start().unwrap();
+        let platform = match Platform::start() {
+            Ok(p) => p,
+            Err(e) => return say!("{name}: {e}"),
+        };
+        // As a plain file, without the stream of this module.
+        let path = std::env::temp_dir().join(format!(
+            "viewer-{name}.{}",
+            match container {
+                Container::Mp4 => "mp4",
+                Container::TransportStream => "ts",
+                _ => "mpg",
+            }
+        ));
+        std::fs::write(&path, film).unwrap();
+        type FromUrl = unsafe extern "system" fn(PCWSTR, *mut c_void, *mut *mut c_void) -> HRESULT;
+        let url: Vec<u16> = path.to_str().unwrap().encode_utf16().chain([0]).collect();
+        // SAFETY: the type is that of the Windows SDK for this name.
+        let from_url = unsafe {
+            let library =
+                LoadLibraryExW(w!("mfreadwrite.dll"), None, LOAD_LIBRARY_SEARCH_SYSTEM32).unwrap();
+            let f = GetProcAddress(library, s!("MFCreateSourceReaderFromURL")).unwrap();
+            std::mem::transmute::<unsafe extern "system" fn() -> isize, FromUrl>(f)
+        };
+        // SAFETY: the name ends with 0.
+        let file = created::<IMFSourceReader>(|out| unsafe {
+            from_url(PCWSTR(url.as_ptr()), std::ptr::null_mut(), out)
+        });
+        match &file {
+            Ok(r) => say!("{name}: as a file: {}", packets(r)),
+            Err(e) => say!("{name}: as a file: 0x{:08X}", e.code().0),
+        }
+        let stream = Arc::new(EncodedStream::from_bytes(film.to_vec()));
+        match reader(&platform.0, &stream, &info) {
+            Ok(r) => say!("{name}: as a stream: {}", packets(&r)),
+            Err(e) => say!("{name}: as a stream: {e}"),
+        }
+        let mut reader = match Reader::open(EncodedStream::from_bytes(film.to_vec()), &info) {
+            Ok(r) => r,
+            Err(e) => return say!("{name}: decoder: {e}"),
+        };
+        say!("{name}: {:?}", reader.layout);
+        say!("{name}: pictures {}", pictures(&mut reader, 100));
+        for frame in [0, 1, 12, 13, 30, 58] {
+            let time = frame * 400_000;
+            match reader.seek(time) {
+                Ok(()) => say!("{name}: from {time}: {}", pictures(&mut reader, 4)),
+                Err(e) => say!("{name}: from {time}: {e}"),
+            }
+        }
+    }
+
+    fn packets(r: &IMFSourceReader) -> String {
+        let mut out = String::new();
+        loop {
+            match read(r, || Ok(())) {
+                Ok(Read::End) => return out + " end",
+                Err(e) => return format!("{out} {e}"),
+                // SAFETY: calls on a valid object.
+                Ok(Read::Sample(s, time)) => unsafe {
+                    let key = s.GetUINT32(&MFSampleExtension_CleanPoint).unwrap_or(0) != 0;
+                    let of_sample = s.GetSampleTime().ok();
+                    out += &format!(" {time}");
+                    if of_sample != Some(time) {
+                        out += &format!("({of_sample:?})");
+                    }
+                    if key {
+                        out += "K";
+                    }
+                    out += &format!("/{}", s.GetTotalLength().unwrap_or(0));
+                },
+            }
+        }
+    }
+
+    fn pictures(r: &mut Reader, most: u32) -> String {
+        let mut out = String::new();
+        for _ in 0..most {
+            match r.picture() {
+                Ok(None) => return out + " end",
+                Err(e) => return format!("{out} {e}"),
+                Ok(Some(p)) => {
+                    let row = &p.data[9 * p.layout.stride..];
+                    let number =
+                        (0..8).fold(0, |n, bit| n << 1 | u32::from(row[bit * 20 + 10] > 128));
+                    let corrupt = if p.corrupt { "!" } else { "" };
+                    out += &format!(" {}={number}{corrupt}", p.time);
+                }
+            }
+        }
+        out
+    }
+}
