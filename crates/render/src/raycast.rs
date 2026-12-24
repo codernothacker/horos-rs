@@ -1103,6 +1103,8 @@ impl Trial {
     const FIRST: u64 = 32 << 10;
     /// Long enough to measure, and far below [`PASS_TIME`].
     const ENOUGH: Duration = Duration::from_millis(20);
+    /// Then at most a quarter of the time was not work.
+    const ABOVE: u32 = 4;
 
     fn new(
         device: &wgpu::Device,
@@ -1215,7 +1217,7 @@ impl Trial {
         Ok(started.elapsed())
     }
 
-    /// Samples in a second, from passes that grow until they take [`Self::ENOUGH`].
+    /// Samples in a second.
     fn speed(
         &self,
         device: &wgpu::Device,
@@ -1225,19 +1227,42 @@ impl Trial {
     ) -> Result<f64, RenderError> {
         let all = u64::from(Self::SIZE).pow(2);
         let pixels = |samples: u64| (samples / self.samples).clamp(1, all);
-        let mut now = pixels(Self::FIRST.min(most));
-        let mut time = self.time(device, queue, pipeline, now)?;
-        while time < Self::ENOUGH && now < pixels(most) {
-            now = (now * 4).min(pixels(most));
-            time = self.time(device, queue, pipeline, now)?;
-        }
-        // Other work of the machine only ever makes it slower.
-        for _ in 0..2 {
-            time = time.min(self.time(device, queue, pipeline, now)?);
-        }
+        let first = pixels(Self::FIRST.min(most));
+        let (now, time) = long_enough(first, pixels(most), |pixels| {
+            self.time(device, queue, pipeline, pixels)
+        })?;
         let [_, _, width, height] = next_area([Self::SIZE; 2], [0, 0], now);
         let samples = u64::from(width * height) * self.samples;
         Ok(samples as f64 / time.as_secs_f64().max(1e-6))
+    }
+}
+
+/// Pixels of a pass and its time, from passes that grow until they say something about the
+/// adapter: they take [`Trial::ENOUGH`], and [`Trial::ABOVE`] times as long as one of a single
+/// pixel. That one only waits, for example behind the frames of a window that is drawn at the
+/// same time. No pass gets more work than fits into [`PASS_TIME`], as far as those before tell.
+fn long_enough<E>(
+    first: u64,
+    most: u64,
+    mut time: impl FnMut(u64) -> Result<Duration, E>,
+) -> Result<(u64, Duration), E> {
+    // Other work of the machine only ever makes it slower.
+    let mut shortest =
+        |pixels, times| (0..times).try_fold(Duration::MAX, |least, _| Ok(least.min(time(pixels)?)));
+    let waiting = shortest(1, 3)?;
+    let enough = (waiting * Trial::ABOVE).clamp(Trial::ENOUGH, PASS_TIME);
+    let mut now = first.clamp(1, most);
+    loop {
+        let mut took = shortest(now, 1)?;
+        if took >= enough || now == most {
+            took = took.min(shortest(now, 2)?);
+        }
+        if took >= enough || now == most {
+            return Ok((now, took));
+        }
+        // As if all of the time had been work. A little more, or it would come close for ever.
+        let factor = 1.25 * enough.as_secs_f64() / took.as_secs_f64().max(1e-6);
+        now = ((now as f64 * factor.min(4.0)).ceil() as u64).min(most);
     }
 }
 
@@ -1458,6 +1483,44 @@ mod tests {
             }
             assert!(seen.iter().all(|&n| n == 1), "{size:?}");
         }
+    }
+
+    /// Adapters that do so many pixels in a second, beside a window whose frames everything
+    /// waits for.
+    #[test]
+    fn the_trial_measures_work_and_not_waiting() {
+        let ms = Duration::from_millis;
+        for (waiting, speed) in [
+            (ms(0), 1e4),
+            (ms(0), 1e8),
+            (ms(5), 1e6),
+            (ms(16), 1e5),
+            // The software adapter of Windows, where the trial once said 1/190 of the truth.
+            (ms(50), 6e4),
+            (ms(60), 2e4),
+        ] {
+            let (mut longest, mut passes) = (Duration::ZERO, 0);
+            let (pixels, time) = long_enough(100, 1 << 14, |pixels| {
+                // Sometimes something else comes in between.
+                passes += 1;
+                let other = if passes % 3 == 0 { ms(40) } else { ms(0) };
+                let time = waiting + other + Duration::from_secs_f64(pixels as f64 / speed);
+                longest = longest.max(time);
+                Ok::<_, ()>(time)
+            })
+            .unwrap();
+            let measured = pixels as f64 / time.as_secs_f64();
+            let what = format!("{waiting:?} {speed}: {pixels} in {time:?}, {passes} passes");
+            // Never too fast, because passes that are too long lose the device.
+            assert!(measured <= speed * 1.0001, "{what}");
+            assert!(measured > speed * 0.7 || pixels == 1 << 14, "{what}");
+            assert!(longest < PASS_TIME * 3 / 2, "{longest:?}, {what}");
+            assert!(passes < 30, "{what}");
+        }
+        // Whatever the adapter does, it ends.
+        let hopeless = long_enough(1, 1, |_| Ok::<_, ()>(ms(900)));
+        assert_eq!(hopeless, Ok((1, ms(900))));
+        assert!(long_enough(9, 99, |_| Err::<Duration, _>(())).is_err());
     }
 
     #[test]
