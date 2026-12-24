@@ -28,9 +28,6 @@ thread_local! {
 }
 
 libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
-    if viewer_fuzz::left_out(data) {
-        return;
-    }
     STATE.with_borrow_mut(|state| {
         if state.as_ref().is_some_and(|s| s.runs >= 2000) {
             *state = None;

@@ -24,22 +24,10 @@ pub fn setup() {
         let message = info.payload_as_str().unwrap_or_default();
         let file = info.location().map_or("", |l| l.file());
         let known = |k: &&(&str, &str, &str)| file.contains(k.0) && message.contains(k.1);
-        if with_known() || !KNOWN.iter().any(|k| known(&k)) {
+        if std::env::var_os("FUZZ_KNOWN").is_some() || !KNOWN.iter().any(|k| known(&k)) {
             abort(info);
         }
     }));
-}
-
-/// With FUZZ_KNOWN=1 nothing is left out: to see whether a fault was repaired.
-pub fn with_known() -> bool {
-    std::env::var_os("FUZZ_KNOWN").is_some()
-}
-
-/// Files that would only repeat finding 1: JPEG-LS data without an end marker
-/// keeps CharLS busy for ten seconds a frame. `codecs` still tests JPEG-LS.
-pub fn left_out(file: &[u8]) -> bool {
-    let syntax = b"1.2.840.10008.1.2.4.8";
-    !with_known() && file.windows(syntax.len()).any(|w| w == syntax)
 }
 
 /// A folder of this process, removed by `run.sh`.
