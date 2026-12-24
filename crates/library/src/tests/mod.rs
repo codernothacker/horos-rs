@@ -5,7 +5,7 @@ mod dicom;
 mod large;
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::*;
 use dicom::Dicom;
@@ -268,6 +268,26 @@ fn cancelling_keeps_what_was_done() {
 }
 
 #[test]
+fn opening_waits_for_the_lock() {
+    let t = Setup::new();
+    let root = t.library.root().to_owned();
+    let (start, limit) = (Instant::now(), Duration::from_millis(300));
+    let refused = Library::open_within(&root, limit);
+    assert!(matches!(refused, Err(Error::InUse)));
+    assert!(start.elapsed() >= limit);
+
+    let Setup { dir: _dir, library } = t;
+    let closing = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(300));
+        drop(library);
+    });
+    let start = Instant::now();
+    Library::open_within(&root, Duration::from_secs(30)).unwrap();
+    assert!(start.elapsed() < Duration::from_secs(20));
+    closing.join().unwrap();
+}
+
+#[test]
 fn one_process_at_a_time_and_no_newer_schema() {
     let t = Setup::new();
     let root = t.library.root().to_owned();
@@ -300,7 +320,8 @@ fn a_file_is_claimed_once() {
     within_a_minute(|| {
         let dir = tempfile::tempdir().unwrap();
         let fs = Box::new(crate::fs::RealFs);
-        let library = crate::inner::Inner::open(&dir.path().join("library"), fs).unwrap();
+        let library =
+            crate::inner::Inner::open(&dir.path().join("library"), fs, Duration::ZERO).unwrap();
         let path = Path::new("file");
         let first = library.claim(path).unwrap();
         assert!(library.claim(path).is_none());

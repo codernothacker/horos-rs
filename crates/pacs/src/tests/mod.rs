@@ -10,6 +10,7 @@ mod peer;
 mod privacy;
 mod query;
 mod receive;
+mod reopen;
 mod routing;
 mod send;
 mod settings;
