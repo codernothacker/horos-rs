@@ -331,6 +331,10 @@ fn letters(painter: &Painter, out: &ViewOutput, rect: Rect) {
         (&out.labels.bottom, Align2::CENTER_BOTTOM),
     ] {
         let at = align.pos_in_rect(&inner);
+        // The lines end there when the crosshair is in the middle, and must not cross them.
+        let galley = painter.layout_no_wrap(text.clone(), font(size), theme::ANNOTATION);
+        let behind = align.anchor_size(at, galley.size()).expand2(vec2(3.0, 0.0));
+        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(200));
         image_text(painter, at, align, text, size, theme::ANNOTATION);
     }
 }

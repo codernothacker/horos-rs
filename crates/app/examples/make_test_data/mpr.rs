@@ -141,7 +141,8 @@ fn uptake(p: Point) -> f32 {
     let suv = if distance(p, HOT) < 12.0 {
         HOT_SUV
     } else if round <= 1.0 && (0.0..=120.0).contains(&p[2]) {
-        0.8
+        // Not on the edge between two of 256 colours, where rounding decides.
+        0.7
     } else {
         0.0
     };

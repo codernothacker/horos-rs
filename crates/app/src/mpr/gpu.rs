@@ -116,6 +116,11 @@ impl Gfx {
         Ok(gfx)
     }
 
+    /// Into [`CLUTS`], for a volume on its own or over another.
+    pub fn clut(&self, i: usize, over: bool) -> &GpuClut {
+        &self.cluts[usize::from(over)][i]
+    }
+
     /// What pixels outside the volume get: black, whatever the window.
     pub fn outside(&self, volume: &SeriesVolume, invert: bool) -> f32 {
         let [min, max] = volume.range();
@@ -589,6 +594,17 @@ impl Pictures {
         self.shown.as_ref().map(|s| &s.wanted)
     }
 
+    #[cfg(test)]
+    pub fn images(&self) -> Option<&[GpuImage]> {
+        self.shown.as_ref().map(|s| &*s.images)
+    }
+
+    /// Changes with every new picture.
+    #[cfg(test)]
+    pub fn number(&self) -> Option<u64> {
+        self.shown.as_ref().map(|s| s.number)
+    }
+
     pub fn paint(&self, gfx: &Arc<Gfx>, rect: Rect, looks: Looks) -> Option<Paint> {
         let shown = self.shown.as_ref()?;
         Some(Paint {
@@ -684,9 +700,8 @@ impl Paint {
         gpu.prepared = None;
         let gfx = &self.gfx;
         let size = self.images.first().map_or([1, 1], GpuImage::size);
-        let Some(params) = display(&self.images, size, &self.looks, |i, over| {
-            &gfx.cluts[usize::from(over)][i]
-        }) else {
+        let Some(params) = display(&self.images, size, &self.looks, |i, over| gfx.clut(i, over))
+        else {
             return Ok(());
         };
         let slot = gpu

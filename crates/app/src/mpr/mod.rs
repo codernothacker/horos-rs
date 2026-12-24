@@ -11,6 +11,8 @@
 
 mod check;
 mod coarse;
+#[cfg(test)]
+mod corpus;
 mod draw;
 mod gpu;
 mod icons;
