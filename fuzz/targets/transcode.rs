@@ -13,9 +13,6 @@ mod values;
 use viewer_dicom_core::DicomFile;
 
 libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
-    if viewer_fuzz::left_out(data) {
-        return;
-    }
     let path = viewer_fuzz::folder().join("in");
     std::fs::write(&path, data).unwrap();
     let _ = values::ids(&path);

@@ -177,9 +177,11 @@ impl Step for Act {
 #[derive(Default)]
 struct Loops {
     started: Option<Instant>,
-    before: Option<Instant>,
-    /// Largest difference from the image that belongs to the time, in images, without what one
-    /// frame explains.
+    /// The last two looks. The image was chosen at the start of a frame, which may be the one
+    /// before the last.
+    before: [Option<Instant>; 2],
+    /// Largest difference from the image that belongs to the time, in images, without what
+    /// these two frames explain.
     off: f64,
     rates: Vec<f64>,
 }
@@ -213,13 +215,15 @@ impl Step for Loops {
         app: &mut App,
         _: &egui::Context,
     ) -> Result<bool, String> {
-        let elapsed = self.started.ok_or("not started")?.elapsed().as_secs_f64();
-        let gap = self.before.replace(Instant::now()).map(|b| b.elapsed());
+        let started = self.started.ok_or("not started")?;
+        let elapsed = started.elapsed().as_secs_f64();
+        let lag = self.before[0].unwrap_or(started).elapsed().as_secs_f64();
+        self.before = [self.before[1], Some(Instant::now())];
         let state = stage.state(app).ok_or("no open series")?;
         let count = stage.images(app) as f64;
         let wanted = (elapsed * Self::RATE) % count;
         let off = (state.frame as f64 - wanted).abs();
-        let off = off.min(count - off) - gap.unwrap_or_default().as_secs_f64() * Self::RATE;
+        let off = off.min(count - off) - lag * Self::RATE;
         self.off = self.off.max(off);
         self.rates = tiles(stage, app)?.iter().filter_map(|t| t.rate).collect();
         let rates: Vec<_> = self.rates.iter().map(|r| format!("{r:.1}")).collect();

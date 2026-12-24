@@ -6,7 +6,7 @@ use eframe::egui::{Align2, Color32, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationInput, AnnotationLayout, AnnotationLine, Corner, FitLine, FrameHeader, Identity,
-    Rect as Area, Viewport, annotation_lines, edge_labels, fit_text, scale_bar,
+    Rect as Area, Viewport, annotation_lines, fit_text, header_edge_labels, scale_bar,
 };
 
 /// Text that stays readable on any image, white ones too.
@@ -85,20 +85,21 @@ impl ImageText<'_> {
 
         let mut written = Vec::new();
         let mut taken = self.taken.clone();
-        if let Some(plane) = &self.header.geometry {
-            let letters = edge_labels(plane, &view);
-            let size = if small { 12.0 } else { 14.0 };
-            for (text, align) in [
-                (letters.left, Align2::LEFT_CENTER),
-                (letters.right, Align2::RIGHT_CENTER),
-                (letters.top, Align2::CENTER_TOP),
-                (letters.bottom, Align2::CENTER_BOTTOM),
-            ] {
-                let at = align.pos_in_rect(&inner);
-                let place = image_text(painter, at, align, &text, size, theme::ANNOTATION);
-                taken.push(place);
-                written.push((text, place));
+        let letters = header_edge_labels(self.header, &view);
+        let letter = if small { 12.0 } else { 14.0 };
+        for (text, align) in [
+            (letters.left, Align2::LEFT_CENTER),
+            (letters.right, Align2::RIGHT_CENTER),
+            (letters.top, Align2::CENTER_TOP),
+            (letters.bottom, Align2::CENTER_BOTTOM),
+        ] {
+            if text.is_empty() {
+                continue;
             }
+            let at = align.pos_in_rect(&inner);
+            let place = image_text(painter, at, align, &text, letter, theme::ANNOTATION);
+            taken.push(place);
+            written.push((text, place));
         }
 
         let input = AnnotationInput {

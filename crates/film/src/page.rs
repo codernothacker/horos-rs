@@ -1,0 +1,417 @@
+//! Which images are on which page, what is written around them, and the pages as dots.
+
+use crate::cell::{LINE, Picture, Style, Writer, compose, missing, scale, value};
+use crate::draw::{Op, Target};
+use crate::paper::{Paper, Rect, Surface};
+use crate::text::{Typesetter, shorten};
+use crate::{Error, Result};
+use std::ops::Range;
+use std::sync::Arc;
+use viewer_engine::{
+    AnnotationField, CancelToken, FrameSource, Grid, Identity, LoadError, LoadedFrame,
+};
+
+/// Font size of the lines around the images, mm.
+const SIZE: f64 = 3.0;
+/// Of the control line, mm.
+const CONTROL: f64 = 50.0;
+/// Smaller images make no sense, mm.
+const LEAST: f64 = 8.0;
+const INK: [u8; 3] = [0; 3];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Scaling {
+    /// The part of the image that is on the screen, as large as the paper allows.
+    #[default]
+    Fit,
+    /// A millimetre in the patient is a millimetre on the paper, where the size of the pixels
+    /// is known.
+    TrueSize,
+}
+
+/// What the size of an image on the paper means.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    Fitted,
+    True,
+    /// A millimetre at the detector is a millimetre on the paper. The patient is smaller.
+    TrueAtDetector,
+    /// Wanted in true size, but the size of the pixels is not known. Fitted.
+    Unknown,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Layout {
+    pub grid: Grid,
+    /// White at each edge, mm. What the printer cannot reach comes on top where it is more.
+    pub margin: f64,
+    /// Between images, mm.
+    pub gap: f64,
+    pub scaling: Scaling,
+    /// Names, ids and dates of birth in the text. Pixels and descriptions can still have them.
+    pub identity: Identity,
+    /// Text in the corners of the images. Letters, scale bar and notes are always there.
+    pub text: bool,
+    /// Colour of the drawings that come with the images, if they are wanted.
+    pub overlays: Option<[u8; 3]>,
+}
+
+impl Default for Layout {
+    fn default() -> Self {
+        Self {
+            grid: Grid::default(),
+            margin: 10.0,
+            gap: 2.0,
+            scaling: Scaling::Fit,
+            identity: Identity::Show,
+            text: true,
+            overlays: None,
+        }
+    }
+}
+
+/// Some whole rows of a page.
+pub struct Band<'a> {
+    pub first_row: u32,
+    pub rows: u32,
+    /// Three bytes a dot, no gaps between rows.
+    pub rgb: &'a [u8],
+}
+
+/// What became of a page.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Outcome {
+    /// Images that could not be read. Their places say so.
+    pub missing: usize,
+}
+
+/// Images on pages.
+pub struct Film {
+    paper: Paper,
+    layout: Layout,
+    pictures: Vec<Picture>,
+    pages: Vec<Range<usize>>,
+    /// Of the images, in reading order.
+    cells: Vec<Rect>,
+    area: Rect,
+}
+
+/// Whose image it is.
+fn owner(picture: &Picture) -> [Option<&String>; 5] {
+    let file = &picture.header.file;
+    [
+        file.patient_name.as_ref(),
+        file.patient_id.as_ref(),
+        file.patient_birth_date.as_ref(),
+        file.patient_sex.as_ref(),
+        file.study_uid.as_ref(),
+    ]
+}
+
+impl Film {
+    pub fn new(paper: Paper, layout: Layout, pictures: Vec<Picture>) -> Result<Self> {
+        paper.check()?;
+        if pictures.is_empty() {
+            return Err(Error::Empty);
+        }
+        let whole = Rect {
+            x: 0.0,
+            y: 0.0,
+            width: paper.size[0],
+            height: paper.size[1],
+        };
+        let area = whole.inset(layout.margin.max(0.0)).meet(&paper.printable);
+        // Two lines above and below.
+        let (above, below) = (2.0 * SIZE * LINE + 1.0, 2.0 * SIZE * LINE + 1.0);
+        let inner = Rect {
+            y: area.y + above,
+            height: area.height - above - below,
+            ..area
+        };
+        let cells = split(inner, layout.grid, layout.gap.max(0.0)).ok_or(Error::NoRoom)?;
+        let mut pages: Vec<Range<usize>> = Vec::new();
+        for (i, picture) in pictures.iter().enumerate() {
+            match pages.last_mut() {
+                Some(page)
+                    if page.len() < cells.len()
+                        && owner(&pictures[page.start]) == owner(picture) =>
+                {
+                    page.end = i + 1;
+                }
+                _ => pages.push(i..i + 1),
+            }
+        }
+        Ok(Self {
+            paper,
+            layout,
+            pictures,
+            pages,
+            cells,
+            area,
+        })
+    }
+
+    pub fn paper(&self) -> &Paper {
+        &self.paper
+    }
+
+    pub fn layout(&self) -> &Layout {
+        &self.layout
+    }
+
+    pub fn pages(&self) -> usize {
+        self.pages.len()
+    }
+
+    /// The images of a page, and their places.
+    pub fn on_page(&self, page: usize) -> impl Iterator<Item = (&Picture, Rect)> {
+        let range = self.pages.get(page).cloned().unwrap_or_default();
+        self.pictures[range].iter().zip(self.cells.iter().copied())
+    }
+
+    /// What the sizes on a page mean.
+    pub fn scales(&self, page: usize) -> impl Iterator<Item = Scale> {
+        self.on_page(page)
+            .map(|(p, _)| scale(&p.header, self.layout.scaling))
+    }
+
+    /// Draws a page from top to bottom and hands out at most `rows` rows at a time. Only the
+    /// images of one row of the grid are in memory, and the dots of one band.
+    ///
+    /// It uses half of the processors. The result does not depend on `rows`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn render(
+        &self,
+        page: usize,
+        surface: &Surface,
+        source: &dyn FrameSource,
+        texts: &mut Typesetter,
+        cancel: &CancelToken,
+        rows: u32,
+        out: &mut dyn FnMut(&Band) -> Result<()>,
+    ) -> Result<Outcome> {
+        surface.check()?;
+        let mut outcome = Outcome::default();
+        let around = self.around(page, surface, texts);
+        let pictures: Vec<(&Picture, Rect)> = self.on_page(page).collect();
+        // Images side by side, with what is drawn for them once it is their turn.
+        let columns = self.layout.grid.columns() as usize;
+        let mut strips: Vec<_> = pictures
+            .chunks(columns)
+            .map(|cells| (cells, None::<Vec<Op>>))
+            .collect();
+        let threads = std::thread::available_parallelism().map_or(1, |n| (n.get() / 2).max(1));
+        let line = surface.size[0] as usize * 3;
+        let rows = rows.clamp(1, 4096);
+        let mut rgb = Vec::new();
+        for first in (0..surface.size[1]).step_by(rows as usize) {
+            if cancel.is_cancelled() {
+                return Err(Error::Cancelled);
+            }
+            let count = rows.min(surface.size[1] - first);
+            // Edges of dots, with one more for rounding.
+            let top = surface.mm([0.0, f64::from(first) - 1.0])[1];
+            let bottom = surface.mm([0.0, f64::from(first + count) + 1.0])[1];
+            let is_here = |r: &Rect| r.y < bottom && r.bottom() > top;
+            for (cells, ops) in &mut strips {
+                let here = cells.first().is_some_and(|c| is_here(&c.1));
+                if !here {
+                    *ops = None;
+                } else if ops.is_none() {
+                    let loaded = load(cells, source, cancel, threads)?;
+                    let mut writer = Writer {
+                        texts,
+                        surface,
+                        ops: Vec::new(),
+                    };
+                    for ((picture, rect), loaded) in cells.iter().zip(loaded) {
+                        let done = loaded
+                            .as_ref()
+                            .is_ok_and(|l| compose(&mut writer, *rect, picture, l, &self.layout));
+                        if !done {
+                            let reason = loaded.err().unwrap_or("This image cannot be shown");
+                            missing(&mut writer, *rect, reason);
+                            outcome.missing += 1;
+                        }
+                    }
+                    *ops = Some(writer.ops);
+                }
+            }
+            rgb.clear();
+            rgb.resize(line * count as usize, 255);
+            let ops: Vec<&Op> = around
+                .iter()
+                .chain(strips.iter().filter_map(|s| s.1.as_ref()).flatten())
+                .collect();
+            let part = (count as usize).div_ceil(threads);
+            std::thread::scope(|scope| {
+                let draw = |(i, rgb)| {
+                    let ops = &ops;
+                    scope.spawn(move || {
+                        let mut target = Target {
+                            surface,
+                            first_row: first + (i * part) as u32,
+                            rgb,
+                        };
+                        ops.iter().try_for_each(|op| op.draw(&mut target))
+                    })
+                };
+                let parts: Vec<_> = rgb.chunks_mut(line * part).enumerate().map(draw).collect();
+                parts.into_iter().try_for_each(|p| match p.join() {
+                    Ok(result) => result.map_err(|e| Error::Output(e.to_string())),
+                    Err(panic) => std::panic::resume_unwind(panic),
+                })
+            })?;
+            out(&Band {
+                first_row: first,
+                rows: count,
+                rgb: &rgb,
+            })?;
+        }
+        Ok(outcome)
+    }
+
+    /// The lines above and below the images.
+    fn around(&self, page: usize, surface: &Surface, texts: &mut Typesetter) -> Vec<Op> {
+        use AnnotationField::*;
+        let mut writer = Writer {
+            texts,
+            surface,
+            ops: Vec::new(),
+        };
+        let Some((first, _)) = self.on_page(page).next() else {
+            return Vec::new();
+        };
+        let area = self.area;
+        let style = Style {
+            size: SIZE,
+            color: INK,
+            halo: false,
+        };
+        let step = SIZE * LINE;
+        let join = |values: &[(&str, AnnotationField)]| {
+            let value = |(name, field): &(&str, AnnotationField)| {
+                Some(format!(
+                    "{name}{}",
+                    value(first, self.layout.identity, *field)?
+                ))
+            };
+            let values: Vec<String> = values.iter().filter_map(value).collect();
+            values.join("   ")
+        };
+        let file = &first.header.file;
+        let patient = if self.layout.identity == Identity::Hide {
+            "Patient data hidden".to_owned()
+        } else if file.patient_name.is_none() && file.patient_id.is_none() {
+            "The images do not name a patient".to_owned()
+        } else {
+            join(&[
+                ("", PatientName),
+                ("ID: ", PatientId),
+                ("Born: ", PatientBirthDate),
+                ("", PatientSex),
+            ])
+        };
+        let study = join(&[
+            ("", StudyDate),
+            ("", StudyDescription),
+            ("Accession: ", AccessionNumber),
+        ]);
+        for (i, text) in [patient, study].iter().enumerate() {
+            let text = shorten(writer.texts, text, SIZE, area.width);
+            let at = [area.x, area.y + step * i as f64];
+            writer.text(at, 0.0, &text, &style, area);
+        }
+
+        let mut y = area.bottom() - 2.0 * step;
+        writer.text([area.x, y], 0.0, "Not for diagnostic use", &style, area);
+        let number = format!("Page {} of {}", page + 1, self.pages());
+        writer.text([area.right(), y], 1.0, &number, &style, area);
+        y += step;
+        let scales: Vec<Scale> = self.scales(page).collect();
+        let all = |scale| scales.iter().all(|s| *s == scale);
+        let true_size = self.layout.scaling == Scaling::TrueSize && !all(Scale::Unknown);
+        let text = match () {
+            () if !true_size => "Images are not to scale",
+            () if all(Scale::True) => "True size: 1 mm on paper is 1 mm in the patient",
+            () if all(Scale::TrueAtDetector) => "True size at the detector, not in the patient",
+            () => "True size, except where an image says otherwise",
+        };
+        let mut width = area.width;
+        if true_size {
+            // Shows whether the paper came out as it should.
+            let label = "50 mm";
+            width -= CONTROL + writer.texts.width(label, SIZE) + 4.0;
+            writer.bar(
+                [area.right() - CONTROL, y + step * 0.75],
+                CONTROL,
+                INK,
+                false,
+            );
+            let at = [area.right() - CONTROL - 1.5, y];
+            writer.text(at, 1.0, label, &style, area);
+        }
+        let text = shorten(writer.texts, text, SIZE, width);
+        writer.text([area.x, y], 0.0, &text, &style, area);
+        writer.ops
+    }
+}
+
+/// Cells in reading order. None when they are too small.
+fn split(area: Rect, grid: Grid, gap: f64) -> Option<Vec<Rect>> {
+    let [columns, rows] = [grid.columns(), grid.rows()].map(f64::from);
+    let width = (area.width - gap * (columns - 1.0)) / columns;
+    let height = (area.height - gap * (rows - 1.0)) / rows;
+    if !(width >= LEAST && height >= LEAST) {
+        return None;
+    }
+    let cell = |row: u32, column: u32| Rect {
+        x: area.x + f64::from(column) * (width + gap),
+        y: area.y + f64::from(row) * (height + gap),
+        width,
+        height,
+    };
+    let row = |row| (0..grid.columns()).map(move |column| cell(row, column));
+    Some((0..grid.rows()).flat_map(row).collect())
+}
+
+type Loaded = std::result::Result<Arc<LoadedFrame>, &'static str>;
+
+/// The images, or what is written in their place.
+fn load(
+    cells: &[(&Picture, Rect)],
+    source: &dyn FrameSource,
+    cancel: &CancelToken,
+    threads: usize,
+) -> Result<Vec<Loaded>> {
+    let one = |picture: &Picture| -> Result<Loaded> {
+        match source.decode(&picture.source, cancel) {
+            // The page was planned with this patient, and with this spacing.
+            Ok(l) if *l.header != *picture.header => Ok(Err("Left out: the file has changed")),
+            Ok(l) => Ok(Ok(Arc::new(l))),
+            Err(LoadError::Cancelled) => Err(Error::Cancelled),
+            Err(_) => Ok(Err("This image cannot be read")),
+        }
+    };
+    let mut all = Vec::new();
+    for some in cells.chunks(threads) {
+        std::thread::scope(|scope| {
+            let one = &one;
+            let mut started = Vec::new();
+            for (picture, _) in some {
+                let picture: &Picture = picture;
+                started.push(scope.spawn(move || one(picture)));
+            }
+            for thread in started {
+                // A decoder that panics is a file that cannot be read.
+                all.push(
+                    thread
+                        .join()
+                        .unwrap_or(Ok(Err("This image cannot be read")))?,
+                );
+            }
+            Ok::<_, Error>(())
+        })?;
+    }
+    Ok(all)
+}

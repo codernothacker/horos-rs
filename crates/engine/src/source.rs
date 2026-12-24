@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 
 use viewer_dicom_core::dicom_object::Tag;
-use viewer_dicom_core::{DicomFile, Overlay, SpacingSource, SuvBasis, VoiLutFunction};
+use viewer_dicom_core::{DicomFile, ImageSides, Overlay, SpacingSource, SuvBasis, VoiLutFunction};
 use viewer_types::{Frame, FrameRef, Pixels, PlaneGeometry, VoiFunction, Window};
 
 use crate::acquisition::AcquisitionInfo;
@@ -74,6 +74,8 @@ pub struct FrameHeader {
     pub width: u32,
     pub height: u32,
     pub geometry: Option<PlaneGeometry>,
+    /// Which way the edges point, also without a position. See [`crate::header_edge_labels`].
+    pub sides: Option<ImageSides>,
     /// `[between columns, between rows]` in mm.
     pub pixel_spacing: Option<[f64; 2]>,
     /// The spacing was measured at the detector, so lengths in the patient are smaller.
@@ -103,6 +105,7 @@ impl Default for FrameHeader {
             width: 0,
             height: 0,
             geometry: None,
+            sides: None,
             pixel_spacing: None,
             spacing_at_detector: false,
             pixel_aspect: 1.0,
@@ -359,6 +362,7 @@ impl DicomSource {
             width: image.columns,
             height: image.rows,
             geometry: info.geometry.ok(),
+            sides: info.sides,
             pixel_spacing: info.spacing.map(|s| [s.column, s.row]),
             spacing_at_detector: info
                 .spacing

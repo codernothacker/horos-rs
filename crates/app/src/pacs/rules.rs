@@ -1,10 +1,11 @@
 //! Routing rules: studies that are sent on by themselves.
 
 use super::Common;
-use super::form::{window, words};
+use super::form::window;
 use super::widgets::{Answered, button, field, hint, main_button, named, question, title, warn};
+use crate::browser::filter::FilterForm;
 use crate::theme;
-use eframe::egui::{ComboBox, Ui, vec2};
+use eframe::egui::{Align, ComboBox, Ui, vec2};
 use viewer_library::StudyFilter;
 use viewer_pacs::{NodeId, RuleConfig, RuleId, Schedule, Trigger};
 
@@ -14,7 +15,8 @@ pub struct RuleForm {
     pub name: String,
     pub node: Option<NodeId>,
     pub trigger: Trigger,
-    pub modalities: String,
+    /// Which studies.
+    pub filter: FilterForm,
     pub images_only: bool,
     pub daily: bool,
     pub from: String,
@@ -27,7 +29,7 @@ impl Default for RuleForm {
             name: String::new(),
             node: None,
             trigger: Trigger::Received,
-            modalities: String::new(),
+            filter: FilterForm::default(),
             images_only: false,
             daily: false,
             from: "20:00".into(),
@@ -46,10 +48,7 @@ impl RuleForm {
             name: name.into(),
             enabled: true,
             node: self.node.ok_or("Choose a node.")?,
-            filter: StudyFilter {
-                modalities: words(&self.modalities.to_uppercase()),
-                ..StudyFilter::default()
-            },
+            filter: self.filter.read()?,
             trigger: self.trigger,
             images_only: self.images_only,
             schedule: match self.daily {
@@ -63,6 +62,8 @@ impl RuleForm {
 #[derive(Default)]
 pub struct Rules {
     pub form: Option<RuleForm>,
+    /// The form was opened, and may lie below what can be seen.
+    scroll: bool,
     wrong: Option<String>,
     /// What the user has to agree to: a new rule, or an old one that is switched on.
     pub asks: Option<(Option<RuleId>, Box<RuleConfig>)>,
@@ -114,6 +115,13 @@ impl Rules {
         common.read_rules();
     }
 
+    /// Opens the form for a new rule.
+    pub fn begin(&mut self, common: &Common) {
+        common.read_modalities();
+        self.form = Some(RuleForm::default());
+        self.scroll = true;
+    }
+
     pub fn ui(&mut self, ui: &mut Ui, common: &Common) {
         title(ui, "Sending on by itself");
         hint(
@@ -155,7 +163,7 @@ impl Rules {
         if self.form.is_none() {
             let nodes = common.nodes.iter().any(|n| n.config.for_send);
             if button(ui, "New rule", nodes).clicked() {
-                self.form = Some(RuleForm::default());
+                self.begin(common);
             }
         }
         self.new_rule(ui, common);
@@ -194,17 +202,15 @@ impl Rules {
                         }
                     });
             });
-            field(
-                ui,
-                "Only these modalities",
-                &mut form.modalities,
-                110.0,
-                "all; or CT, MR",
-            );
             named(ui, "To", |ui| {
                 super::send::node_box(ui, "rule-node", &mut form.node, common);
             });
         });
+        hint(
+            ui,
+            "Only studies that meet all of these conditions. Without any, every study is sent.",
+        );
+        form.filter.ui(ui, &common.modalities, true);
         ui.checkbox(
             &mut form.images_only,
             "Leave out reports and other objects without images",
@@ -222,7 +228,11 @@ impl Rules {
         let (mut add, mut cancel) = (false, false);
         ui.horizontal(|ui| {
             add = main_button(ui, "Add rule", self.asks.is_none()).clicked();
-            cancel = button(ui, "Discard", true).clicked();
+            let discard = button(ui, "Discard", true);
+            if std::mem::take(&mut self.scroll) {
+                discard.scroll_to_me(Some(Align::BOTTOM));
+            }
+            cancel = discard.clicked();
         });
         if add {
             match form.read() {
@@ -262,7 +272,7 @@ mod tests {
         rule.filter.patient_name = "Doe".into();
         let text = rule_text(&rule, "Archive");
         assert!(text.starts_with("Studies that match its conditions") && !text.contains("Doe"));
-        form.modalities = "ct".into();
+        form.filter.plain.modalities = vec!["CT".into()];
         form.daily = true;
         let text = rule_text(&form.read().unwrap(), "Archive");
         assert!(text.contains("with CT") && text.contains("between 20:00 and 06:00"));

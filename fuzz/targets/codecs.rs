@@ -44,13 +44,8 @@ libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
             .text(0x0028_0004, "CS", COLOURS[usize::from(layout >> 5 & 3)]);
     }
     // Two frames, or one frame in two fragments.
-    let mut stream = stream.to_vec();
+    let stream = stream.to_vec();
     let syntax = SYNTAXES[usize::from(syntax) % SYNTAXES.len()];
-    if syntax.starts_with("1.2.840.10008.1.2.4.8") && !viewer_fuzz::with_known() {
-        // Finding 1: without a marker at the end CharLS does not stop.
-        stream.resize(stream.len().next_multiple_of(2), 0);
-        stream.extend([0xFF, 0xD9]);
-    }
     let half = stream.len() / 2;
     let fragments = match layout >> 5 {
         7 => {
