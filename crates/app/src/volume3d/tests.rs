@@ -428,7 +428,7 @@ const SLOW: Pace = Pace {
     piece: 1 << 20,
     frame: 2 << 20,
     least: 1.0,
-    gap: Duration::ZERO,
+    work: Duration::ZERO,
     draft: 1.0,
 };
 

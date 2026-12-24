@@ -37,9 +37,9 @@ pub struct Pace {
     /// Never less than this part of it. Frames can be slow for other reasons, and with less
     /// and less work the picture would never be done.
     pub least: f64,
-    /// Frames that come faster than this get more work, and those that take longer than twice
-    /// as long get less.
-    pub gap: Duration,
+    /// How long the adapter should have to do with it in a frame. The rest of the frame comes on
+    /// top of that.
+    pub work: Duration,
     /// Work of a draft, compared with that of a frame of a full picture.
     pub draft: f64,
 }
@@ -49,7 +49,7 @@ impl Pace {
         piece: 8 << 20,
         frame: 32 << 20,
         least: 0.125,
-        gap: Duration::from_millis(24),
+        work: Duration::from_millis(12),
         draft: 1.3,
     };
     /// About 26 million samples in a second on a computer of GitHub, where the rest of a frame
@@ -57,9 +57,8 @@ impl Pace {
     pub const SOFTWARE: Self = Self {
         piece: 1 << 20,
         frame: 1 << 20,
-        least: 1.0,
-        // Frames of a window of its own take 205 ms there without any of this work.
-        gap: Duration::from_millis(250),
+        least: 0.125,
+        work: Duration::from_millis(120),
         draft: 1.5,
     };
 }
@@ -72,6 +71,8 @@ const WAITING: u32 = 2;
 const SOON: u64 = 8;
 /// ... which may take so many times the work of the draft before.
 const FINER: u64 = 4;
+/// Without a sign of the adapter for this long, the next frame looks whether it is there.
+const LOST: Duration = Duration::from_secs(1);
 /// In one frame, at most. Each takes some time of this thread.
 const PIECES: u32 = 256;
 /// Bars of a histogram.
@@ -120,31 +121,29 @@ pub struct Gfx {
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
-/// How many times the work of [`Pace::frame`] fits into a frame. This is learned from the
-/// frames themselves. The speed that `viewer-render` measures is not enough: while the window
-/// draws, the trial waits behind the frames, and a software adapter seemed 190 times slower
-/// than it was.
+/// How many times the work of [`Pace::frame`] fits into [`Pace::work`]. This is learned from the
+/// time that the adapter spent on it alone. When it is done after its submission says nothing:
+/// the queue can hold many frames of the window, and then the least work seems to take a second.
 #[derive(Clone, Copy, Debug)]
 struct Speed(f64);
 
 impl Speed {
     const MOST: f64 = 256.0;
 
-    /// The work of a frame was seen to be done after `took`, and the frame came `gap` after the
-    /// one before. The end is only noticed in a later frame, and [`WAITING`] frames are on their
-    /// way at the same time, so `took` is that many gaps even when there was hardly any work.
-    fn learn(&mut self, took: Duration, gap: Duration, pace: &Pace) {
-        let slowest = gap.max(took / WAITING);
-        if slowest <= pace.gap {
-            self.0 = (self.0 * 1.4).min(Self::MOST);
-        } else if slowest > 2 * pace.gap {
-            self.0 = (self.0 * 0.6).max(pace.least);
+    /// The adapter did `samples` in `took`. `whole` when that was all a frame may have.
+    fn learn(&mut self, samples: u64, took: Duration, whole: bool, pace: &Pace) {
+        let fits = pace.work.as_secs_f64() / took.as_secs_f64().max(1e-6);
+        let now = samples as f64 * fits / pace.frame as f64;
+        // Down at once. Up in steps, because the rays of the next rows can be much longer than
+        // these, and not from a little work, which is mostly the effort to begin.
+        if now < self.0 || whole {
+            self.0 = now.min(self.0 * 1.5).clamp(pace.least, Self::MOST);
         }
     }
 
     /// The trial says that the adapter is faster than expected.
     fn measured(&mut self, samples: f64, pace: &Pace) {
-        let frame = samples * pace.gap.as_secs_f64() / 2.0;
+        let frame = samples * pace.work.as_secs_f64();
         self.0 = self.0.max(frame / pace.frame as f64).min(Self::MOST);
     }
 }
@@ -534,8 +533,63 @@ impl Shown {
 struct Waiting {
     /// Frames whose work is not finished.
     frames: u32,
-    /// How long that of a frame took, when it is news.
-    took: Option<Duration>,
+    /// When the adapter came to the work that it is doing.
+    began: Option<Instant>,
+    /// Finished work, when it is news.
+    done: Option<Done>,
+    /// Asks for a frame as soon as something is finished.
+    wanted: bool,
+}
+
+/// The work of a frame.
+#[derive(Clone, Copy)]
+struct Done {
+    samples: u64,
+    took: Duration,
+    kind: usize,
+    /// All that a frame may have.
+    whole: bool,
+}
+
+/// `wgpu` says that work is finished only when it is asked, and between two frames nobody asks.
+#[derive(Default)]
+struct Watch(Arc<AtomicBool>);
+
+impl Watch {
+    const EVERY: Duration = Duration::from_millis(2);
+    /// Then something is wrong, and the next frame finds out what.
+    const LONGEST: Duration = Duration::from_secs(20);
+
+    /// Asks from a thread until `waiting` has no work any more.
+    fn begin(&self, device: &wgpu::Device, waiting: &Arc<Mutex<Waiting>>) {
+        if self.0.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let (on, device, waiting) = (Arc::clone(&self.0), device.clone(), Arc::clone(waiting));
+        let thread = std::thread::Builder::new().name("3d-watch".into());
+        let begun = Instant::now();
+        let started = thread.spawn(move || {
+            loop {
+                let busy = || lock(&waiting).frames > 0 && begun.elapsed() < Self::LONGEST;
+                while busy() {
+                    let poll = || device.poll(wgpu::PollType::Poll).is_ok();
+                    if !catch_unwind(AssertUnwindSafe(poll)).unwrap_or(false) {
+                        on.store(false, Ordering::Release);
+                        return;
+                    }
+                    std::thread::sleep(Self::EVERY);
+                }
+                on.store(false, Ordering::Release);
+                // Work that came in between has found this thread, and no other one was begun.
+                if !busy() || on.swap(true, Ordering::AcqRel) {
+                    return;
+                }
+            }
+        });
+        if started.is_err() {
+            self.0.store(false, Ordering::Release);
+        }
+    }
 }
 
 /// What was done for the pictures of a view, to see why one takes long.
@@ -565,8 +619,7 @@ pub struct Picture {
     /// What was wanted last, and since when.
     asked: Option<(Wanted, Instant)>,
     waiting: Arc<Mutex<Waiting>>,
-    /// When work was handed out last.
-    last: Option<Instant>,
+    watch: Watch,
     error: Option<RenderError>,
     gpu: Arc<Mutex<ViewGpu>>,
     /// Milliseconds from the start of the last full picture to its last piece.
@@ -617,11 +670,16 @@ impl Picture {
             };
             self.start(gfx, wanted, quality)?;
         }
-        self.advance(gfx)?;
+        let go_on = self.advance(gfx)?;
         // Until the next piece, or for what is wanted now.
         let done = |s: &Shown| s.is_full() && s.wanted == *wanted;
         if !self.shown.as_ref().is_some_and(done) {
-            ctx.request_repaint_of(ViewportId::ROOT);
+            if go_on {
+                ctx.request_repaint_of(ViewportId::ROOT);
+            } else {
+                // The adapter asks for one before that. This is for a lost device.
+                ctx.request_repaint_after_for(LOST, ViewportId::ROOT);
+            }
         }
         Ok(())
     }
@@ -688,28 +746,29 @@ impl Picture {
     }
 
     /// Hands out the work for one frame.
-    fn advance(&mut self, gfx: &Gfx) -> Result<(), RenderError> {
+    /// False when the adapter has enough to do. Then no frame is needed before it has done
+    /// some of that: each would only make its queue longer.
+    fn advance(&mut self, gfx: &Gfx) -> Result<bool, RenderError> {
         let Some(work) = &mut self.work else {
-            return Ok(());
+            return Ok(true);
         };
         // Only a call learns what is finished. It panics when the driver reports a loss.
         let poll = || gfx.device.poll(wgpu::PollType::Poll);
         if catch_unwind(AssertUnwindSafe(poll)).is_err() {
             return Err(RenderError::DeviceLost);
         }
-        let (frames, took) = {
+        {
             let mut waiting = lock(&self.waiting);
-            (waiting.frames, waiting.took.take())
-        };
-        let last = self.last.map(|l| l.elapsed());
-        if let (Some(took), Some(gap)) = (took, last) {
-            let mut speeds = lock(&gfx.speeds);
-            speeds[kind(&work.wanted.mode)].learn(took, gap, &gfx.pace);
-        }
-        self.counts.took = took.unwrap_or(self.counts.took);
-        if frames >= WAITING {
-            self.counts.held += 1;
-            return Ok(());
+            if let Some(done) = waiting.done.take() {
+                let mut speeds = lock(&gfx.speeds);
+                speeds[done.kind].learn(done.samples, done.took, done.whole, &gfx.pace);
+                self.counts.took = done.took;
+            }
+            waiting.wanted = waiting.frames >= WAITING;
+            if waiting.wanted {
+                self.counts.held += 1;
+                return Ok(false);
+            }
         }
         let budget = gfx.budget(&work.wanted.mode, work.quality != FULL);
         // By their samples and not by their number: `viewer-render` makes them as small as it
@@ -718,6 +777,10 @@ impl Picture {
             let (done, all) = passes.progress();
             (work.cost as f64 * done as f64 / all.max(1) as f64) as u64
         };
+        let waiting = Arc::clone(&self.waiting);
+        gfx.queue.on_submitted_work_done(move || {
+            lock(&waiting).began = Some(Instant::now());
+        });
         let before = samples(&work.passes);
         let (mut finished, mut handed) = (false, 0);
         for _ in 0..PIECES {
@@ -734,18 +797,24 @@ impl Picture {
         // The one after the last pixel says that there is no more.
         let (done, all) = work.passes.progress();
         finished |= done == all;
-        // Less work than allowed says nothing about how much would fit into a frame. And after
-        // the last piece nobody may look for a long time.
-        let whole = !finished && handed >= budget;
         lock(&self.waiting).frames += 1;
         self.counts.frames += 1;
-        let (waiting, begun) = (Arc::clone(&self.waiting), Instant::now());
-        self.last = Some(begun);
+        let (waiting, wake) = (Arc::clone(&self.waiting), Arc::clone(&gfx.wake));
+        let (kind, whole) = (kind(&work.wanted.mode), handed >= budget);
         gfx.queue.on_submitted_work_done(move || {
             let mut waiting = lock(&waiting);
             waiting.frames -= 1;
-            waiting.took = whole.then(|| begun.elapsed());
+            waiting.done = waiting.began.take().map(|began| Done {
+                samples: handed,
+                took: began.elapsed(),
+                kind,
+                whole,
+            });
+            if std::mem::take(&mut waiting.wanted) {
+                wake();
+            }
         });
+        self.watch.begin(&gfx.device, &self.waiting);
         if finished && let Some(work) = self.work.take() {
             if work.quality == FULL {
                 let ms = work.began.elapsed().as_millis();
@@ -764,7 +833,7 @@ impl Picture {
             });
             self.spare = before.map(|s| s.target);
         }
-        Ok(())
+        Ok(true)
     }
 
     /// A picture is on its way.
@@ -1012,12 +1081,11 @@ mod tests {
         let (mut all, mut longest) = (Duration::ZERO, Duration::ZERO);
         while work > 0.0 {
             let now = (pace.frame as f64 * speed.0).min(work);
-            let gap = rest + Duration::from_secs_f64(now / real);
+            let took = Duration::from_secs_f64(now / real);
             work -= now;
-            all += gap;
-            longest = longest.max(gap);
-            // It is seen at the next frame, or at the one after that.
-            speed.learn(gap * WAITING, gap, &pace);
+            all += rest + took;
+            longest = longest.max(rest + took);
+            speed.learn(now as u64, took, true, &pace);
             assert!(all < Duration::from_secs(1000), "it does not end");
         }
         (all, longest)
@@ -1036,7 +1104,7 @@ mod tests {
         assert!(all < ms(12_000) && longest < ms(400), "{all:?} {longest:?}");
         // A window of its own, where hardly any time of a frame is left.
         let (all, longest) = run(Pace::SOFTWARE, 138_574.0, 26e6, ms(205), 50e6);
-        assert!(all < ms(12_000) && longest < ms(500), "{all:?} {longest:?}");
+        assert!(all < ms(7_000) && longest < ms(500), "{all:?} {longest:?}");
         // A computer on which everything else is slow already.
         let (all, _) = run(Pace::SOFTWARE, 1e5, 10e6, ms(600), 149e6);
         assert!(all < ms(120_000), "{all:?}");
