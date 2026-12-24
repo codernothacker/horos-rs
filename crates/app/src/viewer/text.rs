@@ -82,6 +82,8 @@ pub struct ImageText<'a> {
     pub obstacles: Vec<Rect>,
     /// Where the lowest text ends at most.
     pub line: f32,
+    /// The texts are as large as for this width at most.
+    pub width: f32,
     /// Where nothing else is at the edges.
     pub free: Rect,
     pub header: &'a FrameHeader,
@@ -239,7 +241,7 @@ impl ImageText<'_> {
         if is_tiny(free) {
             return self.tiny(painter, title, view);
         }
-        let (large, body) = match free.width().min(free.height() * 1.6) {
+        let (large, body) = match free.width().min(self.width).min(free.height() * 1.6) {
             w if w >= 480.0 => (look::TITLE, look::NOTE),
             w if w >= 330.0 => (18.0, look::SMALL),
             _ => (13.0, 11.0),

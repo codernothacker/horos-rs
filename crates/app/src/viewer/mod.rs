@@ -909,6 +909,11 @@ impl StudyView {
                 content.hide();
             }
         }
+        // Both studies write in the same size, also where the thumbnails take some of the room.
+        let text_width = cx
+            .pair
+            .is_some()
+            .then(|| stage.free(stage.all).width() / 2.0);
         let mut drawn = Vec::new();
         let mut canvases = Vec::new();
         for (i, r) in places {
@@ -923,6 +928,7 @@ impl StudyView {
             if let Some(content) = self.tiles[i].content_mut() {
                 content.leave_free(rect, free.intersect(rect), scale);
                 content.text_line = line;
+                content.text_width = text_width.unwrap_or(f32::INFINITY);
             }
             let content = self.tiles[i].content();
             let mut on = content.map_or_else(Vec::new, |c| c.canvases(rect, scale));

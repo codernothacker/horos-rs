@@ -419,6 +419,7 @@ fn corner_text_never_meets() {
                         series: "Thorax with a long description".into(),
                         obstacles: Vec::new(),
                         line: f32::INFINITY,
+                        width: f32::INFINITY,
                         free: area,
                         header: &header,
                         viewport: &viewport,

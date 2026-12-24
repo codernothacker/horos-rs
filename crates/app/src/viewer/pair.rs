@@ -4,7 +4,7 @@ use super::link::{Changed, Marks};
 use super::{Content, State, StudyView, Tile, ViewContext, ViewId, ViewRequest, settings_menu};
 use crate::browser::date;
 use crate::theme;
-use eframe::egui::{self, Button, Ui};
+use eframe::egui::{self, Button, Role, Ui, WidgetInfo};
 use serde::{Deserialize, Serialize};
 use viewer_engine::{
     HandMatch, PairSettings, Place, Refusal, Relation, SyncPeer, check_size, follow_pair,
@@ -639,9 +639,19 @@ impl StudyView {
                 true => theme::TEXT,
                 false => theme::WARN,
             };
-            let label = ui.colored_label(color, &status.text);
-            if !status.detail.is_empty() {
-                label.on_hover_text(&status.detail);
+            // Two lines of it would take the place of the images in a small window.
+            let small = !brief && ui.max_rect().width() < 520.0;
+            let short = status.text.split_once(": ").filter(|_| small);
+            let label = ui.colored_label(color, short.map_or(status.text.as_str(), |s| s.0));
+            let enabled = ui.is_enabled();
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, enabled, &status.text));
+            let mut more = vec![status.detail.as_str()];
+            if short.is_some() {
+                more.insert(0, &status.text);
+            }
+            more.retain(|t| !t.is_empty());
+            if !more.is_empty() {
+                label.on_hover_text(more.join("\n"));
             }
         }
         if !brief {

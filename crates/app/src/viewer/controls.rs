@@ -799,13 +799,18 @@ impl StudyView {
             }
             let room = stage.free(own).width() - 16.0;
             let round = (height / 2.0).min(20.0);
-            let shown = widgets::floating(ui, round, Margin::symmetric(14, 4), |ui| {
+            // In a small window all of it still fits into one line this way.
+            let (side, gap) = if room < 520.0 { (9, 4.0) } else { (14, 8.0) };
+            let shown = widgets::floating(ui, round, Margin::symmetric(side, 4), |ui| {
                 // Beside each other, or below when the window is small. Never cut.
-                ui.set_max_width(room - 28.0);
+                ui.set_max_width(room - 2.0 * f32::from(side));
                 ui.set_min_height(height - 8.0);
                 ui.horizontal_wrapped(|ui| {
                     ui.set_min_height(height - 8.0);
-                    ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
+                    ui.spacing_mut().item_spacing = vec2(gap, 2.0);
+                    if room < 520.0 {
+                        ui.spacing_mut().button_padding.x = 6.0;
+                    }
                     self.warnings(ui, cx);
                     self.pair_row(ui, false, cx);
                 });
