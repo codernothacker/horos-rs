@@ -3,6 +3,7 @@
 
 use super::{Content, StudyView, Tile, ViewId};
 use crate::app::App;
+use crate::browser::date;
 use crate::testing::make_test_data::compare;
 use crate::testing::*;
 use eframe::egui::{Key, Modifiers};
@@ -90,18 +91,19 @@ fn an_earlier_study_opens_beside_and_follows_by_position() {
     until(&mut p, "earlier studies", |_| true);
     p.run_steps(3);
     // Latest first, with a word about another patient, and only CT.
-    for name in [
-        "2025-12-01  CT  Same coordinates",
-        "2025-03-01  CT  Other coordinates",
-        "2024-06-01  CT  Without positions",
-        "2023-06-01  CT  Sagittal only  (name or birth date differs)",
+    for (day, name) in [
+        ("20251201", "Same coordinates"),
+        ("20250301", "Other coordinates"),
+        ("20240601", "Without positions"),
+        ("20230601", "Sagittal only  (name or birth date differs)"),
     ] {
-        p.get_by_label(name);
+        p.get_by_label(&format!("{}  CT  {name}", date(day)));
     }
     assert!(p.query_by_label_contains("MR  Other kind").is_none());
     assert_eq!(app(&mut p).views().count(), 1);
 
-    p.get_by_label("2025-12-01  CT  Same coordinates").click();
+    p.get_by_label(&format!("{}  CT  Same coordinates", date("20251201")))
+        .click();
     p.step();
     placed(&mut p);
     let b = view(app(&mut p)).unwrap().id;
@@ -109,8 +111,8 @@ fn an_earlier_study_opens_beside_and_follows_by_position() {
     app(&mut p).set_layout(b, 1, 1);
     placed(&mut p);
     // Both are in sight, and each says when it was made.
-    let left = p.get_by_label("2026-06-01").rect();
-    let right = p.get_by_label("2025-12-01").rect();
+    let left = p.get_by_label(&date("20260601")).rect();
+    let right = p.get_by_label(&date("20251201")).rect();
     assert!(left.height() > 20.0 && left.right() < right.left());
     assert!(p.get_by_label("LATER").rect().left() < p.get_by_label("EARLIER").rect().left());
     // 0 mm is 10 mm below the first slice there, and that is too far.
