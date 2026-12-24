@@ -9,7 +9,7 @@ use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use viewer_engine::FrameLoader;
-use viewer_library::{ImportEvent, Library};
+use viewer_library::{ImportEvent, Library, StudyId};
 
 pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -21,6 +21,8 @@ pub enum Message {
     Library(Result<Library, String>),
     Import(ImportEvent),
     Picked(Option<PathBuf>),
+    /// The files that the program was to open are imported. The study, if it is only one.
+    Opened(Option<StudyId>, browser::Report),
     Browser(browser::Answer),
     View(ViewId, viewer::Answer),
     /// From anybody, see [`Services::ask`].

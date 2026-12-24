@@ -83,6 +83,11 @@ function Check-Installed($version) {
   foreach ($file in "LGPL-3.0.txt", "GPL-3.0.txt", "NOTICE.txt", "Libraries.txt", "Rust-library.html") {
     Check "licence file $file" ((Get-Item "$folder\Licences\$file").Length -gt 1000)
   }
+  $info = (Get-Item $exe).VersionInfo
+  Check "the program file says '$($info.FileDescription)' $($info.FileVersion) by '$($info.CompanyName)'" (
+    $info.FileDescription -eq $name -and $info.ProductName -eq $name -and
+    $info.CompanyName -eq $product.publisher -and $info.OriginalFilename -eq $product.exe -and
+    $info.FileVersion -match "^\d+\.\d+\.\d+")
   $target = (New-Object -ComObject WScript.Shell).CreateShortcut($shortcut).TargetPath
   Check "the Start menu entry starts it" ($target -eq $exe)
   Check "installed apps shows '$name' $version by '$($product.publisher)'" (
@@ -93,7 +98,7 @@ function Check-Installed($version) {
   Check "once only" ($same.Count -eq 1)
   Check "'Open with' of .dcm has an entry" ((Get-Item "$classes\.dcm\OpenWithProgids").Property -contains $product.prog_id)
   $command = Value "$classes\$($product.prog_id)\shell\open\command" ""
-  Check "its command is $command" ($command -eq "`"$exe`" --import `"%1`"")
+  Check "its command is $command" ($command -eq "`"$exe`" `"%1`"")
 }
 function Check-Removed {
   Check "the program folder is gone" (Wait-For 20 { -not (Test-Path $folder) })
@@ -219,7 +224,8 @@ $copy = "$Out\a file.dcm"
 Copy-Item $file.FullName $copy
 $command = Value "$classes\$($product.prog_id)\shell\open\command" ""
 $null = $command -match '^"([^"]+)" (.*)$'
-$viewer = Start-Process $Matches[1] -ArgumentList $Matches[2].Replace("%1", $copy) -PassThru
+$program, $rest = $Matches[1], $Matches[2]
+$viewer = Start-Process $program -ArgumentList $rest.Replace("%1", $copy) -PassThru
 $null = $viewer.Handle
 $stored = Wait-For 120 { $viewer.HasExited -or (Get-ChildItem "$user\Library\files" -Recurse -Filter *.dcm -ErrorAction SilentlyContinue) }
 Start-Sleep -Seconds 5
@@ -227,6 +233,12 @@ Check "the program runs" (-not $viewer.HasExited)
 $viewer.Refresh()
 Save-Window $viewer.MainWindowHandle "opened-file"
 Check "the file is in the library" ($stored -and @(Get-ChildItem "$user\Library\files" -Recurse -Filter *.dcm).Count -eq 1)
+$file = Get-ChildItem $Data -Recurse -File -Filter *.dcm | Where-Object Length -gt 10000 | Select-Object -Skip 1 -First 1
+Copy-Item $file.FullName "$Out\another file.dcm"
+$code = Run $program $rest.Replace("%1", "$Out\another file.dcm")
+Check "a second start ends at once (exit code $code)" ($code -eq 0)
+Check "the running program takes its file" (Wait-For 60 { @(Get-ChildItem "$user\Library\files" -Recurse -Filter *.dcm).Count -eq 2 })
+Check "the program still runs" (-not $viewer.HasExited)
 
 Step "Upgrade and uninstall while it runs"
 $code = Install $Setup "upgrade-running"
