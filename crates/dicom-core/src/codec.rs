@@ -51,6 +51,13 @@ pub fn is_video(transfer_syntax_uid: &str) -> bool {
     unsupported_name(transfer_syntax_uid).is_some_and(|n| n.ends_with("video"))
 }
 
+/// Whether this transfer syntax always loses something. JPEG 2000 and the like can do without,
+/// and then only the file knows.
+pub(crate) fn is_lossy(transfer_syntax_uid: &str) -> bool {
+    let baseline = ["1.2.840.10008.1.2.4.50", "1.2.840.10008.1.2.4.51"];
+    baseline.contains(&transfer_syntax_uid) || is_video(transfer_syntax_uid)
+}
+
 /// What a transfer syntax that is not decoded is called, for the user.
 pub(crate) fn unsupported_name(uid: &str) -> Option<&'static str> {
     let number = uid.strip_prefix("1.2.840.10008.1.2.")?;

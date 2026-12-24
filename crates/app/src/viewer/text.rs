@@ -82,6 +82,8 @@ pub struct ImageText<'a> {
     pub obstacles: Vec<Rect>,
     /// Where the lowest text ends at most.
     pub line: f32,
+    /// The texts are as large as for this width at most.
+    pub width: f32,
     /// Where nothing else is at the edges.
     pub free: Rect,
     pub header: &'a FrameHeader,
@@ -239,7 +241,7 @@ impl ImageText<'_> {
         if is_tiny(free) {
             return self.tiny(painter, title, view);
         }
-        let (large, body) = match free.width().min(free.height() * 1.6) {
+        let (large, body) = match free.width().min(self.width).min(free.height() * 1.6) {
             w if w >= 480.0 => (look::TITLE, look::NOTE),
             w if w >= 330.0 => (18.0, look::SMALL),
             _ => (13.0, 11.0),
@@ -321,15 +323,20 @@ impl ImageText<'_> {
             pos2(across.max, self.line.min(rect.bottom() - edge)),
         );
         let mut lines = Vec::new();
-        if !self.repeated {
-            let input = AnnotationInput {
-                header: self.header,
-                viewport: self.viewport,
-                identity: Identity::Hide,
-            };
-            for field in [AnnotationField::Window, AnnotationField::Rotation] {
-                lines.extend(annotation_field(field, &input).map(|w| (w, Weight::Medium, dim)));
-            }
+        let input = AnnotationInput {
+            header: self.header,
+            viewport: self.viewport,
+            identity: Identity::Hide,
+        };
+        let fields = [
+            AnnotationField::Lossy,
+            AnnotationField::Window,
+            AnnotationField::Rotation,
+        ];
+        // What is lost is told on every image.
+        let fields = &fields[..if self.repeated { 1 } else { 3 }];
+        for field in fields {
+            lines.extend(annotation_field(*field, &input).map(|w| (w, Weight::Medium, dim)));
         }
         let state = self.viewport.state();
         let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
@@ -462,10 +469,13 @@ impl ImageText<'_> {
             viewport: self.viewport,
             identity: Identity::Hide,
         };
-        let window = annotation_field(AnnotationField::Window, &input);
-        let window = window.filter(|_| !self.repeated).map(|w| (w, true));
+        let window = [AnnotationField::Lossy, AnnotationField::Window]
+            .into_iter()
+            .filter(|f| !self.repeated || *f == AnnotationField::Lossy)
+            .filter_map(|f| annotation_field(f, &input))
+            .map(|w| (w, true));
         let more = self.more.iter().map(|l| (l.text.clone(), false));
-        for (words, right) in window.into_iter().chain(more) {
+        for (words, right) in window.chain(more) {
             let (corner, align) = if right {
                 (sides.right_bottom(), Align2::RIGHT_BOTTOM)
             } else {

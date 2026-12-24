@@ -66,6 +66,8 @@ attrs! {
     STUDY_TIME = (0x0008, 0x0030) "StudyTime";
     STUDY_DESCRIPTION = (0x0008, 0x1030) "StudyDescription";
     SERIES_DESCRIPTION = (0x0008, 0x103E) "SeriesDescription";
+    LOSSY = (0x0028, 0x2110) "LossyImageCompression";
+    LOSSY_RATIO = (0x0028, 0x2112) "LossyImageCompressionRatio";
     ACCESSION_NUMBER = (0x0008, 0x0050) "AccessionNumber";
     SERIES_NUMBER = (0x0020, 0x0011) "SeriesNumber";
     INSTANCE_NUMBER = (0x0020, 0x0013) "InstanceNumber";

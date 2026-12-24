@@ -62,6 +62,11 @@ pub struct Metadata {
     /// Estimated Radiographic Magnification Factor. It is not applied to the
     /// pixel spacing.
     pub magnification: Option<f64>,
+    /// Something was lost when the image was compressed, now or before: the file says so, or
+    /// its transfer syntax always loses something.
+    pub lossy: bool,
+    /// Lossy Image Compression Ratio, when there is a single one.
+    pub lossy_ratio: Option<f64>,
     /// The file has a Modality LUT Sequence, which is used instead of the
     /// rescale slope and intercept.
     pub has_modality_lut: bool,
@@ -601,7 +606,10 @@ fn locate_data_set(reader: &mut dyn ReadSeek, len: u64) -> Result<(String, u64)>
 fn metadata(obj: &Obj, transfer_syntax_uid: String, image: Option<ImageInfo>) -> Metadata {
     let get = |a| attrs::text(obj, a);
     let integer = |a| attrs::text(obj, a).and_then(|s| s.parse().ok());
+    let said = get(attrs::LOSSY).is_some_and(|v| v.trim() == "01");
     Metadata {
+        lossy: said || crate::codec::is_lossy(&transfer_syntax_uid),
+        lossy_ratio: attrs::number(obj, attrs::LOSSY_RATIO).ok().flatten(),
         transfer_syntax_uid,
         sop_class_uid: get(attrs::SOP_CLASS_UID),
         sop_instance_uid: get(attrs::SOP_INSTANCE_UID),

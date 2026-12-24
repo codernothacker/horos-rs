@@ -74,6 +74,8 @@ pub struct Content {
     margins: [f64; 4],
     /// Where the lowest text ends at most, see [`ImageText::line`].
     pub(super) text_line: f32,
+    /// The size of the text is for this width at most.
+    pub(super) text_width: f32,
     /// The reason why it does not follow, and since when that is written there, in seconds.
     told: Option<(String, f64)>,
     /// Of the last step: positive, negative, or 0.
@@ -226,6 +228,7 @@ impl Content {
             free: Rect::EVERYTHING,
             margins: [0.0; 4],
             text_line: f32::INFINITY,
+            text_width: f32::INFINITY,
             told: None,
             direction: 0,
             wheel: 0.0,
@@ -1069,6 +1072,7 @@ impl Content {
             obstacles: controls::taken(ui.ctx()),
             free: self.free.intersect(rect),
             line: self.text_line,
+            width: self.text_width,
             header: &o.frame.header,
             viewport,
             settings,
