@@ -148,7 +148,7 @@ impl Symbol for Icon {
                     open(vec![
                         at(1.8 * s, -3.8 * s),
                         at(4.8 * s, -3.8 * s),
-                        at(4.8 * s, -1.0 * s),
+                        at(4.8 * s, -s),
                     ]);
                 }
             }

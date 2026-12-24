@@ -4,10 +4,10 @@ use super::base::{CloseStudy, OpenStudy, Pixels};
 use super::{Picture, Stage, Step};
 use crate::app::App;
 use crate::timing::Action;
-use crate::viewer::TileRecord;
+use crate::viewer::{Content, StudyView, TileRecord};
 use eframe::egui;
 use std::time::{Duration, Instant};
-use viewer_engine::Command;
+use viewer_engine::{Clut, Command};
 
 pub fn steps() -> Vec<Box<dyn Step>> {
     vec![
@@ -18,7 +18,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         }),
         Box::new(Act {
             name: "scroll-one-of-two",
-            begin: |stage, app| {
+            begin: |stage, app, _| {
                 app.settings_mut().viewer.sync_position = false;
                 scroll(stage, app, 0, Command::Scroll(3))
             },
@@ -29,7 +29,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         }),
         Box::new(Act {
             name: "scroll-both",
-            begin: |stage, app| scroll(stage, app, 1, Command::Scroll(5)),
+            begin: |stage, app, _| scroll(stage, app, 1, Command::Scroll(5)),
             check: |stage, app| images(stage, app, &[6, 6]),
         }),
         Box::new(Pixels),
@@ -41,7 +41,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         }),
         Box::new(Act {
             name: "reference-lines",
-            begin: |stage, app| {
+            begin: |stage, app, _| {
                 app.settings_mut().viewer.reference_ends = true;
                 scroll(stage, app, 0, Command::GoTo(7))
             },
@@ -56,6 +56,80 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             },
         }),
         Box::new(Loops::default()),
+        Box::new(Act {
+            name: "six-images-in-a-tile",
+            begin: |stage, app, _| {
+                scroll(stage, app, 0, Command::GoTo(4))?;
+                stage.view_mut(app)?.set_images(2, 3);
+                Ok(())
+            },
+            check: |stage, app| {
+                let shown = stage.view(app).ok_or("no open study")?.expected()?;
+                let first: Vec<_> = shown.iter().filter(|e| e.tile == 1).collect();
+                let numbers: Vec<_> = first.iter().map(|e| e.image).collect();
+                expect("images side by side", &numbers, &[5, 6, 7, 8, 9, 10])
+            },
+        }),
+        Box::new(Act {
+            name: "one-tile-alone",
+            begin: |stage, app, _| {
+                stage.view_mut(app)?.set_images(1, 1);
+                scroll(stage, app, 1, Command::GoTo(3))?;
+                stage.view_mut(app)?.toggle_enlarged();
+                Ok(())
+            },
+            check: |stage, app| {
+                images(stage, app, &[0, 4, 0, 0])?;
+                stage.view_mut(app)?.toggle_enlarged();
+                Ok(())
+            },
+        }),
+        Box::new(Act {
+            name: "key-image",
+            begin: |stage, app, ctx| {
+                scroll(stage, app, 3, Command::GoTo(6))?;
+                press(ctx, egui::Key::K);
+                Ok(())
+            },
+            check: |stage, app| {
+                let content = stage.view(app).and_then(StudyView::active);
+                if !content.is_some_and(Content::is_key) {
+                    return Err("the image has no mark".into());
+                }
+                Ok(())
+            },
+        }),
+        Box::new(Act {
+            name: "colours-and-overlay",
+            begin: |stage, app, _| {
+                let view = stage.view_mut(app)?;
+                for (tile, name) in [(0, "HotIron"), (1, "Viridis"), (3, "Jet")] {
+                    view.activate(tile);
+                    view.apply(Command::SetClut(Clut::Named(name.into())));
+                }
+                // The overlay has to follow all of it.
+                view.apply(Command::FlipHorizontal);
+                view.apply(Command::Rotate(0.35));
+                view.apply(Command::Pan { dx: 30.0, dy: 20.0 });
+                Ok(())
+            },
+            check: |stage, app| {
+                let view = stage.view(app).ok_or("no open study")?;
+                let content = view.active().ok_or("no open series")?;
+                let shows = content.cells().iter().all(|c| c.shows_overlay());
+                shows.then_some(()).ok_or("no overlay is shown".into())
+            },
+        }),
+        Box::new(Pixels),
+        Box::new(Act {
+            name: "keys-and-mouse",
+            begin: |_, app, ctx| {
+                app.settings_mut().viewer.annotations = true;
+                press(ctx, egui::Key::F1);
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
         Box::new(CloseStudy { then_all: false }),
     ]
 }
@@ -63,7 +137,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 /// One thing that is done to the open study.
 struct Act {
     name: &'static str,
-    begin: fn(&mut Stage, &mut App) -> Result<(), String>,
+    begin: fn(&mut Stage, &mut App, &egui::Context) -> Result<(), String>,
     check: fn(&mut Stage, &mut App) -> Result<(), String>,
 }
 
@@ -76,8 +150,13 @@ impl Step for Act {
         Some(Action::Image)
     }
 
-    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        (self.begin)(stage, app)
+    fn begin(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
+        (self.begin)(stage, app, ctx)
     }
 
     fn done(
@@ -164,6 +243,18 @@ impl Step for Loops {
         }
         Ok(())
     }
+}
+
+/// As if somebody did, for what needs more than the view.
+fn press(ctx: &egui::Context, key: egui::Key) {
+    let event = egui::Event::Key {
+        key,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers: egui::Modifiers::NONE,
+    };
+    ctx.input_mut(|i| i.events.push(event));
 }
 
 fn scroll(stage: &Stage, app: &mut App, tile: usize, command: Command) -> Result<(), String> {

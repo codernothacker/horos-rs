@@ -84,7 +84,7 @@ impl Plane {
             .iter()
             .map(f64::to_string)
             .collect();
-        Dicom::new(101, series, i, CT_CLASS, "CT", self.name)
+        let image = Dicom::new(101, series, i, CT_CLASS, "CT", self.name)
             .patient("Example^Planes", "EX-0101", "19700101", "O")
             .study("20260402", "Three planes")
             .plane(origin, &cosines.join("\\"), [2.0, 2.0], 5.0)
@@ -93,8 +93,35 @@ impl Plane {
             .set(0x0028, 0x1051, "DS", "400")
             // Images per second for the cine loop.
             .set(0x0018, 0x0040, "IS", "20")
-            .signed(&c, -1024.0, 1.0)
+            .signed(&c, -1024.0, 1.0);
+        if self.name == "Moved" {
+            overlay(image)
+        } else {
+            image
+        }
     }
+}
+
+/// A frame of 48 x 40 pixels with a diagonal, from column 41 and row 45 on.
+fn overlay(image: Dicom) -> Dicom {
+    let (width, height) = (48_usize, 40_usize);
+    let mut bits = vec![0_u8; width * height / 8];
+    for i in 0..width * height {
+        let (x, y) = (i % width, i / width);
+        if x == 0 || y == 0 || x == width - 1 || y == height - 1 || x == y {
+            bits[i / 8] |= 1 << (i % 8);
+        }
+    }
+    let number = |n: u16| n.to_le_bytes().to_vec();
+    let origin = [45_u16, 41].map(u16::to_le_bytes).concat();
+    image
+        .set_bytes(0x6000, 0x0010, "US", number(height as u16))
+        .set_bytes(0x6000, 0x0011, "US", number(width as u16))
+        .set(0x6000, 0x0040, "CS", "G")
+        .set_bytes(0x6000, 0x0050, "SS", origin)
+        .set_bytes(0x6000, 0x0100, "US", number(1))
+        .set_bytes(0x6000, 0x0102, "US", number(0))
+        .set_bytes(0x6000, 0x3000, "OW", bits)
 }
 
 /// An egg with a ball on the left, a rod along the body, and a plate at the back.
