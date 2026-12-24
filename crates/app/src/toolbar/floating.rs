@@ -92,7 +92,7 @@ impl Stage {
         self.size.edge().min(16.0)
     }
 
-    fn dock_top(&self) -> f32 {
+    pub fn dock_top(&self) -> f32 {
         self.all.bottom() - self.edge() - self.size.dock()
     }
 
@@ -342,7 +342,7 @@ impl Stage {
 }
 
 /// Where the dock of this window was the last time.
-pub fn dock_place(ctx: &Context, id: Id) -> Option<Rect> {
+fn dock_place(ctx: &Context, id: Id) -> Option<Rect> {
     ctx.data(|d| d.get_temp(id.with("place")))
 }
 
