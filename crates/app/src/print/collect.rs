@@ -2,7 +2,7 @@
 
 use crate::films;
 use crate::roi::{Drawing, Sheet, is_roi_series};
-use crate::viewer::{SavedPicture, SavedView};
+use crate::viewer::{SavedPicture, SavedView, marked};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -12,6 +12,7 @@ use viewer_engine::{
 };
 use viewer_film::Picture;
 use viewer_library::{FrameEntry, Library, SeriesId, SeriesRow, StudyId};
+use viewer_types::FrameRef;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum What {
@@ -38,11 +39,26 @@ pub struct Order {
     pub smooth: bool,
 }
 
+/// An image of a series, from 0.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Place {
+    /// Which of the series that were collected.
+    pub part: usize,
+    pub place: usize,
+    pub key_image: bool,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Collected {
     pub pictures: Vec<Picture>,
     /// Images whose files cannot be read.
     pub unreadable: usize,
+    /// Which image each of the pictures is.
+    pub places: Vec<Place>,
+    /// Number and description of each series.
+    pub series: Vec<(Option<i32>, String)>,
+    /// The images that cannot be read.
+    pub lost: Vec<(Place, FrameRef)>,
     /// What the user has to know about the videos among them.
     pub notes: Vec<String>,
     /// The ROIs on each of the pictures. The choices say which of them are printed.
@@ -77,8 +93,12 @@ pub fn collect(
     let mut rows = library.series(order.study).map_err(|e| e.to_string())?;
     // Files with ROIs are no images of the patient, their ROIs are drawn on the images.
     rows.retain(|r| !is_roi_series(r));
+    let shown = tiles.iter().flatten().map(|t| t.series);
+    let marked: Vec<_> = shown
+        .filter_map(|id| marked::row_of(order.study, id))
+        .collect();
     let every = order.every.max(1);
-    let row = |id: SeriesId| rows.iter().find(|r| r.id == id);
+    let row = |id: SeriesId| rows.iter().chain(&marked).find(|r| r.id == id);
     let tile = |id: SeriesId| {
         let all = tiles.iter().flatten();
         active.into_iter().chain(all).find(|t| t.series == id)
@@ -117,7 +137,7 @@ pub fn collect(
     let mut add =
         |row, tile: Option<_>, places: &dyn Fn(&[FrameEntry]) -> Vec<usize>, all: bool| {
             let row: &SeriesRow = row;
-            let entries = library.frame_entries(row.id).map_err(|e| e.to_string())?;
+            let entries = marked::frame_entries(library, order.study, row.id)?;
             let mut entries: Vec<FrameEntry> = entries;
             if !all && tile.is_some_and(|t: &SavedPicture| t.only_key_images) {
                 entries.retain(|e| e.key_image);
@@ -178,31 +198,40 @@ pub fn collect(
     let total = parts.iter().map(|p| p.places.len()).sum();
     let mut notes = videos.notes;
     if parts.iter().any(|p| p.tile.as_ref().is_some_and(slab)) {
-        notes.push("The single images are printed, not the thick slab of the view.".into());
+        notes.push("These are the single images, not the thick slab of the view.".into());
     }
     if parts.iter().any(|p| p.tile.as_ref().is_some_and(fused)) {
-        notes.push("The series is printed without the other one that is fused with it.".into());
+        notes.push("The series is shown without the other one that is fused with it.".into());
     }
     let mut collected = Collected {
         notes,
+        series: parts
+            .iter()
+            .map(|p| (p.row.series_number, p.row.description.clone()))
+            .collect(),
         ..Collected::default()
     };
     let mut done = 0;
     let mut seen = HashSet::new();
     let mut rois_here = 0;
-    for part in &parts {
+    for (number, part) in parts.iter().enumerate() {
         let mut viewport: Option<Viewport> = None;
         for place in &part.places {
             if cancel.is_cancelled() {
                 return Err("Cancelled.".into());
             }
             let entry = &part.entries[*place];
+            let of_series = Place {
+                part: number,
+                place: *place,
+                key_image: entry.key_image,
+            };
             match source.header(&entry.source) {
                 Ok(header) => {
                     // As the first image that can be read asks for.
-                    let of_series = viewport
+                    let shared = viewport
                         .get_or_insert_with(|| part.viewport(source, &header, order, cancel));
-                    let mut viewport = of_series.clone();
+                    let mut viewport = shared.clone();
                     viewport.apply_unrecorded(Command::GoTo(*place));
                     let (image, frame) = (entry.image, entry.source.frame);
                     let view = viewport.showing(*place, info(&header)).view();
@@ -217,6 +246,7 @@ pub fn collect(
                     if seen.insert((image, frame)) {
                         rois_here += rois.map_or(0, |r| r.count_on(image, frame));
                     }
+                    collected.places.push(of_series);
                     collected.pictures.push(Picture {
                         source: entry.source.clone(),
                         header: Arc::new(header),
@@ -225,7 +255,10 @@ pub fn collect(
                         withheld: 0,
                     });
                 }
-                Err(_) => collected.unreadable += 1,
+                Err(_) => {
+                    collected.unreadable += 1;
+                    collected.lost.push((of_series, entry.source.clone()));
+                }
             }
             done += 1;
             progress(done, total);
@@ -266,7 +299,7 @@ impl Videos {
                 }
                 Some(Err(e)) => {
                     self.failed.insert(path.clone());
-                    vec![format!("A video is not printed: {e}")]
+                    vec![format!("A video is left out: {e}")]
                 }
                 None => Vec::new(),
             };

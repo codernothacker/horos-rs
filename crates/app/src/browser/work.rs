@@ -348,7 +348,7 @@ impl Browser {
         });
     }
 
-    pub(super) fn whole_query(&self) -> StudyQuery {
+    pub fn whole_query(&self) -> StudyQuery {
         StudyQuery {
             offset: 0,
             limit: None,

@@ -325,27 +325,41 @@ pub fn with_extension(chosen: &Path, extension: &str) -> Result<PathBuf, String>
     }
 }
 
-/// First beside it, so that a file is there as a whole or not at all.
 pub fn write_png(path: &Path, pixels: &Pixels) -> Result<(), String> {
+    write_beside(path, |out| {
+        let write = || -> Result<(), png::EncodingError> {
+            let mut encoder = png::Encoder::new(out, pixels.size[0], pixels.size[1]);
+            encoder.set_color(png::ColorType::Rgb);
+            let mut writer = encoder.write_header()?;
+            writer.write_image_data(&pixels.rgb)?;
+            writer.finish()
+        };
+        write().map_err(|e| match e {
+            png::EncodingError::IoError(e) => e,
+            e => std::io::Error::other(e.to_string()),
+        })
+    })
+}
+
+/// First beside it, so that a file is there as a whole or not at all.
+pub fn write_beside(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> std::io::Result<()>,
+) -> Result<(), String> {
     let part = path.with_file_name(format!(".picture-{}.part", new_uid()?));
-    let write = || -> Result<(), png::EncodingError> {
-        let file = std::fs::File::create_new(&part)?;
-        let mut out = std::io::BufWriter::new(file);
-        let mut encoder = png::Encoder::new(&mut out, pixels.size[0], pixels.size[1]);
-        encoder.set_color(png::ColorType::Rgb);
-        let mut writer = encoder.write_header()?;
-        writer.write_image_data(&pixels.rgb)?;
-        writer.finish()?;
+    let write = || -> std::io::Result<()> {
+        let mut out = std::io::BufWriter::new(std::fs::File::create_new(&part)?);
+        write(&mut out)?;
         out.flush()?;
         drop(out);
-        Ok(std::fs::rename(&part, path)?)
+        std::fs::rename(&part, path)
     };
     write().map_err(|e| {
         let _ = std::fs::remove_file(&part);
-        match e {
-            // Without the path, which may have a name in it.
-            png::EncodingError::IoError(e) => format!("the file cannot be written: {}", e.kind()),
-            e => e.to_string(),
+        // Without the path, which may have a name in it.
+        match e.kind() {
+            std::io::ErrorKind::Other => e.to_string(),
+            kind => format!("the file cannot be written: {kind}"),
         }
     })
 }

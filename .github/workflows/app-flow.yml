@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","video","roi","browser","compare","restart","pacs","mpr","combine","volume3d","cpr","print","media","report","migrate"]' || format('["{0}"]', inputs.part)) }}
+        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","video","roi","browser","compare","restart","pacs","mpr","combine","volume3d","cpr","print","media","report","migrate","metadata","movie"]' || format('["{0}"]', inputs.part)) }}
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45

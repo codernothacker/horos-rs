@@ -1818,6 +1818,91 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
 }
 
 #[test]
+fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
+    use crate::movie::Format;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    until(&mut p, "the picture", settled);
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    let to = folder.path().join("films");
+    std::fs::create_dir(&to).unwrap();
+    let begin = |p: &mut Program| {
+        let done = app(p).with_features(|f, cx| {
+            let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
+            scene.turning.count = 8;
+            scene.film(to.clone(), Format::Png, 1.0, None, &gfx, &cx.services)
+        });
+        assert_eq!(done, Some(Ok(())));
+    };
+    let s = scene(&mut p, tab);
+    let (eye, drawing) = (s.eye, s.drawing(&gfx, 1.0, None).unwrap());
+    let first = drawing.pixels(&gfx).unwrap();
+    begin(&mut p);
+    let idle = |a: &App| {
+        let window = a.features.volume3d.window(tab).unwrap();
+        !window.scene().unwrap().turning.is_busy()
+    };
+    until(&mut p, "the movie", idle);
+    let s = scene(&mut p, tab);
+    assert_eq!(s.turning.said, Some(Ok("The movie is saved.".into())));
+    assert_eq!(s.eye, eye);
+    let read = |n: usize| {
+        let path = to.join("Movie").join(format!("{n:04}.png"));
+        let file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
+        let mut reader = png::Decoder::new(file).read_info().unwrap();
+        let mut rgb = vec![0; reader.output_buffer_size().unwrap()];
+        reader.next_frame(&mut rgb).unwrap();
+        rgb
+    };
+    let all: Vec<_> = (1..=8).map(read).collect();
+    assert_eq!(std::fs::read_dir(to.join("Movie")).unwrap().count(), 8);
+    if first.size.iter().all(|n| n % 2 == 0) {
+        assert!(
+            all[0] == first.rgb,
+            "the first one is what was on the screen"
+        );
+    }
+    for i in 1..8 {
+        assert!(all[i] != all[i - 1], "picture {i} is turned");
+    }
+    if let Some(folder) = std::env::var_os("VIEWER_3D_SAVED") {
+        for n in [1, 2, 3, 5] {
+            let name = format!("{n:04}.png");
+            let from = to.join("Movie").join(&name);
+            std::fs::copy(from, Path::new(&folder).join(name)).unwrap();
+        }
+    }
+
+    testing::open_menu(&mut p, "Movie Export");
+    p.run_steps(3);
+    assert!(p.query_by_label_contains("Save as movie").is_some());
+    p.key_press(eframe::egui::Key::Escape);
+    p.run_steps(3);
+
+    // Another look in the middle of it: no film rather than a wrong one.
+    until(&mut p, "the picture", settled);
+    begin(&mut p);
+    let two = |a: &App| {
+        let window = a.features.volume3d.window(tab).unwrap();
+        let progress = window.scene().unwrap().turning.progress();
+        progress.is_none_or(|p| p[0] >= 2)
+    };
+    until(&mut p, "two pictures", two);
+    assert!(p.query_by_label("Stop the movie").is_some());
+    scene(&mut p, tab).mode = Mode::Mean;
+    until(&mut p, "the end", idle);
+    let s = scene(&mut p, tab);
+    let said = s.turning.said.clone().unwrap().unwrap_err();
+    assert!(said.contains("was changed"), "{said}");
+    assert_eq!(s.eye, eye);
+    assert_eq!(std::fs::read_dir(&to).unwrap().count(), 1);
+}
+
+#[test]
 fn the_ruler_is_as_long_as_its_label_says() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());

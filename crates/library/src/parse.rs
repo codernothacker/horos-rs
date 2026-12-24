@@ -16,6 +16,9 @@ use crate::text;
 /// Starts the stand-in for a missing SOP Instance UID.
 pub(crate) const CONTENT_ID: &str = "sha256:";
 
+const PERFORMING: Tag = Tag(0x0008, 0x1050);
+const STUDY_ID: Tag = Tag(0x0020, 0x0010);
+
 /// Text is empty when absent.
 #[derive(Clone, Default)]
 pub(crate) struct Parsed {
@@ -29,6 +32,8 @@ pub(crate) struct Parsed {
     pub study_description: String,
     pub accession_number: String,
     pub referring_physician: String,
+    pub performing_physician: String,
+    pub study_id: String,
     pub institution: String,
     pub series_uid: Option<String>,
     pub series_number: Option<i32>,
@@ -163,6 +168,8 @@ fn parse_file(path: &Path) -> Result<Parsed, FileProblem> {
         study_description: own(&meta.study_description),
         accession_number: own(&meta.accession_number),
         referring_physician: value(set, Tag(0x0008, 0x0090)),
+        performing_physician: value(set, PERFORMING),
+        study_id: value(set, STUDY_ID),
         institution: value(set, Tag(0x0008, 0x0080)),
         series_uid: uid(&meta.series_instance_uid),
         series_number: meta.series_number,
@@ -187,6 +194,16 @@ fn parse_file(path: &Path) -> Result<Parsed, FileProblem> {
         plane: (frames > 0).then(|| geometry(0)).flatten(),
         frame_order,
     })
+}
+
+/// The performing physician and the Study ID, for a study that came before the library had
+/// them. Empty when the file cannot be read.
+pub(crate) fn later_values(path: &Path) -> [String; 2] {
+    let read = || match DicomFile::open(path) {
+        Ok(file) => [PERFORMING, STUDY_ID].map(|tag| value(file.data_set(), tag)),
+        Err(_) => Default::default(),
+    };
+    std::panic::catch_unwind(read).unwrap_or_default()
 }
 
 fn value(set: &InMemDicomObject, tag: Tag) -> String {

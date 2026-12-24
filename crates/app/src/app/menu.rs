@@ -6,7 +6,7 @@ use crate::browser::{Browser, BrowserContext, Request, TOOLBAR};
 use crate::feature::{self, Command, FeatureTab, Kind, Planes};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{pacs, theme, toolbar};
+use crate::{metadata, movie, pacs, theme, toolbar};
 use eframe::egui::{
     self, Button, Key, KeyboardShortcut, Margin, MenuBar, Modifiers, Ui, ViewportCommand,
     ViewportId,
@@ -23,6 +23,11 @@ enum Act {
     Import,
     Send,
     Export,
+    Movie,
+    Jpeg,
+    Png,
+    Tiff,
+    MetaData,
     Burn,
     Anonymize,
     Delete,
@@ -36,13 +41,17 @@ enum Act {
 
 /// The keys of Horos with Ctrl instead of Cmd. Those with shift come first, because the others
 /// also take the key with it.
-const KEYS: [(Act, Modifiers, Key); 10] = [
+const KEYS: [(Act, Modifiers, Key); 14] = [
     (Act::Report, SHIFT, Key::O),
     (Act::Send, SHIFT, Key::S),
+    (Act::Jpeg, SHIFT, Key::E),
+    (Act::Tiff, COMMAND.plus(Modifiers::ALT), Key::E),
     (Act::CloseAll, SHIFT, Key::W),
+    (Act::MetaData, SHIFT, Key::I),
     (Act::ShowDatabase, COMMAND, Key::D),
     (Act::Import, COMMAND, Key::O),
     (Act::Export, COMMAND, Key::E),
+    (Act::Movie, COMMAND, Key::S),
     (Act::CloseWindow, COMMAND, Key::W),
     (Act::Print, COMMAND, Key::P),
     (Act::Query, COMMAND, Key::R),
@@ -95,6 +104,10 @@ impl App {
     }
 
     fn menus(&mut self, ui: &mut Ui, front: Front) {
+        // All of them have room in the smallest window.
+        if ui.available_width() < 560.0 {
+            ui.spacing_mut().item_spacing.x = 1.0;
+        }
         ui.menu_button("File", |ui| self.file_menu(ui, front));
         ui.menu_button("Network", |ui| self.network_menu(ui, front));
         ui.menu_button("Edit", |ui| self.edit_menu(ui, front));
@@ -158,7 +171,12 @@ impl App {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
             Act::Send | Act::Export | Act::Burn | Act::Anonymize => open && studies() > 0,
-            Act::Print | Act::Report => open && studies() == 1,
+            Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff => open && studies() == 1,
+            Act::MetaData => match front.view.and_then(|id| self.views.get(&id.0)) {
+                Some(view) => view.meta_data().is_some(),
+                None => open && studies() == 1,
+            },
+            Act::Movie => open && studies() == 1 && self.series_for_movie(front).is_some(),
             Act::Delete => open && front.is_list() && studies() > 0,
             Act::CloseWindow => front.tab.is_some() && !front.is_list(),
             Act::Minimize => true,
@@ -186,6 +204,27 @@ impl App {
                 self.in_browser(|browser, cx| browser.export(cx));
             }
             Act::Export => self.ask(to(Kind::Media, Command::Export(studies))),
+            Act::Jpeg => self.export_images(front, movie::Format::Jpeg),
+            Act::Png => self.export_images(front, movie::Format::Png),
+            Act::Tiff => self.export_images(front, movie::Format::Tiff),
+            Act::Movie if front.view.is_some() => {
+                self.in_view(front, |view, cx| view.ask_movie(cx));
+            }
+            Act::Movie => {
+                if let Some(row) = self.browser.shown_series() {
+                    self.ask(movie::ask(row.study, row.id));
+                }
+            }
+            Act::MetaData if front.view.is_some() => {
+                self.in_view(front, |view, cx| view.ask_meta_data(cx));
+            }
+            Act::MetaData => {
+                if let [study] = studies[..] {
+                    let shown = self.browser.shown_series();
+                    let shown = shown.filter(|s| s.study == study).map(|s| s.id);
+                    self.ask(metadata::ask(study, shown));
+                }
+            }
             Act::Burn => self.ask(to(Kind::Media, Command::Burn(studies))),
             Act::Anonymize => self.ask(to(Kind::Pacs, Command::Anonymize(studies))),
             Act::Delete => self.browser.delete_selection(),
@@ -214,6 +253,23 @@ impl App {
                     self.view_request(view, ViewRequest::Close);
                 }
             }
+        }
+    }
+
+    fn export_images(&mut self, front: Front, format: movie::Format) {
+        let of_view = front.view.and_then(|id| self.view_mut(id)?.images(format));
+        if let Some(command) = of_view {
+            self.ask(feature::Request::To(Kind::Movie, command));
+        } else if let [study] = self.about(front)[..] {
+            let series = match front.is_list() {
+                true => self.browser.chosen_series(),
+                false => Vec::new(),
+            };
+            let series = match series[..] {
+                [one] => Some(one),
+                _ => None,
+            };
+            self.ask(movie::ask_images(study, series, format));
         }
     }
 
@@ -266,6 +322,10 @@ impl App {
         });
         ui.menu_button("Export", |ui| {
             self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
+            self.entry(ui, "Export to Movie…", Act::Movie, front);
+            self.entry(ui, "Export to JPEG…", Act::Jpeg, front);
+            self.entry(ui, "Export to PNG…", Act::Png, front);
+            self.entry(ui, "Export to TIFF…", Act::Tiff, front);
             self.entry(ui, "Export to DICOM File(s)…", Act::Export, front);
         });
         ui.separator();
@@ -276,6 +336,7 @@ impl App {
             self.browser.begin_search();
         }
         self.entry(ui, "Delete Selected Exam…", Act::Delete, front);
+        self.entry(ui, "Meta-Data…", Act::MetaData, front);
         let some = front.is_list() && !self.browser.selected().is_empty();
         ui.add_enabled_ui(some, |ui| {
             ui.menu_button("Selected Exam", |ui| {
@@ -352,6 +413,17 @@ impl App {
             None => return None,
         };
         (row.frame_count > 1).then_some(row.id)
+    }
+
+    /// For a film, which a series of marked images can be as well.
+    fn series_for_movie(&self, front: Front) -> Option<SeriesId> {
+        match front.view {
+            Some(id) => {
+                let content = self.views.get(&id.0)?.active()?;
+                (content.viewport.frame_count() > 1).then_some(content.row.id)
+            }
+            None => self.series_for_volume(front),
+        }
     }
 
     fn volume_menu(&mut self, ui: &mut Ui, front: Front, series: Option<SeriesId>) {

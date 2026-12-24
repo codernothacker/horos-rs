@@ -10,10 +10,11 @@ mod fusion_tests;
 mod gpu;
 #[cfg(test)]
 mod gpu_tests;
-mod icons;
+pub mod icons;
 mod key_images;
 mod keys;
 mod link;
+pub mod marked;
 mod menu;
 mod mouse;
 mod pair;
@@ -32,7 +33,7 @@ mod tile;
 mod toolbar;
 
 pub use check::TileRecord;
-pub use gpu::Gfx;
+pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
 pub use session::{SavedPicture, SavedView};
 pub use settings::Settings;
@@ -55,7 +56,7 @@ use viewer_engine::{
     Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
     Zoom, hang, select_protocol,
 };
-use viewer_library::{FrameEntry, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
+use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u32);
@@ -309,7 +310,9 @@ impl StudyView {
                 if self.show_saved(services) {
                     return;
                 }
-                let known = |id: &SeriesId| self.series.iter().any(|s| s.id == *id);
+                let known = |id: &SeriesId| {
+                    marked::Marked::of(*id).is_some() || self.series.iter().any(|s| s.id == *id)
+                };
                 if let Some(first) = self.start.take().filter(known) {
                     self.show_series(0, first, services);
                 } else if !std::mem::replace(&mut self.laid_out, true) {
@@ -419,6 +422,12 @@ impl StudyView {
                         let images = KeyImages::new(entries, only);
                         let mut content = Content::with(row, images, services.loader);
                         content.set_smooth(self.smooth);
+                        if marked::Marked::of(content.row.id).is_some() {
+                            // They are of many kinds.
+                            content.viewport.apply_unrecorded(Command::SetWindow(
+                                viewer_engine::WindowChoice::PerFrame,
+                            ));
+                        }
                         if let Some((_, kept)) = before {
                             content.restore(&kept);
                             over = kept.over;
@@ -442,14 +451,18 @@ impl StudyView {
     // Commands, used by the widgets, the tests and `--flow`.
 
     pub fn show_series(&mut self, tile: usize, id: SeriesId, services: Services) {
-        let Some(row) = self.series.iter().find(|s| s.id == id && is_shown(s)) else {
+        let own = self.series.iter().find(|s| s.id == id && is_shown(s));
+        let Some(row) = own.cloned().or_else(|| marked::row_of(self.study, id)) else {
             return;
         };
         let Some(place) = self.tiles.get_mut(tile) else {
             return;
         };
         self.requests += 1;
-        *place = Tile::Waiting(self.requests, row.clone());
+        *place = Tile::Waiting(self.requests, row);
+        if self.read_marked(id, self.requests, services) {
+            return;
+        }
         let (view, request, library) = (self.id, self.requests, services.library.clone());
         services.tasks.query(move |bus: &Bus| {
             let frames = library.frame_entries(id).map_err(|e| e.to_string());
@@ -582,6 +595,60 @@ impl StudyView {
     }
 
     // State
+
+    /// The series of the active tile and its image, which may be on its way still.
+    pub fn front(&self) -> Option<(SeriesId, ImageId)> {
+        let content = self.active()?;
+        let entry = content.key_images.entry(content.viewport.state().frame)?;
+        Some((self.tile_series(self.active)?, entry.image))
+    }
+
+    /// Asks for the active series as a film. None without images.
+    pub fn movie(&mut self, usual: f64) -> Option<feature::Command> {
+        let content = self.active_mut()?;
+        if content.viewport.frame_count() == 0 {
+            return None;
+        }
+        let rate = content.player(usual).cine.rate();
+        let series = self.tile_series(self.active)?;
+        let shown = crate::movie::Shown {
+            view: self.save(),
+            rate,
+        };
+        Some(feature::Command::Movie {
+            study: self.study,
+            series,
+            shown: Some(Box::new(shown)),
+        })
+    }
+
+    /// The same for pictures as files. It begins with the image in front.
+    pub fn images(&mut self, format: crate::movie::Format) -> Option<feature::Command> {
+        match self.movie(1.0)? {
+            feature::Command::Movie {
+                study,
+                series,
+                shown,
+            } => Some(feature::Command::Images {
+                study,
+                series: Some(series),
+                shown,
+                format,
+            }),
+            _ => None,
+        }
+    }
+
+    /// Asks for all elements of that image. None without images.
+    pub fn meta_data(&self) -> Option<feature::Command> {
+        let (series, image) = self.front()?;
+        Some(feature::Command::MetaData {
+            study: self.study,
+            series: Some(series),
+            image: Some(image),
+            view: Some(self.id),
+        })
+    }
 
     pub fn active(&self) -> Option<&Content> {
         self.tiles.get(self.active)?.content()

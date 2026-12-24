@@ -245,9 +245,15 @@ impl Content {
         self.slab
     }
 
+    /// Images that were collected from several series do not belong together, however well
+    /// their places fit.
+    pub fn can_be_thick(&self) -> bool {
+        self.viewport.frame_count() > 1 && super::marked::Marked::of(self.row.id).is_none()
+    }
+
     /// Shows the images of the series one by one with `None`.
     pub fn set_slab(&mut self, slab: Option<Slab>) {
-        self.slab = slab;
+        self.slab = slab.filter(|_| self.can_be_thick());
         self.aim_again();
     }
 

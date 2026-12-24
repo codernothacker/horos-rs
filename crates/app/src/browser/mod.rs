@@ -37,12 +37,14 @@ pub use papers::copy_to;
 pub use papers::{Papers, start_program};
 pub use settings::{Clean, Settings};
 pub use side::{Activity, Source};
+pub use table::more_columns;
 pub use thumbnails::Thumbnails;
 pub use tools::TOOLBAR;
 pub use words::{count, series as series_title, size, study as study_name, time};
 
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
+use crate::viewer::marked::Marked;
 use crate::viewer::{self, Gfx};
 use delete::Deleting;
 use dialog::Dialog;
@@ -80,6 +82,8 @@ pub enum Request {
         study: StudyId,
         series: Option<SeriesId>,
     },
+    /// The key images, or those with ROIs, of these studies or of one series.
+    OpenMarked(Marked, Vec<StudyId>, Option<SeriesId>),
     /// Closes tabs and windows that show these studies. They are gone in the next frame, see
     /// [`BrowserContext::open_studies`].
     CloseStudies(Vec<StudyId>),
@@ -583,22 +587,6 @@ impl Browser {
         }
     }
 
-    /// The first study of the next patient below that study in the list, or of the one above.
-    /// Studies of one patient need not be together.
-    pub fn other_patient(&self, study: StudyId, below: bool) -> Option<StudyId> {
-        let mut pages: Vec<_> = self.pages.iter().collect();
-        pages.sort_by_key(|p| p.0);
-        let rows: Vec<&StudyRow> = pages.into_iter().flat_map(|p| p.1).collect();
-        let at = rows.iter().position(|r| r.id == study)?;
-        let other = |r: &&&StudyRow| r.patient != rows[at].patient;
-        let next = if below {
-            rows[at..].iter().find(other)
-        } else {
-            rows[..at].iter().rev().find(other)
-        };
-        next.map(|r| r.id)
-    }
-
     // Queries
 
     fn want_page(&mut self, page: u32, services: Services) {
@@ -794,11 +782,7 @@ impl Browser {
     }
 }
 
-/// `YYYYMMDD` as `YYYY-MM-DD`; anything else as it is.
+/// `YYYYMMDD` as in the list; anything else as it is.
 pub fn date(value: &str) -> String {
-    if value.len() == 8 && value.bytes().all(|b| b.is_ascii_digit()) {
-        format!("{}-{}-{}", &value[..4], &value[4..6], &value[6..])
-    } else {
-        value.to_owned()
-    }
+    dates::day(value)
 }

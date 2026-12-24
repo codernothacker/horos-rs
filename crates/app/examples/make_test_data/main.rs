@@ -13,6 +13,7 @@ pub mod compare;
 pub mod cpr;
 pub mod dicom;
 pub mod media;
+pub mod metadata;
 pub mod migrate;
 pub mod mpr;
 pub mod pacs;
@@ -44,7 +45,8 @@ fn main() {
         Some("mpr" | "combine") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),
-        Some("print") => Some(print::make(&folder)),
+        Some("metadata") => Some(metadata::make(&folder)),
+        Some("print" | "movie") => Some(print::make(&folder)),
         Some("media") => {
             let made = media::make(&folder);
             Some(made.and_then(|n| Ok(n + media::with_rois(&folder)?)))

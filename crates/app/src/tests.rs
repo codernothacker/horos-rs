@@ -111,12 +111,12 @@ fn a_lost_database_comes_back_from_the_copy() {
 
     let mut p = start(root.clone(), Vec::new());
     until(&mut p, "error", |a| a.library_error().is_some());
-    p.get_by_label_contains("It has a copy of its own from 20");
+    p.get_by_label_contains("It has a copy of its own from ");
     p.get_by_label("Make the database again").click();
     p.step();
     until(&mut p, "library", App::library_open);
     until(&mut p, "list", |a| a.browser.total() == Some(3));
-    p.get_by_label_contains("The database was made again from the copy of 20");
+    p.get_by_label_contains("The database was made again from the copy of ");
     let albums = app(&mut p).library().unwrap().albums().unwrap();
     assert_eq!(albums[0].name, "Teaching");
 }

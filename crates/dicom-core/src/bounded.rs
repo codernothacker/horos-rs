@@ -87,14 +87,14 @@ impl Encoding {
         }
     }
 
-    fn u16(self, bytes: [u8; 2]) -> u16 {
+    pub(crate) fn u16(self, bytes: [u8; 2]) -> u16 {
         match self {
             Self::ExplicitBe => u16::from_be_bytes(bytes),
             _ => u16::from_le_bytes(bytes),
         }
     }
 
-    fn u32(self, bytes: [u8; 4]) -> u32 {
+    pub(crate) fn u32(self, bytes: [u8; 4]) -> u32 {
         match self {
             Self::ExplicitBe => u32::from_be_bytes(bytes),
             _ => u32::from_le_bytes(bytes),

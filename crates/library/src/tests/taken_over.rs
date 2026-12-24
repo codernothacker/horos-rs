@@ -8,7 +8,7 @@ use crate::schema::{MIGRATIONS, migrate, migrate_with};
 
 const DAY: i64 = 86400;
 
-fn database(library: &Library) -> Connection {
+pub fn database(library: &Library) -> Connection {
     Connection::open(library.root().join("library.sqlite")).unwrap()
 }
 
@@ -75,8 +75,8 @@ fn values_only_fill_gaps() {
         // Added elsewhere after it was here: nothing to remember.
         Annotation::Added(id, now + 5),
     ];
-    assert_eq!(t.library.fill_in(&more).unwrap(), [New, New, Same]);
-    assert_eq!(t.library.notes(id).unwrap().len(), 2);
+    assert_eq!(t.library.fill_in(&more).unwrap(), [New, Kept, Same]);
+    assert_eq!(t.library.notes(id).unwrap().len(), 1);
 
     let gone = [
         Annotation::Added(StudyId(99), 1),
@@ -360,14 +360,11 @@ fn a_version_2_database_is_upgraded() {
     let root = version_2(dir.path());
     assert_eq!(version(&root), 2);
     assert_upgraded(&root);
-    assert_eq!(version(&root), 4);
+    assert_eq!(version(&root), MIGRATIONS.len() as i64);
     // The program that made it refuses it now and changes nothing.
     let mut db = Connection::open(root.join("library.sqlite")).unwrap();
     let refused = migrate_with(&mut db, &MIGRATIONS[..2]);
-    assert!(matches!(
-        refused,
-        Err(Error::NewerVersion { found: 4, known: 2 })
-    ));
+    assert!(matches!(refused, Err(Error::NewerVersion { known: 2, .. })));
 }
 
 /// Runs in a process of its own and is killed in the middle of the upgrade.

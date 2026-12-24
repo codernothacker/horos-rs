@@ -522,3 +522,97 @@ fn delete_takes_what_is_selected_whichever_images_are_known() {
         assert_eq!(count(&mut p), left);
     }
 }
+
+#[test]
+fn marked_images_are_opened_together_from_the_list() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let id = study(&mut p).id;
+    let none = Modifiers::NONE;
+    let open_with = |p: &mut Program, held: Modifiers, name: &str| {
+        app(p).show_studies();
+        p.run_steps(3);
+        p.event(Event::ModifiersChanged(held));
+        p.event(Event::PointerMoved(Pos2::new(600.0, 600.0)));
+        p.run_steps(2);
+        let at = p.get_by_label_contains(name).rect().center();
+        p.hover_at(at);
+        p.step();
+        button(p, at, true, held);
+        button(p, at, false, held);
+        p.event(Event::ModifiersChanged(Modifiers::NONE));
+        p.run_steps(2);
+    };
+    let both = "View all key images and images with ROIs";
+    // Nothing is marked yet.
+    open_with(&mut p, none, both);
+    until(&mut p, "answer", |a| a.trouble.is_some());
+    let text = "There are no key images and no images with ROIs in this selection.";
+    p.get_by_label(text);
+
+    let of = study(&mut p).study;
+    assert_eq!(app(&mut p).open(of, None), Some(id));
+    p.run_steps(3);
+    settle(&mut p);
+    take(&mut p, Key::L);
+    pull(&mut p, &[(50.0, 50.0), (90.0, 80.0)]);
+    while rois(&mut p).tool().is_some() {
+        p.key_press(Key::Escape);
+        p.step();
+    }
+    p.key_press(Key::End);
+    p.step();
+    let last = study(&mut p).active().unwrap().viewport.state().frame;
+    assert!(last > 0);
+    p.key_press(Key::K);
+    p.run_steps(3);
+
+    let images = |p: &mut Program| {
+        settle(p);
+        let content = study(p).active().unwrap();
+        (
+            content.viewport.frame_count(),
+            content.row.description.clone(),
+        )
+    };
+    // The ROI may not be saved yet, and counts all the same.
+    open_with(&mut p, none, both);
+    until(&mut p, "both", |a| {
+        let content = view(a).unwrap().active();
+        content.is_some_and(|c| c.row.id.0 < 0)
+    });
+    let found = (2, "Images with ROIs and key images".to_owned());
+    assert_eq!(images(&mut p), found);
+    assert_eq!(rois(&mut p).on_image(0).len(), 1);
+    assert!(app(&mut p).trouble.is_none());
+    // They may be of several series, which never become one thick image.
+    let slab = crate::viewer::slab::Slab {
+        kind: viewer_engine::SlabKind::Max,
+        images: 2,
+    };
+    study(&mut p).slab_in(0, Some(slab)).unwrap();
+    assert!(study(&mut p).active().unwrap().slab().is_none());
+
+    // They come back after a new start.
+    let saved = study(&mut p).save();
+    until(&mut p, "saved", |a| !view(a).unwrap().rois().is_unsaved());
+    app(&mut p).close_view(id);
+    let id = app(&mut p).open(of, None).unwrap();
+    app(&mut p).view_mut(id).unwrap().restore(saved);
+    until(&mut p, "restored", |a| view(a).unwrap().settled());
+    assert_eq!(images(&mut p), found);
+
+    let now = |id: i64| move |a: &App| view(a).unwrap().active().is_some_and(|c| c.row.id.0 == id);
+    open_with(&mut p, Modifiers::ALT, "View all key images");
+    until(&mut p, "keys", now(-1));
+    assert_eq!(images(&mut p), (1, "Key images".into()));
+    assert!(study(&mut p).active().unwrap().is_key());
+    // It stays on the screen when its mark is removed.
+    p.key_press(Key::K);
+    p.run_steps(20);
+    assert_eq!(images(&mut p).0, 1);
+    open_with(&mut p, Modifiers::SHIFT, "View all images with ROIs");
+    until(&mut p, "ROIs", now(-2));
+    assert_eq!(images(&mut p), (1, "Images with ROIs".into()));
+    assert_eq!(rois(&mut p).on_image(0).len(), 1);
+}

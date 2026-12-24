@@ -30,6 +30,11 @@ pub struct StudyFilter {
     pub study_date: Option<DateRange>,
     pub added_within_days: Option<u32>,
     pub opened_within_days: Option<u32>,
+    /// Not written without a value, so that older versions can read the album.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added_within_hours: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub opened_within_hours: Option<u32>,
     /// Any of these. Empty for all.
     pub statuses: Vec<StudyStatus>,
     pub has_comment: Option<bool>,
@@ -56,6 +61,11 @@ pub enum DateRange {
     LastDays(u32),
     /// As `LastDays`, but dates in the future match as well. 0 is today and later.
     SinceDays(u32),
+    /// This day alone. 1 is yesterday.
+    DaysAgo(u32),
+    /// By date and time; a study without a time counts from the beginning of its day. Dates in
+    /// the future match as well.
+    LastHours(u32),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -78,6 +88,14 @@ pub enum StudySort {
     Locked,
     ReferringPhysician,
     Institution,
+    PerformingPhysician,
+    /// The Study ID of the files.
+    StudyId,
+    Comment2,
+    Comment3,
+    Comment4,
+    /// By the names of the albums.
+    Albums,
 }
 
 /// One page of the study list.

@@ -44,6 +44,8 @@ enum Tool {
     Propagate,
     Browse,
     Rate,
+    MetaData,
+    MovieExport,
     // What Horos has in its menus or not at all.
     Link,
     KeyImages,
@@ -78,7 +80,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 30] = {
+const ENTRIES: [Entry<Tool>; 32] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -93,10 +95,12 @@ const ENTRIES: [Entry<Tool>; 30] = {
         item(T::Fusion, "fusion", "Fusion", 11),
         item(T::ThickSlab, "thick-slab", "Thick Slab", 10),
         Entry::Space,
+        item(T::MovieExport, "movie-export", "Movie Export", 12),
         item(T::Sync, "sync", "Sync", 20),
         item(T::Propagate, "propagate", "Propagate", 17),
         item(T::Browse, "browse", "Browse", 21),
         item(T::Rate, "rate", "Rate", 16),
+        item(T::MetaData, "meta-data", "Meta-Data", 11),
         item(T::Link, "link", "Link", 13),
         item(T::KeyImages, "key-images", "Key Images", 12),
         item(T::Reset, "reset", "Reset", 14),
@@ -274,7 +278,7 @@ impl StudyView {
                 });
             }
             Tool::ThickSlab => {
-                let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+                let several = self.active().is_some_and(Content::can_be_thick);
                 return bar::group(ui, "Thick Slab", |ui| {
                     ui.add_enabled_ui(several, |ui| self.slab_tools(ui));
                 });
@@ -304,6 +308,28 @@ impl StudyView {
                 return bar::group(ui, "Rate", |ui| {
                     ui.add_enabled_ui(several, |ui| self.rate(ui, cx));
                 });
+            }
+            Tool::MovieExport => {
+                let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+                ui.add_enabled_ui(several, |ui| {
+                    let hint = "Movie Export: this series as MP4 or PNG images";
+                    if bar::button(ui, "Movie Export", Icon::Movie, false, hint).clicked() {
+                        self.ask_movie(cx);
+                        ui.close();
+                    }
+                });
+                return;
+            }
+            Tool::MetaData => {
+                let hint = "Meta-Data: all DICOM elements of this image";
+                ui.add_enabled_ui(self.meta_data().is_some(), |ui| {
+                    let icon = crate::metadata::Icon::Tree;
+                    if bar::button(ui, "Meta-Data", icon, false, hint).clicked() {
+                        self.ask_meta_data(cx);
+                        ui.close();
+                    }
+                });
+                return;
             }
             Tool::Overlays => {
                 let (hint, on) = ("Overlays (O)", cx.settings.overlays);

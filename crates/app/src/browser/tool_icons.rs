@@ -1,6 +1,7 @@
 //! The large icons of the toolbar. All are drawn new.
 
 use crate::theme::{self, Symbol};
+use crate::viewer::marked::Marked;
 use eframe::egui::{Color32, Painter, Pos2, Rect, Shape, Stroke, StrokeKind, Vec2, vec2};
 
 #[derive(Clone, Copy, Debug)]
@@ -14,6 +15,7 @@ pub enum Icon {
     Delete,
     Viewers,
     Viewer,
+    Marked(Marked),
     Report,
     Sources,
     More,
@@ -185,6 +187,50 @@ impl Symbol for Icon {
                 let screen = p.frame(0.0, 0.0, vec2(27.0, 24.0), 1.0);
                 painter.rect_filled(screen.shrink(1.5), 0.0, theme::IMAGE);
                 p.slice(screen);
+            }
+            Self::Marked(marked) => {
+                let screen = p.frame(0.0, 0.0, vec2(27.0, 24.0), 1.0);
+                painter.rect_filled(screen.shrink(1.5), 0.0, theme::IMAGE);
+                if *marked != Marked::Rois {
+                    // A star, as key images have it.
+                    let (x, y) = if *marked == Marked::Both {
+                        (-5.5, -4.0)
+                    } else {
+                        (0.0, 0.5)
+                    };
+                    let size = if *marked == Marked::Both { 6.5 } else { 9.0 };
+                    let color = p.tint(theme::KEY);
+                    let middle = p.at(x, y);
+                    let tip = |i: usize, r: f32| {
+                        let turn = i as f32 * std::f32::consts::PI / 5.0;
+                        middle + vec2(turn.sin(), -turn.cos()) * r
+                    };
+                    for i in 0..5 {
+                        let (left, right) = ((2 * i + 9) % 10, 2 * i + 1);
+                        let points = vec![
+                            tip(2 * i, size),
+                            tip(right, size * 0.42),
+                            middle,
+                            tip(left, size * 0.42),
+                        ];
+                        painter.add(Shape::convex_polygon(points, color, Stroke::NONE));
+                    }
+                }
+                if *marked != Marked::Keys {
+                    let (x, y) = if *marked == Marked::Both {
+                        (5.0, 4.0)
+                    } else {
+                        (0.0, 0.0)
+                    };
+                    let size = if *marked == Marked::Both { 9.0 } else { 14.0 };
+                    let line = Stroke::new(1.8, p.tint(theme::ACCENT));
+                    let around = Rect::from_center_size(p.at(x, y), vec2(size, size));
+                    painter.circle_stroke(around.center(), size / 2.0, line);
+                    for corner in [around.left_top(), around.right_bottom()] {
+                        let handle = Rect::from_center_size(corner, vec2(3.0, 3.0));
+                        painter.rect_filled(handle, 0.0, line.color);
+                    }
+                }
             }
             Self::Report => {
                 p.path(

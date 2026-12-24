@@ -11,6 +11,7 @@
 mod attrs;
 pub mod bounded;
 mod codec;
+mod elements;
 mod error;
 mod file;
 mod image;
@@ -28,6 +29,7 @@ mod volume;
 
 pub use codec::is_video;
 pub use dicom_object;
+pub use elements::{Element, Elements, Fault, Kind as ElementKind, MAX_ROWS};
 pub use error::{DicomError, Result};
 pub use file::{DicomFile, Metadata};
 pub use image::{

@@ -13,12 +13,13 @@ enum Dates {
     Between,
     Last,
     Since,
+    Ago,
 }
 
 /// What the user has typed. Dates and numbers may be unfinished.
 #[derive(Clone, Default, PartialEq)]
 pub struct FilterForm {
-    /// All but the dates and numbers of days.
+    /// All but the dates and numbers of days and hours.
     pub plain: StudyFilter,
     dates: Dates,
     from: String,
@@ -28,17 +29,53 @@ pub struct FilterForm {
     opened: String,
 }
 
-/// Days back from today, in which a study was made.
-pub const INTERVALS: [(u32, &str); 8] = [
-    (0, "Today"),
-    (1, "Since yesterday"),
-    (6, "Last 7 days"),
-    (13, "Last 14 days"),
-    (30, "One month"),
-    (91, "Three months"),
-    (182, "Six months"),
-    (365, "One year"),
+/// In which a study was made: hours back from now, or days back from today.
+pub const INTERVALS: [(&str, &str); 13] = [
+    ("1 h", "Last hour"),
+    ("6 h", "Last 6 hours"),
+    ("12 h", "Last 12 hours"),
+    ("24 h", "Last 24 hours"),
+    ("48 h", "Last 48 hours"),
+    ("0", "Today"),
+    ("1", "Since yesterday"),
+    ("6", "Last 7 days"),
+    ("13", "Last 14 days"),
+    ("30", "One month"),
+    ("91", "Three months"),
+    ("182", "Six months"),
+    ("365", "One year"),
 ];
+
+/// A number that the user types, with "h" for hours.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Span {
+    Days(u32),
+    Hours(u32),
+}
+
+impl Span {
+    fn text(days: Option<u32>, hours: Option<u32>) -> String {
+        match (hours, days) {
+            (Some(n), _) => format!("{n} h"),
+            (None, Some(n)) => n.to_string(),
+            (None, None) => String::new(),
+        }
+    }
+
+    fn days(self) -> Option<u32> {
+        match self {
+            Self::Days(n) => Some(n),
+            Self::Hours(_) => None,
+        }
+    }
+
+    fn hours(self) -> Option<u32> {
+        match self {
+            Self::Hours(n) => Some(n),
+            Self::Days(_) => None,
+        }
+    }
+}
 
 /// One condition, for clearing it alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -66,13 +103,14 @@ impl From<&StudyFilter> for FilterForm {
                 study_date: None,
                 added_within_days: None,
                 opened_within_days: None,
+                added_within_hours: None,
+                opened_within_hours: None,
                 ..filter.clone()
             },
             ..Self::default()
         };
-        let days = |n: Option<u32>| n.map_or_else(String::new, |n| n.to_string());
-        form.added = days(filter.added_within_days);
-        form.opened = days(filter.opened_within_days);
+        form.added = Span::text(filter.added_within_days, filter.added_within_hours);
+        form.opened = Span::text(filter.opened_within_days, filter.opened_within_hours);
         match &filter.study_date {
             None => {}
             Some(DateRange::LastDays(n)) => {
@@ -83,10 +121,18 @@ impl From<&StudyFilter> for FilterForm {
                 form.dates = Dates::Since;
                 form.last = n.to_string();
             }
+            Some(DateRange::DaysAgo(n)) => {
+                form.dates = Dates::Ago;
+                form.last = n.to_string();
+            }
+            Some(DateRange::LastHours(n)) => {
+                form.dates = Dates::Last;
+                form.last = Span::text(None, Some(*n));
+            }
             Some(DateRange::Between { from, to }) => {
                 form.dates = Dates::Between;
-                form.from = date(from.as_deref().unwrap_or_default());
-                form.to = date(to.as_deref().unwrap_or_default());
+                form.from = iso(from.as_deref().unwrap_or_default());
+                form.to = iso(to.as_deref().unwrap_or_default());
             }
         }
         form
@@ -98,7 +144,11 @@ impl FilterForm {
     pub fn read(&self) -> Result<StudyFilter, String> {
         let study_date = match self.dates {
             Dates::Any => None,
-            Dates::Last => days(&self.last, "Study date")?.map(DateRange::LastDays),
+            Dates::Last => span(&self.last, "Study date")?.map(|s| match s {
+                Span::Days(n) => DateRange::LastDays(n),
+                Span::Hours(n) => DateRange::LastHours(n),
+            }),
+            Dates::Ago => days(&self.last, "Study date")?.map(DateRange::DaysAgo),
             Dates::Since => days(&self.last, "Study date")?.map(DateRange::SinceDays),
             Dates::Between => {
                 let (from, to) = (day(&self.from)?, day(&self.to)?);
@@ -111,10 +161,14 @@ impl FilterForm {
                 }
             }
         };
+        let added = span(&self.added, "Added")?;
+        let opened = span(&self.opened, "Opened")?;
         Ok(StudyFilter {
             study_date,
-            added_within_days: days(&self.added, "Added")?,
-            opened_within_days: days(&self.opened, "Opened")?,
+            added_within_days: added.and_then(Span::days),
+            added_within_hours: added.and_then(Span::hours),
+            opened_within_days: opened.and_then(Span::days),
+            opened_within_hours: opened.and_then(Span::hours),
             ..self.plain.clone()
         })
     }
@@ -126,15 +180,16 @@ impl FilterForm {
         }
         let named = INTERVALS
             .iter()
-            .find(|(days, _)| self.dates == Dates::Last && self.last.trim() == days.to_string());
+            .find(|(last, _)| self.dates == Dates::Last && self.last.trim() == *last);
         Some(named.map_or("Custom", |n| n.1).to_owned())
     }
 
-    pub fn set_last_days(&mut self, days: Option<u32>) {
+    /// One of [`INTERVALS`].
+    pub fn set_last(&mut self, last: Option<&str>) {
         self.clear(Field::Date);
-        if let Some(days) = days {
+        if let Some(last) = last {
             self.dates = Dates::Last;
-            self.last = days.to_string();
+            self.last = last.to_owned();
         }
     }
 
@@ -187,8 +242,8 @@ impl FilterForm {
             });
             field(ui, "Status", 120.0, |ui| status_box(ui, &mut f.statuses));
             self.dates_ui(ui);
-            text(ui, "Added in the last days", &mut self.added, 126.0);
-            text(ui, "Opened in the last days", &mut self.opened, 132.0);
+            hinted(ui, "Added in the last days", &mut self.added, 126.0, HINT);
+            hinted(ui, "Opened in the last days", &mut self.opened, 132.0, HINT);
             let f = &mut self.plain;
             flag(ui, "Has a comment", &mut f.has_comment);
             flag(ui, "Has key images", &mut f.has_key_images);
@@ -207,12 +262,19 @@ impl FilterForm {
                 Dates::Between => "From … to",
                 Dates::Last => "In the last days",
                 Dates::Since => "Last days or later",
+                Dates::Ago => "Days ago, one day",
             };
             ComboBox::from_id_salt("dates")
                 .selected_text(name(self.dates))
                 .width(112.0)
                 .show_ui(ui, |ui| {
-                    for d in [Dates::Any, Dates::Between, Dates::Last, Dates::Since] {
+                    for d in [
+                        Dates::Any,
+                        Dates::Between,
+                        Dates::Last,
+                        Dates::Since,
+                        Dates::Ago,
+                    ] {
                         ui.selectable_value(&mut self.dates, d, name(d));
                     }
                 })
@@ -224,9 +286,9 @@ impl FilterForm {
                 hinted(ui, "From", &mut self.from, 88.0, "YYYY-MM-DD");
                 hinted(ui, "To", &mut self.to, 88.0, "YYYY-MM-DD");
             }
-            Dates::Last | Dates::Since => {
-                hinted(ui, "Days", &mut self.last, 60.0, "30");
-            }
+            Dates::Last => hinted(ui, "Days or hours", &mut self.last, 84.0, HINT),
+            Dates::Since => hinted(ui, "Days", &mut self.last, 60.0, "30"),
+            Dates::Ago => hinted(ui, "Days ago", &mut self.last, 60.0, "1"),
         }
     }
 }
@@ -242,6 +304,23 @@ fn day(text: &str) -> Result<Option<String>, String> {
     match NaiveDate::parse_from_str(&digits, "%Y%m%d") {
         Ok(_) if whole => Ok(Some(digits)),
         _ => Err("A date is not complete. Write it as 2026-01-31".into()),
+    }
+}
+
+const HINT: &str = "7 or 6 h";
+
+fn span(text: &str, what: &str) -> Result<Option<Span>, String> {
+    let text = text.trim();
+    let hours = text.strip_suffix(['h', 'H']).map(str::trim_end);
+    match hours {
+        None => match days(text, what) {
+            Ok(days) => Ok(days.map(Span::Days)),
+            Err(e) => Err(format!("{e}, or of hours such as 6 h")),
+        },
+        Some(number) => match number.parse() {
+            Ok(n) if n <= 24 * 36_500 => Ok(Some(Span::Hours(n))),
+            _ => Err(format!("{what}: a number of hours is needed before the h")),
+        },
     }
 }
 
@@ -270,6 +349,8 @@ pub fn conditions(f: &StudyFilter) -> Vec<(Field, String)> {
         study_date,
         added_within_days,
         opened_within_days,
+        added_within_hours,
+        opened_within_hours,
         statuses,
         has_comment,
         has_key_images,
@@ -298,6 +379,17 @@ pub fn conditions(f: &StudyFilter) -> Vec<(Field, String)> {
             let text = within("Study", *n) + " or later";
             all.push((Field::Date, text));
         }
+        Some(DateRange::DaysAgo(n)) => {
+            let text = match n {
+                0 => "Study of today".into(),
+                1 => "Study of yesterday".into(),
+                n => format!("Study of {n} days ago"),
+            };
+            all.push((Field::Date, text));
+        }
+        Some(DateRange::LastHours(n)) => {
+            all.push((Field::Date, within_hours("Study", *n)));
+        }
         Some(DateRange::Between { from, to }) => {
             let text = match (from, to) {
                 (Some(a), Some(b)) => format!("Study {} to {}", date(a), date(b)),
@@ -308,11 +400,21 @@ pub fn conditions(f: &StudyFilter) -> Vec<(Field, String)> {
             all.push((Field::Date, text));
         }
     }
-    if let Some(n) = added_within_days {
-        all.push((Field::Added, within("Added", *n)));
-    }
-    if let Some(n) = opened_within_days {
-        all.push((Field::Opened, within("Opened", *n)));
+    for (field, name, days, hours) in [
+        (Field::Added, "Added", added_within_days, added_within_hours),
+        (
+            Field::Opened,
+            "Opened",
+            opened_within_days,
+            opened_within_hours,
+        ),
+    ] {
+        let days = days.map(|n| within(name, n));
+        let hours = hours.map(|n| within_hours(name, n));
+        let texts: Vec<String> = days.into_iter().chain(hours).collect();
+        if !texts.is_empty() {
+            all.push((field, texts.join(" and ")));
+        }
     }
     if !statuses.is_empty() {
         let names: Vec<_> = statuses.iter().map(|s| words::status(*s)).collect();
@@ -345,6 +447,23 @@ fn within(what: &str, days: u32) -> String {
         "{what} in the last {}",
         words::count(u64::from(days), "day", "days")
     )
+}
+
+fn within_hours(what: &str, hours: u32) -> String {
+    format!(
+        "{what} in the last {}",
+        words::count(u64::from(hours), "hour", "hours")
+    )
+}
+
+/// `YYYY-MM-DD`, as dates are typed.
+fn iso(value: &str) -> String {
+    match (value.get(..4), value.get(4..6), value.get(6..8)) {
+        (Some(year), Some(month), Some(day)) if value.len() == 8 => {
+            format!("{year}-{month}-{day}")
+        }
+        _ => value.to_owned(),
+    }
 }
 
 /// A button with a cross that removes a condition. Returns whether it was used.
@@ -523,7 +642,9 @@ mod tests {
                 to: None,
             }),
             added_within_days: Some(7),
-            opened_within_days: Some(0),
+            added_within_hours: None,
+            opened_within_days: None,
+            opened_within_hours: Some(6),
             statuses: vec![StudyStatus::Unread, StudyStatus::Empty],
             has_comment: Some(true),
             has_key_images: Some(false),
@@ -544,7 +665,12 @@ mod tests {
             assert_eq!(left.len(), FIELDS.len() - 1);
             assert!(left.iter().all(|c| c.0 != field), "{field:?}");
         }
-        for range in [DateRange::LastDays(3), DateRange::SinceDays(0)] {
+        for range in [
+            DateRange::LastDays(3),
+            DateRange::SinceDays(0),
+            DateRange::DaysAgo(1),
+            DateRange::LastHours(48),
+        ] {
             let filter = StudyFilter {
                 study_date: Some(range),
                 ..Default::default()
@@ -568,6 +694,9 @@ mod tests {
             assert!(day(bad).is_err(), "{bad}");
         }
         assert_eq!(days("30", "Added"), Ok(Some(30)));
+        assert_eq!(span("30", "Added"), Ok(Some(Span::Days(30))));
+        assert_eq!(span(" 6h ", "Added"), Ok(Some(Span::Hours(6))));
+        assert!(span("h", "Added").is_err() && span("6 hours", "Added").is_err());
         assert!(days("-1", "Added").is_err() && days("many", "Added").is_err());
         let mut form = FilterForm {
             dates: Dates::Between,

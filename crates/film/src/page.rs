@@ -95,6 +95,8 @@ pub struct Film {
     /// Of the images, in reading order.
     cells: Vec<Rect>,
     area: Rect,
+    /// Pictures of a film: black, with one image and nothing around it but one line.
+    dark: bool,
 }
 
 /// Whose image it is.
@@ -149,6 +151,37 @@ impl Film {
             pages,
             cells,
             area,
+            dark: false,
+        })
+    }
+
+    /// Height of the line below the image of [`Self::pictures`], mm.
+    pub const BELOW: f64 = SIZE * LINE + 1.0;
+
+    /// The pictures of a film for the screen, each with one image. The line below it cannot be
+    /// left out. `size` is in mm.
+    pub fn pictures(size: [f64; 2], layout: Layout, pictures: Vec<Picture>) -> Result<Self> {
+        let paper = Paper::new(size);
+        paper.check()?;
+        if pictures.is_empty() {
+            return Err(Error::Empty);
+        }
+        let area = paper.printable;
+        let image = Rect {
+            height: area.height - Self::BELOW,
+            ..area
+        };
+        if !(image.width >= LEAST && image.height >= LEAST) {
+            return Err(Error::NoRoom);
+        }
+        Ok(Self {
+            paper,
+            layout,
+            pages: (0..pictures.len()).map(|i| i..i + 1).collect(),
+            pictures,
+            cells: vec![image],
+            area,
+            dark: true,
         })
     }
 
@@ -254,7 +287,7 @@ impl Film {
                 }
             }
             rgb.clear();
-            rgb.resize(line * count as usize, 255);
+            rgb.resize(line * count as usize, if self.dark { 0 } else { 255 });
             let ops: Vec<&Op> = around
                 .iter()
                 .chain(strips.iter().filter_map(|s| s.1.as_ref()).flatten())
@@ -334,11 +367,27 @@ impl Film {
             ("Accession: ", AccessionNumber),
         ]);
         let withheld: usize = self.on_page(page).map(|(p, _)| p.withheld).sum();
-        let patient = match withheld {
-            0 => patient,
-            1 => format!("{patient}   1 ROI without its name or text"),
-            n => format!("{patient}   {n} ROIs without their names or texts"),
+        let withheld = match withheld {
+            0 => String::new(),
+            1 => "   1 ROI without its name or text".into(),
+            n => format!("   {n} ROIs without their names or texts"),
         };
+        if self.dark {
+            let style = Style {
+                color: [255; 3],
+                ..style
+            };
+            let y = area.bottom() - step;
+            let mut text = format!("Not for diagnostic use{withheld}");
+            if self.layout.identity != Identity::Hide {
+                text = format!("{text}   {patient}");
+            }
+            let room = area.width - 2.0;
+            let text = shorten(writer.texts, &text, SIZE, room);
+            writer.text([area.x + 1.0, y], 0.0, &text, &style, area);
+            return writer.ops;
+        }
+        let patient = format!("{patient}{withheld}");
         for (i, text) in [patient, study].iter().enumerate() {
             let text = shorten(writer.texts, text, SIZE, area.width);
             let at = [area.x, area.y + step * i as f64];

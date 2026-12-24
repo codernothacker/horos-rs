@@ -226,6 +226,21 @@ pub fn measured(library: &Library, study: StudyId, values: bool) -> Result<Saved
     })
 }
 
+/// By file and frame. Of ROIs with several versions, those of all of them.
+pub fn images_with_rois(
+    library: &Library,
+    study: StudyId,
+) -> Result<HashSet<(ImageId, u32)>, String> {
+    let store = Store {
+        library: library.clone(),
+        study,
+    };
+    let loaded = store.load()?;
+    let of_choices = loaded.choices.iter().flat_map(|c| &c.rois);
+    let places = loaded.rois.iter().chain(of_choices).map(|f| &f.place);
+    Ok(places.map(|p| (p.image, p.source.frame)).collect())
+}
+
 struct Files {
     all: Vec<StoredFile>,
     by_uid: HashMap<String, usize>,

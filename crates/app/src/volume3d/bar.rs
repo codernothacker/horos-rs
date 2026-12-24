@@ -13,6 +13,7 @@ use crate::mpr::icons::Icon;
 use crate::mpr::look::{Unit, full_range, presets};
 use crate::theme;
 use crate::toolbar::{self, Entry, Place};
+use crate::viewer::icons::Icon::Movie;
 use eframe::egui::{
     self, Button, Checkbox, Color32, DragValue, Key, Label, RichText, Slider, Ui, vec2,
 };
@@ -31,6 +32,7 @@ enum What {
     Editor,
     Presets,
     File,
+    Movie,
     Crop,
     Shading,
     Perspective,
@@ -74,6 +76,7 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
             entries.push(item(W::Presets, "3D Presets", Usual, 16, false));
         }
         entries.push(item(W::File, "DICOM File", Usual, 9, false));
+        entries.push(item(W::Movie, "Movie Export", Usual, 5, false));
         entries.push(item(W::Crop, "Crop", Usual, 13, scene.crop.on));
         if volume {
             entries.push(item(W::Shading, "Shading", Usual, 11, false));
@@ -98,6 +101,7 @@ fn entries(w: &Window, f: &Frame) -> Vec<Entry<What>> {
 }
 
 pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+    film_file(ui, w, f);
     let entries = entries(w, f);
     let mut look = std::mem::take(&mut f.settings.volume_toolbar);
     let changed = toolbar::show(ui, "volume3d", &mut look, &entries, |ui, what| {
@@ -159,6 +163,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         }
         What::Presets => own_presets(ui, scene, f),
         What::File => files(ui, scene, patient.as_deref(), f),
+        What::Movie => film(ui, scene, patient.as_deref(), f),
         What::Crop => cropping(ui, scene),
         What::Shading => {
             let on = scene.curve.shading;
@@ -438,6 +443,51 @@ fn files(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
     }
 }
 
+/// The volume turning once around, as a film.
+fn film(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
+    let hint = "Movie Export: the volume turning once around, as MP4 or PNG images";
+    toolbar::menu(ui, "Movie Export", Movie, hint, true, |ui| {
+        let turning = &mut scene.turning;
+        ui.horizontal(|ui| {
+            ui.label("Once around in");
+            let field = DragValue::new(&mut turning.seconds).range(1.0..=60.0);
+            ui.add(field.max_decimals(1).suffix(" s"));
+            ui.label("with");
+            ui.add(DragValue::new(&mut turning.count).range(12..=360));
+            ui.label("images");
+        });
+        let name = Checkbox::new(&mut scene.saving.with_name, "With names on it");
+        ui.add_enabled(patient.is_some() && !f.hide_identity, name)
+            .on_hover_text("Those of the patient and of the series");
+        let ready = scene.is_full() && !scene.turning.is_busy();
+        let save = ui.add_enabled(ready, Button::new("Save as movie…"));
+        let save = save.on_disabled_hover_text("As soon as the full picture is there");
+        if save.clicked() {
+            if let Err(e) = scene.ask_for_film(&f.env.services) {
+                scene.turning.said = Some(Err(e));
+            }
+            ui.close();
+        }
+    });
+}
+
+/// Begins with the film when the user has chosen a file. The menu is closed by then.
+fn film_file(ui: &Ui, w: &mut Window, f: &Frame) {
+    let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
+    let (Some(scene), Some(gfx)) = (w.scene_mut(), f.env.gfx) else {
+        return;
+    };
+    let Some((to, format)) = scene.film_file() else {
+        return;
+    };
+    let named = scene.saving.with_name && !f.hide_identity;
+    let patient = patient.as_deref().filter(|_| named);
+    let scale = ui.pixels_per_point();
+    if let Err(e) = scene.film(to, format, scale, patient, gfx, &f.env.services) {
+        scene.turning.said = Some(Err(e));
+    }
+}
+
 fn cropping(ui: &mut Ui, scene: &mut Scene) {
     toolbar::group(ui, "Crop", |ui| {
         let hint = "Crop box: drag its handles in the picture";
@@ -587,6 +637,14 @@ fn says(ui: &mut Ui, scene: &mut Scene) {
     ui.set_min_height(theme::CONTROL);
     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     {
+        if let Some([done, all]) = scene.turning.progress() {
+            ui.label(format!("Movie, {done} of {all} images"));
+            theme::progress(ui, 130.0, Some(done as f32 / all as f32));
+            if ui.button("Stop the movie").clicked() {
+                scene.stop_film();
+            }
+            return;
+        }
         if let Some((name, part)) = scene.cuts.progress() {
             ui.label(name);
             theme::progress(ui, 130.0, part);
@@ -618,7 +676,7 @@ fn says(ui: &mut Ui, scene: &mut Scene) {
         if state.voxels > 0 {
             ui.label(format!("Hidden: {}", amount(state.ml)));
         }
-        for said in [&scene.cuts.said, &scene.saving.said] {
+        for said in [&scene.cuts.said, &scene.saving.said, &scene.turning.said] {
             if let Some(Ok(text)) = said {
                 ui.colored_label(theme::DIM, text);
             }

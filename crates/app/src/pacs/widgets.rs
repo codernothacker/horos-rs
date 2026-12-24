@@ -16,8 +16,11 @@ pub fn time(seconds: UnixTime) -> String {
         return String::new();
     };
     let today = t.date_naive() == chrono::Local::now().date_naive();
-    let form = if today { "%H:%M:%S" } else { "%Y-%m-%d %H:%M" };
-    t.format(form).to_string()
+    if today {
+        t.format("%H:%M:%S").to_string()
+    } else {
+        crate::browser::time(seconds)
+    }
 }
 
 /// "1 study", "2 studies".

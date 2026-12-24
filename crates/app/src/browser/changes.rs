@@ -15,6 +15,8 @@ pub enum Commented {
 pub struct CommentDialog {
     target: Commented,
     text: String,
+    /// The comments 2 to 4 of one study, as they were and as they are.
+    more: Option<[[String; 3]; 2]>,
     /// `None` while the comments of the studies are being read.
     loaded: Option<Result<(), String>>,
     /// The studies have different ones.
@@ -25,6 +27,10 @@ pub struct CommentDialog {
 impl CommentDialog {
     pub fn arrived(&mut self, facts: Result<Facts, String>) {
         self.loaded = Some(facts.map(|facts| {
+            if let [one] = facts.studies.as_slice() {
+                let more = one.more_comments.clone();
+                self.more = Some([more.clone(), more]);
+            }
             let mut comments = facts.studies.into_iter().map(|s| s.comment);
             self.text = comments.next().unwrap_or_default();
             self.mixed = comments.any(|c| c != self.text);
@@ -60,6 +66,16 @@ impl CommentDialog {
                 if !std::mem::replace(&mut self.focused, true) {
                     edit.request_focus();
                 }
+                if let Some([_, now]) = &mut self.more {
+                    for (i, text) in now.iter_mut().enumerate() {
+                        ui.horizontal(|ui| {
+                            let name = ui.label(format!("Comments {}", i + 2));
+                            let edit = egui::TextEdit::singleline(text);
+                            let edit = edit.desired_width(f32::INFINITY);
+                            ui.add(edit).labelled_by(name.id);
+                        });
+                    }
+                }
             }
         }
         ui.add_space(8.0);
@@ -67,6 +83,16 @@ impl CommentDialog {
         match choose(ui, "Save", ready, false, &mut true) {
             Asked::Yes => {
                 list.set_comment(&self.target, self.text.trim().to_owned());
+                if let (Commented::Studies(ids), Some([before, now])) = (&self.target, &self.more) {
+                    for (i, (before, now)) in before.iter().zip(now).enumerate() {
+                        if before.trim() != now.trim() {
+                            let (number, text) = (i as u32 + 2, now.trim().to_owned());
+                            list.change_all("comment", ids.clone(), move |library, id| {
+                                library.set_more_comment(id, number, &text)
+                            });
+                        }
+                    }
+                }
                 true
             }
             Asked::Cancel => true,
@@ -131,6 +157,7 @@ impl Browser {
             text: String::new(),
             loaded: None,
             mixed: false,
+            more: None,
             focused: false,
         }));
     }
@@ -141,6 +168,7 @@ impl Browser {
             target: Commented::Series(Box::new(series)),
             loaded: Some(Ok(())),
             mixed: false,
+            more: None,
             focused: false,
         }));
     }

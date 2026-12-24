@@ -8,7 +8,7 @@ mod menu_tests;
 
 use crate::adapter;
 use crate::args::Args;
-use crate::backup::Backups;
+use crate::backup::{Backups, Completion};
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
@@ -24,6 +24,7 @@ use crate::settings::{self, Settings};
 use crate::tasks::{Message, Services, Tasks};
 use crate::theme;
 use crate::timing;
+use crate::viewer::marked::Marked;
 use crate::viewer::{Gfx, Pair, Partner, StudyView, ViewContext, ViewId, ViewRequest};
 use eframe::egui::{
     self, Align, Align2, IntoAtoms as _, Layout, Ui, ViewportBuilder, ViewportCommand, ViewportId,
@@ -31,7 +32,7 @@ use eframe::egui::{
 use eframe::egui_wgpu::{RenderState, WgpuError};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, Node, Split, SurfaceIndex, TabViewer};
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::panic::{AssertUnwindSafe, catch_unwind, resume_unwind};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -51,6 +52,8 @@ const COPY_GRACE: Duration = Duration::from_secs(10);
 const CLOSE_AT_ONCE: Duration = Duration::from_millis(700);
 /// After that the window says what it waits for, and draws itself this often.
 const CLOSE_STEP: Duration = Duration::from_millis(100);
+/// Studies whose marked images are opened at once.
+const MOST_MARKED: usize = 10;
 /// Of the report of an import, until it was drawn once.
 const REPORT_HEIGHT: f32 = 320.0;
 /// Explorer starts the program once for each selected file. They are opened together when they
@@ -462,6 +465,7 @@ pub struct App {
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
     pub backups: Backups,
+    completion: Completion,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
     /// Since then the last copy of the database is made.
@@ -526,6 +530,7 @@ impl App {
             full_screen: None,
             features: Features::default(),
             backups: Backups::default(),
+            completion: Completion::default(),
             closing: None,
             copying: None,
             folder,
@@ -837,6 +842,82 @@ impl App {
         Some(id)
     }
 
+    /// Looks which of the studies have such images, and then shows them, each study in its own
+    /// view: images of several patients are never mixed.
+    pub fn open_marked(&mut self, marked: Marked, studies: Vec<StudyId>, within: Option<SeriesId>) {
+        let Shelf::Open(library) = &self.shelf else {
+            return;
+        };
+        self.trouble = None;
+        let library = library.clone();
+        // What was drawn a moment ago may not be saved yet.
+        let views = self.views.values();
+        let mut drawn: HashMap<StudyId, _> = views
+            .filter_map(|v| Some((v.study, v.rois().drawn_on()?)))
+            .collect();
+        self.tasks.query(move |bus| {
+            let found = studies.into_iter().filter_map(|study| {
+                match marked.find(&library, study, within, drawn.remove(&study)) {
+                    Ok(images) => (!images.is_empty()).then_some(Ok(study)),
+                    Err(e) => Some(Err(e)),
+                }
+            });
+            let found = found.take(MOST_MARKED + 1).collect();
+            bus.send(Message::Marked(marked, within, found));
+        });
+    }
+
+    fn other_patient(&mut self, id: ViewId, next: bool, found: Result<Option<StudyId>, String>) {
+        // Closed meanwhile.
+        if !self.views.contains_key(&id.0) {
+            return;
+        }
+        match found {
+            Ok(Some(study)) => {
+                self.open(study, None);
+                self.view_request(id, ViewRequest::Close);
+            }
+            Ok(None) => {
+                let which = if next { "after" } else { "before" };
+                let text = format!("There is no patient {which} this one in the list.");
+                self.request(feature::Request::Trouble(text));
+            }
+            Err(e) => {
+                let text = format!("The list cannot be read: {e}");
+                self.request(feature::Request::Trouble(text));
+            }
+        }
+    }
+
+    fn marked_found(
+        &mut self,
+        marked: Marked,
+        within: Option<SeriesId>,
+        found: Result<Vec<StudyId>, String>,
+    ) {
+        let found = match found {
+            Ok(found) => found,
+            Err(e) => {
+                self.trouble = Some(format!("The images were not found: {e}"));
+                return;
+            }
+        };
+        if self.closing.is_some() {
+            return;
+        }
+        if found.is_empty() {
+            self.trouble = Some(marked.none_text().into());
+        }
+        for study in found.iter().take(MOST_MARKED) {
+            self.open(*study, Some(marked.id(within)));
+        }
+        if found.len() > MOST_MARKED {
+            self.trouble = Some(format!(
+                "Only the first {MOST_MARKED} studies with such images were opened."
+            ));
+        }
+    }
+
     pub fn close_view(&mut self, id: ViewId) {
         self.leave_full_screen(Tab::View(id));
         self.windows.remove(Tab::View(id));
@@ -1032,7 +1113,7 @@ impl App {
         })
     }
 
-    /// For the steps of `--flow`.
+    /// For the tests and `--flow`.
     pub fn library(&self) -> Option<&Library> {
         match &self.shelf {
             Shelf::Open(library) => Some(library),
@@ -1165,6 +1246,9 @@ impl App {
         };
         let settings = &self.settings.viewer.rois;
         self.features.print.look_at_rois(rois, settings);
+        self.features.movie.look_at_rois(rois, settings);
+        let front = |id: ViewId| views.get(&id.0).and_then(StudyView::front);
+        self.features.meta_data.follow(front);
         self.with_features(|features, cx| {
             features.cpr.know(&features.mpr);
             features.volume3d.know(&features.mpr);
@@ -1176,6 +1260,7 @@ impl App {
             && self.closing.is_none()
         {
             self.backups.logic(library, &self.tasks);
+            self.completion.logic(library, &self.tasks);
         }
         if !self.library_open() {
             return;
@@ -1286,6 +1371,8 @@ impl App {
                     }
                 }
             }
+            Message::OtherPatient(id, next, found) => self.other_patient(id, next, found),
+            Message::Marked(marked, within, found) => self.marked_found(marked, within, found),
             Message::Picked(paths) => {
                 self.picking = false;
                 self.import_chosen(paths);
@@ -1638,16 +1725,13 @@ impl App {
             }
             ViewRequest::OtherPatient(next) => {
                 let study = self.views.get(&id.0).map(|v| v.study);
-                match study.and_then(|s| self.browser.other_patient(s, next)) {
-                    Some(study) => {
-                        self.open(study, None);
-                        self.view_request(id, ViewRequest::Close);
-                    }
-                    None => {
-                        let which = if next { "after" } else { "before" };
-                        let text = format!("There is no patient {which} this one in the list.");
-                        self.request(feature::Request::Trouble(text));
-                    }
+                if let (Some(study), Shelf::Open(library)) = (study, &self.shelf) {
+                    let (library, query) = (library.clone(), self.browser.whole_query());
+                    self.tasks.query(move |bus| {
+                        let found = library.other_patient(&query, study, next);
+                        let found = found.map_err(|e| e.to_string());
+                        bus.send(Message::OtherPatient(id, next, found));
+                    });
                 }
             }
             ViewRequest::OpenBeside(study) => {
@@ -1690,11 +1774,18 @@ impl App {
             R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
             R::DeviceLost => self.device_lost = true,
             R::To(kind, command) => {
-                if let Command::Print { study, .. } = &command {
+                if let Command::Print { study, .. }
+                | Command::Movie { study, .. }
+                | Command::Images { study, .. } = &command
+                {
                     // As they are now, not as they were saved last.
                     let view = self.views.values().find(|v| v.study == *study);
                     let settings = &self.settings.viewer.rois;
-                    self.features.print.rois = view.and_then(|v| v.rois().for_paper(settings));
+                    let rois = view.and_then(|v| v.rois().for_paper(settings));
+                    match kind {
+                        Kind::Movie => self.features.movie.rois = rois,
+                        _ => self.features.print.rois = rois,
+                    }
                 }
                 self.with_features(|features, cx| features.get_mut(kind).command(command, cx));
             }
@@ -1767,6 +1858,9 @@ impl App {
             Request::CancelImport => self.cancel_import(),
             Request::Open { study, series } => {
                 self.open(study, series);
+            }
+            Request::OpenMarked(marked, studies, within) => {
+                self.open_marked(marked, studies, within);
             }
             Request::CloseStudies(studies) => {
                 let views = self.views.values().filter(|v| studies.contains(&v.study));
@@ -1952,6 +2046,7 @@ impl App {
                 desk.close();
             }
             self.cancel_import();
+            self.completion.stop();
             for kind in Kind::ALL {
                 self.features.get_mut(*kind).begin_close();
             }
@@ -1980,6 +2075,9 @@ impl App {
             busy.push("Saving ROIs");
         }
         if waited < FEATURE_GRACE {
+            if self.completion.is_running() {
+                busy.push("Reading the files of a study");
+            }
             let features = Kind::ALL.iter().map(|k| self.features.get(*k));
             busy.extend(features.filter_map(Feature::closing));
         }

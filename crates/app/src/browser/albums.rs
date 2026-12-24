@@ -9,7 +9,7 @@ use super::{Browser, icons, words};
 use crate::theme;
 use eframe::egui::{self, Align2, Sense, Stroke, StrokeKind, Ui, vec2};
 use std::sync::Arc;
-use viewer_library::{Album, AlbumId, AlbumKind, StudyFilter, StudyId, StudyQuery};
+use viewer_library::{Album, AlbumId, AlbumKind, DateRange, StudyFilter, StudyId, StudyQuery};
 
 /// Without this much room for both, the table gets all of it.
 pub const ROOM: f32 = 720.0;
@@ -163,23 +163,38 @@ impl DeleteAlbum {
 const INTERESTING: &str = "Interesting Cases";
 
 fn default_albums() -> Vec<(String, StudyFilter)> {
-    let day = |added, opened| StudyFilter {
-        added_within_days: added,
-        opened_within_days: opened,
+    let of = |study_date| StudyFilter {
+        study_date: Some(study_date),
+        ..Default::default()
+    };
+    let added = StudyFilter {
+        added_within_hours: Some(1),
+        ..Default::default()
+    };
+    let opened = StudyFilter {
+        opened_within_hours: Some(6),
         ..Default::default()
     };
     let mut albums = vec![
-        ("Just Added (last day)".to_owned(), day(Some(1), None)),
-        ("Just Opened (last day)".to_owned(), day(None, Some(1))),
+        ("Just Added (last hour)".to_owned(), added),
+        (
+            "Just Acquired (last hour)".to_owned(),
+            of(DateRange::LastHours(1)),
+        ),
+        ("Just Opened".to_owned(), opened),
     ];
-    albums.extend(["MR", "CT", "US", "MG", "CR", "XA", "RF"].map(|modality| {
-        let filter = StudyFilter {
-            modalities: vec![modality.into()],
-            study_date: Some(viewer_library::DateRange::LastDays(0)),
-            ..Default::default()
-        };
-        (format!("Today {modality}"), filter)
-    }));
+    for (day, date) in [
+        ("Today", DateRange::LastDays(0)),
+        ("Yesterday", DateRange::DaysAgo(1)),
+    ] {
+        for modality in ["MR", "CT", "US", "MG", "CR", "XA", "RF"] {
+            let filter = StudyFilter {
+                modalities: vec![modality.into()],
+                ..of(date.clone())
+            };
+            albums.push((format!("{day} {modality}"), filter));
+        }
+    }
     let commented = StudyFilter {
         has_comment: Some(true),
         ..Default::default()
@@ -218,8 +233,7 @@ impl Browser {
         });
     }
 
-    /// Those that Horos makes for a new database, as far as the conditions of smart albums
-    /// allow it. Albums that are there already stay as they are.
+    /// Those that Horos makes for a new database. Albums that are there already stay as they are.
     pub fn create_default_albums(&mut self) {
         self.change(|library| {
             let make = || {

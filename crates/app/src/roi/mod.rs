@@ -35,7 +35,7 @@ mod panel;
 mod paper;
 mod settings;
 mod store;
-pub use store::{SavedRois, measured};
+pub use store::{SavedRois, images_with_rois, measured};
 mod slab;
 pub use values::of_measurement as value_of;
 #[cfg(test)]
@@ -334,6 +334,15 @@ impl Rois {
             && self.waiting.is_none()
             && self.ordered > 0
             && self.labels.iter().all(|l| !l.is_waiting())
+    }
+
+    /// The images that have ROIs now, saved or not. `None` until they have been read.
+    pub fn drawn_on(&self) -> Option<HashSet<(ImageId, u32)>> {
+        let place = |key| self.images.place(key);
+        let some = |key: &ImageKey| self.document.rois(*key).next().is_some();
+        let places = self.document.images().filter(some).filter_map(place);
+        let places = places.map(|p| (p.image, p.source.frame));
+        self.loaded.then(|| places.collect())
     }
 
     /// Something is not in the library yet.

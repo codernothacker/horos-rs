@@ -165,6 +165,7 @@ impl Browser {
                 self.open(study, None, &mut cx.requests);
             }
         }
+        self.marked_entries(ui, cx);
         feature::study_entries(ui, cx.services, &studies);
         ui.menu_button("Status", |ui| {
             for status in StudyStatus::ALL {

@@ -7,7 +7,7 @@ use crate::browser::Clean;
 use crate::timing::Action;
 use eframe::egui::{self, ViewportCommand, ViewportId, vec2};
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 use viewer_library::{AlbumKind, StudyFilter, StudySort};
 
 /// Studies in the library when this part began.
@@ -43,6 +43,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         step("conflicts", decide, compared),
         step("conflict-solved", use_new, still_three),
         step("clean-up", clean_up, found),
+        step("default-albums", default_albums, albums_are_there),
+        step("comment-question", ask_comment, idle),
+        step("columns-of-horos", save_comment, columns_shown),
+        step("columns-as-before", usual_columns, idle),
         Box::new(Narrow(480.0)),
         Box::new(Narrow(1200.0)),
     ]
@@ -336,6 +340,64 @@ fn found(app: &mut App) -> Result<Option<String>, String> {
     Ok(ready.and(found).map(|n| format!("{n} would be deleted")))
 }
 
+fn default_albums(app: &mut App) -> Result<(), String> {
+    app.browser.close_dialog();
+    app.browser.create_default_albums();
+    Ok(())
+}
+
+fn albums_are_there(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let albums = app.library().ok_or("no library")?.albums();
+    let names: Vec<String> = albums
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|a| a.name)
+        .collect();
+    let there = ["Just Added (last hour)", "Yesterday CT"].map(|n| names.iter().any(|a| a == n));
+    Ok(ready
+        .filter(|_| there == [true; 2])
+        .map(|_| format!("{} albums", names.len())))
+}
+
+fn ask_comment(app: &mut App) -> Result<(), String> {
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    app.browser.select(0, study);
+    app.browser.edit_comment();
+    Ok(())
+}
+
+fn save_comment(app: &mut App) -> Result<(), String> {
+    app.browser.close_dialog();
+    let study = app.browser.row(0).ok_or("the library is empty")?.id;
+    let library = app.library().ok_or("no library")?;
+    for number in 2..=4 {
+        let text = format!("Example {number}");
+        let done = library.set_more_comment(study, number, &text);
+        done.map_err(|e| e.to_string())?;
+    }
+    let album = library.albums().map_err(|e| e.to_string())?;
+    let album = album.iter().find(|a| a.kind == AlbumKind::Manual);
+    let album = album.ok_or("no album")?.id;
+    let done = library.add_to_album(album, &[study]);
+    done.map_err(|e| e.to_string())?;
+    app.settings_mut().browser.columns = crate::browser::more_columns();
+    app.browser.refresh();
+    Ok(())
+}
+
+fn columns_shown(app: &mut App) -> Result<Option<String>, String> {
+    let ready = idle(app)?;
+    let row = app.browser.row(0).ok_or("the library is empty")?;
+    let there = row.more_comments[2] == "Example 4" && !row.albums.is_empty();
+    Ok(ready.filter(|_| there))
+}
+
+fn usual_columns(app: &mut App) -> Result<(), String> {
+    app.settings_mut().browser.columns.clear();
+    Ok(())
+}
+
 /// A command, and when its result is there.
 struct Do(&'static str, Begin, End);
 
@@ -406,12 +468,21 @@ impl Step for LastStudy {
     }
 }
 
-/// From the end of the list to its start, a few rows with each frame.
+/// Frames of [`Scroll`].
+const SCROLLED: u32 = 100;
+
+/// From the end of the list to its start, some rows with each frame.
 struct Scroll(Option<(u32, Instant, u32)>);
 
 impl Step for Scroll {
     fn name(&self) -> String {
         "scroll".into()
+    }
+
+    /// 400 ms for each frame. The machines of GitHub need up to 204 ms for one, without a
+    /// graphics card.
+    fn limit(&self) -> Duration {
+        Duration::from_millis(400) * SCROLLED
     }
 
     fn done(
@@ -420,10 +491,9 @@ impl Step for Scroll {
         app: &mut App,
         _: &egui::Context,
     ) -> Result<bool, String> {
-        const FRAMES: u32 = 300;
         let total = app.browser.total().unwrap_or(0);
         let (at, since, frames) = self.0.get_or_insert((total, Instant::now(), 0));
-        *at = at.saturating_sub(total.div_ceil(FRAMES));
+        *at = at.saturating_sub(total.div_ceil(SCROLLED));
         *frames += 1;
         app.browser.reveal(*at);
         let ms = since.elapsed().as_secs_f64() * 1e3 / f64::from(*frames);

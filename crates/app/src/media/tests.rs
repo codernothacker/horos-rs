@@ -108,7 +108,8 @@ fn the_menu_exports_what_is_selected() {
     let study = studies(&mut p)[1];
     assert_eq!(page(app(&mut p)).what, What::Studies(vec![study]));
     // Who it is about, and how much.
-    p.get_by_label_contains("Example Mixed, 2026-07-02, Mixed: 3 files");
+    let date = crate::browser::date("20260702");
+    p.get_by_label_contains(&format!("Example Mixed, {date}, Mixed: 3 files"));
     p.get_by_label("Export of 1 study");
     p.get_by_label("The copies name the patients. Whoever gets them can read that.");
     // Nothing is chosen, and the button says why nothing happens.
