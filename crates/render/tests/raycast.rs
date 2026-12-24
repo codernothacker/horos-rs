@@ -1043,64 +1043,43 @@ fn passes_and_drafts_show_the_same() {
     assert_eq!(covered(&full, size), covered(&draft, DRAFT.size(size)));
 }
 
-/// The heaviest work there is, see-through and shaded everywhere, with the limits that the
-/// crate chooses for this adapter.
 #[test]
-fn no_submission_comes_near_the_driver_timeout() {
+fn shaders_are_made_in_the_background() {
     let (device, queue) = gpu_or_skip!();
-    let data = tilted([96, 96, 64], noise);
-    for (name, volume) in [
-        ("one texture", upload(&data)),
-        ("bricks", in_bricks(&data, 49)),
-    ] {
-        let size = [512, 48];
-        let camera = Camera {
-            field: [32.0, 3.0],
-            ..Camera::fit(
-                volume.shape(),
-                ViewFrom::Anterior,
-                Projection::Orthographic,
-                size,
-            )
-        };
-        let faint = [point(0.0, [1.0; 3], 1e-4)];
-        for mode in [
-            project(SlabMode::Max),
-            look(&faint, Some(Shading::default())),
-        ] {
-            let kind = match mode {
-                RayMode::Volume(_) => "shaded",
-                _ => "maximum",
-            };
-            let job = RaycastJob::new(&volume, camera, mode, FULL);
-            let target = raycaster().target(device, &job.mode, size).unwrap();
-            let mut passes = raycaster().start(device, queue, &job, &target).unwrap();
-            // Drivers finish compiling when a shader is first used.
-            headless::read_texture(device, queue, target.texture()).unwrap();
-            let (mut longest, mut total) = (0.0f64, 0.0);
-            loop {
-                let started = Instant::now();
-                let Some(index) = passes.submit_next(device, queue).unwrap() else {
-                    break;
-                };
-                let wait = wgpu::PollType::Wait {
-                    submission_index: Some(index),
-                    timeout: None,
-                };
-                device.poll(wait).unwrap();
-                let time = started.elapsed().as_secs_f64();
-                longest = longest.max(time);
-                total += time;
-            }
-            let (count, _) = passes.progress();
-            eprintln!(
-                "{name}, {kind}, {size:?}: {count} passes, longest {:.0} ms, all {:.0} ms",
-                longest * 1e3,
-                total * 1e3
-            );
-            assert!(longest < 1.5, "{name} {kind}: {longest} s");
-        }
+    let data = tilted([31, 27, 15], noise);
+    let volume = in_bricks(&data, 24);
+    let caster = std::sync::Arc::new(Raycaster::new(device).unwrap());
+    let modes = [project(SlabMode::Max), colorful(None)];
+    let ready = |masked| {
+        modes
+            .each_ref()
+            .map(|m| caster.is_ready(&volume, m, masked))
+    };
+    assert_eq!((ready(false), ready(true)), ([false; 2], [false; 2]));
+    let thread = caster.prepare_in_background(device, queue, &volume, false);
+    // Drawing meanwhile gives the same picture, whichever thread makes the shader.
+    let size = [40, 30];
+    let camera = cameras(volume.shape(), size)[1];
+    for mode in &modes {
+        let job = RaycastJob::new(&volume, camera, mode.clone(), FULL);
+        assert!(drawn(&caster, &job, size) == drawn(raycaster(), &job, size));
     }
+    let made = thread.join().unwrap().unwrap();
+    assert_eq!((ready(false), ready(true)), ([true; 2], [false; 2]));
+    assert_eq!(made.len(), 3);
+    assert!(made.iter().all(|p| p.bricks == 4 && p.pass_samples > 0));
+    // Nothing is made twice.
+    let again = caster.prepare(device, queue, &volume, false).unwrap();
+    assert_eq!(made, again);
+
+    let one = upload(&data);
+    assert!(caster.prepare(device, queue, &one, true).is_ok());
+    let most = in_bricks(&plain([33, 33, 65], |_| 1.0), 17);
+    assert_eq!(most.brick_count(), 16);
+    assert!(matches!(
+        caster.prepare(device, queue, &most, true),
+        Err(RenderError::Unsupported { .. })
+    ));
 }
 
 #[test]

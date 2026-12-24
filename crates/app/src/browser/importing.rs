@@ -147,7 +147,8 @@ impl Report {
             (s.duplicates, "already in the library"),
             (
                 s.conflicts,
-                "with the ID of another image but different content: both kept, the first is shown",
+                "with the ID of another image but different content. Both are kept and the first is \
+                 used, until you decide in the study list",
             ),
             (s.restored, "restored"),
             (s.not_dicom, "not DICOM"),
