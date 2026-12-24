@@ -129,6 +129,19 @@ impl SavedView {
         self.layout.map(|n| n.clamp(1, MOST))
     }
 
+    /// Without what is only known of tiles that were drawn: their size, and the window seen.
+    #[cfg(test)]
+    pub fn without_measures(&self, of: impl Fn(usize) -> bool) -> Self {
+        let mut view = self.clone();
+        for (i, tile) in view.tiles.iter_mut().enumerate() {
+            if let Some(tile) = tile.as_mut().filter(|_| of(i)) {
+                tile.seen = SavedWindow::Default;
+                (tile.size, tile.scale) = Default::default();
+            }
+        }
+        view
+    }
+
     /// The place of the active tile in [`Self::pictures`].
     pub fn active(&self) -> usize {
         if self.enlarged { 0 } else { self.active }
@@ -450,18 +463,8 @@ mod tests {
             view(app(p)).unwrap().save()
         };
         let value = serde_json::to_value(&saved).unwrap();
-        // Tiles behind the enlarged one have not been drawn again: they have no size and no
-        // window yet, and nobody prints them.
-        let known = |view: &SavedView| {
-            let mut view = view.clone();
-            for (i, tile) in view.tiles.iter_mut().enumerate() {
-                if let Some(tile) = tile.as_mut().filter(|_| i != view.active) {
-                    tile.seen = SavedWindow::Default;
-                    (tile.size, tile.scale) = Default::default();
-                }
-            }
-            view
-        };
+        // Tiles behind the enlarged one have not been drawn again, and nobody prints them.
+        let known = |view: &SavedView| view.without_measures(|i| i != view.active);
         assert_eq!(known(&again(&mut p, value.clone())), known(&saved));
 
         // A series and an image that are gone, and fields that nobody knows.
