@@ -237,6 +237,11 @@ fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             draw::plane_mouse(ui, scene, curve, *view, points(*r))
         })
         .collect();
+    // The dock lies below the cross sections, and there is no picture under it.
+    if let Some(last) = places.sections.last() {
+        let below = Rect::from_min_max(last.left_bottom(), area.max);
+        ui.painter().rect_filled(points(below), 0.0, theme::IMAGE);
+    }
     curve.follow(scene.planes.get().crosshair());
     let on_curved = places.curved.filter(large).map(|r| {
         let r = points(r);
