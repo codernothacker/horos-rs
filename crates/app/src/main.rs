@@ -21,6 +21,7 @@ mod print;
 mod prototype;
 mod report;
 mod restart;
+mod roi;
 mod session;
 mod settings;
 mod tasks;

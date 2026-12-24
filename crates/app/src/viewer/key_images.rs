@@ -66,6 +66,11 @@ impl KeyImages {
         self.shown.iter().map(frame).collect()
     }
 
+    /// The image at a place of the tile.
+    pub fn entry(&self, index: usize) -> Option<&FrameEntry> {
+        Some(&self.all[*self.shown.get(index)?].entry)
+    }
+
     pub fn is_key(&self, index: usize) -> bool {
         self.shown
             .get(index)

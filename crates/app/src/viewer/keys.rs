@@ -1,9 +1,11 @@
 //! What the keys and the mouse do, and the list of it.
 
 use super::{StudyView, ViewContext, ViewRequest};
+use crate::roi::TOOLS;
 use crate::theme;
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
 use viewer_engine::{Command, WindowChoice, WindowPreset, Zoom};
+use viewer_roi_tools::Tool;
 
 #[derive(Clone, Debug)]
 enum Act {
@@ -16,6 +18,8 @@ enum Act {
     NextKey(bool),
     /// From 0.
     Preset(usize),
+    /// Of ROIs.
+    Tool(Tool),
     Undo,
     Redo,
     Smooth,
@@ -110,12 +114,12 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
                         command(Modifiers::COMMAND, Key::Z, Act::Undo),
                     ],
                     name: None,
-                    text: "Redo, redo, undo",
+                    text: "Redo, redo, undo; of ROIs while a tool is active",
                 },
                 plain(&[(Key::F11, Act::FullScreen)], "Full screen"),
                 plain(
                     &[(Key::Escape, Act::Back)],
-                    "Back to all tiles, or from the full screen",
+                    "End the ROI tool; back to all tiles, or from the full screen",
                 ),
                 plain(&[(Key::F1, Act::Help)], "This list"),
             ],
@@ -134,10 +138,17 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
                 ),
             ],
         ),
+        (
+            "ROIs",
+            TOOLS
+                .iter()
+                .map(|(tool, text, key)| plain(&[(*key, Act::Tool(*tool))], text))
+                .collect(),
+        ),
     ]
 }
 
-const MOUSE: [(&str, &str); 7] = [
+const MOUSE: [(&str, &str); 9] = [
     ("Wheel", "Change the image"),
     ("Drag", "Window: right widens, up raises the level"),
     ("Right-drag", "Pan"),
@@ -148,6 +159,11 @@ const MOUSE: [(&str, &str); 7] = [
         "One tile alone, or all again; fit with one tile",
     ),
     ("Drag a series", "Into the tile where it is dropped"),
+    (
+        "Drag with an ROI tool",
+        "Draw, or move an ROI and its values",
+    ),
+    ("Enter, Del", "End a polygon, delete a point or an ROI"),
 ];
 
 fn name(modifiers: Modifiers, key: Key) -> String {
@@ -192,6 +208,12 @@ impl StudyView {
         if egui::Popup::is_any_open(ui.ctx()) {
             return;
         }
+        for key in [Key::Escape, Key::Enter, Key::Delete, Key::Backspace] {
+            let pressed = !self.help && ui.input(|i| i.key_pressed(key));
+            if pressed && self.rois.key_pressed(ui, key) {
+                ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
+            }
+        }
         for shortcut in shortcuts().into_iter().flat_map(|g| g.1) {
             for (modifiers, key, act) in shortcut.keys {
                 if self.help && !matches!(act, Act::Help | Act::Back) {
@@ -223,6 +245,7 @@ impl StudyView {
                     self.apply(Command::SetWindowValues(preset.window()));
                 }
             }
+            Act::Tool(tool) => self.rois.set_tool(Some(*tool)),
             Act::Undo => self.undo(true),
             Act::Redo => self.undo(false),
             Act::Smooth => self.toggle_smooth(cx),

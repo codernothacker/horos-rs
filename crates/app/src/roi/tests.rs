@@ -1,0 +1,480 @@
+use crate::app::App;
+use crate::testing::make_test_data::roi::{self as data, HEIGHT, SPACING, WIDTH};
+use crate::testing::{Program, app, open, until, view, with_data};
+use crate::viewer::StudyView;
+use eframe::egui::{self, Event, Key, Modifiers, PointerButton, Pos2, vec2};
+use egui_kittest::kittest::Queryable;
+use std::sync::Arc;
+use viewer_engine::{Command, Zoom};
+use viewer_roi::{Point, Roi, Shape, Spacing, angle_degrees};
+use viewer_roi_tools::Tool;
+use viewer_types::{Frame, Pixels};
+
+fn program(folder: &std::path::Path) -> Program {
+    let mut p = with_data(folder, 1, data::make);
+    open(&mut p, "Regions");
+    p
+}
+
+fn rois(p: &mut Program) -> &mut super::Rois {
+    let a = app(p);
+    let id = view(a).unwrap().id;
+    a.view_mut(id).unwrap().rois_mut()
+}
+
+fn study(p: &mut Program) -> &mut StudyView {
+    let a = app(p);
+    let id = view(a).unwrap().id;
+    a.view_mut(id).unwrap()
+}
+
+fn settle(p: &mut Program) {
+    until(p, "values", |a| view(a).is_some_and(StudyView::settled));
+}
+
+/// Takes a tool, and waits until the image can be drawn on.
+fn take(p: &mut Program, key: Key) {
+    p.key_press(key);
+    p.step();
+    until(p, "description", |a| {
+        let rois = view(a).unwrap().rois();
+        rois.on_screen
+            .iter()
+            .all(|c| rois.images.facts(c.1.key).is_some())
+    });
+}
+
+fn at(p: &mut Program, x: f64, y: f64) -> Pos2 {
+    let tile = study(p).active_tile();
+    rois(p).to_screen(tile, Point::new(x, y)).expect("an image")
+}
+
+fn button(p: &mut Program, pos: Pos2, pressed: bool, modifiers: Modifiers) {
+    p.event(Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers,
+    });
+    p.step();
+}
+
+fn pull_with(p: &mut Program, points: &[(f64, f64)], modifiers: Modifiers) {
+    let points: Vec<Pos2> = points.iter().map(|(x, y)| at(p, *x, *y)).collect();
+    p.hover_at(points[0]);
+    p.step();
+    button(p, points[0], true, modifiers);
+    for to in &points[1..] {
+        p.hover_at(*to);
+        p.step();
+    }
+    button(p, *points.last().unwrap(), false, modifiers);
+}
+
+/// Press at the first point, over the others, and let go at the last one.
+fn pull(p: &mut Program, points: &[(f64, f64)]) {
+    pull_with(p, points, Modifiers::NONE);
+}
+
+/// Clicks so far apart in time that they are no double click.
+fn click(p: &mut Program, x: f64, y: f64) {
+    p.input_mut().time = Some(p.ctx.input(|i| i.time) + 1.0);
+    p.step();
+    let pos = at(p, x, y);
+    p.hover_at(pos);
+    p.step();
+    button(p, pos, true, Modifiers::NONE);
+    button(p, pos, false, Modifiers::NONE);
+}
+
+fn last(p: &mut Program) -> Arc<Roi> {
+    let tile = study(p).active_tile();
+    rois(p).on_image(tile).last().cloned().expect("an ROI")
+}
+
+fn lines(p: &mut Program) -> Vec<String> {
+    settle(p);
+    let labels = &rois(p).labels;
+    labels.iter().flat_map(|l| l.lines.clone()).collect()
+}
+
+fn near(a: Point, b: (f64, f64)) {
+    let off = (a.x - b.0).hypot(a.y - b.1);
+    assert!(off < 0.02, "{a:?} is not {b:?}");
+}
+
+fn frame(slice: u32) -> Frame {
+    let pixels = (0..WIDTH * HEIGHT).map(|i| data::value(i % WIDTH, i / WIDTH, slice) as f32);
+    Frame {
+        width: WIDTH,
+        height: HEIGHT,
+        pixels: Pixels::Gray(pixels.collect::<Vec<_>>().into()),
+        inverted: false,
+        geometry: None,
+        pixel_spacing: None,
+        default_window: None,
+        voi_function: Default::default(),
+        voi_lut: None,
+    }
+}
+
+/// How the image can lie on the screen.
+#[derive(Clone, Copy, Debug)]
+struct Lie {
+    zoom: f64,
+    flip: bool,
+    turn: f64,
+}
+
+/// Draws one of every kind, and checks points and values against the library.
+fn draw_all(p: &mut Program, lie: Lie) {
+    study(p).apply(Command::Reset);
+    study(p).apply(Command::SetZoom(Zoom::Scale(lie.zoom)));
+    if lie.flip {
+        study(p).apply(Command::FlipHorizontal);
+    }
+    study(p).apply(Command::SetRotation(lie.turn));
+    p.step();
+    p.step();
+    let mm = Spacing::millimetres(SPACING[0], SPACING[1]).unwrap();
+    let (a, b) = ((90.0, 70.0), (130.0, 100.0));
+    let points = |p: &mut Program| last(p).shape.handles();
+
+    take(p, Key::L);
+    pull(p, &[a, (100.0, 90.0), b]);
+    let h = points(p);
+    near(h[0], a);
+    near(h[1], b);
+    assert!(matches!(last(p).shape, Shape::Length { .. }));
+    // 40 columns of 0.5 mm and 30 rows of 0.8 mm.
+    let length = last(p).length(mm).unwrap();
+    assert!(
+        (length - 20.0_f64.hypot(24.0)).abs() < 0.02,
+        "{length} {lie:?}"
+    );
+
+    take(p, Key::W);
+    pull(p, &[a, b]);
+    assert!(matches!(last(p).shape, Shape::Arrow { .. }));
+    near(points(p)[0], a);
+
+    take(p, Key::Q);
+    pull(p, &[a, b]);
+    let Shape::Rect { a: from, b: to } = last(p).shape else {
+        panic!("{lie:?}")
+    };
+    near(from, a);
+    near(to, b);
+
+    take(p, Key::C);
+    pull(p, &[(100.0, 80.0), (120.0, 95.0)]);
+    let Shape::Oval { center, rx, ry } = last(p).shape else {
+        panic!("{lie:?}")
+    };
+    near(center, (100.0, 80.0));
+    near(Point::new(rx, ry), (20.0, 15.0));
+
+    take(p, Key::A);
+    for (x, y) in [(90.0, 70.0), (100.0, 100.0), (130.0, 100.0)] {
+        click(p, x, y);
+    }
+    assert!(matches!(last(p).shape, Shape::Angle { .. }), "{lie:?}");
+    let angle = angle_degrees(&last(p).shape, mm).unwrap();
+    // The sides are (-5, -24) mm and (15, 0) mm.
+    let by_hand = 180.0 - (24.0_f64 / 5.0).atan().to_degrees();
+    assert!((angle - by_hand).abs() < 0.1, "{angle} {by_hand} {lie:?}");
+
+    take(p, Key::Y);
+    for (x, y) in [(80.0, 70.0), (120.0, 70.0), (80.0, 100.0), (120.0, 90.0)] {
+        click(p, x, y);
+    }
+    let Shape::Cobb { first, second } = last(p).shape else {
+        panic!("{lie:?}")
+    };
+    near(first[1], (120.0, 70.0));
+    near(second[0], (80.0, 100.0));
+
+    for (key, closed) in [(Key::G, true), (Key::U, false)] {
+        take(p, key);
+        let corners = [(80.0, 70.0), (120.0, 75.0), (110.0, 100.0), (85.0, 95.0)];
+        for (x, y) in corners {
+            click(p, x, y);
+        }
+        p.key_press(Key::Enter);
+        p.step();
+        let shape = last(p).shape.clone();
+        assert_eq!(matches!(shape, Shape::ClosedPolygon(_)), closed);
+        assert_eq!(matches!(shape, Shape::OpenPolygon(_)), !closed);
+        for (h, c) in shape.handles().iter().zip(corners) {
+            near(*h, c);
+        }
+        assert_eq!(shape.handles().len(), 4);
+    }
+
+    take(p, Key::D);
+    pull(
+        p,
+        &[(80.0, 70.0), (110.0, 72.0), (112.0, 95.0), (84.0, 96.0)],
+    );
+    assert!(matches!(last(p).shape, Shape::Pencil(_)), "{lie:?}");
+    near(points(p)[1], (110.0, 72.0));
+
+    take(p, Key::X);
+    click(p, 101.0, 83.0);
+    let Shape::Point(point) = last(p).shape else {
+        panic!("{lie:?}")
+    };
+    near(point, (101.0, 83.0));
+
+    take(p, Key::B);
+    pull(p, &[(90.0, 80.0), (110.0, 80.0)]);
+    let Shape::Brush(mask) = last(p).shape.clone() else {
+        panic!("{lie:?}")
+    };
+    // Radius 5 around a line of 20 pixels. Pixel centres on the edge may go either way.
+    assert!(mask.contains(90, 84) && mask.contains(110, 76) && mask.contains(114, 80));
+    assert!(!mask.contains(100, 86) && !mask.contains(100, 74) && !mask.contains(116, 80));
+    let before = mask.count();
+    take(p, Key::E);
+    pull(p, &[(100.0, 80.0), (100.0, 81.0)]);
+    let Shape::Brush(mask) = last(p).shape.clone() else {
+        panic!("{lie:?}")
+    };
+    assert!(mask.count() < before && !mask.contains(100, 80), "{lie:?}");
+
+    take(p, Key::T);
+    click(p, 95.0, 90.0);
+    let Shape::Text { at, .. } = last(p).shape else {
+        panic!("{lie:?}")
+    };
+    near(at, (95.0, 90.0));
+    p.key_press(Key::Escape);
+    p.step();
+}
+
+#[test]
+fn every_tool_draws_where_the_pointer_is() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let mut drawn = 0;
+    for lie in [
+        Lie {
+            zoom: 0.5,
+            flip: false,
+            turn: 0.0,
+        },
+        Lie {
+            zoom: 1.0,
+            flip: true,
+            turn: 0.0,
+        },
+        Lie {
+            zoom: 3.0,
+            flip: false,
+            turn: 0.0,
+        },
+        Lie {
+            zoom: 3.0,
+            flip: true,
+            turn: 1.0,
+        },
+        Lie {
+            zoom: 1.0,
+            flip: false,
+            turn: std::f64::consts::FRAC_PI_2,
+        },
+    ] {
+        draw_all(&mut p, lie);
+        // Every kind once; the eraser changes the brush.
+        drawn += 12;
+        assert_eq!(rois(&mut p).on_image(0).len(), drawn, "{lie:?}");
+        p.key_press(Key::Escape);
+        p.step();
+        p.key_press(Key::Escape);
+        p.step();
+        assert_eq!(rois(&mut p).tool(), None);
+    }
+}
+
+#[test]
+fn values_are_those_of_the_library_with_units() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    take(&mut p, Key::Q);
+    // Between pixels, so that it holds the columns 20 to 29 and the rows 40 to 44.
+    pull(&mut p, &[(19.5, 39.5), (29.5, 44.5)]);
+    let text = lines(&mut p);
+    let roi = last(&mut p);
+    let stats = roi
+        .statistics(&frame(1), viewer_roi::Channel::Value)
+        .unwrap();
+    assert_eq!(stats.count, 50);
+    // By hand: 2 * 24.5 - 42 + 10.
+    assert!((stats.mean - 17.0).abs() < 1e-6, "{stats:?}");
+    assert!(text.iter().any(|t| t.starts_with("Mean 17 HU")), "{text:?}");
+    assert!(
+        text.contains(&"Min 6  Max 28 HU  50 pixels".into()),
+        "{text:?}"
+    );
+    // 10 columns of 0.5 mm by 5 rows of 0.8 mm.
+    assert!(text.contains(&"Area 20.000 mm\u{b2}".into()), "{text:?}");
+
+    // While it is moved, the old numbers are gone at once.
+    p.key_press(Key::M);
+    p.step();
+    let from = at(&mut p, 24.0, 42.0);
+    p.hover_at(from);
+    p.step();
+    button(&mut p, from, true, Modifiers::NONE);
+    let to = at(&mut p, 64.0, 42.0);
+    p.hover_at(to);
+    p.step();
+    p.step();
+    let text: Vec<String> = rois(&mut p).labels[0].lines.clone();
+    assert!(!text.iter().any(|t| t.contains("Mean")), "{text:?}");
+    assert!(text.contains(&"Pixel values: \u{2026}".into()), "{text:?}");
+    button(&mut p, to, false, Modifiers::NONE);
+    let text = lines(&mut p);
+    assert!(text.iter().any(|t| t.starts_with("Mean 97 HU")), "{text:?}");
+
+    // The size of pixels at the detector, and none at all.
+    for (series, unit) in [(1, "at the detector"), (2, "pixels")] {
+        let id = study(&mut p).series_ids()[series];
+        let a = app(&mut p);
+        let v = view(a).unwrap().id;
+        a.with_view(v, |view, services| view.show_series(0, id, services));
+        settle(&mut p);
+        take(&mut p, Key::L);
+        pull(&mut p, &[(20.0, 20.0), (60.0, 50.0)]);
+        let text = lines(&mut p);
+        let wanted = match unit {
+            "pixels" => "Length 50.0 pixels".to_owned(),
+            _ => "Length 1.000 cm at the detector".to_owned(),
+        };
+        assert!(text.contains(&wanted), "{text:?}");
+    }
+}
+
+#[test]
+fn two_tiles_show_the_same_rois_and_undo_has_an_order() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let id = study(&mut p).series_ids()[0];
+    let a = app(&mut p);
+    let v = view(a).unwrap().id;
+    a.set_layout(v, 1, 2);
+    a.with_view(v, |view, services| view.show_series(1, id, services));
+    settle(&mut p);
+    take(&mut p, Key::L);
+    pull(&mut p, &[(50.0, 50.0), (90.0, 80.0)]);
+    p.step();
+    assert_eq!(rois(&mut p).on_image(0), rois(&mut p).on_image(1));
+    settle(&mut p);
+    let labels = &rois(&mut p).labels;
+    assert_eq!(labels.len(), 2);
+    assert_eq!(labels[0].lines, labels[1].lines);
+
+    take(&mut p, Key::Q);
+    pull(&mut p, &[(60.0, 60.0), (100.0, 100.0)]);
+    let count = |p: &mut Program| {
+        p.step();
+        rois(p).on_image(0).len()
+    };
+    assert_eq!(count(&mut p), 2);
+    let command = |p: &mut Program, modifiers, key| {
+        p.key_press_modifiers(modifiers, key);
+        p.step();
+    };
+    command(&mut p, Modifiers::COMMAND, Key::Z);
+    assert_eq!(count(&mut p), 1);
+    command(&mut p, Modifiers::COMMAND, Key::Z);
+    assert_eq!(count(&mut p), 0);
+    command(&mut p, Modifiers::COMMAND | Modifiers::SHIFT, Key::Z);
+    command(&mut p, Modifiers::COMMAND, Key::Y);
+    assert_eq!(count(&mut p), 2);
+
+    // Without a tool it is about the view, and the ROIs stay.
+    while rois(&mut p).tool().is_some() {
+        p.key_press(Key::Escape);
+        p.step();
+    }
+    let inverted = |a: &App| view(a).unwrap().active().unwrap().viewport.state().invert;
+    p.key_press(Key::I);
+    p.step();
+    assert!(inverted(app(&mut p)));
+    command(&mut p, Modifiers::COMMAND, Key::Z);
+    assert!(!inverted(app(&mut p)));
+    assert_eq!(count(&mut p), 2);
+}
+
+#[test]
+fn the_pointer_belongs_to_one_of_the_two() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let window = |p: &mut Program| {
+        let v = view(app(p)).unwrap();
+        v.active().unwrap().viewport.windowing().unwrap().window
+    };
+    let before = window(&mut p);
+    take(&mut p, Key::L);
+    pull(&mut p, &[(50.0, 50.0), (90.0, 80.0)]);
+    assert_eq!(window(&mut p), before);
+    // Nothing is there to erase, so the drag is one of the viewer.
+    take(&mut p, Key::E);
+    pull(&mut p, &[(150.0, 20.0), (190.0, 50.0)]);
+    assert_ne!(window(&mut p), before);
+    assert_eq!(rois(&mut p).on_image(0).len(), 1);
+
+    // The values can be moved, and the image stays.
+    p.key_press(Key::M);
+    p.step();
+    settle(&mut p);
+    let before = window(&mut p);
+    let label = rois(&mut p).labels[0].rect;
+    crate::testing::drag(
+        &mut p,
+        PointerButton::Primary,
+        label.center(),
+        vec2(60.0, -40.0),
+    );
+    p.step();
+    let moved = rois(&mut p).labels[0].rect;
+    assert!((moved.center() - label.center() - vec2(60.0, -40.0)).length() < 1.0);
+    assert_eq!(window(&mut p), before);
+
+    // Another tool is refused with a reason at the pointer.
+    take(&mut p, Key::Q);
+    pull(&mut p, &[(-900.0, 20.0), (-900.0, 20.0)]);
+    // A double click must not put one tile over the others.
+    assert!(!view(app(&mut p)).unwrap().is_enlarged());
+}
+
+#[test]
+fn names_and_colours_are_typed_as_they_are() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    take(&mut p, Key::T);
+    click(&mut p, 60.0, 60.0);
+    p.step();
+    // The field for the text has the keyboard, so letters are no shortcuts.
+    p.event(Event::Text(" for L & Q \u{e4}".into()));
+    p.step();
+    assert!(rois(&mut p).is_unsaved());
+    p.key_press(Key::Enter);
+    p.step();
+    p.step();
+    let Shape::Text { text, .. } = last(&mut p).shape.clone() else {
+        panic!()
+    };
+    assert_eq!(text, "Text for L & Q \u{e4}");
+    assert_eq!(rois(&mut p).tool(), Some(Tool::Text));
+    p.get_by_label("Locked").click();
+    p.step();
+    p.step();
+    assert!(last(&mut p).locked);
+    // A locked ROI is not deleted.
+    p.key_press(Key::Delete);
+    p.step();
+    assert_eq!(rois(&mut p).on_image(0).len(), 1);
+    let _ = egui::Rect::NOTHING;
+}
