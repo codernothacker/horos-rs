@@ -164,6 +164,32 @@ fn pet() -> Phantom {
     pet
 }
 
+/// One voxel can be hotter than all others together.
+#[test]
+fn a_hot_voxel_does_not_set_the_first_window() {
+    let hot = |modality: &str, factor: Option<f64>| {
+        let mut series = pet();
+        series.header.suv_factor = factor;
+        series.field = Arc::new(|p| match p[0].hypot(p[1]).hypot(p[2] - 20.0) < 2.0 {
+            true => 1e6,
+            false => activity(p),
+        });
+        let modality = modality.to_owned();
+        series.adjust = Arc::new(move |_, h| {
+            Arc::make_mut(&mut h.file).modality = Some(modality.clone());
+        });
+        series.build().unwrap()
+    };
+    let suv = hot("PT", Some(0.002));
+    assert!(suv.range()[1] > 9e5);
+    assert_eq!(suv.usual_range(), [0.0, 3000.0]);
+    for other in [hot("PT", None), hot("NM", None)] {
+        let [low, high] = other.usual_range();
+        assert!((400.0..600.0).contains(&low), "{low}");
+        assert!((1500.0..2000.0).contains(&high), "{high}");
+    }
+}
+
 fn with_file(mut series: Phantom, change: fn(&mut FileHeader)) -> Arc<SeriesVolume> {
     series.adjust = Arc::new(move |_, h| change(Arc::make_mut(&mut h.file)));
     Arc::new(series.build().unwrap())

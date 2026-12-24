@@ -252,6 +252,7 @@ pub(crate) fn unseen(
         function: VoiFunction::default(),
         lut_range: None,
         range: None,
+        usual: None,
         fractional: false,
     };
     let viewport = picture

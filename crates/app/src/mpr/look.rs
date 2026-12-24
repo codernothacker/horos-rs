@@ -104,7 +104,7 @@ pub struct SavedLook {
 impl Look {
     pub fn of(volume: &SeriesVolume) -> Self {
         let from_file = volume.window().map(|w| (w, volume.voi_function()));
-        let (window, voi) = from_file.unwrap_or((full_range(volume), VoiFunction::LinearExact));
+        let (window, voi) = from_file.unwrap_or((usual_range(volume), VoiFunction::LinearExact));
         Self {
             window,
             voi,
@@ -155,7 +155,15 @@ impl Look {
 }
 
 pub fn full_range(volume: &SeriesVolume) -> Window {
-    let [min, max] = volume.range().map(f64::from);
+    between(volume.range().map(f64::from))
+}
+
+/// For a series whose files name no window.
+pub fn usual_range(volume: &SeriesVolume) -> Window {
+    between(volume.usual_range())
+}
+
+fn between([min, max]: [f64; 2]) -> Window {
     Window {
         center: (min + max) / 2.0,
         width: (max - min).max(1e-6),

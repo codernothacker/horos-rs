@@ -76,6 +76,17 @@ fn default_window_comes_from_the_file_or_the_range() {
     assert_eq!((w.linear(-1000.0), w.linear(3000.0)), (0.0, 1.0));
     assert!(w.linear(-999.0) > 0.0 && w.linear(2999.0) < 1.0);
 
+    // Not from a range that a hot pixel has spoiled, but "all values" are all.
+    let mut v = Viewport::new(1, SIZE);
+    let mut hot = image([10, 10]);
+    (hot.window, hot.range) = (None, Some([0.0, 5000.0]));
+    hot.usual = Some([0.0, 60.0]);
+    v.set_image(hot);
+    assert_eq!(window(&v).linear(60.0), 1.0);
+    v.apply(Command::SetWindow(WindowChoice::AutoRange));
+    assert_eq!(window(&v).linear(5000.0), 1.0);
+    assert!(window(&v).linear(60.0) < 0.1);
+
     // A blank first slice does not set the window for the series.
     let mut v = Viewport::new(2, SIZE);
     let mut blank = image([10, 10]);

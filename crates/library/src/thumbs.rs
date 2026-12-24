@@ -10,6 +10,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::OptionalExtension;
+use viewer_dicom_core::dicom_object::Tag;
 use viewer_dicom_core::{DicomFile, is_video};
 use viewer_types::{Frame, Pixels, Window};
 
@@ -24,6 +25,9 @@ const TRIES: usize = 5;
 /// After this a frame that failed is tried again: a newer version of the
 /// program may read it.
 const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
+
+const SEGMENTATION: &str = "1.2.840.10008.5.1.4.1.1.66.4";
+const PIXEL_DATA: Tag = Tag(0x7FE0, 0x0010);
 
 /// Why there is no picture of a video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -115,6 +119,7 @@ pub(crate) fn thumbnail(
         let found = frames.find(|f| f.source.frame == frame);
         found.ok_or(Error::NotFound("frame"))?.source
     };
+    let mut empty = false;
     let decoded = match DicomFile::open(&source.path) {
         Ok(f) if is_video(&f.metadata().transfer_syntax_uid) => {
             match videos(&source.path, &f, frame) {
@@ -124,7 +129,11 @@ pub(crate) fn thumbnail(
                 Err(NoPicture::Video) => return Err(Error::Video),
             }
         }
-        file => file.and_then(|f| f.decode_frame(frame)).map(Some),
+        file => file.and_then(|f| {
+            let picture = f.decode_frame(frame)?;
+            empty = is_blank(&picture) && is_empty_segmentation(&f);
+            Ok(Some(picture))
+        }),
     };
     // Only a cache: made again next time if writing fails.
     let keep = |path: &Path, bytes: &[u8]| {
@@ -136,16 +145,52 @@ pub(crate) fn thumbnail(
     };
     // A file that is not there or in use may be readable later.
     let for_now = matches!(&decoded, Err(e) if matches!(parse::problem(e), FileProblem::Io(_)));
-    let Some(picture) = decoded.ok().flatten().and_then(|f| shrink(&f, size)) else {
+    let Some(mut picture) = decoded.ok().flatten().and_then(|f| shrink(&f, size)) else {
         if !for_now {
             keep(&library.no_thumbnail_path(file, frame), b"");
         }
         return Err(Error::Decode);
     };
+    if empty {
+        cross_out(&mut picture);
+    }
     if let Some(png) = write_png(&picture) {
         keep(&cached, &png);
     }
     Ok(picture)
+}
+
+fn is_blank(frame: &Frame) -> bool {
+    matches!(&frame.pixels, Pixels::Gray(values) if values.iter().all(|v| *v == 0.0))
+}
+
+/// Whether no pixel of any frame is set.
+fn is_empty_segmentation(file: &DicomFile) -> bool {
+    if file.metadata().sop_class_uid.as_deref() != Some(SEGMENTATION) {
+        return false;
+    }
+    let pixels = file.data_set().get(PIXEL_DATA).map(|e| e.to_bytes());
+    // Compressed frames are not empty as bytes, and are then shown as they are.
+    matches!(pixels, Some(Ok(bytes)) if bytes.iter().all(|b| *b == 0))
+}
+
+/// A grey ring with a stroke through it, for what holds nothing.
+fn cross_out(picture: &mut Thumbnail) {
+    let (w, h) = (f64::from(picture.width), f64::from(picture.height));
+    let radius = w.min(h) * 0.3;
+    let half = (radius * 0.07).max(0.75);
+    let places = (0..picture.height).flat_map(|y| (0..picture.width).map(move |x| (x, y)));
+    for (pixel, (x, y)) in picture.rgba.as_chunks_mut::<4>().0.iter_mut().zip(places) {
+        let (x, y) = (f64::from(x) + 0.5 - w / 2.0, f64::from(y) + 0.5 - h / 2.0);
+        let from_middle = x.hypot(y);
+        let ring = (from_middle - radius).abs() <= half;
+        let stroke = (x + y).abs() / 2f64.sqrt() <= half && from_middle <= radius * 1.3;
+        pixel.copy_from_slice(if ring || stroke {
+            &[150, 150, 150, 255]
+        } else {
+            &[0, 0, 0, 255]
+        });
+    }
 }
 
 /// Average the pixels under each pixel of the small picture, after the window.
@@ -226,6 +271,13 @@ fn full_range(values: &[f32]) -> Window {
     if low > high {
         return Window {
             center: 0.0,
+            width: 1.0,
+        };
+    }
+    // Nothing is black, not white.
+    if low == 0.0 && high == 0.0 {
+        return Window {
+            center: 1.0,
             width: 1.0,
         };
     }

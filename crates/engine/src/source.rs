@@ -145,6 +145,8 @@ pub struct LoadedFrame {
     /// Smallest and largest finite value. `None` for colour. `[0, 0]` when a grey frame has
     /// no finite value.
     pub range: Option<[f32; 2]>,
+    /// What to show at first when the file names no window, see [`crate::usual_range`].
+    pub usual: Option<[f64; 2]>,
     /// Some pixel values are not whole numbers.
     pub fractional: bool,
     /// Overlay planes of the file. They are not in the pixels.
@@ -158,7 +160,7 @@ pub struct LoadedFrame {
 impl LoadedFrame {
     /// Scans the pixels once for `range` and `fractional`.
     pub fn new(frame: Frame, header: Arc<FrameHeader>) -> Self {
-        let (mut range, mut fractional) = (None, false);
+        let (mut range, mut usual, mut fractional) = (None, None, false);
         if let Pixels::Gray(values) = &frame.pixels {
             let (mut min, mut max) = (f32::INFINITY, f32::NEG_INFINITY);
             for v in values.iter().copied().filter(|v| v.is_finite()) {
@@ -166,7 +168,11 @@ impl LoadedFrame {
                 max = max.max(v);
                 fractional |= v.trunc() != v;
             }
-            range = Some(if min <= max { [min, max] } else { [0.0; 2] });
+            let all = if min <= max { [min, max] } else { [0.0; 2] };
+            range = Some(all);
+            if frame.default_window.is_none() {
+                usual = Some(crate::usual::of_frame(values, all, &header));
+            }
         }
         Self {
             // SUV stays fractional on a slice that happens to hold whole numbers only.
@@ -174,6 +180,7 @@ impl LoadedFrame {
             frame,
             header,
             range,
+            usual,
             overlays: Vec::new(),
             overlay_error: None,
             film: None,

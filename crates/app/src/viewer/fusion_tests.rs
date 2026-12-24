@@ -105,7 +105,7 @@ fn both_values_are_under_the_pointer() {
     let mark = |t: &String| {
         // Level and width are not torn from their numbers.
         t.starts_with("PT PET on top, 50 %")
-            && t.ends_with("WL:\u{a0}4.00 WW:\u{a0}8.00\u{a0}SUVbw")
+            && t.ends_with("WL:\u{a0}3.00 WW:\u{a0}6.00\u{a0}SUVbw")
     };
     assert!(texts.iter().any(mark), "{texts:?}");
 

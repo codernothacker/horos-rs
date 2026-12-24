@@ -785,3 +785,32 @@ fn a_series_without_a_picture() {
         Err(Error::NotFound("series"))
     ));
 }
+
+/// As many programs write them: a frame for each image, and nothing in any of them.
+#[test]
+fn an_empty_segmentation_has_a_picture_that_says_so() {
+    let picture = |last: u16| {
+        let t = Setup::new();
+        let mut file = Dicom::new(1, 1, 1)
+            .size(64, 64)
+            .frames(9)
+            .set(0x0008, 0x0016, "UI", "1.2.840.10008.5.1.4.1.1.66.4")
+            .set(0x0008, 0x0060, "CS", "SEG")
+            .set(0x0062, 0x0001, "CS", "BINARY");
+        file = file.pixel(64 * 64 * 9 - 1, last);
+        t.add("a.dcm", &file);
+        t.import();
+        let frames = t.library.studies(&StudyQuery::default()).unwrap().rows[0].id;
+        let series = t.library.series(frames).unwrap()[0].id;
+        let found = t
+            .library
+            .series_thumbnail(series, &crate::thumbs::no_videos);
+        found.unwrap().picture
+    };
+    let bright = |t: &Thumbnail| t.rgba.chunks(4).filter(|p| p[0] > 100).count();
+    let empty = picture(0);
+    let part = bright(&empty) as f64 / f64::from(empty.width * empty.height);
+    assert!((0.01..0.3).contains(&part), "{part}");
+    // The frame in the middle is as black, but there is something in the last one.
+    assert_eq!(bright(&picture(1)), 0);
+}

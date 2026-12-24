@@ -183,6 +183,7 @@ fn shown(rotation: f64, flip: bool, aspect: f64) -> Viewport {
         function: VoiFunction::Linear,
         lut_range: None,
         range: Some([0.0, 3.0]),
+        usual: None,
         fractional: false,
     });
     if flip {
