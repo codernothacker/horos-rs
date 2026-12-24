@@ -33,7 +33,7 @@ pub use acquisition::AcquisitionInfo;
 pub use annotation::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Annotations, EdgeLabels,
     Identity, Probe, ProbeValue, ScaleBar, annotate, annotation_lines, direction_label,
-    edge_labels, probe, scale_bar,
+    edge_labels, header_edge_labels, probe, scale_bar,
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
 pub use color_table::{ColorTable, color_table, color_table_names};
@@ -54,7 +54,7 @@ pub use source::{
 pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
 pub use sync::{FrameSync, SyncOutcome, SyncPeer, SyncSettings, sync_frame, sync_viewport};
 pub use view::{Affine2, ViewTransform};
-pub use viewer_dicom_core::Overlay;
+pub use viewer_dicom_core::{ImageSides, Overlay};
 pub use viewport::{
     Clut, Command, ImageInfo, Interpolation, ViewState, Viewport, WindowChoice, WindowPreset,
     Windowing, Zoom,
