@@ -7,7 +7,7 @@ const SUV: [f64; 2] = [0.0, 6.0];
 /// Of all values, at each end.
 const STRAY: f64 = 0.001;
 /// More are not looked at.
-const LOOKED_AT: usize = 1 << 16;
+const LOOKED_AT: usize = 1 << 14;
 
 /// PET with a known SUV starts from 0 to 6 SUV. Everything else starts with all its values,
 /// unless a thousandth of them at each end take more than half of the range: then without

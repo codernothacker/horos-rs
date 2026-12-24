@@ -189,8 +189,9 @@ fn a_hot_voxel_does_not_set_the_first_window() {
     assert_eq!(suv.usual_range(), [0.0, 3000.0]);
     for other in [hot("PT", None), hot("NM", None)] {
         let [low, high] = other.usual_range();
-        assert!((400.0..600.0).contains(&low), "{low}");
-        assert!((1500.0..2000.0).contains(&high), "{high}");
+        // By hand: without the hot one the values go from 200 to 2155.
+        assert!((200.0..400.0).contains(&low), "{low}");
+        assert!((1900.0..=2155.0).contains(&high), "{high}");
     }
 }
 
