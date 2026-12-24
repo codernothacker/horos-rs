@@ -41,6 +41,8 @@ const WIDTH: u32 = 1240;
 pub struct Settings {
     pub measurements: bool,
     pub key_images: bool,
+    /// Names of ROIs and texts on the key images.
+    pub names: bool,
     /// Ours when there is none.
     pub template: Option<PathBuf>,
 }
@@ -50,6 +52,7 @@ impl Default for Settings {
         Self {
             measurements: true,
             key_images: true,
+            names: false,
             template: None,
         }
     }
@@ -425,6 +428,7 @@ impl Report {
                     study,
                     measurements: settings.measurements,
                     key_images: settings.key_images,
+                    names: settings.names,
                     template: settings.template.clone(),
                     replaces,
                     fonts: services.tasks.bus.ctx().fonts(|f| f.definitions().clone()),
@@ -502,7 +506,7 @@ impl Report {
                 self.start_program(tab, services, move |f| work::copy_to_look(&path, f));
             }
             Wanted::Finish => {
-                let Some((id, ready, title)) = page.write() else {
+                let Some((id, mut ready, title)) = page.write() else {
                     return;
                 };
                 let Some(shared) = self.shared(&id) else {
@@ -512,7 +516,7 @@ impl Report {
                 self.run(services, move |library, post, folder| {
                     let done = {
                         let _one = lock(&one);
-                        work::finish_report(library, study, &shared, &ready, &title, folder)
+                        work::finish_report(library, study, &shared, &mut ready, &title, folder)
                     };
                     tell(&shared, post);
                     post.send(Answer::Page(tab, Step::Finished(done, ready)));
