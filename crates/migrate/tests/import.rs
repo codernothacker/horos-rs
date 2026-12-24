@@ -55,8 +55,9 @@ fn everything_arrives() {
         ("Smart CT", P::Smart, 4),
         ("Smart name", P::Snapshot(NotExact::Text), 1),
         ("Smart days", P::Smart, 3),
-        ("Today", P::OnlyRule(NotExact::RelativeDate), 0),
+        ("Today", P::Smart, 0),
         ("Strange", P::OnlyRule(NotExact::NotUnderstood), 0),
+        ("Just Added", P::OnlyRule(NotExact::AddedOrOpened), 0),
     ];
     assert_eq!(plans, expected);
     assert!(
@@ -80,17 +81,28 @@ fn everything_arrives() {
     assert_eq!((report.rois.found, report.rois.usable), (1, 1));
     assert_eq!(report.reports, tally(1, 1));
     assert_eq!(report.internal_files, 1);
-    assert_eq!(kinds(&report), [&IssueKind::MoreComment]);
-    assert_eq!(report.issues.list[0].text.as_deref(), Some("second"));
-    let lost = [(NotTaken::DateAdded, 4), (NotTaken::MoreComments, 1)];
-    assert_eq!(report.not_taken, lost);
+    assert_eq!(report.more_comments, tally(1, 1));
+    assert_eq!(report.dates_added, tally(4, 4));
+    assert_eq!(report.dates_opened, tally(1, 1));
+    assert_eq!((kinds(&report).len(), report.not_taken.len()), (0, 0));
 
     let one = study(&library, 1);
     assert_eq!(
         (one.status, one.comment.as_str()),
         (StudyStatus::Reviewed, "größer Δ")
     );
+    let note = |title: &str, text: &str| viewer_library::StudyNote {
+        title: title.into(),
+        text: text.into(),
+    };
+    // The dates of Horos, and when it arrived here.
+    const REFERENCE: i64 = 978_307_200;
+    assert_eq!(one.date_added, REFERENCE + 800_000_000);
+    assert_eq!(one.date_opened, Some(REFERENCE + 800_000_100));
+    assert!(one.date_arrived > one.date_added);
     let two = study(&library, 2);
+    let notes = library.notes(two.id).unwrap();
+    assert_eq!(notes, [note("Comment 2", "second")]);
     assert_eq!((two.status, two.locked), (StudyStatus::Validated, true));
     let series = library.series(one.id).unwrap();
     let comments: Vec<_> = series.iter().map(|s| s.comment.as_str()).collect();
@@ -120,8 +132,16 @@ fn everything_arrives() {
         ("Smart CT", 4),
         ("Smart name", 1),
         ("Smart days", 3),
+        ("Today", 0),
     ];
     assert_eq!(names, expected);
+    let AlbumKind::Smart(today) = &albums[5].kind else {
+        panic!()
+    };
+    assert_eq!(today.study_date, Some(DateRange::SinceDays(0)));
+    // Never a list of what was new on the day of the import.
+    let new = AlbumOutcome::OnlyRule(NotExact::AddedOrOpened);
+    assert_eq!(report.albums[7].outcome, new);
     let AlbumKind::Smart(days) = &albums[4].kind else {
         panic!()
     };
@@ -143,15 +163,18 @@ fn everything_arrives() {
         (rule.album, rule.rule.as_deref()),
         (None, Some("noFiles.@max > 3"))
     );
-    let reports = records.reports().unwrap();
+    let reports = library.attachments(one.id).unwrap();
     assert_eq!(std::fs::read(&reports[0].path).unwrap(), b"{\\rtf1 one}");
-    assert_eq!(reports[0].study, one.id);
+    assert_eq!(
+        (reports.len(), reports[0].name.as_str()),
+        (1, "report 1.rtf")
+    );
 
     // The copy of the database is gone.
     let left = records_dir(&library).read_dir().unwrap();
     let mut left: Vec<_> = left.map(|e| e.unwrap().file_name()).collect();
     left.sort();
-    assert_eq!(left, ["imported.sqlite", "reports"]);
+    assert_eq!(left, ["imported.sqlite"]);
 }
 
 #[test]
@@ -175,6 +198,9 @@ fn again_changes_nothing() {
     assert_eq!(report.locks, present(1));
     assert_eq!(report.key_images, present(3));
     assert_eq!(report.reports, present(1));
+    assert_eq!(report.more_comments, present(1));
+    assert_eq!(report.dates_added, present(4));
+    assert_eq!(report.dates_opened, present(1));
     assert_eq!(report.roi_files, present(1));
     assert!(report.albums[..5].iter().all(|a| a.existing));
 }
@@ -194,15 +220,11 @@ fn changes_of_the_user_stay() {
     library.remove_from_album(albums[1].id, &[one]).unwrap();
     library.delete_album(albums[0].id).unwrap();
     library.rename_album(albums[2].id, "Renamed").unwrap();
-    let records = Records::open(&records_dir(&library)).unwrap();
-    let path = records.reports().unwrap()[0].path.clone();
-    std::fs::write(&path, "changed").unwrap();
     let changed = contents(&library);
 
     let report = mac.migrate(&library);
     assert_eq!(contents(&library), changed);
     assert_eq!(report.albums[0].outcome, AlbumOutcome::Deleted);
-    assert_eq!(std::fs::read(&path).unwrap(), b"changed");
 
     // What is new in Horos still arrives.
     mac.sql(
@@ -222,9 +244,10 @@ fn changes_of_the_user_stay() {
     assert_eq!(report.key_images.taken, 1);
     assert_eq!(report.albums[1].studies.taken, 1);
     assert_eq!(report.reports.taken, 1);
-    let reports = records.reports().unwrap();
+    // Both versions of the report.
+    let reports = library.attachments(one).unwrap();
     assert_eq!(reports.len(), 2);
-    assert_eq!(std::fs::read(&path).unwrap(), b"changed");
+    assert_eq!(std::fs::read(&reports[1].path).unwrap(), b"{\\rtf1 two}");
 }
 
 #[test]
@@ -408,14 +431,19 @@ fn paths_of_a_mac() {
     assert_eq!((report.files.outside, report.files.imported), (2, 23));
     assert_eq!((report.reports.taken, report.reports.failed), (3, 1));
     assert!(kinds(&report).contains(&&IssueKind::ReportIsLink));
-    let records = Records::open(&records_dir(&library)).unwrap();
-    let mut reports = records.reports().unwrap();
-    reports.sort_by_key(|r| study(&library, 3).id != r.study);
-    assert_eq!(
-        std::fs::read(reports[0].path.join("Data/1.jpg")).unwrap(),
-        b"z"
-    );
-    assert!(reports.iter().any(|r| r.path.ends_with("Übung é.rtf")));
+    let name = |number| {
+        let mut all = library.attachments(study(&library, number).id).unwrap();
+        assert_eq!(all.len(), 1);
+        all.remove(0)
+    };
+    assert_eq!(name(2).name, "Übung é.rtf");
+    let pages = name(3);
+    assert_eq!(pages.name, "b.pages.zip");
+    let mut zip = zip::ZipArchive::new(std::fs::File::open(pages.path).unwrap()).unwrap();
+    let names: Vec<_> = zip.file_names().map(|n| n.unwrap().into_owned()).collect();
+    assert_eq!(names, ["Data/1.jpg", "index.xml"]);
+    let text = std::io::read_to_string(zip.by_index(0).unwrap()).unwrap();
+    assert_eq!(text, "z");
     // Folders are recognised again, too.
     assert_eq!(mac.migrate(&library).reports.present, 3);
 }
@@ -525,6 +553,43 @@ fn a_filter_with_another_result_is_not_used() {
     let albums = library.albums().unwrap();
     let album = albums.iter().find(|a| a.id == album).unwrap();
     assert_eq!((&album.kind, album.study_count), (&AlbumKind::Manual, 2));
+}
+
+#[test]
+fn dates_and_notes() {
+    let mac = Mac::filled();
+    mac.sql(
+        "UPDATE ZSTUDY SET ZDATEADDED = 9e9, ZDATEOPENED = NULL WHERE Z_PK = 1;
+         UPDATE ZSTUDY SET ZDATEADDED = -1e300 WHERE Z_PK = 2;
+         UPDATE ZSERIES SET ZID = 4, ZNAME = 'Thorax', ZCOMMENT3 = 'third' WHERE Z_PK = 101;
+         UPDATE ZSTUDY SET ZCOMMENT4 = 'fourth', ZCOMMENT2 = ' ' WHERE Z_PK = 1;",
+    );
+    let library = mac.library();
+    let report = mac.migrate(&library);
+    assert_eq!(
+        (report.dates_added.failed, report.dates_added.taken),
+        (2, 2)
+    );
+    assert_eq!(kinds(&report), [&IssueKind::BadDate; 2]);
+    let one = study(&library, 1);
+    assert_eq!(one.date_added, one.date_arrived);
+    let notes = library.notes(one.id).unwrap();
+    let notes: Vec<_> = notes
+        .iter()
+        .map(|n| (n.title.as_str(), n.text.as_str()))
+        .collect();
+    let expected = [
+        ("Comment 4", "fourth"),
+        ("Series 4 Thorax, comment 3", "third"),
+    ];
+    assert_eq!(notes, expected);
+
+    // Nothing that has just arrived is proposed for deletion, however old it is.
+    let policy = viewer_library::AutocleanPolicy {
+        study_older_than_days: Some(1),
+        ..Default::default()
+    };
+    assert!(library.propose_autoclean(&policy).unwrap().is_empty());
 }
 
 /// Cancelled at every step in turn, always on the same library.
