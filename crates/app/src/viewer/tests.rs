@@ -775,3 +775,19 @@ fn every_button_can_be_reached_in_a_narrow_window() {
         }
     }
 }
+
+#[test]
+fn an_import_report_covers_none_of_several_tiles() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    open(&mut p, "EX-0003");
+    p.run_steps(3);
+    p.get_by_label("Import finished with problems").click();
+    p.run_steps(5);
+    let report = crate::app::report_rect(&p.ctx).unwrap();
+    let tiles: Vec<_> = p.get_all_by_label_contains("Image 1 of").collect();
+    assert_eq!(tiles.len(), 2);
+    for tile in tiles {
+        assert!(!tile.rect().intersects(report), "{} {report}", tile.rect());
+    }
+}

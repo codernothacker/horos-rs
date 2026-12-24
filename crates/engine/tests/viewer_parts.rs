@@ -269,7 +269,7 @@ fn a_view_can_be_set_up_before_its_image() {
     assert_eq!(v.view().unwrap().center, [20.0, 70.5]);
     // The same middle in another window.
     v.resize([900.0, 300.0]);
-    close2(v.screen_to_pixel([450.0, 150.0]).unwrap(), [19.5, 70.0]);
+    close2(v.screen_to_pixel([450.0, 150.0]).unwrap(), [20.0, 70.5]);
     assert!(v.apply(Command::SetCenter(None)));
     assert_eq!(v.view().unwrap().center, [49.5; 2]);
 }
