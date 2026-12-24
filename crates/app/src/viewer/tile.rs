@@ -687,7 +687,8 @@ impl Content {
         for (i, (rect, place)) in places.iter().enumerate() {
             let cell = &mut self.cells[i];
             let fault = faults.iter().find(|f| f.0 == i).map(|f| f.2.0);
-            cell.notice = fault.map(|r| [r.top() - rect.top() - 1.0, r.bottom() - rect.top() + 1.0]);
+            cell.notice =
+                fault.map(|r| [r.top() - rect.top() - 1.0, r.bottom() - rect.top() + 1.0]);
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
             #[cfg(test)]
             cell.written.clear();
