@@ -123,6 +123,16 @@ impl Bench {
 
     fn program(&mut self, ctx: egui::Context, mut app: App, import: bool) -> Result<(), String> {
         app.set_gpu(&self.state).map_err(|e| e.to_string())?;
+        let device = &self.state.device;
+        let asked = (0..self.frames).map(|_| {
+            let started = Instant::now();
+            viewer_render::is_lost(device);
+            started.elapsed().as_secs_f64() * 1e3
+        });
+        println!(
+            "\nasking whether the device is lost, once per frame: {}",
+            Summary::of(asked)
+        );
         self.until(&ctx, &mut app, "the library", |a| {
             a.library_error().is_some() || (a.browser.settled() && (!import || a.report.is_some()))
         })?;
