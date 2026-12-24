@@ -8,6 +8,7 @@ use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbn
 use crate::desktop;
 use crate::feature::{self, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::flow::{Flow, Outcome};
+use crate::lost::{self, Lost};
 use crate::restart::Restart;
 use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
 use crate::settings::{self, Settings};
@@ -310,6 +311,8 @@ impl Windows {
 enum Shelf {
     Opening,
     Open(Library),
+    /// Its database is not complete. Asks what to do.
+    Lost(Lost),
     Failed(String),
 }
 
@@ -683,6 +686,7 @@ impl App {
     pub fn library_error(&self) -> Option<&str> {
         match &self.shelf {
             Shelf::Failed(e) => Some(e),
+            Shelf::Lost(lost) => lost.error(),
             _ => None,
         }
     }
@@ -831,24 +835,36 @@ impl App {
         });
     }
 
+    fn use_library(&mut self, library: Library) {
+        self.settings = Settings::load(library.root());
+        self.text_shown = self.settings.viewer.annotations;
+        self.settings.mpr.text = self.text_shown;
+        self.use_memory_setting();
+        self.thumbnails.set_library(library.clone());
+        self.shelf = Shelf::Open(library);
+        self.with_features(|features, cx| {
+            for kind in Kind::ALL {
+                features.get_mut(*kind).start(cx);
+            }
+        });
+        if let Some(session) = self.restoring.take() {
+            self.restore(session);
+        }
+    }
+
     fn receive(&mut self, message: Message) {
         match message {
-            Message::Library(Ok(library)) => {
-                self.settings = Settings::load(library.root());
-                self.text_shown = self.settings.viewer.annotations;
-                self.settings.mpr.text = self.text_shown;
-                self.use_memory_setting();
-                self.thumbnails.set_library(library.clone());
-                self.shelf = Shelf::Open(library);
-                self.with_features(|features, cx| {
-                    for kind in Kind::ALL {
-                        features.get_mut(*kind).start(cx);
-                    }
-                });
-                if let Some(session) = self.restoring.take() {
-                    self.restore(session);
-                }
+            Message::Library(Ok(library)) if library.loss().is_some() => {
+                self.shelf = Shelf::Lost(Lost::new(library));
             }
+            Message::Rebuilt(result) => {
+                match result {
+                    Ok(done) => self.notice = Some(lost::outcome(&done)),
+                    Err(e) => self.trouble = Some(format!("The database was not made: {e}")),
+                }
+                self.open_library();
+            }
+            Message::Library(Ok(library)) => self.use_library(library),
             Message::Library(Err(e)) => self.shelf = Shelf::Failed(e),
             Message::Browser(answer) => self.browser.receive(answer),
             Message::View(id, answer) => {
@@ -953,8 +969,16 @@ impl App {
     }
 
     fn main_window(&mut self, ui: &mut Ui) {
-        match &self.shelf {
+        match &mut self.shelf {
             Shelf::Open(_) => {}
+            Shelf::Lost(lost) => {
+                match lost.ui(ui, &self.folder, &self.tasks) {
+                    Some(lost::Choice::Look(library)) => self.use_library(library),
+                    Some(lost::Choice::Again) => self.open_library(),
+                    None => {}
+                }
+                return;
+            }
             Shelf::Opening => {
                 theme::notice(ui, ui.max_rect(), "Opening the library", "", theme::DIM);
                 return;
@@ -1268,7 +1292,7 @@ impl App {
         if dropped.is_empty() {
             return;
         }
-        if matches!(self.shelf, Shelf::Failed(_)) {
+        if matches!(self.shelf, Shelf::Failed(_) | Shelf::Lost(_)) {
             let text = "Nothing was imported, because the library is not open.";
             self.trouble = Some(text.into());
         } else {
@@ -1297,6 +1321,12 @@ impl App {
     /// What has to be visible in every window.
     fn standing_notes(&self, ui: &mut Ui) {
         theme::chip(ui, "Not for diagnostic use", theme::WARN);
+        if let Shelf::Open(library) = &self.shelf
+            && let Some(loss) = library.loss()
+        {
+            let why = format!("{loss} Start the viewer again to repair it.");
+            theme::chip(ui, "Library: only for reading", theme::WARN).on_hover_text(why);
+        }
         if let Some((text, why)) = &self.graphics_note {
             theme::chip(ui, text, theme::WARN).on_hover_text(why);
         }
@@ -1385,6 +1415,10 @@ impl App {
         self.begin_close();
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
+        }
+        // Threads that still work with it would keep it from being closed.
+        if let Shelf::Open(library) = &self.shelf {
+            library.checkpoint();
         }
     }
 }

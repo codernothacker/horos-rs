@@ -19,6 +19,9 @@ pub enum Error {
     /// The text of SQLite can hold the path of the library, so only its code is shown.
     #[error("database error ({:?})", .0.sqlite_error_code())]
     Database(rusqlite::Error),
+    /// See [`crate::Library::loss`]. Nothing was changed.
+    #[error("the library is open for reading only, because its database is not complete")]
+    ReadOnly,
     /// Another process has this library open.
     #[error("the library is open in another program")]
     InUse,

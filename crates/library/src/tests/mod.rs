@@ -3,6 +3,7 @@ mod conflicts;
 mod crash;
 mod dicom;
 mod large;
+mod lost;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
