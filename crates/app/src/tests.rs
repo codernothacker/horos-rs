@@ -471,8 +471,17 @@ fn closing_waits_for_features() {
     let calls = &app(&mut p).features.probe.calls;
     assert_eq!(calls.iter().filter(|c| *c == "begin close").count(), 1);
     app(&mut p).features.probe.busy = None;
-    p.step();
-    assert_eq!(close_commands(&p), (false, true));
+    // The other features may still be ending, such as the transfers.
+    let started = Instant::now();
+    loop {
+        p.step();
+        match close_commands(&p) {
+            (false, true) => break,
+            other => assert_eq!(other, (false, false)),
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "never closed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // Nothing is in the way any more.
     let started = Instant::now();
     app(&mut p).close();
