@@ -1,22 +1,28 @@
 //! Windows, colours and units of a volume.
 
 use serde::{Deserialize, Serialize};
-use viewer_engine::{PixelUnit, WindowPreset};
+use std::sync::LazyLock;
+use viewer_engine::{PixelUnit, WindowPreset, color_table, color_table_names};
 use viewer_mpr::{Sample, SeriesVolume};
 use viewer_render::Clut;
 use viewer_types::{VoiFunction, Window};
 
 pub struct Colours {
     pub name: &'static str,
-    make: fn(usize) -> [u8; 3],
+    colours: [[u8; 3]; 256],
 }
 
 impl Colours {
+    fn made(name: &'static str, colour: impl Fn(usize) -> [u8; 3]) -> Self {
+        let colours = std::array::from_fn(colour);
+        Self { name, colours }
+    }
+
     /// The lowest values of a volume `over` another one are transparent: where nothing is
     /// taken up, the base stays as it is.
     pub fn table(&self, over: bool) -> Clut {
         Clut(std::array::from_fn(|i| {
-            let [r, g, b] = (self.make)(i);
+            let [r, g, b] = self.colours[i];
             let alpha = if over { (i * 8).min(255) as u8 } else { 255 };
             [r, g, b, alpha]
         }))
@@ -24,7 +30,7 @@ impl Colours {
 
     /// For the sample in the menu.
     pub fn colour(&self, i: usize) -> [u8; 3] {
-        (self.make)(i)
+        self.colours[i]
     }
 }
 
@@ -32,34 +38,33 @@ fn ramp(i: usize, start: usize, length: usize) -> u8 {
     (i.saturating_sub(start) * 255 / length).min(255) as u8
 }
 
-/// The first one is plain grey and needs no table when it is the base.
-pub const CLUTS: [Colours; 5] = [
-    Colours {
-        name: "Grey",
-        make: |i| [i as u8; 3],
-    },
-    Colours {
-        name: "Hot",
-        make: |i| [ramp(i, 0, 85), ramp(i, 85, 85), ramp(i, 170, 85)],
-    },
-    Colours {
-        name: "Warm",
-        make: |i| [ramp(i, 0, 128), ramp(i, 64, 191), ramp(i, 192, 63)],
-    },
-    Colours {
-        name: "Green",
-        make: |i| [ramp(i, 170, 85), ramp(i, 0, 170), ramp(i, 170, 85)],
-    },
-    Colours {
-        name: "Rainbow",
-        make: |i| {
-            // Blue, cyan, green, yellow, red.
-            let t = i as f64 / 255.0 * 4.0;
-            let part = |v: f64| (v.clamp(0.0, 1.0) * 255.0).round() as u8;
-            [part(t - 2.0), part(t.min(4.0 - t)), part(2.0 - t)]
-        },
-    },
-];
+/// Our own ones first, then those that the 2D viewer has too. The first one is plain grey
+/// and needs no table when it is the base.
+pub static CLUTS: LazyLock<Vec<Colours>> = LazyLock::new(|| {
+    let mut all = vec![
+        Colours::made(NO_CLUT, |i| [i as u8; 3]),
+        Colours::made("Hot", |i| {
+            [ramp(i, 0, 85), ramp(i, 85, 85), ramp(i, 170, 85)]
+        }),
+        Colours::made("Warm", |i| {
+            [ramp(i, 0, 128), ramp(i, 64, 191), ramp(i, 192, 63)]
+        }),
+        Colours::made("Green", |i| {
+            [ramp(i, 170, 85), ramp(i, 0, 170), ramp(i, 170, 85)]
+        }),
+    ];
+    for name in color_table_names() {
+        if let Some(table) = color_table(name) {
+            all.push(Colours::made(name, |i| {
+                let [r, g, b, _] = table[i];
+                [r, g, b]
+            }));
+        }
+    }
+    all
+});
+/// As Horos calls plain grey.
+const NO_CLUT: &str = "No CLUT";
 pub const HOT: usize = 1;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -185,7 +190,7 @@ impl Unit {
     pub fn window(&self, w: Window) -> String {
         let number = |v: f64| number(v * self.factor, w.width * self.factor);
         let text = format!(
-            "L {}  W {}  {}",
+            "WL: {} WW: {} {}",
             number(w.center),
             number(w.width),
             self.name
@@ -278,7 +283,7 @@ mod tests {
             center: 5000.0,
             width: 10000.0,
         };
-        assert_eq!(suv.window(window), "L 2.50  W 5.00  SUVbw");
+        assert_eq!(suv.window(window), "WL: 2.50 WW: 5.00 SUVbw");
         let hu = Unit {
             factor: 1.0,
             name: "HU".into(),
@@ -287,13 +292,13 @@ mod tests {
             center: -500.0,
             width: 1400.0,
         };
-        assert_eq!(hu.window(lung), "L -500  W 1400  HU");
+        assert_eq!(hu.window(lung), "WL: -500 WW: 1400 HU");
         assert_eq!(number(-0.001, 10.0), "0.00");
     }
 
     #[test]
     fn colour_tables_start_clear_and_end_solid() {
-        for c in &CLUTS {
+        for c in CLUTS.iter() {
             assert!(c.table(false).0.iter().all(|e| e[3] == 255));
             let table = c.table(true).0;
             assert_eq!(table[0][3], 0, "{}", c.name);

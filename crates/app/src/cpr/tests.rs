@@ -4,7 +4,7 @@
 use super::curve::{Curve, Length, On};
 use super::*;
 use crate::app::App;
-use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
+use crate::testing::{self, Program, app, choose, drag, make_test_data, tool, until, wheel};
 use eframe::egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 use make_test_data::cpr as data;
@@ -159,9 +159,7 @@ fn points_are_set_moved_put_between_and_removed() {
     p.key_press_modifiers(Modifiers::COMMAND, Key::Y);
     p.step();
     assert_eq!(curve(&mut p, tab).points()[1], moved);
-    p.get_by_label("Undo the change of the path").click();
-    p.step();
-    p.step();
+    tool(&mut p, "Undo the change of the path");
     assert_eq!(curve(&mut p, tab).points(), points);
 
     // A click on the path puts a point on it, between its neighbours.
@@ -194,9 +192,7 @@ fn points_are_set_moved_put_between_and_removed() {
     click(&mut p, above);
     assert_eq!(curve(&mut p, tab).points().len(), 4);
 
-    p.get_by_label("Remove point 4").click();
-    p.step();
-    p.step();
+    choose(&mut p, "Points of the path", "Remove point 4");
     assert_eq!(curve(&mut p, tab).points(), points);
     p.get_by_label("Reverse").click();
     p.step();
@@ -207,6 +203,9 @@ fn points_are_set_moved_put_between_and_removed() {
     p.step();
     assert!(curve(&mut p, tab).points().is_empty());
     assert!(curve(&mut p, tab).curved.made.is_none());
+    // The menu is still open, and may lie over the button.
+    p.key_press(Key::Escape);
+    p.run_steps(3);
     p.get_by_label("Close curved MPR").click();
     p.step();
     p.step();
@@ -303,9 +302,7 @@ fn only_true_lengths_are_measured() {
     assert!(p.query_by_label(why.unwrap()).is_some());
 
     // In the stretched view a row is no diameter, and the lines of the other view are gone.
-    p.get_by_label("Stretched").click();
-    p.step();
-    p.step();
+    tool(&mut p, "Stretched");
     until(&mut p, "the picture", settled);
     p.step();
     let c = curve(&mut p, tab);
@@ -337,11 +334,19 @@ fn only_true_lengths_are_measured() {
     // Another path: nothing of this is true any more, and nothing is listed.
     curve(&mut p, tab).delete(5);
     p.step();
-    assert!(p.query_by_label("Remove this length").is_none());
+    let list = |p: &mut Program| {
+        p.get_by_label("Measured lengths").click();
+        p.run_steps(4);
+        let count = p.query_all_by_label("Remove this length").count();
+        p.key_press(Key::Escape);
+        p.run_steps(3);
+        count
+    };
+    assert_eq!(list(&mut p), 0);
     curve(&mut p, tab).undo();
     p.step();
     p.step();
-    assert!(p.query_all_by_label("Remove this length").count() > 0);
+    assert!(list(&mut p) > 0);
 }
 
 #[test]
@@ -681,4 +686,67 @@ fn a_session_and_a_shared_volume() {
     assert_eq!(curve(&mut p, tab).save(), before);
     let title = app(&mut p).features.cpr.title(tab);
     assert!(title.starts_with(NAME), "{title}");
+}
+
+#[test]
+fn rulers_are_as_long_as_their_labels_say() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    p.set_size(eframe::egui::vec2(1000.0, 668.0));
+    let tab = with_path(&mut p);
+    let whole = |p: [u32; 4]| {
+        let [x, y, w, h] = p.map(|n| n as f32);
+        eframe::egui::Rect::from_min_size(pos2(x, y), eframe::egui::vec2(w, h))
+    };
+    for kind in [Kind::Straightened, Kind::Stretched] {
+        for layout in [Layout::All, Layout::Vertical, Layout::Curved] {
+            for zoom in [1.0, 6.0] {
+                let c = curve(&mut p, tab);
+                c.shape.kind = kind;
+                c.layout = layout;
+                c.zoom = zoom;
+                p.run_steps(3);
+                until(&mut p, "the picture", settled);
+                p.run_steps(2);
+                let c = curve(&mut p, tab);
+                let map = c.map().expect("a curved view");
+                let (rect, crosses) = (whole(c.place.unwrap()), c.cross_places);
+                let found = testing::rulers(&p, rect);
+                assert_eq!(found.len(), 1, "{found:?}");
+                let (ends, label) = found[0];
+                // The way across the sheet is a length in the patient, by the picture's own map.
+                let zero = map.point([0.0, 0.0]);
+                let ten = map.point([10.0, 0.0]);
+                let mm = f64::from(ends[0].distance(ends[1]) / zero.distance(ten)) * 10.0;
+                println!("{kind:?}, {layout:?}: {mm:.3} mm, label {label} mm");
+                assert!((mm / label - 1.0).abs() < 2e-3, "{mm} and {label}");
+                assert_eq!(ends[0].x == ends[1].x, map.lies);
+                // No warning lies over the label.
+                let boxes = p.output().shapes.iter().filter_map(|s| match &s.shape {
+                    eframe::egui::Shape::Rect(r) if rect.expand(2.0).contains_rect(s.clip_rect) => {
+                        Some(r.rect)
+                    }
+                    _ => None,
+                });
+                let label = if map.lies { [13.0, -6.0] } else { [18.0, -7.0] };
+                let label = ends[1] + eframe::egui::vec2(label[0], label[1]);
+                let mut over = boxes.filter(|b| b.width() < rect.width() - 4.0);
+                assert!(!over.any(|b| b.contains(label)), "{kind:?}, {layout:?}");
+                for (which, place) in crosses.into_iter().enumerate() {
+                    let Some(place) = place else { continue };
+                    let size = [place[2], place[3]];
+                    let Some(section) = curve(&mut p, tab).section(which, size) else {
+                        continue;
+                    };
+                    let found = testing::rulers(&p, whole(place));
+                    assert_eq!(found.len(), 1, "{found:?}");
+                    let (ends, label) = found[0];
+                    let drawn = f64::from(ends[0].distance(ends[1]));
+                    let mm = drawn * section.plane.col_spacing;
+                    assert!((mm / label - 1.0).abs() < 2e-3, "{mm} and {label}");
+                }
+            }
+        }
+    }
 }

@@ -6,11 +6,12 @@
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
 //! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
-//! - `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`: widgets, the picture and the mouse,
+//! - `bar.rs`, `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`: widgets, the picture and the mouse,
 //! - `check.rs`: comparisons with a reference on the CPU, for `--flow` and tests.
 //!
 //! Loading, windows and colours, the coarser volume and some icons are those of `mpr`.
 
+mod bar;
 mod check;
 #[cfg(test)]
 mod corpus;

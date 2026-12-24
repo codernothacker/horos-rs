@@ -32,7 +32,7 @@ impl Curve {
     /// are not included.
     pub fn expected(&self, scene: &Scene) -> Result<Vec<Expected>, String> {
         let looks = scene.looks().ok_or("nothing is shown")?;
-        let tables = CLUTS.each_ref().map(|c| c.table(false));
+        let tables = CLUTS.iter().map(|c| c.table(false)).collect::<Vec<_>>();
         let made = self.curved.made.as_ref().ok_or("no curved picture")?;
         if self.curved.is_behind() {
             return Err("the curved view shows a draft".into());

@@ -12,8 +12,6 @@ use std::hash::Hash;
 
 pub const MORE: &str = "More tools";
 
-/// Between tools.
-const SPACE: f32 = 2.0;
 /// Of the button for the menu, with the space before it.
 const BUTTON: f32 = 32.0;
 /// Of a divider, with the space before it.
@@ -50,15 +48,6 @@ pub struct Spacing {
     /// The room that is left is before this part.
     pub spring: Option<usize>,
     pub height: f32,
-}
-
-impl Spacing {
-    const TOOLS: Self = Self {
-        between: SPACE,
-        line: true,
-        spring: None,
-        height: theme::CONTROL,
-    };
 }
 
 /// The width of what is not hidden.
@@ -100,15 +89,6 @@ fn hidden<T>(parts: &[Part<T>], widths: &[f32], spacing: Spacing, room: f32) -> 
 }
 
 /// Draws the parts in a line that is no longer than `room`. `draw` is called once for each.
-pub fn line<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
-    ui: &mut Ui,
-    parts: &[Part<T>],
-    room: f32,
-    draw: impl FnMut(&mut Ui, T),
-) {
-    line_with(ui, parts, room, Spacing::TOOLS, draw);
-}
-
 pub fn line_with<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     ui: &mut Ui,
     parts: &[Part<T>],
