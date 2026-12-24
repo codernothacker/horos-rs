@@ -188,7 +188,7 @@ fn a_program_that_hangs_is_ended() {
         (
             "hang.cmd",
             format!(
-                "@echo off\r\nif \"%1\"==\"inner\" goto inner\r\ncmd /c \"%~f0\" inner\r\nexit\r\n:inner\r\n{inner}\r\n"
+                "@echo off\r\nif \"%~1\"==\"inner\" goto inner\r\ncmd /c \"%~f0\" inner\r\nexit\r\n:inner\r\n{inner}\r\n"
             ),
         )
     } else {
