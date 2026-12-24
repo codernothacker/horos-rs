@@ -4434,6 +4434,7 @@ dependencies = [
  "unicode-normalization",
  "viewer-dicom-core",
  "viewer-library",
+ "viewer-roi",
  "viewer-roi-store",
  "zip",
 ]

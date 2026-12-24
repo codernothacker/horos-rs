@@ -283,7 +283,7 @@ fn element(out: &mut Vec<u8>, tag: (u16, u16), vr: &str, value: &[u8], undefined
     out.extend(tag.0.to_le_bytes());
     out.extend(tag.1.to_le_bytes());
     out.extend(vr.as_bytes());
-    if matches!(vr, "OB" | "OW") {
+    if matches!(vr, "OB" | "OW" | "SQ") {
         out.extend([0, 0]);
         let length = if undefined {
             u32::MAX
@@ -295,6 +295,48 @@ fn element(out: &mut Vec<u8>, tag: (u16, u16), vr: &str, value: &[u8], undefined
         out.extend((value.len() as u16).to_le_bytes());
     }
     out.extend(value);
+}
+
+/// ROIs as Horos stores them, after `SRAnnotation.mm`: `archive` holds those of one image.
+pub fn horos_rois(file: Dicom, of_class: &str, of_image: &str, archive: &[u8]) -> Dicom {
+    let sequence = |item: Vec<u8>| {
+        let mut out = vec![0xFE, 0xFF, 0x00, 0xE0];
+        out.extend((item.len() as u32).to_le_bytes());
+        out.extend(item);
+        out
+    };
+    let concept = |value: &str, meaning: &str| {
+        let mut item = Vec::new();
+        for (number, vr, value) in [
+            (0x0100, "SH", value),
+            (0x0102, "SH", "99HUG"),
+            (0x0104, "LO", meaning),
+        ] {
+            element(&mut item, (8, number), vr, &text(vr, value), false);
+        }
+        sequence(item)
+    };
+    let mut image = Vec::new();
+    let class = text("UI", of_class);
+    element(&mut image, (8, 0x1150), "UI", &class, false);
+    element(&mut image, (8, 0x1155), "UI", &text("UI", of_image), false);
+    let mut content = Vec::new();
+    let (image, name) = (sequence(image), concept("IHE.10", "Image Reference"));
+    element(&mut content, (8, 0x1199), "SQ", &image, false);
+    let relation = text("CS", "CONTAINS");
+    element(&mut content, (0x40, 0xA010), "CS", &relation, false);
+    let kind = text("CS", "IMAGE");
+    element(&mut content, (0x40, 0xA040), "CS", &kind, false);
+    element(&mut content, (0x40, 0xA043), "SQ", &name, false);
+    let mut archive = archive.to_vec();
+    archive.resize(archive.len().next_multiple_of(2), 0);
+    file.set(0x0020, 0x0011, "IS", "5002")
+        // Horos has the number of the frame here.
+        .set(0x0020, 0x0013, "IS", "0")
+        .set(0x0040, 0xA040, "CS", "CONTAINER")
+        .set_bytes(0x0040, 0xA043, "SQ", concept("1", "ROI Annotations"))
+        .set_bytes(0x0040, 0xA730, "SQ", sequence(content))
+        .set_bytes(0x0042, 0x0011, "OB", archive)
 }
 
 /// One study with one series: axial slices without gaps, 2 mm apart, each with its number.

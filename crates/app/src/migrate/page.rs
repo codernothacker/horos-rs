@@ -298,6 +298,7 @@ impl Migrate {
                 ("Locks", p.locks),
                 ("Key images", p.key_images),
                 ("Files with ROIs", p.roi_files),
+                ("ROIs that can be shown", p.rois.usable),
                 ("Reports, as attachments", p.reports),
             ];
             all.extend(more.into_iter().filter(|m| m.1 > 0));
@@ -307,6 +308,7 @@ impl Migrate {
             let mut left: Vec<_> = missing.into_iter().skip(1).collect();
             left.retain(|(name, _)| *name != "Not done");
             left.extend(p.not_taken.iter().map(|(w, n)| (words::not_taken(*w), *n)));
+            left.extend(words::lost_rois(&p.rois));
             left.extend(words::strays(&p.strays));
             title(last, "Will not be taken over");
             if left.is_empty() {

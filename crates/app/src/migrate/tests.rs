@@ -101,7 +101,7 @@ fn a_database_is_taken_over_from_the_menu_to_the_report() {
     let outcome = Arc::clone(done(app(&mut p)).unwrap());
     let r = &outcome.report;
     assert!(r.adds_up() && r.source_unchanged);
-    assert_eq!((r.files.imported, r.files.duplicates), (87, 8));
+    assert_eq!((r.files.imported, r.files.duplicates), (91, 8));
     assert!(matches!(r.albums[0].outcome, AlbumOutcome::Album(_)));
     p.get_by_label_contains("Taken over, but not all of it");
     p.get_by_label_contains("Missing file");
@@ -135,7 +135,7 @@ fn a_database_is_taken_over_from_the_menu_to_the_report() {
         assert_eq!(path.exists(), fine);
     }
     let text = fs::read_to_string(folder.path().join("report.txt")).unwrap();
-    for part in ["Teaching", "81.dcm", rule, "New in the library: 87"] {
+    for part in ["Teaching", "81.dcm", rule, "New in the library: 91"] {
         assert!(text.contains(part), "{part}");
     }
 
@@ -145,7 +145,7 @@ fn a_database_is_taken_over_from_the_menu_to_the_report() {
     click(&mut p, "Take over");
     until(&mut p, "import", |a| done(a).is_some());
     let r = &done(app(&mut p)).unwrap().report;
-    assert_eq!((r.files.imported, r.files.duplicates), (0, 95));
+    assert_eq!((r.files.imported, r.files.duplicates), (0, 99));
     assert_eq!(library.studies(&StudyQuery::default()).unwrap().total, 6);
 }
 
