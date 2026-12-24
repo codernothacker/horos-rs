@@ -8,6 +8,8 @@
 //! graphics card that is busy with one of them for two seconds.
 
 mod scene;
+#[cfg(test)]
+mod timing;
 mod transfer;
 
 pub use scene::{Camera, CropBox, Projection, Ray, ViewFrom};
