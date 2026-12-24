@@ -29,6 +29,13 @@
 //! `examples/measure_horos_export.rs` measures the ROIs of a Horos export with both
 //! rules, and `tools/compare_horos_measures.py` compares the results with Horos.
 //!
+//! `viewer-roi-store/tests/horos_session.rs` does so for 28 ROIs of all kinds that Horos
+//! 4.0.1 wrote and measured, also open, on colour and partly outside: its rule gives
+//! every one of its values. Brush and point ROIs have the same pixels in both programs.
+//! The SD has the divisor n - 1 in both. The "Length" that Horos exports for a smooth or
+//! brush ROI is another one than here: along the control points, and along a contour
+//! that cuts the corners of the pixels. What it *shows* for a smooth one is the curve.
+//!
 //! # Smooth outlines
 //! Horos draws and measures polygons and pencil outlines as a smooth curve through
 //! their points, unless the user turns that off. [`Roi::smooth`] says so, and the

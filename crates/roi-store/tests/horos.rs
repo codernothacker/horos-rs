@@ -1,5 +1,6 @@
 //! Files of Horos. The archives are the emulated ones of `viewer-roi` and the DICOM file
 //! around them is made here after `SRAnnotation.mm`: neither was written by Horos.
+//! For files of Horos itself see `horos_session.rs`.
 
 mod common;
 
