@@ -213,10 +213,19 @@ pub(crate) struct Placed {
     pub number: (Option<i32>, Option<i32>),
 }
 
+/// Which rule puts the images in order.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Order {
+    Now,
+    /// That of the versions before, for places that they have stored.
+    Before,
+}
+
 /// Display order: by position along the slice normal when all images are
-/// parallel and at different positions. Otherwise, as in time series and
-/// loops, by number, then position, then order of arrival.
-pub(crate) fn display_order(items: &[Placed]) -> Vec<usize> {
+/// parallel and at different positions, from the end where the numbers begin.
+/// Otherwise, as in time series and loops, by number, then position, then
+/// order of arrival.
+pub(crate) fn display_order(items: &[Placed], rule: Order) -> Vec<usize> {
     let mut order: Vec<usize> = (0..items.len()).collect();
     let first = items.first().and_then(|i| i.plane);
     let height = |i: usize| match (&first, &items[i].plane) {
@@ -238,8 +247,42 @@ pub(crate) fn display_order(items: &[Placed]) -> Vec<usize> {
             (series.is_none(), series, image.is_none(), image)
         };
         order.sort_by_key(|i| key(*i));
+    } else if rule == Order::Now {
+        let numbers: Option<Vec<_>> = order
+            .iter()
+            .map(|i| Some((items[*i].number.0, items[*i].number.1?)))
+            .collect();
+        if numbers.is_some_and(|n| falls(&n)) {
+            order.reverse();
+        }
     }
     order
+}
+
+/// Whether numbers fall from one end to the other, by the rank correlation of all of them with
+/// their places. Two interleaved halves reach a half, and random numbers nearly 0.
+pub(crate) fn falls<N: Ord>(numbers: &[N]) -> bool {
+    const CLEAR: f64 = -0.25;
+    let n = numbers.len();
+    let mut sorted: Vec<usize> = (0..n).collect();
+    sorted.sort_by_key(|i| &numbers[*i]);
+    let mut ranks = vec![0.0; n];
+    for same in sorted.chunk_by(|a, b| numbers[*a] == numbers[*b]) {
+        // Equal numbers share the middle of their ranks. The sum over all is the same.
+        let before = sorted.partition_point(|i| numbers[*i] < numbers[same[0]]);
+        let rank = before as f64 + (same.len() - 1) as f64 / 2.0;
+        same.iter().for_each(|i| ranks[*i] = rank);
+    }
+    let middle = (n.max(1) - 1) as f64 / 2.0;
+    let (mut both, mut places, mut spread) = (0.0, 0.0, 0.0);
+    for (i, rank) in ranks.iter().enumerate() {
+        let (x, y) = (i as f64 - middle, rank - middle);
+        both += x * y;
+        places += x * x;
+        spread += y * y;
+    }
+    // All equal, or only one.
+    spread > 0.0 && both <= CLEAR * (places * spread).sqrt()
 }
 
 #[cfg(test)]
@@ -389,7 +432,7 @@ mod tests {
             at(Some(-5.0), Some(2)),
             at(Some(0.0), Some(3)),
         ];
-        assert_eq!(display_order(&stack), [1, 2, 0]);
+        assert_eq!(display_order(&stack, Order::Before), [1, 2, 0]);
         // Two time points at two positions.
         let time = [
             at(Some(1.0), Some(4)),
@@ -397,8 +440,67 @@ mod tests {
             at(Some(1.0), Some(2)),
             at(Some(0.0), Some(1)),
         ];
-        assert_eq!(display_order(&time), [3, 2, 1, 0]);
+        assert_eq!(display_order(&time, Order::Before), [3, 2, 1, 0]);
         let missing = [at(None, None), at(None, Some(10)), at(None, Some(9))];
-        assert_eq!(display_order(&missing), [2, 1, 0]);
+        assert_eq!(display_order(&missing, Order::Before), [2, 1, 0]);
+        // What has no order by position has none that could be turned round.
+        assert_eq!(display_order(&time, Order::Now), [3, 2, 1, 0]);
+        assert_eq!(display_order(&missing, Order::Now), [2, 1, 0]);
+    }
+
+    #[test]
+    fn numbers_that_fall_turn_the_order_round() {
+        // Numbers from the lowest position to the highest, and whether they turn it.
+        let of = |numbers: &[Option<i32>]| {
+            let all = numbers.iter().enumerate();
+            let placed: Vec<Placed> = all
+                .map(|(i, n)| Placed {
+                    plane: Some(plane(0.3, i as f64 * 2.0)),
+                    number: (Some(4), *n),
+                })
+                .collect();
+            let order = display_order(&placed, Order::Now);
+            // Whatever the order of import is.
+            for by in [1, 3] {
+                let mut other: Vec<_> = placed.iter().copied().enumerate().collect();
+                other.rotate_left(by % numbers.len());
+                other.reverse();
+                let items: Vec<_> = other.iter().map(|o| o.1).collect();
+                let again = display_order(&items, Order::Now);
+                let again: Vec<_> = again.into_iter().map(|i| other[i].0).collect();
+                assert_eq!(again, order);
+            }
+            let up: Vec<_> = (0..numbers.len()).collect();
+            if order != up {
+                assert!(order.iter().rev().eq(&up), "{order:?}");
+            }
+            order != up
+        };
+        let some = |n: &[i32]| n.iter().map(|n| Some(*n)).collect::<Vec<_>>();
+        for falling in [
+            &[5, 4, 3, 2, 1][..],
+            &[2, 1],
+            &[900, 40, 7, -3],
+            // One that is out of its place, also at the beginning.
+            &[4, 5, 3, 2, 1],
+            &[1, 9, 8, 7, 6, 5, 4, 3, 2],
+            // The even ones were made after the odd ones.
+            &[7, 3, 6, 2, 5, 1, 4, 0],
+            &[3, 3, 2, 2, 1, 1],
+        ] {
+            assert!(of(&some(falling)), "{falling:?}");
+        }
+        for kept in [
+            &[1, 2, 3, 4, 5][..],
+            &[2, 1, 3, 4, 5],
+            &[0, 4, 1, 5, 2, 6, 3, 7],
+            &[1, 1, 1],
+            &[3, 1, 4, 2, 0, 5],
+            &[1],
+        ] {
+            assert!(!of(&some(kept)), "{kept:?}");
+        }
+        // Without a number for each there is no telling.
+        assert!(!of(&[Some(5), Some(4), None, Some(2), Some(1)]));
     }
 }

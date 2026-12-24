@@ -144,6 +144,7 @@ fn parse_file(path: &Path) -> Result<Parsed, FileProblem> {
         let plane = info.geometry.ok()?;
         plane.origin.iter().all(|v| v.is_finite()).then_some(plane)
     };
+    // Along the normal. Reading it turns it round where the frames fall, see store.rs.
     let frame_order = (frames > 1)
         .then(|| {
             let placed: Vec<_> = (0..frames)
@@ -152,7 +153,7 @@ fn parse_file(path: &Path) -> Result<Parsed, FileProblem> {
                     number: (None, None),
                 })
                 .collect();
-            let order = grouping::display_order(&placed);
+            let order = grouping::display_order(&placed, grouping::Order::Before);
             order.into_iter().map(|i| i as u32).collect::<Vec<_>>()
         })
         .filter(|order| !order.is_sorted());

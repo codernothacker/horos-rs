@@ -303,8 +303,11 @@ fn frames_are_in_display_order() {
     let study = t.only_study().id;
     let series = &t.library.series(study).unwrap()[0];
     let entries = t.library.frame_entries(series.id).unwrap();
-    let numbers: Vec<_> = entries.iter().map(|e| e.instance_number).collect();
-    assert_eq!(numbers, [Some(3), Some(2), Some(1)]);
+    let numbers = |e: &[FrameEntry]| e.iter().map(|e| e.instance_number).collect::<Vec<_>>();
+    // From the head to the feet, as the images are numbered.
+    assert_eq!(numbers(&entries), [Some(1), Some(2), Some(3)]);
+    let before = t.library.frame_entries_before(series.id).unwrap();
+    assert_eq!(numbers(&before), [Some(3), Some(2), Some(1)]);
     assert_eq!(series.representative.as_ref(), Some(&entries[1]));
 
     t.library.set_key_image(entries[0].image, 0, true).unwrap();
@@ -813,6 +816,41 @@ fn an_empty_segmentation_has_a_picture_that_says_so() {
     assert!((0.01..0.3).contains(&part), "{part}");
     // The frame in the middle is as black, but there is something in the last one.
     assert_eq!(bright(&picture(1)), 0);
+}
+
+/// A key image that a version before has stored, in a file whose frames that version put in the
+/// order of their positions. Nothing in the library changes, and the mark is on the same frame.
+#[test]
+fn frames_that_fall_come_in_the_order_of_the_file() {
+    let t = Setup::new();
+    t.add("a.dcm", &Dicom::new(1, 1, 1));
+    t.import();
+    let study = t.only_study().id;
+    let series = t.library.series(study).unwrap()[0].id;
+    let image = t.library.frame_entries(series).unwrap()[0].image;
+    let order = |order: &[u32]| {
+        let bytes: Vec<u8> = order.iter().flat_map(|n| n.to_le_bytes()).collect();
+        let db = rusqlite::Connection::open(t.library.root().join("library.sqlite")).unwrap();
+        let sql = "UPDATE image SET frames = ?1, frame_order = ?2 WHERE id = ?3";
+        let frames = order.len() as u32;
+        db.execute(sql, rusqlite::params![frames, bytes, image.0])
+            .unwrap();
+    };
+    let frames = |entries: Vec<FrameEntry>| {
+        let frames: Vec<_> = entries.iter().map(|e| e.source.frame).collect();
+        let keys = entries.iter().filter(|e| e.key_image);
+        (frames, keys.map(|e| e.source.frame).collect::<Vec<_>>())
+    };
+    order(&[4, 3, 2, 1, 0]);
+    t.library.set_key_image(image, 1, true).unwrap();
+    let before = t.library.frame_entries_before(series).unwrap();
+    assert_eq!(frames(before), (vec![4, 3, 2, 1, 0], vec![1]));
+    let now = t.library.frame_entries(series).unwrap();
+    assert_eq!(frames(now), (vec![0, 1, 2, 3, 4], vec![1]));
+    // Mixed ones that do not fall stay along the normal.
+    order(&[1, 0, 2, 4, 3]);
+    let now = t.library.frame_entries(series).unwrap();
+    assert_eq!(frames(now), (vec![1, 0, 2, 4, 3], vec![1]));
 }
 
 /// Versions before made other pictures of some files.

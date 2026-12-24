@@ -216,6 +216,138 @@ fn images(p: &mut Program) -> Vec<usize> {
     tiles.iter().map(|t| t.shown.unwrap()).collect()
 }
 
+/// Of 12 axial slices from z = 10 to z = 120, numbered to the head and to the feet. Every pixel
+/// has the value z.
+fn opposite(folder: &std::path::Path) -> std::io::Result<usize> {
+    use make_test_data::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files};
+    let mut files = Files::new(folder);
+    for (series, name) in [(1, "To the head"), (2, "To the feet")] {
+        for i in 1..=12_u32 {
+            let z = f64::from(if series == 1 { i } else { 13 - i }) * 10.0;
+            let image = Dicom::new(190, series, i, CT_CLASS, "CT", name)
+                .patient("Example^Opposite", "EX-0190", "19700101", "O")
+                .study("20260402", "Opposite")
+                .plane([-31.0, -31.0, z], "1\\0\\0\\0\\1\\0", [2.0, 2.0], 10.0)
+                .signed(&Canvas::new(32, 32, z as f32), -1024.0, 1.0);
+            files.write(&format!("{series}-{i:02}.dcm"), image.bytes(EXPLICIT))?;
+        }
+    }
+    Ok(files.count)
+}
+
+/// Images have the numbers of their files in both, and all that depends on positions is as in a
+/// series that runs the other way.
+#[test]
+fn series_that_run_in_opposite_directions() {
+    use super::slab::Slab;
+    use viewer_engine::{SlabKind, header_edge_labels};
+    use viewer_types::Pixels;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 1, opposite);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0190");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 1, 2);
+    let placed = |a: &App| {
+        let v = view(a).unwrap();
+        let mut contents = v.tiles().iter().filter_map(Tile::content);
+        v.settled() && contents.all(super::Content::is_placed)
+    };
+    until(&mut p, "two series", placed);
+    // The value, the number of the file, and the letters at the sides.
+    let shown = |p: &mut Program, tile: usize| {
+        until(p, "images", |a| view(a).unwrap().settled());
+        let content = view(app(p)).unwrap().tiles()[tile].content().unwrap();
+        let (_, loaded) = content.shown().unwrap();
+        let Pixels::Gray(values) = &loaded.frame.pixels else {
+            panic!("not grey")
+        };
+        let header = &loaded.header;
+        let sides = header_edge_labels(header, &content.viewport.view().unwrap());
+        (values[40], header.file.instance_number.unwrap(), sides)
+    };
+    // Each begins with its first image, until one is moved.
+    assert_eq!(images(&mut p), [1, 1]);
+    for (key, numbers) in [
+        (Key::ArrowDown, [2, 11]),
+        (Key::ArrowDown, [3, 10]),
+        (Key::End, [12, 1]),
+        (Key::ArrowUp, [11, 2]),
+        (Key::Home, [1, 12]),
+        (Key::End, [12, 1]),
+        (Key::ArrowUp, [11, 2]),
+    ] {
+        p.key_press(key);
+        p.step();
+        assert_eq!(images(&mut p), numbers);
+        let [a, b] = [0, 1].map(|tile| shown(&mut p, tile));
+        assert_eq!([a.1, b.1].map(|n| n as usize), numbers);
+        assert_eq!((a.0, a.2.clone()), (b.0, b.2));
+        assert_eq!((a.2.left.as_str(), a.2.top.as_str()), ("R", "A"));
+    }
+    // The other one leads.
+    app(&mut p).view_mut(id).unwrap().activate(1);
+    p.key_press(Key::ArrowDown);
+    p.step();
+    assert_eq!(images(&mut p), [10, 3]);
+    for cell in view(app(&mut p)).unwrap().tiles() {
+        let written = &cell.content().unwrap().cells()[0].written;
+        assert!(written.iter().all(|w| !w.0.starts_with("Instance")));
+    }
+
+    // The slabs begin at 100 and go on in the direction of each series.
+    app(&mut p).settings_mut().viewer.sync_position = false;
+    for (tile, kind, wanted) in [
+        (0, SlabKind::Mean, 110.0),
+        (1, SlabKind::Mean, 90.0),
+        (0, SlabKind::Max, 120.0),
+        (1, SlabKind::Max, 100.0),
+        (0, SlabKind::Min, 100.0),
+        (1, SlabKind::Min, 80.0),
+    ] {
+        let v = app(&mut p).view_mut(id).unwrap();
+        v.activate(tile);
+        let slab = Some(Slab { kind, images: 3 });
+        v.active_mut().unwrap().set_slab(slab);
+        p.run_steps(2);
+        assert_eq!(shown(&mut p, tile).0, wanted, "{tile} {kind:?}");
+    }
+
+    // A view that a version before has saved shows the same images: it counted from the feet in
+    // both. The slab was that of 80, 90 and 100.
+    let saved = app(&mut p).view(id).unwrap().save();
+    let mut old = serde_json::to_value(&saved).unwrap();
+    assert_eq!(old["order"], 1);
+    old.as_object_mut().unwrap().remove("order");
+    old["tiles"][1]["image"] = 7.into();
+    old["tiles"][1]["first"] = 7.into();
+    let library = app(&mut p).library().unwrap().clone();
+    let read = |value: &serde_json::Value| {
+        let mut view: super::SavedView = serde_json::from_value(value.clone()).unwrap();
+        view.follow_order(&library);
+        serde_json::to_value(&view).unwrap()
+    };
+    let now = read(&old);
+    let places = |v: &serde_json::Value| [0, 1].map(|i| v["tiles"][i]["image"].as_u64().unwrap());
+    assert_eq!(places(&now), [9, 2]);
+    // Only once.
+    assert_eq!(read(&now), now);
+    // Without the slab it is the image itself. What cannot be found begins at the first image.
+    old["tiles"][1]["slab"] = serde_json::Value::Null;
+    assert_eq!(places(&read(&old)), [9, 4]);
+    old["tiles"][1]["image"] = 70.into();
+    assert_eq!(places(&read(&old)), [9, 0]);
+    // Among key images: the first of two is now the second one.
+    let series = view(app(&mut p)).unwrap().tiles()[1].content().unwrap();
+    let all = library.frame_entries(series.row.id).unwrap();
+    for place in [2, 8] {
+        library.set_key_image(all[place].image, 0, true).unwrap();
+    }
+    old["tiles"][1]["image"] = 0.into();
+    old["tiles"][1]["only_key_images"] = true.into();
+    assert_eq!(places(&read(&old)), [9, 1]);
+}
+
 /// A study with an axial, a sagittal, and a coronal series, and one that was moved.
 fn planes(folder: &std::path::Path) -> Program {
     let mut p = with_data(folder, 2, make_test_data::viewer::make);

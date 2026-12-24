@@ -14,7 +14,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 use viewer_types::{FrameRef, PlaneGeometry};
 
 use crate::error::Result;
-use crate::grouping::{self, Placed, Shape};
+use crate::grouping::{self, Order, Placed, Shape};
 use crate::model::*;
 use crate::parse::{CONTENT_ID, Parsed};
 use crate::text::{fold, fold_words};
@@ -511,14 +511,26 @@ pub(crate) fn files_where(
 
 /// Frames of the images of one series, in display order.
 pub(crate) fn entries(images: &[&ImageRow], keys: &HashSet<(ImageId, u32)>) -> Vec<FrameEntry> {
+    entries_by(images, keys, Order::Now)
+}
+
+pub(crate) fn entries_by(
+    images: &[&ImageRow],
+    keys: &HashSet<(ImageId, u32)>,
+    rule: Order,
+) -> Vec<FrameEntry> {
     let images: Vec<&ImageRow> = images.iter().copied().filter(|i| i.frames > 0).collect();
     let placed: Vec<Placed> = images.iter().map(|i| i.placed).collect();
     let mut out = Vec::new();
-    for index in grouping::display_order(&placed) {
+    for index in grouping::display_order(&placed, rule) {
         let image = images[index];
+        let order = image.frame_order.as_deref();
+        // The frames of a file are numbered by their place in it.
+        let turned = rule == Order::Now && order.is_some_and(grouping::falls);
         for n in 0..image.frames {
-            let order = image.frame_order.as_ref();
-            let frame = order.and_then(|o| o.get(n as usize)).copied().unwrap_or(n);
+            let place = if turned { image.frames - 1 - n } else { n };
+            let frame = order.and_then(|o| o.get(place as usize)).copied();
+            let frame = frame.unwrap_or(n);
             out.push(FrameEntry {
                 image: image.id,
                 source: FrameRef {
