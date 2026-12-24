@@ -1,8 +1,7 @@
 # How long the ray caster takes on the software adapter of Windows, one thing at a time.
 name: Raycast timing
 on:
-  push:
-    branches: [v3d1b]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:

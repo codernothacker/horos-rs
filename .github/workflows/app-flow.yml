@@ -1,8 +1,6 @@
 # Goes through the viewer on Windows without a person, on made-up images only.
 name: App flow
 on:
-  push:
-    branches: [app1b, app2, app3, app4, app6]
   workflow_dispatch:
 permissions:
   contents: read

@@ -1,8 +1,6 @@
 # Builds the program and its installer for x64 and Arm64, and tests both on Windows.
 name: Installer
 on:
-  push:
-    branches: [inst1]
   workflow_dispatch:
   # From ci.yml.
   workflow_call:
