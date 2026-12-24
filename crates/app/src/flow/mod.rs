@@ -6,6 +6,7 @@
 
 mod base;
 mod browser;
+mod compare;
 mod cpr;
 mod handover;
 mod media;
@@ -423,6 +424,7 @@ impl Flow {
             FlowPart::Base => base::steps(),
             FlowPart::Viewer => viewer::steps(),
             FlowPart::Browser => browser::steps(),
+            FlowPart::Compare => compare::steps(),
             FlowPart::Pacs => pacs::steps(),
             FlowPart::Mpr => mpr::steps(),
             FlowPart::Volume3d => volume3d::steps(),

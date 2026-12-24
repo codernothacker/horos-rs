@@ -131,6 +131,7 @@ impl StudyView {
             self.toggle_smooth(cx);
         }
         link_menu(ui, cx);
+        self.compare_menu(ui, cx);
         theme::gap(ui);
         self.cine_tools(ui, cx);
         theme::gap(ui);
@@ -367,7 +368,7 @@ impl StudyView {
 }
 
 /// A menu that stays open while several things are set.
-fn settings_menu(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+pub(super) fn settings_menu(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
     let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
     MenuButton::new(title).config(config).ui(ui, content);
 }

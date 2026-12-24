@@ -1,0 +1,342 @@
+//! Two studies that are compared. The heights of all images are known, see
+//! `examples/make_test_data/compare.rs`.
+
+use super::{Content, StudyView, Tile, ViewId};
+use crate::app::App;
+use crate::testing::make_test_data::compare;
+use crate::testing::*;
+use eframe::egui::{Key, Modifiers};
+use egui_kittest::kittest::Queryable;
+use viewer_engine::{Command, Zoom};
+
+fn compared(folder: &std::path::Path) -> Program {
+    let mut p = with_data(folder, compare::STUDIES, compare::make);
+    app(&mut p).report = None;
+    p
+}
+
+fn study(p: &mut Program, name: &str) -> ViewId {
+    let view = tab(p, name);
+    placed(p);
+    view
+}
+
+/// Opens it with one tile, without a look at the studies behind it.
+fn tab(p: &mut Program, name: &str) -> ViewId {
+    let a = app(p);
+    let mut rows = (0..compare::STUDIES).filter_map(|i| a.browser.row(i));
+    let id = rows.find(|r| r.description == name).unwrap().id;
+    let view = a.open(id, None).unwrap();
+    a.set_layout(view, 1, 1);
+    view
+}
+
+fn ready(a: &App) -> bool {
+    a.views().filter(|v| a.is_in_front(v.id)).all(|v| {
+        let tiles = v.tiles().iter().filter_map(Tile::content);
+        v.settled() && tiles.count() > 0 && v.active().is_some_and(Content::is_placed)
+    })
+}
+
+fn placed(p: &mut Program) {
+    until(p, "images", ready);
+    p.run_steps(3);
+}
+
+fn linked(p: &mut Program, name: &str) -> [ViewId; 2] {
+    let a = study(p, "Now");
+    let b = tab(p, name);
+    app(p).link(a, b);
+    placed(p);
+    [a, b]
+}
+
+fn at(p: &mut Program, id: ViewId) -> &StudyView {
+    app(p).view(id).unwrap()
+}
+
+/// Height of the image in the coordinates of its own study, in mm.
+fn z(p: &mut Program, id: ViewId) -> f64 {
+    let content = at(p, id).active().unwrap();
+    let geometry = content.geometry();
+    let slice = geometry.slice(content.viewport.state().frame).unwrap();
+    slice.plane.origin[2]
+}
+
+fn go(p: &mut Program, id: ViewId, command: Command) {
+    app(p).view_mut(id).unwrap().apply(command);
+    // The study may be drawn after the one that follows.
+    p.run_steps(3);
+    placed(p);
+}
+
+fn status(p: &mut Program, id: ViewId) -> String {
+    at(p, id).pair_status().unwrap_or("nothing").to_owned()
+}
+
+/// Millimetres per point.
+fn scale(p: &mut Program, id: ViewId) -> f64 {
+    let content = at(p, id).active().unwrap();
+    let mm = content.header().unwrap().pixel_spacing.unwrap()[0];
+    mm / content.viewport.view().unwrap().zoom
+}
+
+#[test]
+fn an_earlier_study_opens_beside_and_follows_by_position() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let a = study(&mut p, "Now");
+    p.get_by_label("Compare").click();
+    p.run_steps(2);
+    until(&mut p, "earlier studies", |_| true);
+    p.run_steps(3);
+    // Latest first, with a word about another patient, and only CT.
+    for name in [
+        "2025-12-01  CT  Same coordinates",
+        "2025-03-01  CT  Other coordinates",
+        "2024-06-01  CT  Without positions",
+        "2023-06-01  CT  Sagittal only  (name or birth date differs)",
+    ] {
+        p.get_by_label(name);
+    }
+    assert!(p.query_by_label_contains("MR  Other kind").is_none());
+    assert_eq!(app(&mut p).views().count(), 1);
+
+    p.get_by_label("2025-12-01  CT  Same coordinates").click();
+    p.step();
+    placed(&mut p);
+    let b = view(app(&mut p)).unwrap().id;
+    assert_ne!(a, b);
+    app(&mut p).set_layout(b, 1, 1);
+    placed(&mut p);
+    // Both are in sight, and each says when it was made.
+    let left = p.get_by_label("2026-06-01").rect();
+    let right = p.get_by_label("2025-12-01").rect();
+    assert!(left.height() > 20.0 && left.right() < right.left());
+    assert!(p.get_by_label("LATER").rect().left() < p.get_by_label("EARLIER").rect().left());
+    // 0 mm is 10 mm below the first slice there, and that is too far.
+    p.get_by_label("Image 1 of 30");
+    assert_eq!(z(&mut p, a), 0.0);
+    let text = "Linked by position. Does not follow: the nearest slice is 10.0 mm away";
+    assert_eq!(status(&mut p, a), text);
+    assert_eq!(status(&mut p, b), text);
+
+    for (frame, height) in [(12, 60.0), (3, 15.0), (20, 100.0)] {
+        go(&mut p, a, Command::GoTo(frame));
+        assert_eq!((z(&mut p, a), z(&mut p, b)), (height, height));
+    }
+    assert_eq!(status(&mut p, b), "Linked by position");
+    // And the other way round, to the nearest one.
+    go(&mut p, b, Command::GoTo(11));
+    assert_eq!(z(&mut p, b), 37.5);
+    assert!((z(&mut p, a) - 37.5).abs() <= 2.5);
+
+    // The wheel over the image is enough.
+    let image = p.get_by_label("Image 12 of 50").rect().center();
+    p.hover_at(image);
+    p.step();
+    wheel(&mut p, -4.0, Modifiers::NONE);
+    p.run_steps(3);
+    assert_eq!((z(&mut p, a), z(&mut p, b)), (45.0, 47.5));
+
+    // Not any more when the switch is off.
+    app(&mut p).settings_mut().viewer.pair_scroll = false;
+    go(&mut p, a, Command::GoTo(0));
+    assert_eq!((z(&mut p, a), z(&mut p, b)), (0.0, 47.5));
+    assert_eq!(status(&mut p, b), "Scrolling is not linked");
+}
+
+#[test]
+fn lines_only_in_one_frame_of_reference() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let [a, b] = linked(&mut p, "Same coordinates");
+    app(&mut p).set_layout(b, 1, 2);
+    placed(&mut p);
+    go(&mut p, a, Command::GoTo(12));
+    let lines = |p: &mut Program, id: ViewId| -> Vec<usize> {
+        let tiles = at(p, id).tiles().iter().filter_map(Tile::content);
+        tiles.map(|c| c.marks.lines.len()).collect()
+    };
+    assert_eq!(lines(&mut p, a), [0]);
+    assert_eq!(lines(&mut p, b), [0, 1]);
+    // The line is that of the other study, at 60 mm: 90 mm below the first row.
+    let tile = at(&mut p, b).tiles()[1].content().unwrap();
+    let line = tile.marks.lines[0].1;
+    assert!((line.from[1] - 45.0).abs() < 1e-6, "{line:?}");
+    assert!(tile.marks.refused.is_some());
+
+    let c = tab(&mut p, "Sagittal only");
+    app(&mut p).link(a, c);
+    placed(&mut p);
+    // Another name, so it asks. Nothing is linked before.
+    assert!(at(&mut p, c).pair_status().is_none());
+    go(&mut p, a, Command::GoTo(14));
+    assert_eq!(at(&mut p, c).active().unwrap().viewport.state().frame, 0);
+    let asked = p.get_all_by_label("Different patients? Not the same: name");
+    assert_eq!(asked.count(), 2);
+    p.get_all_by_label("Link all the same")
+        .next()
+        .unwrap()
+        .click();
+    p.run_steps(4);
+    assert_eq!(status(&mut p, c), "Not linked: the planes are not parallel");
+    assert_eq!(lines(&mut p, c), [0]);
+    // The warning stays in both.
+    let warned = p.get_all_by_label("Different patients? Not the same: name");
+    assert_eq!(warned.count(), 2);
+    assert!(p.query_by_label("Link all the same").is_none());
+    // The study before is alone again, behind the new one.
+    assert!(!app(&mut p).is_in_front(b) && app(&mut p).is_in_front(a));
+    assert!(app(&mut p).pair_of(b).is_none());
+    p.get_all_by_label("End the link").next().unwrap().click();
+    p.run_steps(3);
+    assert!(at(&mut p, c).pair_status().is_none());
+}
+
+#[test]
+fn a_match_by_hand_goes_on_in_millimetres() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let [a, b] = linked(&mut p, "Other coordinates");
+    let refused = "Not linked: the series have different or unknown frames of reference";
+    assert_eq!(status(&mut p, a), refused);
+    assert_eq!(status(&mut p, b), refused);
+    // Never by position, and not by number either.
+    go(&mut p, a, Command::GoTo(9));
+    go(&mut p, b, Command::GoTo(15));
+    assert_eq!((z(&mut p, a), z(&mut p, b)), (45.0, 45.0 + compare::OFFSET));
+
+    let buttons = p.get_all_by_label("Match these images");
+    assert_eq!(buttons.count(), 2);
+    p.get_all_by_label("Match these images")
+        .next()
+        .unwrap()
+        .click();
+    p.run_steps(4);
+    assert_eq!(status(&mut p, a), "Matched by hand, offset +690.0 mm");
+    assert_eq!(status(&mut p, b), "Matched by hand, offset -690.0 mm");
+    for (frame, height) in [(12, 60.0), (3, 15.0), (24, 120.0), (13, 65.0)] {
+        go(&mut p, a, Command::GoTo(frame));
+        let (now, before) = (z(&mut p, a), z(&mut p, b));
+        assert_eq!(now, height);
+        // Slices are 3 mm apart there.
+        assert!((before - compare::OFFSET - height).abs() <= 1.5, "{before}");
+    }
+    go(&mut p, b, Command::GoTo(35));
+    assert_eq!(
+        (z(&mut p, a), z(&mut p, b)),
+        (105.0, 105.0 + compare::OFFSET)
+    );
+    // Beyond the end it stays, and says so.
+    go(&mut p, b, Command::GoTo(59));
+    assert_eq!(z(&mut p, a), 105.0);
+    assert_eq!(
+        status(&mut p, a),
+        "Matched by hand, offset +690.0 mm. Does not follow: the nearest slice is 32.0 mm away"
+    );
+    go(&mut p, b, Command::GoTo(35));
+
+    // Zoom by size: pixels of 2 and of 1 mm.
+    app(&mut p).settings_mut().viewer.pair_zoom = true;
+    go(&mut p, a, Command::SetZoom(Zoom::Scale(5.0)));
+    let (now, before) = (scale(&mut p, a), scale(&mut p, b));
+    assert!((now - 0.4).abs() < 1e-9 && (now - before).abs() < 1e-9);
+    // The middles of the images were matched. 20 mm to the right in both.
+    go(&mut p, a, Command::Pan { dx: -50.0, dy: 0.0 });
+    let middle = |p: &mut Program, id| {
+        let v = &at(p, id).active().unwrap().viewport;
+        v.view().unwrap().center
+    };
+    assert_eq!(middle(&mut p, a), [73.5, 63.5]);
+    let moved = middle(&mut p, b);
+    assert!((moved[0] - 147.5).abs() < 1e-6 && (moved[1] - 127.5).abs() < 1e-6);
+
+    p.get_all_by_label("Undo the match").next().unwrap().click();
+    p.run_steps(3);
+    assert_eq!(status(&mut p, b), refused);
+    go(&mut p, a, Command::GoTo(0));
+    assert_eq!(z(&mut p, b), 105.0 + compare::OFFSET);
+}
+
+#[test]
+fn no_positions_no_link() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let [a, b] = linked(&mut p, "Without positions");
+    let text = "Not linked: the image has no position in patient space";
+    assert_eq!(status(&mut p, a), text);
+    assert_eq!(status(&mut p, b), text);
+    assert!(p.query_by_label("Match these images").is_none());
+    go(&mut p, a, Command::GoTo(9));
+    assert_eq!(at(&mut p, b).active().unwrap().viewport.state().frame, 0);
+}
+
+#[test]
+fn windows_closing_and_a_new_start() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = compared(folder.path());
+    let [a, b] = linked(&mut p, "Other coordinates");
+    go(&mut p, a, Command::GoTo(9));
+    go(&mut p, b, Command::GoTo(15));
+    p.get_all_by_label("Match these images")
+        .next()
+        .unwrap()
+        .click();
+    p.run_steps(3);
+    let offset = |p: &mut Program, id| app(p).pair_of(id).and_then(|pair| pair.offset());
+    assert_eq!(offset(&mut p, a), Some(compare::OFFSET));
+    let docked = app(&mut p).session();
+
+    // Each window goes on, whichever is drawn first.
+    for (own, frame) in [(b, 12), (a, 18), (b, 21)] {
+        app(&mut p).tear_off(own);
+        p.run_steps(3);
+        go(&mut p, a, Command::GoTo(frame));
+        let height = z(&mut p, a);
+        assert!((z(&mut p, b) - compare::OFFSET - height).abs() <= 1.5);
+        assert_eq!(status(&mut p, b), "Matched by hand, offset -690.0 mm");
+    }
+    go(&mut p, b, Command::GoTo(35));
+    assert_eq!(z(&mut p, a), 105.0);
+    app(&mut p).dock(a);
+    app(&mut p).dock(b);
+    p.run_steps(3);
+    // Behind the other tab it does nothing, and catches up when it is shown.
+    go(&mut p, b, Command::GoTo(25));
+    assert!(!app(&mut p).is_in_front(a));
+    assert_eq!(z(&mut p, a), 105.0);
+    app(&mut p).view_request(a, super::ViewRequest::Beside);
+    placed(&mut p);
+    assert!(app(&mut p).is_in_front(a) && app(&mut p).is_in_front(b));
+    assert_eq!(z(&mut p, a), 75.0);
+
+    // After a new start of the program.
+    let text = serde_json::to_string(&docked).unwrap();
+    assert!(!text.contains("Compare") && !text.contains("2.25."));
+    for id in [a, b] {
+        app(&mut p).close_view(id);
+    }
+    assert!(app(&mut p).pair_of(a).is_none());
+    let saved: crate::session::Session = serde_json::from_str(&text).unwrap();
+    app(&mut p).restore(saved);
+    placed(&mut p);
+    let again: Vec<ViewId> = app(&mut p).views().map(|v| v.id).collect();
+    let [a, b] = again[..] else {
+        panic!("{again:?}")
+    };
+    assert!((offset(&mut p, a).unwrap() - compare::OFFSET).abs() < 1e-9);
+    assert_eq!(app(&mut p).session().pairs, docked.pairs);
+    assert_eq!((z(&mut p, a), z(&mut p, b)), (45.0, 45.0 + compare::OFFSET));
+    go(&mut p, a, Command::GoTo(12));
+    assert_eq!(z(&mut p, b), 60.0 + compare::OFFSET);
+
+    // The one that is left is a study like any other.
+    app(&mut p).close_view(b);
+    p.run_steps(3);
+    assert!(app(&mut p).pair_of(a).is_none());
+    assert!(p.query_by_label("End the link").is_none());
+    p.key_press(Key::End);
+    p.step();
+    assert_eq!(z(&mut p, a), 145.0);
+}

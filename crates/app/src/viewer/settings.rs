@@ -14,6 +14,11 @@ pub struct Settings {
     pub sync_window: bool,
     /// Zoom and pan.
     pub sync_zoom: bool,
+    /// Which changes of a study the one it is compared with follows.
+    pub pair_scroll: bool,
+    pub pair_window: bool,
+    /// Zoom by real size, and pan.
+    pub pair_zoom: bool,
     /// Where the image of the active tile cuts the others.
     pub reference_lines: bool,
     /// Those of its first and last slice too.
@@ -34,6 +39,9 @@ impl Default for Settings {
             sync_position: true,
             sync_window: false,
             sync_zoom: false,
+            pair_scroll: true,
+            pair_window: false,
+            pair_zoom: false,
             reference_lines: true,
             reference_ends: false,
             overlays: true,

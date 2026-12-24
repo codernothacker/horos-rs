@@ -10,6 +10,9 @@ mod icons;
 mod key_images;
 mod keys;
 mod link;
+mod pair;
+#[cfg(test)]
+mod pair_tests;
 mod session;
 mod settings;
 #[cfg(test)]
@@ -20,6 +23,7 @@ mod toolbar;
 
 pub use check::TileRecord;
 pub use gpu::Gfx;
+pub use pair::{Pair, Partner, SavedPair};
 pub use session::SavedView;
 pub use settings::Settings;
 pub use tile::{Content, Kept, State, Tile};
@@ -32,6 +36,7 @@ use eframe::egui::{self, Key, Stroke, Ui, pos2, vec2};
 use key_images::{KeyChange, KeyImages};
 use std::sync::Arc;
 use tile::TileInput;
+use toolbar::settings_menu;
 use viewer_engine::{
     Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
     Zoom, hang, select_protocol,
@@ -52,6 +57,13 @@ pub enum ViewRequest {
     SaveSettings,
     /// The window with this view covers the screen, and the main window shows nothing else.
     FullScreen(bool),
+    /// Opens the study beside this one and links them.
+    OpenBeside(StudyId),
+    /// With another open study.
+    Link(ViewId),
+    /// Both studies of the pair next to each other in the main window.
+    Beside,
+    EndLink,
 }
 
 /// Results of work on other threads. The numbers tell whether somebody still waits for them.
@@ -61,6 +73,8 @@ pub enum Answer {
     Frames(u64, Result<Vec<FrameEntry>, String>),
     /// A mark was written, or not.
     KeyImage(KeyChange, Result<(), String>),
+    /// Studies that can be compared with this one.
+    Earlier(u64, Result<Vec<StudyRow>, String>),
 }
 
 /// Dragged from the list of series onto a tile.
@@ -99,6 +113,7 @@ pub struct StudyView {
     saved: Option<SavedView>,
     /// Drawn in this frame.
     drawn: bool,
+    pairing: pair::Pairing,
 }
 
 /// What a view needs from the application to draw itself.
@@ -111,6 +126,10 @@ pub struct ViewContext<'a> {
     /// Keys go to one view per window.
     pub keys: bool,
     pub full_screen: bool,
+    /// The study that is compared with this one.
+    pub pair: Option<Partner<'a>>,
+    /// The other open studies and their titles.
+    pub others: Vec<(ViewId, String)>,
     /// For the application.
     pub requests: Vec<ViewRequest>,
 }
@@ -141,6 +160,7 @@ impl StudyView {
             before: Vec::new(),
             saved: None,
             drawn: false,
+            pairing: pair::Pairing::default(),
         };
         view.read(services);
         let library = services.library.clone();
@@ -194,6 +214,7 @@ impl StudyView {
             Answer::Study(..) => {}
             Answer::Frames(request, frames) => self.frames_arrived(request, frames, services),
             Answer::KeyImage(change, result) => self.key_written(change, result),
+            Answer::Earlier(request, rows) => self.pairing.earlier_arrived(request, rows),
         }
     }
 
@@ -453,7 +474,7 @@ impl StudyView {
         let mut visible = self.tiles.iter().enumerate();
         let done =
             visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));
-        self.error.is_some() || (read && done)
+        self.error.is_some() || (read && done && self.pair_settled())
     }
 
     /// Call after all windows are drawn. A view behind another tab gives its memory back.
@@ -486,6 +507,9 @@ impl StudyView {
             .frame(theme::bar(cx.own_window))
             .show_separator_line(true)
             .show(ui, |ui| self.tools(ui, cx));
+        if cx.pair.is_some() {
+            self.pair_bar(ui, cx);
+        }
         if !cx.full_screen {
             egui::Panel::left(ui.scope_id().with((salt, "series")))
                 .frame(theme::well().inner_margin(6))
@@ -619,6 +643,7 @@ impl StudyView {
                 .inner;
             if response.is_pointer_button_down_on() || response.clicked() {
                 self.active = i;
+                self.pairing.touched = true;
             }
             drawn.push((i, rect, response));
         }
@@ -637,6 +662,7 @@ impl StudyView {
         self.tick(ui.ctx());
         // One frame shows all that follows from the input.
         self.follow(cx.settings);
+        self.follow_partner(ui, cx);
         let points = self.points(ui, &drawn);
         for (i, ..) in &drawn {
             if let Some(content) = self.tiles[*i].content_mut() {
@@ -645,7 +671,8 @@ impl StudyView {
         }
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);
-            let marks = self.marks(i, point, cx.settings);
+            let mut marks = self.marks(i, point, cx.settings);
+            self.partner_marks(i, &mut marks, cx);
             if let Some(content) = self.tiles[i].content_mut() {
                 content.marks = marks;
             }
@@ -673,6 +700,7 @@ impl StudyView {
                 dropped = Some((i, d.1));
             }
         }
+        self.check_status(ui, cx);
         if let Some((tile, series)) = dropped {
             self.active = tile;
             self.show_series(tile, series, cx.services);

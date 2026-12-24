@@ -21,8 +21,8 @@ viewer-app: DICOM viewer. Not for diagnostic use.
 Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
-  --flow-part NAME   which steps: base (default), viewer, browser, restart, pacs, mpr,
-                     volume3d, cpr, print, media, report or migrate. Each has its
+  --flow-part NAME   which steps: base (default), viewer, browser, compare, restart,
+                     pacs, mpr, volume3d, cpr, print, media, report or migrate. Each has its
                      own data, see examples/make_test_data
   --flow-screens     with --flow, also save the windows as they are on the screen, with
                      their title bars, as NAME.screen.png (Windows only)
@@ -54,6 +54,8 @@ pub enum FlowPart {
     Base,
     Viewer,
     Browser,
+    /// Two studies side by side.
+    Compare,
     Pacs,
     Mpr,
     Volume3d,
@@ -182,6 +184,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "base" => FlowPart::Base,
                         "viewer" => FlowPart::Viewer,
                         "browser" => FlowPart::Browser,
+                        "compare" => FlowPart::Compare,
                         "pacs" => FlowPart::Pacs,
                         "mpr" => FlowPart::Mpr,
                         "volume3d" => FlowPart::Volume3d,

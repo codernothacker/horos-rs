@@ -9,6 +9,7 @@
 
 pub mod base;
 pub mod browser;
+pub mod compare;
 pub mod cpr;
 pub mod dicom;
 pub mod media;
@@ -34,6 +35,7 @@ fn main() {
         Some("base") => Some(base::make(&folder, slices)),
         Some("viewer") => Some(viewer::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
+        Some("compare") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
         Some("mpr") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),
