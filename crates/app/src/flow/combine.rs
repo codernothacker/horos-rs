@@ -196,8 +196,23 @@ fn fusion() -> Vec<Box<dyn Step>> {
         Box::new(Pixels),
     ];
     steps.push(Box::new(Act {
+        name: "the-tools",
+        begin: |stage, app, _| {
+            // A narrow window has some of them in its menu.
+            let tools = ["window", "volume", "orientation", "fusion", "thick-slab"];
+            app.settings_mut().viewer.toolbar.items = Some(tools.map(str::to_owned).into());
+            app.settings_mut().viewer.annotations = true;
+            stage.view_mut(app)?.activate(1);
+            Ok(())
+        },
+        check: |_, _| Ok(()),
+    }));
+    steps.push(Box::new(Act {
         name: "another-frame-of-reference",
-        begin: |stage, app, _| fuse(stage, app, "PET moved"),
+        begin: |stage, app, _| {
+            app.settings_mut().viewer.toolbar.items = None;
+            fuse(stage, app, "PET moved")
+        },
         check: |stage, app| {
             let refused = Laid::Refused(Refusal::DifferentFrameOfReference);
             expect("fusion", &[laid(stage, app)?], &[refused])

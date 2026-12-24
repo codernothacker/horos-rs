@@ -190,12 +190,20 @@ impl StudyView {
         let noted = self.rois.tool().is_none() && self.rois.is_unsaved()
             || self.refused().is_some() && !cx.settings.annotations;
         let playing = self.active().is_some_and(Content::playing);
+        let fused = self.active().is_some_and(|c| c.over().is_some());
+        let slab = self.active().is_some_and(|c| c.slab().is_some());
         let entries: Vec<_> = ENTRIES
             .into_iter()
             .filter(|e| noted || !matches!(e, Entry::Item(i) if i.what == Tool::Notes))
             .map(|e| match e {
                 Entry::Item(i) => Entry::Item(Item {
-                    active: i.active || i.what == Tool::Browse && playing,
+                    active: i.active
+                        || match i.what {
+                            Tool::Browse => playing,
+                            Tool::Fusion => fused,
+                            Tool::ThickSlab => slab,
+                            _ => false,
+                        },
                     ..i
                 }),
                 Entry::Space => Entry::Space,
