@@ -114,11 +114,7 @@ fn describe(index: usize, adapter: &wgpu::Adapter) {
             }
         );
     }
-    for format in [
-        TextureFormat::R32Float,
-        TextureFormat::R16Float,
-        TextureFormat::R32Uint,
-    ] {
+    for format in [TextureFormat::R32Float, TextureFormat::R32Uint] {
         let usages = adapter.get_texture_format_features(format).allowed_usages;
         println!(
             "  {format:?}: sampled {}, render target {}",

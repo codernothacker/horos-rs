@@ -11,7 +11,7 @@ pub enum ScalarFormat {
     /// Bit-exact copy of the modality values.
     #[default]
     R32Float,
-    /// Half the memory, but integers above 2048 in magnitude are rounded. Values beyond
+    /// Half the memory, for volumes and images only, but integers above 2048 in magnitude are rounded. Values beyond
     /// ±65504 are refused rather than turned into infinity.
     R16Float,
     /// The bits of R32Float, for targets only: every adapter can draw to it, also those of
@@ -25,14 +25,6 @@ impl ScalarFormat {
             Self::R32Float => wgpu::TextureFormat::R32Float,
             Self::R16Float => wgpu::TextureFormat::R16Float,
             Self::R32Uint => wgpu::TextureFormat::R32Uint,
-        }
-    }
-
-    pub(crate) fn alone(self) -> support::Formats {
-        match self {
-            Self::R32Float => &[Self::R32Float],
-            Self::R16Float => &[Self::R16Float],
-            Self::R32Uint => &[Self::R32Uint],
         }
     }
 

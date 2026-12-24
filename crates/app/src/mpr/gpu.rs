@@ -124,7 +124,7 @@ impl Gfx {
     /// What pixels outside the volume get: black, whatever the window.
     pub fn outside(&self, volume: &SeriesVolume, invert: bool) -> f32 {
         let white = invert ^ volume.inverted();
-        self.reslicer.beyond(volume.range(), white)
+        if white { 1e30 } else { -1e30 }
     }
 
     /// How many samples to leave out so that this many of all views fit into a frame.
@@ -137,17 +137,6 @@ impl Gfx {
             every += 1;
         }
         every
-    }
-
-    fn target(&self, layer: &LayerJob) -> Result<ResliceTarget, RenderError> {
-        let size = layer.plane.size;
-        self.reslicer
-            .target(&self.device, &layer.volume, layer.outside, size)
-    }
-
-    fn fits(&self, target: &ResliceTarget, layer: &LayerJob) -> bool {
-        let format = self.reslicer.format_for(&layer.volume, layer.outside);
-        target.image().size() == layer.plane.size && format == Ok(target.format())
     }
 
     fn reslice_into(
@@ -184,7 +173,7 @@ impl Gfx {
         let per_row = u64::from(width) * u64::from(layer.slab.samples);
         let rows = (self.pace.piece / per_row.max(1)).clamp(1, height.into()) as u32;
         if rows >= height {
-            let target = self.target(layer)?;
+            let target = ResliceTarget::new(&self.device, layer.plane.size)?;
             self.reslice_into(layer, 1, &target)?;
             self.finish(job)?;
             return Ok(target.image().clone());
@@ -200,7 +189,7 @@ impl Gfx {
                 plane: ReslicePlane { geometry, size },
                 ..layer.clone()
             };
-            let target = self.target(&strip)?;
+            let target = ResliceTarget::new(&self.device, size)?;
             self.reslice_into(&strip, 1, &target)?;
             self.finish(job)?;
             values.extend(read_values(&self.device, &self.queue, target.texture())?);
@@ -560,11 +549,16 @@ impl Pictures {
     ) -> Result<Vec<GpuImage>, RenderError> {
         let layers = &wanted.layers;
         let fits = self.targets.len() == layers.len()
-            && self.targets.iter().zip(layers).all(|(t, l)| gfx.fits(t, l));
+            && self
+                .targets
+                .iter()
+                .zip(layers)
+                .all(|(t, l)| t.image().size() == l.plane.size);
         if !fits {
             self.targets.clear();
             for layer in layers {
-                self.targets.push(gfx.target(layer)?);
+                self.targets
+                    .push(ResliceTarget::new(&gfx.device, layer.plane.size)?);
             }
         }
         for (layer, target) in layers.iter().zip(&self.targets) {
