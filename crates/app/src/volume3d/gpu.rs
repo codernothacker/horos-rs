@@ -7,8 +7,8 @@
 //! the screen is always one whole picture, never a mixture; [`Picture::shown`] says from where
 //! it was made, and everything drawn over it has to follow that.
 
-use super::coarse::coarser;
-use super::look::{CLUTS, Look};
+use crate::mpr::coarse::coarser;
+use crate::mpr::look::{CLUTS, Look};
 use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
@@ -59,6 +59,8 @@ impl Pace {
 const QUIET: Duration = Duration::from_millis(150);
 /// The adapter has not done the work of so many frames before: it gets no more.
 const WAITING: u32 = 2;
+/// Longer than frames take while a picture is made.
+const PAUSE: Duration = Duration::from_millis(500);
 /// Bars of a histogram.
 pub const BARS: usize = 96;
 
@@ -95,9 +97,44 @@ pub struct Gfx {
     /// Projections have only half precision, see [`viewer_render::HALF_TOLERANCE`].
     half: bool,
     pace: Pace,
-    /// Samples in a second for projections and for volume rendering.
-    speeds: Mutex<[Option<f64>; 2]>,
+    /// For projections and for volume rendering.
+    speeds: Mutex<[Speed; 2]>,
     wake: Arc<dyn Fn() + Send + Sync>,
+}
+
+#[derive(Clone, Copy)]
+struct Speed {
+    /// Samples in a second, of rays that end nowhere early. `None` until the shaders are made.
+    least: Option<f64>,
+    /// How many times faster real pictures are. Learned while they are made: rays miss the
+    /// volume, end early and pass over empty parts.
+    better: f64,
+}
+
+impl Default for Speed {
+    fn default() -> Self {
+        Self {
+            least: None,
+            better: 1.0,
+        }
+    }
+}
+
+impl Speed {
+    /// The work of a frame was done after `took`, and frames come every `frame`. That is only
+    /// learned once in a frame, so nothing is known to be faster than one.
+    fn learn(&mut self, took: Duration, frame: Duration, wanted: Duration) {
+        if took <= wanted.max(frame * 5 / 4) {
+            self.better = (self.better * 1.4).min(64.0);
+        } else if took > 2 * wanted.max(frame) {
+            self.better = (self.better * 0.6).max(0.125);
+        }
+    }
+}
+
+/// Of [`Gfx::speeds`].
+fn kind(mode: &RayMode) -> usize {
+    usize::from(matches!(mode, RayMode::Volume(_)))
 }
 
 /// Volumes and pictures cannot be compared, so each gets a number.
@@ -158,13 +195,14 @@ impl Gfx {
 
     /// Samples for one frame.
     fn budget(&self, mode: &RayMode, draft: bool) -> u64 {
-        let speed = lock(&self.speeds)[usize::from(matches!(mode, RayMode::Volume(_)))];
+        let speed = lock(&self.speeds)[kind(mode)];
         let time = if draft {
             self.pace.draft
         } else {
             self.pace.full
         };
-        speed.map_or(self.pace.frame, |s| (s * time.as_secs_f64()) as u64)
+        let least = speed.least.map(|s| s * time.as_secs_f64());
+        (least.unwrap_or(self.pace.frame as f64) * speed.better) as u64
     }
 }
 
@@ -284,7 +322,7 @@ fn prepare(gfx: &Gfx, volume: &GpuVolume) -> Result<(), RenderError> {
     for made in gfx.caster.prepare(&gfx.device, &gfx.queue, volume, false)? {
         let kind = usize::from(made.what == "volume rendering");
         if made.speed.is_some() {
-            lock(&gfx.speeds)[kind] = made.speed;
+            lock(&gfx.speeds)[kind].least = made.speed;
         }
     }
     Ok(())
@@ -421,6 +459,15 @@ impl Shown {
     }
 }
 
+/// Work that the adapter has.
+#[derive(Default)]
+struct Waiting {
+    /// Frames whose work is not finished.
+    frames: u32,
+    /// How long that of a frame took, when it is news.
+    took: Option<Duration>,
+}
+
 #[derive(Default)]
 pub struct Picture {
     shown: Option<Shown>,
@@ -429,8 +476,9 @@ pub struct Picture {
     spare: Option<RaycastTarget>,
     /// What was wanted last, and since when.
     asked: Option<(Wanted, Instant)>,
-    /// Frames whose work the adapter has not finished.
-    waiting: Arc<AtomicU32>,
+    waiting: Arc<Mutex<Waiting>>,
+    /// When work was handed out last.
+    last: Option<Instant>,
     error: Option<RenderError>,
     gpu: Arc<Mutex<ViewGpu>>,
     /// Milliseconds from the start of the last full picture to its last piece.
@@ -531,22 +579,30 @@ impl Picture {
 
     /// Hands out the work for one frame.
     fn advance(&mut self, gfx: &Gfx) -> Result<(), RenderError> {
-        if self.waiting.load(Ordering::Acquire) >= WAITING {
-            // Only a call learns what is finished. It panics when the driver reports a loss.
-            let poll = || gfx.device.poll(wgpu::PollType::Poll);
-            if catch_unwind(AssertUnwindSafe(poll)).is_err() {
-                return Err(RenderError::DeviceLost);
-            }
-            if self.waiting.load(Ordering::Acquire) >= WAITING {
-                return Ok(());
-            }
-        }
         let Some(work) = &mut self.work else {
             return Ok(());
         };
+        // Only a call learns what is finished. It panics when the driver reports a loss.
+        let poll = || gfx.device.poll(wgpu::PollType::Poll);
+        if catch_unwind(AssertUnwindSafe(poll)).is_err() {
+            return Err(RenderError::DeviceLost);
+        }
+        let (frames, took) = {
+            let mut waiting = lock(&self.waiting);
+            (waiting.frames, waiting.took.take())
+        };
+        let last = self.last.map(|l| l.elapsed());
+        // After a pause it is not known when the work was done.
+        if let (Some(took), Some(frame)) = (took, last.filter(|l| *l < PAUSE)) {
+            let mut speeds = lock(&gfx.speeds);
+            speeds[kind(&work.wanted.mode)].learn(took, frame, gfx.pace.full);
+        }
+        if frames >= WAITING {
+            return Ok(());
+        }
         let budget = gfx.budget(&work.wanted.mode, work.quality != FULL);
         // Pieces can be smaller than allowed at the end of a row, so a few more.
-        let pieces = (budget / gfx.pace.piece.max(1)).clamp(1, 256) + 1;
+        let pieces = (budget / gfx.pace.piece.max(1)).clamp(1, 4096) + 1;
         let mut finished = false;
         for _ in 0..pieces {
             if work.passes.submit_next(&gfx.device, &gfx.queue)?.is_none() {
@@ -557,10 +613,13 @@ impl Picture {
         // The one after the last pixel says that there is no more.
         let (done, all) = work.passes.progress();
         finished |= done == all;
-        self.waiting.fetch_add(1, Ordering::AcqRel);
-        let waiting = Arc::clone(&self.waiting);
+        lock(&self.waiting).frames += 1;
+        let (waiting, begun) = (Arc::clone(&self.waiting), Instant::now());
+        self.last = Some(begun);
         gfx.queue.on_submitted_work_done(move || {
-            waiting.fetch_sub(1, Ordering::AcqRel);
+            let mut waiting = lock(&waiting);
+            waiting.frames -= 1;
+            waiting.took = Some(begun.elapsed());
         });
         if finished && let Some(work) = self.work.take() {
             if work.quality == FULL {
@@ -749,6 +808,34 @@ impl egui_wgpu::CallbackTrait for Paint {
             && let Some(slot) = &gpu.slot
         {
             self.gfx.renderer.draw(pass, slot);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// An adapter that does ten times what was promised gets about that much, and one that
+    /// does half as much is not flooded.
+    #[test]
+    fn work_follows_the_adapter() {
+        let wanted = Pace::HARDWARE.full;
+        for (real, range) in [(10.0, 5.0..25.0), (0.5, 0.2..1.3)] {
+            for frame in [4, 16].map(Duration::from_millis) {
+                let mut speed = Speed::default();
+                for _ in 0..60 {
+                    let took = wanted.mul_f64(speed.better / real);
+                    // Seen at the next frame after it was done.
+                    let frames = (took.as_secs_f64() / frame.as_secs_f64()).ceil();
+                    speed.learn(frame.mul_f64(frames.max(1.0)), frame, wanted);
+                }
+                assert!(
+                    range.contains(&speed.better),
+                    "{real} {frame:?} {}",
+                    speed.better
+                );
+            }
         }
     }
 }

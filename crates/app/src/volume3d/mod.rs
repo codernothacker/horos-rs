@@ -8,14 +8,9 @@
 //! - `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`: widgets, the picture and the mouse,
 //! - `check.rs`: comparisons with a reference on the CPU, for `--flow` and tests.
 //!
-//! `load.rs`, `look.rs`, `coarse.rs` and `icons.rs` of the MPR window are used as they are.
-
-// Until those four files have a place of their own, for both windows.
-#![allow(clippy::duplicate_mod)]
+//! Loading, windows and colours, the coarser volume and some icons are those of `mpr`.
 
 mod check;
-#[path = "../mpr/coarse.rs"]
-mod coarse;
 #[cfg(test)]
 mod corpus;
 mod crop;
@@ -25,14 +20,6 @@ mod editor;
 mod eye;
 mod gpu;
 mod icons;
-#[path = "../mpr/load.rs"]
-mod load;
-#[path = "../mpr/look.rs"]
-#[allow(dead_code)]
-mod look;
-#[path = "../mpr/icons.rs"]
-#[allow(dead_code)]
-mod mpr_icons;
 mod scene;
 #[cfg(test)]
 mod tests;
@@ -45,12 +32,12 @@ pub use window::{Stage, Window};
 
 use crate::adapter;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
-use crate::mpr::Mpr;
+use crate::mpr::load::Answer;
+use crate::mpr::{Loaded, Mpr};
 use crate::tasks::Post;
 use crate::theme;
 use eframe::egui::{Ui, ViewportId};
 use gpu::{Gfx, Pace};
-use load::Answer;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -61,7 +48,7 @@ use viewer_render::RenderError;
 // Here already, because this folder's package does not change `Cargo.toml`.
 use viewer_surface as _;
 use viewer_volume_edit as _;
-use window::{Env, Known, SavedWindow};
+use window::{Env, SavedWindow};
 
 /// Text on images and memory for volumes are those of MPR.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -69,9 +56,6 @@ use window::{Env, Known, SavedWindow};
 pub struct Settings {}
 
 type Made = Result<Arc<Gfx>, RenderError>;
-
-/// Tabs of MPR are counted from 1. Later ones are loaded again, which is only slower.
-const MPR_TABS: u32 = 512;
 
 #[derive(Default)]
 pub struct Volume3d {
@@ -86,7 +70,7 @@ pub struct Volume3d {
     has_gpu: bool,
     /// Only between [`Self::know`] and the end of [`Feature::logic`], so that a volume is not
     /// kept when its window is closed.
-    known: Vec<Known>,
+    known: Vec<Loaded>,
     /// Main memory of all volumes, also those of MPR.
     used: u64,
 }
@@ -116,27 +100,8 @@ impl Volume3d {
         if self.windows.is_empty() {
             return;
         }
-        for window in (1..=MPR_TABS).filter_map(|tab| mpr.window(tab)) {
-            self.used += window.bytes();
-            let Some(scene) = window.scene() else {
-                continue;
-            };
-            // One phase or stack is not the series.
-            if scene.time.is_some() || scene.note.is_some() {
-                continue;
-            }
-            let Some(volume) = &scene.base.volume else {
-                continue;
-            };
-            let on_gpu = scene.base.on_gpu.as_ref();
-            // `Detail::Full` of that module, which has no name here.
-            let on_gpu = on_gpu.filter(|g| g.detail == Default::default());
-            self.known.push(Known {
-                series: window.series,
-                volume: Arc::clone(volume),
-                on_gpu: on_gpu.and_then(|g| g.volume().cloned()),
-            });
-        }
+        self.known = mpr.loaded();
+        self.used = mpr.bytes();
         let known = self.known.iter();
         let mut counted: Vec<_> = known.map(|k| Arc::as_ptr(&k.volume)).collect();
         for window in self.windows.values() {
@@ -146,7 +111,7 @@ impl Volume3d {
                 counted.push(Arc::as_ptr(&scene.volume));
                 self.used += size_of_val(&*scene.volume.volume().voxels) as u64;
             }
-            self.known.extend(window.known());
+            self.known.extend(window.loaded());
         }
         // The volumes are only needed when a window looks for one.
         let looks = |w: &Window| matches!(w.stage, Stage::Finding);

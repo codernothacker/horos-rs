@@ -1,7 +1,7 @@
 //! How values become opacity and colour in volume rendering: two lists that can be edited,
 //! both over the same range of values. No widgets.
 
-use super::look::CLUTS;
+use crate::mpr::look::CLUTS;
 use serde::{Deserialize, Serialize};
 use viewer_render::{Preset, RenderError, Shading, TransferFunction, TransferPoint, VolumeLook};
 use viewer_types::Window;

@@ -7,10 +7,10 @@ use super::draw;
 use super::editor::{self, editor};
 use super::eye::SIDES;
 use super::gpu::Detail;
-use super::look::{CLUTS, Look, full_range, presets};
-use super::mpr_icons::Icon;
 use super::scene::{Mode, Scene, Tool};
 use super::window::{Env, Stage, Window};
+use crate::mpr::icons::Icon;
+use crate::mpr::look::{CLUTS, Look, full_range, presets};
 use crate::theme;
 use eframe::egui::{
     self, Align, Color32, ComboBox, DragValue, Key, Layout, Modifiers, Rect, RichText, Slider, Ui,

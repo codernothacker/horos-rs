@@ -3,8 +3,8 @@
 
 use super::curve::{Curve, MOST};
 use super::gpu::BARS;
-use super::look::{CLUTS, Unit};
 use super::scene::Chosen;
+use crate::mpr::look::{CLUTS, Unit};
 use crate::theme;
 use eframe::egui::{
     self, Color32, DragValue, Key, Mesh, PointerButton, Pos2, Rect, Response, Role, Sense, Shape,

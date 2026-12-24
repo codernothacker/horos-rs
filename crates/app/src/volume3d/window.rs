@@ -1,9 +1,10 @@
 //! One 3D window: its series on the way from the library to the screen.
 
 use super::gpu::{Detail, Gfx};
-use super::load::{Answer, Found, Loading, Opened, Study, find, load};
 use super::scene::{SavedScene, Scene};
 use crate::browser::date;
+use crate::mpr::Loaded;
+use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load};
 use crate::tasks::{Post, Services};
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
@@ -22,16 +23,7 @@ pub struct Env<'a> {
     pub room: u64,
     pub post: &'a Post<Answer>,
     /// Volumes that other windows have loaded.
-    pub known: &'a [Known],
-}
-
-/// A whole series in memory.
-#[derive(Clone)]
-pub struct Known {
-    pub series: SeriesId,
-    pub volume: Arc<SeriesVolume>,
-    /// With all voxels.
-    pub on_gpu: Option<GpuVolume>,
+    pub known: &'a [Loaded],
 }
 
 impl Env<'_> {
@@ -205,11 +197,11 @@ impl Window {
     }
 
     /// For other windows, when it is the whole series.
-    pub fn known(&self) -> Option<Known> {
+    pub fn loaded(&self) -> Option<Loaded> {
         let scene = self.scene().filter(|s| s.note.is_none())?;
         let on_gpu = scene.on_gpu.as_ref();
         let on_gpu = on_gpu.filter(|g| g.detail == Detail::Full);
-        Some(Known {
+        Some(Loaded {
             series: self.series,
             volume: Arc::clone(&scene.volume),
             on_gpu: on_gpu.and_then(|g| Some(g.sent()?.volume.clone())),

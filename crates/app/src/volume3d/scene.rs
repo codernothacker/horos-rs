@@ -5,7 +5,7 @@ use super::crop::{Crop, Side};
 use super::curve::{Curve, presets};
 use super::eye::{Body, Eye, letters, pixel_mm, seen_from};
 use super::gpu::{Detail, Gfx, OnGpu, Picture, Wanted};
-use super::look::{Look, SavedLook, Unit, full_range, no_suv};
+use crate::mpr::look::{Look, SavedLook, Unit, full_range, no_suv};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;

@@ -2,10 +2,10 @@
 //! where there is none, unless `VIEWER_REQUIRE_GPU=1`.
 
 use super::gpu::{Detail, Shown, display};
-use super::look::Look;
 use super::scene::Chosen;
 use super::*;
 use crate::app::App;
+use crate::mpr::look::Look;
 use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
 use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::kittest::Queryable;
@@ -470,6 +470,14 @@ fn pictures_equal_the_reference() {
                 s.mode = mode;
                 // The smallest value is nearly always that of air.
                 s.look.invert = mode == Mode::MinIp;
+                // And the mean is mostly that of air.
+                s.look.window = match mode {
+                    Mode::Mean => viewer_types::Window {
+                        center: -700.0,
+                        width: 700.0,
+                    },
+                    _ => Look::of(&s.volume).window,
+                };
                 s.set_perspective(perspective);
                 s.turn([50.0, 35.0]);
                 s.crop.on ^= perspective;

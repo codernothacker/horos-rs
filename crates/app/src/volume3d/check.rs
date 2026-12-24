@@ -3,8 +3,8 @@
 //! with it.
 
 use super::gpu::{Detail, Wanted, display};
-use super::look::CLUTS;
 use super::scene::Scene;
+use crate::mpr::look::CLUTS;
 use viewer_render::{Clut, FULL, Projection, RayMode, SlabMode, reference};
 use viewer_types::{Frame, Pixels, Vec3, VoiFunction, Volume, dot};
 
