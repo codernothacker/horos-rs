@@ -95,8 +95,8 @@ fn letters(scene: &Scene) -> [String; 4] {
 
 fn click(p: &mut Program, label: &str) {
     p.get_by_label(label).click();
-    p.step();
-    p.step();
+    // The dock may have got other tools, and is in the middle again one picture later.
+    p.run_steps(4);
 }
 
 #[test]
@@ -129,6 +129,7 @@ fn every_command_of_the_window() {
         turned[0].starts_with('P') && turned[1].starts_with('A'),
         "{turned:?}"
     );
+    tool(&mut p, "Orientations");
     for (button, wanted) in [
         ("Back", ["L", "R", "H", "F"]),
         ("Left", ["A", "P", "H", "F"]),
@@ -241,7 +242,9 @@ fn the_curve_and_the_crop_box_follow_the_mouse() {
     assert_eq!((s.curve.opacity(), s.chosen), (old.opacity(), None));
     choose(&mut p, "3D Presets", "Skin");
     assert_ne!(scene(&mut p, tab).curve, old);
+    tool(&mut p, "Window Level (W, or hold Alt)");
     choose(&mut p, "CLUT", "Hot");
+    tool(&mut p, "3D Rotate (T, or hold Ctrl and Alt)");
     tool(&mut p, "Shading: light from the viewer on surfaces");
 
     // The handle on the left of the patient, seen from the front.
@@ -822,12 +825,16 @@ fn a_click_finds_the_point_and_moves_mpr() {
     s.set_perspective(false);
     p.step();
     until(&mut p, "the picture", settled);
-    let beside = [100.0, 0.0, 70.0];
-    assert!(matches!(press(&mut p, beside), Marked::Nothing(_)));
+    let beside = [96.0, 0.0, 70.0];
+    let marked = press(&mut p, beside);
+    assert!(matches!(marked, Marked::Nothing(_)), "{marked:?}");
     scene(&mut p, tab).mode = Mode::Mean;
     p.step();
     until(&mut p, "the picture", settled);
     assert!(matches!(press(&mut p, data::SPHERE), Marked::Nothing(_)));
+    // It is offered with the other controls.
+    p.key_press(Key::J);
+    p.run_steps(4);
     click(&mut p, "Remove the mark");
     assert_eq!(scene(&mut p, tab).marked, None);
 }

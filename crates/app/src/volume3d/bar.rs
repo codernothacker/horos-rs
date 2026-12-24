@@ -133,7 +133,7 @@ pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
         return;
     };
     let notices = scene.notices();
-    let says = has_to_say(scene);
+    let says = has_to_say(scene, stage.hidden);
     if says || !notices.is_empty() {
         stage.told(ui, |ui| {
             if says {
@@ -652,15 +652,18 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
 
 // What is said at the top
 
-/// What the tool in the hand needs, what is going on, and what was found.
-fn has_to_say(scene: &Scene) -> bool {
-    let said = [&scene.cuts.said, &scene.saving.said, &scene.turning.said];
-    matches!(scene.tool, Tool::Scissor | Tool::Connected)
+/// What the tool in the hand needs, what is going on, and what was found. While the controls are
+/// hidden only what goes on by itself or needs an answer.
+fn has_to_say(scene: &Scene, hidden: bool) -> bool {
+    let cuts = &scene.cuts;
+    let said = [&cuts.said, &scene.saving.said, &scene.turning.said];
+    let more = matches!(scene.tool, Tool::Scissor | Tool::Connected)
         || scene.marked_text().is_some()
+        || cuts.state.voxels > 0;
+    more && !hidden
         || scene.turning.progress().is_some()
-        || scene.cuts.progress().is_some()
-        || scene.cuts.asks()
-        || scene.cuts.state.voxels > 0
+        || cuts.progress().is_some()
+        || cuts.asks()
         || said.iter().any(|s| matches!(s, Some(Ok(_))))
 }
 

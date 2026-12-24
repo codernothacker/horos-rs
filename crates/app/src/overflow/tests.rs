@@ -140,6 +140,9 @@ const VOLUME: Bar = Bar {
     last: &["3D Rotate (T, or hold Ctrl and Alt)"],
 };
 
+const PATH: &str = "Curved path (P): click sets a point, or puts one on the path; drag moves one; \
+                    Delete removes the chosen one";
+
 const CURVED: Bar = Bar {
     make: make_test_data::cpr::make,
     studies: make_test_data::cpr::STUDIES,
@@ -160,8 +163,8 @@ const CURVED: Bar = Bar {
         "Sync zoom: all planes with the same magnification",
         "Text on images",
     ],
-    active: &["Length (M): in the curved view and in the cross sections"],
-    last: &["Length (M): in the curved view and in the cross sections"],
+    active: &[PATH],
+    last: &[PATH],
 };
 
 fn show(bar: &Bar) -> (tempfile::TempDir, Program) {
