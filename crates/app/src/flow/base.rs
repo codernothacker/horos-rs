@@ -19,13 +19,15 @@ const PIXEL_TOLERANCE: u8 = 1;
 
 type Steps = Vec<Box<dyn Step>>;
 
-/// Every part begins with these.
-pub fn start(import: bool) -> Steps {
-    let mut steps: Steps = vec![Box::new(OpenLibrary)];
+/// Every part begins with these. `restarted` leaves the window as the program shows it.
+pub fn start(import: bool, restarted: bool) -> Steps {
+    let mut steps: Steps = vec![Box::new(OpenLibrary { resize: !restarted })];
     if import {
         steps.push(Box::new(Import));
     }
-    steps.push(Box::new(List));
+    if !restarted {
+        steps.push(Box::new(List));
+    }
     steps
 }
 
@@ -84,7 +86,9 @@ fn to_main(ctx: &egui::Context, command: ViewportCommand) {
     ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
 }
 
-struct OpenLibrary;
+struct OpenLibrary {
+    resize: bool,
+}
 
 impl Step for OpenLibrary {
     fn name(&self) -> String {
@@ -92,7 +96,9 @@ impl Step for OpenLibrary {
     }
 
     fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
-        main_size(ctx, room(ctx));
+        if self.resize {
+            main_size(ctx, room(ctx));
+        }
         Ok(())
     }
 
@@ -357,7 +363,7 @@ impl Step for Walk {
 }
 
 /// Changes how the image is shown.
-struct Change {
+pub struct Change {
     name: &'static str,
     commands: Vec<Command>,
     changes_window: bool,
@@ -365,7 +371,7 @@ struct Change {
 }
 
 impl Change {
-    fn new(name: &'static str, commands: Vec<Command>) -> Self {
+    pub fn new(name: &'static str, commands: Vec<Command>) -> Self {
         Self {
             name,
             commands,
@@ -374,7 +380,7 @@ impl Change {
         }
     }
 
-    fn window() -> Self {
+    pub fn window() -> Self {
         let drag = Command::DragWindow {
             dx: 60.0,
             dy: -40.0,

@@ -7,7 +7,7 @@ use crate::args::Args;
 use crate::gpu_info::device_descriptor;
 use crate::settings;
 use crate::timing::Summary;
-use crate::viewer::{Gfx, StudyView, ViewId};
+use crate::viewer::{StudyView, ViewId};
 use eframe::egui::{self, Color32, Pos2, Rect, Ui, pos2, vec2};
 use eframe::egui_wgpu::{RenderState, Renderer, RendererOptions, ScreenDescriptor};
 use eframe::epaint::{ClippedPrimitive, Primitive};
@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{Command, Interpolation};
 use viewer_library::StudySort;
-use viewer_render::wgpu;
+use viewer_render::{memory, wgpu};
 
 /// As the window that `--flow` uses on a screen of 1024 x 768.
 const SIZE: [u32; 2] = [1000, 668];
@@ -122,9 +122,17 @@ impl Bench {
     }
 
     fn program(&mut self, ctx: egui::Context, mut app: App, import: bool) -> Result<(), String> {
-        app.gfx = Some(Arc::new(
-            Gfx::new(&self.state, &ctx).map_err(|e| e.to_string())?,
-        ));
+        app.set_gpu(&self.state).map_err(|e| e.to_string())?;
+        let device = &self.state.device;
+        let asked = (0..self.frames).map(|_| {
+            let started = Instant::now();
+            viewer_render::is_lost(device);
+            started.elapsed().as_secs_f64() * 1e3
+        });
+        println!(
+            "\nasking whether the device is lost, once per frame: {}",
+            Summary::of(asked)
+        );
         self.until(&ctx, &mut app, "the library", |a| {
             a.library_error().is_some() || (a.browser.settled() && (!import || a.report.is_some()))
         })?;
@@ -154,6 +162,12 @@ impl Bench {
             let name = format!("study {rows} x {columns}");
             self.variants(&ctx, &mut app, &name)?;
             self.images(&ctx, &mut app, view, &name)?;
+            let mb = |bytes: u64| bytes as f64 / f64::from(1 << 20);
+            println!(
+                "{name}: {:.1} MB of graphics memory used, at most {:.0} MB",
+                mb(memory::used()),
+                memory::budget().map_or(f64::INFINITY, mb)
+            );
         }
         Ok(())
     }
