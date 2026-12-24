@@ -67,7 +67,7 @@ pub(crate) fn pump(
 
 /// Give a file or folder its final name, never in place of something else.
 /// Both names have to be on the same volume.
-pub(crate) fn rename(from: &Path, to: &Path) -> Result<()> {
+pub fn rename(from: &Path, to: &Path) -> Result<()> {
     let failed = Error::io("give the export its name");
     let mut from = TempPath::try_from_path(from).map_err(&failed)?;
     // Virus scanners and indexers on Windows hold new files for a moment.

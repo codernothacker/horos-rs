@@ -4,8 +4,8 @@ use crate::model::StudyId;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
-/// Why a library call failed. The text never holds patient data or paths, so
-/// it can be logged.
+/// Why a library call failed. Its text (`Display`) never holds patient data or paths, so
+/// it can be logged. `Debug` can: SQLite names the file of the database and quotes values.
 #[derive(Debug, thiserror::Error)]
 #[non_exhaustive]
 pub enum Error {
@@ -16,8 +16,12 @@ pub enum Error {
         action: &'static str,
         source: io::Error,
     },
-    #[error("database error: {0}")]
+    /// The text of SQLite can hold the path of the library, so only its code is shown.
+    #[error("database error ({:?})", .0.sqlite_error_code())]
     Database(rusqlite::Error),
+    /// See [`crate::Library::loss`]. Nothing was changed.
+    #[error("the library is open for reading only, because its database is not complete")]
+    ReadOnly,
     /// Another process has this library open.
     #[error("the library is open in another program")]
     InUse,

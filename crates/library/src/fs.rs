@@ -22,6 +22,30 @@ pub(crate) trait FileSystem: Send + Sync {
 
 pub(crate) struct RealFs;
 
+/// Refuses everything that changes something.
+pub(crate) struct ReadOnly(pub Box<dyn FileSystem>);
+
+impl FileSystem for ReadOnly {
+    fn copy(&self, _: &Path, _: &Path) -> io::Result<(u64, Vec<u8>)> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn rename(&self, _: &Path, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn remove(&self, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn create_dir(&self, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn sync_dir(&self, _: &Path) -> io::Result<()> {
+        Err(io::ErrorKind::PermissionDenied.into())
+    }
+    fn available_space(&self, path: &Path) -> io::Result<u64> {
+        self.0.available_space(path)
+    }
+}
+
 /// Virus scanners and indexers on Windows hold new files for a moment.
 fn retry(mut f: impl FnMut() -> io::Result<()>) -> io::Result<()> {
     let tries = if cfg!(windows) { 5 } else { 1 };

@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
 use dicom_core::Tag;
-use dicom_dictionary_std::tags;
+use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
+use dicom_dictionary_std::{StandardDataDictionary, tags};
+use dicom_encoding::TransferSyntaxIndex;
+use dicom_transfer_syntax_registry::TransferSyntaxRegistry;
 use sha2::{Digest, Sha256};
 use viewer_deid::{Session, Warning};
 use viewer_dicom_core::DicomFile;
@@ -23,7 +26,7 @@ use zip::{AesMode, CompressionMethod, ZipArchive, ZipWriter};
 use crate::convert;
 use crate::dicomdir::{Builder, FILE_SET_ID, file_id};
 use crate::disk::{self, Disk, Hash, RealDisk, pump};
-use crate::error::{Error, Result};
+use crate::error::{Error, Reasons, Result};
 use crate::iso::{self, Plan};
 use crate::record::{self, Change};
 use crate::wire;
@@ -189,6 +192,58 @@ pub enum Note {
     Warning(Warning),
 }
 
+impl fmt::Display for Note {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Value(tag, Change::Replaced) => {
+                let name = tag_name(*tag);
+                write!(
+                    f,
+                    "{name} has no valid value; the DICOMDIR has a made-up one"
+                )
+            }
+            Self::Value(tag, _) => {
+                write!(
+                    f,
+                    "{} was shortened or cleaned for the DICOMDIR",
+                    tag_name(*tag)
+                )
+            }
+            Self::Converted => f.write_str("the image was written without compression"),
+            Self::NewHeader => {
+                f.write_str("the header of the file was missing or wrong; it has a new one")
+            }
+            Self::Warning(warning) => warning.fmt(f),
+        }
+    }
+}
+
+/// `Patient ID` for (0010,0020).
+fn tag_name(tag: Tag) -> String {
+    let Some(entry) = StandardDataDictionary.by_tag(tag) else {
+        return format!("({:04X},{:04X})", tag.0, tag.1);
+    };
+    let letters: Vec<char> = entry.alias().chars().collect();
+    let mut name = String::new();
+    for (i, c) in letters.iter().enumerate() {
+        let before = i.checked_sub(1).map(|i| letters[i].is_lowercase());
+        let after = letters.get(i + 1).is_some_and(|c| c.is_lowercase());
+        if c.is_uppercase() && (before == Some(true) || (before.is_some() && after)) {
+            name.push(' ');
+        }
+        name.push(*c);
+    }
+    name
+}
+
+/// What people call a transfer syntax, or its UID when it is not known.
+pub fn syntax_name(uid: &str) -> String {
+    match TransferSyntaxRegistry.get(uid) {
+        Some(syntax) => syntax.name().to_owned(),
+        None => uid.to_owned(),
+    }
+}
+
 /// What was written. Paths are those of the sources.
 #[derive(Clone, Default)]
 #[non_exhaustive]
@@ -228,6 +283,88 @@ impl fmt::Debug for Report {
 /// the export.
 pub type OnProgress<'a> = dyn FnMut(Progress) -> ControlFlow<()> + 'a;
 
+/// Room for an export, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Room {
+    /// Size of the files as they are now.
+    pub sources: u64,
+    /// The most that the export takes while it is made. An ISO image or a zip
+    /// file needs its content twice until it is finished.
+    pub needed: u64,
+    pub free: u64,
+}
+
+impl Room {
+    fn check(self) -> Result<()> {
+        if self.free < self.needed {
+            return Err(Error::DiskFull {
+                needed: self.needed,
+                available: self.free,
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Find out before an export whether it fits. [`export`] looks again.
+pub fn space(request: &Request, progress: &mut OnProgress) -> Result<Room> {
+    room(&RealDisk, request, &folder_of(&request.target)?, progress)
+}
+
+/// The folder that the target goes into. In Windows this form also allows for
+/// paths of more than 260 characters.
+fn folder_of(target: &Path) -> Result<PathBuf> {
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    parent.canonicalize().map_err(|_| Error::BadTarget)
+}
+
+fn room(
+    disk: &dyn Disk,
+    request: &Request,
+    folder: &Path,
+    progress: &mut OnProgress,
+) -> Result<Room> {
+    let total = request.sources.len() as u64;
+    let converts =
+        request.profile != MediaProfile::KeepAll && request.forbidden == Forbidden::Convert;
+    let (mut sources, mut needed) = (0, 64 * CLUSTER);
+    for (i, path) in request.sources.iter().enumerate() {
+        let now = Progress {
+            stage: Stage::Preparing,
+            done: i as u64,
+            total,
+        };
+        if progress(now).is_break() {
+            return Err(Error::Cancelled);
+        }
+        let mut size = path.metadata().map_or(0, |m| m.len());
+        if converts
+            && let Ok(file) = DicomFile::open(path)
+            && convert::is_compressed(&file.metadata().transfer_syntax_uid)
+            && !request.profile.allows(&file.metadata().transfer_syntax_uid)
+        {
+            size = size.max(convert::pixel_bytes(&file).unwrap_or(0));
+        }
+        sources += size;
+        // A record in the DICOMDIR, perhaps a folder, and rounding.
+        needed += size + 3 * CLUSTER;
+    }
+    if !matches!(request.container, Container::Folder) {
+        needed += sources + total * CLUSTER;
+    }
+    let free = disk.available(folder);
+    let free = free.map_err(Error::io("find out the free space"))?;
+    Ok(Room {
+        sources,
+        needed,
+        free,
+    })
+}
+
 /// Write a file set with a DICOMDIR.
 ///
 /// With a `session` every file is de-identified by `viewer_deid` first; its
@@ -263,16 +400,13 @@ pub(crate) fn export_with(
         return Err(Error::EmptyPassword);
     }
     let name = request.target.file_name().ok_or(Error::BadTarget)?;
-    let parent = match request.target.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    // In Windows this also allows for paths of more than 260 characters.
-    let parent = parent.canonicalize().map_err(|_| Error::BadTarget)?;
+    let parent = folder_of(&request.target)?;
     let target = parent.join(name);
     if target.symlink_metadata().is_ok() {
         return Err(Error::TargetExists);
     }
+    let room = room(disk, request, &parent, progress)?;
+    room.check()?;
     let mut run = Run {
         disk,
         request,
@@ -283,9 +417,8 @@ pub(crate) fn export_with(
         written: Vec::new(),
         seen: HashMap::new(),
         done: 0,
-        total: 0,
+        total: room.sources,
     };
-    run.check_space(&parent)?;
     let staging = tempfile::Builder::new()
         .prefix(".dicom-export-")
         .tempdir_in(&parent)
@@ -400,39 +533,16 @@ impl<'a> Run<'a> {
         }
     }
 
-    fn check_space(&mut self, folder: &Path) -> Result<()> {
-        let request = self.request;
-        let count = request.sources.len() as u64;
-        let converts =
-            request.profile != MediaProfile::KeepAll && request.forbidden == Forbidden::Convert;
-        let mut needed = 64 * CLUSTER;
-        for (i, path) in request.sources.iter().enumerate() {
-            self.go_on(Stage::Preparing, i as u64, count)?;
-            let mut size = path.metadata().map_or(0, |m| m.len());
-            if converts
-                && let Ok(file) = DicomFile::open(path)
-                && convert::is_compressed(&file.metadata().transfer_syntax_uid)
-                && !request.profile.allows(&file.metadata().transfer_syntax_uid)
-            {
-                size = size.max(convert::pixel_bytes(&file).unwrap_or(0));
-            }
-            self.total += size;
-            // A record in the DICOMDIR, perhaps a folder, and rounding.
-            needed += size + 3 * CLUSTER;
-        }
-        if !matches!(request.container, Container::Folder) {
-            needed += self.total + count * CLUSTER;
-        }
-        self.require(folder, needed)
-    }
-
     fn require(&self, folder: &Path, needed: u64) -> Result<()> {
-        let available = self.disk.available(folder);
-        let available = available.map_err(Error::io("find out the free space"))?;
-        if available < needed {
-            return Err(Error::DiskFull { needed, available });
+        let free = self.disk.available(folder);
+        let free = free.map_err(Error::io("find out the free space"))?;
+        let sources = self.total;
+        Room {
+            sources,
+            needed,
+            free,
         }
-        Ok(())
+        .check()
     }
 
     fn write_set(&mut self, set: &Path) -> Result<()> {
@@ -452,7 +562,8 @@ impl<'a> Run<'a> {
             self.done = before + size;
         }
         if self.report.files == 0 {
-            return Err(Error::NothingToExport);
+            let reasons = std::mem::take(&mut self.report.left_out);
+            return Err(Error::NothingToExport(Reasons(reasons)));
         }
         let [patients, studies, series] = builder.counts();
         self.report.patients = patients;

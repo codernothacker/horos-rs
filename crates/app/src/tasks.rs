@@ -19,6 +19,7 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 /// answers and deals with them itself.
 pub enum Message {
     Library(Result<Library, String>),
+    Rebuilt(Result<viewer_library::Rebuilt, String>),
     Import(ImportEvent),
     Picked(Option<PathBuf>),
     Browser(browser::Answer),
