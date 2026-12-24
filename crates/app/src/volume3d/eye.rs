@@ -11,23 +11,28 @@ const EYE: f64 = 3.0;
 /// Of the radius. Further in there are only single voxels, further out nothing.
 const NEAREST: f64 = 0.004;
 const FARTHEST: f64 = 12.0;
+/// Room around a volume that fits, so that it does not touch the edges.
+const ROOM: f64 = 1.04;
 
-/// The ball around the volume.
+/// The volume and the ball around it.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Body {
     pub center: Vec3,
     pub radius: f64,
+    corners: [Vec3; 8],
 }
 
 impl Body {
     pub fn of(whole: &CropBox) -> Self {
-        let far = super::crop::corners(whole)
+        let corners = super::crop::corners(whole);
+        let far = corners
             .map(|c| length(sub(c, whole.center)))
             .into_iter()
             .fold(0.0, f64::max);
         Self {
             center: whole.center,
             radius: far,
+            corners,
         }
     }
 }
@@ -53,6 +58,10 @@ pub struct Eye {
     up: Vec3,
     /// What the shorter side of the picture shows at the focus.
     mm: f64,
+    /// Instead of `mm`: the whole volume fills the picture, whatever its size. Until the user
+    /// turns, moves or enlarges it.
+    #[serde(default)]
+    fitted: bool,
     pub perspective: bool,
 }
 
@@ -70,45 +79,73 @@ impl Eye {
     /// All of the volume from the front.
     pub fn new(body: &Body) -> Self {
         let [direction, up] = ViewFrom::Anterior.axes();
-        let mut eye = Self {
+        Self {
             focus: body.center,
             direction,
             up,
-            mm: 1.0,
+            mm: 2.0 * body.radius,
+            fitted: true,
             perspective: false,
-        };
-        eye.fit(body);
-        eye
+        }
     }
 
     fn distance(body: &Body) -> f64 {
         EYE * body.radius
     }
 
-    /// Side by which the whole ball is in the picture, whatever direction it is seen from.
-    fn whole(&self, body: &Body) -> f64 {
-        let r = body.radius;
-        if self.perspective {
-            let d = Self::distance(body);
-            2.0 * r * d / (d * d - r * r).sqrt()
-        } else {
-            2.0 * r
-        }
+    /// What the shorter side has to show for the whole volume to be in a picture of this
+    /// shape, seen from here.
+    fn whole(&self, body: &Body, [w, h]: [f64; 2]) -> f64 {
+        let camera = Camera {
+            focus: body.center,
+            direction: self.direction,
+            up: self.up,
+            field: [1.0; 2],
+            projection: Projection::Orthographic,
+        };
+        let Ok([right, down, forward]) = camera.axes() else {
+            return 2.0 * body.radius;
+        };
+        let far = Self::distance(body);
+        let pixel = body.corners.iter().fold(0.0, |pixel: f64, corner| {
+            let from = sub(*corner, body.center);
+            let nearer = match self.perspective {
+                true => far / (far + dot(from, forward)),
+                false => 1.0,
+            };
+            let reach = |axis, side: f64| 2.0 * (dot(from, axis) * nearer).abs() / side;
+            pixel.max(reach(right, w)).max(reach(down, h))
+        });
+        pixel * w.min(h) * ROOM
     }
 
     pub fn fit(&mut self, body: &Body) {
         self.focus = body.center;
-        self.mm = self.whole(body);
+        self.fitted = true;
     }
 
-    /// 1 when the whole volume just fits.
-    pub fn zoom(&self, body: &Body) -> f64 {
-        self.whole(body) / self.mm
+    /// Keeps the present size from here on.
+    fn hold(&mut self, body: &Body, size: [u32; 2]) {
+        if std::mem::take(&mut self.fitted) {
+            self.mm = self.whole(body, size.map(|n| f64::from(n.max(1))));
+        }
+    }
+
+    /// 1 when the whole volume just fits into a picture of this shape.
+    pub fn zoom(&self, body: &Body, shape: [f64; 2]) -> f64 {
+        match self.fitted {
+            true => 1.0,
+            false => self.whole(body, shape) / self.mm,
+        }
     }
 
     pub fn camera(&self, body: &Body, size: [u32; 2]) -> Camera {
         let [w, h] = size.map(|n| f64::from(n.max(1)));
-        let pixel = self.mm / w.min(h);
+        let mm = match self.fitted {
+            true => self.whole(body, [w, h]),
+            false => self.mm,
+        };
+        let pixel = mm / w.min(h);
         Camera {
             focus: self.focus,
             direction: self.direction,
@@ -133,6 +170,7 @@ impl Eye {
     /// Dragged by this many pixels: the front of the volume follows the pointer. The length
     /// of the shorter side is half a turn.
     pub fn turn(&mut self, by: [f64; 2], body: &Body, size: [u32; 2]) {
+        self.hold(body, size);
         let side = f64::from(size[0].min(size[1]).max(1));
         let [right, down] = by.map(|v| v / side * std::f64::consts::PI);
         if let Ok(camera) = self.camera(body, size).orbited(right, down) {
@@ -142,6 +180,7 @@ impl Eye {
 
     /// Turns the picture itself, clockwise.
     pub fn roll(&mut self, radians: f64, body: &Body, size: [u32; 2]) {
+        self.hold(body, size);
         if let Ok([right, down, _]) = self.camera(body, size).axes() {
             let (sin, cos) = radians.sin_cos();
             self.up = plus(down.map(|v| -v * cos), -sin, right);
@@ -150,6 +189,7 @@ impl Eye {
 
     /// Moves the volume with the pointer.
     pub fn pan(&mut self, by: [f64; 2], body: &Body, size: [u32; 2]) {
+        self.hold(body, size);
         let camera = self.camera(body, size);
         let Ok([right, down, _]) = camera.axes() else {
             return;
@@ -165,6 +205,7 @@ impl Eye {
 
     /// Larger for more than 1. What is under the pixel at the depth of the focus stays there.
     pub fn zoom_at(&mut self, factor: f64, pixel: [f64; 2], body: &Body, size: [u32; 2]) {
+        self.hold(body, size);
         let mm = (self.mm / factor).clamp(NEAREST * body.radius, FARTHEST * body.radius);
         if !mm.is_finite() {
             return;
@@ -232,20 +273,25 @@ pub fn zoom(camera: &Camera, body: &Body) -> f64 {
         direction: camera.direction,
         up: camera.up,
         mm: camera.field[0].min(camera.field[1]),
+        fitted: false,
         perspective: camera.projection != Projection::Orthographic,
     };
-    eye.zoom(body)
+    eye.zoom(body, camera.field)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::f64::consts::PI;
+    use std::sync::LazyLock;
 
-    const BODY: Body = Body {
-        center: [10.0, -20.0, 300.0],
-        radius: 100.0,
-    };
+    /// 120 mm wide, 100 mm deep and 192 mm high.
+    static BODY: LazyLock<Body> = LazyLock::new(|| {
+        Body::of(&CropBox {
+            center: [10.0, -20.0, 300.0],
+            half_axes: [[60.0, 0.0, 0.0], [0.0, 50.0, 0.0], [0.0, 0.0, 96.0]],
+        })
+    });
     const SIZE: [u32; 2] = [800, 400];
 
     fn at(eye: &Eye, p: Vec3) -> [f64; 2] {
@@ -264,15 +310,17 @@ mod tests {
         [l.left, l.right, l.top, l.bottom, seen_from(&camera)]
     }
 
-    /// By hand: from the front half a millimetre is a pixel, the left of the patient is on
-    /// the right, and the head is up.
+    /// By hand: from the front 192 mm and 4 % more are 400 pixels, the left of the patient is
+    /// on the right, and the head is up.
     #[test]
     fn the_whole_volume_fits_from_the_front() {
         let eye = Eye::new(&BODY);
         close(at(&eye, BODY.center), [399.5, 199.5]);
-        close(at(&eye, [110.0, -20.0, 300.0]), [599.5, 199.5]);
-        close(at(&eye, [10.0, -20.0, 400.0]), [399.5, -0.5]);
-        assert_eq!(pixel_mm(&eye.camera(&BODY, SIZE), SIZE), Some(0.5));
+        let mm = 192.0 * 1.04 / 400.0;
+        close(at(&eye, [70.0, -20.0, 300.0]), [399.5 + 60.0 / mm, 199.5]);
+        close(at(&eye, [10.0, -20.0, 396.0]), [399.5, 199.5 - 96.0 / mm]);
+        let found = pixel_mm(&eye.camera(&BODY, SIZE), SIZE).unwrap();
+        assert!((found - mm).abs() < 1e-9, "{found}");
         assert_eq!(words(&eye), ["R", "L", "H", "F", "From the front"]);
     }
 
@@ -341,10 +389,43 @@ mod tests {
             let there = at(&eye, p);
             eye.zoom_at(1.7, there, &BODY, SIZE);
             close(at(&eye, p), there);
-            assert!((eye.zoom(&BODY) - 1.7).abs() < 1e-9);
+            assert!((eye.zoom(&BODY, [2.0, 1.0]) - 1.7).abs() < 1e-9);
             eye.fit(&BODY);
-            assert!((eye.zoom(&BODY) - 1.0).abs() < 1e-9);
+            assert!((eye.zoom(&BODY, [2.0, 1.0]) - 1.0).abs() < 1e-9);
         }
+    }
+
+    /// At the start and after a reset the volume is as large as the window allows, in every
+    /// shape of it; and it does not grow or shrink while the user turns it.
+    #[test]
+    fn the_volume_fills_windows_of_every_shape() {
+        for size in [[1600, 400], [400, 1600], [500, 500], [1374, 640]] {
+            for (from, _) in SIDES {
+                for perspective in [false, true] {
+                    let mut eye = Eye::new(&BODY);
+                    eye.perspective = perspective;
+                    eye.look_from(from, &BODY);
+                    let camera = eye.camera(&BODY, size);
+                    let mut most = [0.0f64; 2];
+                    for corner in BODY.corners {
+                        let p = camera.pixel_of(size, corner).unwrap().unwrap();
+                        for i in 0..2 {
+                            let half = f64::from(size[i]) / 2.0;
+                            most[i] = most[i].max((p[i] + 0.5 - half).abs() / half);
+                        }
+                    }
+                    let used = most[0].max(most[1]);
+                    assert!((0.95..=0.97).contains(&used), "{size:?} {from:?}: {used}");
+                }
+            }
+        }
+        let mut eye = Eye::new(&BODY);
+        let mm = |eye: &Eye| pixel_mm(&eye.camera(&BODY, SIZE), SIZE).unwrap();
+        let before = mm(&eye);
+        eye.turn([60.0, 30.0], &BODY, SIZE);
+        assert_eq!(mm(&eye), before);
+        eye.fit(&BODY);
+        assert_ne!(mm(&eye), before);
     }
 
     #[test]
@@ -354,11 +435,9 @@ mod tests {
         eye.fit(&BODY);
         let camera = eye.camera(&BODY, SIZE);
         assert_eq!(pixel_mm(&camera, SIZE), None);
-        // Points of the ball, also those near the eye.
-        for i in 0..100 {
-            let a = f64::from(i) / 100.0 * 2.0 * PI;
-            let p = plus(BODY.center, 100.0, [0.0, -a.cos(), a.sin()]);
-            let [_, y] = at(&eye, p);
+        // Also those near the eye.
+        for corner in BODY.corners {
+            let [_, y] = at(&eye, corner);
             assert!((-0.5..=399.5).contains(&y), "{y}");
         }
     }
@@ -371,7 +450,7 @@ mod tests {
             eye.zoom_at(1.3, [0.0, 0.0], &BODY, SIZE);
         }
         assert!(eye.is_usable(&BODY));
-        eye.mm = f64::NAN;
+        (eye.mm, eye.fitted) = (f64::NAN, false);
         assert!(!eye.is_usable(&BODY));
     }
 }
