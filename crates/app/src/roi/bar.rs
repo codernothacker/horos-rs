@@ -78,6 +78,8 @@ impl Rois {
             ui.separator();
             ui.checkbox(&mut settings.shown, "Show ROIs");
             ui.checkbox(&mut settings.values, "Show values");
+            ui.separator();
+            self.commands(ui, settings);
         });
         self.unsaved_mark(ui, on);
         *settings != before

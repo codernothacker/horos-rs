@@ -1,0 +1,810 @@
+//! Commands on ROIs that need no pointer on the image: copies, brushes, volumes and files.
+//! What needs other images than those on the screen waits until their files are described.
+
+use super::images::{Known, Place};
+use super::store::count;
+use super::worker::Job;
+use super::{Answer, Canvas, Growing, Rois, Settings, horos_file, values};
+use crate::tasks::{Bus, Message};
+use crate::viewer;
+use eframe::egui::{self, Button, DragValue, Ui};
+use std::path::PathBuf;
+use std::sync::Arc;
+use viewer_library::SeriesId;
+use viewer_roi::{LengthUnit, Roi, SeriesVolume};
+use viewer_roi_store::CsvOptions;
+use viewer_roi_tools::morphology::Operation;
+use viewer_roi_tools::{
+    Clipboard, ImageInfo, ImageKey, Pasted, Placement, Radius, Refusal, RoiId, edit, propagate,
+};
+
+/// Which ROIs a table has.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    Image,
+    Series,
+    Study,
+}
+
+/// The open question about copies on a range of images.
+pub struct Range {
+    source: Place,
+    ids: Vec<RoiId>,
+    /// From 1, both included.
+    pub from: usize,
+    pub to: usize,
+    all: usize,
+    /// The files of the targets are being read.
+    waits: Option<Vec<ImageKey>>,
+}
+
+/// The window with the volume of all ROIs of one name in a series.
+pub struct Volume {
+    series: SeriesId,
+    name: String,
+    /// The state of the document that was asked about last.
+    asked: Option<u64>,
+    /// And the one that the answer is of.
+    result: Option<(u64, Result<SeriesVolume, String>)>,
+}
+
+/// With the number of its image in the series.
+type Placed = (usize, Arc<Roi>);
+
+pub struct Table {
+    pub scope: Scope,
+    pub patient: bool,
+    /// A name for the file is being chosen, or it is being written.
+    pub busy: bool,
+}
+
+impl Rois {
+    // Where
+
+    /// The first image of the active tile.
+    pub(super) fn active_canvas(&self) -> Option<&Canvas> {
+        let mut on = self.on_screen.iter();
+        Some(&on.find(|c| c.0 == self.active)?.1)
+    }
+
+    pub(super) fn active_facts(&self) -> Option<Arc<super::images::Facts>> {
+        self.images.facts(self.active_canvas()?.key).cloned()
+    }
+
+    fn selected(&self) -> Vec<RoiId> {
+        self.editor.selection().iter().copied().collect()
+    }
+
+    /// The image that all selected ROIs are on, with its description.
+    fn selected_on(&self) -> Option<(Vec<RoiId>, ImageInfo)> {
+        let ids = self.selected();
+        let key = self.document.image_of(*ids.first()?)?;
+        Some((ids, self.images.facts(key)?.info.clone()))
+    }
+
+    /// Asks for the descriptions of images. True when all have an answer.
+    pub(super) fn know(&mut self, keys: &[ImageKey]) -> bool {
+        let mut all = true;
+        for key in keys {
+            match self.images.known(*key) {
+                Some(Known::Asked) => all = false,
+                Some(_) => {}
+                None => {
+                    all = false;
+                    if let Some(place) = self.images.place(*key).cloned() {
+                        self.images.learn(*key, Known::Asked);
+                        self.ask(Job::Facts(self.images.epoch, *key, place));
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    pub(super) fn on_thread(&mut self, name: &str, work: impl FnOnce(&Bus) + Send + 'static) {
+        let bus = self.bus.clone();
+        let thread = std::thread::Builder::new().name(name.into());
+        if let Err(e) = thread.spawn(move || work(&bus)) {
+            let text = format!("No thread could be started: {}", e.kind());
+            self.notes.push(text);
+        }
+    }
+
+    // Menu
+
+    pub(super) fn commands(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        let edits = self.can_edit();
+        let some = !self.editor.selection().is_empty();
+        let command = if cfg!(target_os = "macos") {
+            "Cmd+"
+        } else {
+            "Ctrl+"
+        };
+        let keyed = |text: &str, key: &str| {
+            let button = Button::new(text.to_owned());
+            if key.is_empty() {
+                button
+            } else {
+                button.shortcut_text(format!("{command}{key}"))
+            }
+        };
+        if ui.add_enabled(some, keyed("Copy ROIs", "C")).clicked() {
+            self.copy(ui);
+        }
+        let paste = edits && self.clipboard.is_some();
+        if ui.add_enabled(paste, keyed("Paste ROIs", "V")).clicked() {
+            self.paste(ui, Placement::PatientPosition);
+        }
+        let pixels = keyed("Paste at the same pixels", "");
+        let pixels = ui.add_enabled(paste, pixels);
+        if pixels
+            .on_hover_text("For images without a position. It says nothing about the patient.")
+            .clicked()
+        {
+            self.paste(ui, Placement::SamePixels);
+        }
+        let several = keyed("Copy to other images\u{2026}", "");
+        if ui.add_enabled(some && edits, several).clicked() {
+            self.ask_range(ui);
+        }
+        ui.separator();
+        ui.add_enabled_ui(edits, |ui| {
+            if ui.button("Region growing\u{2026}").clicked() {
+                self.start_growing();
+            }
+            ui.menu_button("Brush", |ui| self.brush_menu(ui, settings));
+        });
+        ui.separator();
+        if ui.button("Volume over the series\u{2026}").clicked() {
+            self.start_volume(ui);
+        }
+        ui.checkbox(&mut settings.list, "List and statistics");
+        if ui.button("Save values as a table (CSV)\u{2026}").clicked() {
+            self.table = Some(Table {
+                scope: Scope::Study,
+                patient: false,
+                busy: false,
+            });
+        }
+        let open = Button::new("Open ROI file of Horos\u{2026}");
+        if ui.add_enabled(edits, open).clicked() {
+            self.pick_files();
+        }
+    }
+
+    fn brush_menu(&mut self, ui: &mut Ui, settings: &mut Settings) {
+        let some = !self.editor.selection().is_empty();
+        ui.add_enabled_ui(some, |ui| {
+            if ui.button("Make brushes of outlines").clicked() {
+                self.edit(ui, |r, ids, image| {
+                    edit::to_brush(&mut r.document, image, ids)
+                });
+            }
+            if ui.button("Fill holes").clicked() {
+                self.edit(ui, |r, ids, _| edit::fill_holes(&mut r.document, ids));
+            }
+        });
+        ui.separator();
+        let facts = self.active_facts();
+        let has_mm = facts.is_some_and(|f| f.source.spacing.unit() == LengthUnit::Millimetre);
+        ui.horizontal(|ui| {
+            let suffix = if settings.radius_in_mm { " mm" } else { " px" };
+            let radius = DragValue::new(&mut settings.radius).range(0.0..=100.0);
+            ui.add(
+                radius
+                    .speed(0.05)
+                    .max_decimals(1)
+                    .prefix("Radius ")
+                    .suffix(suffix),
+            );
+            ui.selectable_value(&mut settings.radius_in_mm, false, "px");
+            ui.add_enabled_ui(has_mm, |ui| {
+                ui.selectable_value(&mut settings.radius_in_mm, true, "mm");
+            });
+        });
+        let radius = if settings.radius_in_mm {
+            Radius::Millimetres(settings.radius)
+        } else {
+            Radius::Pixels(settings.radius)
+        };
+        ui.add_enabled_ui(some, |ui| {
+            for (operation, text, hint) in [
+                (Operation::Erode, "Shrink", "Takes the radius off all edges"),
+                (Operation::Dilate, "Widen", "Adds the radius to all edges"),
+                (Operation::Open, "Remove thin parts", "Shrinks, then widens"),
+                (Operation::Close, "Close gaps", "Widens, then shrinks"),
+            ] {
+                if ui.button(text).on_hover_text(hint).clicked() {
+                    self.edit(ui, |r, ids, image| {
+                        edit::morphology(&mut r.document, image, ids, operation, radius)
+                    });
+                }
+            }
+        });
+    }
+
+    fn tell(&mut self, ui: &Ui, text: impl Into<String>) {
+        let (at, now) = ui.input(|i| (i.pointer.latest_pos(), i.time));
+        self.say(text, at.unwrap_or(ui.max_rect().center()), now);
+    }
+
+    /// One command on the selected ROIs. What is refused is said at the pointer.
+    pub(super) fn edit(
+        &mut self,
+        ui: &Ui,
+        change: impl FnOnce(
+            &mut Self,
+            &[RoiId],
+            &ImageInfo,
+        ) -> Result<viewer_roi_tools::Applied, Refusal>,
+    ) {
+        if let Some(why) = self.refusal() {
+            self.tell(ui, why);
+            return;
+        }
+        self.finish_form();
+        let Some((ids, image)) = self.selected_on() else {
+            self.tell(ui, "Select an ROI first.");
+            return;
+        };
+        match change(self, &ids, &image) {
+            Ok(applied) if !applied.undoable => {
+                self.tell(ui, "This step is too large to be undone.");
+            }
+            Ok(_) => {}
+            Err(why) => self.tell(ui, why.to_string()),
+        }
+    }
+
+    // Copies
+
+    /// Copy and paste arrive as events and not as keys. Call it when nothing else wants them.
+    pub fn clipboard_keys(&mut self, ui: &Ui) {
+        if self.tool().is_none() {
+            return;
+        }
+        for event in ui.input(|i| i.events.clone()) {
+            match event {
+                egui::Event::Copy => self.copy(ui),
+                // Whatever the text is: ROIs are copied with one.
+                egui::Event::Paste(_) => self.paste(ui, Placement::PatientPosition),
+                _ => {}
+            }
+        }
+    }
+
+    /// Their values also go to the clipboard of the system, as text.
+    pub fn copy(&mut self, ui: &Ui) {
+        self.finish_form();
+        let Some((ids, image)) = self.selected_on() else {
+            return;
+        };
+        match Clipboard::copy(&self.document, &image, &ids) {
+            Ok(clipboard) => {
+                let text = self.values_as_text(&ids);
+                ui.ctx().copy_text(text);
+                self.clipboard = Some(clipboard);
+            }
+            Err(why) => self.tell(ui, why.to_string()),
+        }
+    }
+
+    fn values_as_text(&self, ids: &[RoiId]) -> String {
+        let of = |id: &RoiId| {
+            let roi = self.document.get(*id)?;
+            let facts = self.images.facts(self.document.image_of(*id)?)?;
+            let name = Some(roi.name.clone()).filter(|n| !n.is_empty());
+            let mut lines = vec![name.unwrap_or_else(|| super::list::kind(&roi.shape).into())];
+            lines.extend(values::geometry(roi, facts));
+            if let Some(result) = self.stats_of(*id, roi) {
+                let known = values::Pixels::Known(result);
+                lines.extend(values::statistics(roi, facts, known));
+            }
+            Some(lines.join("\n"))
+        };
+        ids.iter().filter_map(of).collect::<Vec<_>>().join("\n\n")
+    }
+
+    /// On the first image of the active tile.
+    pub fn paste(&mut self, ui: &Ui, placement: Placement) {
+        if let Some(why) = self.refusal() {
+            self.tell(ui, why);
+            return;
+        }
+        self.finish_form();
+        let Some(clipboard) = self.clipboard.clone() else {
+            return;
+        };
+        let Some(facts) = self.active_facts() else {
+            self.tell(ui, "The description of the image is not known yet.");
+            return;
+        };
+        let targets = [facts.info.clone()];
+        let pasted = clipboard.paste(&mut self.document, &targets, placement);
+        if let Some((_, _, why)) = pasted.refused.first() {
+            let mut text = why.to_string();
+            if placement == Placement::PatientPosition {
+                text += " The ROI menu can paste at the same pixels.";
+            }
+            self.tell(ui, text);
+        }
+        self.editor.select(pasted.placed.iter().map(|p| p.id));
+        if pasted.placed.iter().any(|p| p.converted) {
+            self.tell(ui, "Turned outlines became polygons.");
+        }
+    }
+
+    pub(super) fn ask_range(&mut self, ui: &Ui) {
+        let place = self
+            .selected_on()
+            .and_then(|(ids, info)| Some((ids, self.images.place(info.key)?.clone())));
+        let Some((ids, source)) = place else {
+            return;
+        };
+        let series = self.order.as_ref().and_then(|o| o.series_of(&source));
+        match series.map(|s| s.places.len()) {
+            Some(all) if all > 1 => {
+                self.range = Some(Range {
+                    source,
+                    ids,
+                    from: 1,
+                    to: all,
+                    all,
+                    waits: None,
+                });
+            }
+            _ => self.tell(ui, "The series has no other images."),
+        }
+    }
+
+    pub(super) fn range_window(&mut self, ui: &Ui) {
+        let Some(range) = &mut self.range else {
+            return;
+        };
+        let mut open = true;
+        let (mut go, mut cancel) = (false, false);
+        let window = egui::Window::new("Copy to other images")
+            .id(ui.scope_id().with("roi-range"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open);
+        window.show(ui.ctx(), |ui| {
+            ui.set_width(300.0);
+            let n = count(range.ids.len(), "ROI", "ROIs");
+            ui.label(format!(
+                "{n} at the same place in the patient, on the images of the series:"
+            ));
+            let waits = range.waits.is_some();
+            ui.add_enabled_ui(!waits, |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("From image");
+                    ui.add(DragValue::new(&mut range.from).range(1..=range.all));
+                    ui.label("to");
+                    ui.add(DragValue::new(&mut range.to).range(1..=range.all));
+                    ui.label(format!("of {}", range.all));
+                });
+            });
+            ui.horizontal(|ui| {
+                go = ui.add_enabled(!waits, Button::new("Copy")).clicked();
+                cancel = ui.button("Cancel").clicked();
+                if waits {
+                    ui.weak("Reading the images\u{2026}");
+                }
+            });
+        });
+        if !open || cancel {
+            self.range = None;
+        } else if go {
+            self.begin_range();
+        }
+    }
+
+    pub(super) fn begin_range(&mut self) {
+        let (Some(range), Some(order)) = (&mut self.range, &self.order) else {
+            return;
+        };
+        let Some(series) = order.series_of(&range.source) else {
+            self.range = None;
+            return;
+        };
+        let (from, to) = (range.from.min(range.to), range.from.max(range.to));
+        let places = series.places.iter().skip(from - 1).take(to + 1 - from);
+        range.waits = Some(places.map(|p| self.images.key(p)).collect());
+    }
+
+    /// As soon as all targets are described.
+    fn end_range(&mut self) {
+        let Some(keys) = self.range.as_ref().and_then(|r| r.waits.clone()) else {
+            return;
+        };
+        if !self.know(&keys) || self.editor.is_active() || !self.can_edit() {
+            return;
+        }
+        let Some(range) = self.range.take() else {
+            return;
+        };
+        self.finish_form();
+        let source = self.images.key(&range.source);
+        let Some(source) = self.images.facts(source).map(|f| f.info.clone()) else {
+            self.notes
+                .push("Nothing was copied: the image cannot be read any more.".into());
+            return;
+        };
+        let info = |key: &ImageKey| Some(self.images.facts(*key)?.info.clone());
+        let targets: Vec<ImageInfo> = keys.iter().filter_map(info).collect();
+        let unknown = keys.len() - targets.len();
+        match propagate(&mut self.document, &source, &range.ids, &targets) {
+            Ok(pasted) => self.report_copies(&pasted, unknown),
+            Err(why) => self.notes.push(format!("Nothing was copied: {why}")),
+        }
+    }
+
+    fn report_copies(&mut self, pasted: &Pasted, unknown: usize) {
+        let made = count(pasted.placed.len(), "ROI was", "ROIs were");
+        let mut text = format!("{made} copied to other images of the series.");
+        if pasted.placed.iter().any(|p| p.converted) {
+            text += " Turned outlines became polygons.";
+        }
+        if !pasted.undoable {
+            text += " The step is too large to be undone.";
+        }
+        let mut reasons: Vec<(Refusal, usize)> = Vec::new();
+        for (_, _, why) in &pasted.refused {
+            match reasons.iter_mut().find(|r| r.0 == *why) {
+                Some(r) => r.1 += 1,
+                None => reasons.push((*why, 1)),
+            }
+        }
+        for (why, n) in reasons {
+            text += &format!(" {} left out: {why}", count(n, "copy was", "copies were"));
+        }
+        if unknown > 0 {
+            let images = count(unknown, "image", "images");
+            text += &format!(" {images} could not be read.");
+        }
+        self.notes.push(text);
+    }
+
+    // Region growing
+
+    pub(super) fn start_growing(&mut self) {
+        self.set_tool(Some(viewer_roi_tools::Tool::Select));
+        self.growing = Some(Growing::default());
+    }
+
+    // Volume
+
+    /// Of all ROIs in the series that are called like the selected one.
+    pub(super) fn start_volume(&mut self, ui: &Ui) {
+        let id = self.selected().first().copied();
+        let of = id.and_then(|id| {
+            let place = self.images.place(self.document.image_of(id)?)?;
+            let series = self.order.as_ref()?.series_of(place)?.id;
+            Some((series, self.document.get(id)?.name.clone()))
+        });
+        match of {
+            Some((series, name)) => {
+                self.volume = Some(Volume {
+                    series,
+                    name,
+                    asked: None,
+                    result: None,
+                });
+            }
+            None => self.tell(ui, "Select one of the ROIs first."),
+        }
+    }
+
+    /// Its ROIs, with the number of their image in the series.
+    fn volume_rois(&self, volume: &Volume) -> Option<(Vec<Place>, Vec<Placed>)> {
+        let order = self.order.as_ref()?;
+        let series = order.series.iter().find(|s| s.id == volume.series)?;
+        let mut rois = Vec::new();
+        for key in self.document.images() {
+            let at = self.images.place(key).and_then(|p| order.find(p));
+            let Some((s, i)) = at else { continue };
+            if order.series[s].id == volume.series {
+                let its = self.document.rois(key).map(|r| r.1);
+                let its = its.filter(|r| r.name == volume.name && super::list::has_area(&r.shape));
+                rois.extend(its.map(|r| (i, Arc::clone(r))));
+            }
+        }
+        Some((series.places.clone(), rois))
+    }
+
+    fn compute_volume(&mut self) {
+        let revision = self.document.revision();
+        let Some(volume) = self.volume.as_ref() else {
+            return;
+        };
+        if volume.asked == Some(revision) || self.editor.is_active() {
+            return;
+        }
+        let Some((places, rois)) = self.volume_rois(volume) else {
+            return;
+        };
+        let keys: Vec<_> = places.iter().map(|p| self.images.key(p)).collect();
+        if !self.know(&keys) {
+            return;
+        }
+        let plane = |key: &ImageKey| self.images.facts(*key)?.source.geometry;
+        let planes: Option<Vec<_>> = keys.iter().map(plane).collect();
+        let job = planes.map(|planes| Job::Volume(revision, planes, rois));
+        if let Some(volume) = &mut self.volume {
+            volume.asked = Some(revision);
+            if job.is_none() {
+                let why = "not all images of the series have a position in the patient";
+                volume.result = Some((revision, Err(why.into())));
+            }
+        }
+        if let Some(job) = job {
+            self.ask(job);
+        }
+    }
+
+    pub(super) fn volume_ended(&mut self, of: u64, result: Result<SeriesVolume, String>) {
+        if let Some(volume) = &mut self.volume
+            && volume.asked == Some(of)
+        {
+            volume.result = Some((of, result));
+        }
+    }
+
+    /// The text of the window. `None` while it is being worked out for the ROIs as they are.
+    pub(super) fn volume_text(&self) -> Option<Vec<String>> {
+        let volume = self.volume.as_ref()?;
+        let (of, result) = volume.result.as_ref()?;
+        if *of != self.document.revision() {
+            return None;
+        }
+        let found = match result {
+            Ok(found) => found,
+            Err(why) => return Some(vec![format!("No volume: {why}.")]),
+        };
+        let mut out = vec![
+            format!("Volume {}", values::volume(found.mm3)),
+            format!(
+                "{} on {}",
+                count(found.rois, "ROI", "ROIs"),
+                count(found.slices, "image", "images")
+            ),
+            format!(
+                "Largest distance between images with an ROI: {:.2} mm",
+                found.max_gap_mm
+            ),
+        ];
+        if !found.missing.is_empty() {
+            let numbers = found.missing.iter().take(12).map(|i| (i + 1).to_string());
+            let mut numbers = numbers.collect::<Vec<_>>().join(", ");
+            if found.missing.len() > 12 {
+                numbers += " and others";
+            }
+            let images = count(found.missing.len(), "image has", "images have");
+            out.push(format!(
+                "{images} no ROI in between: {numbers}. The area there is taken from the \
+                 neighbours."
+            ));
+        }
+        out.push(
+            "From the first to the last image with an ROI. Half a slice beyond each end is not \
+             added."
+                .into(),
+        );
+        Some(out)
+    }
+
+    pub(super) fn volume_window(&mut self, ui: &Ui) {
+        let Some(volume) = &self.volume else {
+            return;
+        };
+        let title = match volume.name.as_str() {
+            "" => "All ROIs without a name".to_owned(),
+            name => format!("All ROIs named \u{201c}{name}\u{201d}"),
+        };
+        let order = self.order.as_ref();
+        let series = order.and_then(|o| o.series.iter().find(|s| s.id == volume.series));
+        let series = series.map_or(String::new(), |s| s.title.clone());
+        let text = self.volume_text();
+        let mut open = true;
+        let window = egui::Window::new("Volume over the series")
+            .id(ui.scope_id().with("roi-volume"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open);
+        window.show(ui.ctx(), |ui| {
+            ui.set_width(320.0);
+            ui.label(title);
+            ui.weak(format!("Series {series}"));
+            ui.separator();
+            match text {
+                Some(lines) => lines.iter().for_each(|l| {
+                    ui.label(l);
+                }),
+                None => {
+                    ui.weak("Volume: \u{2026}");
+                }
+            }
+        });
+        if !open {
+            self.volume = None;
+        }
+    }
+
+    // Tables
+
+    pub(super) fn table_window(&mut self, ui: &Ui) {
+        let Some(table) = &mut self.table else {
+            return;
+        };
+        let mut open = true;
+        let mut save = false;
+        let window = egui::Window::new("Values as a table")
+            .id(ui.scope_id().with("roi-table"))
+            .collapsible(false)
+            .resizable(false)
+            .open(&mut open);
+        window.show(ui.ctx(), |ui| {
+            ui.set_width(320.0);
+            ui.add_enabled_ui(!table.busy, |ui| {
+                ui.radio_value(&mut table.scope, Scope::Image, "ROIs of this image");
+                ui.radio_value(&mut table.scope, Scope::Series, "ROIs of this series");
+                ui.radio_value(&mut table.scope, Scope::Study, "All ROIs of the study");
+                ui.checkbox(&mut table.patient, "With the name and ID of the patient");
+                ui.weak("Names and comments of ROIs are written as they were typed.");
+                save = ui.button("Save\u{2026}").clicked();
+            });
+        });
+        if save {
+            table.busy = true;
+            let name = rfd::AsyncFileDialog::new()
+                .set_title("Save values of ROIs")
+                .add_filter("Table (CSV)", &["csv"])
+                .set_file_name("rois.csv")
+                .save_file();
+            let view = self.view;
+            self.on_thread("roi-dialog", move |bus| {
+                let path = pollster::block_on(name).map(|f| f.path().to_owned());
+                let answer = viewer::Answer::Rois(Answer::TablePath(path));
+                bus.send(Message::View(view, answer));
+            });
+        } else if !open {
+            self.table = None;
+        }
+    }
+
+    /// The file was chosen, or not.
+    pub(super) fn write_table(&mut self, path: Option<PathBuf>) {
+        let (Some(table), Some(path)) = (&self.table, path) else {
+            if let Some(table) = &mut self.table {
+                table.busy = false;
+            }
+            return;
+        };
+        let options = CsvOptions {
+            patient: table.patient,
+        };
+        let scope = table.scope;
+        self.finish_form();
+        let here = self.active_canvas().map(|c| c.place.clone());
+        let order = self.order.clone();
+        let at = |place: &Place| order.as_ref().and_then(|o| o.find(place));
+        let mut snapshot = self.snapshot(false);
+        let series = here.as_ref().and_then(at).map(|a| a.0);
+        snapshot.images.retain(|image| {
+            let same = match scope {
+                Scope::Image => here.as_ref() == Some(&image.place),
+                Scope::Series => series.is_some() && at(&image.place).map(|a| a.0) == series,
+                Scope::Study => true,
+            };
+            same && !image.rois.is_empty()
+        });
+        snapshot.images.sort_by_key(|i| at(&i.place));
+        if snapshot.images.is_empty() {
+            self.table = None;
+            self.notes
+                .push("No table was written: there are no ROIs.".into());
+            return;
+        }
+        self.ask(Job::Table(snapshot, options, path));
+    }
+
+    pub(super) fn table_ended(&mut self, result: Result<usize, String>) {
+        self.table = None;
+        self.notes.push(match result {
+            Ok(n) => format!("A table with {} was written.", count(n, "ROI", "ROIs")),
+            Err(why) => format!("The table was not written: {why}."),
+        });
+    }
+
+    // Files of Horos
+
+    fn pick_files(&mut self) {
+        let Some(canvas) = self.active_canvas() else {
+            self.notes.push(horos_file::NO_IMAGE.into());
+            return;
+        };
+        let place = canvas.place.clone();
+        let files = rfd::AsyncFileDialog::new()
+            .set_title("ROI files of Horos, for the image that is shown")
+            .add_filter("ROIs of Horos", &["roi", "rois_series"])
+            .pick_files();
+        let view = self.view;
+        self.on_thread("roi-dialog", move |bus| {
+            let files = pollster::block_on(files).unwrap_or_default();
+            let paths = files.iter().map(|f| f.path().to_owned()).collect();
+            let answer = viewer::Answer::Rois(Answer::Picked(place, paths));
+            bus.send(Message::View(view, answer));
+        });
+    }
+
+    /// For the first image of the active tile.
+    pub fn open_files(&mut self, paths: Vec<PathBuf>) {
+        match self.active_canvas().map(|c| c.place.clone()) {
+            Some(place) => self.open_files_on(place, paths),
+            None => {
+                let why = horos_file::refused_without_image(&paths);
+                self.notes.push(why.into());
+            }
+        }
+    }
+
+    pub(super) fn open_files_on(&mut self, place: Place, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        let key = self.images.key(&place);
+        self.ask(Job::Open(key, place, paths));
+    }
+
+    pub(super) fn files_opened(
+        &mut self,
+        key: ImageKey,
+        result: Result<horos_file::Opened, String>,
+    ) {
+        let opened = match result {
+            Ok(opened) => opened,
+            Err(why) => {
+                self.notes.push(format!("No ROI file was opened. {why}"));
+                return;
+            }
+        };
+        if opened.rois.is_empty() {
+            self.notes.extend(opened.notes);
+            return;
+        }
+        if let Some(why) = self.refusal() {
+            self.notes.push(format!("No ROI file was opened. {why}"));
+            return;
+        }
+        self.notes.extend(opened.notes);
+        // What is half drawn is given up, and the new ones can be moved at once.
+        self.set_tool(Some(viewer_roi_tools::Tool::Select));
+        let add = |roi| viewer_roi_tools::Change::Add { image: key, roi };
+        if let Ok(applied) = self.document.apply(opened.rois.into_iter().map(add)) {
+            self.editor.select(applied.added);
+        }
+    }
+
+    // Every frame
+
+    /// Goes on with what waits for descriptions of images.
+    pub(super) fn continue_commands(&mut self) {
+        self.end_range();
+        self.compute_volume();
+    }
+
+    /// Files or descriptions may be others now.
+    pub(super) fn forget_volume(&mut self) {
+        if let Some(volume) = &mut self.volume {
+            volume.asked = None;
+            volume.result = None;
+        }
+    }
+
+    pub fn windows(&mut self, ui: &Ui) {
+        self.growing_window(ui);
+        self.range_window(ui);
+        self.volume_window(ui);
+        self.table_window(ui);
+    }
+}

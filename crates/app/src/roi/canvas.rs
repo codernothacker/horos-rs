@@ -8,6 +8,7 @@ use viewer_roi::Point;
 use viewer_roi_tools::ImageKey;
 
 /// One image in a tile, with the way between its pixels and the screen.
+#[derive(Clone)]
 pub struct Canvas {
     /// Set by [`super::Rois`], which gives out the keys.
     pub key: ImageKey,

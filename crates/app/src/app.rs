@@ -12,7 +12,7 @@ use crate::handover::{self, Desk, Paths, Start};
 use crate::lost::{self, Lost};
 use crate::opening;
 use crate::restart::Restart;
-use crate::roi::Leaving;
+use crate::roi::{self, Leaving};
 use crate::session::{self, OpenStudy, OpenTab, OpenWindow, Session};
 use crate::settings::{self, Settings};
 use crate::tasks::{Message, Services, Tasks};
@@ -1100,7 +1100,8 @@ impl App {
     pub fn ui(&mut self, ui: &mut Ui) {
         self.width = ui.max_rect().width();
         self.window = ui.input(|i| open_window(i.viewport()));
-        self.take_dropped_files(ui.ctx());
+        let shown = self.windows.focused();
+        self.take_dropped_files(ui.ctx(), shown);
         egui::Panel::bottom("status")
             .frame(theme::bar(false))
             .show_separator_line(true)
@@ -1269,7 +1270,7 @@ impl App {
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }
                 let mut requests = Vec::new();
-                self.take_dropped_files(ui.ctx());
+                self.take_dropped_files(ui.ctx(), Some(tab));
                 egui::Panel::bottom("window-status")
                     .frame(theme::bar(true))
                     .show_separator_line(true)
@@ -1489,11 +1490,22 @@ impl App {
         }
     }
 
-    fn take_dropped_files(&mut self, ctx: &egui::Context) {
+    /// Files with ROIs are for the study in the window, all others for the library.
+    fn take_dropped_files(&mut self, ctx: &egui::Context, shown: Option<Tab>) {
         let dropped: Vec<PathBuf> = ctx.input(|i| {
             let files = i.raw.dropped_files.iter();
             files.map(|f| f.path().to_owned()).collect()
         });
+        let (rois, dropped): (Vec<_>, Vec<_>) =
+            dropped.into_iter().partition(|p| roi::is_horos_file(p));
+        if !rois.is_empty() {
+            match shown {
+                Some(Tab::View(id)) if self.views.contains_key(&id.0) => {
+                    self.with_view(id, |view, _| view.rois_mut().open_files(rois));
+                }
+                _ => self.trouble = Some(roi::refused_without_image(&rois).into()),
+            }
+        }
         if dropped.is_empty() {
             return;
         }

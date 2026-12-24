@@ -5,7 +5,7 @@ use super::images::Facts;
 use std::sync::Arc;
 use viewer_engine::PixelUnit;
 use viewer_roi::{
-    LengthUnit, Roi, Shape, Spacing, Stats, StatsError, angle_degrees, format_length_mm,
+    Histogram, LengthUnit, Roi, Shape, Spacing, Stats, StatsError, angle_degrees, format_length_mm,
 };
 
 /// Beside a length that is larger than it was in the patient.
@@ -16,6 +16,8 @@ pub const AT_DETECTOR: &str = "at the detector";
 pub struct Measured {
     pub of: Arc<Roi>,
     pub result: Result<Stats, StatsError>,
+    /// Only when it was asked for.
+    pub histogram: Option<Result<Histogram, StatsError>>,
 }
 
 /// What is known of the pixels under an ROI.
@@ -28,7 +30,7 @@ pub enum Pixels<'a> {
     Unreadable,
 }
 
-fn number(v: f64) -> String {
+pub fn number(v: f64) -> String {
     match v.abs() {
         // A mean of whole numbers can miss one by the rounding of the sum.
         a if (v - v.round()).abs() <= a * 1e-12 && a < 1e6 => format!("{v:.0}"),
@@ -52,6 +54,14 @@ pub fn area(value: f64, spacing: Spacing) -> String {
         LengthUnit::Millimetre if value < 100.0 => note(format!("{value:.3} mm\u{b2}"), spacing),
         LengthUnit::Millimetre => note(format!("{:.3} cm\u{b2}", value / 100.0), spacing),
         LengthUnit::Pixel => format!("{value:.1} pixels"),
+    }
+}
+
+pub fn volume(mm3: f64) -> String {
+    if mm3 < 1000.0 {
+        format!("{mm3:.2} mm\u{b3}")
+    } else {
+        format!("{:.3} cm\u{b3}", mm3 / 1000.0)
     }
 }
 
