@@ -8,6 +8,7 @@ mod app;
 mod args;
 mod bench;
 mod browser;
+mod desktop;
 mod feature;
 mod flow;
 mod gpu_info;

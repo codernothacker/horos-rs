@@ -29,14 +29,7 @@ jobs:
                  "--flow-part", "${{ matrix.part }}",
                  "--flow-screens", "--flow-limit", "1200", "--backend", "dx12", "--software")
           $p = Start-Viewer $a out/flow-output
-          $until = (Get-Date).AddMinutes(22)
-          while (-not $p.HasExited -and (Get-Date) -lt $until) {
-            foreach ($ready in Get-ChildItem out/flow -Filter *.ready) {
-              Save-Screen "$PWD/out/flow/$($ready.BaseName).screen.png"
-              Remove-Item $ready.FullName
-            }
-            Start-Sleep -Milliseconds 100
-          }
+          $null = $p.WaitForExit(22 * 60 * 1000)
           $code = 1
           if ($p.HasExited) { $code = $p.ExitCode; echo "exit code $code" }
           else { Save-Screen "$PWD/out/time-limit.png"; $p.Kill(); echo "TIME LIMIT" }

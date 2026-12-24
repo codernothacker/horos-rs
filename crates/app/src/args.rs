@@ -17,8 +17,8 @@ Tests:
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, pacs, mpr or restart.
                      Each has its own data, see examples/make_test_data
-  --flow-screens     with --flow, wait after each step until another program has answered
-                     NAME.ready with a picture of the screen, NAME.screen.png
+  --flow-screens     with --flow, also save the windows as they are on the screen, with
+                     their title bars, as NAME.screen.png (Windows only)
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
 
   --bench N          draw the list and the study with the most images N times without a
@@ -159,6 +159,9 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
     }
     if args.mode == Mode::Viewer && args.capture.is_some() {
         return Err("--capture needs --prototype".into());
+    }
+    if args.flow_screens && !cfg!(windows) {
+        return Err("--flow-screens works on Windows only".into());
     }
     Ok(args)
 }
