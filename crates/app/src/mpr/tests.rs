@@ -888,3 +888,122 @@ fn a_position_that_is_not_in_the_volume_is_refused() {
     show(&mut p, ct, data::HOT);
     assert!(far(crosshair(scene(&mut p, tab)), data::HOT) < 1e-6);
 }
+
+/// The drawn length of every ruler, on the plane that is under it, is what its label says.
+fn check_rulers(p: &mut Program, tab: u32, scale: f32, what: &str) {
+    p.run_steps(2);
+    for view in View::ALL {
+        let s = scene(p, tab);
+        let Some(place) = s.places.iter().find(|p| p.0 == view).map(|p| p.1) else {
+            continue;
+        };
+        let out = s.planes.output(view);
+        let [x, y, w, h] = place.map(|n| n as f32 / scale);
+        let rect = eframe::egui::Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let rulers = testing::rulers(p, rect);
+        assert_eq!(rulers.len(), 2, "{what}, {view:?}: {rulers:?}");
+        let mut upright = 0;
+        for (ends, label) in rulers {
+            let [a, b] = ends.map(|end| {
+                let d = (end - rect.min) * scale;
+                out.plane.pixel_to_patient(f64::from(d.x), f64::from(d.y))
+            });
+            let mm = far(a, b);
+            println!(
+                "{what}, {view:?}: {:.2} pixels, {mm:.3} mm, label {label} mm",
+                ends[0].distance(ends[1]) * scale
+            );
+            // As much as a coordinate can be off as an `f32`.
+            assert!(
+                (mm / label - 1.0).abs() < 2e-3,
+                "{what}, {view:?}: {mm} and {label}"
+            );
+            assert!(
+                ends.iter().all(|e| rect.contains(*e)),
+                "{what}, {view:?}: cut off"
+            );
+            upright += u32::from(ends[0].x == ends[1].x);
+        }
+        assert_eq!(upright, 1);
+    }
+}
+
+#[test]
+fn rulers_are_as_long_as_their_labels_say() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    for (size, scale) in [
+        ([1000.0, 700.0], 1.0),
+        ([1920.0, 1080.0], 1.0),
+        ([1000.0, 700.0], 2.0),
+    ] {
+        p.set_pixels_per_point(scale);
+        p.run_steps(2);
+        p.set_size(vec2(size[0], size[1]));
+        p.run_steps(4);
+        check_rulers(&mut p, tab, scale, "at the start");
+        for factor in [0.05, 7.0, 11.0, 13.0] {
+            for view in View::ALL {
+                let s = scene(&mut p, tab);
+                let anchor = s.planes.output(view).crosshair;
+                s.apply(Move::Zoom {
+                    view,
+                    factor,
+                    anchor,
+                });
+            }
+            check_rulers(&mut p, tab, scale, "zoomed");
+        }
+        scene(&mut p, tab).apply(Move::Reset);
+        for view in View::ALL {
+            scene(&mut p, tab).apply(Move::RotateLines {
+                view,
+                radians: 0.4,
+                only: None,
+            });
+        }
+        check_rulers(&mut p, tab, scale, "turned");
+        scene(&mut p, tab).apply(Move::Reset);
+    }
+}
+
+#[test]
+fn a_name_is_left_out_only_when_the_user_wants_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let hide = |p: &mut Program, on: bool| {
+        app(p).with_features(|_, cx| cx.settings.viewer.hide_identity = on);
+    };
+    let written = |p: &mut Program, view: View| {
+        p.run_steps(3);
+        let s = scene(p, tab);
+        let place = s.places.iter().find(|p| p.0 == view).unwrap().1;
+        let [x, y, w, h] = place.map(|n| n as f32);
+        let rect = eframe::egui::Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let texts: Vec<String> = testing::texts(p, rect);
+        let name = texts.iter().any(|t| t.starts_with("Example"));
+        let letters = scene(p, tab).planes.output(view).labels;
+        let letters = [letters.left, letters.right, letters.top, letters.bottom];
+        assert!(
+            letters.iter().all(|l| texts.contains(l)),
+            "{letters:?} {texts:?}"
+        );
+        name
+    };
+    for width in [520.0, 1000.0] {
+        p.set_size(vec2(width, 700.0));
+        for view in View::ALL {
+            hide(&mut p, false);
+            assert!(written(&mut p, view), "{view:?} at {width}");
+            hide(&mut p, true);
+            assert!(!written(&mut p, view), "{view:?} at {width}");
+        }
+        hide(&mut p, false);
+        tool(&mut p, "Text on images");
+        assert!(!written(&mut p, View::Axial));
+        tool(&mut p, "Text on images");
+        p.key_press(Key::Escape);
+    }
+}

@@ -281,3 +281,61 @@ impl Feature for Probe {
         self.calls.push(format!("restore {saved}"));
     }
 }
+
+/// What is written in a part of the window, without the copies that make the outline.
+pub fn texts(p: &Program, rect: egui::Rect) -> Vec<String> {
+    let shapes = p.output().shapes.iter();
+    let inside = shapes.filter(|s| rect.expand(2.0).contains_rect(s.clip_rect));
+    let text = |s: &egui::epaint::ClippedShape| match &s.shape {
+        egui::Shape::Text(text) if text.override_text_color.is_none() => {
+            Some(text.galley.text().to_owned())
+        }
+        _ => None,
+    };
+    inside.filter_map(text).collect()
+}
+
+/// The rulers in a part of the window: the ends of the line, and the millimetres that the label
+/// says. A label belongs to the line that ends next to it.
+pub fn rulers(p: &Program, rect: egui::Rect) -> Vec<([Pos2; 2], f64)> {
+    let colors = [crate::mpr::draw::SCALE, crate::theme::ANNOTATION];
+    let mut lines = Vec::new();
+    let mut labels = Vec::new();
+    let inside =
+        |clipped: &&egui::epaint::ClippedShape| rect.expand(2.0).contains_rect(clipped.clip_rect);
+    for clipped in p.output().shapes.iter().filter(inside) {
+        match &clipped.shape {
+            egui::Shape::LineSegment { points, stroke } if colors.contains(&stroke.color) => {
+                lines.push(*points);
+            }
+            egui::Shape::Text(text) => {
+                let mut words = text.galley.text().split_whitespace();
+                let number = words.next().and_then(|n| n.parse::<f64>().ok());
+                let unit = match words.next() {
+                    Some("cm") => 10.0,
+                    Some("mm") => 1.0,
+                    Some("µm") => 0.001,
+                    _ => continue,
+                };
+                if !["", "across", "along this scale"]
+                    .contains(&words.collect::<Vec<_>>().join(" ").as_str())
+                {
+                    continue;
+                }
+                // Without the copies that make the outline.
+                if let Some(number) = number.filter(|_| text.override_text_color.is_none()) {
+                    let place = egui::Rect::from_min_size(text.pos, text.galley.size());
+                    labels.push((place, number * unit));
+                }
+            }
+            _ => {}
+        }
+    }
+    let long = |l: &[Pos2; 2]| l[0].distance(l[1]);
+    let all = labels.into_iter().map(|(place, mm)| {
+        let near = lines.iter().filter(|l| place.distance_to_pos(l[1]) < 16.0);
+        let line = near.max_by(|a, b| long(a).total_cmp(&long(b)));
+        (*line.expect("a ruler at the label"), mm)
+    });
+    all.collect()
+}

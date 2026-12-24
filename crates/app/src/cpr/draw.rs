@@ -1121,11 +1121,18 @@ fn curved_corners(
     }
     write(painter, rect, &lines, Align2::LEFT_TOP);
     let mut lines = Vec::new();
-    if let Some(patient) = input.patient.filter(|_| rect.width() >= 340.0) {
-        lines.push(plain(patient));
+    let small = rect.width() < 340.0;
+    if let Some(patient) = input.patient {
+        let size = if small { 10.5 } else { 12.0 };
+        lines.push(plain(&planes::shortened(painter, patient, size, rect)));
     }
     lines.push(plain(&scene.base.name));
-    write(painter, rect, &lines, Align2::RIGHT_TOP);
+    // Else it would hide the letter in the middle of a small view.
+    let mut free = rect;
+    if small {
+        free.min.y += 40.0;
+    }
+    write(painter, free, &lines, Align2::RIGHT_TOP);
     let view = made.geometry.view();
     let pointer = response.hover_pos().map(|p| map.place(p));
     let point = pointer.and_then(|p| view.to_patient(made.sheet.pixel_of(p)));
@@ -1138,8 +1145,13 @@ fn curved_corners(
         Kind::Straightened => "across",
         Kind::Stretched => "along this scale",
     };
-    let centimetre = (10.0 / map.mm) as f32 / map.scale;
-    planes::scale(painter, rect, centimetre, map.lies, what);
+    let across = Some(1.0 / map.mm / f64::from(map.scale));
+    let per_mm = if map.lies {
+        [None, across]
+    } else {
+        [across, None]
+    };
+    planes::rulers(painter, rect, per_mm, what);
 }
 
 // Cross sections

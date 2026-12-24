@@ -451,58 +451,117 @@ pub fn frame(painter: &Painter, rect: Rect, view: View, active: bool) {
     }
 }
 
-/// Ten centimetres with a mark for each, at the left and below, as in the 2D viewer of
-/// Horos.
+/// The rulers at the left and below, as in the 2D viewer of Horos.
 fn scales(painter: &Painter, out: &ViewOutput, place: Place) {
-    // Points for a centimetre.
+    // Points for a millimetre.
     let [across, down] =
-        [out.plane.col_spacing, out.plane.row_spacing].map(|mm| (10.0 / mm) as f32 / place.scale);
-    scale(painter, place.rect, across, false, "");
-    scale(painter, place.rect, down, true, "");
+        [out.plane.col_spacing, out.plane.row_spacing].map(|mm| 1.0 / mm / f64::from(place.scale));
+    rulers(painter, place.rect, [Some(across), Some(down)], "");
 }
 
-/// One scale, `upright` at the left or level at the lower edge.
-pub fn scale(painter: &Painter, rect: Rect, centimetre: f32, upright: bool, what: &str) {
-    let [x, y] = [rect.left() + SCALE_AT[0], rect.bottom() - SCALE_AT[1]];
-    let line = Stroke::new(1.0, SCALE);
-    let middle = rect.center();
-    let (middle, end) = if upright {
-        (middle.y, rect.bottom())
-    } else {
-        (middle.x, rect.right())
+/// A ruler, and the length of all of it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Ruler {
+    pub ends: [Pos2; 2],
+    pub label: String,
+}
+
+/// Ten centimetres, or less when that does not fit. One length for both directions, across and
+/// down, each with its points for a millimetre. `None` is a direction without a scale.
+fn rulers_of(rect: Rect, per_mm: [Option<f64>; 2]) -> [Option<Ruler>; 2] {
+    // Beside the lower one is its label, above and below the left one are the corners.
+    let room = [rect.width() - 90.0, rect.height() - 92.0].map(f64::from);
+    // In a very low view only the lower one has a place.
+    let per_mm = [per_mm[0], per_mm[1].filter(|_| room[1] >= 30.0)];
+    let fits = |i: usize| per_mm[i].map(|points| room[i].max(20.0) / points);
+    let most = [fits(0), fits(1)]
+        .into_iter()
+        .flatten()
+        .fold(100.0, f64::min);
+    let view = ViewTransform {
+        center: [0.0; 2],
+        zoom: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+        pixel_aspect: 1.0,
     };
-    let half = 5.0 * centimetre;
-    if upright {
-        painter.vline(x, middle - half..=middle + half, line);
-    } else {
-        painter.hline(middle - half..=middle + half, y, line);
-    }
-    for i in -5..=5_i8 {
-        let length = if i % 5 == 0 { 10.0 } else { 5.0 };
-        let at = middle + f32::from(i) * centimetre;
-        if upright {
-            painter.hline(x..=x + length, at, line);
+    // With a pixel for each millimetre.
+    let Some(bar) = scale_bar([1.0; 2], &view, most) else {
+        return [None, None];
+    };
+    let at = [
+        pos2(rect.center().x, rect.bottom() - SCALE_AT[1]),
+        pos2(rect.left() + SCALE_AT[0], rect.center().y),
+    ];
+    std::array::from_fn(|i| {
+        let half = (bar.mm * per_mm[i]? / 2.0) as f32;
+        let half = if i == 0 {
+            vec2(half, 0.0)
         } else {
-            painter.vline(at, y - length..=y, line);
+            vec2(0.0, half)
+        };
+        Some(Ruler {
+            ends: [at[i] - half, at[i] + half],
+            label: bar.label.clone(),
+        })
+    })
+}
+
+/// Draws them with eleven marks each, `what` after the length.
+pub fn rulers(painter: &Painter, rect: Rect, per_mm: [Option<f64>; 2], what: &str) {
+    let line = Stroke::new(1.0, SCALE);
+    for (i, ruler) in rulers_of(rect, per_mm).into_iter().enumerate() {
+        let Some(Ruler { ends, label }) = ruler else {
+            continue;
+        };
+        painter.line_segment(ends, line);
+        for mark in 0..=10_u8 {
+            let at = ends[0] + (ends[1] - ends[0]) * (f32::from(mark) / 10.0);
+            let length = if mark % 5 == 0 { 10.0 } else { 5.0 };
+            let to = if i == 0 {
+                vec2(0.0, -length)
+            } else {
+                vec2(length, 0.0)
+            };
+            painter.line_segment([at, at + to], line);
+        }
+        let beside = ends[1]
+            + if i == 0 {
+                vec2(3.0, -1.0)
+            } else {
+                vec2(13.0, 0.0)
+            };
+        let text = format!("{label} {what}");
+        image_text(
+            painter,
+            beside,
+            Align2::LEFT_BOTTOM,
+            text.trim(),
+            10.5,
+            SCALE,
+        );
+    }
+}
+
+/// A name that leaves room for the other corner. It never disappears without being asked for.
+pub fn shortened(painter: &Painter, name: &str, size: f32, rect: Rect) -> String {
+    let room = (rect.width() / 2.0 - 20.0).max(40.0);
+    let fits = |text: &str| {
+        let galley = painter.layout_no_wrap(text.to_owned(), font(size), theme::ANNOTATION);
+        galley.size().x <= room
+    };
+    if fits(name) {
+        return name.to_owned();
+    }
+    let mut short = name.to_owned();
+    while short.pop().is_some() {
+        let text = format!("{}…", short.trim_end());
+        if fits(&text) {
+            return text;
         }
     }
-    // What does not fit is cut off, and then its length is not that of the line on screen.
-    // At the left the text in the corner is below it.
-    let free = if upright { 70.0 } else { 3.0 * MARGIN };
-    let fits = middle + half < end - free;
-    let (at, text) = if fits {
-        (middle + half, format!("10 cm {what}"))
-    } else {
-        (middle + centimetre, format!("1 cm {what}"))
-    };
-    if at < end - free {
-        let (at, align) = if upright {
-            (pos2(x + 13.0, at), Align2::LEFT_BOTTOM)
-        } else {
-            (pos2(at + 3.0, y - 1.0), Align2::LEFT_BOTTOM)
-        };
-        image_text(painter, at, align, text.trim(), 10.5, SCALE);
-    }
+    "…".to_owned()
 }
 
 /// Patient directions at the edges, which every view always has.
@@ -588,8 +647,8 @@ fn corners(
     write(&lines, Align2::LEFT_TOP);
 
     let mut lines = Vec::new();
-    if let Some(patient) = input.patient.filter(|_| !small) {
-        lines.push(plain(patient.to_owned()));
+    if let Some(patient) = input.patient {
+        lines.push(plain(shortened(painter, patient, size, rect)));
     }
     let over = scene.over.as_ref();
     if scene.show != Show::Over || over.is_none() {
@@ -699,5 +758,48 @@ pub fn banner(painter: &Painter, rect: Rect, marks: &[String]) {
         painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(185));
         painter.galley(at, galley, theme::WARN);
         top = behind.bottom() + 3.0;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rulers_have_the_length_of_their_labels() {
+        for size in [
+            [250.0, 274.0],
+            [490.0, 274.0],
+            [950.0, 464.0],
+            [120.0, 60.0],
+        ] {
+            let rect = Rect::from_min_size(pos2(30.0, 50.0), size.into());
+            for across in [0.3, 1.0, 2.74, 9.5, 180.0, 40_000.0] {
+                // The same, and unequal spacing in both ways.
+                for down in [across, across * 0.4, across * 3.1] {
+                    let found = rulers_of(rect, [Some(across), Some(down)]);
+                    assert_eq!(found[1].is_some(), size[1] > 122.0);
+                    for (ruler, per_mm) in found.iter().zip([across, down]) {
+                        let Some(Ruler { ends, label }) = ruler else {
+                            continue;
+                        };
+                        let (number, unit) = label.split_once(' ').unwrap();
+                        let unit = match unit {
+                            "cm" => 10.0,
+                            "mm" => 1.0,
+                            "µm" => 0.001,
+                            _ => panic!("{label}"),
+                        };
+                        let mm = number.parse::<f64>().unwrap() * unit;
+                        assert!(mm <= 100.0);
+                        let drawn = f64::from(ends[0].distance(ends[1]));
+                        assert!((drawn - mm * per_mm).abs() < 0.01, "{label}: {drawn}");
+                        assert!(ends.iter().all(|e| rect.contains(*e)), "{label}: {ends:?}");
+                    }
+                    let labels = found.iter().flatten().map(|r| &r.label);
+                    assert!(labels.clone().min() == labels.max());
+                }
+            }
+        }
     }
 }

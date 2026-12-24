@@ -203,6 +203,9 @@ fn points_are_set_moved_put_between_and_removed() {
     p.step();
     assert!(curve(&mut p, tab).points().is_empty());
     assert!(curve(&mut p, tab).curved.made.is_none());
+    // The menu is still open, and may lie over the button.
+    p.key_press(Key::Escape);
+    p.run_steps(3);
     p.get_by_label("Close curved MPR").click();
     p.step();
     p.step();
@@ -683,4 +686,55 @@ fn a_session_and_a_shared_volume() {
     assert_eq!(curve(&mut p, tab).save(), before);
     let title = app(&mut p).features.cpr.title(tab);
     assert!(title.starts_with(NAME), "{title}");
+}
+
+#[test]
+fn rulers_are_as_long_as_their_labels_say() {
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    let whole = |p: [u32; 4]| {
+        let [x, y, w, h] = p.map(|n| n as f32);
+        eframe::egui::Rect::from_min_size(pos2(x, y), eframe::egui::vec2(w, h))
+    };
+    for kind in [Kind::Straightened, Kind::Stretched] {
+        for layout in [Layout::All, Layout::Vertical, Layout::Curved] {
+            for zoom in [1.0, 6.0] {
+                let c = curve(&mut p, tab);
+                c.shape.kind = kind;
+                c.layout = layout;
+                c.zoom = zoom;
+                p.run_steps(3);
+                until(&mut p, "the picture", settled);
+                p.run_steps(2);
+                let c = curve(&mut p, tab);
+                let map = c.map().expect("a curved view");
+                let (rect, crosses) = (whole(c.place.unwrap()), c.cross_places);
+                let found = testing::rulers(&p, rect);
+                assert_eq!(found.len(), 1, "{found:?}");
+                let (ends, label) = found[0];
+                // The way across the sheet is a length in the patient, by the picture's own map.
+                let zero = map.point([0.0, 0.0]);
+                let ten = map.point([10.0, 0.0]);
+                let mm = f64::from(ends[0].distance(ends[1]) / zero.distance(ten)) * 10.0;
+                println!("{kind:?}, {layout:?}: {mm:.3} mm, label {label} mm");
+                assert!((mm / label - 1.0).abs() < 2e-3, "{mm} and {label}");
+                assert_eq!(ends[0].x == ends[1].x, map.lies);
+                for (which, place) in crosses.into_iter().enumerate() {
+                    let Some(place) = place else { continue };
+                    let size = [place[2], place[3]];
+                    let Some(section) = curve(&mut p, tab).section(which, size) else {
+                        continue;
+                    };
+                    let found = testing::rulers(&p, whole(place));
+                    assert_eq!(found.len(), 1, "{found:?}");
+                    let (ends, label) = found[0];
+                    let drawn = f64::from(ends[0].distance(ends[1]));
+                    let mm = drawn * section.plane.col_spacing;
+                    assert!((mm / label - 1.0).abs() < 2e-3, "{mm} and {label}");
+                }
+            }
+        }
+    }
 }

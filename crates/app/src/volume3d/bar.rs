@@ -571,15 +571,16 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
 pub fn status(ui: &mut Ui, scene: &mut Scene) {
     let size = vec2(ui.available_width(), theme::CONTROL);
     let layout = egui::Layout::left_to_right(egui::Align::Center);
-    ui.allocate_ui_with_layout(size, layout, |ui| {
-        ui.set_min_size(size);
-        egui::ScrollArea::horizontal()
-            .auto_shrink([false, true])
-            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-            .show(ui, |ui| {
-                ui.horizontal(|ui| says(ui, scene));
-            });
-    });
+    // The same height whatever is in it and in every font, or the picture would change its size
+    // and lose the outline that is being drawn.
+    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
+    egui::ScrollArea::horizontal()
+        .auto_shrink([false, true])
+        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
+        .show(&mut ui, |ui| {
+            ui.horizontal(|ui| says(ui, scene));
+        });
 }
 
 fn says(ui: &mut Ui, scene: &mut Scene) {

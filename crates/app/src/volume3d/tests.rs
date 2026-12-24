@@ -1744,3 +1744,34 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
         assert_eq!(found, if named { vec!["NO", "YES"] } else { vec!["NO"] });
     }
 }
+
+#[test]
+fn the_ruler_is_as_long_as_its_label_says() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    for scale in [1.0, 2.0] {
+        p.set_pixels_per_point(scale);
+        for zoom in [1.0, 5.0, 0.1] {
+            let s = scene(&mut p, tab);
+            s.reset();
+            s.look_from(ViewFrom::Left);
+            let [w, h] = s.size().map(|n| f64::from(n) / 2.0);
+            s.zoom_at(zoom, [w, h]);
+            p.run_steps(4);
+            let all = p.ctx.content_rect();
+            let rulers = testing::rulers(&p, all);
+            assert_eq!(rulers.len(), 1, "{rulers:?}");
+            let (ends, label) = rulers[0];
+            let s = scene(&mut p, tab);
+            // Two points of the patient, across the direction of view.
+            let center = s.whole.center;
+            let ahead = [center[0], center[1] + 10.0, center[2]];
+            let [a, b] = [center, ahead].map(|c| pixel_of(s, c));
+            let pixels = (a[0] - b[0]).hypot(a[1] - b[1]);
+            let mm = f64::from(ends[0].distance(ends[1]) * scale) / pixels * 10.0;
+            println!("{mm:.3} mm, label {label} mm");
+            assert!((mm / label - 1.0).abs() < 2e-3, "{mm} and {label}");
+        }
+    }
+}
