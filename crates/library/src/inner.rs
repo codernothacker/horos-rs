@@ -7,8 +7,8 @@
 //! library.state         number of changes, see health.rs
 //! replaced/             databases that were made again, see rebuild.rs
 //! files/<shard>/<id>.dcm    copies made by the library
-//! thumbs/<shard>/<id>-<frame>.png
-//! thumbs/<shard>/<id>-<frame>.none  could not be decoded
+//! thumbs/<shard>/<id>-<frame>.v2.png
+//! thumbs/<shard>/<id>-<frame>.v2.none  could not be decoded
 //! tmp/                  copies in progress, emptied on opening
 //! incoming/             watched
 //! conflicts/<shard>/<id>.dcm  files that differ from the image in use
@@ -37,6 +37,8 @@ use crate::{compare, conflict, content, parse, rebuild, schema};
 
 /// Ids written to the journal at once, to save a commit per file.
 const RESERVE: usize = 64;
+/// The kind of thumbnails. A new number when the same file gets another picture.
+const THUMBNAILS: &str = "v2";
 /// How often a file is looked at again because others change the same image.
 const TRIES: usize = 5;
 
@@ -416,7 +418,13 @@ impl Inner {
 
     pub fn thumbnail_path(&self, id: FileId, frame: u32) -> PathBuf {
         self.shard("thumbs", id)
-            .join(format!("{:010x}-{frame}.png", id.0))
+            .join(format!("{:010x}-{frame}.{THUMBNAILS}.png", id.0))
+    }
+
+    /// Those of the versions before, which are not used any more.
+    pub fn old_thumbnail_paths(&self, id: FileId, frame: u32) -> [PathBuf; 2] {
+        let name = format!("{:010x}-{frame}", id.0);
+        ["png", "none"].map(|e| self.shard("thumbs", id).join(format!("{name}.{e}")))
     }
 
     /// Notes that a frame could not be decoded. Goes with the thumbnails.

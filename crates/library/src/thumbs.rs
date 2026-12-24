@@ -108,6 +108,11 @@ pub(crate) fn thumbnail(
     if let Some(picture) = std::fs::read(&cached).ok().and_then(|b| read_png(&b, size)) {
         return Ok(picture);
     }
+    for old in library.old_thumbnail_paths(file, frame) {
+        if old.exists() {
+            let _ = library.remove_file(&old);
+        }
+    }
     let source = {
         let db = library.read();
         let managed = |id| library.file_path(id);

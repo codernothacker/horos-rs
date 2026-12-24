@@ -815,6 +815,32 @@ fn an_empty_segmentation_has_a_picture_that_says_so() {
     assert_eq!(bright(&picture(1)), 0);
 }
 
+/// Versions before made other pictures of some files.
+#[test]
+fn thumbnails_of_versions_before_are_made_again_once() {
+    let t = Setup::new();
+    t.add("a.dcm", &Dicom::new(1, 1, 1));
+    t.import();
+    let study = t.only_study().id;
+    let series = t.library.series(study).unwrap()[0].id;
+    let image = t.library.frame_entries(series).unwrap()[0].image;
+    let right = t.library.thumbnail(image, 0).unwrap();
+    let folder = t.library.root().join("thumbs");
+    let new = files_in(&folder);
+    assert_eq!(new.len(), 1);
+    let name = new[0].to_str().unwrap();
+    let old = PathBuf::from(name.replace(".v2.png", ".png"));
+    assert_ne!(old, new[0]);
+    std::fs::write(&old, "white").unwrap();
+    std::fs::write(old.with_extension("none"), "").unwrap();
+    std::fs::remove_file(&new[0]).unwrap();
+    assert_eq!(t.library.thumbnail(image, 0).unwrap(), right);
+    assert_eq!(files_in(&folder), new);
+    // Then it is kept.
+    std::fs::rename(t.library.root().join("files"), t.dir.path().join("aside")).unwrap();
+    assert_eq!(t.library.thumbnail(image, 0).unwrap(), right);
+}
+
 #[test]
 fn hours_and_one_day_alone() {
     let t = Setup::new();
