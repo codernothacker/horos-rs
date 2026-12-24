@@ -125,7 +125,10 @@ fn libreoffice_makes_a_pdf_of_the_right_patient() {
     let never = AtomicBool::new(false);
 
     // Somebody else's LibreOffice goes on.
-    let mut other = open_office(&folder.path().join("other"), &["--nodefault".as_ref()]);
+    let mut other = open_office(
+        &folder.path().join("other"),
+        &["--accept=pipe,name=viewer-test;urp;".as_ref()],
+    );
     std::thread::sleep(Duration::from_secs(10));
     let runs = other.try_wait().unwrap().is_none();
 
@@ -133,8 +136,7 @@ fn libreoffice_makes_a_pdf_of_the_right_patient() {
     std::fs::create_dir(&work).unwrap();
     let made = office.convert(&document, &work, TIME_LIMIT, &never);
     let still = other.try_wait().unwrap().is_none();
-    let _ = other.kill();
-    let _ = other.wait();
+    kill_office(other);
     let made = made.unwrap();
     keep("office.pdf", &made);
     assert_eq!(compare(&made, &study()), YES);
@@ -162,11 +164,14 @@ fn libreoffice_makes_a_pdf_of_the_right_patient() {
 fn open_office(profile: &Path, args: &[&std::ffi::OsStr]) -> std::process::Child {
     let program = ["ProgramFiles", "ProgramW6432"].map(std::env::var_os);
     let program = program.into_iter().flatten().map(PathBuf::from);
-    let program = program.map(|p| p.join("LibreOffice/program/soffice.bin"));
-    let program = program.chain(["/usr/lib/libreoffice/program/soffice.bin".into()]);
+    let program = program.map(|p| p.join("LibreOffice/program/soffice.exe"));
+    let program = program.chain(["/usr/bin/soffice".into()]);
     let profile = profile.to_string_lossy().replace('\\', "/");
     let profile = format!("file:///{}", profile.trim_start_matches('/'));
-    Command::new(program.into_iter().find(|p| p.is_file()).unwrap())
+    let mut command = Command::new(program.into_iter().find(|p| p.is_file()).unwrap());
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    command
         .arg(format!("-env:UserInstallation={profile}"))
         .args(["--headless", "--norestore"])
         .args(args)
@@ -174,6 +179,23 @@ fn open_office(profile: &Path, args: &[&std::ffi::OsStr]) -> std::process::Child
         .stderr(Stdio::null())
         .spawn()
         .unwrap()
+}
+
+/// Ends it as a crash would. It has started another program.
+fn kill_office(mut office: std::process::Child) {
+    let id = office.id().to_string();
+    let done = if cfg!(windows) {
+        Command::new("taskkill")
+            .args(["/T", "/F", "/PID", &id])
+            .output()
+    } else {
+        let group = format!("-{id}");
+        Command::new("/bin/kill")
+            .args(["-9", "--", &group])
+            .output()
+    };
+    done.unwrap();
+    let _ = office.wait();
 }
 
 #[test]
@@ -191,7 +213,7 @@ fn a_document_that_libreoffice_has_open_is_not_ready() {
     let mut draft = drafts.create(subject, &odt).unwrap();
     assert_eq!(draft.in_use().unwrap(), InUse::No);
     let document = draft.document();
-    let mut other = open_office(&folder.path().join("other"), &[document.as_os_str()]);
+    let other = open_office(&folder.path().join("other"), &[document.as_os_str()]);
     let started = Instant::now();
     let mut seen = InUse::No;
     while seen == InUse::No && started.elapsed() < Duration::from_secs(90) {
@@ -199,8 +221,7 @@ fn a_document_that_libreoffice_has_open_is_not_ready() {
         seen = draft.in_use().unwrap();
     }
     let refused = draft.ready(false);
-    let _ = other.kill();
-    let _ = other.wait();
+    kill_office(other);
     println!("{seen:?} {refused:?}");
     assert_ne!(seen, InUse::No);
     assert!(matches!(
