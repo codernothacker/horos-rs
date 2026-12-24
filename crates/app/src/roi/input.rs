@@ -237,6 +237,9 @@ impl Rois {
             self.grab = Some(Grab::Label(id, pos));
             return;
         }
+        if self.plant(canvas, pos) {
+            return;
+        }
         let at = canvas.to_image(pos);
         let Some(facts) = self.images.facts(canvas.key).cloned() else {
             let why = match self.images.known(canvas.key) {

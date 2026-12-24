@@ -1,6 +1,7 @@
 //! A series as a card with its picture, and the row of cards below the table.
 
 use super::{Browser, BrowserContext, Thumbnails, words};
+use crate::roi::is_roi_series;
 use crate::theme::{
     self, DIM, HOVER, IMAGE, PANEL, RADIUS, SELECTED, SMALL, TEXT, WARN, font, line,
 };
@@ -23,14 +24,17 @@ pub fn series_card(
 ) -> Response {
     let (rect, response) = ui.allocate_exact_size(CARD, Sense::click_and_drag());
     let title = words::series(series);
+    let is_rois = is_roi_series(series);
     let detail = match series.frame_count {
+        _ if is_rois => words::count(series.image_count.into(), "file", "files"),
         0 => words::count(series.image_count.into(), "file", "files"),
         n => words::count(n.into(), "image", "images"),
     };
     let detail = format!("{}  {detail}", series.modality);
     let detail = detail.trim();
     let spoken = |note: &str| {
-        let text = format!("{title} {detail}{note}");
+        let rois = if is_rois { ", ROIs" } else { "" };
+        let text = format!("{title} {detail}{rois}{note}");
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &text));
     };
     if !ui.is_rect_visible(rect) {
@@ -47,7 +51,12 @@ pub fn series_card(
     let scale = ui.pixels_per_point();
     let space = Rect::from_min_size(rect.min + vec2(4.0, 4.0), PICTURE);
     painter.rect_filled(space, 2.0, IMAGE);
-    let view = thumbnails.get(series, [PICTURE.x, PICTURE.y].map(|v| (v * scale) as u32));
+    let view = if is_rois {
+        // Their pixels are masks, and no image.
+        Default::default()
+    } else {
+        thumbnails.get(series, [PICTURE.x, PICTURE.y].map(|v| (v * scale) as u32))
+    };
     spoken(&match view.note {
         Some(note) => format!(", picture shows {note}"),
         None => String::new(),
@@ -69,6 +78,7 @@ pub fn series_card(
         }
         None => {
             let text = match series.frame_count {
+                _ if is_rois => "ROIs",
                 0 => "No images",
                 _ if view.failed => "No preview",
                 _ => "",
@@ -139,7 +149,7 @@ impl Browser {
                         if card.secondary_clicked() && !on {
                             self.series_selected = [s.id].into();
                         }
-                        if card.double_clicked() && s.frame_count > 0 {
+                        if card.double_clicked() && s.frame_count > 0 && !is_roi_series(s) {
                             self.open(study, Some(s.id), &mut cx.requests);
                         }
                         card.context_menu(|ui| self.series_actions(ui, cx));

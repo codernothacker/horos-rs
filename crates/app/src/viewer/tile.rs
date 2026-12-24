@@ -217,6 +217,10 @@ impl Content {
         self.go_to(place.unwrap_or(old.frame));
     }
 
+    pub fn index_of(&self, place: &Place) -> Option<usize> {
+        self.key_images.index_of(place.image, place.source.frame)
+    }
+
     /// The file and frame asked for.
     pub fn source(&self) -> Option<&FrameRef> {
         self.series.frame_ref(self.viewport.state().frame)

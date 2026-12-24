@@ -99,6 +99,8 @@ pub struct StudyView {
     reading: Option<u64>,
     /// How series that are read again were shown, by request.
     before: Vec<(u64, Kept)>,
+    /// The image to show when this request is answered.
+    jump: Option<(u64, roi::Place)>,
     /// To be shown when the study has been read.
     saved: Option<SavedView>,
     /// Drawn in this frame.
@@ -122,9 +124,14 @@ pub struct ViewContext<'a> {
 pub const LAYOUTS: [(u32, u32); 3] = [(1, 1), (1, 2), (2, 2)];
 const TILE_GAP: f64 = 2.0;
 
+/// Files with ROIs are shown on the images, and are none themselves.
+fn is_shown(series: &SeriesRow) -> bool {
+    series.frame_count > 0 && !roi::is_roi_series(series)
+}
+
 /// Segmentations are other files with pixels. They are shown when somebody asks for them.
 fn is_shown_first(series: &SeriesRow) -> bool {
-    series.frame_count > 0 && series.modality != "SEG"
+    is_shown(series) && series.modality != "SEG"
 }
 
 impl StudyView {
@@ -149,6 +156,7 @@ impl StudyView {
             requests: 0,
             reading: None,
             before: Vec::new(),
+            jump: None,
             saved: None,
             drawn: false,
         };
@@ -313,6 +321,7 @@ impl StudyView {
     ) {
         let before = self.before.iter().position(|b| b.0 == request);
         let before = before.map(|i| self.before.swap_remove(i));
+        let jump = self.jump.take_if(|j| j.0 == request).map(|j| j.1);
         for tile in &mut self.tiles {
             if let Tile::Waiting(id, row) = tile
                 && *id == request
@@ -330,6 +339,9 @@ impl StudyView {
                         if let Some((_, kept)) = before {
                             content.restore(&kept);
                         }
+                        if let Some(at) = jump.and_then(|p| content.index_of(&p)) {
+                            content.go_to(at);
+                        }
                         Tile::Open(Box::new(content))
                     }
                     Err(e) => Tile::Failed(row, e),
@@ -342,7 +354,7 @@ impl StudyView {
     // Commands, used by the widgets, the tests and `--flow`.
 
     pub fn show_series(&mut self, tile: usize, id: SeriesId, services: Services) {
-        let Some(row) = self.series.iter().find(|s| s.id == id && s.frame_count > 0) else {
+        let Some(row) = self.series.iter().find(|s| s.id == id && is_shown(s)) else {
             return;
         };
         let Some(place) = self.tiles.get_mut(tile) else {
@@ -355,6 +367,24 @@ impl StudyView {
             let frames = library.frame_entries(id).map_err(|e| e.to_string());
             bus.send(Message::View(view, Answer::Frames(request, frames)));
         });
+    }
+
+    /// Where it is shown already, else in the active tile.
+    fn show_image(&mut self, series: SeriesId, place: roi::Place, services: Services) {
+        let find = |tile: &Tile| tile.content()?.index_of(&place);
+        let mut tiles = vec![self.active];
+        tiles.extend((0..self.tiles.len()).filter(|i| self.is_visible(*i)));
+        for i in tiles {
+            if let Some(at) = self.tiles.get(i).and_then(find) {
+                self.activate(i);
+                self.apply(Command::GoTo(at));
+                return;
+            }
+        }
+        self.show_series(self.active, series, services);
+        if let Some(Tile::Waiting(request, _)) = self.tiles.get(self.active) {
+            self.jump = Some((*request, place));
+        }
     }
 
     pub fn set_layout(&mut self, rows: u32, columns: u32, services: Services) {
@@ -479,6 +509,16 @@ impl StudyView {
         self.series.iter().map(|s| s.id).collect()
     }
 
+    #[cfg(test)]
+    pub fn series_rows(&self) -> &[SeriesRow] {
+        &self.series
+    }
+
+    #[cfg(test)]
+    pub fn tile_series(&self, tile: usize) -> Option<SeriesId> {
+        self.tiles.get(tile).and_then(Tile::series)
+    }
+
     pub fn rois(&self) -> &Rois {
         &self.rois
     }
@@ -556,6 +596,16 @@ impl StudyView {
                 cx.requests.push(ViewRequest::SaveSettings);
             }
         }
+        if cx.settings.rois.list {
+            egui::Panel::right(ui.scope_id().with((salt, "roi-list")))
+                .frame(theme::well().inner_margin(8))
+                .exact_size(roi::LIST_WIDTH)
+                .resizable(false)
+                .show(ui, |ui| self.rois.list(ui));
+        }
+        if let Some((series, place)) = self.rois.take_jump() {
+            self.show_image(series, place, cx.services);
+        }
         if self.rois.has_notices() {
             egui::Panel::bottom(ui.scope_id().with((salt, "roi-notices")))
                 .frame(theme::bar(cx.own_window))
@@ -588,6 +638,7 @@ impl StudyView {
             }
             self.tile_grid(ui, cx);
         });
+        self.rois.windows(ui);
         self.rois.leaving_question(ui);
         self.help_window(ui);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
@@ -603,6 +654,10 @@ impl StudyView {
                 for s in &self.series {
                     let on = self.tiles.iter().any(|t| t.series() == Some(s.id));
                     let response = series_card(ui, s, on, cx.thumbnails);
+                    if roi::is_roi_series(s) {
+                        response.on_hover_text("ROIs of this study. They are shown on its images.");
+                        continue;
+                    }
                     if s.frame_count == 0 {
                         continue;
                     }

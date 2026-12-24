@@ -141,6 +141,61 @@ fn closed_spline_equals_the_other_implementation() {
     assert!((a / b - 1.0).abs() < 1e-4, "{a} {b}");
 }
 
+/// Length of an open spline in pixels, from `steps` points per pixel of the parameter. The
+/// equations are solved by repeated sweeps, not as in `src/spline.rs`. Only with `to_end` the
+/// last point is reached.
+fn open_length(points: &[[f64; 2]], steps: f64, to_end: bool) -> f64 {
+    let n = points.len();
+    let mut q = vec![points[n - 2]];
+    q.extend_from_slice(points);
+    q.push(points[1]);
+    let gap = |w: &[[f64; 2]]| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]);
+    let h: Vec<f64> = q.windows(2).map(gap).collect();
+    let mut second = vec![[0.0; 2]; n + 2];
+    for _ in 0..200 {
+        for i in 1..=n {
+            for k in 0..2 {
+                let bend = (q[i + 1][k] - q[i][k]) / h[i] - (q[i][k] - q[i - 1][k]) / h[i - 1];
+                let sides = h[i - 1] * second[i - 1][k] + h[i] * second[i + 1][k];
+                second[i][k] = (6.0 * bend - sides) / (2.0 * (h[i - 1] + h[i]));
+            }
+        }
+    }
+    let mut out = Vec::new();
+    for i in 1..n {
+        for step in 0..=(h[i] * steps).floor() as u64 {
+            let (b, h) = (step as f64 / steps, h[i]);
+            let a = h - b;
+            out.push([0, 1].map(|k| {
+                let (m, n) = (second[i][k], second[i + 1][k]);
+                (m * a.powi(3) + n * b.powi(3)) / (6.0 * h)
+                    + (q[i][k] / h - m * h / 6.0) * a
+                    + (q[i + 1][k] / h - n * h / 6.0) * b
+            }));
+        }
+    }
+    if to_end {
+        out.push(points[n - 1]);
+    }
+    out.windows(2).map(gap).sum()
+}
+
+/// Horos samples an open curve every fifth of a pixel and stops before the last point, so its
+/// length is up to a fifth of a pixel too small. Ours is that of the whole curve.
+#[test]
+fn an_open_spline_is_measured_to_its_last_point() {
+    let points = [[70.0, 20.0], [85.0, 30.0], [80.0, 45.0], [100.0, 52.0]];
+    let shape = Shape::OpenPolygon(points.iter().map(|q| p(q[0], q[1])).collect());
+    let ours = roi(shape, Some(true)).length(Spacing::PIXELS).unwrap();
+    let exact = open_length(&points, 2000.0, true);
+    assert!((ours - exact).abs() < 2e-4, "{ours} {exact}");
+    // What Horos does, without and with the piece that it leaves out.
+    let short = open_length(&points, 5.0, false);
+    assert!((0.1..0.2).contains(&(exact - short)), "{short} {exact}");
+    let mended = open_length(&points, 5.0, true);
+    assert!((mended - exact).abs() < 2e-3, "{mended} {exact}");
+}
+
 #[test]
 fn where_the_outline_stays_straight() {
     let square = vec![p(0.0, 0.0), p(10.0, 0.0), p(10.0, 10.0), p(0.0, 10.0)];

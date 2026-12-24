@@ -474,6 +474,7 @@ pub fn effects_ui(ui: &mut Ui, profile: &Profile) {
     };
     list(ui, "Not removed", theme::WARN, &kept);
     list(ui, "Removed or replaced", theme::ACCENT, &removed);
+    warn(ui, &crate::roi::note_on_copies(profile));
 }
 
 struct Ending(Arc<AtomicBool>);

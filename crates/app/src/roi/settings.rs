@@ -16,6 +16,11 @@ pub struct Settings {
     pub opacity: f32,
     pub thickness: f32,
     pub smooth: bool,
+    /// The list of all ROIs beside the images.
+    pub list: bool,
+    /// To shrink and widen brushes.
+    pub radius: f64,
+    pub radius_in_mm: bool,
 }
 
 impl Default for Settings {
@@ -29,6 +34,9 @@ impl Default for Settings {
             opacity: style.opacity,
             thickness: style.thickness,
             smooth: style.smooth,
+            list: false,
+            radius: 2.0,
+            radius_in_mm: false,
         }
     }
 }

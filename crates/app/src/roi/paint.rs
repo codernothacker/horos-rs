@@ -176,7 +176,7 @@ fn paths(roi: &Roi) -> Vec<Path> {
     }
 }
 
-fn color_of(roi: &Roi) -> Color32 {
+pub(super) fn color_of(roi: &Roi) -> Color32 {
     let [r, g, b] = roi.color.map(|c| (c.clamp(0.0, 1.0) * 255.0).round() as u8);
     Color32::from_rgb(r, g, b)
 }
@@ -226,6 +226,15 @@ impl Rois {
             let shown: Vec<Now> = shown.collect();
             for now in &shown {
                 self.outline(ui, &painter, canvas, now);
+            }
+            let preview = self.growing.as_ref().and_then(|g| g.preview(canvas.key));
+            if let Some(roi) = preview.cloned()
+                && let Shape::Brush(mask) = &roi.shape
+            {
+                let drawings = self.previews.entry(canvas.key).or_default();
+                if drawings.load(ui.ctx(), None, mask) {
+                    brush(drawings, &painter, canvas, None, theme::WARN);
+                }
             }
             let boxes: Vec<Rect> = shown.iter().map(|now| extent(&now.roi, canvas)).collect();
             for now in &shown {
@@ -306,7 +315,7 @@ impl Rois {
             }
             Shape::Brush(mask) => {
                 if self.drawings.load(ui.ctx(), now.id, mask) {
-                    self.brush(painter, canvas, now.id, color);
+                    brush(&self.drawings, painter, canvas, now.id, color);
                 } else {
                     let (x, y, w, h) = mask.bounds();
                     let at = Point::new(
@@ -340,30 +349,6 @@ impl Rois {
                 let edge = Stroke::new(1.0, Color32::BLACK);
                 painter.rect_stroke(handle, 1.0, edge, StrokeKind::Outside);
             }
-        }
-    }
-
-    fn brush(&self, painter: &Painter, canvas: &Canvas, id: Option<RoiId>, color: Color32) {
-        let Some(parts) = self.drawings.brushes.get(&id) else {
-            return;
-        };
-        // The image must be seen through it, however opaque the ROI is.
-        let color = color.gamma_multiply(0.5);
-        for ((px, py), part) in parts {
-            let mut mesh = Mesh::with_texture(part.texture.id());
-            // Pixels reach half a pixel around their centre.
-            let [left, top] = [*px, *py].map(|v| f64::from(v * PART) - 0.5);
-            let side = f64::from(PART);
-            for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
-                mesh.vertices.push(Vertex {
-                    pos: canvas.to_screen(Point::new(left + u * side, top + v * side)),
-                    uv: pos2(u as f32, v as f32),
-                    color,
-                });
-            }
-            mesh.add_triangle(0, 1, 2);
-            mesh.add_triangle(0, 2, 3);
-            painter.add(mesh);
         }
     }
 
@@ -455,6 +440,9 @@ impl Rois {
             best.0
         };
         painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(150));
+        // Beside the image all is black, and the box would not be seen.
+        let edge = Stroke::new(1.0, theme::DIM.gamma_multiply(0.6));
+        painter.rect_stroke(at, theme::RADIUS, edge, StrokeKind::Inside);
         painter.galley(at.min + vec2(4.0, 2.0), galley, color);
         self.labels.push(Label {
             tile,
@@ -535,6 +523,36 @@ impl Rois {
     /// After all of them.
     pub fn end_paint(&mut self) {
         self.drawings.end_frame();
+    }
+}
+
+fn brush(
+    drawings: &Drawings,
+    painter: &Painter,
+    canvas: &Canvas,
+    id: Option<RoiId>,
+    color: Color32,
+) {
+    let Some(parts) = drawings.brushes.get(&id) else {
+        return;
+    };
+    // The image must be seen through it, however opaque the ROI is.
+    let color = color.gamma_multiply(0.5);
+    for ((px, py), part) in parts {
+        let mut mesh = Mesh::with_texture(part.texture.id());
+        // Pixels reach half a pixel around their centre.
+        let [left, top] = [*px, *py].map(|v| f64::from(v * PART) - 0.5);
+        let side = f64::from(PART);
+        for (u, v) in [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)] {
+            mesh.vertices.push(Vertex {
+                pos: canvas.to_screen(Point::new(left + u * side, top + v * side)),
+                uv: pos2(u as f32, v as f32),
+                color,
+            });
+        }
+        mesh.add_triangle(0, 1, 2);
+        mesh.add_triangle(0, 2, 3);
+        painter.add(mesh);
     }
 }
 

@@ -148,7 +148,7 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
     ]
 }
 
-const MOUSE: [(&str, &str); 9] = [
+const MOUSE: [(&str, &str); 10] = [
     ("Wheel", "Change the image"),
     ("Drag", "Window: right widens, up raises the level"),
     ("Right-drag", "Pan"),
@@ -164,6 +164,10 @@ const MOUSE: [(&str, &str); 9] = [
         "Draw, or move an ROI and its values",
     ),
     ("Enter, Del", "End a polygon, delete a point or an ROI"),
+    (
+        "Copy, paste",
+        "The usual keys, for ROIs while a tool is active",
+    ),
 ];
 
 fn name(modifiers: Modifiers, key: Key) -> String {
@@ -214,6 +218,7 @@ impl StudyView {
                 ui.input_mut(|i| i.consume_key(Modifiers::NONE, key));
             }
         }
+        self.rois.clipboard_keys(ui);
         for shortcut in shortcuts().into_iter().flat_map(|g| g.1) {
             for (modifiers, key, act) in shortcut.keys {
                 if self.help && !matches!(act, Act::Help | Act::Back) {

@@ -21,8 +21,8 @@ use viewer_library::{ImageId, Library, Received, StoredFile, StudyId};
 use viewer_roi::horos::ConvertError;
 use viewer_roi::{Channel, Roi, Stats};
 use viewer_roi_store::{
-    Fidelity, ImageRois, Origin, Problem, Report, RoiEntry, RoiError, RoiSet, Software, Timestamp,
-    Version, is_roi_file, lineages, read, save,
+    CsvOptions, Fidelity, ImageRois, Origin, Problem, Report, RoiEntry, RoiError, RoiSet, Software,
+    Timestamp, Version, csv, is_roi_file, lineages, read, save,
 };
 use viewer_roi_tools::{ImageKey, RoiId};
 use viewer_types::FrameRef;
@@ -414,6 +414,32 @@ impl Store {
         Ok((found, files))
     }
 
+    /// Writes the values of the ROIs as a table. Another file of this name is replaced only
+    /// when the new one is complete.
+    pub fn write_table(
+        &self,
+        snapshot: &Snapshot,
+        options: CsvOptions,
+        path: &Path,
+    ) -> Result<usize, String> {
+        let set = self.set(snapshot).map_err(|e| e.to_string())?;
+        let bytes = csv(&set, options);
+        let mut part = path.as_os_str().to_owned();
+        part.push(".part");
+        let part = PathBuf::from(part);
+        let written = std::fs::File::create(&part).and_then(|mut file| {
+            file.write_all(&bytes)?;
+            file.sync_all()?;
+            drop(file);
+            std::fs::rename(&part, path)
+        });
+        if let Err(e) = written {
+            let _ = std::fs::remove_file(&part);
+            return Err(e.kind().to_string());
+        }
+        Ok(set.images.iter().map(|i| i.rois.len()).sum())
+    }
+
     fn set(&self, snapshot: &Snapshot) -> Result<RoiSet, SaveFailure> {
         let images = DicomSource::default();
         let mut header = None;
@@ -634,7 +660,7 @@ impl Told {
                     ..
                 } => {
                     self.lost += 1;
-                    add(&mut self.kinds, format!("{kind:?}"));
+                    add(&mut self.kinds, super::horos_file::kind_name(*kind));
                 }
                 Problem::Roi { error, .. } => {
                     self.lost += 1;
