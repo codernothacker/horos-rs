@@ -4279,6 +4279,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-roi-tools"
+version = "0.0.1"
+dependencies = [
+ "thiserror 2.0.24",
+ "viewer-roi",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-surface"
 version = "0.0.1"
 dependencies = [

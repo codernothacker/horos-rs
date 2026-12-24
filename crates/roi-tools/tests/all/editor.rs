@@ -1,0 +1,656 @@
+use crate::common::*;
+use viewer_roi::{Hit, Mask, Point, Roi, Shape, Spacing};
+use viewer_roi_tools::*;
+
+struct Bench {
+    doc: Document,
+    editor: Editor,
+    image: ImageInfo,
+    scale: f64,
+    modifiers: Modifiers,
+}
+
+const SHIFT: Modifiers = Modifiers {
+    shift: true,
+    alt: false,
+    command: false,
+};
+const ALT: Modifiers = Modifiers {
+    shift: false,
+    alt: true,
+    command: false,
+};
+const COMMAND: Modifiers = Modifiers {
+    shift: false,
+    alt: false,
+    command: true,
+};
+
+impl Bench {
+    fn new(tool: Tool) -> Self {
+        let mut editor = Editor::default();
+        editor.set_tool(tool);
+        Bench {
+            doc: Document::default(),
+            editor,
+            image: image(1, 100, 100, Spacing::PIXELS),
+            scale: 4.0,
+            modifiers: Modifiers::default(),
+        }
+    }
+
+    /// With ROIs, and the select tool.
+    fn with(shapes: impl IntoIterator<Item = Shape>) -> (Self, Vec<RoiId>) {
+        let mut b = Bench::new(Tool::Select);
+        let rois = shapes.into_iter().map(|s| Roi {
+            smooth: Some(false),
+            ..Roi::new(s)
+        });
+        let ids = b.doc.load(KEY, rois);
+        (b, ids)
+    }
+
+    fn send(&mut self, event: Event) -> Outcome {
+        let view = View {
+            image: &self.image,
+            scale: [self.scale; 2],
+        };
+        self.editor.handle(&mut self.doc, view, event)
+    }
+
+    fn at(&self, x: f64, y: f64) -> Pointer {
+        Pointer {
+            at: pt(x, y),
+            modifiers: self.modifiers,
+        }
+    }
+
+    fn down(&mut self, x: f64, y: f64) -> Outcome {
+        self.send(Event::Down(self.at(x, y)))
+    }
+
+    fn move_to(&mut self, x: f64, y: f64) -> Outcome {
+        self.send(Event::Move(self.at(x, y)))
+    }
+
+    fn up(&mut self, x: f64, y: f64) -> Outcome {
+        self.send(Event::Up(self.at(x, y)))
+    }
+
+    fn click(&mut self, x: f64, y: f64) -> Outcome {
+        self.down(x, y);
+        self.up(x, y)
+    }
+
+    fn drag(&mut self, from: (f64, f64), to: (f64, f64)) -> Outcome {
+        self.down(from.0, from.1);
+        self.move_to((from.0 + to.0) / 2.0, (from.1 + to.1) / 2.0);
+        self.up(to.0, to.1)
+    }
+
+    fn shapes(&self) -> Vec<Shape> {
+        self.doc.rois(KEY).map(|(_, r)| r.shape.clone()).collect()
+    }
+
+    fn only(&self) -> Shape {
+        let shapes = self.shapes();
+        assert_eq!(shapes.len(), 1);
+        shapes[0].clone()
+    }
+}
+
+fn applied(outcome: Outcome) -> Vec<RoiId> {
+    match outcome {
+        Outcome::Applied(a) => a.added,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn every_dragged_kind() {
+    let (a, b) = (pt(10.0, 20.0), pt(30.0, 26.0));
+    let cases = [
+        (Tool::Length, Shape::Length { a, b }),
+        (Tool::Arrow, Shape::Arrow { head: a, tail: b }),
+        (Tool::Rect, Shape::Rect { a, b }),
+        (
+            Tool::Oval,
+            Shape::Oval {
+                center: a,
+                rx: 20.0,
+                ry: 6.0,
+            },
+        ),
+        (Tool::Point, Shape::Point(b)),
+        (
+            Tool::Text,
+            Shape::Text {
+                at: b,
+                text: "T".into(),
+            },
+        ),
+        (Tool::Pencil, Shape::Pencil(vec![a, pt(20.0, 23.0), b])),
+    ];
+    for (tool, expected) in cases {
+        let mut t = Bench::new(tool);
+        t.editor.settings.text = "T".into();
+        t.editor.settings.style.name = "new".into();
+        assert_eq!(t.down(a.x, a.y), Outcome::Preview);
+        assert_eq!(t.move_to(20.0, 23.0), Outcome::Preview);
+        // Nothing is stored yet, but the new ROI is shown.
+        assert_eq!(
+            (t.doc.revision(), t.editor.shown(&t.doc, KEY).count()),
+            (0, 1)
+        );
+        assert_eq!(t.editor.shown(&t.doc, ImageKey(2)).count(), 0);
+        let ids = applied(t.up(b.x, b.y));
+        assert_eq!(t.only(), expected);
+        assert_eq!(t.doc.get(ids[0]).unwrap().name, "new");
+        assert_eq!(
+            t.editor.selection().iter().copied().collect::<Vec<_>>(),
+            ids
+        );
+        assert_eq!((t.doc.steps().0, t.editor.is_active()), (1, false));
+        // Escape during the drag.
+        t.down(a.x, a.y);
+        t.move_to(b.x, b.y);
+        assert_eq!(t.send(Event::Escape), Outcome::Cancelled);
+        assert_eq!(t.up(b.x, b.y), Outcome::Ignored);
+        assert_eq!(
+            (t.shapes().len(), t.editor.shown(&t.doc, KEY).count()),
+            (1, 1)
+        );
+        // A click without a drag makes nothing, except for a point and text.
+        let made = matches!(t.click(a.x, a.y), Outcome::Applied(_));
+        assert_eq!(made, matches!(tool, Tool::Point | Tool::Text), "{tool:?}");
+    }
+}
+
+#[test]
+fn every_clicked_kind() {
+    let p = [
+        pt(10.0, 10.0),
+        pt(30.0, 10.0),
+        pt(30.0, 40.0),
+        pt(5.0, 45.0),
+    ];
+    let angle = Shape::Angle {
+        a: p[0],
+        vertex: p[1],
+        b: p[2],
+    };
+    let cobb = Shape::Cobb {
+        first: [p[0], p[1]],
+        second: [p[2], p[3]],
+    };
+    for (tool, n, expected) in [(Tool::Angle, 3, angle), (Tool::Cobb, 4, cobb)] {
+        let mut t = Bench::new(tool);
+        for q in &p[..n - 1] {
+            assert_eq!(t.click(q.x, q.y), Outcome::Preview);
+            assert_eq!(t.move_to(q.x + 1.0, q.y + 9.0), Outcome::Preview);
+        }
+        // The last point can still be dragged.
+        t.down(50.0, 50.0);
+        applied(t.up(p[n - 1].x, p[n - 1].y));
+        assert_eq!(t.only(), expected);
+    }
+
+    // The ways to end a polygon.
+    type End = fn(&mut Bench) -> Outcome;
+    let ends: [(End, bool); 5] = [
+        (|t| t.down(5.0, 45.0), false),
+        (|t| t.send(Event::Finish), false),
+        // Down and up of both clicks come first, a little apart.
+        (
+            |t| {
+                t.click(6.0, 45.0);
+                t.send(Event::DoubleClick(t.at(6.0, 45.0)))
+            },
+            false,
+        ),
+        // Or the double click takes the place of the second press.
+        (|t| t.send(Event::DoubleClick(t.at(5.0, 45.0))), false),
+        (|t| t.down(10.5, 10.5), true),
+    ];
+    for (tool, closed) in [(Tool::ClosedPolygon, true), (Tool::OpenPolygon, false)] {
+        for (end, by_first) in ends {
+            if by_first && !closed {
+                continue;
+            }
+            let mut t = Bench::new(tool);
+            p.iter().for_each(|q| drop(t.click(q.x, q.y)));
+            assert_eq!(applied(end(&mut t)).len(), 1);
+            let points = p.to_vec();
+            let expected = match closed {
+                true => Shape::ClosedPolygon(points),
+                false => Shape::OpenPolygon(points),
+            };
+            assert_eq!(t.only(), expected);
+            // What is left of the double click starts nothing.
+            assert_eq!(t.up(5.0, 45.0), Outcome::Ignored);
+            assert_eq!(
+                t.send(Event::DoubleClick(t.at(5.0, 45.0))),
+                Outcome::Ignored
+            );
+            assert_eq!(t.shapes().len(), 1);
+        }
+    }
+}
+
+#[test]
+fn an_unfinished_polygon() {
+    let mut t = Bench::new(Tool::ClosedPolygon);
+    t.click(10.0, 10.0);
+    t.click(20.0, 10.0);
+    assert_eq!(
+        t.send(Event::Finish),
+        Outcome::Refused(Refusal::TooFewPoints)
+    );
+    t.click(50.0, 50.0);
+    // Takes back the last point, and the drawing goes on.
+    assert_eq!(t.send(Event::Delete), Outcome::Preview);
+    // Another image is under the pointer meanwhile.
+    t.image.key = ImageKey(2);
+    assert_eq!(t.down(1.0, 1.0), Outcome::Refused(Refusal::OtherImage));
+    assert_eq!(t.move_to(1.0, 1.0), Outcome::Ignored);
+    t.image.key = KEY;
+    t.click(20.0, 20.0);
+    applied(t.send(Event::Finish));
+    let expected = [pt(10.0, 10.0), pt(20.0, 10.0), pt(20.0, 20.0)];
+    assert_eq!(t.only(), Shape::ClosedPolygon(expected.to_vec()));
+    // Undo gives up the drawing before it takes back a step.
+    t.click(1.0, 1.0);
+    assert!(t.editor.undo(&mut t.doc));
+    assert_eq!((t.shapes().len(), t.editor.is_active()), (1, false));
+    assert!(t.editor.undo(&mut t.doc));
+    assert_eq!(t.shapes().len(), 0);
+    t.click(1.0, 1.0);
+    assert_eq!(t.send(Event::Delete), Outcome::Cancelled);
+}
+
+#[test]
+fn modifiers_work_in_the_patient() {
+    // Rows are twice as far apart as columns.
+    let spacing = Spacing::millimetres(1.0, 2.0).unwrap();
+    let draw = |tool, modifiers, to: (f64, f64)| {
+        let mut t = Bench::new(tool);
+        t.image.spacing = spacing;
+        t.modifiers = modifiers;
+        applied(t.drag((40.0, 40.0), to));
+        t.only()
+    };
+    let c = pt(40.0, 40.0);
+    // 10 mm across, 6 mm down.
+    let to = (50.0, 43.0);
+    assert_eq!(
+        draw(Tool::Rect, SHIFT, to),
+        Shape::Rect {
+            a: c,
+            b: pt(50.0, 45.0)
+        }
+    );
+    assert_eq!(
+        draw(Tool::Oval, SHIFT, to),
+        Shape::Oval {
+            center: c,
+            rx: 10.0,
+            ry: 5.0
+        }
+    );
+    assert_eq!(
+        draw(Tool::Rect, ALT, to),
+        Shape::Rect {
+            a: pt(30.0, 37.0),
+            b: pt(50.0, 43.0)
+        }
+    );
+    let corner = Shape::Oval {
+        center: pt(45.0, 41.5),
+        rx: 5.0,
+        ry: 1.5,
+    };
+    assert_eq!(draw(Tool::Oval, ALT, to), corner);
+    // Lines: the projection on the nearest of eight directions.
+    for (to, end) in [
+        ((50.0, 41.0), (50.0, 40.0)),
+        ((41.0, 50.0), (40.0, 50.0)),
+        ((50.0, 46.0), (51.0, 45.5)),
+        ((30.0, 46.0), (29.0, 45.5)),
+        ((30.0, 34.0), (29.0, 34.5)),
+    ] {
+        let Shape::Length { b, .. } = draw(Tool::Length, SHIFT, to) else {
+            panic!()
+        };
+        assert!(
+            (b.x - end.0).abs() < 1e-9 && (b.y - end.1).abs() < 1e-9,
+            "{to:?} {b:?}"
+        );
+    }
+}
+
+#[test]
+fn hit_distance_is_in_screen_units() {
+    let rect = Shape::Rect {
+        a: pt(20.0, 20.0),
+        b: pt(60.0, 60.0),
+    };
+    let (mut t, ids) = Bench::with([rect]);
+    t.editor.select(ids.clone());
+    // The same 5 and 7 screen units at every zoom; the reach is 6.
+    for scale in [0.25, 1.0, 4.0, 40.0] {
+        let image = &t.image;
+        let view = View {
+            image,
+            scale: [scale; 2],
+        };
+        let hit = |d: f64| t.editor.hit(&t.doc, view, pt(20.0 - d / scale, 20.0));
+        assert_eq!(hit(5.0), Some((ids[0], Hit::Handle(0))), "{scale}");
+        assert_eq!(hit(7.0), None, "{scale}");
+    }
+    // Pixels that are twice as high on the screen.
+    let view = View {
+        image: &t.image,
+        scale: [2.0, 4.0],
+    };
+    let hit = |x, y| t.editor.hit(&t.doc, view, pt(x, y)).is_some();
+    assert_eq!((hit(17.5, 40.0), hit(40.0, 17.5)), (true, false));
+}
+
+#[test]
+fn select_move_and_marquee() {
+    let square = |x: f64| Shape::Rect {
+        a: pt(x, 10.0),
+        b: pt(x + 10.0, 20.0),
+    };
+    let (mut t, ids) = Bench::with([square(10.0), square(30.0), square(50.0)]);
+    let selected = |t: &Bench| t.editor.selection().iter().copied().collect::<Vec<_>>();
+    assert_eq!(t.click(15.0, 15.0), Outcome::Selection);
+    assert_eq!(selected(&t), [ids[0]]);
+    t.modifiers = SHIFT;
+    t.click(35.0, 15.0);
+    assert_eq!(selected(&t), ids[..2]);
+    t.click(15.0, 15.0);
+    assert_eq!(selected(&t), ids[1..2]);
+    t.click(15.0, 15.0);
+    t.modifiers = Modifiers::default();
+    // A small movement is a click. Both are selected and move together, as one step.
+    t.down(15.0, 15.0);
+    assert_eq!(t.move_to(15.5, 15.0), Outcome::Ignored);
+    t.move_to(18.0, 19.0);
+    let shown = t
+        .editor
+        .shown(&t.doc, KEY)
+        .nth(1)
+        .unwrap()
+        .roi
+        .shape
+        .clone();
+    assert_eq!(
+        shown,
+        Shape::Rect {
+            a: pt(33.0, 14.0),
+            b: pt(43.0, 24.0)
+        }
+    );
+    assert_eq!(t.shapes()[1], square(30.0));
+    applied(t.up(18.0, 19.0));
+    assert_eq!(t.shapes()[1], shown);
+    assert_eq!((t.shapes()[2].clone(), t.doc.steps().0), (square(50.0), 1));
+    t.editor.undo(&mut t.doc);
+    assert_eq!(t.shapes(), [square(10.0), square(30.0), square(50.0)]);
+    // A click on one of several selects only that one.
+    t.click(15.0, 15.0);
+    assert_eq!(selected(&t), ids[..1]);
+    // Along one axis.
+    t.modifiers = SHIFT;
+    t.send(Event::Escape);
+    t.drag((55.0, 15.0), (65.0, 17.0));
+    assert_eq!(t.shapes()[2], square(60.0));
+    // The rectangle takes what is entirely inside.
+    t.modifiers = Modifiers::default();
+    t.down(5.0, 5.0);
+    t.move_to(45.0, 30.0);
+    assert_eq!(
+        t.editor.selection_frame(KEY),
+        Some([pt(5.0, 5.0), pt(45.0, 30.0)])
+    );
+    t.up(65.0, 30.0);
+    assert_eq!(selected(&t), ids[..2]);
+    assert_eq!(t.click(5.0, 90.0), Outcome::Selection);
+    assert!(selected(&t).is_empty());
+    assert_eq!(
+        t.send(Event::DoubleClick(t.at(15.0, 15.0))),
+        Outcome::Open(ids[0])
+    );
+}
+
+#[test]
+fn handles_points_and_locks() {
+    let square = [
+        pt(10.0, 10.0),
+        pt(30.0, 10.0),
+        pt(30.0, 30.0),
+        pt(10.0, 30.0),
+    ];
+    let (mut t, ids) = Bench::with([Shape::ClosedPolygon(square.to_vec())]);
+    t.editor.select(ids.clone());
+    let points = |t: &Bench| match t.only() {
+        Shape::ClosedPolygon(p) => p,
+        other => panic!("{other:?}"),
+    };
+    // The handle keeps its distance to the pointer.
+    applied(t.drag((31.0, 11.0), (36.0, 6.0)));
+    assert_eq!(points(&t)[1], pt(35.0, 5.0));
+    t.editor.undo(&mut t.doc);
+    // Add a point on an edge and drag it in the same step.
+    t.modifiers = ALT;
+    applied(t.drag((30.0, 20.0), (40.0, 20.0)));
+    assert_eq!(points(&t)[2], pt(40.0, 20.0));
+    assert_eq!((points(&t).len(), t.doc.steps().0), (5, 1));
+    // The new point is the active one.
+    assert_eq!(t.editor.active_point(&t.doc), Some((ids[0], 2)));
+    applied(t.send(Event::Delete));
+    assert_eq!(points(&t), square);
+    // Alt and click removes a point, down to a triangle.
+    applied(t.down(10.0, 10.0));
+    assert_eq!(t.down(30.0, 10.0), Outcome::Refused(Refusal::TooFewPoints));
+    assert_eq!(points(&t), square[1..]);
+    t.modifiers = Modifiers::default();
+    // A point that was clicked is not removed from an outline that changed since.
+    t.click(30.0, 10.0);
+    assert!(t.editor.active_point(&t.doc).is_some());
+    t.doc.undo();
+    assert_eq!(t.editor.active_point(&t.doc), None);
+
+    let roi = Roi {
+        locked: true,
+        ..Roi::clone(t.doc.get(ids[0]).unwrap())
+    };
+    t.doc.apply([Change::Replace { id: ids[0], roi }]).unwrap();
+    let before = state(&t.doc);
+    let locked = Outcome::Refused(Refusal::Locked);
+    assert_eq!(t.down(10.0, 10.0), locked);
+    assert_eq!(t.drag((20.0, 20.0), (40.0, 40.0)), locked);
+    assert_eq!(t.send(Event::Delete), locked);
+    assert_eq!(
+        edit::translate(&mut t.doc, &ids, 1.0, 1.0),
+        Err(Refusal::Locked)
+    );
+    assert_eq!(state(&t.doc), before);
+    let roi = Roi {
+        selectable: false,
+        ..before[0].2.clone()
+    };
+    t.doc.apply([Change::Replace { id: ids[0], roi }]).unwrap();
+    t.click(20.0, 20.0);
+    assert!(t.editor.selection().is_empty());
+}
+
+#[test]
+fn a_change_from_elsewhere_ends_a_drag() {
+    let (mut t, ids) = Bench::with([Shape::Rect {
+        a: pt(10.0, 10.0),
+        b: pt(30.0, 30.0),
+    }]);
+    t.down(20.0, 20.0);
+    t.move_to(30.0, 30.0);
+    edit::translate(&mut t.doc, &ids, 1.0, 0.0).unwrap();
+    assert_eq!(t.up(40.0, 40.0), Outcome::Refused(Refusal::Changed));
+    t.down(20.0, 20.0);
+    t.move_to(30.0, 30.0);
+    edit::remove(&mut t.doc, &ids).unwrap();
+    assert_eq!(t.up(40.0, 40.0), Outcome::Refused(Refusal::NoSuchRoi));
+    // An edit that leaves nothing is refused.
+    t.doc.undo();
+    t.editor.select(ids.clone());
+    let before = state(&t.doc);
+    assert_eq!(
+        t.drag((11.0, 10.0), (31.0, 10.0)),
+        Outcome::Refused(Refusal::TooSmall)
+    );
+    assert_eq!(state(&t.doc), before);
+}
+
+/// Pixels whose centre is within `radii` of the segment, by dense sampling.
+fn swept(a: Point, b: Point, (rx, ry): (f64, f64)) -> impl Fn((i64, i64)) -> bool {
+    move |(c, r)| {
+        (0..=20_000).any(|i| {
+            let t = f64::from(i) / 20_000.0;
+            let x = (c as f64 - a.x - (b.x - a.x) * t) / rx;
+            let y = (r as f64 - a.y - (b.y - a.y) * t) / ry;
+            x * x + y * y <= 1.0
+        })
+    }
+}
+
+#[test]
+fn brush_and_eraser() {
+    let frame = || (0..100).flat_map(|r| (0..100).map(move |c| (c, r)));
+    let mask = |t: &Bench| match t.only() {
+        Shape::Brush(m) => m,
+        other => panic!("{other:?}"),
+    };
+    let mut t = Bench::new(Tool::Brush);
+    t.image.spacing = Spacing::millimetres(0.5, 1.0).unwrap();
+    t.editor.settings.brush = Radius::Millimetres(3.0);
+    // 6 columns and 3 rows. Strokes along an axis are exact.
+    let radii = (6.0, 3.0);
+    applied(t.drag((20.0, 30.0), (60.0, 30.0)));
+    let line = swept(pt(20.0, 30.0), pt(60.0, 30.0), radii);
+    let painted: std::collections::BTreeSet<_> = frame().filter(|p| line(*p)).collect();
+    assert_eq!(pixels(&mask(&t)), painted);
+    // More of the same brush, since it is selected.
+    applied(t.click(20.0, 50.0));
+    let dot = swept(pt(20.0, 50.0), pt(20.0, 50.0), radii);
+    let both = frame().filter(|p| line(*p) || dot(*p)).collect();
+    assert_eq!(pixels(&mask(&t)), both);
+    // Command inverts the brush, and gives the first state back.
+    t.modifiers = COMMAND;
+    applied(t.click(20.0, 50.0));
+    let left: std::collections::BTreeSet<_> = both.iter().copied().filter(|p| !dot(*p)).collect();
+    assert_eq!(pixels(&mask(&t)), left);
+    let (_, _, w, h) = mask(&t).bounds();
+    assert_eq!((w, h), (53, 7), "the empty rows are gone");
+    // Not selected: the eraser finds the brush under the pointer. Nothing is left.
+    t.modifiers = Modifiers::default();
+    t.editor.set_tool(Tool::Eraser);
+    t.editor.select([]);
+    assert_eq!(t.down(90.0, 90.0), Outcome::Ignored);
+    t.editor.settings.brush = Radius::Pixels(200.0);
+    applied(t.click(40.0, 30.0));
+    assert!(t.shapes().is_empty());
+    t.editor.undo(&mut t.doc);
+    assert_eq!(pixels(&mask(&t)), left);
+    // A tiny brush draws a line without gaps, one pixel per column.
+    let mut t = Bench::new(Tool::Brush);
+    t.editor.settings.brush = Radius::Pixels(0.1);
+    applied(t.drag((10.4, 10.4), (30.4, 17.4)));
+    let thin = pixels(&mask(&t));
+    let columns: Vec<_> = thin.iter().map(|p| p.0).collect();
+    assert_eq!(
+        columns.iter().min().zip(columns.iter().max()),
+        Some((&10, &30))
+    );
+    let steps: Vec<_> = (10..30)
+        .map(|c| {
+            thin.iter()
+                .any(|p| p.0 == c && thin.iter().any(|q| q.0 == c + 1 && (q.1 - p.1).abs() <= 1))
+        })
+        .collect();
+    assert!(steps.iter().all(|s| *s));
+    // No spacing in mm.
+    t.editor.settings.brush = Radius::Millimetres(1.0);
+    assert_eq!(t.down(5.0, 5.0), Outcome::Refused(Refusal::NoSpacing));
+}
+
+#[test]
+fn resize_and_conversion_commands() {
+    let mut data = vec![0; 16];
+    data[5] = 1;
+    data[6] = 1;
+    let (mut t, ids) = Bench::with([
+        Shape::Rect {
+            a: pt(10.0, 10.0),
+            b: pt(20.0, 30.0),
+        },
+        Shape::Oval {
+            center: pt(10.0, 10.0),
+            rx: 3.0,
+            ry: 4.0,
+        },
+        Shape::Brush(Mask::new(8, 8, 4, 4, data).unwrap()),
+        Shape::Point(pt(8.0, 9.0)),
+    ]);
+    let double = Affine::scaling(pt(10.0, 10.0), 2.0, 3.0);
+    let image = t.image.clone();
+    edit::transform(&mut t.doc, &image, &ids, &double).unwrap();
+    let shapes = t.shapes();
+    assert_eq!(
+        shapes[0],
+        Shape::Rect {
+            a: pt(10.0, 10.0),
+            b: pt(30.0, 70.0)
+        }
+    );
+    assert_eq!(
+        shapes[1],
+        Shape::Oval {
+            center: pt(10.0, 10.0),
+            rx: 6.0,
+            ry: 12.0
+        }
+    );
+    // Pixels (9, 9) and (10, 9) cover 8.5..10.5 by 8.5..9.5, then 7..11 by 5.5..8.5.
+    let Shape::Brush(m) = &shapes[2] else {
+        panic!()
+    };
+    let expected = (6..9).flat_map(|r| (7..11).map(move |c| (c, r))).collect();
+    assert_eq!(pixels(m), expected);
+    assert_eq!(shapes[3], Shape::Point(pt(6.0, 7.0)));
+    // One ROI that would leave the image stops the whole command.
+    let far = Affine {
+        t: [500.0, 0.0],
+        ..Affine::scaling(pt(0.0, 0.0), 1.0, 1.0)
+    };
+    let result = edit::transform(&mut t.doc, &image, &ids, &far);
+    assert_eq!((result, t.shapes()), (Err(Refusal::OutsideImage), shapes));
+
+    let to_brush = edit::to_brush(&mut t.doc, &image, &ids[..2]);
+    assert!(to_brush.unwrap().undoable);
+    let Shape::Brush(m) = &t.shapes()[0] else {
+        panic!()
+    };
+    assert_eq!(m.count(), 20 * 60);
+    let radius = Radius::Pixels(1.0);
+    let erode = morphology::Operation::Erode;
+    edit::morphology(&mut t.doc, &image, &ids[..1], erode, radius).unwrap();
+    let Shape::Brush(m) = &t.shapes()[0] else {
+        panic!()
+    };
+    assert_eq!(m.count(), 18 * 58);
+    let result = edit::morphology(&mut t.doc, &image, &ids[3..], erode, radius);
+    assert_eq!(result, Err(Refusal::NotABrush));
+    let all = Radius::Pixels(50.0);
+    let result = edit::morphology(&mut t.doc, &image, &ids[..1], erode, all);
+    assert_eq!(result, Err(Refusal::Empty));
+}
