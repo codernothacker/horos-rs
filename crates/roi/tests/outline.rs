@@ -65,17 +65,22 @@ fn distance_to(shape: &Shape, q: Point) -> f64 {
 #[test]
 fn circle_from_few_points() {
     let r = 40.0;
-    // Largest relative error of area and perimeter for each number of points. A
-    // polygon through the same points misses 10, 2.6 and 0.6 % of the area.
-    for (n, most) in [(8, 1.3e-4), (16, 1.3e-4), (32, 1e-5)] {
+    // Relative error of area and perimeter of the exact spline for each number of points,
+    // from a dense linear system and 100 000 steps for each piece in numpy. A polygon
+    // through the same points misses 10, 2.6 and 0.6 % of the area.
+    for (n, area, around) in [
+        (8, -2.868e-6, 2.436e-5),
+        (16, 1.5631e-4, 8.538e-5),
+        (32, 2.616e-5, 1.423e-5),
+    ] {
         for shape in [Shape::ClosedPolygon(ring(n, r)), Shape::Pencil(ring(n, r))] {
             let smooth = roi(shape, Some(true));
-            let area = smooth.area(Spacing::PIXELS).unwrap() / (PI * r * r) - 1.0;
-            let around = smooth.perimeter(Spacing::PIXELS).unwrap() / (TAU * r) - 1.0;
-            assert!(
-                area.abs() < most && around.abs() < most,
-                "{n}: {area} {around}"
-            );
+            let a = smooth.area(Spacing::PIXELS).unwrap() / (PI * r * r) - 1.0;
+            let l = smooth.perimeter(Spacing::PIXELS).unwrap() / (TAU * r) - 1.0;
+            // The pieces are inside, by up to the tolerance.
+            let most = 2.0 * CURVE_TOLERANCE / r;
+            assert!((area - most..area + 1e-8).contains(&a), "{n}: {a}");
+            assert!((around - most..around + 1e-8).contains(&l), "{n}: {l}");
         }
     }
     // An arc, open: 3/4 of the circle.
