@@ -1,5 +1,7 @@
 use dicom_core::Tag;
 
+use crate::bounded::{BoundedError, MAX_INFLATED};
+
 pub type Result<T, E = DicomError> = std::result::Result<T, E>;
 
 /// Why a file, frame or attribute could not be read.
@@ -43,6 +45,28 @@ pub enum DicomError {
     },
     #[error("the {codec} image does not match the file header: {detail}")]
     CodestreamMismatch { codec: &'static str, detail: String },
+}
+
+impl From<BoundedError> for DicomError {
+    fn from(e: BoundedError) -> Self {
+        let (offset, reason) = match e {
+            BoundedError::Io(e) => return Self::Io(e),
+            BoundedError::Syntax(text) => return Self::DataSet(text),
+            BoundedError::TooLarge => {
+                return Self::TooLarge {
+                    needed: MAX_INFLATED + 1,
+                    limit: MAX_INFLATED,
+                };
+            }
+            BoundedError::End { offset } => (offset, "unexpected end of data"),
+            BoundedError::TooLong { offset } => {
+                (offset, "an element is longer than the data that holds it")
+            }
+            BoundedError::TooDeep { offset } => (offset, "sequences are nested too deeply"),
+            BoundedError::TooMany { offset } => (offset, "too many elements"),
+        };
+        Self::Malformed { offset, reason }
+    }
 }
 
 impl DicomError {

@@ -5,30 +5,16 @@
 //! nesting that is too deep, and finds the pixel data so that frames can be
 //! read from disk one at a time.
 
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{Read, Seek};
 use std::ops::Range;
 
-use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
 use dicom_core::{Tag, VR};
-use dicom_dictionary_std::StandardDataDictionary;
 
+use crate::bounded::{Encoding, Header, ITEM, ITEM_END, Reader, SEQUENCE_END, UNDEFINED};
 use crate::error::{DicomError, Result};
-
-const MAX_DEPTH: u32 = 64;
-const UNDEFINED: u32 = u32::MAX;
-const ITEM: Tag = Tag(0xFFFE, 0xE000);
-const ITEM_END: Tag = Tag(0xFFFE, 0xE00D);
-const SEQUENCE_END: Tag = Tag(0xFFFE, 0xE0DD);
 
 pub(crate) trait ReadSeek: Read + Seek {}
 impl<T: Read + Seek> ReadSeek for T {}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Encoding {
-    ImplicitLe,
-    ExplicitLe,
-    ExplicitBe,
-}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum SampleKind {
@@ -73,16 +59,8 @@ pub(crate) struct Layout {
     pub pixels: Option<PixelLayout>,
 }
 
-struct Header {
-    tag: Tag,
-    vr: Option<VR>,
-    len: u32,
-}
-
 pub(crate) struct Walker<'a> {
-    reader: BufReader<&'a mut dyn ReadSeek>,
-    pos: u64,
-    end: u64,
+    reader: Reader<&'a mut dyn ReadSeek>,
     cuts: Vec<Range<u64>>,
     /// The current top-level element holds something that must be cut but
     /// cannot be without invalidating an enclosing length.
@@ -91,105 +69,30 @@ pub(crate) struct Walker<'a> {
 
 impl<'a> Walker<'a> {
     pub fn new(source: &'a mut dyn ReadSeek, start: u64, end: u64) -> Result<Self> {
-        source.seek(SeekFrom::Start(start))?;
         Ok(Self {
-            reader: BufReader::with_capacity(32 * 1024, source),
-            pos: start,
-            end,
+            reader: Reader::new(source, start..end)?,
             cuts: Vec::new(),
             cut_top: false,
         })
     }
 
+    fn pos(&self) -> u64 {
+        self.reader.position()
+    }
+
+    fn left(&self) -> u64 {
+        self.reader.left(u64::MAX)
+    }
+
     fn malformed<T>(&self, reason: &'static str) -> Result<T> {
         Err(DicomError::Malformed {
-            offset: self.pos,
+            offset: self.pos(),
             reason,
         })
     }
 
-    fn bytes<const N: usize>(&mut self) -> Result<[u8; N]> {
-        if self.end - self.pos < N as u64 {
-            return self.malformed("unexpected end of data");
-        }
-        let mut buf = [0; N];
-        self.reader.read_exact(&mut buf)?;
-        self.pos += N as u64;
-        Ok(buf)
-    }
-
-    fn skip(&mut self, len: u64, limit: u64) -> Result<()> {
-        if len > limit.saturating_sub(self.pos) {
-            return self.malformed("an element is longer than the data that holds it");
-        }
-        self.reader.seek_relative(len as i64)?;
-        self.pos += len;
-        Ok(())
-    }
-
-    fn u16(&mut self, enc: Encoding) -> Result<u16> {
-        let b = self.bytes()?;
-        Ok(match enc {
-            Encoding::ExplicitBe => u16::from_be_bytes(b),
-            _ => u16::from_le_bytes(b),
-        })
-    }
-
-    fn u32(&mut self, enc: Encoding) -> Result<u32> {
-        let b = self.bytes()?;
-        Ok(match enc {
-            Encoding::ExplicitBe => u32::from_be_bytes(b),
-            _ => u32::from_le_bytes(b),
-        })
-    }
-
     fn header(&mut self, enc: Encoding) -> Result<Header> {
-        let tag = Tag(self.u16(enc)?, self.u16(enc)?);
-        if tag.0 == 0xFFFE || enc == Encoding::ImplicitLe {
-            let len = self.u32(enc)?;
-            let vr = StandardDataDictionary
-                .by_tag(tag)
-                .filter(|_| tag.0 != 0xFFFE)
-                .map(|e| e.vr().relaxed());
-            return Ok(Header { tag, vr, len });
-        }
-        // Must agree with dicom-rs: unknown codes are UN with a 32-bit length.
-        let vr = VR::from_binary(self.bytes()?).unwrap_or(VR::UN);
-        let short = matches!(
-            vr,
-            VR::AE
-                | VR::AS
-                | VR::AT
-                | VR::CS
-                | VR::DA
-                | VR::DS
-                | VR::DT
-                | VR::FL
-                | VR::FD
-                | VR::IS
-                | VR::LO
-                | VR::LT
-                | VR::PN
-                | VR::SH
-                | VR::SL
-                | VR::SS
-                | VR::ST
-                | VR::TM
-                | VR::UI
-                | VR::UL
-                | VR::US
-        );
-        let len = if short {
-            u32::from(self.u16(enc)?)
-        } else {
-            self.bytes::<2>()?;
-            self.u32(enc)?
-        };
-        Ok(Header {
-            tag,
-            vr: Some(vr),
-            len,
-        })
+        Ok(self.reader.header(enc, u64::MAX)?)
     }
 
     /// Skip the value of a non-pixel element, checking everything inside it.
@@ -209,10 +112,10 @@ impl<'a> Walker<'a> {
             }
             // PS3.5 6.2.2: UN with undefined length holds implicit VR data,
             // which dicom-rs would read as explicit. Leave it out.
-            if h.vr == Some(VR::UN) && enc != Encoding::ImplicitLe {
+            if h.vr() == Some(VR::UN) && enc != Encoding::ImplicitLe {
                 self.items(limit, None, Encoding::ImplicitLe, depth + 1, false)?;
                 if open {
-                    self.cuts.push(start..self.pos);
+                    self.cuts.push(start..self.pos());
                 } else {
                     self.cut_top = true;
                 }
@@ -221,13 +124,13 @@ impl<'a> Walker<'a> {
             return self.items(limit, None, enc, depth + 1, open);
         }
         let len = u64::from(h.len);
-        if h.vr != Some(VR::SQ) {
-            return self.skip(len, limit);
+        if h.vr() != Some(VR::SQ) {
+            return Ok(self.reader.skip(len, limit)?);
         }
-        if len > limit.saturating_sub(self.pos) {
+        if len > self.reader.left(limit) {
             return self.malformed("a sequence is longer than the data that holds it");
         }
-        let end = self.pos + len;
+        let end = self.pos() + len;
         self.items(end, Some(end), enc, depth + 1, false)
     }
 
@@ -239,11 +142,9 @@ impl<'a> Walker<'a> {
         depth: u32,
         open: bool,
     ) -> Result<()> {
-        if depth > MAX_DEPTH {
-            return self.malformed("sequences are nested too deeply");
-        }
+        self.reader.check_depth(depth)?;
         loop {
-            if end.is_some_and(|e| self.pos >= e) {
+            if end.is_some_and(|e| self.pos() >= e) {
                 return Ok(());
             }
             let item = self.header(enc)?;
@@ -256,17 +157,17 @@ impl<'a> Walker<'a> {
                 None
             } else {
                 let len = u64::from(item.len);
-                if len > limit.saturating_sub(self.pos) {
+                if len > self.reader.left(limit) {
                     return self.malformed("an item is longer than its sequence");
                 }
-                Some(self.pos + len)
+                Some(self.pos() + len)
             };
             let inner_limit = item_end.unwrap_or(limit);
             loop {
-                if item_end.is_some_and(|e| self.pos >= e) {
+                if item_end.is_some_and(|e| self.pos() >= e) {
                     break;
                 }
-                let start = self.pos;
+                let start = self.pos();
                 let h = self.header(enc)?;
                 if h.tag == ITEM_END {
                     break;
@@ -286,11 +187,11 @@ impl<'a> Walker<'a> {
         let mut truncated = false;
         let mut have_table = false;
         loop {
-            if lenient && self.end - self.pos < 8 {
+            if lenient && self.left() < 8 {
                 truncated = true;
                 break;
             }
-            let item_start = self.pos;
+            let item_start = self.pos();
             let h = self.header(enc)?;
             match h.tag {
                 SEQUENCE_END => break,
@@ -298,7 +199,7 @@ impl<'a> Walker<'a> {
                 _ => return self.malformed("pixel data holds something other than fragments"),
             }
             let len = u64::from(h.len);
-            if len > self.end - self.pos {
+            if len > self.left() {
                 if lenient {
                     truncated = true;
                     break;
@@ -308,14 +209,14 @@ impl<'a> Walker<'a> {
             if !have_table {
                 have_table = true;
                 for _ in 0..h.len / 4 {
-                    offsets.push(u32::from_le_bytes(self.bytes()?));
+                    offsets.push(u32::from_le_bytes(self.reader.array(u64::MAX)?));
                 }
-                self.skip(len % 4, self.end)?;
+                self.reader.skip(len % 4, u64::MAX)?;
                 continue;
             }
-            let offset = self.pos;
-            let magic = if len >= 4 { self.bytes()? } else { [0; 4] };
-            self.skip(offset + len - self.pos, self.end)?;
+            let offset = self.pos();
+            let magic = if len >= 4 { self.reader.array(u64::MAX)? } else { [0; 4] };
+            self.reader.go_to(offset + len)?;
             fragments.push(Fragment {
                 offset,
                 len: h.len,
@@ -332,13 +233,13 @@ impl<'a> Walker<'a> {
 
     /// Walk the whole data set up to and including the pixel data.
     pub fn data_set(mut self, enc: Encoding) -> Result<Layout> {
-        let begin = self.pos;
+        let begin = self.pos();
         let mut pixels = None;
         let mut data_end;
         let mut character_set = None;
         loop {
-            data_end = self.pos;
-            if self.end - self.pos < 8 {
+            data_end = self.pos();
+            if self.left() < 8 {
                 break;
             }
             let h = self.header(enc)?;
@@ -346,7 +247,7 @@ impl<'a> Walker<'a> {
                 break; // zero padding after the data set
             }
             if h.tag == ITEM_END && h.len == 0 {
-                self.cuts.push(data_end..self.pos);
+                self.cuts.push(data_end..self.pos());
                 continue;
             }
             let kind = match h.tag {
@@ -361,23 +262,23 @@ impl<'a> Walker<'a> {
                 } else {
                     PixelLayout::Native {
                         kind,
-                        offset: self.pos,
-                        len: u64::from(h.len).min(self.end - self.pos),
-                        words: h.vr != Some(VR::OB),
+                        offset: self.pos(),
+                        len: u64::from(h.len).min(self.left()),
+                        words: h.vr() != Some(VR::OB),
                     }
                 });
                 break;
             }
-            if h.tag == Tag(0x0008, 0x0005) && u64::from(h.len) <= self.end - self.pos {
+            if h.tag == Tag(0x0008, 0x0005) && u64::from(h.len) <= self.left() {
                 let cut: u64 = self.cuts.iter().map(|c| c.end - c.start).sum();
-                let at = (self.pos - begin - cut) as usize;
+                let at = (self.pos() - begin - cut) as usize;
                 character_set = Some(at..at + h.len as usize);
             }
             let cuts_before = self.cuts.len();
-            self.value(&h, data_end, self.end, enc, 0, true)?;
+            self.value(&h, data_end, u64::MAX, enc, 0, true)?;
             if std::mem::take(&mut self.cut_top) {
                 self.cuts.truncate(cuts_before);
-                self.cuts.push(data_end..self.pos);
+                self.cuts.push(data_end..self.pos());
             }
         }
         let mut keep = Vec::with_capacity(self.cuts.len() + 1);
@@ -400,28 +301,21 @@ impl<'a> Walker<'a> {
         const LE: Encoding = Encoding::ExplicitLe;
         let mut uid = None;
         loop {
-            let start = self.pos;
-            if self.end - self.pos < 8 {
+            let start = self.pos();
+            if self.left() < 8 {
                 return Ok((uid, start));
             }
-            let group = self.u16(LE)?;
-            if group != 0x0002 {
+            if self.reader.array::<2>(u64::MAX)? != [2, 0] {
                 return Ok((uid, start));
             }
-            self.reader.seek_relative(-2)?;
-            self.pos -= 2;
+            self.reader.go_to(start)?;
             let h = self.header(LE)?;
             if h.tag == Tag(0x0002, 0x0010) && h.len <= 64 {
-                let mut buf = vec![0; h.len as usize];
-                if u64::from(h.len) > self.end - self.pos {
-                    return self.malformed("unexpected end of data");
-                }
-                self.reader.read_exact(&mut buf)?;
-                self.pos += u64::from(h.len);
-                let text = String::from_utf8_lossy(&buf);
+                let value = self.reader.value(u64::from(h.len), u64::MAX)?;
+                let text = String::from_utf8_lossy(&value);
                 uid = Some(text.trim_matches(['\0', ' ']).to_owned());
             } else {
-                self.skip(u64::from(h.len), self.end)?;
+                self.reader.skip(u64::from(h.len), u64::MAX)?;
             }
         }
     }
