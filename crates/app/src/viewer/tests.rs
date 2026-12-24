@@ -154,7 +154,12 @@ fn tiles_follow_each_other_when_linked() {
     open(&mut p, "EX-0100");
     let id = view(app(&mut p)).unwrap().id;
     app(&mut p).set_layout(id, 1, 2);
-    until(&mut p, "two series", |a| view(a).unwrap().settled());
+    // Tiles follow when the positions of all images are read, which can take longer.
+    until(&mut p, "two series", |a| {
+        let v = view(a).unwrap();
+        let mut contents = v.tiles().iter().filter_map(Tile::content);
+        v.settled() && contents.all(super::Content::is_placed)
+    });
     assert_eq!(images(&mut p), [1, 1]);
     p.key_press(Key::ArrowDown);
     assert_eq!(images(&mut p), [2, 2]);
@@ -774,6 +779,8 @@ fn every_button_can_be_reached_in_a_narrow_window() {
             place.left() >= 0.0 && place.right() <= 420.0,
             "{label} {place:?}"
         );
+        // Not squeezed into the end of a line.
+        assert!(place.height() < 40.0, "{label} {place:?}");
         assert!(
             place.bottom() <= tiles.top() + 1.0,
             "{label} {place:?} {tiles:?}"

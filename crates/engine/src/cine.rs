@@ -82,6 +82,34 @@ impl Cine {
         }
     }
 
+    /// Call when images were added to the series. `place` gives the new number of an image. A
+    /// range that was chosen stays between the same images, and it plays on from `frame`, which
+    /// has its new number already.
+    pub fn renumber(
+        &mut self,
+        frames: usize,
+        frame: usize,
+        place: impl Fn(usize) -> usize,
+        now: Duration,
+    ) {
+        let playing = self.is_playing(now);
+        let whole = self.first == 0 && self.last + 1 >= self.frames;
+        let last = frames.saturating_sub(1);
+        let [a, b] = if whole {
+            [0, last]
+        } else {
+            [self.first, self.last].map(|i| place(i).min(last))
+        };
+        self.frames = frames;
+        self.first = a.min(b);
+        self.last = a.max(b);
+        self.playing = None;
+        self.frame = frame.clamp(self.first, self.last);
+        if playing {
+            self.play(frame, now);
+        }
+    }
+
     /// Starts at `frame`, or at the nearest end of the range when it is outside. With
     /// [`CineMode::Once`], starting at the end begins again.
     pub fn play(&mut self, frame: usize, now: Duration) {

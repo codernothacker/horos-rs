@@ -343,7 +343,7 @@ impl Desk {
         self.followed = Some(Instant::now());
         cx.services.ask(Request::LibraryChanged);
         for study in std::mem::take(&mut self.arrived) {
-            cx.services.ask(Request::StudyChanged(study));
+            cx.services.ask(Request::ImagesArrived(study));
         }
     }
 

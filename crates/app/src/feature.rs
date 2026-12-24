@@ -182,6 +182,8 @@ pub enum Request {
     Import(Vec<PathBuf>),
     /// Open views of the study read it again.
     StudyChanged(StudyId),
+    /// Open views of the study show what was added, and leave what is on the screen.
+    ImagesArrived(StudyId),
     SaveSettings,
     /// A message for the user in the status bar. Without patient data.
     Trouble(String),

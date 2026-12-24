@@ -21,6 +21,7 @@ mod color_table;
 mod fit;
 mod layout;
 mod loader;
+mod pair;
 mod protocol;
 mod reference;
 mod source;
@@ -40,6 +41,7 @@ pub use color_table::{ColorTable, color_table, color_table_names};
 pub use fit::{Corner, FitLine, Fitted, fit_text};
 pub use layout::{Grid, Rect, Tiling};
 pub use loader::{Focus, FrameLoader, FrameStatus, LoaderConfig, LoaderStats, Series};
+pub use pair::{HandMatch, PairSettings, Place, Relation, check_size, follow_pair, pair_lines};
 pub use protocol::{
     Hanging, HangingProtocol, LayoutRule, Placement, PlaneKind, SeriesRule, SeriesSummary,
     StudySummary, hang, select_protocol,

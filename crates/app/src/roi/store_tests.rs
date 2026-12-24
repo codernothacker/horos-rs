@@ -440,4 +440,57 @@ fn the_window_closes_when_all_is_saved() {
     until(&mut p, "saved", |a| !view(a).unwrap().rois().is_leaving());
     assert!(!rois(&mut p).is_unsaved());
     assert_eq!(versions(&mut p), 1);
+    // The copy of the database is made after that, so it knows them too.
+    let store = store(&mut p);
+    let files = store.library.study_files(store.study).unwrap();
+    let report = files.iter().find(|f| !f.has_pixels).unwrap();
+    let uid = report.sop_instance_uid.clone().unwrap();
+    drop(store);
+    p.step();
+    app(&mut p).close();
+    let copies = folder.path().join("library/backups").read_dir().unwrap();
+    let copies: Vec<_> = copies.map(|c| c.unwrap().path()).collect();
+    assert_eq!(copies.len(), 1);
+    let copy = std::fs::read(&copies[0]).unwrap();
+    assert!(copy.windows(uid.len()).any(|w| w == uid.as_bytes()));
+}
+
+/// Its number is another one afterwards.
+#[test]
+fn a_roi_stays_on_its_image_when_others_arrive() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("data");
+    crate::testing::make_test_data::roi::make(&data).unwrap();
+    let mut p = crate::testing::start(folder.path().join("library"), Vec::new());
+    until(&mut p, "library", App::library_open);
+    app(&mut p).open_paths(vec![data.join("ct/03.dcm")]);
+    until(&mut p, "study", |a| {
+        view(a).is_some_and(|v| v.active().is_some() && v.settled())
+    });
+    p.step();
+    line(&mut p, 50.0);
+    let at_first = lines(&mut p);
+    assert_eq!(drawn(&mut p).len(), 1);
+
+    app(&mut p).request(crate::feature::Request::Import(vec![data]));
+    let images = |a: &App| {
+        let v = view(a).unwrap();
+        v.active().unwrap().viewport.frame_count()
+    };
+    let started = std::time::Instant::now();
+    while images(app(&mut p)) != 5 {
+        assert_eq!(drawn(&mut p).len(), 1);
+        assert!(started.elapsed().as_secs() < 20, "not followed");
+        std::thread::sleep(std::time::Duration::from_millis(2));
+    }
+    assert_eq!(drawn(&mut p).len(), 1);
+    assert_eq!(lines(&mut p), at_first);
+    // No tool, so that the keys move.
+    p.key_press(Key::Escape);
+    p.step();
+    for (key, count) in [(Key::ArrowDown, 0), (Key::ArrowUp, 1), (Key::ArrowUp, 0)] {
+        p.key_press(key);
+        settle(&mut p);
+        assert_eq!(drawn(&mut p).len(), count);
+    }
 }

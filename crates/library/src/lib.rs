@@ -31,6 +31,7 @@ mod clean;
 mod compare;
 mod conflict;
 mod content;
+mod earlier;
 mod error;
 mod filter;
 mod fs;
@@ -53,6 +54,7 @@ mod thumbs;
 
 pub use backup::BackedUp;
 pub use clean::{AutocleanPolicy, CleanCandidate, CleanReason, CleanReport};
+pub use earlier::PatientDifference;
 pub use error::{Error, Result};
 pub use filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
 pub use health::Loss;
