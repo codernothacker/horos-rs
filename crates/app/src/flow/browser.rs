@@ -20,6 +20,8 @@ type End = fn(&mut App) -> Result<Option<String>, String>;
 pub fn steps() -> Vec<Box<dyn Step>> {
     let step = |name, begin: Begin, end: End| -> Box<dyn Step> { Box::new(Do(name, begin, end)) };
     vec![
+        Box::new(Menu(Some(20.0))),
+        Box::new(Menu(None)),
         step("small-pictures", small_pictures, pictures),
         step("series-in-list", open_study, series_shown),
         step("series-line", choose_series, images_shown),
@@ -44,6 +46,47 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(Narrow(480.0)),
         Box::new(Narrow(1200.0)),
     ]
+}
+
+/// Opens the menu at this place of the menu bar, or closes it.
+struct Menu(Option<f32>);
+
+impl Step for Menu {
+    fn name(&self) -> String {
+        match self.0 {
+            Some(_) => "menu-open".into(),
+            None => "menu-closed".into(),
+        }
+    }
+
+    fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
+        let modifiers = egui::Modifiers::NONE;
+        let events = match self.0 {
+            Some(x) => {
+                let pos = egui::pos2(x, 12.0);
+                let button = |pressed| egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers,
+                };
+                vec![egui::Event::PointerMoved(pos), button(true), button(false)]
+            }
+            None => vec![egui::Event::Key {
+                key: egui::Key::Escape,
+                physical_key: None,
+                pressed: true,
+                repeat: false,
+                modifiers,
+            }],
+        };
+        ctx.input_mut(|i| i.events.extend(events));
+        Ok(())
+    }
+
+    fn done(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<bool, String> {
+        Ok(egui::Popup::is_any_open(ctx) == self.0.is_some())
+    }
 }
 
 fn select_all(app: &mut App) -> Result<(), String> {

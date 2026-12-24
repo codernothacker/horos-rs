@@ -28,7 +28,7 @@ impl StudyView {
             if ui.add_enabled(next.is_some(), button).clicked()
                 && let Some(next) = next
             {
-                self.show_series(self.active_tile(), next, cx.services);
+                self.show_series(self.active, next, cx.services);
             }
         }
         for (text, forward) in [("Next Patient", true), ("Previous Patient", false)] {
