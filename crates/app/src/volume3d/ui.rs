@@ -3,11 +3,12 @@
 
 use super::crop::{self, Crop, Side};
 use super::curve::{Curve, OwnPreset, preset_name, presets as ready_made};
+use super::cuts::{Action, Cut, amount};
 use super::draw;
 use super::editor::{self, editor};
 use super::eye::SIDES;
 use super::gpu::Detail;
-use super::scene::{Mode, Scene, Tool};
+use super::scene::{Marked, Mode, Scene, Tool};
 use super::window::{Env, Stage, Window};
 use crate::mpr::icons::Icon;
 use crate::mpr::look::{CLUTS, Look, full_range, presets};
@@ -132,6 +133,14 @@ fn scene_tools(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
         (Tool::Window, "Level and width (W, or hold Ctrl)"),
         (Tool::Pan, "Move (M, or the right mouse button)"),
         (Tool::Zoom, "Zoom (Z, or the wheel)"),
+        (
+            Tool::Scissor,
+            "Scissor: draw around what is to be hidden (S)",
+        ),
+        (
+            Tool::Connected,
+            "Remove bone: click it to hide all that is connected (B)",
+        ),
     ] {
         if theme::tool(ui, tool, scene.tool == tool, hint).clicked() {
             scene.tool = tool;
@@ -189,6 +198,8 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
         (Key::W, Tool::Window),
         (Key::M, Tool::Pan),
         (Key::Z, Tool::Zoom),
+        (Key::S, Tool::Scissor),
+        (Key::B, Tool::Connected),
     ] {
         if pressed(key) > 0 {
             scene.tool = tool;
@@ -202,6 +213,21 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     }
     if pressed(Key::R) > 0 {
         scene.reset();
+    }
+    let with = |key| ui.input_mut(|i| i.count_and_consume_key(Modifiers::COMMAND, key));
+    if with(Key::Z) > 0 && scene.cuts.state.undo > 0 {
+        scene.cut(Action::Undo);
+    }
+    if with(Key::Y) > 0 && scene.cuts.state.redo > 0 {
+        scene.cut(Action::Redo);
+    }
+    if scene.outline.is_some() {
+        if pressed(Key::Enter) > 0 {
+            scene.cut_outline(Cut::RemoveInside);
+        }
+        if pressed(Key::Escape) > 0 {
+            scene.outline = None;
+        }
     }
     if f.full_screen && pressed(Key::Escape) > 0 {
         f.wishes.push(Wish::LeaveFullScreen);
@@ -252,7 +278,149 @@ fn side(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
     ui.separator();
     cropping(ui, scene);
     ui.separator();
+    hiding(ui, scene, f);
+    ui.separator();
     marked(ui, scene);
+}
+
+fn small(ui: &mut Ui, text: &str) {
+    ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
+}
+
+/// Scissor and bone removal, and the way back.
+fn hiding(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
+    heading(ui, "Hide parts");
+    if let Some((name, part)) = scene.cuts.progress() {
+        ui.label(name);
+        ui.horizontal(|ui| {
+            theme::progress(ui, 130.0, part);
+            if ui.button("Stop").clicked() {
+                scene.cuts.cancel();
+            }
+        });
+        return;
+    }
+    let state = scene.cuts.state;
+    if state.voxels > 0 {
+        ui.label(format!("Hidden: {}", amount(state.ml)));
+    }
+    let mut action = None;
+    if state.undo + state.redo > 0 || state.voxels > 0 {
+        ui.horizontal(|ui| {
+            for (icon, hint, some, what) in [
+                (
+                    Icon::Undo,
+                    "Undo the last cut",
+                    state.undo > 0,
+                    Action::Undo,
+                ),
+                (Icon::Redo, "Redo the cut", state.redo > 0, Action::Redo),
+            ] {
+                let button = ui.add_enabled_ui(some, |ui| theme::tool(ui, icon, false, hint));
+                if button.inner.clicked() {
+                    action = Some(what);
+                }
+            }
+            let all = egui::Button::new("Show everything");
+            if ui.add_enabled(state.voxels > 0, all).clicked() {
+                action = Some(Action::ShowAll);
+            }
+        });
+    }
+    if scene.cuts.asks() {
+        ui.label("This cut needs too much memory to be undone later.");
+        ui.horizontal(|ui| {
+            for (text, yes) in [("Cut anyway", true), ("Leave it", false)] {
+                if ui.button(text).clicked() {
+                    action = scene.cuts.answer(yes);
+                }
+            }
+        });
+    } else if let Some(Ok(text)) = &scene.cuts.said {
+        ui.label(RichText::new(text).size(theme::SMALL));
+    }
+    match scene.tool {
+        Tool::Scissor => scissor(ui, scene),
+        Tool::Connected => connected(ui, scene),
+        _ if state.voxels == 0 => small(ui, "With the scissor or by a click on bone."),
+        _ => {}
+    }
+    ui.horizontal(|ui| {
+        let save = ui.add_enabled(state.voxels > 0, egui::Button::new("Save cuts…"));
+        let save = save.clicked();
+        if (save || ui.button("Open cuts…").clicked())
+            && let Err(e) = scene.ask_file(save, f.env.services.tasks)
+        {
+            scene.cuts.said = Some(Err(e));
+        }
+    });
+    if let Some(action) = action {
+        scene.cut(action);
+    }
+}
+
+fn scissor(ui: &mut Ui, scene: &mut Scene) {
+    if scene.outline.is_none() {
+        small(ui, "Draw around a part of the picture.");
+    } else {
+        ui.horizontal_wrapped(|ui| {
+            for (text, cut, hint) in [
+                (
+                    "Hide inside",
+                    Cut::RemoveInside,
+                    "Through the whole depth (Enter)",
+                ),
+                (
+                    "Hide outside",
+                    Cut::RemoveOutside,
+                    "Also what is beside the picture",
+                ),
+                ("Show inside", Cut::RestoreInside, "What was hidden there"),
+            ] {
+                if ui.button(text).on_hover_text(hint).clicked() {
+                    scene.cut_outline(cut);
+                }
+            }
+        });
+    }
+    let point = matches!(scene.marked, Some(Marked::Point(..)));
+    let hint = if point {
+        "What lies behind it stays as it is"
+    } else {
+        "Click a point first"
+    };
+    let not_behind = &mut scene.cutting.not_behind;
+    let only = egui::Checkbox::new(not_behind, "Not behind the clicked point");
+    ui.add_enabled(point, only)
+        .on_hover_text(hint)
+        .on_disabled_hover_text(hint);
+}
+
+fn connected(ui: &mut Ui, scene: &mut Scene) {
+    let unit = scene.unit();
+    let [min, max] = scene.volume.range().map(f64::from);
+    ui.horizontal(|ui| {
+        ui.label("From");
+        let mut low = scene.cutting.low * unit.factor;
+        let field = DragValue::new(&mut low)
+            .speed((max - min) * unit.factor / 1000.0)
+            .range(min * unit.factor..=max * unit.factor)
+            .max_decimals(2);
+        let hint = "The smallest value of the part. Too small, and bone and vessels are one";
+        if ui.add(field).on_hover_text(hint).changed() {
+            scene.cutting.low = low / unit.factor;
+        }
+        ui.label(RichText::new(&unit.name).color(theme::DIM));
+    });
+    ui.checkbox(&mut scene.cutting.keep_only, "Keep only this part");
+    let spare = ui.checkbox(
+        &mut scene.cutting.spare_others,
+        "Leave what only touches it",
+    );
+    spare.on_hover_text(
+        "One voxel around the part goes with it, but not similar values that are not connected",
+    );
+    small(ui, "Click it in the picture.");
 }
 
 /// What was clicked.
@@ -611,6 +779,10 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame)
         no_room(ui, scene, &error, f);
         return;
     }
+    if let Some(error) = scene.cuts.mask_error().cloned() {
+        no_mask(ui, scene, &error, f);
+        return;
+    }
     // It begins and ends on whole pixels, because the picture has these pixels.
     let scale = ui.pixels_per_point();
     let area = ui.max_rect();
@@ -642,6 +814,8 @@ fn waiting(ui: &mut Ui, scene: &Scene, f: &Frame) {
     let on_gpu = scene.on_gpu.as_ref();
     let (title, part) = if let Some(on_gpu) = on_gpu.filter(|g| g.is_on_its_way()) {
         ("Preparing the volume", Some(on_gpu.progress()))
+    } else if scene.picture.shown().is_none() && scene.cuts.is_busy() {
+        ("Bringing back what was hidden", None)
     } else if !f.env.gfx.is_some_and(|gfx| scene.is_ready(gfx)) {
         // Once for a graphics device and driver.
         ("Preparing the graphics device", None)
@@ -657,6 +831,27 @@ fn waiting(ui: &mut Ui, scene: &Scene, f: &Frame) {
         ui.label(RichText::new(title).color(theme::DIM));
         ui.add_space(4.0);
         theme::progress(ui, 220.0, part);
+    });
+}
+
+/// The cuts are not on the GPU. A picture without them would show what is hidden.
+fn no_mask(ui: &mut Ui, scene: &mut Scene, error: &RenderError, f: &Frame) {
+    if f.own_window {
+        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
+    }
+    let title = "The cuts cannot be sent to the graphics device";
+    let detail = format!("{error}.");
+    centred(ui, title, &detail, theme::ERROR, |ui| {
+        if ui.button("Try again").clicked() {
+            scene.cuts.try_mask_again();
+        }
+        if scene.detail == Detail::Full && ui.button("Use half the resolution").clicked() {
+            scene.cuts.try_mask_again();
+            scene.send_again(Detail::Coarser);
+        }
+        if ui.button("Show everything").clicked() {
+            scene.cut(Action::ShowAll);
+        }
     });
 }
 

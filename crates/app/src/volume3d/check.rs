@@ -7,6 +7,7 @@ use super::scene::Scene;
 use crate::mpr::look::CLUTS;
 use viewer_render::{Clut, FULL, Projection, RayMode, SlabMode, reference};
 use viewer_types::{Frame, Pixels, Vec3, VoiFunction, Volume, dot};
+use viewer_volume_edit::VolumeEdit;
 
 /// What should be on the screen at some pixels.
 pub struct Reference {
@@ -37,7 +38,12 @@ impl Scene {
         if shown.wanted.size != [width, height] {
             return Err("the picture has another size".into());
         }
-        let rays = Rays::new(self.volume.volume(), &shown.wanted)?;
+        let hidden = match (&shown.wanted.mask, self.cuts.edit()) {
+            (Some(_), Some(edit)) => Some(edit),
+            (Some(_), None) => return Err("the cuts are changing".into()),
+            (None, _) => None,
+        };
+        let rays = Rays::new(self.volume.volume(), &shown.wanted, hidden)?;
         let mut pixels = Vec::new();
         for y in (0..height).step_by(step.max(1) as usize) {
             pixels.extend((0..width).step_by(step.max(1) as usize).map(|x| [x, y]));
@@ -109,6 +115,7 @@ fn axes(volume: &Volume) -> [Vec3; 3] {
 struct Rays<'a> {
     volume: &'a Volume,
     wanted: &'a Wanted,
+    cuts: Option<&'a VolumeEdit>,
     axes: [Vec3; 3],
     /// The voxel index along each axis is the product with these, from the first voxel.
     to_voxel: [Vec3; 3],
@@ -121,7 +128,11 @@ struct Rays<'a> {
 }
 
 impl<'a> Rays<'a> {
-    fn new(volume: &'a Volume, wanted: &'a Wanted) -> Result<Self, String> {
+    fn new(
+        volume: &'a Volume,
+        wanted: &'a Wanted,
+        cuts: Option<&'a VolumeEdit>,
+    ) -> Result<Self, String> {
         let axes = axes(volume);
         let [x, y, z] = axes;
         let size = dot(x, cross(y, z));
@@ -147,6 +158,7 @@ impl<'a> Rays<'a> {
             steep: f64::from(high - low) * 1e-3 / nearest,
             volume,
             wanted,
+            cuts,
         })
     }
 
@@ -226,12 +238,22 @@ impl<'a> Rays<'a> {
             let from_first = add(p, -1.0, first);
             self.to_voxel.map(|row| dot(row, from_first))
         });
+        // A sample belongs to the nearest voxel, and is not there when that is hidden.
+        let samples = samples.filter(|v| {
+            let near = |i: usize| (v[i] + 0.5).floor().clamp(0.0, dims[i] - 1.0) as u32;
+            self.cuts
+                .is_none_or(|c| c.is_shown([near(0), near(1), near(2)]))
+        });
         match &self.wanted.mode {
-            RayMode::Projection { outside, .. } if count == 0 => [f64::from(*outside); 3],
-            RayMode::Projection { mode, .. } => {
-                let values = samples.map(|v| self.value(v));
+            RayMode::Projection { mode, outside } => {
+                let values: Vec<f64> = samples.map(|v| self.value(v)).collect();
+                if values.is_empty() {
+                    return [f64::from(*outside); 3];
+                }
+                let count = values.len() as f64;
+                let values = values.into_iter();
                 [match mode {
-                    SlabMode::Mean => values.sum::<f64>() / count as f64,
+                    SlabMode::Mean => values.sum::<f64>() / count,
                     SlabMode::Max => values.fold(f64::MIN, f64::max),
                     SlabMode::Min => values.fold(f64::MAX, f64::min),
                 }; 3]

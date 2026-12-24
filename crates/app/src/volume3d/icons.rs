@@ -42,6 +42,22 @@ impl Symbol for Tool {
                 painter.circle_stroke(at(-1.5, -1.5), 4.8, stroke);
                 painter.line_segment([at(2.0, 2.0), at(6.8, 6.8)], stroke);
             }
+            Self::Scissor => {
+                painter.line_segment([at(-3.2, 2.6), at(5.0, -7.0)], stroke);
+                painter.line_segment([at(3.2, 2.6), at(-5.0, -7.0)], stroke);
+                for x in [-4.4, 4.4] {
+                    painter.circle_stroke(at(x, 4.8), 2.4, stroke);
+                }
+            }
+            // A bone with a cross.
+            Self::Connected => {
+                painter.line_segment([at(-3.0, 4.0), at(3.0, -2.0)], Stroke::new(3.4, color));
+                for (x, y) in [(-5.6, 3.6), (-2.8, 6.4), (2.8, -4.4), (5.6, -1.6)] {
+                    painter.circle_filled(at(x, y), 2.3, color);
+                }
+                painter.line_segment([at(-7.0, -6.6), at(-2.6, -2.2)], stroke);
+                painter.line_segment([at(-2.6, -6.6), at(-7.0, -2.2)], stroke);
+            }
         }
     }
 }

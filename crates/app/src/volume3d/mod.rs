@@ -4,6 +4,7 @@
 //!
 //! - `window.rs`: from the library to a volume, with all refusals,
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
+//! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
 //! - `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`: widgets, the picture and the mouse,
 //! - `check.rs`: comparisons with a reference on the CPU, for `--flow` and tests.
@@ -15,6 +16,7 @@ mod check;
 mod corpus;
 mod crop;
 mod curve;
+mod cuts;
 mod draw;
 mod editor;
 mod eye;
@@ -48,7 +50,6 @@ use viewer_library::SeriesId;
 use viewer_render::RenderError;
 // Here already, because this folder's package does not change `Cargo.toml`.
 use viewer_surface as _;
-use viewer_volume_edit as _;
 use window::{Env, SavedWindow};
 
 /// Text on images and memory for volumes are those of MPR.
@@ -174,6 +175,9 @@ impl Volume3d {
     }
 
     fn open(&mut self, series: SeriesId, cx: &FeatureContext) {
+        if self.windows.is_empty() {
+            window::forget_old_cuts(cx.services.library.root());
+        }
         self.make_gfx(cx);
         self.last += 1;
         let tab = self.last;
@@ -292,7 +296,9 @@ impl Feature for Volume3d {
 
     /// Dropping the window cancels its work and frees its volume.
     fn tab_closed(&mut self, tab: u32) {
-        self.windows.remove(&tab);
+        if let Some(window) = self.windows.remove(&tab) {
+            let _ = std::fs::remove_file(&window.cuts_file);
+        }
     }
 
     fn settled(&self) -> bool {

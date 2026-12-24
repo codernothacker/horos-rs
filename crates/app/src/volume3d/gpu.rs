@@ -23,7 +23,7 @@ use viewer_render::wgpu;
 use viewer_render::{
     Camera, CropBox, DisplayParams, FULL, GpuClut, GpuImage, GpuVolume, Interpolation, Layer, Pick,
     Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster, RenderError, Renderer,
-    ScalarFormat, ViewSlot, ViewTransform, VolumeOptions, VolumeShape,
+    ScalarFormat, ViewSlot, ViewTransform, VolumeMask, VolumeOptions, VolumeShape,
 };
 use viewer_types::{Volume, dot};
 
@@ -227,6 +227,7 @@ pub struct Sent {
 pub struct OnGpu {
     pub number: u64,
     pub detail: Detail,
+    gfx: Arc<Gfx>,
     shared: Arc<UploadState>,
 }
 
@@ -259,6 +260,7 @@ impl OnGpu {
         there: Option<GpuVolume>,
     ) -> Self {
         let shared = Arc::<UploadState>::default();
+        let ours = Arc::clone(gfx);
         let (state, gfx, volume) = (Arc::clone(&shared), Arc::clone(gfx), Arc::clone(volume));
         let result = std::thread::Builder::new()
             .name("3d-upload".into())
@@ -290,8 +292,13 @@ impl OnGpu {
         Self {
             number: number(),
             detail,
+            gfx: ours,
             shared,
         }
+    }
+
+    pub fn gfx(&self) -> &Arc<Gfx> {
+        &self.gfx
     }
 
     fn result(&self) -> Option<&Result<Sent, RenderError>> {
@@ -387,6 +394,8 @@ pub struct Wanted {
     pub camera: Camera,
     pub mode: RayMode,
     pub crop: Option<CropBox>,
+    /// What is not hidden, and a number that tells it from others.
+    pub mask: Option<(VolumeMask, u64)>,
     pub size: [u32; 2],
 }
 
@@ -396,15 +405,22 @@ impl PartialEq for Wanted {
             && self.camera == other.camera
             && self.mode == other.mode
             && self.crop == other.crop
+            && self.cuts() == other.cuts()
             && self.size == other.size
     }
 }
 
 impl Wanted {
+    /// Two pictures with the same number here hide the same voxels.
+    pub fn cuts(&self) -> Option<u64> {
+        self.mask.as_ref().map(|m| m.1)
+    }
+
     /// The camera as it is, but fewer pixels: a draft shows exactly the same part.
     pub fn job(&self, quality: Quality) -> RaycastJob<'_> {
         RaycastJob {
             crop: self.crop,
+            mask: self.mask.as_ref().map(|m| &m.0),
             ..RaycastJob::new(&self.volume, self.camera, self.mode.clone(), quality)
         }
     }

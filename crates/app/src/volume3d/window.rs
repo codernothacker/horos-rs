@@ -1,5 +1,6 @@
 //! One 3D window: its series on the way from the library to the screen.
 
+use super::cuts::Cuts;
 use super::gpu::{Detail, Gfx};
 use super::scene::{SavedScene, Scene};
 use crate::browser::date;
@@ -9,6 +10,7 @@ use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load};
 use crate::tasks::{Post, Services};
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use viewer_library::{SeriesId, SeriesRow, display_name};
 use viewer_mpr::{BuildError, BuildOptions, Frames, Job, Selection, SeriesVolume, Split, TimePlan};
@@ -93,6 +95,9 @@ pub struct Window {
     /// When the volume shows only a part of the series.
     note: Option<String>,
     requests: u64,
+    /// What is hidden, for a new start of the program. It goes with the window.
+    pub cuts_file: PathBuf,
+    wake: Arc<dyn Fn() + Send + Sync>,
     pub drawn: bool,
     /// In the frame before.
     pub was_drawn: bool,
@@ -121,6 +126,24 @@ fn series_name(row: &SeriesRow) -> String {
     parts.join(" ")
 }
 
+const CUTS: [&str; 2] = ["3d-cuts-", ".bin"];
+
+fn cuts_file(library: &Path, tab: u32) -> PathBuf {
+    library.join(format!("{}{tab}{}", CUTS[0], CUTS[1]))
+}
+
+/// Takes away what windows of earlier runs of the program have left. For the first window.
+pub fn forget_old_cuts(library: &Path) {
+    let files = std::fs::read_dir(library).into_iter().flatten().flatten();
+    for file in files {
+        let name = file.file_name();
+        let ours = |n: &str| n.starts_with(CUTS[0]) && n.ends_with(CUTS[1]);
+        if name.to_str().is_some_and(ours) {
+            let _ = std::fs::remove_file(file.path());
+        }
+    }
+}
+
 impl Window {
     pub fn open(tab: u32, series: SeriesId, env: &Env) -> Self {
         let mut window = Self {
@@ -132,6 +155,8 @@ impl Window {
             saved: None,
             note: None,
             requests: 0,
+            cuts_file: cuts_file(env.services.library.root(), tab),
+            wake: Arc::new(env.wake()),
             drawn: false,
             was_drawn: false,
         };
@@ -311,6 +336,8 @@ impl Window {
             Err(e) => return Stage::Failed(e.to_string(), false),
         };
         scene.note = self.note.clone();
+        scene.wake = Arc::clone(&self.wake);
+        scene.cuts = Cuts::new(Some(self.cuts_file.clone()));
         if let Some(saved) = self.saved.take() {
             scene.restore(&saved);
         }

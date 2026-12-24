@@ -872,3 +872,326 @@ fn presets_of_the_user_are_kept() {
     let other = &crate::settings::Settings::load(&library).volume3d.presets[0];
     assert!(!other.is_for(false));
 }
+
+/// Draws with the scissor. The tests' own `drag` has only two points.
+fn draw_around(p: &mut Program, tab: u32, pixels: &[[f64; 2]]) {
+    let s = scene(p, tab);
+    let points: Vec<Pos2> = pixels.iter().map(|q| at(s, *q)).collect();
+    let press = |p: &mut Program, pos, pressed| {
+        p.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        p.step();
+    };
+    p.hover_at(points[0]);
+    press(p, points[0], true);
+    for point in &points[1..] {
+        p.hover_at(*point);
+        p.step();
+    }
+    press(p, points[points.len() - 1], false);
+}
+
+/// Even-odd, written once more. `None` for a point nearly on an edge.
+fn inside(outline: &[[f64; 2]], p: [f64; 2]) -> Option<bool> {
+    let mut hit = false;
+    for (i, a) in outline.iter().enumerate() {
+        let b = outline[(i + 1) % outline.len()];
+        let (d, e) = ([b[0] - a[0], b[1] - a[1]], [p[0] - a[0], p[1] - a[1]]);
+        let part = (d[0] * e[0] + d[1] * e[1]) / (d[0] * d[0] + d[1] * d[1]).max(1e-12);
+        let part = part.clamp(0.0, 1.0);
+        if (e[0] - part * d[0]).hypot(e[1] - part * d[1]) < 1e-6 {
+            return None;
+        }
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < a[0] + d[0] * (p[1] - a[1]) / d[1] {
+            hit = !hit;
+        }
+    }
+    Some(hit)
+}
+
+fn hidden(p: &mut Program, tab: u32) -> u64 {
+    scene(p, tab).cuts.state.voxels
+}
+
+#[test]
+fn a_cut_hides_what_lies_under_the_outline() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Tilted");
+    let mark = "Cut away: parts are hidden";
+    for (perspective, mode, cropped) in [
+        (false, Mode::Mip, false),
+        (true, Mode::Volume, false),
+        (false, Mode::Mean, true),
+        (true, Mode::MinIp, true),
+    ] {
+        let s = scene(&mut p, tab);
+        s.reset();
+        s.set_perspective(perspective);
+        s.mode = mode;
+        s.look.invert = mode == Mode::MinIp;
+        s.turn([60.0, 25.0]);
+        s.crop.on = cropped;
+        let side = Side {
+            axis: 0,
+            high: true,
+        };
+        s.set_side(side, 0.6);
+        s.tool = super::scene::Tool::Scissor;
+        p.step();
+        until(&mut p, "the picture", settled);
+        let s = scene(&mut p, tab);
+        assert!(!s.marks().contains(&mark));
+        let (view, [w, h]) = (s.view(), s.size().map(f64::from));
+        // A hook, and an edge that crosses another one.
+        let around = [
+            [0.42, 0.3],
+            [0.6, 0.35],
+            [0.58, 0.62],
+            [0.5, 0.45],
+            [0.44, 0.7],
+            [0.52, 0.72],
+            [0.4, 0.5],
+        ];
+        draw_around(&mut p, tab, &around.map(|q| [q[0] * w, q[1] * h]));
+        let s = scene(&mut p, tab);
+        assert_eq!(s.view(), view, "nothing was turned");
+        let outline = s.outline.as_ref().expect("an outline").points.clone();
+        assert!(outline.len() >= 6, "{}", outline.len());
+        p.key_press(Key::Enter);
+        p.step();
+        until(&mut p, "the cut", settled);
+        p.step();
+        assert!(p.query_all_by_label_contains(mark).count() > 0);
+
+        let s = scene(&mut p, tab);
+        assert_eq!(s.outline, None);
+        let (grid, dims) = (*s.volume.grid(), s.dims());
+        let edit = s.cuts.edit().expect("cuts");
+        let (mut cut, mut wrong) = (0u64, 0);
+        for z in 0..dims[2] {
+            for y in 0..dims[1] {
+                for x in 0..dims[0] {
+                    let voxel = [x, y, z].map(f64::from);
+                    // A voxel of which a part is in the crop box can be seen.
+                    let seen = !cropped || voxel[0] - 0.5 < 0.6 * f64::from(dims[0]) - 0.5 - 1e-6;
+                    let to = grid.to_patient(voxel);
+                    let pixel = view.camera.pixel_of(view.size, to).unwrap().unwrap();
+                    let Some(under) = inside(&outline, pixel) else {
+                        continue;
+                    };
+                    cut += u64::from(under && seen);
+                    wrong += usize::from(edit.is_shown([x, y, z]) == (under && seen));
+                }
+            }
+        }
+        assert!(cut > 5000, "{cut}");
+        assert_eq!(wrong, 0, "{mode:?} {perspective} {cropped}");
+        // On the screen, too.
+        compare(&mut p, tab, &format!("{mode:?} with a cut"));
+
+        p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        p.step();
+        until(&mut p, "undo", settled);
+        assert_eq!(hidden(&mut p, tab), 0);
+        assert!(!scene(&mut p, tab).marks().contains(&mark));
+        compare(&mut p, tab, &format!("{mode:?} after undo"));
+        p.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+        p.step();
+        until(&mut p, "redo", settled);
+        assert!(hidden(&mut p, tab) >= cut);
+        click(&mut p, "Show everything");
+        until(&mut p, "everything", settled);
+        assert_eq!(hidden(&mut p, tab), 0);
+    }
+}
+
+#[test]
+fn a_click_removes_bone_and_only_that() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let s = scene(&mut p, tab);
+    s.mode = Mode::Volume;
+    s.look_from(ViewFrom::Anterior);
+    s.turn([50.0, 40.0]);
+    s.tool = super::scene::Tool::Connected;
+    s.cutting.low = 600.0;
+    p.step();
+    until(&mut p, "the picture", settled);
+    let press = |p: &mut Program, point| {
+        let s = scene(p, tab);
+        let to = at(s, pixel_of(s, point));
+        p.hover_at(to);
+        for pressed in [true, false] {
+            p.event(Event::PointerButton {
+                pos: to,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            p.step();
+        }
+        until(p, "the answer", settled);
+        // The answer begins the cut.
+        p.step();
+        until(p, "the cut", settled);
+    };
+    let shown = |p: &mut Program, point: Vec3| {
+        let s = scene(p, tab);
+        let voxel = s.volume.grid().to_voxel(point).map(|v| v.round() as u32);
+        s.cuts.edit().unwrap().is_shown(voxel)
+    };
+    // The cube is 24 mm wide, and one voxel of 1.6 or 2 mm around it goes with it.
+    press(&mut p, data::CUBE);
+    let ml = scene(&mut p, tab).cuts.state.ml;
+    assert!((13.0..24.0).contains(&ml), "{ml} ml");
+    assert!(!shown(&mut p, data::CUBE) && shown(&mut p, data::SPHERE));
+    assert!(shown(&mut p, data::FIRST) && shown(&mut p, data::LAST));
+    compare(&mut p, tab, "without the cube");
+    // What is too soft is not taken, and says why.
+    press(&mut p, data::SPHERE);
+    assert!(
+        scene(&mut p, tab)
+            .notices()
+            .iter()
+            .any(|n| n.contains("below"))
+    );
+    assert_eq!(scene(&mut p, tab).cuts.state.ml, ml);
+    // Only the sphere stays.
+    scene(&mut p, tab).cutting.low = 450.0;
+    p.step();
+    click(&mut p, "Keep only this part");
+    press(&mut p, data::SPHERE);
+    assert!(shown(&mut p, data::SPHERE));
+    assert!(!shown(&mut p, data::FIRST) && !shown(&mut p, [0.0, 30.0, 70.0]));
+    assert_eq!(scene(&mut p, tab).cuts.state.undo, 2);
+    compare(&mut p, tab, "only the sphere");
+}
+
+/// A thread hides something, so that no adapter is needed.
+fn cut_middle(p: &mut Program, tab: u32) {
+    let s = scene(p, tab);
+    let (seen, [w, h]) = (s.view(), s.size().map(f64::from));
+    let outline = [[0.4, 0.4], [0.6, 0.4], [0.6, 0.6], [0.4, 0.6]];
+    s.cut(super::cuts::Action::Cut {
+        seen,
+        outline: outline.map(|q| [q[0] * w, q[1] * h]).to_vec(),
+        cut: super::cuts::Cut::RemoveInside,
+        deepest: None,
+    });
+    until(p, "the cut", settled);
+    p.step();
+}
+
+#[test]
+fn cuts_survive_a_new_start_or_say_that_they_did_not() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    cut_middle(&mut p, tab);
+    let before = hidden(&mut p, tab);
+    assert!(before > 1000);
+    let file = window(&mut p, tab).cuts_file.clone();
+    let bytes = std::fs::read(&file).unwrap();
+    let again = |p: &mut Program| {
+        let saved = app(p).features.volume3d.save();
+        app(p).with_features(|f, cx| {
+            f.volume3d.windows.clear();
+            f.volume3d.restore(&saved, cx);
+        });
+        until(p, "the window", settled);
+        p.step();
+    };
+    again(&mut p);
+    assert_eq!(hidden(&mut p, tab), before);
+    assert!(scene(&mut p, tab).notices().is_empty());
+
+    // The same in a file of the user, and what is no such file.
+    let own = folder.path().join("own.cuts");
+    scene(&mut p, tab).cut(super::cuts::Action::Save(own.clone()));
+    until(&mut p, "the file", settled);
+    assert_eq!(std::fs::read(&own).unwrap(), bytes);
+    click(&mut p, "Show everything");
+    until(&mut p, "everything", settled);
+    assert_eq!(hidden(&mut p, tab), 0);
+    assert!(!file.exists(), "there is nothing to keep");
+    scene(&mut p, tab).cut(super::cuts::Action::Load(own.clone()));
+    until(&mut p, "the file", settled);
+    assert_eq!(hidden(&mut p, tab), before);
+    let mut damaged = bytes.clone();
+    damaged[60] ^= 1;
+    std::fs::write(&own, &damaged).unwrap();
+    scene(&mut p, tab).cut(super::cuts::Action::Load(own.clone()));
+    until(&mut p, "the answer", settled);
+    assert_eq!(hidden(&mut p, tab), before, "nothing was changed");
+    let notices = scene(&mut p, tab).notices();
+    assert!(notices[0].contains("damaged"), "{notices:?}");
+    let other = open(&mut p, 4000, "Tilted");
+    std::fs::write(&own, &bytes).unwrap();
+    scene(&mut p, other).cut(super::cuts::Action::Load(own));
+    until(&mut p, "the answer", settled);
+    let notices = scene(&mut p, other).notices();
+    assert!(
+        notices.iter().any(|n| n.contains("another series")),
+        "{notices:?}"
+    );
+    close(&mut p, other);
+
+    // Damaged on the way: everything is shown, and that is said.
+    std::fs::write(&file, &damaged).unwrap();
+    again(&mut p);
+    assert_eq!(hidden(&mut p, tab), 0);
+    let notices = scene(&mut p, tab).notices();
+    assert!(notices[0].contains("Everything is shown"), "{notices:?}");
+
+    // It goes with its window, also when that was in an earlier run.
+    cut_middle(&mut p, tab);
+    assert!(file.exists());
+    close(&mut p, tab);
+    assert!(!file.exists());
+    std::fs::write(&file, "old").unwrap();
+    open(&mut p, 4000, "Straight");
+    assert!(!file.exists());
+}
+
+#[test]
+fn without_room_for_the_mask_nothing_hidden_is_shown() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    memory::set_budget(Some(memory::used() + 1000));
+    cut_middle(&mut p, tab);
+    let title = "The cuts cannot be sent to the graphics device";
+    assert!(p.query_by_label(title).is_some());
+    assert!(hidden(&mut p, tab) > 0);
+    memory::set_budget(None);
+    click(&mut p, "Try again");
+    until(&mut p, "the picture", settled);
+    compare(&mut p, tab, "with the mask");
+    // Half the resolution has a mask of its own.
+    scene(&mut p, tab).send_again(Detail::Coarser);
+    p.step();
+    until(&mut p, "the coarser volume", settled);
+    let s = scene(&mut p, tab);
+    assert!(s.marks().contains(&"Cut away: parts are hidden"));
+    let (middle, corner) = (s.size().map(|n| n as usize / 2), 0);
+    let (pixels, [w, _]) = screen(&mut p, tab);
+    assert_eq!(
+        pixels[(middle[1] * w as usize + middle[0]) * 4],
+        pixels[corner]
+    );
+}
