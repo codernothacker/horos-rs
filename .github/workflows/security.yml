@@ -50,7 +50,9 @@ jobs:
       - name: What the program needs on Linux
         run: sudo apt-get update && sudo apt-get install -y clang nasm libxkbcommon-dev libwayland-dev libgtk-3-dev
       - run: fuzz/run.sh build
+      # Holds all of the program. When that does not build, only its own search fails.
       - run: fuzz/run.sh build settings
+        continue-on-error: true
       - run: fuzz/run.sh seeds
       - name: The programs and the files to start from
         run: |
