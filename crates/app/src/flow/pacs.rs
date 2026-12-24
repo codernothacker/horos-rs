@@ -46,7 +46,8 @@ impl Step for Do {
         app: &mut App,
         _: &egui::Context,
     ) -> Result<bool, String> {
-        Ok(with(app, &mut self.done)? && stage.settled(app))
+        // In this order, because some steps compare files at the end.
+        Ok(stage.settled(app) && with(app, &mut self.done)?)
     }
 
     /// The archive needs its time.
