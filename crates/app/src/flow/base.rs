@@ -761,7 +761,13 @@ impl Step for Pixels {
         for area in stage.view(app).ok_or("no open study")?.expected()? {
             let [left, top, width, height] = area.place.map(|v| v as usize);
             let (mut worst, mut compared) = (0, 0);
+            let notice = area
+                .notice
+                .map(|n| n.map(|y| (f64::from(y) * scale) as usize));
             for y in border..height.saturating_sub(border) {
+                if notice.is_some_and(|[from, to]| (from..to).contains(&y)) {
+                    continue;
+                }
                 for x in border..width.saturating_sub(border) {
                     let shown = picture.pixels()[(top + y) * picture.width() + left + x];
                     let wanted = area.pixels[y * width + x];

@@ -1,5 +1,6 @@
 //! Small pictures of series, made on two threads of their own.
 
+use crate::films;
 use crate::tasks::lock;
 use eframe::egui::{self, ColorImage, ViewportId};
 use std::collections::HashMap;
@@ -254,7 +255,9 @@ fn make_thumbnails(queue: &(Mutex<Queue>, Condvar), ctx: &egui::Context) {
 }
 
 fn make(library: &Library, key: &Key) -> Option<Made> {
-    let found = library.series_thumbnail(key.series).ok()?;
+    let found = library
+        .series_thumbnail(key.series, &films::thumbnail)
+        .ok()?;
     let note = (!found.is_middle).then(|| {
         let frames = library.frame_entries(key.series).unwrap_or_default();
         let shown = |f: &viewer_library::FrameEntry| {

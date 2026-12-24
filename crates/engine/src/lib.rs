@@ -50,8 +50,8 @@ pub use reference::{
     CursorHit, Line, ReferenceLines, locate_point, reference_line, reference_lines,
 };
 pub use source::{
-    CancelToken, DicomSource, FileHeader, FrameHeader, FrameSource, LoadError, LoadedFrame,
-    PixelUnit,
+    CancelToken, DicomSource, FileHeader, FilmFacts, FrameHeader, FrameSource, LoadError,
+    LoadedFrame, PixelUnit,
 };
 pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
 pub use sync::{FrameSync, SyncOutcome, SyncPeer, SyncSettings, sync_frame, sync_viewport};

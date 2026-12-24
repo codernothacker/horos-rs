@@ -17,6 +17,8 @@ pub const MAX_RATE: f64 = 120.0;
 pub struct Player {
     pub cine: Cine,
     playing: bool,
+    /// The user has chosen the speed.
+    chosen: bool,
     /// Images that came on screen.
     meter: RateMeter,
     last: Option<usize>,
@@ -64,22 +66,39 @@ impl Content {
     /// Made when it is first needed, because the file knows how fast it should be. `usual` is
     /// the speed for files that do not say.
     pub fn player(&mut self, usual: f64) -> &mut Player {
+        let of_film = self.film_rate();
         let header = self.header();
         let frames = self.viewport.frame_count();
         self.player.get_or_insert_with(|| {
             let file = header.map_or(CineTiming::default(), |h| h.file.cine);
             let timing = CineTiming {
-                rate: file.rate.or(Some(usual)),
+                rate: of_film.or(file.rate).or(Some(usual)),
                 ..file
             };
             Player {
                 cine: Cine::new(frames, timing),
                 playing: false,
+                chosen: false,
                 meter: RateMeter::default(),
                 last: None,
                 now: Duration::ZERO,
             }
         })
+    }
+
+    /// The video knows its speed better than the header of its file.
+    fn film_rate(&self) -> Option<f64> {
+        let image = self.key_images.entry(self.viewport.state().frame)?.image;
+        let rate = self.key_images.film(image)?.rate?;
+        Some(rate.clamp(Cine::MIN_RATE, MAX_RATE))
+    }
+
+    /// The film may have told its speed after the loop was started.
+    pub fn take_film_rate(&mut self) {
+        let rate = self.film_rate();
+        if let (Some(rate), Some(player)) = (rate, self.player.as_mut().filter(|p| !p.chosen)) {
+            player.cine.set_rate(rate, player.now);
+        }
     }
 
     pub fn playing(&self) -> bool {
@@ -102,8 +121,11 @@ impl Content {
     /// Remembers the speed when the file has none.
     pub fn set_speed(&mut self, rate: f64, now: Duration, cx: &mut ViewContext) {
         let rate = rate.clamp(Cine::MIN_RATE, MAX_RATE);
-        let from_file = self.header().is_some_and(|h| h.file.cine.rate.is_some());
-        self.player(rate).cine.set_rate(rate, now);
+        let from_file =
+            self.film_rate().is_some() || self.header().is_some_and(|h| h.file.cine.rate.is_some());
+        let player = self.player(rate);
+        player.cine.set_rate(rate, now);
+        player.chosen = true;
         if !from_file {
             cx.settings.cine_rate = rate;
             cx.requests.push(ViewRequest::SaveSettings);
@@ -183,7 +205,9 @@ impl StudyView {
     pub fn play_all(&mut self, ctx: &Context, rate: f64) {
         let now = clock(ctx);
         for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
-            content.player(rate).cine.set_rate(rate, now);
+            let player = content.player(rate);
+            player.cine.set_rate(rate, now);
+            player.chosen = true;
             content.play(now, rate);
         }
     }

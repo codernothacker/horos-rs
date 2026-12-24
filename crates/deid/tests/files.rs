@@ -333,6 +333,30 @@ fn reports_and_documents_are_refused() {
     }
 }
 
+/// The same file with another transfer syntax.
+fn as_video(bytes: &[u8]) -> Vec<u8> {
+    let old = el(2, 0x10, "UI", b"1.2.840.10008.1.2.1");
+    let new = el(2, 0x10, "UI", b"1.2.840.10008.1.2.4.102");
+    let at = bytes.windows(old.len()).position(|w| w == old).unwrap();
+    [&bytes[..at], &new, &bytes[at + old.len()..]].concat()
+}
+
+#[test]
+fn videos_only_when_the_user_wants_them() {
+    let source = as_video(&image("1.2.3.101", "1.2.3.102").bytes());
+    let refused = Session::new(Profile::default()).deidentify_bytes(&source);
+    let refused = refused.unwrap_err();
+    assert!(matches!(refused, Error::Video));
+    assert!(refused.to_string().contains("cannot be found"));
+
+    let mut profile = Profile::default();
+    profile.allow_videos = true;
+    let (copy, report) = Session::new(profile).deidentify_bytes(&source).unwrap();
+    assert_eq!(report.warnings, [Warning::Video]);
+    assert!(report.warnings[0].to_string().contains("play all of it"));
+    assert!(!copy.windows(5).any(|w| w == b"Harry"));
+}
+
 #[test]
 fn warns_about_text_in_the_image() {
     let warnings = |change: &dyn Fn(&mut Image)| {

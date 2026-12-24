@@ -6,7 +6,7 @@ use common::*;
 use viewer_dicom_core::DicomFile;
 use viewer_engine::{CancelToken, DicomSource, FrameSource, LoadError};
 use viewer_types::{FrameRef, Pixels};
-use viewer_video::{Container, Film, Limits, VideoSource};
+use viewer_video::{Container, Film, Films, Limits, VideoSource};
 
 /// Without a decoder this tests the message, and says so.
 #[test]
@@ -138,7 +138,7 @@ fn source_for_the_engine() {
     make_rgb(&mut broken);
     let broken = write("broken.dcm", broken);
 
-    let source = VideoSource::new(DicomSource::default());
+    let source = VideoSource::new(DicomSource::default(), Films::default());
     let at = |path: &std::path::Path, frame| FrameRef {
         path: path.to_owned(),
         frame,
@@ -149,10 +149,10 @@ fn source_for_the_engine() {
         loaded.frame.pixels,
         Pixels::Rgba8([9, 9, 9, 255].repeat(WIDTH * HEIGHT).into())
     );
-    assert!(source.film(&plain).is_none());
+    assert!(source.films().film(&plain).is_none());
     let e = source.decode(&at(&broken, 0), &cancel).unwrap_err();
     assert!(e.to_string().contains("JPEG"), "{e}");
-    assert!(source.film(&broken).is_none());
+    assert!(source.films().film(&broken).is_none());
 
     let header = source.header(&at(&film, 59)).unwrap();
     assert_eq!((header.width, header.height, header.color), (160, 90, true));
@@ -173,13 +173,13 @@ fn source_for_the_engine() {
             }
         }
     }
-    assert!(source.film(&film).is_some());
+    assert!(source.films().film(&film).is_some());
     let cancelled = CancelToken::default();
     cancelled.cancel();
     let e = source.decode(&at(&film, 5), &cancelled);
     // Without a decoder the reason is known already.
     assert!(e.is_err() || cfg!(windows));
-    if source.film(&film).unwrap().is_ok() {
+    if source.films().film(&film).unwrap().is_ok() {
         assert!(!matches!(e, Err(LoadError::Decode(_))));
     }
     drop(source);

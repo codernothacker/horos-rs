@@ -15,24 +15,27 @@
 //! end the program: only a process of its own could prevent that.
 
 pub mod decoder;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "fuzzing"))]
 mod demux;
 mod error;
 mod film;
 #[cfg(windows)]
 mod mf;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "fuzzing"))]
 mod mp4;
 mod picture;
 mod probe;
 mod source;
-#[cfg(any(windows, test))]
+#[cfg(any(windows, test, feature = "fuzzing"))]
 mod units;
 
 pub use error::VideoError;
 pub use film::{Film, FilmInfo, Limits};
+/// For `fuzz/`, which has no decoder.
+#[cfg(feature = "fuzzing")]
+pub use mp4::FilmStream;
 pub use picture::{Layout, Matrix, Picture};
 pub use probe::{Codec, Container};
-pub use source::VideoSource;
+pub use source::{Films, VideoSource};
 
 pub type Result<T, E = VideoError> = std::result::Result<T, E>;

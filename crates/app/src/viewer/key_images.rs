@@ -1,8 +1,11 @@
 //! Images that somebody marked as important.
 
 use super::{Answer, Content, StudyView, Tile, ViewId};
+use crate::films;
 use crate::tasks::{Bus, Message, Services};
-use viewer_engine::{Command, FrameLoader};
+use std::collections::HashMap;
+use std::sync::Arc;
+use viewer_engine::{Command, FilmFacts, FrameLoader};
 use viewer_library::{FrameEntry, ImageId};
 use viewer_types::FrameRef;
 
@@ -20,6 +23,8 @@ pub struct KeyImages {
     /// Places in `all`.
     shown: Vec<usize>,
     only: bool,
+    /// What the videos among them have said.
+    films: HashMap<ImageId, Arc<FilmFacts>>,
 }
 
 /// A mark that was set or removed.
@@ -41,6 +46,7 @@ impl KeyImages {
             all: all.collect(),
             shown: Vec::new(),
             only,
+            films: HashMap::new(),
         };
         images.choose(only);
         images
@@ -74,7 +80,9 @@ impl KeyImages {
     /// The images of a series that has got more since it was read. Marks that are being
     /// written stay as the user set them.
     pub fn renewed(&self, entries: Vec<FrameEntry>) -> Self {
-        let mut images = Self::new(entries, false);
+        let count = |e: &FrameEntry| Some(self.films.get(&e.image)?.frames);
+        let mut images = Self::new(films::with_all_frames(entries, count), false);
+        images.films.clone_from(&self.films);
         for old in self.all.iter().filter(|i| i.writing > 0) {
             for new in images.of(old.entry.image, old.entry.source.frame) {
                 new.entry.key_image = old.entry.key_image;
@@ -84,6 +92,21 @@ impl KeyImages {
         }
         images.choose(self.only);
         images
+    }
+
+    /// What a video among them has said.
+    pub fn film(&self, image: ImageId) -> Option<&Arc<FilmFacts>> {
+        self.films.get(&image)
+    }
+
+    /// Whether this was not known.
+    pub fn learn(&mut self, image: ImageId, film: &Arc<FilmFacts>) -> bool {
+        self.films.insert(image, Arc::clone(film)).as_ref() != Some(film)
+    }
+
+    /// All images of the series, those that are not shown too.
+    pub fn entries(&self) -> Vec<FrameEntry> {
+        self.all.iter().map(|i| i.entry.clone()).collect()
     }
 
     /// The image at a place of the tile.

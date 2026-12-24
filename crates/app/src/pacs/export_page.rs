@@ -494,6 +494,10 @@ pub fn options(ui: &mut Ui, p: &mut Profile, rois: &mut copies::Choice) {
         &mut p.allow_encapsulated_documents,
         "Documents, as blank ones",
     );
+    ui.checkbox(
+        &mut p.allow_videos,
+        "Videos, unchanged (can show or speak the name)",
+    );
     ui.add_space(4.0);
     hint(ui, "Follows the basic profile of DICOM PS3.15, Annex E.");
 }
