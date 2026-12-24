@@ -3,11 +3,14 @@
 //! Set `VIEWER_CORPUS` to the folder that holds `manifest.json`. Without it
 //! the test prints a notice and passes. With `VIEWER_DEID_OUT` the copies go
 //! to that folder, for `tools/check_deid.py`.
+//!
+//! Also counts, for a careful and an open profile, the files without a copy and
+//! the values that stay, as neither may change without a reason.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use viewer_deid::{Profile, Session};
+use viewer_deid::{Dates, Profile, Session};
 use viewer_dicom_core::DicomFile;
 use viewer_types::Pixels;
 
@@ -118,4 +121,62 @@ fn pixels_are_identical() {
     println!("identical pixels by transfer syntax: {syntaxes:#?}\nwarnings: {warnings:#?}");
     assert!(problems.is_empty(), "{problems:#?}");
     assert!(copied > 400 && syntaxes.len() >= 15);
+}
+
+/// Attributes with the same value in both, and those in the copy.
+fn kept(old: &DicomFile, new: &DicomFile) -> [usize; 2] {
+    let (mut same, mut all) = (0, 0);
+    for e in new.data_set() {
+        all += 1;
+        let source = old.data_set().get(e.header().tag);
+        same += usize::from(source.is_some_and(|s| s.value() == e.value()));
+    }
+    [same, all]
+}
+
+#[test]
+fn copies_by_profile() {
+    let Some(corpus) = std::env::var_os("VIEWER_CORPUS") else {
+        println!("SKIPPED: VIEWER_CORPUS is not set");
+        return;
+    };
+    let mut open = Profile::default();
+    open.dates = Dates::Keep;
+    open.retain_patient_characteristics = true;
+    open.retain_device_identity = true;
+    open.retain_uids = true;
+    open.clean_descriptors = false;
+    open.keep_overlays = true;
+    open.allow_structured_reports = true;
+    open.allow_encapsulated_documents = true;
+    let mut paths = Vec::new();
+    files(&Path::new(&corpus).join("data"), &mut paths);
+    paths.sort();
+    for (name, profile) in [("default", Profile::default()), ("open", open)] {
+        let mut refused: BTreeMap<String, u32> = BTreeMap::new();
+        let mut session = Session::new(profile);
+        let (mut copied, mut same, mut all) = (0, 0, 0);
+        for path in &paths {
+            let source = std::fs::read(path).unwrap();
+            match session.deidentify_bytes(&source) {
+                Ok((copy, _)) => {
+                    copied += 1;
+                    let files = (DicomFile::from_bytes(source), DicomFile::from_bytes(copy));
+                    if let (Ok(old), Ok(new)) = files {
+                        let counts = kept(&old, &new);
+                        same += counts[0];
+                        all += counts[1];
+                    }
+                }
+                Err(e) => *refused.entry(e.to_string()).or_default() += 1,
+            }
+        }
+        println!(
+            "{name}: {copied} of {} copied, {same} of {all} values kept",
+            paths.len()
+        );
+        println!("{refused:#?}");
+        let found = |text: &String| text.contains("would still hold");
+        assert!(!refused.keys().any(found) && copied > 400);
+    }
 }

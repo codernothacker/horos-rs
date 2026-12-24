@@ -530,6 +530,9 @@ impl StudyView {
                     if s.frame_count == 0 {
                         continue;
                     }
+                    response.context_menu(|ui| {
+                        feature::series_entries(ui, cx.services, std::slice::from_ref(s));
+                    });
                     response.dnd_set_drag_payload(DraggedSeries(self.id, s.id));
                     if response.clicked() {
                         open = Some(s.id);

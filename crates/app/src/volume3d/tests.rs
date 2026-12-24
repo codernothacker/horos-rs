@@ -1,0 +1,696 @@
+//! The program with 3D windows, without a screen. Tests that need an adapter are skipped
+//! where there is none, unless `VIEWER_REQUIRE_GPU=1`.
+
+use super::gpu::{Detail, Shown, display};
+use super::scene::Chosen;
+use super::*;
+use crate::app::App;
+use crate::mpr::look::Look;
+use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
+use eframe::egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
+use egui_kittest::kittest::Queryable;
+use make_test_data::volume3d as data;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::{Duration, Instant};
+use viewer_render::{ViewFrom, headless, memory, wgpu};
+use viewer_types::Vec3;
+
+fn program(folder: &Path) -> Program {
+    testing::with_data(folder, data::STUDIES, data::make)
+}
+
+fn series(p: &mut Program, study: u32, description: &str) -> SeriesId {
+    let found = app(p).with_features(|_, cx| {
+        let library = cx.services.library;
+        let uid = format!("2.25.301794261948172.{study}");
+        let study = library.studies_by_study_instance_uid(&uid).unwrap()[0].id;
+        let all = library.series(study).unwrap();
+        all.iter()
+            .find(|s| s.description == description)
+            .map(|s| s.id)
+    });
+    found.flatten().expect("the series is in the library")
+}
+
+fn settled(a: &App) -> bool {
+    a.features.volume3d.settled()
+}
+
+fn start(p: &mut Program, study: u32, description: &str) -> u32 {
+    let command = Command::OpenSeries(series(p, study, description));
+    app(p).request(Request::To(Kind::Volume3d, command));
+    p.step();
+    app(p).features.volume3d.last
+}
+
+fn open(p: &mut Program, study: u32, description: &str) -> u32 {
+    let tab = start(p, study, description);
+    until(p, "the 3D window", settled);
+    p.step();
+    tab
+}
+
+fn window(p: &mut Program, tab: u32) -> &mut Window {
+    app(p).features.volume3d.window_mut(tab).expect("a window")
+}
+
+fn scene(p: &mut Program, tab: u32) -> &mut Scene {
+    window(p, tab).scene_mut().expect("a volume")
+}
+
+fn close(p: &mut Program, tab: u32) {
+    let tab = FeatureTab(Kind::Volume3d, tab);
+    app(p).request(Request::Close(tab));
+    p.step();
+    p.step();
+    assert!(app(p).features.volume3d.window(tab.1).is_none());
+}
+
+/// Where a pixel of the picture is in the window. Pixels are points here.
+fn at(scene: &Scene, pixel: [f64; 2]) -> Pos2 {
+    pos2(
+        scene.place[0] as f32 + pixel[0] as f32 + 0.5,
+        scene.place[1] as f32 + pixel[1] as f32 + 0.5,
+    )
+}
+
+fn pixel_of(scene: &Scene, point: Vec3) -> [f64; 2] {
+    let camera = scene.seen();
+    camera.pixel_of(scene.size(), point).unwrap().unwrap()
+}
+
+fn letters(scene: &Scene) -> [String; 4] {
+    let l = scene.letters();
+    [l.left, l.right, l.top, l.bottom]
+}
+
+fn click(p: &mut Program, label: &str) {
+    p.get_by_label(label).click();
+    p.step();
+    p.step();
+}
+
+#[test]
+fn every_command_of_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    let s = scene(&mut p, tab);
+    assert!(s.notices().is_empty(), "{:?}", s.notices());
+    assert_eq!(letters(s), ["R", "L", "H", "F"]);
+    let middle = at(s, s.size().map(|n| f64::from(n) / 2.0));
+    let side = f64::from(s.size()[0].min(s.size()[1])) as f32;
+    // The scale is true: a hundred millimetres are so many pixels.
+    let mm = s.pixel_mm().unwrap();
+    let [a, b] = [[-50.0, 0.0, 70.0], [50.0, 0.0, 70.0]].map(|q| pixel_of(s, q)[0]);
+    assert!((b - a - 100.0 / mm).abs() < 1e-6);
+    assert!(p.query_by_label("Not for diagnostic use").is_some());
+
+    // A quarter turn with the mouse.
+    drag(
+        &mut p,
+        PointerButton::Primary,
+        middle,
+        vec2(side / 2.0, 0.0),
+    );
+    let turned = letters(scene(&mut p, tab));
+    // The drag of the tests begins some pixels late, so it may be a little less.
+    assert_eq!([&*turned[2], &*turned[3]], ["H", "F"]);
+    assert!(
+        turned[0].starts_with('P') && turned[1].starts_with('A'),
+        "{turned:?}"
+    );
+    for (button, wanted) in [
+        ("Back", ["L", "R", "H", "F"]),
+        ("Left", ["A", "P", "H", "F"]),
+        ("Right", ["P", "A", "H", "F"]),
+        ("Head", ["L", "R", "A", "P"]),
+        ("Feet", ["R", "L", "A", "P"]),
+        ("Front", ["R", "L", "H", "F"]),
+    ] {
+        click(&mut p, button);
+        assert_eq!(letters(scene(&mut p, tab)), wanted, "{button}");
+    }
+    // Twelve times fifteen degrees.
+    for _ in 0..12 {
+        p.key_press(Key::ArrowRight);
+        p.step();
+    }
+    assert_eq!(letters(scene(&mut p, tab)), ["L", "R", "H", "F"]);
+    p.key_press(Key::Num1);
+    p.step();
+    assert_eq!(letters(scene(&mut p, tab)), ["R", "L", "H", "F"]);
+
+    // The wheel enlarges what is under the pointer.
+    let point = [30.0, 0.0, 100.0];
+    let s = scene(&mut p, tab);
+    let before = pixel_of(s, point);
+    let there = at(s, before);
+    p.hover_at(there);
+    wheel(&mut p, 3.0, Modifiers::NONE);
+    let s = scene(&mut p, tab);
+    assert!((s.eye.zoom(&s.body) - 1.1f64.powi(3)).abs() < 1e-6);
+    let after = pixel_of(s, point);
+    assert!((0..2).all(|i| (after[i] - before[i]).abs() < 1.0));
+    drag(&mut p, PointerButton::Secondary, middle, vec2(20.0, 10.0));
+    let moved = pixel_of(scene(&mut p, tab), point);
+    assert!(
+        (moved[0] - after[0] - 20.0).abs() < 1e-3,
+        "{moved:?} {after:?}"
+    );
+    assert!((moved[1] - after[1] - 10.0).abs() < 1e-3);
+    p.key_press(Key::F);
+    p.step();
+    let s = scene(&mut p, tab);
+    assert!((s.eye.zoom(&s.body) - 1.0).abs() < 1e-9);
+
+    // A scale would not be true with a perspective.
+    click(&mut p, "Perspective");
+    assert_eq!(scene(&mut p, tab).pixel_mm(), None);
+    click(&mut p, "Parallel");
+    assert!(scene(&mut p, tab).pixel_mm().is_some());
+
+    // The window by a drag, for projections and for the curve.
+    let old = scene(&mut p, tab).look.window;
+    p.key_press(Key::W);
+    p.step();
+    drag(&mut p, PointerButton::Primary, middle, vec2(30.0, -30.0));
+    let new = scene(&mut p, tab).look.window;
+    assert!(new.width > old.width && new.center > old.center);
+    p.key_press(Key::I);
+    p.step();
+    assert!(scene(&mut p, tab).look.invert);
+    click(&mut p, "Volume");
+    let old = scene(&mut p, tab).curve.window();
+    drag(&mut p, PointerButton::Primary, middle, vec2(30.0, -30.0));
+    let s = scene(&mut p, tab);
+    assert!(s.curve.window().width > old.width);
+    assert_eq!(s.look.window, new);
+    let label = "Volume rendering. From the front";
+    assert!(p.query_by_label(label).is_some());
+    click(&mut p, "Mean");
+    assert!(p.query_by_label("Mean. From the front").is_some());
+}
+
+#[test]
+fn the_curve_and_the_crop_box_follow_the_mouse() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    click(&mut p, "Volume");
+    let old = scene(&mut p, tab).curve.clone();
+    // A click on free ground makes a point there.
+    let field = p.get_by_label("Opacity curve").rect().shrink(5.0);
+    let high = field.min + field.size() * vec2(0.6, 0.3);
+    p.hover_at(high);
+    for pressed in [true, false] {
+        p.event(Event::PointerButton {
+            pos: high,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        p.step();
+    }
+    let s = scene(&mut p, tab);
+    assert_eq!(s.curve.opacity().len(), old.opacity().len() + 1);
+    let Some(Chosen::Opacity(i)) = s.chosen else {
+        panic!("the new point is not chosen");
+    };
+    let knot = s.curve.opacity()[i];
+    assert!((knot.at - 0.6).abs() < 0.01 && (knot.opacity - 0.49).abs() < 0.02);
+    drag(&mut p, PointerButton::Primary, high, vec2(0.0, 40.0));
+    assert!(scene(&mut p, tab).curve.opacity()[i].opacity < 0.2);
+    click(&mut p, "Remove this point (Delete)");
+    let s = scene(&mut p, tab);
+    assert_eq!((s.curve.opacity(), s.chosen), (old.opacity(), None));
+    click(&mut p, "Preset");
+    click(&mut p, "Skin");
+    assert_ne!(scene(&mut p, tab).curve, old);
+    click(&mut p, "Colours");
+    click(&mut p, "Hot");
+    click(&mut p, "Shading");
+
+    // The handle on the left of the patient, seen from the front.
+    click(&mut p, "Crop box");
+    let s = scene(&mut p, tab);
+    assert!(s.crop_box().is_none() && s.marks().is_empty());
+    let left = Side {
+        axis: 0,
+        high: true,
+    };
+    let handle = pixel_of(s, s.crop.middle(left, &s.whole));
+    let from = at(s, handle);
+    drag(&mut p, PointerButton::Primary, from, vec2(-60.0, 25.0));
+    let s = scene(&mut p, tab);
+    let now = pixel_of(s, s.crop.middle(left, &s.whole));
+    assert!(
+        (now[0] - handle[0] + 60.0).abs() < 1.0,
+        "{now:?} {handle:?}"
+    );
+    assert!(s.crop_box().is_some());
+    assert_eq!(letters(s), ["R", "L", "H", "F"], "nothing was turned");
+    let label = "Volume rendering. From the front. Cropped: parts are hidden";
+    p.step();
+    assert!(p.query_by_label(label).is_some());
+    click(&mut p, "Whole volume");
+    let s = scene(&mut p, tab);
+    assert!(s.crop.on && s.crop_box().is_none());
+}
+
+#[test]
+fn what_is_no_volume_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "One slice");
+    let reason = window(&mut p, tab).error();
+    assert!(reason.is_some_and(|r| !r.is_empty()));
+    let title = "This series cannot be shown in 3D";
+    assert!(p.query_by_label(title).is_some());
+    p.key_press(Key::Escape);
+    p.step();
+    p.step();
+    assert!(app(&mut p).features.volume3d.window(tab).is_none());
+
+    // Too little memory, and enough of it.
+    app(&mut p).with_features(|_, cx| cx.settings.mpr.memory_mb = 2);
+    let tab = open(&mut p, 4000, "Straight");
+    assert!(matches!(window(&mut p, tab).stage, Stage::Failed(_, true)));
+    app(&mut p).with_features(|_, cx| cx.settings.mpr.memory_mb = 64);
+    click(&mut p, "Try again");
+    until(&mut p, "the second try", settled);
+    scene(&mut p, tab);
+
+    // Two volumes in one series, of which one is shown and named.
+    let tab = open(&mut p, 4001, "Diffusion");
+    assert!(
+        p.query_by_label("This series holds several volumes")
+            .is_some()
+    );
+    let label = match &window(&mut p, tab).stage {
+        Stage::Parts(parts) => parts.label(1),
+        _ => panic!("nobody was asked"),
+    };
+    click(&mut p, &label);
+    until(&mut p, "the volume", settled);
+    let notices = scene(&mut p, tab).notices();
+    assert_eq!(notices, [format!("Only {label} of this series.")]);
+    // The same again after a new start of the program.
+    let saved = app(&mut p).features.volume3d.save();
+    app(&mut p).with_features(|f, cx| {
+        f.volume3d.windows.clear();
+        f.volume3d.restore(&saved, cx);
+    });
+    until(&mut p, "the windows", settled);
+    assert_eq!(scene(&mut p, tab).notices(), notices);
+}
+
+#[test]
+fn a_volume_is_loaded_once() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let id = series(&mut p, 4000, "Straight");
+    app(&mut p).request(Request::To(Kind::Mpr, Command::OpenSeries(id)));
+    p.step();
+    until(&mut p, "MPR", |a| a.features.mpr.settled());
+    let of_mpr = |p: &mut Program| {
+        let scene = app(p).features.mpr.window(1).unwrap().scene().unwrap();
+        Arc::downgrade(scene.base.volume.as_ref().unwrap())
+    };
+    let volume = of_mpr(&mut p);
+    let [first, second] = [0; 2].map(|_| open(&mut p, 4000, "Straight"));
+    for tab in [first, second] {
+        let same = Arc::as_ptr(&scene(&mut p, tab).volume);
+        assert_eq!(same, volume.as_ptr());
+    }
+    // It is counted once.
+    p.step();
+    let bytes = 104 * 104 * u64::from(data::SLICES) * 4;
+    assert_eq!(app(&mut p).features.volume3d.used, bytes);
+    // MPR goes, and the 3D windows keep it. It is freed with the last of them.
+    app(&mut p).request(Request::Close(FeatureTab(Kind::Mpr, 1)));
+    p.step();
+    p.step();
+    close(&mut p, first);
+    assert_eq!(app(&mut p).features.volume3d.used, bytes);
+    assert!(volume.upgrade().is_some());
+    close(&mut p, second);
+    assert!(volume.upgrade().is_none());
+}
+
+#[test]
+fn a_new_start_brings_everything_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 4000, "Straight");
+    let s = scene(&mut p, tab);
+    s.turn([70.0, 20.0]);
+    s.zoom_at(1.5, [10.0, 10.0]);
+    s.set_perspective(true);
+    s.mode = Mode::Volume;
+    s.curve.drag(30.0, 10.0);
+    s.curve.add_opacity(0.55);
+    s.crop.on = true;
+    s.set_side(
+        Side {
+            axis: 2,
+            high: false,
+        },
+        0.3,
+    );
+    let before = s.save();
+    let saved = app(&mut p).features.volume3d.save();
+    let text = serde_json::to_string(&saved).unwrap();
+    assert!(!text.contains("Example"), "no patient in the saved state");
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    app(&mut p).with_features(|f, cx| {
+        f.volume3d.windows.clear();
+        f.volume3d.restore(&saved, cx);
+    });
+    until(&mut p, "the window", settled);
+    assert_eq!(scene(&mut p, tab).save(), before);
+    // Broken values change nothing.
+    let mut broken = saved.clone();
+    broken[0]["scene"]["eye"]["mm"] = (-1.0).into();
+    broken[0]["scene"]["curve"]["width"] = 0.0.into();
+    broken[0]["scene"]["crop"]["low"] = serde_json::json!([2.0, 0.0, 0.0]);
+    app(&mut p).with_features(|f, cx| {
+        f.volume3d.windows.clear();
+        f.volume3d.restore(&broken, cx);
+    });
+    until(&mut p, "the window", settled);
+    let s = scene(&mut p, tab);
+    assert_eq!(letters(s), ["R", "L", "H", "F"]);
+    assert!(s.crop.is_whole() && s.curve.is_usable());
+}
+
+// With an adapter
+
+/// One at a time, because the budget is for the whole process.
+static GPU: Mutex<()> = Mutex::new(());
+
+fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
+    let guard = crate::tasks::lock(&GPU);
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let options = wgpu::RequestAdapterOptions::default();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&options)) else {
+        assert!(
+            std::env::var_os("VIEWER_REQUIRE_GPU").is_none_or(|v| v != "1"),
+            "VIEWER_REQUIRE_GPU=1, but there is no adapter"
+        );
+        eprintln!("SKIPPED: no adapter on this machine");
+        return None;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let ctx = p.ctx.clone();
+    let wake = Arc::new(move || ctx.request_repaint_of(ViewportId::ROOT));
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let gfx = Gfx::new(&device, &queue, format, pace, wake).unwrap();
+    let ours = &mut app(p).features.volume3d;
+    (ours.gfx, ours.has_gpu) = (Some(gfx), true);
+    Some(guard)
+}
+
+/// Everything is a draft first, and full pictures come in many pieces, on every adapter.
+const SLOW: Pace = Pace {
+    piece: 1 << 20,
+    frame: 1 << 20,
+    full: Duration::from_micros(1),
+    draft: Duration::from_micros(1),
+};
+
+/// The picture as it is drawn, red, green, blue and alpha of each pixel.
+fn screen(p: &mut Program, tab: u32) -> (Vec<u8>, [u32; 2]) {
+    let gfx = app(p).features.volume3d.gfx.clone().unwrap();
+    let s = scene(p, tab);
+    let size = s.size();
+    let shown = s.picture.shown().unwrap();
+    let look = match s.mode {
+        Mode::Volume => Look::default(),
+        _ => s.look.clone(),
+    };
+    let image = shown.image();
+    let viewport = size.map(f64::from);
+    let params = display(image, image.size(), viewport, &look, false, |i| gfx.clut(i));
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let pixels = headless::render(&gfx.device, &gfx.queue, &params, size, format).unwrap();
+    (pixels, size)
+}
+
+fn compare(p: &mut Program, tab: u32, what: &str) {
+    let (shown, [width, _]) = screen(p, tab);
+    let reference = scene(p, tab).reference(3).unwrap();
+    let (mut wrong, mut bright) = (0, 0);
+    for point in &reference.points {
+        let i = (point.pixel[1] * width + point.pixel[0]) as usize * 4;
+        let near = |(s, w): (&u8, &f64)| (f64::from(*s) - w * 255.0).abs() <= 2.5;
+        wrong += usize::from(!shown[i..i + 3].iter().zip(&point.color).all(near));
+        bright += usize::from(shown[i] > 40);
+    }
+    let all = reference.points.len();
+    println!("{what}: {wrong} of {all} pixels differ");
+    assert!(wrong * 200 <= all, "{what}: {wrong} of {all}");
+    assert!(bright * 100 > all, "{what} is black");
+}
+
+#[test]
+fn pictures_equal_the_reference() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    for name in ["Straight", "Tilted"] {
+        let tab = open(&mut p, 4000, name);
+        for mode in Mode::ALL {
+            for perspective in [false, true] {
+                let s = scene(&mut p, tab);
+                s.mode = mode;
+                // The smallest value is nearly always that of air.
+                s.look.invert = mode == Mode::MinIp;
+                // And the mean is mostly that of air.
+                s.look.window = match mode {
+                    Mode::Mean => viewer_types::Window {
+                        center: -700.0,
+                        width: 700.0,
+                    },
+                    _ => Look::of(&s.volume).window,
+                };
+                s.set_perspective(perspective);
+                s.turn([50.0, 35.0]);
+                s.crop.on ^= perspective;
+                s.set_side(
+                    Side {
+                        axis: 1,
+                        high: false,
+                    },
+                    0.2,
+                );
+                p.step();
+                until(&mut p, "the full picture", settled);
+                compare(&mut p, tab, &format!("{name}, {mode:?}, {perspective}"));
+            }
+        }
+        close(&mut p, tab);
+    }
+}
+
+/// Horos never draws the last two slices of a volume and puts the others one slice too far.
+/// Here a marker that is only in the first slice and one only in the last are both on the
+/// screen, where their DICOM positions are.
+#[test]
+fn the_first_and_the_last_slice_are_drawn_in_their_places() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    for mode in [Mode::Mip, Mode::Volume] {
+        for from in [
+            ViewFrom::Anterior,
+            ViewFrom::Left,
+            ViewFrom::Feet,
+            ViewFrom::Head,
+        ] {
+            let s = scene(&mut p, tab);
+            s.mode = mode;
+            s.look_from(from);
+            // Only the markers are as bright as that.
+            (s.look.window.center, s.look.window.width) = (2000.0, 200.0);
+            s.curve.set_window(viewer_types::Window {
+                center: 2000.0,
+                width: 1000.0,
+            });
+            s.curve.shading = false;
+            p.step();
+            until(&mut p, "the full picture", settled);
+            let (pixels, [width, _]) = screen(&mut p, tab);
+            let s = scene(&mut p, tab);
+            let mm = s.pixel_mm().unwrap();
+            let markers = [data::FIRST, data::LAST].map(|m| pixel_of(s, m));
+            let mut spots = [(0.0, [0.0; 2]); 2];
+            for (i, rgba) in pixels.chunks(4).enumerate().filter(|(_, c)| c[0] > 100) {
+                let at = [(i as u32 % width) as f64, (i as u32 / width) as f64];
+                let far = markers.map(|m| (m[0] - at[0]).hypot(m[1] - at[1]) * mm);
+                let nearest = usize::from(far[1] < far[0]);
+                assert!(
+                    far[nearest] < 6.0,
+                    "{mode:?} {from:?}: {} mm off",
+                    far[nearest]
+                );
+                let weight = f64::from(rgba[0]);
+                spots[nearest].0 += weight;
+                for k in 0..2 {
+                    spots[nearest].1[k] += weight * at[k];
+                }
+            }
+            for (name, (sum, at), marker) in [
+                ("first", spots[0], markers[0]),
+                ("last", spots[1], markers[1]),
+            ] {
+                assert!(sum > 0.0, "{mode:?} {from:?}: the {name} slice is missing");
+                // Half of the outermost slices is drawn beyond their centres and fades to the
+                // inside, so the middle of a spot is up to half a slice of 2 mm off. The
+                // markers are drawn on whole pixels of 1.6 mm.
+                let off = [0, 1].map(|k| (at[k] / sum - marker[k]) * mm);
+                println!("{mode:?} {from:?}, {name} slice: {off:.2?} mm");
+                assert!(
+                    off.iter().all(|d| d.abs() < 1.0),
+                    "{mode:?} {from:?} {name}: {off:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn drafts_never_stay_and_letters_belong_to_the_picture() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let mark = |p: &mut Program| p.query_by_label_contains("Draft: small").is_some();
+    for mode in [Mode::Mip, Mode::Volume] {
+        let s = scene(&mut p, tab);
+        s.mode = mode;
+        s.look_from(ViewFrom::Anterior);
+        let middle = at(s, s.size().map(|n| f64::from(n) / 2.0));
+        p.step();
+        until(&mut p, "the full picture", settled);
+        assert!(!mark(&mut p));
+        let press = |p: &mut Program, pos, pressed| {
+            p.event(Event::PointerButton {
+                pos,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+            p.step();
+        };
+        p.hover_at(middle);
+        press(&mut p, middle, true);
+        let (mut drafts, mut cameras) = (0, Vec::new());
+        for i in 1..=25 {
+            p.hover_at(middle + vec2(9.0, 2.0) * i as f32);
+            p.step();
+            let s = scene(&mut p, tab);
+            let shown = s.picture.shown().expect("always a picture");
+            drafts += u32::from(!shown.is_full());
+            let camera = shown.wanted.camera;
+            assert_eq!(s.seen(), camera);
+            assert_eq!(s.letters(), super::eye::letters(&camera).unwrap());
+            if cameras.last() != Some(&camera) {
+                cameras.push(camera);
+            }
+        }
+        // It moved with the mouse, though the adapter gets little work.
+        println!("{mode:?}: {} pictures in 25 frames", cameras.len());
+        assert!(
+            drafts > 5 && cameras.len() > 3,
+            "{drafts} {}",
+            cameras.len()
+        );
+        // The button is still down, but nothing moves.
+        until(&mut p, "the full picture", settled);
+        assert!(!mark(&mut p));
+        let s = scene(&mut p, tab);
+        assert_eq!(s.seen(), s.camera());
+        assert!(s.picture.shown().is_some_and(Shown::is_full));
+        compare(&mut p, tab, "after a drag");
+        press(&mut p, middle + vec2(225.0, 50.0), false);
+    }
+    // A window needs no new picture.
+    let s = scene(&mut p, tab);
+    s.mode = Mode::Mip;
+    p.step();
+    until(&mut p, "the full picture", settled);
+    scene(&mut p, tab).look.window.width *= 2.0;
+    p.step();
+    assert!(app(&mut p).features.volume3d.settled());
+}
+
+#[test]
+fn a_full_adapter_closes_nothing_and_offers_less() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let empty = memory::used();
+    // The volume has 104 x 104 x 70 values of four bytes.
+    memory::set_budget(Some(empty + 1_500_000));
+    let tab = open(&mut p, 4000, "Straight");
+    assert!(p.query_by_label_contains("MB of graphics memory").is_some());
+    memory::set_budget(Some(empty + 12_000_000));
+    click(&mut p, "Use half the resolution");
+    until(&mut p, "the coarser volume", settled);
+    let s = scene(&mut p, tab);
+    assert_eq!((s.detail, s.gpu_error()), (Detail::Coarser, None));
+    assert!(s.marks().contains(&"Half resolution"));
+    p.step();
+    p.step();
+    let text = "half the resolution, because";
+    assert!(p.query_by_label_contains(text).is_some());
+
+    // Closed while the volume is on its way, everything comes back.
+    memory::set_budget(None);
+    close(&mut p, tab);
+    for steps in [3, 10, 30] {
+        let tab = start(&mut p, 4000, "Straight");
+        for _ in 0..steps {
+            p.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        close(&mut p, tab);
+    }
+    let started = Instant::now();
+    while memory::used() > empty {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        // The adapter may still draw with what was closed.
+        p.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_lost_device_is_handed_to_the_program() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    assert!(!window(&mut p, tab).lost_device());
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    gfx.device.destroy();
+    scene(&mut p, tab).turn([100.0, 0.0]);
+    until(&mut p, "the loss", |a| {
+        a.features.volume3d.window(tab).unwrap().lost_device()
+    });
+    assert!(p.query_by_label_contains("cannot be").is_some());
+}

@@ -1,0 +1,419 @@
+//! How values become opacity and colour in volume rendering: two lists that can be edited,
+//! both over the same range of values. No widgets.
+
+use crate::mpr::look::CLUTS;
+use serde::{Deserialize, Serialize};
+use viewer_render::{Preset, RenderError, Shading, TransferFunction, TransferPoint, VolumeLook};
+use viewer_types::Window;
+
+/// Points closer than this, as a part of the range, would be one on the graphics device.
+const GAP: f64 = 1e-3;
+/// Nobody edits more by hand.
+pub const MOST: usize = 24;
+
+/// The opacity of 1 mm.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Knot {
+    /// 0 to 1 over the range.
+    pub at: f64,
+    pub opacity: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Stop {
+    pub at: f64,
+    pub color: [f32; 3],
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Curve {
+    /// The values from the first to the last point, as a window.
+    center: f64,
+    width: f64,
+    opacity: Vec<Knot>,
+    colors: Vec<Stop>,
+    pub shading: bool,
+}
+
+/// Something with a place on the range.
+trait Point: Copy {
+    fn at(&self) -> f64;
+    fn moved(self, at: f64) -> Self;
+    fn between(a: &Self, b: &Self, part: f64) -> Self;
+}
+
+fn mix(a: f32, b: f32, part: f64) -> f32 {
+    (f64::from(a) + (f64::from(b) - f64::from(a)) * part) as f32
+}
+
+impl Point for Knot {
+    fn at(&self) -> f64 {
+        self.at
+    }
+
+    fn moved(self, at: f64) -> Self {
+        Self { at, ..self }
+    }
+
+    fn between(a: &Self, b: &Self, part: f64) -> Self {
+        Self {
+            at: a.at + (b.at - a.at) * part,
+            opacity: mix(a.opacity, b.opacity, part),
+        }
+    }
+}
+
+impl Point for Stop {
+    fn at(&self) -> f64 {
+        self.at
+    }
+
+    fn moved(self, at: f64) -> Self {
+        Self { at, ..self }
+    }
+
+    fn between(a: &Self, b: &Self, part: f64) -> Self {
+        Self {
+            at: a.at + (b.at - a.at) * part,
+            color: std::array::from_fn(|i| mix(a.color[i], b.color[i], part)),
+        }
+    }
+}
+
+/// Straight lines between the points, level beyond them.
+fn read<P: Point>(points: &[P], at: f64) -> P {
+    let next = points.partition_point(|p| p.at() <= at);
+    match (next.checked_sub(1).map(|i| points[i]), points.get(next)) {
+        (Some(a), Some(b)) => P::between(&a, b, (at - a.at()) / (b.at() - a.at())),
+        (Some(p), None) => p.moved(at),
+        (None, Some(p)) => p.moved(at),
+        (None, None) => unreachable!("a curve always has points"),
+    }
+}
+
+/// Adds the point that the lines already go through. `None` when there is no room.
+fn add<P: Point>(points: &mut Vec<P>, at: f64) -> Option<usize> {
+    let at = at.clamp(0.0, 1.0);
+    let free = points.iter().all(|p| (p.at() - at).abs() >= GAP);
+    if !free || points.len() >= MOST {
+        return None;
+    }
+    let i = points.partition_point(|p| p.at() < at);
+    points.insert(i, read(points, at));
+    Some(i)
+}
+
+/// Keeps the order.
+fn shift<P: Point>(points: &mut [P], i: usize, to: f64) {
+    if !to.is_finite() || i >= points.len() {
+        return;
+    }
+    let low = if i == 0 {
+        0.0
+    } else {
+        points[i - 1].at() + GAP
+    };
+    let high = points.get(i + 1).map_or(1.0, |p| p.at() - GAP);
+    if low <= high {
+        points[i] = points[i].moved(to.clamp(low, high));
+    }
+}
+
+fn is_ordered<P: Point>(points: &[P]) -> bool {
+    (1..=MOST).contains(&points.len())
+        && points.iter().all(|p| (0.0..=1.0).contains(&p.at()))
+        && points.windows(2).all(|p| p[0].at() < p[1].at())
+}
+
+impl Curve {
+    /// Those for MR follow the window of the slices.
+    pub fn of(preset: Preset, window: Window) -> Result<Self, RenderError> {
+        let look = preset.look(window)?;
+        let points = look.transfer.points();
+        let ends = [points[0], points[points.len() - 1]].map(|p| f64::from(p.value));
+        let width = (ends[1] - ends[0]).max(1e-9);
+        let at = |p: &TransferPoint| ((f64::from(p.value) - ends[0]) / width).clamp(0.0, 1.0);
+        Ok(Self {
+            center: (ends[0] + ends[1]) / 2.0,
+            width,
+            opacity: points
+                .iter()
+                .map(|p| Knot {
+                    at: at(p),
+                    opacity: p.opacity,
+                })
+                .collect(),
+            colors: points
+                .iter()
+                .map(|p| Stop {
+                    at: at(p),
+                    color: p.color,
+                })
+                .collect(),
+            shading: look.shading.is_some(),
+        })
+    }
+
+    pub fn window(&self) -> Window {
+        Window {
+            center: self.center,
+            width: self.width,
+        }
+    }
+
+    /// Moves and stretches everything.
+    pub fn set_window(&mut self, w: Window) {
+        if w.center.is_finite() && w.width.is_finite() && w.width > 0.0 {
+            (self.center, self.width) = (w.center, w.width);
+        }
+    }
+
+    /// As with the window of images: right widens, up raises the level.
+    pub fn drag(&mut self, dx: f64, dy: f64) {
+        let speed = self.width / 256.0;
+        self.set_window(Window {
+            center: self.center - dy * speed,
+            width: (self.width + dx * speed).max(1e-6),
+        });
+    }
+
+    pub fn value(&self, at: f64) -> f64 {
+        self.center + (at - 0.5) * self.width
+    }
+
+    pub fn place(&self, value: f64) -> f64 {
+        (value - self.center) / self.width + 0.5
+    }
+
+    pub fn opacity(&self) -> &[Knot] {
+        &self.opacity
+    }
+
+    pub fn colors(&self) -> &[Stop] {
+        &self.colors
+    }
+
+    pub fn opacity_at(&self, at: f64) -> f32 {
+        read(&self.opacity, at).opacity
+    }
+
+    pub fn color_at(&self, at: f64) -> [f32; 3] {
+        read(&self.colors, at).color
+    }
+
+    pub fn add_opacity(&mut self, at: f64) -> Option<usize> {
+        add(&mut self.opacity, at)
+    }
+
+    pub fn add_color(&mut self, at: f64) -> Option<usize> {
+        add(&mut self.colors, at)
+    }
+
+    pub fn move_opacity(&mut self, i: usize, at: f64, opacity: f32) {
+        shift(&mut self.opacity, i, at);
+        if let Some(knot) = self.opacity.get_mut(i)
+            && opacity.is_finite()
+        {
+            knot.opacity = opacity.clamp(0.0, 1.0);
+        }
+    }
+
+    pub fn move_color(&mut self, i: usize, at: f64) {
+        shift(&mut self.colors, i, at);
+    }
+
+    pub fn set_color(&mut self, i: usize, color: [f32; 3]) {
+        if let Some(stop) = self.colors.get_mut(i) {
+            stop.color = color.map(|c| {
+                if c.is_finite() {
+                    c.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
+            });
+        }
+    }
+
+    /// Two stay, for a line between them.
+    pub fn remove_opacity(&mut self, i: usize) {
+        if self.opacity.len() > 2 && i < self.opacity.len() {
+            self.opacity.remove(i);
+        }
+    }
+
+    pub fn remove_color(&mut self, i: usize) {
+        if self.colors.len() > 1 && i < self.colors.len() {
+            self.colors.remove(i);
+        }
+    }
+
+    /// The colours of a table for images, over the whole range. The opacity stays.
+    pub fn use_table(&mut self, clut: usize) {
+        const STOPS: usize = 13;
+        self.colors = (0..STOPS)
+            .map(|i| {
+                let color = CLUTS[clut].colour(i * 255 / (STOPS - 1));
+                Stop {
+                    at: i as f64 / (STOPS - 1) as f64,
+                    color: color.map(|c| f32::from(c) / 255.0),
+                }
+            })
+            .collect();
+    }
+
+    /// For the ray caster, which has one list for both.
+    pub fn look(&self) -> Result<VolumeLook, RenderError> {
+        let mut all: Vec<f64> = self
+            .opacity
+            .iter()
+            .map(|p| p.at)
+            .chain(self.colors.iter().map(|p| p.at))
+            .collect();
+        all.sort_by(f64::total_cmp);
+        all.dedup();
+        let points = all.into_iter().map(|at| TransferPoint {
+            value: self.value(at) as f32,
+            color: self.color_at(at),
+            opacity: self.opacity_at(at),
+        });
+        Ok(VolumeLook {
+            transfer: TransferFunction::new(points.collect())?,
+            shading: self.shading.then(Shading::default),
+            background: [0.0; 3],
+        })
+    }
+
+    /// For saved ones, which can be anything.
+    pub fn is_usable(&self) -> bool {
+        is_ordered(&self.opacity)
+            && is_ordered(&self.colors)
+            && self.center.is_finite()
+            && self.width.is_finite()
+            && self.width > 0.0
+            && self.look().is_ok()
+    }
+}
+
+/// The ready-made looks that fit to a volume. The first one is for the start. Values of CT
+/// mean the same everywhere; all others are used over the window of the images.
+pub fn presets(hounsfield: bool) -> &'static [Preset] {
+    if hounsfield {
+        &[
+            Preset::CtBone,
+            Preset::CtVessels,
+            Preset::CtSkin,
+            Preset::CtLungs,
+        ]
+    } else {
+        &[Preset::MrSurface, Preset::MrVessels]
+    }
+}
+
+/// Without the modality, because those of MR are also offered for PET and others.
+pub fn preset_name(preset: Preset) -> &'static str {
+    match preset {
+        Preset::CtBone => "Bone",
+        Preset::CtVessels => "Vessels and bone",
+        Preset::CtSkin => "Skin",
+        Preset::CtLungs => "Lungs",
+        Preset::MrSurface => "Surface",
+        Preset::MrVessels => "Bright vessels",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const WINDOW: Window = Window {
+        center: 300.0,
+        width: 500.0,
+    };
+
+    /// Taking a preset apart and putting it together again changes nothing.
+    #[test]
+    fn presets_stay_what_they_are() {
+        for preset in Preset::ALL {
+            let look = preset.look(WINDOW).unwrap();
+            let curve = Curve::of(preset, WINDOW).unwrap();
+            assert!(curve.is_usable(), "{preset:?}");
+            let again = curve.look().unwrap();
+            assert_eq!(again.shading.is_some(), look.shading.is_some());
+            for i in 0..400 {
+                let value = -1100.0 + 7.0 * f64::from(i);
+                let (a, b) = (look.transfer.at(value), again.transfer.at(value));
+                for (a, b) in a.iter().zip(b) {
+                    assert!((a - b).abs() < 1e-3, "{preset:?} at {value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_new_point_changes_nothing_until_it_is_moved() {
+        let mut curve = Curve::of(Preset::CtBone, WINDOW).unwrap();
+        let before = curve.look().unwrap().transfer;
+        let i = curve.add_opacity(0.6).unwrap();
+        let k = curve.add_color(0.7).unwrap();
+        let after = curve.look().unwrap().transfer;
+        for v in (100..1500).step_by(10).map(f64::from) {
+            for (a, b) in before.at(v).iter().zip(after.at(v)) {
+                assert!((a - b).abs() < 1e-5);
+            }
+        }
+        assert_eq!(curve.add_opacity(0.6), None, "there is one already");
+        curve.move_opacity(i, 0.6, 0.1);
+        curve.set_color(k, [0.0, 1.0, 0.0]);
+        let at = curve.value(0.6);
+        assert!((curve.look().unwrap().transfer.at(at)[3] - 0.1).abs() < 1e-6);
+        let [r, g, b, _] = curve.look().unwrap().transfer.at(curve.value(0.7));
+        assert_eq!([r, g, b].map(|c| (c * 1000.0).round()), [0.0, 1000.0, 0.0]);
+        // Never past its neighbours.
+        let (left, right) = (curve.opacity()[i - 1].at, curve.opacity()[i + 1].at);
+        curve.move_opacity(i, -3.0, 2.0);
+        assert!(curve.opacity()[i].at > left && curve.opacity()[i].opacity == 1.0);
+        curve.move_opacity(i, 3.0, -2.0);
+        assert!(curve.opacity()[i].at < right && curve.opacity()[i].opacity == 0.0);
+        for _ in 0..50 {
+            curve.remove_opacity(0);
+            curve.remove_color(0);
+        }
+        assert_eq!((curve.opacity().len(), curve.colors().len()), (2, 1));
+        assert!(curve.is_usable());
+        for n in 0..100 {
+            curve.add_opacity(f64::from(n) / 100.0);
+        }
+        assert_eq!(curve.opacity().len(), MOST);
+    }
+
+    #[test]
+    fn a_drag_moves_all_points_as_a_window() {
+        let mut curve = Curve::of(Preset::CtBone, WINDOW).unwrap();
+        // From 140 to 1400.
+        assert_eq!((curve.value(0.0), curve.value(1.0)), (140.0, 1400.0));
+        curve.drag(256.0, 0.0);
+        assert!((curve.window().width - 2.0 * 1260.0).abs() < 1e-6);
+        curve.drag(0.0, -128.0);
+        assert!((curve.window().center - 770.0 - 1260.0).abs() < 1e-6);
+        assert!((curve.place(curve.value(0.3)) - 0.3).abs() < 1e-12);
+        for _ in 0..2000 {
+            curve.drag(-500.0, 0.0);
+        }
+        assert!(curve.is_usable());
+    }
+
+    #[test]
+    fn colour_tables_replace_colours_only() {
+        let mut curve = Curve::of(Preset::MrSurface, WINDOW).unwrap();
+        let opacity = curve.opacity().to_vec();
+        for clut in 0..CLUTS.len() {
+            curve.use_table(clut);
+            assert_eq!(curve.opacity(), opacity);
+            assert!(curve.is_usable(), "{clut}");
+        }
+        curve.use_table(0);
+        for c in curve.color_at(0.5) {
+            assert!((c - 0.5).abs() < 0.01);
+        }
+    }
+}

@@ -160,6 +160,15 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         tab("query", |_| show(QUERY), QUERY),
         tab("nodes", |_| show(SETTINGS), SETTINGS),
         listener_question(),
+        step(
+            "rule-form",
+            |d, _| {
+                d.nodes.asks = None;
+                d.nodes.rules.begin(&d.common);
+                Ok(())
+            },
+            |d, _| Ok(d.nodes.rules.form.is_some()),
+        ),
     ];
     match Archive::of_environment() {
         Some(archive) => with_archive(&mut steps, &archive),

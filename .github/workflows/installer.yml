@@ -1,0 +1,70 @@
+# Builds the program and its installer for x64 and Arm64, and tests both on Windows.
+name: Installer
+on:
+  workflow_dispatch:
+  # From ci.yml.
+  workflow_call:
+permissions:
+  contents: read
+jobs:
+  # Each on its own kind of machine: libjpeg-turbo cannot be cross-compiled (LNK1112).
+  installer:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, name: x64 }
+          - { os: windows-11-arm, name: arm64 }
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # A failed test must not cost the next run another half hour of building.
+          cache-on-failure: true
+      - run: cargo build --release --locked -p viewer-app --bin viewer-app --example make_test_data
+      # cargo-about looks at the packages for both kinds of Windows.
+      - run: cargo fetch --locked
+      - name: Installer
+        run: packaging/windows/build.ps1 -Arch ${{ matrix.name }}
+      # The same program with one more byte, to see that an upgrade replaces the file.
+      - name: Installer of an older version, for the test
+        run: |
+          New-Item -ItemType Directory old | Out-Null
+          [IO.File]::WriteAllBytes("$PWD/old/viewer-app.exe", [IO.File]::ReadAllBytes("$PWD/target/release/viewer-app.exe") + [byte]0)
+          packaging/windows/build.ps1 -Arch ${{ matrix.name }} -Exe old/viewer-app.exe -Version 0.0.0 -Out old
+          Remove-Item old/viewer-app.exe
+      # Before the test, so that a failure can be looked into with the same files.
+      - uses: actions/upload-artifact@v7
+        with:
+          name: viewer-app-windows-${{ matrix.name }}
+          retention-days: 14
+          path: target/release/viewer-app.exe
+      - uses: actions/upload-artifact@v7
+        with:
+          name: viewer-installer-windows-${{ matrix.name }}
+          retention-days: 14
+          path: target/installer
+      - run: target/release/examples/make_test_data.exe base data
+      - name: Install, start, upgrade, uninstall
+        run: |
+          $setup = Get-ChildItem target/installer -Filter *.exe
+          $old = Get-ChildItem old -Filter *.exe
+          packaging/windows/test.ps1 -Setup $setup.FullName -OldSetup $old.FullName -Data data -Out out -StandardUser
+      # Logs and pictures, and what test.ps1 needs to run on another computer.
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: installer-test-${{ matrix.name }}
+          retention-days: 14
+          path: |
+            out
+            old
+            packaging/windows/test.ps1
+            packaging/windows/product.json
+            target/installer-stage/Licences

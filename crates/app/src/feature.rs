@@ -167,6 +167,8 @@ pub enum Request {
     OpenStudy(StudyId, Option<SeriesId>),
     /// The study list reads the library again.
     LibraryChanged,
+    /// Files and folders, as they are.
+    Import(Vec<PathBuf>),
     /// Open views of the study read it again.
     StudyChanged(StudyId),
     SaveSettings,
@@ -210,6 +212,7 @@ pub enum Command {
     },
     /// To a folder, disc image or archive.
     Export(Vec<StudyId>),
+    ExportSeries(Vec<SeriesId>),
     /// A folder or disc that may have a DICOMDIR.
     ReadMedia(PathBuf),
     /// The reports of a study, and the way to a new one.
@@ -226,6 +229,10 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
             let open = Button::new("Open in MPR");
             if ui.add_enabled(one.frame_count > 1, open).clicked() {
                 ask(Command::OpenSeries(one.id));
+            }
+            let open = Button::new("Open in 3D");
+            if ui.add_enabled(one.frame_count > 1, open).clicked() {
+                services.ask(Request::To(Kind::Volume3d, Command::OpenSeries(one.id)));
             }
         }
         [a, b] => {
@@ -247,6 +254,16 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
         }
         _ => {}
     }
+    let what = if series.len() == 1 {
+        "series"
+    } else {
+        "these series"
+    };
+    let export = Button::new(format!("Export {what}…"));
+    if ui.add_enabled(!series.is_empty(), export).clicked() {
+        let ids = series.iter().map(|s| s.id).collect();
+        services.ask(Request::To(Kind::Media, Command::ExportSeries(ids)));
+    }
 }
 
 /// The same for whole studies.
@@ -256,5 +273,11 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
     if send.on_hover_text(hint).clicked() {
         let command = Command::SendStudies(studies.to_vec());
         services.ask(Request::To(Kind::Pacs, command));
+    }
+    let hint = "To a folder, disc image or zip file with a DICOMDIR";
+    let export = ui.add_enabled(!studies.is_empty(), Button::new("Export…"));
+    if export.on_hover_text(hint).clicked() {
+        let command = Command::Export(studies.to_vec());
+        services.ask(Request::To(Kind::Media, command));
     }
 }

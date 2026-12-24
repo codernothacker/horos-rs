@@ -7,7 +7,7 @@ use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use viewer_types::FrameRef;
 
 use crate::fs::{FileSystem, RealFs};
-use crate::inner::{Inner, now};
+use crate::inner::{Inner, Lock, full_path, now};
 use crate::store::ImageRow;
 use crate::text::fold;
 use crate::*;
@@ -27,6 +27,8 @@ impl Library {
     /// The folder has to be on a local disk. Work that a crash has cut short
     /// is cleaned up here. Fails with [`Error::InUse`] while another process
     /// has the library open.
+    ///
+    /// Check [`Self::loss`] afterwards.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         Self::open_with(root.as_ref(), Box::new(RealFs))
     }
@@ -37,6 +39,52 @@ impl Library {
     pub fn open_within(root: impl AsRef<Path>, limit: Duration) -> Result<Self> {
         let inner = Arc::new(Inner::open(root.as_ref(), Box::new(RealFs), limit)?);
         Ok(Self { inner })
+    }
+
+    /// `Some` if the database is damaged or older than the files beside it, for example
+    /// because `library.sqlite-wal` was lost. The library is open for reading only then:
+    /// it shows what the database still knows, and changes fail with [`Error::ReadOnly`].
+    /// Put the missing file back and open it again, or call [`Self::rebuild`].
+    pub fn loss(&self) -> Option<Loss> {
+        self.inner.loss
+    }
+
+    /// Make the database of this library again, from what can still be read of it and the
+    /// files in its folder. For when [`Self::loss`] is `Some`; drop the library before.
+    ///
+    /// No file of an image is changed, replaced or deleted, and the old database is kept in
+    /// a folder of its own, see [`Rebuilt::kept`]. Lost are the changes that only the
+    /// database had: comments, states, albums, key images, and files that were indexed in
+    /// place. Studies that come back count as added now. It may be cut off at any time and
+    /// repeated.
+    ///
+    /// `progress` gets the number of files done, and of all that have to be read.
+    pub fn rebuild(
+        root: impl AsRef<Path>,
+        limit: Duration,
+        mut progress: impl FnMut(u64, u64),
+    ) -> Result<Rebuilt> {
+        Self::rebuild_with(root.as_ref(), &RealFs, limit, &mut progress)
+    }
+
+    pub(crate) fn rebuild_with(
+        root: &Path,
+        fs: &dyn FileSystem,
+        limit: Duration,
+        progress: &mut dyn FnMut(u64, u64),
+    ) -> Result<Rebuilt> {
+        let root = full_path(root).map_err(Error::io("find the library folder"))?;
+        let lock = Lock::take(&root, limit)?;
+        rebuild::rebuild(&root, fs, &lock, progress)
+    }
+
+    /// Write all changes to `library.sqlite` itself, so that it does not depend on its log.
+    /// Done after imports, and when the last [`Library`] is dropped. For a program that may
+    /// end before that.
+    pub fn checkpoint(&self) {
+        if self.loss().is_none() {
+            self.inner.checkpoint();
+        }
     }
 
     pub fn root(&self) -> &Path {
