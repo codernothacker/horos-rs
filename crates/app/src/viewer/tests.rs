@@ -218,7 +218,7 @@ fn images(p: &mut Program) -> Vec<usize> {
 
 /// Of 12 axial slices from z = 10 to z = 120, numbered to the head and to the feet. Every pixel
 /// has the value z.
-fn opposite(folder: &std::path::Path) -> std::io::Result<usize> {
+pub(crate) fn opposite(folder: &std::path::Path) -> std::io::Result<usize> {
     use make_test_data::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files};
     let mut files = Files::new(folder);
     for (series, name) in [(1, "To the head"), (2, "To the feet")] {

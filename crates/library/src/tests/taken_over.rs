@@ -293,7 +293,7 @@ fn attached_files() {
 }
 
 /// A library as a former version has left it, with two studies.
-fn version_2(folder: &Path) -> PathBuf {
+pub fn version_2(folder: &Path) -> PathBuf {
     let root = folder.join("old");
     for (id, study) in [(1, 1), (2, 2)] {
         let file = root.join(format!("files/0000/{id:010x}.dcm"));
@@ -325,7 +325,7 @@ fn version_2(folder: &Path) -> PathBuf {
     root
 }
 
-fn version(root: &Path) -> i64 {
+pub fn version(root: &Path) -> i64 {
     let db = Connection::open(root.join("library.sqlite")).unwrap();
     db.pragma_query_value(None, "user_version", |r| r.get(0))
         .unwrap()
@@ -423,7 +423,7 @@ fn killed_in_the_upgrade() {
         if !status.success() {
             killed += 1;
             // Not half: one of the versions.
-            assert!([2, 3, 4].contains(&version(&root)));
+            assert!([2, MIGRATIONS.len() as i64].contains(&version(&root)));
         }
         assert_upgraded(&root);
     }

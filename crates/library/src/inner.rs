@@ -25,6 +25,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
 
+use crate::backup::{self, Upgraded};
 use crate::error::{Error, Result, is_disk_full};
 use crate::fs::{FileSystem, ReadOnly};
 use crate::health::{self, DATABASE, Loss, Record};
@@ -212,6 +213,7 @@ pub(crate) struct Inner {
     record: Mutex<Record>,
     /// If the database is not complete. It is a copy then, and nothing is changed.
     pub loss: Option<Loss>,
+    pub upgraded: Option<Upgraded>,
     pub fs: Box<dyn FileSystem>,
     ids: Mutex<Ids>,
     /// Sources being imported, so that the watch and the network receiver do
@@ -269,7 +271,12 @@ impl Drop for Claim<'_> {
 }
 
 impl Inner {
-    pub fn open(root: &Path, fs: Box<dyn FileSystem>, wait: Duration) -> Result<Self> {
+    pub fn open(
+        root: &Path,
+        fs: Box<dyn FileSystem>,
+        wait: Duration,
+        copy_first: bool,
+    ) -> Result<Self> {
         let action = "create the library folder";
         fs.create_dir(root).map_err(Error::io(action))?;
         let root = full_path(root).map_err(Error::io(action))?;
@@ -288,6 +295,7 @@ impl Inner {
         let held = Lock::take(&root, wait)?;
         rebuild::finish_switch(&root, &*fs)?;
         let loss = health::examine(&root)?;
+        let mut upgraded = None;
         let (path, db, fs) = if loss.is_some() {
             // A copy, brought to this version. It is removed when the library is well again.
             let n = (0..).find(|n| !root.join(format!("tmp/view-{n}")).exists());
@@ -298,7 +306,24 @@ impl Inner {
             let path = root.join(DATABASE);
             let mut db = Connection::open(&path)?;
             schema::configure(&db)?;
+            if let Some(from) = schema::older(&db)? {
+                let copy = copy_first.then(|| {
+                    let copy = backup::before_upgrade(&db, from, &root, &*fs);
+                    copy.map_err(|e| match e {
+                        Error::NoRoomForCopy { .. } => e,
+                        e => Error::NoCopy(Box::new(e)),
+                    })
+                });
+                upgraded = Some(Upgraded {
+                    from,
+                    to: schema::MIGRATIONS.len() as i64,
+                    copy: copy.transpose()?,
+                });
+            }
             schema::migrate(&mut db)?;
+            if let Some(copy) = upgraded.as_ref().and_then(|u| u.copy.as_ref()) {
+                backup::keep_only(&root, &*fs, copy, |_| true);
+            }
             (path, db, fs)
         };
         let changes = health::changes(&db)?;
@@ -317,6 +342,7 @@ impl Inner {
             db: Mutex::new(db),
             record: Mutex::new(record),
             loss,
+            upgraded,
             fs,
             ids: Mutex::default(),
             claims: Mutex::default(),

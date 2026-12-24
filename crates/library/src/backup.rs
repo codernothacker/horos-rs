@@ -29,6 +29,18 @@ const FREE: u64 = 1 << 30;
 /// Pages copied at a time, 2 MB. Between them the copy can be cancelled.
 const PAGES: i32 = 512;
 
+const ACTION: &str = "make a backup of the database";
+
+/// What opening a library of an older version has done, see [`crate::Library::upgraded`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct Upgraded {
+    pub from: i64,
+    pub to: i64,
+    /// The database as it was. It stays until the next upgrade. `None` when nobody wanted it.
+    pub copy: Option<PathBuf>,
+}
+
 /// What [`crate::Library::back_up`] has done.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
@@ -138,46 +150,112 @@ pub(crate) fn back_up(
             return Ok(BackedUp::NotNeeded);
         }
     }
-    let size: i64 = from.query_row(
+    let size = size_of(&from)?;
+    let free = fs.available_space(root).map_err(Error::io(ACTION))?;
+    if free < size + FREE {
+        return Ok(BackedUp::NoRoom);
+    }
+    let made = store(&from, root, fs, &format!("library-{time}.sqlite"), cancel);
+    if !matches!(made, Ok(Some(_))) {
+        return made.map(|_| BackedUp::Cancelled);
+    }
+    for path in surplus(&list(root), time) {
+        // It is tried again after the next copy.
+        let _ = fs.remove(path);
+    }
+    Ok(BackedUp::Made)
+}
+
+fn size_of(db: &Connection) -> Result<u64> {
+    let size: i64 = db.query_row(
         "SELECT page_count * page_size FROM pragma_page_count, pragma_page_size",
         [],
         |r| r.get(0),
     )?;
-    let action = "make a backup of the database";
-    let free = fs.available_space(root).map_err(Error::io(action))?;
-    if free < size as u64 + FREE {
-        return Ok(BackedUp::NoRoom);
-    }
+    Ok(size as u64)
+}
+
+/// Only a complete and checked copy gets into the folder. `None` when it was cancelled.
+fn store(
+    from: &Connection,
+    root: &Path,
+    fs: &dyn FileSystem,
+    name: &str,
+    cancel: &AtomicBool,
+) -> Result<Option<PathBuf>> {
     let folder = root.join(FOLDER);
-    fs.create_dir(&folder).map_err(Error::io(action))?;
-    // Only a complete and checked copy gets into the folder.
-    let copy = root.join("tmp").join(format!("backup-{time}.sqlite"));
-    let made = fill(&from, &copy, cancel).and_then(|done| {
+    fs.create_dir(&folder).map_err(Error::io(ACTION))?;
+    let copy = root.join("tmp").join(format!("backup-{name}"));
+    if copy.exists() {
+        // Of a program that was stopped.
+        fs.remove(&copy).map_err(Error::io(ACTION))?;
+    }
+    let made = fill(from, &copy, cancel).and_then(|done| {
         if !done {
-            return Ok(BackedUp::Cancelled);
+            return Ok(None);
         }
-        if check(&copy) != Some(changes) {
-            return Err(Error::io(action)(std::io::ErrorKind::InvalidData.into()));
+        if check(&copy) != Some(health::changes(from)?) {
+            return Err(Error::io(ACTION)(std::io::ErrorKind::InvalidData.into()));
         }
-        let to = folder.join(format!("library-{time}.sqlite"));
+        let to = folder.join(name);
         let stored = std::fs::File::options()
             .write(true)
             .open(&copy)
             .and_then(|f| f.sync_all())
             .and_then(|()| fs.rename(&copy, &to))
             .and_then(|()| fs.sync_dir(&folder));
-        stored.map_err(Error::io(action))?;
-        Ok(BackedUp::Made)
+        stored.map_err(Error::io(ACTION))?;
+        Ok(Some(to))
     });
-    if !matches!(made, Ok(BackedUp::Made)) {
+    if !matches!(made, Ok(Some(_))) {
         let _ = fs.remove(&copy);
-        return made;
-    }
-    for path in surplus(&list(root), time) {
-        // It is tried again after the next copy.
-        let _ = fs.remove(path);
     }
     made
+}
+
+/// Copies from before an upgrade: the version, and the file. They are no part of [`list`], so
+/// they stay however many others are made.
+pub(crate) fn before_upgrades(root: &Path) -> Vec<(i64, PathBuf)> {
+    let entries = root.join(FOLDER).read_dir().into_iter().flatten().flatten();
+    let copies = entries.filter_map(|e| {
+        let name = e.file_name();
+        let rest = name.to_str()?.strip_prefix("version-")?;
+        let (version, time) = rest.strip_suffix(".sqlite")?.split_once('-')?;
+        time.parse::<UnixTime>().ok()?;
+        Some((version.parse().ok()?, e.path()))
+    });
+    copies.collect()
+}
+
+/// A copy of a database that is about to be upgraded. Nobody else uses it.
+pub(crate) fn before_upgrade(
+    db: &Connection,
+    version: i64,
+    root: &Path,
+    fs: &dyn FileSystem,
+) -> Result<PathBuf> {
+    let free = fs.available_space(root).map_err(Error::io(ACTION))?;
+    let needed = size_of(db)? + FREE;
+    if free < needed {
+        return Err(Error::NoRoomForCopy { needed, free });
+    }
+    let name = format!("version-{version}-{}.sqlite", now());
+    let made = store(db, root, fs, &name, &AtomicBool::new(false))?;
+    let made = made.ok_or(Error::io(ACTION)(std::io::ErrorKind::Interrupted.into()))?;
+    // Others of this version are from an upgrade that was stopped, and the library was
+    // perhaps used since then with the program that made it.
+    keep_only(root, fs, &made, |v| v == version);
+    Ok(made)
+}
+
+/// Removes all other copies of these versions.
+pub(crate) fn keep_only(root: &Path, fs: &dyn FileSystem, copy: &Path, of: impl Fn(i64) -> bool) {
+    for (version, path) in before_upgrades(root) {
+        if of(version) && path != copy {
+            // It is tried again after the next upgrade.
+            let _ = fs.remove(&path);
+        }
+    }
 }
 
 /// `false` when it was cancelled.

@@ -1833,7 +1833,7 @@ fn a_turning_film_keeps_the_size_of_a_volume_that_fills_the_window() {
     let to = folder.path().join("films");
     std::fs::create_dir(&to).unwrap();
     let s = scene(&mut p, tab);
-    let (eye, size, body) = (s.eye, s.size(), s.body.clone());
+    let (eye, size, body) = (s.eye, s.size(), s.body);
     let field = |part: f64| {
         let mut eye = eye;
         eye.turn_by(part * std::f64::consts::TAU, &body);

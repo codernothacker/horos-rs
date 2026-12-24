@@ -639,14 +639,21 @@ impl Drawn<'_> {
     }
 }
 
-/// The corners of the viewer, without the zoom, which means nothing on paper.
+/// The corners of the viewer, without the zoom and the size of the view. They are those of the
+/// screen, and mean nothing on paper and in a file.
 fn fields(patient: bool) -> AnnotationLayout {
     let mut fields = AnnotationLayout::default();
     if !patient {
         fields.top_right.clear();
     }
-    for line in &mut fields.bottom_left {
-        line.retain(|f| !matches!(f, AnnotationField::Zoom | AnnotationField::ImageSize));
+    let corners = [
+        &mut fields.top_left,
+        &mut fields.top_right,
+        &mut fields.bottom_left,
+        &mut fields.bottom_right,
+    ];
+    for line in corners.into_iter().flatten() {
+        line.retain(|f| !matches!(f, AnnotationField::Zoom | AnnotationField::ViewSize));
     }
     fields
 }
@@ -670,4 +677,30 @@ pub(crate) fn value(
     };
     let [lines, ..] = annotation_lines(&layout, &input);
     lines.into_iter().next().map(|line| line.text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nothing_is_said_about_the_screen() {
+        for patient in [true, false] {
+            let AnnotationLayout {
+                top_left,
+                top_right,
+                bottom_left,
+                bottom_right,
+            } = fields(patient);
+            let all: Vec<_> = [top_left, top_right, bottom_left, bottom_right]
+                .into_iter()
+                .flatten()
+                .flatten()
+                .collect();
+            assert!(all.contains(&AnnotationField::ImageSize));
+            assert!(all.contains(&AnnotationField::Window));
+            assert!(!all.contains(&AnnotationField::ViewSize));
+            assert!(!all.contains(&AnnotationField::Zoom));
+        }
+    }
 }

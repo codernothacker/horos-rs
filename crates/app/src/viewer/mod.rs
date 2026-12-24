@@ -27,7 +27,7 @@ pub mod slab;
 #[cfg(test)]
 mod slab_tests;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 mod text;
 mod tile;
 mod toolbar;

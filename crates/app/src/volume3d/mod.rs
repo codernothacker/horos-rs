@@ -23,7 +23,7 @@ mod editor;
 mod eye;
 mod gpu;
 mod icons;
-mod save;
+pub mod save;
 mod scene;
 mod surface;
 #[cfg(test)]

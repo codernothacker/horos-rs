@@ -6,7 +6,9 @@ mod dicom;
 mod earlier;
 mod large;
 mod lost;
+mod measures;
 mod taken_over;
+mod upgrade;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -347,7 +349,8 @@ fn a_file_is_claimed_once() {
         let dir = tempfile::tempdir().unwrap();
         let fs = Box::new(crate::fs::RealFs);
         let library =
-            crate::inner::Inner::open(&dir.path().join("library"), fs, Duration::ZERO).unwrap();
+            crate::inner::Inner::open(&dir.path().join("library"), fs, Duration::ZERO, true)
+                .unwrap();
         let path = Path::new("file");
         let first = library.claim(path).unwrap();
         assert!(library.claim(path).is_none());

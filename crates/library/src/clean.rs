@@ -187,6 +187,7 @@ pub(crate) fn propose(library: &Inner, policy: &AutocleanPolicy) -> Result<Vec<C
             comment <> '' OR EXISTS
                 (SELECT 1 FROM series c WHERE c.study = s.id AND c.comment <> '')
                 OR EXISTS (SELECT 1 FROM study_note n WHERE n.study = s.id)
+                OR EXISTS (SELECT 1 FROM space_measure m WHERE m.study = s.id)
                 OR EXISTS (SELECT 1 FROM attachment a WHERE a.study = s.id),
             (SELECT ifnull(sum(size), 0) FROM image i WHERE i.study = s.id AND i.path IS NULL)
          FROM study s",

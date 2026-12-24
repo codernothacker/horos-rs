@@ -27,6 +27,19 @@ pub enum Error {
     InUse,
     #[error("the library was made by a newer version (schema {found}, this program knows {known})")]
     NewerVersion { found: i64, known: i64 },
+    /// The library is of an older version and was not changed. See
+    /// [`crate::Library::open_without_copy`].
+    #[error(
+        "the library is of an older version, and there is no room for a copy of its database \
+         before it is upgraded ({} MB needed, {} MB free)", .needed.div_ceil(1 << 20), .free >> 20
+    )]
+    NoRoomForCopy { needed: u64, free: u64 },
+    /// The same for another reason.
+    #[error(
+        "the library is of an older version, and a copy of its database could not be made \
+         before it is upgraded: {0}"
+    )]
+    NoCopy(Box<Error>),
     #[error("the {0} is not in the library")]
     NotFound(&'static str),
     /// Nothing was deleted.
