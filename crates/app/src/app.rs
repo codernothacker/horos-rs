@@ -2002,6 +2002,7 @@ impl TabViewer for Tabs<'_> {
                         },
                         thumbnails: &mut app.thumbnails,
                         settings: &mut app.settings.browser,
+                        reports: &mut app.features.report.states,
                         importing: app.importing.as_ref(),
                         open_studies: app.views.values().map(|v| v.study).collect(),
                         keys: self.keys == Some(Tab::Studies),

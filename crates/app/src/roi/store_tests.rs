@@ -494,3 +494,39 @@ fn a_roi_stays_on_its_image_when_others_arrive() {
         assert_eq!(drawn(&mut p).len(), count);
     }
 }
+
+#[test]
+fn rois_of_all_kinds_make_a_table_with_units() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    settle(&mut p);
+    let store = store(&mut p);
+    let none = super::measured(&store.library, store.study).unwrap();
+    assert!(none.set.is_none() && none.notes.is_empty());
+    let snapshot = elsewhere(&mut p, all_kinds(), false);
+    store.save(&snapshot).unwrap();
+    let measured = super::measured(&store.library, store.study).unwrap();
+    assert_eq!(measured.notes, [""; 0]);
+    let table = viewer_report::measurement_table(&measured.set.unwrap(), |i| {
+        assert!(!i.image.sop_instance_uid.is_empty());
+        "Image 1".into()
+    });
+    let rows: Vec<String> = table.rows.iter().map(|r| r.join("|")).collect();
+    for wanted in [
+        "Region 0|Image 1|Length|34.5 mm",
+        "Region 2|Image 1|Angle|90°",
+        "Region 3|Image 1|Cobb angle|26.4°",
+        "Region 4|Image 1|Area|80 mm²",
+        "Region 4|Image 1|Perimeter|36 mm",
+        "Region 5|Image 1|Area|251.3 mm²",
+        "Region 5|Image 1|Mean|110.0 HU",
+        "Region 5|Image 1|Standard Deviation|20.9 HU",
+        "Region 5|Image 1|Maximum|151 HU",
+        "Region 6|Image 1|Area|583.8 mm²",
+    ] {
+        assert!(rows.iter().any(|r| r == wanted), "{wanted}: {rows:#?}");
+    }
+    let any = |text: &str| rows.iter().any(|r| r.contains(text));
+    assert!(any("Region 8|Image 1|Area") && any("Region 11|Image 1|Mean"));
+    assert!(!any("pixels") && !any("Total") && !any("NaN"), "{rows:#?}");
+}

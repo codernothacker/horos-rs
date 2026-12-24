@@ -22,7 +22,9 @@ pub fn measurement_table(set: &RoiSet, image: impl Fn(&SourceImage) -> String) -
             };
             let place = image(&source.image);
             for m in measurements(&source.image, entry) {
-                rows.push(vec![name.clone(), place.clone(), what(&m), amount(&m)]);
+                if let Some(what) = what(&m) {
+                    rows.push(vec![name.clone(), place.clone(), what, amount(&m)]);
+                }
             }
         }
     }
@@ -32,14 +34,19 @@ pub fn measurement_table(set: &RoiSet, image: impl Fn(&SourceImage) -> String) -
     }
 }
 
-fn what(m: &Measurement) -> String {
-    let mut text = m.quantity.meaning.to_string();
-    let more = [&m.derivation, &m.method].into_iter().flatten();
-    let more: Vec<_> = more.map(|c| c.meaning.as_ref()).collect();
-    if !more.is_empty() {
-        text += &format!(" ({})", more.join(", "));
-    }
-    text
+/// Said to nobody in a report. The table that the ROI tools write has them.
+const LEFT_OUT: [&str; 2] = [
+    // Number of pixels
+    "130922",
+    // The sum of all values
+    "255619001",
+];
+
+/// Short, such as `Mean` of values, whose kind the unit tells. How it was measured is in the
+/// object of the ROIs.
+fn what(m: &Measurement) -> Option<String> {
+    let code = m.derivation.as_ref().unwrap_or(&m.quantity);
+    (!LEFT_OUT.contains(&&*code.value)).then(|| code.meaning.to_string())
 }
 
 fn amount(m: &Measurement) -> String {

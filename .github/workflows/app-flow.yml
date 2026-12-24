@@ -22,6 +22,17 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
       - run: target/release/examples/make_test_data.exe ${{ matrix.part == 'restart' && 'base' || matrix.part }} data
+      - name: LibreOffice
+        if: matrix.part == 'report'
+        shell: pwsh
+        run: |
+          # The mirrors do not always have the file.
+          foreach ($i in 1..5) {
+            choco install libreoffice-fresh --no-progress -y
+            if (Test-Path "$env:ProgramFiles/LibreOffice/program/soffice.exe") { exit 0 }
+            Start-Sleep -Seconds 20
+          }
+          exit 1
       - name: Flow with software DX12
         shell: pwsh
         run: |

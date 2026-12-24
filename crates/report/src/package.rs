@@ -236,6 +236,49 @@ impl Package {
     }
 }
 
+/// What a document of the user may be. It may have more than a template.
+const MAX_UNPACKED: u64 = 1 << 30;
+
+/// Whether this is a document from its first to its last byte. Nothing is left out or judged:
+/// it is the text of the user.
+pub(crate) fn whole(bytes: &[u8]) -> Result<()> {
+    let damaged = |_| Error::Damaged("a file in it");
+    let mut zip = ZipArchive::new(Cursor::new(bytes)).map_err(|_| Error::NotOdt)?;
+    if zip.len() > MAX_ENTRIES {
+        return Err(Error::TooLarge("too many files in it"));
+    }
+    let (mut kind, mut content, mut manifest) = (Vec::new(), None, None);
+    let mut left = MAX_UNPACKED;
+    for i in 0..zip.len() {
+        if zip.by_index_raw(i).map_err(damaged)?.encrypted() {
+            return Err(Error::Encrypted);
+        }
+        let entry = zip.by_index(i).map_err(damaged)?;
+        let name = entry.name().map_err(damaged)?.into_owned();
+        // Reading to the end also compares the checksum.
+        let mut entry = entry.take(left + 1);
+        let read = match &*name {
+            "mimetype" => entry.read_to_end(&mut kind).map(|n| n as u64),
+            "content.xml" => entry
+                .read_to_end(content.insert(Vec::new()))
+                .map(|n| n as u64),
+            "META-INF/manifest.xml" => entry
+                .read_to_end(manifest.insert(Vec::new()))
+                .map(|n| n as u64),
+            _ => std::io::copy(&mut entry, &mut std::io::sink()),
+        };
+        let read = read.map_err(|_| Error::Damaged("a file in it"))?;
+        left = left.checked_sub(read).ok_or(Error::TooLarge("the file"))?;
+    }
+    if kind.trim_ascii() != MIMETYPE.as_bytes() {
+        return Err(Error::NotOdt);
+    }
+    if manifest.is_some_and(|m| m.windows(15).any(|w| w == b"encryption-data")) {
+        return Err(Error::Encrypted);
+    }
+    xml::read(&content.ok_or(Error::Damaged("it has no content"))?).map(drop)
+}
+
 /// Of a file that is left out.
 fn what_is_lost(name: &str) -> Option<Removed> {
     let folder = name.split('/').next().unwrap_or_default();

@@ -34,6 +34,7 @@ mod panel;
 mod paper;
 mod settings;
 mod store;
+pub use store::{SavedRois, measured};
 #[cfg(test)]
 mod store_tests;
 #[cfg(test)]
