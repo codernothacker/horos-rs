@@ -3,6 +3,10 @@
 //! The result is exactly the set of voxels that satisfy the criterion and are connected
 //! to the seed by such voxels. Voxels that are not finite never belong to it.
 //!
+//! # Sets of voxels
+//! [`Field::within`] and [`Region::row`] have one bit per voxel. Every row starts with a new
+//! word and takes `dims[0].div_ceil(64)` of them; the lowest bit is the first column.
+//!
 //! Calls run until they are done; put them on a thread. The callback reports progress
 //! and can stop the work.
 
@@ -16,6 +20,16 @@ use viewer_types::{Frame, Pixels, Volume};
 pub struct Field<'a> {
     dims: [u32; 3],
     values: &'a [f32],
+    allowed: Option<&'a [u64]>,
+}
+
+/// A row of a [`Field`].
+#[derive(Clone, Copy)]
+struct Line<'a> {
+    values: &'a [f32],
+    allowed: Option<&'a [u64]>,
+    /// Its first word in a set.
+    word: usize,
 }
 
 impl<'a> Field<'a> {
@@ -26,7 +40,22 @@ impl<'a> Field<'a> {
         if count != Some(values.len()) {
             return Err(GrowError::BadSize);
         }
-        Ok(Field { dims, values })
+        Ok(Field {
+            dims,
+            values,
+            allowed: None,
+        })
+    }
+
+    /// Only the voxels of a set. The others are as if they were not finite.
+    pub fn within(self, allowed: &'a [u64]) -> Result<Self, GrowError> {
+        if words(self.dims) != Some(allowed.len()) {
+            return Err(GrowError::BadSize);
+        }
+        Ok(Field {
+            allowed: Some(allowed),
+            ..self
+        })
     }
 
     /// One image, as a volume of one slice.
@@ -41,9 +70,37 @@ impl<'a> Field<'a> {
         Self::new(volume.dims, &volume.voxels)
     }
 
-    fn row(&self, y: u32, z: u32) -> usize {
-        self.dims[0] as usize * (y as usize + self.dims[1] as usize * z as usize)
+    fn line(&self, y: u32, z: u32) -> Line<'a> {
+        let (width, size) = (self.dims[0] as usize, row_words(self.dims));
+        let row = y as usize + self.dims[1] as usize * z as usize;
+        Line {
+            values: &self.values[row * width..(row + 1) * width],
+            allowed: self.allowed.map(|a| &a[row * size..(row + 1) * size]),
+            word: row * size,
+        }
     }
+}
+
+impl Line<'_> {
+    fn value(&self, x: u32) -> f64 {
+        let allowed = self.allowed.is_none_or(|a| get(a, x));
+        if allowed {
+            f64::from(self.values[x as usize])
+        } else {
+            f64::NAN
+        }
+    }
+}
+
+fn row_words(dims: [u32; 3]) -> usize {
+    dims[0].div_ceil(64) as usize
+}
+
+/// Of a set. `None` if that is more than fits.
+fn words(dims: [u32; 3]) -> Option<usize> {
+    row_words(dims)
+        .checked_mul(dims[1] as usize)?
+        .checked_mul(dims[2] as usize)
 }
 
 /// Which voxels belong together.
@@ -76,8 +133,8 @@ pub enum Connectivity {
 pub struct Options {
     pub criterion: Criterion,
     pub connectivity: Connectivity,
-    /// Limit for the memory of the call, the result included, in bytes. One bit per
-    /// voxel of the grid is always needed; the rest depends on the shape.
+    /// Limit for the memory of the call, the result included, in bytes. A set
+    /// of the voxels of the grid is always needed; the rest depends on the shape.
     pub max_bytes: u64,
 }
 
@@ -153,10 +210,15 @@ impl Region {
 
     pub fn contains(&self, x: u32, y: u32, z: u32) -> bool {
         let [w, h, d] = self.dims;
-        x < w && y < h && z < d && {
-            let i = x as usize + w as usize * (y as usize + h as usize * z as usize);
-            get(&self.bits, i)
-        }
+        x < w && y < h && z < d && get(self.row(y, z), x)
+    }
+
+    /// The bits of a row. Panics outside the grid.
+    pub fn row(&self, y: u32, z: u32) -> &[u64] {
+        assert!(y < self.dims[1] && z < self.dims[2], "no such row");
+        let size = row_words(self.dims);
+        let start = size * (y as usize + self.dims[1] as usize * z as usize);
+        &self.bits[start..start + size]
     }
 
     /// The part on one slice. `None` if there is nothing.
@@ -192,7 +254,7 @@ pub fn grow(
     if (0..3).any(|i| seed[i] >= field.dims[i]) {
         return Err(GrowError::SeedOutside);
     }
-    let value = f64::from(field.values[field.row(seed[1], seed[2]) + seed[0] as usize]);
+    let value = field.line(seed[1], seed[2]).value(seed[0]);
     if !value.is_finite() {
         return Err(GrowError::SeedNotIncluded);
     }
@@ -257,7 +319,7 @@ impl<'a> Work<'a> {
         options: &Options,
         progress: &'a mut dyn FnMut(Progress) -> ControlFlow<()>,
     ) -> Result<Self, GrowError> {
-        let words = field.values.len().div_ceil(64);
+        let words = words(field.dims).ok_or(GrowError::OutOfMemory)?;
         let limit = options.max_bytes;
         if words as u64 * 8 > limit {
             return Err(GrowError::TooLarge { limit });
@@ -316,7 +378,7 @@ impl<'a> Work<'a> {
         self.region.range = range;
         self.region.bounds = self.seed.map(|s| [s, s]);
         let [x, y, z] = self.seed;
-        if !self.accepts(self.field.row(y, z) + x as usize) {
+        if !self.accepts(self.field.line(y, z), x) {
             return Err(GrowError::SeedNotIncluded);
         }
         self.add_run(x, y, z)?;
@@ -335,15 +397,14 @@ impl<'a> Work<'a> {
                     } else {
                         (run.first, run.last)
                     };
-                    let row = self.field.row(y, z);
+                    let line = self.field.line(y, z);
                     while x <= last {
-                        let i = row + x as usize;
                         self.looked_at(1)?;
-                        if !self.accepts(i) {
+                        if !self.accepts(line, x) {
                             x += 1;
-                        } else if get(&self.region.bits, i) {
+                        } else if get(&self.region.bits[line.word..], x) {
                             // Runs are added whole, so the rest of this one is there too.
-                            while x <= last && self.accepts(row + x as usize) {
+                            while x <= last && self.accepts(line, x) {
                                 x += 1;
                                 self.looked_at(1)?;
                             }
@@ -357,8 +418,8 @@ impl<'a> Work<'a> {
         self.report()
     }
 
-    fn accepts(&self, i: usize) -> bool {
-        let v = f64::from(self.field.values[i]);
+    fn accepts(&self, line: Line<'_>, x: u32) -> bool {
+        let v = line.value(x);
         let [low, high] = self.region.range;
         v.is_finite() && low <= v && v <= high
     }
@@ -366,16 +427,17 @@ impl<'a> Work<'a> {
     /// Adds all accepted voxels that are connected to `x` within its row, and returns
     /// the last one.
     fn add_run(&mut self, x: u32, y: u32, z: u32) -> Result<u32, GrowError> {
-        let row = self.field.row(y, z);
+        let line = self.field.line(y, z);
         let (mut first, mut last) = (x, x);
-        while first > 0 && self.accepts(row + first as usize - 1) {
+        while first > 0 && self.accepts(line, first - 1) {
             first -= 1;
         }
-        while last + 1 < self.field.dims[0] && self.accepts(row + last as usize + 1) {
+        while last + 1 < self.field.dims[0] && self.accepts(line, last + 1) {
             last += 1;
         }
-        for i in row + first as usize..=row + last as usize {
-            self.region.bits[i / 64] |= 1 << (i % 64);
+        let bits = &mut self.region.bits[line.word..];
+        for x in first..=last {
+            bits[x as usize / 64] |= 1 << (x % 64);
         }
         let found = u64::from(last - first) + 1;
         self.region.count += found;
@@ -412,11 +474,9 @@ impl<'a> Work<'a> {
         let mut sums = Sums::default();
         for z in zs {
             for y in ys.clone() {
-                let row = self.field.row(y, z);
-                let values =
-                    &self.field.values[row + *xs.start() as usize..=row + *xs.end() as usize];
-                values.iter().for_each(|v| sums.add(*v));
-                self.looked_at(values.len() as u64)?;
+                let line = self.field.line(y, z);
+                xs.clone().for_each(|x| sums.add(line.value(x)));
+                self.looked_at(u64::from(xs.end() - xs.start()) + 1)?;
             }
         }
         Ok(sums)
@@ -425,20 +485,26 @@ impl<'a> Work<'a> {
     /// Of the region found last.
     fn sums(&mut self) -> Result<Sums, GrowError> {
         let mut sums = Sums::default();
-        for word in 0..self.region.bits.len() {
-            let mut bits = self.region.bits[word];
-            while bits != 0 {
-                sums.add(self.field.values[word * 64 + bits.trailing_zeros() as usize]);
-                bits &= bits - 1;
+        let [_, [y0, y1], [z0, z1]] = self.region.bounds;
+        for z in z0..=z1 {
+            for y in y0..=y1 {
+                let line = self.field.line(y, z);
+                for word in 0..row_words(self.field.dims) {
+                    let mut bits = self.region.bits[line.word + word];
+                    while bits != 0 {
+                        sums.add(line.value(word as u32 * 64 + bits.trailing_zeros()));
+                        bits &= bits - 1;
+                    }
+                }
+                self.looked_at(u64::from(self.field.dims[0]))?;
             }
-            self.looked_at(64)?;
         }
         Ok(sums)
     }
 }
 
-fn get(bits: &[u64], i: usize) -> bool {
-    bits[i / 64] >> (i % 64) & 1 != 0
+fn get(row: &[u64], x: u32) -> bool {
+    row[x as usize / 64] >> (x % 64) & 1 != 0
 }
 
 /// Mean and squared distances from it, updated value by value.
@@ -450,11 +516,10 @@ struct Sums {
 }
 
 impl Sums {
-    fn add(&mut self, v: f32) {
+    fn add(&mut self, v: f64) {
         if !v.is_finite() {
             return;
         }
-        let v = f64::from(v);
         self.count += 1.0;
         let before = v - self.mean;
         self.mean += before / self.count;
