@@ -135,23 +135,38 @@ impl ImageText<'_> {
         taken.extend(self.obstacles.iter().filter(|o| o.intersects(rect)));
         let letters = header_edge_labels(self.header, &view);
         let letter = if small { 12.0 } else { 14.0 };
-        for (text, align) in [
-            (letters.left, Align2::LEFT_CENTER),
-            (letters.right, Align2::RIGHT_CENTER),
-            (letters.top, Align2::CENTER_TOP),
-            (letters.bottom, Align2::CENTER_BOTTOM),
+        // The sides are always there, and make room where a control is.
+        let controls: Vec<Rect> = taken.iter().map(|r| r.expand(3.0)).collect();
+        let out = Out {
+            painter,
+            obstacles: &controls,
+            written: Vec::new(),
+        };
+        let mut raised = 0.0;
+        for (text, align, step) in [
+            (letters.left, Align2::LEFT_CENTER, 1.0),
+            (letters.right, Align2::RIGHT_CENTER, 1.0),
+            (letters.top, Align2::CENTER_TOP, 1.0),
+            (letters.bottom, Align2::CENTER_BOTTOM, -1.0),
         ] {
             if text.is_empty() {
                 continue;
             }
-            let at = align.pos_in_rect(&inner);
+            let usual = {
+                let galley = painter.layout_no_wrap(text.clone(), font(letter), theme::ANNOTATION);
+                align.anchor_size(align.pos_in_rect(&inner), galley.size())
+            };
+            let at = align.pos_in_rect(&out.make_room(usual, step, inner));
             let place = image_text(painter, at, align, &text, letter, theme::ANNOTATION);
+            if align == Align2::CENTER_BOTTOM {
+                raised = usual.bottom() - place.bottom();
+            }
             taken.push(place);
             written.push((text, place));
         }
 
         if !self.repeated {
-            let (label, places) = self.rulers(painter, rect, size);
+            let (label, places) = self.rulers(&out, rect, size, raised);
             taken.extend(places);
             written.extend(label);
         }
@@ -410,7 +425,6 @@ impl ImageText<'_> {
         out.written
     }
 
-    /// A line of a round length at the bottom left.
     /// In a tile for which even the short texts are too much: whose image it is, its day and
     /// number, and the sides. Anything else only where it has room.
     fn tiny(&self, painter: &Painter, title: &Title, view: &ViewTransform) -> Vec<(String, Rect)> {
@@ -499,6 +513,7 @@ impl ImageText<'_> {
         out.written
     }
 
+    /// A line of a round length at the bottom left.
     fn scale(&self, out: &mut Out, low: Rect, view: &ViewTransform, size: f32) {
         let Some(spacing) = self.header.pixel_spacing else {
             return;
@@ -536,10 +551,12 @@ impl ImageText<'_> {
     /// Below the middle of the image and at its left. Returns the text and the places.
     fn rulers(
         &self,
-        painter: &Painter,
+        out: &Out,
         rect: Rect,
         size: f32,
+        raised: f32,
     ) -> (Option<(String, Rect)>, Vec<Rect>) {
+        let painter = out.painter;
         let none = (None, Vec::new());
         let (Some(spacing), Some(view)) = (self.header.pixel_spacing, self.viewport.view()) else {
             return none;
@@ -556,7 +573,10 @@ impl ImageText<'_> {
         } else {
             bar.label
         };
-        let middle = pos2(rect.center().x, rect.bottom() - 28.0);
+        // Above the letter of the side, and above the controls.
+        let usual = pos2(rect.center().x, rect.bottom() - 28.0 - raised);
+        let place = Rect::from_center_size(usual, vec2(length + 6.0, 12.0));
+        let middle = out.make_room(place, -1.0, rect).center();
         let half = vec2(length / 2.0, 0.0);
         ruler(painter, middle - half, middle + half);
         let mut places = vec![Rect::from_center_size(middle, vec2(length + 6.0, 12.0))];

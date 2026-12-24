@@ -3,7 +3,7 @@
 use super::{State, StudyView, Tile, Title};
 use crate::app::App;
 use crate::testing::*;
-use eframe::egui::{self, Key, Modifiers, PointerButton, vec2};
+use eframe::egui::{self, Key, Modifiers, PointerButton, pos2, vec2};
 use egui_kittest::kittest::Queryable;
 
 #[test]
@@ -1139,6 +1139,47 @@ fn no_text_lies_on_another() {
                         assert!(apart, "{where_}: {a} {at:?} and {b} {other:?}");
                     }
                 }
+            }
+        }
+    }
+}
+
+/// The texts of the level "Full" too: the sides and the ruler stay above the row with the
+/// presets.
+#[test]
+fn full_texts_lie_beside_the_controls() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).with_view(id, |view, services| view.set_layout(1, 1, services));
+    app(&mut p)
+        .settings_mut()
+        .viewer
+        .set_level(crate::viewer::settings::Annotations::Full);
+    for [width, height] in [[1920.0, 1000.0], [1000.0, 700.0], [1000.0, 560.0]] {
+        p.set_size(vec2(width, height));
+        until(&mut p, "images", |a| {
+            view(a).is_some_and(StudyView::settled)
+        });
+        p.run_steps(4);
+        // Over the active tool, so that its row opens.
+        p.hover_at(pos2(width / 2.0, height - 45.0));
+        p.run_steps(6);
+        let controls = super::controls::taken(&p.ctx);
+        let lowest = |r: &&egui::Rect| r.width() > 200.0 && r.top() > height / 2.0;
+        let pills = controls.iter().filter(lowest).count();
+        assert!(pills >= 2, "{width}: the row is not open: {controls:?}");
+        let content = view(app(&mut p)).unwrap().active().unwrap();
+        let written = content.cells()[0].written.clone();
+        let sides = ["A", "P", "R", "L"].map(|s| written.iter().any(|w| w.0 == s));
+        assert_eq!(sides, [true; 4], "{written:?}");
+        for (text, at) in &written {
+            for control in &controls {
+                let both = at.intersect(*control);
+                let apart = both.width() < 1.0 || both.height() < 1.0;
+                assert!(apart, "{width}x{height}: {text} {at} below {control}");
             }
         }
     }
