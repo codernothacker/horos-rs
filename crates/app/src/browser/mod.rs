@@ -37,9 +37,9 @@ mod work;
 
 pub use card::series_thumbnail;
 pub use importing::{Importing, Report};
+pub use papers::Papers;
 #[cfg(test)]
 pub use papers::copy_to;
-pub use papers::{Papers, start_program};
 pub use patients::View;
 pub use settings::{Clean, Settings};
 pub use side::{Activity, Source};
@@ -50,12 +50,12 @@ pub use words::{count, series as series_title, size, study as study_name, time};
 
 use crate::hero::Heroes;
 use crate::tasks::{Bus, Message, Services};
-use crate::theme;
 use crate::viewer::marked::Marked;
 use crate::viewer::{self, Gfx};
+use crate::{look, theme};
 use delete::Deleting;
 use dialog::Dialog;
-use eframe::egui::{self, Rect, Ui};
+use eframe::egui::{self, Rect, Shape, Ui};
 use filter::FilterForm;
 use lower::Large;
 use outline::Outline;
@@ -259,6 +259,8 @@ pub struct Browser {
     hero_caption: Option<String>,
     /// The page of a patient was drawn since the last frame.
     page_seen: bool,
+    /// What lies on the ground of the table in this frame.
+    covered: Vec<Rect>,
     /// Scrolls to the selected study as soon as its place is known.
     to_selection: bool,
 }
@@ -322,6 +324,7 @@ impl Browser {
             earlier: None,
             hero_caption: None,
             page_seen: false,
+            covered: Vec::new(),
             to_selection: false,
         }
     }
@@ -771,9 +774,22 @@ impl Browser {
                 self.patients_ui(ui, cx);
             }
             View::Table => {
+                let whole = ui.available_rect_before_wrap();
+                let ground = ui.painter().add(Shape::Noop);
+                let slow = look::is_software(ui.ctx());
+                if !slow {
+                    patients::ground(ui, whole);
+                }
+                self.covered.clear();
                 self.tool_bar(ui, cx);
                 self.notes_ui(ui);
                 self.parts(ui, cx);
+                if slow {
+                    // A processor needs as long for what nobody sees below the parts.
+                    let free = theme::around(whole, &self.covered).into_iter();
+                    let free = free.map(|r| Shape::rect_filled(r, 0.0, look::GROUND));
+                    ui.painter().set(ground, Shape::Vec(free.collect()));
+                }
             }
         }
         self.dragged(ui.ctx());
@@ -786,7 +802,10 @@ impl Browser {
     /// As in Horos: albums, sources and activity at the left, the list and beside it the
     /// studies of the patient, below them small pictures and a large one, and a bar.
     fn parts(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
-        let whole = ui.available_rect_before_wrap();
+        use split::{GAP, PAD};
+        let whole = ui
+            .available_rect_before_wrap()
+            .shrink2(egui::vec2(GAP, 0.0));
         let height = theme::CONTROL + 8.0;
         let (main, bar) = whole.split_top_bottom_at_y(whole.bottom() - height);
         let mut panes = cx.settings.panes;
@@ -795,9 +814,11 @@ impl Browser {
         if cx.settings.albums && main.width() >= albums::ROOM {
             let side = panes.side.clamp(120.0, 400.0f32.min(main.width() - 480.0));
             let (left, rest) = main.split_left_right_at_x(main.left() + side);
-            right = rest.with_min_x(rest.left() + 1.0);
-            split::part(ui, left, "side", |ui| self.side(ui, cx));
-            let line = Rect::from_x_y_ranges(left.right()..=left.right() + 1.0, main.y_range());
+            right = rest.with_min_x(rest.left() + GAP);
+            self.covered.push(split::inside(left));
+            split::card(ui, left, "side", |ui| self.side(ui, cx));
+            let x = left.right() + GAP / 2.0;
+            let line = Rect::from_x_y_ranges(x - 0.5..=x + 0.5, main.y_range());
             let (by, d) = split::divider(ui, line, "Divider of albums and studies");
             if by != 0.0 {
                 panes.side = side + by;
@@ -805,36 +826,41 @@ impl Browser {
             moved.push(d);
         }
 
-        let most = (right.height() - split::HEADER - 6.0 * split::ROW).max(lower::CELL.y);
-        let low = panes.lower.clamp(lower::CELL.y, most);
+        let least = lower::CELL.y + 2.0 * PAD;
+        let list = split::HEADER + 6.0 * split::ROW + 2.0 * PAD;
+        let most = (right.height() - GAP - list).max(least);
+        let low = panes.lower.clamp(least, most);
         let (upper, lower) = right.split_top_bottom_at_y(right.bottom() - low);
+        let upper = upper.with_max_y(upper.bottom() - GAP);
         let mut list = upper;
         if cx.settings.panes.show_history && upper.width() >= 640.0 {
             let width = panes.history.clamp(120.0, upper.width() / 2.0);
             let (left, history) = upper.split_left_right_at_x(upper.right() - width);
-            list = left;
-            let place = history.with_min_x(history.left() + 1.0);
-            split::part(ui, place, "history", |ui| self.history_ui(ui, cx));
-            let line = Rect::from_x_y_ranges(left.right()..=left.right() + 1.0, upper.y_range());
+            list = left.with_max_x(left.right() - GAP);
+            self.covered.push(split::inside(history));
+            split::card(ui, history, "history", |ui| self.history_ui(ui, cx));
+            let x = list.right() + GAP / 2.0;
+            let line = Rect::from_x_y_ranges(x - 0.5..=x + 0.5, upper.y_range());
             let (by, d) = split::divider(ui, line, "Divider of studies and history");
             if by != 0.0 {
                 panes.history = width - by;
             }
             moved.push(d);
         }
-        split::part(ui, list, "list", |ui| self.table(ui, cx));
+        self.covered.push(split::inside(list));
+        split::card(ui, list, "list", |ui| self.table(ui, cx));
 
         // The slider lies in the bar below the large picture, when there is room.
         let edge = lower::matrix_edge(lower, panes.matrix);
         let strip = edge - bar.left() < 560.0;
-        let pictures = lower.with_min_y(lower.top() + 1.0);
-        split::part(ui, pictures, "lower", |ui| {
+        split::free(ui, lower, "lower", |ui| {
             let matrix = &mut cx.settings.panes.matrix;
             *matrix = panes.matrix;
-            self.lower(ui, pictures, strip, cx);
+            self.lower(ui, lower, strip, cx);
         });
         panes.matrix = cx.settings.panes.matrix;
-        let line = Rect::from_x_y_ranges(right.x_range(), lower.top()..=lower.top() + 1.0);
+        let y = upper.bottom() + GAP / 2.0;
+        let line = Rect::from_x_y_ranges(right.x_range(), y - 0.5..=y + 0.5);
         let (by, d) = split::divider(ui, line, "Divider of studies and pictures");
         if by != 0.0 {
             panes.lower = low - by;

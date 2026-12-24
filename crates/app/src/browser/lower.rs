@@ -1,12 +1,12 @@
 //! Below the list: small pictures of the series of the selected study, or of the images of the
 //! selected series, and beside them one series in large.
 
-use super::card::picture;
 use super::split::{self, divider, part};
 use super::{Answer, Browser, BrowserContext, Request, View, words};
+use crate::look::{self, DIM, INK, WARN, Weight};
 use crate::roi::is_roi_series;
 use crate::tasks::{Bus, Message, Services};
-use crate::theme::{self, DIM, HOVER, PANEL, SELECTED, SMALL, TEXT, WARN};
+use crate::theme;
 use crate::viewer::Single;
 use eframe::egui::{
     self, CursorIcon, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, Vec2, WidgetInfo, pos2,
@@ -16,12 +16,13 @@ use std::time::{Duration, Instant};
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
 
 pub const CELL: Vec2 = vec2(105.0, 113.0);
-/// Neighbours share their border.
 const STEP: Vec2 = vec2(104.0, 112.0);
 /// Two lines of the name, and one for the number of images.
 const TEXTS: f32 = 34.0;
 /// Room for the bar at the right of the small pictures.
 const BAR: f32 = 10.0;
+/// What the small pictures need besides.
+const AROUND: f32 = BAR + 2.0 * split::PAD;
 /// The large picture is never narrower.
 const LEAST_PREVIEW: f32 = 200.0;
 /// Slider below the large picture.
@@ -156,18 +157,19 @@ impl Browser {
     pub(super) fn lower(&mut self, ui: &mut Ui, rect: Rect, strip: bool, cx: &mut BrowserContext) {
         let edge = matrix_edge(rect, cx.settings.panes.matrix);
         let (left, right) = rect.split_left_right_at_x(edge);
-        part(ui, left, "matrix", |ui| self.matrix(ui, cx));
+        let right = right.with_min_x(right.left() + split::GAP);
+        self.covered.push(split::inside(left));
+        split::card(ui, left, "matrix", |ui| self.matrix(ui, cx));
         let bottom = if strip { STRIP } else { 0.0 };
         let (large, below) = right.split_top_bottom_at_y(right.bottom() - bottom);
-        part(ui, large.with_min_x(large.left() + 1.0), "large", |ui| {
-            self.large_ui(ui, cx)
-        });
+        self.covered.push(split::inside(large));
+        part(ui, large, "large", |ui| self.large_ui(ui, cx));
         if strip {
-            ui.painter().rect_filled(below, 0.0, PANEL);
             let below = below.shrink2(vec2(8.0, 0.0));
             part(ui, below, "large-strip", |ui| self.slider(ui, cx));
         }
-        let line = Rect::from_x_y_ranges(edge - 0.5..=edge + 0.5, rect.y_range());
+        let x = edge + split::GAP / 2.0;
+        let line = Rect::from_x_y_ranges(x - 0.5..=x + 0.5, rect.y_range());
         let (_, d) = divider(ui, line, "Divider of small and large pictures");
         let panes = &mut cx.settings.panes;
         if d.dragged()
@@ -186,7 +188,6 @@ impl Browser {
 
     fn matrix(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, theme::WELL);
         let rows = match &self.preview {
             Some((_, Ok(rows))) => rows.clone(),
             Some((_, Err(e))) => {
@@ -219,12 +220,14 @@ impl Browser {
         cx: &mut BrowserContext,
     ) {
         let shown = self.shown_series().map(|s| s.id);
+        let study = rows.first().and_then(|s| self.color_of(s.study));
+        let color = study.unwrap_or(look::NOW);
         let area = egui::ScrollArea::vertical().id_salt(("series", rows.first().map(|s| s.study)));
         cells(ui, area, rows.len(), columns, |ui, i, rect| {
             let series = &rows[i];
             let on = self.series_selected.contains(&series.id)
                 || (self.series_selected.is_empty() && shown == Some(series.id));
-            let cell = series_cell(ui, rect, series, on, cx);
+            let cell = series_cell(ui, rect, series, (on, color), cx);
             if cell.clicked() {
                 let add = ui.input(|i| i.modifiers.command);
                 if !add {
@@ -254,6 +257,7 @@ impl Browser {
         cx: &mut BrowserContext,
     ) {
         let place = self.large_image().map(|p| p.0);
+        let color = self.color_of(series.study).unwrap_or(look::NOW);
         let entries = match &mut self.large {
             Some(Large {
                 row,
@@ -277,7 +281,7 @@ impl Browser {
         let mut go = None;
         cells(ui, area, entries.len(), columns, |ui, i, rect| {
             let on = place == Some(i);
-            let cell = image_cell(ui, rect, series, &entries[i], i, on, cx);
+            let cell = image_cell(ui, rect, series, &entries[i], i, (on, color), cx);
             if cell.clicked() {
                 go = Some(i);
             }
@@ -300,7 +304,8 @@ impl Browser {
 
     fn large_ui(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, theme::IMAGE);
+        ui.painter()
+            .rect_filled(rect, look::radius(split::ROUND), theme::IMAGE);
         self.seen.0 = true;
         let starts = std::mem::take(&mut self.large_starts);
         let response = ui.interact(rect, ui.scope_id().with("image"), Sense::click_and_drag());
@@ -354,10 +359,10 @@ impl Browser {
 
 /// The left edge of the large picture, so that the small ones are whole.
 pub fn matrix_edge(rect: Rect, wanted: f32) -> f32 {
-    let room = rect.width() - LEAST_PREVIEW - BAR;
+    let room = rect.width() - LEAST_PREVIEW - AROUND - split::GAP;
     let most = (room / STEP.x).floor().max(1.0);
-    let columns = ((wanted - BAR) / STEP.x).round().clamp(1.0, most);
-    rect.left() + columns * STEP.x + 1.0 + BAR
+    let columns = ((wanted - AROUND) / STEP.x).round().clamp(1.0, most);
+    rect.left() + columns * STEP.x + 1.0 + AROUND
 }
 
 /// Lays out cells and draws those that can be seen.
@@ -383,37 +388,55 @@ fn cells(
         });
 }
 
-/// Frame, texts and place of the picture.
+/// Ground, name and place of the picture.
 fn cell_frame(ui: &Ui, rect: Rect, response: &Response, on: bool, name: &str) -> Rect {
-    let fill = match () {
-        _ if on => SELECTED,
-        _ if response.hovered() || response.has_focus() => HOVER,
-        _ => PANEL,
-    };
     let painter = ui.painter();
-    painter.rect_filled(rect, 0.0, fill);
-    let line = Stroke::new(1.0, theme::LINE);
-    painter.rect_stroke(rect, 0.0, line, StrokeKind::Inside);
+    let ground = rect.shrink(1.5);
+    let light = match () {
+        _ if on => Some(look::chosen()),
+        _ if response.hovered() || response.has_focus() => Some(look::hovered()),
+        _ => None,
+    };
+    if let Some(light) = light {
+        painter.rect_filled(ground, look::radius(12.0), light);
+    }
     // Long names are smaller and have two lines, as in Horos.
-    let long = name.chars().count() > 18;
-    let size = if long { 9.0 } else { SMALL - 0.5 };
+    let long = name.chars().count() > 16;
+    let (size, weight) = match long {
+        true => (9.5, Weight::Medium),
+        false => (12.0, Weight::Semi),
+    };
     let short: String = name.chars().take(36).collect();
-    let mut job = egui::text::LayoutJob::simple(short, theme::font(size), TEXT, rect.width() - 6.0);
+    let mut job =
+        egui::text::LayoutJob::simple(short, look::text(size, weight), INK, rect.width() - 10.0);
     job.halign = egui::Align::Center;
     job.wrap.max_rows = if long { 2 } else { 1 };
     job.wrap.break_anywhere = true;
     let galley = ui.painter().layout_job(job);
-    let top = if long { 1.0 } else { 5.0 };
-    painter.galley(rect.center_top() + vec2(0.0, top), galley, TEXT);
-    let space = rect.with_min_y(rect.top() + TEXTS + 1.0);
-    space.shrink(3.0)
+    let top = if long { 2.0 } else { 6.0 };
+    painter.galley(rect.center_top() + vec2(0.0, top), galley, INK);
+    let space = rect.with_min_y(rect.top() + TEXTS + 2.0);
+    let side = space.height() - 6.0;
+    Rect::from_center_size(space.center() - vec2(0.0, 1.0), Vec2::splat(side))
+}
+
+/// Around the picture of what is shown, in the colour of its study.
+fn picture_frame(ui: &Ui, space: Rect, color: Option<egui::Color32>) {
+    let (width, color) = match color {
+        Some(color) => (2.0, color),
+        None => (1.0, egui::Color32::from_white_alpha(0x29)),
+    };
+    let round = look::radius(space.width() * look::ROUND);
+    let line = Stroke::new(width, color);
+    ui.painter()
+        .rect_stroke(space, round, line, StrokeKind::Outside);
 }
 
 fn series_cell(
     ui: &Ui,
     rect: Rect,
     series: &SeriesRow,
-    on: bool,
+    (on, color): (bool, egui::Color32),
     cx: &mut BrowserContext,
 ) -> Response {
     let id = ui.scope_id().with(series.id);
@@ -442,18 +465,19 @@ fn series_cell(
         WidgetInfo::selected(Role::Button, true, on, text)
     });
     // Which image it is, when it is not the middle one.
-    let (below, color) = match view.note {
+    let (below, ink) = match view.note {
         Some(note) => (note.to_owned(), WARN),
         None => (count, DIM),
     };
-    under_name(ui, rect, &below, color);
+    under_name(ui, rect, &below, ink);
     let instead = match series.frame_count {
         _ if is_rois => "ROIs",
         0 => "No images",
         _ if view.failed => "No preview",
         _ => "",
     };
-    picture(ui, space, view.texture, instead);
+    look::widgets::picture(ui, space, view.texture, instead);
+    picture_frame(ui, space, on.then_some(color));
     let mut hint = String::new();
     if let Some(note) = view.note {
         hint = format!("The picture shows {note}. The middle image cannot be read.");
@@ -476,7 +500,7 @@ fn image_cell(
     series: &SeriesRow,
     image: &FrameEntry,
     index: usize,
-    on: bool,
+    (on, color): (bool, egui::Color32),
     cx: &mut BrowserContext,
 ) -> Response {
     let id = ui.scope_id().with(index);
@@ -495,12 +519,14 @@ fn image_cell(
     let size = [space.width(), space.height()].map(|v| (v * scale) as u32);
     let view = cx.thumbnails.image(series.id, image, size);
     let instead = if view.failed { "No preview" } else { "" };
-    picture(ui, space, view.texture, instead);
+    look::widgets::picture(ui, space, view.texture, instead);
+    picture_frame(ui, space, on.then_some(color));
     response.on_hover_cursor(CursorIcon::PointingHand)
 }
 
 fn under_name(ui: &Ui, rect: Rect, text: &str, color: egui::Color32) {
-    let galley = theme::line(ui, text, 9.5, color, rect.width() - 6.0);
+    let room = rect.width() - 10.0;
+    let galley = look::widgets::line(ui, text, 10.0, Weight::Medium, color, room);
     let at = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 23.0);
     ui.painter().galley(at, galley, color);
 }
@@ -515,9 +541,9 @@ mod tests {
             let rect = Rect::from_min_size(pos2(50.0, 0.0), vec2(width, 300.0));
             for wanted in [0.0, 300.0, 430.0, 5000.0] {
                 let matrix = matrix_edge(rect, wanted) - 50.0;
-                let cells = (matrix - BAR - 1.0) / STEP.x;
+                let cells = (matrix - AROUND - 1.0) / STEP.x;
                 assert!((cells - cells.round()).abs() < 1e-3 && cells >= 1.0);
-                assert!(cells == 1.0 || width - matrix >= LEAST_PREVIEW - 1.0);
+                assert!(cells == 1.0 || width - matrix - split::GAP >= LEAST_PREVIEW - 1.0);
             }
         }
     }

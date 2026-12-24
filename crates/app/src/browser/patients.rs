@@ -468,10 +468,10 @@ impl Browser {
         }
         // The rest is in the drawer.
         if let Some(activity) = cx.activity.first() {
-            top -= 44.0;
-            let place = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 40.0));
+            top -= 46.0;
+            let place = Rect::from_min_size(pos2(rect.left(), top), vec2(rect.width(), 42.0));
             split::part(ui, place, "goes-on", |ui| {
-                super::side::activity_row(ui, 1, activity, cx);
+                super::side::activity_row(ui, activity, cx);
             });
         }
         top
@@ -690,8 +690,9 @@ impl Browser {
     pub(super) fn view_switch(&mut self, ui: &mut Ui, size: Size, cx: &mut BrowserContext) {
         let options = [(View::Patients, "Patients"), (View::Table, "Table")];
         let height = size.segments();
+        // In the middle of its line it would begin a little lower than what is beside it.
         let space = vec2(ui.available_width(), height);
-        let layout = egui::Layout::left_to_right(egui::Align::Center);
+        let layout = egui::Layout::left_to_right(egui::Align::Min);
         ui.allocate_ui_with_layout(space, layout, |ui| {
             let now = Some(cx.settings.view);
             if let Some(view) = widgets::segments(ui, size, &options, now, |_| {}) {
@@ -851,7 +852,7 @@ fn word(ui: &mut Ui, name: &str, size: f32, on: bool) -> egui::Response {
 }
 
 /// Nearly black, with a glow where the picture is. A processor paints one colour only.
-fn ground(ui: &Ui, rect: Rect) {
+pub(super) fn ground(ui: &Ui, rect: Rect) {
     ui.painter().rect_filled(rect, 0.0, look::GROUND);
     if look::is_software(ui.ctx()) {
         return;

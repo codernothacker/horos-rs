@@ -1405,3 +1405,69 @@ fn series_are_opened_and_fused_in_mpr_from_the_list() {
     p.run_steps(4);
     assert_eq!(app(&mut p).feature_window(tab(2)), Some(false));
 }
+
+/// The new design keeps nearly as many studies in sight as the first one had, and all tools
+/// can be reached at every width.
+#[test]
+fn many_studies_and_all_tools_are_in_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 70);
+    // The narrow window has no room for the column that is counted.
+    for (wide, high, before) in [
+        (1000.0, 700.0, 0),
+        (1376.0, 800.0, 13),
+        (1600.0, 940.0, 20),
+        (2752.0, 1600.0, 53),
+    ] {
+        p.set_size(egui::vec2(wide, high));
+        p.run_steps(6);
+        idle(&mut p);
+        p.run_steps(3);
+        let mut whole = 0;
+        for i in 0..70 {
+            if app(&mut p).browser.row(i).is_none() {
+                break;
+            }
+            let label = row_label(&mut p, i);
+            let row = p
+                .query_all_by_label_contains(&label)
+                .next()
+                .map(|n| n.rect().height());
+            whole += u32::from(row.is_some_and(|h| h > super::split::ROW - 0.5));
+        }
+        assert!(whole * 100 >= before * 85, "{wide}: {whole} of {before}");
+        let more = p.query_by_label(crate::overflow::MORE).map(|m| m.click());
+        p.run_steps(4);
+        let window = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(wide, high));
+        for tool in [
+            "Import a DICOM file or folder",
+            "Time Interval",
+            "Modality",
+            "More filters",
+            "Patients",
+            "Table",
+        ] {
+            let found = p.query_all_by_label(tool).next();
+            let found = found.unwrap_or_else(|| panic!("{tool} at {wide}"));
+            assert!(window.contains_rect(found.rect()), "{tool} at {wide}");
+        }
+        for tool in [
+            "Export selected study/series to a DICOM folder",
+            "Query and retrieve a DICOM study from a DICOM node",
+            "Send selected study/series to a DICOM node",
+            "Anonymize selected study/series to a DICOM folder",
+            "Burn a DICOM-compatible CD or DVD",
+            "Delete selected images from the database",
+            "Bring Viewers windows to the front",
+            "View selected study/series",
+            "Create/Open a report for selected study",
+        ] {
+            let found = p.query_all_by_label(tool).next();
+            assert!(found.is_some(), "{tool} at {wide}");
+        }
+        if more.is_some() {
+            p.key_press(Key::Escape);
+            p.run_steps(3);
+        }
+    }
+}

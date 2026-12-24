@@ -57,11 +57,6 @@ pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
-/// For the studies in the list.
-pub fn bold(size: f32) -> FontId {
-    look::text(size, look::Weight::Semi)
-}
-
 pub fn program_icon() -> egui::IconData {
     const SIZE: u32 = 64;
     egui::IconData {
@@ -186,26 +181,6 @@ pub fn line(
     width: f32,
 ) -> Arc<Galley> {
     let text: WidgetText = egui::RichText::new(text).size(size).color(color).into();
-    text.into_galley(
-        ui,
-        Some(TextWrapMode::Truncate),
-        width.max(0.0),
-        TextStyle::Body,
-    )
-}
-
-/// As [`line`], in heavy letters.
-pub fn bold_line(
-    ui: &Ui,
-    text: impl Into<String>,
-    size: f32,
-    color: Color32,
-    width: f32,
-) -> Arc<Galley> {
-    let text: WidgetText = egui::RichText::new(text)
-        .font(bold(size))
-        .color(color)
-        .into();
     text.into_galley(
         ui,
         Some(TextWrapMode::Truncate),

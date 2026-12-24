@@ -379,13 +379,13 @@ impl Browser {
                         on: self.query.album.is_none(),
                         bold: true,
                     };
-                    let all = row.ui(ui, 0, &icons::Drive);
+                    let all = row.ui(ui, &icons::Drive);
                     if all.clicked() {
                         self.show_album(None);
                     }
                     all.context_menu(|ui| self.new_album_entries(ui));
-                    for (i, album) in overview.albums.iter().enumerate() {
-                        self.album_row(ui, i as u32 + 1, album);
+                    for album in &overview.albums {
+                        self.album_row(ui, album);
                     }
                 });
         });
@@ -405,7 +405,7 @@ impl Browser {
         }
     }
 
-    fn album_row(&mut self, ui: &mut Ui, line: u32, album: &Album) {
+    fn album_row(&mut self, ui: &mut Ui, album: &Album) {
         let shown = self.query.album == Some(album.id);
         let manual = album.kind == AlbumKind::Manual;
         let kind = if manual { "Album" } else { "Smart album" };
@@ -417,12 +417,12 @@ impl Browser {
             on: shown,
             bold: false,
         };
-        let row = row.ui(ui, line, &icons::Album(!manual));
+        let row = row.ui(ui, &icons::Album(!manual));
         if row.dnd_hover_payload::<DraggedStudies>().is_some() {
             let color = if manual { theme::ACCENT } else { theme::LINE };
             let line = Stroke::new(1.0, color);
             ui.painter()
-                .rect_stroke(row.rect, 0.0, line, StrokeKind::Inside);
+                .rect_stroke(row.rect, crate::look::radius(7.0), line, StrokeKind::Inside);
         }
         if let Some(dragged) = row.dnd_release_payload::<DraggedStudies>() {
             if manual {

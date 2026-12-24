@@ -2,18 +2,27 @@
 
 use super::split::{self, PADDING};
 use super::{Browser, BrowserContext, dates, table::Reveal, words};
-use crate::theme;
-use eframe::egui::{self, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, vec2};
+use crate::look::{self, DIM, INK, Weight, widgets};
+use eframe::egui::{self, Color32, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use std::collections::HashMap;
 use viewer_library::{StudyFilter, StudyId, StudyRow, display_name};
 
 /// Two lines of text.
-const ROW: f32 = 34.0;
+const ROW: f32 = 38.0;
 
 impl Browser {
     /// Goes to a study in the list. Filters and albums that hide it are taken away.
     pub fn find(&mut self, study: StudyId) {
         self.finding = Some(study);
+    }
+
+    /// The colour of a study among all of the patient who is selected, the newest first. The
+    /// same beside its line in the list.
+    pub(super) fn color_of(&self, study: StudyId) -> Option<Color32> {
+        self.history
+            .iter()
+            .position(|r| r.id == study)
+            .map(color_at)
     }
 
     /// Looks for the study when the list is there.
@@ -58,7 +67,6 @@ impl Browser {
 
     pub(super) fn history_ui(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, theme::WELL);
         let rows = std::mem::take(&mut self.history);
         let focus = self.selection.focus().map(|f| f.1);
         let shown = focus.is_some_and(|f| rows.iter().any(|r| r.id == f));
@@ -74,7 +82,7 @@ impl Browser {
                     .show_rows(ui, ROW, rows.len(), |ui, visible| {
                         for i in visible {
                             let on = focus == Some(rows[i].id);
-                            let row = history_row(ui, &rows[i], i as u32, on);
+                            let row = history_row(ui, &rows[i], color_at(i), on);
                             if row.double_clicked() {
                                 self.open(rows[i].id, None, &mut cx.requests);
                             } else if row.clicked() && !on {
@@ -117,7 +125,11 @@ impl Browser {
     }
 }
 
-fn history_row(ui: &mut Ui, row: &StudyRow, line: u32, on: bool) -> egui::Response {
+fn color_at(place: usize) -> Color32 {
+    look::STUDIES.get(place).copied().unwrap_or(look::REST)
+}
+
+fn history_row(ui: &mut Ui, row: &StudyRow, color: Color32, on: bool) -> egui::Response {
     let size = vec2(ui.available_width(), ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let title = match row.description.trim() {
@@ -131,43 +143,48 @@ fn history_row(ui: &mut Ui, row: &StudyRow, line: u32, on: bool) -> egui::Respon
         let text = format!("History: {title}, {modality}, {date}, {count}");
         WidgetInfo::selected(Role::Button, true, on, text)
     });
-    let fill = if on {
-        Some(theme::SELECTED)
-    } else {
-        split::stripe(line)
+    split::ground(ui, rect, on, response.hovered());
+    if response.has_focus() {
+        split::frame(ui, rect);
+    }
+    let mut inner = rect.shrink2(vec2(PADDING, 3.0));
+    let dot = pos2(inner.left() + 4.0, inner.top() + 8.5);
+    ui.painter().circle_filled(dot, 4.0, color);
+    inner.min.x += 14.0;
+    let [top, bottom] = [inner.top(), inner.top() + 16.0];
+    // The date is never cut for the word behind the number.
+    let small = |t: &str| {
+        widgets::line(ui, t, 12.0, Weight::Medium, DIM, 400.0)
+            .size()
+            .x
     };
-    let painter = ui.painter();
-    if let Some(fill) = fill {
-        painter.rect_filled(rect, 0.0, fill);
-    }
-    if response.hovered() || response.has_focus() {
-        let stroke = Stroke::new(1.0, theme::LINE);
-        painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
-    }
-    let inner = rect.shrink2(vec2(PADDING, 3.0));
-    let [top, bottom] = [inner.top(), inner.top() + 14.0];
+    let short = small(&date) + small(&count) + 2.0 * PADDING > inner.width();
+    let shown = match short {
+        true => format!("{} im", row.frame_count),
+        false => count.clone(),
+    };
+    let fits = small(&date) + small(&shown) + 2.0 * PADDING <= inner.width();
+    let shown = if fits { shown } else { String::new() };
     for (y, left, right, bold) in [
         (top, title, modality.as_str(), true),
-        (bottom, date.as_str(), count.as_str(), false),
+        (bottom, date.as_str(), shown.as_str(), false),
     ] {
-        two_ends(ui, inner, y, left, right, bold, on);
+        two_ends(ui, inner, y, left, right, bold);
     }
     response
 }
 
 /// Text at the left and at the right of a line. The right one stays whole.
-fn two_ends(ui: &Ui, rect: Rect, y: f32, left: &str, right: &str, bold: bool, on: bool) {
-    let dim = if on { theme::TEXT } else { theme::DIM };
-    let color = if bold { theme::TEXT } else { dim };
-    let end = theme::line(ui, right, theme::SMALL, dim, rect.width());
-    let room = rect.width() - end.size().x - PADDING;
-    let start = if bold {
-        theme::bold_line(ui, left, theme::SMALL, color, room)
-    } else {
-        theme::line(ui, left, theme::SMALL, color, room)
+fn two_ends(ui: &Ui, rect: Rect, y: f32, left: &str, right: &str, bold: bool) {
+    let (size, weight, color) = match bold {
+        true => (look::SMALL, Weight::Semi, INK),
+        false => (12.0, Weight::Medium, DIM),
     };
+    let end = widgets::line(ui, right, 12.0, Weight::Medium, DIM, rect.width());
+    let room = rect.width() - end.size().x - PADDING;
+    let start = widgets::line(ui, left, size, weight, color, room);
     let painter = ui.painter();
     painter.galley(egui::pos2(rect.left(), y), start, color);
     let at = egui::pos2(rect.right() - end.size().x, y);
-    painter.galley(at, end, dim);
+    painter.galley(at, end, DIM);
 }

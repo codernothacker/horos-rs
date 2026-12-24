@@ -8,10 +8,11 @@ use super::settings::Shown;
 use super::split::{self, PADDING, ROW};
 use super::work::Done;
 use super::{Browser, BrowserContext, PAGE, Request, View, dates, icons, words};
+use crate::look::{self, DIM, INK, Weight, widgets};
 use crate::theme::{self, Symbol};
 use eframe::egui::{
-    self, Align2, CursorIcon, EventFilter, Key, Modifiers, Popup, Rect, Role, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CursorIcon, EventFilter, Key, Modifiers, Popup, Rect, Role, Sense,
+    Stroke, Ui, WidgetInfo, pos2, vec2,
 };
 use serde::{Deserialize, Serialize};
 use viewer_library::{
@@ -375,12 +376,13 @@ pub fn more_columns() -> Vec<Shown> {
     columns.map(Shown::from).to_vec()
 }
 
-/// Room for the triangle that opens a study, and for series below it.
-const INDENT: f32 = 16.0;
+/// Room for the colour of a study and the triangle that opens it.
+const INDENT: f32 = 26.0;
+/// All but the name, which is what one looks for.
+const VALUE: Color32 = Color32::from_rgb(0xdc, 0xe1, 0xe8);
 
 impl Browser {
     pub(super) fn table(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
-        ui.painter().rect_filled(ui.max_rect(), 0.0, theme::WELL);
         self.columns = if cx.settings.columns.is_empty() {
             let bar = ui.spacing().scroll.allocated_width();
             Column::fitting(ui.available_width() - bar)
@@ -489,17 +491,6 @@ impl Browser {
                     }
                 }
             });
-        // The stripes go on to the bottom.
-        let mut top = shown.inner_rect.top() + lines as f32 * ROW;
-        let mut line = lines;
-        while top < shown.inner_rect.bottom() {
-            if let Some(color) = split::stripe(line) {
-                let rect = Rect::from_x_y_ranges(shown.inner_rect.x_range(), top..=top + ROW);
-                let rect = rect.intersect(shown.inner_rect);
-                ui.painter().rect_filled(rect, 0.0, color);
-            }
-            (top, line) = (top + ROW, line + 1);
-        }
         self.arrive();
         shown.state.clamped_offset().x
     }
@@ -520,10 +511,11 @@ impl Browser {
         places: &[Place],
         cx: &mut BrowserContext,
     ) {
-        ui.painter().rect_filled(rect, 0.0, theme::PANEL);
-        let line = Stroke::new(1.0, theme::LINE);
+        let line = Stroke::new(1.0, Color32::from_white_alpha(0x14));
         ui.painter()
             .hline(rect.x_range(), rect.bottom() - 0.5, line);
+        // Where a column ends is seen when somebody could move it.
+        let with_ends = ui.rect_contains_pointer(rect);
         let whole = ui.interact(rect, ui.scope_id().with("header"), Sense::CLICK);
         whole.context_menu(|ui| columns_menu(ui, &self.columns, cx));
         let painter = ui.painter_at(rect);
@@ -552,13 +544,13 @@ impl Browser {
             let sorted = info.sort == Some(self.query.sort) && *column != Column::Age;
             let marked = sorted || response.has_focus();
             let color = if marked || (response.hovered() && info.sort.is_some()) {
-                theme::TEXT
+                INK
             } else {
-                theme::DIM
+                DIM
             };
             let arrow = if sorted { 12.0 } else { 0.0 };
             let room = width - 2.0 * PADDING - arrow;
-            let galley = theme::line(ui, info.title, theme::SMALL, color, room);
+            let galley = widgets::line(ui, info.title, 12.0, Weight::Medium, color, room);
             let text = galley.size();
             let start = if info.right {
                 cell.right() - PADDING - text.x - arrow
@@ -566,7 +558,10 @@ impl Browser {
                 cell.left() + PADDING
             };
             painter.galley(pos2(start, cell.center().y - text.y / 2.0), galley, color);
-            painter.vline(cell.right() - 0.5, cell.y_range().shrink(4.0), line);
+            if with_ends {
+                let line = Stroke::new(1.0, Color32::from_white_alpha(0x40));
+                painter.vline(cell.right() - 0.5, cell.y_range().shrink(5.0), line);
+            }
             if sorted {
                 let c = pos2(start + text.x + 9.0, cell.center().y);
                 let d = if self.query.descending { 1.0 } else { -1.0 };
@@ -575,7 +570,7 @@ impl Browser {
                     c + vec2(3.5, -2.0 * d),
                     c + vec2(0.0, 2.5 * d),
                 ];
-                let mark = egui::Shape::convex_polygon(points, theme::ACCENT, Stroke::NONE);
+                let mark = egui::Shape::convex_polygon(points, INK, Stroke::NONE);
                 painter.add(mark);
             }
             if response.clicked()
@@ -601,7 +596,7 @@ impl Browser {
                 let end = places.last().map_or(0.0, |p| p.left + p.width);
                 let mark = places.iter().find(|p| Some(p.column) == under);
                 let mark = rect.left() + mark.map_or(end, |p| p.left) - offset;
-                let stroke = Stroke::new(2.0, theme::ACCENT);
+                let stroke = Stroke::new(2.0, INK);
                 painter.vline(mark, rect.y_range(), stroke);
                 ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
             }
@@ -659,9 +654,8 @@ impl Browser {
             if self.settled() {
                 self.want_page(index / PAGE, cx.services);
             }
-            input.stripe(ui, rect);
-            let bar = Rect::from_min_size(rect.min + vec2(PADDING, 7.0), vec2(120.0, 6.0));
-            ui.painter().rect_filled(bar, 2.0, theme::PANEL);
+            let bar = Rect::from_min_size(rect.min + vec2(PADDING, 8.0), vec2(120.0, 6.0));
+            ui.painter().rect_filled(bar, 3.0, look::hovered());
             return;
         };
         let study = row.id;
@@ -685,16 +679,12 @@ impl Browser {
             }
             WidgetInfo::selected(Role::Button, true, selected, text)
         });
-        if selected {
-            ui.painter().rect_filled(rect, 0.0, theme::SELECTED);
-        } else {
-            input.stripe(ui, rect);
-        }
+        split::ground(ui, rect, selected, response.hovered());
         if focused && (self.selection.len() != 1 || !self.selection.contains(study)) {
-            let line = Stroke::new(1.0, theme::ACCENT);
-            ui.painter()
-                .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
+            split::frame(ui, rect);
         }
+        // The studies of one patient have the colours that they have beside the list.
+        let color = self.color_of(study).filter(|_| akin || focused);
         let open = self.outline.is_open(study);
         for (i, place) in input.places.iter().enumerate() {
             let Some(whole) = input.cell(ui, rect, place) else {
@@ -703,19 +693,20 @@ impl Browser {
             let mut cell = whole.shrink2(vec2(PADDING, 0.0));
             if place.column == Column::Lock {
                 let center = pos2(cell.left() + 6.0, cell.center().y);
-                let on = if locked { theme::TEXT } else { theme::DIM };
+                let on = if locked { INK } else { DIM };
                 icons::Check(locked).draw(ui.painter(), center, on);
                 continue;
             }
             if place.column == Column::Name {
-                if akin && !selected {
-                    ui.painter().rect_filled(whole, 0.0, theme::RAISED);
+                if let Some(color) = color {
+                    let center = pos2(whole.left() + 7.0, whole.center().y);
+                    ui.painter().circle_filled(center, 3.5, color);
                 }
                 if several {
-                    let center = pos2(whole.left() + 9.0, whole.center().y);
-                    icons::Triangle(open).draw(ui.painter(), center, theme::DIM);
+                    let center = pos2(whole.left() + 18.0, whole.center().y);
+                    icons::Triangle(open).draw(ui.painter(), center, DIM);
                 }
-                cell.min.x = whole.left() + INDENT + 2.0;
+                cell.min.x = whole.left() + INDENT;
                 // Before the name, so that they do not cut its end.
                 let mut mark = |icon: &dyn Symbol, color| {
                     let center = pos2(cell.left() + 5.0, cell.center().y);
@@ -723,17 +714,21 @@ impl Browser {
                     cell.min.x += 14.0;
                 };
                 if clash {
-                    mark(&icons::Attention, theme::WARN);
+                    mark(&icons::Attention, look::WARN);
                 } else if let Some(fresh) = fresh {
-                    mark(&fresh, theme::ACCENT);
+                    mark(&fresh, INK);
                 }
                 if locked && !input.places.iter().any(|p| p.column == Column::Lock) {
-                    mark(&icons::Lock, theme::DIM);
+                    mark(&icons::Lock, DIM);
                 }
             }
             let text = cells[i].as_str();
-            let galley = theme::bold_line(ui, text, theme::SMALL + 1.0, theme::TEXT, cell.width());
-            draw_text(ui, galley, cell, place.info.right, theme::TEXT);
+            let (weight, color) = match place.column {
+                Column::Name => (Weight::Semi, INK),
+                _ => (Weight::Medium, if selected { INK } else { VALUE }),
+            };
+            let galley = widgets::line(ui, text, look::SMALL, weight, color, cell.width());
+            draw_text(ui, galley, cell, place.info.right, color);
         }
         // Over the row, because they lie on it.
         let mut handled = false;
@@ -785,7 +780,6 @@ impl Browser {
     ) {
         let (rect, response) = input.allocate(ui);
         let Some(study) = self.row(index).map(|r| r.id) else {
-            input.stripe(ui, rect);
             return;
         };
         let Some(series) = self.outline.series(study).get(part) else {
@@ -803,22 +797,18 @@ impl Browser {
             let text = format!("Series {}", cells.join(", "));
             WidgetInfo::selected(Role::Button, true, on, text)
         });
-        if on {
-            ui.painter().rect_filled(rect, 0.0, theme::SELECTED);
-        } else {
-            input.stripe(ui, rect);
-        }
+        split::ground(ui, rect, on, response.hovered());
         for (text, place) in cells.iter().zip(input.places) {
             let Some(cell) = input.cell(ui, rect, place) else {
                 continue;
             };
             let mut cell = cell.shrink2(vec2(PADDING, 0.0));
             if place.column == Column::Name {
-                cell.min.x += 2.0 * INDENT;
+                cell.min.x += INDENT + 14.0;
             }
             let known = *text != UNKNOWN;
-            let color = if known { theme::TEXT } else { theme::DIM };
-            let galley = theme::bold_line(ui, text, theme::SMALL - 0.5, color, cell.width());
+            let color = if known { VALUE } else { DIM };
+            let galley = widgets::line(ui, text, 12.0, Weight::Medium, color, cell.width());
             draw_text(ui, galley, cell, place.info.right, color);
         }
         let modifiers = ui.input(|i| i.modifiers);
@@ -1154,13 +1144,6 @@ impl RowInput<'_> {
         // The table has the focus of the keyboard, not every row.
         let id = ui.scope_id().with(("line", self.line));
         (rect, ui.interact(seen, id, Sense::CLICK | Sense::DRAG))
-    }
-
-    fn stripe(&self, ui: &Ui, rect: Rect) {
-        if let Some(color) = split::stripe(self.line) {
-            let seen = rect.intersect(ui.clip_rect());
-            ui.painter().rect_filled(seen, 0.0, color);
-        }
     }
 
     fn cell(&self, ui: &Ui, row: Rect, place: &Place) -> Option<Rect> {

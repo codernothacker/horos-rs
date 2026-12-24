@@ -4,6 +4,7 @@ use super::albums::DraggedStudies;
 use super::split::{self, PADDING, ROW, divider, part};
 use super::{Browser, BrowserContext, Request};
 use crate::feature::{self, Command, FeatureTab, Kind};
+use crate::look::{self, DIM, INK, Weight, widgets};
 use crate::theme::{self, Symbol};
 use eframe::egui::{self, Rect, Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2};
 use viewer_pacs::NodeId;
@@ -30,12 +31,11 @@ pub struct Activity {
 
 /// Least height of a part of the side.
 const LEAST: f32 = 60.0;
-const ACTIVITY_ROW: f32 = 40.0;
+const ACTIVITY_ROW: f32 = 42.0;
 
 impl Browser {
     pub(super) fn side(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0.0, theme::WELL);
         let panes = &mut cx.settings.panes;
         let most = (rect.height() - 2.0 * LEAST).max(LEAST);
         let activity = panes.activity.clamp(LEAST, most);
@@ -49,6 +49,11 @@ impl Browser {
         part(ui, middle, "side-sources", |ui| self.sources(ui, cx));
         part(ui, lower, "side-activity", |ui| activities(ui, cx));
 
+        for y in [first, second] {
+            let color = egui::Color32::from_white_alpha(0x14);
+            let across = rect.x_range().shrink(PADDING);
+            ui.painter().hline(across, y, Stroke::new(1.0, color));
+        }
         let line = |y: f32| Rect::from_x_y_ranges(rect.x_range(), y - 0.5..=y + 0.5);
         let panes = &mut cx.settings.panes;
         let (by, a) = divider(ui, line(first), "Divider of albums and sources");
@@ -87,19 +92,19 @@ impl Browser {
                         on: true,
                         bold: true,
                     };
-                    let shown = row.ui(ui, 0, &super::icons::Drive);
+                    let shown = row.ui(ui, &super::icons::Drive);
                     if shown.clicked() {
                         self.show_album(None);
                     }
                     shown.on_hover_text("The library on this computer");
-                    for (i, source) in cx.sources.clone().iter().enumerate() {
-                        self.node_row(ui, i as u32 + 1, source, cx);
+                    for source in &cx.sources.clone() {
+                        self.node_row(ui, source, cx);
                     }
                 });
         });
     }
 
-    fn node_row(&mut self, ui: &mut Ui, line: u32, source: &Source, cx: &mut BrowserContext) {
+    fn node_row(&mut self, ui: &mut Ui, source: &Source, cx: &mut BrowserContext) {
         let row = Row {
             text: &source.name,
             spoken: format!("Node {}", source.name),
@@ -107,7 +112,7 @@ impl Browser {
             on: false,
             bold: false,
         };
-        let shown = row.ui(ui, line, &super::icons::Node);
+        let shown = row.ui(ui, &super::icons::Node);
         if shown.dnd_hover_payload::<DraggedStudies>().is_some() {
             let color = if source.for_send {
                 theme::ACCENT
@@ -116,7 +121,7 @@ impl Browser {
             };
             let stroke = Stroke::new(1.0, color);
             let painter = ui.painter();
-            painter.rect_stroke(shown.rect, 0.0, stroke, StrokeKind::Inside);
+            painter.rect_stroke(shown.rect, look::radius(7.0), stroke, StrokeKind::Inside);
         }
         if let Some(dragged) = shown.dnd_release_payload::<DraggedStudies>() {
             if source.for_send {
@@ -156,14 +161,14 @@ fn activities(ui: &mut Ui, cx: &BrowserContext) {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (i, activity) in cx.activity.iter().enumerate() {
-                    activity_row(ui, i as u32, activity, cx);
+                for activity in &cx.activity {
+                    activity_row(ui, activity, cx);
                 }
             });
     });
 }
 
-pub(super) fn activity_row(ui: &mut Ui, line: u32, activity: &Activity, cx: &BrowserContext) {
+pub(super) fn activity_row(ui: &mut Ui, activity: &Activity, cx: &BrowserContext) {
     let size = vec2(ui.available_width(), ACTIVITY_ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let Activity {
@@ -175,23 +180,21 @@ pub(super) fn activity_row(ui: &mut Ui, line: u32, activity: &Activity, cx: &Bro
     response.widget_info(|| {
         WidgetInfo::labeled(Role::Button, true, format!("Activity: {title}. {detail}"))
     });
+    split::ground(ui, rect, false, response.hovered());
     let painter = ui.painter();
-    if let Some(color) = split::stripe(line) {
-        painter.rect_filled(rect, 0.0, color);
-    }
     let inner = rect.shrink2(vec2(PADDING, 4.0));
-    for (y, text, color) in [(0.0, title, theme::TEXT), (14.0, detail, theme::DIM)] {
-        let galley = theme::line(ui, text.as_str(), theme::SMALL, color, inner.width());
+    for (y, text, color) in [(0.0, title, INK), (15.0, detail, DIM)] {
+        let galley = widgets::line(ui, text, 12.0, Weight::Medium, color, inner.width());
         painter.galley(inner.min + vec2(0.0, y), galley, color);
     }
     let bar = Rect::from_min_size(
         pos2(inner.left(), inner.bottom() - 3.0),
         vec2(inner.width(), 3.0),
     );
-    painter.rect_filled(bar, 1.5, theme::RAISED);
+    painter.rect_filled(bar, 1.5, look::hovered());
     if let Some(part) = part {
         let done = vec2(bar.width() * part.clamp(0.0, 1.0), bar.height());
-        painter.rect_filled(Rect::from_min_size(bar.min, done), 1.5, theme::ACCENT);
+        painter.rect_filled(Rect::from_min_size(bar.min, done), 1.5, INK);
     }
     if let Some(tab) = tab.filter(|_| response.clicked()) {
         cx.services.ask(feature::Request::Show(tab));
@@ -209,39 +212,31 @@ pub struct Row<'a> {
 }
 
 impl Row<'_> {
-    pub fn ui(self, ui: &mut Ui, line: u32, icon: &dyn Symbol) -> egui::Response {
+    pub fn ui(self, ui: &mut Ui, icon: &dyn Symbol) -> egui::Response {
         let size = vec2(ui.available_width(), ROW);
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, self.on, &self.spoken));
-        let fill = match () {
-            _ if self.on => Some(theme::SELECTED),
-            _ if response.hovered() => Some(theme::RAISED),
-            _ => split::stripe(line),
-        };
-        let painter = ui.painter();
-        if let Some(fill) = fill {
-            painter.rect_filled(rect, 0.0, fill);
-        }
+        split::ground(ui, rect, self.on, response.hovered());
         if response.has_focus() {
-            let stroke = Stroke::new(1.0, theme::ACCENT);
-            painter.rect_stroke(rect, 0.0, stroke, StrokeKind::Inside);
+            split::frame(ui, rect);
         }
+        let painter = ui.painter();
         let middle = rect.center().y;
         let number = self.count.map(|n| n.to_string()).unwrap_or_default();
-        let number = theme::line(ui, number, theme::SMALL, theme::DIM, 60.0);
+        let number = widgets::line(ui, &number, 12.0, Weight::Medium, DIM, 60.0);
         let right = rect.right() - PADDING - number.size().x;
         let at = pos2(right, middle - number.size().y / 2.0);
-        painter.galley(at, number, theme::DIM);
-        icon.draw(painter, pos2(rect.left() + 14.0, middle), theme::DIM);
+        painter.galley(at, number, DIM);
+        icon.draw(painter, pos2(rect.left() + 14.0, middle), DIM);
         let left = rect.left() + 27.0;
         let room = right - left - PADDING;
-        let name = if self.bold {
-            theme::bold_line(ui, self.text, theme::SMALL, theme::TEXT, room)
-        } else {
-            theme::line(ui, self.text, theme::SMALL, theme::TEXT, room)
+        let weight = match self.bold {
+            true => Weight::Semi,
+            false => Weight::Medium,
         };
+        let name = widgets::line(ui, self.text, look::SMALL, weight, INK, room);
         let at = pos2(left, middle - name.size().y / 2.0);
-        painter.galley(at, name, theme::TEXT);
+        painter.galley(at, name, INK);
         response
     }
 }

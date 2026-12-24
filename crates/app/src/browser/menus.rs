@@ -6,7 +6,7 @@ use super::table::Column;
 use super::{Browser, BrowserContext, Request, icons, split, words};
 use crate::look::search;
 use crate::{feature, theme};
-use eframe::egui::{self, Align, Key, Layout, Modifiers, Popup, Rect, Stroke, Ui, vec2};
+use eframe::egui::{self, Align, Key, Layout, Modifiers, Popup, Rect, Ui, vec2};
 use std::sync::Arc;
 use viewer_library::{AlbumKind, SeriesId, StudyStatus};
 
@@ -50,10 +50,8 @@ impl Browser {
         edge: Option<f32>,
         cx: &mut BrowserContext,
     ) {
-        ui.painter().rect_filled(rect, 0.0, theme::PANEL);
-        let line = Stroke::new(1.0, theme::LINE);
-        ui.painter().hline(rect.x_range(), rect.top() + 0.5, line);
-        let inner = rect.shrink2(vec2(8.0, 4.0));
+        crate::viewer::floating_style(ui);
+        let inner = rect.shrink2(vec2(4.0, 4.0));
         let left = match edge {
             Some(edge) => {
                 let right = inner.with_min_x(edge + 8.0);
@@ -81,9 +79,7 @@ impl Browser {
                     ui.with_layout(Layout::left_to_right(Align::Center), |ui| {
                         let text = self.info(&cx.library_name);
                         let label = egui::Label::new(
-                            egui::RichText::new(&text)
-                                .size(theme::SMALL)
-                                .color(theme::DIM),
+                            egui::RichText::new(&text).size(12.0).color(theme::DIM),
                         );
                         ui.add(label.truncate()).on_hover_text(text);
                     });

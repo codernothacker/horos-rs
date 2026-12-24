@@ -33,15 +33,6 @@ impl Pen<'_> {
         Stroke::new(1.8, self.color)
     }
 
-    /// Grey like everything else while it cannot be used.
-    fn tint(&self, color: Color32) -> Color32 {
-        if self.color.a() == 255 {
-            color
-        } else {
-            self.color
-        }
-    }
-
     fn at(&self, x: f32, y: f32) -> Pos2 {
         self.center + vec2(x, y)
     }
@@ -64,7 +55,7 @@ impl Pen<'_> {
 
     /// A thick arrow from one place to another.
     fn arrow(&self, from: (f32, f32), to: (f32, f32)) {
-        let color = self.tint(theme::ACCENT);
+        let color = self.color;
         let (from, to) = (self.at(from.0, from.1), self.at(to.0, to.1));
         let along = (to - from).normalized();
         let across = along.rot90();
@@ -98,7 +89,7 @@ impl Pen<'_> {
     /// A slice through a body.
     fn slice(&self, rect: Rect) {
         let size = rect.size() * vec2(0.66, 0.54);
-        let color = self.tint(theme::DIM);
+        let color = self.color;
         let middle = rect.center();
         let painter = self.painter;
         painter.rect_filled(Rect::from_center_size(middle, size), size.y / 2.0, color);
@@ -131,7 +122,7 @@ impl Symbol for Icon {
                 p.path(&[(-3.0, 5.0), (-3.0, 10.0)], false);
                 p.path(&[(-9.0, 11.0), (3.0, 11.0)], false);
                 let lens = p.at(7.0, 5.0);
-                let accent = Stroke::new(2.2, p.tint(theme::ACCENT));
+                let accent = Stroke::new(2.2, p.color);
                 painter.circle(lens, 6.0, theme::PANEL, accent);
                 painter.line_segment([p.at(11.5, 9.5), p.at(15.0, 13.5)], accent);
             }
@@ -155,7 +146,7 @@ impl Symbol for Icon {
                     true,
                 );
                 let bar = Rect::from_center_size(p.at(0.0, -6.0), vec2(20.0, 5.0));
-                painter.rect_filled(bar, 0.5, p.tint(theme::ACCENT));
+                painter.rect_filled(bar, 0.5, p.color);
             }
             Self::Burn => {
                 p.disc(0.0, -2.0, 12.0);
@@ -163,7 +154,7 @@ impl Symbol for Icon {
             }
             Self::Delete => {
                 let red = Pen {
-                    color: p.tint(theme::ERROR),
+                    color: p.color,
                     ..p
                 };
                 let body = [(-8.0, -7.0), (-6.5, 13.0), (6.5, 13.0), (8.0, -7.0)];
@@ -199,7 +190,7 @@ impl Symbol for Icon {
                         (0.0, 0.5)
                     };
                     let size = if *marked == Marked::Both { 6.5 } else { 9.0 };
-                    let color = p.tint(theme::KEY);
+                    let color = p.color;
                     let middle = p.at(x, y);
                     let tip = |i: usize, r: f32| {
                         let turn = i as f32 * std::f32::consts::PI / 5.0;
@@ -223,7 +214,7 @@ impl Symbol for Icon {
                         (0.0, 0.0)
                     };
                     let size = if *marked == Marked::Both { 9.0 } else { 14.0 };
-                    let line = Stroke::new(1.8, p.tint(theme::ACCENT));
+                    let line = Stroke::new(1.8, p.color);
                     let around = Rect::from_center_size(p.at(x, y), vec2(size, size));
                     painter.circle_stroke(around.center(), size / 2.0, line);
                     for corner in [around.left_top(), around.right_bottom()] {
@@ -250,7 +241,7 @@ impl Symbol for Icon {
             Self::Sources => {
                 let window = p.frame(0.0, 0.0, vec2(27.0, 22.0), 2.0);
                 let side = window.with_max_x(window.left() + 9.0);
-                painter.rect_filled(side.shrink(1.5), 0.0, p.tint(theme::ACCENT));
+                painter.rect_filled(side.shrink(1.5), 0.0, p.color);
                 p.path(&[(-4.5, -11.0), (-4.5, 11.0)], false);
             }
             Self::More => {

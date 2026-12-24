@@ -2,8 +2,9 @@
 
 use super::filter::{conditions, modality_choices, modality_text, removable};
 use super::tool_icons::Icon;
-use super::{Browser, BrowserContext, Request, icons};
+use super::{Browser, BrowserContext, Request, icons, split};
 use crate::feature::{self, Command, FeatureTab, Kind};
+use crate::look::{self, Size, Weight, widgets};
 use crate::theme;
 use crate::toolbar::{self, Entry, Item, Look, Place};
 use crate::viewer::marked::Marked;
@@ -87,8 +88,8 @@ fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
 impl Browser {
     pub(super) fn tool_bar(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         egui::Panel::top("list-tools")
-            .frame(toolbar::frame(false))
-            .show_separator_line(true)
+            .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
+            .show_separator_line(false)
             .show(ui, |ui| {
                 let plain = &self.form.plain;
                 let filtered = [
@@ -100,8 +101,11 @@ impl Browser {
                 let changed = ui
                     .horizontal(|ui| {
                         // Not one of the tools, which the user may take away.
-                        self.view_switch(ui, crate::look::Size::Small, cx);
-                        toolbar::show(ui, TOOLBAR, &mut look, &entries(filtered), |ui, tool| {
+                        ui.spacing_mut().item_spacing.x = split::GAP;
+                        let size = Size::of(ui.ctx().content_rect().size());
+                        self.view_switch(ui, size, cx);
+                        let entries = entries(filtered);
+                        toolbar::bar(ui, size, TOOLBAR, &mut look, &entries, |ui, tool| {
                             self.tool(ui, tool, cx);
                         })
                     })
@@ -114,8 +118,12 @@ impl Browser {
                     self.focus_search = true;
                 }
                 if self.show_filters {
-                    ui.add_space(4.0);
-                    self.filter_fields(ui);
+                    ui.add_space(split::GAP);
+                    let whole = ui.available_width();
+                    widgets::card(ui, |ui| {
+                        ui.set_width(whole - 36.0);
+                        self.filter_fields(ui);
+                    });
                 }
                 self.active_filters(ui);
             });
@@ -412,12 +420,23 @@ impl Browser {
         toolbar::group(ui, "Search by All Fields", |ui| {
             ui.spacing_mut().item_spacing.x = 4.0;
             let mut text = self.form.plain.text.clone();
+            let ground = egui::Frame::new()
+                .fill(look::hovered())
+                .corner_radius(look::radius(13.0))
+                .inner_margin(egui::Margin::symmetric(12, 0));
             let field = egui::TextEdit::singleline(&mut text)
+                .font(look::text(look::SMALL, Weight::Medium))
                 .hint_text("Name, ID or description")
-                .desired_width(170.0)
+                .desired_width(166.0)
+                .frame(ground)
                 .align(egui::Align2::LEFT_CENTER)
-                .min_size(vec2(0.0, theme::CONTROL));
+                .min_size(vec2(0.0, 26.0));
+            let line = std::mem::replace(&mut ui.spacing_mut().interact_size.y, 26.0);
             let field = ui.add(field);
+            ui.spacing_mut().interact_size.y = line;
+            if field.has_focus() {
+                split::frame(ui, field.rect.expand2(vec2(0.0, 1.0)));
+            }
             if std::mem::take(&mut self.focus_search) {
                 field.request_focus();
             }
@@ -425,12 +444,12 @@ impl Browser {
                 self.search(&text);
             }
             ui.add_enabled_ui(!text.is_empty(), |ui| {
-                if theme::tool(ui, theme::Close, false, "Clear search").clicked() {
+                if toolbar::cell(ui, theme::Close, false, "Clear search").clicked() {
                     self.search("");
                 }
             });
             let hint = "More filters";
-            if theme::tool(ui, icons::Funnel, self.show_filters, hint).clicked() {
+            if toolbar::cell(ui, icons::Funnel, self.show_filters, hint).clicked() {
                 self.show_filters ^= true;
             }
         });

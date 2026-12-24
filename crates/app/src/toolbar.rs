@@ -5,7 +5,7 @@
 mod customize;
 pub mod floating;
 
-use crate::look::{self, Weight, widgets};
+use crate::look::{self, Size, Weight, widgets};
 use crate::overflow::{self, Part, Spacing};
 use crate::theme::{self, SMALL, Symbol};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
@@ -147,6 +147,91 @@ pub fn show<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
     let before = look.clone();
     let size = vec2(ui.available_width(), height(look.icons_only));
     let area = Rect::from_min_size(ui.cursor().min, size);
+    choose_look(ui, area, name, look);
+    let only = before.icons_only;
+    ui.data_mut(|d| d.insert_temp(Id::unique("toolbar without names"), only));
+    let (shown, space) = chosen(&before, entries);
+    let parts = parts(&shown);
+    let spacing = Spacing {
+        between: 10.0,
+        line: false,
+        spring: Some(space),
+        height: size.y,
+    };
+    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
+        ui.set_min_height(size.y);
+        // The other look has other widths.
+        ui.push_id(only, |ui| {
+            overflow::line_with(ui, &parts, size.x, spacing, &mut draw);
+        });
+    });
+    customize::sheet(ui.ctx(), name, look, entries, true);
+    *look != before
+}
+
+/// As [`show`], in one line on a ground that floats. The names are beside the icons, but only
+/// where all of them have room.
+pub fn bar<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
+    ui: &mut Ui,
+    size: Size,
+    name: &'static str,
+    look: &mut Look,
+    entries: &[Entry<T>],
+    mut draw: impl FnMut(&mut Ui, T),
+) -> bool {
+    let before = look.clone();
+    let high = size.segments();
+    let room = vec2(ui.available_width(), high);
+    let (area, _) = ui.allocate_exact_size(room, Sense::hover());
+    choose_look(ui, area, name, look);
+    look::float(ui.painter(), area, high / 2.0);
+    let (shown, space) = chosen(&before, entries);
+    let inner = area.shrink2(vec2(high * 0.3, 4.0));
+    let words = |item: &&Item<T>| {
+        let words = widgets::line(ui, item.name, look::SMALL, Weight::Medium, look::INK, 200.0);
+        words.size().x + high + 6.0
+    };
+    // The fields at the end are wider than their names.
+    let whole = shown.iter().map(words).sum::<f32>() + 330.0;
+    let named = !before.icons_only && whole <= inner.width();
+    ui.data_mut(|d| d.insert_temp(names_id(), named));
+    let parts = parts(&shown);
+    let spacing = Spacing {
+        between: 4.0,
+        line: false,
+        spring: Some(space),
+        height: inner.height(),
+    };
+    let builder = UiBuilder::new()
+        .id_salt(("bar", named))
+        .max_rect(inner)
+        .layout(Layout::left_to_right(Align::Center))
+        .ui_stack_info(floating::dock_info());
+    ui.scope_builder(builder, |ui| {
+        crate::viewer::floating_style(ui);
+        ui.spacing_mut().interact_size.y = inner.height();
+        overflow::line_with(ui, &parts, inner.width(), spacing, &mut draw);
+    });
+    customize::sheet(ui.ctx(), name, look, entries, true);
+    *look != before
+}
+
+fn names_id() -> Id {
+    Id::unique("names beside the icons")
+}
+
+fn parts<T: Copy>(shown: &[&Item<T>]) -> Vec<Part<T>> {
+    let part = |(i, item): (usize, &&Item<T>)| Part {
+        what: item.what,
+        group: i as u8,
+        rank: item.rank,
+        active: item.active || item.place == Place::Always,
+    };
+    shown.iter().enumerate().map(part).collect()
+}
+
+/// The menu of the bar itself.
+fn choose_look(ui: &Ui, area: Rect, name: &'static str, look: &mut Look) {
     // Below the controls, so that these get the mouse first.
     let behind = ui.interact(area, ui.scope_id().with("toolbar"), Sense::click());
     behind.context_menu(|ui| {
@@ -167,34 +252,6 @@ pub fn show<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
             ui.close();
         }
     });
-    let only = before.icons_only;
-    ui.data_mut(|d| d.insert_temp(Id::unique("toolbar without names"), only));
-    let (shown, space) = chosen(&before, entries);
-    let parts: Vec<Part<T>> = shown
-        .iter()
-        .enumerate()
-        .map(|(i, item)| Part {
-            what: item.what,
-            group: i as u8,
-            rank: item.rank,
-            active: item.active || item.place == Place::Always,
-        })
-        .collect();
-    let spacing = Spacing {
-        between: 10.0,
-        line: false,
-        spring: Some(space),
-        height: size.y,
-    };
-    ui.allocate_ui_with_layout(size, Layout::left_to_right(Align::Center), |ui| {
-        ui.set_min_height(size.y);
-        // The other look has other widths.
-        ui.push_id(only, |ui| {
-            overflow::line_with(ui, &parts, size.x, spacing, &mut draw);
-        });
-    });
-    customize::sheet(ui.ctx(), name, look, entries, true);
-    *look != before
 }
 
 /// What is shown, for a kind of toolbar that draws itself, and the sheet to choose it. Says
@@ -256,7 +313,9 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
         return theme::tool(ui, icon, on, hint);
     }
     if floats(ui) {
-        return told(round(ui, icon, on, hint), hint);
+        let named = floating::is_in_dock(ui) && ui.data(|d| d.get_temp(names_id())) == Some(true);
+        let words = if named { name } else { "" };
+        return told(round_with(ui, icon, words, on, hint), hint);
     }
     large(ui, name, icon, on, hint).on_hover_text(hint)
 }
@@ -277,8 +336,18 @@ fn told(response: Response, hint: &str) -> Response {
 
 /// Alone in a round place that floats.
 fn round(ui: &mut Ui, icon: impl Symbol, on: bool, spoken: &str) -> Response {
+    round_with(ui, icon, "", on, spoken)
+}
+
+/// The same with `words` beside the icon.
+fn round_with(ui: &mut Ui, icon: impl Symbol, words: &str, on: bool, spoken: &str) -> Response {
     let side = ui.spacing().interact_size.y;
-    let (rect, response) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    let words = widgets::line(ui, words, look::SMALL, Weight::Medium, look::INK, 200.0);
+    let beside = match words.size().x {
+        0.0 => 0.0,
+        width => width + 8.0,
+    };
+    let (rect, response) = ui.allocate_exact_size(vec2(side + beside, side), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, spoken));
     let light = match () {
@@ -289,14 +358,23 @@ fn round(ui: &mut Ui, icon: impl Symbol, on: bool, spoken: &str) -> Response {
     if !floating::is_in_dock(ui) {
         look::float(ui.painter(), rect, side / 2.0);
     }
-    ui.painter().circle_filled(rect.center(), side / 2.0, light);
+    let round = look::radius(side / 2.0);
+    ui.painter().rect_filled(rect, round, light);
     let color = if enabled { look::INK } else { look::DIM };
-    let place = Rect::from_center_size(rect.center(), vec2(side, side) * 0.4);
+    let center = rect.left_center() + vec2(side / 2.0, 0.0);
+    // Those of the lists are drawn finer.
+    let share = if icon.extent() > 20.0 { 0.56 } else { 0.4 };
+    let place = Rect::from_center_size(center, vec2(side, side) * share);
     draw_icon(ui, &icon, place, color);
+    if beside > 0.0 {
+        let at = pos2(rect.left() + side - 2.0, center.y - words.size().y / 2.0);
+        ui.painter()
+            .galley_with_override_text_color(at, words, color);
+    }
     if response.has_focus() {
         let line = Stroke::new(2.0, look::INK);
         ui.painter()
-            .circle_stroke(rect.center(), side / 2.0 - 1.0, line);
+            .rect_stroke(rect, round, line, StrokeKind::Inside);
     }
     response
 }
@@ -520,7 +598,10 @@ pub fn popup(
             vec2(width, line),
             Layout::left_to_right(Align::Center),
             |ui| {
-                if !large {
+                if large {
+                    // Else it is higher than its line, and lower than what is beside it.
+                    ui.spacing_mut().interact_size.y = line;
+                } else {
                     small(ui);
                 }
                 let button = Button::new(egui::RichText::new(shown).size(letters))
