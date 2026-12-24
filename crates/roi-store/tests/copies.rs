@@ -91,6 +91,27 @@ fn has(bytes: &[u8], text: &str) -> bool {
     bytes.windows(text.len()).any(|w| w == text.as_bytes())
 }
 
+/// Without the UIDs that are made of random numbers, as any digits can be in those. The ones
+/// in the sources are short.
+fn without_new_uids(bytes: &[u8]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    while at < bytes.len() {
+        let rest = &bytes[at..];
+        let digits = rest
+            .strip_prefix(b"2.25.")
+            .map_or(0, |r| r.iter().take_while(|b| b.is_ascii_digit()).count());
+        if digits >= 25 {
+            out.push(b' ');
+            at += 5 + digits;
+        } else {
+            out.push(rest[0]);
+            at += 1;
+        }
+    }
+    out
+}
+
 fn with_text(shape: Shape, name: &str, comments: &str) -> RoiEntry {
     Roi {
         name: name.into(),
@@ -178,12 +199,11 @@ fn a_hidden_name_does_not_survive() {
         assert_eq!(summary, expected);
         assert_eq!(files.len(), 2);
         for file in &files {
-            for secret in SECRETS
-                .iter()
-                .copied()
-                .chain(old.iter().map(String::as_str))
-            {
-                assert!(!has(&file.bytes, secret), "{secret} {}", file.sop_class_uid);
+            // The tracking UIDs of the sources are random, too, so they are looked for as they are.
+            assert!(old.iter().all(|uid| !has(&file.bytes, uid)));
+            let searched = without_new_uids(&file.bytes);
+            for secret in SECRETS {
+                assert!(!has(&searched, secret), "{secret} {}", file.sop_class_uid);
             }
             let said = has(&file.bytes, "Lesion");
             assert_eq!(said, texts && file.sop_class_uid.ends_with(".88.33"));
