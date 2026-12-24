@@ -1,0 +1,765 @@
+//! The program with MPR windows, without a screen. Tests that need an adapter are skipped
+//! where there is none, unless `VIEWER_REQUIRE_GPU=1`.
+
+use super::gpu::{Detail, Gfx, Pace, display};
+use super::*;
+use crate::app::App;
+use crate::testing::{self, Program, app, drag, make_test_data, until, wheel};
+use eframe::egui::{Key, Modifiers, PointerButton, Pos2, pos2, vec2};
+use egui_kittest::kittest::Queryable;
+use make_test_data::mpr as data;
+use std::path::Path;
+use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
+use viewer_mpr::{Command as Move, SlabMode, View};
+use viewer_render::{headless, memory, wgpu};
+use viewer_types::Vec3;
+
+fn program(folder: &Path) -> Program {
+    testing::with_data(folder, data::STUDIES, data::make)
+}
+
+fn series(p: &mut Program, study: u32, description: &str) -> SeriesId {
+    let found = app(p).with_features(|_, cx| {
+        let library = cx.services.library;
+        let uid = format!("2.25.301794261948172.{study}");
+        let study = library.studies_by_study_instance_uid(&uid).unwrap()[0].id;
+        let all = library.series(study).unwrap();
+        all.iter()
+            .find(|s| s.description == description)
+            .map(|s| s.id)
+    });
+    found.flatten().expect("the series is in the library")
+}
+
+fn start(p: &mut Program, command: Command) -> u32 {
+    app(p).request(Request::To(Kind::Mpr, command));
+    p.step();
+    app(p).features.mpr.last
+}
+
+fn settled(a: &App) -> bool {
+    a.features.mpr.settled()
+}
+
+fn open(p: &mut Program, study: u32, description: &str) -> u32 {
+    let series = series(p, study, description);
+    let tab = start(p, Command::OpenSeries(series));
+    until(p, "the MPR window", settled);
+    p.step();
+    tab
+}
+
+fn fuse(p: &mut Program, over: &str) -> u32 {
+    let (base, over) = (series(p, 3001, "CT"), series(p, 3001, over));
+    let tab = start(p, Command::Fuse(base, over));
+    until(p, "both series", settled);
+    p.step();
+    tab
+}
+
+fn window(p: &mut Program, tab: u32) -> &mut Window {
+    app(p).features.mpr.window_mut(tab).expect("the window")
+}
+
+fn scene(p: &mut Program, tab: u32) -> &mut Scene {
+    window(p, tab).scene_mut().expect("a volume")
+}
+
+fn failure(p: &mut Program, tab: u32) -> String {
+    match &window(p, tab).stage {
+        Stage::Failed(reason, _) => reason.clone(),
+        _ => panic!("the series was not refused"),
+    }
+}
+
+fn close(p: &mut Program, tab: u32) {
+    app(p).request(Request::Close(FeatureTab(Kind::Mpr, tab)));
+    p.step();
+    p.step();
+    assert!(app(p).features.mpr.window(tab).is_none());
+}
+
+/// Where a point of a view is in the window. Pixels are points here.
+fn at(scene: &Scene, view: View, pixel: [f64; 2]) -> Pos2 {
+    let place = scene.places.iter().find(|p| p.0 == view).unwrap().1;
+    pos2(
+        place[0] as f32 + pixel[0] as f32 + 0.5,
+        place[1] as f32 + pixel[1] as f32 + 0.5,
+    )
+}
+
+fn far(a: Vec3, b: Vec3) -> f64 {
+    let d: f64 = a.iter().zip(b).map(|(a, b)| (a - b).powi(2)).sum();
+    d.sqrt()
+}
+
+/// The crosshair of every view lies at the same patient position.
+fn crosshair(scene: &Scene) -> Vec3 {
+    let point = scene.planes.get().crosshair();
+    for view in View::ALL {
+        let out = scene.planes.output(view);
+        let [c, r] = out.crosshair;
+        let there = out.plane.pixel_to_patient(c, r);
+        assert!(far(there, point) < 1e-6, "{view:?}: {there:?}, {point:?}");
+    }
+    point
+}
+
+fn normals(scene: &Scene) -> [Vec3; 3] {
+    View::ALL.map(|v| scene.planes.get().normal(v))
+}
+
+#[test]
+fn every_command_of_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let s = scene(&mut p, tab);
+    assert!(s.notices().is_empty(), "{:?}", s.notices());
+    let before = crosshair(s);
+    let cross = s.planes.output(View::Axial).crosshair;
+    let mm = s.planes.output(View::Axial).plane.col_spacing;
+    let middle = at(s, View::Axial, cross);
+    let beside = at(s, View::Axial, [cross[0] + 70.0, cross[1] + 60.0]);
+
+    // Down shows the next slice.
+    p.hover_at(beside);
+    wheel(&mut p, -3.0, Modifiers::NONE);
+    p.key_press(Key::ArrowUp);
+    p.step();
+    let now = crosshair(scene(&mut p, tab));
+    assert!((far(now, before) - 4.0).abs() < 1e-6, "{now:?} {before:?}");
+    assert_eq!((now[0], now[1]), (before[0], before[1]));
+
+    drag(&mut p, PointerButton::Primary, middle, vec2(24.0, -10.0));
+    let moved = crosshair(scene(&mut p, tab));
+    assert!((moved[0] - now[0] - 24.0 * mm).abs() < 1e-6);
+    assert!((moved[1] - now[1] + 10.0 * mm).abs() < 1e-6);
+
+    // Turning a line keeps the planes perpendicular, and undo takes it back.
+    let s = scene(&mut p, tab);
+    let straight = normals(s);
+    let [c, r] = s.planes.output(View::Axial).crosshair;
+    let on_line = at(s, View::Axial, [c + 90.0, r]);
+    drag(&mut p, PointerButton::Primary, on_line, vec2(0.0, 40.0));
+    let turned = normals(scene(&mut p, tab));
+    assert_eq!(turned[0], straight[0]);
+    let angle = viewer_types::dot(turned[1], straight[1])
+        .acos()
+        .to_degrees();
+    assert!(
+        (angle - 40f64.atan2(90.0).to_degrees()).abs() < 0.1,
+        "{angle}"
+    );
+    assert!(viewer_types::dot(turned[1], turned[2]).abs() < 1e-9);
+    assert!(
+        p.query_by_label_contains("Oblique, 24° from coronal")
+            .is_some()
+    );
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+    p.step();
+    assert_eq!(normals(scene(&mut p, tab)), straight);
+    p.key_press_modifiers(Modifiers::COMMAND, Key::Y);
+    p.step();
+    assert_eq!(normals(scene(&mut p, tab)), turned);
+    p.get_by_label("Undo").click();
+    p.step();
+    p.step();
+    assert_eq!(normals(scene(&mut p, tab)), straight);
+
+    // Only one of them.
+    p.get_by_label_contains("Turn one plane only").click();
+    p.step();
+    drag(&mut p, PointerButton::Primary, on_line, vec2(0.0, 40.0));
+    let one = normals(scene(&mut p, tab));
+    assert!(one[1] != straight[1] && one[2] == straight[2]);
+    p.get_by_label("Planes as at the start (R)").click();
+    p.step();
+    p.step();
+    assert_eq!(normals(scene(&mut p, tab)), straight);
+
+    // Window and level beside the lines, as in the 2D viewer.
+    let old = scene(&mut p, tab).base.look.window;
+    drag(&mut p, PointerButton::Primary, beside, vec2(30.0, -30.0));
+    let new = scene(&mut p, tab).base.look.window;
+    assert!(new.width > old.width && new.center > old.center);
+    p.key_press(Key::I);
+    p.step();
+    assert!(scene(&mut p, tab).base.look.invert);
+
+    // Zoom, pan and fit.
+    p.hover_at(beside);
+    wheel(&mut p, 2.0, Modifiers::COMMAND);
+    for _ in 0..30 {
+        p.step();
+    }
+    let zoom = scene(&mut p, tab).planes.get().zoom(View::Axial);
+    assert!(zoom > 1.05, "{zoom}");
+    let origin = |p: &mut Program| scene(p, tab).planes.output(View::Axial).plane.origin;
+    let zoomed = origin(&mut p);
+    drag(&mut p, PointerButton::Secondary, beside, vec2(15.0, 0.0));
+    assert!(far(origin(&mut p), zoomed) > 1.0);
+    p.key_press(Key::F);
+    p.step();
+    let zoom = scene(&mut p, tab).planes.get().zoom(View::Axial);
+    assert!((zoom - 1.0).abs() < 1e-9);
+
+    // Slabs say their kind and thickness.
+    p.get_by_label("MIP").click();
+    p.step();
+    p.step();
+    scene(&mut p, tab).set_slab(12.0, SlabMode::Max);
+    p.step();
+    assert_eq!(p.query_all_by_label_contains("MIP slab 12.0 mm").count(), 3);
+    p.get_by_label_contains("Only in the axial view").click();
+    p.step();
+    p.get_by_label("Mean").click();
+    p.step();
+    p.step();
+    assert_eq!(p.query_all_by_label_contains("MIP slab 12.0 mm").count(), 2);
+    assert_eq!(
+        p.query_all_by_label_contains("Mean slab 12.0 mm").count(),
+        1
+    );
+
+    // One view, and back.
+    for _ in 0..2 {
+        p.hover_at(beside);
+        for pressed in [true, false, true, false] {
+            p.event(eframe::egui::Event::PointerButton {
+                pos: beside,
+                button: PointerButton::Primary,
+                pressed,
+                modifiers: Modifiers::NONE,
+            });
+        }
+        p.step();
+        p.step();
+        let enlarged = scene(&mut p, tab).enlarged;
+        if enlarged.is_some() {
+            assert_eq!(enlarged, Some(View::Axial));
+            assert_eq!(scene(&mut p, tab).places.len(), 1);
+            // Two double clicks in a row would count as more than two clicks.
+            for _ in 0..60 {
+                p.step();
+            }
+        }
+    }
+    assert_eq!(scene(&mut p, tab).enlarged, None);
+
+    p.get_by_label("patient").click();
+    p.step();
+    p.step();
+    assert!(app(&mut p).settings_mut().mpr.patient_axes);
+    p.get_by_label("Close MPR").click();
+    p.step();
+    p.step();
+    assert!(app(&mut p).features.mpr.window(tab).is_none());
+}
+
+#[test]
+fn refused_and_doubtful_series_say_why() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+
+    let tab = open(&mut p, 3000, "One slice");
+    let reason = failure(&mut p, tab);
+    assert!(!reason.is_empty());
+    assert!(p.query_by_label_contains(&reason).is_some());
+    close(&mut p, tab);
+
+    // Refused before anything is loaded, with a way out.
+    app(&mut p).settings_mut().mpr.memory_mb = 1;
+    let tab = open(&mut p, 3000, "Straight");
+    let reason = failure(&mut p, tab);
+    assert!(reason.contains("allow more memory"), "{reason}");
+    app(&mut p).settings_mut().mpr.memory_mb = 1000;
+    p.get_by_label("Try again").click();
+    p.step();
+    until(&mut p, "the volume", |a| {
+        settled(a) && a.features.mpr.window(tab).unwrap().scene().is_some()
+    });
+    close(&mut p, tab);
+
+    let tab = open(&mut p, 3000, "Two slices missing");
+    let notices = scene(&mut p, tab).notices();
+    assert_eq!(notices.len(), 1, "{notices:?}");
+    assert!(p.query_by_label(&notices[0]).is_some());
+    let marked = p.query_all_by_label_contains("partly interpolated").count();
+    assert_eq!(marked, 3);
+    close(&mut p, tab);
+
+    let tab = open(&mut p, 3000, "Tilted");
+    let notices = scene(&mut p, tab).notices();
+    assert!(notices.iter().any(|n| n.contains("lean by 15.0°")));
+    close(&mut p, tab);
+
+    // Two b-values are no times.
+    let tab = open(&mut p, 3003, "Diffusion");
+    assert!(matches!(window(&mut p, tab).stage, Stage::Stacks(..)));
+    assert!(p.query_by_label_contains("Phase").is_none());
+    p.get_by_label_contains("800").click();
+    p.step();
+    until(&mut p, "one stack", |a| {
+        settled(a) && a.features.mpr.window(tab).unwrap().scene().is_some()
+    });
+    let s = scene(&mut p, tab);
+    assert!(s.time.is_none());
+    assert!(s.notices()[0].contains("800"), "{:?}", s.notices());
+}
+
+#[test]
+fn fusion_needs_one_frame_of_reference_or_a_choice() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+
+    let tab = fuse(&mut p, "PET");
+    let s = scene(&mut p, tab);
+    let over = s.over.as_ref().expect("fused without a question");
+    assert_eq!(over.fusion.notice(), None);
+    let read = over.fusion.read(data::HOT);
+    assert!((read.base.unwrap().value - 250.0).abs() < 1.0);
+    let suv = read.overlay.unwrap().suv.unwrap();
+    assert!((suv - data::HOT_SUV).abs() < 0.01, "{suv}");
+    // The windows are those of each volume.
+    let old = (s.base.look.clone(), over.layer.look.clone());
+    s.window_of_over = true;
+    let place = s.places[0].1;
+    let corner = pos2(place[0] as f32 + 40.0, place[1] as f32 + 160.0);
+    drag(&mut p, PointerButton::Primary, corner, vec2(25.0, 0.0));
+    let s = scene(&mut p, tab);
+    assert_eq!(s.base.look, old.0);
+    assert_ne!(s.over.as_ref().unwrap().layer.look, old.1);
+    assert!(p.query_all_by_label("SUVbw").count() > 0);
+    p.get_by_label("Remove series on top").click();
+    p.step();
+    p.step();
+    assert!(scene(&mut p, tab).over.is_none());
+    close(&mut p, tab);
+
+    let tab = fuse(&mut p, "PET moved");
+    assert!(scene(&mut p, tab).over.is_none());
+    p.get_by_label("Leave it out").click();
+    p.step();
+    p.step();
+    assert!(matches!(window(&mut p, tab).adding, Adding::Nothing));
+    close(&mut p, tab);
+
+    let tab = fuse(&mut p, "PET moved");
+    p.get_by_label("Fuse anyway").click();
+    p.step();
+    p.step();
+    let s = scene(&mut p, tab);
+    let notice = s.over.as_ref().unwrap().fusion.notice().expect("a mark");
+    assert!(View::ALL.iter().all(|v| s.marks(*v).contains(&notice)));
+    let marked = p.query_all_by_label_contains(&notice).count();
+    assert!(marked >= 4, "three images and the bar, not {marked}");
+    // Aligned with points that are 5 mm apart in both.
+    let s = scene(&mut p, tab);
+    for to in [[0.0, 0.0, 20.0], [30.0, 0.0, 60.0], [0.0, 25.0, 90.0]] {
+        let over = s.over.as_mut().unwrap();
+        over.mark([to[0] + 5.0, to[1], to[2]], true);
+        over.mark(to, false);
+    }
+    let over = s.over.as_mut().unwrap();
+    over.align();
+    assert_eq!(over.align_error, None);
+    let moved = over.fusion.base_to_overlay().point([5.0, 0.0, 0.0]);
+    assert!(far(moved, [0.0; 3]) < 1e-6, "{moved:?}");
+    p.step();
+    p.get_by_label("Alignment by points").click();
+    // It opens slowly.
+    for _ in 0..60 {
+        p.step();
+    }
+    assert!(p.query_all_by_label_contains("off by 0.0 mm").count() == 3);
+    close(&mut p, tab);
+
+    let tab = open(&mut p, 3001, "PET no weight");
+    let s = scene(&mut p, tab);
+    assert!(s.notices()[0].contains("SUV cannot be computed"));
+    assert_eq!(s.base.unit().unwrap().name, "Bq/ml");
+}
+
+/// What is shown is the phase that the slider names, or nothing.
+fn right_phase(p: &mut Program, tab: u32) {
+    let Some(s) = app(p).features.mpr.window_mut(tab).unwrap().scene_mut() else {
+        return;
+    };
+    let time = s.time.as_ref().unwrap();
+    if let Some(shown) = &s.base.volume {
+        let phase = time.store.current();
+        let viewer_mpr::PhaseStatus::Ready(wanted) = time.store.get(phase) else {
+            panic!("phase {phase} is shown before it is there");
+        };
+        assert!(Arc::ptr_eq(shown, &wanted));
+        // Its sphere has the size of that phase.
+        let edge = 10.0 + 4.0 * (phase as f64 + 1.0);
+        let value = |r: f64| shown.sample([0.0, -r, 50.0]).unwrap().value;
+        assert!(value(edge - 3.0) > 600.0 && value(edge + 3.0) < 500.0);
+    } else {
+        assert!(p.query_by_label_contains("Loading phase").is_some());
+    }
+}
+
+#[test]
+fn a_series_in_time_never_shows_another_phase() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let series = series(&mut p, 3002, "Cine");
+    let tab = start(&mut p, Command::OpenSeries(series));
+    until(&mut p, "the phases", |a| {
+        a.features.mpr.window(tab).unwrap().scene().is_some()
+    });
+    for phase in [3, 1, 0, 2, 3] {
+        scene(&mut p, tab).time.as_mut().unwrap().go(phase);
+        for _ in 0..3 {
+            p.step();
+            right_phase(&mut p, tab);
+        }
+        until(&mut p, "the phase", settled);
+        right_phase(&mut p, tab);
+        assert!(scene(&mut p, tab).base.volume.is_some());
+    }
+    assert!(p.query_by_label_contains("Phase 4 of 4").is_some());
+    p.get_by_label("Play (space)").click();
+    let mut seen = vec![];
+    for _ in 0..200 {
+        p.step();
+        right_phase(&mut p, tab);
+        let phase = scene(&mut p, tab).time.as_ref().unwrap().store.current();
+        if seen.last() != Some(&phase) {
+            seen.push(phase);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(seen.len() > 4, "{seen:?}");
+    assert!(seen.windows(2).all(|s| s[1] == (s[0] + 1) % 4), "{seen:?}");
+}
+
+#[test]
+fn closing_frees_the_memory() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let volume = Arc::downgrade(scene(&mut p, tab).base.volume.as_ref().unwrap());
+    assert!(volume.upgrade().is_some());
+    close(&mut p, tab);
+    assert!(volume.upgrade().is_none());
+
+    // While it is loading, at any moment.
+    let series = series(&mut p, 3000, "Straight");
+    for steps in 0..12 {
+        let tab = start(&mut p, Command::OpenSeries(series));
+        for _ in 0..steps {
+            p.step();
+        }
+        close(&mut p, tab);
+    }
+    for _ in 0..20 {
+        p.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mpr = &app(&mut p).features.mpr;
+    assert!(mpr.windows.is_empty() && mpr.settled());
+    assert_eq!(mpr.room(&Settings::default()), 3072 << 20);
+}
+
+#[test]
+fn windows_come_back_after_a_restart() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let first = fuse(&mut p, "PET moved");
+    window(&mut p, first).fuse_anyway();
+    let s = scene(&mut p, first);
+    s.over.as_mut().unwrap().opacity = 0.3;
+    s.apply(Move::RotateLines {
+        view: View::Coronal,
+        radians: 0.4,
+        only: None,
+    });
+    s.apply(Move::MoveCrosshair { to: data::HOT });
+    s.set_slab(8.0, SlabMode::Max);
+    s.base.look.invert = true;
+    let second = open(&mut p, 3002, "Cine");
+    scene(&mut p, second).time.as_mut().unwrap().go(2);
+    until(&mut p, "the phase", settled);
+    let before = (
+        normals(scene(&mut p, first)),
+        scene(&mut p, first).save(),
+        scene(&mut p, second).save(),
+    );
+    let saved = app(&mut p).features.mpr.save();
+    // Nothing about the patient is kept with the windows.
+    assert!(!saved.to_string().contains("Example"));
+    drop(p);
+
+    let mut p = testing::start(folder.path().join("library"), Vec::new());
+    until(&mut p, "the library", |a| a.library_open());
+    app(&mut p).with_features(|features, cx| features.mpr.restore(&saved, cx));
+    for tab in [first, second] {
+        let tab = FeatureTab(Kind::Mpr, tab);
+        app(&mut p).request(Request::Show(tab));
+    }
+    until(&mut p, "all windows", |a| {
+        let mpr = &a.features.mpr;
+        let fused = mpr.window(first).unwrap().scene();
+        settled(a) && fused.is_some_and(|s| s.over.is_some())
+    });
+    let s = scene(&mut p, first);
+    for (a, b) in normals(s).iter().zip(before.0) {
+        assert!(far(*a, b) < 1e-9);
+    }
+    assert!(far(crosshair(s), data::HOT) < 1e-6);
+    let over = s.over.as_ref().unwrap();
+    assert!(over.fusion.notice().is_some());
+    assert_eq!(over.opacity, 0.3);
+    assert!(s.base.look.invert);
+    assert_eq!(s.planes.get().slab(View::Axial), (8.0, SlabMode::Max));
+    let time = scene(&mut p, second).time.as_ref().unwrap();
+    assert_eq!(time.store.current(), 2);
+    drop(before.1);
+    drop(before.2);
+}
+
+// With an adapter
+
+/// One at a time, because the budget is for the whole process.
+static GPU: Mutex<()> = Mutex::new(());
+
+fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
+    let guard = crate::tasks::lock(&GPU);
+    let instance =
+        wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
+    let options = wgpu::RequestAdapterOptions::default();
+    let Ok(adapter) = pollster::block_on(instance.request_adapter(&options)) else {
+        assert!(
+            std::env::var_os("VIEWER_REQUIRE_GPU").is_none_or(|v| v != "1"),
+            "VIEWER_REQUIRE_GPU=1, but there is no adapter"
+        );
+        eprintln!("SKIPPED: no adapter on this machine");
+        return None;
+    };
+    let (device, queue) = pollster::block_on(adapter.request_device(&Default::default())).unwrap();
+    let ctx = p.ctx.clone();
+    let wake = Arc::new(move || ctx.request_repaint_of(ViewportId::ROOT));
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let gfx = Gfx::new(&device, &queue, format, pace, wake).unwrap();
+    let mpr = &mut app(p).features.mpr;
+    (mpr.gfx, mpr.has_gpu) = (Some(gfx), true);
+    Some(guard)
+}
+
+/// Everything is a draft first, and full pictures come in many strips.
+const SLOW: Pace = Pace {
+    at_once: 1 << 19,
+    piece: 1 << 18,
+};
+
+/// Every view against the reference, as shares of the pixels that differ.
+fn compare(p: &mut Program, tab: u32) {
+    let gfx = app(p).features.mpr.gfx.clone().unwrap();
+    let s = scene(p, tab);
+    let looks = s.looks().unwrap();
+    for expected in s.expected().unwrap() {
+        let size = [expected.place[2], expected.place[3]];
+        let picture = &s.pictures[expected.view as usize];
+        let images = picture.images().unwrap();
+        let params = display(images, size, &looks, |i, over| gfx.clut(i, over)).unwrap();
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let shown = headless::render(&gfx.device, &gfx.queue, &params, size, format).unwrap();
+        let (mut edges, mut bright) = (0, 0);
+        for (shown, wanted) in shown.chunks(4).zip(&expected.pixels) {
+            let near = |(s, w): (&u8, &f64)| (f64::from(*s) - w * 255.0).abs() <= 1.5;
+            edges += usize::from(!shown.iter().zip(wanted).all(near));
+            bright += usize::from(shown[0] > 40);
+        }
+        let all = expected.pixels.len();
+        println!("{:?}: {edges} of {all} pixels differ", expected.view);
+        assert!(edges * 5000 <= all, "{:?}: {edges} of {all}", expected.view);
+        assert!(bright > 100, "{:?} is black", expected.view);
+    }
+}
+
+#[test]
+fn a_drag_never_leaves_a_draft() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 3000, "Straight");
+    compare(&mut p, tab);
+    let s = scene(&mut p, tab);
+    s.set_slab(20.0, SlabMode::Max);
+    s.apply(Move::RotateLines {
+        view: View::Axial,
+        radians: 0.3,
+        only: None,
+    });
+    p.step();
+    let mark = |p: &mut Program| p.query_all_by_label_contains("Draft: may miss").count();
+    assert_eq!(mark(&mut p), 3);
+    let s = scene(&mut p, tab);
+    let from = at(s, View::Axial, s.planes.output(View::Axial).crosshair);
+    let press = |p: &mut Program, pos, pressed| {
+        p.event(eframe::egui::Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        p.step();
+    };
+    p.hover_at(from);
+    press(&mut p, from, true);
+    for i in 1..=12 {
+        let to = from + vec2(4.0, 3.0) * i as f32;
+        p.hover_at(to);
+        p.step();
+        let s = scene(&mut p, tab);
+        for view in View::ALL {
+            // Never of another place than the lines on it.
+            let shown = s.pictures[view as usize].wanted().unwrap();
+            let out = s.planes.output(view);
+            assert_eq!(shown.layers[0].plane.geometry, out.plane);
+        }
+    }
+    assert!(mark(&mut p) > 0);
+    // The button is still down, but nothing moves.
+    until(&mut p, "full pictures", settled);
+    assert_eq!(mark(&mut p), 0);
+    compare(&mut p, tab);
+    press(&mut p, from + vec2(48.0, 36.0), false);
+    until(&mut p, "full pictures", settled);
+    assert_eq!(mark(&mut p), 0);
+
+    // Only what changed is computed again.
+    let numbers = |p: &mut Program| {
+        let s = scene(p, tab);
+        View::ALL.map(|v| s.pictures[v as usize].number())
+    };
+    let before = numbers(&mut p);
+    let s = scene(&mut p, tab);
+    s.base.look.window.width *= 2.0;
+    p.step();
+    assert_eq!(numbers(&mut p), before);
+    scene(&mut p, tab).apply(Move::Scroll {
+        view: View::Axial,
+        steps: 2.0,
+    });
+    p.step();
+    let after = numbers(&mut p);
+    assert_ne!(after[0], before[0]);
+    assert_eq!(after[1..], before[1..]);
+}
+
+#[test]
+fn pictures_equal_the_reference() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 3000, "Tilted");
+    let s = scene(&mut p, tab);
+    s.apply(Move::RotateLines {
+        view: View::Sagittal,
+        radians: 0.6,
+        only: None,
+    });
+    for (thickness, mode) in [
+        (0.0, SlabMode::Mean),
+        (15.0, SlabMode::Mean),
+        (15.0, SlabMode::Min),
+    ] {
+        let s = scene(&mut p, tab);
+        s.set_slab(thickness, mode);
+        s.base.look.invert ^= true;
+        p.step();
+        until(&mut p, "full pictures", settled);
+        compare(&mut p, tab);
+    }
+    close(&mut p, tab);
+    let tab = fuse(&mut p, "PET");
+    scene(&mut p, tab).set_slab(10.0, SlabMode::Max);
+    p.step();
+    until(&mut p, "full pictures", settled);
+    compare(&mut p, tab);
+}
+
+#[test]
+fn a_full_adapter_closes_nothing_and_offers_less() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
+        return;
+    };
+    let empty = memory::used();
+    // The volume has 100 x 100 x 59 values of four bytes.
+    memory::set_budget(Some(empty + 1_500_000));
+    let tab = open(&mut p, 3000, "Straight");
+    assert!(p.query_by_label_contains("MB of graphics memory").is_some());
+    assert!(app(&mut p).features.mpr.window(tab).is_some());
+    memory::set_budget(Some(empty + 12_000_000));
+    let other = {
+        p.get_by_label("Use half the resolution").click();
+        p.step();
+        until(&mut p, "the coarser volume", settled);
+        tab
+    };
+    let s = scene(&mut p, other);
+    assert_eq!((s.detail, s.gpu_error()), (Detail::Coarser, None));
+    assert!(s.marks(View::Axial).iter().any(|m| m == "Half resolution"));
+    p.step();
+    p.step();
+    assert!(
+        p.query_by_label_contains("half the resolution, because")
+            .is_some()
+    );
+
+    // Closed while the volume is on its way, everything comes back.
+    memory::set_budget(None);
+    close(&mut p, tab);
+    let series = series(&mut p, 3000, "Straight");
+    for steps in [3, 10, 30] {
+        let tab = start(&mut p, Command::OpenSeries(series));
+        for _ in 0..steps {
+            p.step();
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        close(&mut p, tab);
+    }
+    let started = std::time::Instant::now();
+    while memory::used() > empty {
+        assert!(started.elapsed() < Duration::from_secs(20));
+        // The adapter may still draw with what was closed.
+        p.step();
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_lost_device_is_handed_to_the_program() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 3000, "Straight");
+    assert!(!window(&mut p, tab).lost_device());
+    app(&mut p)
+        .features
+        .mpr
+        .gfx
+        .as_ref()
+        .unwrap()
+        .device
+        .destroy();
+    scene(&mut p, tab).set_slab(20.0, SlabMode::Max);
+    until(&mut p, "the loss", |a| {
+        a.features.mpr.window(tab).unwrap().lost_device()
+    });
+    assert!(p.query_by_label_contains("cannot be").is_some());
+}

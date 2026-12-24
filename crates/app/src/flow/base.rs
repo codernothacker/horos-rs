@@ -63,6 +63,8 @@ pub fn steps() -> Steps {
     steps.push(Box::new(Maximise(false)));
     // The own window goes on while the main one is away.
     steps.push(Box::new(TearOff(ROUNDS + 1)));
+    #[cfg(windows)]
+    steps.push(Box::new(SettingsChange { since: None }));
     steps.push(Box::new(Minimise));
     steps.push(Box::new(Restore));
     steps.push(Box::new(Dock(ROUNDS + 1)));
@@ -554,6 +556,45 @@ impl Step for Dock {
             return Err("it is still in its own window".into());
         }
         Ok(stage.settled(app))
+    }
+}
+
+/// Windows tells all windows about a changed setting, for example the scale of the screen.
+/// The title bars have to stay dark. Says nothing where Windows itself is set to dark.
+#[cfg(windows)]
+struct SettingsChange {
+    since: Option<std::time::Instant>,
+}
+
+#[cfg(windows)]
+impl Step for SettingsChange {
+    fn name(&self) -> String {
+        "settings-change".into()
+    }
+
+    fn begin(&mut self, _: &mut Stage, _: &mut App, _: &egui::Context) -> Result<(), String> {
+        crate::desktop::announce_settings();
+        self.since = Some(std::time::Instant::now());
+        Ok(())
+    }
+
+    fn done(&mut self, _: &mut Stage, _: &mut App, _: &egui::Context) -> Result<bool, String> {
+        // The bars change their colour slowly.
+        Ok(self
+            .since
+            .is_some_and(|s| s.elapsed() > Duration::from_secs(1)))
+    }
+
+    fn check(&mut self, stage: &mut Stage, _: &mut App, _: &[Picture]) -> Result<(), String> {
+        let titles = crate::desktop::titles()?;
+        stage.note = Some(format!("brightness of the title bars: {titles:.0?}"));
+        if titles.is_empty() {
+            return Err("other windows cover the title bars".into());
+        }
+        if titles.iter().any(|t| *t > 100.0) {
+            return Err(format!("a title bar is bright: {titles:.0?} of 255"));
+        }
+        Ok(())
     }
 }
 

@@ -236,9 +236,15 @@ impl Association {
             presentation_contexts: proposed.clone(),
             user_variables,
         });
-        self.send(&rq, Some(token)).await?;
-        let limit = self.limits.association;
+        let mut limit = self.limits.association;
+        let sent = self.send(&rq, Some(token)).await;
+        match sent {
+            // The peer may have said why before it closed the connection.
+            Err(Error::ConnectionClosed) => limit = limit.min(CLOSE_TIMEOUT),
+            other => other?,
+        }
         let ac = match self.read_pdu(&mut Ctl::abort_on(token), limit).await {
+            Err(Error::Timeout(_)) if self.broken => return Err(Error::ConnectionClosed),
             Err(Error::Timeout(_)) => return Err(Error::Timeout(TimeoutKind::Association)),
             other => match other? {
                 Pdu::AssociationAC(ac) => ac,

@@ -5,6 +5,7 @@
 use crate::adapter;
 use crate::args::Args;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
+use crate::desktop;
 use crate::feature::{self, Feature, FeatureContext, FeatureTab, Features, Kind};
 use crate::flow::{Flow, Outcome};
 use crate::restart::Restart;
@@ -14,7 +15,9 @@ use crate::tasks::{Message, Services, Tasks};
 use crate::theme;
 use crate::timing;
 use crate::viewer::{Gfx, StudyView, ViewContext, ViewId, ViewRequest};
-use eframe::egui::{self, Align, Align2, Layout, Ui, ViewportBuilder, ViewportCommand, ViewportId};
+use eframe::egui::{
+    self, Align, Align2, IntoAtoms as _, Layout, Ui, ViewportBuilder, ViewportCommand, ViewportId,
+};
 use eframe::egui_wgpu::{RenderState, WgpuError};
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
@@ -32,6 +35,8 @@ use viewer_render::memory;
 const IMPORT_GRACE: Duration = Duration::from_secs(3);
 /// How long it waits for the features, for example for transfers that are being cut off.
 const FEATURE_GRACE: Duration = Duration::from_secs(10);
+/// Of the report of an import, until it was drawn once.
+const REPORT_HEIGHT: f32 = 320.0;
 /// How long a new start waits for the library. The program before may still be closing it,
 /// after a restart or because the user was quick.
 const LIBRARY_WAIT: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
@@ -124,6 +129,8 @@ impl Shell {
             info.name, info.backend, info.device_type, state.target_format
         );
         let mut app = App::new(&cc.egui_ctx, folder, import)?;
+        // The main window is there, but not shown yet.
+        desktop::keep_titles_dark();
         restart.watch(state, &cc.egui_ctx)?;
         app.set_gpu(state)?;
         if let Some(session) = session {
@@ -322,6 +329,10 @@ pub struct App {
     pub report: Option<Report>,
     /// Shown when the one before has been closed.
     later_reports: VecDeque<Report>,
+    /// The user wants to see `report` although images are open.
+    show_report: bool,
+    /// The last one with problems, after it was closed.
+    closed_report: Option<Report>,
     /// Paths to import as soon as that is possible.
     import_next: Vec<PathBuf>,
     picking: bool,
@@ -381,6 +392,8 @@ impl App {
             importing: None,
             report: None,
             later_reports: VecDeque::new(),
+            show_report: false,
+            closed_report: None,
             import_next: import,
             picking: false,
             trouble: None,
@@ -883,18 +896,62 @@ impl App {
             .frame(theme::bar(false))
             .show_separator_line(true)
             .show(ui, |ui| self.status_bar(ui));
+        let show_report = self.report.is_some() && (self.show_report || !self.shows_images());
+        if show_report && self.shows_images() {
+            // The window with the report lies here, and not over an image.
+            let height = report_rect(ui.ctx());
+            let height = height.map_or(REPORT_HEIGHT, |r| r.height());
+            egui::Panel::bottom("import-report-room")
+                .exact_size(height + 16.0)
+                .show_separator_line(true)
+                .show(ui, |_| {});
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| self.main_window(ui));
         self.torn_off_windows(ui.ctx());
         self.follow_full_screen(ui.ctx());
         for view in self.views.values_mut() {
             view.end_frame();
         }
-        if let Some(report) = &self.report
+        if show_report
+            && let Some(report) = &self.report
             && report.ui(ui.ctx())
         {
-            self.report = self.later_reports.pop_front();
+            self.close_report();
         }
         self.drop_hint(ui.ctx());
+    }
+
+    /// Whether the main window shows anything but the study list. Nothing may lie over that.
+    fn shows_images(&self) -> bool {
+        let covering = self.full_screen.map(|f| f.0);
+        let covering = covering.filter(|t| !self.windows.torn_off.contains(t));
+        let leaves = self.windows.dock.iter_leaves();
+        let mut fronts = leaves.filter_map(|(_, leaf)| leaf.tabs().get(leaf.active.0));
+        covering.is_some() || fronts.any(|t| *t != Tab::Studies)
+    }
+
+    fn close_report(&mut self) {
+        let closed = std::mem::replace(&mut self.report, self.later_reports.pop_front());
+        if let Some(closed) = closed.filter(has_problems) {
+            self.closed_report = Some(closed);
+        }
+        self.show_report = false;
+    }
+
+    /// The way to a report that is not on the screen.
+    fn report_button(&mut self, ui: &mut Ui) {
+        let hidden = self.report.as_ref().filter(|_| !self.show_report);
+        if let Some(report) = hidden {
+            if self.shows_images() && ui.button(report.title()).clicked() {
+                self.show_report = true;
+            }
+        } else if self.report.is_none()
+            && self.closed_report.is_some()
+            && ui.button("Import problems").clicked()
+        {
+            self.report = self.closed_report.take();
+            self.show_report = true;
+        }
     }
 
     fn main_window(&mut self, ui: &mut Ui) {
@@ -990,6 +1047,7 @@ impl App {
                 // egui makes the window before it asks what is in it.
                 if !self.shown_windows.contains(&tab) {
                     self.shown_windows.push(tab);
+                    desktop::keep_titles_dark();
                     self.windows_made
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }
@@ -1248,6 +1306,7 @@ impl App {
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             self.standing_notes(ui);
+            self.report_button(ui);
             if let Some(trouble) = &self.trouble {
                 ui.colored_label(theme::ERROR, trouble);
                 if theme::tool(ui, theme::Close, false, "Close message").clicked() {
@@ -1336,6 +1395,18 @@ fn folder_dialog(tasks: &Tasks) -> Result<(), String> {
         let folder = pollster::block_on(dialog);
         bus.send(Message::Picked(folder.map(|f| f.path().to_owned())));
     })
+}
+
+/// Where the report of an import was drawn last.
+pub fn report_rect(ctx: &egui::Context) -> Option<egui::Rect> {
+    // As egui makes it from the name of the window.
+    let id = egui::Id::unique("import-report".into_atoms().text());
+    ctx.memory(|m| m.area_rect(id))
+}
+
+fn has_problems(report: &Report) -> bool {
+    let s = &report.summary;
+    s.failed > 0 || s.conflicts > 0 || s.stopped.is_some()
 }
 
 fn open_window(info: &egui::ViewportInfo) -> OpenWindow {

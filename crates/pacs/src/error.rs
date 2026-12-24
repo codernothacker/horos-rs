@@ -118,6 +118,10 @@ reasons! {
     /// Both are in the library, for the user to decide.
     KeptBoth = 31, "an object with a known UID but other content arrived; both were kept";
     TlsRefused = 30, "the node refused the TLS connection";
+    /// Tried again, although a certificate that is missing does not come by
+    /// itself: a node that is overloaded or restarts looks the same, and
+    /// objects must not stay unsent for that. The number of tries is limited.
+    TlsClosed = 32, "the connection ended after the TLS handshake; the node may refuse the secure connection or require a certificate";
 }
 
 impl Reason {
@@ -127,6 +131,7 @@ impl Reason {
             Self::CannotConnect
             | Self::TimedOut
             | Self::ConnectionLost
+            | Self::TlsClosed
             | Self::Aborted
             | Self::NodeBusy
             | Self::TlsFailed
@@ -153,6 +158,7 @@ impl Reason {
             E::Tls(rustls::Error::InvalidCertificate(_)) => Self::CertificateRefused,
             E::Tls(rustls::Error::AlertReceived(_)) => Self::TlsRefused,
             E::Tls(_) => Self::TlsFailed,
+            E::TlsClosed => Self::TlsClosed,
             E::Timeout(_) => Self::TimedOut,
             E::Cancelled => Self::Cancelled,
             E::Rejected(r) => match r {

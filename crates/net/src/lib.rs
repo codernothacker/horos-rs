@@ -27,6 +27,8 @@ mod assoc;
 mod command;
 mod dataset;
 mod error;
+#[cfg(test)]
+mod hostile_tests;
 mod query;
 mod receive;
 mod scp;

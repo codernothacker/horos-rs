@@ -1,0 +1,849 @@
+//! The tabs of PACS against servers on loopback ports: a second PACS service, which receives
+//! with `viewer-net`, and an archive of our own in `peer.rs`.
+//!
+//! `pem/` holds a certificate for 127.0.0.1 with its key, made for these tests only. The keys
+//! of the two authorities were thrown away.
+
+mod peer;
+
+use super::form::ListenerForm;
+use super::*;
+use crate::app::App;
+use crate::testing::*;
+use crate::viewer::StudyView;
+use eframe::egui;
+use egui_kittest::kittest::{NodeT, Queryable};
+use peer::{Archive, Manner};
+use std::net::TcpListener;
+use std::path::Path;
+use tempfile::TempDir;
+use viewer_library::StudyQuery;
+use viewer_pacs::{
+    ActivityKind, ListenerTls, NodeConfig, NodeTls, QueryEnd, Reason, RetrieveEnd, TlsIdentity,
+};
+
+fn desk(app: &App) -> &Desk {
+    app.features.pacs.desk.as_ref().expect("started")
+}
+
+fn with_desk<R>(p: &mut Program, work: impl FnOnce(&mut Desk, &mut FeatureContext) -> R) -> R {
+    let done = app(p).with_features(|f, cx| work(f.pacs.desk.as_mut().expect("started"), cx));
+    done.expect("the library is open")
+}
+
+/// The program with the made-up studies, and with these nodes.
+fn program(folder: &Path, nodes: &[NodeConfig]) -> Program {
+    let mut p = with_data(folder, 2, make_test_data::pacs::make);
+    app(&mut p).report = None;
+    until(&mut p, "service", |a| desk(a).is_open());
+    let (nodes, n) = (nodes.to_vec(), nodes.len());
+    with_desk(&mut p, move |d, _| {
+        d.common.link.ask(move |service, _| {
+            for node in &nodes {
+                service.add_node(node).unwrap();
+            }
+        });
+        d.common.read_all();
+    });
+    until(&mut p, "nodes", |a| desk(a).common.nodes.len() == n);
+    p
+}
+
+fn tab(p: &mut Program, tab: u32) {
+    app(p).request(Request::Show(FeatureTab(Kind::Pacs, tab)));
+    p.step();
+    p.step();
+}
+
+fn archive(manner: Manner) -> Archive {
+    let files: Vec<_> = make_test_data::pacs::archive();
+    let files: Vec<_> = files.into_iter().map(|f| f.1).collect();
+    Archive::start(&files, manner)
+}
+
+fn node(name: &str, port: u16) -> NodeConfig {
+    NodeConfig::new(name, "127.0.0.1", port, name.to_uppercase())
+}
+
+/// Nobody listens there.
+fn free_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+fn search(p: &mut Program, sure: bool) {
+    with_desk(p, |d, cx| d.query.search(&d.common, cx, sure));
+    p.step();
+}
+
+fn searched(p: &mut Program) {
+    until(p, "search", |a| !desk(a).query.is_running());
+}
+
+/// The node with this name.
+fn id(p: &mut Program, name: &str) -> NodeId {
+    let nodes = &desk(app(p)).common.nodes;
+    nodes.iter().find(|n| n.config.name == name).unwrap().id
+}
+
+fn select(p: &mut Program, patient: &str) {
+    with_desk(p, |d, _| {
+        let row = d.query.rows.iter().find(|r| r.study.patient_id == patient);
+        let key = row.expect("found").key();
+        d.query.select(Some(key));
+    });
+    p.step();
+}
+
+fn study_of(p: &mut Program, patient: &str) -> StudyId {
+    let library = app(p).library().unwrap();
+    let rows = library.studies(&StudyQuery::default()).unwrap().rows;
+    rows.iter().find(|r| r.patient_id == patient).unwrap().id
+}
+
+/// Another viewer that receives.
+struct Other {
+    service: PacsService,
+    library: Library,
+    port: u16,
+    _folder: TempDir,
+}
+
+impl Other {
+    fn start(tls: Option<ListenerTls>) -> Self {
+        let folder = tempfile::tempdir().unwrap();
+        let library = Library::open(folder.path()).unwrap();
+        let service = PacsService::open(library.clone()).unwrap();
+        let mut settings = service.settings();
+        settings.listener.enabled = true;
+        settings.listener.port = free_port();
+        settings.listener.tls = tls;
+        service.set_settings(&settings).unwrap();
+        let started = Instant::now();
+        while !matches!(service.listener_state(), ListenerState::Running { .. }) {
+            assert!(started.elapsed() < Duration::from_secs(20));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        Self {
+            port: settings.listener.port,
+            service,
+            library,
+            _folder: folder,
+        }
+    }
+
+    fn images(&self) -> u32 {
+        let rows = self.library.studies(&StudyQuery::default()).unwrap().rows;
+        rows.iter().map(|r| r.image_count).sum()
+    }
+
+    fn node(&self, name: &str) -> NodeConfig {
+        let mut config = node(name, self.port);
+        config.ae_title = self.service.settings().ae_title;
+        config
+    }
+}
+
+fn can_be_opened_again(library: &Path) {
+    let since = Instant::now();
+    while let Err(e) = Library::open(library) {
+        assert!(since.elapsed() < Duration::from_secs(10), "{e}");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+#[test]
+fn a_node_is_entered_tested_and_stored() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let mut p = program(folder.path(), &[]);
+    tab(&mut p, SETTINGS);
+    let fill = |p: &mut Program, name: &str, text: &str| {
+        p.get_by_role_and_label(egui::accesskit::Role::TextInput, name)
+            .click();
+        p.step();
+        p.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        p.step();
+        p.event(egui::Event::Text(text.into()));
+        p.step();
+    };
+    fill(&mut p, "Name", "Archive");
+    fill(&mut p, "Host or IP address", "127.0.0.1");
+    fill(&mut p, "Port", "0");
+    fill(&mut p, "AE title", "ARCHIVE");
+    p.get_by_label("Test connection").click();
+    p.run_steps(2);
+    p.get_by_label("A port is a number from 1 to 65535.");
+    fill(&mut p, "Port", &there.port.to_string());
+    p.get_by_label("Test connection").click();
+    p.step();
+    until(&mut p, "test", |a| desk(a).nodes.test == Test::Done(Ok(())));
+    p.get_by_label("The node answers.");
+    p.get_by_label("not encrypted");
+    p.get_by_label("Save node").click();
+    p.step();
+    until(&mut p, "stored", |a| {
+        desk(a).common.nodes.len() == 1 && desk(a).nodes.settled()
+    });
+    let stored = desk(app(&mut p)).common.nodes[0].config.clone();
+    let mut wanted = node("Archive", there.port);
+    wanted.ae_title = "ARCHIVE".into();
+    assert_eq!(stored, wanted);
+
+    // The outcome of the test is gone when something else is in the fields.
+    fill(&mut p, "Port", &free_port().to_string());
+    assert_eq!(desk(app(&mut p)).nodes.test, Test::Not);
+    p.get_by_label("Test connection").click();
+    p.step();
+    let failed = Test::Done(Err(Reason::CannotConnect));
+    until(&mut p, "test", |a| desk(a).nodes.test == failed);
+    p.get_by_label_contains("no connection to the node");
+
+    // Nothing is removed without a question.
+    p.get_by_label("Remove node").click();
+    p.run_steps(2);
+    p.get_by_label_contains("Its routing rules and send jobs are removed");
+    assert_eq!(desk(app(&mut p)).common.nodes.len(), 1);
+    p.get_by_label("Remove it").click();
+    p.step();
+    until(&mut p, "removed", |a| desk(a).common.nodes.is_empty());
+}
+
+#[test]
+fn nodes_answer_each_for_itself() {
+    let folder = tempfile::tempdir().unwrap();
+    let good = archive(Manner::Good);
+    let rejects = archive(Manner::Rejects);
+    let cut = archive(Manner::CutsOff(1));
+    let nodes = [
+        node("good", good.port),
+        node("rejects", rejects.port),
+        node("cut", cut.port),
+        node("nobody", free_port()),
+    ];
+    let mut p = program(folder.path(), &nodes);
+    tab(&mut p, QUERY);
+
+    // Without a condition nothing goes out before the user agrees.
+    p.get_by_label("Search").click();
+    p.run_steps(3);
+    p.get_by_label_contains("asks for every study of 4 nodes");
+    assert!(good.asked.lock().unwrap().is_empty());
+    p.get_by_label("Search everything").click();
+    p.run_steps(2);
+    searched(&mut p);
+    let end = |p: &mut Program, name: &str| {
+        let node = id(p, name);
+        let ended = desk(app(p)).query.ended(node).expect("ended");
+        (ended.rows, ended.end)
+    };
+    assert_eq!(end(&mut p, "good"), (3, QueryEnd::Complete));
+    let refused = QueryEnd::Failed(Reason::CallingAeRefused);
+    assert_eq!(end(&mut p, "rejects"), (0, refused));
+    let (rows, ended) = end(&mut p, "cut");
+    assert!(
+        rows <= 1 && matches!(ended, QueryEnd::Failed(_)),
+        "{ended:?}"
+    );
+    let nobody = QueryEnd::Failed(Reason::CannotConnect);
+    assert_eq!(end(&mut p, "nobody"), (0, nobody));
+    p.get_by_label_contains("rejects: the node does not know our AE title");
+    p.get_by_label_contains("nobody: no connection to the node");
+    assert!(p.query_all_by_label_contains("Example Remote2010").count() > 0);
+
+    // What was typed arrives there, and the rows are those of the new search only.
+    with_desk(&mut p, |d, _| {
+        d.query.form.id = "EX-2011".into();
+        d.query.form.name = "Example".into();
+        d.query.form.from = "2026-06-01".into();
+        d.query.form.modalities = "mr".into();
+    });
+    p.get_by_label("Search").click();
+    p.run_steps(2);
+    searched(&mut p);
+    let asked = good.asked.lock().unwrap().last().unwrap().clone();
+    let of = |tag| asked.get(&tag).cloned().unwrap_or_default();
+    assert_eq!(of((0x10, 0x20)), "EX-2011");
+    assert_eq!(of((0x10, 0x10)), "Example*");
+    assert_eq!(of((0x08, 0x20)), "20260601-");
+    assert_eq!(of((0x08, 0x61)), "MR");
+    let rows = &desk(app(&mut p)).query.rows;
+    assert!(rows.iter().all(|r| r.study.patient_id == "EX-2011"));
+
+    // A node that is not chosen is not asked.
+    let before = good.asked.lock().unwrap().len();
+    p.get_by_label("good").click();
+    p.run_steps(2);
+    search(&mut p, false);
+    searched(&mut p);
+    assert_eq!(good.asked.lock().unwrap().len(), before);
+}
+
+#[test]
+fn a_slow_search_can_be_cancelled() {
+    let folder = tempfile::tempdir().unwrap();
+    let slow = archive(Manner::Slow(Duration::from_millis(700)));
+    let mut p = program(folder.path(), &[node("slow", slow.port)]);
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    until(&mut p, "first row", |a| !desk(a).query.rows.is_empty());
+    assert!(desk(app(&mut p)).query.is_running());
+    p.get_by_label("Cancel search").click();
+    p.run_steps(2);
+    searched(&mut p);
+    let node = id(&mut p, "slow");
+    let ended = desk(app(&mut p)).query.ended(node).unwrap();
+    assert_eq!(ended.end, QueryEnd::Cancelled);
+    assert!(desk(app(&mut p)).query.rows.len() < 3);
+}
+
+#[test]
+fn a_study_is_fetched_and_opened() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", there.port)]);
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    searched(&mut p);
+    select(&mut p, "EX-2010");
+    p.get_by_label("Show series").click();
+    p.run_steps(2);
+    searched(&mut p);
+    assert_eq!(desk(app(&mut p)).query.series.len(), 2);
+
+    // One series, without opening it.
+    p.get_by_label("Retrieve series 2").click();
+    p.run_steps(2);
+    until(&mut p, "series", |a| {
+        let d = desk(a);
+        let last = d.retrieves.list.last();
+        last.is_some_and(|r| r.here.is_some() && !r.is_running())
+    });
+    let complete = RetrieveState::Ended(RetrieveEnd::Complete);
+    let last = desk(app(&mut p)).retrieves.list.last().unwrap();
+    assert_eq!(
+        (last.state.clone(), last.counts.received),
+        (complete.clone(), 4)
+    );
+    let marks = desk(app(&mut p)).query.series.iter();
+    let marks: Vec<_> = marks.map(|s| s.local.map(|l| l.images)).collect();
+    assert_eq!(marks, [None, Some(4)]);
+    assert!(view(app(&mut p)).is_none());
+
+    // All of it, and shown.
+    p.get_by_label("Retrieve and open").click();
+    p.run_steps(2);
+    until(&mut p, "study", |a| {
+        view(a).is_some_and(StudyView::settled) && desk(a).retrieves.active() == 0
+    });
+    let last = desk(app(&mut p)).retrieves.list.last().unwrap();
+    assert_eq!((last.state.clone(), last.counts.received), (complete, 12));
+    let study = study_of(&mut p, "EX-2010");
+    assert_eq!(view(app(&mut p)).unwrap().study, study);
+    until(&mut p, "mark", |a| {
+        let rows = &desk(a).query.rows;
+        let row = rows.iter().find(|r| r.study.patient_id == "EX-2010");
+        row.unwrap().study.local.and_then(|l| l.complete) == Some(true)
+    });
+    until(&mut p, "list", |a| a.browser.total() == Some(3));
+
+    // It is here now, so opening it asks nobody.
+    let fetched = there.stored.load(std::sync::atomic::Ordering::Relaxed);
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).close_view(id);
+    tab(&mut p, QUERY);
+    p.get_by_label("Open").click();
+    p.run_steps(3);
+    until(&mut p, "study", |a| view(a).is_some_and(StudyView::settled));
+    assert_eq!(
+        there.stored.load(std::sync::atomic::Ordering::Relaxed),
+        fetched
+    );
+
+    // What is written down names no patient.
+    // The tab of an open study has the name of the patient, this list does not.
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).close_view(id);
+    p.run_steps(2);
+    tab(&mut p, TRANSFERS);
+    until(&mut p, "log", |a| desk(a).transfers.settled());
+    let log = &desk(app(&mut p)).transfers.activity;
+    assert!(log.iter().any(|a| a.kind == ActivityKind::Retrieve));
+    let lines: Vec<_> = log
+        .iter()
+        .map(|a| format!("{a:?} {}", transfers::details(a)))
+        .collect();
+    for name in ["Example", "EX-", "2.25.", "archive 20"] {
+        assert!(!lines.iter().any(|l| l.contains(name)), "{name}");
+        let shown = p.query_all_by_label_contains(name).next();
+        assert!(shown.is_none(), "{shown:?} {name}");
+    }
+}
+
+#[test]
+fn a_retrieve_that_ends_early_is_not_complete() {
+    let folder = tempfile::tempdir().unwrap();
+    let cut = archive(Manner::CutsOff(3));
+    let slow = archive(Manner::Slow(Duration::from_millis(400)));
+    let nodes = [node("cut", cut.port), node("slow", slow.port)];
+    let mut p = program(folder.path(), &nodes);
+    let what = |study: u32, expected| viewer_pacs::RetrieveRequest {
+        study_instance_uid: format!("2.25.301794261948172.{study}"),
+        series_instance_uid: None,
+        expected: Some(expected),
+    };
+    let (cut, slow) = (id(&mut p, "cut"), id(&mut p, "slow"));
+    with_desk(&mut p, |d, _| {
+        d.retrieves.start(&d.common, cut, what(2011, 5), false);
+    });
+    until(&mut p, "cut", |a| desk(a).retrieves.active() == 0);
+    let last = &desk(app(&mut p)).retrieves.list[0];
+    assert!(matches!(
+        last.state,
+        RetrieveState::Ended(RetrieveEnd::Failed(_))
+    ));
+    let (text, bad) = last.text();
+    assert!(bad && text.contains("of 5 images are kept"), "{text}");
+
+    with_desk(&mut p, |d, _| {
+        d.retrieves.start(&d.common, slow, what(2010, 12), false);
+        // The same again is not fetched twice.
+        d.retrieves.start(&d.common, slow, what(2010, 12), false);
+    });
+    until(&mut p, "first image", |a| {
+        desk(a).retrieves.list[1].counts.received > 0
+    });
+    assert_eq!(desk(app(&mut p)).retrieves.list.len(), 2);
+    tab(&mut p, TRANSFERS);
+    p.get_by_label("Cancel").click();
+    p.run_steps(2);
+    until(&mut p, "cancelled", |a| desk(a).retrieves.active() == 0);
+    let last = &desk(app(&mut p)).retrieves.list[1];
+    assert_eq!(last.state, RetrieveState::Ended(RetrieveEnd::Cancelled));
+    assert!((1..12).contains(&last.counts.received));
+}
+
+#[test]
+fn closing_during_a_retrieve_loses_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let slow = archive(Manner::Slow(Duration::from_millis(300)));
+    let mut p = program(folder.path(), &[node("slow", slow.port)]);
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    searched(&mut p);
+    select(&mut p, "EX-2010");
+    p.get_by_label("Retrieve").click();
+    p.run_steps(2);
+    until(&mut p, "images", |a| {
+        let list = &desk(a).retrieves.list;
+        list.first().is_some_and(|r| r.counts.received >= 2)
+    });
+    let since = Instant::now();
+    app(&mut p).close();
+    assert!(
+        since.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        since.elapsed()
+    );
+    drop(p);
+    let library = folder.path().join("library");
+    can_be_opened_again(&library);
+    let mut p = start(library, Vec::new());
+    until(&mut p, "list", |a| a.browser.total() == Some(3));
+    let study = study_of(&mut p, "EX-2010");
+    let row = app(&mut p)
+        .library()
+        .unwrap()
+        .study(study)
+        .unwrap()
+        .unwrap();
+    assert!((2..12).contains(&row.image_count), "{}", row.image_count);
+}
+
+#[test]
+fn studies_are_sent_after_the_node_and_their_number_were_named() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = Other::start(None);
+    let nodes = [other.node("Ward"), node("Nobody", free_port())];
+    let mut p = program(folder.path(), &nodes);
+    let studies = vec![study_of(&mut p, "EX-2000"), study_of(&mut p, "EX-2001")];
+    let command = Command::SendStudies(studies);
+    app(&mut p).request(Request::To(Kind::Pacs, command.clone()));
+    p.run_steps(3);
+    until(&mut p, "dialog", |a| {
+        desk(a)
+            .send
+            .as_ref()
+            .is_some_and(|s| s.found == Some((2, 8)))
+    });
+    // No node is chosen by itself when there are several.
+    let disabled = |p: &Program| {
+        let send = p.get_by_role_and_label(egui::accesskit::Role::Button, "Send 2 studies");
+        send.accesskit_node().is_disabled()
+    };
+    assert!(disabled(&p));
+    let ward = id(&mut p, "Ward");
+    with_desk(&mut p, |d, _| d.send.as_mut().unwrap().node = Some(ward));
+    // The dialog is centred with the size of the frame before.
+    p.run_steps(4);
+    p.get_by_label_contains("This connection is not encrypted");
+    assert_eq!(other.images(), 0);
+    assert!(desk(app(&mut p)).transfers.jobs.is_empty());
+    p.get_by_label("Send 2 studies to Ward").click();
+    p.run_steps(2);
+    let sent = |a: &App| {
+        let jobs = &desk(a).transfers.jobs;
+        jobs.first().is_some_and(|j| j.counts.is_complete())
+    };
+    until(&mut p, "sent", sent);
+    assert_eq!(other.images(), 8);
+    assert!(desk(app(&mut p)).send.is_none());
+    p.get_by_label_contains("8 of 8, Sent");
+
+    // A node that is not there: the problem is shown, and nothing says "sent".
+    let nobody = id(&mut p, "Nobody");
+    app(&mut p).request(Request::To(Kind::Pacs, command));
+    p.run_steps(3);
+    until(&mut p, "dialog", |a| {
+        desk(a).send.as_ref().is_some_and(|s| s.found.is_some())
+    });
+    with_desk(&mut p, |d, _| {
+        let dialog = d.send.as_mut().unwrap();
+        dialog.node = Some(nobody);
+        dialog.send(&d.common);
+    });
+    until(&mut p, "problem", |a| {
+        let jobs = &desk(a).transfers.jobs;
+        jobs.len() == 2 && jobs[0].problem == Some(Reason::CannotConnect)
+    });
+    p.get_by_label_contains("Tries again at");
+    let job = desk(app(&mut p)).transfers.jobs[0].id;
+    with_desk(&mut p, |d, _| d.transfers.show_files(job, &d.common));
+    until(&mut p, "files", |a| desk(a).transfers.files.len() == 8);
+    p.get_by_label("Send the rest now").click();
+    p.run_steps(2);
+    p.get_by_label("Cancel job").click();
+    p.run_steps(2);
+    p.get_by_label("Cancel this job").click();
+    p.run_steps(2);
+    until(&mut p, "cancelled", |a| {
+        desk(a).transfers.jobs[0].counts.cancelled == 8
+    });
+    p.get_by_label("Clear finished").click();
+    p.run_steps(2);
+    until(&mut p, "cleared", |a| desk(a).transfers.jobs.is_empty());
+}
+
+#[test]
+fn closing_during_a_send_goes_on_with_it_the_next_time() {
+    let folder = tempfile::tempdir().unwrap();
+    // It accepts the connection and never answers.
+    let silent = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = silent.local_addr().unwrap().port();
+    let mut p = program(folder.path(), &[node("silent", port)]);
+    let study = study_of(&mut p, "EX-2000");
+    app(&mut p).request(Request::To(Kind::Pacs, Command::SendStudies(vec![study])));
+    p.run_steps(3);
+    until(&mut p, "dialog", |a| {
+        desk(a)
+            .send
+            .as_ref()
+            .is_some_and(|s| s.found == Some((1, 6)))
+    });
+    // The only node is chosen.
+    p.get_by_label("Send 1 study to silent").click();
+    p.run_steps(2);
+    let _connection = silent.accept().unwrap();
+    until(&mut p, "job", |a| desk(a).transfers.jobs.len() == 1);
+    let since = Instant::now();
+    app(&mut p).close();
+    assert!(
+        since.elapsed() < Duration::from_secs(8),
+        "{:?}",
+        since.elapsed()
+    );
+    drop(p);
+    drop((_connection, silent));
+
+    let library = folder.path().join("library");
+    can_be_opened_again(&library);
+    let mut p = start(library, Vec::new());
+    until(&mut p, "job", |a| {
+        a.library_open()
+            && desk(a)
+                .transfers
+                .jobs
+                .first()
+                .is_some_and(|j| j.counts.total() == 6)
+    });
+    let job = &desk(app(&mut p)).transfers.jobs[0];
+    assert_eq!((job.counts.sent, job.counts.waiting), (0, 6));
+}
+
+#[test]
+fn a_wrong_certificate_is_refused_and_a_right_one_works() {
+    let folder = tempfile::tempdir().unwrap();
+    let pem = folder.path().join("pem");
+    std::fs::create_dir(&pem).unwrap();
+    let save = |name: &str, text: &str| {
+        let path = pem.join(name);
+        std::fs::write(&path, text).unwrap();
+        path
+    };
+    let trusted = save("trusted.pem", include_str!("pem/trusted.pem"));
+    let wrong = save("other.pem", include_str!("pem/other.pem"));
+    let other = Other::start(Some(ListenerTls {
+        identity: TlsIdentity {
+            certificate: save("server.pem", include_str!("pem/server.pem")),
+            key: save("server-key.pem", include_str!("pem/server-key.pem")),
+        },
+        client_roots: None,
+    }));
+    let mut secure = other.node("Ward");
+    secure.tls = Some(NodeTls {
+        roots: Some(wrong),
+        ..NodeTls::default()
+    });
+    let mut p = program(folder.path(), &[secure]);
+    tab(&mut p, SETTINGS);
+    with_desk(&mut p, |d, _| {
+        let node = d.common.nodes[0].clone();
+        d.nodes.edit(Some(&node));
+    });
+    p.step();
+    assert!(p.query_by_label("not encrypted").is_none());
+    let test = |p: &mut Program, wanted: Result<(), Reason>| {
+        with_desk(p, |d, _| d.nodes.try_connection(&d.common));
+        until(p, "test", |a| matches!(desk(a).nodes.test, Test::Done(_)));
+        assert_eq!(desk(app(p)).nodes.test, Test::Done(wanted));
+    };
+    test(&mut p, Err(Reason::CertificateRefused));
+    p.get_by_label_contains("Check the file with trusted certificates");
+    with_desk(&mut p, |d, _| d.nodes.form.roots = "missing.pem".into());
+    test(&mut p, Err(Reason::TlsFiles));
+    let path = trusted.to_string_lossy().into_owned();
+    with_desk(&mut p, |d, _| d.nodes.form.roots = path);
+    test(&mut p, Ok(()));
+
+    // Without encryption nothing comes through either.
+    with_desk(&mut p, |d, _| d.nodes.form.encrypted = false);
+    with_desk(&mut p, |d, _| d.nodes.try_connection(&d.common));
+    until(&mut p, "test", |a| {
+        matches!(desk(a).nodes.test, Test::Done(_))
+    });
+    assert!(matches!(desk(app(&mut p)).nodes.test, Test::Done(Err(_))));
+}
+
+#[test]
+fn the_listener_is_off_and_opens_to_others_only_after_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    assert_eq!(desk(app(&mut p)).common.listener, ListenerState::Off);
+    assert!(!desk(app(&mut p)).common.settings.listener.enabled);
+    tab(&mut p, SETTINGS);
+    p.get_by_label("Off. Nobody can send images to this viewer.");
+
+    // A port that another program uses.
+    let used = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = used.local_addr().unwrap().port();
+    let fill = |p: &mut Program, change: &dyn Fn(&mut ListenerForm)| {
+        with_desk(p, |d, _| change(d.nodes.listener.as_mut().unwrap()));
+        p.step();
+    };
+    fill(&mut p, &|l| {
+        l.enabled = true;
+        l.port = port.to_string();
+    });
+    p.get_by_label_contains(&format!("listens on 127.0.0.1, port {port}. Only programs"));
+    p.get_by_label("Save settings of this viewer").click();
+    p.run_steps(2);
+    until(&mut p, "failure", |a| {
+        desk(a).common.listener == ListenerState::Failed(Reason::CannotListen)
+    });
+    p.get_by_label("The listener does not work");
+
+    let port = free_port();
+    fill(&mut p, &|l| l.port = port.to_string());
+    p.get_by_label("Save settings of this viewer").click();
+    p.run_steps(2);
+    let runs = |a: &App| matches!(desk(a).common.listener, ListenerState::Running { .. });
+    until(&mut p, "listener", runs);
+    p.get_by_label(&format!("Listening on port {port}"));
+
+    // Others could reach it: the text names address and port, and nothing happens yet.
+    fill(&mut p, &|l| l.reach = Reach::Everywhere);
+    p.get_by_label("Save settings of this viewer").click();
+    p.run_steps(2);
+    p.get_by_label_contains("Open this computer to the network?");
+    let asked = desk(app(&mut p)).nodes.asks.clone().unwrap();
+    assert!(asked.contains(&format!("port {port}")));
+    assert!(asked.contains("Others on the network can send images to it"));
+    p.run_steps(3);
+    let is_here = |p: &mut Program| {
+        let d = desk(app(p));
+        d.common.settings.listener.address.is_loopback()
+    };
+    assert!(is_here(&mut p));
+    // Another change takes the question away, and so does "Cancel".
+    fill(&mut p, &|l| l.callers = "CT1".into());
+    p.get_by_label("Save settings of this viewer").click();
+    p.run_steps(2);
+    p.get_by_label("Cancel").click();
+    p.run_steps(3);
+    assert!(desk(app(&mut p)).nodes.asks.is_none() && is_here(&mut p));
+
+    // An image from outside is in the list soon after. Only loopback is used here.
+    p.get_by_label("Undo").click();
+    p.run_steps(2);
+    let sender = tempfile::tempdir().unwrap();
+    let library = Library::open(sender.path().join("library")).unwrap();
+    let data = sender.path().join("data");
+    std::fs::create_dir(&data).unwrap();
+    for (name, bytes) in make_test_data::pacs::archive() {
+        std::fs::write(data.join(name), bytes).unwrap();
+    }
+    library
+        .import(vec![data], viewer_library::ImportOptions::default())
+        .unwrap()
+        .wait();
+    let service = PacsService::open(library.clone()).unwrap();
+    let mut config = node("viewer", port);
+    config.ae_title = "VIEWER".into();
+    let to = service.add_node(&config).unwrap();
+    for row in library.studies(&StudyQuery::default()).unwrap().rows {
+        service
+            .send_study(row.id, to, viewer_pacs::Schedule::Now)
+            .unwrap();
+    }
+    until(&mut p, "received", |a| a.browser.total() == Some(5));
+    until(&mut p, "all images", |a| {
+        let rows = (0..5).filter_map(|i| a.browser.row(i));
+        rows.map(|r| r.image_count).sum::<u32>() == 8 + 20
+    });
+    service.shutdown();
+}
+
+#[test]
+fn copies_are_only_finished_after_a_look() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    let study = study_of(&mut p, "EX-2001");
+    app(&mut p).request(Request::To(Kind::Pacs, Command::SendStudies(vec![study])));
+    p.run_steps(3);
+    p.get_by_label("De-identified copies…").click();
+    p.run_steps(4);
+    // Said before anything is written.
+    p.get_by_label("Not removed");
+    p.get_by_label_contains("with any text burned into them");
+    p.get_by_label("Make the copies").click();
+    p.run_steps(2);
+    p.get_by_label("Choose a folder.");
+    let library = folder.path().join("library");
+    let pick = |p: &mut Program, purpose, path: &Path| {
+        with_desk(p, |d, _| {
+            d.common
+                .post
+                .send(Answer::Picked(purpose, Some(path.into())));
+        });
+        p.run_steps(2);
+    };
+    pick(&mut p, Purpose::ExportFolder, &library);
+    let start = |p: &mut Program| {
+        p.get_by_label("Make the copies").click();
+        p.run_steps(2);
+        until(p, "export", |a| desk(a).export.settled());
+    };
+    start(&mut p);
+    p.get_by_label("Nothing was exported.");
+    p.get_by_label_contains("This folder belongs to the library");
+    p.get_by_label("Make other copies").click();
+    p.run_steps(2);
+
+    let out = folder.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    pick(&mut p, Purpose::ExportFolder, &out);
+    // The link to the patients is not written unless asked for, and then with a warning.
+    assert!(!desk(app(&mut p)).export.link);
+    p.get_by_label("Also write a file that links the copies to the patients")
+        .click();
+    p.run_steps(2);
+    p.get_by_label_contains("This file undoes the de-identification");
+    p.get_by_label("Also write a file that links the copies to the patients")
+        .click();
+    p.run_steps(2);
+    start(&mut p);
+    p.get_by_label_contains("Not finished yet");
+    p.get_by_label_contains("study001/series001/00001.dcm");
+    let finish = p.get_by_label("Finish the export");
+    assert!(finish.accesskit_node().is_disabled());
+    p.get_by_label_contains("I have looked at these files")
+        .click();
+    p.run_steps(2);
+    p.get_by_label("Finish the export").click();
+    p.run_steps(2);
+    until(&mut p, "finished", |a| desk(a).export.finished.is_some());
+    p.get_by_label("The export is finished.");
+    p.get_by_label_contains("Text that is burned into the pixels is not removed");
+    let names: Vec<_> = std::fs::read_dir(&out).unwrap().collect();
+    assert_eq!(names.len(), 1);
+}
+
+#[test]
+fn without_the_service_the_viewer_goes_on() {
+    let folder = tempfile::tempdir().unwrap();
+    let library = folder.path().join("library");
+    drop(Library::open(&library).unwrap());
+    let database = library.join("pacs.sqlite");
+    std::fs::create_dir(&database).unwrap();
+    let mut p = start(library, Vec::new());
+    until(&mut p, "library", |a| {
+        a.library_open() && a.features.pacs.why_not().is_some()
+    });
+    p.get_by_label("PACS is not available");
+    let send = Command::SendStudies(vec![StudyId(1)]);
+    app(&mut p).request(Request::To(Kind::Pacs, send));
+    p.run_steps(2);
+    assert!(
+        app(&mut p)
+            .trouble
+            .take()
+            .unwrap()
+            .contains("Nothing can be sent")
+    );
+    tab(&mut p, QUERY);
+    p.get_by_label_contains("Query, retrieve and send are not available");
+    std::fs::remove_dir(&database).unwrap();
+    until(&mut p, "end", |a| desk(a).common.link.ended());
+    p.get_by_label("Try again").click();
+    p.run_steps(2);
+    until(&mut p, "service", |a| desk(a).is_open());
+    p.get_by_label("Search");
+}
+
+#[test]
+fn nothing_is_drawn_again_while_nothing_changes() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", there.port)]);
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    searched(&mut p);
+    for t in [QUERY, TRANSFERS, SETTINGS, EXPORT] {
+        tab(&mut p, t);
+        until(&mut p, "tab", |a| desk(a).settled());
+        // Animations and the last answers.
+        let frames = |p: &mut Program| {
+            let (since, mut frames) = (Instant::now(), 0);
+            while since.elapsed() < Duration::from_millis(1500) {
+                if p.ctx.has_requested_repaint() {
+                    p.step();
+                    frames += 1;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            frames
+        };
+        frames(&mut p);
+        assert_eq!(frames(&mut p), 0, "tab {t}");
+    }
+}

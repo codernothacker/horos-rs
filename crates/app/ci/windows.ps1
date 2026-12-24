@@ -8,10 +8,8 @@ function Save-Screen($path) {
   $g = [System.Drawing.Graphics]::FromImage($i)
   $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
   $g.Dispose()
-  # The viewer goes on as soon as the file has its final name.
-  $i.Save("$path.part", [System.Drawing.Imaging.ImageFormat]::Png)
+  $i.Save($path, [System.Drawing.Imaging.ImageFormat]::Png)
   $i.Dispose()
-  Move-Item -Force "$path.part" $path
 }
 
 # Output goes to $log.txt and $log.err.txt.

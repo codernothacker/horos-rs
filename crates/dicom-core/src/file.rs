@@ -8,10 +8,11 @@ use dicom_transfer_syntax_registry::entries;
 use viewer_types::{Frame, VoiFunction};
 
 use crate::attrs::{self, Obj, items};
+use crate::bounded::{self, Encoding};
 use crate::codec::{self, Codec, Decoded};
 use crate::error::{DicomError, Result, contain};
 use crate::image::{FrameInfo, ImageInfo, Photometric, VoiLutFunction};
-use crate::layout::{Encoding, Fragment, PixelLayout, ReadSeek, SampleKind, Walker};
+use crate::layout::{Fragment, PixelLayout, ReadSeek, SampleKind, Walker};
 use crate::lut::{ModalityLut, Palette};
 use crate::overlay::{self, Overlay};
 use crate::pixel::{self, StoredFrame};
@@ -20,8 +21,10 @@ use crate::text::{self, CharacterSets};
 use crate::ultrasound::UsRegion;
 
 const DEFLATED: &str = "1.2.840.10008.1.2.1.99";
-/// Largest data set that a deflated file may expand to.
-const MAX_INFLATED: u64 = 1 << 30;
+/// Largest number of frames, when there are at least as many bytes of them.
+const MAX_FRAMES: u64 = 1 << 20;
+/// Number of frames that is not questioned.
+const FEW_FRAMES: u64 = 1 << 12;
 /// Largest number of encoded bytes read for one frame.
 const MAX_FRAME_BYTES: u64 = 1 << 31;
 
@@ -93,16 +96,7 @@ impl DicomFile {
         let (uid, start) = locate_data_set(reader, len)?;
         if uid == DEFLATED {
             reader.seek(SeekFrom::Start(start))?;
-            let mut bytes = Vec::new();
-            flate2::read::DeflateDecoder::new(std::io::BufReader::new(reader))
-                .take(MAX_INFLATED + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX_INFLATED {
-                return Err(DicomError::TooLarge {
-                    needed: bytes.len() as u64,
-                    limit: MAX_INFLATED,
-                });
-            }
+            let bytes = bounded::inflate(std::io::BufReader::new(reader))?;
             let bytes: Arc<[u8]> = bytes.into();
             let len = bytes.len() as u64;
             let mut cursor = Cursor::new(Arc::clone(&bytes));
@@ -118,13 +112,11 @@ impl DicomFile {
         uid: String,
         source: Source,
     ) -> Result<Self> {
-        let encoding = match uid.as_str() {
-            "1.2.840.10008.1.2" => Encoding::ImplicitLe,
-            "1.2.840.10008.1.2.2" => Encoding::ExplicitBe,
-            // GE private: implicit VR data set with big-endian pixels.
-            "1.2.840.113619.5.2" => return Err(DicomError::UnsupportedTransferSyntax(uid)),
-            _ => Encoding::ExplicitLe,
-        };
+        // GE private: implicit VR data set with big-endian pixels.
+        if uid == "1.2.840.113619.5.2" {
+            return Err(DicomError::UnsupportedTransferSyntax(uid));
+        }
+        let encoding = Encoding::of(&uid);
         let layout = Walker::new(reader, start, len)?.data_set(encoding)?;
         let mut bytes = Vec::new();
         for range in layout.keep {
@@ -133,18 +125,16 @@ impl DicomFile {
         let sets = layout
             .character_set
             .and_then(|r| CharacterSets::take_over(bytes.get_mut(r)?));
-        let data_set = contain("data set", || {
-            let ts = match encoding {
-                Encoding::ImplicitLe => entries::IMPLICIT_VR_LITTLE_ENDIAN.erased(),
-                Encoding::ExplicitLe => entries::EXPLICIT_VR_LITTLE_ENDIAN.erased(),
-                Encoding::ExplicitBe => entries::EXPLICIT_VR_BIG_ENDIAN.erased(),
-            };
-            InMemDicomObject::read_dataset_with_ts(bytes.as_slice(), &ts)
-                .map(|obj| text::repair(obj, sets.as_ref()))
-                .map_err(|e| DicomError::DataSet(error_chain(&e)))
-        })?;
-        let kind = sample_kind(layout.pixels.as_ref());
-        let image = kind.and_then(|k| ImageInfo::read(&data_set, k).ok());
+        let ts = match encoding {
+            Encoding::ImplicitLe => entries::IMPLICIT_VR_LITTLE_ENDIAN.erased(),
+            Encoding::ExplicitLe => entries::EXPLICIT_VR_LITTLE_ENDIAN.erased(),
+            Encoding::ExplicitBe => entries::EXPLICIT_VR_BIG_ENDIAN.erased(),
+        };
+        let all = 0..bytes.len() as u64;
+        let data_set = bounded::read_object(&mut Cursor::new(&bytes), all, &ts)?;
+        drop(bytes);
+        let data_set = contain("data set", || Ok(text::repair(data_set, sets.as_ref())))?;
+        let image = read_image(&data_set, layout.pixels.as_ref()).ok();
         Ok(Self {
             source,
             metadata: metadata(&data_set, uid, image),
@@ -169,8 +159,7 @@ impl DicomFile {
         if let Some(image) = self.metadata.image {
             return Ok(image);
         }
-        let kind = sample_kind(self.pixels.as_ref()).ok_or(DicomError::NoPixelData)?;
-        ImageInfo::read(&self.data_set, kind)
+        read_image(&self.data_set, self.pixels.as_ref())
     }
 
     /// Number of frames, 0 when there is no usable image.
@@ -487,6 +476,23 @@ impl DicomFile {
     }
 }
 
+fn read_image(data_set: &Obj, pixels: Option<&PixelLayout>) -> Result<ImageInfo> {
+    let kind = sample_kind(pixels).ok_or(DicomError::NoPixelData)?;
+    let image = ImageInfo::read(data_set, kind)?;
+    // Callers make lists of the frames. There can be fewer than declared, when
+    // the file was cut, but not many more than there are bytes.
+    let bytes = pixels.map_or(0, |p| match p {
+        PixelLayout::Native { len, .. } => *len,
+        PixelLayout::Encapsulated { fragments, .. } => {
+            fragments.iter().map(|f| u64::from(f.len)).sum()
+        }
+    });
+    if u64::from(image.frames) > bytes.clamp(FEW_FRAMES, MAX_FRAMES) {
+        return Err(attrs::NUMBER_OF_FRAMES.invalid(image.frames));
+    }
+    Ok(image)
+}
+
 fn sample_kind(pixels: Option<&PixelLayout>) -> Option<SampleKind> {
     pixels.map(|p| match p {
         PixelLayout::Native { kind, .. } => *kind,
@@ -532,16 +538,6 @@ fn locate_data_set(reader: &mut dyn ReadSeek, len: u64) -> Result<(String, u64)>
         "1.2.840.10008.1.2"
     };
     Ok((uid.to_owned(), data))
-}
-
-fn error_chain(e: &dyn std::error::Error) -> String {
-    let mut out = e.to_string();
-    let mut next = e.source();
-    while let Some(e) = next {
-        out = format!("{out}: {e}");
-        next = e.source();
-    }
-    out
 }
 
 fn metadata(obj: &Obj, transfer_syntax_uid: String, image: Option<ImageInfo>) -> Metadata {
