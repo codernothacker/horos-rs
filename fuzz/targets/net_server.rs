@@ -112,7 +112,11 @@ fn fragment(out: &mut Vec<u8>, context: u8, flags: u8, data: &[u8]) {
 /// What the peer sends. Lengths that have to fit are filled in for most
 /// inputs, or else nearly all of them would end at the first PDU.
 fn bytes(kind: u8, data: &[u8]) -> Vec<u8> {
-    let mut out = if kind % 4 == 0 { Vec::new() } else { request() };
+    let mut out = if kind.is_multiple_of(4) {
+        Vec::new()
+    } else {
+        request()
+    };
     match kind % 4 {
         // As it is.
         0 | 1 => out.extend(data),
@@ -229,7 +233,7 @@ libfuzzer_sys::fuzz_target!(init: viewer_fuzz::setup(), |data: &[u8]| {
     if let Err(e) = ended.expect("an association ends when the peer has gone") {
         let _ = e.to_string();
     }
-    for entry in walk(&folder) {
+    if let Some(entry) = walk(&folder).into_iter().next() {
         panic!("{} is left", entry.display());
     }
 });

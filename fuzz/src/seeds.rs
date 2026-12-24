@@ -570,7 +570,9 @@ fn dicomdir(out: &mut Out) {
             .put(0x0004_1420, "UL", long(lower))
             .text(0x0004_1430, "CS", kind)
     };
-    for (next, lower) in [(0, 400), (400, 400)] {
+    // One name that leads out of the folder, and one of a file in targets/media.rs.
+    let names = ["IMAGES\\..\\I0001", "IMAGES\\IM000001"];
+    for (next, lower, name) in [(0, 400, names[0]), (400, 400, names[1]), (0, 0, names[1])] {
         let records = vec![
             record("PATIENT", next, lower)
                 .text(0x0010_0010, "PN", NAME)
@@ -579,9 +581,11 @@ fn dicomdir(out: &mut Out) {
             record("SERIES", next, lower)
                 .text(0x0020_000E, "UI", "1.2.3.5")
                 .text(0x0008_0060, "CS", "CT"),
-            record("IMAGE", next, 0)
-                .text(0x0004_1500, "CS", "IMAGES\\..\\I0001")
-                .text(0x0004_1511, "UI", "1.2.3.4"),
+            record("IMAGE", next, 0).text(0x0004_1500, "CS", name).text(
+                0x0004_1511,
+                "UI",
+                "1.2.3.4",
+            ),
         ];
         let set = ds()
             .text(0x0004_1130, "CS", "DISC")
