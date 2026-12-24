@@ -1572,6 +1572,12 @@ impl App {
             R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
             R::DeviceLost => self.device_lost = true,
             R::To(kind, command) => {
+                if let Command::Print { study, .. } = &command {
+                    // As they are now, not as they were saved last.
+                    let view = self.views.values().find(|v| v.study == *study);
+                    let settings = &self.settings.viewer.rois;
+                    self.features.print.rois = view.and_then(|v| v.rois().for_paper(settings));
+                }
                 self.with_features(|features, cx| features.get_mut(kind).command(command, cx));
             }
         }

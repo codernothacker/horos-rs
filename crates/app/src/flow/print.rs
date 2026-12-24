@@ -9,9 +9,15 @@ use crate::app::App;
 use crate::feature::{Command, FeatureContext, FeatureTab, Kind, Request};
 use crate::print::What;
 use crate::print::page::{PrintPage, Report, Target};
+use crate::print::printer::PerSheet;
+use crate::timing::Action;
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use viewer_library::StudyId;
+use viewer_roi_tools::Tool;
+
+const PDF: &str = "Microsoft Print to PDF";
+const FOUR: &str = "Four on a sheet";
 
 type Work = fn(&mut PrintPage, &mut FeatureContext, &Path) -> Result<(), String>;
 type Done = fn(&PrintPage, &Path) -> Result<bool, String>;
@@ -89,6 +95,75 @@ fn study(app: &App, images: u32) -> Result<StudyId, String> {
     Ok(rows.next().ok_or("a study is missing")?.id)
 }
 
+/// Draws a length and an area that `ci/print.py` finds on the paper, in the study with the
+/// lines.
+struct Measure;
+
+/// 100 mm, away from the white lines.
+const LENGTH: [[f64; 2]; 2] = [[28.0, 8.0], [228.0, 8.0]];
+/// 40 x 32 mm.
+const RECT: [[f64; 2]; 2] = [[140.5, 90.5], [220.5, 130.5]];
+/// What has to be beside them on the screen.
+const VALUES: [&str; 2] = ["Length 10.000 cm", "Area 12.800 cm\u{b2}"];
+
+impl Step for Measure {
+    fn name(&self) -> String {
+        "measured".into()
+    }
+
+    fn action(&self) -> Option<Action> {
+        Some(Action::Open)
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        app.settings_mut().viewer.rois.color = [0.0, 1.0, 0.0];
+        app.settings_mut().viewer.rois.opacity = 1.0;
+        let study = study(app, 1)?;
+        let view = app.open(study, None).ok_or("the study did not open")?;
+        stage.view = Some(view);
+        app.set_layout(view, 1, 1);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        if !stage.settled(app) || !app.pictures_ready() {
+            return Ok(false);
+        }
+        let rois = stage.view_mut(app)?.rois_mut();
+        if rois.on_image(0).len() == 2 {
+            rois.set_tool(None);
+            return Ok(!rois.is_unsaved() && rois.labels().len() == 2);
+        }
+        if !rois.is_described(0) {
+            // The images are described from now on.
+            rois.set_tool(Some(Tool::Select));
+            return Ok(false);
+        }
+        rois.draw(0, Tool::Length, &LENGTH, false)?;
+        rois.draw(0, Tool::Rect, &RECT, false)?;
+        Ok(false)
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let rois = stage.view_mut(app)?.rois();
+        let lines: Vec<String> = rois.labels().iter().flat_map(|l| l.lines.clone()).collect();
+        for value in VALUES {
+            if !lines.iter().any(|l| l == value) {
+                return Err(format!("{value} is not on the screen"));
+            }
+        }
+        stage.note = Some(VALUES.join(", "));
+        // Behind the other tabs from now on.
+        (stage.view, stage.tab) = (None, None);
+        Ok(())
+    }
+}
+
 /// All pages were written, and everything on them.
 fn complete(page: &PrintPage, pages: usize) -> Result<bool, String> {
     match &page.report {
@@ -158,7 +233,19 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             },
             |page, dir| Ok(complete(page, 1)? && begun(&dir.join("pages.pdf"))),
         ),
-        Box::new(ShowTab::new("ruler", tab(2), |app| ask(app, 1))),
+        Box::new(Measure),
+        Box::new(ShowTab::new("ruler", tab(2), |app| {
+            // As the button of the viewer does.
+            // With the file of its ROIs there are two.
+            let study = study(app, 2).or_else(|_| study(app, 1))?;
+            let view = app.view_of(study).and_then(|id| app.view(id));
+            let view = view.ok_or("the study is not open")?;
+            let command = Command::Print {
+                study,
+                shown: Some(Box::new(view.save())),
+            };
+            Ok(Request::To(Kind::Print, command))
+        })),
         step(
             "true-size",
             2,
@@ -167,7 +254,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                 page.form.true_size = true;
                 Ok(())
             },
-            |page, _| Ok(page.pages() == 1),
+            |page, _| match page.about_rois().first() {
+                Some(missing) => Err(missing.clone()),
+                None => Ok(page.pages() == 1),
+            },
         ),
         step(
             "save-true-size",
@@ -180,11 +270,32 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         ),
     ];
     if cfg!(windows) {
+        // Made by `ci/print.ps1`, with four pages on a sheet. It only answers questions.
+        steps.push(step(
+            "four-on-a-sheet",
+            2,
+            |page, cx, dir| {
+                to_file(page, FOUR, dir.join("never.pdf"));
+                page.report = None;
+                page.choose_printer(cx);
+                Ok(())
+            },
+            |page, _| {
+                let Some(printer) = &page.printer else {
+                    return Ok(false);
+                };
+                match printer.per_sheet {
+                    PerSheet::Known(4) if !page.ready(Target::Printer) => Ok(true),
+                    PerSheet::Known(4) => Err("true size is not refused".into()),
+                    other => Err(format!("{other:?} instead of four pages on a sheet")),
+                }
+            },
+        ));
         steps.push(step(
             "printer",
             2,
             |page, cx, dir| {
-                to_file(page, dir.join("printed.pdf"));
+                to_file(page, PDF, dir.join("printed.pdf"));
                 page.report = None;
                 page.choose_printer(cx);
                 Ok(())
@@ -204,7 +315,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             "printer-across",
             2,
             |page, _, dir| {
-                to_file(page, dir.join("printed-across.pdf"));
+                to_file(page, PDF, dir.join("printed-across.pdf"));
                 page.report = None;
                 page.form.landscape = true;
                 Ok(())
@@ -225,10 +336,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 }
 
 #[cfg(windows)]
-fn to_file(page: &mut PrintPage, path: PathBuf) {
-    let printer = crate::print::windows::ToFile(path);
+fn to_file(page: &mut PrintPage, printer: &'static str, file: PathBuf) {
+    let printer = crate::print::windows::ToFile { printer, file };
     page.printing = Some(std::sync::Arc::new(printer));
 }
 
 #[cfg(not(windows))]
-fn to_file(_: &mut PrintPage, _: PathBuf) {}
+fn to_file(_: &mut PrintPage, _: &'static str, _: PathBuf) {}

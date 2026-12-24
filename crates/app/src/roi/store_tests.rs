@@ -46,7 +46,7 @@ fn close(p: &mut Program) {
     until(p, "closed", |a| view(a).is_none());
 }
 
-fn all_kinds() -> Vec<Roi> {
+pub fn all_kinds() -> Vec<Roi> {
     let p = Point::new;
     let shapes = [
         Shape::Length {

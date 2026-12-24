@@ -41,9 +41,9 @@ pub struct Drawings {
 }
 
 /// Points that are joined by lines.
-struct Path {
-    points: Vec<Point>,
-    closed: bool,
+pub(super) struct Path {
+    pub points: Vec<Point>,
+    pub closed: bool,
 }
 
 impl Drawings {
@@ -157,7 +157,7 @@ fn split(mask: &Mask) -> Vec<((i32, i32), Vec<u8>)> {
     out
 }
 
-fn paths(roi: &Roi) -> Vec<Path> {
+pub(super) fn paths(roi: &Roi) -> Vec<Path> {
     let open = |points: Vec<Point>| Path {
         points,
         closed: false,

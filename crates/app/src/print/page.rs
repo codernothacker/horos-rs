@@ -1,7 +1,7 @@
 //! The tab: what to print and how, the pages as they will be, and the button.
 
 use super::collect::{Collected, Order, What, collect, has_parts};
-use super::printer::{Output, PdfFile, Printer, Printing, SIZES, sheet};
+use super::printer::{Output, PdfFile, PerSheet, Printer, Printing, SIZES, sheet};
 use super::work::{Images, preview, print};
 use super::{Answer, Settings};
 use crate::browser::series_title;
@@ -9,6 +9,7 @@ use crate::feature::{FeatureContext, Request};
 use crate::pacs::widgets::{
     Answered, button, count, hint, main_button, named, page, question, title, warn,
 };
+use crate::roi::{Drawing, Sheet, is_roi_series};
 use crate::tasks::Post;
 use crate::theme;
 use crate::viewer::SavedView;
@@ -23,7 +24,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{CancelToken, DicomSource, Grid, Identity};
-use viewer_film::{Error, Film, Layout, Paper, Scale, Scaling, Typesetter};
+use viewer_film::{Error, Film, Layout, Paper, Picture, Scale, Scaling, Typesetter, Unseen};
 use viewer_library::{SeriesRow, StudyId};
 
 /// More pages than this are printed only after a question.
@@ -38,7 +39,10 @@ pub enum Step {
     Series(Result<Vec<SeriesRow>, String>),
     /// Of the images, how many are read and how many there are.
     Collecting(u32, usize, usize),
-    Collected(u32, Result<Collected, String>),
+    /// With the ROIs of the study.
+    Collected(u32, Result<Collected, String>, Result<Arc<Sheet>, String>),
+    /// What of the ROIs is missing on the pages of a film.
+    Checked(u32, Unseen),
     /// The usual printer.
     Usual(Result<Option<Printer>, String>),
     Chosen(Result<Option<Printer>, String>),
@@ -92,6 +96,7 @@ struct Form {
     images: u32,
     paper: Paper,
     layout: Layout,
+    rois: bool,
 }
 
 pub struct PrintPage {
@@ -110,6 +115,8 @@ pub struct PrintPage {
     pub every: usize,
     pub same_part: bool,
     pub patient: bool,
+    /// With measurements.
+    pub rois: bool,
     pub form: Settings,
     pub printer: Option<Printer>,
     smooth: bool,
@@ -119,8 +126,12 @@ pub struct PrintPage {
     asked: Option<Order>,
     orders: u32,
     collected: Option<Result<Collected, String>>,
+    /// None until they are read.
+    sheet: Option<Result<Arc<Sheet>, String>>,
     film: Option<(Form, Result<Arc<Film>, String>)>,
     films: u32,
+    /// What is missing of the ROIs, and in which film.
+    checked: Option<(u32, Unseen)>,
     /// The page on the screen, from 0.
     pub page: usize,
     pub large: bool,
@@ -152,6 +163,7 @@ impl PrintPage {
         writing: Arc<()>,
         printing: Option<Arc<dyn Printing>>,
         printer: Option<Printer>,
+        sheet: Option<Sheet>,
         cx: &FeatureContext,
     ) -> Self {
         let some =
@@ -175,6 +187,7 @@ impl PrintPage {
             every: 1,
             same_part: true,
             patient: !viewer.hide_identity,
+            rois: sheet.as_ref().map_or(viewer.rois.shown, |s| s.shown),
             form: cx.settings.print.clone(),
             printer,
             smooth: viewer.smooth,
@@ -182,8 +195,10 @@ impl PrintPage {
             asked: None,
             orders: 0,
             collected: None,
+            sheet: sheet.map(|s| Ok(Arc::new(s))),
             film: None,
             films: 0,
+            checked: None,
             page: 0,
             large: false,
             drawing: None,
@@ -201,7 +216,11 @@ impl PrintPage {
         page.suggest(cx);
         let library = cx.services.library.clone();
         page.work(cx, "print-series", move || {
-            Step::Series(library.series(study).map_err(|e| e.to_string()))
+            let mut rows = library.series(study).map_err(|e| e.to_string());
+            if let Ok(rows) = &mut rows {
+                rows.retain(|r| !is_roi_series(r));
+            }
+            Step::Series(rows)
         });
         if page.printer.is_none() {
             page.ask_printer(cx, |printing, _| Step::Usual(printing.usual()));
@@ -451,7 +470,8 @@ impl PrintPage {
         let same = self.film.as_ref().is_some_and(|f| f.0 == self.wanted());
         let of_order = self.asked.as_ref() == Some(&self.order()) && self.collecting.is_none();
         let seen = self.drawn.as_ref().is_some_and(|d| d.0.0 == self.films);
-        same && of_order && seen && self.film().is_some()
+        let checked = self.checked.is_some_and(|c| c.0 == self.films);
+        same && of_order && seen && checked && self.film().is_some()
     }
 
     pub fn ready(&self, to: Target) -> bool {
@@ -462,15 +482,92 @@ impl PrintPage {
         there && self.is_seen() && !self.is_running() && !self.waiting && !self.picking
     }
 
+    /// What the user has to know about the ROIs before anything is printed.
+    pub fn about_rois(&self) -> Vec<String> {
+        let sheet = match &self.sheet {
+            Some(Ok(sheet)) => sheet,
+            Some(Err(why)) if self.rois => {
+                return vec![format!(
+                    "The ROIs of the study cannot be read, so none is printed: {why}"
+                )];
+            }
+            _ => return Vec::new(),
+        };
+        let rois = |n: usize| count(n, "ROI", "ROIs");
+        let are = |n: usize| count(n, "ROI is", "ROIs are");
+        if !self.rois {
+            let all = sheet.len() + sheet.left_out;
+            let off = || format!("{} not printed, because that is switched off.", are(all));
+            return (all > 0).then(off).into_iter().collect();
+        }
+        let mut out = Vec::new();
+        let mut say = |n: usize, text: &dyn Fn(usize) -> String| {
+            if n > 0 {
+                out.push(text(n));
+            }
+        };
+        say(sheet.left_out, &|n| {
+            format!("{} not printed, because no image can show them.", are(n))
+        });
+        if let Some(Ok(collected)) = &self.collected {
+            say(collected.elsewhere, &|n| {
+                format!("{} on images that are not printed.", are(n))
+            });
+            let printed = || collected.drawings.iter().flat_map(|d| d.iter());
+            if !self.patient {
+                let names = printed().filter(|d| d.has_name() && !d.is_text).count();
+                say(names, &|n| format!("{} printed without the name.", are(n)));
+                say(printed().filter(|d| d.is_text).count(), &|n| {
+                    let texts = count(n, "text ROI is", "text ROIs are");
+                    format!("{texts} not printed, because the text may name the patient.")
+                });
+            }
+            if !sheet.values {
+                say(printed().count(), &|n| {
+                    format!(
+                        "{} printed without values, which are switched off in the viewer.",
+                        are(n)
+                    )
+                });
+            }
+        }
+        if let Some((_, unseen)) = self.checked.filter(|c| c.0 == self.films) {
+            say(unseen.outside, &|n| {
+                format!("{} outside the part of the image that is printed.", are(n))
+            });
+            say(unseen.no_room, &|n| {
+                format!(
+                    "The text of {} has no room on the image and is not printed. Choose fewer rows or \
+                     columns.",
+                    rois(n)
+                )
+            });
+        }
+        out.extend(sheet.notes.iter().cloned());
+        out
+    }
+
     /// Why the printer cannot be used like this.
     fn refused(&self) -> Option<String> {
-        let percent = self.printer.as_ref()?.percent?;
-        self.form.true_size.then(|| {
-            format!(
-                "The printer is set to {percent} %. Images in true size need 100 %: choose the \
-                 printer again and change it there."
-            )
-        })
+        let printer = self.printer.as_ref().filter(|_| self.form.true_size)?;
+        if let PerSheet::Known(pages @ 2..) = printer.per_sheet {
+            return Some(format!(
+                "The printer puts {pages} pages on each sheet, which makes them smaller. Images \
+                 in true size need one page per sheet: choose the printer again and change it \
+                 there."
+            ));
+        }
+        let percent = printer.percent?;
+        Some(format!(
+            "The printer is set to {percent} %. Images in true size need 100 %: choose the \
+             printer again and change it there."
+        ))
+    }
+
+    /// Whether the images are in true size is only seen on the paper.
+    fn is_doubtful(&self) -> bool {
+        let unknown = |p: &Printer| p.per_sheet == PerSheet::Unknown;
+        self.form.true_size && self.printer.as_ref().is_some_and(unknown)
     }
 
     pub fn settled(&self) -> bool {
@@ -518,6 +615,7 @@ impl PrintPage {
                 overlays: form.overlays.then_some(OVERLAY),
                 ..Layout::default()
             },
+            rois: self.rois,
         }
     }
 
@@ -541,7 +639,8 @@ impl PrintPage {
         if let Some(Ok(collected)) = &self.collected
             && self.film.as_ref().is_none_or(|f| f.0 != form)
         {
-            let film = Film::new(form.paper, form.layout.clone(), collected.pictures.clone());
+            let pictures = with_rois(collected, form.rois, self.patient);
+            let film = Film::new(form.paper, form.layout.clone(), pictures);
             let film = film.map(Arc::new).map_err(|e| match e {
                 Error::Empty => "There are no images to print.".into(),
                 Error::NoRoom => {
@@ -555,6 +654,7 @@ impl PrintPage {
             self.not_drawn = None;
             self.asking = None;
             self.page = self.page.min(self.pages().saturating_sub(1));
+            self.check(cx);
         }
     }
 
@@ -575,7 +675,12 @@ impl PrintPage {
         });
         let (library, images) = (cx.services.library.clone(), Arc::clone(&self.images));
         let (post, tab) = (self.post.clone(), self.number);
+        let sheet = self.sheet.clone().and_then(Result::ok);
+        let settings = cx.settings.viewer.rois.clone();
         self.work(cx, "print-images", move || {
+            let read = || Sheet::read(&library, order.study, &settings).map(Arc::new);
+            let sheet = sheet.map_or_else(read, Ok);
+            let rois = sheet.as_deref().ok();
             let mut last = Instant::now();
             let mut progress = |done, total| {
                 if last.elapsed() > Duration::from_millis(100) {
@@ -583,8 +688,24 @@ impl PrintPage {
                     post.send(Answer(tab, Step::Collecting(number, done, total)));
                 }
             };
-            let all = collect(&library, &*images, &order, &cancel, &mut progress);
-            Step::Collected(number, all)
+            let all = collect(&library, &*images, &order, rois, &cancel, &mut progress);
+            Step::Collected(number, all, sheet)
+        });
+    }
+
+    /// Looks for ROIs that are not on the pages as they should be.
+    fn check(&mut self, cx: &FeatureContext) {
+        let Some(film) = self.film().cloned() else {
+            return;
+        };
+        let (number, fonts) = (self.films, self.fonts.clone());
+        self.work(cx, "print-check", move || {
+            let mut texts = typesetter(fonts);
+            let mut all = Unseen::default();
+            for page in 0..film.pages() {
+                all += film.unseen(page, &mut texts);
+            }
+            Step::Checked(number, all)
         });
     }
 
@@ -596,14 +717,16 @@ impl PrintPage {
                     (c.done, c.total) = (done, total);
                 }
             }
-            Step::Collected(number, collected) => {
+            Step::Collected(number, collected, sheet) => {
                 if self.collecting.take_if(|c| c.number == number).is_some() {
+                    self.sheet = Some(sheet);
                     if collected.is_err() {
                         self.film = None;
                     }
                     self.collected = Some(collected);
                 }
             }
+            Step::Checked(film, unseen) => self.checked = Some((film, unseen)),
             Step::Usual(printer) => {
                 self.waiting = false;
                 match printer {
@@ -865,6 +988,7 @@ impl PrintPage {
             &mut self.form.overlays,
             "Drawings that come with the images",
         );
+        ui.checkbox(&mut self.rois, "ROIs and measurements");
         ui.checkbox(&mut self.patient, "Name, ID and date of birth");
         if !self.patient {
             hint(
@@ -940,6 +1064,17 @@ impl PrintPage {
                 ui.colored_label(theme::ERROR, format!("Not printed completely: {why}"));
             }
             None => {}
+        }
+        for about in self.about_rois() {
+            warn(ui, &about);
+        }
+        if self.is_doubtful() {
+            warn(
+                ui,
+                "This printer does not say how many pages it puts on a sheet. More than one, or \
+                 any other scaling, makes the images smaller: measure the line of 50 mm on the \
+                 paper.",
+            );
         }
         if let Some(why) = self.refused().or_else(|| self.wrong.clone()) {
             ui.colored_label(theme::ERROR, why);
@@ -1072,6 +1207,19 @@ impl PrintPage {
         ui.painter()
             .rect_stroke(place, 0.0, line, StrokeKind::Outside);
     }
+}
+
+/// The pictures with those of their ROIs that are wanted.
+fn with_rois(collected: &Collected, rois: bool, names: bool) -> Vec<Picture> {
+    let mut pictures = collected.pictures.clone();
+    for (picture, drawings) in pictures.iter_mut().zip(&collected.drawings) {
+        if rois {
+            picture.marks = drawings.iter().filter_map(|d| d.marks(names)).collect();
+            let withheld = |d: &&Drawing| !names && (d.is_text || d.has_name());
+            picture.withheld = drawings.iter().filter(withheld).count();
+        }
+    }
+    pictures
 }
 
 /// With the fonts of the program, and those of the system for names in other scripts.
