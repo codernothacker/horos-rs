@@ -39,7 +39,7 @@ mod upload;
 mod view;
 mod volume;
 
-pub use device::is_lost;
+pub use device::{is_lost, occupy};
 pub use display::{
     Clut, DisplayParams, GpuClut, Interpolation, Layer, Overlay, Renderer, ViewSlot,
 };

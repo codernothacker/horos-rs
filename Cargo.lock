@@ -4289,6 +4289,7 @@ dependencies = [
  "egui_system_font_provider",
  "getrandom 0.4.4",
  "image",
+ "parking_lot",
  "png",
  "pollster 0.4.0",
  "rfd",
@@ -4523,6 +4524,7 @@ dependencies = [
  "bytemuck",
  "half",
  "naga",
+ "parking_lot",
  "pollster 0.4.0",
  "thiserror 2.0.24",
  "viewer-types",
@@ -4951,8 +4953,6 @@ dependencies = [
 [[package]]
 name = "wgpu-hal"
 version = "30.0.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a57452fe453658e141aafdb09de1028afa498805fab518238ddf372a518813ff"
 dependencies = [
  "android_system_properties",
  "arrayvec",

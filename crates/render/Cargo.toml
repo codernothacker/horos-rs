@@ -19,3 +19,5 @@ wgpu = "30"
 [dev-dependencies]
 # The one inside wgpu, to translate shaders for Direct3D and OpenGL on any machine.
 naga = { version = "30", features = ["wgsl-in", "hlsl-out", "glsl-out"] }
+# The lock of vendor/wgpu-hal.
+parking_lot = "0.12"

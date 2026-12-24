@@ -48,6 +48,11 @@ Ctrl or Cmd + wheel to zoom, double-click to fit.";
 pub enum Mode {
     Help,
     GpuInfo,
+    /// Not in the help: threads that need the device at the same time.
+    GpuThreads {
+        /// With the limit that wgpu has.
+        original: bool,
+    },
     Prototype,
     Viewer,
 }
@@ -100,6 +105,8 @@ pub struct Args {
     pub capture: Option<PathBuf>,
     /// Given by the program itself, see `restart.rs`.
     pub restarted: Vec<u64>,
+    /// Not in the help: the device soon stops answering, see `restart.rs`.
+    pub stuck: bool,
 }
 
 impl Args {
@@ -148,6 +155,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
         bench: None,
         capture: None,
         restarted: Vec::new(),
+        stuck: false,
     };
     while let Some(arg) = input.next() {
         if !is_option(&arg) {
@@ -164,6 +172,9 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
         match arg.as_str() {
             "--help" | "-h" => args.mode = Mode::Help,
             "--gpu-info" => args.mode = Mode::GpuInfo,
+            "--gpu-threads" => args.mode = Mode::GpuThreads { original: false },
+            "--gpu-threads-original" => args.mode = Mode::GpuThreads { original: true },
+            "--gpu-stuck" => args.stuck = true,
             "--prototype" => args.mode = Mode::Prototype,
             "--library" => args.library = Some(path()?.into()),
             "--import" => args.import.push(path()?.into()),

@@ -65,6 +65,7 @@ fn main() -> ExitCode {
             Ok(0)
         }
         Mode::GpuInfo => done(gpu_info::report(&args)),
+        Mode::GpuThreads { original } => done(gpu_info::threads(&args, original)),
         Mode::Prototype => done(prototype::run(&args)),
         Mode::Viewer => match args.bench {
             Some(frames) => done(bench::run(&args, frames)),

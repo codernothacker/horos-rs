@@ -10,6 +10,10 @@ publish = false
 [workspace]
 members = ["app"]
 
+# As in the root workspace: see vendor/README.md.
+[patch.crates-io]
+wgpu-hal = { path = "../vendor/wgpu-hal" }
+
 [dependencies]
 libfuzzer-sys = "=0.4.13"
 viewer-deid = { path = "../crates/deid" }

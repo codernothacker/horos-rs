@@ -138,6 +138,10 @@ jobs:
           if ($p.ExitCode -ne 1) { throw "wrong exit code" }
           if (Select-String -Quiet "panicked" out/message-box.err.txt) { throw "it panicked" }
           if (-not (Select-String -Quiet "^error: " out/message-box.err.txt)) { throw "no reason was printed" }
+      - name: A driver that never answers
+        if: always() && matrix.part == 'restart'
+        shell: pwsh
+        run: crates/app/ci/stuck.ps1 "$PWD/target/release/viewer-app.exe" --backend dx12 --software
       - name: A lost database, and the copy that the end of the program made
         if: matrix.part == 'migrate'
         shell: pwsh
