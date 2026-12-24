@@ -2,6 +2,10 @@
 name: Raycast timing
 on:
   workflow_dispatch:
+    inputs:
+      before:
+        description: Also time slabs as this commit made them, by its full hash
+        default: ""
 permissions:
   contents: read
 concurrency:
@@ -18,6 +22,14 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Slabs with two and with four samples for each voxel
         run: cargo run --release -p viewer-render --example reslice_times
+      - name: The same of the commit before the samples of slabs were changed, on the same machine
+        if: inputs.before != ''
+        run: |
+          git fetch --depth 1 origin ${{ inputs.before }}
+          git worktree add ../before FETCH_HEAD
+          (Get-Content crates/render/examples/reslice_times.rs) -replace 'Samples::Even\((\w+)\)', '$1' -replace '^use viewer_types::slab::Samples;', '' | Set-Content ../before/crates/render/examples/reslice_times.rs
+          cd ../before
+          cargo run --release -p viewer-render --example reslice_times --target-dir ../before-target
       - run: cargo test -p viewer-render --no-run
       # wgpu builds shaders without optimisation when Rust does, unless told otherwise.
       - name: Optimised shaders, as in a release

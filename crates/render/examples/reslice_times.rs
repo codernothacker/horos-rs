@@ -57,11 +57,13 @@ fn main() {
         for (label, thickness, samples) in [
             ("thin", 0.0, 1),
             ("64 samples", 40.0, 64),
-            // Two and four for each voxel, see `SAMPLES_PER_VOXEL`.
+            // One for each voxel as in earlier versions, two as now, and four.
+            ("10 mm, x1", 10.0, 11),
             ("10 mm, x2", 10.0, 21),
             ("10 mm, x4", 10.0, 41),
-            ("40 mm, x2", 40.0, 81),
-            ("40 mm, x4", 40.0, 161),
+            ("30 mm, x1", 30.0, 31),
+            ("30 mm, x2", 30.0, 61),
+            ("30 mm, x4", 30.0, 121),
         ] {
             let slab = Slab {
                 mode: SlabMode::Mean,

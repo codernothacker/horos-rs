@@ -45,10 +45,11 @@ fn save(p: &mut Program, tab: u32, order: Order) -> (SeriesId, Vec<LoadedFrame>)
     (new.id, frames.collect())
 }
 
-/// What the first file of a series says about how it was made.
+/// What the last file of a series says about how it was made.
 fn derivation(p: &mut Program, series: SeriesId) -> String {
     let library = app(p).library().unwrap().clone();
-    let file = &library.frames(series).unwrap()[0].path;
+    let frames = library.frames(series).unwrap();
+    let file = &frames.last().unwrap().path;
     let file = viewer_dicom_core::DicomFile::open(file).unwrap();
     let element = file.data_set().get(tags::DERIVATION_DESCRIPTION).unwrap();
     element.to_str().unwrap().into_owned()
