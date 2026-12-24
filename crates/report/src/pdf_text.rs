@@ -518,14 +518,14 @@ impl Font {
             };
             match &word[..] {
                 b"endbfchar" => {
-                    for pair in values.chunks_exact(2) {
+                    for pair in values.as_chunks::<2>().0 {
                         if let (Some(code), Some(to)) = (text(&pair[0]), text(&pair[1])) {
                             self.map.insert(number(&code), utf16(&to));
                         }
                     }
                 }
                 b"endbfrange" => {
-                    for range in values.chunks_exact(3) {
+                    for range in values.as_chunks::<3>().0 {
                         let (Some(from), Some(to)) = (text(&range[0]), text(&range[1])) else {
                             continue;
                         };
@@ -582,9 +582,11 @@ fn number(bytes: &[u8]) -> u32 {
 
 fn utf16(bytes: &[u8]) -> String {
     let units: Vec<_> = bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .take(16)
-        .map(|b| u16::from_be_bytes([b[0], b[1]]))
+        .map(|b| u16::from_be_bytes(*b))
         .collect();
     String::from_utf16_lossy(&units)
 }
