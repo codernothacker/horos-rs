@@ -132,6 +132,13 @@ impl StudyView {
         }
         link_menu(ui, cx);
         theme::gap(ui);
+        if self.rois.button(ui, &mut cx.settings.rois) {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+        if let Some(back) = self.rois.take_undo() {
+            self.undo(back);
+        }
+        theme::gap(ui);
         self.cine_tools(ui, cx);
         theme::gap(ui);
         self.key_tools(ui, cx);

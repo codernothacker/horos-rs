@@ -7,6 +7,7 @@ use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
 use super::text::{ImageText, image_text};
+use crate::roi::{Canvas, Place};
 use crate::theme;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
@@ -125,13 +126,11 @@ impl Tile {
     }
 
     /// First what the mouse does to all tiles, then [`Self::draw`] for all, so that one frame
-    /// shows everything that an input changes.
-    pub fn input(&mut self, ui: &mut Ui, rect: Rect) -> Response {
-        let response = ui.interact(rect, ui.scope_id(), Sense::click_and_drag());
+    /// shows everything that an input changes. The ROI tools can have the main button.
+    pub fn input(&mut self, ui: &Ui, rect: Rect, response: &Response, main_button: bool) {
         if let Self::Open(content) = self {
-            content.input(ui, rect, &response);
+            content.input(ui, rect, response, main_button);
         }
-        response
     }
 
     pub fn draw(&mut self, ui: &mut Ui, rect: Rect, response: &Response, input: &TileInput) {
@@ -459,6 +458,24 @@ impl Content {
         inside.then(|| (hit, plane.pixel_to_patient(pixel[0], pixel[1])))
     }
 
+    /// The images on the screen, for the ROI tools.
+    pub fn canvases(&self, rect: Rect, scale: f64) -> Vec<Canvas> {
+        let places = self.places(rect, scale).into_iter();
+        let canvas = |((rect, place), cell): ((Rect, Area), &Cell)| {
+            let shown = cell.on_screen()?;
+            let entry = self.key_images.entry(shown.index)?;
+            let size = [place.width, place.height];
+            let view = cell.viewport(&self.viewport, size)?.view()?;
+            let place = Place {
+                image: entry.image,
+                source: entry.source.clone(),
+            };
+            let frame = Arc::clone(&shown.frame);
+            Some(Canvas::new(place, frame, rect, view, size, scale))
+        };
+        places.zip(&self.cells).filter_map(canvas).collect()
+    }
+
     pub fn cells(&self) -> &[Cell] {
         &self.cells
     }
@@ -521,7 +538,7 @@ impl Content {
         cells.into_iter().map(place).collect()
     }
 
-    fn input(&mut self, ui: &Ui, rect: Rect, response: &Response) {
+    fn input(&mut self, ui: &Ui, rect: Rect, response: &Response, main_button: bool) {
         let scale = f64::from(ui.pixels_per_point());
         self.scale = scale;
         let places = self.places(rect, scale);
@@ -541,7 +558,12 @@ impl Content {
             .hover_pos()
             .and_then(under)
             .map(|i| places[i].0.min);
-        self.mouse(ui, origin.unwrap_or(rect.min), response, scale);
+        if !main_button {
+            // The image must stay while something is drawn on it.
+            self.stop();
+        }
+        let origin = origin.unwrap_or(rect.min);
+        self.mouse(ui, origin, response, scale, main_button);
     }
 
     fn draw(&mut self, ui: &mut Ui, rect: Rect, response: &Response, input: &TileInput) {
@@ -620,13 +642,16 @@ impl Content {
     }
 
     /// `origin` is the corner of the image under the pointer.
-    fn mouse(&mut self, ui: &Ui, origin: Pos2, response: &Response, scale: f64) {
-        if response.drag_started() {
+    fn mouse(&mut self, ui: &Ui, origin: Pos2, response: &Response, scale: f64, main_button: bool) {
+        let main_drag = response.dragged_by(PointerButton::Primary);
+        if response.drag_started() && (main_button || !main_drag) {
             self.viewport.begin_gesture();
         }
         let drag = response.drag_delta();
         if drag != egui::Vec2::ZERO {
-            if response.dragged_by(PointerButton::Primary) {
+            if main_drag && !main_button {
+                // Belongs to an ROI.
+            } else if main_drag {
                 self.apply(Command::DragWindow {
                     dx: drag.x.into(),
                     dy: drag.y.into(),
@@ -676,6 +701,9 @@ impl Content {
                 }
             }
         });
+        if !main_button {
+            self.wheel = 0.0;
+        }
         let whole = self.wheel.trunc();
         if whole != 0.0 {
             self.wheel -= whole;
