@@ -33,7 +33,8 @@ const SETTLE: u64 = 4;
 const STEP_LIMIT: Duration = Duration::from_secs(60);
 const IMPORT_LIMIT: Duration = Duration::from_secs(600);
 /// For the program that takes pictures of the screen.
-const SCREEN_LIMIT: Duration = Duration::from_secs(20);
+/// Until Windows has put the last frame on the screen.
+const SCREEN_DELAY: Duration = Duration::from_millis(300);
 /// After this the UI thread counts as frozen.
 const FROZEN: Duration = Duration::from_secs(60);
 /// One thing that the flow does. The first four functions are called in this order.
@@ -601,7 +602,6 @@ impl Flow {
                     self.record_pixels();
                     checked?;
                     if self.screens {
-                        self.touch_ready()?;
                         self.phase = Phase::Screen(Instant::now());
                     } else {
                         self.next(step)?;
@@ -612,13 +612,10 @@ impl Flow {
                 }
             }
             Phase::Screen(since) => {
-                let picture = format!("{}.screen.png", self.record.name);
-                if self.shared.dir.join(&picture).exists() {
-                    self.record.pictures.push(picture);
+                if since.elapsed() > SCREEN_DELAY {
+                    self.save_screen()?;
                     self.next(step)?;
                     return Ok(true);
-                } else if since.elapsed() > SCREEN_LIMIT {
-                    return Err("no picture of the screen arrived".into());
                 }
             }
         }
@@ -708,9 +705,20 @@ impl Flow {
         self.record.pixels = checks;
     }
 
-    fn touch_ready(&self) -> Result<(), String> {
-        let name = format!("{}.ready", self.record.name);
-        std::fs::write(self.shared.dir.join(&name), "").map_err(|e| format!("{name}: {e}"))
+    #[cfg(windows)]
+    fn save_screen(&mut self) -> Result<(), String> {
+        let name = format!("{}.screen.png", self.record.name);
+        let failed = |e: String| format!("no picture of the screen: {e}");
+        let picture = crate::desktop::picture().map_err(failed)?;
+        let saved = save_png(&self.shared.dir.join(&name), &picture);
+        saved.map_err(|e| failed(e.to_string()))?;
+        self.record.pictures.push(name);
+        Ok(())
+    }
+
+    #[cfg(not(windows))]
+    fn save_screen(&mut self) -> Result<(), String> {
+        Err("pictures of the screen are made on Windows only".into())
     }
 
     fn next(&mut self, step: &dyn Step) -> Result<(), String> {
