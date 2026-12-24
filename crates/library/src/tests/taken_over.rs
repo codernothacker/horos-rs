@@ -57,7 +57,7 @@ fn values_only_fill_gaps() {
     };
     assert_eq!(find(&t.library, found), 1);
 
-    // What is there stays. Of the dates the earlier and the later one win.
+    // What is there stays. Of two dates opened the later one wins.
     let others = [
         Annotation::Added(id, 900),
         Annotation::Opened(id, 1500),
@@ -127,7 +127,7 @@ fn what_has_just_arrived_is_not_cleaned_up() {
     t.add("2", &Dicom::new(2, 1, 1));
     t.import();
     let rows = t.library.studies(&StudyQuery::default()).unwrap().rows;
-    let (a, b) = (rows[0].id, rows[1].id);
+    let (a, b) = (rows[0].id.min(rows[1].id), rows[0].id.max(rows[1].id));
     let old = [
         Annotation::Added(a, 1000),
         Annotation::Opened(a, 2000),
@@ -151,10 +151,10 @@ fn what_has_just_arrived_is_not_cleaned_up() {
     ];
     let proposed = |p| {
         let found = t.library.propose_autoclean(p).unwrap();
+        let found = found.into_iter().map(|c| (c.study, c.last_used));
+        let mut found: Vec<_> = found.collect();
+        found.sort();
         found
-            .into_iter()
-            .map(|c| (c.study, c.last_used))
-            .collect::<Vec<_>>()
     };
     for policy in &policies {
         assert_eq!(proposed(policy), []);
@@ -319,6 +319,9 @@ fn version_2(folder: &Path) -> PathBuf {
         );
         db.execute_batch(&sql).unwrap();
     }
+    // The numbers that were given out.
+    db.execute_batch("INSERT INTO pending (id) VALUES (2); DELETE FROM pending")
+        .unwrap();
     root
 }
 

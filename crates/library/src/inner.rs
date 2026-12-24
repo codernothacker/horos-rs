@@ -563,8 +563,11 @@ impl Inner {
     pub fn attach(&self, study: StudyId, source: &Path, name: &str) -> Result<bool> {
         let id = self.take_id()?;
         let result = self.attach_as(id, study, source, name);
-        // The next sweep removes what is left.
         self.release(id);
+        if !matches!(result, Ok(true)) {
+            // The copy is not wanted. If this fails, a later sweep removes it.
+            let _ = self.sweep();
+        }
         result
     }
 

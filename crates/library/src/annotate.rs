@@ -31,7 +31,7 @@ pub(crate) fn fill_in(db: &Connection, value: &Annotation) -> Result<Filled> {
         Annotation::Added(id, time) => set(
             study(
                 "SELECT original_added IS NULL AND ?2 < date_added,
-                    ifnull(original_added = ?2, ?2 >= date_added)
+                    ?2 >= date_added OR ifnull(original_added = ?2, 0)
                  FROM study WHERE id = ?1",
                 id,
                 time,

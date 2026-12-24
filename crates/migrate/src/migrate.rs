@@ -289,6 +289,9 @@ pub fn migrate(
     ] {
         tally.close();
     }
+    for album in &mut report.albums {
+        album.studies.close();
+    }
     report.source_unchanged = source.is_unchanged();
     Ok(report)
 }
@@ -702,7 +705,8 @@ impl Run<'_> {
         }
         let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
         let now = since.map_or(0, |d| d.as_secs() as i64);
-        let dates: [(_, _, _, fn(StudyId, UnixTime) -> Annotation); 2] = [
+        type Make = fn(StudyId, UnixTime) -> Annotation;
+        let dates: [(_, _, _, Make); 2] = [
             (What::Added, "added", study.date_added, Annotation::Added),
             (
                 What::Opened,
@@ -867,7 +871,6 @@ impl Run<'_> {
                 albums = self.library.albums()?;
             }
             used.insert(made);
-            self.records.note_album(&id, &kept(Some(made)))?;
             self.report.albums[index].existing = existing;
             self.report.albums[index].outcome = match (&filter, why) {
                 (Some(_), _) => AlbumOutcome::Smart(made),
@@ -875,6 +878,8 @@ impl Run<'_> {
                 (None, Some(why)) => AlbumOutcome::Snapshot(made, why),
             };
             self.fill(index, made, &studies)?;
+            // Only now: a snapshot that was made before is not filled any more.
+            self.records.note_album(&id, &kept(Some(made)))?;
         }
         Ok(())
     }
