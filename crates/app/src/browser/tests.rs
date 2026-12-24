@@ -1039,6 +1039,25 @@ fn a_conflict_outside_the_library_is_only_forgotten() {
     assert_eq!(files(&again.join("again")).len(), 3);
 }
 
+/// Two answers could overtake each other, and nobody knew that one was still on its way.
+#[test]
+fn the_overview_is_read_again_after_the_answer_that_is_late() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 1);
+    app(&mut p).browser.overview_waits = true;
+    library(&mut p).create_album("New").unwrap();
+    app(&mut p).browser.refresh();
+    until(&mut p, "list", |a| a.browser.settled());
+    p.run_steps(5);
+    let list = &mut app(&mut p).browser;
+    assert!(!list.idle() && list.overview.albums.is_empty());
+    // It was read before the album was made.
+    list.receive(Answer::Overview(Ok(None)));
+    assert!(!list.idle());
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.overview.albums.len(), 1);
+}
+
 #[test]
 fn quarantined_files_have_a_reason_and_are_deleted_on_demand() {
     let folder = tempfile::tempdir().unwrap();

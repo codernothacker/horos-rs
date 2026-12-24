@@ -160,10 +160,15 @@ pub struct Probe {
     pub last: Option<(bool, bool, bool)>,
     /// What it is busy with when the program ends.
     pub busy: Option<&'static str>,
+    pub warning: Option<&'static str>,
     mail: Option<(Post<u32>, Receiver<u32>)>,
 }
 
 impl Feature for Probe {
+    fn warning(&self) -> Option<(String, String)> {
+        self.warning.map(|w| (w.into(), "Why".into()))
+    }
+
     fn name(&self) -> &'static str {
         "Probe"
     }

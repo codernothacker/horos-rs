@@ -107,6 +107,12 @@ pub trait Feature {
     /// that opens a tab.
     fn status(&mut self, _: &mut Ui, _: &mut FeatureContext) {}
 
+    /// A warning that must be in sight in every window as long as it holds: a few words, and
+    /// what they mean.
+    fn warning(&self) -> Option<(String, String)> {
+        None
+    }
+
     /// Nothing that a tab shows is on its way any more. For `--flow` and tests.
     fn settled(&self) -> bool {
         true

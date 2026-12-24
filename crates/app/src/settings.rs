@@ -64,6 +64,19 @@ impl Settings {
         }
     }
 
+    /// Viewer and MPR each have a switch for the text on images, but it is one for the user.
+    /// `before` is the common value; whichever differs was changed. Returns the new one.
+    pub fn share_text(&mut self, before: bool) -> bool {
+        let viewer = self.viewer.annotations;
+        let now = if viewer == before {
+            self.mpr.text
+        } else {
+            viewer
+        };
+        (self.viewer.annotations, self.mpr.text) = (now, now);
+        now
+    }
+
     /// Never leaves half a file behind.
     pub fn save(&self, library: &Path) -> std::io::Result<()> {
         let text = serde_json::to_vec_pretty(self)?;
@@ -129,5 +142,15 @@ mod tests {
         assert!(other_damaged.hide_identity);
         assert_eq!(load(r#"{ "viewer": 7 }"#), viewer::Settings::default());
         assert_eq!(load("[1]"), viewer::Settings::default());
+    }
+
+    #[test]
+    fn the_text_on_images_has_one_switch() {
+        let mut s = Settings::default();
+        s.mpr.text = false;
+        assert!(!s.share_text(true) && !s.viewer.annotations);
+        assert!(!s.share_text(false));
+        s.viewer.annotations = true;
+        assert!(s.share_text(false) && s.mpr.text);
     }
 }
