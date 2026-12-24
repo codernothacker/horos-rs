@@ -3,6 +3,7 @@
 
 use super::Answer;
 use crate::tasks::Post;
+use crate::timing::closing;
 use std::collections::BTreeSet;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
@@ -149,11 +150,14 @@ fn run(
         cancel.store(true, Ordering::Relaxed);
         let _ = thread.join();
     }
+    closing("incoming folder");
     let _ = notes.join();
+    closing("routing rules");
     // Nobody else has it now.
     if let Some(service) = Arc::into_inner(service) {
         service.shutdown();
     }
+    closing("transfers");
 }
 
 fn gathered(events: &Receiver<Event>, send: impl Fn(Changes)) {

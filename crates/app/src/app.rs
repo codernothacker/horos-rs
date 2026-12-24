@@ -104,6 +104,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
             }),
         )
     }));
+    timing::closing("windows gone");
     let ended = match ended {
         Err(panic) if !restart.ask() => resume_unwind(panic),
         Err(_) => return restart.start(),
@@ -1581,6 +1582,7 @@ impl App {
     fn begin_close(&mut self) {
         if self.closing.is_none() {
             self.closing = Some(Instant::now());
+            timing::closing("begun");
             if let Some(desk) = &self.desk {
                 desk.close();
             }
@@ -1611,10 +1613,12 @@ impl App {
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
+        timing::closing("work ended");
         // Threads that still work with it would keep it from being closed.
         if let Shelf::Open(library) = &self.shelf {
             library.checkpoint();
         }
+        timing::closing("database written");
     }
 }
 

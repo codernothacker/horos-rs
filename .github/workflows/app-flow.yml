@@ -38,6 +38,7 @@ jobs:
           if ($p.HasExited) { $code = $p.ExitCode; echo "exit code $code" }
           else { Save-Screen "$PWD/out/time-limit.png"; $p.Kill(); echo "TIME LIMIT" }
           Get-Content out/flow-output.txt, out/flow-output.err.txt
+          if ($p.HasExited) { echo "ended at $($p.ExitTime.ToString('HH:mm:ss.fff')), output until $((Get-Item out/flow-output.txt).LastWriteTime.ToString('HH:mm:ss.fff'))" }
           if (Test-Path out/flow/flow.json) {
             $r = Get-Content out/flow/flow.json -Raw | ConvertFrom-Json
             echo "passed $($r.passed), error '$($r.error)', $($r.adapter), longest frame $($r.longest_frame_ms) ms in $($r.longest_frame_step)"
