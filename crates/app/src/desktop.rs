@@ -1,15 +1,38 @@
-//! What eframe leaves to the program on Windows: title bars that stay dark, and pictures of
-//! the windows as they are on the screen, with their title bars. All of it is for the windows
+//! What eframe leaves to the program on Windows: windows that begin within the screen, title
+//! bars that stay dark, and pictures of the windows as they are on the screen, with their title
+//! bars. All of it is for the windows
 //! of the calling thread, which has to be the one that made them.
 
 #[cfg(windows)]
-pub use windows::{Title, announce_settings, keep_titles_dark, picture, titles, undo_titles};
+pub use windows::{
+    Title, announce_settings, check_places, picture, prepare_new_windows, titles, undo_titles,
+};
 
 #[cfg(not(windows))]
-pub fn keep_titles_dark() {}
+pub fn prepare_new_windows() {}
+
+#[cfg(not(windows))]
+pub fn check_places() -> Result<(), String> {
+    Ok(())
+}
+
+/// Left, top, right and bottom of a window that has to be within `area`: moved as little as
+/// needed, and smaller only when there is no other way.
+#[cfg(any(windows, test))]
+fn fitted(window: [i32; 4], area: [i32; 4]) -> [i32; 4] {
+    let one = |from: i32, to: i32, first: i32, last: i32| {
+        let size = (to - from).min(last - first);
+        let from = from.clamp(first, last - size);
+        [from, from + size]
+    };
+    let [left, right] = one(window[0], window[2], area[0], area[2]);
+    let [top, bottom] = one(window[1], window[3], area[1], area[3]);
+    [left, top, right, bottom]
+}
 
 #[cfg(windows)]
 mod windows {
+    use super::fitted;
     use crate::theme;
     use eframe::egui::{Color32, ColorImage};
     use std::io::Error;
@@ -21,30 +44,132 @@ mod windows {
     };
     use windows_sys::Win32::Graphics::Gdi::{
         BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC,
-        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, ReleaseDC, SRCCOPY, SelectObject,
+        DIB_RGB_COLORS, DeleteDC, DeleteObject, GetDC, GetDIBits, GetMonitorInfoW,
+        MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromWindow, ReleaseDC, SRCCOPY, SelectObject,
     };
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
-    use windows_sys::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows_sys::Win32::UI::Shell::{DefSubclassProc, GetWindowSubclass, SetWindowSubclass};
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         DefWindowProcW, EnumThreadWindows, GA_ROOT, GetAncestor, GetForegroundWindow,
-        GetSystemMetrics, IsIconic, IsWindowVisible, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN,
-        SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE,
-        SWP_NOSIZE, SWP_NOZORDER, SendMessageW, SetWindowPos, WM_NCACTIVATE, WM_SETTINGCHANGE,
-        WindowFromPoint,
+        GetSystemMetrics, GetWindowPlacement, GetWindowRect, IsIconic, IsWindowVisible, IsZoomed,
+        SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_HIDE,
+        SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SendMessageW,
+        SetWindowPlacement, SetWindowPos, ShowWindow, WINDOWPLACEMENT, WM_NCACTIVATE,
+        WM_SETTINGCHANGE, WindowFromPoint,
     };
     use windows_sys::core::BOOL;
 
     const SUBCLASS: usize = 1;
 
     /// Call when a window was made, best before it is shown. egui sets the theme only once, and
-    /// after the window is on the screen.
-    pub fn keep_titles_dark() {
+    /// after the window is on the screen. Windows leaves the place of a window to itself but not
+    /// its size, so that a large one would reach out of the screen.
+    pub fn prepare_new_windows() {
         for window in windows() {
+            let mut data = 0;
+            // SAFETY: asks for what the call below sets. `data` lives longer than the call.
+            let known =
+                unsafe { GetWindowSubclass(window, Some(procedure), SUBCLASS, &raw mut data) };
+            if known == 0 {
+                fit(window);
+            }
             // SAFETY: a window of this thread. The procedure is a function of this program and
             // needs no data. Doing it again for the same window changes nothing.
             unsafe { SetWindowSubclass(window, Some(procedure), SUBCLASS, 0) };
             paint(window, true);
         }
+    }
+
+    /// The part of the monitor without the taskbar, and all of it.
+    fn monitor(window: HWND) -> Option<MONITORINFO> {
+        let mut info = MONITORINFO {
+            cbSize: size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the pointer is that of `info`, which knows its size.
+        let known = unsafe {
+            let monitor = MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST);
+            GetMonitorInfoW(monitor, &raw mut info)
+        };
+        (known != 0).then_some(info)
+    }
+
+    fn array(r: RECT) -> [i32; 4] {
+        [r.left, r.top, r.right, r.bottom]
+    }
+
+    fn placement(window: HWND) -> Option<WINDOWPLACEMENT> {
+        let mut placement = WINDOWPLACEMENT {
+            length: size_of::<WINDOWPLACEMENT>() as u32,
+            ..Default::default()
+        };
+        // SAFETY: the pointer is that of `placement`, which knows its size.
+        let known = unsafe { GetWindowPlacement(window, &raw mut placement) };
+        (known != 0).then_some(placement)
+    }
+
+    /// Moves and shrinks a window until the taskbar covers nothing of it. One that fills the
+    /// screen gets such a place for later.
+    fn fit(window: HWND) {
+        let (Some(monitor), Some(mut placement)) = (monitor(window), placement(window)) else {
+            return;
+        };
+        // SAFETY: plain system calls, with pointers to what lives here.
+        unsafe {
+            if IsZoomed(window) != 0 {
+                // These places count from the corner of the work area.
+                let [left, top, right, bottom] = array(monitor.rcWork);
+                let [x, y] = [monitor.rcMonitor.left, monitor.rcMonitor.top];
+                let area = [x, y, x + right - left, y + bottom - top];
+                let old = array(placement.rcNormalPosition);
+                let new = fitted(old, area);
+                if new != old {
+                    let [left, top, right, bottom] = new;
+                    placement.rcNormalPosition = RECT {
+                        left,
+                        top,
+                        right,
+                        bottom,
+                    };
+                    let visible = IsWindowVisible(window) != 0;
+                    SetWindowPlacement(window, &raw const placement);
+                    if !visible {
+                        ShowWindow(window, SW_HIDE);
+                    }
+                }
+                return;
+            }
+            let mut bounds = RECT::default();
+            // winit has a window without a size.
+            if GetWindowRect(window, &raw mut bounds) == 0 || !is_large(&bounds) {
+                return;
+            }
+            let old = array(bounds);
+            let new = fitted(old, array(monitor.rcWork));
+            if new != old {
+                let [left, top, right, bottom] = new;
+                let (w, h) = (right - left, bottom - top);
+                let flags = SWP_NOACTIVATE | SWP_NOZORDER;
+                SetWindowPos(window, null_mut(), left, top, w, h, flags);
+            }
+        }
+    }
+
+    fn is_large(r: &RECT) -> bool {
+        r.right - r.left > 100 && r.bottom - r.top > 100
+    }
+
+    /// Whether all windows on the screen are clear of the taskbar and of the edges.
+    pub fn check_places() -> Result<(), String> {
+        for (window, bounds) in shown() {
+            let area = monitor(window).ok_or("a window is on no monitor")?.rcWork;
+            let bounds = array(bounds);
+            if fitted(bounds, array(area)) != bounds {
+                let area = array(area);
+                return Err(format!("a window is at {bounds:?}, outside of {area:?}"));
+            }
+        }
+        Ok(())
     }
 
     /// winit gives a title bar the colours of the system again whenever a setting of Windows
@@ -216,8 +341,7 @@ mod windows {
                     size_of::<RECT>() as u32,
                 )
             };
-            // winit has one without a size.
-            if status == 0 && bounds.right - bounds.left > 100 && bounds.bottom - bounds.top > 100 {
+            if status == 0 && is_large(&bounds) {
                 shown.push((window, bounds));
             }
         }
@@ -296,5 +420,27 @@ mod windows {
         let pixel = |p: &[u8; 4]| Color32::from_rgb(p[2], p[1], p[0]);
         let pixels = bytes.as_chunks::<4>().0.iter().map(pixel).collect();
         Ok(ColorImage::new([w as usize, h as usize], pixels))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::fitted;
+
+    #[test]
+    fn windows_fit_into_the_work_area() {
+        // A screen at 200 % with a taskbar below, as pixels.
+        let area = [0, 0, 3456, 2064];
+        assert_eq!(fitted([460, 448, 3036, 2112], area), [460, 400, 3036, 2064]);
+        // Too large in one direction or in both.
+        assert_eq!(fitted([200, 100, 2000, 2400], area), [200, 0, 2000, 2064]);
+        assert_eq!(fitted([-50, 100, 4000, 2400], area), area);
+        // Nothing to do.
+        let good = [100, 100, 900, 800];
+        assert_eq!(fitted(good, area), good);
+        // A second monitor to the left, with the taskbar above.
+        let area = [-1920, 40, 0, 1080];
+        assert_eq!(fitted([-2000, 0, -1000, 700], area), [-1920, 40, -920, 740]);
+        assert_eq!(fitted([-500, 900, 500, 1500], area), [-1000, 480, 0, 1080]);
     }
 }

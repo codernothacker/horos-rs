@@ -150,7 +150,7 @@ impl Shell {
             info.name, info.backend, info.device_type, state.target_format
         );
         // The main window is there, but not shown yet.
-        desktop::keep_titles_dark();
+        desktop::prepare_new_windows();
         restart.watch(state, &cc.egui_ctx)?;
         app.set_gpu(state)?;
         if let Some(session) = session {
@@ -1252,7 +1252,7 @@ impl App {
                 // egui makes the window before it asks what is in it.
                 if !self.shown_windows.contains(&tab) {
                     self.shown_windows.push(tab);
-                    desktop::keep_titles_dark();
+                    desktop::prepare_new_windows();
                     self.windows_made
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }

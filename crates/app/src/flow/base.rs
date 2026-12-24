@@ -22,7 +22,10 @@ type Steps = Vec<Box<dyn Step>>;
 
 /// Every part begins with these. `restarted` leaves the window as the program shows it.
 pub fn start(import: bool, restarted: bool) -> Steps {
-    let mut steps: Steps = vec![Box::new(OpenLibrary { resize: !restarted })];
+    let mut steps: Steps = vec![Box::new(OpenLibrary {
+        resize: !restarted,
+        passes: 0,
+    })];
     if import {
         steps.push(Box::new(Import));
     }
@@ -92,8 +95,11 @@ fn to_main(ctx: &egui::Context, command: ViewportCommand) {
     ctx.send_viewport_cmd_to(ViewportId::ROOT, command);
 }
 
+/// Also looks whether the window is where all of it can be seen, before it gets the size for
+/// the pictures.
 struct OpenLibrary {
     resize: bool,
+    passes: u32,
 }
 
 impl Step for OpenLibrary {
@@ -102,14 +108,21 @@ impl Step for OpenLibrary {
     }
 
     fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
-        if self.resize {
-            main_size(ctx, room(ctx));
-        }
+        self.passes = 0;
+        ctx.request_repaint();
         Ok(())
     }
 
-    fn done(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<bool, String> {
-        Ok(app.library_open() && app.browser.settled())
+    fn done(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<bool, String> {
+        self.passes += 1;
+        // It is shown after its first frame.
+        if self.passes == 5 {
+            crate::desktop::check_places()?;
+            if self.resize {
+                main_size(ctx, room(ctx));
+            }
+        }
+        Ok(self.passes > 5 && app.library_open() && app.browser.settled())
     }
 }
 
@@ -514,6 +527,7 @@ impl Step for TearOff {
         let window = stage.own_window(app).ok_or("there is no own window")?;
         let passes = stage.own_window_passes(app);
         if passes == 1 {
+            crate::desktop::check_places()?;
             // The window exists now. Beside the main one, so that pictures of the screen show
             // both.
             let room = room(ctx);
