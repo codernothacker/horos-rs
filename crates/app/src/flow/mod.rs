@@ -74,9 +74,9 @@ pub trait Step {
         false
     }
 
-    /// Thick slabs are on screen. Their frames are slow by nature on a software adapter, so
-    /// the gaps between them are printed and not judged.
-    fn slab(&self) -> bool {
+    /// Frames are slow by nature, for example those of thick slabs on a software adapter. The
+    /// gaps between them are printed and not judged.
+    fn slow_by_nature(&self) -> bool {
         false
     }
 }
@@ -675,7 +675,7 @@ impl Flow {
         }
         // The system itself slows down a program whose window is hidden. A frame that makes
         // a window is judged as part of the time until that window has its picture.
-        if !step.hidden() && !step.slab() {
+        if !step.hidden() && !step.slow_by_nature() {
             let mut gaps = gaps.clone();
             for _ in &record.windows_made_ms {
                 let longest = (0..gaps.len()).max_by(|a, b| gaps[*a].total_cmp(&gaps[*b]));

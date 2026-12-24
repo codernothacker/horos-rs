@@ -551,6 +551,12 @@ impl Step for Restore {
         "restored".into()
     }
 
+    /// While macOS brings a window back, the first frames of this program take 2.2, 1.7 and
+    /// 0.6 s (measured 2026-12-24, the same in six runs). Windows has no such gaps.
+    fn slow_by_nature(&self) -> bool {
+        cfg!(target_os = "macos")
+    }
+
     fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
         to_main(ctx, ViewportCommand::Minimized(false));
         to_main(ctx, ViewportCommand::Focus);
