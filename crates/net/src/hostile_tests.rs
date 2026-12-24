@@ -10,7 +10,6 @@ use crate::uid;
 use data::{Watch, each_case, enough, in_child, limited};
 use std::io::Cursor;
 use std::path::Path;
-use std::time::Duration;
 
 #[global_allocator]
 static WATCH: Watch = Watch;
@@ -50,7 +49,7 @@ fn hostile_files_child() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         assert_eq!(exercise(&path, &data::good()), [true; 2]);
-        each_case(Duration::from_secs(30), |name, bytes| {
+        each_case(|name, bytes| {
             let read = exercise(&path, bytes);
             // Only its bytes are passed on.
             let unread = name == "deep: UN of known sequences";

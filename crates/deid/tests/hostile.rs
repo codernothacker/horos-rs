@@ -3,8 +3,6 @@
 #[path = "../../dicom-core/tests/common/hostile.rs"]
 mod hostile;
 
-use std::time::Duration;
-
 use hostile::{Watch, each_case, enough, in_child, limited};
 use viewer_deid::{Profile, Session};
 
@@ -21,7 +19,7 @@ fn hostile_files() {
 fn hostile_files_child() {
     let run = || {
         let mut session = Session::new(Profile::default());
-        each_case(Duration::from_secs(20), |name, bytes| {
+        each_case(|name, bytes| {
             let done = session.deidentify_bytes(bytes);
             let kind = name.split(':').next().unwrap();
             // The value is private or unknown, and is left out.

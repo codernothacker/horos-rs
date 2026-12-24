@@ -4,8 +4,6 @@ mod common;
 #[path = "common/hostile.rs"]
 mod hostile;
 
-use std::time::Duration;
-
 use common::*;
 use hostile::{Watch, each_case, enough, in_child, limited};
 use viewer_dicom_core::{DicomError, DicomFile};
@@ -40,7 +38,7 @@ fn hostile_files() {
 fn hostile_files_child() {
     // As the threads of the library have.
     let run = || {
-        each_case(Duration::from_secs(20), |name, bytes| {
+        each_case(|name, bytes| {
             exercise(bytes);
             let refused = matches!(
                 DicomFile::from_bytes(bytes),

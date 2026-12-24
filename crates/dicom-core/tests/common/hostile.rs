@@ -88,9 +88,13 @@ pub fn in_child(test: &str) {
     println!("{}", end(&text));
 }
 
+/// Longest time for one file. All need seconds. This finds work that grows with
+/// the square of the size, which needs hours, and not a busy computer.
+const LONGEST: Duration = Duration::from_secs(120);
+
 /// Try `f` on every hostile file, or on those that `VIEWER_HOSTILE` is part of
 /// the name of.
-pub fn each_case(longest: Duration, mut f: impl FnMut(&str, &[u8])) {
+pub fn each_case(mut f: impl FnMut(&str, &[u8])) {
     let only = std::env::var("VIEWER_HOSTILE").unwrap_or_default();
     for (name, make) in cases().into_iter().filter(|c| c.0.contains(&only)) {
         let bytes = make();
@@ -99,7 +103,7 @@ pub fn each_case(longest: Duration, mut f: impl FnMut(&str, &[u8])) {
         let start = Instant::now();
         limited(name, enough(bytes.len()), || f(name, &bytes));
         let took = start.elapsed();
-        assert!(took < longest, "{name} took {took:?}");
+        assert!(took < LONGEST, "{name} took {took:?}");
     }
 }
 

@@ -46,7 +46,7 @@ fn hostile_files_child() {
     let run = || {
         let folder = tempfile::tempdir().unwrap();
         let mut library = library(folder.path());
-        each_case(Duration::from_secs(20), |name, bytes| {
+        each_case(|name, bytes| {
             let received = exercise(&library, bytes);
             let known = matches!(received, Received::Conflict { .. });
             assert!(

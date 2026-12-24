@@ -35,7 +35,7 @@ fn hostile_files_child() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("file");
         assert!(exercise(&path, &data::good()));
-        each_case(Duration::from_secs(20), |name, bytes| {
+        each_case(|name, bytes| {
             assert!(!exercise(&path, bytes), "{name}");
         });
     };
