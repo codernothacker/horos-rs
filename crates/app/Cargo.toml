@@ -17,7 +17,8 @@ viewer-mpr = { path = "../mpr" }
 viewer-cpr = { path = "../cpr" }
 viewer-surface = { path = "../surface" }
 viewer-roi-store = { path = "../roi-store" }
-# REGISTER: volume-edit, film, media, migrate and report, each when its crate is on main.
+viewer-volume-edit = { path = "../volume-edit" }
+# REGISTER: film, media, migrate and report, each when its crate is on main.
 viewer-pacs = { path = "../pacs" }
 viewer-render = { path = "../render" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

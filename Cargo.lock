@@ -4133,6 +4133,7 @@ dependencies = [
  "viewer-roi-store",
  "viewer-surface",
  "viewer-types",
+ "viewer-volume-edit",
  "windows-sys 0.61.2",
 ]
 
