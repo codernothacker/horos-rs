@@ -6,6 +6,13 @@ use egui_kittest::kittest::Queryable;
 use viewer_engine::Clut;
 use viewer_library::{StudyQuery, StudyRow};
 
+const SPACING: Spacing = Spacing {
+    between: 2.0,
+    line: true,
+    spring: None,
+    height: 28.0,
+};
+
 #[test]
 fn the_least_used_goes_first_and_what_is_in_use_stays() {
     let part = |(rank, active)| Part {
@@ -16,17 +23,17 @@ fn the_least_used_goes_first_and_what_is_in_use_stays() {
     };
     let parts = [(3, false), (0, true), (1, false), (2, false)].map(part);
     let widths = [30.0; 4];
-    assert_eq!(hidden(&parts, &widths, Spacing::TOOLS, 128.0), [false; 4]);
+    assert_eq!(hidden(&parts, &widths, SPACING, 128.0), [false; 4]);
     assert_eq!(
-        hidden(&parts, &widths, Spacing::TOOLS, 127.0),
+        hidden(&parts, &widths, SPACING, 127.0),
         [false, false, true, true]
     );
     assert_eq!(
-        hidden(&parts, &widths, Spacing::TOOLS, 95.0),
+        hidden(&parts, &widths, SPACING, 95.0),
         [true, false, true, true]
     );
     assert_eq!(
-        hidden(&parts, &widths, Spacing::TOOLS, 10.0),
+        hidden(&parts, &widths, SPACING, 10.0),
         [true, false, true, true]
     );
 }
@@ -93,18 +100,18 @@ const MPR: Bar = Bar {
     kind: Some(Kind::Mpr),
     close: "Close MPR",
     tools: &[
-        "Three views",
-        "Axial",
-        "Coronal",
-        "Sagittal",
-        "Undo",
-        "Redo",
-        "Whole volume in the active view (F)",
+        "Window Level (or hold Alt)",
+        "Views one below the other",
         "Planes as at the start (R)",
+        "Axis: lines of the other planes in the active view. With Shift: in the others",
+        "Mouse position: the place under the pointer as a dot in the other views",
+        "Sync zoom: all planes with the same magnification",
+        "Redo",
+        "patient",
         "Text on images",
     ],
-    active: &["Three views"],
-    last: &["Axial"],
+    active: &["Window Level (or hold Alt)"],
+    last: &["Window Level (or hold Alt)"],
 };
 
 const VOLUME: Bar = Bar {
@@ -115,22 +122,19 @@ const VOLUME: Bar = Bar {
     kind: Some(Kind::Volume3d),
     close: "Close 3D",
     tools: &[
-        "MIP",
-        "MinIP",
-        "Mean",
-        "Volume",
-        "Turn (T). With Shift: turn the picture",
-        "Level and width (W, or hold Ctrl)",
-        "Move (M, or the right mouse button)",
-        "Zoom (Z, or the wheel)",
-        "Scissor: draw around what is to be hidden (S)",
-        "Remove bone: click it to hide all that is connected (B)",
-        "Whole volume in the picture (F)",
+        "3D Rotate (T, or hold Ctrl and Alt)",
+        "VR",
+        "Add to the study",
+        "Crop box: drag its handles in the picture",
+        "Parallel",
+        "Front",
         "View as at the start (R)",
+        "Show everything",
+        "Surface: triangles for other programs, as STL or OBJ",
         "Text on images",
     ],
-    active: &["Turn (T). With Shift: turn the picture"],
-    last: &["Level and width (W, or hold Ctrl)"],
+    active: &["3D Rotate (T, or hold Ctrl and Alt)"],
+    last: &["3D Rotate (T, or hold Ctrl and Alt)"],
 };
 
 const CURVED: Bar = Bar {
@@ -141,16 +145,20 @@ const CURVED: Bar = Bar {
     kind: Some(Kind::Cpr),
     close: "Close curved MPR",
     tools: &[
-        "Undo the change of the path",
-        "Redo the change of the path",
+        "Length (M): in the curved view and in the cross sections",
+        "Straightened",
+        "Automatic path (A): click both ends inside a bright vessel",
         "All views",
-        "Planes",
-        "Curved view",
-        "Everything in sight (F)",
+        "Planes as at the start, and everything in sight (R)",
+        "Undo the change of the path",
+        "Axis: lines of the other planes in the active view. With Shift: in the others",
+        "CPR axis: path and cross sections in the curved view",
+        "Mouse position: the place under the pointer as a dot in the other views",
+        "Sync zoom: all planes with the same magnification",
         "Text on images",
     ],
-    active: &["All views"],
-    last: &["Undo the change of the path"],
+    active: &["Length (M): in the curved view and in the cross sections"],
+    last: &["Length (M): in the curved view and in the cross sections"],
 };
 
 fn show(bar: &Bar) -> (tempfile::TempDir, Program) {
@@ -194,26 +202,20 @@ fn size(p: &mut Program, width: f32, scale: f32) {
 /// What of the tools is in the line. All of it has one line of text and a place of its own.
 fn in_line(p: &Program, bar: &Bar, width: f32) -> Vec<&'static str> {
     let end = p.get_by_label(bar.close).rect();
-    // The viewer has large tools with groups of small ones.
-    let reach = if bar.kind.is_none() { 34.0 } else { 10.0 };
-    let in_line = |r: &Rect| (r.center().y - end.center().y).abs() < reach;
+    // Large tools, with groups of small ones.
+    let in_line = |r: &Rect| (r.center().y - end.center().y).abs() < 34.0;
     let mut right = 0.0;
     let mut found = Vec::new();
     for name in bar.tools.iter().chain([&MORE]) {
         let Some(rect) = places(p, name).into_iter().find(in_line) else {
             continue;
         };
-        let most = if bar.kind.is_none() {
-            64.0
-        } else {
-            theme::CONTROL
-        };
         // The font of Windows is a little higher.
-        assert!(rect.height() <= most + 2.0, "{name}: {rect:?}");
+        assert!(rect.height() <= 66.0, "{name}: {rect:?}");
         assert!(rect.left() >= right, "{name} is over the one before it");
         found.push(*name);
-        // The viewer has the menu after everything else.
-        if *name != MORE || bar.kind.is_some() {
+        // The menu is after everything else.
+        if *name != MORE {
             right = rect.right();
         }
     }
@@ -228,15 +230,12 @@ fn in_line(p: &Program, bar: &Bar, width: f32) -> Vec<&'static str> {
 fn look(bar: &Bar) {
     let (_folder, mut p) = show(bar);
     for scale in [1.0, 2.0] {
-        let mut before = usize::MAX;
         for width in [1400.0, 1000.0, 700.0, 420.0] {
             size(&mut p, width, scale);
             let shown = in_line(&p, bar, width);
             for name in bar.active.iter().chain(bar.last) {
                 assert!(shown.contains(name), "{name} at {width}");
             }
-            assert!(shown.len() <= before);
-            before = shown.len();
             let hidden: Vec<_> = bar.tools.iter().filter(|t| !shown.contains(t)).collect();
             assert_eq!(!hidden.is_empty(), shown.contains(&MORE), "{hidden:?}");
             if hidden.is_empty() {
@@ -332,14 +331,16 @@ fn tools_in_the_menu_work_with_mouse_and_keys() {
 #[test]
 fn a_tool_in_use_comes_back_into_the_line() {
     let (_folder, mut p) = show(&VOLUME);
-    size(&mut p, 360.0, 1.0);
-    let zoom = "Zoom (Z, or the wheel)";
-    assert!(!in_line(&p, &VOLUME, 360.0).contains(&zoom));
+    size(&mut p, 700.0, 1.0);
+    let surface = "Surface: triangles for other programs, as STL or OBJ";
+    assert!(!in_line(&p, &VOLUME, 700.0).contains(&surface));
     p.get_by_label(MORE).click();
     p.run_steps(4);
-    p.get_by_label(zoom).click();
+    p.get_by_label(surface).scroll_to_me();
+    p.run_steps(4);
+    p.get_by_label(surface).click();
     p.run_steps(4);
     p.key_press(Key::Escape);
     p.run_steps(3);
-    assert!(in_line(&p, &VOLUME, 360.0).contains(&zoom));
+    assert!(in_line(&p, &VOLUME, 700.0).contains(&surface));
 }

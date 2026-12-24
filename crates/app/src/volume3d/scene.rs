@@ -41,7 +41,7 @@ impl Mode {
             Self::Mip => "MIP",
             Self::MinIp => "MinIP",
             Self::Mean => "Mean",
-            Self::Volume => "Volume",
+            Self::Volume => "VR",
         }
     }
 
@@ -75,10 +75,23 @@ pub enum Tool {
     Window,
     Pan,
     Zoom,
+    /// Turns the picture.
+    Roll,
     /// Draws an outline.
     Scissor,
     /// A click hides what is connected, such as bone.
     Connected,
+}
+
+/// What is open at the side.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Panel {
+    Editor,
+    Surface,
+    // Only icons.
+    Crop,
+    Presets,
+    Shading,
 }
 
 /// What the mouse holds.
@@ -179,6 +192,7 @@ pub struct Scene {
     pub tool: Tool,
     pub grab: Option<Grab>,
     pub chosen: Option<Chosen>,
+    pub panel: Option<Panel>,
     pub marked: Option<Marked>,
     /// The picture that the button of the mouse went down on.
     pressed: Option<Wanted>,
@@ -232,6 +246,7 @@ impl Scene {
             tool: Tool::Turn,
             grab: None,
             chosen: None,
+            panel: None,
             marked: None,
             pressed: None,
             picking: None,
