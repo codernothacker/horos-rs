@@ -178,6 +178,22 @@ END;
 ALTER TABLE study ADD COLUMN performing TEXT;
 ALTER TABLE study ADD COLUMN study_id TEXT;
 ",
+    "
+-- Points, lengths and angles that were made in planes through a volume: in the patient, and
+-- not on an image. See measure.rs.
+CREATE TABLE space_measure (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    uid TEXT NOT NULL UNIQUE,
+    study INTEGER NOT NULL REFERENCES study(id) ON DELETE CASCADE,
+    space TEXT NOT NULL,
+    -- One to three points of three little-endian doubles, mm.
+    points BLOB NOT NULL,
+    slab REAL NOT NULL,
+    phase INTEGER,
+    date INTEGER NOT NULL
+) STRICT;
+CREATE INDEX space_measure_study ON space_measure(study);
+",
 ];
 
 pub(crate) fn configure(db: &Connection) -> Result<()> {

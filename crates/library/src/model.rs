@@ -132,6 +132,22 @@ pub struct StudyNote {
     pub text: String,
 }
 
+/// A point, a length or an angle in the patient, whatever images show the place.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SpaceMeasure {
+    /// Given by whoever makes it, and never used for another one.
+    pub uid: String,
+    /// Names the coordinate system, usually the Frame of Reference UID of the images.
+    pub space: String,
+    /// In the patient coordinates of DICOM, mm. One is a point, two are the ends of a length,
+    /// three are an angle with its corner in the middle.
+    pub points: Vec<[f64; 3]>,
+    /// The thickness of what was looked at, mm. 0 for a thin plane.
+    pub slab: f64,
+    /// Of a series in time, from 0.
+    pub phase: Option<u32>,
+}
+
 /// A file that belongs to a study, for example a report as a text document.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Attachment {

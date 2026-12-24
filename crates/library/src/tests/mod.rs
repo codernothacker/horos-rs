@@ -6,6 +6,7 @@ mod dicom;
 mod earlier;
 mod large;
 mod lost;
+mod measures;
 mod taken_over;
 mod upgrade;
 

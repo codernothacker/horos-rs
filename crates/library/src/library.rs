@@ -16,7 +16,7 @@ use crate::*;
 /// An open study library: a folder with a database and image files.
 #[derive(Clone)]
 pub struct Library {
-    inner: Arc<Inner>,
+    pub(crate) inner: Arc<Inner>,
 }
 
 impl Library {

@@ -40,6 +40,7 @@ mod health;
 mod import;
 mod inner;
 mod library;
+mod measure;
 mod model;
 mod parse;
 mod pipeline;
