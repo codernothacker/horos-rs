@@ -4,7 +4,7 @@ use super::Settings;
 use crate::look::{self, Weight};
 use crate::theme::{self, font};
 use eframe::egui::text::{LayoutJob, TextWrapping};
-use eframe::egui::{Align2, Color32, Galley, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use eframe::egui::{Align, Align2, Color32, Galley, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Corner, FitLine,
@@ -34,6 +34,8 @@ pub fn outlined(
     color: Color32,
 ) -> Rect {
     let rect = align.anchor_size(at, galley.size());
+    // Lines that end at the right begin before it.
+    let min = rect.min - galley.rect.min.to_vec2();
     // Whole pixels, about a point wide, so that the outline is not washed out.
     let scale = painter.pixels_per_point();
     let px = scale.round().max(1.0) / scale;
@@ -47,10 +49,10 @@ pub fn outlined(
         (1.0, -1.0),
         (-1.0, -1.0),
     ] {
-        let at = rect.min + vec2(x, y) * px;
+        let at = min + vec2(x, y) * px;
         painter.galley_with_override_text_color(at, Arc::clone(&galley), Color32::BLACK);
     }
-    painter.galley(rect.min, galley, color);
+    painter.galley(min, galley, color);
     rect
 }
 
@@ -73,6 +75,8 @@ pub struct ImageText<'a> {
     pub series: String,
     /// What floats above the images.
     pub obstacles: Vec<Rect>,
+    /// Where the lowest text ends at most.
+    pub line: f32,
     /// Where nothing else is at the edges.
     pub free: Rect,
     pub header: &'a FrameHeader,
@@ -232,12 +236,17 @@ impl ImageText<'_> {
             w if w >= 330.0 => (18.0, look::SMALL),
             _ => (13.0, 11.0),
         };
+        let obstacles: Vec<Rect> = self.obstacles.iter().chain(&self.taken).copied().collect();
         let mut out = Out {
             painter,
-            obstacles: &self.obstacles,
+            obstacles: &obstacles,
             written: Vec::new(),
         };
-        let edge = if large > 20.0 { 14.0 } else { 7.0 };
+        let edge = match large {
+            v if v > 20.0 => 14.0,
+            v if v > 15.0 => 10.0,
+            _ => 7.0,
+        };
         let inner = free.shrink(edge);
         let whole = inner.width();
         let line = |words: &str, size, weight, color: Color32, width: f32| {
@@ -246,120 +255,63 @@ impl ImageText<'_> {
             job.wrap = TextWrapping::truncate_at_width(width.max(20.0));
             painter.layout_job(job)
         };
-        let dim = Color32::from_rgb(0xd2, 0xd8, 0xe0);
+        let (white, dim) = (Color32::WHITE, Color32::from_rgb(0xd2, 0xd8, 0xe0));
 
-        let letters = header_edge_labels(self.header, view);
-        let letter = if large > 20.0 { 19.0 } else { 14.0 };
-        for (text, align) in [
-            (letters.left, Align2::LEFT_CENTER),
-            (letters.right, Align2::RIGHT_CENTER),
-            (letters.top, Align2::CENTER_TOP),
-            (letters.bottom, Align2::CENTER_BOTTOM),
-        ] {
-            if !text.is_empty() {
-                let color = theme::ANNOTATION;
-                let galley = line(&text, letter, Weight::Semi, color, whole);
-                let mut inner = inner;
-                if align == Align2::RIGHT_CENTER {
-                    // Beside the bar with the colours.
-                    *inner.right_mut() -= self.right;
+        // Who it is comes first, and is never cut.
+        let mut who = Vec::new();
+        if let Some((name, about)) = &title.who {
+            for (words, weight, color) in
+                [(name, Weight::Semi, white), (about, Weight::Medium, dim)]
+            {
+                if !words.is_empty() {
+                    let font = look::text(body, weight);
+                    let mut job = LayoutJob::simple(words.clone(), font, color, whole.max(40.0));
+                    job.halign = Align::Max;
+                    who.push((painter.layout_job(job), color));
                 }
-                let place = align.anchor_size(align.pos_in_rect(&inner), galley.size());
-                let place = if align == Align2::CENTER_BOTTOM {
-                    out.dodge(place)
-                } else {
-                    place
-                };
-                out.put(align.pos_in_rect(&place), align, galley, color);
             }
         }
-
+        let widest = who.iter().map(|w| w.0.size().x).fold(0.0, f32::max);
         let mut top = inner.top();
-        let mut right = inner.top();
+        for (galley, color) in who {
+            let height = galley.size().y;
+            out.put(pos2(inner.right(), top), Align2::RIGHT_TOP, galley, color);
+            top += height;
+        }
+
+        // When, at the other side, or below where both have no room.
+        let mut left = inner.left();
+        let mut room = whole;
         if !self.repeated {
-            // Who it is comes first, and is never cut.
-            let who = title.who.iter();
-            let who = who.flat_map(|(name, about)| {
-                [
-                    (name, Weight::Semi, theme::ANNOTATION),
-                    (about, Weight::Medium, dim),
-                ]
-            });
-            let mut widest: f32 = 0.0;
-            let who: Vec<_> = who
-                .filter(|w| !w.0.is_empty())
-                .map(|(words, weight, color)| {
-                    let job = LayoutJob::simple(
-                        words.clone(),
-                        look::text(body, weight),
-                        color,
-                        whole.max(40.0),
-                    );
-                    let galley = painter.layout_job(job);
-                    widest = widest.max(galley.size().x);
-                    (galley, color)
-                })
-                .collect();
-            let day = line(
-                &title.title,
-                large,
-                Weight::Bold,
-                Color32::WHITE,
-                whole - 24.0,
-            );
-            // Below each other where they do not fit beside each other.
-            let beside = widest + day.size().x + 48.0 <= whole;
-            for (galley, color) in who {
-                let height = galley.size().y;
-                let at = pos2(inner.right(), right);
-                out.put(at, Align2::RIGHT_TOP, galley, color);
-                right += height;
-            }
-            if !beside {
-                top = right;
-            }
+            let day = line(&title.title, large, Weight::Bold, white, whole - 24.0);
             let dot = (large * 0.24).max(3.5);
+            left += 2.0 * dot + large * 0.4;
+            let beside = widest + day.size().x + 48.0 <= whole;
+            if beside {
+                top = inner.top();
+                room -= widest + 24.0;
+            }
+            room -= left - inner.left();
             let height = day.size().y;
             let at = pos2(inner.left() + dot, top + height / 2.0);
             painter.circle_filled(at, dot + 1.0, Color32::BLACK);
             painter.circle_filled(at, dot, title.color);
-            let left = inner.left() + 2.0 * dot + large * 0.4;
-            let room = |right: f32| if beside { right - widest - 24.0 } else { right };
-            out.put(pos2(left, top), Align2::LEFT_TOP, day, Color32::WHITE);
+            out.put(pos2(left, top), Align2::LEFT_TOP, day, white);
             top += height;
-            let series = &self.series;
-            let about = if title.title == title.day || title.title != "Today" {
-                series.clone()
-            } else {
-                format!("{}, {series}", title.day)
-            };
-            let about = line(
-                &about,
-                body,
-                Weight::Medium,
-                dim,
-                room(inner.right()) - left,
-            );
-            let height = about.size().y;
-            out.put(pos2(left, top), Align2::LEFT_TOP, about, dim);
-            top += height + 2.0;
-            let probe = self.probe.iter().filter(|p| !p.trim().is_empty());
-            let more = self.more.iter().map(|l| &l.text).chain(probe);
-            for words in more {
-                let galley = line(words, body, Weight::Medium, dim, room(inner.right()) - left);
-                let height = galley.size().y;
-                out.put(pos2(left, top), Align2::LEFT_TOP, galley, dim);
-                top += height;
-            }
         }
 
-        // The lowest corners are beside the controls, not above them.
-        let low = if self.repeated {
-            inner
+        // Which image and its window, as low as in the other images of the row.
+        let across = free.x_range().shrink(edge);
+        let corner = if self.line > free.bottom() && self.line <= rect.bottom() {
+            // Below the thumbnails too.
+            rect.left() + edge.max(10.0) + 8.0
         } else {
-            rect.shrink2(vec2(edge.max(10.0) + 8.0, edge))
+            across.min
         };
-        let low = Rect::from_min_max(pos2(inner.left().min(low.left()), low.top()), low.max);
+        let low = Rect::from_min_max(
+            pos2(corner, rect.top()),
+            pos2(across.max, self.line.min(rect.bottom() - edge)),
+        );
         let mut lines = Vec::new();
         if !self.repeated {
             let input = AnnotationInput {
@@ -367,22 +319,16 @@ impl ImageText<'_> {
                 viewport: self.viewport,
                 identity: Identity::Hide,
             };
-            lines.extend(annotation_field(AnnotationField::Window, &input).map(|w| (w, dim)));
-            lines.extend(annotation_field(AnnotationField::Rotation, &input).map(|w| (w, dim)));
+            for field in [AnnotationField::Window, AnnotationField::Rotation] {
+                lines.extend(annotation_field(field, &input).map(|w| (w, Weight::Medium, dim)));
+            }
         }
         let state = self.viewport.state();
         let number = format!("{} of {}", state.frame + 1, self.viewport.frame_count());
-        lines.push((number, Color32::WHITE));
+        lines.push((number, Weight::Semi, white));
+        let lines = lines.into_iter();
         let lines: Vec<_> = lines
-            .into_iter()
-            .map(|(words, color)| {
-                let weight = if color == Color32::WHITE {
-                    Weight::Semi
-                } else {
-                    Weight::Medium
-                };
-                (line(&words, body, weight, color, whole * 0.6), color)
-            })
+            .map(|(words, weight, color)| (line(&words, body, weight, color, whole * 0.6), color))
             .collect();
         let size = vec2(
             lines.iter().map(|l| l.0.size().x).fold(0.0, f32::max),
@@ -399,6 +345,49 @@ impl ImageText<'_> {
         }
         if !self.repeated {
             self.scale(&mut out, low, view, body);
+        }
+
+        // The sides are always there, and make room where something else is already.
+        let letters = header_edge_labels(self.header, view);
+        let letter = if large > 20.0 { 19.0 } else { 14.0 };
+        for (text, align, step) in [
+            (letters.left, Align2::LEFT_CENTER, 1.0),
+            (letters.right, Align2::RIGHT_CENTER, 1.0),
+            (letters.bottom, Align2::CENTER_BOTTOM, -1.0),
+            (letters.top, Align2::CENTER_TOP, 1.0),
+        ] {
+            if text.is_empty() {
+                continue;
+            }
+            let galley = line(&text, letter, Weight::Semi, white, whole);
+            let mut inner = inner;
+            if align == Align2::RIGHT_CENTER {
+                // Beside the bar with the colours.
+                *inner.right_mut() -= self.right;
+            }
+            let place = align.anchor_size(align.pos_in_rect(&inner), galley.size());
+            let place = out.make_room(place, step, inner);
+            out.put(align.pos_in_rect(&place), align, galley, white);
+        }
+
+        // The rest where nothing is.
+        let mut more = Vec::new();
+        if !self.repeated {
+            more.push(if title.title == "Today" {
+                format!("{}, {}", title.day, self.series)
+            } else {
+                self.series.clone()
+            });
+        }
+        more.extend(self.more.iter().map(|l| l.text.clone()));
+        more.extend(self.probe.clone().filter(|p| !p.trim().is_empty()));
+        for words in more {
+            let galley = line(&words, body, Weight::Medium, dim, room);
+            let place = Rect::from_min_size(pos2(left, top), galley.size());
+            if out.is_free(place) && place.bottom() < inner.bottom() {
+                top += galley.size().y;
+                out.put(place.min, Align2::LEFT_TOP, galley, dim);
+            }
         }
         out.written
     }
@@ -423,6 +412,9 @@ impl ImageText<'_> {
         let label = out.painter.layout_no_wrap(label, font, color);
         let space = vec2(length.max(label.size().x), label.size().y + 9.0);
         let place = out.dodge(Align2::LEFT_BOTTOM.anchor_size(low.left_bottom(), space));
+        if !out.is_free(place) {
+            return;
+        }
         let y = place.top() + 5.0;
         let (a, b) = (pos2(place.left(), y), pos2(place.left() + length, y));
         for (width, color) in [(3.5, Color32::BLACK), (1.5, theme::ANNOTATION)] {
@@ -497,6 +489,29 @@ impl Out<'_> {
         let text = galley.text().to_owned();
         let place = outlined(self.painter, at, align, galley, color);
         self.written.push((text, place));
+    }
+
+    fn is_free(&self, place: Rect) -> bool {
+        let apart = |r: &Rect| {
+            let both = r.intersect(place);
+            both.width() <= 0.0 || both.height() <= 0.0
+        };
+        self.obstacles
+            .iter()
+            .chain(self.written.iter().map(|w| &w.1))
+            .all(apart)
+    }
+
+    /// Down or up in small steps, until nothing else is there. Stays where all is full.
+    fn make_room(&self, place: Rect, step: f32, within: Rect) -> Rect {
+        let mut next = place;
+        while within.y_range().contains(next.center().y) {
+            if self.is_free(next) {
+                return next;
+            }
+            next = next.translate(vec2(0.0, 2.0 * step));
+        }
+        place
     }
 
     /// Up, until nothing else is there.

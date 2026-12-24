@@ -139,7 +139,7 @@ fn a_file_of_horos_without_an_image_is_refused() {
     let file = folder.path().join("one.roi");
     std::fs::write(&file, POLYGON).unwrap();
     let mut p = program(folder.path());
-    p.get_by_label("Close study").click();
+    crate::testing::tool(&mut p, "Close study");
     p.step();
     until(&mut p, "closed", |a| view(a).is_none());
     drop_file(&mut p, &file);
@@ -158,7 +158,7 @@ fn files_with_rois_are_no_images_in_the_list() {
     let saved = |a: &App| view(a).is_some_and(|v| !v.rois().is_unsaved());
     until(&mut p, "saved", saved);
     // The list of a study is read when the study is opened.
-    p.get_by_label("Close study").click();
+    crate::testing::tool(&mut p, "Close study");
     p.step();
     until(&mut p, "closed", |a| view(a).is_none());
     open(&mut p, "Regions");

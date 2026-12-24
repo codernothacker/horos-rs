@@ -743,6 +743,11 @@ impl App {
 
     // Commands, used by the widgets, the tests and `--flow`.
 
+    /// Those of the status bar.
+    pub fn close_messages(&mut self) {
+        (self.trouble, self.notice) = (None, None);
+    }
+
     pub fn import(&mut self, paths: Vec<PathBuf>) {
         self.import_next.extend(paths);
     }
@@ -998,6 +1003,11 @@ impl App {
     pub fn open_beside(&mut self, view: ViewId, study: StudyId) -> Option<ViewId> {
         let new = self.open(study, None)?;
         self.link(view, new);
+        for id in [view, new] {
+            if let Some(view) = self.views.get_mut(&id.0) {
+                view.show_alone();
+            }
+        }
         Some(new)
     }
 
@@ -1790,7 +1800,14 @@ impl App {
         let stage = self
             .stage
             .filter(|_| partner.is_some() && !own_window && !full_screen);
+        let shown = view.active().map(|c| c.row.id);
+        let loaded = shown.and_then(|id| {
+            let all = self.features.mpr.loaded();
+            let found = all.into_iter().find(|l| l.series == id);
+            found.map(|l| (id, l.volume))
+        });
         let mut cx = ViewContext {
+            loaded,
             stage: stage.map(|s| s.0),
             leads: stage.is_none_or(|s| s.1 == id),
             place,
@@ -2108,7 +2125,10 @@ impl App {
 
     fn status_bar(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
-            self.standing_notes(ui);
+            // Images have them on their own.
+            if !self.only_studies_in_front() {
+                self.standing_notes(ui);
+            }
             self.report_button(ui);
             if let Some(trouble) = &self.trouble {
                 ui.colored_label(theme::ERROR, trouble);

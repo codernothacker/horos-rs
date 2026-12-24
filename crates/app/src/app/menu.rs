@@ -169,6 +169,11 @@ impl App {
         };
     }
 
+    #[cfg(test)]
+    pub fn has_menu_bar(&self) -> bool {
+        self.settings.program.menu_bar || self.menu_window == Some(ViewportId::ROOT)
+    }
+
     pub(super) fn toggle_menu_bar(&mut self, window: ViewportId) {
         self.menu_window = (self.menu_window != Some(window)).then_some(window);
     }

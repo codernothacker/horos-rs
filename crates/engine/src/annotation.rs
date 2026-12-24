@@ -263,7 +263,7 @@ fn length(mm: f64) -> String {
 
 /// `Family^Given^Middle` to `Family, Given Middle`. Uses the first filled group of the
 /// alphabetic, ideographic and phonetic ones.
-fn person_name(value: &str) -> String {
+pub fn person_name(value: &str) -> String {
     let group = value
         .split('=')
         .find(|g| g.chars().any(|c| c != '^' && c != ' '))

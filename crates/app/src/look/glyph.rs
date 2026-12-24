@@ -5,6 +5,8 @@ use eframe::egui::epaint::PathStroke;
 use eframe::egui::{Color32, Painter, Pos2, Shape, Stroke, Vec2, vec2};
 use std::sync::OnceLock;
 
+// Some have no control yet.
+#[allow(dead_code)]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Glyph {
     Back,

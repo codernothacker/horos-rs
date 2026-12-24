@@ -2,9 +2,6 @@
 //! and controls float above them. The widgets are in [`widgets`], the pictures on them in
 //! [`glyph`], and what finds every function by its name in [`search`].
 
-// Until the start screen and the viewer use all of it.
-#![allow(dead_code)]
-
 mod day;
 mod font;
 pub mod glyph;
@@ -68,7 +65,6 @@ pub fn of_study(place: usize) -> Color32 {
 
 pub const NAME: f32 = 92.0;
 pub const TITLE: f32 = 25.0;
-pub const HEAD: f32 = 20.0;
 pub const LARGE: f32 = 16.0;
 pub const BODY: f32 = 15.0;
 pub const NOTE: f32 = 14.0;

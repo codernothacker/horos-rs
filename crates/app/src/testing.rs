@@ -130,6 +130,18 @@ pub fn tool(p: &mut Program, name: &str) {
     }
 }
 
+/// The menu bar comes when Alt is pressed alone.
+pub fn show_menu_bar(p: &mut Program) {
+    if app(p).has_menu_bar() {
+        return;
+    }
+    for held in [Modifiers::ALT, Modifiers::NONE] {
+        p.event(Event::ModifiersChanged(held));
+        p.run_steps(2);
+    }
+    assert!(app(p).has_menu_bar());
+}
+
 /// Clicks an entry of a menu.
 pub fn choose(p: &mut Program, menu: &str, entry: &str) {
     open_menu(p, menu);
@@ -157,8 +169,13 @@ pub fn entry_with_menu(p: &mut Program, name: &str) {
         let label = node.label().unwrap_or_default();
         node.role() == egui::accesskit::Role::Button && label.starts_with(name)
     };
-    let mut found = p.get_all_by_label_contains(name).filter(is_it);
-    found.next().expect("an entry with a menu").click();
+    let find = |p: &Program, work: fn(&egui_kittest::Node)| {
+        let mut found = p.get_all_by_label_contains(name).filter(is_it);
+        work(&found.next().expect("an entry with a menu"));
+    };
+    find(p, |n| n.scroll_to_me());
+    p.run_steps(4);
+    find(p, |n| n.click());
 }
 
 /// Image number from 1, width of the window, and whether that image is really shown.

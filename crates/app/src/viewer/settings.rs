@@ -37,6 +37,8 @@ pub struct Settings {
     /// Images per second of a loop when the files do not say.
     pub cine_rate: f64,
     pub mouse: Buttons,
+    /// The place of the image in the body, in small, when a volume is loaded.
+    pub scout: bool,
     /// The tools below the images.
     pub dock: Look,
     /// Nothing floats above the images. Not kept until the next start.
@@ -64,6 +66,7 @@ impl Default for Settings {
             rois: Default::default(),
             cine_rate: Cine::DEFAULT_RATE,
             mouse: Buttons::default(),
+            scout: true,
             dock: Look::default(),
             controls_hidden: false,
         }

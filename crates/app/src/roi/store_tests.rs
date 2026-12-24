@@ -45,7 +45,7 @@ fn store(p: &mut Program) -> Store {
 }
 
 fn close(p: &mut Program) {
-    p.get_by_label("Close study").click();
+    crate::testing::tool(p, "Close study");
     p.step();
     until(p, "closed", |a| view(a).is_none());
 }
@@ -385,14 +385,14 @@ fn a_tab_does_not_close_when_saving_fails() {
     // A file where the folder should be.
     let place = library(&mut p).root().join("roi-saving");
     std::fs::write(&place, b"in the way").unwrap();
-    p.get_by_label("Close study").click();
+    crate::testing::tool(&mut p, "Close study");
     p.step();
     until(&mut p, "question", |a| view(a).unwrap().rois().asks());
     p.get_by_label("Do not close").click();
     p.step();
     p.step();
     assert_eq!(drawn(&mut p).len(), 1);
-    p.get_by_label("Close study").click();
+    crate::testing::tool(&mut p, "Close study");
     p.step();
     until(&mut p, "question", |a| view(a).unwrap().rois().asks());
     std::fs::remove_file(&place).unwrap();

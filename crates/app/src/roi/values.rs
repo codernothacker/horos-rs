@@ -45,7 +45,11 @@ pub fn number(v: f64) -> String {
 /// With a unit always, in pixels when nothing else is known.
 pub fn length(value: f64, spacing: Spacing) -> String {
     match spacing.unit() {
-        LengthUnit::Millimetre => note(format_length_mm(value), spacing.may_be_magnified()),
+        LengthUnit::Millimetre => {
+            // 9.99999 mm is 1 cm, as the digits say.
+            let value = (value * 1e4).round() / 1e4;
+            note(format_length_mm(value), spacing.may_be_magnified())
+        }
         LengthUnit::Pixel => in_pixels(value),
     }
 }

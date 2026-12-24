@@ -21,6 +21,7 @@ mod mouse;
 mod pair;
 #[cfg(test)]
 mod pair_tests;
+mod scout;
 mod session;
 mod settings;
 mod single;
@@ -34,6 +35,8 @@ mod tile;
 mod toolbar;
 
 pub use check::TileRecord;
+#[cfg(test)]
+pub use controls::taken as floating_places;
 pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
 pub use session::{SavedPicture, SavedView};
@@ -153,6 +156,14 @@ pub struct StudyView {
     pairing: pair::Pairing,
     /// What the pill above the tools is about, instead of the mouse.
     extra: Option<controls::Panel>,
+    /// The small picture of the body.
+    scout: Option<scout::Scout>,
+    /// The last one of [`Self::panel`].
+    last_panel: Option<controls::Panel>,
+    /// Of what is told about the other study, see `controls.rs`.
+    told_height: f32,
+    /// Beside another study: the tile that is used is alone at first.
+    begins_alone: bool,
     /// The mouse is used on an image.
     dragging: bool,
 }
@@ -175,6 +186,8 @@ pub struct ViewContext<'a> {
     pub stage: Option<egui::Rect>,
     /// This one has the tools of the stage.
     pub leads: bool,
+    /// The series of the active tile as a volume, when another window has it.
+    pub loaded: Option<(SeriesId, Arc<viewer_mpr::SeriesVolume>)>,
     /// Among the studies in sight, the newest first, for its colour.
     pub place: usize,
     /// What has to be visible in every window, and why.
@@ -246,6 +259,10 @@ impl StudyView {
             drawn: false,
             volumes: fusion::Volumes::new(),
             extra: None,
+            scout: None,
+            last_panel: None,
+            begins_alone: false,
+            told_height: 0.0,
             dragging: false,
             dropped: None,
             pairing: pair::Pairing::default(),
@@ -357,6 +374,9 @@ impl StudyView {
                     self.hang(services);
                 }
                 self.fill_tiles(services);
+                if std::mem::take(&mut self.begins_alone) {
+                    self.show_alone();
+                }
             }
             Err(e) => self.error = Some(e),
         }
@@ -529,6 +549,7 @@ impl StudyView {
     pub fn set_layout(&mut self, rows: u32, columns: u32, services: Services) {
         let grid = Grid::new(rows, columns);
         self.laid_out = true;
+        self.begins_alone = false;
         self.enlarged = None;
         if grid == self.grid {
             return;
@@ -613,6 +634,15 @@ impl StudyView {
     pub fn toggle_enlarged(&mut self) {
         let several = self.tiles.len() > 1 && self.enlarged.is_none();
         self.enlarged = several.then_some(self.active);
+    }
+
+    /// Two studies to be compared begin with one image each, of the same size.
+    pub fn show_alone(&mut self) {
+        if self.series.is_empty() {
+            self.begins_alone = true;
+        } else if self.tiles.len() > 1 {
+            self.enlarged = Some(self.active);
+        }
     }
 
     fn is_visible(&self, tile: usize) -> bool {
@@ -865,18 +895,9 @@ impl StudyView {
     }
 
     /// What the images say about their study.
-    fn title_on_images(
-        &self,
-        stage: Stage,
-        below: bool,
-        own: egui::Rect,
-        cx: &ViewContext,
-    ) -> Title {
+    fn title_on_images(&self, cx: &ViewContext) -> Title {
         let hidden = cx.settings.hide_identity;
         let (name, about) = self.identity(hidden);
-        // The first image has it in the corner above it.
-        let one = self.enlarged.is_some() || self.tiles.len() == 1;
-        let is_there = below && one && own.left() <= stage.all.left() + 1.0;
         let day = self.row.as_ref().map_or("", |r| r.study_date.as_str());
         let title = match look::day_title(day) {
             none if none.is_empty() => "No study date".into(),
@@ -885,33 +906,50 @@ impl StudyView {
         Title {
             title,
             day: look::day(day),
-            who: (!is_there && !hidden).then_some((name, about)),
+            who: (!hidden).then_some((name, about)),
             color: look::of_study(cx.place),
         }
     }
 
-    /// One or two large images go below the controls and are fitted into what these leave
-    /// free. Many small ones stay beside them.
-    fn goes_below(&self) -> bool {
+    /// Which part of the view has the tiles, and in which of it nothing floats. One row of
+    /// images goes below all controls, and more rows only below the thumbnails: they are fitted
+    /// into what these leave free. Many small ones stay beside them.
+    fn room(&self, own: egui::Rect, stage: Stage) -> [egui::Rect; 2] {
+        let free = stage.free(own);
         let one_image = |t: &Tile| t.content().is_none_or(|c| c.grid().cells() == 1);
-        let few = self.enlarged.is_some() || (self.grid.rows() == 1 && self.grid.columns() <= 2);
-        let visible = self.tiles.iter().enumerate();
-        few && visible
-            .filter(|(i, _)| self.is_visible(*i))
-            .all(|(_, t)| one_image(t))
+        let tiles = self.tiles.iter().enumerate();
+        let mut visible = tiles.filter(|(i, _)| self.is_visible(*i));
+        let alone = self.enlarged.is_some();
+        let large = visible.all(|(_, t)| one_image(t)) && (alone || self.grid.columns() <= 2);
+        let images = match () {
+            _ if stage.hidden => free,
+            _ if large && (alone || self.grid.rows() == 1) => own,
+            _ if large => egui::Rect::from_x_y_ranges(own.x_range(), free.y_range()),
+            _ => free,
+        };
+        // In a window that is too small for all of it the images count more.
+        if images.width() < 80.0 || images.height() < 80.0 {
+            return [own; 2];
+        }
+        [images, free]
     }
 
     fn tile_grid(&mut self, ui: &mut Ui, stage: Stage, cx: &mut ViewContext) {
         let own = ui.max_rect();
-        let below = !stage.hidden && self.goes_below();
-        let (images, free) = match () {
-            _ if below => (own, stage.free(own)),
-            _ if stage.hidden => (stage.free(own), own),
-            _ => (stage.beside_all(own), own),
-        };
-        // In a window that is too small for all of it the images count more.
-        let has_room = images.width() >= 80.0 && images.height() >= 80.0;
-        let images = if has_room { images } else { own };
+        let [images, free] = self.room(own, stage);
+        let line = stage.text_line(own);
+        // Nothing is painted twice.
+        let [top, bottom] = [images.top(), images.bottom()];
+        for around in [
+            own.with_max_y(top),
+            own.with_min_y(bottom),
+            egui::Rect::from_min_max(pos2(own.left(), top), pos2(images.left(), bottom)),
+            egui::Rect::from_min_max(pos2(images.right(), top), pos2(own.right(), bottom)),
+        ] {
+            if around.is_positive() {
+                ui.painter().rect_filled(around, 0.0, theme::IMAGE);
+            }
+        }
         // Tiles begin and end on whole pixels, so that images are not resampled.
         let scale = f64::from(ui.pixels_per_point());
         let px = |v: f32| (f64::from(v) * scale).round();
@@ -951,6 +989,7 @@ impl StudyView {
             let response = ui.interact(rect, id, Sense::click_and_drag());
             if let Some(content) = self.tiles[i].content_mut() {
                 content.leave_free(rect, free.intersect(rect), scale);
+                content.text_line = line;
             }
             let content = self.tiles[i].content();
             let mut on = content.map_or_else(Vec::new, |c| c.canvases(rect, scale));
@@ -1000,8 +1039,11 @@ impl StudyView {
             }
         }
         self.rois.active = self.active;
+        self.rois.accent = look::of_study(cx.place);
+        self.rois.plain = stage.hidden;
+        self.rois.faded = self.dragging && !taken;
         self.rois.begin_paint();
-        let title = self.title_on_images(stage, below, own, cx);
+        let title = self.title_on_images(cx);
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);

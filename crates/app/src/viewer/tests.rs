@@ -201,7 +201,7 @@ fn tiles_follow_each_other_when_linked() {
         assert_eq!(b.view() != before.view(), linked);
         if linked {
             assert_eq!(a.windowing(), b.windowing());
-            let (a, b) = (a.view().unwrap(), b.view().unwrap());
+            let (a, b) = (a.free_view().unwrap(), b.free_view().unwrap());
             assert!((a.center[0] - b.center[0]).abs() < 1e-9 && (a.zoom - b.zoom).abs() < 1e-9);
         }
         // Following is not something to undo there.
@@ -266,7 +266,7 @@ fn reference_lines_and_refusals() {
     for tile in view(app(&mut p)).unwrap().tiles() {
         let written = &tile.content().unwrap().cells()[0].written;
         let has = |start: &str| written.iter().any(|w| w.0.starts_with(start));
-        for text in ["Example, Planes", "EX-0101", "1970-01-01", "WL: ", "Im: "] {
+        for text in ["Example, Planes", "EX-0101, 1 Jan 1970", "WL: "] {
             assert!(has(text), "{text}: {written:?}");
         }
     }
@@ -290,8 +290,14 @@ fn the_same_point_in_all_tiles() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = planes(folder.path());
     let axial = p.get_all_by_label("Image 1 of 12").next().unwrap().rect();
-    // Where x = 1, y = 1 is: beside the middle of the image, by half a pixel each.
-    p.hover_at(axial.center());
+    // Where x = 1, y = 1 is: beside the middle of the image, by half a pixel each. It is
+    // fitted into what the controls leave free.
+    let middle = {
+        let content = view(app(&mut p)).unwrap().tiles()[0].content().unwrap();
+        let at = content.viewport.pixel_to_screen([63.5, 63.5]).unwrap();
+        axial.min + vec2(at[0] as f32, at[1] as f32) / p.ctx.pixels_per_point()
+    };
+    p.hover_at(middle);
     p.step();
     assert_eq!(images(&mut p), [1, 1, 1, 1]);
     let content = |p: &mut Program, i: usize| {
@@ -412,6 +418,7 @@ fn corner_text_never_meets() {
                         title: simple.then_some(&title),
                         series: "Thorax with a long description".into(),
                         obstacles: Vec::new(),
+                        line: f32::INFINITY,
                         free: area,
                         header: &header,
                         viewport: &viewport,
@@ -447,6 +454,79 @@ fn corner_text_never_meets() {
             // Four letters and the lines above are never left out.
             assert!(written.len() >= 6, "{side}: {written:?}");
         }
+    }
+}
+
+#[test]
+fn every_image_says_whose_it_is() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let id = view(app(&mut p)).unwrap().id;
+    let check = |p: &mut Program, what: &str| {
+        until(p, "images", |a| view(a).is_some_and(StudyView::settled));
+        p.run_steps(3);
+        let view = view(app(p)).unwrap();
+        let mut seen = 0;
+        for (i, tile) in view.tiles.iter().enumerate() {
+            let Some(content) = tile.content().filter(|_| view.is_visible(i)) else {
+                continue;
+            };
+            for cell in content.cells().iter().filter(|c| c.on_screen().is_some()) {
+                let all: Vec<&str> = cell.written.iter().map(|w| w.0.as_str()).collect();
+                let all = all.join("\n");
+                for text in ["Example, Planes", "EX-0101", "1 Jan 1970"] {
+                    assert!(all.contains(text), "{what}, tile {i}, {text}: {all}");
+                }
+                // The letters at the sides, and which image it is.
+                assert!(all.contains(" of 1"), "{what}, tile {i}: {all}");
+                seen += 1;
+            }
+        }
+        assert!(seen > 0, "{what}");
+    };
+    for hidden in [false, true] {
+        app(&mut p).settings_mut().viewer.controls_hidden = hidden;
+        for (rows, columns) in [
+            (1, 1),
+            (1, 2),
+            (2, 1),
+            (2, 2),
+            (1, 3),
+            (2, 3),
+            (3, 3),
+            (3, 4),
+        ] {
+            app(&mut p).with_view(id, |view, services| {
+                view.set_layout(rows, columns, services)
+            });
+            check(&mut p, &format!("{rows}x{columns}, hidden: {hidden}"));
+        }
+        app(&mut p).with_view(id, |view, services| {
+            view.set_layout(1, 2, services);
+            view.toggle_enlarged();
+        });
+        check(&mut p, &format!("one alone, hidden: {hidden}"));
+        app(&mut p).with_view(id, |view, _| {
+            view.toggle_enlarged();
+            view.set_images(2, 3);
+        });
+        check(&mut p, &format!("six images, hidden: {hidden}"));
+        app(&mut p).with_view(id, |view, _| view.set_images(1, 1));
+        // In a window of its own.
+        app(&mut p).tear_off(id);
+        for (rows, columns) in [(1, 1), (2, 2), (3, 4)] {
+            app(&mut p).with_view(id, |view, services| {
+                view.set_layout(rows, columns, services)
+            });
+            check(
+                &mut p,
+                &format!("own window, {rows}x{columns}, hidden: {hidden}"),
+            );
+        }
+        assert!(app(&mut p).is_torn_off(id));
+        app(&mut p).dock(id);
     }
 }
 
@@ -786,7 +866,7 @@ fn the_tool_of_a_mouse_button_is_chosen_in_the_toolbar() {
     drag(&mut p, PointerButton::Secondary, center, vec2(0.0, -60.0));
     let after = state(&mut p);
     assert!(after.1 > before.1 * 1.3 && after.0.window == before.0.window);
-    p.get_by_label("Rotate (Ctrl + Alt + drag)").click();
+    tool(&mut p, "Rotate (Ctrl + Alt + drag)");
     p.step();
     let side = center + vec2(100.0, 0.0);
     drag(&mut p, PointerButton::Primary, side, vec2(0.0, 100.0));
@@ -795,10 +875,20 @@ fn the_tool_of_a_mouse_button_is_chosen_in_the_toolbar() {
         (turned - std::f64::consts::FRAC_PI_4).abs() < 0.02,
         "{turned}"
     );
-    p.get_by_label("Right Button").click();
-    p.step();
-    p.get_by_label("Scroll through the images").click();
-    p.step();
+    p.get_by_label(crate::overflow::MORE).click();
+    p.run_steps(4);
+    for name in ["Right Button", "Scroll through the images"] {
+        let last = |p: &Program, work: fn(&egui_kittest::Node)| {
+            // The dock has some of the tools, too, but before the menu.
+            work(&p.get_all_by_label(name).last().unwrap());
+        };
+        last(&p, |n| n.scroll_to_me());
+        p.run_steps(4);
+        last(&p, |n| n.click());
+        p.run_steps(3);
+    }
+    p.key_press(Key::Escape);
+    p.run_steps(3);
     drag(&mut p, PointerButton::Secondary, center, vec2(0.0, 100.0));
     assert!(shown(&mut p).0 > 3);
     let mouse = app(&mut p).settings_mut().viewer.mouse;
@@ -843,8 +933,7 @@ fn database_patients_series_and_annotations() {
 
     let series = |p: &mut Program| view(app(p)).unwrap().tile_series(0);
     let before = series(&mut p);
-    p.get_by_label("Series").click();
-    p.run_steps(4);
+    open_menu(&mut p, "Series");
     p.get_by_label_contains("Next Series").click();
     until(&mut p, "series", |a| view(a).unwrap().settled());
     assert_ne!(series(&mut p), before);

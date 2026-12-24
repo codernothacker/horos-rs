@@ -66,7 +66,7 @@ pub use bar::TOOLS;
 use crate::feature::Request;
 use crate::tasks::{Bus, Services, lock};
 use crate::viewer::ViewId;
-use eframe::egui::{self, Rect, Vec2};
+use eframe::egui::{self, Color32, Rect, Vec2};
 use growing::Growing;
 use images::{Facts, Images, Known};
 use order::Order;
@@ -231,6 +231,12 @@ pub struct Rois {
     on_screen: Vec<(usize, Canvas)>,
     /// How far the user moved the values of an ROI.
     moved_labels: HashMap<RoiId, Vec2>,
+    /// The colour of the study, for the values.
+    pub accent: Color32,
+    /// Small labels instead of cards.
+    pub plain: bool,
+    /// The mouse works on the image, and the values give way.
+    pub faded: bool,
     drawings: paint::Drawings,
     /// Of region growing.
     previews: HashMap<ImageKey, paint::Drawings>,
@@ -306,6 +312,9 @@ impl Rois {
             labels: Vec::new(),
             on_screen: Vec::new(),
             moved_labels: HashMap::new(),
+            accent: crate::look::NOW,
+            plain: false,
+            faded: false,
             drawings: paint::Drawings::default(),
             previews: HashMap::new(),
             form: panel::Form::default(),

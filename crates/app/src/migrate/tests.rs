@@ -27,6 +27,9 @@ fn with<R>(p: &mut Program, work: impl FnOnce(&mut Migrate, &mut FeatureContext)
 }
 
 fn click(p: &mut Program, name: &str) {
+    if name == "File" {
+        crate::testing::show_menu_bar(p);
+    }
     p.get_by_label(name).click();
     p.run_steps(3);
 }

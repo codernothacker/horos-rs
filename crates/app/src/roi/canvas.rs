@@ -16,6 +16,8 @@ pub struct Canvas {
     pub frame: Arc<LoadedFrame>,
     /// In points.
     pub rect: Rect,
+    /// The part of it where nothing floats, for the cards with the values.
+    pub room: Rect,
     view: ViewTransform,
     /// In screen pixels.
     size: [f64; 2],
@@ -37,6 +39,7 @@ impl Canvas {
             place,
             frame,
             rect,
+            room: rect,
             view,
             size,
             density,

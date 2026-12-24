@@ -1,6 +1,6 @@
 use super::Tab;
 use crate::testing::make_test_data::print;
-use crate::testing::{Program, app, open, until, view, with_data, with_studies};
+use crate::testing::{Program, app, open, show_menu_bar, until, view, with_data, with_studies};
 use eframe::egui::accesskit::Role;
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
@@ -20,6 +20,7 @@ fn is_grey(p: &Program, name: &str) -> bool {
 fn menus_follow_the_window_in_front() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = with_studies(folder.path());
+    show_menu_bar(&mut p);
     let bar = [
         "File",
         "Network",
@@ -77,6 +78,7 @@ fn menus_follow_the_window_in_front() {
 fn meta_data_and_movies_are_where_horos_has_them() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = with_studies(folder.path());
+    show_menu_bar(&mut p);
     open(&mut p, "EX-0003");
     let count = |p: &mut Program| {
         let features = &app(p).features;
@@ -130,6 +132,7 @@ fn a_movie_of_the_series_in_front_with_the_key() {
 fn the_command_search_finds_every_entry_and_does_it() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = with_studies(folder.path());
+    show_menu_bar(&mut p);
     open(&mut p, "EX-0003");
     p.key_press_modifiers(Modifiers::COMMAND, Key::K);
     p.run_steps(3);

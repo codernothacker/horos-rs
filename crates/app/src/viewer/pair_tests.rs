@@ -111,8 +111,14 @@ fn an_earlier_study_opens_beside_and_follows_by_position() {
     app(&mut p).set_layout(b, 1, 1);
     placed(&mut p);
     // Both are in sight, and each says when it was made.
-    let left = p.get_by_label(&date("20260601")).rect();
-    let right = p.get_by_label(&date("20251201")).rect();
+    p.run_steps(3);
+    let place = |p: &mut Program, id, date: &str| {
+        let written = &at(p, id).active().unwrap().cells()[0].written;
+        let found = written.iter().find(|w| w.0 == date);
+        found.unwrap_or_else(|| panic!("{date}: {written:?}")).1
+    };
+    let left = place(&mut p, a, "1 June 2026");
+    let right = place(&mut p, b, "1 December 2025");
     assert!(left.height() > 20.0 && left.right() < right.left());
     assert!(p.get_by_label("LATER").rect().left() < p.get_by_label("EARLIER").rect().left());
     // 0 mm is 10 mm below the first slice there, and that is too far.
@@ -247,7 +253,7 @@ fn a_match_by_hand_goes_on_in_millimetres() {
     go(&mut p, a, Command::Pan { dx: -50.0, dy: 0.0 });
     let middle = |p: &mut Program, id| {
         let v = &at(p, id).active().unwrap().viewport;
-        v.view().unwrap().center
+        v.free_view().unwrap().center
     };
     assert_eq!(middle(&mut p, a), [73.5, 63.5]);
     let moved = middle(&mut p, b);

@@ -280,6 +280,8 @@ impl Step for Again {
         if stage.view.is_none() {
             stage.view = app.open_views().first().copied();
         }
+        // With the message the images are smaller. The user has read and closed it.
+        app.close_messages();
         let settled = stage.view(app).is_some_and(StudyView::settled);
         Ok(settled && app.views_settled() && app.pictures_ready())
     }
@@ -391,6 +393,7 @@ impl Step for OneMore {
     }
 
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        super::base::only_images(app, true);
         let rois = stage.view_mut(app)?.rois_mut();
         rois.draw(0, Tool::Length, &[[60.0, 140.0], [120.0, 150.0]], false)?;
         rois.set_tool(None);
@@ -407,7 +410,9 @@ impl Step for OneMore {
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, all: &[Picture]) -> Result<(), String> {
-        note(stage, app, all, "with-one-more")
+        let noted = note(stage, app, all, "with-one-more");
+        super::base::only_images(app, false);
+        noted
     }
 }
 

@@ -12,11 +12,10 @@ use crate::roi;
 use crate::viewer::image_text;
 use crate::{feature, overflow, toolbar};
 use eframe::egui::{
-    self, Align2, Area, Context, Id, Margin, Order, Popup, PopupCloseBehavior, Pos2, Rect, Role,
-    ScrollArea, Sense, TextStyle, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Area, Color32, Context, Id, Margin, Order, Popup, PopupCloseBehavior, Pos2, Rect,
+    Role, ScrollArea, Sense, Stroke, TextStyle, Ui, WidgetInfo, pos2, vec2,
 };
-use viewer_engine::{Command, WindowChoice, Zoom};
-use viewer_library::display_name;
+use viewer_engine::{Command, WindowChoice, Zoom, person_name};
 
 /// Below the images while the controls are hidden, for what always has to be there.
 const STRIP: f32 = 26.0;
@@ -45,6 +44,12 @@ pub struct Stage {
     pub size: Size,
     /// Below the header is a line about the other study, or a warning.
     pub told: bool,
+    /// How high that was the last time. In a small window it takes several lines.
+    pub told_height: f32,
+    /// There is one image, and nothing beside it.
+    pub one: bool,
+    /// The pill above the dock is there.
+    pub options: bool,
 }
 
 impl Stage {
@@ -61,48 +66,76 @@ impl Stage {
             self.all.left() + edge
         };
         let told = if self.told {
-            self.size.segments() + 6.0
+            self.told_height.max(self.size.segments()) + 6.0
         } else {
             0.0
         };
         let free = Rect::from_min_max(
             pos2(left, self.all.top() + edge + control + edge / 2.0 + told),
-            pos2(self.all.right() - edge, self.dock_top() - edge / 2.0),
+            pos2(self.all.right(), self.dock_top() - edge / 2.0),
         );
         free.intersect(view)
     }
 
+    fn is_narrow(&self) -> bool {
+        self.all.width() < 600.0
+    }
+
+    /// Below the dock. In a narrow window there is no room beside it for the notes.
+    fn dock_edge(&self) -> f32 {
+        let notes = if self.is_narrow() { 18.0 } else { 0.0 };
+        self.size.edge() + notes
+    }
+
     fn dock_top(&self) -> f32 {
-        self.all.bottom() - self.size.edge() - self.size.dock()
+        self.all.bottom() - self.dock_edge() - self.size.dock()
     }
 
     fn options_bottom(&self) -> f32 {
         self.dock_top() - 12.0
     }
 
-    /// As [`Self::free`], and without the pill above the tools.
-    pub fn beside_all(&self, view: Rect) -> Rect {
-        let free = self.free(view);
-        if self.hidden {
-            return free;
+    /// Where the lowest text of the images ends, for all in one row at the same height.
+    pub fn text_line(&self, view: Rect) -> f32 {
+        match () {
+            _ if self.hidden => f32::INFINITY,
+            // In the corners of the window, beside the dock.
+            _ if self.one => view.bottom() - self.size.edge() + 4.0,
+            _ if self.options => self.options_bottom() - self.size.segments() - 10.0,
+            _ => self.dock_top() - 14.0,
         }
-        let bottom = self.options_bottom() - self.size.segments() - 8.0;
-        // The space between two views is there already.
-        let left = if view.left() > self.all.left() + 1.0 {
-            view.left()
-        } else {
-            free.left()
+    }
+
+    /// Where the mouse has to be for the pill above the dock.
+    fn near_dock(&self, shown: bool, panel: Panel) -> Rect {
+        let above = match panel {
+            _ if !shown => 24.0,
+            Panel::Rois => 170.0,
+            _ => self.size.segments() + 40.0,
         };
-        let right = if view.right() < self.all.right() - 1.0 {
-            view.right()
-        } else {
-            free.right()
-        };
+        let half = (self.all.width() / 2.0).min(480.0);
+        let center = self.all.center().x;
         Rect::from_min_max(
-            pos2(left, free.top()),
-            pos2(right, free.bottom().min(bottom)),
+            pos2(center - half, self.dock_top() - above),
+            pos2(center + half, self.all.bottom()),
         )
     }
+}
+
+/// Whether the pill above the dock is there. With several images it comes when the mouse goes
+/// to the dock, and for some seconds after another tool was chosen.
+#[derive(Clone, Copy, Default)]
+struct Options {
+    pass: u64,
+    shown: bool,
+    until: f64,
+}
+
+/// Seconds.
+const AFTER_CHOICE: f64 = 4.0;
+
+fn options_id(ctx: &Context) -> Id {
+    Id::unique(("options above the dock", ctx.viewport_id()))
 }
 
 /// The places of what floats, so that text on the images can go out of the way.
@@ -185,13 +218,63 @@ impl StudyView {
     pub(super) fn stage(&self, ui: &Ui, cx: &ViewContext) -> Stage {
         let own = ui.max_rect();
         let all = cx.stage.map_or(own, |s| s.with_min_y(own.top()));
-        Stage {
+        let one = cx.pair.is_none() && (self.enlarged.is_some() || self.tiles.len() == 1);
+        let mut stage = Stage {
             all,
             leads: cx.leads,
             hidden: cx.settings.controls_hidden,
             series: !cx.full_screen && !self.series.is_empty(),
             size: Size::of(all.size()),
             told: cx.pair.is_some() || self.is_noted(cx.settings),
+            told_height: self
+                .told_height
+                .max(cx.pair.as_ref().map_or(0.0, |p| p.view.told_height)),
+            one,
+            options: one,
+        };
+        if !one {
+            stage.options = self.options_shown(ui.ctx(), &stage, cx);
+        }
+        stage
+    }
+
+    fn options_shown(&self, ctx: &Context, stage: &Stage, cx: &ViewContext) -> bool {
+        let (id, pass) = (options_id(ctx), ctx.cumulative_pass_nr());
+        let mut options = ctx.data(|d| d.get_temp::<Options>(id)).unwrap_or_default();
+        // Two studies side by side have it together.
+        if options.pass == pass {
+            return options.shown;
+        }
+        let near = stage.near_dock(options.shown, self.panel(cx));
+        let (pointer, down, now) =
+            ctx.input(|i| (i.pointer.latest_pos(), i.pointer.any_down(), i.time));
+        // Nothing moves while the mouse draws, a menu is open or a value is typed.
+        let used =
+            options.shown && (egui::Popup::is_any_open(ctx) || ctx.egui_wants_keyboard_input());
+        if !down && !used {
+            options.shown = pointer.is_some_and(|p| near.contains(p)) || now < options.until;
+        }
+        if now < options.until {
+            let rest = std::time::Duration::from_secs_f64(options.until - now);
+            ctx.request_repaint_after(rest);
+        }
+        options.pass = pass;
+        ctx.data_mut(|d| d.insert_temp(id, options));
+        options.shown
+    }
+
+    /// Another tool was chosen, perhaps with a key.
+    fn note_choice(&mut self, ctx: &Context, cx: &ViewContext) {
+        let panel = Some(self.panel(cx));
+        let before = std::mem::replace(&mut self.last_panel, panel);
+        if before.is_some() && before != panel {
+            let (id, now) = (options_id(ctx), ctx.input(|i| i.time));
+            ctx.data_mut(|d| {
+                let options = d.get_temp_mut_or_default::<Options>(id);
+                options.shown = true;
+                options.until = now + AFTER_CHOICE;
+            });
+            ctx.request_repaint();
         }
     }
 
@@ -216,7 +299,11 @@ impl StudyView {
                 self.thumbnails(ui, stage, cx);
             }
             self.dock(ui, stage, cx);
-            self.options(ui, stage, cx);
+            if stage.options {
+                self.options(ui, stage, cx);
+            }
+            self.note_choice(ui.ctx(), cx);
+            self.scout_card(ui, stage, cx);
         }
         self.pair_pill(ui, own, stage, cx);
     }
@@ -267,8 +354,10 @@ impl StudyView {
         let float = self.float("patient", at, Align2::LEFT_TOP);
         let (name, about) = self.identity(cx.settings.hide_identity);
         let height = stage.size.control();
-        // The search stays in the middle.
-        let most = (stage.all.width() * 0.36).max(180.0);
+        // The buttons at the right keep their place.
+        let buttons = 4.0 * (height + look::GAP) + if stage.is_narrow() { 0.0 } else { 80.0 };
+        let room = stage.all.width() - 2.0 * edge - buttons;
+        let most = (stage.all.width() * 0.36).max(180.0).min(room);
         float.show(ui, |ui| {
             let (large, small) = match stage.size {
                 Size::Usual => (look::LARGE, SMALL),
@@ -282,7 +371,10 @@ impl StudyView {
             let (rect, response) = ui.allocate_exact_size(size, Sense::click());
             let spoken = format!("{}, {}", name.text(), about.text());
             response.widget_info(|| {
-                WidgetInfo::labeled(Role::Button, true, format!("Database: {spoken}"))
+                let name = "Database: the list of studies";
+                let mut info = WidgetInfo::labeled(Role::Button, true, name);
+                info.current_text_value = Some(spoken.clone());
+                info
             });
             look::float(ui.painter(), rect, height / 2.0);
             if response.hovered() {
@@ -311,7 +403,8 @@ impl StudyView {
         if hidden {
             return ("Name hidden".into(), look::day(&row.study_date));
         }
-        let name = display_name(&row.patient_name);
+        // The family name first, as on the images of other programs.
+        let name = person_name(&row.patient_name);
         let name = match name.trim() {
             "" => "No name".to_owned(),
             name => name.to_owned(),
@@ -328,27 +421,36 @@ impl StudyView {
     /// The search in the middle, and links, layout and report at the right.
     fn ways(&mut self, ui: &Ui, stage: Stage, cx: &mut ViewContext) {
         let (edge, size) = (stage.size.edge(), stage.size);
-        let search = (stage.all.width() * 0.27).clamp(0.0, 420.0);
-        let at = pos2(stage.all.center().x, stage.all.top() + edge);
+        // In smaller windows it would take the best place of the image.
+        let search = if stage.all.width() < 1400.0 {
+            0.0
+        } else {
+            420.0
+        };
         let words = "Find a tool, study or setting";
-        let clicked = self.float("search", at, Align2::CENTER_TOP).show(ui, |ui| {
-            if search >= 200.0 {
-                widgets::search_pill(ui, size, search, words).clicked()
-            } else {
-                round(ui, size, Glyph::Find, false, words, "Ctrl K").clicked()
-            }
-        });
-        if clicked {
-            cx.requests.push(ViewRequest::Search);
+        let mut wanted = false;
+        if search > 0.0 {
+            let at = pos2(stage.all.center().x, stage.all.top() + edge);
+            let float = self.float("search", at, Align2::CENTER_TOP);
+            let pill = |ui: &mut Ui| widgets::search_pill(ui, size, search, words).clicked();
+            wanted = float.show(ui, pill);
         }
         let at = stage.all.right_top() + vec2(-edge, edge);
         self.float("ways", at, Align2::RIGHT_TOP).show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = look::GAP;
                 ui.spacing_mut().interact_size.y = size.control();
+                if search <= 0.0 {
+                    wanted = round(ui, size, Glyph::Find, false, words, "Ctrl K").clicked();
+                }
                 self.link_menu(ui, cx);
                 self.layout_menu(ui, cx);
-                let report = widgets::main_button(ui, size, "Write report");
+                let name = "Write report";
+                let report = if stage.is_narrow() {
+                    round(ui, size, Glyph::Report, false, name, "")
+                } else {
+                    widgets::main_button(ui, size, name)
+                };
                 if report.clicked() {
                     let command = feature::Command::Reports(self.study);
                     let request = feature::Request::To(feature::Kind::Report, command);
@@ -356,6 +458,9 @@ impl StudyView {
                 }
             });
         });
+        if wanted {
+            cx.requests.push(ViewRequest::Search);
+        }
     }
 
     /// The series of the study, those on the screen with a frame in its colour.
@@ -385,16 +490,21 @@ impl StudyView {
                 ui.spacing_mut().item_spacing.y = SPACE;
                 for s in &self.series {
                     let is_it = |t: &Tile| t.series() == Some(s.id);
-                    let frame = match () {
-                        _ if self.tiles.get(self.active).is_some_and(is_it) => Some(color),
-                        _ if self.tiles.iter().any(is_it) => Some(color.gamma_multiply(0.55)),
-                        _ => None,
+                    // The number of the tile stands on it, also where the frame tells little.
+                    let on = match self.tiles.get(self.active) {
+                        Some(t) if is_it(t) => Some(self.active),
+                        _ => self.tiles.iter().position(is_it),
                     };
+                    let on = on.filter(|i| self.is_visible(*i));
+                    let frame = on.map(|_| color);
                     let row = ui.horizontal(|ui| {
                         ui.add_space(4.0);
                         series_thumbnail(ui, s, side, frame, cx.thumbnails)
                     });
                     let response = row.inner;
+                    if let Some(tile) = on {
+                        tile_mark(ui, response.rect, tile, tile == self.active, color);
+                    }
                     if roi::is_roi_series(s) {
                         response.on_hover_text("ROIs of this study. They are shown on its images.");
                         continue;
@@ -424,7 +534,7 @@ impl StudyView {
 
     fn dock(&mut self, ui: &Ui, stage: Stage, cx: &mut ViewContext) {
         let size = stage.size;
-        let at = stage.all.center_bottom() - vec2(0.0, size.edge());
+        let at = stage.all.center_bottom() - vec2(0.0, stage.dock_edge());
         let panel = self.panel(cx);
         let entries = self.dock_entries(panel);
         let mut look = std::mem::take(&mut cx.settings.dock);
@@ -508,7 +618,11 @@ impl StudyView {
         if segment(ui, height, "Default", file).clicked() {
             chosen = Some(Command::SetWindow(WindowChoice::Default));
         }
-        let most = if room < 900.0 { 2 } else { 4 };
+        let most = match room {
+            r if r < 500.0 => 0,
+            r if r < 900.0 => 2,
+            _ => 4,
+        };
         for p in usual.iter().take(most) {
             let on = !file && Some(p.window()) == now;
             if segment(ui, height, &p.name, on).clicked() {
@@ -615,6 +729,42 @@ impl StudyView {
         });
     }
 
+    /// The small picture of the body, where the window has room for it. It can be moved.
+    fn scout_card(&mut self, ui: &Ui, stage: Stage, cx: &ViewContext) {
+        let visible = (0..self.tiles.len()).filter(|i| self.is_visible(*i));
+        let has_room = stage.all.width() >= 1000.0 && stage.all.height() >= 640.0;
+        if !cx.settings.scout || !has_room || visible.count() > 2 {
+            return;
+        }
+        if !self.has_scout(ui.ctx(), cx.loaded.as_ref()) {
+            return;
+        }
+        let edge = stage.size.edge();
+        // Beside the dock, or above it.
+        let bottom = if stage.all.width() >= 1340.0 {
+            stage.all.bottom() - edge
+        } else {
+            stage.dock_top() - 12.0
+        };
+        let at = pos2(stage.all.right() - edge, bottom);
+        let faded = self.draws(ui);
+        let ctx = ui.ctx();
+        let area = Area::new(Id::unique(("place in the body", self.id)))
+            .order(Order::Middle)
+            .pivot(Align2::RIGHT_BOTTOM)
+            .default_pos(at)
+            .movable(true)
+            .constrain_to(stage.all)
+            .fade_in(false)
+            .show(ctx, |ui| {
+                if faded {
+                    ui.set_opacity(FADED);
+                }
+                self.scout(ui, look::of_study(cx.place));
+            });
+        take(ctx, area.response.rect);
+    }
+
     /// What the two studies have to do with each other, and what is not as it should be.
     fn pair_pill(&mut self, ui: &Ui, own: Rect, stage: Stage, cx: &mut ViewContext) {
         let noted = self.is_noted(cx.settings);
@@ -627,7 +777,7 @@ impl StudyView {
             self.float("pair", at, Align2::CENTER_BOTTOM)
         } else {
             let top = stage.all.top() + stage.size.edge() + stage.size.control() + 8.0;
-            let at = pos2(own.center().x, top);
+            let at = pos2(stage.free(own).center().x, top);
             let mut float = self.float("pair", at, Align2::CENTER_TOP);
             float.faded = self.draws(ui);
             float
@@ -642,15 +792,36 @@ impl StudyView {
                 ui.horizontal(row);
                 return;
             }
-            ui.set_max_width(own.width() - 24.0);
-            widgets::floating(ui, height / 2.0, Margin::symmetric(14, 4), |ui| {
+            let room = stage.free(own).width() - 16.0;
+            let round = (height / 2.0).min(20.0);
+            let shown = widgets::floating(ui, round, Margin::symmetric(14, 4), |ui| {
+                // Beside each other, or below when the window is small. Never cut.
+                ui.set_max_width(room - 28.0);
                 ui.set_min_height(height - 8.0);
-                ui.spacing_mut().item_spacing.x = 8.0;
-                self.warnings(ui, cx);
-                self.pair_row(ui, false, cx);
+                ui.horizontal_wrapped(|ui| {
+                    ui.set_min_height(height - 8.0);
+                    ui.spacing_mut().item_spacing = vec2(8.0, 2.0);
+                    self.warnings(ui, cx);
+                    self.pair_row(ui, false, cx);
+                });
             });
+            self.told_height = shown.response.rect.height();
         });
     }
+}
+
+/// The number of the tile that shows a series, full for the one that is used.
+fn tile_mark(ui: &Ui, picture: Rect, tile: usize, active: bool, color: Color32) {
+    let at = picture.right_bottom() - vec2(13.0, 13.0);
+    let (ground, ink) = if active {
+        (color, look::ON_LIGHT)
+    } else {
+        (Color32::from_black_alpha(0xc8), color)
+    };
+    ui.painter()
+        .circle(at, 9.0, ground, Stroke::new(1.5, color));
+    let words = widgets::line(ui, &(tile + 1).to_string(), 12.0, Weight::Bold, ink, 20.0);
+    ui.painter().galley(at - words.size() / 2.0, words, ink);
 }
 
 fn panel_is_text(panel: Panel) -> bool {
