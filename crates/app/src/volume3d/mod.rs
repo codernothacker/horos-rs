@@ -29,7 +29,8 @@ mod ui;
 mod window;
 
 pub use crop::Side;
-pub use scene::{Mode, Scene};
+pub use cuts::{Action, Cut};
+pub use scene::{Mode, Outline, Scene, Tool};
 pub use window::{Stage, Window};
 
 use crate::adapter;
@@ -68,7 +69,7 @@ pub struct Volume3d {
     last: u32,
     windows: BTreeMap<u32, Window>,
     mail: Option<(Post<Answer>, Receiver<Answer>)>,
-    gfx: Option<Arc<Gfx>>,
+    pub gfx: Option<Arc<Gfx>>,
     /// The shaders are being compiled.
     making: Option<Receiver<Made>>,
     gfx_error: Option<String>,

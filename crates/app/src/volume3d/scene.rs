@@ -126,6 +126,13 @@ impl Outline {
     }
 }
 
+/// What was seen at a click that is to hide what is connected.
+#[derive(Clone, Copy)]
+struct Bone {
+    ray: Vec3,
+    crop: Option<CropBox>,
+}
+
 /// How the cuts are made.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Cutting {
@@ -169,8 +176,7 @@ pub struct Scene {
     pub grab: Option<Grab>,
     pub chosen: Option<Chosen>,
     pub marked: Option<Marked>,
-    /// With the way of the ray, when the point is the beginning of a connected part.
-    picking: Option<(Picking, Option<Vec3>)>,
+    picking: Option<(Picking, Option<Bone>)>,
     pub cuts: Cuts,
     pub cutting: Cutting,
     pub outline: Option<Outline>,
@@ -317,18 +323,21 @@ impl Scene {
             return;
         }
         let ray = shown.wanted.camera.ray(shown.wanted.size, pixel);
-        let ray = ray.ok().filter(|_| connected).map(|r| r.direction);
+        let ray = ray.ok().filter(|_| connected);
+        let bone = ray.map(|r| Bone {
+            ray: r.direction,
+            crop: shown.wanted.crop,
+        });
         let picking = Picking::start(gfx, shown.wanted.clone(), pixel);
-        self.picking = Some((picking, ray));
+        self.picking = Some((picking, bone));
     }
 
     /// The position in the patient, once, when a click has found one.
     pub fn picked(&mut self) -> Option<Vec3> {
-        let (picking, ray) = self.picking.as_ref()?;
-        let (result, ray) = (picking.result()?.clone(), *ray);
+        let (picking, bone) = self.picking.as_ref()?;
+        let (result, bone) = (picking.result()?.clone(), *bone);
         self.picking = None;
-        if let (Ok(Some(pick)), Some(ray)) = (&result, ray) {
-            let crop = self.picture.shown().and_then(|s| s.wanted.crop);
+        if let (Ok(Some(pick)), Some(Bone { ray, crop })) = (&result, bone) {
             self.cut(Action::Connected(Connected {
                 at: pick.position,
                 ray,

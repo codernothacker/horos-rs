@@ -703,6 +703,19 @@ fn a_click_finds_the_point_and_moves_mpr() {
     let Some(_guard) = gfx(&mut p, Pace::HARDWARE) else {
         return;
     };
+    let id = series(&mut p, 4000, "Straight");
+    app(&mut p).request(Request::To(Kind::Mpr, Command::OpenSeries(id)));
+    let ready = |a: &App| {
+        a.features
+            .mpr
+            .window(1)
+            .is_some_and(|w| w.scene().is_some())
+    };
+    until(&mut p, "the MPR window", ready);
+    let crosshair = |p: &mut Program| {
+        let scene = app(p).features.mpr.window(1).and_then(|w| w.scene());
+        scene.unwrap().planes.get().crosshair()
+    };
     let tab = open(&mut p, 4000, "Straight");
     let press = |p: &mut Program, point| {
         let s = scene(p, tab);
@@ -755,6 +768,8 @@ fn a_click_finds_the_point_and_moves_mpr() {
                     panic!("no marker from {from:?}");
                 };
                 assert!(near(at, marker, 3.6), "{from:?}: {at:?} {marker:?}");
+                // At most half a voxel from it, when it is in the outermost ones.
+                assert!(near(crosshair(&mut p), at, 1.1), "{from:?}: {at:?}");
                 assert!(value.starts_with("3000"), "{value}");
             }
         }
