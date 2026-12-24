@@ -177,7 +177,7 @@ fn a_straight_path_equals_the_reslicer() {
             let slab = viewer_render::Slab {
                 mode: reference_mode,
                 thickness,
-                samples: image.slab_samples(),
+                samples: viewer_mpr::Samples::Even(image.slab_samples()),
             };
             let expected = reslice(&volume, &plane, &slab, -1000.0).unwrap();
             assert!(image.pixels_outside() > 0 && image.pixels_outside() < expected.len());

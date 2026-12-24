@@ -10,6 +10,7 @@ use viewer_render::{
     Affine2, DisplayParams, GpuClut, GpuVolume, Interpolation, Layer, Overlay, RenderError,
     Renderer, ReslicePlane, ResliceTarget, Reslicer, Slab, SlabMode, ViewSlot, ViewTransform,
 };
+use viewer_types::slab::Samples;
 use viewer_types::{PlaneGeometry, Vec3, VoiFunction, Window};
 
 /// Reslice output, pixels per side.
@@ -163,7 +164,8 @@ impl Pane {
             }
             let slab = egui::Slider::new(&mut self.slab.thickness, 0.0..=60.0).text("mm slab");
             if ui.add(slab).changed() {
-                self.slab.samples = (self.slab.thickness / self.slice_step).ceil() as u32 + 1;
+                self.slab.samples =
+                    Samples::Even((self.slab.thickness / self.slice_step).ceil() as u32 + 1);
             }
             if let Some((view, _)) = &mut self.view {
                 if ui.button("Rotate").clicked() {

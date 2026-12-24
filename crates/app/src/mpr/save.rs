@@ -20,7 +20,7 @@ use std::sync::mpsc::{Receiver, channel};
 use viewer_dicom_core::DicomFile;
 use viewer_engine::PixelUnit;
 use viewer_library::{Library, SeriesId, StudyId};
-use viewer_mpr::{Grid, Rigid, SeriesVolume, SlabMode, View, slab_samples};
+use viewer_mpr::{Grid, Rigid, Samples, SeriesVolume, SlabMode, View, slab_samples};
 use viewer_render::{Clut, ReslicePlane, reference};
 use viewer_types::{PlaneGeometry, Vec3, VoiFunction, dot};
 
@@ -429,6 +429,9 @@ impl Writer<'_> {
         let mut derivation = "Not for diagnostic use. ".to_owned();
         derivation += self.title;
         derivation += ", computed from the images of the study.";
+        if let Some(flat) = flat.filter(|_| self.thickness > 0.0) {
+            derivation += &self.about_slab(flat);
+        }
         for mark in self.marks {
             derivation += &format!(" {}.", mark.trim_end_matches('.'));
         }
@@ -504,6 +507,23 @@ impl Writer<'_> {
             DataSetSequence::from(vec![code]),
         ));
         Ok((obj, instance))
+    }
+
+    /// Kind, thickness and samples of a slab.
+    fn about_slab(&self, flat: &Flat) -> String {
+        let mode = super::draw::mode_name(self.mode);
+        let thick = self.thickness;
+        let mut text = format!(" Slab: {mode}, {thick:.1} mm");
+        for (volume, way) in self.layers {
+            let normal = way.plane(&flat.plane).normal();
+            text += &match slab_samples(volume.grid(), normal, thick) {
+                Samples::Even(n) => format!(", {n} even samples for each pixel"),
+                Samples::Slices(n) => format!(
+                    ", at most {n} samples for each pixel, on both faces and each slice between"
+                ),
+            };
+        }
+        text + "."
     }
 
     /// 16 bits with slope and intercept.

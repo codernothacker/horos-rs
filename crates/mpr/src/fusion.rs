@@ -6,6 +6,7 @@ use viewer_engine::{Refusal, SpaceRules};
 use viewer_types::{PlaneGeometry, Vec3, dot};
 
 use crate::math::{add, along, finite, length, scale, sub, unit};
+use crate::view::SlabMode;
 use crate::volume::{Sample, SeriesVolume};
 
 /// Points nearer to one line than this part of its length do not fix a rotation.
@@ -310,6 +311,24 @@ impl Fusion {
         Reading {
             base: self.base.sample(point),
             overlay: self.overlay.sample(self.base_to_overlay().point(point)),
+        }
+    }
+
+    /// Both values of a slab around a plane of the base, see [`SeriesVolume::sample_slab`].
+    pub fn read_slab(
+        &self,
+        plane: &PlaneGeometry,
+        [column, row]: [f64; 2],
+        thickness: f64,
+        mode: SlabMode,
+    ) -> Reading {
+        let of = |volume: &SeriesVolume, plane: &PlaneGeometry| {
+            let at = plane.pixel_to_patient(column, row);
+            volume.sample_slab(at, plane.normal(), thickness, mode)
+        };
+        Reading {
+            base: of(&self.base, plane),
+            overlay: of(&self.overlay, &self.overlay_plane(plane)),
         }
     }
 }

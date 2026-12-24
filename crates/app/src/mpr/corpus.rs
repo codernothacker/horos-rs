@@ -186,7 +186,7 @@ fn horos_planes() {
             "size": case.size,
             "slab_mm": case.slab_mm,
             "mode": case.mode,
-            "samples": slab.samples,
+            "samples": slab.samples.count(),
             "unit": volume.unit().label(),
         });
         let text = serde_json::to_string_pretty(&info).unwrap();

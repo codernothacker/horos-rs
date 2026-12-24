@@ -130,7 +130,7 @@ impl Gfx {
     /// How many samples to leave out so that this many of all views fit into a frame.
     fn every(&self, wanted: &Wanted, changing: u64) -> u32 {
         let budget = self.pace.at_once / changing.max(1);
-        let most = wanted.layers.iter().map(|l| l.slab.samples).max();
+        let most = wanted.layers.iter().map(|l| l.slab.samples.count()).max();
         let most = most.unwrap_or(1).max(1);
         let mut every = 1;
         while every < most && wanted.samples(every) > budget {
@@ -181,7 +181,7 @@ impl Gfx {
 
     fn full_layer(&self, layer: &LayerJob, job: &FullJob) -> Result<GpuImage, RenderError> {
         let [width, height] = layer.plane.size;
-        let per_row = u64::from(width) * u64::from(layer.slab.samples);
+        let per_row = u64::from(width) * u64::from(layer.slab.samples.count());
         let rows = (self.pace.piece / per_row.max(1)).clamp(1, height.into()) as u32;
         if rows >= height {
             let target = self.target(layer)?;
@@ -416,7 +416,7 @@ impl Wanted {
         let layers = self.layers.iter();
         let cost = layers.map(|l| {
             let [w, h] = l.plane.size.map(u64::from);
-            w * h * u64::from(l.slab.samples.div_ceil(every))
+            w * h * u64::from(l.slab.samples.count().div_ceil(every))
         });
         cost.sum()
     }

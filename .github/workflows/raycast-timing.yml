@@ -16,6 +16,8 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      - name: Slabs with two and with four samples for each voxel
+        run: cargo run --release -p viewer-render --example reslice_times
       - run: cargo test -p viewer-render --no-run
       # wgpu builds shaders without optimisation when Rust does, unless told otherwise.
       - name: Optimised shaders, as in a release

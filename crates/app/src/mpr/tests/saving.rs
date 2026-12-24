@@ -213,8 +213,20 @@ fn planes_of_a_range_are_a_series_that_opens_again() {
     let range = s.range(View::Coronal);
     assert_eq!(range.every, 8.0);
     let order = s.several_planes(View::Coronal, &range).unwrap();
-    let (_, images) = save(&mut p, tab, order);
+    let (saved, images) = save(&mut p, tab, order);
     assert_eq!(images.len(), range.count());
+    // Kind, thickness and samples are told in the file.
+    let library = app(&mut p).library().unwrap().clone();
+    let file = &library.frames(saved).unwrap()[0].path;
+    let file = viewer_dicom_core::DicomFile::open(file).unwrap();
+    let element = file.data_set().get(tags::DERIVATION_DESCRIPTION).unwrap();
+    let about = element.to_str().unwrap();
+    let samples = viewer_mpr::slab_samples(volume.grid(), normal, 8.0);
+    let viewer_mpr::Samples::Even(count) = samples else {
+        panic!("not straight");
+    };
+    let told = format!("Slab: MIP, 8.0 mm, {count} even samples for each pixel.");
+    assert!(about.contains(&told), "{about}");
     let image = &images[images.len() / 2];
     assert_eq!(image.header.slice_thickness, Some(8.0));
     let plane = image.frame.geometry.unwrap();

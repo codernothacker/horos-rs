@@ -45,13 +45,22 @@ pub fn curved(scene: &Scene, curve: &Curve) -> Result<Order, String> {
     };
     let mut title = format!("Curved MPR {kind}");
     if shape.slab.thickness > 0.0 {
-        title += &format!(", slab {:.1} mm", shape.slab.thickness);
+        let mode = crate::mpr::draw::mode_name(shape.slab.mode);
+        title += &format!(", {mode} {:.1} mm", shape.slab.thickness);
     }
     let order = scene.order(Content::Bent(bent), title);
     let mut order = order.ok_or("the images are not there yet")?;
     order.image_type = "DERIVED\\SECONDARY\\CURVED MPR";
     order.derivation = ["113073", "Curved multiplanar reformatting"];
     order.marks.extend(about(scene, curve));
+    if shape.slab.thickness > 0.0 {
+        order.marks.push(format!(
+            "Slab: {}, {:.1} mm, {} even samples for each pixel",
+            crate::mpr::draw::mode_name(shape.slab.mode),
+            shape.slab.thickness,
+            viewer_cpr::slab_samples(volume.grid(), shape.slab.thickness, false),
+        ));
+    }
     let black = "Black parts are outside the volume, or there the path bends too much";
     order.marks.push(black.into());
     Ok(order)

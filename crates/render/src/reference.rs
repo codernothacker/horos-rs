@@ -1,8 +1,9 @@
 //! Straightforward f64 implementations of what the shaders do. Used to check the GPU.
 
 use crate::display::{Clut, DisplayParams, Interpolation, Layer};
-use crate::reslice::{ReslicePlane, Slab, SlabMode, voxel_mapping};
+use crate::reslice::{ReslicePlane, Slab, voxel_mapping};
 use crate::{Affine2, RenderError};
+use viewer_types::slab::Projection;
 use viewer_types::{Frame, Pixels, VoiFunction, Volume};
 
 fn mix(a: f64, b: f64, t: f64) -> f64 {
@@ -118,23 +119,19 @@ pub fn reslice_draft(
     outside: f32,
     every: u32,
 ) -> Result<Vec<f64>, RenderError> {
-    let chosen = slab.chosen(every)?;
+    slab.check(every)?;
+    let how = Projection::from(slab.mode);
     let map = voxel_mapping(volume, plane, slab)?;
     let mut out = Vec::with_capacity(plane.size[0] as usize * plane.size[1] as usize);
     for row in 0..plane.size[1] {
         for col in 0..plane.size[0] {
-            let samples: Vec<f64> = (0..chosen.count)
-                .map(|j| chosen.first + j * chosen.every)
-                .map(|k| map.at(f64::from(col), f64::from(row), f64::from(k)))
-                .filter(|v| (0..3).all(|i| v[i] >= -0.5 && v[i] <= f64::from(volume.dims[i]) - 0.5))
-                .map(|v| trilinear(volume, v))
-                .collect();
-            out.push(match slab.mode {
-                _ if samples.is_empty() => f64::from(outside),
-                SlabMode::Mean => samples.iter().sum::<f64>() / samples.len() as f64,
-                SlabMode::Max => samples.iter().copied().fold(f64::NEG_INFINITY, f64::max),
-                SlabMode::Min => samples.iter().copied().fold(f64::INFINITY, f64::min),
-            });
+            let samples = map.line(f64::from(col), f64::from(row), every).into_iter();
+            let inside = |v: &[f64; 3]| {
+                (0..3).all(|i| v[i] >= -0.5 && v[i] <= f64::from(volume.dims[i]) - 0.5)
+            };
+            let samples = samples.filter(|(_, v)| inside(v));
+            let value = how.of(samples.map(|(weight, v)| (weight, trilinear(volume, v))));
+            out.push(value.unwrap_or(f64::from(outside)));
         }
     }
     Ok(out)

@@ -8,12 +8,14 @@ use viewer_engine::{
     CancelToken, FrameHeader, LoadError, LoadedFrame, PixelUnit, SeriesGeometry, WindowPreset,
     usual_range,
 };
+use viewer_types::slab::{Projection, Samples, SlabLine, straight_axis};
 use viewer_types::{Pixels, PlaneGeometry, Vec3, VoiFunction, Volume, Window, dot};
 
 use crate::grid::Grid;
 use crate::job::Progress;
 use crate::math::{along, finite, length, scale, sub, unit};
 use crate::source::Frames;
+use crate::view::SlabMode;
 
 /// How far a slice may be from its place in the volume, as a part of the slice step. The
 /// same as in [`stack_slices`].
@@ -937,7 +939,10 @@ impl SeriesVolume {
     /// Trilinear, with the same support as the renderer: up to half a voxel beyond the
     /// outermost centres. `None` outside.
     pub fn sample(&self, patient: Vec3) -> Option<Sample> {
-        let voxel = self.grid.to_voxel(patient);
+        self.sample_voxel(self.grid.to_voxel(patient))
+    }
+
+    fn sample_voxel(&self, voxel: Vec3) -> Option<Sample> {
         let value = self.value_at(voxel)?;
         let interpolated = match &self.spacing {
             Spacing::Even => false,
@@ -959,6 +964,55 @@ impl SeriesVolume {
             suv: self.suv_factor.map(|f| value * f),
             interpolated,
         })
+    }
+
+    /// The value that a picture of a slab shows at a point of its plane, with the same samples.
+    pub fn sample_slab(
+        &self,
+        at: Vec3,
+        normal: Vec3,
+        thickness: f64,
+        mode: SlabMode,
+    ) -> Option<Sample> {
+        let way = self.grid.voxels_along(normal);
+        let start = self.grid.to_voxel(at);
+        // The line, and mm from the plane to its place 0 and for one unit.
+        let on_slices = match Samples::of(self.volume.dims, way, thickness) {
+            Samples::Slices(_) => straight_axis(way),
+            Samples::Even(_) => None,
+        };
+        let (line, zero, unit) = match Samples::of(self.volume.dims, way, thickness) {
+            Samples::Even(1) => return self.sample(at),
+            Samples::Even(n) => (
+                SlabLine::even(n),
+                -thickness / 2.0,
+                thickness / f64::from(n - 1),
+            ),
+            Samples::Slices(_) => {
+                let axis = straight_axis(way)?;
+                let half = thickness * way[axis].abs() / 2.0;
+                let line = SlabLine::slices(start[axis], half, self.volume.dims[axis])?;
+                (line, -start[axis] / way[axis], 1.0 / way[axis])
+            }
+        };
+        let mut found: Option<Sample> = None;
+        let samples = (0..line.count()).filter_map(|k| {
+            let place = line.place(k);
+            let mut voxel = along(start, way, zero + unit * place);
+            if let Some(axis) = on_slices {
+                // Exactly, as an end of the volume is one of the places.
+                voxel[axis] = place;
+            }
+            let sample = self.sample_voxel(voxel)?;
+            let value = sample.value;
+            let interpolated = sample.interpolated;
+            let all = found.get_or_insert(sample);
+            all.interpolated |= interpolated;
+            Some((line.weight(k), value))
+        });
+        let value = Projection::from(mode).of(samples)?;
+        let suv = self.suv_factor.map(|f| value * f);
+        found.map(|s| Sample { value, suv, ..s })
     }
 
     /// The value of [`Self::sample`] for a place in voxels.

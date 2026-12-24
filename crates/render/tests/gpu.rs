@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 use viewer_render::headless::{self, DISPLAY_TOLERANCE, floats, max_error};
 use viewer_render::wgpu::{self, TextureFormat};
 use viewer_render::*;
+use viewer_types::slab::Samples;
 use viewer_types::*;
 
 /// Worst absolute error of a reslice, for voxel values within ±1000.
@@ -647,7 +648,7 @@ fn reslice_of_a_linear_field_is_analytic() {
         let slab = Slab {
             mode,
             thickness,
-            samples,
+            samples: Samples::Even(samples),
         };
         let got = headless::reslice(device, queue, &v, &plane, &slab, -1.0).unwrap();
         let expected = (0..20 * 16).map(|i| {
@@ -673,7 +674,7 @@ fn reslice_matches_reference_across_the_volume_edge() {
         let slab = Slab {
             mode,
             thickness: 4.3,
-            samples: 6,
+            samples: Samples::Even(6),
         };
         let got = headless::reslice(device, queue, &v, &plane, &slab, -2000.0).unwrap();
         assert!(got.contains(&-2000.0) && got.iter().any(|&x| x > -1000.0));
@@ -826,7 +827,7 @@ fn reslice_as_bits_is_exact() {
     let slab = Slab {
         mode: SlabMode::Mean,
         thickness: 4.0,
-        samples: 5,
+        samples: Samples::Even(5),
     };
     let reslicer = Reslicer::with_format(device, ScalarFormat::R32Uint).unwrap();
     let mut made = Vec::new();
@@ -1066,11 +1067,11 @@ fn on_edge(data: &Volume, plane: &ReslicePlane, slab: &Slab, pixel: usize) -> bo
     let g = &plane.geometry;
     let width = plane.size[0] as usize;
     let p = g.pixel_to_patient((pixel % width) as f64, (pixel / width) as f64);
-    let gap = slab.thickness / f64::from((slab.samples - 1).max(1));
+    let gap = slab.thickness / f64::from((slab.samples.count() - 1).max(1));
     // Of positions in voxels, with some room.
     let rounding = 1e-4 + slab.thickness * 1e-6;
-    (0..slab.samples).any(|k| {
-        let t = (f64::from(k) - f64::from(slab.samples - 1) / 2.0) * gap;
+    (0..slab.samples.count()).any(|k| {
+        let t = (f64::from(k) - f64::from(slab.samples.count() - 1) / 2.0) * gap;
         let q: Vec3 = std::array::from_fn(|i| p[i] + g.normal()[i] * t);
         let z = (q[2] + 5.0) / 2.0;
         let v = [q[0] + 10.0, (q[1] + 12.0 - 0.4 * z) / 1.5, z];
@@ -1173,7 +1174,7 @@ fn bricks_match_one_texture_on_random_planes() {
                     let slab = Slab {
                         mode,
                         thickness: f64::from(samples - 1) * 1.1,
-                        samples,
+                        samples: Samples::Even(samples),
                     };
                     worst.compare(&data, &bricks, &plane, &slab);
                 }
@@ -1199,7 +1200,7 @@ fn bricks_match_one_texture_where_eight_meet() {
             let slab = Slab {
                 mode,
                 thickness,
-                samples,
+                samples: Samples::Even(samples),
             };
             for _ in 0..3 {
                 let plane = random.plane(corner, 0.04, [64, 64]);
@@ -1242,7 +1243,7 @@ fn volume_beyond_the_texture_limit() {
         let slab = Slab {
             mode,
             thickness: 3.0,
-            samples: 7,
+            samples: Samples::Even(7),
         };
         let got = resliced(&v, &plane, &slab);
         let expected = reference::reslice(&data, &plane, &slab, -2000.0).unwrap();
@@ -1324,7 +1325,7 @@ fn limited_passes_change_nothing() {
         let slab = Slab {
             mode,
             thickness: 30.0,
-            samples: 200,
+            samples: Samples::Even(200),
         };
         let run = |limit: u64, submissions: bool| {
             let reslicer = Reslicer::new(device).unwrap().with_pass_limit(limit);
@@ -1360,7 +1361,7 @@ fn longest_slab_matches_reference() {
             let slab = Slab {
                 mode,
                 thickness,
-                samples: MAX_SLAB_SAMPLES,
+                samples: Samples::Even(MAX_SLAB_SAMPLES),
             };
             let plane = random.plane(patient(&data, [25.0, 20.0, 15.0]), 2.0, [40, 30]);
             let got = resliced(&v, &plane, &slab);
@@ -1399,7 +1400,7 @@ fn drafts_stay_within_the_stated_error() {
         let slab = Slab {
             mode,
             thickness: 12.0,
-            samples: 64,
+            samples: Samples::Even(64),
         };
         let run = |every| {
             let job = ResliceJob {
@@ -1439,4 +1440,99 @@ fn drafts_stay_within_the_stated_error() {
         }
         assert!(matches!(run(0), Err(RenderError::InvalidSlab(_))));
     }
+}
+
+/// Samples on the slices are those of the reference on the card too: for each axis, from both
+/// sides, thinner than a slice, beyond the ends, and as a draft.
+#[test]
+fn samples_on_slices_match_the_reference() {
+    let (device, queue) = gpu_or_skip!();
+    // Slices along z, straight, and 5 mm apart.
+    let mut seed = 7_u32;
+    let voxels: Vec<f32> = (0..20 * 18 * 12)
+        .map(|_| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 20) as f32 - 1024.0
+        })
+        .collect();
+    let data = Volume {
+        dims: [20, 18, 12],
+        voxels: voxels.into(),
+        first_slice: PlaneGeometry {
+            origin: [-10.0, -9.0, -30.0],
+            row_dir: [1.0, 0.0, 0.0],
+            col_dir: [0.0, 1.0, 0.0],
+            col_spacing: 0.7,
+            row_spacing: 0.9,
+        },
+        slice_step: [0.0, 0.0, 5.0],
+    };
+    let v = GpuVolume::upload(device, queue, &data, ScalarFormat::R32Float).unwrap();
+    let reslicer = Reslicer::new(device).unwrap();
+    let per_mm = [1.0 / 0.7, 1.0 / 0.9, 0.2];
+    let views = [
+        (2, [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        (2, [-1.0, 0.0, 0.0], [0.0, 1.0, 0.0]),
+        (1, [1.0, 0.0, 0.0], [0.0, 0.0, 1.0]),
+        (0, [0.0, 1.0, 0.0], [0.0, 0.0, -1.0]),
+    ];
+    for (axis, row_dir, col_dir) in views {
+        for (depth, thickness) in [(1.3, 0.4), (2.0, 7.0), (-4.0, 12.0), (0.0, 300.0)] {
+            let middle: Vec3 = std::array::from_fn(|i| {
+                let last = f64::from(data.dims[i]) - 1.0;
+                data.first_slice.origin[i] + last / 2.0 / per_mm[i]
+            });
+            let mut origin: Vec3 =
+                std::array::from_fn(|i| middle[i] - 14.3 * (row_dir[i] + col_dir[i]) * 0.8);
+            origin[axis] += depth;
+            let plane = ReslicePlane {
+                geometry: PlaneGeometry {
+                    origin,
+                    row_dir,
+                    col_dir,
+                    col_spacing: 0.8,
+                    row_spacing: 0.8,
+                },
+                size: [29, 28],
+            };
+            let n = plane.geometry.normal();
+            let normal = std::array::from_fn(|i| n[i] * per_mm[i]);
+            let samples = Samples::of(data.dims, normal, thickness);
+            assert!(matches!(samples, Samples::Slices(_)));
+            let target = ResliceTarget::new(device, plane.size).unwrap();
+            for mode in MODES {
+                let slab = Slab {
+                    mode,
+                    thickness,
+                    samples,
+                };
+                for every in [1, 3] {
+                    let job = ResliceJob {
+                        every,
+                        outside: -5000.0,
+                        ..ResliceJob::new(&v, plane, slab)
+                    };
+                    reslicer.submit_job(device, queue, &job, &target).unwrap();
+                    let got = headless::read_values(device, queue, target.texture()).unwrap();
+                    let wanted =
+                        reference::reslice_draft(&data, &plane, &slab, -5000.0, every).unwrap();
+                    assert!(wanted.iter().any(|v| *v > -2000.0));
+                    let e = max_error(got.iter().map(|&v| v.into()), wanted);
+                    assert!(
+                        e <= 0.05,
+                        "{axis} {depth} {thickness} {mode:?} {every}: {e}"
+                    );
+                }
+            }
+        }
+    }
+    // No such slices for a plane at an angle.
+    let slab = Slab {
+        mode: SlabMode::Max,
+        thickness: 5.0,
+        samples: Samples::Slices(9),
+    };
+    let oblique = reslice_plane([8, 8]);
+    let refused = reference::reslice(&data, &oblique, &slab, 0.0);
+    assert!(matches!(refused, Err(RenderError::InvalidSlab(_))));
 }

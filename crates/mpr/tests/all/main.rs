@@ -8,5 +8,6 @@ mod fusion;
 mod overlay;
 mod planes;
 mod slab;
+mod slab_values;
 mod time;
 mod volume;

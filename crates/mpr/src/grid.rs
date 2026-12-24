@@ -63,6 +63,11 @@ impl Grid {
         self.inverse.map(|row| dot(row, d))
     }
 
+    /// The change of the voxel position for a way through the patient.
+    pub fn voxels_along(&self, way: Vec3) -> Vec3 {
+        self.inverse.map(|row| dot(row, way))
+    }
+
     /// Middle of the volume.
     pub fn center(&self) -> Vec3 {
         self.to_patient(self.dims.map(|n| (f64::from(n) - 1.0) / 2.0))

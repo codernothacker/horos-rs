@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use viewer_render::{Clut, GpuClut, GpuVolume, Renderer, Reslicer, ScalarFormat, Slab, SlabMode};
+use viewer_types::slab::Samples;
 
 /// Frames drawn before a capture, so every window has settled.
 const CAPTURE_AFTER: u64 = 30;
@@ -102,7 +103,7 @@ impl App {
         let mip = Slab {
             mode: SlabMode::Max,
             thickness: 40.0,
-            samples: 52,
+            samples: Samples::Even(52),
         };
         let panes = [
             ("Axial", Orientation::Axial, Slab::THIN, true),

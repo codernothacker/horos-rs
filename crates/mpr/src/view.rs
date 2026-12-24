@@ -1,14 +1,13 @@
 //! What to draw in one view.
 
 use viewer_engine::{EdgeLabels, Line, ViewTransform, edge_labels};
+use viewer_types::slab::{Projection, Samples};
 use viewer_types::{PlaneGeometry, Vec3, cross, dot};
 
 use crate::grid::Grid;
 use crate::math::{length, scale, sub, unit};
 use crate::planes::View;
 
-/// The limit of `viewer_render`, which cannot be used here because it depends on wgpu.
-pub const MAX_SLAB_SAMPLES: u32 = 1024;
 /// Planes closer to parallel than this have no common line, as in the 2D viewer. Radians.
 const PARALLEL: f64 = 0.01;
 /// The reduced level takes at most one sample in this many.
@@ -26,18 +25,28 @@ pub enum SlabMode {
     Min,
 }
 
+impl From<SlabMode> for Projection {
+    fn from(mode: SlabMode) -> Self {
+        match mode {
+            SlabMode::Mean => Self::Mean,
+            SlabMode::Max => Self::Max,
+            SlabMode::Min => Self::Min,
+        }
+    }
+}
+
 /// The same fields and meaning as `viewer_render::Slab`: planes centred on the view plane,
 /// the outermost two `thickness` mm apart.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slab {
     pub mode: SlabMode,
     pub thickness: f64,
-    pub samples: u32,
+    pub samples: Samples,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Quality {
-    /// One sample per voxel through the slab.
+    /// All samples through the slab.
     #[default]
     Full,
     /// For dragging: at least ten times fewer samples in all, from fewer pixels and a thinner
@@ -57,7 +66,7 @@ pub struct DrawPlane {
 impl DrawPlane {
     /// Volume samples to compute it.
     pub fn samples(&self) -> u64 {
-        u64::from(self.size[0]) * u64::from(self.size[1]) * u64::from(self.slab.samples)
+        u64::from(self.size[0]) * u64::from(self.size[1]) * u64::from(self.slab.samples.count())
     }
 }
 
@@ -85,18 +94,10 @@ pub struct ViewOutput {
     pub labels: EdgeLabels,
 }
 
-/// Samples through a slab so that no voxel is skipped: at most one voxel size apart, and one
-/// for a thin plane. Never more than [`MAX_SLAB_SAMPLES`].
-pub fn slab_samples(grid: &Grid, normal: Vec3, thickness: f64) -> u32 {
-    if thickness.is_nan() || thickness <= 0.0 {
-        return 1;
-    }
-    // Rounding must not add a sample to a whole number of voxels.
-    let steps = (thickness / grid.voxel_size_along(normal) - 1e-9).ceil();
-    // The conversion saturates.
-    (steps.max(1.0) as u32)
-        .saturating_add(1)
-        .min(MAX_SLAB_SAMPLES)
+/// The samples through a slab: see [`Samples::of`]. The same for every picture of it, except
+/// while it is dragged.
+pub fn slab_samples(grid: &Grid, normal: Vec3, thickness: f64) -> Samples {
+    Samples::of(grid.dims(), grid.voxels_along(normal), thickness)
 }
 
 pub(crate) fn draw_plane(
@@ -120,8 +121,8 @@ pub(crate) fn draw_plane(
         let pixels = u64::from(size[0]) * u64::from(size[1]);
         let samples = (budget / pixels as f64)
             .floor()
-            .min(f64::from(slab.samples)) as u32;
-        if samples >= slab.samples.min(FEWEST_SAMPLES) || size == [1, 1] {
+            .min(f64::from(slab.samples.count())) as u32;
+        if samples >= slab.samples.count().min(FEWEST_SAMPLES) || size == [1, 1] {
             break (size, samples.max(1));
         }
         divisor += 1;
@@ -137,7 +138,13 @@ pub(crate) fn draw_plane(
     DrawPlane {
         geometry,
         size,
-        slab: Slab { samples, ..slab },
+        slab: Slab {
+            samples: match samples {
+                n if n >= slab.samples.count() => slab.samples,
+                n => Samples::Even(n),
+            },
+            ..slab
+        },
     }
 }
 

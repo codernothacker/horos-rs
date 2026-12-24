@@ -5,6 +5,7 @@
 
 mod name;
 pub use name::person_name;
+pub mod slab;
 
 use std::path::PathBuf;
 use std::sync::Arc;

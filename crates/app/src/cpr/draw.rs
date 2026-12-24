@@ -15,10 +15,11 @@ use eframe::egui::{
 use eframe::egui_wgpu;
 use std::f64::consts::FRAC_PI_2;
 use std::sync::Arc;
-use viewer_cpr::Edit;
+use viewer_cpr::{CurvedSlab, Edit};
 use viewer_engine::{EdgeLabels, ViewTransform as Turned, edge_labels};
 use viewer_mpr::{Command, View, ViewOutput, Warning};
 use viewer_render::{Interpolation, ViewTransform};
+use viewer_types::slab::Samples;
 use viewer_types::{PlaneGeometry, Vec3, cross, dot};
 
 /// How near the pointer has to be, in points.
@@ -1075,17 +1076,38 @@ fn measure(painter: &Painter, curve: &Curve, m: &Measure, at: impl Fn([f64; 2]) 
     image_text(painter, pos2(x, y), Align2::LEFT_TOP, text, 12.0, color);
 }
 
-fn values(scene: &Scene, point: Option<Vec3>, in_slab: bool) -> Vec<(String, Color32)> {
+fn values(scene: &Scene, point: Option<Vec3>) -> Vec<(String, Color32)> {
     let volume = scene.base.volume.as_ref();
     let sample = point.and_then(|p| volume?.sample(p));
-    let mut lines = Vec::new();
-    if let Some(sample) = sample {
-        if in_slab {
-            lines.push(("In the middle of the slab:".into(), theme::DIM));
-        }
-        lines.push((reading(&sample), theme::ANNOTATION));
-    }
-    lines
+    let sample = sample.map(|s| (reading(&s), theme::ANNOTATION));
+    sample.into_iter().collect()
+}
+
+/// The value of a slab, as the picture at rest shows it.
+fn slab_value(
+    scene: &Scene,
+    made: &Made,
+    slab: CurvedSlab,
+    pixel: [f64; 2],
+) -> Vec<(String, Color32)> {
+    let point = made.geometry.view().to_patient(pixel);
+    let sample = point.and_then(|p| scene.base.volume.as_ref()?.sample(p));
+    let [column, row] = pixel.map(f64::round);
+    let [width, height] = made.sheet.size.map(f64::from);
+    let within = column >= 0.0 && row >= 0.0 && column < width && row < height;
+    let Some(sample) = sample.filter(|_| within && !made.draft) else {
+        return Vec::new();
+    };
+    let value = f64::from(made.values[(row * width + column) as usize]);
+    let factor = scene.base.volume.as_ref().and_then(|v| v.suv_factor());
+    let suv = factor.map(|f| value * f);
+    let name = format!("{} of the slab:", planes::mode_name(slab.mode));
+    let shown = reading(&viewer_mpr::Sample {
+        value,
+        suv,
+        ..sample
+    });
+    vec![(name, theme::DIM), (shown, theme::ANNOTATION)]
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1133,8 +1155,11 @@ fn curved_corners(
     planes::write_on(painter, rect, &lines, (Align2::LEFT_TOP, size), taken, true);
     let view = made.geometry.view();
     let pointer = response.hover_pos().map(|p| map.place(p));
-    let point = pointer.and_then(|p| view.to_patient(made.sheet.pixel_of(p)));
-    let mut lines = values(scene, point, view.slab().thickness > 0.0);
+    let pixel = pointer.map(|p| made.sheet.pixel_of(p));
+    let mut lines = match (pixel, view.slab()) {
+        (Some(pixel), of) if of.thickness > 0.0 => slab_value(scene, made, of, pixel),
+        _ => values(scene, pixel.and_then(|p| view.to_patient(p))),
+    };
     lines.extend([plain(slab), plain(at)]);
     planes::write_on(
         painter,
@@ -1173,7 +1198,7 @@ pub fn section_output(
     (out.plane, out.size) = (section.plane, section.size);
     (out.draw.geometry, out.draw.size) = (section.plane, section.size);
     out.draw.slab.thickness = 0.0;
-    out.draw.slab.samples = 1;
+    out.draw.slab.samples = Samples::ONE;
     out.labels = edge_labels(&section.plane, &UNTURNED);
     Some(out)
 }
@@ -1357,7 +1382,7 @@ pub fn section(
         planes::write(&painter, rect, &lines, Align2::LEFT_TOP, 10.5, &mut taken);
         let pointer = response.hover_pos().map(|p| place.pixel(p));
         let point = pointer.map(|[c, r]| out.plane.pixel_to_patient(c, r));
-        let lines = values(scene, point, false);
+        let lines = values(scene, point);
         planes::write(
             &painter,
             rect,

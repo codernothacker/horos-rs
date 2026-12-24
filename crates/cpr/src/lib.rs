@@ -41,7 +41,7 @@ mod stretched;
 mod view;
 
 pub use centreline::{Centreline, CentrelineError, CentrelineOptions, find_centreline};
-pub use compute::{ComputeError, CurvedImage, compute};
+pub use compute::{ComputeError, CurvedImage, compute, slab_samples};
 pub use editor::{Edit, PathEditor};
 pub use measure::{
     AcrossMm, Axes, AxisDistance, CentrelineMm, Measurement, ProjectionMm, StraightMm,

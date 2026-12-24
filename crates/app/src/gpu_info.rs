@@ -10,6 +10,7 @@ use viewer_render::{
     ResliceTarget, Reslicer, ScalarFormat, Slab, SlabMode, Support, UploadOptions, ViewTransform,
     headless,
 };
+use viewer_types::slab::Samples;
 use viewer_types::{Frame, Pixels, PlaneGeometry, VoiFunction, Window};
 
 /// Limits the app asks for: wgpu's defaults, raised to the adapter's texture sizes and
@@ -200,7 +201,7 @@ fn time_reslices(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<(), Rende
         let slab = Slab {
             mode: SlabMode::Max,
             thickness,
-            samples,
+            samples: Samples::Even(samples),
         };
         let times = measure(device, |i| {
             plane.geometry.origin[2] = i as f64 * 0.5 - 100.0;

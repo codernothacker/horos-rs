@@ -273,17 +273,17 @@ fn slab_edges_and_samples() {
     let mut mpr = planes(block());
     let out = mpr.output(View::Axial, Quality::Full);
     assert_eq!(line_to(&out, View::Coronal).slab_edges, [None, None]);
-    assert_eq!(out.draw.slab.samples, 1);
+    assert_eq!(out.draw.slab.samples, Samples::ONE);
     mpr.apply(Command::SetSlab {
         view: None,
         thickness: 16.0,
         mode: SlabMode::Max,
     });
-    // 16 mm in steps of 2, 0.8 and 0.5 mm, and one more sample than steps.
+    // Every slice in 16 mm, 2, 0.8 and 0.5 mm apart, and the faces.
     let samples = |view| mpr.output(view, Quality::Full).draw.slab.samples;
-    assert_eq!(samples(View::Axial), 9);
-    assert_eq!(samples(View::Coronal), 21);
-    assert_eq!(samples(View::Sagittal), 33);
+    assert_eq!(samples(View::Axial), Samples::Slices(10));
+    assert_eq!(samples(View::Coronal), Samples::Slices(22));
+    assert_eq!(samples(View::Sagittal), Samples::Slices(34));
     let out = mpr.output(View::Axial, Quality::Full);
     // 8 mm in front of and behind the middle, at 0.32 mm per pixel.
     let [front, back] = line_to(&out, View::Coronal).slab_edges.map(Option::unwrap);
@@ -304,10 +304,13 @@ fn slab_edges_and_samples() {
     assert_eq!(mpr.slab(View::Axial), (0.0, SlabMode::Min));
     assert_eq!(mpr.slab(View::Coronal), (16.0, SlabMode::Max));
     assert_eq!(
-        slab_samples(&block(), [0.0, 0.0, 1.0], 1e12),
-        MAX_SLAB_SAMPLES
+        slab_samples(&block(), [0.6, 0.0, 0.8], 1e12),
+        Samples::Even(MAX_SLAB_SAMPLES)
     );
-    assert_eq!(slab_samples(&block(), [0.0, 0.0, 1.0], f64::NAN), 1);
+    assert_eq!(
+        slab_samples(&block(), [0.0, 0.0, 1.0], f64::NAN),
+        Samples::ONE
+    );
 }
 
 #[test]
@@ -326,7 +329,7 @@ fn reduced_quality_is_ten_times_cheaper_and_covers_the_same_area() {
                 let fast = mpr.output(view, Quality::Reduced);
                 let cost = |o: &ViewOutput| {
                     o.draw.size.iter().map(|n| u64::from(*n)).product::<u64>()
-                        * u64::from(o.draw.slab.samples)
+                        * u64::from(o.draw.slab.samples.count())
                 };
                 assert_eq!(cost(&full), full.draw.samples());
                 assert!(cost(&fast) * 10 <= cost(&full), "{size:?} {thickness}");
@@ -343,7 +346,7 @@ fn reduced_quality_is_ten_times_cheaper_and_covers_the_same_area() {
             }
         }
     }
-    // The case that takes 870 ms on the software adapter: 64 samples of 512 x 512.
+    // The case that takes 870 ms on the software adapter: 65 samples of 512 x 512.
     let mut mpr = MprPlanes::new(grid, Start::Patient, [[512; 2]; 3]);
     mpr.apply(Command::SetSlab {
         view: None,
@@ -354,7 +357,7 @@ fn reduced_quality_is_ten_times_cheaper_and_covers_the_same_area() {
     let fast = mpr.output(View::Sagittal, Quality::Reduced).draw;
     assert_eq!(
         (full.slab.samples, fast.size, fast.slab.samples),
-        (64, [256; 2], 25)
+        (Samples::Slices(65), [256; 2], Samples::Even(26))
     );
     // Tiny and empty views still give a plane.
     mpr.resize(View::Axial, [0, 1]);

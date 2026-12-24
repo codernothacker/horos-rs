@@ -172,7 +172,10 @@ fn slabs_follow_the_formula() {
             mode,
         });
         let out = mpr.output(View::Axial, Quality::Full);
-        assert_eq!((out.draw.slab.mode, out.draw.slab.samples), (mode, 11));
+        assert_eq!(
+            (out.draw.slab.mode, out.draw.slab.samples),
+            (mode, Samples::Slices(12))
+        );
         let slab = RenderSlab {
             mode: render,
             thickness: out.draw.slab.thickness,
@@ -188,7 +191,7 @@ fn slabs_follow_the_formula() {
         assert!((middle - (ramp([15.0, 16.0, 20.0]) + shift)).abs() < 1e-4);
         assert_eq!(
             mpr.output(View::Coronal, Quality::Full).draw.slab.samples,
-            1
+            Samples::ONE
         );
     }
     assert_eq!(MAX_SLAB_SAMPLES, viewer_render::MAX_SLAB_SAMPLES);

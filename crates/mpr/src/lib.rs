@@ -44,9 +44,8 @@ pub use planes::{Command, Moment, MprPlanes, Start, View};
 pub use slab::{SlabError, slab_facts, slab_reach};
 pub use source::{Frames, Selection, SeriesFrames, SourceFrames};
 pub use time::{PhaseStatus, PhaseStore, TimeError, TimePlan, split_repeated};
-pub use view::{
-    DrawPlane, MAX_SLAB_SAMPLES, PlaneLine, Quality, Slab, SlabMode, ViewOutput, slab_samples,
-};
+pub use view::{DrawPlane, PlaneLine, Quality, Slab, SlabMode, ViewOutput, slab_samples};
+pub use viewer_types::slab::{MAX_SLAB_SAMPLES, Samples};
 pub use volume::{
     BuildError, BuildOptions, InterpolatedSlice, Replaced, Sample, SeriesVolume, Spacing,
     StackPlan, Warning, build_volume,

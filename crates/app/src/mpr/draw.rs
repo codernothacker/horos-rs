@@ -934,7 +934,8 @@ fn low_corner(
     )
 }
 
-/// What the volumes hold under the pointer. For a slab it is the value in the plane itself.
+/// What the volumes hold under the pointer. For a slab it is the value of the picture at rest,
+/// also while a draft is on the screen.
 fn values(
     scene: &Scene,
     out: &ViewOutput,
@@ -945,8 +946,18 @@ fn values(
         return Vec::new();
     };
     let [c, r] = place.pixel(pointer);
-    let point = out.plane.pixel_to_patient(c, r);
-    let mut lines = vec![(position(point), theme::ANNOTATION)];
+    let mut lines = vec![(
+        position(out.plane.pixel_to_patient(c, r)),
+        theme::ANNOTATION,
+    )];
+    let (thickness, mode) = scene.planes.get().slab(out.view);
+    let in_slab = thickness > 0.0;
+    // A slab is computed for whole pixels.
+    let [c, r] = if in_slab {
+        [c.round(), r.round()]
+    } else {
+        [c, r]
+    };
     let mut add = |name: &str, sample: Option<viewer_mpr::Sample>| {
         if let Some(sample) = sample {
             let color = theme::ANNOTATION;
@@ -955,19 +966,25 @@ fn values(
     };
     match (&scene.over, &scene.base.volume) {
         (Some(over), Some(base)) => {
-            let read = over.fusion.read(point);
+            let read = over.fusion.read_slab(&out.plane, [c, r], thickness, mode);
             let named = |v: &viewer_mpr::SeriesVolume| {
                 v.modality().map(|m| format!("{m}: ")).unwrap_or_default()
             };
             add(&named(base), read.base);
             add(&named(over.fusion.overlay()), read.overlay);
         }
-        (None, Some(base)) => add("", base.sample(point)),
+        (None, Some(base)) => {
+            let at = out.plane.pixel_to_patient(c, r);
+            add(
+                "",
+                base.sample_slab(at, out.plane.normal(), thickness, mode),
+            );
+        }
         _ => {}
     }
-    let in_slab = scene.planes.get().slab(out.view).0 > 0.0;
     if in_slab && lines.len() > 1 {
-        lines.insert(1, ("In the middle of the slab:".into(), theme::DIM));
+        let text = format!("{} of the slab:", mode_name(mode));
+        lines.insert(1, (text, theme::DIM));
     }
     lines
 }

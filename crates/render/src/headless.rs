@@ -8,6 +8,7 @@ use crate::{
     ViewTransform, reference,
 };
 use std::time::{Duration, Instant};
+use viewer_types::slab::Samples;
 use viewer_types::{Frame, Pixels, PlaneGeometry, VoiFunction, Volume, Window};
 
 /// Allowed difference from the CPU reference in displayed fraction (0..=1), when the window
@@ -366,7 +367,7 @@ fn check_reslice(device: &wgpu::Device, queue: &wgpu::Queue) -> Result<Accuracy,
     let slab = Slab {
         mode: SlabMode::Max,
         thickness: 5.0,
-        samples: 9,
+        samples: Samples::Even(9),
     };
 
     let gpu_volume = GpuVolume::upload(device, queue, &volume, ScalarFormat::default())?;

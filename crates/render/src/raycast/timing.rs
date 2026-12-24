@@ -10,6 +10,7 @@ use crate::reslice::brick_textures;
 use crate::{ResliceJob, ReslicePlane, ResliceTarget, Reslicer, Slab, VolumeOptions, VolumeShape};
 use std::ops::ControlFlow;
 use viewer_types::PlaneGeometry;
+use viewer_types::slab::Samples;
 
 /// How a sample finds its brick.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -189,7 +190,7 @@ fn slab((device, queue): (&wgpu::Device, &wgpu::Queue), volume: &GpuVolume, plac
         let slab = Slab {
             mode: SlabMode::Max,
             thickness: 32.0,
-            samples: 64,
+            samples: Samples::Even(64),
         };
         let target = ResliceTarget::new(device, size).unwrap();
         let job = ResliceJob::new(volume, plane, slab);

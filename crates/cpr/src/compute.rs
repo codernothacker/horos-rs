@@ -5,7 +5,8 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 
-use viewer_mpr::{Grid, MAX_SLAB_SAMPLES, SlabMode};
+use viewer_mpr::Grid;
+use viewer_types::slab::{Projection, Samples, SlabLine};
 use viewer_types::{Vec3, Volume};
 
 use crate::math::{along, sub};
@@ -120,15 +121,15 @@ impl<'a> Sampler<'a> {
     }
 }
 
-/// So many that no voxel is skipped, up to a limit of 1024.
-fn slab_samples(grid: &Grid, thickness: f64, reduced: bool) -> u32 {
-    if thickness <= 0.0 {
+/// Samples through the slab of each pixel, half as many in a picture that is `reduced`.
+///
+/// The direction through the slab changes from row to row, so none of them counts as straight,
+/// and the smallest side of a voxel is the measure for all.
+pub fn slab_samples(grid: &Grid, thickness: f64, reduced: bool) -> u32 {
+    if thickness.is_nan() || thickness <= 0.0 {
         return 1;
     }
-    let steps = (thickness / grid.smallest_voxel_side() - 1e-9).ceil();
-    let full = (steps.max(1.0) as u32)
-        .saturating_add(1)
-        .min(MAX_SLAB_SAMPLES);
+    let full = Samples::even(thickness / grid.smallest_voxel_side()).count();
     if reduced {
         (full / 2).max(full.min(FEWEST_SAMPLES))
     } else {
@@ -168,6 +169,8 @@ pub fn compute<V: CurvedView + Clone>(
     values.resize(pixels, outside);
     covered.resize(pixels, false);
 
+    let through_slab = SlabLine::even(samples);
+    let how = Projection::from(slab.mode);
     let pixel = view.mm_per_pixel();
     let origin = grid.to_voxel([0.0; 3]);
     let direction = |v: Vec3, k: f64| sub(grid.to_voxel(v.map(|x| x * k)), origin);
@@ -183,21 +186,11 @@ pub fn compute<V: CurvedView + Clone>(
         let start = grid.to_voxel(along(line.origin, line.depth, first));
         for (column, (value, covered)) in values.iter_mut().zip(covered).enumerate() {
             let at = along(start, step, column as f64);
-            let inside = (0..samples).filter_map(|k| sampler.at(along(at, through, f64::from(k))));
-            let (mut count, mut result) = (0u32, 0.0f64);
-            for v in inside {
-                result = match slab.mode {
-                    _ if count == 0 => v,
-                    SlabMode::Mean => result + v,
-                    SlabMode::Max => result.max(v),
-                    SlabMode::Min => result.min(v),
-                };
-                count += 1;
-            }
-            if count > 0 {
-                if slab.mode == SlabMode::Mean {
-                    result /= f64::from(count);
-                }
+            let inside = (0..samples).filter_map(|k| {
+                let value = sampler.at(along(at, through, f64::from(k)))?;
+                Some((through_slab.weight(k), value))
+            });
+            if let Some(result) = how.of(inside) {
                 *value = result as f32;
                 *covered = true;
             }

@@ -13,7 +13,7 @@ use viewer_cpr::{
     Straightened, StraightenedOptions, Stretched, StretchedOptions, ViewError, compute,
     find_centreline,
 };
-use viewer_mpr::{SeriesVolume, slab_samples};
+use viewer_mpr::SeriesVolume;
 use viewer_render::{GpuImage, RenderError, UploadOptions};
 use viewer_types::Vec3;
 
@@ -172,7 +172,7 @@ impl Order {
     /// Whether a draft is worth its while.
     pub fn is_costly(&self, size: [u32; 2]) -> bool {
         let grid = self.volume.grid();
-        let through = slab_samples(grid, [0.0, 0.0, 1.0], self.shape.slab.thickness);
+        let through = viewer_cpr::slab_samples(grid, self.shape.slab.thickness, false);
         u64::from(size[0]) * u64::from(size[1]) * u64::from(through) > CHEAP
     }
 }

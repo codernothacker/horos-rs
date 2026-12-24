@@ -5,6 +5,7 @@ use std::ops::ControlFlow;
 use std::time::Instant;
 use viewer_render::wgpu;
 use viewer_render::*;
+use viewer_types::slab::Samples;
 use viewer_types::{PlaneGeometry, Volume};
 
 fn main() {
@@ -53,11 +54,19 @@ fn main() {
     // The first plane lies inside the volume; the second is mostly outside.
     for (place, half) in [("inside", 100.0), ("mostly outside", 400.0)] {
         let spacing = half / 256.0;
-        for (label, thickness, samples) in [("thin", 0.0, 1), ("64 samples", 40.0, 64)] {
+        for (label, thickness, samples) in [
+            ("thin", 0.0, 1),
+            ("64 samples", 40.0, 64),
+            // Two and four for each voxel, see `SAMPLES_PER_VOXEL`.
+            ("10 mm, x2", 10.0, 21),
+            ("10 mm, x4", 10.0, 41),
+            ("40 mm, x2", 40.0, 81),
+            ("40 mm, x4", 40.0, 161),
+        ] {
             let slab = Slab {
-                mode: SlabMode::Max,
+                mode: SlabMode::Mean,
                 thickness,
-                samples,
+                samples: Samples::Even(samples),
             };
             let time = |name: &str, volume: &GpuVolume, every: u32| {
                 let mut times: Vec<f64> = (0..60)

@@ -4,9 +4,10 @@ use crate::volume::MAX_BRICKS;
 use crate::{GpuImage, GpuVolume, RenderError, ScalarFormat, support};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
+use viewer_types::slab::{Projection, Samples, SlabLine, straight_axis};
 use viewer_types::{PlaneGeometry, Vec3, Volume, cross, dot};
 
-pub const MAX_SLAB_SAMPLES: u32 = 1024;
+pub use viewer_types::slab::MAX_SLAB_SAMPLES;
 
 /// Slab samples of all pixels in one pass, unless changed by [`Reslicer::with_pass_limit`].
 /// Windows resets a graphics card that is busy with one piece of work for two seconds. For
@@ -52,20 +53,31 @@ pub enum SlabMode {
     Min,
 }
 
-/// `samples` equally spaced and equally weighted planes, centred on the reslice plane, the
-/// outermost two `thickness` mm apart.
+impl From<SlabMode> for Projection {
+    fn from(mode: SlabMode) -> Self {
+        match mode {
+            SlabMode::Mean => Self::Mean,
+            SlabMode::Max => Self::Max,
+            SlabMode::Min => Self::Min,
+        }
+    }
+}
+
+/// Centred on the reslice plane, with the outermost samples `thickness` mm apart. A mean is the
+/// integral over straight lines between the samples; see [`SlabLine`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slab {
     pub mode: SlabMode,
     pub thickness: f64,
-    pub samples: u32,
+    /// By [`Samples::of`], unless a test needs others.
+    pub samples: Samples,
 }
 
 impl Slab {
     pub const THIN: Self = Self {
         mode: SlabMode::Mean,
         thickness: 0.0,
-        samples: 1,
+        samples: Samples::ONE,
     };
 }
 
@@ -97,30 +109,24 @@ impl<'a> ResliceJob<'a> {
     }
 }
 
-/// Which samples of a slab are used.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Chosen {
-    pub(crate) first: u32,
-    pub(crate) every: u32,
-    pub(crate) count: u32,
+/// Which of `count` samples a draft uses. The shader repeats this.
+pub(crate) fn chosen(count: u32, every: u32) -> impl ExactSizeIterator<Item = u32> {
+    let last = count.max(1) - 1;
+    // Centred, so that a mean does not lean to one side.
+    let first = last % every / 2;
+    (0..(last - first) / every + 1).map(move |j| first + j * every)
 }
 
 impl Slab {
-    pub(crate) fn chosen(&self, every: u32) -> Result<Chosen, RenderError> {
-        if self.samples == 0 || self.samples > MAX_SLAB_SAMPLES {
+    pub(crate) fn check(&self, every: u32) -> Result<(), RenderError> {
+        let count = self.samples.count();
+        if count == 0 || matches!(self.samples, Samples::Even(n) if n > MAX_SLAB_SAMPLES) {
             return Err(RenderError::InvalidSlab("sample count out of range"));
         }
         if every == 0 {
             return Err(RenderError::InvalidSlab("every must be at least 1"));
         }
-        let last = self.samples - 1;
-        // Centred, so that a mean does not lean to one side.
-        let first = last % every / 2;
-        Ok(Chosen {
-            first,
-            every,
-            count: (last - first) / every + 1,
-        })
+        Ok(())
     }
 
     /// How far, in mm, a sample that a draft with this [`ResliceJob::every`] leaves out can be
@@ -131,28 +137,56 @@ impl Slab {
     /// per mm. A maximum is never too high and a minimum never too low, but either can miss a
     /// structure that is thinner than twice this distance.
     pub fn draft_gap(&self, every: u32) -> f64 {
-        if self.samples < 2 {
+        let (samples, gaps) = match self.samples {
+            Samples::Even(n) => (n, n.saturating_sub(1)),
+            // A pixel can have one slice less, and the gaps at the faces can be short.
+            Samples::Slices(n) => (n, n.saturating_sub(3).max(1)),
+        };
+        if samples < 2 {
             return 0.0;
         }
-        let gap = self.thickness / f64::from(self.samples - 1);
-        f64::from((every / 2).min(self.samples / 2)) * gap
+        let gap = self.thickness / f64::from(gaps);
+        f64::from((every / 2).min(samples / 2)) * gap
     }
 }
 
-/// Affine map from (column, row, slab sample) to voxel coordinates.
+/// From column and row to the line through the slab, in voxel coordinates.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct VoxelMap {
+    /// On the first face for even samples, else in the middle of the slab.
     origin: Vec3,
     dcol: Vec3,
     drow: Vec3,
+    /// For one unit of a [`SlabLine`].
     dslab: Vec3,
+    /// With samples on the slices: their axis, and half the thickness in slices.
+    slices: Option<(usize, f64)>,
+    even: u32,
+    dims: [u32; 3],
 }
 
 impl VoxelMap {
-    pub(crate) fn at(&self, col: f64, row: f64, k: f64) -> Vec3 {
-        std::array::from_fn(|i| {
-            self.origin[i] + col * self.dcol[i] + row * self.drow[i] + k * self.dslab[i]
-        })
+    /// Weights and places of the samples that a pixel uses, also those out of the volume.
+    pub(crate) fn line(&self, col: f64, row: f64, every: u32) -> Vec<(f64, Vec3)> {
+        let mut start: Vec3 =
+            std::array::from_fn(|i| self.origin[i] + col * self.dcol[i] + row * self.drow[i]);
+        let line = match self.slices {
+            None => Some(SlabLine::even(self.even)),
+            Some((axis, half)) => {
+                let middle = start[axis];
+                start = std::array::from_fn(|i| start[i] - middle * self.dslab[i]);
+                SlabLine::slices(middle, half, self.dims[axis])
+            }
+        };
+        let Some(line) = line else {
+            return Vec::new();
+        };
+        let samples = chosen(line.count(), every).map(|k| {
+            let u = line.place(k);
+            let at = std::array::from_fn(|i| start[i] + u * self.dslab[i]);
+            (line.weight(k), at)
+        });
+        samples.collect()
     }
 }
 
@@ -161,16 +195,23 @@ pub(crate) fn voxel_mapping(
     plane: &ReslicePlane,
     slab: &Slab,
 ) -> Result<VoxelMap, RenderError> {
-    mapping(&volume.first_slice, volume.slice_step, plane, slab)
+    mapping(
+        volume.dims,
+        &volume.first_slice,
+        volume.slice_step,
+        plane,
+        slab,
+    )
 }
 
 fn mapping(
+    dims: [u32; 3],
     first: &PlaneGeometry,
     step: Vec3,
     plane: &ReslicePlane,
     slab: &Slab,
 ) -> Result<VoxelMap, RenderError> {
-    slab.chosen(1)?;
+    slab.check(1)?;
     if !slab.thickness.is_finite() || slab.thickness < 0.0 {
         return Err(RenderError::InvalidSlab(
             "thickness must be finite and not negative",
@@ -192,20 +233,32 @@ fn mapping(
     let to_voxel = |v: Vec3| -> Vec3 { std::array::from_fn(|i| dot(inverse[i], v) / det) };
 
     let g = &plane.geometry;
-    let gap = if slab.samples > 1 {
-        slab.thickness / f64::from(slab.samples - 1)
-    } else {
-        0.0
-    };
     let n = g.normal();
-    let back = gap * f64::from(slab.samples - 1) / 2.0;
+    let normal = to_voxel(n);
+    // One unit of the line through the slab in mm, and how far back from the plane it begins.
+    let (gap, back, slices) = match slab.samples {
+        Samples::Even(count) => {
+            let gap = slab.thickness / f64::from((count - 1).max(1));
+            (gap, gap * f64::from(count - 1) / 2.0, None)
+        }
+        Samples::Slices(_) => {
+            let axis = straight_axis(normal).ok_or(RenderError::InvalidSlab(
+                "samples on slices need a normal along an axis of the volume",
+            ))?;
+            let half = slab.thickness * normal[axis].abs() / 2.0;
+            (1.0 / normal[axis], 0.0, Some((axis, half)))
+        }
+    };
     let map = VoxelMap {
         origin: to_voxel(std::array::from_fn(|i| {
             g.origin[i] - n[i] * back - first.origin[i]
         })),
         dcol: to_voxel(g.row_dir.map(|v| v * g.col_spacing)),
         drow: to_voxel(g.col_dir.map(|v| v * g.row_spacing)),
-        dslab: to_voxel(n.map(|v| v * gap)),
+        dslab: normal.map(|v| v * gap),
+        slices,
+        even: slab.samples.count(),
+        dims,
     };
     let finite = [map.origin, map.dcol, map.drow, map.dslab]
         .iter()
@@ -228,12 +281,14 @@ struct Params {
     dims: [i32; 3],
     count: i32,
     grid: [i32; 3],
-    first: i32,
+    /// -1 for even samples.
+    axis: i32,
     step: [i32; 3],
     every: i32,
     outside: f32,
     mode: u32,
-    pad: [u32; 2],
+    half: f32,
+    pad: u32,
 }
 
 /// Reusable output of a reslice. Allocate once per viewport, then refill as slices change.
@@ -559,7 +614,7 @@ impl Reslicer {
         let prepared = self.prepare(device, queue, job, target)?;
         let limit = self.pass_limit(job.volume);
         checked(device, "a reslice", || {
-            for area in areas(target.image.size, prepared.chosen.count, limit) {
+            for area in areas(target.image.size, prepared.samples, limit) {
                 prepared.pass(encoder, target, area);
             }
         })
@@ -577,7 +632,7 @@ impl Reslicer {
         let prepared = self.prepare(device, queue, job, target)?;
         let limit = self.pass_limit(job.volume);
         checked(device, "a reslice", || {
-            for area in areas(target.image.size, prepared.chosen.count, limit) {
+            for area in areas(target.image.size, prepared.samples, limit) {
                 let mut encoder = device.create_command_encoder(&Default::default());
                 prepared.pass(&mut encoder, target, area);
                 queue.submit([encoder.finish()]);
@@ -655,12 +710,16 @@ impl Reslicer {
             });
         }
         let map = mapping(
+            volume.dims(),
             &volume.shape.first_slice,
             volume.shape.slice_step,
             plane,
             slab,
         )?;
-        let chosen = slab.chosen(every)?;
+        slab.check(every)?;
+        let (axis, half) = map
+            .slices
+            .map_or((-1, 0.0), |(axis, half)| (axis as i32, half));
         let pack = |v: Vec3| [v[0] as f32, v[1] as f32, v[2] as f32, 0.0];
         let params = Params {
             origin: pack(map.origin),
@@ -668,19 +727,20 @@ impl Reslicer {
             drow: pack(map.drow),
             dslab: pack(map.dslab),
             dims: volume.dims().map(|n| n as i32),
-            count: chosen.count as i32,
+            count: slab.samples.count() as i32,
             grid: volume.bricks.grid.map(|n| n as i32),
-            first: chosen.first as i32,
+            axis,
             step: volume.bricks.step.map(|n| n as i32),
             // With a single sample it has no meaning, but must fit.
-            every: chosen.every.min(MAX_SLAB_SAMPLES) as i32,
+            every: every.min(slab.samples.count()) as i32,
             outside,
             mode: match slab.mode {
                 SlabMode::Mean => 0,
                 SlabMode::Max => 1,
                 SlabMode::Min => 2,
             },
-            pad: [0; 2],
+            half: half as f32,
+            pad: 0,
         };
         let places = brick_places(bricks) as usize;
         let mut entries = vec![wgpu::BindGroupEntry {
@@ -706,7 +766,7 @@ impl Reslicer {
             })
         })?;
         Ok(Prepared {
-            chosen,
+            samples: chosen(slab.samples.count(), every).len() as u32,
             group,
             pipeline,
         })
@@ -715,7 +775,7 @@ impl Reslicer {
 
 /// Everything that the passes of one reslice have in common.
 struct Prepared<'a> {
-    chosen: Chosen,
+    samples: u32,
     group: wgpu::BindGroup,
     pipeline: &'a wgpu::RenderPipeline,
 }
@@ -809,18 +869,17 @@ mod tests {
             let slab = Slab {
                 mode: SlabMode::Mean,
                 thickness: f64::from(samples - 1),
-                samples,
+                samples: Samples::Even(samples),
             };
             for every in 1..90 {
-                let c = slab.chosen(every).unwrap();
-                let used: Vec<u32> = (0..c.count).map(|j| c.first + j * every).collect();
+                let used: Vec<u32> = chosen(samples, every).collect();
                 let last = used[used.len() - 1];
-                assert!(last < samples && (samples - 1 - last).abs_diff(c.first) <= 1);
+                assert!(last < samples && (samples - 1 - last).abs_diff(used[0]) <= 1);
                 let far = (0..samples).map(|k| used.iter().map(|u| u.abs_diff(k)).min());
                 let far = far.max().unwrap().unwrap();
                 assert!(f64::from(far) <= slab.draft_gap(every), "{samples} {every}");
             }
-            assert_eq!(slab.chosen(1).unwrap().count, samples);
+            assert_eq!(chosen(samples, 1).len(), samples as usize);
         }
     }
 }
