@@ -9,6 +9,7 @@ use dicom_dictionary_std::tags;
 use crate::clean::{Cleaner, blank_document, put};
 use crate::data::{self, Element, PIXEL_DATA, Reader, Syntax, Value, find, trim};
 use crate::error::{Error, Result};
+use crate::known::{self, Known};
 use crate::mapping::{Mapping, new_uid};
 use crate::profile::{Dates, Profile};
 use crate::table::EDITION;
@@ -160,7 +161,7 @@ impl Session {
         let meta_instance = find(&source.meta, tags::MEDIA_STORAGE_SOP_INSTANCE_UID)
             .map(|e| Element::text(tags::SOP_INSTANCE_UID, VR::UI, e.bytes()));
 
-        let mut cleaner = Cleaner::new(&self.profile, &mut self.mapping, &set)?;
+        let mut cleaner = Cleaner::new(&self.profile, &mut self.mapping, &source.known, &set)?;
         let mut set = cleaner.main(set)?;
         let mut instance = text(&set, tags::SOP_INSTANCE_UID);
         if instance.is_empty() {
@@ -200,6 +201,13 @@ impl Session {
         }
         self.state_method(&mut set, overlays);
         data::sort(&mut set);
+        known::verify(
+            &set,
+            source.syntax,
+            &source.known,
+            &self.mapping,
+            &self.profile,
+        )?;
         Ok(Copy {
             set,
             syntax: source.syntax,
@@ -367,6 +375,7 @@ struct Source<'a> {
     syntax: Syntax,
     deflated: bool,
     set: Vec<Element<'a>>,
+    known: Known,
 }
 
 impl<'a> Source<'a> {
@@ -410,6 +419,8 @@ impl<'a> Source<'a> {
             Reader::new(bytes, start)?
         };
         let mut set = reader.data_set(syntax)?;
+        // Before repeated elements go.
+        let known = Known::of(&set);
         data::sort(&mut set);
         Ok(Self {
             meta,
@@ -417,6 +428,7 @@ impl<'a> Source<'a> {
             syntax,
             deflated,
             set,
+            known,
         })
     }
 }
