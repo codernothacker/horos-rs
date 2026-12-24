@@ -11,6 +11,7 @@ use egui_kittest::kittest::Queryable;
 use std::path::Path;
 use viewer_engine::{Command, Refusal};
 use viewer_library::SeriesId;
+use viewer_mpr::View;
 
 fn program(folder: &Path) -> Program {
     let mut p = with_data(folder, data::STUDIES, data::make);
@@ -207,4 +208,39 @@ fn a_series_dropped_on_another_asks_what_is_wanted() {
     let content = study(&mut p).active().unwrap();
     assert!(content.row.id == pet && content.over().is_none());
     assert_eq!(content.state(), State::Shown);
+}
+
+#[test]
+fn other_planes_open_in_mpr_at_the_same_place_with_the_same_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    fuse(&mut p, "PET");
+    go_to(&mut p, HOT[2]);
+    study(&mut p).apply(Command::DragWindow { dx: 30.0, dy: 5.0 });
+    p.run_steps(2);
+    let window = study(&mut p).active().unwrap().viewport.windowing();
+    let id = study(&mut p).study;
+    // The images are axial already.
+    tool(&mut p, "Axial");
+    assert!(app(&mut p).features.mpr.window(1).is_none());
+    for (tab, view) in [(1, Some(View::Coronal)), (2, None)] {
+        match view {
+            Some(_) => tool(&mut p, "Coronal"),
+            None => choose(&mut p, "2D/3D", "2D Orthogonal MPR"),
+        }
+        until(&mut p, "planes", |a| {
+            let scene = a.features.mpr.window(tab).and_then(|w| w.scene());
+            scene.is_some_and(|s| s.over.is_some())
+        });
+        p.run_steps(2);
+        let scene = app(&mut p).features.mpr.window(tab).unwrap();
+        let scene = scene.scene().unwrap();
+        assert_eq!(scene.enlarged, view);
+        let look = &scene.base.look;
+        let now = window.unwrap();
+        assert_eq!((look.window, look.voi), (now.window, now.function));
+        assert!((scene.planes.get().crosshair()[2] - HOT[2]).abs() < 1.1);
+        app(&mut p).open(id, None);
+        p.run_steps(3);
+    }
 }

@@ -25,7 +25,7 @@ use viewer_engine::{
     color_table_names,
 };
 use viewer_library::SeriesRow;
-use viewer_mpr::SeriesVolume;
+use viewer_mpr::{SeriesVolume, View};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 enum Tool {
@@ -37,6 +37,7 @@ enum Tool {
     Mouse,
     Window,
     Volume,
+    Orientation,
     Fusion,
     ThickSlab,
     Sync,
@@ -77,7 +78,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 29] = {
+const ENTRIES: [Entry<Tool>; 30] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -88,6 +89,7 @@ const ENTRIES: [Entry<Tool>; 29] = {
         item(T::Mouse, "mouse", "Mouse button function", 26),
         item(T::Window, "window", "WL/WW & CLUT", 25),
         item(T::Volume, "volume", "2D/3D", 22),
+        item(T::Orientation, "orientation", "Orientation", 12),
         item(T::Fusion, "fusion", "Fusion", 11),
         item(T::ThickSlab, "thick-slab", "Thick Slab", 10),
         Entry::Space,
@@ -240,6 +242,12 @@ impl StudyView {
                 });
             }
             Tool::Volume => return self.volume_menu(ui, cx),
+            Tool::Orientation => {
+                let several = self.active().is_some_and(|c| c.row.frame_count > 1);
+                return bar::group(ui, "Orientation", |ui| {
+                    ui.add_enabled_ui(several, |ui| self.orientation(ui, cx));
+                });
+            }
             Tool::Fusion => {
                 let several = self.active().is_some();
                 return bar::group(ui, "Fusion", |ui| {
@@ -451,6 +459,15 @@ impl StudyView {
                 let Some((id, several)) = series else {
                     return;
                 };
+                let planes = self.active().map(|c| c.planes(None));
+                let button = Button::new("2D Orthogonal MPR");
+                if let Some(planes) = planes
+                    && ui.add_enabled(several, button).clicked()
+                {
+                    cx.services
+                        .ask(Request::To(Kind::Mpr, C::OpenPlanes(planes)));
+                    ui.close();
+                }
                 for (name, kind, command) in [
                     ("3D MPR", Kind::Mpr, C::OpenSeries(id)),
                     ("3D Curved-MPR", Kind::Cpr, C::OpenSeries(id)),
@@ -464,6 +481,26 @@ impl StudyView {
                 }
             });
         });
+    }
+
+    /// The three planes of the patient. The one that the images have is marked, the others
+    /// are made by MPR.
+    fn orientation(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let now = self.active().and_then(Content::seen_from);
+        let views = [
+            (View::Axial, "Axial"),
+            (View::Coronal, "Coronal"),
+            (View::Sagittal, "Sagittal"),
+        ];
+        let cells = views.map(|(v, name)| (v, Icon::Plane(v), now == Some(v), name));
+        let view = bar::segments(ui, cells);
+        let planes = view.filter(|v| now != Some(*v));
+        if let Some((view, content)) = planes.zip(self.active()) {
+            use feature::{Command as C, Kind, Request};
+            let planes = content.planes(Some(view));
+            cx.services
+                .ask(Request::To(Kind::Mpr, C::OpenPlanes(planes)));
+        }
     }
 
     /// Another series over that of the active tile.

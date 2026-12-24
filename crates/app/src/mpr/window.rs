@@ -8,6 +8,7 @@ use super::look::Look;
 use super::scene::{Layer, Over, PhaseState, SavedScene, Scene, Time};
 use super::turns::Planes;
 use crate::browser::date;
+use crate::feature::Planes as FirstPlanes;
 use crate::tasks::{Post, Services};
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
@@ -19,6 +20,7 @@ use viewer_mpr::{
     Split, Start, TimePlan,
 };
 use viewer_types::Vec3;
+use viewer_types::VoiFunction;
 
 /// What a window needs from outside in each frame.
 pub struct Env<'a> {
@@ -78,6 +80,8 @@ pub struct Window {
     /// The stack that was picked.
     stack: Option<usize>,
     saved: Option<SavedScene>,
+    /// How it is to begin.
+    begin: Option<FirstPlanes>,
     /// A place in the series that waits for the volume.
     place: Option<(SeriesId, Vec3)>,
     requests: u64,
@@ -120,6 +124,7 @@ impl Window {
             next_over: over,
             stack: None,
             saved: None,
+            begin: None,
             place: None,
             requests: 0,
             drawn: false,
@@ -139,6 +144,12 @@ impl Window {
             .map(|o| SeriesId(o.series));
         window.saved = saved.scene;
         window
+    }
+
+    /// As another window wants it. For one that was just opened.
+    pub fn begin_with(&mut self, planes: FirstPlanes) {
+        self.place = planes.at.map(|at| (planes.series, at));
+        self.begin = Some(planes);
     }
 
     pub fn save(&self) -> SavedWindow {
@@ -353,6 +364,18 @@ impl Window {
             Opened::Stacks(split, frames) => return Stage::Stacks(split, frames),
             Opened::Refused(reason) => return Stage::Failed(reason, false),
         };
+        if let Some(begin) = self.begin.take() {
+            scene.enlarged = begin.view;
+            scene.active = begin.view.unwrap_or(scene.active);
+            // The values of a series in time come later, with their own window.
+            let still = scene.base.volume.is_some();
+            let window = begin
+                .window
+                .filter(|w| still && w.function != VoiFunction::Lut);
+            if let Some(w) = window {
+                (scene.base.look.window, scene.base.look.voi) = (w.window, w.function);
+            }
+        }
         if let Some(saved) = &self.saved {
             scene.restore(saved);
             // The rest waits for the volume on top.

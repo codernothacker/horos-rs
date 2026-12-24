@@ -3,6 +3,7 @@
 use super::cell::Cell;
 use super::tile::{Content, Tile};
 use super::{Answer, StudyView, is_shown};
+use crate::feature::Planes;
 use crate::mpr::look::{HOT, Look, SavedLook, Unit, notes, reading, short_notes};
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
@@ -12,7 +13,7 @@ use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use viewer_engine::{FrameHeader, Refusal, SeriesGeometry, SpaceRules};
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
-use viewer_mpr::{BuildOptions, Job, SeriesFrames, SeriesVolume, slice_for};
+use viewer_mpr::{BuildOptions, Job, SeriesFrames, SeriesVolume, View, slice_for};
 use viewer_types::{Frame, FrameRef, PlaneGeometry};
 
 /// A series over the images of a tile.
@@ -231,6 +232,29 @@ pub struct Mark {
 }
 
 impl Content {
+    /// The plane of the patient that is nearest to that of the current image.
+    pub fn seen_from(&self) -> Option<View> {
+        let normal = self.header()?.geometry?.normal().map(f64::abs);
+        let main = (0..3).max_by(|a, b| normal[*a].total_cmp(&normal[*b]))?;
+        Some([View::Sagittal, View::Coronal, View::Axial][main])
+    }
+
+    /// For MPR: the same series, place and window.
+    pub fn planes(&self, view: Option<View>) -> Planes {
+        let header = self.header();
+        let middle = header.and_then(|h| {
+            let pixel = [h.width, h.height].map(|n| (f64::from(n) - 1.0) / 2.0);
+            Some(h.geometry?.pixel_to_patient(pixel[0], pixel[1]))
+        });
+        Planes {
+            series: self.row.id,
+            over: self.over.as_ref().map(|o| o.row.id),
+            view,
+            at: middle,
+            window: self.viewport.windowing(),
+        }
+    }
+
     pub fn over(&self) -> Option<&Over> {
         self.over.as_ref()
     }
