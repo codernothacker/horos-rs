@@ -10,13 +10,13 @@ use std::fs::File;
 use std::io::{BufReader, Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 
-use dicom_core::Tag;
+use dicom_core::{Tag, VR};
 use dicom_dictionary_std::tags;
 use viewer_dicom_core::DicomFile;
 use viewer_dicom_core::bounded::{BoundedError, Encoding, ITEM, Reader, SEQUENCE_END, UNDEFINED};
 
 use crate::error::{Error, Result};
-use crate::record::{Obj, text};
+use crate::record::{Obj, fit, is_made_up, text};
 use crate::wire;
 
 /// Records that are read. Each names at most one file.
@@ -32,6 +32,8 @@ const MAX_RECORD: u64 = 16 << 20;
 /// What a DICOMDIR says, with the files that are there.
 ///
 /// The text comes from the DICOMDIR and may differ from that in the files.
+/// What this program made up when it wrote the DICOMDIR is left out, and so is
+/// a study date that the first file of the study does not have.
 #[derive(Clone, Default)]
 pub struct Dicomdir {
     pub patients: Vec<Patient>,
@@ -167,6 +169,12 @@ impl Dicomdir {
 
     /// Read a DICOMDIR and look for its files in the folder that it is in.
     pub fn open(path: &Path) -> Result<Self> {
+        Self::open_while(path, &mut || true)
+    }
+
+    /// The same as [`Self::open`]. Ends with [`Error::Cancelled`] soon after
+    /// `go_on` says no. It is asked often.
+    pub fn open_while(path: &Path, go_on: &mut dyn FnMut() -> bool) -> Result<Self> {
         let failed = Error::io("read the DICOMDIR");
         if !path.symlink_metadata().map_err(&failed)?.is_file() {
             return Err(Error::NotADicomdir);
@@ -177,8 +185,30 @@ impl Dicomdir {
             Some(p) if !p.as_os_str().is_empty() => p,
             _ => Path::new("."),
         };
-        let records = Records::read(&mut file, len)?;
-        Ok(records.tree(&Listing::new(folder, path)))
+        let records = Records::read(&mut file, len, go_on)?;
+        records.tree(&Listing::new(folder, path, go_on)?, go_on)
+    }
+
+    /// Whether a file has the name of a DICOMDIR.
+    pub fn is_name_of(path: &Path) -> bool {
+        let name = path.file_name().and_then(|n| n.to_str());
+        name.is_some_and(is_dicomdir)
+    }
+
+    /// The DICOMDIRs in the folders directly in this one, in the order of
+    /// their names. Links are not followed. `None` when `go_on` says no.
+    pub fn find_below(folder: &Path, go_on: &mut dyn FnMut() -> bool) -> Option<Vec<PathBuf>> {
+        let mut out = Vec::new();
+        for entry in folder.read_dir().into_iter().flatten().flatten() {
+            if !go_on() {
+                return None;
+            }
+            if entry.file_type().is_ok_and(|t| t.is_dir()) {
+                out.extend(Self::find(&entry.path()));
+            }
+        }
+        out.sort();
+        Some(out)
     }
 
     /// Every file that a record names.
@@ -206,6 +236,10 @@ impl Dicomdir {
         let found = |f: &&ListedFile| !matches!(f.location, Location::Found(_));
         self.files().filter(found).count()
     }
+}
+
+fn asked(go_on: &mut dyn FnMut() -> bool) -> Result<()> {
+    go_on().then_some(()).ok_or(Error::Cancelled)
 }
 
 fn is_dicomdir(name: &str) -> bool {
@@ -262,7 +296,7 @@ struct Listing {
 }
 
 impl Listing {
-    fn new(folder: &Path, dicomdir: &Path) -> Self {
+    fn new(folder: &Path, dicomdir: &Path, go_on: &mut dyn FnMut() -> bool) -> Result<Self> {
         let mut out = Self::default();
         let mut count = 0;
         let mut open = vec![(folder.to_owned(), String::new(), 0)];
@@ -272,6 +306,7 @@ impl Listing {
                 continue;
             };
             for entry in entries {
+                asked(go_on)?;
                 let Ok((entry, kind)) = entry.and_then(|e| e.file_type().map(|t| (e, t))) else {
                     out.problems.push(Problem::Unreadable);
                     continue;
@@ -279,7 +314,7 @@ impl Listing {
                 count += 1;
                 if count > MAX_ENTRIES {
                     out.problems.push(Problem::TooMany);
-                    return out;
+                    return Ok(out);
                 }
                 let path = entry.path();
                 // No record can name it, but it is offered as not listed.
@@ -299,7 +334,7 @@ impl Listing {
                 }
             }
         }
-        out
+        Ok(out)
     }
 
     fn find(&self, id: &str) -> Location {
@@ -336,6 +371,32 @@ fn looks_like_dicom(path: &Path) -> bool {
             || matches!(head.get(..4), Some([2 | 8, 0, _, 0])))
 }
 
+/// The study date in a file, or `None` when the file cannot tell.
+fn study_date(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let head = wire::head(BufReader::new(&mut file), len).ok()?;
+    let syntax = head.syntax.as_deref();
+    if syntax == Some(wire::DEFLATED) || !head.preamble {
+        return None;
+    }
+    let encoding = Encoding::of(syntax?);
+    let mut reader = Reader::new(BufReader::new(file), head.data..len).ok()?;
+    while reader.left(len) >= 8 {
+        let header = reader.header(encoding, len).ok()?;
+        if header.tag > tags::STUDY_DATE {
+            break;
+        }
+        if header.tag == tags::STUDY_DATE {
+            let value = reader.value(u64::from(header.len).min(64), len).ok()?;
+            let value = String::from_utf8_lossy(&value).into_owned();
+            return Some(fit(VR::DA, &value).unwrap_or_default());
+        }
+        wire::skip(&mut reader, encoding, &header, len, 0).ok()?;
+    }
+    Some(String::new())
+}
+
 struct Record {
     kind: String,
     used: bool,
@@ -350,6 +411,8 @@ struct Records {
     list: Vec<Record>,
     by_offset: HashMap<u64, usize>,
     first: u64,
+    /// Written by this program.
+    ours: bool,
     problems: Vec<Problem>,
 }
 
@@ -362,7 +425,11 @@ struct Around {
 }
 
 impl Records {
-    fn read<R: Read + Seek>(source: &mut R, len: u64) -> Result<Self> {
+    fn read<R: Read + Seek>(
+        source: &mut R,
+        len: u64,
+        go_on: &mut dyn FnMut() -> bool,
+    ) -> Result<Self> {
         let head = wire::head(BufReader::new(&mut *source), len)?;
         let syntax = head.syntax.unwrap_or_else(|| wire::EXPLICIT_LE.to_owned());
         if syntax == wire::DEFLATED {
@@ -374,6 +441,7 @@ impl Records {
             list: Vec::new(),
             by_offset: HashMap::new(),
             first: 0,
+            ours: head.ours,
             problems: Vec::new(),
         };
         let mut ranges = Vec::new();
@@ -390,12 +458,11 @@ impl Records {
                     UNDEFINED => len,
                     n => reader.position().saturating_add(n.into()),
                 };
-                if out
-                    .find_items(&mut reader, encoding, end, &mut ranges)
-                    .is_err()
-                {
+                let found = out.find_items(&mut reader, encoding, end, &mut ranges, go_on);
+                if found.is_err() {
                     out.problems.push(Problem::Damaged);
                 }
+                asked(go_on)?;
                 break;
             }
             let first = tags::OFFSET_OF_THE_FIRST_DIRECTORY_RECORD_OF_THE_ROOT_DIRECTORY_ENTITY;
@@ -418,6 +485,7 @@ impl Records {
         // a file of its own.
         let start = wire::new_head(wire::DICOMDIR_CLASS, "1", &syntax);
         for (offset, range) in ranges {
+            asked(go_on)?;
             let size = range.end - range.start;
             let mut bytes = start.clone();
             source
@@ -456,9 +524,10 @@ impl Records {
         encoding: Encoding,
         end: u64,
         ranges: &mut Vec<(u64, std::ops::Range<u64>)>,
+        go_on: &mut dyn FnMut() -> bool,
     ) -> Result<(), BoundedError> {
         let limit = reader.end();
-        while reader.left(limit) >= 8 {
+        while reader.left(limit) >= 8 && go_on() {
             let offset = reader.position();
             let item = reader.header(encoding, limit)?;
             if item.tag == SEQUENCE_END {
@@ -545,7 +614,7 @@ impl Records {
         (parents, order)
     }
 
-    fn tree(mut self, listing: &Listing) -> Dicomdir {
+    fn tree(mut self, listing: &Listing, go_on: &mut dyn FnMut() -> bool) -> Result<Dicomdir> {
         let (parents, order) = self.walk();
         let mut out = Dicomdir::default();
         // `None` for records that are not in use, with all below them.
@@ -563,7 +632,11 @@ impl Records {
             if !record.used {
                 continue;
             }
-            let get = |tag| text(&record.data, tag);
+            // What we made up is no value.
+            let get = |tag| match is_made_up(&record.data, tag, self.ours) {
+                true => String::new(),
+                false => text(&record.data, tag),
+            };
             match record.kind.as_str() {
                 "PATIENT" => {
                     place = Around {
@@ -640,11 +713,28 @@ impl Records {
             }
             around[at] = Some(place);
         }
-        let rest = listing.files.values().flatten();
-        out.unlisted = rest
-            .filter(|p| !named.contains(*p) && looks_like_dicom(p))
-            .cloned()
-            .collect();
+        for path in listing.files.values().flatten() {
+            asked(go_on)?;
+            if !named.contains(path) && looks_like_dicom(path) {
+                out.unlisted.push(path.clone());
+            }
+        }
+        let studies = out.patients.iter_mut().flat_map(|p| &mut p.studies);
+        // Ours say it themselves. Others may have made up a date too.
+        for study in studies.filter(|s| !self.ours && !s.date.is_empty()) {
+            asked(go_on)?;
+            let mut files = study.series.iter().flat_map(|s| &s.files);
+            let first = files.find_map(|f| match &f.location {
+                Location::Found(path) => Some(path),
+                _ => None,
+            });
+            if first
+                .and_then(|p| study_date(p))
+                .is_some_and(|d| d.is_empty())
+            {
+                study.date.clear();
+            }
+        }
         out.unlisted.sort();
         for problem in self.problems.iter().chain(&listing.problems) {
             match out.problems.iter_mut().find(|(p, _)| p == problem) {
@@ -652,7 +742,7 @@ impl Records {
                 None => out.problems.push((*problem, 1)),
             }
         }
-        out
+        Ok(out)
     }
 }
 

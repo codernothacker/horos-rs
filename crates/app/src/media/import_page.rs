@@ -1,7 +1,7 @@
 //! The tab for a disc or folder with a DICOMDIR: what is in it, and what to import.
 
 use crate::browser;
-use crate::feature::{FeatureContext, FeatureTab, Kind, Request};
+use crate::feature::{Command, FeatureContext, FeatureTab, Kind, Request};
 use crate::pacs::widgets::{button, count, hint, main_button, page, title, warn};
 use crate::theme;
 use eframe::egui::{
@@ -9,6 +9,8 @@ use eframe::egui::{
 };
 use std::collections::{BTreeSet, HashSet};
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use viewer_library::display_name;
 use viewer_media::{Dicomdir, ListedFile, Location, Problem, Series};
 
@@ -51,6 +53,8 @@ pub struct Disc {
 }
 
 enum State {
+    /// These folders in the folder have a DICOMDIR.
+    Above(Vec<PathBuf>),
     Reading,
     Failed(String),
     Ready(Box<Disc>),
@@ -60,6 +64,15 @@ pub struct ImportPage {
     number: u32,
     folder: PathBuf,
     state: State,
+    /// Ends the reading.
+    stop: Arc<AtomicBool>,
+}
+
+/// Without its page nobody waits for the disc any more.
+impl Drop for ImportPage {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+    }
 }
 
 fn paths<'a>(files: impl IntoIterator<Item = &'a ListedFile>) -> impl Iterator<Item = &'a PathBuf> {
@@ -439,11 +452,22 @@ fn fold(ui: &mut Ui, closed: bool) -> egui::Response {
 }
 
 impl ImportPage {
-    pub fn new(number: u32, folder: PathBuf) -> Self {
+    pub fn new(number: u32, folder: PathBuf, stop: Arc<AtomicBool>) -> Self {
         Self {
             number,
             folder,
             state: State::Reading,
+            stop,
+        }
+    }
+
+    /// For a folder with these DICOMDIRs in the folders in it.
+    pub fn above(number: u32, folder: PathBuf, dicomdirs: Vec<PathBuf>) -> Self {
+        Self {
+            number,
+            folder,
+            state: State::Above(dicomdirs),
+            stop: Arc::default(),
         }
     }
 
@@ -501,6 +525,28 @@ impl ImportPage {
         ui.label(RichText::new(self.folder.to_string_lossy()).monospace());
         let mut chosen = 0;
         match &mut self.state {
+            State::Above(dicomdirs) => {
+                let n = count(dicomdirs.len(), "folder", "folders");
+                ui.label(format!("There is no DICOMDIR here, but one in {n} below:"));
+                ScrollArea::vertical()
+                    .id_salt("media-above")
+                    .max_height((ui.available_height() - 120.0).max(160.0))
+                    .auto_shrink([false, true])
+                    .show(ui, |ui| {
+                        for dicomdir in dicomdirs {
+                            let folder = dicomdir.parent().and_then(|p| p.file_name());
+                            let name = folder.unwrap_or_default().to_string_lossy();
+                            if button(ui, &format!("Choose from {name}"), true).clicked() {
+                                let read = Command::ReadMedia(vec![dicomdir.clone()]);
+                                cx.services.ask(Request::To(Kind::Media, read));
+                            }
+                        }
+                    });
+                hint(
+                    ui,
+                    "Other files here are only imported with the whole folder.",
+                );
+            }
             State::Reading => {
                 ui.colored_label(theme::DIM, "Reading the DICOMDIR and looking for its files");
             }

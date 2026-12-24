@@ -41,25 +41,32 @@ pub struct Input<'a> {
 
 /// Pixels of a view and points of the window.
 #[derive(Clone, Copy)]
-struct Place {
-    rect: Rect,
-    scale: f32,
+pub struct Place {
+    pub rect: Rect,
+    pub scale: f32,
 }
 
 impl Place {
     /// Pixel centres are whole numbers.
-    fn point(&self, pixel: [f64; 2]) -> Pos2 {
+    pub fn point(&self, pixel: [f64; 2]) -> Pos2 {
         self.rect.min + vec2(pixel[0] as f32 + 0.5, pixel[1] as f32 + 0.5) / self.scale
     }
 
-    fn pixel(&self, point: Pos2) -> [f64; 2] {
+    pub fn pixel(&self, point: Pos2) -> [f64; 2] {
         let d = (point - self.rect.min) * self.scale;
         [d.x - 0.5, d.y - 0.5].map(f64::from)
     }
 }
 
 /// Text that stays readable on any image.
-fn image_text(painter: &Painter, at: Pos2, align: Align2, text: &str, size: f32, color: Color32) {
+pub fn image_text(
+    painter: &Painter,
+    at: Pos2,
+    align: Align2,
+    text: &str,
+    size: f32,
+    color: Color32,
+) {
     let galley = painter.layout_no_wrap(text.to_owned(), font(size), color);
     let rect = align.anchor_size(at, galley.size());
     let px = 1.0 / painter.pixels_per_point();
@@ -140,7 +147,7 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, view: View, rect: Rect) -> Response {
     response
 }
 
-fn wheel(ui: &Ui, scene: &mut Scene, view: View) {
+pub fn wheel(ui: &Ui, scene: &mut Scene, view: View) {
     // Raw events, because one notch of a mouse wheel must move exactly one slice.
     ui.input(|i| {
         for event in &i.events {
@@ -187,7 +194,7 @@ fn grab_at(out: &ViewOutput, place: Place, at: Pos2, anywhere: bool) -> Grab {
 }
 
 /// From a point to a piece of a line.
-fn distance(at: Pos2, a: Pos2, b: Pos2) -> f32 {
+pub fn distance(at: Pos2, a: Pos2, b: Pos2) -> f32 {
     let line = b - a;
     let part = (at - a).dot(line) / line.length_sq().max(1e-6);
     at.distance(a + line * part.clamp(0.0, 1.0))
@@ -321,7 +328,7 @@ fn lines(painter: &Painter, out: &ViewOutput, place: Place) {
 }
 
 /// Patient directions at the edges, which every view always has.
-fn letters(painter: &Painter, out: &ViewOutput, rect: Rect) {
+pub fn letters(painter: &Painter, out: &ViewOutput, rect: Rect) {
     let inner = rect.shrink(6.0);
     let size = if rect.width() < 260.0 { 13.0 } else { 15.0 };
     for (text, align) in [
@@ -379,7 +386,14 @@ fn corners(
             } else {
                 (i + 1) as f32 * step - lines.len() as f32 * step
             };
-            image_text(painter, corner + vec2(0.0, dy), align, line, size, *color);
+            // Else it would hide the letter in the middle of a small view.
+            let below = if small && align == Align2::RIGHT_TOP {
+                3.0 * step
+            } else {
+                0.0
+            };
+            let at = corner + vec2(0.0, dy + below);
+            image_text(painter, at, align, line, size, *color);
         }
     };
     let plain = |text: String| (text, theme::ANNOTATION);
@@ -458,7 +472,7 @@ fn values(
     lines
 }
 
-fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size: f32) {
+pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size: f32) {
     let view = ViewTransform {
         center: [0.0; 2],
         zoom: 1.0,
@@ -487,7 +501,7 @@ fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size: f32
 }
 
 /// What limits the picture, in the middle where nobody overlooks it.
-fn banner(painter: &Painter, rect: Rect, marks: &[String]) {
+pub fn banner(painter: &Painter, rect: Rect, marks: &[String]) {
     let width = (rect.width() * 0.62).max(120.0);
     // Below the text in the corners.
     let mut top = rect.top() + 60.0;

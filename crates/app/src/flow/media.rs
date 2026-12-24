@@ -244,7 +244,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             spoil(&exported)?;
             app.request(Request::To(
                 Kind::Media,
-                Command::ReadMedia(exported.clone()),
+                Command::ReadMedia(vec![exported.clone()]),
             ));
             Ok(())
         },
@@ -261,9 +261,21 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             })
         },
     ));
+    // The folder that the disc is in.
+    let (above, below) = (folder.clone(), FeatureTab(Kind::Media, DISC + 1));
+    steps.push(step(
+        "disc-one-level-below",
+        move |app| {
+            let read = Command::ReadMedia(vec![above.clone()]);
+            app.request(Request::To(Kind::Media, read));
+            Ok(())
+        },
+        move |app| Ok(app.feature_window(below).is_some()),
+    ));
     steps.push(step(
         "disc-one-study",
-        |app| {
+        move |app| {
+            app.request(Request::Close(below));
             disc(app, |page, _| {
                 let disc = page.disc().ok_or("no disc")?;
                 disc.tick_study(1);

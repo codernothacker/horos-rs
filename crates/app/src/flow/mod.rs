@@ -44,6 +44,10 @@ const IMPORT_LIMIT: Duration = Duration::from_secs(600);
 /// For the program that takes pictures of the screen.
 /// Until Windows has put the last frame on the screen.
 const SCREEN_DELAY: Duration = Duration::from_millis(300);
+/// For a last picture after an error.
+const LAST_PICTURE: Duration = Duration::from_secs(5);
+/// A step that waits says so often what it waits for.
+const SAY_STATE: Duration = Duration::from_secs(10);
 /// After this the UI thread counts as frozen.
 const FROZEN: Duration = Duration::from_secs(60);
 /// One thing that the flow does. The first four functions are called in this order.
@@ -148,6 +152,12 @@ impl Stage {
     /// The open study, or the tab of the feature, shows what it should.
     pub fn settled(&self, app: &App) -> bool {
         let feature = self.tab.map(|t| app.features.get(t.0).settled());
+        self.view(app).is_none_or(StudyView::settled) && feature.unwrap_or(true)
+    }
+
+    /// It shows the result of the last input, perhaps not in its best quality yet.
+    fn answered(&self, app: &App) -> bool {
+        let feature = self.tab.map(|t| app.features.get(t.0).answered());
         self.view(app).is_none_or(StudyView::settled) && feature.unwrap_or(true)
     }
 
@@ -327,6 +337,9 @@ pub struct Flow {
     gaps: Vec<f64>,
     times: Vec<(Action, f64)>,
     windows_made: usize,
+    /// What went wrong and when. The end waits for a picture of it.
+    failed: Option<(String, Instant)>,
+    said_state: Duration,
     finished: bool,
 }
 
@@ -456,6 +469,8 @@ impl Flow {
             gaps: Vec::new(),
             times: Vec::new(),
             windows_made: 0,
+            failed: None,
+            said_state: Duration::ZERO,
             finished: false,
         })
     }
@@ -486,7 +501,7 @@ impl Flow {
     pub fn drawn(&mut self, app: &App) {
         self.passes += 1;
         self.drawn = true;
-        let shown = self.stage.settled(app) && app.browser.settled();
+        let shown = self.stage.answered(app) && app.browser.settled();
         self.stage.inputs.drawn(shown);
         if self.stage.lose_while_drawing
             && let Some(gpu) = app.gpu()
@@ -513,6 +528,11 @@ impl Flow {
             self.record.gaps_ms.push((ms * 10.0).round() / 10.0);
             self.stage.inputs.sent(app);
         }
+        if self.failed.is_some() {
+            self.end_failed(ctx);
+            self.last_tick = Some(Instant::now());
+            return;
+        }
         let saved = self.writer.check();
         let result = saved.and_then(|()| self.advance(app, ctx));
         self.last_tick = Some(Instant::now());
@@ -521,9 +541,49 @@ impl Flow {
             Ok(true) => self.finish(ctx, None),
             Err(e) => {
                 let step = lock(&self.shared.step).clone();
-                self.finish(ctx, Some(format!("{step}: {e}")));
+                // At once, because nobody knows whether the end is reached.
+                self.shared.say(&format!("   failed: {e}"));
+                self.shared.say(&format!("   after {}", self.state(app)));
+                self.failed = Some((format!("{step}: {e}"), Instant::now()));
+                self.record.name = format!("{step}.failed");
+                self.request_pictures(app, ctx);
             }
         }
+    }
+
+    /// Of the step and of what it waits for.
+    fn state(&self, app: &App) -> String {
+        let feature = self.stage.tab.map(|t| app.features.get(t.0).state());
+        format!(
+            "{:.0} s: {:?}, {} frames, gaps: {}. {}",
+            self.stage.began.elapsed().as_secs_f64(),
+            self.phase,
+            self.passes.saturating_sub(self.begin_passes),
+            Summary::of(self.record.gaps_ms.iter().copied()),
+            feature.unwrap_or_default(),
+        )
+    }
+
+    /// Saves what is on the screen, if there still is something, and ends the flow.
+    fn end_failed(&mut self, ctx: &egui::Context) {
+        let late = self
+            .failed
+            .as_ref()
+            .is_none_or(|f| f.1.elapsed() > LAST_PICTURE);
+        if lock(&self.captures).len() < self.wanted.len() && !late {
+            return;
+        }
+        let Some((error, _)) = self.failed.take() else {
+            return;
+        };
+        let mut saved = self.save_pictures().map(drop);
+        if self.screens {
+            saved = saved.and(self.save_screen());
+        }
+        if let Err(e) = saved {
+            self.shared.say(&format!("   {e}"));
+        }
+        self.finish(ctx, Some(error));
     }
 
     fn finish(&mut self, ctx: &egui::Context, error: Option<String>) {
@@ -587,6 +647,7 @@ impl Flow {
                 self.windows_made = app.windows_made.len();
                 self.begin_passes = self.passes;
                 self.stage.restart_clock();
+                self.said_state = Duration::ZERO;
                 self.stage.window_passes = app.window_passes;
                 timing::take_longest();
                 if step.action().is_some() && !step.counts_inputs() {
@@ -601,6 +662,9 @@ impl Flow {
                 } else if self.stage.began.elapsed() > step.limit() {
                     let limit = step.limit().as_secs();
                     return Err(format!("not done after {limit} s"));
+                } else if self.stage.began.elapsed() > self.said_state + SAY_STATE {
+                    self.said_state = self.stage.began.elapsed();
+                    self.shared.say(&format!("   after {}", self.state(app)));
                 }
             }
             Phase::Settle(since) => {
@@ -759,6 +823,9 @@ impl Flow {
             say(format!("   input to picture: {summary}"));
         } else if let Some(ms) = inputs.first() {
             say(format!("   input to picture: {ms:.1} ms"));
+        }
+        if let Some(note) = &record.note {
+            say(format!("   {note}"));
         }
         for ms in &record.windows_made_ms {
             say(format!("   native window made in {ms:.0} ms"));

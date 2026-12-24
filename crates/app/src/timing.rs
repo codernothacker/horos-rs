@@ -105,8 +105,9 @@ impl Limits {
     }
 
     /// What a user would notice: pictures that come late after an input, or a program that
-    /// stops again and again. `inputs` are times from an input to its finished picture,
-    /// `gaps` are times between frames of views without a slab.
+    /// stops again and again. `inputs` are times from an input to the first picture of its
+    /// result, which may be a draft that is marked as one. `gaps` are times between frames of
+    /// views without a slab.
     pub fn check(&self, inputs: &[(Action, f64)], gaps: &[f64]) -> Result<(), String> {
         for (action, limit, what) in [
             (Action::Image, self.image_ms, "changes of an image"),

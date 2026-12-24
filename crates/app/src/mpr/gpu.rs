@@ -70,6 +70,10 @@ pub struct Gfx {
 /// Volumes cannot be compared, so each gets a number.
 static NUMBERS: AtomicU64 = AtomicU64::new(1);
 
+pub fn next_number() -> u64 {
+    NUMBERS.fetch_add(1, Ordering::Relaxed)
+}
+
 impl Gfx {
     /// Compiles shaders, so not on the UI thread.
     pub fn new(
@@ -300,9 +304,20 @@ impl OnGpu {
             let _ = shared.done.set(Err(RenderError::Gpu(e.to_string())));
         }
         Self {
-            number: NUMBERS.fetch_add(1, Ordering::Relaxed),
+            number: next_number(),
             detail,
             shared,
+        }
+    }
+
+    /// One that another window has sent already.
+    pub fn there(volume: GpuVolume) -> Self {
+        let shared = UploadState::default();
+        let _ = shared.done.set(Ok(volume));
+        Self {
+            number: next_number(),
+            detail: Detail::Full,
+            shared: Arc::new(shared),
         }
     }
 
@@ -480,7 +495,7 @@ impl Pictures {
                         wanted: wanted.clone(),
                         every,
                         images,
-                        number: NUMBERS.fetch_add(1, Ordering::Relaxed),
+                        number: next_number(),
                     });
                 }
                 Err(e) => {
@@ -525,7 +540,7 @@ impl Pictures {
                     wanted,
                     every: 1,
                     images: images.clone(),
-                    number: NUMBERS.fetch_add(1, Ordering::Relaxed),
+                    number: next_number(),
                 });
                 self.full = None;
             }
@@ -608,6 +623,7 @@ impl Pictures {
     pub fn paint(&self, gfx: &Arc<Gfx>, rect: Rect, looks: Looks) -> Option<Paint> {
         let shown = self.shown.as_ref()?;
         Some(Paint {
+            view: None,
             gfx: Arc::clone(gfx),
             gpu: Arc::clone(&self.gpu),
             rect,
@@ -669,17 +685,22 @@ pub fn display<'a, I, C>(
 #[derive(Default)]
 pub struct ViewGpu {
     slot: Option<ViewSlot>,
-    prepared: Option<(u64, Looks, [i32; 4])>,
-    error: Option<RenderError>,
+    prepared: Option<(u64, Looks, [i32; 4], Placed)>,
+    pub error: Option<RenderError>,
 }
 
+/// Where the image is in the view, when its pixels are not those of the screen.
+pub type Placed = Option<(ViewTransform, Interpolation)>;
+
 pub struct Paint {
-    gfx: Arc<Gfx>,
-    gpu: Arc<Mutex<ViewGpu>>,
-    rect: Rect,
-    images: Vec<GpuImage>,
-    number: u64,
-    looks: Looks,
+    pub gfx: Arc<Gfx>,
+    pub gpu: Arc<Mutex<ViewGpu>>,
+    pub rect: Rect,
+    pub images: Vec<GpuImage>,
+    /// Another one for every picture.
+    pub number: u64,
+    pub looks: Looks,
+    pub view: Placed,
 }
 
 impl Paint {
@@ -693,17 +714,21 @@ impl Paint {
         }
         .viewport_in_pixels();
         let place = [px.left_px, px.top_px, px.width_px, px.height_px];
-        let wanted = (self.number, self.looks.clone(), place);
+        let wanted = (self.number, self.looks.clone(), place, self.view);
         if gpu.prepared.as_ref() == Some(&wanted) && gpu.error.is_none() {
             return Ok(());
         }
         gpu.prepared = None;
         let gfx = &self.gfx;
         let size = self.images.first().map_or([1, 1], GpuImage::size);
-        let Some(params) = display(&self.images, size, &self.looks, |i, over| gfx.clut(i, over))
+        let Some(mut params) =
+            display(&self.images, size, &self.looks, |i, over| gfx.clut(i, over))
         else {
             return Ok(());
         };
+        if let Some((view, interpolation)) = self.view {
+            (params.view, params.base.interpolation) = (view, interpolation);
+        }
         let slot = gpu
             .slot
             .get_or_insert_with(|| gfx.renderer.new_slot(&gfx.device));

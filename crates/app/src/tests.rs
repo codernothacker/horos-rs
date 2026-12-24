@@ -8,7 +8,7 @@ use crate::session::Session;
 use crate::settings::Settings;
 use crate::tasks::{Message, Tasks};
 use crate::testing::*;
-use crate::viewer::{StudyView, Tile, ViewRequest};
+use crate::viewer::{SavedView, StudyView, Tile, ViewRequest};
 use eframe::egui::{self, Key, ViewportCommand, ViewportId};
 use egui_kittest::kittest::{NodeT, Queryable};
 use std::cell::Cell;
@@ -722,7 +722,9 @@ fn what_is_open_comes_back_after_a_restart() {
     let now = app(&mut p).session();
     assert_eq!(now.studies.len(), 2);
     for (now, before) in now.studies.iter().zip(&before.studies) {
-        assert_eq!(now.view, before.view);
+        // What is behind a tab has not been drawn, so its size is not known.
+        let known = |view: &SavedView| view.without_measures(|_| now.own_window.is_none());
+        assert_eq!(known(&now.view), known(&before.view));
         assert_eq!(now.own_window.is_some(), before.own_window.is_some());
     }
     assert_eq!((&now.tabs, now.front), (&before.tabs, before.front));
