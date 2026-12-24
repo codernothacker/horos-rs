@@ -118,6 +118,11 @@ pub trait Feature {
         true
     }
 
+    /// What it does or waits for, for the output of `--flow`. Without patient data.
+    fn state(&self) -> String {
+        String::new()
+    }
+
     /// Fails the step of `--flow`.
     fn error(&self) -> Option<String> {
         None
