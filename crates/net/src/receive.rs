@@ -287,12 +287,7 @@ impl Writer {
                 file.sync_all()?;
             }
             let end = file.seek(SeekFrom::End(0))?;
-            let identity = scan_identity(
-                &mut io::BufReader::new(&file),
-                header.len() as u64,
-                end,
-                &transfer_syntax,
-            )?;
+            let identity = scan_identity(&file, header.len() as u64, end, &transfer_syntax)?;
             drop(file);
             Ok(Some((temp, identity)))
         });

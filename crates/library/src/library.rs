@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
 use viewer_types::FrameRef;
@@ -28,6 +29,14 @@ impl Library {
     /// has the library open.
     pub fn open(root: impl AsRef<Path>) -> Result<Self> {
         Self::open_with(root.as_ref(), Box::new(RealFs))
+    }
+
+    /// As [`Self::open`], but wait up to `limit` while the library is open
+    /// elsewhere, and fail with [`Error::InUse`] after that. For a program
+    /// that starts again while its former process is ending. Blocks.
+    pub fn open_within(root: impl AsRef<Path>, limit: Duration) -> Result<Self> {
+        let inner = Arc::new(Inner::open(root.as_ref(), Box::new(RealFs), limit)?);
+        Ok(Self { inner })
     }
 
     pub fn root(&self) -> &Path {
@@ -534,7 +543,7 @@ impl Library {
 
     /// With replaceable file operations, for tests.
     pub(crate) fn open_with(root: &Path, fs: Box<dyn FileSystem>) -> Result<Self> {
-        let inner = Arc::new(Inner::open(root, fs)?);
+        let inner = Arc::new(Inner::open(root, fs, Duration::ZERO)?);
         Ok(Self { inner })
     }
 }

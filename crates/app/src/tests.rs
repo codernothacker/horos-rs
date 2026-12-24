@@ -475,8 +475,17 @@ fn closing_waits_for_features() {
     let calls = &app(&mut p).features.probe.calls;
     assert_eq!(calls.iter().filter(|c| *c == "begin close").count(), 1);
     app(&mut p).features.probe.busy = None;
-    p.step();
-    assert_eq!(close_commands(&p), (false, true));
+    // The other features may still be ending, such as the transfers.
+    let started = Instant::now();
+    loop {
+        p.step();
+        match close_commands(&p) {
+            (false, true) => break,
+            other => assert_eq!(other, (false, false)),
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "never closed");
+        std::thread::sleep(Duration::from_millis(10));
+    }
     // Nothing is in the way any more.
     let started = Instant::now();
     app(&mut p).close();
@@ -506,6 +515,37 @@ fn a_second_import_keeps_the_first_report() {
     p.step();
     p.step();
     assert!(app(&mut p).report.is_none());
+}
+
+/// The report must cover neither the image nor what is written on it, and stay in reach.
+#[test]
+fn an_import_report_never_lies_over_an_image() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    p.get_by_label("Close import summary");
+    assert_eq!(app(&mut p).report.as_ref().unwrap().summary.failed, 1);
+    let study = app(&mut p).browser.row(0).unwrap().id;
+    app(&mut p).open(study, None).unwrap();
+    until(&mut p, "study", |a| view(a).is_some_and(StudyView::settled));
+    p.run_steps(3);
+    assert!(p.query_by_label("Close import summary").is_none());
+
+    p.get_by_label("Import finished with problems").click();
+    p.run_steps(5);
+    let report = crate::app::report_rect(&p.ctx).unwrap();
+    let image = p.get_by_label_contains("Image 1 of").rect();
+    assert!(!image.intersects(report), "{image} {report}");
+
+    // Closed, but not lost.
+    p.get_by_label("Close import summary").click();
+    p.run_steps(3);
+    assert!(app(&mut p).report.is_none());
+    p.get_by_label("Import problems").click();
+    p.run_steps(3);
+    p.get_by_label("Close import summary");
+    app(&mut p).show_studies();
+    p.run_steps(3);
+    p.get_by_label("Close import summary");
 }
 
 #[test]

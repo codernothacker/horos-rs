@@ -149,7 +149,7 @@ impl PacsService {
 
     /// Stop everything within [`Self::SHUTDOWN_LIMIT`]. Transfers are broken
     /// off; files that were not answered are sent again the next time.
-    /// `false` when something did not end in time.
+    /// `false` when something did not end in time and still uses the library.
     pub fn shutdown(mut self) -> bool {
         let start = Instant::now();
         self.shared.stop.cancel();
@@ -162,8 +162,10 @@ impl PacsService {
             let all = self.shared.tasks.wait();
             tokio::time::timeout(limit, all).await.is_ok()
         });
+        // Blocking work goes on when the task that asked for it has ended.
+        // This waits for it, but does not tell whether it was in time.
         runtime.shutdown_timeout(Self::SHUTDOWN_LIMIT.saturating_sub(start.elapsed()));
-        ended
+        ended && Arc::strong_count(&self.shared) == 1
     }
 
     /// What changes from now on. Every call gives a channel of its own.

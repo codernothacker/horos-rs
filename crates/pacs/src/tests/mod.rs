@@ -4,11 +4,13 @@ mod crash;
 #[cfg(unix)]
 mod dcmtk;
 mod disk;
+mod hostile;
 mod large;
 mod peer;
 mod privacy;
 mod query;
 mod receive;
+mod reopen;
 mod routing;
 mod send;
 mod settings;

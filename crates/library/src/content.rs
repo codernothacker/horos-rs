@@ -5,10 +5,11 @@
 //! the same bytes mean something else in another one.
 
 use std::fs::File;
-use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 
 use sha2::{Digest, Sha256};
+use viewer_dicom_core::bounded::{BoundedError, Encoding, Reader};
 
 const BUFFER: usize = 1 << 17;
 
@@ -21,11 +22,12 @@ struct Start {
 
 fn start(file: &mut File) -> io::Result<Start> {
     let start = match file_meta(file) {
-        Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => Start {
+        Ok(start) => start,
+        Err(BoundedError::Io(e)) if e.kind() != io::ErrorKind::UnexpectedEof => return Err(e),
+        Err(_) => Start {
             at: 0,
             syntax: Vec::new(),
         },
-        other => other?,
     };
     file.seek(SeekFrom::Start(start.at))?;
     Ok(start)
@@ -36,46 +38,33 @@ pub(crate) fn data_set_start(path: &Path) -> io::Result<u64> {
     Ok(start(&mut File::open(path)?)?.at)
 }
 
-fn file_meta(file: &mut File) -> io::Result<Start> {
+fn file_meta(file: &mut File) -> Result<Start, BoundedError> {
+    const LE: Encoding = Encoding::ExplicitLe;
     let len = file.metadata()?.len();
-    let mut reader = BufReader::new(file);
-    let mut head = [0; 132];
-    reader.read_exact(&mut head)?;
-    let mut at: u64 = if head[128..] == *b"DICM" {
+    let mut reader = Reader::new(file, 0..len)?;
+    let head: [u8; 132] = reader.array(len)?;
+    reader.go_to(if head[128..] == *b"DICM" {
         132
     } else if head.starts_with(b"DICM") {
         4
     } else {
         0
-    };
-    reader.seek(SeekFrom::Start(at))?;
+    })?;
     let mut syntax = Vec::new();
     loop {
-        let mut header = [0; 8];
-        reader.read_exact(&mut header)?;
-        let [g0, g1, e0, e1, v0, v1, l0, l1] = header;
-        if [g0, g1] != [2, 0] {
+        let at = reader.position();
+        let next: [u8; 8] = reader.array(len)?;
+        if next[..2] != [2, 0] {
             return Ok(Start { at, syntax });
         }
-        let long = matches!(&[v0, v1], b"OB" | b"UN" | b"OW" | b"SQ" | b"UT");
-        let (size, value) = if long {
-            let mut size = [0; 4];
-            reader.read_exact(&mut size)?;
-            (12, u64::from(u32::from_le_bytes(size)))
-        } else {
-            (8, u64::from(u16::from_le_bytes([l0, l1])))
-        };
-        at += size + value;
-        if at > len {
-            return Err(io::ErrorKind::UnexpectedEof.into());
-        }
-        if [e0, e1] == [0x10, 0] {
-            syntax = vec![0; value as usize];
-            reader.read_exact(&mut syntax)?;
+        reader.go_to(at)?;
+        let header = reader.header(LE, len)?;
+        if header.tag.1 == 0x0010 {
+            syntax = reader.value(header.len.into(), len)?;
             let used = syntax.iter().rposition(|b| !matches!(b, 0 | b' '));
             syntax.truncate(used.map_or(0, |i| i + 1));
         } else {
-            reader.seek_relative(value as i64)?;
+            reader.skip(header.len.into(), len)?;
         }
     }
 }

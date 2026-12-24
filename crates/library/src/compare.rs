@@ -7,7 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, BufReader, Cursor, Read, Seek, SeekFrom};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -15,6 +15,9 @@ use std::sync::Arc;
 use dicom_core::VR;
 use dicom_core::dictionary::{DataDictionary, DataDictionaryEntry};
 use viewer_dicom_core::DicomFile;
+use viewer_dicom_core::bounded::{
+    self, BoundedError, Encoding, ITEM, ITEM_END, Reader, SEQUENCE_END, UNDEFINED,
+};
 use viewer_dicom_core::dicom_object::{InMemDicomObject, StandardDataDictionary, Tag};
 
 use crate::model::{AttributeDifference, ConflictKind, Differences};
@@ -35,15 +38,8 @@ const LOSSLESS: [&str; 12] = [
     "1.2.840.10008.1.2.4.202",
     "1.2.840.10008.1.2.5",
 ];
-/// As in `viewer_dicom_core`.
-const MAX_INFLATED: u64 = 1 << 30;
-const MAX_DEPTH: u32 = 64;
-const UNDEFINED: u32 = u32::MAX;
 const BUFFER: usize = 1 << 17;
 
-const ITEM: Tag = Tag(0xFFFE, 0xE000);
-const ITEM_END: Tag = Tag(0xFFFE, 0xE00D);
-const SEQUENCE_END: Tag = Tag(0xFFFE, 0xE0DD);
 const PADDING: Tag = Tag(0xFFFC, 0xFFFC);
 const PIXEL_DATA: Tag = Tag(0x7FE0, 0x0010);
 
@@ -177,10 +173,10 @@ fn diff(a: &Set, b: &Set, at: &mut Place, out: &mut Vec<Place>) {
             (Some(x), Some(y)) => match (&x.value, &y.value) {
                 (Value::Items(x), Value::Items(y)) => diff_items(x, y, at, out),
                 (Value::Items(x), Value::Bytes(raw)) if y.vr.is_none() || !y.stated => {
-                    items_in(raw).is_some_and(|y| diff_items(x, &y, at, out))
+                    items_in(raw, at.len()).is_some_and(|y| diff_items(x, &y, at, out))
                 }
                 (Value::Bytes(raw), Value::Items(y)) if x.vr.is_none() || !x.stated => {
-                    items_in(raw).is_some_and(|x| diff_items(&x, y, at, out))
+                    items_in(raw, at.len()).is_some_and(|x| diff_items(&x, y, at, out))
                 }
                 (Value::Bytes(v), Value::Bytes(w)) => same_value(x, v, y, w),
                 _ => false,
@@ -210,10 +206,12 @@ fn diff_items(a: &[Set], b: &[Set], at: &mut Place, out: &mut Vec<Place>) -> boo
 }
 
 /// A sequence stored as an unknown value is in implicit VR (PS3.5 6.2.2).
-fn items_in(raw: &[u8]) -> Option<Vec<Set>> {
+/// `depth` is that of the value, as each such value can hold another one.
+fn items_in(raw: &[u8], depth: usize) -> Option<Vec<Set>> {
     let mut scan = Scan::new(Box::new(Cursor::new(raw.to_vec()))).ok()?;
-    let end = scan.end;
-    scan.items(Encoding::ImplicitLe, end, Some(end), 0).ok()
+    let end = scan.reader.end();
+    let depth = u32::try_from(depth).ok()?;
+    scan.items(Encoding::ImplicitLe, end, Some(end), depth).ok()
 }
 
 fn is_text(vr: VR) -> bool {
@@ -408,22 +406,12 @@ impl Side {
     fn open(path: &Path) -> io::Result<Self> {
         let file = DicomFile::open(path).map_err(|_| invalid())?;
         let syntax = file.metadata().transfer_syntax_uid.clone();
-        let encoding = match syntax.as_str() {
-            "1.2.840.10008.1.2" => Encoding::ImplicitLe,
-            "1.2.840.10008.1.2.2" => Encoding::ExplicitBe,
-            _ => Encoding::ExplicitLe,
-        };
+        let encoding = Encoding::of(&syntax);
         let start = crate::content::data_set_start(path)?;
         let (data, start) = if syntax == DEFLATED {
             let mut source = File::open(path)?;
             source.seek(SeekFrom::Start(start))?;
-            let mut bytes = Vec::new();
-            flate2::read::DeflateDecoder::new(source)
-                .take(MAX_INFLATED + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() as u64 > MAX_INFLATED {
-                return Err(invalid());
-            }
+            let bytes = bounded::inflate(source).map_err(refused)?;
             (Data::Inflated(bytes.into()), 0)
         } else {
             (Data::File(path.to_owned()), start)
@@ -515,11 +503,11 @@ fn invalid() -> io::Error {
     io::ErrorKind::InvalidData.into()
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Encoding {
-    ImplicitLe,
-    ExplicitLe,
-    ExplicitBe,
+fn refused(e: BoundedError) -> io::Error {
+    match e {
+        BoundedError::Io(e) => e,
+        _ => invalid(),
+    }
 }
 
 struct Header {
@@ -529,106 +517,42 @@ struct Header {
     len: u32,
 }
 
-/// Reads an encoded data set and checks every length.
+/// Reads an encoded data set.
 struct Scan {
-    reader: BufReader<Box<dyn Source>>,
-    pos: u64,
-    end: u64,
+    reader: Reader<Box<dyn Source>>,
 }
 
 impl Scan {
     fn new(mut source: Box<dyn Source>) -> io::Result<Self> {
         let end = source.seek(SeekFrom::End(0))?;
-        source.seek(SeekFrom::Start(0))?;
-        Ok(Self {
-            reader: BufReader::with_capacity(1 << 15, source),
-            pos: 0,
-            end,
-        })
+        let reader = Reader::new(source, 0..end).map_err(refused)?;
+        Ok(Self { reader })
+    }
+
+    fn pos(&self) -> u64 {
+        self.reader.position()
+    }
+
+    fn end(&self) -> u64 {
+        self.reader.end()
     }
 
     fn seek(&mut self, to: u64) -> io::Result<()> {
-        if to > self.end {
-            return Err(invalid());
-        }
-        self.reader.seek_relative(to as i64 - self.pos as i64)?;
-        self.pos = to;
-        Ok(())
-    }
-
-    fn array<const N: usize>(&mut self) -> io::Result<[u8; N]> {
-        let mut out = [0; N];
-        self.reader.read_exact(&mut out)?;
-        self.pos += N as u64;
-        Ok(out)
+        self.reader.go_to(to).map_err(refused)
     }
 
     fn bytes(&mut self, len: u64, limit: u64) -> io::Result<Vec<u8>> {
-        if len > limit.min(self.end).saturating_sub(self.pos) {
-            return Err(invalid());
-        }
-        let mut out = vec![0; len as usize];
-        self.reader.read_exact(&mut out)?;
-        self.pos += len;
-        Ok(out)
-    }
-
-    fn u16(&mut self, e: Encoding) -> io::Result<u16> {
-        let b = self.array()?;
-        Ok(match e {
-            Encoding::ExplicitBe => u16::from_be_bytes(b),
-            _ => u16::from_le_bytes(b),
-        })
-    }
-
-    fn u32(&mut self, e: Encoding) -> io::Result<u32> {
-        let b = self.array()?;
-        Ok(match e {
-            Encoding::ExplicitBe => u32::from_be_bytes(b),
-            _ => u32::from_le_bytes(b),
-        })
+        self.reader.value(len, limit).map_err(refused)
     }
 
     fn header(&mut self, e: Encoding) -> io::Result<Header> {
-        let tag = Tag(self.u16(e)?, self.u16(e)?);
-        if tag.0 == 0xFFFE || e == Encoding::ImplicitLe {
-            let known = StandardDataDictionary.by_tag(tag);
-            return Ok(Header {
-                tag,
-                vr: known.map(|e| e.vr().relaxed()).filter(|v| *v != VR::UN),
-                stated: false,
-                len: self.u32(e)?,
-            });
-        }
-        // Codes that are not known have a 32-bit length.
-        let vr = VR::from_binary(self.array()?).unwrap_or(VR::UN);
-        let long = matches!(
-            vr,
-            VR::OB
-                | VR::OD
-                | VR::OF
-                | VR::OL
-                | VR::OV
-                | VR::OW
-                | VR::SQ
-                | VR::SV
-                | VR::UC
-                | VR::UN
-                | VR::UR
-                | VR::UT
-                | VR::UV
-        );
-        let len = if long {
-            self.array::<2>()?;
-            self.u32(e)?
-        } else {
-            u32::from(self.u16(e)?)
-        };
+        let h = self.reader.header(e, u64::MAX).map_err(refused)?;
+        let vr = h.vr().filter(|v| *v != VR::UN);
         Ok(Header {
-            tag,
-            vr: Some(vr).filter(|v| *v != VR::UN),
-            stated: vr != VR::UN,
-            len,
+            tag: h.tag,
+            vr,
+            stated: h.code.is_some() && vr.is_some(),
+            len: h.len,
         })
     }
 
@@ -636,7 +560,7 @@ impl Scan {
     fn top(&mut self, e: Encoding) -> io::Result<(Set, Option<PixelData>)> {
         let mut set = Set::new();
         let mut pixels = None;
-        while self.pos < self.end && !self.only_zeros()? {
+        while self.pos() < self.end() && !self.only_zeros()? {
             let h = self.header(e)?;
             if h.tag.0 == 0x7FE0 && matches!(h.tag.1, 0x08..=0x10) {
                 let found = self.pixel_data(&h, e)?;
@@ -644,7 +568,7 @@ impl Scan {
                     return Err(invalid());
                 }
             } else {
-                self.element(&h, e, self.end, 0, &mut set)?;
+                self.element(&h, e, self.end(), 0, &mut set)?;
             }
         }
         Ok((set, pixels))
@@ -652,19 +576,22 @@ impl Scan {
 
     /// Whether nothing but zeros follows, as after some old files.
     fn only_zeros(&mut self) -> io::Result<bool> {
-        let start = self.pos;
-        let mut zeros = true;
+        let start = self.pos();
         // First the size of a tag, which is enough in most cases.
-        let mut size = 4;
-        while zeros && self.pos < self.end {
-            let piece = self.bytes(size.min(self.end - self.pos), self.end)?;
-            zeros = piece.iter().all(|b| *b == 0);
-            size = 1 << 13;
-        }
-        if !zeros {
+        let tag = self.bytes(4.min(self.end() - start), u64::MAX)?;
+        if tag.iter().any(|b| *b != 0) {
             self.seek(start)?;
+            return Ok(false);
         }
-        Ok(zeros)
+        while self.pos() < self.end() {
+            let piece = self.bytes((1 << 13).min(self.end() - self.pos()), u64::MAX)?;
+            // Not data either. To go on after it would mean to look at the
+            // rest again for every few bytes.
+            if piece.iter().any(|b| *b != 0) {
+                return Err(invalid());
+            }
+        }
+        Ok(true)
     }
 
     fn pixel_data(&mut self, h: &Header, e: Encoding) -> io::Result<PixelData> {
@@ -677,9 +604,9 @@ impl Scan {
             ranges.remove(0);
             ranges
         } else {
-            let start = self.pos;
+            let start = self.pos();
             self.seek(start + u64::from(h.len))?;
-            std::iter::once(start..self.pos).collect()
+            std::iter::once(start..self.pos()).collect()
         };
         Ok(PixelData {
             tag: h.tag,
@@ -696,9 +623,9 @@ impl Scan {
             match h.tag {
                 SEQUENCE_END => return Ok(ranges),
                 ITEM if h.len != UNDEFINED => {
-                    let start = self.pos;
+                    let start = self.pos();
                     self.seek(start + u64::from(h.len))?;
-                    ranges.push(start..self.pos);
+                    ranges.push(start..self.pos());
                 }
                 _ => return Err(invalid()),
             }
@@ -717,7 +644,7 @@ impl Scan {
             // An icon: the fragments, each with its length.
             let mut bytes = Vec::new();
             for range in self.fragments(e)? {
-                let after = self.pos;
+                let after = self.pos();
                 self.seek(range.start)?;
                 let len = range.end - range.start;
                 bytes.extend(len.to_le_bytes());
@@ -733,7 +660,7 @@ impl Scan {
             };
             Value::Items(self.items(inner, limit, None, depth)?)
         } else if h.vr == Some(VR::SQ) {
-            let end = self.pos + u64::from(h.len);
+            let end = self.pos() + u64::from(h.len);
             if end > limit {
                 return Err(invalid());
             }
@@ -768,35 +695,33 @@ impl Scan {
         end: Option<u64>,
         depth: u32,
     ) -> io::Result<Vec<Set>> {
-        if depth > MAX_DEPTH {
-            return Err(invalid());
-        }
+        self.reader.check_depth(depth).map_err(refused)?;
         let mut items = Vec::new();
-        while end.is_none_or(|end| self.pos < end) {
+        while end.is_none_or(|end| self.pos() < end) {
             let item = self.header(e)?;
             match item.tag {
                 SEQUENCE_END if end.is_none() => break,
                 ITEM => {}
                 _ => return Err(invalid()),
             }
-            let item_end = (item.len != UNDEFINED).then(|| self.pos + u64::from(item.len));
+            let item_end = (item.len != UNDEFINED).then(|| self.pos() + u64::from(item.len));
             if item_end.is_some_and(|end| end > limit) {
                 return Err(invalid());
             }
             let mut set = Set::new();
-            while item_end.is_none_or(|end| self.pos < end) {
+            while item_end.is_none_or(|end| self.pos() < end) {
                 let h = self.header(e)?;
                 if h.tag == ITEM_END && item_end.is_none() {
                     break;
                 }
                 self.element(&h, e, item_end.unwrap_or(limit), depth + 1, &mut set)?;
             }
-            if item_end.is_some_and(|end| self.pos != end) {
+            if item_end.is_some_and(|end| self.pos() != end) {
                 return Err(invalid());
             }
             items.push(set);
         }
-        if end.is_some_and(|end| self.pos != end) {
+        if end.is_some_and(|end| self.pos() != end) {
             return Err(invalid());
         }
         Ok(items)
