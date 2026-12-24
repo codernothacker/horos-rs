@@ -1,0 +1,51 @@
+# Looks at the documents and PDF objects of crates/report with other programs: the schema of
+# OpenDocument, LibreOffice and pydicom. Made-up data only.
+name: Reports
+on:
+  push:
+    branches: [med1c]
+    paths: [crates/report/**, .github/workflows/report.yml]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  documents:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    env:
+      SCHEMA: https://docs.oasis-open.org/office/v1.2/os
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang nasm libreoffice-writer libxml2-utils poppler-utils
+      - run: mkdir out && VIEWER_REPORT_OUT="$PWD/out" cargo test -p viewer-report --no-fail-fast
+      - name: Schema
+        run: |
+          mkdir schema
+          for part in schema manifest-schema; do
+            curl -sSfL --retry 3 -o schema/$part.rng "$SCHEMA/OpenDocument-v1.2-os-$part.rng"
+          done
+          for file in template report; do
+            unzip -q out/$file.odt -d $file
+            xmllint --noout --nonet --relaxng schema/schema.rng $file/content.xml $file/styles.xml
+            xmllint --noout --nonet --relaxng schema/manifest-schema.rng $file/META-INF/manifest.xml
+          done
+      - name: LibreOffice
+        run: |
+          soffice --headless --convert-to pdf --outdir out/libreoffice out/template.odt out/report.odt
+          pdftotext -layout out/libreoffice/report.pdf - | tee text.txt
+          for word in "Example Ann" "EX-1" "A < B" "12.5 mm" "Slice 3 & 4" "24 December 2026" "no electronic signature"; do
+            grep -qF "$word" text.txt || { echo "missing: $word"; exit 1; }
+          done
+          test "$(pdfimages -list out/libreoffice/report.pdf | tail -n +3 | wc -l)" = 1
+          pdftoppm -r 70 -png out/libreoffice/report.pdf out/libreoffice/report
+      - name: pydicom
+        run: |
+          python3 -m venv venv && venv/bin/pip install -q pydicom==3.0.1
+          venv/bin/python -I crates/report/ci/check.py out
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: reports
+          path: out
+          retention-days: 7
