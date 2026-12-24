@@ -1,0 +1,309 @@
+//! What a view shows, in a form that can be written to a file, so that the program can show
+//! it again after a new start.
+//!
+//! Library ids and view settings only: nothing in here may name a patient.
+//!
+//! New values get a field with a default. A file from another version is then read as far as
+//! it is understood: unknown fields are ignored, and missing or damaged ones are the default.
+//! Raise [`VERSION`] only when an old field gets another meaning.
+
+use super::{StudyView, Tile};
+use crate::tasks::Services;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use viewer_engine::{
+    Command, Grid, Interpolation, ViewState, Viewport, WindowChoice, Windowing, Zoom,
+};
+use viewer_library::{SeriesId, StudyId};
+use viewer_types::{VoiFunction, Window};
+
+const VERSION: u32 = 1;
+/// More rows or columns than any layout has. The file may be damaged.
+const MOST: u32 = 16;
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedView {
+    #[serde(deserialize_with = "lenient")]
+    version: u32,
+    #[serde(deserialize_with = "lenient")]
+    study: i64,
+    /// Rows and columns.
+    #[serde(deserialize_with = "lenient")]
+    layout: [u32; 2],
+    #[serde(deserialize_with = "lenient")]
+    active: usize,
+    /// None for an empty one.
+    #[serde(deserialize_with = "lenient")]
+    tiles: Vec<Option<SavedTile>>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+struct SavedTile {
+    #[serde(deserialize_with = "lenient")]
+    series: i64,
+    /// From 0.
+    #[serde(deserialize_with = "lenient")]
+    image: usize,
+    #[serde(deserialize_with = "lenient")]
+    window: SavedWindow,
+    #[serde(deserialize_with = "lenient")]
+    invert: bool,
+    #[serde(deserialize_with = "lenient")]
+    flip_h: bool,
+    #[serde(deserialize_with = "lenient")]
+    flip_v: bool,
+    #[serde(deserialize_with = "lenient")]
+    rotation: f64,
+    /// Screen pixels per column. None shows the whole image.
+    #[serde(deserialize_with = "lenient")]
+    zoom: Option<f64>,
+    #[serde(deserialize_with = "lenient")]
+    interpolation: Interpolation,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+enum SavedWindow {
+    #[default]
+    Default,
+    PerFrame,
+    AutoRange,
+    Fixed {
+        center: f64,
+        width: f64,
+        function: SavedFunction,
+    },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+enum SavedFunction {
+    Linear,
+    LinearExact,
+    Sigmoid,
+    Lut,
+}
+
+/// The default for a value that cannot be read, so that it does not take the others along.
+fn lenient<'de, D: Deserializer<'de>, T: DeserializeOwned + Default>(d: D) -> Result<T, D::Error> {
+    let value = serde_json::Value::deserialize(d)?;
+    Ok(T::deserialize(value).unwrap_or_default())
+}
+
+impl SavedView {
+    /// None when the values may have another meaning.
+    pub fn study(&self) -> Option<StudyId> {
+        (self.version == VERSION).then_some(StudyId(self.study))
+    }
+}
+
+impl SavedTile {
+    fn new(series: SeriesId, state: &ViewState) -> Self {
+        Self {
+            series: series.0,
+            image: state.frame,
+            window: match state.window {
+                WindowChoice::Default => SavedWindow::Default,
+                WindowChoice::PerFrame => SavedWindow::PerFrame,
+                WindowChoice::AutoRange => SavedWindow::AutoRange,
+                WindowChoice::Fixed(w) => SavedWindow::Fixed {
+                    center: w.window.center,
+                    width: w.window.width,
+                    function: match w.function {
+                        VoiFunction::Linear => SavedFunction::Linear,
+                        VoiFunction::LinearExact => SavedFunction::LinearExact,
+                        VoiFunction::Sigmoid => SavedFunction::Sigmoid,
+                        VoiFunction::Lut => SavedFunction::Lut,
+                    },
+                },
+            },
+            invert: state.invert,
+            flip_h: state.flip_h,
+            flip_v: state.flip_v,
+            rotation: state.rotation,
+            zoom: match state.zoom {
+                Zoom::Fit => None,
+                Zoom::Scale(scale) => Some(scale),
+            },
+            interpolation: state.interpolation,
+        }
+    }
+
+    /// The commands refuse values that make no sense.
+    fn viewport(&self) -> Viewport {
+        let window = match self.window {
+            SavedWindow::Default => WindowChoice::Default,
+            SavedWindow::PerFrame => WindowChoice::PerFrame,
+            SavedWindow::AutoRange => WindowChoice::AutoRange,
+            SavedWindow::Fixed {
+                center,
+                width,
+                function,
+            } => WindowChoice::Fixed(Windowing {
+                window: Window { center, width },
+                function: match function {
+                    SavedFunction::Linear => VoiFunction::Linear,
+                    SavedFunction::LinearExact => VoiFunction::LinearExact,
+                    SavedFunction::Sigmoid => VoiFunction::Sigmoid,
+                    SavedFunction::Lut => VoiFunction::Lut,
+                },
+            }),
+        };
+        let mut viewport = Viewport::new(self.image.saturating_add(1), [1.0, 1.0]);
+        if self.flip_h {
+            viewport.apply(Command::FlipHorizontal);
+        }
+        if self.flip_v {
+            viewport.apply(Command::FlipVertical);
+        }
+        for command in [
+            Command::GoTo(self.image),
+            Command::SetWindow(window),
+            Command::SetInvert(self.invert),
+            Command::SetRotation(self.rotation),
+            Command::SetInterpolation(self.interpolation),
+            Command::SetZoom(self.zoom.map_or(Zoom::Fit, Zoom::Scale)),
+        ] {
+            viewport.apply(command);
+        }
+        viewport
+    }
+}
+
+impl StudyView {
+    pub fn save(&self) -> SavedView {
+        if let Some(saved) = &self.saved {
+            return saved.clone();
+        }
+        let tile = |tile: &Tile| {
+            let state = match tile {
+                Tile::Open(content) => content.viewport.state().clone(),
+                Tile::Waiting(request, _) => {
+                    let before = self.before.iter().find(|b| b.0 == *request);
+                    before.map(|b| b.1.state().clone()).unwrap_or_default()
+                }
+                Tile::Empty | Tile::Failed(..) => ViewState::default(),
+            };
+            Some(SavedTile::new(tile.series()?, &state))
+        };
+        SavedView {
+            version: VERSION,
+            study: self.study.0,
+            layout: [self.grid.rows(), self.grid.columns()],
+            active: self.active,
+            tiles: self.tiles.iter().map(tile).collect(),
+        }
+    }
+
+    /// Call right after [`Self::open`]. The tiles follow when the study has been read.
+    pub fn restore(&mut self, saved: SavedView) {
+        if saved.study() == Some(self.study) {
+            self.saved = Some(saved);
+        }
+    }
+
+    /// The study has been read. Tiles whose series does not exist any more stay empty, and an
+    /// image that does not becomes the last one there is. Returns whether something is shown.
+    pub(super) fn show_saved(&mut self, services: Services) -> bool {
+        let Some(saved) = self.saved.take() else {
+            return false;
+        };
+        let [rows, columns] = saved.layout.map(|n| n.clamp(1, MOST));
+        self.grid = Grid::new(rows, columns);
+        self.tiles.clear();
+        self.tiles.resize_with(self.grid.cells(), Tile::default);
+        self.active = saved.active.min(self.tiles.len() - 1);
+        for (i, tile) in saved.tiles.iter().enumerate().take(self.tiles.len()) {
+            let Some(tile) = tile else {
+                continue;
+            };
+            self.show_series(i, SeriesId(tile.series), services);
+            if let Tile::Waiting(request, _) = self.tiles[i] {
+                self.before.push((request, tile.viewport(), None));
+            }
+        }
+        self.tiles.iter().any(|t| t.series().is_some())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::testing::*;
+    use serde_json::{Value, json};
+
+    #[test]
+    fn a_view_comes_back_as_it_was() {
+        let folder = tempfile::tempdir().unwrap();
+        let mut p = with_data(folder.path(), 1, make_test_data::viewer::make);
+        app(&mut p).report = None;
+        open(&mut p, "EX-0100");
+        let id = view(app(&mut p)).unwrap().id;
+        app(&mut p).set_layout(id, 2, 2);
+        until(&mut p, "tiles", |a| view(a).unwrap().settled());
+        let v = app(&mut p).view_mut(id).unwrap();
+        v.activate(0);
+        for command in [
+            Command::GoTo(1),
+            Command::DragWindow { dx: 40.0, dy: 9.0 },
+            Command::FlipHorizontal,
+            Command::Rotate(1.0),
+            Command::ToggleInvert,
+            Command::SetZoom(Zoom::Scale(2.5)),
+        ] {
+            v.apply(command);
+        }
+        until(&mut p, "image", |a| view(a).unwrap().settled());
+        let saved = view(app(&mut p)).unwrap().save();
+        let study = saved.study().unwrap();
+        let text = serde_json::to_string(&saved).unwrap();
+        for name in ["Example", "EX-", "1.2.", "2.25"] {
+            assert!(!text.contains(name), "{name} in {text}");
+        }
+
+        let again = |p: &mut Program, saved: Value| {
+            let old = view(app(p)).unwrap().id;
+            app(p).close_view(old);
+            let id = app(p).open(study, None).unwrap();
+            let saved: SavedView = serde_json::from_value(saved).unwrap();
+            app(p).view_mut(id).unwrap().restore(saved.clone());
+            // Also when it is saved before the study has been read.
+            if saved.version == VERSION {
+                assert_eq!(app(p).view(id).unwrap().save(), saved);
+            }
+            until(p, "restored", |a| view(a).unwrap().settled());
+            view(app(p)).unwrap().save()
+        };
+        let value = serde_json::to_value(&saved).unwrap();
+        assert_eq!(again(&mut p, value.clone()), saved);
+
+        // A series and an image that are gone, and fields that nobody knows.
+        let mut other = value.clone();
+        other["later"] = json!({ "sync": true });
+        other["tiles"][1]["series"] = json!(987_654);
+        other["tiles"][0]["image"] = json!(5000);
+        other["tiles"][0]["colour"] = json!("hot");
+        other["tiles"][0]["window"] = json!({ "Clever": 7 });
+        let now = again(&mut p, other);
+        assert_eq!((now.tiles[1].clone(), now.layout), (None, [2, 2]));
+        let tile = now.tiles[0].as_ref().unwrap();
+        let before = saved.tiles[0].as_ref().unwrap();
+        assert!(
+            tile.image < 100 && tile.image > before.image,
+            "{tile:?} {before:?}"
+        );
+        assert_eq!(tile.window, SavedWindow::Default);
+        assert_eq!((tile.zoom, tile.flip_h), (Some(2.5), true));
+
+        // Nothing usable: the study opens as always.
+        for broken in [
+            json!({ "version": 1, "study": study.0, "tiles": 5, "layout": "x" }),
+            json!({ "version": 1, "study": study.0, "layout": [4_000_000_000_u32, 0] }),
+            json!({ "version": 2, "study": study.0, "layout": [2, 2] }),
+        ] {
+            let now = again(&mut p, broken);
+            assert!(now.tiles[0].is_some());
+        }
+        assert!(serde_json::from_value::<SavedView>(json!({})).is_ok());
+    }
+}
