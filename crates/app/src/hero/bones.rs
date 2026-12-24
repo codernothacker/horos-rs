@@ -419,9 +419,12 @@ mod tests {
         ball(&mut v, [62.0, 40.0, 20.0], 8.0, 350.0);
         // As bright as the vessel, in a shell.
         ball(&mut v, [40.0, 25.0, 20.0], 8.0, 900.0);
-        for n in 0..12 {
-            let n = n as f32;
-            ball(&mut v, [40.0, 25.0, 20.0], 6.5 - n / 2.0, 390.0 - 20.0 * n);
+        let inside = |x: f32, y: f32, z: f32| (x - 40.0).hypot(y - 25.0).hypot(z - 20.0);
+        for (i, v) in v.iter_mut().enumerate() {
+            let r = inside((i % w) as f32, (i / w % h) as f32, (i / (w * h)) as f32);
+            if r < 6.5 {
+                *v = 160.0 + 38.0 * r;
+            }
         }
         v
     }
@@ -448,7 +451,8 @@ mod tests {
         assert_eq!(at(&v, [50, 55, 25]), 800.0);
         assert_eq!(at(&v, [50, 55, 22]), 120.0, "its spongy inside");
         assert_eq!(at(&v, [62, 40, 20]), -250.0);
-        assert!(at(&v, [40, 25, 20]) > 0.0, "bright bone");
+        let bright = at(&v, [40, 25, 20]);
+        assert!(bright > 0.0, "bright bone {bright}");
         assert_eq!((at(&v, [50, 30, 20]), at(&v, [2, 2, 2])), (0.0, 0.0));
         // Without contrast medium only bone is left.
         let mut v = raw;

@@ -433,7 +433,7 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
     }
     for s in [
         series(9001, 1, "Lung", LUNG, 40),
-        series(9001, 2, "Soft tissue", SOFT, 40),
+        series(9001, 2, "Soft tissue", SOFT, 120),
     ] {
         write(&mut files, &before, &maria, (&day(400), "101500"), name, &s)?;
     }
