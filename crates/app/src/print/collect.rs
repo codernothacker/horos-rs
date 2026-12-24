@@ -2,7 +2,7 @@
 
 use crate::films;
 use crate::roi::{Drawing, Sheet, is_roi_series};
-use crate::viewer::{SavedPicture, SavedView};
+use crate::viewer::{SavedPicture, SavedView, marked};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -77,8 +77,12 @@ pub fn collect(
     let mut rows = library.series(order.study).map_err(|e| e.to_string())?;
     // Files with ROIs are no images of the patient, their ROIs are drawn on the images.
     rows.retain(|r| !is_roi_series(r));
+    let shown = tiles.iter().flatten().map(|t| t.series);
+    let marked: Vec<_> = shown
+        .filter_map(|id| marked::row_of(order.study, id))
+        .collect();
     let every = order.every.max(1);
-    let row = |id: SeriesId| rows.iter().find(|r| r.id == id);
+    let row = |id: SeriesId| rows.iter().chain(&marked).find(|r| r.id == id);
     let tile = |id: SeriesId| {
         let all = tiles.iter().flatten();
         active.into_iter().chain(all).find(|t| t.series == id)
@@ -89,7 +93,7 @@ pub fn collect(
     let mut add =
         |row, tile: Option<_>, places: &dyn Fn(&[FrameEntry]) -> Vec<usize>, all: bool| {
             let row: &SeriesRow = row;
-            let entries = library.frame_entries(row.id).map_err(|e| e.to_string())?;
+            let entries = marked::frame_entries(library, order.study, row.id)?;
             let mut entries: Vec<FrameEntry> = entries;
             if !all && tile.is_some_and(|t: &SavedPicture| t.only_key_images) {
                 entries.retain(|e| e.key_image);

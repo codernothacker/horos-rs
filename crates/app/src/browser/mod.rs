@@ -43,6 +43,7 @@ pub use words::{count, series as series_title, size, study as study_name, time};
 
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
+use crate::viewer::marked::Marked;
 use crate::viewer::{self, Gfx};
 use delete::Deleting;
 use dialog::Dialog;
@@ -80,6 +81,8 @@ pub enum Request {
         study: StudyId,
         series: Option<SeriesId>,
     },
+    /// The key images, or those with ROIs, of these studies or of one series.
+    OpenMarked(Marked, Vec<StudyId>, Option<SeriesId>),
     /// Closes tabs and windows that show these studies. They are gone in the next frame, see
     /// [`BrowserContext::open_studies`].
     CloseStudies(Vec<StudyId>),

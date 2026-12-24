@@ -6,6 +6,7 @@ use super::{Browser, BrowserContext, Request, icons};
 use crate::feature::{self, Command, FeatureTab, Kind};
 use crate::theme;
 use crate::toolbar::{self, Entry, Item, Look, Place};
+use crate::viewer::marked::Marked;
 use eframe::egui::{self, Key, Popup, Ui, vec2};
 use std::sync::Arc;
 
@@ -20,6 +21,7 @@ enum Tool {
     Delete,
     Viewers,
     Viewer,
+    Marked,
     Report,
     Interval,
     Modality,
@@ -31,9 +33,9 @@ enum Tool {
 /// Name of the toolbar, for its sheet.
 pub const TOOLBAR: &str = "studies";
 
-/// What Horos has as well, but this program not yet, is not here: e-mail, movies, meta-data,
-/// "ROIs & Keys" and the 4D viewer.
-fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 16] {
+/// What Horos has as well, but this program not yet, is not here: e-mail, movies, meta-data
+/// and the 4D viewer.
+fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
     let item = |what, key, name, place, rank, active| {
         Entry::Item(Item {
             what,
@@ -59,6 +61,7 @@ fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 16] {
         Entry::Space,
         usual(T::Viewers, "viewers", "Viewers", 4),
         usual(T::Viewer, "viewer", "2D Viewer", 8),
+        usual(T::Marked, "rois-keys", "ROIs & Keys", 1),
         usual(T::Report, "report", "Report", 7),
         item(
             T::Interval,
@@ -124,6 +127,7 @@ impl Browser {
             Tool::Interval => return self.interval_tool(ui),
             Tool::Modality => return self.modality_tool(ui),
             Tool::Search => return self.search_tool(ui),
+            Tool::Marked => return self.marked_tool(ui, some, cx),
             Tool::More => {
                 let more = toolbar::button(ui, "More", Icon::More, false, "More");
                 Popup::menu(&more).show(|ui| self.list_menu(ui, cx));
@@ -232,8 +236,58 @@ impl Browser {
                 cx.settings.albums ^= true;
                 cx.requests.push(Request::SaveSettings);
             }
-            Tool::Import | Tool::Interval | Tool::Modality | Tool::Search | Tool::More => {}
+            Tool::Import
+            | Tool::Interval
+            | Tool::Modality
+            | Tool::Search
+            | Tool::Marked
+            | Tool::More => {}
         }
+    }
+
+    /// As in Horos: only the key images with Alt, only the images with ROIs with Shift. The
+    /// menu of the button has all three.
+    fn marked_tool(&mut self, ui: &mut Ui, some: bool, cx: &mut BrowserContext) {
+        let held = ui.input(|i| i.modifiers);
+        let marked = match held {
+            _ if held.alt => Marked::Keys,
+            _ if held.shift => Marked::Rois,
+            _ => Marked::Both,
+        };
+        let hint = match marked {
+            Marked::Keys => "View all key images of the selected studies",
+            Marked::Rois => "View all images with ROIs of the selected studies",
+            Marked::Both => {
+                "View all key images and images with ROIs of the selected studies\n\
+                 With Alt only key images, with Shift only images with ROIs"
+            }
+        };
+        let button = ui.add_enabled_ui(some, |ui| {
+            toolbar::button(ui, marked.short(), Icon::Marked(marked), false, hint)
+        });
+        let button = button.inner;
+        button.context_menu(|ui| self.marked_entries(ui, cx));
+        if button.clicked() {
+            ui.close();
+            self.open_marked(marked, cx);
+        }
+    }
+
+    pub(super) fn marked_entries(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        for marked in Marked::ALL {
+            if ui.button(marked.open_text()).clicked() {
+                self.open_marked(marked, cx);
+            }
+        }
+    }
+
+    fn open_marked(&mut self, marked: Marked, cx: &mut BrowserContext) {
+        let within = match self.chosen_series()[..] {
+            [series] => Some(series),
+            _ => None,
+        };
+        let wish = Request::OpenMarked(marked, self.selected(), within);
+        cx.requests.push(wish);
     }
 
     // What the toolbar and the menus do with the selection

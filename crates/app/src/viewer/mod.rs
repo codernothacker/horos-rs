@@ -11,6 +11,7 @@ mod icons;
 mod key_images;
 mod keys;
 mod link;
+pub mod marked;
 mod menu;
 mod mouse;
 mod pair;
@@ -298,7 +299,9 @@ impl StudyView {
                 if self.show_saved(services) {
                     return;
                 }
-                let known = |id: &SeriesId| self.series.iter().any(|s| s.id == *id);
+                let known = |id: &SeriesId| {
+                    marked::Marked::of(*id).is_some() || self.series.iter().any(|s| s.id == *id)
+                };
                 if let Some(first) = self.start.take().filter(known) {
                     self.show_series(0, first, services);
                 } else if !std::mem::replace(&mut self.laid_out, true) {
@@ -402,6 +405,12 @@ impl StudyView {
                         let images = KeyImages::new(entries, only);
                         let mut content = Content::with(row, images, services.loader);
                         content.set_smooth(self.smooth);
+                        if marked::Marked::of(content.row.id).is_some() {
+                            // They are of many kinds.
+                            content.viewport.apply_unrecorded(Command::SetWindow(
+                                viewer_engine::WindowChoice::PerFrame,
+                            ));
+                        }
                         if let Some((_, kept)) = before {
                             content.restore(&kept);
                         }
@@ -420,14 +429,18 @@ impl StudyView {
     // Commands, used by the widgets, the tests and `--flow`.
 
     pub fn show_series(&mut self, tile: usize, id: SeriesId, services: Services) {
-        let Some(row) = self.series.iter().find(|s| s.id == id && is_shown(s)) else {
+        let own = self.series.iter().find(|s| s.id == id && is_shown(s));
+        let Some(row) = own.cloned().or_else(|| marked::row_of(self.study, id)) else {
             return;
         };
         let Some(place) = self.tiles.get_mut(tile) else {
             return;
         };
         self.requests += 1;
-        *place = Tile::Waiting(self.requests, row.clone());
+        *place = Tile::Waiting(self.requests, row);
+        if self.read_marked(id, self.requests, services) {
+            return;
+        }
         let (view, request, library) = (self.id, self.requests, services.library.clone());
         services.tasks.query(move |bus: &Bus| {
             let frames = library.frame_entries(id).map_err(|e| e.to_string());

@@ -4,6 +4,7 @@
 use super::base::OpenStudy;
 use super::{Picture, Stage, Step};
 use crate::app::App;
+use crate::viewer::marked::Marked;
 use crate::viewer::{StudyView, ViewRequest};
 use eframe::egui::{self, Color32, ColorImage, ViewportId};
 use serde::{Deserialize, Serialize};
@@ -41,6 +42,9 @@ pub fn steps(restarts: usize) -> Vec<Box<dyn Step>> {
     }));
     for on in [true, false] {
         steps.push(Box::new(Beside { on }));
+    }
+    for on in [true, false] {
+        steps.push(Box::new(MarkedImages { on }));
     }
     steps.push(Box::new(OneMore));
     steps.push(Box::new(Lose));
@@ -319,6 +323,59 @@ impl Step for Beside {
         let settled = stage.settled(app);
         let rois = stage.view_mut(app)?.rois();
         Ok(settled && (!self.on || (rois.has_region() && rois.has_details())))
+    }
+}
+
+/// "ROIs & Keys" of the list, and back to the series.
+struct MarkedImages {
+    on: bool,
+}
+
+impl Step for MarkedImages {
+    fn name(&self) -> String {
+        let name = if self.on {
+            "rois-and-keys"
+        } else {
+            "back-to-the-series"
+        };
+        name.into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let study = stage.view_mut(app)?.study;
+        if self.on {
+            app.open_marked(Marked::Both, vec![study], None);
+        } else {
+            let library = app.library().ok_or("no library")?.clone();
+            let series = library.series(study).map_err(|e| e.to_string())?;
+            app.open(
+                study,
+                series.iter().find(|s| s.frame_count > 0).map(|s| s.id),
+            );
+        }
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let shown = stage.view_mut(app)?.tile_series(0);
+        let marked = shown.is_some_and(|s| Marked::of(s).is_some());
+        Ok(marked == self.on && stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let view = stage.view_mut(app)?;
+        let count = view.active().map(|c| c.viewport.frame_count());
+        let rois = view.rois().on_image(0).len();
+        stage.note = Some(format!("{count:?} images, {rois} ROIs on the first"));
+        if rois == 0 || (self.on && count != Some(1)) {
+            return Err("not the image with the ROIs".into());
+        }
+        Ok(())
     }
 }
 
