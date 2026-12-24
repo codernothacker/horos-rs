@@ -12,12 +12,19 @@
 
 mod bar;
 mod canvas;
+mod commands;
+#[cfg(test)]
+mod commands_tests;
+mod growing;
+mod horos_file;
 #[cfg(test)]
 mod horos_tests;
 mod icons;
 mod images;
 mod input;
+mod list;
 mod notices;
+mod order;
 mod paint;
 mod panel;
 mod settings;
@@ -30,36 +37,73 @@ mod values;
 mod worker;
 
 pub use canvas::Canvas;
+pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
 pub use input::Under;
+pub use list::WIDTH as LIST_WIDTH;
 pub use settings::Settings;
 pub use worker::Answer;
 
 pub use bar::TOOLS;
 
 use crate::feature::Request;
-use crate::tasks::{Services, lock};
+use crate::tasks::{Bus, Services, lock};
 use crate::viewer::ViewId;
 use eframe::egui::{self, Rect, Vec2};
+use growing::Growing;
 use images::{Facts, Images, Known};
+use order::Order;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use store::{Choice, Found, ImageSnapshot, Loaded, RoiSnapshot, SaveFailure, Snapshot, Store};
 use values::{Measured, Pixels};
-use viewer_library::{ImageId, StudyId};
+use viewer_engine::LoadedFrame;
+use viewer_library::{ImageId, SeriesId, SeriesRow, StudyId};
 #[cfg(test)]
 use viewer_roi::Point;
 use viewer_roi::Roi;
 use viewer_roi_store::Version;
-use viewer_roi_tools::{Document, Editor, ImageKey, Limits, Refusal, RoiId, Tool};
+use viewer_roi_tools::{Clipboard, Document, Editor, ImageKey, Limits, Refusal, RoiId, Tool};
 use worker::{Job, Worker};
 
 /// Saved when nothing was changed for so long.
 const PAUSE: Duration = Duration::from_secs(2);
 /// After a save that failed.
 const AGAIN: Duration = Duration::from_secs(30);
+
+/// Whether a series only has files with ROIs of this program or of Horos. They are shown on
+/// the images, and are no images themselves.
+pub fn is_roi_series(series: &SeriesRow) -> bool {
+    matches!(
+        (series.modality.as_str(), series.description.as_str()),
+        (
+            "SR",
+            "ROI measurements" | viewer_roi::horos::SERIES_DESCRIPTION
+        ) | ("SEG", "ROI segmentation")
+    )
+}
+
+/// What becomes of ROIs in de-identified copies. For the user, before they are made.
+pub fn note_on_copies(profile: &viewer_deid::Profile) -> String {
+    let reports = if profile.allow_structured_reports {
+        "The copies of ROI files are emptied: outlines, values and names are not in them."
+    } else {
+        "Files with ROIs are reports, which are left out of the copies."
+    };
+    let brushes = if profile.clean_descriptors {
+        "Brush ROIs go along as segmentations, without their names."
+    } else {
+        "Brush ROIs go along as segmentations, with the names that you typed. Make sure that \
+         they name nobody."
+    };
+    format!("ROIs: {reports} {brushes}")
+}
+
+/// For copies that name the patient.
+pub const NOTE_ON_SENDING: &str =
+    "ROIs of the studies go along, with the names and comments that you typed.";
 
 type Entry = (RoiId, Arc<Roi>);
 type OnImage = (ImageKey, Vec<Entry>);
@@ -123,6 +167,8 @@ pub struct Label {
 }
 
 pub struct Rois {
+    view: ViewId,
+    bus: Bus,
     /// The tile that commands without a pointer are for.
     pub active: usize,
     document: Document,
@@ -183,9 +229,24 @@ pub struct Rois {
     /// How far the user moved the values of an ROI.
     moved_labels: HashMap<RoiId, Vec2>,
     drawings: paint::Drawings,
+    /// Of region growing.
+    previews: HashMap<ImageKey, paint::Drawings>,
     form: panel::Form,
     /// Chosen in the menu, back or forth.
     undo_asked: Option<bool>,
+
+    // Of the commands and the list.
+    /// The images by series. `None` until the library has answered.
+    order: Option<Arc<Order>>,
+    /// Raised with every answer about the order.
+    ordered: u64,
+    clipboard: Option<Clipboard>,
+    range: Option<commands::Range>,
+    growing: Option<Growing>,
+    volume: Option<commands::Volume>,
+    table: Option<commands::Table>,
+    rows: list::Rows,
+    jump: Option<(SeriesId, Place)>,
 }
 
 impl Rois {
@@ -196,11 +257,14 @@ impl Rois {
         let reading = match &worker {
             Ok(worker) => {
                 worker.ask(Job::Load);
+                worker.ask(Job::Order);
                 Reading::Runs
             }
             Err(_) => Reading::Failed("the system gave no thread".into()),
         };
         Self {
+            view,
+            bus: services.tasks.bus.clone(),
             active: 0,
             document: Document::new(Limits::default()),
             editor: Editor::default(),
@@ -239,8 +303,18 @@ impl Rois {
             on_screen: Vec::new(),
             moved_labels: HashMap::new(),
             drawings: paint::Drawings::default(),
+            previews: HashMap::new(),
             form: panel::Form::default(),
             undo_asked: None,
+            order: None,
+            ordered: 0,
+            clipboard: None,
+            range: None,
+            growing: None,
+            volume: None,
+            table: None,
+            rows: list::Rows::default(),
+            jump: None,
         }
     }
 
@@ -254,6 +328,7 @@ impl Rois {
     pub fn settled(&self) -> bool {
         !matches!(self.reading, Reading::Runs)
             && self.waiting.is_none()
+            && self.ordered > 0
             && self.labels.iter().all(|l| !l.is_waiting())
     }
 
@@ -378,6 +453,7 @@ impl Rois {
         self.images.forget_facts();
         self.forget_values();
         self.ask(Job::Look);
+        self.ask(Job::Order);
     }
 
     /// After an answer to a job of before, nobody asks for it any more.
@@ -386,6 +462,8 @@ impl Rois {
         self.measured.clear();
         self.unreadable.clear();
         self.texts.clear();
+        self.rows = list::Rows::default();
+        self.forget_volume();
         if let Some(worker) = &self.worker {
             lock(&worker.shared.wanted).clear();
         }
@@ -434,6 +512,18 @@ impl Rois {
             },
             Answer::Facts(..) | Answer::Stats(..) => {}
             Answer::Saved(result) => self.save_ended(result),
+            Answer::Order(order) => {
+                self.ordered += 1;
+                if let Ok(order) = order {
+                    self.order = Some(order);
+                }
+            }
+            Answer::Picked(place, paths) => self.open_files_on(place, paths),
+            Answer::Opened(key, opened) => self.files_opened(key, opened),
+            Answer::Grown(number, found) => self.grown(number, found),
+            Answer::Volume(revision, result) => self.volume_ended(revision, result),
+            Answer::TablePath(path) => self.write_table(path),
+            Answer::Table(result) => self.table_ended(result),
         }
     }
 
@@ -601,7 +691,7 @@ impl Rois {
         self.texts.retain(|id, t| same_roi(document, *id, &t.0));
         if let Some(worker) = &self.worker {
             let mut wanted = lock(&worker.shared.wanted);
-            wanted.retain(|id, of| same_roi(document, *id, of));
+            wanted.retain(|id, of| same_roi(document, *id, &of.0));
         }
     }
 
@@ -702,6 +792,7 @@ impl Rois {
             services.ask(Request::LibraryChanged);
         }
         self.look_for_changes();
+        self.continue_commands();
         if let Some(leaving) = self.leaving {
             if !self.is_unsaved() {
                 self.leaving = None;
@@ -804,10 +895,18 @@ impl Rois {
 
     /// Whether everything is known that can be known of the pixels under this outline. Asks
     /// for it otherwise.
-    fn count_pixels(&mut self, id: RoiId, roi: &Arc<Roi>, on: &Canvas) -> bool {
+    fn count_pixels(
+        &mut self,
+        id: RoiId,
+        roi: &Arc<Roi>,
+        place: &Place,
+        frame: Option<&Arc<LoadedFrame>>,
+        histogram: bool,
+    ) -> bool {
         let same = |of: &Arc<Roi>| Arc::ptr_eq(of, roi);
+        let enough = |m: &Measured| same(&m.of) && (!histogram || m.histogram.is_some());
         if !values::shows_pixels(&roi.shape)
-            || self.measured.get(&id).is_some_and(|m| same(&m.of))
+            || self.measured.get(&id).is_some_and(enough)
             || self.unreadable.get(&id).is_some_and(same)
         {
             return true;
@@ -816,15 +915,17 @@ impl Rois {
             return false;
         };
         let mut wanted = lock(&worker.shared.wanted);
-        if !wanted.get(&id).is_some_and(same) {
-            wanted.insert(id, Arc::clone(roi));
+        let asked = |w: &(Arc<Roi>, bool)| same(&w.0) && (w.1 || !histogram);
+        if !wanted.get(&id).is_some_and(asked) {
+            wanted.insert(id, (Arc::clone(roi), histogram));
             drop(wanted);
             self.ask(Job::Stats {
                 epoch: self.epoch,
                 id,
                 roi: Arc::clone(roi),
-                place: on.place.clone(),
-                frame: Some(Arc::clone(&on.frame)),
+                place: place.clone(),
+                frame: frame.map(Arc::clone),
+                histogram,
             });
         }
         false
@@ -837,7 +938,7 @@ impl Rois {
         {
             return lines.clone();
         }
-        let complete = self.count_pixels(id, roi, on);
+        let complete = self.count_pixels(id, roi, &on.place, Some(&on.frame), false);
         let pixels = match self.stats_of(id, roi) {
             Some(result) => Pixels::Known(result),
             None if complete => Pixels::Unreadable,

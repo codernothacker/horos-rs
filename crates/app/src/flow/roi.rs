@@ -39,6 +39,9 @@ pub fn steps(restarts: usize) -> Vec<Box<dyn Step>> {
         name: "the-same-as-before",
         from: "every-kind",
     }));
+    for on in [true, false] {
+        steps.push(Box::new(Beside { on }));
+    }
     steps.push(Box::new(OneMore));
     steps.push(Box::new(Lose));
     steps
@@ -277,6 +280,45 @@ impl Step for Again {
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, all: &[Picture]) -> Result<(), String> {
         compare(stage, app, all, self.from)
+    }
+}
+
+/// The list, the statistics of one ROI, and a region that grows through the series.
+struct Beside {
+    on: bool,
+}
+
+impl Step for Beside {
+    fn name(&self) -> String {
+        let name = if self.on {
+            "list-and-region"
+        } else {
+            "list-put-away"
+        };
+        name.into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        app.settings_mut().viewer.rois.list = self.on;
+        let rois = stage.view_mut(app)?.rois_mut();
+        if self.on {
+            rois.try_growing(0, [60.0, 90.0], 10.0)
+        } else {
+            rois.end_growing();
+            rois.set_tool(None);
+            Ok(())
+        }
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let settled = stage.settled(app);
+        let rois = stage.view_mut(app)?.rois();
+        Ok(settled && (!self.on || (rois.has_region() && rois.has_details())))
     }
 }
 

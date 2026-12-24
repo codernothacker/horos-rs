@@ -1,20 +1,24 @@
 //! The thread of an open study that reads files, counts pixels and saves.
 
 use super::images::{Facts, Place};
+use super::order::Order;
 use super::store::{Loaded, SaveFailure, Saved, Snapshot, Store};
 use super::values::Measured;
+use super::{growing, horos_file, list};
 use crate::tasks::{Bus, Message, lock};
 use crate::viewer::{self, ViewId};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use viewer_engine::{CancelToken, DicomSource, FrameSource, LoadedFrame};
 use viewer_library::ImageId;
-use viewer_roi::{Channel, Roi};
-use viewer_roi_store::Version;
+use viewer_roi::{Channel, Roi, SeriesVolume, volume_over_series};
+use viewer_roi_store::{CsvOptions, Version};
 use viewer_roi_tools::{ImageKey, RoiId};
+use viewer_types::PlaneGeometry;
 
 /// The first number is that of the state of the study that the answer belongs to.
 pub enum Answer {
@@ -24,6 +28,17 @@ pub enum Answer {
     /// `None` when the image cannot be decoded.
     Stats(u64, RoiId, Arc<Roi>, Option<Measured>),
     Saved(Result<Box<Saved>, SaveFailure>),
+    Order(Result<Arc<Order>, String>),
+    /// Files that the user chose for an image.
+    Picked(Place, Vec<PathBuf>),
+    Opened(ImageKey, Result<horos_file::Opened, String>),
+    /// The number says which search it was.
+    Grown(u64, Result<Box<growing::Found>, String>),
+    /// Of this revision of the document.
+    Volume(u64, Result<SeriesVolume, String>),
+    TablePath(Option<PathBuf>),
+    /// How many ROIs were written.
+    Table(Result<usize, String>),
 }
 
 pub enum Job {
@@ -38,10 +53,18 @@ pub enum Job {
         place: Place,
         /// The pixels on the screen, if it is there.
         frame: Option<Arc<LoadedFrame>>,
+        histogram: bool,
     },
+    Order,
+    Open(ImageKey, Place, Vec<PathBuf>),
+    Volume(u64, Vec<PlaneGeometry>, Vec<(usize, Arc<Roi>)>),
+    Table(Snapshot, CsvOptions, PathBuf),
     /// The number says which one it was.
     Save(u64, Snapshot),
 }
+
+/// The outlines, and whether their histogram is wanted as well.
+type Wanted = HashMap<RoiId, (Arc<Roi>, bool)>;
 
 /// What the thread and the view both know.
 #[derive(Default)]
@@ -49,7 +72,7 @@ pub struct Shared {
     /// Locked for as long as a version is saved.
     pub versions: Mutex<Versions>,
     /// The outlines whose pixels are wanted now. Work for others is left out.
-    pub wanted: Mutex<HashMap<RoiId, Arc<Roi>>>,
+    pub wanted: Mutex<Wanted>,
     /// The view has saved for the last time.
     pub ended: AtomicBool,
 }
@@ -114,9 +137,9 @@ fn run(job: Job, store: &Store, shared: &Shared, images: &DicomSource) -> Option
             roi,
             place,
             frame,
+            histogram,
         } => {
-            let wanted =
-                |w: &HashMap<RoiId, Arc<Roi>>| w.get(&id).is_some_and(|now| Arc::ptr_eq(now, &roi));
+            let wanted = |w: &Wanted| w.get(&id).is_some_and(|now| Arc::ptr_eq(&now.0, &roi));
             if !wanted(&lock(&shared.wanted)) {
                 return None;
             }
@@ -124,9 +147,27 @@ fn run(job: Job, store: &Store, shared: &Shared, images: &DicomSource) -> Option
             let frame = frame.or_else(|| read().map(Arc::new));
             let measured = frame.map(|f| Measured {
                 result: roi.statistics(&f.frame, Channel::Value),
+                histogram: histogram.then(|| roi.histogram(&f.frame, Channel::Value, list::BINS)),
                 of: Arc::clone(&roi),
             });
             Some(Answer::Stats(epoch, id, roi, measured))
+        }
+        Job::Order => {
+            let order = Order::read(&store.library, store.study);
+            Some(Answer::Order(order.map(Arc::new)))
+        }
+        Job::Open(key, place, paths) => {
+            let facts = Facts::read(key, &place, images);
+            let opened = facts.map(|facts| horos_file::open(&paths, &facts));
+            Some(Answer::Opened(key, opened))
+        }
+        Job::Volume(revision, planes, rois) => {
+            let rois: Vec<(usize, &Roi)> = rois.iter().map(|(i, r)| (*i, &**r)).collect();
+            let result = volume_over_series(&planes, &rois).map_err(|e| e.to_string());
+            Some(Answer::Volume(revision, result))
+        }
+        Job::Table(snapshot, options, path) => {
+            Some(Answer::Table(store.write_table(&snapshot, options, &path)))
         }
         Job::Save(number, snapshot) => {
             let mut versions = lock(&shared.versions);
