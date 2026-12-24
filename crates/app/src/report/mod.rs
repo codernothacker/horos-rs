@@ -119,8 +119,8 @@ pub enum Wanted {
 
 /// Results of work on other threads.
 pub enum Answer {
-    /// All drafts, at the start, and how many cannot be read.
-    Drafts(Vec<Draft>, usize),
+    /// At the start.
+    Drafts(Loaded),
     Draft(Box<Info>),
     /// Another state of the same draft was made without the watch.
     Changed(Box<Info>),
@@ -209,23 +209,41 @@ fn dialog(
     })
 }
 
+/// What was there at the start.
+pub struct Loaded {
+    drafts: Vec<Draft>,
+    /// How many cannot be read.
+    bad: usize,
+    /// The library has got reports that were waiting.
+    taken: bool,
+}
+
 /// At the start: all drafts, with what was saved while the program did not run, and finished
 /// reports that the library does not have yet.
-fn load(library: &Library, drafts: &Drafts, folder: &Path) -> (Vec<Draft>, usize) {
+fn load(library: &Library, drafts: &Drafts, folder: &Path) -> Loaded {
     // What another start has left, such as a PDF that was open in another program.
     let _ = std::fs::remove_dir_all(folder);
     let Ok(mut listed) = drafts.list() else {
-        return (Vec::new(), 1);
+        return Loaded {
+            drafts: Vec::new(),
+            bad: 1,
+            taken: false,
+        };
     };
+    let mut taken = false;
     for draft in &mut listed.drafts {
         let waiting = draft.finished().iter().filter(|f| f.waits.is_some());
         let waiting: Vec<String> = waiting.map(|f| f.uid.clone()).collect();
         for uid in waiting {
             // It is tried again at the next start.
-            let _ = work::take_in(library, draft, &uid, folder);
+            taken |= work::take_in(library, draft, &uid, folder).is_ok();
         }
     }
-    (listed.drafts, listed.bad.len())
+    Loaded {
+        drafts: listed.drafts,
+        bad: listed.bad.len(),
+        taken,
+    }
 }
 
 impl Report {
@@ -290,10 +308,12 @@ impl Report {
     }
 
     /// The study and its finished reports.
-    fn read(&self, tab: u32, services: Services) {
-        let Some(study) = self.pages.get(&tab).map(|p| p.study) else {
+    fn read(&mut self, tab: u32, services: Services) {
+        let Some(page) = self.pages.get_mut(&tab) else {
             return;
         };
+        page.reading += 1;
+        let study = page.study;
         self.run(services, move |library, post, _| {
             let read = || -> Result<Reports, String> {
                 let row = library.study(study).map_err(|e| e.to_string())?;
@@ -505,8 +525,15 @@ impl Report {
     fn receive(&mut self, answer: Answer, cx: &mut FeatureContext) {
         let services = cx.services;
         match answer {
-            Answer::Drafts(drafts, bad) => {
+            Answer::Drafts(Loaded { drafts, bad, taken }) => {
                 (self.loaded, self.bad) = (true, bad);
+                if taken {
+                    // A tab may have read the library before.
+                    services.ask(Request::LibraryChanged);
+                    for tab in self.pages.keys().copied().collect::<Vec<_>>() {
+                        self.read(tab, services);
+                    }
+                }
                 for draft in drafts {
                     self.add(draft);
                 }
@@ -637,8 +664,7 @@ impl Feature for Report {
         }
         self.run(cx.services, move |library, post, folder| {
             let drafts = Drafts::new(library.root().join(DRAFTS));
-            let (drafts, bad) = load(library, &drafts, folder);
-            post.send(Answer::Drafts(drafts, bad));
+            post.send(Answer::Drafts(load(library, &drafts, folder)));
         });
     }
 

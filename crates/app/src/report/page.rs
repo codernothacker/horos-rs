@@ -81,6 +81,8 @@ pub struct ReportPage {
     pub study: StudyId,
     row: Option<Box<StudyRow>>,
     read: bool,
+    /// Answers that are on their way.
+    pub reading: usize,
     pub versions: Vec<Shown>,
     unreadable: usize,
     pub creating: bool,
@@ -120,6 +122,7 @@ impl ReportPage {
             study,
             row: None,
             read: false,
+            reading: 0,
             versions: Vec::new(),
             unreadable: 0,
             creating: false,
@@ -229,11 +232,13 @@ impl ReportPage {
     pub fn receive(&mut self, step: Step, ctx: &egui::Context) -> bool {
         match step {
             Step::Read(Ok(read)) => {
+                self.reading = self.reading.saturating_sub(1);
                 self.read = true;
                 self.row = read.row;
                 (self.versions, self.unreadable) = (read.versions, read.unreadable);
             }
             Step::Read(Err(e)) => {
+                self.reading = self.reading.saturating_sub(1);
                 self.read = true;
                 self.error = Some(e);
             }
@@ -306,7 +311,7 @@ impl ReportPage {
             Some(Stage::Look(look)) => look.drawing,
             _ => false,
         };
-        self.read && !self.creating && !busy
+        self.read && self.reading == 0 && !self.creating && !busy
     }
 
     /// Without patient data.
