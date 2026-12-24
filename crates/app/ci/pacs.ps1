@@ -26,7 +26,7 @@ AETable BEGIN
 ARCHIVE $PWD\area RW (50, 1024mb) ANY
 AETable END
 "@ | Set-Content -Encoding ascii dcmqrscp.cfg
-$archive = Start-Process "$dcmtk\bin\dcmqrscp.exe" -ArgumentList "-v", "-s", "-dhl", "-c", "dcmqrscp.cfg" `
+$archive = Start-Process "$dcmtk\bin\dcmqrscp.exe" -ArgumentList "-v", "-dhl", "-c", "dcmqrscp.cfg" `
   -PassThru -NoNewWindow -RedirectStandardOutput out/dcmqrscp.txt -RedirectStandardError out/dcmqrscp.err.txt
 $answers = $false
 for ($i = 0; $i -lt 20 -and -not $answers; $i++) {
