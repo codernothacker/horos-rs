@@ -623,7 +623,7 @@ fn id_key(id: &[u8]) -> Vec<u8> {
 
 /// What tells patients apart: the ID; without one the name and birth date;
 /// without those the study.
-fn patient_key(set: &[Element]) -> Vec<u8> {
+pub(crate) fn patient_key(set: &[Element]) -> Vec<u8> {
     let get = |tag| find(set, tag).map_or(&[][..], |e| trim(e.bytes()));
     let id = get(tags::PATIENT_ID);
     let (name, birth) = (get(tags::PATIENT_NAME), get(tags::PATIENT_BIRTH_DATE));

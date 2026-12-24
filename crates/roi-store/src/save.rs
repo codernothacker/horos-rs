@@ -92,6 +92,24 @@ pub fn save(
     software: &Software,
     now: Timestamp,
 ) -> Result<Saved, SaveError> {
+    let number = before.iter().filter_map(|v| v.instance_number).max();
+    // Numbers of segmentations are made from this one, and must fit an integer string.
+    let number = number.unwrap_or(0).saturating_add(1).min(2_000_000);
+    let ours = before.iter().filter(|v| v.written_here);
+    let masks = |v: &Version| v.segmentation_series_uid.clone();
+    let context = Context {
+        set,
+        software: Some(software),
+        now,
+        number,
+        report_series: ours.clone().map(|v| v.series_instance_uid.clone()).next(),
+        mask_series: ours.clone().find_map(masks),
+    };
+    write(context, before)
+}
+
+pub(crate) fn write(context: Context, before: &[Version]) -> Result<Saved, SaveError> {
+    let set = context.set;
     let study = set.header.study_instance_uid();
     if before.iter().any(|v| v.study_instance_uid != study) {
         return Err(SaveError::OtherStudyBefore);
@@ -143,23 +161,12 @@ pub fn save(
         return Err(SaveError::TooLarge);
     }
 
-    let number = before.iter().filter_map(|v| v.instance_number).max();
-    // Numbers of segmentations are made from this one, and must fit an integer string.
-    let number = number.unwrap_or(0).saturating_add(1).min(2_000_000);
-    let ours = before.iter().filter(|v| v.written_here);
-    let series = |old: Option<&String>| old.cloned().or_else(new_uid);
-    let context = Context {
-        set,
-        software,
-        now,
-        number,
+    let series = |old: &Option<String>| {
+        let old = old.clone().or_else(new_uid);
+        old.ok_or(SaveError::NoRandomNumbers)
     };
-    let old = ours
-        .clone()
-        .find_map(|v| v.segmentation_series_uid.as_ref());
-    let seg_series = series(old).ok_or(SaveError::NoRandomNumbers)?;
-    let old = ours.map(|v| &v.series_instance_uid).next();
-    let sr_series = series(old).ok_or(SaveError::NoRandomNumbers)?;
+    let seg_series = series(&context.mask_series)?;
+    let sr_series = series(&context.report_series)?;
 
     let segments = seg::write(&context, &items, &seg_series)?;
     let block = Block {
@@ -225,15 +232,43 @@ fn check_image(image: usize, i: &ImageRois, study: &str) -> Result<(), SaveError
 /// What all new files share.
 pub(crate) struct Context<'a> {
     pub set: &'a RoiSet,
-    pub software: &'a Software,
+    /// `None` in a de-identified copy: no observer, no equipment, and only the dates that
+    /// must be there.
+    pub software: Option<&'a Software>,
     pub now: Timestamp,
     pub number: u32,
+    /// Those to continue.
+    pub report_series: Option<String>,
+    pub mask_series: Option<String>,
 }
 
 impl Context<'_> {
     pub fn date_and_time(&self, obj: &mut Obj) {
         put(obj, tags::CONTENT_DATE, VR::DA, self.now.date());
         put(obj, tags::CONTENT_TIME, VR::TM, self.now.time());
+    }
+
+    fn equipment(&self, o: &mut Obj, modality: &str) {
+        let maker = |text: &String| {
+            let text = data::short(text, 64);
+            if text.is_empty() {
+                "Unknown".to_owned()
+            } else {
+                text
+            }
+        };
+        let values = match self.software {
+            Some(s) => [&s.manufacturer, &s.name, &s.version].map(maker),
+            // Only segmentations must have values.
+            None if modality == "SEG" => ["REMOVED"; 3].map(String::from),
+            None => return put_empty(o, tags::MANUFACTURER, VR::LO),
+        };
+        let [manufacturer, name, version] = values;
+        put(o, tags::MANUFACTURER, VR::LO, manufacturer);
+        put(o, tags::MANUFACTURER_MODEL_NAME, VR::LO, name);
+        // Software has no serial number, but segmentations must state one.
+        put(o, tags::DEVICE_SERIAL_NUMBER, VR::LO, "0");
+        put(o, tags::SOFTWARE_VERSIONS, VR::LO, version);
     }
 
     /// Adds the modules that all files have, and encodes the file.
@@ -253,8 +288,6 @@ impl Context<'_> {
         put(o, tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192");
         put(o, tags::SOP_CLASS_UID, VR::UI, class);
         put(o, tags::SOP_INSTANCE_UID, VR::UI, instance.as_str());
-        put(o, tags::INSTANCE_CREATION_DATE, VR::DA, self.now.date());
-        put(o, tags::INSTANCE_CREATION_TIME, VR::TM, self.now.time());
         let header = &self.set.header;
         for tag in REQUIRED {
             put_empty(o, tag, vr_of(tag));
@@ -266,23 +299,13 @@ impl Context<'_> {
         put(o, tags::STUDY_INSTANCE_UID, VR::UI, study);
         put(o, tags::MODALITY, VR::CS, modality);
         put(o, tags::SERIES_INSTANCE_UID, VR::UI, series);
-        put(o, tags::SERIES_DATE, VR::DA, self.now.date());
-        put(o, tags::SERIES_TIME, VR::TM, self.now.time());
-        let maker = |text: &str| {
-            let text = data::short(text, 64);
-            if text.is_empty() {
-                "Unknown".to_owned()
-            } else {
-                text
-            }
-        };
-        let software = self.software;
-        put(o, tags::MANUFACTURER, VR::LO, maker(&software.manufacturer));
-        let model = tags::MANUFACTURER_MODEL_NAME;
-        put(o, model, VR::LO, maker(&software.name));
-        // Software has no serial number, but segmentations must state one.
-        put(o, tags::DEVICE_SERIAL_NUMBER, VR::LO, "0");
-        put(o, tags::SOFTWARE_VERSIONS, VR::LO, maker(&software.version));
+        if self.software.is_some() {
+            put(o, tags::INSTANCE_CREATION_DATE, VR::DA, self.now.date());
+            put(o, tags::INSTANCE_CREATION_TIME, VR::TM, self.now.time());
+            put(o, tags::SERIES_DATE, VR::DA, self.now.date());
+            put(o, tags::SERIES_TIME, VR::TM, self.now.time());
+        }
+        self.equipment(o, modality);
 
         let syntax = if implicit {
             entries::IMPLICIT_VR_LITTLE_ENDIAN.erased()

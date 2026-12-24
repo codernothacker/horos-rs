@@ -233,27 +233,25 @@ pub(crate) fn write(
     let mut measurements = content(CONTAINS, "CONTAINER", Some(&codes::IMAGING_MEASUREMENTS));
     let groups = items.iter().map(|item| group(item, segments)).collect();
     make_container(&mut measurements, None, groups);
-    let known = |s: &str| {
-        let s = clean(s);
-        if s.is_empty() { "Unknown".into() } else { s }
-    };
-    let software = context.software;
-    let model = format!("{} {}", known(&software.name), known(&software.version));
-    let maker = known(&software.manufacturer);
-    let children = vec![
-        coded(MODIFIER, &codes::LANGUAGE, &codes::ENGLISH),
-        coded(CONTEXT, &codes::OBSERVER_TYPE, &codes::DEVICE),
-        uid(&codes::DEVICE_UID, DEVICE_UID),
-        text(CONTEXT, &codes::DEVICE_NAME, &known(&software.name)),
-        text(CONTEXT, &codes::DEVICE_MANUFACTURER, &maker),
-        text(CONTEXT, &codes::DEVICE_MODEL, &model),
-        coded(
-            MODIFIER,
-            &codes::PROCEDURE_REPORTED,
-            &codes::IMAGING_PROCEDURE,
-        ),
-        measurements,
-    ];
+    let mut children = vec![coded(MODIFIER, &codes::LANGUAGE, &codes::ENGLISH)];
+    if let Some(software) = context.software {
+        let known = |s: &str| {
+            let s = clean(s);
+            if s.is_empty() { "Unknown".into() } else { s }
+        };
+        let model = format!("{} {}", known(&software.name), known(&software.version));
+        let maker = known(&software.manufacturer);
+        children.extend([
+            coded(CONTEXT, &codes::OBSERVER_TYPE, &codes::DEVICE),
+            uid(&codes::DEVICE_UID, DEVICE_UID),
+            text(CONTEXT, &codes::DEVICE_NAME, &known(&software.name)),
+            text(CONTEXT, &codes::DEVICE_MANUFACTURER, &maker),
+            text(CONTEXT, &codes::DEVICE_MODEL, &model),
+        ]);
+    }
+    let reported = &codes::PROCEDURE_REPORTED;
+    children.push(coded(MODIFIER, reported, &codes::IMAGING_PROCEDURE));
+    children.push(measurements);
     put(o, tags::VALUE_TYPE, VR::CS, "CONTAINER");
     put_code(o, tags::CONCEPT_NAME_CODE_SEQUENCE, &codes::REPORT);
     make_container(o, Some("1500"), children);

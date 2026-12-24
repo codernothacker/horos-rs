@@ -60,6 +60,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             _ => MediaProfile::KeepAll,
         },
         forbidden: Forbidden::Convert,
+        ..Request::default()
     };
     let report = export(&request, None, &mut |_| ControlFlow::Continue(()))?;
     // Counts only: names and paths can belong to patients.
