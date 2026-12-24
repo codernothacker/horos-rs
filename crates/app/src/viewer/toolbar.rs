@@ -69,6 +69,7 @@ impl StudyView {
             self.set_layout(grid.rows(), grid.columns(), cx.services);
         }
         let images = self.active().map(Content::grid);
+        room(ui, 64.0);
         ui.add_enabled_ui(images.is_some(), |ui| {
             let grid = grid_menu(ui, "Images", "Images", images.unwrap_or_default());
             if let Some(grid) = grid {
@@ -77,6 +78,7 @@ impl StudyView {
         });
         theme::gap(ui);
         let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
+        room(ui, 520.0);
         ui.add_enabled_ui(self.active().is_some(), |ui| {
             self.window_menu(ui);
             self.window_fields(ui);
@@ -130,14 +132,36 @@ impl StudyView {
         if theme::tool(ui, Icon::Smooth, smooth, "Smooth pixels (S)").clicked() {
             self.toggle_smooth(cx);
         }
-        link_menu(ui, cx);
-        self.compare_menu(ui, cx);
+        self.link_menu(ui, cx);
         theme::gap(ui);
         self.cine_tools(ui, cx);
         theme::gap(ui);
         self.key_tools(ui, cx);
         if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
             theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
+        }
+    }
+
+    fn link_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        let before = cx.settings.clone();
+        let open = settings_menu(ui, "Link", |ui| {
+            let s = &mut *cx.settings;
+            ui.checkbox(&mut s.sync_position, "Position");
+            ui.checkbox(&mut s.sync_window, "Window");
+            ui.checkbox(&mut s.sync_zoom, "Zoom and pan");
+            ui.separator();
+            ui.checkbox(&mut s.reference_lines, "Reference lines");
+            ui.add_enabled_ui(s.reference_lines, |ui| {
+                ui.checkbox(&mut s.reference_ends, "First and last slice");
+            });
+            ui.separator();
+            self.compare_entries(ui, cx);
+        });
+        if !open {
+            self.forget_earlier();
+        }
+        if *cx.settings != before {
+            cx.requests.push(ViewRequest::SaveSettings);
         }
     }
 
@@ -187,6 +211,8 @@ impl StudyView {
             return;
         };
         let mut window = now;
+        // Other digits must not move the buttons behind them, or even the images.
+        let least = std::mem::replace(&mut ui.spacing_mut().interact_size.x, 64.0);
         let speed = (now.width / 200.0).max(0.001);
         let decimals = if now.width < 20.0 { 2 } else { 0 };
         for name in ["Level", "Width"] {
@@ -212,6 +238,7 @@ impl StudyView {
                 content.viewport.end_gesture();
             }
         }
+        ui.spacing_mut().interact_size.x = least;
     }
 
     fn window_menu(&mut self, ui: &mut Ui) {
@@ -254,6 +281,7 @@ impl StudyView {
 
 impl StudyView {
     fn key_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        room(ui, 120.0);
         ui.add_enabled_ui(self.active().is_some(), |ui| {
             let on = self.active().is_some_and(Content::is_key);
             if theme::tool(ui, Icon::KeyImage, on, "Key image (K)").clicked() {
@@ -280,6 +308,7 @@ impl StudyView {
 
     fn cine_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+        room(ui, 80.0);
         ui.add_enabled_ui(several, |ui| {
             let on = self.active().is_some_and(Content::playing);
             let (icon, hint) = if on {
@@ -367,10 +396,21 @@ impl StudyView {
     }
 }
 
-/// A menu that stays open while several things are set.
-pub(super) fn settings_menu(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) {
+/// Begins a new line when a group of this width does not fit into the rest of this one. A group
+/// that begins at the end of a line would stay as narrow as that end.
+fn room(ui: &mut Ui, width: f32) {
+    let whole = ui.max_rect().width();
+    let rest = ui.available_size_before_wrap().x;
+    if rest < width.min(whole - 1.0) {
+        ui.end_row();
+    }
+}
+
+/// A menu that stays open while several things are set. Says whether it is open.
+pub(super) fn settings_menu(ui: &mut Ui, title: &str, content: impl FnOnce(&mut Ui)) -> bool {
     let config = MenuConfig::new().close_behavior(PopupCloseBehavior::CloseOnClickOutside);
-    MenuButton::new(title).config(config).ui(ui, content);
+    let menu = MenuButton::new(title).config(config).ui(ui, content);
+    menu.1.is_some()
 }
 
 fn color_strip(ui: &Ui, rect: egui::Rect, table: &[[u8; 4]; 256]) {
@@ -425,22 +465,4 @@ fn grid_menu(ui: &mut Ui, title: &str, what: &str, now: Grid) -> Option<Grid> {
         }
     });
     chosen
-}
-
-fn link_menu(ui: &mut Ui, cx: &mut ViewContext) {
-    let before = cx.settings.clone();
-    settings_menu(ui, "Link", |ui| {
-        let s = &mut *cx.settings;
-        ui.checkbox(&mut s.sync_position, "Position");
-        ui.checkbox(&mut s.sync_window, "Window");
-        ui.checkbox(&mut s.sync_zoom, "Zoom and pan");
-        ui.separator();
-        ui.checkbox(&mut s.reference_lines, "Reference lines");
-        ui.add_enabled_ui(s.reference_lines, |ui| {
-            ui.checkbox(&mut s.reference_ends, "First and last slice");
-        });
-    });
-    if *cx.settings != before {
-        cx.requests.push(ViewRequest::SaveSettings);
-    }
 }

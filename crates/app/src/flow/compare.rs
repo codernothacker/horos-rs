@@ -21,6 +21,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(Act {
             name: "earlier-study-beside",
             begin: |stage, app, _| {
+                go(stage, app, 0, Command::GoTo(3))?;
                 beside(stage, app, "Same coordinates")?;
                 let earlier = other(stage, app)?;
                 app.set_layout(earlier, 1, 2);
@@ -28,6 +29,8 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             },
             check: |stage, app| {
                 says(stage, app, ["Linked by position"; 2])?;
+                // It goes there at once.
+                heights(stage, app, [15.0, 15.0], 0.001)?;
                 // Both are in sight.
                 let shown = |v: &StudyView| v.active().is_some_and(|c| c.shown().is_some());
                 let both = both(stage, app)?.map(shown);

@@ -725,15 +725,13 @@ impl StudyView {
 
     // The way to a pair
 
-    pub(super) fn compare_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        let menu = ui.menu_button("Compare", |ui| self.compare_entries(ui, cx));
-        if menu.inner.is_none() {
-            // Read again the next time: a study may have come in.
-            self.pairing.earlier = Earlier::Closed;
-        }
+    /// Read again the next time: a study may have come in.
+    pub(super) fn forget_earlier(&mut self) {
+        self.pairing.earlier = Earlier::Closed;
     }
 
-    fn compare_entries(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+    /// For the menu of what is linked.
+    pub(super) fn compare_entries(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         if matches!(self.pairing.earlier, Earlier::Closed) {
             self.pairing.earlier = Earlier::Reading(self.read_earlier(cx.services));
         }

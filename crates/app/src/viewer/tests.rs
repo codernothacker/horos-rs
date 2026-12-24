@@ -774,6 +774,8 @@ fn every_button_can_be_reached_in_a_narrow_window() {
             place.left() >= 0.0 && place.right() <= 420.0,
             "{label} {place:?}"
         );
+        // Not squeezed into the end of a line.
+        assert!(place.height() < 40.0, "{label} {place:?}");
         assert!(
             place.bottom() <= tiles.top() + 1.0,
             "{label} {place:?} {tiles:?}"

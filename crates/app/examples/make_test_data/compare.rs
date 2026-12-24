@@ -90,6 +90,8 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
                 .study(date, name)
                 .plane([-127.0, -127.0, height], AXIAL, [2.0, 2.0], step)
                 .set(0x0020, 0x0052, "UI", SHARED)
+                .set(0x0028, 0x1050, "DS", "40")
+                .set(0x0028, 0x1051, "DS", "700")
                 .signed(&axial(&wide, height), -1000.0, 1.0);
             files.write(&format!("{study}/a{i:02}.dcm"), slice.bytes(EXPLICIT))?;
         }
@@ -104,6 +106,8 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
         let slice = anna(Dicom::new(10002, 1, i + 1, CT_CLASS, "CT", "Axial"))
             .study("20250301", "Other coordinates")
             .plane([-107.5, -117.5, height + OFFSET], AXIAL, [1.0, 1.0], 3.0)
+            .set(0x0028, 0x1050, "DS", "40")
+            .set(0x0028, 0x1051, "DS", "700")
             .signed(&axial(&near, height), -1000.0, 1.0);
         files.write(&format!("10002/{i:02}.dcm"), slice.bytes(EXPLICIT))?;
     }
@@ -111,6 +115,8 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
         let slice = anna(Dicom::new(10003, 1, i + 1, CT_CLASS, "CT", "Axial"))
             .study("20240601", "Without positions")
             .set(0x0028, 0x0030, "DS", "2\\2")
+            .set(0x0028, 0x1050, "DS", "40")
+            .set(0x0028, 0x1051, "DS", "700")
             .signed(&axial(&wide, 30.0 * f64::from(i)), -1000.0, 1.0);
         files.write(&format!("10003/{i:02}.dcm"), slice.bytes(EXPLICIT))?;
     }
@@ -123,6 +129,8 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
             let slice = Dicom::new(study, 2, i + 1, CT_CLASS, "CT", "Sagittal")
                 .study(date, name)
                 .plane([x, -95.0, 150.0], SAGITTAL, [2.0, 2.0], 6.0)
+                .set(0x0028, 0x1050, "DS", "40")
+                .set(0x0028, 0x1051, "DS", "700")
                 .signed(&sagittal(x), -1000.0, 1.0);
             let slice = if study == 10001 {
                 anna(slice).set(0x0020, 0x0052, "UI", SHARED)
@@ -135,6 +143,8 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
     let slice = anna(Dicom::new(10005, 1, 1, MR_CLASS, "MR", "Axial"))
         .study("20260101", "Other kind")
         .plane([-127.0, -127.0, 0.0], AXIAL, [2.0, 2.0], 5.0)
+        .set(0x0028, 0x1050, "DS", "40")
+        .set(0x0028, 0x1051, "DS", "700")
         .signed(&axial(&wide, 0.0), -1000.0, 1.0);
     files.write("10005/1.dcm", slice.bytes(EXPLICIT))?;
     Ok(files.count)
