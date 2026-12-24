@@ -22,5 +22,7 @@ png = "0.18"
 fs4 = { version = "1", features = ["sync"] }
 
 [dev-dependencies]
+# Stops SQLite in the middle of a statement.
+rusqlite = { version = "0.41", features = ["hooks"] }
 flate2 = "1"
 tempfile = "3"

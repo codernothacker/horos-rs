@@ -25,6 +25,7 @@
 //! # }
 //! ```
 
+mod annotate;
 mod clean;
 mod compare;
 mod conflict;
@@ -60,6 +61,7 @@ pub use import::{
 pub use library::Library;
 pub use model::*;
 pub use rebuild::Rebuilt;
+pub use text::file_name;
 
 /// `Family^Given^Middle^Prefix^Suffix=Ideographic=Phonetic` as
 /// `Family Given Middle Prefix Suffix`, like Horos. The first group that is

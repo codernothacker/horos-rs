@@ -12,6 +12,7 @@
 //! tmp/                  copies in progress, emptied on opening
 //! incoming/             watched
 //! conflicts/<shard>/<id>.dcm  files that differ from the image in use
+//! attachments/<shard>/<id>.bin  files that belong to a study
 //! quarantine/<id>.dcm   files that could not be imported
 //! ```
 
@@ -31,6 +32,7 @@ use crate::import::FileProblem;
 use crate::model::*;
 use crate::parse::Parsed;
 use crate::store::{self, Existing, Stored, Touched};
+use crate::text::file_name;
 use crate::{compare, conflict, content, parse, rebuild, schema};
 
 /// Ids written to the journal at once, to save a commit per file.
@@ -41,6 +43,7 @@ const TRIES: usize = 5;
 /// Folders with a file for each id.
 pub(crate) const IMAGES: &str = "files";
 pub(crate) const CONFLICTS: &str = "conflicts";
+pub(crate) const ATTACHMENTS: &str = "attachments";
 pub(crate) const QUARANTINE: &str = "quarantine";
 
 fn shard(root: &Path, kind: &str, id: FileId) -> PathBuf {
@@ -48,7 +51,8 @@ fn shard(root: &Path, kind: &str, id: FileId) -> PathBuf {
 }
 
 pub(crate) fn stored_path(root: &Path, kind: &str, id: FileId) -> PathBuf {
-    shard(root, kind, id).join(format!("{:010x}.dcm", id.0))
+    let ending = if kind == ATTACHMENTS { "bin" } else { "dcm" };
+    shard(root, kind, id).join(format!("{:010x}.{ending}", id.0))
 }
 
 /// A panic elsewhere rolls its transaction back, so the state is sound.
@@ -164,6 +168,31 @@ pub(crate) enum Recorded {
 /// Unless refused, the file is safely kept and its source may be deleted.
 pub(crate) type Outcome = Result<(Recorded, ImageId, StudyId), Refusal>;
 
+pub(crate) fn expect_study(db: &Connection, study: StudyId) -> Result<()> {
+    let known: bool = db.query_row(
+        "SELECT EXISTS (SELECT 1 FROM study WHERE id = ?1)",
+        [study],
+        |r| r.get(0),
+    )?;
+    known.then_some(()).ok_or(Error::NotFound("study"))
+}
+
+/// A folder of `Inner::copy_attachment`. One that is open elsewhere stays for the next time.
+fn remove_copy(folder: &Path) {
+    for file in folder.read_dir().into_iter().flatten().flatten() {
+        // Windows does not delete read-only files.
+        #[cfg(windows)]
+        if let Ok(meta) = file.metadata() {
+            let mut permissions = meta.permissions();
+            #[allow(clippy::permissions_set_readonly_false)]
+            permissions.set_readonly(false);
+            let _ = std::fs::set_permissions(file.path(), permissions);
+        }
+        let _ = std::fs::remove_file(file.path());
+    }
+    let _ = std::fs::remove_dir(folder);
+}
+
 #[derive(Default)]
 struct Ids {
     free: Vec<FileId>,
@@ -242,7 +271,15 @@ impl Inner {
         let action = "create the library folder";
         fs.create_dir(root).map_err(Error::io(action))?;
         let root = full_path(root).map_err(Error::io(action))?;
-        for folder in [IMAGES, CONFLICTS, "thumbs", "tmp", "incoming", QUARANTINE] {
+        for folder in [
+            IMAGES,
+            CONFLICTS,
+            ATTACHMENTS,
+            "thumbs",
+            "tmp",
+            "incoming",
+            QUARANTINE,
+        ] {
             fs.create_dir(&root.join(folder))
                 .map_err(Error::io(action))?;
         }
@@ -297,7 +334,12 @@ impl Inner {
         // Nothing in here is the only copy of anything.
         if let Ok(files) = self.root.join("tmp").read_dir() {
             for file in files.flatten() {
-                let _ = self.fs.remove(&file.path());
+                // Copies of attachments have a folder, and are read-only.
+                if file.path().is_dir() {
+                    remove_copy(&file.path());
+                } else {
+                    let _ = self.fs.remove(&file.path());
+                }
             }
         }
         self.sweep()?;
@@ -366,6 +408,10 @@ impl Inner {
 
     pub fn conflict_path(&self, id: ConflictId) -> PathBuf {
         self.stored_path(CONFLICTS, FileId(id.0))
+    }
+
+    pub fn attachment_path(&self, id: AttachmentId) -> PathBuf {
+        self.stored_path(ATTACHMENTS, FileId(id.0))
     }
 
     pub fn thumbnail_path(&self, id: FileId, frame: u32) -> PathBuf {
@@ -454,7 +500,8 @@ impl Inner {
                 .prepare_cached(
                     "SELECT EXISTS (SELECT 1 FROM image WHERE id = ?1 AND file IS NULL)
                         OR EXISTS (SELECT 1 FROM image WHERE file = ?1)
-                        OR EXISTS (SELECT 1 FROM conflict WHERE id = ?1)",
+                        OR EXISTS (SELECT 1 FROM conflict WHERE id = ?1)
+                        OR EXISTS (SELECT 1 FROM attachment WHERE id = ?1)",
                 )?
                 .query_row([id], |r| r.get(0))?;
             if !known {
@@ -464,7 +511,7 @@ impl Inner {
         let mut stuck = self.remove_thumbnails(&orphans);
         for id in orphans {
             let _ = self.fs.remove(&self.part_path(id));
-            for kind in [IMAGES, CONFLICTS] {
+            for kind in [IMAGES, CONFLICTS, ATTACHMENTS] {
                 let path = self.stored_path(kind, id);
                 if let Ok(false) = path.try_exists() {
                     continue;
@@ -508,6 +555,56 @@ impl Inner {
             }
         }
         stuck
+    }
+
+    // Attachments
+
+    /// Keep a copy of a file with a study. `false` when the study has it already.
+    pub fn attach(&self, study: StudyId, source: &Path, name: &str) -> Result<bool> {
+        let id = self.take_id()?;
+        let result = self.attach_as(id, study, source, name);
+        // The next sweep removes what is left.
+        self.release(id);
+        result
+    }
+
+    fn attach_as(&self, id: FileId, study: StudyId, source: &Path, name: &str) -> Result<bool> {
+        let (size, hash) = self.duplicate(source, ATTACHMENTS, id)?;
+        self.write(|tx| {
+            expect_study(tx, study)?;
+            let new = tx.execute(
+                "INSERT OR IGNORE INTO attachment (id, study, name, size, hash, date)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![id, study, file_name(name), size as i64, hash, now()],
+            )?;
+            if new > 0 {
+                tx.execute("DELETE FROM pending WHERE id = ?1", [id])?;
+            }
+            Ok(new > 0)
+        })
+    }
+
+    /// A copy in `tmp` with its real name, that nobody saves into by mistake. It is there
+    /// until the library is opened again.
+    pub fn copy_attachment(&self, attachment: &Attachment) -> Result<PathBuf> {
+        static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        // One can be left from before when a program had it open, which Windows respects.
+        let folder = loop {
+            let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let folder = self.temp_path(&format!("attachment-{n}"));
+            if !folder.exists() {
+                break folder;
+            }
+        };
+        let action = "copy an attachment";
+        self.fs.create_dir(&folder).map_err(Error::io(action))?;
+        let copy = folder.join(&attachment.name);
+        let copied = self.fs.copy(&attachment.path, &copy);
+        copied.map_err(Error::io(action))?;
+        let mut permissions = copy.metadata().map_err(Error::io(action))?.permissions();
+        permissions.set_readonly(true);
+        std::fs::set_permissions(&copy, permissions).map_err(Error::io(action))?;
+        Ok(copy)
     }
 
     // Import steps

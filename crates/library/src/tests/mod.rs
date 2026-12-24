@@ -4,6 +4,7 @@ mod crash;
 mod dicom;
 mod large;
 mod lost;
+mod taken_over;
 
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
@@ -85,6 +86,13 @@ fn assert_consistent(library: &Library) {
     let mut expected: Vec<_> = conflicts.filter(|c| !c.indexed).map(|c| c.path).collect();
     expected.sort();
     assert_eq!(files_in(&library.root().join("conflicts")), expected);
+    let studies = library.studies(&StudyQuery::default()).unwrap().rows;
+    let attachments = studies
+        .iter()
+        .flat_map(|s| library.attachments(s.id).unwrap());
+    let mut expected: Vec<_> = attachments.map(|a| a.path).collect();
+    expected.sort();
+    assert_eq!(files_in(&library.root().join("attachments")), expected);
     assert!(files_in(&library.root().join("tmp")).is_empty());
 }
 

@@ -11,7 +11,7 @@ use crate::store;
 
 /// Rules as in Horos, but nothing is ever deleted by itself.
 ///
-/// Studies that are locked, in a manual album, added in the last seven days,
+/// Studies that are locked, in a manual album, arrived in the last seven days,
 /// or with conflicts that wait for a decision are never proposed. The date rules look at all studies of a patient
 /// together, so a recent examination protects the older ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -19,11 +19,12 @@ pub struct AutocleanPolicy {
     /// Propose when the last examination is older than this. When both day
     /// limits are set, both have to hold.
     pub study_older_than_days: Option<u32>,
-    /// Propose when last opened, or else added, longer ago than this.
+    /// Propose when neither opened nor arrived within this time. What another program knew
+    /// about that counts for nothing, so a study just taken over is not proposed.
     pub unopened_for_days: Option<u32>,
     /// Propose the longest unopened studies until this much would be free.
     pub min_free_bytes: Option<u64>,
-    /// Spare studies with a comment. On by default.
+    /// Spare studies with a comment, note or attachment. On by default.
     pub keep_commented: bool,
 }
 
@@ -51,7 +52,7 @@ pub struct CleanCandidate {
     pub reason: CleanReason,
     /// Space that deleting it would free. 0 for files indexed in place.
     pub bytes: u64,
-    /// Last opened, or else added.
+    /// Last opened, or arrived here when that was later.
     pub last_used: UnixTime,
 }
 
@@ -63,7 +64,7 @@ pub struct CleanReport {
     pub skipped: Vec<StudyId>,
 }
 
-/// Studies added more recently are never proposed.
+/// Studies that arrived more recently are never proposed.
 const NEW_DAYS: i64 = 7;
 const DAY: i64 = 86400;
 
@@ -180,11 +181,13 @@ pub(crate) fn propose(library: &Inner, policy: &AutocleanPolicy) -> Result<Vec<C
     let now = now();
     let db = library.read();
     let mut query = db.prepare(
-        "SELECT id, patient, date, ifnull(date_opened, date_added),
+        "SELECT id, patient, date, max(ifnull(date_opened, 0), date_added),
             locked <> 0 OR date_added > ?1 OR id IN (SELECT study FROM album_study)
                 OR id IN (SELECT i.study FROM image i JOIN conflict c ON c.image = i.id),
             comment <> '' OR EXISTS
-                (SELECT 1 FROM series c WHERE c.study = s.id AND c.comment <> ''),
+                (SELECT 1 FROM series c WHERE c.study = s.id AND c.comment <> '')
+                OR EXISTS (SELECT 1 FROM study_note n WHERE n.study = s.id)
+                OR EXISTS (SELECT 1 FROM attachment a WHERE a.study = s.id),
             (SELECT ifnull(sum(size), 0) FROM image i WHERE i.study = s.id AND i.path IS NULL)
          FROM study s",
     )?;

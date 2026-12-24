@@ -14,6 +14,9 @@ use crate::filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
 use crate::model::*;
 use crate::text::{date, fold_words};
 
+/// Of a study `s`, see `StudyRow::date_added`.
+const ADDED: &str = "ifnull(s.original_added, s.date_added)";
+
 struct Conditions {
     sql: Vec<String>,
     args: Vec<Value>,
@@ -87,10 +90,17 @@ impl Conditions {
                      AND strftime('%Y%m%d', 'now', 'localtime')"
                 ));
             }
+            Some(DateRange::SinceDays(days)) => {
+                let arg = self.arg(format!("-{days} days"));
+                // A day before the year 0 gives NULL, and every date is later.
+                self.sql.push(format!(
+                    "(s.date <> '' AND s.date >= ifnull(strftime('%Y%m%d', 'now', 'localtime', {arg}), ''))"
+                ));
+            }
             None => {}
         }
         for (days, column) in [
-            (f.added_within_days, "s.date_added"),
+            (f.added_within_days, ADDED),
             (f.opened_within_days, "s.date_opened"),
         ] {
             if let Some(days) = days {
@@ -147,7 +157,7 @@ fn sort_key(sort: StudySort) -> (&'static str, bool) {
         StudySort::AccessionNumber => ("s.accession_fold", true),
         StudySort::Comment => ("s.comment_fold", true),
         StudySort::Status => ("s.status", false),
-        StudySort::DateAdded => ("s.date_added", false),
+        StudySort::DateAdded => (ADDED, false),
         StudySort::DateOpened => ("s.date_opened", false),
         StudySort::ImageCount => ("(SELECT count(*) FROM image i WHERE i.study = s.id)", false),
     }
@@ -241,12 +251,14 @@ pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Res
 pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
     let mut query = db.prepare_cached(
         "SELECT s.id, s.uid, p.id, p.name, p.patient_id, p.birth_date, p.sex, s.date, s.time,
-            s.description, s.accession, s.referring, s.institution, s.modalities, s.date_added,
+            s.description, s.accession, s.referring, s.institution, s.modalities,
+            ifnull(s.original_added, s.date_added),
             s.date_opened, s.status, s.comment, s.locked,
             (SELECT count(*) FROM series WHERE study = s.id),
             c.images, c.frames,
             (SELECT count(*) FROM key_image k JOIN image i ON i.id = k.image WHERE i.study = s.id),
-            (SELECT count(*) FROM conflict c JOIN image i ON i.id = c.image WHERE i.study = s.id)
+            (SELECT count(*) FROM conflict c JOIN image i ON i.id = c.image WHERE i.study = s.id),
+            s.date_added
          FROM study s JOIN patient p ON p.id = s.patient,
             (SELECT count(*) AS images, ifnull(sum(frames), 0) AS frames
              FROM image WHERE study = ?1) c
@@ -304,5 +316,6 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         frame_count: r.get(21)?,
         key_image_count: r.get(22)?,
         conflict_count: r.get(23)?,
+        date_arrived: r.get(24)?,
     })
 }

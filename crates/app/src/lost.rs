@@ -137,5 +137,7 @@ pub fn outcome(done: &Rebuilt) -> String {
     add(done.missing, "listed without a file and dropped");
     add(done.unreadable, "files that cannot be read");
     add(done.spare, "files that are there twice");
+    let attached = "attached files whose study is not known any more";
+    add(done.attachments, attached);
     text + "."
 }

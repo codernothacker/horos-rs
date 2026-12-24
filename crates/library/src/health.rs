@@ -17,7 +17,7 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
 
 use crate::error::{Error, Result};
 use crate::fs::FileSystem;
-use crate::inner::{CONFLICTS, IMAGES, QUARANTINE};
+use crate::inner::{ATTACHMENTS, CONFLICTS, IMAGES, QUARANTINE};
 use crate::schema;
 
 pub(crate) const DATABASE: &str = "library.sqlite";
@@ -133,7 +133,8 @@ pub(crate) fn numbers(folder: &Path) -> Vec<(i64, PathBuf)> {
     let entries = folder.read_dir().into_iter().flatten().flatten();
     let files = entries.filter_map(|e| {
         let name = e.file_name();
-        let name = name.to_str()?.strip_suffix(".dcm")?;
+        let name = name.to_str()?;
+        let name = name.strip_suffix(".dcm").or(name.strip_suffix(".bin"))?;
         // Shorter ones are not ours.
         let n = i64::from_str_radix(name, 16)
             .ok()
@@ -219,8 +220,9 @@ pub(crate) fn examine(root: &Path) -> Result<Option<Loss>> {
     if let Some(known) = &known {
         schema::check_version(known.version)?;
         let complete = Record::read(root) <= known.changes
-            && highest(&root.join(IMAGES)) <= known.files
-            && highest(&root.join(CONFLICTS)) <= known.files
+            && [IMAGES, CONFLICTS, ATTACHMENTS]
+                .iter()
+                .all(|kind| highest(&root.join(kind)) <= known.files)
             && numbers(&root.join(QUARANTINE))
                 .iter()
                 .all(|q| q.0 <= known.quarantined);
