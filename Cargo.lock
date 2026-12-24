@@ -4517,6 +4517,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-report"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "getrandom 0.4.4",
+ "png",
+ "quick-xml",
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-roi",
+ "viewer-roi-store",
+ "zip",
+]
+
+[[package]]
 name = "viewer-roi"
 version = "0.0.1"
 dependencies = [

@@ -1,0 +1,31 @@
+//! Reports of studies. No UI and no database.
+//!
+//! A report begins as a template: an OpenDocument text (`.odt`) with fields such as
+//! `«name»`, as Horos has them. [`fill`] puts the values in and gives a document that the
+//! user edits in a program of their own. [`default_template`] is ours.
+//!
+//! A template is untrusted. [`fill`] takes over only what a text needs, leaves out macros,
+//! embedded objects and links to other files, and says so in [`Filled::removed`].
+//!
+//! A finished report is a PDF that the user or LibreOffice has made of the document.
+//! [`finish`] puts it into a DICOM object of the study. Each version is a new object that
+//! names the ones before. None of them is signed, and each says so.
+
+mod error;
+mod fields;
+mod object;
+mod package;
+mod table;
+mod template;
+mod text;
+mod xml;
+
+pub use error::{Error, Result};
+pub use fields::{Day, FIELDS, KEY_IMAGES, MEASUREMENTS, study_fields};
+pub use object::{
+    ENCAPSULATED_PDF, MAX_PDF, NewReport, ObjectError, Reference, Version, check_pdf, finish,
+    pdf_of,
+};
+pub use package::Removed;
+pub use table::{Table, measurement_table};
+pub use template::{Content, Filled, KeyImage, default_template, fill};
