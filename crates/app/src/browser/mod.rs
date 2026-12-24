@@ -1,19 +1,26 @@
 //! The study list: search, table, and the series of the selected study.
 
+mod card;
+mod icons;
 mod importing;
+mod settings;
 mod table;
+#[cfg(test)]
+mod tests;
+mod thumbnails;
 
+pub use card::{CARD, series_card};
 pub use importing::{Importing, Report};
+pub use settings::Settings;
+pub use thumbnails::Thumbnails;
 
-use crate::tasks::{Bus, Message, Tasks, Thumbnails};
-use crate::theme::{self, Icon};
+use crate::tasks::{Bus, Message, Services};
+use crate::theme;
 use eframe::egui::{self, Align, Key, Layout, Ui};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use viewer_library::{
-    Library, SeriesId, SeriesRow, StudyId, StudyPage, StudyQuery, StudyRow, StudySort,
-};
+use viewer_library::{SeriesId, SeriesRow, StudyId, StudyPage, StudyQuery, StudyRow, StudySort};
 
 /// Studies fetched at a time.
 pub const PAGE: u32 = 100;
@@ -29,6 +36,44 @@ pub enum Request {
         study: StudyId,
         series: Option<SeriesId>,
     },
+    /// Closes tabs and windows that show these studies. They are gone in the next frame, see
+    /// [`BrowserContext::open_studies`].
+    #[allow(dead_code)] // For deleting studies.
+    CloseStudies(Vec<StudyId>),
+    /// The files or data of a study are others now. A view that shows it reads it again.
+    #[allow(dead_code)] // For conflicts and deleted series.
+    StudyChanged(StudyId),
+    #[allow(dead_code)] // For columns and the like.
+    SaveSettings,
+}
+
+/// Results of work on other threads.
+pub enum Answer {
+    /// One page of the study list.
+    Page {
+        generation: u64,
+        page: u32,
+        result: Result<StudyPage, String>,
+    },
+    Modalities(Vec<String>),
+    /// Series of the study selected in the list.
+    Preview(StudyId, Result<Vec<SeriesRow>, String>),
+}
+
+/// What the study list needs from the application to draw itself.
+pub struct BrowserContext<'a> {
+    pub services: Services<'a>,
+    pub thumbnails: &'a mut Thumbnails,
+    #[allow(dead_code)] // There are none yet.
+    pub settings: &'a mut Settings,
+    pub importing: Option<&'a Importing>,
+    /// Studies with a tab or window.
+    #[allow(dead_code)] // For deleting studies.
+    pub open_studies: Vec<StudyId>,
+    /// The list has the keys of the main window.
+    pub keys: bool,
+    /// For the application.
+    pub requests: Vec<Request>,
 }
 
 pub struct Browser {
@@ -109,6 +154,11 @@ impl Browser {
         }
     }
 
+    /// Scrolls as far as needed to see this place in the list.
+    pub fn reveal(&mut self, index: u32) {
+        self.scroll_to = Some(index);
+    }
+
     // State
 
     /// The answer to the current query has arrived.
@@ -136,7 +186,23 @@ impl Browser {
 
     // Results
 
-    pub fn page_arrived(&mut self, generation: u64, page: u32, result: Result<StudyPage, String>) {
+    pub fn receive(&mut self, answer: Answer) {
+        match answer {
+            Answer::Page {
+                generation,
+                page,
+                result,
+            } => self.page_arrived(generation, page, result),
+            Answer::Modalities(modalities) => self.modalities = modalities,
+            Answer::Preview(study, series) => {
+                if self.selected.is_some_and(|(_, s)| s == study) {
+                    self.preview = Some((study, series));
+                }
+            }
+        }
+    }
+
+    fn page_arrived(&mut self, generation: u64, page: u32, result: Result<StudyPage, String>) {
         if generation != self.generation {
             return;
         }
@@ -172,19 +238,9 @@ impl Browser {
         self.preview = None;
     }
 
-    pub fn modalities_arrived(&mut self, modalities: Vec<String>) {
-        self.modalities = modalities;
-    }
-
-    pub fn preview_arrived(&mut self, study: StudyId, series: Result<Vec<SeriesRow>, String>) {
-        if self.selected.is_some_and(|(_, s)| s == study) {
-            self.preview = Some((study, series));
-        }
-    }
-
     // Queries
 
-    fn want_page(&mut self, page: u32, library: &Library, tasks: &Tasks) {
+    fn want_page(&mut self, page: u32, services: Services) {
         if self.requested.contains(&page) {
             return;
         }
@@ -194,76 +250,69 @@ impl Browser {
             limit: Some(PAGE),
             ..self.query.clone()
         };
-        let (library, generation) = (library.clone(), self.generation);
+        let (library, generation) = (services.library.clone(), self.generation);
         let latest = Arc::clone(&self.latest);
-        tasks.query(move |bus: &Bus| {
+        services.tasks.query(move |bus: &Bus| {
             if latest.load(Ordering::Relaxed) != generation {
                 return;
             }
             let result = library.studies(&query).map_err(|e| e.to_string());
-            bus.send(Message::Page {
+            bus.send(Message::Browser(Answer::Page {
                 generation,
                 page,
                 result,
-            });
+            }));
             if page == 0
                 && let Ok(modalities) = library.modalities()
             {
-                bus.send(Message::Modalities(modalities));
+                bus.send(Message::Browser(Answer::Modalities(modalities)));
             }
         });
     }
 
     /// Asks for what is missing. Call once per frame, also while the list is hidden.
-    pub fn update(&mut self, library: &Library, tasks: &Tasks) {
+    pub fn update(&mut self, services: Services) {
         if self.shown != self.generation {
-            self.want_page(0, library, tasks);
+            self.want_page(0, services);
         }
         if let Some((_, study)) = self.selected
             && self.preview.as_ref().is_none_or(|(s, _)| *s != study)
         {
             self.preview = Some((study, Ok(Vec::new())));
-            let library = library.clone();
-            tasks.query(move |bus: &Bus| {
+            let library = services.library.clone();
+            services.tasks.query(move |bus: &Bus| {
                 let series = library.series(study).map_err(|e| e.to_string());
-                bus.send(Message::Preview(study, series));
+                bus.send(Message::Browser(Answer::Preview(study, series)));
             });
         }
     }
 
     // Drawing
 
-    pub fn ui(
-        &mut self,
-        ui: &mut Ui,
-        library: &Library,
-        tasks: &Tasks,
-        thumbnails: &mut Thumbnails,
-        importing: Option<&Importing>,
-        requests: &mut Vec<Request>,
-    ) {
+    pub fn ui(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         egui::Panel::top("list-tools")
             .frame(theme::bar(false))
             .show_separator_line(true)
-            .show(ui, |ui| self.tools(ui, importing.is_some(), requests));
+            .show(ui, |ui| self.tools(ui, cx));
         egui::Panel::bottom("list-series")
             .frame(theme::well().inner_margin(8))
-            .exact_size(theme::CARD.y + 30.0)
+            .exact_size(CARD.y + 30.0)
             .show_separator_line(true)
-            .show(ui, |ui| self.series(ui, thumbnails, requests));
+            .show(ui, |ui| self.series(ui, cx));
         egui::CentralPanel::no_frame().show(ui, |ui| {
-            self.table(ui, library, tasks, requests);
+            self.table(ui, cx);
         });
     }
 
-    fn tools(&mut self, ui: &mut Ui, busy: bool, requests: &mut Vec<Request>) {
+    fn tools(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        let busy = cx.importing.is_some();
         ui.horizontal(|ui| {
             let import = ui
-                .add_enabled_ui(!busy, |ui| theme::action(ui, Icon::Folder, "Import folder"))
+                .add_enabled_ui(!busy, |ui| theme::action(ui, icons::Folder, "Import folder"))
                 .inner
                 .on_hover_text("Copy the images of a folder into the library. Dropping files or folders on this window does the same.");
             if import.clicked() {
-                requests.push(Request::PickFolder);
+                cx.requests.push(Request::PickFolder);
             }
             ui.add_space(6.0);
             let mut text = self.query.filter.text.clone();
@@ -279,7 +328,7 @@ impl Browser {
             if field.changed() {
                 self.search(&text);
             }
-            if !text.is_empty() && theme::tool(ui, Icon::Close, false, "Clear search").clicked() {
+            if !text.is_empty() && theme::tool(ui, theme::Close, false, "Clear search").clicked() {
                 self.search("");
             }
             let current = self.query.filter.modalities.first().cloned();
@@ -311,7 +360,7 @@ impl Browser {
         });
     }
 
-    fn series(&mut self, ui: &mut Ui, thumbnails: &mut Thumbnails, requests: &mut Vec<Request>) {
+    fn series(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         let (study, series) = match &self.preview {
             Some((study, Ok(series))) => (*study, series),
             Some((_, Err(e))) => {
@@ -335,9 +384,9 @@ impl Browser {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     for s in series {
-                        let response = series_card(ui, s, false, thumbnails);
+                        let response = series_card(ui, s, false, cx.thumbnails);
                         if response.double_clicked() && s.frame_count > 0 {
-                            requests.push(Request::Open {
+                            cx.requests.push(Request::Open {
                                 study,
                                 series: Some(s.id),
                             });
@@ -346,57 +395,6 @@ impl Browser {
                 });
             });
     }
-}
-
-/// Used by the study list and the viewer.
-pub fn series_card(
-    ui: &mut Ui,
-    series: &SeriesRow,
-    selected: bool,
-    thumbnails: &mut Thumbnails,
-) -> egui::Response {
-    let next = ui.next_widget_position();
-    let visible = ui.is_rect_visible(egui::Rect::from_min_size(next, theme::CARD));
-    let (picture, failed) = match &series.representative {
-        Some(frame) if visible => thumbnails.get((frame.image, frame.source.frame)),
-        _ => (None, false),
-    };
-    let placeholder = match series.frame_count {
-        0 => "No images",
-        _ if failed => "No preview",
-        _ => "",
-    };
-    let detail = match series.frame_count {
-        0 => format!("{} files", series.image_count),
-        1 => "1 image".to_owned(),
-        n => format!("{n} images"),
-    };
-    theme::card(
-        ui,
-        &theme::Card {
-            picture,
-            placeholder,
-            title: &series_title(series),
-            detail: format!("{}  {detail}", series.modality).trim(),
-            selected,
-        },
-    )
-}
-
-pub fn series_title(series: &SeriesRow) -> String {
-    let mut title = match series.series_number {
-        Some(n) => format!("{n}  "),
-        None => String::new(),
-    };
-    title += match (series.description.as_str(), series.protocol.as_str()) {
-        ("", "") => "Series",
-        ("", protocol) => protocol,
-        (description, _) => description,
-    };
-    if !series.split_label.is_empty() {
-        title += &format!(" ({})", series.split_label);
-    }
-    title
 }
 
 /// `YYYYMMDD` as `YYYY-MM-DD`; anything else as it is.

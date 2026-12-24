@@ -1,7 +1,7 @@
 //! A running import and its result.
 
 use crate::tasks::{Message, Tasks};
-use crate::theme::{self, Icon};
+use crate::theme;
 use eframe::egui::{self, Align, Align2, Layout, Ui};
 use std::path::PathBuf;
 use std::sync::mpsc::channel;
@@ -109,7 +109,7 @@ impl Importing {
         };
         let cancel = ui
             .add_enabled_ui(!self.cancelled, |ui| {
-                theme::tool(ui, Icon::Close, false, "Cancel import")
+                theme::tool(ui, theme::Close, false, "Cancel import")
             })
             .inner
             .clicked();
@@ -178,7 +178,7 @@ impl Report {
                     ui.strong(self.title());
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
                         close =
-                            theme::tool(ui, Icon::Close, false, "Close import summary").clicked();
+                            theme::tool(ui, theme::Close, false, "Close import summary").clicked();
                     });
                 });
                 for line in self.lines() {

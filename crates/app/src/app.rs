@@ -5,14 +5,14 @@
 
 use crate::adapter;
 use crate::args::Args;
-use crate::browser::{Browser, Importing, Report, Request};
+use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::flow::{Flow, Outcome};
 use crate::settings::{self, Settings};
-use crate::tasks::{Message, Tasks, Thumbnails};
+use crate::tasks::{Message, Services, Tasks};
 use crate::theme;
 use crate::timing;
 use crate::viewer::{Gfx, StudyView, ViewContext, ViewId, ViewRequest};
-use eframe::egui::{self, Align, Align2, Layout, Ui, ViewportBuilder, ViewportId};
+use eframe::egui::{self, Align, Align2, Layout, Ui, ViewportBuilder, ViewportCommand, ViewportId};
 use eframe::egui_wgpu::WgpuError;
 use egui_dock::tab_viewer::OnCloseResponse;
 use egui_dock::{DockArea, DockState, SurfaceIndex, TabViewer};
@@ -56,10 +56,13 @@ pub fn run(args: &Args) -> Result<(), String> {
         Box::new(move |cc| Ok(Box::new(Shell::new(cc, folder, import, flow)?))),
     )
     .map_err(|e| match e {
-        eframe::Error::Wgpu(WgpuError::CreateSurfaceError(e)) => format!(
+        eframe::Error::Wgpu(WgpuError::CreateSurfaceError(e)) => {
+            // For the log only. It would tell a user nothing.
+            eprintln!("graphics: {e}");
             "This computer offers no graphics that the viewer can use. An update of the \
-             graphics driver may help.\n\n{e}"
-        ),
+             graphics driver may help."
+                .into()
+        }
         e => e.to_string(),
     })?;
     outcome.as_ref().map_or(Ok(()), Outcome::result)
@@ -245,6 +248,8 @@ pub struct App {
     /// Asks for a folder. Another one in tests.
     pub folder_dialog: fn(&Tasks) -> Result<(), String>,
     width: f32,
+    /// The view that covers the screen, and whether the system has done that already.
+    full_screen: Option<(ViewId, bool)>,
     // REGISTER: state of other features.
 }
 
@@ -283,6 +288,7 @@ impl App {
             shown_windows: Vec::new(),
             folder_dialog,
             width: 0.0,
+            full_screen: None,
             folder,
             tasks,
         };
@@ -321,10 +327,15 @@ impl App {
         let Shelf::Open(library) = &self.shelf else {
             return None;
         };
+        let services = Services {
+            library,
+            tasks: &self.tasks,
+            loader: &self.loader,
+        };
         if let Some(view) = self.views.values_mut().find(|v| v.study == study) {
             let id = view.id;
             if let Some(series) = series {
-                view.show_series(0, series, library, &self.tasks);
+                view.show_series(0, series, services);
                 view.activate(0);
             }
             if !self.windows.torn_off.contains(&id) {
@@ -334,22 +345,32 @@ impl App {
         }
         let id = ViewId(self.next_view);
         self.next_view += 1;
-        let view = StudyView::open(id, study, series, library, &self.tasks);
+        let view = StudyView::open(id, study, series, services);
         self.views.insert(id.0, view);
         self.windows.show_tab(Tab::View(id));
         Some(id)
     }
 
     pub fn close_view(&mut self, id: ViewId) {
+        self.leave_full_screen(id);
         self.windows.remove(id);
         self.views.remove(&id.0);
     }
 
+    /// Before a view goes to another window or away.
+    fn leave_full_screen(&mut self, id: ViewId) {
+        if self.full_screen.is_some_and(|f| f.0 == id) {
+            self.set_full_screen(None);
+        }
+    }
+
     pub fn tear_off(&mut self, id: ViewId) {
+        self.leave_full_screen(id);
         self.windows.tear_off(id);
     }
 
     pub fn dock(&mut self, id: ViewId) {
+        self.leave_full_screen(id);
         self.windows.dock(id);
     }
 
@@ -358,11 +379,9 @@ impl App {
     }
 
     pub fn set_layout(&mut self, id: ViewId, rows: u32, columns: u32) {
-        if let Shelf::Open(library) = &self.shelf
-            && let Some(view) = self.views.get_mut(&id.0)
-        {
-            view.set_layout(rows, columns, library, &self.tasks);
-        }
+        self.with_view(id, |view, services| {
+            view.set_layout(rows, columns, services)
+        });
     }
 
     // State
@@ -384,6 +403,19 @@ impl App {
             Shelf::Failed(e) => Some(e),
             _ => None,
         }
+    }
+
+    #[cfg(test)]
+    pub fn library(&self) -> Option<&Library> {
+        match &self.shelf {
+            Shelf::Open(library) => Some(library),
+            _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    pub fn covers_screen(&self, view: ViewId) -> bool {
+        self.full_screen.is_some_and(|f| f.0 == view)
     }
 
     #[cfg(test)]
@@ -418,6 +450,20 @@ impl App {
         self.width
     }
 
+    /// Calls `work` when the library and the view are open.
+    fn with_view(&mut self, id: ViewId, work: impl FnOnce(&mut StudyView, Services)) {
+        if let Shelf::Open(library) = &self.shelf
+            && let Some(view) = self.views.get_mut(&id.0)
+        {
+            let services = Services {
+                library,
+                tasks: &self.tasks,
+                loader: &self.loader,
+            };
+            work(view, services);
+        }
+    }
+
     // Work of each frame
 
     /// Takes over results and starts what is due. Never waits.
@@ -440,7 +486,11 @@ impl App {
         if self.importing.as_mut().is_some_and(Importing::follow) {
             self.browser.refresh();
         }
-        self.browser.update(library, &self.tasks);
+        self.browser.update(Services {
+            library,
+            tasks: &self.tasks,
+            loader: &self.loader,
+        });
         // REGISTER: background work of other features.
     }
 
@@ -452,13 +502,10 @@ impl App {
                 self.shelf = Shelf::Open(library);
             }
             Message::Library(Err(e)) => self.shelf = Shelf::Failed(e),
-            Message::Page {
-                generation,
-                page,
-                result,
-            } => self.browser.page_arrived(generation, page, result),
-            Message::Modalities(m) => self.browser.modalities_arrived(m),
-            Message::Preview(study, series) => self.browser.preview_arrived(study, series),
+            Message::Browser(answer) => self.browser.receive(answer),
+            Message::View(id, answer) => {
+                self.with_view(id, |view, services| view.receive(answer, services));
+            }
             Message::Import(event) => {
                 let summary = self.importing.as_mut().and_then(|i| i.event(event));
                 if let Some(summary) = summary
@@ -472,18 +519,6 @@ impl App {
                 self.picking = false;
                 self.import(folder.into_iter().collect());
             }
-            Message::Opened(id, result) => {
-                if let Shelf::Open(library) = &self.shelf
-                    && let Some(view) = self.views.get_mut(&id.0)
-                {
-                    view.opened(result, library, &self.tasks);
-                }
-            }
-            Message::Frames(id, request, frames) => {
-                if let Some(view) = self.views.get_mut(&id.0) {
-                    view.frames_arrived(request, frames, &self.loader);
-                }
-            }
         }
     }
 
@@ -496,6 +531,7 @@ impl App {
             .show(ui, |ui| self.status_bar(ui));
         egui::CentralPanel::no_frame().show(ui, |ui| self.main_window(ui));
         self.torn_off_windows(ui.ctx());
+        self.follow_full_screen(ui.ctx());
         for view in self.views.values_mut() {
             view.end_frame();
         }
@@ -527,6 +563,12 @@ impl App {
                 }
                 return;
             }
+        }
+        if let Some((id, _)) = self.full_screen.filter(|f| !self.is_torn_off(f.0)) {
+            for request in self.draw_view(ui, id, false, true) {
+                self.view_request(id, request);
+            }
+            return;
         }
         let keys = self.windows.focused();
         let mut requests = Vec::new();
@@ -569,14 +611,14 @@ impl App {
                 .with_inner_size([820.0 - step, 700.0 - step])
                 .with_min_inner_size([420.0, 320.0]);
             let started = Instant::now();
-            let request = ctx.show_viewport_immediate(viewport_id(id), builder, |ui, _| {
+            let requests = ctx.show_viewport_immediate(viewport_id(id), builder, |ui, _| {
                 // egui makes the window before it asks what is in it.
                 if !self.shown_windows.contains(&id) {
                     self.shown_windows.push(id);
                     self.windows_made
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }
-                let mut request = None;
+                let mut requests = Vec::new();
                 egui::Panel::bottom("window-status")
                     .frame(theme::bar(true))
                     .show_separator_line(true)
@@ -584,16 +626,16 @@ impl App {
                         ui.horizontal(|ui| self.standing_notes(ui));
                     });
                 egui::CentralPanel::no_frame().show(ui, |ui| {
-                    request = self.draw_view(ui, id, true, true);
+                    requests = self.draw_view(ui, id, true, true);
                 });
                 // Closing the window loses nothing: the study returns to the main window.
                 if ui.input(|i| i.viewport().close_requested()) {
-                    request = Some(ViewRequest::Dock);
+                    requests.push(ViewRequest::Dock);
                 }
-                request
+                requests
             });
             self.window_passes += 1;
-            if let Some(request) = request {
+            for request in requests {
                 self.view_request(id, request);
                 ctx.request_repaint_of(ViewportId::ROOT);
             }
@@ -606,44 +648,114 @@ impl App {
         id: ViewId,
         own_window: bool,
         keys: bool,
-    ) -> Option<ViewRequest> {
+    ) -> Vec<ViewRequest> {
         let Shelf::Open(library) = &self.shelf else {
-            return None;
+            return Vec::new();
         };
-        self.views.get_mut(&id.0)?.ui(
-            ui,
-            &mut ViewContext {
-                gfx: self.gfx.as_ref(),
+        let full_screen = self.full_screen.is_some_and(|f| f.0 == id);
+        let Some(view) = self.views.get_mut(&id.0) else {
+            return Vec::new();
+        };
+        let mut cx = ViewContext {
+            gfx: self.gfx.as_ref(),
+            services: Services {
                 library,
                 tasks: &self.tasks,
-                thumbnails: &mut self.thumbnails,
-                settings: &mut self.settings,
-                own_window,
-                keys,
+                loader: &self.loader,
             },
-        )
+            thumbnails: &mut self.thumbnails,
+            settings: &mut self.settings.viewer,
+            own_window,
+            keys,
+            full_screen,
+            requests: Vec::new(),
+        };
+        view.ui(ui, &mut cx);
+        cx.requests
     }
 
-    fn view_request(&mut self, id: ViewId, request: ViewRequest) {
+    pub fn view_request(&mut self, id: ViewId, request: ViewRequest) {
         match request {
             ViewRequest::TearOff => self.tear_off(id),
             ViewRequest::Dock => self.dock(id),
             ViewRequest::Close => self.close_view(id),
-            ViewRequest::SaveSettings => {
-                let (settings, folder) = (self.settings.clone(), self.folder.clone());
-                // Not worth a message: the setting works until the end of the program.
-                self.tasks.query(move |_| drop(settings.save(&folder)));
-            }
+            ViewRequest::LibraryChanged => self.browser.refresh(),
+            ViewRequest::SaveSettings => self.save_settings(),
+            ViewRequest::FullScreen(on) => self.set_full_screen(on.then_some(id)),
         }
     }
 
-    fn browser_request(&mut self, request: Request) {
+    fn save_settings(&self) {
+        let (settings, folder) = (self.settings.clone(), self.folder.clone());
+        // Not worth a message: the setting works until the end of the program.
+        self.tasks.query(move |_| drop(settings.save(&folder)));
+    }
+
+    fn set_full_screen(&mut self, view: Option<ViewId>) {
+        if self.full_screen.map(|f| f.0) == view {
+            return;
+        }
+        if let Some((old, _)) = self.full_screen.take() {
+            self.cover_screen(old, false);
+        }
+        if let Some(view) = view.filter(|v| self.views.contains_key(&v.0)) {
+            self.full_screen = Some((view, false));
+            self.cover_screen(view, true);
+        }
+    }
+
+    fn cover_screen(&self, view: ViewId, on: bool) {
+        let window = if self.is_torn_off(view) {
+            viewport_id(view)
+        } else {
+            ViewportId::ROOT
+        };
+        let ctx = self.tasks.bus.ctx();
+        ctx.send_viewport_cmd_to(window, ViewportCommand::Fullscreen(on));
+    }
+
+    /// The user can also leave the full screen with the means of the system.
+    fn follow_full_screen(&mut self, ctx: &egui::Context) {
+        let Some((view, done)) = self.full_screen else {
+            return;
+        };
+        let window = if self.is_torn_off(view) {
+            viewport_id(view)
+        } else {
+            ViewportId::ROOT
+        };
+        let covers = ctx.input_for(window, |i| i.viewport().fullscreen);
+        match covers {
+            Some(true) => self.full_screen = Some((view, true)),
+            Some(false) if done => self.full_screen = None,
+            _ => {}
+        }
+    }
+
+    pub fn browser_request(&mut self, request: Request) {
         match request {
             Request::PickFolder => self.pick_folder(),
             Request::CancelImport => self.cancel_import(),
             Request::Open { study, series } => {
                 self.open(study, series);
             }
+            Request::CloseStudies(studies) => {
+                let views = self.views.values().filter(|v| studies.contains(&v.study));
+                let views: Vec<ViewId> = views.map(|v| v.id).collect();
+                for view in views {
+                    self.close_view(view);
+                }
+                // Images in memory would keep their place although nobody can see them.
+                self.loader.forget_closed();
+            }
+            Request::StudyChanged(study) => {
+                let views = self.views.values().filter(|v| v.study == study);
+                let views: Vec<ViewId> = views.map(|v| v.id).collect();
+                for view in views {
+                    self.with_view(view, StudyView::read);
+                }
+            }
+            Request::SaveSettings => self.save_settings(),
         }
     }
 
@@ -704,7 +816,7 @@ impl App {
             self.standing_notes(ui);
             if let Some(trouble) = &self.trouble {
                 ui.colored_label(theme::ERROR, trouble);
-                if theme::tool(ui, theme::Icon::Close, false, "Close message").clicked() {
+                if theme::tool(ui, theme::Close, false, "Close message").clicked() {
                     self.trouble = None;
                 }
             }
@@ -779,19 +891,26 @@ impl TabViewer for Tabs<'_> {
             Tab::Studies => {
                 let app = &mut *self.app;
                 if let Shelf::Open(library) = &app.shelf {
-                    app.browser.ui(
-                        ui,
-                        library,
-                        &app.tasks,
-                        &mut app.thumbnails,
-                        app.importing.as_ref(),
-                        self.requests,
-                    );
+                    let mut cx = BrowserContext {
+                        services: Services {
+                            library,
+                            tasks: &app.tasks,
+                            loader: &app.loader,
+                        },
+                        thumbnails: &mut app.thumbnails,
+                        settings: &mut app.settings.browser,
+                        importing: app.importing.as_ref(),
+                        open_studies: app.views.values().map(|v| v.study).collect(),
+                        keys: self.keys == Some(Tab::Studies),
+                        requests: Vec::new(),
+                    };
+                    app.browser.ui(ui, &mut cx);
+                    self.requests.append(&mut cx.requests);
                 }
             }
             Tab::View(id) => {
                 let keys = self.keys == Some(Tab::View(id));
-                if let Some(request) = self.app.draw_view(ui, id, false, keys) {
+                for request in self.app.draw_view(ui, id, false, keys) {
                     self.views.push((id, request));
                 }
             }

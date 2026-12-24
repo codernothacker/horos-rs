@@ -190,10 +190,10 @@ impl Bench {
                 app.ui(ui);
             })?;
         }
-        app.settings_mut().annotations = false;
+        app.settings_mut().viewer.annotations = false;
         let name = format!("{name}, no text on images");
         self.measure(ctx, &name, false, true, |ui| app.ui(ui))?;
-        app.settings_mut().annotations = true;
+        app.settings_mut().viewer.annotations = true;
         Ok(())
     }
 

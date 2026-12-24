@@ -8,19 +8,25 @@ permissions:
   contents: read
 jobs:
   windows:
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [base, viewer, browser]
+    name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
-      - run: target/release/examples/make_test_data.exe data
+      - run: target/release/examples/make_test_data.exe ${{ matrix.part }} data
       - name: Flow with software DX12
         shell: pwsh
         run: |
           . crates/app/ci/windows.ps1
           New-Item -ItemType Directory out/flow | Out-Null
           $a = @("--library", "library", "--import", "data", "--flow", "out/flow",
+                 "--flow-part", "${{ matrix.part }}",
                  "--flow-screens", "--flow-limit", "1200", "--backend", "dx12", "--software")
           $p = Start-Viewer $a out/flow-output
           $until = (Get-Date).AddMinutes(22)
@@ -41,7 +47,7 @@ jobs:
           } else { echo "flow.json is missing"; $code = 1 }
           if ($code -ne 0) { exit 1 }
       - name: What the parts of a frame cost with software DX12
-        if: always()
+        if: always() && matrix.part == 'base'
         shell: pwsh
         run: |
           . crates/app/ci/windows.ps1
@@ -49,7 +55,7 @@ jobs:
           if (-not $p.WaitForExit(300000)) { $p.Kill() }
           Get-Content out/bench.txt, out/bench.err.txt
       - name: Message without a graphics adapter
-        if: always()
+        if: always() && matrix.part == 'base'
         shell: pwsh
         run: |
           . crates/app/ci/windows.ps1
@@ -86,6 +92,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: app-flow
+          name: app-flow-${{ matrix.part }}
           path: out
           retention-days: 14

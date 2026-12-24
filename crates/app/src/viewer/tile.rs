@@ -1,7 +1,8 @@
 //! One tile: a series, how it is shown, and what the mouse does to it.
 
+use super::Settings;
 use super::gpu::{Gfx, TileGpu, TilePaint, Upload};
-use crate::settings::Settings;
+use super::text::image_text;
 use crate::tasks::lock;
 use crate::theme;
 use eframe::egui::{
@@ -148,6 +149,40 @@ impl Content {
             gpu: Arc::default(),
             images: 0,
         }
+    }
+
+    /// Shows the images in the same way as before they were read again. `last` is the image
+    /// that was on screen.
+    pub fn restore(&mut self, before: &Viewport, last: Option<&FrameRef>) {
+        let at = |i: &usize| self.series.frame_ref(*i);
+        let place = (0..self.series.len()).find(|i| last.is_some() && at(i) == last);
+        let old = before.state();
+        if before.frame_count() == self.viewport.frame_count() {
+            self.viewport = before.clone();
+        } else {
+            if old.flip_h {
+                self.viewport.apply(Command::FlipHorizontal);
+            }
+            if old.flip_v {
+                self.viewport.apply(Command::FlipVertical);
+            }
+            for command in [
+                Command::SetWindow(old.window),
+                Command::SetInvert(old.invert),
+                Command::SetRotation(old.rotation),
+                Command::SetInterpolation(old.interpolation),
+                Command::SetClut(old.clut.clone()),
+                Command::SetZoom(old.zoom),
+            ] {
+                self.viewport.apply(command);
+            }
+        }
+        self.apply(Command::GoTo(place.unwrap_or(old.frame)));
+    }
+
+    /// The file and frame asked for.
+    pub fn source(&self) -> Option<&FrameRef> {
+        self.series.frame_ref(self.viewport.state().frame)
     }
 
     pub fn apply(&mut self, command: Command) {
@@ -404,7 +439,7 @@ impl Content {
                     (i + 1) as f32 * step - lines.len() as f32 * step
                 };
                 let at = corner + vec2(0.0, dy);
-                theme::image_text(&painter, at, align, line, size, theme::ANNOTATION);
+                image_text(&painter, at, align, line, size, theme::ANNOTATION);
             }
         };
         write(&text.top_left, Align2::LEFT_TOP);
@@ -455,7 +490,7 @@ impl Content {
                 (letters.bottom, Align2::CENTER_BOTTOM),
             ] {
                 let at = align.pos_in_rect(&inner);
-                theme::image_text(&painter, at, align, text, size, theme::ANNOTATION);
+                image_text(&painter, at, align, text, size, theme::ANNOTATION);
             }
         }
     }
@@ -505,7 +540,7 @@ impl Content {
                     _ => "Loading",
                 };
                 let at = rect.center_bottom() - vec2(0.0, 26.0);
-                theme::image_text(
+                image_text(
                     &ui.painter().with_clip_rect(rect),
                     at,
                     Align2::CENTER_BOTTOM,

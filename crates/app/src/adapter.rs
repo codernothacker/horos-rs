@@ -42,6 +42,9 @@ pub fn wgpu_options(backends: Backends, software_only: bool, vsync: bool) -> Wgp
         wgpu_setup: WgpuSetup::CreateNew(setup),
         ..Default::default()
     };
+    // One frame waits for the adapter at most. A software adapter needs about 0.1 s for each,
+    // and with two of them an input was in the picture only after three frames.
+    options.surface.desired_maximum_frame_latency = Some(1);
     if !vsync {
         // All windows are drawn one after the other, and waiting for the display in each of
         // them would add up.

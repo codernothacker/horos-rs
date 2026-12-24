@@ -14,6 +14,8 @@ mod prototype;
 mod settings;
 mod tasks;
 #[cfg(test)]
+mod testing;
+#[cfg(test)]
 mod tests;
 mod theme;
 mod timing;
