@@ -164,6 +164,9 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
     if scene.outline.as_ref().is_some_and(useless) {
         scene.outline = None;
     }
+    if response.contains_pointer() && ui.input(|i| i.pointer.primary_pressed()) {
+        scene.press();
+    }
     if response.clicked()
         && let (Some(at), Some(gfx)) = (response.interact_pointer_pos(), gfx)
         && seen.rect.contains(at)
@@ -436,7 +439,7 @@ fn corners(painter: &Painter, scene: &Scene, rect: Rect, title: &str, input: &In
     lines.push(scene.name.clone());
     write(&lines, Align2::RIGHT_TOP);
     let unit = scene.unit();
-    let mut lines = if scene.mode == Mode::Volume {
+    let mut lines = if scene.seen_mode() == Mode::Volume {
         vec![
             "Rendering: not for measurements".to_owned(),
             unit.window(scene.curve.window()),
