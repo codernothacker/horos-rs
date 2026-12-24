@@ -138,10 +138,12 @@ mod tests {
     #[test]
     fn everything_that_is_missing_is_told() {
         assert!(lines(&Summary::default()).is_empty());
-        let mut summary = Summary::default();
-        summary.rois = 2;
-        summary.text_rois_left_out = 1;
-        summary.failed.push((Default::default(), "why".into()));
+        let summary = Summary {
+            rois: 2,
+            text_rois_left_out: 1,
+            failed: vec![(Default::default(), "why".into())],
+            ..Summary::default()
+        };
         let text: Vec<_> = lines(&summary).into_iter().map(|l| l.0).collect();
         let expected = [
             "2 ROIs in the copies.",

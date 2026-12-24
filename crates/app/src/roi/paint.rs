@@ -27,6 +27,7 @@ struct Part {
     pixels: Vec<u8>,
     texture: TextureHandle,
     /// egui makes the textures, so nobody else counts them.
+    #[cfg_attr(not(test), expect(dead_code))]
     memory: Reservation,
 }
 
