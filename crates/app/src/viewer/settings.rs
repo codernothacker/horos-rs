@@ -8,6 +8,15 @@ pub struct Settings {
     pub annotations: bool,
     /// Leaves out names and ids on the images, for demonstrations.
     pub hide_identity: bool,
+    /// Which changes of one tile the others of the study follow.
+    pub sync_position: bool,
+    pub sync_window: bool,
+    /// Zoom and pan.
+    pub sync_zoom: bool,
+    /// Where the image of the active tile cuts the others.
+    pub reference_lines: bool,
+    /// Those of its first and last slice too.
+    pub reference_ends: bool,
 }
 
 impl Default for Settings {
@@ -15,6 +24,11 @@ impl Default for Settings {
         Self {
             annotations: true,
             hide_identity: false,
+            sync_position: true,
+            sync_window: false,
+            sync_zoom: false,
+            reference_lines: true,
+            reference_ends: false,
         }
     }
 }

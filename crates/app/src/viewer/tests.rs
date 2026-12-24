@@ -3,7 +3,7 @@
 use super::{State, Tile};
 use crate::app::App;
 use crate::testing::*;
-use eframe::egui::{Key, Modifiers, PointerButton, vec2};
+use eframe::egui::{self, Key, Modifiers, PointerButton, vec2};
 use egui_kittest::kittest::Queryable;
 
 #[test]
@@ -147,19 +147,170 @@ fn layouts_windows_and_a_broken_image() {
 }
 
 #[test]
-fn scrolling_moves_the_active_tile_only() {
+fn tiles_follow_each_other_when_linked() {
     let folder = tempfile::tempdir().unwrap();
-    let mut p = with_data(folder.path(), 1, make_test_data::viewer::make);
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
     app(&mut p).report = None;
     open(&mut p, "EX-0100");
     let id = view(app(&mut p)).unwrap().id;
     app(&mut p).set_layout(id, 1, 2);
     until(&mut p, "two series", |a| view(a).unwrap().settled());
+    assert_eq!(images(&mut p), [1, 1]);
     p.key_press(Key::ArrowDown);
-    until(&mut p, "image", |a| view(a).unwrap().settled());
-    let tiles = view(app(&mut p)).unwrap().record();
-    let shown: Vec<_> = tiles.iter().map(|t| t.shown).collect();
-    assert_eq!(shown, [Some(2), Some(1)]);
+    assert_eq!(images(&mut p), [2, 2]);
+    // The follower has not changed by itself, so it does not pull the first one along.
+    app(&mut p).settings_mut().viewer.sync_position = false;
+    p.key_press(Key::ArrowDown);
+    assert_eq!(images(&mut p), [3, 2]);
+    app(&mut p).settings_mut().viewer.sync_position = true;
+    p.step();
+    assert_eq!(images(&mut p), [3, 2]);
+
+    let state = |p: &mut Program, tile: usize| {
+        let v = view(app(p)).unwrap();
+        v.tiles()[tile].content().unwrap().viewport.clone()
+    };
+    let first = p.get_all_by_label("Image 3 of 12").next().unwrap().rect();
+    for linked in [false, true] {
+        let settings = &mut app(&mut p).settings_mut().viewer;
+        (settings.sync_window, settings.sync_zoom) = (linked, linked);
+        let before = state(&mut p, 1);
+        drag(
+            &mut p,
+            PointerButton::Primary,
+            first.center(),
+            vec2(40.0, 0.0),
+        );
+        drag(
+            &mut p,
+            PointerButton::Secondary,
+            first.center(),
+            vec2(30.0, 9.0),
+        );
+        let (a, b) = (state(&mut p, 0), state(&mut p, 1));
+        assert_eq!(b.windowing() != before.windowing(), linked);
+        assert_eq!(b.view() != before.view(), linked);
+        if linked {
+            assert_eq!(a.windowing(), b.windowing());
+            let (a, b) = (a.view().unwrap(), b.view().unwrap());
+            assert!((a.center[0] - b.center[0]).abs() < 1e-9 && (a.zoom - b.zoom).abs() < 1e-9);
+        }
+        // Following is not something to undo there.
+        assert!(!b.can_undo());
+    }
+}
+
+/// The number of the image that each tile really shows.
+fn images(p: &mut Program) -> Vec<usize> {
+    until(p, "images", |a| view(a).unwrap().settled());
+    let tiles = view(app(p)).unwrap().record();
+    tiles.iter().map(|t| t.shown.unwrap()).collect()
+}
+
+/// A study with an axial, a sagittal, and a coronal series, and one that was moved.
+fn planes(folder: &std::path::Path) -> Program {
+    let mut p = with_data(folder, 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let id = view(app(&mut p)).unwrap().id;
+    app(&mut p).set_layout(id, 2, 2);
+    until(&mut p, "four series", |a| {
+        let v = view(a).unwrap();
+        let placed = |t: &Tile| t.content().is_some_and(super::Content::is_placed);
+        v.settled() && v.tiles().iter().all(placed)
+    });
+    p.step();
+    p
+}
+
+#[test]
+fn reference_lines_and_refusals() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = planes(folder.path());
+    p.key_press(Key::PageDown);
+    assert_eq!(images(&mut p), [11, 1, 1, 1]);
+    let lines = |p: &mut Program| -> Vec<Vec<[[f64; 2]; 2]>> {
+        let v = view(app(p)).unwrap();
+        let marks = v.tiles().iter().map(|t| &t.content().unwrap().marks);
+        let ends = |m: &super::link::Marks| m.lines.iter().map(|l| [l.1.from, l.1.to]).collect();
+        marks.map(ends).collect()
+    };
+    // Slice 11 is at z = 45, and row r of the others is at z = 127 - 2 r.
+    let all = lines(&mut p);
+    assert!(all[0].is_empty() && all[3].is_empty());
+    for line in [&all[1], &all[2]] {
+        let [[a, b]] = line[..] else {
+            panic!("{line:?}")
+        };
+        assert!((a[1] - 41.0).abs() < 1e-6 && (b[1] - 41.0).abs() < 1e-6);
+        assert!((a[0] - b[0]).abs() > 127.9);
+    }
+    p.get_by_label_contains("Not linked: the series have different or unknown frames");
+    assert_eq!(
+        p.query_all_by_label("Not linked: the planes are not parallel")
+            .count(),
+        2
+    );
+    let settings = &mut app(&mut p).settings_mut().viewer;
+    (settings.sync_position, settings.reference_ends) = (false, true);
+    p.step();
+    // The planes of the first and the last slice too; no reason to say anything there.
+    assert_eq!(
+        lines(&mut p).iter().map(Vec::len).collect::<Vec<_>>(),
+        [0, 3, 3, 0]
+    );
+    assert!(p.query_by_label_contains("not parallel").is_none());
+    app(&mut p).settings_mut().viewer.reference_lines = false;
+    p.step();
+    assert!(lines(&mut p).iter().all(Vec::is_empty));
+    assert!(p.query_by_label_contains("Not linked").is_none());
+}
+
+#[test]
+fn the_same_point_in_all_tiles() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = planes(folder.path());
+    let axial = p.get_all_by_label("Image 1 of 12").next().unwrap().rect();
+    // Where x = 1, y = 1 is: beside the middle of the image, by half a pixel each.
+    p.hover_at(axial.center());
+    p.step();
+    assert_eq!(images(&mut p), [1, 1, 1, 1]);
+    let content = |p: &mut Program, i: usize| {
+        let v = view(app(p)).unwrap();
+        let c = v.tiles()[i].content().unwrap();
+        let hit = c.marks.point.map(|h| (h.index + 1, h.pixel));
+        (hit, c.marks.refused.clone())
+    };
+    p.event(egui::Event::ModifiersChanged(Modifiers::SHIFT));
+    p.step();
+    // x = 0 is between the slices at -5 and 5, both of which are there (6 is missing, at -5).
+    let shown = images(&mut p);
+    let (hit, _) = content(&mut p, 0);
+    let (_, at) = hit.expect("a point on the image itself");
+    assert!((at[0] - 63.5).abs() < 0.6 && (at[1] - 63.5).abs() < 0.6);
+    let x = -127.0 + 2.0 * at[0];
+    let (sagittal, _) = content(&mut p, 1);
+    let (number, pixel) = sagittal.unwrap();
+    // Eleven images: 1 to 5 at -55 to -15, then 6 to 11 at 5 to 55.
+    assert_eq!((number, shown[1]), (6, 6));
+    assert!((pixel[0] - at[1]).abs() < 1e-3, "{x} {pixel:?}");
+    // The axial slice is at z = -55, row (127 + 55) / 2.
+    assert!((pixel[1] - 91.0).abs() < 1e-6);
+    let (coronal, _) = content(&mut p, 2);
+    let (number, pixel) = coronal.unwrap();
+    assert!((number == 6 || number == 7) && shown[2] == number);
+    assert!((pixel[0] - at[0]).abs() < 1e-3);
+    let (moved, reason) = content(&mut p, 3);
+    assert!(moved.is_none() && shown[3] == 1);
+    assert!(
+        reason
+            .unwrap()
+            .starts_with("Point not shown: the series have different")
+    );
+    p.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+    p.step();
+    assert!(content(&mut p, 0).0.is_none());
+    assert_eq!(images(&mut p), shown);
 }
 
 /// Corner text with names longer than the tile, in the font of the program.

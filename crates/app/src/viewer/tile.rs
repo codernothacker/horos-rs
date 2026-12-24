@@ -3,19 +3,20 @@
 use super::Settings;
 use super::cell::Cell;
 use super::gpu::Gfx;
+use super::link::{Changed, Follow, Marks};
 use super::text::{ImageText, image_text};
 use crate::theme;
 use eframe::egui::{
-    self, Align2, CursorIcon, PointerButton, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind,
-    Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
+    Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
 use viewer_engine::{
-    Command, Focus, FrameLoader, ImageInfo, LoadedFrame, Rect as Area, Series, Tiling, ViewState,
-    Viewport, Zoom, probe,
+    Command, CursorHit, Focus, FrameHeader, FrameLoader, ImageInfo, LoadedFrame, Rect as Area,
+    Series, SeriesGeometry, Tiling, ViewState, Viewport, Zoom, probe,
 };
 use viewer_library::{SeriesId, SeriesRow};
-use viewer_types::FrameRef;
+use viewer_types::{FrameRef, Vec3};
 
 /// Scroll distance on a trackpad, in points, that counts as one step of a wheel.
 const POINTS_PER_SLICE: f32 = 12.0;
@@ -35,6 +36,12 @@ pub struct Content {
     /// Of the last step: positive, negative, or 0.
     direction: i32,
     wheel: f32,
+    /// By the user, since the other tiles followed for the last time.
+    pub changed: Changed,
+    /// To be done when all positions are known.
+    pub follow: Option<Follow>,
+    /// Drawn on top.
+    pub marks: Marks,
 }
 
 /// What the image asked for is doing.
@@ -146,6 +153,9 @@ impl Content {
             focus: None,
             direction: 0,
             wheel: 0.0,
+            changed: Changed::NOTHING,
+            follow: None,
+            marks: Marks::default(),
         }
     }
 
@@ -175,7 +185,7 @@ impl Content {
                 self.viewport.apply(command);
             }
         }
-        self.apply(Command::GoTo(place.unwrap_or(old.frame)));
+        self.go_to(place.unwrap_or(old.frame));
     }
 
     /// The file and frame asked for.
@@ -183,8 +193,40 @@ impl Content {
         self.series.frame_ref(self.viewport.state().frame)
     }
 
-    /// Something that the user does. A step of several images is a row of them.
+    /// Something that the user does to this tile, and that others may follow.
     pub fn apply(&mut self, command: Command) {
+        let before = self.viewport.state().clone();
+        self.apply_alone(command);
+        self.note(&before);
+    }
+
+    pub fn undo(&mut self) {
+        let before = self.viewport.state().clone();
+        self.viewport.undo();
+        self.note(&before);
+    }
+
+    pub fn redo(&mut self) {
+        let before = self.viewport.state().clone();
+        self.viewport.redo();
+        self.note(&before);
+    }
+
+    fn note(&mut self, before: &ViewState) {
+        self.changed = self
+            .changed
+            .or(Changed::between(before, self.viewport.state()));
+    }
+
+    /// Shows another image because of something outside this tile.
+    pub fn go_to(&mut self, frame: usize) {
+        let before = self.viewport.state().clone();
+        self.viewport.apply_unrecorded(Command::GoTo(frame));
+        self.changed_from(&before);
+    }
+
+    /// A step of several images is a row of them. No other tile follows.
+    pub fn apply_alone(&mut self, command: Command) {
         let before = self.viewport.state().clone();
         let count = self.viewport.frame_count();
         let command = match command {
@@ -200,7 +242,7 @@ impl Content {
     }
 
     /// Follows up on a change of the viewport.
-    fn changed_from(&mut self, before: &ViewState) {
+    pub fn changed_from(&mut self, before: &ViewState) {
         let (old, new) = (before.frame, self.viewport.state().frame);
         if old != new {
             self.direction = if new > old { 1 } else { -1 };
@@ -278,12 +320,63 @@ impl Content {
         Some((shown.index, &shown.frame))
     }
 
+    // Positions, see `link.rs`.
+
+    /// The positions of all images are known, as far as the files have them.
+    pub fn is_placed(&self) -> bool {
+        self.series.headers_done() == self.series.len()
+    }
+
+    pub fn geometry(&self) -> Arc<SeriesGeometry> {
+        self.series.geometry()
+    }
+
+    /// Of the current image, if it can be read.
+    pub fn header(&self) -> Option<Arc<FrameHeader>> {
+        self.series.header(self.viewport.state().frame)?.ok()
+    }
+
+    /// Whether a window means the same for both.
+    pub fn same_unit(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (self.header(), other.header()) else {
+            return true;
+        };
+        a.file.modality == b.file.modality && a.unit == b.unit && a.color == b.color
+    }
+
+    /// Cells that show an image, and its index.
+    pub fn frames_on_screen(&self) -> impl Iterator<Item = (usize, usize)> {
+        let cells = self.cells.iter().enumerate();
+        cells.filter_map(|(i, c)| Some((i, c.on_screen()?.index)))
+    }
+
+    /// The point of the patient under the pointer, and where it is in this series.
+    pub fn point_at(&self, pointer: Pos2, rect: Rect, scale: f64) -> Option<(CursorHit, Vec3)> {
+        let places = self.places(rect, scale);
+        let at = places.iter().position(|(r, _)| r.contains(pointer))?;
+        let (rect, place) = places[at];
+        let cell = self.cells.get(at)?;
+        let shown = cell.on_screen()?;
+        let viewport = cell.viewport(&self.viewport, [place.width, place.height])?;
+        let on = (pointer - rect.min) * scale as f32;
+        let pixel = viewport.screen_to_pixel([on.x, on.y].map(f64::from))?;
+        let size = [shown.frame.frame.width, shown.frame.frame.height].map(f64::from);
+        let plane = shown.frame.header.geometry.as_ref()?;
+        let inside = (0..2).all(|i| pixel[i] >= -0.5 && pixel[i] <= size[i] - 0.5);
+        let hit = CursorHit {
+            index: shown.index,
+            pixel,
+            distance: 0.0,
+        };
+        inside.then(|| (hit, plane.pixel_to_patient(pixel[0], pixel[1])))
+    }
+
     pub fn cells(&self) -> &[Cell] {
         &self.cells
     }
 
     /// Puts the wanted images on screen.
-    fn update(&mut self, ui: &Ui, gfx: Option<&Arc<Gfx>>) {
+    pub fn update(&mut self, ui: &Ui, gfx: Option<&Arc<Gfx>>) {
         self.aim();
         self.cells
             .resize_with(self.tiling.grid.cells(), Cell::default);
@@ -364,7 +457,6 @@ impl Content {
 
     fn draw(&mut self, ui: &mut Ui, rect: Rect, response: &Response, input: &TileInput) {
         let scale = f64::from(ui.pixels_per_point());
-        self.update(ui, input.gfx);
         response.widget_info(|| {
             let text = format!(
                 "Image {} of {}",
@@ -375,6 +467,11 @@ impl Content {
         });
         let places = self.places(rect, scale);
         let current = self.viewport.state().frame.checked_sub(self.tiling.first);
+        let marks = std::mem::take(&mut self.marks);
+        let refused = marks.refused.as_deref();
+        let refused = refused.filter(|_| input.settings.annotations);
+        let mut refused = refused.zip(places.first().map(|p| p.0));
+        let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, text)));
         for (i, (rect, place)) in places.iter().enumerate() {
             let cell = &mut self.cells[i];
             cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
@@ -387,10 +484,34 @@ impl Content {
             if !drawn {
                 ui.painter().rect_filled(*rect, 0.0, theme::IMAGE);
             }
-            if input.settings.annotations
-                && let Some(viewport) = &viewport
+            let Some(viewport) = &viewport else {
+                continue;
+            };
+            let to_screen = |pixel: [f64; 2]| {
+                let at = viewport.pixel_to_screen(pixel).unwrap_or_default();
+                rect.min + vec2(at[0] as f32, at[1] as f32) / scale as f32
+            };
+            let painter = ui.painter().with_clip_rect(*rect);
+            for (_, line, main) in marks.lines.iter().filter(|l| l.0 == i) {
+                reference_line(&painter, [line.from, line.to].map(to_screen), *main);
+            }
+            let point = marks.point;
+            if let Some(hit) = point.filter(|h| Some(h.index) == cell.on_screen().map(|o| o.index))
             {
-                self.annotate(ui, i, *rect, viewport, response, scale, input.settings);
+                cross(&painter, to_screen(hit.pixel));
+            }
+            if input.settings.annotations {
+                let taken = refused.take().and(chip.as_ref()).map(|c| c.1.0);
+                self.annotate(
+                    ui,
+                    i,
+                    *rect,
+                    viewport,
+                    response,
+                    scale,
+                    input.settings,
+                    taken,
+                );
             }
             if places.len() > 1 && current == Some(i) {
                 let line = Stroke::new(1.0, theme::DIM);
@@ -400,6 +521,10 @@ impl Content {
         }
         self.position_mark(ui, rect);
         self.status(ui, &places, response);
+        if let Some((text, place)) = chip {
+            refusal(ui, text, place);
+        }
+        self.marks = marks;
     }
 
     /// `origin` is the corner of the image under the pointer.
@@ -479,6 +604,7 @@ impl Content {
         response: &Response,
         scale: f64,
         settings: &Settings,
+        taken: Option<Rect>,
     ) {
         let cell = &mut self.cells[at];
         let Some(o) = cell.on_screen() else {
@@ -498,7 +624,7 @@ impl Content {
             repeated: at > 0,
             probe,
             more: Vec::new(),
-            taken: Vec::new(),
+            taken: taken.into_iter().collect(),
             right: 0.0,
             scale,
         };
@@ -560,4 +686,73 @@ impl Content {
             });
         }
     }
+}
+
+/// Where the image of another tile cuts this one.
+fn reference_line(painter: &Painter, ends: [Pos2; 2], main: bool) {
+    let (width, color) = if main {
+        (1.5, theme::ACCENT)
+    } else {
+        (1.0, theme::ACCENT.gamma_multiply(0.7))
+    };
+    painter.line_segment(
+        ends,
+        Stroke::new(width + 2.0, Color32::from_black_alpha(140)),
+    );
+    if main {
+        painter.line_segment(ends, Stroke::new(width, color));
+    } else {
+        let line = Stroke::new(width, color);
+        painter.extend(egui::Shape::dashed_line(&ends, line, 5.0, 4.0));
+    }
+}
+
+/// Leaves the point itself free.
+fn cross(painter: &Painter, at: Pos2) {
+    for (width, color) in [(3.5, Color32::BLACK), (1.5, theme::WARN)] {
+        for direction in [
+            vec2(1.0, 0.0),
+            vec2(-1.0, 0.0),
+            vec2(0.0, 1.0),
+            vec2(0.0, -1.0),
+        ] {
+            let line = [at + direction * 4.0, at + direction * 13.0];
+            painter.line_segment(line, Stroke::new(width, color));
+        }
+    }
+}
+
+/// Below the letter at the top. The whole reason if there is room, else only what it is about.
+fn refusal_place(ui: &Ui, rect: Rect, reason: &str) -> (Rect, String) {
+    let short = reason.split(':').next().unwrap_or_default();
+    let place = |text: &str| {
+        let font = theme::font(theme::SMALL);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font, theme::WARN);
+        let size = galley.size() + vec2(10.0, 3.0);
+        let top = pos2(rect.center().x - size.x / 2.0, rect.top() + 26.0);
+        (Rect::from_min_size(top, size), text.to_owned())
+    };
+    let fits = |p: &(Rect, String)| p.0.width() < rect.width() - 12.0;
+    let whole = Some(place(reason)).filter(fits);
+    whole
+        .or_else(|| Some(place(short)).filter(fits))
+        .unwrap_or_else(|| place("!"))
+}
+
+fn refusal(ui: &Ui, reason: &str, (rect, text): (Rect, String)) {
+    let mark = ui.interact(rect, ui.scope_id().with("refusal"), Sense::hover());
+    mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, reason));
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::RADIUS, Color32::from_black_alpha(190));
+    let font = theme::font(theme::SMALL);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        font,
+        theme::WARN,
+    );
+    mark.on_hover_text(reason);
 }

@@ -4,11 +4,14 @@ mod cell;
 mod check;
 mod gpu;
 mod icons;
+mod keys;
+mod link;
 mod settings;
 #[cfg(test)]
 mod tests;
 mod text;
 mod tile;
+mod toolbar;
 
 pub use check::TileRecord;
 pub use gpu::Gfx;
@@ -18,12 +21,10 @@ pub use tile::{Content, State, Tile};
 use crate::browser::{CARD, Thumbnails, date, series_card};
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
-use eframe::egui::{self, Align, Key, Layout, Modifiers, Stroke, Ui, pos2, vec2};
-use icons::Icon;
-use std::f64::consts::FRAC_PI_2;
+use eframe::egui::{self, Key, Stroke, Ui, pos2, vec2};
 use std::sync::Arc;
 use tile::TileInput;
-use viewer_engine::{Command, Grid, Rect as Area, Viewport, WindowChoice, WindowPreset, Zoom};
+use viewer_engine::{Command, CursorHit, Grid, Rect as Area, Refusal, Viewport};
 use viewer_library::{SeriesId, SeriesRow, StudyId, StudyRow, display_name};
 use viewer_types::FrameRef;
 
@@ -302,7 +303,7 @@ impl StudyView {
         }
     }
 
-    /// Changes the active tile.
+    /// Changes the active tile. Others follow when they are drawn, if they are linked.
     pub fn apply(&mut self, command: Command) {
         if let Some(content) = self.active_mut() {
             content.apply(command);
@@ -311,7 +312,7 @@ impl StudyView {
 
     pub fn apply_to_all(&mut self, command: &Command) {
         for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
-            content.apply(command.clone());
+            content.apply_alone(command.clone());
         }
     }
 
@@ -379,149 +380,6 @@ impl StudyView {
         }
     }
 
-    fn tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (rows, columns) in LAYOUTS {
-                let on = self.grid == Grid::new(rows, columns);
-                let hint = format!("Layout {rows} x {columns}");
-                if theme::tool(ui, Icon::Grid(rows, columns), on, &hint).clicked() {
-                    self.set_layout(rows, columns, cx.services);
-                }
-            }
-            theme::gap(ui);
-            let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
-            ui.add_enabled_ui(self.active().is_some(), |ui| {
-                self.window_menu(ui);
-                for (icon, on, hint, command) in [
-                    (Icon::Invert, inverted, "Invert (I)", Command::ToggleInvert),
-                    (
-                        Icon::FlipHorizontal,
-                        false,
-                        "Flip left to right (H)",
-                        Command::FlipHorizontal,
-                    ),
-                    (
-                        Icon::FlipVertical,
-                        false,
-                        "Flip top to bottom (V)",
-                        Command::FlipVertical,
-                    ),
-                    (
-                        Icon::Rotate,
-                        false,
-                        "Rotate clockwise",
-                        Command::Rotate(FRAC_PI_2),
-                    ),
-                    (Icon::Fit, false, "Fit (F)", Command::SetZoom(Zoom::Fit)),
-                    (
-                        Icon::Actual,
-                        false,
-                        "One screen pixel per image pixel",
-                        Command::SetZoom(Zoom::Scale(1.0)),
-                    ),
-                    (Icon::Reset, false, "Reset (R)", Command::Reset),
-                ] {
-                    if theme::tool(ui, icon, on, hint).clicked() {
-                        self.apply(command);
-                    }
-                }
-            });
-            theme::gap(ui);
-            let hint = "Text on images";
-            if theme::tool(ui, Icon::Text, cx.settings.annotations, hint).clicked() {
-                cx.settings.annotations = !cx.settings.annotations;
-                cx.requests.push(ViewRequest::SaveSettings);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if theme::tool(ui, theme::Close, false, "Close study").clicked() {
-                    cx.requests.push(ViewRequest::Close);
-                }
-                let (icon, hint, wish) = if cx.own_window {
-                    (Icon::Dock, "Back to the main window", ViewRequest::Dock)
-                } else {
-                    (Icon::OwnWindow, "Own window", ViewRequest::TearOff)
-                };
-                if theme::tool(ui, icon, false, hint).clicked() {
-                    cx.requests.push(wish);
-                }
-            });
-        });
-    }
-
-    fn window_menu(&mut self, ui: &mut Ui) {
-        let mut chosen = None;
-        ui.menu_button("Window", |ui| {
-            for (name, choice) in [
-                ("As in the file", WindowChoice::Default),
-                ("Full range of each image", WindowChoice::AutoRange),
-            ] {
-                if ui.button(name).clicked() {
-                    chosen = Some(Command::SetWindow(choice));
-                }
-            }
-            let Some(content) = self.active() else {
-                return;
-            };
-            let from_file = content.shown().map(|(_, f)| f.header.presets.clone());
-            for list in [
-                WindowPreset::for_modality(&content.row.modality),
-                from_file.unwrap_or_default(),
-            ] {
-                if list.is_empty() {
-                    continue;
-                }
-                ui.separator();
-                for p in list {
-                    let text = format!("{}   {} / {}", p.name, p.center, p.width);
-                    if ui.button(text).clicked() {
-                        chosen = Some(Command::SetWindowValues(p.window()));
-                    }
-                }
-            }
-        });
-        if let Some(command) = chosen {
-            self.apply(command);
-            ui.close();
-        }
-    }
-
-    fn keys(&mut self, ui: &Ui) {
-        let commands = [
-            (Key::ArrowUp, Command::Scroll(-1)),
-            (Key::ArrowLeft, Command::Scroll(-1)),
-            (Key::ArrowDown, Command::Scroll(1)),
-            (Key::ArrowRight, Command::Scroll(1)),
-            (Key::PageUp, Command::Scroll(-10)),
-            (Key::PageDown, Command::Scroll(10)),
-            (Key::Home, Command::GoTo(0)),
-            (Key::End, Command::GoTo(usize::MAX)),
-            (Key::I, Command::ToggleInvert),
-            (Key::H, Command::FlipHorizontal),
-            (Key::V, Command::FlipVertical),
-            (Key::F, Command::SetZoom(Zoom::Fit)),
-            (Key::R, Command::Reset),
-        ];
-        for (key, command) in commands {
-            let times = ui.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key));
-            for _ in 0..times {
-                self.apply(command.clone());
-            }
-        }
-        let Some(content) = self.active_mut() else {
-            return;
-        };
-        let redo = Modifiers::COMMAND | Modifiers::SHIFT;
-        if ui
-            .input_mut(|i| i.consume_key(redo, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y))
-        {
-            content.viewport.redo();
-        } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
-            content.viewport.undo();
-        }
-    }
-
     fn series_list(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let mut open = None;
         egui::ScrollArea::vertical()
@@ -559,6 +417,24 @@ impl StudyView {
         }
     }
 
+    /// With the shift key held, all tiles show the point under the pointer.
+    fn points(
+        &mut self,
+        ui: &Ui,
+        tiles: &[(usize, egui::Rect, egui::Response)],
+    ) -> Vec<Option<Result<CursorHit, Refusal>>> {
+        let shift = ui.input(|i| i.modifiers.shift_only() && !i.pointer.any_down());
+        let under = |t: &&(usize, egui::Rect, egui::Response)| t.2.hover_pos().is_some();
+        let Some((tile, rect, response)) = tiles.iter().find(under).filter(|_| shift) else {
+            return Vec::new();
+        };
+        let at = response.hover_pos().and_then(|pointer| {
+            let content = self.tiles[*tile].content()?;
+            content.point_at(pointer, *rect, ui.pixels_per_point().into())
+        });
+        self.show_point(*tile, at)
+    }
+
     fn tile_grid(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         // Tiles begin and end on whole pixels, so that images are not resampled.
         let scale = f64::from(ui.pixels_per_point());
@@ -592,7 +468,20 @@ impl StudyView {
             }
             drawn.push((i, rect, response));
         }
+        // One frame shows all that follows from the input.
+        self.follow(cx.settings);
+        let points = self.points(ui, &drawn);
+        for (i, ..) in &drawn {
+            if let Some(content) = self.tiles[*i].content_mut() {
+                content.update(ui, cx.gfx);
+            }
+        }
         for (i, rect, response) in drawn {
+            let point = points.get(i).and_then(Option::as_ref);
+            let marks = self.marks(i, point, cx.settings);
+            if let Some(content) = self.tiles[i].content_mut() {
+                content.marks = marks;
+            }
             let input = TileInput {
                 gfx: cx.gfx,
                 settings: cx.settings,

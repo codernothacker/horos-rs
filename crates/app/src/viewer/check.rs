@@ -16,6 +16,10 @@ pub struct TileRecord {
     pub state: String,
     /// It cannot be shown.
     pub failed: bool,
+    /// Lines of the active tile on this one.
+    pub lines: usize,
+    /// Why it does not follow the active tile.
+    pub refused: Option<String>,
 }
 
 /// A place on the screen and what should be there.
@@ -46,6 +50,8 @@ impl StudyView {
                         .windowing()
                         .map(|w| [w.window.center, w.window.width]),
                     failed: matches!(state, State::Failed(_)),
+                    lines: c.marks.lines.len(),
+                    refused: c.marks.refused.clone(),
                     state: match state {
                         // Reasons do not name patients, see `LoadError`.
                         State::Failed(reason) => format!("failed: {reason}"),
