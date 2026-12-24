@@ -127,7 +127,7 @@ const VOLUME: Bar = Bar {
         "3D Rotate (T, or hold Ctrl and Alt)",
         "VR",
         "Add to the study",
-        "Movie of the turning volume",
+        "Movie Export",
         "Crop box: drag its handles in the picture",
         "Parallel",
         "Front",

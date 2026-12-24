@@ -1805,6 +1805,12 @@ fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
         }
     }
 
+    testing::open_menu(&mut p, "Movie Export");
+    p.run_steps(3);
+    assert!(p.query_by_label_contains("Save as movie").is_some());
+    p.key_press(eframe::egui::Key::Escape);
+    p.run_steps(3);
+
     // Another look in the middle of it: no film rather than a wrong one.
     until(&mut p, "the picture", settled);
     begin(&mut p);
@@ -1814,6 +1820,7 @@ fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
         progress.is_none_or(|p| p[0] >= 2)
     };
     until(&mut p, "two pictures", two);
+    assert!(p.query_by_label("Stop the movie").is_some());
     scene(&mut p, tab).mode = Mode::Mean;
     until(&mut p, "the end", idle);
     let s = scene(&mut p, tab);
