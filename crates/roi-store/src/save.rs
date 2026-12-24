@@ -139,7 +139,7 @@ pub fn save(
             });
         }
     }
-    if mask_pixels > MAX_MASK_PIXELS {
+    if mask_pixels > MAX_MASK_PIXELS || items.len() > data::MAX_ROIS {
         return Err(SaveError::TooLarge);
     }
 
