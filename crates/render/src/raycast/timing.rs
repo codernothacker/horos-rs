@@ -257,18 +257,6 @@ fn where_the_time_goes() {
         field: [32.0, 8.0],
         ..camera.orbited(0.3, 0.5).unwrap()
     };
-    let faint = |shading| {
-        let point = TransferPoint {
-            value: 0.0,
-            color: [1.0; 3],
-            opacity: 1e-4,
-        };
-        RayMode::Volume(VolumeLook {
-            transfer: TransferFunction::new(vec![point]).unwrap(),
-            shading,
-            background: [0.0; 3],
-        })
-    };
     let maximum = RayMode::Projection {
         mode: SlabMode::Max,
         outside: 0.0,
@@ -332,6 +320,28 @@ fn where_the_time_goes() {
     }
 }
 
+/// Too faint to end a ray early.
+fn faint(shading: Option<Shading>) -> RayMode {
+    let point = TransferPoint {
+        value: 0.0,
+        color: [1.0; 3],
+        opacity: 1e-4,
+    };
+    RayMode::Volume(VolumeLook {
+        transfer: TransferFunction::new(vec![point]).unwrap(),
+        shading,
+        background: [0.0; 3],
+    })
+}
+
+struct Stop<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for Stop<'_> {
+    fn drop(&mut self) {
+        self.0.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// What a spoiled trial costs, and that the frames of a window do not spoil one.
 #[test]
 #[ignore = "measures times; run alone"]
@@ -353,10 +363,15 @@ fn a_spoiled_trial_costs_little() {
         let made = caster.prepare(&device, &queue, &volume, false).unwrap();
         [made[0], made[1]].map(|p| p.speed.unwrap() / 1e6)
     };
+    let camera = |size| {
+        let from = ViewFrom::Left;
+        Camera::fit(volume.shape(), from, Projection::Orthographic, size)
+    };
     let quiet = caster();
     let alone = speeds(&quiet);
 
-    // Frames of a window, of a quarter of a second each.
+    // As a full window does with the software adapter of Windows: 165 ms for a frame, and a second
+    // one waits behind it.
     let kind = quiet.kind_of(&mode).unwrap();
     let made = quiet.made(&device, &queue, kind, &volume, false).unwrap();
     let trial = Trial::new(
@@ -375,7 +390,7 @@ fn a_spoiled_trial_costs_little() {
             let mut waiting = std::collections::VecDeque::new();
             while !stop.load(relaxed) {
                 let mut encoder = device.create_command_encoder(&Default::default());
-                let mut pixels = (alone[0] * 1e6 * 0.25) as u64 / trial.samples;
+                let mut pixels = (alone[0] * 1e6 * 0.165) as u64 / trial.samples;
                 while pixels > 0 {
                     let part = pixels.min(u64::from(Trial::SIZE).pow(2));
                     let rows = (part as u32).div_ceil(Trial::SIZE);
@@ -395,27 +410,48 @@ fn a_spoiled_trial_costs_little() {
                     pixels -= part;
                 }
                 waiting.push_back(queue.submit([encoder.finish()]));
-                if waiting.len() > 2 {
+                if waiting.len() > 1 {
                     wait(&device, waiting.pop_front()).unwrap();
                 }
             }
         });
+        // Also when something in here fails, as the scope waits for the thread.
+        let _stop = Stop(&stop);
         std::thread::sleep(Duration::from_millis(600));
-        let speeds = speeds(&caster());
-        stop.store(true, std::sync::atomic::Ordering::Relaxed);
-        speeds
+        (0..5)
+            .map(|_| {
+                let fresh = caster();
+                let speeds = speeds(&fresh);
+                let shares = [
+                    (mode.clone(), [512, 256]),
+                    (faint(Some(Shading::default())), [256, 64]),
+                ]
+                .map(|(mode, size)| {
+                    let job = RaycastJob::new(&volume, camera(size), mode, FULL);
+                    let time = |caster: &Raycaster| {
+                        let target = caster.target(&device, &job.mode, size).unwrap();
+                        let started = Instant::now();
+                        caster.submit_job(&device, &queue, &job, &target).unwrap();
+                        wait(&device, None).unwrap();
+                        started.elapsed().as_secs_f64()
+                    };
+                    let (good, ours) = (time(&quiet), time(&fresh));
+                    eprintln!(
+                        "beside frames: a picture after a trial without them {good:.2} s, with \
+                         them {ours:.2} s"
+                    );
+                    ours / good
+                });
+                (speeds, shares)
+            })
+            .collect::<Vec<_>>()
     });
     wait(&device, None).unwrap();
-    eprintln!("projection and rendering, M/s: alone {alone:.2?}, beside frames {beside:.2?}");
+    eprintln!("projection and rendering, M/s: alone {alone:.2?}, beside frames, and shares:");
+    beside.iter().for_each(|b| eprintln!("  {b:.2?}"));
 
     let size = [1024, 768];
-    let camera = Camera::fit(
-        volume.shape(),
-        ViewFrom::Left,
-        Projection::Orthographic,
-        size,
-    );
-    let job = RaycastJob::new(&volume, camera, mode.clone(), FULL);
+    let job = RaycastJob::new(&volume, camera(size), mode.clone(), FULL);
     let target = quiet.target(&device, &mode, size).unwrap();
     let pictures = |count: u32| {
         let started = Instant::now();
@@ -441,15 +477,18 @@ fn a_spoiled_trial_costs_little() {
         shares.push(spoiled / good);
     }
     assert!(sorted(&shares)[1] < 1.3, "{shares:.2?}");
-    for (alone, beside) in alone.iter().zip(beside) {
+    // The frames take a part of the adapter, and then a trial says less. What counts is that
+    // pictures beside them do not take longer for that, and that it never says too much.
+    for i in 0..2 {
+        let shares: Vec<_> = beside.iter().map(|b| b.1[i]).collect();
+        let speeds: Vec<_> = beside.iter().map(|b| b.0[i]).collect();
         if software {
-            assert!(
-                (alone * 0.4..alone * 1.3).contains(&beside),
-                "{alone} {beside}"
-            );
+            assert!(sorted(&shares)[2] < 1.3, "{shares:.2?}");
+            assert!(sorted(&speeds)[2] < alone[i] * 1.3, "{speeds:.2?}");
         } else {
-            // It gets no more submissions than are enough to know that they may be large.
-            assert_eq!(fitting(beside * 1e6, most), most, "{alone} {beside}");
+            // Such pictures take a hundredth of a second. Submissions may be large every time.
+            let least = sorted(&speeds)[0] * 1e6;
+            assert_eq!(fitting(least, most), most, "{speeds:.2?}");
         }
     }
 }

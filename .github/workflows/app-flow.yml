@@ -170,9 +170,23 @@ jobs:
       PART: ${{ inputs.part == 'all' && 'viewer' || inputs.part }}
     steps:
       - uses: actions/checkout@v7
+      # The checkout takes only full hashes and names of branches and tags.
+      - name: Full hash of the commit before
+        id: before
+        shell: bash
+        env:
+          BEFORE: ${{ inputs.before }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! sha=$(gh api "repos/$GITHUB_REPOSITORY/commits/$BEFORE" --jq .sha); then
+            echo "::error::'before' is no commit, branch or tag of this repository: $BEFORE"
+            exit 1
+          fi
+          echo "before is $sha"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@v7
         with:
-          ref: ${{ inputs.before }}
+          ref: ${{ steps.before.outputs.sha }}
           path: before
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
