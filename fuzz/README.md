@@ -56,6 +56,7 @@ what is found with `SEED_CORPUS` stays in `target/`.
 | 3 | A deflated file of 1 MB becomes 1 GB in memory, for a moment twice, and the import reads four files at once. Made by hand, no file here | repaired in `crates/dicom-core/src/bounded.rs`: this file is refused, and small ones end at 256 MB |
 | 4 | When the database of the library cannot be opened, the error holds the whole path. `privacy.ps1` shows it | repaired: `Error::Database` has only the code |
 | 5 | A damaged `library.sqlite-wal` is taken for an empty one, so the library opens without its studies and says nothing. The main file stays nearly empty, as `db` is closed before `reader`, which may only read. By hand | repaired in `crates/library`: a damaged log is noticed |
+| 6 | A sequence header of MPEG-2 that is too short ends in an index out of range. The program catches it on the thread of the film and says that the decoder failed, but the reason is wrong | repaired in `crates/video/src/units.rs`: refused as damaged |
 
 When one is repaired: remove it from `KNOWN`, and say so here.
 

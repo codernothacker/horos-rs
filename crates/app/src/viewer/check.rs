@@ -39,6 +39,9 @@ pub struct Expected {
     pub place: [u32; 4],
     /// Row by row, 0 to 1, from the reference on the CPU.
     pub pixels: Vec<[f64; 3]>,
+    /// The rows, in points from the top, where the faults of a video are written. They stay on
+    /// the screen without annotations too.
+    pub notice: Option<[f32; 2]>,
 }
 
 impl StudyView {
@@ -98,6 +101,8 @@ impl StudyView {
                 let layer = overlay.map(|o| (o, reduce));
                 let params = display(&viewport, &frame, table.as_ref(), layer);
                 let params = params.ok_or("nothing to compare")?;
+                let image = content.key_images.entry(shown.index).map(|e| e.image);
+                let film = image.and_then(|i| content.key_images.film(i));
                 all.push(Expected {
                     tile: n + 1,
                     image: shown.index + 1,
@@ -105,6 +110,7 @@ impl StudyView {
                     place: cell.place,
                     pixels: viewer_render::reference::render(&params, [width, height])
                         .map_err(|e| e.to_string())?,
+                    notice: film.filter(|f| !f.notes.is_empty()).map(|_| [24.0, 50.0]),
                 });
             }
         }
