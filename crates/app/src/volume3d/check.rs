@@ -4,7 +4,7 @@
 
 use super::gpu::{Detail, Wanted, display};
 use super::scene::Scene;
-use crate::mpr::look::CLUTS;
+use crate::mpr::look::{CLUTS, Opacity};
 use viewer_render::{Clut, FULL, Projection, RayMode, SlabMode, reference};
 use viewer_types::{Frame, Pixels, Vec3, VoiFunction, Volume, dot};
 use viewer_volume_edit::VolumeEdit;
@@ -65,7 +65,7 @@ impl Scene {
                     voi_function: VoiFunction::Linear,
                     voi_lut: None,
                 };
-                let tables: Vec<Clut> = CLUTS.iter().map(|c| c.table(false)).collect();
+                let tables: Vec<Clut> = CLUTS.iter().map(|c| c.table(Opacity::Solid)).collect();
                 let inverted = self.volume.inverted();
                 let viewport = size.map(f64::from);
                 let params = display(&frame, size, viewport, &self.look, inverted, |i| &tables[i]);

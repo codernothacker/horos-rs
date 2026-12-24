@@ -1,7 +1,7 @@
 //! What `--flow` and the tests ask a window about.
 
 use super::gpu::{LayerJob, display, plain_frame};
-use super::look::CLUTS;
+use super::look::{CLUTS, Opacity};
 use super::scene::Scene;
 use viewer_mpr::View;
 use viewer_render::{Clut, reference};
@@ -30,8 +30,8 @@ impl Scene {
     /// text on top are not included.
     pub fn expected(&self) -> Result<Vec<Expected>, String> {
         let looks = self.looks().ok_or("nothing is shown")?;
-        let tables = [false, true].map(|over| {
-            let tables = CLUTS.iter().map(|c| c.table(over));
+        let tables = Opacity::ALL.map(|opacity| {
+            let tables = CLUTS.iter().map(|c| c.table(opacity));
             tables.collect::<Vec<_>>()
         });
         let mut all = Vec::new();
@@ -51,7 +51,7 @@ impl Scene {
                 frames.push(plain_frame(layer.plane.size, values));
             }
             let [_, _, width, height] = *place;
-            let clut = |i: usize, over: bool| -> &Clut { &tables[usize::from(over)][i] };
+            let clut = |i: usize, opacity: Opacity| -> &Clut { &tables[opacity as usize][i] };
             let params = display(&frames, [width, height], &looks, clut);
             let params = params.ok_or("nothing is shown")?;
             all.push(Expected {

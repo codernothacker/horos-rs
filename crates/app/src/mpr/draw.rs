@@ -2,7 +2,7 @@
 //! `viewer-mpr` in pixels of the view.
 
 use super::gpu::Gfx;
-use super::look::reading;
+use super::look::{opacity_text, reading};
 use super::scene::{Grab, Scene, Show, name, position};
 use crate::theme;
 use crate::theme::font;
@@ -659,7 +659,7 @@ fn corners(
     }
     if let Some(o) = over.filter(|_| scene.show != Show::Base) {
         let share = if scene.show == Show::Both {
-            format!(" at {:.0} %", o.opacity * 100.0)
+            format!(", {}", opacity_text(o.opacity, o.layer.look.by_value))
         } else {
             String::new()
         };

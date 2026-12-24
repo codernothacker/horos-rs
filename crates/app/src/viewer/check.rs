@@ -101,7 +101,7 @@ impl StudyView {
                 let overlay = overlay.as_ref().filter(|_| cell.shows_overlay());
                 let lines = overlay.map(|o| Above::Lines(o, reduce));
                 let fused = cell.fused(content.over());
-                let clut = fused.as_ref().map(|f| CLUTS[f.look.clut].table(true));
+                let clut = fused.as_ref().map(|f| CLUTS[f.look.clut].table(f.table));
                 let slice = cell.slice();
                 let layer = match (slice.and_then(|s| s.frame.as_ref()), &fused, &clut) {
                     (Some(frame), Some(fused), Some(clut)) => {

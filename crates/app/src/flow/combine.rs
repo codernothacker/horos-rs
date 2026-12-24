@@ -192,6 +192,7 @@ fn fusion() -> Vec<Box<dyn Step>> {
                     over.opacity = 0.8;
                     if let Some(look) = &mut over.look {
                         look.clut = CLUTS.len() - 1;
+                        look.by_value = false;
                         look.window.width /= 2.0;
                     }
                 })

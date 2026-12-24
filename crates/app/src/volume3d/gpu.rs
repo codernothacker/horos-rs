@@ -8,7 +8,7 @@
 //! it was made, and everything drawn over it has to follow that.
 
 use crate::mpr::coarse::coarser;
-use crate::mpr::look::{CLUTS, Look};
+use crate::mpr::look::{CLUTS, Look, Opacity};
 use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
@@ -199,7 +199,7 @@ impl Gfx {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Arc<Self>, RenderError> {
         let caster = Raycaster::new(device)?.with_pass_limit(pace.piece);
-        let tables = CLUTS.iter().map(|c| c.table(false));
+        let tables = CLUTS.iter().map(|c| c.table(Opacity::Solid));
         Ok(Arc::new(Self {
             renderer: Renderer::new(device, queue, target)?,
             caster,

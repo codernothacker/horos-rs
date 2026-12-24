@@ -9,7 +9,7 @@ use super::settings::Annotations;
 use super::slab::{Slab, USUAL};
 use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
-use crate::mpr::bar::{cluts, numbers};
+use crate::mpr::bar::{cluts, numbers, opacity_kind};
 use crate::mpr::look::{Look, Unit, full_range, presets};
 use crate::toolbar::{self as bar, Entry, Item, Place};
 use crate::{feature, theme};
@@ -148,6 +148,8 @@ fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
     ui.checkbox(&mut over.own_window, "Dragging changes this window")
         .on_hover_text(hint);
     ui.checkbox(&mut look.invert, "Inverted");
+    ui.separator();
+    opacity_kind(ui, look, &mut over.opacity);
     ui.separator();
     if let Some(clut) = cluts(ui, |clut| clut == look.clut) {
         look.clut = clut;

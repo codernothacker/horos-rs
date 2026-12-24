@@ -3,7 +3,7 @@
 
 use super::draw::Drag;
 use super::gpu::{Detail, Gfx, LayerJob, Looks, OnGpu, Pictures, Wanted, slab};
-use super::look::{HOT, Look, SavedLook, Unit, notes, short_notes};
+use super::look::{Look, SavedLook, Unit, first_opacity, notes, short_notes};
 use super::turns::{Planes, SavedPlanes};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
@@ -50,21 +50,13 @@ pub struct Over {
 impl Over {
     pub fn new(layer: Layer, fusion: Fusion) -> Self {
         Self {
+            opacity: first_opacity(layer.look.by_value),
             layer,
             fusion,
-            opacity: 0.5,
             pairs: Vec::new(),
             mark_base: None,
             mark_over: None,
             align_error: None,
-        }
-    }
-
-    /// A new volume over another starts in colour.
-    pub fn first_look(volume: &SeriesVolume) -> Look {
-        Look {
-            clut: HOT,
-            ..Look::of(volume)
         }
     }
 
@@ -535,7 +527,13 @@ impl Scene {
         if let Some(over) = self.over.as_ref().filter(|_| self.show != Show::Base) {
             let (volume, on) = (over.layer.volume.as_ref()?, over.layer.on_gpu.as_ref()?);
             let plane = over.fusion.overlay_plane(&out.plane);
-            layers.push(job(on, volume, plane, over.layer.look.invert)?);
+            let look = &over.layer.look;
+            // Black on its own, transparent over the other one.
+            let white = match self.show {
+                Show::Both => look.outside_is_high(volume.inverted()),
+                _ => look.invert != volume.inverted(),
+            };
+            layers.push(job(on, volume, plane, white != volume.inverted())?);
         }
         Some(Wanted { layers })
     }

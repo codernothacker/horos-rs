@@ -26,7 +26,7 @@ use viewer_render::{
 use viewer_types::{Frame, Pixels, PlaneGeometry, VoiFunction, Volume};
 
 use super::coarse::coarser;
-use super::look::{CLUTS, Look};
+use super::look::{CLUTS, Look, Opacity};
 
 /// How much work the adapter gets in one piece, in samples of a volume.
 #[derive(Clone, Copy, Debug)]
@@ -58,8 +58,8 @@ pub struct Gfx {
     pub queue: wgpu::Queue,
     renderer: Renderer,
     reslicer: Reslicer,
-    /// For a volume on its own, and for one over another.
-    cluts: [Vec<GpuClut>; 2],
+    /// For each [`Opacity`].
+    cluts: [Vec<GpuClut>; 4],
     pace: Pace,
     jobs: Sender<Arc<FullJob>>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -85,8 +85,8 @@ impl Gfx {
         let gfx = Arc::new(Self {
             renderer: Renderer::new(device, queue, target)?,
             reslicer: Reslicer::new(device)?,
-            cluts: [false, true].map(|over| {
-                let tables = CLUTS.iter().map(|c| c.table(over));
+            cluts: Opacity::ALL.map(|opacity| {
+                let tables = CLUTS.iter().map(|c| c.table(opacity));
                 tables.map(|t| GpuClut::upload(device, queue, &t)).collect()
             }),
             pace,
@@ -116,9 +116,9 @@ impl Gfx {
         Ok(gfx)
     }
 
-    /// Into [`CLUTS`], for a volume on its own or over another.
-    pub fn clut(&self, i: usize, over: bool) -> &GpuClut {
-        &self.cluts[usize::from(over)][i]
+    /// Into [`CLUTS`].
+    pub fn clut(&self, i: usize, opacity: Opacity) -> &GpuClut {
+        &self.cluts[opacity as usize][i]
     }
 
     /// What pixels outside the volume get: black, whatever the window.
@@ -642,14 +642,17 @@ pub fn display<'a, I, C>(
     images: &'a [I],
     size: [u32; 2],
     looks: &Looks,
-    clut: impl Fn(usize, bool) -> &'a C,
+    clut: impl Fn(usize, Opacity) -> &'a C,
 ) -> Option<DisplayParams<'a, I, C>> {
     let layer = |image: &'a I, look: &Look, inverted: bool, over: bool| Layer {
         image,
         window: look.window,
         voi: look.voi,
         invert: look.invert ^ inverted,
-        clut: (over || look.clut > 0).then(|| clut(look.clut, over)),
+        clut: match over {
+            true => Some(clut(look.clut, look.opacity(inverted))),
+            false => (look.clut > 0).then(|| clut(look.clut, Opacity::Solid)),
+        },
         // One pixel of the plane is one pixel of the screen.
         interpolation: Interpolation::Nearest,
     };
@@ -715,9 +718,9 @@ impl Paint {
         gpu.prepared = None;
         let gfx = &self.gfx;
         let size = self.images.first().map_or([1, 1], GpuImage::size);
-        let Some(mut params) =
-            display(&self.images, size, &self.looks, |i, over| gfx.clut(i, over))
-        else {
+        let Some(mut params) = display(&self.images, size, &self.looks, |i, opacity| {
+            gfx.clut(i, opacity)
+        }) else {
             return Ok(());
         };
         if let Some((view, interpolation)) = self.view {
