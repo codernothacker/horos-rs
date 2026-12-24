@@ -11,7 +11,8 @@ use crate::mpr::window::{Env, SavedWindow as SavedPlanes, Stage, Window as Plane
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use viewer_library::{SeriesId, display_name};
+use viewer_engine::person_name;
+use viewer_library::SeriesId;
 use viewer_mpr::Job;
 use viewer_render::GpuVolume;
 
@@ -69,7 +70,7 @@ impl Window {
         let Some(study) = &self.planes.study else {
             return super::NAME.into();
         };
-        let name = display_name(&study.row.patient_name);
+        let name = person_name(&study.row.patient_name);
         let parts = [super::NAME, name.trim(), &date(&study.row.study_date)].map(str::to_owned);
         let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
         parts.join("  ")

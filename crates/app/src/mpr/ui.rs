@@ -7,15 +7,15 @@ use super::gpu::Detail;
 use super::measure;
 use super::scene::{PhaseState, Scene};
 use super::window::{Adding, Env, Stage, Window, waiting_phase};
+use crate::theme;
 use crate::toolbar::floating;
-use crate::{look, theme};
+use crate::viewer::places_taken;
 use eframe::egui::{self, Align, Color32, Key, Layout, Modifiers, Rect, RichText, Ui, pos2, vec2};
-use viewer_library::display_name;
 use viewer_mpr::{Command, View};
 use viewer_render::RenderError;
 
 /// Lines between the views, in screen pixels.
-const GAP: f32 = 2.0;
+const GAP: f32 = 1.0;
 
 /// What only the application or the other windows can do.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -26,6 +26,8 @@ pub enum Wish {
     LeaveFullScreen,
     SaveSettings,
     Studies,
+    /// Hides the controls, or shows them again.
+    Controls,
     CloseOtherWindows,
 }
 
@@ -35,6 +37,9 @@ pub struct Frame<'a> {
     pub hide_identity: bool,
     pub own_window: bool,
     pub full_screen: bool,
+    pub controls_hidden: bool,
+    /// What has to be visible in every window.
+    pub notes: Vec<(String, String)>,
     pub keys: bool,
     /// Other MPR windows whose memory could be freed.
     pub others: usize,
@@ -43,25 +48,24 @@ pub struct Frame<'a> {
 
 pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     w.drawn = true;
-    let salt = ("mpr", w.tab);
-    if f.keys && !ui.ctx().egui_wants_keyboard_input() {
+    let id = floating::id(bar::NAME, w.tab);
+    if f.keys && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
         keys(ui, w, f);
     }
-    ui.painter().rect_filled(ui.max_rect(), 0.0, look::GROUND);
-    egui::Panel::top(ui.scope_id().with((salt, "head")))
-        .frame(floating::frame(ui, true))
-        .show_separator_line(false)
-        .show(ui, |ui| bar::top(ui, w, f));
-    egui::Panel::bottom(ui.scope_id().with((salt, "tools")))
-        .frame(floating::frame(ui, false))
-        .show_separator_line(false)
-        .show(ui, |ui| bar::tools(ui, w, f));
-    notices(ui, w);
-    egui::CentralPanel::no_frame().show(ui, |ui| stage(ui, w, f));
+    let stage = floating::Stage::of(ui, id, f.controls_hidden);
+    ui.painter().rect_filled(ui.max_rect(), 0.0, theme::IMAGE);
+    let builder = egui::UiBuilder::new().max_rect(stage.images());
+    ui.scope_builder(builder, |ui| self::stage(ui, w, f));
+    if !w.scene().is_some_and(|s| s.bare) {
+        bar::controls(ui, w, f, &stage);
+    }
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     let pressed = |modifiers, key| ui.input_mut(|i| i.count_and_consume_key(modifiers, key));
+    if pressed(Modifiers::NONE, Key::J) % 2 == 1 {
+        f.wishes.push(Wish::Controls);
+    }
     let Some(scene) = w.scene_mut() else {
         if pressed(Modifiers::NONE, Key::Escape) > 0 && matches!(w.stage, Stage::Failed(..)) {
             f.wishes.push(Wish::Close);
@@ -136,6 +140,14 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
 
 // Notices
 
+/// Whether there is something to read or to decide.
+pub fn has_notices(w: &Window) -> bool {
+    let of_scene = |s: &Scene| {
+        !s.notices().is_empty() || s.saving.progress().is_some() || s.saving.said.is_some()
+    };
+    !matches!(w.adding, Adding::Nothing) || w.scene().is_some_and(of_scene)
+}
+
 pub fn notices(ui: &mut Ui, w: &mut Window) {
     let refusal = match &w.adding {
         Adding::Refused(layer, refusal) => Some((layer.name.clone(), *refusal)),
@@ -145,71 +157,64 @@ pub fn notices(ui: &mut Ui, w: &mut Window) {
     let saving = w.scene().map(|s| &s.saving);
     let progress = saving.and_then(|s| s.progress());
     let said = saving.and_then(|s| s.said.clone());
-    let quiet = progress.is_none() && said.is_none();
-    if matches!(w.adding, Adding::Nothing) && texts.is_empty() && quiet {
-        return;
-    }
     let (mut anyway, mut stop, mut read, mut cancel) = (false, false, false, false);
-    egui::Panel::top(ui.scope_id().with(("mpr", w.tab, "notices")))
-        .frame(floating::note(ui))
-        .show_separator_line(false)
-        .show(ui, |ui| {
-            for text in &texts {
-                ui.add(egui::Label::new(RichText::new(text).color(theme::WARN).size(12.0)).wrap());
-            }
-            if let Some((done, total)) = progress {
+    ui.vertical(|ui| {
+        for text in &texts {
+            ui.add(egui::Label::new(RichText::new(text).color(theme::WARN).size(12.0)).wrap());
+        }
+        if let Some((done, total)) = progress {
+            ui.horizontal(|ui| {
+                ui.label(format!("Adding images to the study: {done} of {total}"));
+                theme::progress(ui, 200.0, fraction(done, total));
+                cancel = ui.button("Cancel saving").clicked();
+            });
+        }
+        if let Some(said) = &said {
+            let (Ok(text) | Err(text)) = said;
+            let color = if said.is_ok() {
+                theme::TEXT
+            } else {
+                theme::ERROR
+            };
+            ui.horizontal_wrapped(|ui| {
+                ui.colored_label(color, text);
+                read = ui.button("Close message").clicked();
+            });
+        }
+        match &w.adding {
+            Adding::Finding(..) | Adding::Loading(..) => {
                 ui.horizontal(|ui| {
-                    ui.label(format!("Adding images to the study: {done} of {total}"));
-                    theme::progress(ui, 200.0, fraction(done, total));
-                    cancel = ui.button("Cancel saving").clicked();
+                    ui.label("Loading the other series");
+                    if let Adding::Loading(_, job) = &w.adding {
+                        let p = job.progress();
+                        theme::progress(ui, 200.0, fraction(p.done, p.total));
+                    }
+                    stop = ui.button("Cancel the other series").clicked();
                 });
             }
-            if let Some(said) = &said {
-                let (Ok(text) | Err(text)) = said;
-                let color = if said.is_ok() {
-                    theme::TEXT
-                } else {
-                    theme::ERROR
-                };
+            Adding::Failed(reason) => {
                 ui.horizontal_wrapped(|ui| {
-                    ui.colored_label(color, text);
-                    read = ui.button("Close message").clicked();
+                    let text = "The other series cannot be laid over this one.";
+                    ui.colored_label(theme::ERROR, format!("{text} {reason}"));
+                    stop = ui.button("Close message").clicked();
                 });
             }
-            match &w.adding {
-                Adding::Finding(..) | Adding::Loading(..) => {
-                    ui.horizontal(|ui| {
-                        ui.label("Loading the other series");
-                        if let Adding::Loading(_, job) = &w.adding {
-                            let p = job.progress();
-                            theme::progress(ui, 200.0, fraction(p.done, p.total));
-                        }
-                        stop = ui.button("Cancel the other series").clicked();
-                    });
-                }
-                Adding::Failed(reason) => {
-                    ui.horizontal_wrapped(|ui| {
-                        let text = "The other series cannot be laid over this one.";
-                        ui.colored_label(theme::ERROR, format!("{text} {reason}"));
-                        stop = ui.button("Close message").clicked();
-                    });
-                }
-                // Asked below, or nothing to say.
-                Adding::Refused(..) | Adding::Nothing => {}
-            }
-            if let Some((name, refusal)) = &refusal {
-                ui.horizontal_wrapped(|ui| {
-                    let text = format!(
-                        "\"{name}\" was not laid over the images: {refusal}. Their positions may \
+            // Asked below, or nothing to say.
+            Adding::Refused(..) | Adding::Nothing => {}
+        }
+        if let Some((name, refusal)) = &refusal {
+            ui.horizontal_wrapped(|ui| {
+                let text = format!(
+                    "\"{name}\" was not laid over the images: {refusal}. Their positions may \
                          not fit together."
-                    );
-                    ui.colored_label(theme::WARN, text);
-                    stop = ui.button("Leave it out").clicked();
-                    let hint = "The images then stay marked as fused by your choice";
-                    anyway = ui.button("Fuse anyway").on_hover_text(hint).clicked();
-                });
-            }
-        });
+                );
+                ui.colored_label(theme::WARN, text);
+                stop = ui.button("Leave it out").clicked();
+                let hint = "The images then stay marked as fused by your choice";
+                anyway = ui.button("Fuse anyway").on_hover_text(hint).clicked();
+            });
+        }
+    });
     if let Some(scene) = w.scene_mut().filter(|_| read || cancel) {
         scene.saving.cancel();
         scene.saving.said = None;
@@ -299,8 +304,8 @@ pub fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             });
         }
         Stage::Ready(scene) => {
-            let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
-            views(ui, scene, patient.as_deref(), f);
+            let patient = w.study.as_ref().map(|s| draw::who(&s.row));
+            views(ui, scene, patient.as_ref(), f);
         }
     }
     if again {
@@ -324,9 +329,14 @@ fn memory(ui: &mut Ui, f: &mut Frame) {
     });
 }
 
-/// Where each view goes. Usually two are one above the other at the left, and the third is
-/// at the right of them, or below them in an area that is higher than wide.
-fn places(area: Rect, how: Arrangement, enlarged: Option<View>, gap: f32) -> Vec<(View, Rect)> {
+/// Where each view goes. At the start `main` is large at the left and the others are one above
+/// the other at the right of it, or it is above them in an area that is higher than wide.
+pub fn places(
+    area: Rect,
+    how: Arrangement,
+    (enlarged, main): (Option<View>, View),
+    gap: f32,
+) -> Vec<(View, Rect)> {
     if let Some(view) = enlarged {
         return vec![(view, area)];
     }
@@ -345,6 +355,48 @@ fn places(area: Rect, how: Arrangement, enlarged: Option<View>, gap: f32) -> Vec
         )
     };
     let cells = match how {
+        Arrangement::Main => {
+            // Three fifths of the longer side.
+            let whole = |along: f32, i: usize| {
+                let end = (along * 0.6).round();
+                if i == 0 {
+                    [0.0, end - gap]
+                } else {
+                    [end, along]
+                }
+            };
+            let half = |along: f32, i: usize| {
+                let middle = (along / 2.0).round();
+                if i == 1 {
+                    [0.0, middle - gap]
+                } else {
+                    [middle, along]
+                }
+            };
+            let mut views = vec![main];
+            views.extend(View::ALL.into_iter().filter(|v| *v != main));
+            let wide = area.width() >= area.height();
+            let place = |i: usize| {
+                let (long, short) = if wide {
+                    (area.width(), area.height())
+                } else {
+                    (area.height(), area.width())
+                };
+                let along = whole(long, i);
+                let across = if i == 0 { [0.0, short] } else { half(short, i) };
+                let (x, y) = if wide {
+                    (along, across)
+                } else {
+                    (across, along)
+                };
+                Rect::from_min_max(area.min + vec2(x[0], y[0]), area.min + vec2(x[1], y[1]))
+            };
+            return views
+                .into_iter()
+                .enumerate()
+                .map(|(i, v)| (v, place(i)))
+                .collect();
+        }
         Arrangement::Normal if area.height() > area.width() => {
             [([0, 2], [0, 2]), ([1, 2], [0, 2]), ([0, 1], [1, 2])]
         }
@@ -356,7 +408,7 @@ fn places(area: Rect, how: Arrangement, enlarged: Option<View>, gap: f32) -> Vec
     views.map(|(v, (c, r))| (v, cell(c, r))).collect()
 }
 
-fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
+fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mut Frame) {
     let scale = ui.pixels_per_point();
     if let Some(error) = scene.gpu_error() {
         if f.own_window {
@@ -371,10 +423,15 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
         (area.min.to_vec2() * scale).round().to_pos2(),
         (area.max.to_vec2() * scale).round().to_pos2(),
     );
-    let places: Vec<(View, Rect)> = places(area, f.settings.arrangement, scene.enlarged, GAP)
-        .into_iter()
-        .filter(|(_, r)| r.width() >= 8.0 && r.height() >= 8.0)
-        .collect();
+    let places: Vec<(View, Rect)> = places(
+        area,
+        f.settings.arrangement,
+        (scene.enlarged, scene.main),
+        GAP,
+    )
+    .into_iter()
+    .filter(|(_, r)| r.width() >= 8.0 && r.height() >= 8.0)
+    .collect();
     if places.len() > 1 {
         let area = ui.max_rect();
         ui.painter().rect_filled(area, 0.0, theme::LINE);
@@ -408,11 +465,45 @@ fn views(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
         patient: patient.filter(|_| !f.hide_identity),
         mouse_position: f.settings.mouse_position,
         framed: places.len() > 1,
+        taken: places_taken(ui.ctx()),
     };
+    let mut main = scene.main;
     for ((out, response), (_, r)) in outs.iter().zip(&responses).zip(&places) {
-        draw::view(ui, scene, out, points(*r), response, &input);
+        let tag = draw::view(ui, scene, out, points(*r), response, &input);
+        let small = places.len() > 1 && f.settings.arrangement == Arrangement::Main;
+        if small && out.view != scene.main && make_large(ui, tag, out.view) {
+            main = out.view;
+        }
     }
+    scene.main = main;
     waiting(ui, scene, f);
+}
+
+/// The name of a small plane is a button that makes it the large one.
+pub fn make_large(ui: &Ui, tag: Rect, view: View) -> bool {
+    if !tag.is_positive() {
+        return false;
+    }
+    let button = ui.interact(
+        tag,
+        ui.scope_id().with(("large", view)),
+        egui::Sense::click(),
+    );
+    let hint = format!(
+        "Make the {} view the large one",
+        format!("{view:?}").to_lowercase()
+    );
+    let enabled = ui.is_enabled();
+    button.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, &hint));
+    if button.hovered() {
+        ui.painter().rect_stroke(
+            tag.expand(2.0),
+            4.0,
+            (1.0, theme::DIM),
+            egui::StrokeKind::Outside,
+        );
+    }
+    button.on_hover_text(hint).clicked()
 }
 
 /// What the views wait for.
@@ -517,12 +608,14 @@ mod tests {
         let high = Rect::from_min_size(pos2(236.0, 71.0), vec2(613.0, 1001.0));
         use Arrangement as A;
         for (area, how) in [
+            (wide, A::Main),
+            (high, A::Main),
             (wide, A::Normal),
             (high, A::Normal),
             (wide, A::Horizontal),
             (wide, A::Vertical),
         ] {
-            let three = places(area, how, None, GAP);
+            let three = places(area, how, (None, View::Coronal), GAP);
             for (i, (_, a)) in three.iter().enumerate() {
                 assert!(area.contains_rect(*a) && a.is_positive());
                 for n in [a.min.x, a.min.y, a.max.x, a.max.y] {
@@ -534,13 +627,17 @@ mod tests {
             }
             let gaps = 1001.0 * 613.0 - three.iter().map(|p| p.1.area()).sum::<f32>();
             assert!(gaps < 3.0 * 2004.0, "{gaps}");
-            let one = places(area, how, Some(View::Coronal), GAP);
+            let one = places(area, how, (Some(View::Coronal), View::Axial), GAP);
             assert_eq!(one, [(View::Coronal, area)]);
         }
         // As in Horos: axial above coronal, and sagittal beside both.
-        let three = places(wide, A::Normal, None, GAP);
+        let three = places(wide, A::Normal, (None, View::Axial), GAP);
         assert!(three[0].1.bottom() < three[1].1.top());
         assert!(three[1].1.right() < three[2].1.left());
         assert_eq!(three[2].1.height(), wide.height());
+        // At the start the chosen one has more than half.
+        let three = places(wide, A::Main, (None, View::Coronal), GAP);
+        assert_eq!(three[0].0, View::Coronal);
+        assert!(three[0].1.area() > 0.59 * wide.area());
     }
 }

@@ -45,8 +45,6 @@ struct Bar {
     patient: &'static str,
     series: &'static str,
     kind: Option<Kind>,
-    /// At its right end.
-    close: &'static str,
     /// In their order.
     tools: &'static [&'static str],
     /// In use when the window opens.
@@ -61,7 +59,6 @@ const VIEWER: Bar = Bar {
     patient: "EX-0001",
     series: "",
     kind: None,
-    close: "Close study",
     // One of each group.
     tools: &[
         "Database: the list of studies",
@@ -103,7 +100,6 @@ const MPR: Bar = Bar {
     patient: "EX-3000",
     series: "Straight",
     kind: Some(Kind::Mpr),
-    close: "Close MPR",
     tools: &[
         "Window Level (or hold Alt)",
         "Measure",
@@ -127,14 +123,13 @@ const VOLUME: Bar = Bar {
     patient: "EX-4000",
     series: "Straight",
     kind: Some(Kind::Volume3d),
-    close: "Close 3D",
     tools: &[
         "3D Rotate (T, or hold Ctrl and Alt)",
         "VR",
         "Add to the study",
         "Movie Export",
         "Crop box: drag its handles in the picture",
-        "Parallel",
+        "Perspective",
         "Front",
         "View as at the start (R)",
         "Show everything",
@@ -151,7 +146,6 @@ const CURVED: Bar = Bar {
     patient: "",
     series: "Curved tube",
     kind: Some(Kind::Cpr),
-    close: "Close curved MPR",
     tools: &[
         "Length (M): in the curved view and in the cross sections",
         "Straightened",
@@ -208,79 +202,20 @@ fn size(p: &mut Program, width: f32, scale: f32) {
     assert_eq!(p.ctx.content_rect().width(), width);
 }
 
-/// What of the tools is in the line. All of it has one line of text and a place of its own.
-fn in_line(p: &Program, bar: &Bar, width: f32) -> Vec<&'static str> {
-    let end = p.get_by_label(bar.close).rect();
-    // Large tools, with groups of small ones.
-    let in_line = |r: &Rect| (r.center().y - end.center().y).abs() < 34.0;
-    let mut right = 0.0;
-    let mut found = Vec::new();
-    for name in bar.tools.iter().chain([&MORE]) {
-        let Some(rect) = places(p, name).into_iter().find(in_line) else {
-            continue;
-        };
-        // The font of Windows is a little higher.
-        assert!(rect.height() <= 66.0, "{name}: {rect:?}");
-        assert!(rect.left() >= right, "{name} is over the one before it");
-        found.push(*name);
-        // The menu is after everything else.
-        if *name != MORE {
-            right = rect.right();
-        }
-    }
-    // Three more buttons are before the last one in the viewer, and one in the others.
-    let others = if bar.kind.is_none() { 3.0 } else { 1.0 };
-    let room = end.left() - others * 32.0;
-    assert!(right <= room + 0.5, "{right} is after {room}");
-    assert!(end.right() <= width);
-    found
-}
-
-fn look(bar: &Bar) {
+/// The tools are in the dock and in the menu of that. What floats never meets.
+fn look(bar: &Bar, back: &str) {
     let (_folder, mut p) = show(bar);
-    for scale in [1.0, 2.0] {
-        for width in [1400.0, 1000.0, 700.0, 420.0] {
-            size(&mut p, width, scale);
-            let shown = in_line(&p, bar, width);
-            for name in bar.active.iter().chain(bar.last) {
-                assert!(shown.contains(name), "{name} at {width}");
-            }
-            let hidden: Vec<_> = bar.tools.iter().filter(|t| !shown.contains(t)).collect();
-            assert_eq!(!hidden.is_empty(), shown.contains(&MORE), "{hidden:?}");
-            if hidden.is_empty() {
-                continue;
-            }
-            let count =
-                |p: &Program| -> Vec<usize> { hidden.iter().map(|n| places(p, n).len()).collect() };
-            let closed = count(&p);
-            p.get_by_label(MORE).click();
-            p.run_steps(4);
-            let opened = count(&p);
-            for (i, name) in hidden.iter().enumerate() {
-                assert_eq!(opened[i], closed[i] + 1, "{name} at {width}");
-            }
-            p.key_press(Key::Escape);
-            p.run_steps(3);
-            assert_eq!(count(&p), closed);
-        }
-    }
-}
-
-/// Its tools are in the dock and in the menu of that. What floats never meets.
-#[test]
-fn the_viewer_fits_into_windows_of_any_width() {
-    let (_folder, mut p) = show(&VIEWER);
     for scale in [1.0, 2.0] {
         for width in [1920.0, 1400.0, 1000.0, 700.0, 420.0] {
             size(&mut p, width, scale);
             let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0));
-            let always = VIEWER.active.iter().chain(VIEWER.last);
-            for name in always.chain([&MORE, &"Database: the list of studies"]) {
+            let always = bar.active.iter().chain(bar.last);
+            for name in always.chain([&MORE, &back]) {
                 let rect = p.get_by_label(name).rect();
                 assert!(window.contains_rect(rect), "{name} at {width}: {rect:?}");
             }
             let floats = crate::viewer::floating_places(&p.ctx);
-            assert!(floats.len() >= 5, "{floats:?}");
+            assert!(floats.len() >= 3, "{floats:?}");
             for (i, a) in floats.iter().enumerate() {
                 assert!(window.expand(0.5).contains_rect(*a), "{a:?} at {width}");
                 for b in &floats[i + 1..] {
@@ -291,7 +226,7 @@ fn the_viewer_fits_into_windows_of_any_width() {
             }
             p.get_by_label(MORE).click();
             p.run_steps(4);
-            for name in VIEWER.tools {
+            for name in bar.tools {
                 assert!(!places(&p, name).is_empty(), "{name} at {width}");
             }
             p.key_press(Key::Escape);
@@ -300,19 +235,26 @@ fn the_viewer_fits_into_windows_of_any_width() {
     }
 }
 
+const LIST: &str = "Back to the list of studies";
+
+#[test]
+fn the_viewer_fits_into_windows_of_any_width() {
+    look(&VIEWER, "Database: the list of studies");
+}
+
 #[test]
 fn mpr_fits_into_windows_of_any_width() {
-    look(&MPR);
+    look(&MPR, LIST);
 }
 
 #[test]
 fn volumes_fit_into_windows_of_any_width() {
-    look(&VOLUME);
+    look(&VOLUME, LIST);
 }
 
 #[test]
 fn curved_mpr_fits_into_windows_of_any_width() {
-    look(&CURVED);
+    look(&CURVED, LIST);
 }
 
 #[test]
@@ -367,11 +309,11 @@ fn tools_in_the_menu_work_with_mouse_and_keys() {
 }
 
 #[test]
-fn a_tool_in_use_comes_back_into_the_line() {
+fn a_tool_in_use_comes_back_into_the_dock() {
     let (_folder, mut p) = show(&VOLUME);
     size(&mut p, 700.0, 1.0);
     let surface = "Surface: triangles for other programs, as STL or OBJ";
-    assert!(!in_line(&p, &VOLUME, 700.0).contains(&surface));
+    assert!(places(&p, surface).is_empty());
     p.get_by_label(MORE).click();
     p.run_steps(4);
     p.get_by_label(surface).scroll_to_me();
@@ -380,5 +322,28 @@ fn a_tool_in_use_comes_back_into_the_line() {
     p.run_steps(4);
     p.key_press(Key::Escape);
     p.run_steps(3);
-    assert!(in_line(&p, &VOLUME, 700.0).contains(&surface));
+    assert_eq!(places(&p, surface).len(), 1);
+}
+
+/// Who it is stands on every image, and what has to be visible stays, also without the controls.
+#[test]
+fn every_picture_says_who_it_is_with_and_without_controls() {
+    for (bar, count) in [(&MPR, 3), (&VOLUME, 1), (&CURVED, 3)] {
+        let (_folder, mut p) = show(bar);
+        for width in [1600.0, 1000.0] {
+            size(&mut p, width, 1.0);
+            for hidden in [false, true] {
+                let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0));
+                let all = texts(&p, window);
+                let about = all.iter().filter(|t| t.starts_with("EX-")).count();
+                assert_eq!(about, count, "{:?} at {width}, {hidden}: {all:?}", bar.kind);
+                let notes = all.iter().filter(|t| *t == "Not for diagnostic use");
+                assert_eq!(notes.count(), 1, "{all:?}");
+                assert_eq!(places(&p, MORE).is_empty(), hidden);
+                assert_eq!(places(&p, "Show controls (J)").is_empty(), !hidden);
+                p.key_press(Key::J);
+                p.run_steps(4);
+            }
+        }
+    }
 }

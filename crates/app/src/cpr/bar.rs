@@ -6,17 +6,17 @@ use super::icons::Icon;
 use super::save;
 use super::window::Window;
 use super::work::Kind;
+use crate::look::Glyph;
 use crate::mpr::bar::{self, item, row};
 use crate::mpr::draw::Drag;
 use crate::mpr::icons::Icon as PlaneIcon;
 use crate::mpr::scene::Scene;
 use crate::mpr::ui::{Frame, Wish};
+use crate::mpr::ui::{has_notices, notices as notices_of};
 use crate::theme;
-use crate::toolbar::floating::{self, Row};
+use crate::toolbar::floating::{self, About, Row, Stage};
 use crate::toolbar::{self, Entry, Place};
-use eframe::egui::{
-    self, Align, Button, Color32, DragValue, Label, Layout as Flow, RichText, Slider, Ui, vec2,
-};
+use eframe::egui::{self, Button, Color32, DragValue, Label, RichText, Slider, Ui, vec2};
 use std::ops::RangeInclusive;
 
 /// Of the menus in the groups.
@@ -49,9 +49,27 @@ enum What {
 fn row_of(what: What) -> Row {
     use What as W;
     match what {
-        W::Levels | W::Angle | W::Kind | W::Slab | W::Sections | W::Path | W::Film => Row::Values,
-        _ => Row::Tools,
+        W::Tools => Row::Hand(7),
+        W::Views => Row::Tools(5),
+        W::Undo => Row::Tools(2),
+        W::Levels | W::Path => Row::Menu,
+        W::Angle => Row::Opens(Glyph::Turn),
+        W::Kind => Row::Opens(Glyph::Layout),
+        W::Slab => Row::Opens(Glyph::Slab),
+        W::Sections => Row::Opens(Glyph::Layers),
+        W::Film => Row::Opens(Glyph::Film),
+        _ => Row::Tools(1),
     }
+}
+
+/// A series in time has its player there at the start.
+fn first(w: &Window) -> Option<What> {
+    let in_time = w.scene().is_some_and(|s| s.time.is_some());
+    in_time.then_some(What::Film)
+}
+
+pub fn escape(ui: &Ui, id: egui::Id) -> bool {
+    floating::escape::<What>(ui, id)
 }
 
 /// The one that is lowest goes into the menu first.
@@ -89,25 +107,35 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
     entries
 }
 
-pub fn top(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    let study = w.planes.study.as_ref().map(|s| s.row.clone());
-    let scene = w.planes.scene();
-    let ready = scene.is_some();
-    let series = scene.map(|s| s.base.name.clone()).unwrap_or_default();
-    let state = (f.own_window, f.hide_identity);
-    let who = (study.as_ref(), series.as_str(), "Curved MPR");
-    let ways = bar::head(ui, who, state, NAME, |ui| {
-        if ready {
-            status(ui, &mut w.curve);
-        }
-    });
+/// Everything that floats above the views.
+pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
+    let about = About {
+        close: "Close curved MPR",
+        own_window: f.own_window,
+        notes: &f.notes,
+    };
+    let ways = stage.around(ui, &about);
     bar::go(f, ways);
-}
-
-pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+    let ready = w.scene().is_some();
+    let says = ready && !stage.hidden || w.curve.is_proposed();
+    let notices = has_notices(&w.planes);
+    if says || notices {
+        stage.told(ui, |ui| {
+            if says {
+                status(ui, &mut w.curve);
+            }
+            if notices {
+                notices_of(ui, &mut w.planes);
+            }
+        });
+    }
+    if stage.hidden || !ready {
+        return;
+    }
     let entries = entries(w);
     let mut look = std::mem::take(&mut f.settings.curved_toolbar);
-    let changed = floating::show(ui, NAME, &mut look, &entries, row_of, |ui, what| {
+    let how = (row_of, first(w));
+    let changed = stage.dock(ui, NAME, &mut look, &entries, how, |ui, what| {
         tool(ui, w, f, what);
     });
     f.settings.curved_toolbar = look;
@@ -117,12 +145,25 @@ pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
 }
 
 fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
+    let (tab, first) = (w.planes.tab, first(w));
     let curve = &mut w.curve;
     let Some(scene) = w.planes.scene_mut() else {
         return;
     };
     match what {
-        What::Tools => mouse_tools(ui, scene, curve),
+        What::Tools => {
+            if let Some((tool, drag)) = mouse_tools(ui, scene, curve) {
+                // What belongs to the tool is above the dock, until it is clicked again.
+                let id = floating::id(NAME, tab);
+                match (tool, drag) {
+                    (Tool::Path, _) => floating::toggle(ui.ctx(), id, What::Path, first),
+                    (Tool::View, Drag::Levels) => {
+                        floating::toggle(ui.ctx(), id, What::Levels, first);
+                    }
+                    _ => floating::show::<What>(ui.ctx(), id, first),
+                }
+            }
+        }
         What::Levels => {
             toolbar::group(ui, "WL & WW", |ui| bar::levels(ui, &mut scene.base));
         }
@@ -213,7 +254,7 @@ impl theme::Symbol for Both {
     }
 }
 
-fn mouse_tools(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) {
+fn mouse_tools(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) -> Option<(Tool, Drag)> {
     let drawn = |tool: (Tool, Drag)| match tool {
         (Tool::Path | Tool::Automatic, _) => (
             Both::Own(Icon::Path),
@@ -243,6 +284,7 @@ fn mouse_tools(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) {
         choose(curve, tool);
         scene.tool = drag;
     }
+    clicked
 }
 
 /// The curved picture and the cross sections as derived images.
@@ -546,35 +588,32 @@ fn lengths(ui: &mut Ui, curve: &mut Curve, current: &[usize]) {
 /// One line that is always there, so that the views stay where they are when there is
 /// something to say.
 pub fn status(ui: &mut Ui, curve: &mut Curve) {
-    ui.set_min_height(theme::ROW);
-    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+    ui.horizontal_wrapped(|ui| {
+        if curve.path.is_some() {
+            let length = curve.length_mm();
+            ui.label(format!("{length:.1} mm along the centreline"));
+        }
         let say = |ui: &mut Ui, text: &str, color: Color32| {
-            ui.with_layout(Flow::left_to_right(Align::Center), |ui| {
-                if curve.path.is_some() {
-                    let length = curve.length_mm();
-                    ui.label(format!("{length:.1} mm along the centreline"));
-                    ui.add_space(12.0);
-                }
-                let text = RichText::new(text).color(color);
-                ui.add(Label::new(text).truncate());
-            });
+            ui.label(RichText::new(text).color(color));
         };
         if let Some(search) = &curve.search {
-            let text = format!("Searching, {:.0} s", search.seconds());
-            let stop = ui.button("Cancel search").clicked();
             ui.add(egui::Spinner::new().size(14.0));
-            say(ui, &text, theme::TEXT);
+            say(
+                ui,
+                &format!("Searching, {:.0} s", search.seconds()),
+                theme::TEXT,
+            );
+            let stop = ui.button("Cancel search").clicked();
             let again = std::time::Duration::from_millis(250);
             ui.ctx().request_repaint_after(again);
             if stop {
                 curve.stop_search();
             }
         } else if curve.is_proposed() {
-            let checked = ui.button("Path is checked").clicked();
             let text = "Found automatically. Check in the planes and cross sections that it \
                         stays in the vessel. Every point can be moved.";
             say(ui, text, theme::WARN);
-            if checked {
+            if ui.button("Path is checked").clicked() {
                 curve.accept();
             }
         } else if let Some(e) = &curve.search_error {
@@ -592,11 +631,12 @@ pub fn status(ui: &mut Ui, curve: &mut Curve) {
             say(ui, why, theme::WARN);
         } else if let (Some(e), 2..) = (curve.path_error, curve.points().len()) {
             say(ui, &super::curve::words(e), theme::ERROR);
-        } else if curve.points().is_empty() && curve.tool == Tool::Path {
-            let text = "Click along a vessel in the planes, or use the path assistant.";
-            say(ui, text, theme::DIM);
-        } else {
-            say(ui, "", theme::TEXT);
+        } else if curve.path.is_none() {
+            let text = match curve.points().len() {
+                0 => "Click along a vessel in the planes, or use the path assistant.",
+                _ => "Click the next point along the vessel.",
+            };
+            say(ui, text, theme::TEXT);
         }
     });
 }

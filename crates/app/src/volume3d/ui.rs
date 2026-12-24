@@ -11,13 +11,13 @@ use super::gpu::Detail;
 use super::scene::{Mode, Panel, Scene, Tool};
 use super::surface::Parts;
 use super::window::{Env, Stage, Window};
+use crate::theme;
 use crate::toolbar::floating;
-use crate::{look, theme};
+use crate::viewer::places_taken;
 use eframe::egui::{
     self, Align, Color32, ComboBox, DragValue, Key, Layout, Modifiers, Rect, RichText, Ui, pos2,
     vec2,
 };
-use viewer_library::display_name;
 use viewer_render::RenderError;
 use viewer_surface::Format;
 
@@ -34,6 +34,8 @@ pub enum Wish {
     LeaveFullScreen,
     SaveSettings,
     Studies,
+    /// Hides the controls, or shows them again.
+    Controls,
     CloseOtherWindows,
 }
 
@@ -46,6 +48,9 @@ pub struct Frame<'a> {
     pub hide_identity: bool,
     pub own_window: bool,
     pub full_screen: bool,
+    pub controls_hidden: bool,
+    /// What has to be visible in every window.
+    pub notes: Vec<(String, String)>,
     pub keys: bool,
     /// Other 3D windows whose memory could be freed.
     pub others: usize,
@@ -55,19 +60,12 @@ pub struct Frame<'a> {
 pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     w.drawn = true;
     let salt = ("volume3d", w.tab);
-    if f.keys && !ui.ctx().egui_wants_keyboard_input() {
+    let id = floating::id(bar::NAME, w.tab);
+    if f.keys && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
         keys(ui, w, f);
     }
-    ui.painter().rect_filled(ui.max_rect(), 0.0, look::GROUND);
-    egui::Panel::top(ui.scope_id().with((salt, "head")))
-        .frame(floating::frame(ui, true))
-        .show_separator_line(false)
-        .show(ui, |ui| bar::top(ui, w, f));
-    egui::Panel::bottom(ui.scope_id().with((salt, "tools")))
-        .frame(floating::frame(ui, false))
-        .show_separator_line(false)
-        .show(ui, |ui| bar::tools(ui, w, f));
-    if let Some(scene) = w.scene_mut() {
+    ui.painter().rect_filled(ui.max_rect(), 0.0, theme::IMAGE);
+    if let Some(scene) = w.scene_mut().filter(|_| !f.controls_hidden) {
         // There is nothing to edit in a projection.
         let panel = match scene.panel {
             Some(Panel::Editor) if scene.mode != Mode::Volume => None,
@@ -76,7 +74,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         if let Some(panel) = panel {
             egui::Panel::left(ui.scope_id().with((salt, "side")))
                 .show_separator_line(false)
-                .frame(floating::side(ui))
+                .frame(floating::side())
                 .exact_size(PANEL)
                 .resizable(false)
                 .show(ui, |ui| {
@@ -89,23 +87,21 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                 });
         }
     }
-    let texts = w.scene().map(Scene::notices).unwrap_or_default();
-    if !texts.is_empty() {
-        egui::Panel::top(ui.scope_id().with((salt, "notices")))
-            .frame(floating::note(ui))
-            .show_separator_line(false)
-            .show(ui, |ui| {
-                for text in &texts {
-                    let text = RichText::new(text).color(theme::WARN).size(12.0);
-                    ui.add(egui::Label::new(text).wrap());
-                }
-            });
-    }
-    egui::CentralPanel::no_frame().show(ui, |ui| stage(ui, w, f));
+    egui::CentralPanel::no_frame().show(ui, |ui| {
+        let stage = floating::Stage::of(ui, id, f.controls_hidden);
+        let builder = egui::UiBuilder::new().max_rect(stage.images());
+        ui.scope_builder(builder, |ui| self::stage(ui, w, f));
+        if !w.scene().is_some_and(|s| s.bare) {
+            bar::controls(ui, w, f, &stage);
+        }
+    });
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     let pressed = |key| ui.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key));
+    if pressed(Key::J) % 2 == 1 {
+        f.wishes.push(Wish::Controls);
+    }
     let failed = matches!(w.stage, Stage::Failed(..));
     let Some(scene) = w.scene_mut() else {
         if pressed(Key::Escape) > 0 && failed {
@@ -372,8 +368,8 @@ fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             });
         }
         Stage::Ready(scene) => {
-            let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
-            picture(ui, scene, patient.as_deref(), f);
+            let patient = w.study.as_ref().map(|s| crate::mpr::draw::who(&s.row));
+            picture(ui, scene, patient.as_ref(), f);
         }
     }
     if again {
@@ -397,7 +393,7 @@ fn memory(ui: &mut Ui, f: &mut Frame) {
     });
 }
 
-fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame) {
+fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mut Frame) {
     if let Some(error) = scene.gpu_error().cloned() {
         if f.own_window {
             ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
@@ -427,6 +423,7 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame)
         gfx: f.env.gfx,
         text: f.settings.text,
         patient: patient.filter(|_| !f.hide_identity),
+        taken: places_taken(ui.ctx()),
     };
     draw::view(ui, scene, rect, &response, &input);
     waiting(ui, scene, f);

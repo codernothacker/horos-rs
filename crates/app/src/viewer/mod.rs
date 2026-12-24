@@ -35,9 +35,9 @@ mod tile;
 mod toolbar;
 
 pub use check::TileRecord;
-pub use controls::style as floating_style;
 #[cfg(test)]
 pub use controls::taken as floating_places;
+pub use controls::{style as floating_style, take as take_place, taken as places_taken};
 pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
 pub use session::{SavedPicture, SavedView};
@@ -60,11 +60,12 @@ use std::sync::Arc;
 use text::Title;
 use tile::TileInput;
 use toolbar::settings_menu;
+use viewer_engine::person_name;
 use viewer_engine::{
     Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
     Zoom, hang, select_protocol,
 };
-use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
+use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow, StudyId, StudyRow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u32);
@@ -315,7 +316,7 @@ impl StudyView {
         let Some(row) = &self.row else {
             return "Study".into();
         };
-        let name = display_name(&row.patient_name);
+        let name = person_name(&row.patient_name);
         let about = format!("{} {}", row.modalities.join(" "), date(&row.study_date));
         let title = match (name.trim(), about.trim()) {
             ("", "") => "Unnamed study".into(),

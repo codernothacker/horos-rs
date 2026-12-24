@@ -10,7 +10,7 @@ use super::ui::{Frame, Wish};
 use super::window::{Adding, Window};
 use crate::look::Glyph;
 use crate::theme;
-use crate::toolbar::floating::{self, Head, Row};
+use crate::toolbar::floating::{self, About, Row, Stage, Way};
 use crate::toolbar::{self, Entry, Item, Place};
 use eframe::egui::containers::menu::is_in_menu;
 use eframe::egui::{
@@ -18,19 +18,20 @@ use eframe::egui::{
 };
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
-use viewer_library::{StudyRow, display_name};
 use viewer_mpr::{SeriesVolume, SlabMode, Start, View};
 
 /// Thicker slabs need the number field.
 const SLIDER_MM: f64 = 60.0;
 /// Of the menus in the groups.
 const MENU: f32 = 108.0;
-const NAME: &str = "mpr";
+pub const NAME: &str = "mpr";
 
 /// How the three views are arranged, with the names that Horos has for it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Arrangement {
+    /// One is large, and the user says which.
     #[default]
+    Main,
     Normal,
     Horizontal,
     Vertical,
@@ -114,17 +115,48 @@ fn entries(w: &Window) -> Vec<Entry<Tool>> {
 
 fn row_of(tool: Tool) -> Row {
     match tool {
-        Tool::Levels | Tool::Slab | Tool::Planes | Tool::Single | Tool::Fusion | Tool::Film => {
-            Row::Values
-        }
-        _ => Row::Tools,
+        Tool::Tools => Row::Hand(4),
+        Tool::Views => Row::Tools(4),
+        Tool::Undo => Row::Tools(2),
+        Tool::Levels => Row::Menu,
+        Tool::Slab => Row::Opens(Glyph::Slab),
+        Tool::Planes => Row::Opens(Glyph::Turn),
+        Tool::Fusion => Row::Opens(Glyph::Layers),
+        Tool::Single => Row::Opens(Glyph::Full),
+        Tool::Film => Row::Opens(Glyph::Film),
+        _ => Row::Tools(1),
     }
 }
 
-pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+/// A series in time has its player there at the start.
+fn first(w: &Window) -> Option<Tool> {
+    let in_time = w.scene().is_some_and(|s| s.time.is_some());
+    in_time.then_some(Tool::Film)
+}
+
+pub fn escape(ui: &Ui, id: egui::Id) -> bool {
+    floating::escape::<Tool>(ui, id)
+}
+
+/// Everything that floats above the planes.
+pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
+    let about = About {
+        close: "Close MPR",
+        own_window: f.own_window,
+        notes: &f.notes,
+    };
+    let ways = stage.around(ui, &about);
+    go(f, ways);
+    if super::ui::has_notices(w) {
+        stage.told(ui, |ui| super::ui::notices(ui, w));
+    }
+    if stage.hidden || w.scene().is_none() {
+        return;
+    }
     let entries = entries(w);
     let mut look = std::mem::take(&mut f.settings.toolbar);
-    let changed = floating::show(ui, NAME, &mut look, &entries, row_of, |ui, what| {
+    let how = (row_of, first(w));
+    let changed = stage.dock(ui, NAME, &mut look, &entries, how, |ui, what| {
         tool(ui, w, f, what);
     });
     f.settings.toolbar = look;
@@ -137,11 +169,21 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
     if what == Tool::Fusion {
         return fusion(ui, w, f);
     }
+    let (tab, first) = (w.tab, first(w));
     let Some(scene) = w.scene_mut() else {
         return;
     };
     match what {
-        Tool::Tools => mouse_tools(ui, scene),
+        Tool::Tools => {
+            if let Some(tool) = mouse_tools(ui, scene) {
+                // What belongs to the tool is above the dock, until it is clicked again.
+                let id = floating::id(NAME, tab);
+                match tool {
+                    Drag::Levels => floating::toggle(ui.ctx(), id, Tool::Levels, first),
+                    _ => floating::show::<Tool>(ui.ctx(), id, first),
+                }
+            }
+        }
         Tool::Levels => {
             toolbar::group(ui, "WL & WW", |ui| levels(ui, &mut scene.base));
         }
@@ -150,7 +192,8 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
         Tool::Views => {
             let now = f.settings.arrangement;
             let choices = [
-                (Arrangement::Normal, "Views side by side, one of them large"),
+                (Arrangement::Main, "One large view and two small ones"),
+                (Arrangement::Normal, "Two views, and a high one beside them"),
                 (Arrangement::Horizontal, "Views one below the other"),
                 (Arrangement::Vertical, "Views side by side"),
             ];
@@ -197,85 +240,12 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: Tool) {
 
 // Parts that other windows have too
 
-/// The top of a window with planes or a volume. `kind` is what it is, `status` what it says
-/// now.
-pub fn head(
-    ui: &mut Ui,
-    (study, series, kind): (Option<&StudyRow>, &str, &str),
-    f: (bool, bool),
-    bar: &'static str,
-    status: impl FnOnce(&mut Ui),
-) -> Vec<Way> {
-    let (own_window, hidden) = f;
-    let name = match study {
-        _ if hidden => "Name hidden".into(),
-        Some(row) => display_name(&row.patient_name),
-        None => String::new(),
-    };
-    let name = if name.trim().is_empty() {
-        "No name"
-    } else {
-        &name
-    };
-    let about = [kind, series].join(", ");
-    let head = Head {
-        name,
-        about: about.trim_end_matches(", "),
-    };
-    let mut ways = Vec::new();
-    let back = floating::head(ui, &head, status, |ui, size| {
-        if floating::way(
-            ui,
-            size,
-            Glyph::Close,
-            &format!(
-                "Close {}",
-                if kind == "Curved MPR" {
-                    "curved MPR"
-                } else {
-                    kind
-                }
-            ),
-        ) {
-            ways.push(Way::Close);
-        }
-        let (glyph, hint) = if own_window {
-            (Glyph::Down, "Back to the main window")
-        } else {
-            (Glyph::Window, "Own window")
-        };
-        if floating::way(ui, size, glyph, hint) {
-            ways.push(Way::Window);
-        }
-        floating::more(ui, size, bar);
-    });
-    if back {
-        ways.push(Way::Studies);
-    }
-    ways
-}
-
-pub fn top(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    let study = w.study.as_ref().map(|s| &s.row);
-    let series = w.scene().map_or("", |s| &s.base.name);
-    let state = (f.own_window, f.hide_identity);
-    let ways = head(ui, (study, series, "MPR"), state, NAME, |_| {});
-    go(f, ways);
-}
-
-/// Out of a window.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Way {
-    Studies,
-    Window,
-    Close,
-}
-
 /// The wishes of an MPR window or one for curved planes.
 pub fn go(f: &mut Frame, ways: Vec<Way>) {
     for way in ways {
         f.wishes.push(match way {
             Way::Studies => Wish::Studies,
+            Way::Controls => Wish::Controls,
             Way::Close => Wish::Close,
             Way::Window if f.own_window => Wish::Dock,
             Way::Window => Wish::TearOff,
@@ -336,7 +306,7 @@ pub const DRAGS: [(Drag, Icon, &str); 4] = [
     (Drag::Next, Icon::Next, "Next image (or the wheel)"),
 ];
 
-fn mouse_tools(ui: &mut Ui, scene: &mut Scene) {
+fn mouse_tools(ui: &mut Ui, scene: &mut Scene) -> Option<Drag> {
     let on = |d| scene.tool == d && scene.measures.tool().is_none();
     let choices = DRAGS.map(|(d, icon, hint)| (d, icon, on(d), hint));
     let clicked = toolbar::group(ui, "Tools", |ui| floating::hand(ui, choices));
@@ -344,6 +314,7 @@ fn mouse_tools(ui: &mut Ui, scene: &mut Scene) {
         scene.tool = tool;
         scene.measures.set_tool(None);
     }
+    clicked
 }
 
 /// The hint and the icon of the menu that adds images to the study.

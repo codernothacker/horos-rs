@@ -8,17 +8,18 @@ use super::eye::SIDES;
 use super::scene::{Marked, Mode, Panel, Scene, Tool};
 use super::ui::{Frame, Wish};
 use super::window::Window;
-use crate::mpr::bar::{self, Way, item, row};
+use crate::look::Glyph;
+use crate::mpr::bar::{self, item, row};
 use crate::mpr::icons::Icon;
 use crate::mpr::look::{Unit, full_range, presets};
 use crate::theme;
-use crate::toolbar::floating::{self, Row};
+use crate::toolbar::floating::{self, About, Row, Stage, Way};
 use crate::toolbar::{self, Entry, Place};
 use crate::viewer::icons::Icon::Movie;
 use eframe::egui::{
     self, Button, Checkbox, Color32, DragValue, Key, Label, RichText, Slider, Ui, vec2,
 };
-use viewer_library::display_name;
+use viewer_engine::person_name;
 use viewer_types::Window as Levels;
 
 /// Of the menus in the groups.
@@ -49,9 +50,18 @@ enum What {
 fn row_of(what: What) -> Row {
     use What as W;
     match what {
-        W::Mode | W::Levels | W::File | W::Perspective | W::Sides => Row::Values,
-        _ => Row::Tools,
+        W::Tools => Row::Hand(7),
+        W::Levels => Row::Menu,
+        W::Mode => Row::Opens(Glyph::Layers),
+        W::File => Row::Opens(Glyph::Plus),
+        W::Sides => Row::Opens(Glyph::Cube),
+        W::Cuts => Row::Tools(2),
+        _ => Row::Tools(1),
     }
+}
+
+pub fn escape(ui: &Ui, id: egui::Id) -> bool {
+    floating::escape::<What>(ui, id)
 }
 
 /// The one that is lowest goes into the menu first.
@@ -102,30 +112,46 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
     entries
 }
 
-pub fn top(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    let study = w.study.as_ref().map(|s| s.row.clone());
-    let series = w.scene().map(|s| s.name.clone()).unwrap_or_default();
-    let state = (f.own_window, f.hide_identity);
-    let ways = bar::head(ui, (study.as_ref(), &series, "3D"), state, NAME, |ui| {
-        if let Some(scene) = w.scene_mut() {
-            status(ui, scene);
-        }
-    });
-    for way in ways {
+/// Everything that floats above the volume.
+pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
+    film_file(ui, w, f);
+    let about = About {
+        close: "Close 3D",
+        own_window: f.own_window,
+        notes: &f.notes,
+    };
+    for way in stage.around(ui, &about) {
         f.wishes.push(match way {
             Way::Studies => Wish::Studies,
+            Way::Controls => Wish::Controls,
             Way::Close => Wish::Close,
             Way::Window if f.own_window => Wish::Dock,
             Way::Window => Wish::TearOff,
         });
     }
-}
-
-pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
-    film_file(ui, w, f);
+    let Some(scene) = w.scene_mut() else {
+        return;
+    };
+    let notices = scene.notices();
+    let says = has_to_say(scene);
+    if says || !notices.is_empty() {
+        stage.told(ui, |ui| {
+            if says {
+                ui.horizontal_wrapped(|ui| self::says(ui, scene));
+            }
+            for text in &notices {
+                let text = RichText::new(text).color(theme::WARN).size(12.0);
+                ui.add(egui::Label::new(text).wrap());
+            }
+        });
+    }
+    if stage.hidden {
+        return;
+    }
     let entries = entries(w);
     let mut look = std::mem::take(&mut f.settings.volume_toolbar);
-    let changed = floating::show(ui, NAME, &mut look, &entries, row_of, |ui, what| {
+    let how = (row_of, None);
+    let changed = stage.dock(ui, NAME, &mut look, &entries, how, |ui, what| {
         tool(ui, w, f, what);
     });
     f.settings.volume_toolbar = look;
@@ -135,7 +161,8 @@ pub fn tools(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
 }
 
 fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
-    let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
+    let patient = w.study.as_ref().map(|s| person_name(&s.row.patient_name));
+    let tab = w.tab;
     let Some(scene) = w.scene_mut() else {
         return;
     };
@@ -144,7 +171,14 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
             let choices = TOOLS.map(|(t, hint)| (t, t, scene.tool == t, hint));
             let group = "Mouse button function";
             let clicked = toolbar::group(ui, group, |ui| floating::hand(ui, choices));
-            scene.tool = clicked.unwrap_or(scene.tool);
+            if let Some(tool) = clicked {
+                scene.tool = tool;
+                let id = floating::id(NAME, tab);
+                match tool {
+                    Tool::Window => floating::toggle(ui.ctx(), id, What::Levels, None),
+                    _ => floating::show::<What>(ui.ctx(), id, None),
+                }
+            }
         }
         What::Mode => modes(ui, scene),
         What::Levels if scene.mode == Mode::Volume => rendering(ui, scene),
@@ -167,6 +201,14 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
             let hint = "Shading: light from the viewer on surfaces";
             if toolbar::button(ui, "Shading", Panel::Shading, on, hint).clicked() {
                 scene.curve.shading = !on;
+            }
+        }
+        What::Perspective if floating::is_in_dock(ui) => {
+            let side = ui.spacing().interact_size.y;
+            let on = scene.eye.perspective;
+            let hint = "Perspective: near parts are larger";
+            if widgets::plain(ui, side, Glyph::Eye, on, hint, "").clicked() {
+                scene.set_perspective(!on);
             }
         }
         What::Perspective => perspective(ui, scene),
@@ -462,7 +504,7 @@ fn film(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
 
 /// Begins with the film when the user has chosen a file. The menu is closed by then.
 fn film_file(ui: &Ui, w: &mut Window, f: &Frame) {
-    let patient = w.study.as_ref().map(|s| display_name(&s.row.patient_name));
+    let patient = w.study.as_ref().map(|s| person_name(&s.row.patient_name));
     let (Some(scene), Some(gfx)) = (w.scene_mut(), f.env.gfx) else {
         return;
     };
@@ -483,6 +525,9 @@ fn cropping(ui: &mut Ui, scene: &mut Scene) {
         let on = scene.crop.on;
         if toolbar::cell(ui, Panel::Crop, on, hint).clicked() {
             scene.crop.on = !on;
+        }
+        if floating::is_in_dock(ui) {
+            return;
         }
         toolbar::rows(ui, |ui| {
             let hides = scene.crop.hides();
@@ -580,6 +625,9 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
                     action = Some(what);
                 }
             }
+            if floating::is_in_dock(ui) {
+                return;
+            }
             toolbar::rows(ui, |ui| {
                 let all = Button::new("Show everything");
                 if ui.add_enabled(state.voxels > 0, all).clicked() {
@@ -602,28 +650,21 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
     }
 }
 
-// The line below the toolbar
+// What is said at the top
 
-/// It is always there and as high, so that the picture and an outline on it stay as they are
-/// when there is something to say. What is too long for a narrow window scrolls.
-pub fn status(ui: &mut Ui, scene: &mut Scene) {
-    let size = vec2(ui.available_width(), theme::CONTROL);
-    let layout = egui::Layout::left_to_right(egui::Align::Center);
-    // The same height whatever is in it and in every font, or the picture would change its size
-    // and lose the outline that is being drawn.
-    let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-    let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect).layout(layout));
-    egui::ScrollArea::horizontal()
-        .auto_shrink([false, true])
-        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysHidden)
-        .show(&mut ui, |ui| {
-            ui.horizontal(|ui| says(ui, scene));
-        });
+/// What the tool in the hand needs, what is going on, and what was found.
+fn has_to_say(scene: &Scene) -> bool {
+    let said = [&scene.cuts.said, &scene.saving.said, &scene.turning.said];
+    matches!(scene.tool, Tool::Scissor | Tool::Connected)
+        || scene.marked_text().is_some()
+        || scene.turning.progress().is_some()
+        || scene.cuts.progress().is_some()
+        || scene.cuts.asks()
+        || scene.cuts.state.voxels > 0
+        || said.iter().any(|s| matches!(s, Some(Ok(_))))
 }
 
 fn says(ui: &mut Ui, scene: &mut Scene) {
-    ui.set_min_height(theme::CONTROL);
-    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
     {
         if let Some([done, all]) = scene.turning.progress() {
             ui.label(format!("Movie, {done} of {all} images"));
@@ -739,9 +780,6 @@ fn connected(ui: &mut Ui, scene: &mut Scene) {
 /// What was clicked.
 fn marked(ui: &mut Ui, scene: &mut Scene) {
     let Some(text) = scene.marked_text() else {
-        let text = "Click the picture for the position and value of a point. MPR windows of this \
-                    series go there.";
-        dim(ui, text);
         return;
     };
     ui.colored_label(Color32::WHITE, text);

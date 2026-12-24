@@ -146,7 +146,8 @@ fn taken_id(ctx: &Context) -> Id {
     Id::unique(("places of controls", ctx.viewport_id()))
 }
 
-fn take(ctx: &Context, rect: Rect) {
+/// Nothing on the images may be here.
+pub fn take(ctx: &Context, rect: Rect) {
     let (now, id) = (ctx.cumulative_pass_nr(), taken_id(ctx));
     ctx.data_mut(|d| {
         let taken = d.get_temp_mut_or_default::<Taken>(id);

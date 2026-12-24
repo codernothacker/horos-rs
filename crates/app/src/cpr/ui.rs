@@ -4,43 +4,45 @@ use super::bar;
 use super::curve::{Layout, Tool};
 use super::draw::{self, Map};
 use super::window::Window;
+use crate::mpr::bar::Arrangement;
 use crate::mpr::draw as planes;
 use crate::mpr::ui::{self as mpr_ui, Frame, Wish};
 use crate::mpr::window::Stage;
+use crate::theme;
 use crate::toolbar::floating;
-use crate::{look, theme};
+use crate::viewer::places_taken;
 use eframe::egui::{self, Key, Modifiers, Rect, Ui, pos2};
-use viewer_library::display_name;
 use viewer_mpr::View;
 
 /// Lines between the views, in screen pixels.
-const GAP: f32 = 2.0;
+const GAP: f32 = 1.0;
 
 pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     w.planes.drawn = true;
-    let salt = ("cpr", w.planes.tab);
-    if f.keys && !ui.ctx().egui_wants_keyboard_input() {
+    let id = floating::id(bar::NAME, w.planes.tab);
+    if f.keys && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
         keys(ui, w, f);
     }
-    ui.painter().rect_filled(ui.max_rect(), 0.0, look::GROUND);
-    egui::Panel::top(ui.scope_id().with((salt, "head")))
-        .frame(floating::frame(ui, true))
-        .show_separator_line(false)
-        .show(ui, |ui| bar::top(ui, w, f));
-    egui::Panel::bottom(ui.scope_id().with((salt, "tools")))
-        .frame(floating::frame(ui, false))
-        .show_separator_line(false)
-        .show(ui, |ui| bar::tools(ui, w, f));
-    if !matches!(w.planes.stage, Stage::Ready(_)) {
-        egui::CentralPanel::no_frame().show(ui, |ui| mpr_ui::stage(ui, &mut w.planes, f));
-        return;
+    let stage = floating::Stage::of(ui, id, f.controls_hidden);
+    ui.painter().rect_filled(ui.max_rect(), 0.0, theme::IMAGE);
+    let builder = egui::UiBuilder::new().max_rect(stage.images());
+    ui.scope_builder(builder, |ui| {
+        if matches!(w.planes.stage, Stage::Ready(_)) {
+            views(ui, w, f);
+        } else {
+            mpr_ui::stage(ui, &mut w.planes, f);
+        }
+    });
+    if !w.scene().is_some_and(|s| s.bare) {
+        bar::controls(ui, w, f, &stage);
     }
-    mpr_ui::notices(ui, &mut w.planes);
-    egui::CentralPanel::no_frame().show(ui, |ui| views(ui, w, f));
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     let pressed = |modifiers, key| ui.input_mut(|i| i.count_and_consume_key(modifiers, key));
+    if pressed(Modifiers::NONE, Key::J) % 2 == 1 {
+        f.wishes.push(Wish::Controls);
+    }
     let Stage::Ready(scene) = &mut w.planes.stage else {
         let failed = matches!(w.planes.stage, Stage::Failed(..));
         if pressed(Modifiers::NONE, Key::Escape) > 0 && failed {
@@ -128,7 +130,8 @@ struct Places {
 
 /// As in Horos: two planes one above the other at the left, the third at the right, and below
 /// it the curved view with the cross sections beside it.
-fn places(area: Rect, layout: Layout, enlarged: Option<View>) -> Places {
+/// `free` is where nothing floats below any more: the small cross sections end there.
+fn places(area: Rect, layout: Layout, enlarged: Option<View>, free: f32) -> Places {
     let middle = area.left() + (area.width() * 0.5).round();
     let half = area.top() + (area.height() * 0.5).round();
     let left = Rect::from_min_max(area.min, pos2(middle - GAP, area.bottom()));
@@ -162,14 +165,15 @@ fn places(area: Rect, layout: Layout, enlarged: Option<View>) -> Places {
             sections: Vec::new(),
         };
     };
-    let third = ((right.height() - 2.0 * GAP) / 3.0).floor();
+    let bottom = right.bottom().min(free).max(right.top() + 60.0);
+    let third = ((bottom - right.top() - 2.0 * GAP) / 3.0).floor();
     let width = third.min((right.width() * 0.3).round());
     let start = right.right() - width;
     let curved = Rect::from_min_max(right.min, pos2(start - GAP, right.bottom()));
     let sections = (0..3).map(|i| {
         let y = right.top() + i as f32 * (third + GAP);
         // The last one takes what is left over.
-        let end = if i == 2 { right.bottom() } else { y + third };
+        let end = if i == 2 { bottom } else { y + third };
         Rect::from_min_max(pos2(start, y), pos2(right.right(), end))
     });
     Places {
@@ -181,7 +185,7 @@ fn places(area: Rect, layout: Layout, enlarged: Option<View>) -> Places {
 
 fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     let study = w.planes.study.as_ref();
-    let patient = study.map(|s| display_name(&s.row.patient_name));
+    let patient = study.map(|s| planes::who(&s.row));
     let Stage::Ready(scene) = &mut w.planes.stage else {
         return;
     };
@@ -199,7 +203,20 @@ fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
         (area.min.to_vec2() * scale).round().to_pos2(),
         (area.max.to_vec2() * scale).round().to_pos2(),
     );
-    let mut places = places(area, curve.layout, scene.enlarged);
+    let mut places = if curve.path.is_some() {
+        let dock = floating::dock_place(ui.ctx(), floating::id(super::bar::NAME, w.planes.tab));
+        let dock = dock.filter(|_| !f.controls_hidden && !scene.bare);
+        let free = dock.map_or(area.bottom(), |d| ((d.top() - 6.0) * scale).round());
+        places(area, curve.layout, scene.enlarged, free)
+    } else {
+        // There is nothing to show beside the planes before two points are set.
+        let shown = (scene.enlarged, scene.main);
+        Places {
+            planes: mpr_ui::places(area, f.settings.arrangement, shown, GAP),
+            curved: None,
+            sections: Vec::new(),
+        }
+    };
     let large = |r: &Rect| r.width() >= 8.0 && r.height() >= 8.0;
     places.planes.retain(|p| large(&p.1));
     places.sections.retain(large);
@@ -280,18 +297,27 @@ fn views(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     let input = planes::Input {
         gfx: f.env.gfx,
         text: f.settings.text,
-        patient: patient.as_deref().filter(|_| !f.hide_identity),
+        patient: patient.as_ref().filter(|_| !f.hide_identity),
         mouse_position: f.settings.mouse_position,
         framed: places.planes.len() > 1,
+        taken: places_taken(ui.ctx()),
     };
+    let mut main = scene.main;
+    let small = curve.path.is_none()
+        && places.planes.len() > 1
+        && f.settings.arrangement == Arrangement::Main;
     for ((out, response), (_, r)) in outs.iter().zip(&on_planes).zip(&places.planes) {
         let r = points(*r);
-        planes::view(ui, scene, out, r, response, &input);
+        let tag = planes::view(ui, scene, out, r, response, &input);
+        if small && out.view != scene.main && mpr_ui::make_large(ui, tag, out.view) {
+            main = out.view;
+        }
         if scene.bare {
             continue;
         }
         draw::on_plane(ui, scene, curve, out, r);
     }
+    scene.main = main;
     if let Some((r, response)) = &on_curved {
         draw::curved(ui, scene, curve, *r, extent, response, &input);
     }
@@ -317,7 +343,7 @@ mod tests {
             Layout::Curved,
         ] {
             for enlarged in [None, Some(View::Coronal)] {
-                let p = places(area, layout, enlarged);
+                let p = places(area, layout, enlarged, area.bottom());
                 let mut all: Vec<Rect> = p.planes.iter().map(|p| p.1).collect();
                 all.extend(p.curved);
                 all.extend(p.sections);

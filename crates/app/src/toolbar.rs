@@ -281,8 +281,7 @@ fn round(ui: &mut Ui, icon: impl Symbol, on: bool, spoken: &str) -> Response {
         _ if response.hovered() => look::hovered(),
         _ => Color32::TRANSPARENT,
     };
-    let in_pill = |s: &egui::UiStack| s.info.tags.contains(floating::IN_PILL);
-    if !ui.stack().iter().any(in_pill) {
+    if !floating::is_in_dock(ui) {
         look::float(ui.painter(), rect, side / 2.0);
     }
     ui.painter().circle_filled(rect.center(), side / 2.0, light);

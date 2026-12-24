@@ -1266,7 +1266,9 @@ impl App {
             return None;
         };
         let covering = self.full_screen.map(|f| f.0);
+        let notes = tab.map(|_| self.notes()).unwrap_or_default();
         let mut cx = FeatureContext {
+            notes,
             services: Services {
                 library,
                 tasks: &self.tasks,
@@ -1523,10 +1525,10 @@ impl App {
         }
         let covering = self.full_screen.map(|f| f.0);
         if let Some(tab) = covering.filter(|t| !self.windows.torn_off.contains(t)) {
-            return matches!(tab, Tab::View(_));
+            return has_own_notes(tab);
         }
         let fronts = self.windows.fronts();
-        !fronts.is_empty() && fronts.iter().all(|t| matches!(t, Tab::View(_)))
+        !fronts.is_empty() && fronts.into_iter().all(has_own_notes)
     }
 
     /// The page of a patient, which says itself that it is not for diagnostic use.
@@ -1716,7 +1718,7 @@ impl App {
                 self.take_dropped_files(ui.ctx(), Some(tab));
                 let covered = self.full_screen.is_some_and(|f| f.0 == tab);
                 self.menu_bar(ui, Some(tab), true, covered);
-                if !matches!(tab, Tab::View(_)) {
+                if !has_own_notes(tab) {
                     egui::Panel::bottom("window-status")
                         .frame(theme::bar(true))
                         .show_separator_line(true)
@@ -2376,6 +2378,15 @@ struct Tabs<'a> {
     requests: &'a mut Vec<Request>,
     views: &'a mut Vec<(ViewId, ViewRequest)>,
     closed: &'a mut Vec<FeatureTab>,
+}
+
+/// Windows that say themselves what has to be visible in them.
+fn has_own_notes(tab: Tab) -> bool {
+    match tab {
+        Tab::View(_) => true,
+        Tab::Feature(tab) => matches!(tab.0, Kind::Mpr | Kind::Volume3d | Kind::Cpr),
+        Tab::Studies => false,
+    }
 }
 
 impl TabViewer for Tabs<'_> {

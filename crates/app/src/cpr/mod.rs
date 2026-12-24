@@ -218,6 +218,7 @@ impl Feature for Cpr {
         // The settings are lent to the frame.
         let mut settings = cx.settings.mpr.clone();
         let hide_identity = cx.settings.viewer.hide_identity;
+        let notes = std::mem::take(&mut cx.notes);
         let wishes = self.with_env(cx, |windows, env, _| {
             let window = windows.get_mut(&tab)?;
             let mut frame = Frame {
@@ -226,6 +227,8 @@ impl Feature for Cpr {
                 settings: &mut settings,
                 own_window: cx.own_window,
                 full_screen: cx.full_screen,
+                controls_hidden: cx.settings.viewer.controls_hidden,
+                notes,
                 keys: cx.keys,
                 // The words for this are those of the MPR window.
                 others: 0,
@@ -248,6 +251,11 @@ impl Feature for Cpr {
                 Wish::LeaveFullScreen => Request::FullScreen(this, false),
                 Wish::SaveSettings => Request::SaveSettings,
                 Wish::Studies => Request::ShowStudies,
+                Wish::Controls => {
+                    let hidden = &mut cx.settings.viewer.controls_hidden;
+                    *hidden = !*hidden;
+                    continue;
+                }
                 Wish::CloseOtherWindows => continue,
             });
         }

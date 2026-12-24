@@ -4,9 +4,10 @@
 use super::crop::{self, Side};
 use super::gpu::Gfx;
 use super::scene::{Grab, Marked, Mode, Outline, Scene, Tool};
-use crate::mpr::draw::shortened;
+use crate::mpr::draw::who_lines;
 use crate::theme;
 use crate::theme::font;
+use crate::toolbar::floating::settle;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
     Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
@@ -26,7 +27,9 @@ pub struct Input<'a> {
     pub gfx: Option<&'a Arc<Gfx>>,
     /// Text in the corners, and who the patient is.
     pub text: bool,
-    pub patient: Option<&'a str>,
+    pub patient: Option<&'a [String; 3]>,
+    /// Places of what floats above the picture.
+    pub taken: Vec<Rect>,
 }
 
 /// Pixels of the picture and points of the window.
@@ -322,27 +325,22 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
         marker(&painter, scene, place);
         outline(&painter, scene, place);
     }
-    let mut texts = Vec::new();
+    let mut taken = input.taken.clone();
+    taken.retain(|t| t.intersects(rect));
     if input.text {
         let zoom = format!("Zoom: {:.0}%", scene.zoom() * 100.0);
-        let patient = input
+        let who = input
             .patient
-            .map(|name| shortened(&painter, name, text_size(rect), rect));
-        let mut right: Vec<String> = patient.into_iter().collect();
+            .map(|w| who_lines(&painter, w, text_size(rect), rect));
+        let mut right = who.unwrap_or_default();
         right.push(scene.name.clone());
         let marked = scene.marked_text().into_iter().collect();
-        texts = corners(
-            &painter,
-            scene,
-            rect,
-            vec![title.clone(), zoom],
-            right,
-            marked,
-        );
+        let left = vec![title.clone(), zoom];
+        corners(&painter, scene, rect, left, right, marked, &mut taken);
     }
-    let letter = letters(&painter, scene, rect, &texts);
-    scale(&painter, scene, place, rect);
-    banner(&painter, rect, letter, &marks);
+    letters(&painter, scene, rect, &mut taken);
+    scale(&painter, scene, place, rect, &mut taken);
+    banner(&painter, rect, &marks, &mut taken);
     if let Some(part) = picture.progress() {
         // The picture gets better: a thin line that is in nobody's way.
         let end = rect.left() + rect.width() * part;
@@ -374,10 +372,12 @@ pub fn saved(
     if patient.is_some() {
         right.push(scene.name.clone());
     }
-    let texts = corners(painter, scene, rect, vec![title], right, Vec::new());
-    let letter = letters(painter, scene, rect, &texts);
-    scale(painter, scene, place, rect);
-    banner(painter, rect, letter, marks);
+    let mut taken = Vec::new();
+    let marked = Vec::new();
+    corners(painter, scene, rect, vec![title], right, marked, &mut taken);
+    letters(painter, scene, rect, &mut taken);
+    scale(painter, scene, place, rect, &mut taken);
+    banner(painter, rect, marks, &mut taken);
 }
 
 fn crop_box(painter: &Painter, scene: &Scene, place: Place) {
@@ -453,11 +453,10 @@ fn marker(painter: &Painter, scene: &Scene, place: Place) {
     }
 }
 
-/// Patient directions at the edges, always, also in drafts. In a narrow picture they give way to
-/// the other `texts`, or nobody could read them. Gives the lower end of the upper one.
-fn letters(painter: &Painter, scene: &Scene, rect: Rect, texts: &[Rect]) -> f32 {
+/// Patient directions at the edges, always, also in drafts. They go out of the way of the other
+/// texts and of what floats, or nobody could read them.
+fn letters(painter: &Painter, scene: &Scene, rect: Rect, taken: &mut Vec<Rect>) {
     let labels = scene.letters();
-    let mut end = rect.top();
     let inner = rect.shrink(6.0);
     let size = if rect.width() < 260.0 { 13.0 } else { 15.0 };
     for (text, align) in [
@@ -469,33 +468,11 @@ fn letters(painter: &Painter, scene: &Scene, rect: Rect, texts: &[Rect]) -> f32 
         let at = align.pos_in_rect(&inner);
         let galley = painter.layout_no_wrap(text.clone(), font(size), theme::ANNOTATION);
         let behind = align.anchor_size(at, galley.size()).expand2(vec2(3.0, 0.0));
-        let by = free(behind, align, texts);
-        let (at, behind) = (at + vec2(0.0, by), behind.translate(vec2(0.0, by)));
-        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(200));
+        let there = settle(behind, rect, align != Align2::CENTER_TOP, taken);
+        let at = at + (there.min - behind.min);
+        painter.rect_filled(there, theme::RADIUS, Color32::from_black_alpha(200));
         image_text(painter, at, align, text, size, theme::ANNOTATION);
-        if align == Align2::CENTER_TOP {
-            end = behind.bottom();
-        }
-    }
-    end
-}
-
-/// How far a text at the upper or lower edge has to go towards the middle to be clear of others.
-fn free(at: Rect, align: Align2, texts: &[Rect]) -> f32 {
-    let near = |t: &&Rect| t.x_range().intersects(at.x_range());
-    let down = texts.iter().filter(near).filter(|t| t.top() < at.bottom());
-    let up = texts.iter().filter(near).filter(|t| t.bottom() > at.top());
-    match align.y() {
-        // Those of the other edge do not count.
-        egui::Align::Min => {
-            let below = down.map(|t| t.bottom() + 2.0 - at.top());
-            below.filter(|by| *by < 60.0).fold(0.0, f32::max)
-        }
-        egui::Align::Max => {
-            let above = up.map(|t| t.top() - 2.0 - at.bottom());
-            above.filter(|by| *by > -60.0).fold(0.0, f32::min)
-        }
-        egui::Align::Center => 0.0,
+        taken.push(there);
     }
 }
 
@@ -511,29 +488,15 @@ fn corners(
     mut left: Vec<String>,
     right: Vec<String>,
     marked: Vec<String>,
-) -> Vec<Rect> {
-    let mut texts = Vec::new();
+    taken: &mut Vec<Rect>,
+) {
     let size = text_size(rect);
-    let step = size + 3.0;
-    let inner = rect.shrink(6.0);
     let mut write = |lines: &[String], align: Align2| {
-        let corner = align.pos_in_rect(&inner);
-        for (i, line) in lines.iter().enumerate() {
-            let dy = if align.y() == egui::Align::Min {
-                i as f32 * step
-            } else {
-                (i + 1) as f32 * step - lines.len() as f32 * step
-            };
-            let at = corner + vec2(0.0, dy);
-            texts.push(image_text(
-                painter,
-                at,
-                align,
-                line,
-                size,
-                theme::ANNOTATION,
-            ));
-        }
+        let lines: Vec<_> = lines
+            .iter()
+            .map(|l| (l.clone(), theme::ANNOTATION))
+            .collect();
+        crate::mpr::draw::write(painter, rect, &lines, align, size, taken);
     };
     let window = if scene.seen_mode() == Mode::Volume {
         scene.curve.window()
@@ -541,26 +504,25 @@ fn corners(
         scene.look.window
     };
     left.insert(1, scene.unit().window(window));
-    write(&left, Align2::LEFT_TOP);
+    // Who it is matters most.
     write(&right, Align2::RIGHT_TOP);
+    write(&left, Align2::LEFT_TOP);
     let mut lines = Vec::new();
     if scene.seen_mode() == Mode::Volume {
         lines.push("Rendering: not for measurements".to_owned());
     }
     lines.extend(marked);
     write(&lines, Align2::LEFT_BOTTOM);
-    texts
 }
 
 /// The bar is there only when a length is the same everywhere in the picture.
-fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect) {
+fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect, taken: &mut Vec<Rect>) {
     let inner = rect.shrink(6.0);
     let size = text_size(rect);
     let align = Align2::RIGHT_BOTTOM;
     let Some(mm) = scene.pixel_mm() else {
-        let at = inner.right_bottom();
-        let text = "Perspective: no scale";
-        image_text(painter, at, align, text, size, theme::ANNOTATION);
+        let line = ("Perspective: no scale".to_owned(), theme::ANNOTATION);
+        crate::mpr::draw::write(painter, rect, &[line], align, size, taken);
         return;
     };
     let view = ViewTransform {
@@ -576,6 +538,10 @@ fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect) {
     };
     let length = bar.pixels as f32 / place.scale;
     let end = pos2(inner.right(), inner.bottom() - 2.0);
+    let whole = Rect::from_min_max(end - vec2(length, size + 12.0), end);
+    let there = settle(whole, rect, true, taken);
+    taken.push(there);
+    let end = there.max;
     let start = end - vec2(length, 0.0);
     for (width, color) in [(3.5, Color32::BLACK), (1.2, theme::ANNOTATION)] {
         let line = Stroke::new(width, color);
@@ -589,42 +555,14 @@ fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect) {
 }
 
 /// What limits the picture, where nobody overlooks it.
-fn banner(painter: &Painter, rect: Rect, letter: f32, marks: &[&str]) {
-    // Below the text in the corners, which reaches the middle of a narrow window, and the letter.
-    let mut top = (rect.top() + 40.0).max(letter + 4.0);
+fn banner(painter: &Painter, rect: Rect, marks: &[&str], taken: &mut Vec<Rect>) {
     for mark in marks {
         let galley = painter.layout_no_wrap((*mark).to_owned(), font(11.5), theme::WARN);
-        let at = pos2(rect.center().x - galley.size().x / 2.0, top);
+        let at = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 8.0);
         let behind = Rect::from_min_size(at, galley.size()).expand2(vec2(5.0, 1.5));
-        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(185));
-        painter.galley(at, galley, theme::WARN);
-        top = behind.bottom() + 3.0;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn letters_give_way_to_other_texts() {
-        let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
-        let letter = rect(190.0, 6.0, 12.0, 18.0);
-        let (title, short) = (rect(6.0, 6.0, 200.0, 14.0), rect(6.0, 6.0, 100.0, 14.0));
-        assert_eq!(free(letter, Align2::CENTER_TOP, &[short]), 0.0);
-        let by = free(letter, Align2::CENTER_TOP, &[title]);
-        assert!(!letter.translate(vec2(0.0, by)).intersects(title));
-        let two = [title, title.translate(vec2(0.0, 15.0))];
-        let by = free(letter, Align2::CENTER_TOP, &two);
-        assert!(
-            two.iter()
-                .all(|t| !letter.translate(vec2(0.0, by)).intersects(*t))
-        );
-        let (low, text) = (
-            rect(190.0, 420.0, 12.0, 18.0),
-            rect(6.0, 424.0, 200.0, 14.0),
-        );
-        let by = free(low, Align2::CENTER_BOTTOM, &[title, text]);
-        assert!(by < 0.0 && !low.translate(vec2(0.0, by)).intersects(text));
+        let there = settle(behind, rect, false, taken);
+        painter.rect_filled(there, theme::RADIUS, Color32::from_black_alpha(185));
+        painter.galley(at + (there.min - behind.min), galley, theme::WARN);
+        taken.push(there);
     }
 }

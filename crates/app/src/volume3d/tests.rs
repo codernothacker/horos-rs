@@ -177,9 +177,9 @@ fn every_command_of_the_window() {
     assert!((s.eye.zoom(&s.body) - 1.0).abs() < 1e-9);
 
     // A scale would not be true with a perspective.
-    click(&mut p, "Perspective");
+    tool(&mut p, "Perspective: near parts are larger");
     assert_eq!(scene(&mut p, tab).pixel_mm(), None);
-    click(&mut p, "Parallel");
+    tool(&mut p, "Perspective: near parts are larger");
     assert!(scene(&mut p, tab).pixel_mm().is_some());
 
     // The window by a drag, for projections and for the curve.
@@ -192,6 +192,7 @@ fn every_command_of_the_window() {
     p.key_press(Key::I);
     p.step();
     assert!(scene(&mut p, tab).look.invert);
+    tool(&mut p, "Mode");
     click(&mut p, "VR");
     let old = scene(&mut p, tab).curve.window();
     drag(&mut p, PointerButton::Primary, middle, vec2(30.0, -30.0));
@@ -209,6 +210,7 @@ fn the_curve_and_the_crop_box_follow_the_mouse() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = open(&mut p, 4000, "Straight");
+    tool(&mut p, "Mode");
     click(&mut p, "VR");
     let old = scene(&mut p, tab).curve.clone();
     tool(&mut p, "CLUT editor: opacity and colours over the values");
@@ -745,6 +747,9 @@ fn a_click_finds_the_point_and_moves_mpr() {
         scene.unwrap().planes.get().crosshair()
     };
     let tab = open(&mut p, 4000, "Straight");
+    // Nothing floats above the points.
+    p.key_press(Key::J);
+    p.run_steps(3);
     let press = |p: &mut Program, point| {
         let s = scene(p, tab);
         let to = at(s, pixel_of(s, point));
@@ -991,6 +996,7 @@ fn presets_of_the_user_are_kept() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = open(&mut p, 4000, "Straight");
+    tool(&mut p, "Mode");
     click(&mut p, "VR");
     let s = scene(&mut p, tab);
     s.curve.drag(40.0, 25.0);

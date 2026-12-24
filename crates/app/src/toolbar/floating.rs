@@ -1,245 +1,432 @@
-//! The frame of the windows for MPR, 3D and curved planes: who and what it is at the top left,
-//! the ways out at the top right, and two pills at the bottom, one with values and one with
-//! tools. They have places of their own, so that nothing lies on the images.
+//! What floats above the images of the windows for MPR, 3D and curved planes: the way back at the
+//! top left, the ways out at the top right, one dock with the tools at the bottom, and above it,
+//! only when it is asked for, what can be set. The images fill the window below it, and their
+//! texts go out of its way, see [`settle`].
 
-use super::{Entry, FLOATS, Item, Look, chosen, customize, open_sheet};
-use crate::look::{self, DIM, Glyph, INK, Size, Weight, widgets};
-use crate::overflow::{self, Part, Spacing};
-use crate::viewer::floating_style;
+use super::{Entry, Item, Look, customize, floating_info, items, open_sheet};
+use crate::look::{self, DIM, Glyph, SMALL, Size, WARN, Weight, text, widgets};
+use crate::overflow;
+use crate::viewer::{floating_style, image_text, take_place};
 use eframe::egui::{
-    self, Align, Id, Layout, Margin, Popup, Rect, Role, Sense, Ui, UiBuilder, WidgetInfo, pos2,
-    vec2,
+    self, Align2, Area, Context, Id, Key, Modifiers, Order, Popup, PopupCloseBehavior, Pos2, Rect,
+    Role, ScrollArea, Sense, Ui, WidgetInfo, pos2, vec2,
 };
 use std::fmt::Debug;
 use std::hash::Hash;
 
-/// Controls with this tag have the ground of a pill already.
-pub(super) const IN_PILL: &str = "in a pill";
+/// Controls with this tag stand in the dock, where there is room for icons only.
+const IN_DOCK: &str = "in the dock";
+/// Below the images while the controls are hidden, for what always has to be there.
+const STRIP: f32 = 26.0;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub fn is_in_dock(ui: &Ui) -> bool {
+    use egui::containers::menu::is_in_menu;
+    !is_in_menu(ui) && ui.stack().iter().any(|s| s.info.tags.contains(IN_DOCK))
+}
+
+/// How a thing stands in the dock.
+#[derive(Clone, Copy, Debug)]
 pub enum Row {
-    /// Tools and switches.
-    Tools,
-    /// Numbers, menus and words, above the tools.
-    Values,
+    /// So many icons. The one in the hand says its name.
+    Hand(u8),
+    /// So many icons.
+    Tools(u8),
+    /// A button that opens it above the dock.
+    Opens(Glyph),
+    /// Only in the menu, and above the dock when a tool opens it.
+    Menu,
 }
 
-/// Whose images they are, and which.
-pub struct Head<'a> {
-    pub name: &'a str,
-    pub about: &'a str,
+/// One window.
+#[derive(Clone, Copy, Debug)]
+pub struct Stage {
+    pub all: Rect,
+    pub size: Size,
+    pub hidden: bool,
+    id: Id,
 }
 
-pub fn size_of(ui: &Ui) -> Size {
-    Size::of(ui.ctx().content_rect().size())
+/// The window with this number of this kind.
+pub fn id(name: &'static str, tab: u32) -> Id {
+    Id::unique((name, "floats", tab))
 }
 
-/// Around the parts at the top and at the bottom.
-pub fn frame(ui: &Ui, top: bool) -> egui::Frame {
-    let edge = size_of(ui).edge().min(16.0) as i8;
-    let margin = Margin {
-        left: edge,
-        right: edge,
-        top: if top { edge - 4 } else { 8 },
-        bottom: if top { 8 } else { edge - 4 },
-    };
-    egui::Frame::new().fill(look::GROUND).inner_margin(margin)
+/// Out of a window.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Way {
+    Studies,
+    Window,
+    Close,
+    /// Hides the controls, or shows them again.
+    Controls,
 }
 
-/// Around warnings and questions below the top.
-pub fn note(ui: &Ui) -> egui::Frame {
-    let edge = size_of(ui).edge().min(16.0) as i8;
-    egui::Frame::new()
-        .fill(look::hovered())
-        .corner_radius(look::radius(14.0))
-        .inner_margin(Margin::symmetric(14, 8))
-        .outer_margin(Margin {
-            left: edge,
-            right: edge,
-            top: 0,
-            bottom: 8,
-        })
+/// The name of a kind of window as it is said, and what is always visible in it.
+pub struct About<'a> {
+    pub close: &'a str,
+    pub own_window: bool,
+    pub notes: &'a [(String, String)],
+}
+
+impl Stage {
+    pub fn of(ui: &Ui, id: Id, hidden: bool) -> Self {
+        let all = ui.max_rect();
+        Self {
+            all,
+            size: Size::of(all.size()),
+            hidden,
+            id,
+        }
+    }
+
+    /// Where the images are.
+    pub fn images(&self) -> Rect {
+        if self.hidden {
+            self.all.with_max_y(self.all.bottom() - STRIP)
+        } else {
+            self.all
+        }
+    }
+
+    fn edge(&self) -> f32 {
+        self.size.edge().min(16.0)
+    }
+
+    fn dock_top(&self) -> f32 {
+        self.all.bottom() - self.edge() - self.size.dock()
+    }
+
+    fn float<R>(
+        &self,
+        ui: &Ui,
+        name: &'static str,
+        at: Pos2,
+        pivot: Align2,
+        content: impl FnOnce(&mut Ui) -> R,
+    ) -> R {
+        let ctx = ui.ctx();
+        let area = Area::new(self.id.with(name))
+            .order(Order::Middle)
+            .pivot(pivot)
+            .fixed_pos(at)
+            .constrain_to(ctx.content_rect())
+            .info(floating_info())
+            .fade_in(false)
+            .enabled(ui.is_enabled())
+            .show(ctx, |ui| {
+                floating_style(ui);
+                content(ui)
+            });
+        take_place(ctx, area.response.rect);
+        area.inner
+    }
+
+    /// The ways out, and what has to be visible in every window.
+    pub fn around(&self, ui: &mut Ui, about: &About) -> Vec<Way> {
+        let (edge, size) = (self.edge(), self.size);
+        let mut ways = Vec::new();
+        self.notes(ui, about.notes);
+        if self.hidden {
+            let place = Rect::from_min_max(
+                self.all.right_bottom() - vec2(170.0, STRIP - 2.0),
+                self.all.right_bottom() - vec2(8.0, 2.0),
+            );
+            let words = egui::RichText::new("Show controls (J)").font(text(SMALL, Weight::Medium));
+            let button = egui::Button::new(words.color(DIM)).frame(false);
+            if ui.put(place, button).clicked() {
+                ways.push(Way::Controls);
+            }
+            return ways;
+        }
+        let round = |ui: &mut Ui, glyph, hint: &str| {
+            let button = widgets::round(ui, size, glyph, false, hint, "");
+            button.clicked()
+        };
+        let at = self.all.left_top() + vec2(edge, edge);
+        self.float(ui, "back", at, Align2::LEFT_TOP, |ui| {
+            if round(ui, Glyph::Back, "Back to the list of studies") {
+                ways.push(Way::Studies);
+            }
+        });
+        let at = self.all.right_top() + vec2(-edge, edge);
+        self.float(ui, "ways", at, Align2::RIGHT_TOP, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = look::GAP;
+                ui.spacing_mut().interact_size.y = size.control();
+                let (glyph, hint) = if about.own_window {
+                    (Glyph::Down, "Back to the main window")
+                } else {
+                    (Glyph::Window, "Own window")
+                };
+                if round(ui, glyph, hint) {
+                    ways.push(Way::Window);
+                }
+                if round(ui, Glyph::Close, about.close) {
+                    ways.push(Way::Close);
+                }
+            });
+        });
+        ways
+    }
+
+    fn notes(&self, ui: &Ui, notes: &[(String, String)]) {
+        let low = if self.hidden { 4.0 } else { self.edge() - 4.0 };
+        let mut at = pos2(self.all.left() + self.edge(), self.all.bottom() - low);
+        // In a narrow window they are above the dock, never below it.
+        let dock = dock_place(ui.ctx(), self.id);
+        if !self.hidden && dock.is_some_and(|d| d.left() < at.x + 190.0) {
+            at.y = self.dock_top() - 6.0;
+        }
+        for (i, (note, why)) in notes.iter().enumerate() {
+            let rect = image_text(ui.painter(), at, Align2::LEFT_BOTTOM, note, SMALL, WARN);
+            let label = ui.interact(rect, self.id.with(("note", i)), Sense::hover());
+            label.widget_info(|| WidgetInfo::labeled(Role::Label, true, note));
+            if !why.is_empty() {
+                label.on_hover_text(why);
+            }
+            take_place(ui.ctx(), rect.expand(2.0));
+            if self.hidden {
+                at.x = rect.right() + 16.0;
+            } else {
+                at.y = rect.top() - 2.0;
+            }
+        }
+    }
+
+    /// What the window has to say now, at the top in the middle. It never changes the size of
+    /// the images.
+    pub fn told(&self, ui: &Ui, content: impl FnOnce(&mut Ui)) {
+        let (edge, control) = (self.edge(), self.size.control());
+        let beside = 2.0 * (edge + 2.0 * control + 2.0 * look::GAP);
+        // In a small window it is below the buttons.
+        let below = !self.hidden && self.all.width() - beside < 520.0;
+        let (top, room) = if below {
+            (edge + control + 8.0, self.all.width() - 2.0 * edge)
+        } else {
+            (edge, self.all.width() - beside)
+        };
+        let at = pos2(self.all.center().x, self.all.top() + top);
+        self.float(ui, "told", at, Align2::CENTER_TOP, |ui| {
+            ui.set_max_width(room.min(760.0));
+            widgets::card(ui, |ui| {
+                ui.set_max_width(room.min(760.0) - 36.0);
+                content(ui);
+            });
+        });
+    }
+
+    /// The dock and what is open above it. `row` says how a thing stands in the dock, `first`
+    /// is open at the start. Says whether `look` was changed.
+    pub fn dock<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
+        &self,
+        ui: &Ui,
+        name: &'static str,
+        look: &mut Look,
+        entries: &[Entry<T>],
+        (row, first): (impl Fn(T) -> Row, Option<T>),
+        mut draw: impl FnMut(&mut Ui, T),
+    ) -> bool {
+        let (shown, changed) = items(ui.ctx(), name, look, entries);
+        let size = self.size;
+        let (shown, tools) = self.fitting(shown, &row);
+        let at = self.all.center_bottom() - vec2(0.0, self.edge());
+        self.float(ui, "dock", at, Align2::CENTER_BOTTOM, |ui| {
+            widgets::dock(ui, size, |ui| {
+                let info = floating_info().with_tag(IN_DOCK);
+                let builder = egui::UiBuilder::new().ui_stack_info(info);
+                ui.scope_builder(builder, |ui| {
+                    ui.spacing_mut().interact_size.y = size.control();
+                    ui.data_mut(|d| d.insert_temp(Id::unique(IN_DOCK), tools));
+                    for item in shown {
+                        ui.push_id(item.what, |ui| match row(item.what) {
+                            Row::Opens(glyph) => {
+                                let on = open(ui.ctx(), self.id, first) == Some(item.what);
+                                let side = size.control();
+                                if widgets::plain(ui, side, glyph, on, item.name, "").clicked() {
+                                    toggle(ui.ctx(), self.id, item.what, first);
+                                }
+                            }
+                            _ => draw(ui, item.what),
+                        });
+                    }
+                });
+                let side = size.control();
+                let more = widgets::plain(ui, side, Glyph::More, false, overflow::MORE, "");
+                Popup::menu(&more)
+                    // Several things can be set, and a number typed.
+                    .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
+                    .show(|ui| {
+                        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                        ui.set_max_height((self.all.height() - 140.0).max(160.0));
+                        ScrollArea::vertical().show(ui, |ui| {
+                            for entry in entries {
+                                match entry {
+                                    Entry::Item(item) => {
+                                        ui.push_id(item.what, |ui| draw(ui, item.what));
+                                    }
+                                    Entry::Space => {
+                                        ui.separator();
+                                    }
+                                }
+                            }
+                            ui.separator();
+                            if ui.button(customize::TITLE).clicked() {
+                                open_sheet(ui.ctx(), name);
+                                ui.close();
+                            }
+                        });
+                    });
+            });
+        });
+        let place = ui.ctx().memory(|m| m.area_rect(self.id.with("dock")));
+        if let Some(place) = place {
+            let key = self.id.with("place");
+            ui.ctx().data_mut(|d| d.insert_temp(key, place));
+        }
+        let now = open(ui.ctx(), self.id, first);
+        let is = |e: &&Entry<T>| matches!(e, Entry::Item(i) if Some(i.what) == now);
+        if let (Some(what), Some(_)) = (now, entries.iter().find(is)) {
+            let at = pos2(self.all.center().x, self.dock_top() - 10.0);
+            let room = self.all.width() - 2.0 * self.edge() - 36.0;
+            self.float(ui, "options", at, Align2::CENTER_BOTTOM, |ui| {
+                widgets::card(ui, |ui| {
+                    ui.set_max_width(room);
+                    ui.spacing_mut().interact_size.y = 26.0;
+                    ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+                    ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                    ui.horizontal_wrapped(|ui| draw(ui, what));
+                });
+            });
+        }
+        changed
+    }
+
+    /// What has room in the dock, and how many of the tools of the mouse. The others are in the
+    /// menu, like everything.
+    fn fitting<T: Copy>(
+        &self,
+        mut items: Vec<Item<T>>,
+        row: &impl Fn(T) -> Row,
+    ) -> (Vec<Item<T>>, usize) {
+        items.retain(|i| !matches!(row(i.what), Row::Menu));
+        let step = self.size.control() + 4.0;
+        // With the button for the menu, and the margins.
+        let room = self.all.width() - 2.0 * self.edge() - step - 24.0;
+        let hand = |i: &Item<T>| match row(i.what) {
+            Row::Hand(n) => usize::from(n),
+            _ => 0,
+        };
+        let mut tools = items.iter().map(hand).max().unwrap_or(0);
+        loop {
+            let width = |i: &Item<T>| match row(i.what) {
+                Row::Hand(_) => tools as f32 * step + 132.0,
+                Row::Tools(n) => f32::from(n) * step,
+                Row::Opens(_) | Row::Menu => step,
+            };
+            if items.iter().map(width).sum::<f32>() <= room {
+                break;
+            }
+            let others = (0..items.len()).filter(|i| hand(&items[*i]) == 0);
+            let least = others.min_by_key(|i| (items[*i].active, items[*i].rank));
+            match least {
+                Some(least) if !items[least].active || tools <= 1 => {
+                    items.remove(least);
+                }
+                _ if tools > 1 => tools -= 1,
+                _ => break,
+            }
+        }
+        (items, tools)
+    }
+}
+
+/// Where the dock of this window was the last time.
+pub fn dock_place(ctx: &Context, id: Id) -> Option<Rect> {
+    ctx.data(|d| d.get_temp(id.with("place")))
+}
+
+#[derive(Clone, Copy)]
+struct Open<T>(Option<T>);
+
+fn open<T: Copy + Send + Sync + 'static>(ctx: &Context, id: Id, first: Option<T>) -> Option<T> {
+    let set = ctx.data(|d| d.get_temp::<Open<T>>(id));
+    set.map_or(first, |o| o.0)
+}
+
+/// Opens it above the dock, or closes it when it is open.
+pub fn toggle<T: Copy + PartialEq + Send + Sync + 'static>(
+    ctx: &Context,
+    id: Id,
+    what: T,
+    first: Option<T>,
+) {
+    let on = open(ctx, id, first) == Some(what);
+    show(ctx, id, (!on).then_some(what));
+}
+
+/// Opens only this above the dock, or nothing.
+pub fn show<T: Copy + Send + Sync + 'static>(ctx: &Context, id: Id, what: Option<T>) {
+    ctx.data_mut(|d| d.insert_temp(id, Open(what)));
+}
+
+/// Escape closes what is open above the dock. Says whether something was.
+pub fn escape<T: Copy + Send + Sync + 'static>(ui: &Ui, id: Id) -> bool {
+    let is_open = open::<T>(ui.ctx(), id, None).is_some();
+    let closes = is_open && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
+    if closes {
+        show::<T>(ui.ctx(), id, None);
+    }
+    closes
 }
 
 /// Around a panel beside the picture.
-pub fn side(ui: &Ui) -> egui::Frame {
-    note(ui).inner_margin(12)
+pub fn side() -> egui::Frame {
+    egui::Frame::new()
+        .fill(look::hovered())
+        .corner_radius(look::radius(14.0))
+        .inner_margin(12)
+        .outer_margin(8)
 }
 
-/// The top. `middle` is what the window has to say now, `ways` are round buttons from the right
-/// to the left. Says whether the user wants to go back to the list.
-pub fn head(
-    ui: &mut Ui,
-    head: &Head,
-    middle: impl FnOnce(&mut Ui),
-    ways: impl FnOnce(&mut Ui, Size),
-) -> bool {
-    let size = size_of(ui);
-    let height = size.control();
-    let (row, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let back = who(ui, row, head, size);
-    let right = UiBuilder::new()
-        .id_salt("ways")
-        .max_rect(row.with_min_x(back.rect.right() + look::GAP))
-        .layout(Layout::right_to_left(Align::Center));
-    let ways = ui.scope_builder(right, |ui| {
-        ui.spacing_mut().item_spacing.x = look::GAP;
-        ways(ui, size);
-    });
-    let place = Rect::from_x_y_ranges(
-        back.rect.right() + 20.0..=ways.response.rect.left() - 20.0,
-        row.y_range(),
-    );
-    if place.width() > 40.0 {
-        let builder = UiBuilder::new()
-            .id_salt("middle")
-            .max_rect(place)
-            .layout(Layout::left_to_right(Align::Center));
-        ui.scope_builder(builder, |ui| {
-            floating_style(ui);
-            middle(ui);
-        });
-    }
-    back.clicked()
-}
-
-/// The pill with the name, which leads back to the list.
-fn who(ui: &mut Ui, row: Rect, head: &Head, size: Size) -> egui::Response {
-    let height = size.control();
-    let (large, small) = match size {
-        Size::Usual => (look::LARGE, look::SMALL),
-        Size::Small => (look::NOTE, 12.0),
-    };
-    let room = (row.width() * 0.36).max(180.0) - 1.3 * height;
-    let name = widgets::line(ui, head.name, large, Weight::Semi, INK, room);
-    let about = widgets::line(ui, head.about, small, Weight::Medium, DIM, room);
-    let width = name.size().x.max(about.size().x) + 1.3 * height;
-    let rect = Rect::from_min_size(row.min, vec2(width, height));
-    let response = ui.interact(rect, ui.scope_id().with("who"), Sense::click());
-    let spoken = format!("{}, {}", head.name, head.about);
-    response.widget_info(|| {
-        let mut info = WidgetInfo::labeled(Role::Button, true, "Back to the list of studies");
-        info.current_text_value = Some(spoken.clone());
-        info
-    });
-    look::float(ui.painter(), rect, height / 2.0);
-    if response.hovered() || response.has_focus() {
-        let round = look::radius(height / 2.0);
-        ui.painter().rect_filled(rect, round, look::hovered());
-    }
-    let back = pos2(rect.left() + height * 0.5, rect.center().y);
-    Glyph::Back.paint(ui.painter(), back, 20.0, INK);
-    let left = rect.left() + height * 0.9;
-    let mut y = rect.center().y - (name.size().y + about.size().y) / 2.0;
-    for line in [name, about] {
-        let step = line.size().y;
-        ui.painter().galley(pos2(left, y), line, INK);
-        y += step;
-    }
-    widgets::tip(response, "Back to the list of studies", "")
-}
-
-/// The pills at the bottom, with what the user chose for them. `row` says where a thing is.
-/// Says whether `look` was changed.
-pub fn show<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
-    ui: &mut Ui,
-    name: &'static str,
-    look: &mut Look,
-    entries: &[Entry<T>],
-    row: impl Fn(T) -> Row,
-    mut draw: impl FnMut(&mut Ui, T),
-) -> bool {
-    let before = look.clone();
-    let size = size_of(ui);
-    let shown: Vec<Item<T>> = chosen(&before, entries).0.into_iter().copied().collect();
-    ui.spacing_mut().item_spacing.y = 10.0;
-    for (which, salt) in [(Row::Values, "values"), (Row::Tools, "tools")] {
-        let parts: Vec<Part<T>> = shown
-            .iter()
-            .filter(|i| row(i.what) == which)
-            .map(|item| Part {
-                what: item.what,
-                group: 0,
-                rank: item.rank,
-                active: item.active,
-            })
-            .collect();
-        if parts.is_empty() {
-            continue;
+/// Where a text of an image goes so that it meets nothing in `taken`: up or down from its place,
+/// or beside what is there. It is never left out.
+pub fn settle(text: Rect, image: Rect, up: bool, taken: &[Rect]) -> Rect {
+    // What is partly outside could not be read, wherever it goes.
+    let inside = |from: f32, to: f32, a: f32, b: f32| (a - from).max(0.0) + (b - to).min(0.0);
+    let text = text.translate(vec2(
+        inside(text.left(), text.right(), image.left(), image.right()),
+        inside(text.top(), text.bottom(), image.top(), image.bottom()),
+    ));
+    let clear = |r: Rect| !taken.iter().any(|t| t.shrink(0.5).intersects(r));
+    let along = |mut r: Rect| {
+        for _ in 0..=taken.len() {
+            let Some(t) = taken.iter().find(|t| t.shrink(0.5).intersects(r)) else {
+                break;
+            };
+            let by = if up {
+                t.top() - 3.0 - r.bottom()
+            } else {
+                t.bottom() + 3.0 - r.top()
+            };
+            r = r.translate(vec2(0.0, by));
         }
-        let area = pill(ui, salt, size, which, &parts, &mut draw);
-        area.context_menu(|ui| {
-            if ui.button(customize::TITLE).clicked() {
-                open_sheet(ui.ctx(), name);
-                ui.close();
-            }
-        });
-    }
-    customize::sheet(ui.ctx(), name, look, entries, false);
-    *look != before
-}
-
-fn pill<T: Copy + Eq + Hash + Debug + Send + Sync + 'static>(
-    ui: &mut Ui,
-    salt: &'static str,
-    size: Size,
-    row: Row,
-    parts: &[Part<T>],
-    draw: &mut impl FnMut(&mut Ui, T),
-) -> egui::Response {
-    let (height, margin, between) = match row {
-        Row::Tools => (size.dock(), 10.0, 4.0),
-        Row::Values => (size.segments(), 14.0, 18.0),
+        Some(r).filter(|r| image.contains_rect(*r) && clear(*r))
     };
-    let inner = match row {
-        Row::Tools => size.control(),
-        Row::Values => height,
-    };
-    let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
-    let id: Id = ui.scope_id().with(("pill", salt));
-    let known = ui.data(|d| d.get_temp::<f32>(id));
-    let most = line.width();
-    let width = known.unwrap_or(most).min(most);
-    let place = Rect::from_center_size(line.center(), vec2(width, height));
-    // Below the controls, so that these get the mouse first.
-    let behind = ui.interact(place, id.with("ground"), Sense::click());
-    if known.is_some() {
-        look::float(ui.painter(), place, height / 2.0);
+    if let Some(found) = along(text) {
+        return found;
     }
-    let start = pos2(place.left() + margin, line.center().y - inner / 2.0);
-    let room = most - 2.0 * margin;
-    let builder = UiBuilder::new()
-        .id_salt(salt)
-        .max_rect(Rect::from_min_size(start, vec2(room, inner)))
-        .layout(Layout::left_to_right(Align::Center))
-        .ui_stack_info(
-            egui::UiStackInfo::default()
-                .with_tag(FLOATS)
-                .with_tag(IN_PILL),
-        );
-    let content = ui.scope_builder(builder, |ui| {
-        floating_style(ui);
-        ui.spacing_mut().interact_size.y = match row {
-            Row::Tools => inner,
-            Row::Values => 26.0,
+    let left = text.center().x < image.center().x;
+    for t in taken.iter().filter(|t| t.intersects(text)) {
+        let by = if left {
+            t.right() + 4.0 - text.left()
+        } else {
+            t.left() - 4.0 - text.right()
         };
-        let spacing = Spacing {
-            between,
-            line: false,
-            spring: None,
-            height: inner,
-        };
-        overflow::line_with(ui, parts, room, spacing, draw);
-        ui.min_rect().right()
-    });
-    let now = (content.inner - start.x + 2.0 * margin).min(most);
-    if known.is_none_or(|k| (k - now).abs() > 0.5) {
-        ui.data_mut(|d| d.insert_temp(id, now));
-        // The pill is not in the middle, and nobody should see or click it like that.
-        ui.ctx().request_discard("the pill has another width");
-        ui.ctx().request_repaint();
+        if let Some(found) = along(text.translate(vec2(by, 0.0))) {
+            return found;
+        }
     }
-    behind
+    text
 }
 
 /// The tools for the mouse: the one in the hand is white and says its name.
@@ -247,9 +434,23 @@ pub fn hand<T: Copy, I: crate::theme::Symbol>(
     ui: &mut Ui,
     choices: impl IntoIterator<Item = (T, I, bool, &'static str)>,
 ) -> Option<T> {
+    if !is_in_dock(ui) {
+        return super::segments(ui, choices);
+    }
+    let room = ui.data(|d| d.get_temp(Id::unique(IN_DOCK)));
+    let mut others: usize = room.unwrap_or(usize::MAX);
+    let choices: Vec<_> = choices.into_iter().collect();
+    // The one in the hand is always there.
+    others -= usize::from(choices.iter().any(|c| c.2)).min(others);
     let mut clicked = None;
     ui.spacing_mut().item_spacing = vec2(4.0, 0.0);
     for (what, icon, on, hint) in choices {
+        if !on {
+            if others == 0 {
+                continue;
+            }
+            others -= 1;
+        }
         if in_hand(ui, icon, on, hint).clicked() {
             clicked = Some(what);
         }
@@ -284,18 +485,30 @@ fn in_hand(ui: &mut Ui, icon: impl crate::theme::Symbol, on: bool, hint: &str) -
     response.on_hover_text(hint)
 }
 
-/// More about the buttons at the top right.
-pub fn way(ui: &mut Ui, size: Size, glyph: Glyph, hint: &str) -> bool {
-    widgets::round(ui, size, glyph, false, hint, "").clicked()
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-/// A menu at the top right, for a pill that is too short.
-pub fn more(ui: &mut Ui, size: Size, name: &'static str) {
-    let button = widgets::round(ui, size, Glyph::More, false, "Tools of this window", "");
-    Popup::menu(&button).show(|ui| {
-        if ui.button(customize::TITLE).clicked() {
-            open_sheet(ui.ctx(), name);
-            ui.close();
-        }
-    });
+    #[test]
+    fn texts_go_out_of_the_way_and_stay_on_the_image() {
+        let rect = |x: f32, y: f32, w: f32, h: f32| Rect::from_min_size(pos2(x, y), vec2(w, h));
+        let image = rect(0.0, 0.0, 800.0, 600.0);
+        let dock = rect(200.0, 520.0, 400.0, 70.0);
+        let options = rect(250.0, 460.0, 300.0, 50.0);
+        let letter = rect(395.0, 575.0, 12.0, 18.0);
+        let found = settle(letter, image, true, &[dock, options]);
+        assert!(found.bottom() < options.top() && found.left() == letter.left());
+        // Beside the dock nothing moves.
+        let corner = rect(8.0, 550.0, 150.0, 40.0);
+        assert_eq!(settle(corner, image, true, &[dock, options]), corner);
+        // Below a button at the top, and beside a panel that leaves no room below it.
+        let back = rect(16.0, 16.0, 52.0, 52.0);
+        let title = rect(8.0, 8.0, 150.0, 45.0);
+        assert!(settle(title, image, false, &[back]).top() > back.bottom());
+        let panel = rect(0.0, 0.0, 240.0, 600.0);
+        let found = settle(title, image, false, &[panel]);
+        assert!(found.left() > panel.right() && image.contains_rect(found));
+        // Without any room it stays, and is not lost.
+        assert_eq!(settle(title, image, false, &[image]), title);
+    }
 }

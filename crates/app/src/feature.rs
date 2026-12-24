@@ -186,6 +186,8 @@ pub struct FeatureContext<'a> {
     /// Whether keys pressed now are meant for this tab.
     pub keys: bool,
     pub full_screen: bool,
+    /// What has to be visible in every window, and why.
+    pub notes: Vec<(String, String)>,
 }
 
 /// What everybody can ask for with [`Services::ask`]. It is done before the next frame.

@@ -6,13 +6,16 @@ use super::look::reading;
 use super::scene::{Grab, Scene, Show, name, position};
 use crate::theme;
 use crate::theme::font;
+use crate::toolbar::floating::settle;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Modifiers, Painter, PointerButton, Pos2, Rect, Response,
     Role, Sense, Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
 use eframe::egui_wgpu;
 use std::sync::Arc;
+use viewer_engine::person_name;
 use viewer_engine::{Line, ViewTransform, scale_bar};
+use viewer_library::StudyRow;
 use viewer_mpr::{Command, SlabMode, View, ViewOutput};
 use viewer_types::Vec3;
 
@@ -22,8 +25,8 @@ pub const POINTS_PER_SLICE: f32 = 12.0;
 const NEAR_CROSSHAIR: f32 = 12.0;
 const NEAR_LINE: f32 = 6.0;
 /// Of the frame of the active view, as far as it is inside, and of the coloured corner.
-const FRAME: f32 = 2.0;
-const CORNER: f32 = 12.5;
+const FRAME: f32 = 1.5;
+const TAG: f32 = 10.0;
 /// Between the text in the corners and the edge, so that the frame does not cover it.
 pub const MARGIN: f32 = 8.0;
 /// The scales, as far from the left and from the lower edge as in Horos.
@@ -86,7 +89,9 @@ pub struct Input<'a> {
     pub gfx: Option<&'a Arc<Gfx>>,
     /// Text in the corners, and who the patient is.
     pub text: bool,
-    pub patient: Option<&'a str>,
+    pub patient: Option<&'a [String; 3]>,
+    /// Places of what floats above the images.
+    pub taken: Vec<Rect>,
     /// The place under the pointer is shown in the other views.
     pub mouse_position: bool,
     /// There are several views, so the active one has a frame.
@@ -378,7 +383,71 @@ fn drag(ui: &Ui, scene: &mut Scene, view: View, grab: Grab, place: Place, respon
     }
 }
 
-/// Draws the picture and everything on it.
+/// The name of a patient, the ID, and the birth date with the sex, for every image.
+pub fn who(row: &StudyRow) -> [String; 3] {
+    let name = person_name(&row.patient_name);
+    let name = if name.is_empty() {
+        "No name".into()
+    } else {
+        name
+    };
+    let born = [
+        crate::look::day(&row.patient_birth_date),
+        row.patient_sex.trim().to_owned(),
+    ];
+    let born: Vec<String> = born.into_iter().filter(|p| !p.is_empty()).collect();
+    [name, row.patient_id.trim().to_owned(), born.join(", ")]
+}
+
+/// This in lines as wide as half of `room`. Only what has no room in a line of its own is cut.
+pub fn who_lines(painter: &Painter, who: &[String; 3], size: f32, room: Rect) -> Vec<String> {
+    let [name, id, born] = who;
+    let short = |text: &str| shortened(painter, text, size, room);
+    let mut lines = vec![short(name)];
+    let both = [id.as_str(), born].map(|t| (!t.is_empty()).then_some(t));
+    let both: Vec<&str> = both.into_iter().flatten().collect();
+    let one = both.join(", ");
+    if short(&one) == one {
+        lines.push(one);
+    } else {
+        lines.extend(both.into_iter().map(short));
+    }
+    lines.retain(|l| !l.is_empty());
+    lines
+}
+
+/// Lines of text in a corner, which go out of the way of what is there already, together.
+pub fn write(
+    painter: &Painter,
+    rect: Rect,
+    lines: &[(String, Color32)],
+    align: Align2,
+    size: f32,
+    taken: &mut Vec<Rect>,
+) -> Rect {
+    if lines.is_empty() {
+        return Rect::NOTHING;
+    }
+    let step = size + 3.0;
+    let widths = lines.iter().map(|(line, _)| {
+        let galley = painter.layout_no_wrap(line.clone(), font(size), theme::ANNOTATION);
+        galley.size().x
+    });
+    let whole = vec2(widths.fold(0.0, f32::max), step * lines.len() as f32);
+    let corner = align.pos_in_rect(&rect.shrink(MARGIN));
+    let place = align.anchor_size(corner, whole);
+    let place = settle(place, rect, align.y() == egui::Align::Max, taken);
+    let align = Align2([align.x(), egui::Align::Min]);
+    let mut at = align.pos_in_rect(&place);
+    for (line, color) in lines {
+        image_text(painter, at, align, line, size, *color);
+        at.y += step;
+    }
+    taken.push(place);
+    place
+}
+
+/// Draws the picture and everything on it. Gives the place of the name of the plane.
 pub fn view(
     ui: &Ui,
     scene: &Scene,
@@ -386,7 +455,7 @@ pub fn view(
     rect: Rect,
     response: &Response,
     input: &Input,
-) {
+) -> Rect {
     let place = Place {
         rect,
         scale: ui.pixels_per_point(),
@@ -418,7 +487,7 @@ pub fn view(
         theme::notice(ui, rect, title, &error.to_string(), theme::ERROR);
     }
     if scene.bare {
-        return;
+        return Rect::NOTHING;
     }
     // Lines without a picture would point to nothing. Without a GPU, in tests, they stay.
     if (has_picture || input.gfx.is_none()) && scene.axis[out.view as usize] {
@@ -430,23 +499,36 @@ pub fn view(
     if has_picture || input.gfx.is_none() {
         scene.paint_measures(&painter, out, place);
     }
-    if input.text {
-        scales(&painter, out, place);
+    if input.framed && scene.active == out.view {
+        let line = Stroke::new(FRAME, colour(out.view));
+        painter.rect_stroke(rect, 0.0, line, StrokeKind::Inside);
     }
-    letters(&painter, out, rect);
-    frame(
-        &painter,
-        rect,
-        out.view,
-        input.framed && scene.active == out.view,
+    let mut taken = input.taken.clone();
+    taken.retain(|t| t.intersects(rect));
+    let who = input.patient.filter(|_| input.text);
+    if let Some(who) = who {
+        right_corner(&painter, scene, who, rect, &mut taken);
+    }
+    letters(&painter, out, rect, &mut taken);
+    let tag = left_corner(
+        &painter, scene, out, place, response, &title, input, &mut taken,
     );
     if input.text {
-        corners(&painter, scene, out, place, response, &title, input);
+        if who.is_none() {
+            write(
+                &painter,
+                rect,
+                &what(scene),
+                Align2::RIGHT_TOP,
+                text_size(rect),
+                &mut taken,
+            );
+        }
+        low_corner(&painter, scene, out, rect, &mut taken);
+        scales(&painter, out, place, &mut taken);
     }
-    // Below the text in the corners, which has a line for the window of each series.
-    let windows = scene.layers().count() as f32;
-    let below = 45.0 + 15.0 * windows;
-    banner(&painter, rect, below, &marks);
+    banner(&painter, rect, &marks, &mut taken);
+    tag
 }
 
 /// Where the other planes are: one line for each, and thinner ones for the faces of a slab.
@@ -484,25 +566,12 @@ fn pointer(painter: &Painter, scene: &Scene, out: &ViewOutput, place: Place) {
     }
 }
 
-/// The corner that shows the colour of a view, and the frame of the active one.
-pub fn frame(painter: &Painter, rect: Rect, view: View, active: bool) {
-    let corner = Rect::from_min_max(
-        pos2(rect.right() - CORNER, rect.top()),
-        pos2(rect.right(), rect.top() + CORNER),
-    );
-    painter.rect_filled(corner, 0.0, colour(view));
-    if active {
-        let line = Stroke::new(FRAME, colour(view));
-        painter.rect_stroke(rect, 0.0, line, StrokeKind::Inside);
-    }
-}
-
 /// The rulers at the left and below, as in the 2D viewer of Horos.
-fn scales(painter: &Painter, out: &ViewOutput, place: Place) {
+fn scales(painter: &Painter, out: &ViewOutput, place: Place, taken: &mut Vec<Rect>) {
     // Points for a millimetre.
     let [across, down] =
         [out.plane.col_spacing, out.plane.row_spacing].map(|mm| 1.0 / mm / f64::from(place.scale));
-    rulers(painter, place.rect, [Some(across), Some(down)], "");
+    rulers(painter, place.rect, [Some(across), Some(down)], "", taken);
 }
 
 /// A ruler, and the length of all of it.
@@ -555,38 +624,45 @@ fn rulers_of(rect: Rect, per_mm: [Option<f64>; 2]) -> [Option<Ruler>; 2] {
 }
 
 /// Draws them with eleven marks each, `what` after the length.
-pub fn rulers(painter: &Painter, rect: Rect, per_mm: [Option<f64>; 2], what: &str) {
+pub fn rulers(
+    painter: &Painter,
+    rect: Rect,
+    per_mm: [Option<f64>; 2],
+    what: &str,
+    taken: &mut Vec<Rect>,
+) {
     let line = Stroke::new(1.0, SCALE);
     for (i, ruler) in rulers_of(rect, per_mm).into_iter().enumerate() {
         let Some(Ruler { ends, label }) = ruler else {
             continue;
         };
+        let text = format!("{label} {what}");
+        let text = text.trim();
+        let beside = if i == 0 {
+            vec2(3.0, -1.0)
+        } else {
+            vec2(13.0, 0.0)
+        };
+        let words = painter.layout_no_wrap(text.to_owned(), font(10.5), SCALE);
+        let words = Align2::LEFT_BOTTOM.anchor_size(ends[1] + beside, words.size());
+        let marks = if i == 0 {
+            vec2(0.0, -10.0)
+        } else {
+            vec2(10.0, 0.0)
+        };
+        let whole = Rect::from_two_pos(ends[0], ends[1] + marks).union(words);
+        let there = settle(whole, rect, true, taken);
+        taken.push(there);
+        let by = there.min - whole.min;
+        let ends = ends.map(|end| end + by);
         painter.line_segment(ends, line);
         for mark in 0..=10_u8 {
             let at = ends[0] + (ends[1] - ends[0]) * (f32::from(mark) / 10.0);
-            let length = if mark % 5 == 0 { 10.0 } else { 5.0 };
-            let to = if i == 0 {
-                vec2(0.0, -length)
-            } else {
-                vec2(length, 0.0)
-            };
-            painter.line_segment([at, at + to], line);
+            let length = if mark % 5 == 0 { 1.0 } else { 0.5 };
+            painter.line_segment([at, at + marks * length], line);
         }
-        let beside = ends[1]
-            + if i == 0 {
-                vec2(3.0, -1.0)
-            } else {
-                vec2(13.0, 0.0)
-            };
-        let text = format!("{label} {what}");
-        image_text(
-            painter,
-            beside,
-            Align2::LEFT_BOTTOM,
-            text.trim(),
-            10.5,
-            SCALE,
-        );
+        let at = ends[1] + beside;
+        image_text(painter, at, Align2::LEFT_BOTTOM, text, 10.5, SCALE);
     }
 }
 
@@ -611,7 +687,7 @@ pub fn shortened(painter: &Painter, name: &str, size: f32, rect: Rect) -> String
 }
 
 /// Patient directions at the edges, which every view always has.
-pub fn letters(painter: &Painter, out: &ViewOutput, rect: Rect) {
+pub fn letters(painter: &Painter, out: &ViewOutput, rect: Rect, taken: &mut Vec<Rect>) {
     let inner = rect.shrink(6.0);
     let size = if rect.width() < 260.0 { 13.0 } else { 15.0 };
     for (text, align) in [
@@ -624,8 +700,11 @@ pub fn letters(painter: &Painter, out: &ViewOutput, rect: Rect) {
         // The lines end there when the crosshair is in the middle, and must not cross them.
         let galley = painter.layout_no_wrap(text.clone(), font(size), theme::ANNOTATION);
         let behind = align.anchor_size(at, galley.size()).expand2(vec2(3.0, 0.0));
-        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(200));
+        let there = settle(behind, rect, align != Align2::CENTER_TOP, taken);
+        let at = at + (there.min - behind.min);
+        painter.rect_filled(there, theme::RADIUS, Color32::from_black_alpha(200));
         image_text(painter, at, align, text, size, theme::ANNOTATION);
+        taken.push(there);
     }
 }
 
@@ -647,55 +726,18 @@ pub fn slab_text(scene: &Scene, view: View) -> String {
     }
 }
 
-fn corners(
-    painter: &Painter,
-    scene: &Scene,
-    out: &ViewOutput,
-    place: Place,
-    response: &Response,
-    title: &str,
-    input: &Input,
-) {
-    let rect = place.rect;
+fn text_size(rect: Rect) -> f32 {
     let small = rect.width() < 340.0 || rect.height() < 240.0;
-    let size = if small { 10.5 } else { 12.0 };
-    let step = size + 3.0;
-    let inner = rect.shrink(MARGIN);
-    let write = |lines: &[(String, Color32)], align: Align2| {
-        let corner = align.pos_in_rect(&inner);
-        for (i, (line, color)) in lines.iter().enumerate() {
-            let dy = if align.y() == egui::Align::Min {
-                i as f32 * step
-            } else {
-                (i + 1) as f32 * step - lines.len() as f32 * step
-            };
-            // Else it would hide the letter in the middle of a small view.
-            let below = if small && align == Align2::RIGHT_TOP {
-                3.0 * step
-            } else {
-                0.0
-            };
-            let at = corner + vec2(0.0, dy + below);
-            image_text(painter, at, align, line, size, *color);
-        }
-    };
-    let plain = |text: String| (text, theme::ANNOTATION);
+    if small { 10.5 } else { 12.0 }
+}
 
-    let mut lines = vec![plain(title.to_owned())];
-    let [width, height] = out.size;
-    lines.push(plain(format!("View size: {width} x {height}")));
-    for layer in scene.layers() {
-        if let Some(unit) = layer.unit() {
-            lines.push(plain(unit.window(layer.look.window)));
-        }
-    }
-    lines.extend(values(scene, out, place, response));
-    write(&lines, Align2::LEFT_TOP);
+fn plain(text: String) -> (String, Color32) {
+    (text, theme::ANNOTATION)
+}
 
+/// The series that are shown.
+fn what(scene: &Scene) -> Vec<(String, Color32)> {
     let mut lines = Vec::new();
-    if let Some(patient) = input.patient {
-        lines.push(plain(shortened(painter, patient, size, rect)));
-    }
     let over = scene.over.as_ref();
     if scene.show != Show::Over || over.is_none() {
         lines.push(plain(scene.base.name.clone()));
@@ -711,8 +753,74 @@ fn corners(
     if let Some(time) = &scene.time {
         lines.push(plain(time.label(time.store.current())));
     }
-    write(&lines, Align2::RIGHT_TOP);
+    lines
+}
 
+/// Who it is and which series. The first of all texts, because it matters most.
+fn right_corner(
+    painter: &Painter,
+    scene: &Scene,
+    who: &[String; 3],
+    rect: Rect,
+    taken: &mut Vec<Rect>,
+) {
+    let size = text_size(rect);
+    let who = who_lines(painter, who, size, rect);
+    let mut lines: Vec<_> = who.into_iter().map(plain).collect();
+    lines.extend(what(scene));
+    write(painter, rect, &lines, Align2::RIGHT_TOP, size, taken);
+}
+
+/// The plane with its colour, and what is under the pointer.
+#[allow(clippy::too_many_arguments)]
+fn left_corner(
+    painter: &Painter,
+    scene: &Scene,
+    out: &ViewOutput,
+    place: Place,
+    response: &Response,
+    title: &str,
+    input: &Input,
+    taken: &mut Vec<Rect>,
+) -> Rect {
+    let rect = place.rect;
+    let size = text_size(rect);
+    // The colour stands before the name.
+    let mut lines = vec![plain(format!("     {title}"))];
+    if input.text {
+        let [width, height] = out.size;
+        if rect.height() >= 300.0 {
+            lines.push(plain(format!("View size: {width} x {height}")));
+        }
+        for layer in scene.layers() {
+            if let Some(unit) = layer.unit() {
+                lines.push(plain(unit.window(layer.look.window)));
+            }
+        }
+        lines.extend(values(scene, out, place, response));
+    }
+    let there = write(painter, rect, &lines, Align2::LEFT_TOP, size, taken);
+    let tag = Rect::from_min_size(
+        there.min + vec2(0.0, (size + 3.0 - TAG) / 2.0),
+        vec2(TAG, TAG),
+    );
+    painter.rect(
+        tag,
+        2.0,
+        colour(out.view),
+        Stroke::new(1.0, Color32::BLACK),
+        StrokeKind::Outside,
+    );
+    Rect::from_min_size(there.min, vec2(there.width(), size + 3.0))
+}
+
+fn low_corner(
+    painter: &Painter,
+    scene: &Scene,
+    out: &ViewOutput,
+    rect: Rect,
+    taken: &mut Vec<Rect>,
+) {
     // What a pixel of the volume is on the screen.
     let grid = scene.planes.get().grid();
     let zoom = grid.first_slice().col_spacing / out.plane.col_spacing * 100.0;
@@ -721,7 +829,15 @@ fn corners(
         slab_text(scene, out.view),
         format!("Zoom: {zoom:.0}%"),
     ];
-    write(&lines.map(plain), Align2::LEFT_BOTTOM);
+    let lines = lines.map(plain);
+    write(
+        painter,
+        rect,
+        &lines,
+        Align2::LEFT_BOTTOM,
+        text_size(rect),
+        taken,
+    );
 }
 
 /// What the volumes hold under the pointer. For a slab it is the value in the plane itself.
@@ -791,18 +907,18 @@ pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size:
 }
 
 /// What limits the picture, in the middle where nobody overlooks it.
-fn banner(painter: &Painter, rect: Rect, below: f32, marks: &[String]) {
+fn banner(painter: &Painter, rect: Rect, marks: &[String], taken: &mut Vec<Rect>) {
     let width = (rect.width() * 0.62).max(120.0);
-    let mut top = rect.top() + below;
     for mark in marks {
         let mut job = egui::text::LayoutJob::simple(mark.clone(), font(11.5), theme::WARN, width);
         job.halign = egui::Align::Center;
         let galley = painter.layout_job(job);
-        let at = pos2(rect.center().x, top);
+        let at = pos2(rect.center().x, rect.top() + 8.0);
         let behind = galley.rect.translate(at.to_vec2()).expand2(vec2(5.0, 1.5));
-        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(185));
-        painter.galley(at, galley, theme::WARN);
-        top = behind.bottom() + 3.0;
+        let there = settle(behind, rect, false, taken);
+        painter.rect_filled(there, theme::RADIUS, Color32::from_black_alpha(185));
+        painter.galley(at + (there.min - behind.min), galley, theme::WARN);
+        taken.push(there);
     }
 }
 

@@ -230,6 +230,7 @@ fn every_command_of_the_window() {
 
     // Slabs say their kind and thickness.
     let mode = "Mode of the slab";
+    tool(&mut p, "Thick Slab");
     choose(&mut p, mode, "MIP - Max Intensity Projection");
     scene(&mut p, tab).set_slab(12.0, SlabMode::Max);
     p.step();
@@ -242,6 +243,9 @@ fn every_command_of_the_window() {
         p.query_all_by_label_contains("Mean slab 12.0 mm").count(),
         1
     );
+    // A second click takes what is above the dock away.
+    tool(&mut p, "Thick Slab");
+    assert!(p.query_by_label(mode).is_none());
 
     // One view, and back.
     for _ in 0..2 {
@@ -356,6 +360,7 @@ fn fusion_needs_one_frame_of_reference_or_a_choice() {
     let s = scene(&mut p, tab);
     assert_eq!(s.base.look, old.0);
     assert_ne!(s.over.as_ref().unwrap().layer.look, old.1);
+    tool(&mut p, "Fusion");
     p.get_by_label("Series on top").click();
     p.run_steps(4);
     assert!(p.query_by_label("SUVbw").is_some());
@@ -395,6 +400,7 @@ fn fusion_needs_one_frame_of_reference_or_a_choice() {
     let moved = over.fusion.base_to_overlay().point([5.0, 0.0, 0.0]);
     assert!(far(moved, [0.0; 3]) < 1e-6, "{moved:?}");
     p.step();
+    tool(&mut p, "Fusion");
     p.get_by_label("Series on top").click();
     p.run_steps(4);
     assert!(p.query_all_by_label_contains("off by 0.0 mm").count() == 3);

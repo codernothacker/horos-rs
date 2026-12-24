@@ -272,6 +272,8 @@ pub struct Scene {
     pub places: Vec<(View, [u32; 4])>,
     pub active: View,
     pub enlarged: Option<View>,
+    /// The large one of the three.
+    pub main: View,
     /// A slab for one view, or for all.
     pub slab_one: bool,
     /// Turning a line leaves the other plane where it is.
@@ -315,6 +317,7 @@ impl Scene {
             places: Vec::new(),
             active: View::Axial,
             enlarged: None,
+            main: View::Axial,
             slab_one: false,
             turn_one: false,
             window_of_over: false,
@@ -744,6 +747,7 @@ impl Scene {
             phase: self.time.as_ref().map_or(0, |t| t.store.current()),
             detail: self.detail,
             enlarged: self.enlarged.map(|v| v as usize),
+            main: self.main as usize,
             show: self.show,
             over: self.over.as_ref().map(|o| SavedOver {
                 series: o.layer.series.0,
@@ -773,6 +777,7 @@ impl Scene {
         }
         self.detail = saved.detail;
         self.enlarged = saved.enlarged.and_then(|v| View::ALL.get(v)).copied();
+        self.main = View::ALL.get(saved.main).copied().unwrap_or(View::Axial);
     }
 }
 
@@ -785,6 +790,8 @@ pub struct SavedScene {
     phase: usize,
     detail: Detail,
     enlarged: Option<usize>,
+    #[serde(default)]
+    main: usize,
     pub show: Show,
     pub over: Option<SavedOver>,
 }

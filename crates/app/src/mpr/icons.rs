@@ -111,6 +111,10 @@ impl Symbol for Icon {
             Self::Views(how) => {
                 painter.rect_stroke(frame, 1.0, stroke, StrokeKind::Middle);
                 match how {
+                    Arrangement::Main => {
+                        line(&[at(2.0, -6.5), at(2.0, 6.5)]);
+                        line(&[at(2.0, 0.0), at(7.5, 0.0)]);
+                    }
                     Arrangement::Normal => {
                         line(&[at(0.0, -6.5), at(0.0, 6.5)]);
                         line(&[at(-7.5, 0.0), at(0.0, 0.0)]);

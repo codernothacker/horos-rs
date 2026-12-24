@@ -7,6 +7,7 @@ use crate::mpr::gpu::{Gfx, Paint, Placed};
 use crate::mpr::look::reading;
 use crate::mpr::scene::Scene;
 use crate::theme;
+use crate::toolbar::floating::settle;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
     Shape, Stroke, Ui, WidgetInfo, pos2, vec2,
@@ -758,6 +759,10 @@ pub fn curved(
             measure(&painter, curve, &m, |p| map.point(p));
         }
     }
+    let mut taken = input.taken.clone();
+    taken.retain(|t| t.intersects(rect));
+    // It goes with the position, so it is the first and the texts go out of its way.
+    letters(&painter, curve, made, &map, &mut taken);
     if input.text {
         curved_corners(
             &painter,
@@ -767,28 +772,25 @@ pub fn curved(
             response,
             [title, &slab, &at],
             input,
+            &mut taken,
         );
     }
-    // Over the text, because it goes with the position and nothing may hide it.
-    letters(&painter, curve, made, &map);
-    warnings(&painter, rect, &marks);
+    warnings(&painter, rect, &marks, &mut taken);
 }
 
 /// At the right below the name, because the vessel is in the middle, and the ruler, whose label
 /// has to be seen, at the left.
-fn warnings(painter: &Painter, rect: Rect, marks: &[String]) {
+fn warnings(painter: &Painter, rect: Rect, marks: &[String], taken: &mut Vec<Rect>) {
     let width = (rect.width() * 0.34).max(110.0);
-    // The text in the corner is lower in a small view.
-    let below = if rect.width() < 340.0 { 80.0 } else { 46.0 };
-    let mut top = rect.top() + below;
     for mark in marks {
         let font = theme::font(11.5);
         let galley = painter.layout(mark.clone(), font, theme::WARN, width);
-        let at = pos2(rect.right() - 10.0 - galley.size().x, top);
+        let at = pos2(rect.right() - 10.0 - galley.size().x, rect.top() + 8.0);
         let behind = Rect::from_min_size(at, galley.size()).expand2(vec2(4.0, 1.5));
-        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(185));
-        painter.galley(at, galley, theme::WARN);
-        top = behind.bottom() + 3.0;
+        let there = settle(behind, rect, false, taken);
+        painter.rect_filled(there, theme::RADIUS, Color32::from_black_alpha(185));
+        painter.galley(at + (there.min - behind.min), galley, theme::WARN);
+        taken.push(there);
     }
 }
 
@@ -981,7 +983,7 @@ fn sides(right: Vec3) -> EdgeLabels {
 /// same everywhere. In a straightened one every row has its own, so they stand at the row of
 /// the position. The other two sides follow the path and have none. When the path lies, right
 /// is up.
-fn letters(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
+fn letters(painter: &Painter, curve: &Curve, made: &Made, map: &Map, taken: &mut Vec<Rect>) {
     let view = made.geometry.view();
     let row = view.pixel_at(curve.arc)[1];
     let last = f64::from(made.sheet.size[0]) - 1.0;
@@ -1030,8 +1032,12 @@ fn letters(painter: &Painter, curve: &Curve, made: &Made, map: &Map) {
     for (text, at, align) in places {
         let galley = painter.layout_no_wrap(text.clone(), theme::font(14.0), theme::ANNOTATION);
         let behind = align.anchor_size(at, galley.size()).expand2(vec2(3.0, 0.0));
-        painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(200));
+        // Sideways they would point to another place of the path.
+        let there = settle(behind, map.rect, align != Align2::CENTER_TOP, taken);
+        let at = at + (there.min - behind.min);
+        painter.rect_filled(there, theme::RADIUS, Color32::from_black_alpha(200));
         image_text(painter, at, align, text, 14.0, theme::ANNOTATION);
+        taken.push(there);
     }
 }
 
@@ -1069,20 +1075,6 @@ fn measure(painter: &Painter, curve: &Curve, m: &Measure, at: impl Fn([f64; 2]) 
     image_text(painter, pos2(x, y), Align2::LEFT_TOP, text, 12.0, color);
 }
 
-fn write(painter: &Painter, rect: Rect, lines: &[(String, Color32)], align: Align2) {
-    let size = if rect.width() < 340.0 { 10.5 } else { 12.0 };
-    let step = size + 3.0;
-    let corner = align.pos_in_rect(&rect.shrink(planes::MARGIN));
-    for (i, (line, color)) in lines.iter().enumerate() {
-        let dy = if align.y() == egui::Align::Min {
-            i as f32 * step
-        } else {
-            (i + 1) as f32 * step - lines.len() as f32 * step
-        };
-        image_text(painter, corner + vec2(0.0, dy), align, line, size, *color);
-    }
-}
-
 fn values(scene: &Scene, point: Option<Vec3>, in_slab: bool) -> Vec<(String, Color32)> {
     let volume = scene.base.volume.as_ref();
     let sample = point.and_then(|p| volume?.sample(p));
@@ -1096,6 +1088,7 @@ fn values(scene: &Scene, point: Option<Vec3>, in_slab: bool) -> Vec<(String, Col
     lines
 }
 
+#[allow(clippy::too_many_arguments)]
 fn curved_corners(
     painter: &Painter,
     scene: &Scene,
@@ -1104,11 +1097,20 @@ fn curved_corners(
     response: &Response,
     [title, slab, at]: [&str; 3],
     input: &Input,
+    taken: &mut Vec<Rect>,
 ) {
     let rect = map.rect;
     crosshair(painter, scene, made, map);
     let plain = |text: &str| (text.to_owned(), theme::ANNOTATION);
     let [width, height] = [rect.width(), rect.height()].map(|v| (v * map.scale).round());
+    let size = if rect.width() < 340.0 { 10.5 } else { 12.0 };
+    let mut lines = Vec::new();
+    if let Some(who) = input.patient {
+        let who = planes::who_lines(painter, who, size, rect);
+        lines.extend(who.iter().map(|w| plain(w)));
+    }
+    lines.push(plain(&scene.base.name));
+    planes::write(painter, rect, &lines, Align2::RIGHT_TOP, size, taken);
     let mut lines = vec![
         plain(title),
         plain(&format!("View size: {width} x {height}")),
@@ -1121,26 +1123,13 @@ fn curved_corners(
             lines.push(plain(&format!("{name}: {:.2} cm", mm / 10.0)));
         }
     }
-    write(painter, rect, &lines, Align2::LEFT_TOP);
-    let mut lines = Vec::new();
-    let small = rect.width() < 340.0;
-    if let Some(patient) = input.patient {
-        let size = if small { 10.5 } else { 12.0 };
-        lines.push(plain(&planes::shortened(painter, patient, size, rect)));
-    }
-    lines.push(plain(&scene.base.name));
-    // Else it would hide the letter in the middle of a small view.
-    let mut free = rect;
-    if small {
-        free.min.y += 40.0;
-    }
-    write(painter, free, &lines, Align2::RIGHT_TOP);
+    planes::write(painter, rect, &lines, Align2::LEFT_TOP, size, taken);
     let view = made.geometry.view();
     let pointer = response.hover_pos().map(|p| map.place(p));
     let point = pointer.and_then(|p| view.to_patient(made.sheet.pixel_of(p)));
     let mut lines = values(scene, point, view.slab().thickness > 0.0);
     lines.extend([plain(slab), plain(at)]);
-    write(painter, rect, &lines, Align2::LEFT_BOTTOM);
+    planes::write(painter, rect, &lines, Align2::LEFT_BOTTOM, size, taken);
 
     // Along the picture there is no common scale: that is on the centreline.
     let what = match made.order.shape.kind {
@@ -1153,7 +1142,7 @@ fn curved_corners(
     } else {
         [across, None]
     };
-    planes::rulers(painter, rect, per_mm, what);
+    planes::rulers(painter, rect, per_mm, what, taken);
 }
 
 // Cross sections
@@ -1327,7 +1316,9 @@ pub fn section(
     for d in [vec2(3.5, 0.0), vec2(0.0, 3.5)] {
         painter.line_segment([middle - d, middle + d], Stroke::new(1.0, PATH));
     }
-    planes::letters(&painter, out, rect);
+    let mut taken = input.taken.clone();
+    taken.retain(|t| t.intersects(rect));
+    planes::letters(&painter, out, rect, &mut taken);
     for m in curve.measures.iter().chain(&curve.measuring) {
         if curve.is_on(m, Some(which)) {
             measure(&painter, curve, m, at);
@@ -1340,11 +1331,27 @@ pub fn section(
         } else {
             title
         };
-        write(&painter, rect, &[(title, SECTION)], Align2::LEFT_TOP);
+        let mut lines = vec![(title, SECTION)];
+        let room = Rect::from_min_size(rect.min, vec2(rect.width() * 2.0 - 16.0, rect.height()));
+        if let Some(who) = input.patient {
+            // As much as is above the letter at the side; the curved view has all of it.
+            let count = ((rect.height() / 2.0 - 17.0) / 13.5).max(1.0) as usize;
+            let who = planes::who_lines(&painter, who, 10.5, room);
+            let who = who.into_iter().take(count - 1);
+            lines.extend(who.map(|w| (w, theme::ANNOTATION)));
+        }
+        planes::write(&painter, rect, &lines, Align2::LEFT_TOP, 10.5, &mut taken);
         let pointer = response.hover_pos().map(|p| place.pixel(p));
         let point = pointer.map(|[c, r]| out.plane.pixel_to_patient(c, r));
         let lines = values(scene, point, false);
-        write(&painter, rect, &lines, Align2::LEFT_BOTTOM);
+        planes::write(
+            &painter,
+            rect,
+            &lines,
+            Align2::LEFT_BOTTOM,
+            10.5,
+            &mut taken,
+        );
         planes::bar(&painter, out, rect.shrink(6.0), place, 10.5);
     }
 }

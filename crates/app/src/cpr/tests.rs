@@ -123,7 +123,7 @@ fn points_are_set_moved_put_between_and_removed() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     let tab = open(&mut p, "Curved tube");
-    assert!(p.query_by_label_contains("No path yet").is_some());
+    assert!(p.query_by_label_contains("Click along a vessel in the planes").is_some());
     let start = window(&mut p, tab).scene().unwrap();
     let z = start.planes.get().crosshair()[2];
     let places = [[-30.0, 0.0, z], [0.0, 20.0, z], [30.0, 0.0, z]];
@@ -335,7 +335,7 @@ fn only_true_lengths_are_measured() {
     curve(&mut p, tab).delete(5);
     p.step();
     let list = |p: &mut Program| {
-        p.get_by_label("Measured lengths").click();
+        testing::open_menu(p, "Measured lengths");
         p.run_steps(4);
         let count = p.query_all_by_label("Remove this length").count();
         p.key_press(Key::Escape);

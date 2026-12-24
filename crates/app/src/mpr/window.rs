@@ -15,7 +15,8 @@ use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use viewer_engine::Refusal;
-use viewer_library::{SeriesId, SeriesRow, display_name};
+use viewer_engine::person_name;
+use viewer_library::{SeriesId, SeriesRow};
 use viewer_mpr::{
     BuildError, BuildOptions, Frames, Fusion, Job, PhaseStore, PointPair, Selection, SeriesVolume,
     Split, Start, TimePlan,
@@ -202,7 +203,7 @@ impl Window {
         let Some(study) = &self.study else {
             return "MPR".into();
         };
-        let name = display_name(&study.row.patient_name);
+        let name = person_name(&study.row.patient_name);
         let parts = ["MPR", name.trim(), &date(&study.row.study_date)].map(str::to_owned);
         let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
         parts.join("  ")

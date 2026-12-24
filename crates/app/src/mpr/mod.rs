@@ -336,6 +336,8 @@ impl Feature for Mpr {
             settings: &mut cx.settings.mpr,
             own_window: cx.own_window,
             full_screen: cx.full_screen,
+            controls_hidden: cx.settings.viewer.controls_hidden,
+            notes: std::mem::take(&mut cx.notes),
             keys: cx.keys,
             others,
             wishes: Vec::new(),
@@ -352,6 +354,11 @@ impl Feature for Mpr {
                 ui::Wish::LeaveFullScreen => Request::FullScreen(this, false),
                 ui::Wish::SaveSettings => Request::SaveSettings,
                 ui::Wish::Studies => Request::ShowStudies,
+                ui::Wish::Controls => {
+                    let hidden = &mut cx.settings.viewer.controls_hidden;
+                    *hidden = !*hidden;
+                    continue;
+                }
                 ui::Wish::CloseOtherWindows => {
                     for other in self.windows.keys().filter(|t| **t != tab) {
                         let other = FeatureTab(Kind::Mpr, *other);
