@@ -15,15 +15,20 @@ viewer-app: DICOM viewer. Not for diagnostic use.
 Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
+  --flow-part NAME   which steps: base (default), viewer or browser. Each has its own data, see
+                     examples/make_test_data
   --flow-screens     with --flow, wait after each step until another program has answered
                      NAME.ready with a picture of the screen, NAME.screen.png
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
+
+  --bench N          draw the list and the study with the most images N times without a
+                     window, print what the parts of a frame cost, and exit
 
   --prototype        made-up volumes instead of the viewer; these belong to it:
   --volume N         volume of N x N x N/2 voxels (default 512, 16 to 1024)
   --no-vsync         present without waiting for the display
   --immediate        draw torn-off windows together with the main one
-  --bench N          animate N frames in every window, print timings and exit
+  --bench N          here: animate N frames in every window, print timings and exit
   --capture DIR      save each window's own rendering as PNG in DIR and exit
 
 In an image: wheel or arrow keys change the slice, drag to window/level, right-drag to pan,
@@ -37,12 +42,20 @@ pub enum Mode {
     Viewer,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FlowPart {
+    Base,
+    Viewer,
+    Browser,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Args {
     pub mode: Mode,
     pub library: Option<PathBuf>,
     pub import: Vec<PathBuf>,
     pub flow: Option<PathBuf>,
+    pub flow_part: FlowPart,
     pub flow_screens: bool,
     pub flow_limit: Duration,
     pub backends: Backends,
@@ -57,7 +70,7 @@ pub struct Args {
 impl Args {
     /// Nobody is there to answer a dialog.
     pub fn unattended(&self) -> bool {
-        self.flow.is_some()
+        self.flow.is_some() || self.bench.is_some()
     }
 }
 
@@ -67,6 +80,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
         library: None,
         import: Vec::new(),
         flow: None,
+        flow_part: FlowPart::Base,
         flow_screens: false,
         flow_limit: Duration::from_secs(900),
         backends: Backends::PRIMARY | Backends::GL,
@@ -93,7 +107,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
             "--no-vsync" => args.vsync = false,
             "--immediate" => args.immediate = true,
             "--capture" => args.capture = Some(path()?.into()),
-            "--backend" | "--volume" | "--bench" | "--flow-limit" => {
+            "--backend" | "--volume" | "--bench" | "--flow-limit" | "--flow-part" => {
                 let value = path()?.to_string_lossy().into_owned();
                 if arg == "--backend" {
                     args.backends = match value.as_str() {
@@ -103,6 +117,15 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "metal" => Backends::METAL,
                         "gl" => Backends::GL,
                         other => return Err(format!("unknown backend {other}")),
+                    };
+                    continue;
+                }
+                if arg == "--flow-part" {
+                    args.flow_part = match value.as_str() {
+                        "base" => FlowPart::Base,
+                        "viewer" => FlowPart::Viewer,
+                        "browser" => FlowPart::Browser,
+                        other => return Err(format!("unknown part {other}")),
                     };
                     continue;
                 }
@@ -117,8 +140,8 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
             other => return Err(format!("unknown argument {other}")),
         }
     }
-    if args.mode == Mode::Viewer && (args.bench.is_some() || args.capture.is_some()) {
-        return Err("--bench and --capture need --prototype".into());
+    if args.mode == Mode::Viewer && args.capture.is_some() {
+        return Err("--capture needs --prototype".into());
     }
     Ok(args)
 }
@@ -145,12 +168,18 @@ mod tests {
         assert_eq!(a.import, [PathBuf::from("a"), PathBuf::from("b")]);
         assert_eq!(a.flow_limit, Duration::from_secs(5));
         assert!(a.unattended());
+        assert_eq!(a.flow_part, FlowPart::Base);
+        let a = run("--flow f --flow-part browser").unwrap();
+        assert_eq!(a.flow_part, FlowPart::Browser);
+        let a = run("--bench 5").unwrap();
+        assert_eq!((a.mode, a.bench), (Mode::Viewer, Some(5)));
         for bad in [
             "--backend",
             "--backend dx9",
             "--volume 5",
+            "--flow-part all",
             "--prototype --bench x",
-            "--bench 5",
+            "--capture d",
             "--library",
             "file.dcm",
         ] {

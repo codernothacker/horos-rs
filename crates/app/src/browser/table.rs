@@ -1,13 +1,12 @@
 //! Table of studies. Only the visible rows are loaded and drawn.
 
-use super::{Browser, PAGE, Request, date};
-use crate::tasks::Tasks;
+use super::{Browser, BrowserContext, PAGE, Request, date};
 use crate::theme;
 use chrono::TimeZone;
 use eframe::egui::{
     self, Align2, Key, Modifiers, Rect, Role, Sense, Stroke, Ui, WidgetInfo, pos2, vec2,
 };
-use viewer_library::{Library, StudyRow, StudySort, display_name};
+use viewer_library::{StudyRow, StudySort, display_name};
 
 struct Column {
     title: &'static str,
@@ -103,13 +102,7 @@ fn columns(left: f32, width: f32) -> [(f32, f32); COLUMNS.len()] {
 }
 
 impl Browser {
-    pub(super) fn table(
-        &mut self,
-        ui: &mut Ui,
-        library: &Library,
-        tasks: &Tasks,
-        requests: &mut Vec<Request>,
-    ) {
+    pub(super) fn table(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         ui.painter().rect_filled(ui.max_rect(), 0.0, theme::WELL);
         // The scroll bar takes room beside the rows, not beside the header.
         let width = ui.available_width() - ui.spacing().scroll.allocated_width();
@@ -146,7 +139,9 @@ impl Browser {
             theme::notice(ui, body, title, detail, theme::TEXT);
             return;
         }
-        self.keys(ui, total, requests);
+        if cx.keys {
+            self.keys(ui, total, &mut cx.requests);
+        }
         let mut area = egui::ScrollArea::vertical().auto_shrink([false, false]);
         if let Some(index) = self.scroll_to.take() {
             // Only as far as needed.
@@ -160,7 +155,7 @@ impl Browser {
         area.id_salt("rows")
             .show_rows(ui, theme::ROW, total as usize, |ui, visible| {
                 for index in visible {
-                    self.table_row(ui, index as u32, &places, library, tasks, requests);
+                    self.table_row(ui, index as u32, &places, cx);
                 }
             });
     }
@@ -222,16 +217,14 @@ impl Browser {
         ui: &mut Ui,
         index: u32,
         places: &[(f32, f32)],
-        library: &Library,
-        tasks: &Tasks,
-        requests: &mut Vec<Request>,
+        cx: &mut BrowserContext,
     ) {
         let (rect, response) =
             ui.allocate_exact_size(vec2(ui.available_width(), theme::ROW), Sense::click());
         let Some(row) = self.row(index) else {
             // Rows of the old list are not mixed with those of the new one.
             if self.settled() {
-                self.want_page(index / PAGE, library, tasks);
+                self.want_page(index / PAGE, cx.services);
             }
             let bar = Rect::from_min_size(rect.min + vec2(PADDING, 9.0), vec2(120.0, 6.0));
             ui.painter().rect_filled(bar, 2.0, theme::PANEL);
@@ -275,7 +268,7 @@ impl Browser {
             self.select(index, study);
         }
         if response.double_clicked() {
-            requests.push(Request::Open {
+            cx.requests.push(Request::Open {
                 study,
                 series: None,
             });
@@ -296,7 +289,7 @@ impl Browser {
             && let Some(study) = self.row(index).map(|r| r.id)
         {
             self.select(index, study);
-            self.scroll_to = Some(index);
+            self.reveal(index);
         }
         if let Some((_, study)) = self.selected
             && pressed(Key::Enter)

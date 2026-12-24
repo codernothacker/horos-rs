@@ -1,0 +1,140 @@
+//! What the UI tests share: the program without a GPU, with a library of made-up images.
+
+use crate::app::App;
+use crate::viewer::{StudyView, ViewId};
+use eframe::egui::{self, Event, Key, Modifiers, MouseWheelUnit, PointerButton, Pos2, vec2};
+use egui_kittest::Harness;
+use egui_kittest::kittest::Queryable;
+use std::cell::Cell;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+#[path = "../examples/make_test_data/main.rs"]
+#[allow(dead_code)]
+pub mod make_test_data;
+
+pub const SLICES: u32 = 20;
+
+thread_local! {
+    /// Results wait in the queue while this is set, and frames are drawn all the same.
+    pub static HOLD: Cell<bool> = const { Cell::new(false) };
+}
+
+pub type Program = Harness<'static, Option<App>>;
+
+pub fn start(library: PathBuf, import: Vec<PathBuf>) -> Program {
+    Harness::builder()
+        .with_size([1200.0, 800.0])
+        .build_ui_state(
+            move |ui, app: &mut Option<App>| {
+                let app = app.get_or_insert_with(|| {
+                    App::new(ui.ctx(), library.clone(), import.clone()).expect("threads start")
+                });
+                if !HOLD.get() {
+                    app.logic(ui.ctx());
+                }
+                app.ui(ui);
+            },
+            None,
+        )
+}
+
+/// A program with the made-up studies.
+pub fn with_studies(folder: &Path) -> Program {
+    with_data(folder, 3, |data| make_test_data::base::make(data, SLICES))
+}
+
+/// A program with other studies, for example those of a part of the flow.
+pub fn with_data(
+    folder: &Path,
+    studies: u32,
+    make: impl Fn(&Path) -> std::io::Result<usize>,
+) -> Program {
+    let data = folder.join("data");
+    make(&data).unwrap();
+    let mut p = start(folder.join("library"), vec![data]);
+    until(&mut p, "import", |a| a.report.is_some());
+    until(&mut p, "list", |a| a.browser.total() == Some(studies));
+    p
+}
+
+pub fn app(p: &mut Program) -> &mut App {
+    p.state_mut().as_mut().expect("the app has started")
+}
+
+pub fn until(p: &mut Program, what: &str, done: impl Fn(&App) -> bool) {
+    let started = Instant::now();
+    loop {
+        p.step();
+        let a = app(p);
+        if done(a) && (a.browser.settled() || !a.library_open()) {
+            p.step();
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(120), "{what}");
+        std::thread::sleep(Duration::from_millis(3));
+    }
+}
+
+pub fn view(a: &App) -> Option<&StudyView> {
+    (1..100).rev().find_map(|n| a.view(ViewId(n)))
+}
+
+/// Opens a study by clicking its row and pressing Enter.
+pub fn open(p: &mut Program, name: &str) {
+    p.get_by_label_contains(name).click();
+    p.step();
+    p.key_press(Key::Enter);
+    until(p, "study", |a| view(a).is_some_and(StudyView::settled));
+}
+
+/// Image number from 1, width of the window, and whether that image is really shown.
+pub fn shown(p: &mut Program) -> (usize, f64, bool) {
+    until(p, "image", |a| view(a).is_some_and(StudyView::settled));
+    let content = view(app(p)).unwrap().active().expect("an open series");
+    let number = content.viewport.state().frame + 1;
+    let width = content.viewport.windowing().map_or(0.0, |w| w.window.width);
+    let is_shown = content.shown().map(|(i, _)| i + 1) == Some(number);
+    (number, width, is_shown)
+}
+
+pub fn wheel(p: &mut Program, lines: f32, modifiers: Modifiers) {
+    p.event(Event::MouseWheel {
+        unit: MouseWheelUnit::Line,
+        delta: vec2(0.0, lines),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+        modifiers,
+    });
+    p.step();
+}
+
+pub fn drag(p: &mut Program, button: PointerButton, from: Pos2, by: egui::Vec2) {
+    let press = |pos, pressed| Event::PointerButton {
+        pos,
+        button,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    p.hover_at(from);
+    p.step();
+    p.event(press(from, true));
+    p.step();
+    for part in [0.5, 1.0] {
+        p.hover_at(from + by * part);
+        p.step();
+    }
+    p.event(press(from + by, false));
+    p.step();
+}
+
+/// Files of the made-up studies that can be imported, with this many CT slices.
+pub fn good_files(slices: u32) -> u64 {
+    u64::from(slices) + 12 + 24 + 3 + 5
+}
+
+pub fn images_in_list(p: &mut Program) -> u64 {
+    let total = app(p).browser.total().unwrap();
+    let rows = (0..total).map(|i| u64::from(app(p).browser.row(i).unwrap().image_count));
+    rows.sum()
+}

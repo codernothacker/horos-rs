@@ -68,6 +68,17 @@ impl Gfx {
         })
     }
 
+    /// Calls back when the adapter has drawn everything that was sent to it until now.
+    pub fn when_drawn(&self, done: impl FnOnce() + Send + 'static) {
+        self.queue.on_submitted_work_done(done);
+    }
+
+    /// Lets calls of [`Self::when_drawn`] that are due happen now, on this thread.
+    pub fn poll(&self) {
+        // A lost device shows itself in the images.
+        let _ = self.device.poll(wgpu::PollType::Poll);
+    }
+
     pub fn upload(&self, frame: &Arc<LoadedFrame>) -> Upload {
         let done = Arc::new(OnceLock::new());
         if frame.bytes() <= INLINE_BYTES {
