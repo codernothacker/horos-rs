@@ -23,7 +23,7 @@ use crate::ultrasound::UsRegion;
 
 /// Data sets that are compressed as a whole. Beside the usual one these are
 /// JPIP, whose images are elsewhere.
-const DEFLATED: [&str; 3] = [
+pub(crate) const DEFLATED: [&str; 3] = [
     "1.2.840.10008.1.2.1.99",
     "1.2.840.10008.1.2.4.95",
     "1.2.840.10008.1.2.4.205",
