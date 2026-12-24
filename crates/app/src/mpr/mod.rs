@@ -1,20 +1,180 @@
-//! Reformatted planes and fusion. Only the place for it until package APP-6.
+//! Reformatted planes of a series, a series over another one, and series in time.
+//!
+//! All geometry is computed by `viewer-mpr` and all pictures by `viewer-render`. Here is
+//! what connects them with a window:
+//!
+//! - `load.rs`, `window.rs`: from the library to volumes, with all refusals,
+//! - `scene.rs`, `turns.rs`, `look.rs`: what is shown and how,
+//! - `gpu.rs`, `coarse.rs`: uploads, drafts and full pictures,
+//! - `ui.rs`, `draw.rs`, `icons.rs`: widgets, the views and the mouse,
+//! - `check.rs`: comparisons with the reference on the CPU, for `--flow` and tests.
 
+mod check;
+mod coarse;
+#[cfg(test)]
+mod corpus;
+mod draw;
+mod gpu;
+mod icons;
+mod load;
+mod look;
+mod scene;
+#[cfg(test)]
+mod tests;
+mod turns;
+mod ui;
+mod window;
+
+pub use scene::{PhaseState, Scene, Show};
+pub use window::{Adding, Stage, Window};
+
+use crate::adapter;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
+use crate::tasks::Post;
 use crate::theme;
-use eframe::egui::Ui;
+use eframe::egui::{Ui, ViewportId};
+use gpu::{Gfx, Pace};
+use load::Answer;
 use serde::{Deserialize, Serialize};
-// Here already, because this folder's package does not change `Cargo.toml`.
-use viewer_mpr as _;
+use serde_json::Value;
+use std::collections::BTreeMap;
+use std::sync::Arc;
+use std::sync::mpsc::Receiver;
+use viewer_library::SeriesId;
+use viewer_mpr::Start;
+use viewer_render::RenderError;
+use window::{Env, SavedWindow};
 
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
-pub struct Settings {}
+pub struct Settings {
+    /// Text in the corners of the images. Letters, warnings and drafts are always marked.
+    pub text: bool,
+    /// Start with the axes of the patient, not with those of the images.
+    pub patient_axes: bool,
+    /// Main memory for the volumes of all windows.
+    pub memory_mb: u64,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            text: true,
+            patient_axes: false,
+            memory_mb: 3072,
+        }
+    }
+}
+
+type Made = Result<Arc<Gfx>, RenderError>;
 
 #[derive(Default)]
 pub struct Mpr {
     /// Number of the newest tab.
     last: u32,
+    windows: BTreeMap<u32, Window>,
+    mail: Option<(Post<Answer>, Receiver<Answer>)>,
+    gfx: Option<Arc<Gfx>>,
+    /// The shaders are being compiled.
+    making: Option<Receiver<Made>>,
+    gfx_error: Option<String>,
+    has_gpu: bool,
+}
+
+impl Mpr {
+    pub fn window(&self, tab: u32) -> Option<&Window> {
+        self.windows.get(&tab)
+    }
+
+    pub fn window_mut(&mut self, tab: u32) -> Option<&mut Window> {
+        self.windows.get_mut(&tab)
+    }
+
+    /// The first window makes what all share.
+    fn make_gfx(&mut self, cx: &FeatureContext) {
+        let Some(state) = cx.gpu else {
+            return;
+        };
+        self.has_gpu = true;
+        if self.gfx.is_some() || self.making.is_some() || self.gfx_error.is_some() {
+            return;
+        }
+        let software = adapter::in_use(&state.adapter.get_info()).software();
+        let pace = if software {
+            Pace::SOFTWARE
+        } else {
+            Pace::HARDWARE
+        };
+        let (device, queue) = (state.device.clone(), state.queue.clone());
+        let format = state.target_format;
+        let ctx = cx.services.tasks.bus.ctx().clone();
+        let wake: Arc<dyn Fn() + Send + Sync> =
+            Arc::new(move || ctx.request_repaint_of(ViewportId::ROOT));
+        let (sender, made) = std::sync::mpsc::channel();
+        let started = cx.services.tasks.detached("mpr-shaders", move |_| {
+            let gfx = Gfx::new(&device, &queue, format, pace, Arc::clone(&wake));
+            let _ = sender.send(gfx);
+            wake();
+        });
+        match started {
+            Ok(()) => self.making = Some(made),
+            Err(e) => self.gfx_error = Some(e),
+        }
+    }
+
+    /// What is left of the memory for volumes.
+    fn room(&self, settings: &Settings) -> u64 {
+        let used: u64 = self.windows.values().map(Window::bytes).sum();
+        (settings.memory_mb << 20).saturating_sub(used)
+    }
+
+    /// Calls `work` with a window and what it needs.
+    fn with_window<R>(
+        &mut self,
+        tab: u32,
+        cx: &FeatureContext,
+        work: impl FnOnce(&mut Window, &Env) -> R,
+    ) -> Option<R> {
+        let room = self.room(&cx.settings.mpr);
+        let post = &self.mail.as_ref()?.0;
+        let env = Env {
+            services: cx.services,
+            gfx: self.gfx.as_ref(),
+            needs_gpu: self.has_gpu,
+            room,
+            start: start(&cx.settings.mpr),
+            post,
+        };
+        Some(work(self.windows.get_mut(&tab)?, &env))
+    }
+
+    fn open(&mut self, series: SeriesId, over: Option<SeriesId>, cx: &FeatureContext) {
+        self.make_gfx(cx);
+        self.last += 1;
+        let tab = self.last;
+        let room = self.room(&cx.settings.mpr);
+        if let Some((post, _)) = &self.mail {
+            let env = Env {
+                services: cx.services,
+                gfx: self.gfx.as_ref(),
+                needs_gpu: self.has_gpu,
+                room,
+                start: start(&cx.settings.mpr),
+                post,
+            };
+            self.windows
+                .insert(tab, Window::open(tab, series, over, &env));
+            cx.services.ask(Request::Show(FeatureTab(Kind::Mpr, tab)));
+        }
+    }
+}
+
+fn start(settings: &Settings) -> Start {
+    if settings.patient_axes {
+        Start::Patient
+    } else {
+        Start::Acquisition
+    }
 }
 
 impl Feature for Mpr {
@@ -22,18 +182,148 @@ impl Feature for Mpr {
         "MPR"
     }
 
-    fn command(&mut self, command: Command, cx: &mut FeatureContext) {
-        if let Command::OpenSeries(_) | Command::Fuse(..) = command {
-            self.last += 1;
-            cx.services
-                .ask(Request::Show(FeatureTab(Kind::Mpr, self.last)));
+    fn title(&self, tab: u32) -> String {
+        self.windows.get(&tab).map_or("MPR".into(), Window::title)
+    }
+
+    fn start(&mut self, cx: &mut FeatureContext) {
+        self.mail = Some(cx.services.tasks.bus.mailbox());
+    }
+
+    fn logic(&mut self, cx: &mut FeatureContext) {
+        if let Some(made) = self.making.as_ref().and_then(|m| m.try_recv().ok()) {
+            self.making = None;
+            match made {
+                Ok(gfx) => self.gfx = Some(gfx),
+                Err(e) => {
+                    if e == RenderError::DeviceLost {
+                        cx.services.ask(Request::DeviceLost);
+                    }
+                    self.gfx_error = Some(e.to_string());
+                }
+            }
+        }
+        let answers: Vec<Answer> = self.mail.iter().flat_map(|m| m.1.try_iter()).collect();
+        for (tab, request, found) in answers {
+            self.with_window(tab, cx, |w, env| w.found(request, found, env));
+        }
+        let tabs: Vec<u32> = self.windows.keys().copied().collect();
+        for tab in tabs {
+            self.with_window(tab, cx, |w, env| {
+                w.logic(env);
+                w.was_drawn = std::mem::take(&mut w.drawn);
+            });
+        }
+        if self.windows.values().any(Window::lost_device) {
+            cx.services.ask(Request::DeviceLost);
         }
     }
 
-    fn ui(&mut self, _: u32, ui: &mut Ui, cx: &mut FeatureContext) {
-        if cx.own_window {
-            ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
+    fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        match command {
+            Command::OpenSeries(series) => self.open(series, None, cx),
+            Command::Fuse(base, over) => self.open(base, Some(over), cx),
+            Command::SendStudies(_) => {}
         }
-        theme::notice(ui, ui.max_rect(), "MPR is not ready yet", "", theme::DIM);
+    }
+
+    fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext) {
+        if let Some(error) = &self.gfx_error {
+            if cx.own_window {
+                ui.painter().rect_filled(ui.max_rect(), 0.0, theme::PANEL);
+            }
+            let title = "MPR does not work with this graphics device";
+            theme::notice(ui, ui.max_rect(), title, error, theme::ERROR);
+            return;
+        }
+        let room = self.room(&cx.settings.mpr);
+        let others = self.windows.len().saturating_sub(1);
+        let (Some((post, _)), Some(window)) = (&self.mail, self.windows.get_mut(&tab)) else {
+            theme::notice(ui, ui.max_rect(), "Nothing to show", "", theme::DIM);
+            return;
+        };
+        let mut frame = ui::Frame {
+            env: Env {
+                services: cx.services,
+                gfx: self.gfx.as_ref(),
+                needs_gpu: self.has_gpu,
+                room,
+                start: start(&cx.settings.mpr),
+                post,
+            },
+            hide_identity: cx.settings.viewer.hide_identity,
+            settings: &mut cx.settings.mpr,
+            own_window: cx.own_window,
+            full_screen: cx.full_screen,
+            keys: cx.keys,
+            others,
+            wishes: Vec::new(),
+        };
+        ui::window(ui, window, &mut frame);
+        let this = FeatureTab(Kind::Mpr, tab);
+        for wish in frame.wishes {
+            let request = match wish {
+                ui::Wish::TearOff => Request::TearOff(this),
+                ui::Wish::Dock => Request::Dock(this),
+                ui::Wish::Close => Request::Close(this),
+                ui::Wish::LeaveFullScreen => Request::FullScreen(this, false),
+                ui::Wish::SaveSettings => Request::SaveSettings,
+                ui::Wish::CloseOtherWindows => {
+                    for other in self.windows.keys().filter(|t| **t != tab) {
+                        let other = FeatureTab(Kind::Mpr, *other);
+                        cx.services.ask(Request::Close(other));
+                    }
+                    continue;
+                }
+            };
+            cx.services.ask(request);
+        }
+    }
+
+    /// Dropping the window cancels its work and frees its volumes.
+    fn tab_closed(&mut self, tab: u32) {
+        self.windows.remove(&tab);
+    }
+
+    fn settled(&self) -> bool {
+        self.making.is_none() && self.windows.values().all(|w| w.settled(self.has_gpu))
+    }
+
+    fn error(&self) -> Option<String> {
+        let window = self.windows.values().filter_map(Window::error).next();
+        self.gfx_error.clone().or(window)
+    }
+
+    fn begin_close(&mut self) {
+        // Nothing has to be finished. The threads end with their windows.
+        self.windows.clear();
+    }
+
+    fn save(&self) -> Value {
+        let windows: Vec<SavedWindow> = self.windows.values().map(Window::save).collect();
+        serde_json::to_value(windows).unwrap_or_default()
+    }
+
+    fn restore(&mut self, saved: &Value, cx: &mut FeatureContext) {
+        let Ok(saved) = Vec::<SavedWindow>::deserialize(saved) else {
+            return;
+        };
+        self.make_gfx(cx);
+        let room = self.room(&cx.settings.mpr);
+        let Some((post, _)) = &self.mail else {
+            return;
+        };
+        let env = Env {
+            services: cx.services,
+            gfx: self.gfx.as_ref(),
+            needs_gpu: self.has_gpu,
+            room,
+            start: start(&cx.settings.mpr),
+            post,
+        };
+        for window in saved {
+            self.last = self.last.max(window.tab);
+            self.windows.insert(window.tab, Window::again(window, &env));
+        }
     }
 }
