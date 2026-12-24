@@ -169,8 +169,20 @@ fn io(e: &std::io::Error) -> String {
 }
 
 /// Whether one path is the other, or inside it. Both have to exist.
-fn is_inside(path: &Path, folder: &Path) -> std::io::Result<bool> {
+pub fn is_inside(path: &Path, folder: &Path) -> std::io::Result<bool> {
     Ok(fs::canonicalize(path)?.starts_with(fs::canonicalize(folder)?))
+}
+
+/// Whether the file that links copies to patients may be written there.
+pub fn check_mapping(mapping: &Path, library: &Library) -> Result<(), &'static str> {
+    if mapping.symlink_metadata().is_ok() {
+        return Err("The file for the link to the patients exists already. Choose a new name.");
+    }
+    let inside = mapping.parent().map(|p| is_inside(p, library.root()));
+    match inside {
+        Some(Ok(false)) => Ok(()),
+        _ => Err("The file for the link to the patients cannot be written there."),
+    }
 }
 
 /// Makes a folder that did not exist before.
@@ -212,16 +224,8 @@ pub fn run(library: &Library, order: &Order, progress: impl FnMut(u32, u32) -> b
         }
         Err(e) => return Outcome::refused(format!("The folder cannot be used: {}", io(&e))),
     }
-    if let Some(mapping) = &order.mapping {
-        if mapping.symlink_metadata().is_ok() {
-            let why = "The file for the link to the patients exists already. Choose a new name.";
-            return Outcome::refused(why);
-        }
-        let inside = mapping.parent().map(|p| is_inside(p, library.root()));
-        if !matches!(inside, Some(Ok(false))) {
-            let why = "The file for the link to the patients cannot be written there.";
-            return Outcome::refused(why);
-        }
+    if let Some(Err(why)) = order.mapping.as_ref().map(|m| check_mapping(m, library)) {
+        return Outcome::refused(why);
     }
     let folder = match new_folder(&order.folder) {
         Ok(folder) => folder,

@@ -479,7 +479,7 @@ fn files_that_cannot_be_exported() {
     let s = Setup::new();
     for sources in [&sources[1..5], &[]] {
         let failed = go(&request(sources, s.out()));
-        assert!(matches!(failed, Err(Error::NothingToExport)));
+        assert!(matches!(failed, Err(Error::NothingToExport(_))));
         s.assert_clean();
     }
 }
@@ -1283,4 +1283,35 @@ fn implicit_dicomdir_without_lengths() {
     assert_eq!(d.patients[0].name, "Müller");
     assert_eq!(d.patients[0].studies[0].date, "20200101");
     assert_eq!(d.patients[0].studies[0].series[0].modality, "CT");
+}
+
+#[test]
+fn the_room_is_known_before_an_export() {
+    let s = Setup::new();
+    let one = s.add("1", &Dicom::new(1, 1, 1, 1));
+    let size = one.metadata().unwrap().len();
+    let mut request = request(&[one], s.out());
+    let mut on = |_: Progress| ControlFlow::Continue(());
+    let folder = space(&request, &mut on).unwrap();
+    assert_eq!(folder.sources, size);
+    assert!(folder.needed > size && folder.free > 0);
+    // The content is there twice for a while.
+    request.container = Container::Iso;
+    assert!(space(&request, &mut on).unwrap().needed >= folder.needed + size);
+    let stopped = space(&request, &mut |_| ControlFlow::Break(()));
+    assert!(matches!(stopped, Err(Error::Cancelled)));
+    request.target = s.target.path().join("missing/out");
+    assert!(matches!(space(&request, &mut on), Err(Error::BadTarget)));
+    // Looking has made nothing.
+    s.assert_clean();
+}
+
+#[test]
+fn notes_and_formats_have_names() {
+    let text = |tag| Note::Value(tag, Change::Replaced).to_string();
+    assert!(text(tags::PATIENT_ID).starts_with("Patient ID has no valid value"));
+    assert!(text(tags::STUDY_DATE).starts_with("Study Date "));
+    assert!(text(Tag(0x0009, 0x1001)).starts_with("(0009,1001) "));
+    assert!(syntax_name("1.2.840.10008.1.2.4.90").contains("2000"));
+    assert_eq!(syntax_name("1.2.3"), "1.2.3");
 }

@@ -3,8 +3,9 @@
 //! The work is in `viewer-pacs` and `viewer-deid`. `service.rs` and `export.rs` call them from
 //! other threads; everything comes back as an [`Answer`].
 
-mod export;
-mod export_page;
+// Also for exports to discs, see `crate::media`.
+pub mod export;
+pub mod export_page;
 mod files;
 mod form;
 mod nodes;
@@ -16,7 +17,7 @@ mod service;
 #[cfg(test)]
 mod tests;
 mod transfers;
-mod widgets;
+pub mod widgets;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
 use crate::tasks::Post;
