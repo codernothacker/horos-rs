@@ -260,13 +260,16 @@ impl StudyView {
                 for (group, list) in shortcuts() {
                     ui.add_space(6.0);
                     ui.strong(group);
-                    egui::Grid::new(group).num_columns(2).show(ui, |ui| {
-                        for s in list {
-                            let names = s.keys.iter().map(|(m, k, _)| name(*m, *k));
-                            let names: Vec<_> = names.collect();
-                            line(ui, s.name.unwrap_or(&names.join("  ")), s.text);
-                        }
-                    });
+                    egui::Grid::new(group)
+                        .num_columns(2)
+                        .min_col_width(130.0)
+                        .show(ui, |ui| {
+                            for s in list {
+                                let names = s.keys.iter().map(|(m, k, _)| name(*m, *k));
+                                let names: Vec<_> = names.collect();
+                                line(ui, s.name.unwrap_or(&names.join("  ")), s.text);
+                            }
+                        });
                 }
                 let (usual, file) = self.presets();
                 for (i, preset) in usual.iter().chain(&file).take(9).enumerate() {
@@ -274,11 +277,14 @@ impl StudyView {
                 }
                 ui.add_space(6.0);
                 ui.strong("Mouse");
-                egui::Grid::new("mouse").num_columns(2).show(ui, |ui| {
-                    for (keys, text) in MOUSE {
-                        line(ui, keys, text);
-                    }
-                });
+                egui::Grid::new("mouse")
+                    .num_columns(2)
+                    .min_col_width(130.0)
+                    .show(ui, |ui| {
+                        for (keys, text) in MOUSE {
+                            line(ui, keys, text);
+                        }
+                    });
             });
         });
         if modal.should_close() {

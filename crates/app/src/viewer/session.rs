@@ -31,6 +31,9 @@ pub struct SavedView {
     layout: [u32; 2],
     #[serde(deserialize_with = "lenient")]
     active: usize,
+    /// The active tile is shown alone.
+    #[serde(deserialize_with = "lenient")]
+    enlarged: bool,
     /// None for an empty one.
     #[serde(deserialize_with = "lenient")]
     tiles: Vec<Option<SavedTile>>,
@@ -210,6 +213,7 @@ impl StudyView {
             study: self.study.0,
             layout: [self.grid.rows(), self.grid.columns()],
             active: self.active,
+            enlarged: self.enlarged.is_some(),
             tiles: self.tiles.iter().map(tile).collect(),
         }
     }
@@ -233,6 +237,8 @@ impl StudyView {
         self.tiles.clear();
         self.tiles.resize_with(self.grid.cells(), Tile::default);
         self.active = saved.active.min(self.tiles.len() - 1);
+        let alone = saved.enlarged && self.tiles.len() > 1;
+        self.enlarged = alone.then_some(self.active);
         for (i, tile) in saved.tiles.iter().enumerate().take(self.tiles.len()) {
             let Some(tile) = tile else {
                 continue;
@@ -283,6 +289,7 @@ mod tests {
             v.apply(command);
         }
         v.set_images(1, 2);
+        v.toggle_enlarged();
         until(&mut p, "image", |a| view(a).unwrap().settled());
         let saved = view(app(&mut p)).unwrap().save();
         let study = saved.study().unwrap();

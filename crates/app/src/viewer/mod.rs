@@ -10,7 +10,6 @@ mod icons;
 mod key_images;
 mod keys;
 mod link;
-#[allow(dead_code)] // Until the application uses it, with the restart.
 mod session;
 mod settings;
 #[cfg(test)]
@@ -26,6 +25,7 @@ pub use settings::Settings;
 pub use tile::{Content, Kept, State, Tile};
 
 use crate::browser::{CARD, Thumbnails, date, series_card};
+use crate::feature;
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
 use eframe::egui::{self, Key, Stroke, Ui, pos2, vec2};
@@ -439,7 +439,6 @@ impl StudyView {
         self.tiles.get_mut(self.active)?.content_mut()
     }
 
-    #[cfg(test)]
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
     }
@@ -470,6 +469,9 @@ impl StudyView {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         self.drawn = true;
+        if cx.gfx.is_some_and(|g| g.is_lost()) {
+            cx.services.ask(feature::Request::DeviceLost);
+        }
         if self.smooth != cx.settings.smooth {
             self.set_smooth(cx.settings.smooth);
         }

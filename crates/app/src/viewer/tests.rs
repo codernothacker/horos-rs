@@ -624,6 +624,17 @@ fn key_images_are_marked_found_and_shown_alone() {
     p.run_steps(2);
     assert_eq!(shown(&mut p), (2, 400.0, true));
     p.get_by_label("Image 2 of 2");
+    // They come back after a new start, too.
+    let saved = view(app(&mut p)).unwrap().save();
+    let id = view(app(&mut p)).unwrap().id;
+    let study = view(app(&mut p)).unwrap().study;
+    app(&mut p).close_view(id);
+    let id = app(&mut p).open(study, None).unwrap();
+    app(&mut p).view_mut(id).unwrap().restore(saved);
+    until(&mut p, "restored", |a| view(a).unwrap().settled());
+    p.get_by_label("Image 2 of 2");
+    p.get_by_label("Key images").click();
+    p.run_steps(2);
     p.get_by_label("Key images only").click();
     p.run_steps(2);
     assert_eq!(shown(&mut p).0, 12);
@@ -721,4 +732,46 @@ fn keys_presets_and_typed_windows() {
     p.run_steps(3);
     let clut = state(&mut p).0.clut;
     assert_eq!(clut, viewer_engine::Clut::Named("GEcolor".into()));
+}
+
+#[test]
+fn every_button_can_be_reached_in_a_narrow_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = planes(folder.path());
+    p.set_size(vec2(420.0, 700.0));
+    p.run_steps(4);
+    let labels = [
+        "Layout",
+        "Images",
+        "Window",
+        "Colours",
+        "Link",
+        "Cine",
+        "Key images",
+        "Keys and mouse (F1)",
+        "Full screen (F11)",
+    ];
+    let places: Vec<_> = labels
+        .iter()
+        .map(|l| (l, p.get_by_label(l).rect()))
+        .collect();
+    let tiles = p
+        .get_all_by_label_contains("Image 1 of")
+        .next()
+        .unwrap()
+        .rect();
+    for (i, (label, place)) in places.iter().enumerate() {
+        assert!(
+            place.left() >= 0.0 && place.right() <= 420.0,
+            "{label} {place:?}"
+        );
+        assert!(
+            place.bottom() <= tiles.top() + 1.0,
+            "{label} {place:?} {tiles:?}"
+        );
+        for (other, at) in &places[i + 1..] {
+            let both = place.shrink(1.0).intersect(at.shrink(1.0));
+            assert!(!both.is_positive(), "{label} covers {other}");
+        }
+    }
 }

@@ -7,7 +7,7 @@ use crate::timing::Action;
 use crate::viewer::{Content, StudyView, TileRecord};
 use eframe::egui;
 use std::time::{Duration, Instant};
-use viewer_engine::{Clut, Command};
+use viewer_engine::{Clut, Command, color_table};
 
 pub fn steps() -> Vec<Box<dyn Step>> {
     vec![
@@ -120,7 +120,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                 shows.then_some(()).ok_or("no overlay is shown".into())
             },
         }),
-        Box::new(Pixels),
+        Box::new(ColorPixels),
         Box::new(Act {
             name: "keys-and-mouse",
             begin: |_, app, ctx| {
@@ -222,11 +222,6 @@ impl Step for Loops {
         let off = off.min(count - off) - gap.unwrap_or_default().as_secs_f64() * Self::RATE;
         self.off = self.off.max(off);
         self.rates = tiles(stage, app)?.iter().filter_map(|t| t.rate).collect();
-        Ok(elapsed >= Self::LENGTH.as_secs_f64())
-    }
-
-    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
-        stage.view_mut(app)?.stop_all();
         let rates: Vec<_> = self.rates.iter().map(|r| format!("{r:.1}")).collect();
         stage.note = Some(format!(
             "{} images/s wanted, {} shown, at most {:.1} images off the clock",
@@ -234,12 +229,104 @@ impl Step for Loops {
             rates.join(", "),
             self.off
         ));
+        Ok(elapsed >= Self::LENGTH.as_secs_f64())
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        stage.view_mut(app)?.stop_all();
         if self.rates.len() != 4 {
             return Err("not all tiles play".into());
         }
         // The rate depends on the computer, the image for a moment does not.
         if self.off > 3.0 {
             return Err(format!("{:.1} images away from the clock", self.off));
+        }
+        Ok(())
+    }
+}
+
+/// Colours and overlays on the screen against the reference. A value between two entries of a
+/// table may take either of them, because the graphics card calculates with 32 bits and the
+/// reference with 64, and entries can be 4 of 255 apart. Everything else is as strict as
+/// [`Pixels`].
+struct ColorPixels;
+
+impl Step for ColorPixels {
+    fn name(&self) -> String {
+        "colour-pixels".into()
+    }
+
+    fn action(&self) -> Option<Action> {
+        Some(Action::Image)
+    }
+
+    fn begin(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
+        Pixels.begin(stage, app, ctx)
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<bool, String> {
+        Pixels.done(stage, app, ctx)
+    }
+
+    fn check(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        pictures: &[Picture],
+    ) -> Result<(), String> {
+        let root = pictures.iter().find(|p| p.0 == egui::ViewportId::ROOT);
+        let picture = &root.ok_or("no picture of the main window")?.1;
+        let scale = picture.width() as f64 / f64::from(app.width_in_points().max(1.0));
+        let border = (5.0 * scale).ceil() as usize;
+        let near = |a: [u8; 3], b: [u8; 3]| (0..3).all(|c| a[c].abs_diff(b[c]) <= 1);
+        let view = stage.view(app).ok_or("no open study")?;
+        for area in view.expected()? {
+            let content = view.tiles()[area.tile - 1].content();
+            let table = match content.map(|c| &c.viewport.state().clut) {
+                Some(Clut::Named(name)) => color_table(name),
+                _ => None,
+            };
+            let table: Vec<_> = table.iter().flat_map(|t| t.iter()).collect();
+            let table: Vec<_> = table.iter().map(|e| [e[0], e[1], e[2]]).collect();
+            let [left, top, width, height] = area.place.map(|v| v as usize);
+            let (mut compared, mut neighbours, mut wrong) = (0, 0, 0);
+            for y in border..height.saturating_sub(border) {
+                for x in border..width.saturating_sub(border) {
+                    let shown = picture.pixels()[(top + y) * picture.width() + left + x];
+                    let shown = [shown.r(), shown.g(), shown.b()];
+                    let wanted = area.pixels[y * width + x].map(|w| (w * 255.0).round() as u8);
+                    compared += 1;
+                    if near(shown, wanted) {
+                        continue;
+                    }
+                    let pair = |e: &[[u8; 3]]| {
+                        [shown, wanted] == [e[0], e[1]] || [wanted, shown] == [e[0], e[1]]
+                    };
+                    if table.windows(2).any(pair) {
+                        neighbours += 1;
+                    } else {
+                        wrong += 1;
+                    }
+                }
+            }
+            let line = format!(
+                "tile {}: {compared} pixels, {neighbours} took the next entry, {wrong} differ",
+                area.tile
+            );
+            eprintln!("   {line}");
+            if wrong > 0 || neighbours * 1000 > compared {
+                return Err(line);
+            }
         }
         Ok(())
     }
