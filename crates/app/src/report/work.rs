@@ -3,7 +3,7 @@
 
 use super::dates;
 use crate::print::collect::{Order, What, collect};
-use crate::roi::{SavedRois, is_roi_series, measured};
+use crate::roi::{Drawing, SavedRois, Sheet, measured, value_of};
 use eframe::egui::text::FontDefinitions;
 use egui_system_font_provider::SystemFontProvider;
 use std::collections::{BTreeSet, HashMap};
@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use viewer_dicom_core::DicomFile;
-use viewer_engine::{CancelToken, DicomSource, Grid, Identity};
-use viewer_film::{Film, Layout, Paper, Rect, Typesetter};
+use viewer_engine::{CancelToken, FrameSource, Grid, Identity};
+use viewer_film::{Film, Layout, Paper, Rect, Typesetter, Unseen};
 use viewer_library::{ImageId, Library, Received, StoredFile, StudyId};
 use viewer_report::*;
-use viewer_roi_store::Software;
+use viewer_roi_store::{Software, SourceImage};
 
 /// More would make a document that nobody can work with.
 const MOST_KEY_IMAGES: usize = 12;
@@ -119,6 +119,8 @@ pub struct Wish {
     pub study: StudyId,
     pub measurements: bool,
     pub key_images: bool,
+    /// Names of ROIs and texts on the key images.
+    pub names: bool,
     /// Ours when there is none.
     pub template: Option<PathBuf>,
     /// The finished report that this one is to replace.
@@ -150,24 +152,27 @@ pub fn new_report(
             std::fs::read(path).map_err(|e| format!("The template cannot be read: {}", io(e)))?
         }
     };
-    let measurements = match wish.measurements {
-        true => {
-            let SavedRois { set, notes: more } = measured(library, wish.study)?;
-            notes.extend(more);
-            let places = places(library, wish.study, &files)?;
-            set.map(|set| {
-                measurement_table(&set, |i| {
-                    let key = (i.image.sop_instance_uid.clone(), i.image.frame);
-                    places.get(&key).cloned().unwrap_or_default()
-                })
-            })
-        }
-        false => None,
+    let places = places(library, wish.study, &files)?;
+    let rois = match wish.measurements || wish.key_images {
+        true => measured(library, wish.study, wish.measurements)?,
+        false => SavedRois::default(),
     };
-    let key_images = match wish.key_images {
-        true => key_images(library, wish.study, wish.fonts, &mut notes)?,
+    notes.extend(rois.notes);
+    let measurements = rois.set.map(|set| {
+        let place = |i: &SourceImage| {
+            let key = (i.image.sop_instance_uid.clone(), i.image.frame);
+            places.get(&key).cloned().unwrap_or_default()
+        };
+        measurement_table(&set, place, value_of)
+    });
+    let shown = match wish.key_images {
+        true => key_images(library, &wish, &places, &files, &rois.sheet, &mut notes)?,
         false => Vec::new(),
     };
+    let on = shown.iter().map(|(on, _)| on.clone()).collect();
+    let on = (!wish.measurements).then_some(on);
+    let made_of = Rois::new(on, marks(&rois.sheet, &files));
+    let key_images = shown.into_iter().map(|(_, image)| image).collect();
     let count = files.iter().filter(|f| f.has_pixels).count();
     let today = dates::today().ok_or("The clock of the computer is wrong.")?;
     let content = Content {
@@ -193,20 +198,51 @@ pub fn new_report(
         study_instance_uid: uid,
         patient_id: row.patient_id,
     };
-    let draft = drafts.create_after(subject, &filled.odt, wish.replaces);
+    let draft = drafts.create_after(subject, &filled.odt, wish.replaces, Some(made_of));
     Ok((draft.map_err(text)?, notes))
 }
 
+/// For a comparison with a later state.
+fn marks(sheet: &Sheet, files: &[StoredFile]) -> Vec<RoiMark> {
+    let uids = uids(files);
+    sheet
+        .marks()
+        .filter_map(|(image, frame, state)| {
+            Some(RoiMark {
+                image: name_of(uids.get(&image)?, frame),
+                state: format!("{state:016x}"),
+            })
+        })
+        .collect()
+}
+
+fn name_of(uid: &str, frame: u32) -> String {
+    format!("{uid}/{}", frame + 1)
+}
+
+/// How many of the ROIs that the document was made of are not as they were.
+fn changed(library: &Library, study: StudyId, draft: &Shared) -> Result<usize, String> {
+    // Not held while files are read.
+    let then = draft.lock().rois().cloned();
+    let Some(then) = then else {
+        return Ok(0);
+    };
+    let files = library.study_files(study).map_err(text)?;
+    let now = measured(library, study, false)?.sheet;
+    Ok(then.changed(&marks(&now, &files)))
+}
+
+fn uids(files: &[StoredFile]) -> HashMap<ImageId, &String> {
+    let with_uid = files.iter();
+    let with_uid = with_uid.filter_map(|f| Some((f.image, f.sop_instance_uid.as_ref()?)));
+    with_uid.collect()
+}
+
+type Places = HashMap<(String, u32), String>;
+
 /// `Series 2, image 14` for each frame, by SOP Instance UID and frame.
-fn places(
-    library: &Library,
-    study: StudyId,
-    files: &[StoredFile],
-) -> Result<HashMap<(String, u32), String>, String> {
-    let uids: HashMap<ImageId, &String> = files
-        .iter()
-        .filter_map(|f| Some((f.image, f.sop_instance_uid.as_ref()?)))
-        .collect();
+fn places(library: &Library, study: StudyId, files: &[StoredFile]) -> Result<Places, String> {
+    let uids = uids(files);
     let mut out = HashMap::new();
     for series in library.series(study).map_err(text)? {
         let title = series.series_number.map_or_else(
@@ -235,42 +271,59 @@ fn places(
     Ok(out)
 }
 
-/// As they would be printed, without the text around them.
+/// As they would be printed, without the text around them. Each with the name of its image.
 fn key_images(
     library: &Library,
-    study: StudyId,
-    fonts: FontDefinitions,
+    wish: &Wish,
+    places: &Places,
+    files: &[StoredFile],
+    rois: &Sheet,
     notes: &mut Vec<String>,
-) -> Result<Vec<KeyImage>, String> {
-    let entries = library.key_images(study).map_err(text)?;
+) -> Result<Vec<(String, KeyImage)>, String> {
+    let entries = library.key_images(wish.study).map_err(text)?;
     if entries.is_empty() {
         return Ok(Vec::new());
     }
-    let files = library.study_files(study).map_err(text)?;
-    let places = places(library, study, &files)?;
+    let uids = uids(files);
     let mut captions = HashMap::new();
     for entry in &entries {
-        let file = files.iter().find(|f| f.image == entry.image);
-        let uid = file.and_then(|f| f.sop_instance_uid.clone());
-        let place = uid.and_then(|uid| places.get(&(uid, entry.source.frame)).cloned());
-        captions.insert(entry.source.clone(), place.unwrap_or_default());
+        let frame = entry.source.frame;
+        let uid = uids.get(&entry.image).copied().cloned().unwrap_or_default();
+        let name = name_of(&uid, frame);
+        let place = places.get(&(uid, frame)).cloned().unwrap_or_default();
+        captions.insert(entry.source.clone(), (name, place));
     }
-    let (source, cancel) = (DicomSource::default(), CancelToken::default());
+    let (source, cancel) = (crate::films::source(), CancelToken::default());
     let order = Order {
-        study,
+        study: wish.study,
         shown: None,
         what: What::KeyImages,
         every: 1,
         same_part: false,
         smooth: true,
     };
-    let collected = collect(library, &source, &order, None, &cancel, &mut |_, _| {})?;
+    let collected = collect(
+        library,
+        &source,
+        &order,
+        Some(rois),
+        &cancel,
+        &mut |_, _| {},
+    )?;
+    notes.extend(collected.notes);
     let mut missing = collected.unreadable;
     let left_out = collected.pictures.len().saturating_sub(MOST_KEY_IMAGES);
+    let fonts = wish.fonts.clone();
     let mut texts = Typesetter::new(fonts, vec![Arc::new(SystemFontProvider::new())]);
     let mut out = Vec::new();
-    for picture in collected.pictures.into_iter().take(MOST_KEY_IMAGES) {
-        let caption = captions.get(&picture.source).cloned().unwrap_or_default();
+    let mut drawn = Drawn::default();
+    let pictures = collected.pictures.into_iter().zip(&collected.drawings);
+    for (mut picture, drawings) in pictures.take(MOST_KEY_IMAGES) {
+        picture.marks = drawings
+            .iter()
+            .filter_map(|d| d.marks(wish.names))
+            .collect();
+        let (name, caption) = captions.get(&picture.source).cloned().unwrap_or_default();
         let header = &picture.header;
         let shape = f64::from(header.height) * header.pixel_aspect / f64::from(header.width.max(1));
         let shape = if shape.is_finite() {
@@ -280,17 +333,12 @@ fn key_images(
         };
         let size = [LARGE / shape.max(1.0), LARGE * shape.min(1.0)];
         match png(picture, size, &source, &mut texts, &cancel) {
-            Some(png) => out.push(KeyImage { png, caption }),
+            Some((png, unseen)) => {
+                drawn.add(drawings, unseen);
+                out.push((name, KeyImage { png, caption }));
+            }
             None => missing += 1,
         }
-    }
-    if library
-        .series(study)
-        .map_err(text)?
-        .iter()
-        .any(is_roi_series)
-    {
-        notes.push("ROIs and measurements are not drawn on the key images.".into());
     }
     if missing > 0 {
         notes.push(format!(
@@ -302,16 +350,69 @@ fn key_images(
             "Only the first {MOST_KEY_IMAGES} key images are in the document. Left out: {left_out}"
         ));
     }
+    drawn.say(rois, wish.names, notes);
     Ok(out)
+}
+
+/// What became of the ROIs on the key images.
+#[derive(Default)]
+struct Drawn {
+    all: usize,
+    names: usize,
+    texts: usize,
+    unseen: Unseen,
+}
+
+impl Drawn {
+    fn add(&mut self, drawings: &[Drawing], unseen: Unseen) {
+        self.all += drawings.len();
+        self.texts += drawings.iter().filter(|d| d.is_text).count();
+        let named = |d: &&Drawing| d.has_name() && !d.is_text;
+        self.names += drawings.iter().filter(named).count();
+        self.unseen += unseen;
+    }
+
+    /// Everything that is not as in the viewer, with its number.
+    fn say(self, rois: &Sheet, names: bool, notes: &mut Vec<String>) {
+        let mut say = |n: usize, what: &str| {
+            let are = if n == 1 { "ROI is" } else { "ROIs are" };
+            if n > 0 {
+                notes.push(format!("{n} {are} {what}"));
+            }
+        };
+        say(
+            rois.left_out,
+            "not drawn, because no image of the study can show them.",
+        );
+        say(
+            rois.len().saturating_sub(self.all),
+            "on images that are not among the key images of the document.",
+        );
+        if !names {
+            say(self.names, "drawn on the key images without the name.");
+            say(
+                self.texts,
+                "not drawn, because names and texts are not wanted on the key images.",
+            );
+        }
+        say(
+            self.unseen.outside,
+            "outside the part of the key image that is shown.",
+        );
+        say(
+            self.unseen.no_room,
+            "drawn without the values, which have no room on the key image.",
+        );
+    }
 }
 
 fn png(
     picture: viewer_film::Picture,
     size: [f64; 2],
-    source: &DicomSource,
+    source: &dyn FrameSource,
     texts: &mut Typesetter,
     cancel: &CancelToken,
-) -> Option<Vec<u8>> {
+) -> Option<(Vec<u8>, Unseen)> {
     let layout = Layout {
         grid: Grid::default(),
         margin: 0.0,
@@ -347,7 +448,7 @@ fn png(
     let mut writer = encoder.write_header().ok()?;
     writer.write_image_data(part).ok()?;
     writer.finish().ok()?;
-    Some(out)
+    Some((out, film.unseen(0, texts)))
 }
 
 /// What the user looks at before the end.
@@ -355,6 +456,8 @@ pub struct Ready {
     pub copy: u32,
     pub pdf: Arc<Vec<u8>>,
     pub compared: Compared,
+    /// Saved ROIs that are not as they were when the document was made.
+    pub changed: usize,
 }
 
 pub enum Prepared {
@@ -398,6 +501,7 @@ pub fn prepare(
         copy: kept.number,
         pdf: Arc::new(pdf),
         compared,
+        changed: changed(library, study, draft)?,
     }))
 }
 
@@ -420,13 +524,17 @@ pub fn finish_report(
     library: &Library,
     study: StudyId,
     draft: &Shared,
-    ready: &Ready,
+    ready: &mut Ready,
     title: &str,
     folder: &Path,
 ) -> Result<u32, String> {
     let files = library.study_files(study).map_err(text)?;
     let image = image(&files)?;
     let (all, _) = versions(library, study)?;
+    let changed = changed(library, study, draft)?;
+    if std::mem::replace(&mut ready.changed, changed) != changed {
+        return Err("Saved ROIs were changed just now. Look at the report again.".into());
+    }
     let mut draft = draft.lock();
     let known = draft.finished().iter().map(|f| f.uid.clone());
     let known: Vec<String> = known.chain(draft.replaces().iter().cloned()).collect();

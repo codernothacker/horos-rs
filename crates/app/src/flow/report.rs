@@ -130,6 +130,17 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             |app| with(app, |report, _| Ok(draft(report).is_some())),
         ),
         step("report-pdf", convert, looked),
+        // The key images with their ROIs.
+        step(
+            "report-pdf-page-2",
+            |app| want(app, Wanted::Page(1)),
+            |app| {
+                with(app, |report, _| {
+                    let page = report.pages.get(&TAB).ok_or("the tab is closed")?;
+                    Ok(page.page() == Some(1))
+                })
+            },
+        ),
         step(
             "report-finished",
             |app| want(app, Wanted::Finish),

@@ -30,7 +30,8 @@ mod xml;
 
 pub use compare::{Compared, Found, compare};
 pub use draft::{
-    Draft, DraftError, Drafts, Finished, InUse, Kept, Listed, Shared, State, Subject, Watch,
+    Draft, DraftError, Drafts, Finished, InUse, Kept, Listed, RoiMark, Rois, Shared, State,
+    Subject, Watch,
 };
 pub use error::{Error, Result};
 pub use fields::{DateFormat, Day, FIELDS, KEY_IMAGES, MEASUREMENTS, study_fields};

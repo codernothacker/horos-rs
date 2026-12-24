@@ -7,6 +7,7 @@ use super::values::{self, Pixels};
 use super::{Reading, Rois, Settings, paint};
 use crate::theme;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write;
 use std::sync::Arc;
 use viewer_engine::{CancelToken, FrameSource};
 use viewer_film::{Ends, Mark};
@@ -191,6 +192,35 @@ pub enum InLibrary {
     Changed(usize),
 }
 
+/// FNV-1a. Nobody has to be kept from finding two with the same number.
+struct Hash(u64);
+
+impl Write for Hash {
+    fn write_str(&mut self, text: &str) -> std::fmt::Result {
+        for byte in text.bytes() {
+            self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+        }
+        Ok(())
+    }
+}
+
+fn mark(roi: &Roi) -> u64 {
+    let Roi {
+        shape,
+        smooth,
+        name,
+        color,
+        opacity,
+        thickness,
+        // Nothing of the others is on paper.
+        ..
+    } = roi;
+    let mut hash = Hash(0xcbf2_9ce4_8422_2325);
+    let seen = (shape, smooth, name, color, opacity, thickness);
+    write!(hash, "{seen:?}").expect("a hash takes everything");
+    hash.0
+}
+
 type OnImage<'a> = (&'a Place, &'a Arc<Roi>);
 
 /// ROIs that are only in one of two states. One that was changed or moved is counted once.
@@ -274,7 +304,7 @@ impl Sheet {
         Ok(Self::of(loaded, settings))
     }
 
-    fn of(mut loaded: Loaded, settings: &Settings) -> Self {
+    pub(super) fn of(mut loaded: Loaded, settings: &Settings) -> Self {
         let mut notes = std::mem::take(&mut loaded.notes);
         let mut left_out = loaded.left_out;
         if !loaded.choices.is_empty() {
@@ -307,6 +337,13 @@ impl Sheet {
     fn on(&self, image: ImageId, frame: u32) -> impl Iterator<Item = &Entry> {
         let here = move |e: &&Entry| e.place.image == image && e.place.source.frame == frame;
         self.rois.iter().filter(here)
+    }
+
+    /// What can be seen of each ROI as a number, with its image and frame. It is the same
+    /// after the next start.
+    pub fn marks(&self) -> impl Iterator<Item = (ImageId, u32, u64)> {
+        let mark = |e: &Entry| (e.place.image, e.place.source.frame, mark(&e.roi));
+        self.rois.iter().map(mark)
     }
 
     /// How many are on an image.
