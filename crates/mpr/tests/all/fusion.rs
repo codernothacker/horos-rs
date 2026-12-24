@@ -178,6 +178,10 @@ fn a_hot_voxel_does_not_set_the_first_window() {
         series.adjust = Arc::new(move |_, h| {
             Arc::make_mut(&mut h.file).modality = Some(modality.clone());
         });
+        series.spoil = Arc::new(|_, frame| {
+            frame.default_window = None;
+            Ok(())
+        });
         series.build().unwrap()
     };
     let suv = hot("PT", Some(0.002));

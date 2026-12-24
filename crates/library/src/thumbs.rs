@@ -10,7 +10,6 @@ use std::path::Path;
 use std::time::Duration;
 
 use rusqlite::OptionalExtension;
-use viewer_dicom_core::dicom_object::Tag;
 use viewer_dicom_core::{DicomFile, is_video};
 use viewer_types::{Frame, Pixels, Window};
 
@@ -27,7 +26,6 @@ const TRIES: usize = 5;
 const REMEMBERED: Duration = Duration::from_secs(24 * 60 * 60);
 
 const SEGMENTATION: &str = "1.2.840.10008.5.1.4.1.1.66.4";
-const PIXEL_DATA: Tag = Tag(0x7FE0, 0x0010);
 
 /// Why there is no picture of a video.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -166,12 +164,9 @@ fn is_blank(frame: &Frame) -> bool {
 
 /// Whether no pixel of any frame is set.
 fn is_empty_segmentation(file: &DicomFile) -> bool {
-    if file.metadata().sop_class_uid.as_deref() != Some(SEGMENTATION) {
-        return false;
-    }
-    let pixels = file.data_set().get(PIXEL_DATA).map(|e| e.to_bytes());
-    // Compressed frames are not empty as bytes, and are then shown as they are.
-    matches!(pixels, Some(Ok(bytes)) if bytes.iter().all(|b| *b == 0))
+    let blank = |frame| file.decode_frame(frame).is_ok_and(|f| is_blank(&f));
+    file.metadata().sop_class_uid.as_deref() == Some(SEGMENTATION)
+        && (0..file.frame_count()).all(blank)
 }
 
 /// A grey ring with a stroke through it, for what holds nothing.

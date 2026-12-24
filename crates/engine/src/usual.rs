@@ -7,7 +7,7 @@ const SUV: [f64; 2] = [0.0, 6.0];
 /// Of all values, at each end.
 const STRAY: f64 = 0.001;
 /// More are not looked at.
-const LOOKED_AT: usize = 1 << 20;
+const LOOKED_AT: usize = 1 << 16;
 
 /// PET with a known SUV starts from 0 to 6 SUV. Everything else starts with all its values,
 /// unless a thousandth of them at each end take more than half of the range: then without
@@ -27,8 +27,9 @@ pub fn usual_range(
     let all = range.map(f64::from);
     // Odd, so that it does not always meet the same columns.
     let step = (values.len() / LOOKED_AT) | 1;
-    let some = values.iter().step_by(step).copied();
-    let mut some: Vec<f32> = some.filter(|v| v.is_finite()).collect();
+    let mut some = Vec::with_capacity(values.len().div_ceil(step));
+    let finite = values.iter().step_by(step).filter(|v| v.is_finite());
+    some.extend(finite.copied());
     let stray = (some.len() as f64 * STRAY).ceil() as usize;
     if some.len() < 2 * stray + 2 {
         return all;
