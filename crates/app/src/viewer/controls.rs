@@ -232,7 +232,8 @@ impl StudyView {
             one,
             options: one,
         };
-        if !one {
+        // Those for the ROIs have two rows, and one image goes on below them.
+        if !one || self.panel(cx) == Panel::Rois {
             stage.options = self.options_shown(ui.ctx(), &stage, cx);
         }
         stage
@@ -303,7 +304,7 @@ impl StudyView {
                 self.options(ui, stage, cx);
             }
             self.note_choice(ui.ctx(), cx);
-            self.scout_card(ui, stage, cx);
+            self.scout_card(ui, own, stage, cx);
         }
         self.pair_pill(ui, own, stage, cx);
     }
@@ -730,7 +731,7 @@ impl StudyView {
     }
 
     /// The small picture of the body, where the window has room for it. It can be moved.
-    fn scout_card(&mut self, ui: &Ui, stage: Stage, cx: &ViewContext) {
+    fn scout_card(&mut self, ui: &Ui, own: Rect, stage: Stage, cx: &ViewContext) {
         let visible = (0..self.tiles.len()).filter(|i| self.is_visible(*i));
         let has_room = stage.all.width() >= 1000.0 && stage.all.height() >= 640.0;
         if !cx.settings.scout || !has_room || visible.count() > 2 {
@@ -740,21 +741,25 @@ impl StudyView {
             return;
         }
         let edge = stage.size.edge();
-        // Beside the dock, or above it.
-        let bottom = if stage.all.width() >= 1340.0 {
+        // Over its own study only: beside the dock, or above it.
+        let paired = cx.pair.is_some();
+        let bottom = if stage.all.width() >= 1340.0 && !paired {
             stage.all.bottom() - edge
         } else {
             stage.dock_top() - 12.0
         };
-        let at = pos2(stage.all.right() - edge, bottom);
+        let within = if paired { own } else { stage.all };
+        let at = pos2(within.right() - edge, bottom);
+        // In a window of another size it begins in its corner again.
+        let size = [within.width() as i32, within.height() as i32];
         let faded = self.draws(ui);
         let ctx = ui.ctx();
-        let area = Area::new(Id::unique(("place in the body", self.id)))
+        let area = Area::new(Id::unique(("place in the body", self.id, size)))
             .order(Order::Middle)
             .pivot(Align2::RIGHT_BOTTOM)
             .default_pos(at)
             .movable(true)
-            .constrain_to(stage.all)
+            .constrain_to(within)
             .fade_in(false)
             .show(ctx, |ui| {
                 if faded {

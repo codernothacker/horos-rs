@@ -20,6 +20,7 @@ type End = fn(&mut App) -> Result<Option<String>, String>;
 pub fn steps() -> Vec<Box<dyn Step>> {
     let step = |name, begin: Begin, end: End| -> Box<dyn Step> { Box::new(Do(name, begin, end)) };
     vec![
+        step("menu-bar", menu_bar, idle),
         Box::new(Menu(Some(20.0))),
         Box::new(Menu(None)),
         step("small-pictures", small_pictures, pictures),
@@ -87,6 +88,12 @@ impl Step for Menu {
     fn done(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<bool, String> {
         Ok(egui::Popup::is_any_open(ctx) == self.0.is_some())
     }
+}
+
+/// It is hidden until somebody wants it.
+fn menu_bar(app: &mut App) -> Result<(), String> {
+    app.settings_mut().program.menu_bar = true;
+    Ok(())
 }
 
 fn select_all(app: &mut App) -> Result<(), String> {

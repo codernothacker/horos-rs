@@ -974,3 +974,37 @@ fn an_import_report_covers_none_of_several_tiles() {
         assert!(!tile.rect().intersects(report), "{} {report}", tile.rect());
     }
 }
+
+/// In every layout down to the smallest tiles.
+#[test]
+fn no_text_lies_on_another() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make_test_data::viewer::make);
+    app(&mut p).report = None;
+    open(&mut p, "EX-0101");
+    let id = view(app(&mut p)).unwrap().id;
+    for [width, height] in [[1920.0, 1000.0], [1000.0, 640.0], [690.0, 440.0]] {
+        p.set_size(vec2(width, height));
+        for (rows, columns) in [(1, 1), (1, 2), (2, 2), (2, 3), (3, 4)] {
+            app(&mut p).with_view(id, |view, services| {
+                view.set_layout(rows, columns, services)
+            });
+            until(&mut p, "images", |a| {
+                view(a).is_some_and(StudyView::settled)
+            });
+            p.run_steps(3);
+            let view = view(app(&mut p)).unwrap();
+            let contents = view.tiles.iter().filter_map(|t| t.content());
+            for cell in contents.flat_map(|c| c.cells()) {
+                for (i, (a, at)) in cell.written.iter().enumerate() {
+                    for (b, other) in &cell.written[i + 1..] {
+                        let both = at.intersect(*other);
+                        let apart = both.width() < 2.0 || both.height() < 3.0;
+                        let where_ = format!("{rows}x{columns} in {width}");
+                        assert!(apart, "{where_}: {a} {at:?} and {b} {other:?}");
+                    }
+                }
+            }
+        }
+    }
+}
