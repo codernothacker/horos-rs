@@ -20,11 +20,11 @@ use windows::Win32::System::LibraryLoader::{
 };
 use windows::core::{GUID, HRESULT, Interface, PCSTR, PCWSTR, Ref, implement, s, w};
 
-use crate::decoder::{Decoder, Packet, RawPicture};
+use crate::decoder::{Decoder, Known, Packet, RawPicture};
 use crate::film::FilmInfo;
+use crate::mp4::FilmStream;
 use crate::picture::{Layout, Matrix};
-use crate::probe::{Codec, Container};
-use crate::stream::FilmStream;
+use crate::probe::Codec;
 use crate::{Result, VideoError};
 
 const VIDEO: u32 = MF_SOURCE_READER_FIRST_VIDEO_STREAM.0 as u32;
@@ -257,9 +257,7 @@ pub(crate) struct Reader {
     packets: Option<IMFSourceReader>,
     layout: Layout,
     size: (u32, u32),
-    /// Jumps in a transport stream count from the first picture and not in
-    /// the time that its packets have.
-    origin: Option<i64>,
+    known: Option<Known>,
     _platform: Platform,
     _com: Com,
 }
@@ -295,7 +293,7 @@ impl Reader {
             pictures,
             packets: Some(packets),
             size,
-            origin: (info.container != Container::Mp4).then_some(i64::MAX),
+            known: stream.known(),
             _platform: platform,
             _com: com,
         })
@@ -313,15 +311,6 @@ fn reader(
             "Windows cannot read {} in a container of the kind {}",
             info.codec, info.container
         ))
-    };
-    // The system looks at the content first, and at the declared type if that
-    // is not enough.
-    let kind = match (info.container, info.codec) {
-        (Container::Mp4, _) => w!("video/mp4"),
-        (Container::TransportStream | Container::ProgramStream, _) => w!("video/vnd.dlna.mpeg-tts"),
-        (_, Codec::Mpeg2) => w!("video/mpeg"),
-        (_, Codec::H264) => w!("video/h264"),
-        (_, Codec::Hevc) => w!("video/hevc"),
     };
     let open = |kind: Option<PCWSTR>| -> windows::core::Result<IMFSourceReader> {
         let stream: IStream = Stream {
@@ -341,8 +330,10 @@ fn reader(
             created(|out| (functions.create_reader)(bytes.as_raw(), std::ptr::null_mut(), out))
         }
     };
+    // The system looks at the content first, and at the declared type if that
+    // is not enough.
     let reader = open(None)
-        .or_else(|_| open(Some(kind)))
+        .or_else(|_| open(Some(w!("video/mp4"))))
         .map_err(|e| match e.code() {
             MF_E_UNSUPPORTED_BYTESTREAM_TYPE => unknown(),
             // Every kind of damage gives another code.
@@ -498,6 +489,10 @@ fn read(reader: &IMFSourceReader, mut changed: impl FnMut() -> Result<()>) -> Re
 }
 
 impl Decoder for Reader {
+    fn known(&self) -> Option<Known> {
+        self.known.clone()
+    }
+
     fn packet(&mut self) -> Result<Option<Packet>> {
         let Some(reader) = &self.packets else {
             return Ok(None);
@@ -517,9 +512,6 @@ impl Decoder for Reader {
                             .is_ok_and(|v| v != 0),
                     }
                 };
-                if let (Some(origin), Some(time)) = (&mut self.origin, packet.time) {
-                    *origin = time.min(*origin);
-                }
                 Ok(Some(packet))
             }
         }
@@ -527,7 +519,7 @@ impl Decoder for Reader {
 
     fn seek(&mut self, time: Option<i64>) -> Result<()> {
         self.packets = None;
-        let time = time.map_or(0, |t| t.saturating_sub(self.origin.unwrap_or(0)).max(0));
+        let time = time.map_or(0, |t| t.max(0));
         let position = PROPVARIANT::from(time);
         // SAFETY: an all-zero GUID means units of 100 ns, and the position is
         // of the type that belongs to it.
@@ -582,6 +574,7 @@ mod tests {
     use viewer_dicom_core::EncodedStream;
 
     use super::*;
+    use crate::probe::Container;
 
     macro_rules! say {
         ($($t:tt)*) => {{ let _ = writeln!(std::io::stderr(), $($t)*); }};
@@ -594,30 +587,31 @@ mod tests {
     fn what_the_system_gives() {
         use Codec::*;
         use Container::*;
-        let ts = include_bytes!("../films/h264_25.ts");
-        let ps = include_bytes!("../films/mpeg2_29.mpg");
-        // Jumps do not work with this one, because the reader guesses places.
-        let mut long = ts.to_vec();
-        for _ in 0..2000 {
-            long.extend([0x47, 0x1F, 0xFF, 0x10]);
-            long.extend([0xFF; 184]);
-        }
-        let films: [(&str, &[u8], Codec, Container); 6] = [
+        let films: [(&str, &[u8], Codec, Container); 5] = [
             (
                 "h264.mp4",
                 include_bytes!("../films/h264_25.mp4"),
                 H264,
                 Mp4,
             ),
-            ("h264.ts", ts, H264, TransportStream),
-            ("h264.ts, long", &long, H264, TransportStream),
+            (
+                "h264.ts",
+                include_bytes!("../films/h264_25.ts"),
+                H264,
+                TransportStream,
+            ),
             (
                 "mpeg2.ts",
                 include_bytes!("../films/mpeg2_25.ts"),
                 Mpeg2,
                 TransportStream,
             ),
-            ("mpeg2.mpg", ps, Mpeg2, ProgramStream),
+            (
+                "mpeg2.mpg",
+                include_bytes!("../films/mpeg2_29.mpg"),
+                Mpeg2,
+                ProgramStream,
+            ),
             (
                 "hevc.mp4",
                 include_bytes!("../films/hevc_25.mp4"),
@@ -646,7 +640,7 @@ mod tests {
         };
         let new = || {
             let data = EncodedStream::from_bytes(film.to_vec());
-            FilmStream::new(data, codec, container).map_err(|e| e.to_string())
+            FilmStream::new(data, &info, &|| Ok(())).map_err(|e| e.to_string())
         };
         let _com = Com::start().map_err(|e| e.to_string())?;
         let platform = match Platform::start() {
@@ -684,9 +678,6 @@ mod tests {
         let numbers: Vec<_> = first.iter().map(|p| p.1).collect();
         if numbers != (0..60).collect::<Vec<_>>() {
             problem = Some(format!("pictures {first:?}"));
-        }
-        if let (Some(origin), Some(p)) = (&mut reader.origin, first.first()) {
-            *origin = p.0;
         }
         for at in [0, 13, 30, 58] {
             let Some(time) = first.get(at).map(|p| p.0) else {

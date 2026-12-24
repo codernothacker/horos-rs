@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use viewer_video::decoder::{Decoder, Packet, RawPicture};
+use viewer_video::decoder::{Decoder, Known, Packet, RawPicture};
 use viewer_video::{
     Codec, Container, Film, FilmInfo, Layout, Limits, Matrix, Picture, Result, VideoError,
 };
@@ -36,6 +36,7 @@ struct Script {
     hangs_at: Option<u32>,
     /// Shape of the buffers: another size from this picture on.
     grows_at: Option<u32>,
+    known: Option<Known>,
 }
 
 impl Script {
@@ -58,6 +59,7 @@ impl Script {
             panics_at: None,
             hangs_at: None,
             grows_at: None,
+            known: None,
         }
     }
 }
@@ -148,6 +150,10 @@ fn number(picture: &Picture) -> u32 {
 }
 
 impl Decoder for Player {
+    fn known(&self) -> Option<Known> {
+        self.script.known.clone()
+    }
+
     fn packet(&mut self) -> Result<Option<Packet>> {
         Ok(self.packets.pop())
     }
@@ -219,7 +225,7 @@ fn limits() -> Limits {
 fn film_with(script: Script, limits: Limits) -> (Film, Arc<Log>) {
     let log = Arc::new(Log::default());
     let used = Arc::clone(&log);
-    let film = Film::new(info(100), limits, move || Ok(Player::new(script, used)));
+    let film = Film::new(info(100), limits, move |_| Ok(Player::new(script, used)));
     (film, log)
 }
 
@@ -371,7 +377,7 @@ fn the_stream_counts_and_not_the_header() {
         ..info(77)
     };
     let log = Arc::default();
-    let film = Film::new(cut, limits(), move || {
+    let film = Film::new(cut, limits(), move |_| {
         Ok(Player::new(Script::new(77, 10), log))
     });
     let notes = film.notes(&never).unwrap();
@@ -409,6 +415,38 @@ fn missing_and_damaged_pictures() {
     assert_eq!(
         VideoError::Frame(13).to_string(),
         "frame 14 of the video cannot be decoded"
+    );
+}
+
+/// The system must count as this crate does, and pictures without all of
+/// their data are never shown.
+#[test]
+fn what_is_certain_about_the_stream() {
+    let known = |count, broken| {
+        let known = Some(Known { count, broken });
+        film(Script {
+            known,
+            ..Script::new(60, 12)
+        })
+        .0
+    };
+    for count in [59, 61] {
+        let e = known(count, vec![]).picture(0, &never).unwrap_err();
+        let text = format!("it has {count} pictures, but Windows finds 60");
+        assert!(e.to_string().contains(&text), "{e}");
+    }
+    let film = known(60, vec![(0, 0), (20, 23), (58, 59)]);
+    let bad = [0, 20, 21, 22, 23, 58, 59];
+    for n in (0..60).chain((0..60).rev()) {
+        match film.picture(n, &never) {
+            Ok(p) => assert!(number(&p) == n && !bad.contains(&n), "{n}"),
+            Err(e) => assert!(e == VideoError::Frame(n) && bad.contains(&n), "{n} {e}"),
+        }
+    }
+    let notes = film.notes(&never).unwrap();
+    assert!(
+        notes[1].contains("7 of its frames cannot be shown"),
+        "{notes:?}"
     );
 }
 
@@ -461,7 +499,7 @@ fn nothing_hangs_and_nothing_falls_over() {
 
     let missing = VideoError::NoDecoder(Codec::Mpeg2);
     let e = missing.clone();
-    let none = Film::new(info(1), limits(), move || Err::<Player, _>(e));
+    let none = Film::new(info(1), limits(), move |_| Err::<Player, _>(e));
     assert_eq!(none.frame_count(&never), Err(missing.clone()));
     assert_eq!(none.picture(0, &never), Err(missing));
 
@@ -863,7 +901,7 @@ fn play_check_with_ffmpeg() {
                 height: 90,
                 ..info(file.frame_count())
             };
-            Ok(Film::new(info, limits(), move || Ok(decoder)))
+            Ok(Film::new(info, limits(), move |_| Ok(decoder)))
         };
         assert_eq!(common::play_with(example, true, &open), Ok(Some(())));
     }

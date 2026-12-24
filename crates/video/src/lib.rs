@@ -15,15 +15,19 @@
 //! end the program: only a process of its own could prevent that.
 
 pub mod decoder;
+#[cfg(any(windows, test))]
+mod demux;
 mod error;
 mod film;
 #[cfg(windows)]
 mod mf;
+#[cfg(any(windows, test))]
+mod mp4;
 mod picture;
 mod probe;
 mod source;
 #[cfg(any(windows, test))]
-mod stream;
+mod units;
 
 pub use error::VideoError;
 pub use film::{Film, FilmInfo, Limits};

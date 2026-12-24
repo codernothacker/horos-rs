@@ -16,7 +16,7 @@ use crate::probe::{Codec, Container};
 use crate::{Result, VideoError};
 
 /// Most pictures in one film: four hours with 60 in a second.
-const MAX_FRAMES: usize = 1 << 20;
+pub(crate) const MAX_FRAMES: usize = 1 << 20;
 /// How far reading on is preferred to a jump to a start that is nearer.
 const READ_ON: u32 = 8;
 /// Where to try next when a jump did not work and the starts are not known.
@@ -66,6 +66,8 @@ struct Index {
     times: Vec<i64>,
     /// Numbers of pictures where decoding can start. `None` when unknown.
     keys: Option<Vec<u32>>,
+    /// First and last numbers of pictures that would be wrong.
+    broken: Vec<(u32, u32)>,
 }
 
 impl Index {
@@ -90,6 +92,11 @@ impl Index {
             .map(|t| t.abs_diff(self.times[near]))
             .min();
         (off * 3 < neighbour.unwrap_or(1000)).then_some(near as u32)
+    }
+
+    fn is_broken(&self, frame: u32) -> bool {
+        let i = self.broken.partition_point(|b| b.1 < frame);
+        self.broken.get(i).is_some_and(|b| b.0 <= frame)
     }
 
     /// The last start of decoding at or before a picture.
@@ -185,12 +192,13 @@ impl Drop for Film {
 }
 
 impl Film {
-    /// Start the thread. `open` runs on it, so it does not have to be fast;
-    /// what goes wrong there is what the first request gets.
+    /// Start the thread. `open` runs on it, and what goes wrong there is what
+    /// the first request gets. When it takes long it has to call what it is
+    /// given now and then, and to end when that fails.
     pub fn new<D: Decoder>(
         info: FilmInfo,
         limits: Limits,
-        open: impl FnOnce() -> Result<D> + Send + 'static,
+        open: impl FnOnce(&dyn Fn() -> Result<()>) -> Result<D> + Send + 'static,
     ) -> Self {
         let shared = Arc::new(Shared {
             state: Mutex::default(),
@@ -258,6 +266,13 @@ impl Film {
         }
         if self.info.cut_off {
             notes.push("The file is incomplete, the end of the video is missing.".into());
+        }
+        let broken = &self.index(cancelled)?.broken;
+        if !broken.is_empty() {
+            let missing: u32 = broken.iter().map(|b| b.1 - b.0 + 1).sum();
+            notes.push(format!(
+                "Data is missing in the video, {missing} of its frames cannot be shown."
+            ));
         }
         Ok(notes)
     }
@@ -343,14 +358,34 @@ enum Reached {
 }
 
 impl<D: Decoder> Worker<'_, D> {
-    fn run(shared: &Shared, open: impl FnOnce() -> Result<D>) -> Result<()> {
-        let mut decoder = shared.watched(open)?;
-        let index = match index_by_packets(shared, &mut decoder)? {
+    fn run(shared: &Shared, open: impl FnOnce(&dyn Fn() -> Result<()>) -> Result<D>) -> Result<()> {
+        let alive = || {
+            let mut state = shared.lock();
+            state.busy = Some(Instant::now());
+            match &state.dead {
+                Some(e) => Err(e.clone()),
+                None if state.closing => Err(VideoError::Cancelled),
+                None => Ok(()),
+            }
+        };
+        let mut decoder = shared.watched(|| open(&alive))?;
+        let mut index = match index_by_packets(shared, &mut decoder)? {
             Some(index) => index,
             None => index_by_pictures(shared, &mut decoder)?,
         };
         if index.times.is_empty() {
             return Err(VideoError::Damaged("it has no pictures".into()));
+        }
+        if let Some(known) = decoder.known() {
+            // Otherwise a number could mean another picture.
+            if known.count != index.len() {
+                return Err(VideoError::Damaged(format!(
+                    "it has {} pictures, but Windows finds {}",
+                    known.count,
+                    index.len()
+                )));
+            }
+            index.broken = known.broken;
         }
         let index = Arc::new(index);
         shared.lock().index = Some(Arc::clone(&index));
@@ -393,6 +428,14 @@ impl<D: Decoder> Worker<'_, D> {
 
     /// Decode a picture that someone waits for, or note that it cannot be.
     fn fetch(&mut self, frame: u32) -> Result<()> {
+        if self.index.is_broken(frame) {
+            self.shared
+                .lock()
+                .failed
+                .insert(frame, VideoError::Frame(frame));
+            self.shared.changed.notify_all();
+            return Ok(());
+        }
         let start = self.index.start(frame);
         let on_the_way = self
             .next
@@ -446,7 +489,7 @@ impl<D: Decoder> Worker<'_, D> {
                 continue;
             }
             self.next = Some(number + 1);
-            if raw.corrupt {
+            if raw.corrupt || self.index.is_broken(number) {
                 continue;
             }
             let picture = Picture::from_nv12(&raw.data, &raw.layout)?;
@@ -498,6 +541,7 @@ fn index_by_packets(shared: &Shared, decoder: &mut impl Decoder) -> Result<Optio
     Ok(Some(Index {
         keys: told.then(|| keys.collect()),
         times: packets.iter().map(|p| p.0).collect(),
+        broken: Vec::new(),
     }))
 }
 
@@ -522,6 +566,7 @@ fn index_by_pictures(shared: &Shared, decoder: &mut impl Decoder) -> Result<Inde
     Ok(Index {
         times: packets.iter().map(|p| p.0).collect(),
         keys: None,
+        broken: Vec::new(),
     })
 }
 

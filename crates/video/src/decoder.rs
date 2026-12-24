@@ -26,8 +26,21 @@ pub struct RawPicture {
     pub data: Vec<u8>,
 }
 
+/// What is certain about a stream without the system.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Known {
+    pub count: u32,
+    /// First and last numbers of pictures for which data is missing, in order.
+    pub broken: Vec<(u32, u32)>,
+}
+
 /// One open stream. It is made, used and dropped on the same thread.
 pub trait Decoder {
+    /// When this is given, the packets have to agree with it.
+    fn known(&self) -> Option<Known> {
+        None
+    }
+
     /// The next packet in the order of the stream, `None` at the end. Used once
     /// after opening, up to the end or to the first packet without a time.
     fn packet(&mut self) -> Result<Option<Packet>>;
