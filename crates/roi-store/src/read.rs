@@ -1,17 +1,35 @@
 use std::collections::{HashMap, HashSet};
+use std::rc::Rc;
+use std::sync::Arc;
 
 use dicom_dictionary_std::tags;
 use viewer_dicom_core::{DicomError, DicomFile};
-use viewer_roi::{Mask, Roi, Shape, horos::ConvertError, horos::ImportError};
+use viewer_roi::{Mask, Point, Roi, Shape, horos::ConvertError, horos::ImportError};
 
 use crate::codes::{self, Code};
 use crate::color::from_cielab;
-use crate::data::{self, Obj, SEGMENTATION, clean, code, integer, integers, items, number, text};
+use crate::data::{
+    self, MAX_ROIS, Obj, SEGMENTATION, clean, code, integer, integers, items, number, text, uid,
+};
 use crate::geometry::{self, Found, Graphic, GraphicType, are_arms, cobb, digest, mask_digest};
 use crate::private::{self, Content, Entry, MAX_MASK_PIXELS};
 use crate::{ImageRef, Measurement, Version, horos};
 
 const SR_CLASSES: &str = "1.2.840.10008.5.1.4.1.1.88.";
+const IMPLICIT: &str = "1.2.840.10008.1.2";
+/// Uncompressed: Implicit, Explicit, deflated and Big Endian.
+const NATIVE: [&str; 4] = [
+    IMPLICIT,
+    "1.2.840.10008.1.2.1",
+    "1.2.840.10008.1.2.1.99",
+    "1.2.840.10008.1.2.2",
+];
+/// Bytes of texts and values that several ROIs get from one place in a file, and of
+/// ellipses that become polygons.
+const MAX_COPIED: usize = 1 << 28;
+/// Segmentations of one report, which stay in memory while it is read.
+const MAX_FILES: usize = 4096;
+const MAX_FILE_BYTES: usize = 1 << 31;
 
 /// Why nothing was read. The texts do not quote the file.
 #[derive(Debug, thiserror::Error)]
@@ -107,7 +125,8 @@ pub enum Problem {
     NoImage { group: usize },
     #[error("measurement group {group} belongs to several frames; it is shown on the first")]
     SeveralFrames { group: usize },
-    #[error("the brush ROIs exceed the size limit")]
+    /// The rest was not read.
+    #[error("the ROIs exceed the size limit")]
     TooLarge,
     #[error("ROI {index} was left out: {error}")]
     Roi { index: usize, error: RoiError },
@@ -123,10 +142,35 @@ pub struct Report {
     pub images: Vec<LoadedImage>,
     pub problems: Vec<Problem>,
     index: HashMap<ImageRef, usize>,
+    /// What may still be added.
+    rois_left: usize,
+    copies_left: usize,
+    /// One of them did not suffice.
+    full: bool,
 }
 
 impl Report {
+    /// Counts ROIs and copied bytes. False when there are too many, which is then told.
+    fn spend(&mut self, rois: usize, copied: usize) -> bool {
+        let left = (
+            self.rois_left.checked_sub(rois),
+            self.copies_left.checked_sub(copied),
+        );
+        if let (false, (Some(rois), Some(copied))) = (self.full, left) {
+            (self.rois_left, self.copies_left) = (rois, copied);
+            return true;
+        }
+        if !self.full {
+            self.full = true;
+            self.problems.push(Problem::TooLarge);
+        }
+        false
+    }
+
     pub(crate) fn add(&mut self, image: ImageRef, roi: LoadedRoi) {
+        if !self.spend(1, 0) {
+            return;
+        }
         let next = self.images.len();
         let i = *self.index.entry(image.clone()).or_insert(next);
         if i == next {
@@ -151,8 +195,8 @@ pub fn read(
     bytes: Vec<u8>,
     segmentation: &mut dyn FnMut(&str) -> Option<Vec<u8>>,
 ) -> Result<Report, ReadError> {
-    let old = horos::implicit_archive(&bytes);
-    let file = data::parse(bytes).map_err(ReadError::Dicom)?;
+    let bytes: Arc<[u8]> = bytes.into();
+    let file = data::parse(&bytes).map_err(ReadError::Dicom)?;
     let obj = file.data_set();
     let class = file.metadata().sop_class_uid.as_deref().unwrap_or_default();
     let origin = if class == SEGMENTATION {
@@ -170,12 +214,18 @@ pub fn read(
         images: Vec::new(),
         problems: Vec::new(),
         index: HashMap::new(),
+        rois_left: MAX_ROIS,
+        copies_left: MAX_COPIED,
+        full: false,
     };
     match origin {
         Origin::Segmentation => {
             Masks::open(file)?.all(&mut report);
         }
-        Origin::Horos => horos::read(obj, old, &mut report)?,
+        Origin::Horos => {
+            let implicit = file.metadata().transfer_syntax_uid == IMPLICIT;
+            horos::read(obj, &bytes, implicit, &mut report)?;
+        }
         Origin::Report => {
             let content = private::read(obj);
             report.version.written_here = !matches!(content, Content::Absent);
@@ -195,6 +245,7 @@ pub fn read(
                 report: &mut report,
                 private: entries,
                 files: HashMap::new(),
+                file_bytes: 0,
                 fetch: segmentation,
                 budget: MAX_MASK_PIXELS,
                 groups: 0,
@@ -244,8 +295,8 @@ fn version(file: &DicomFile) -> Version {
 fn image_ref(reference: &Obj) -> Option<(ImageRef, bool)> {
     let frames = integers(reference, tags::REFERENCED_FRAME_NUMBER);
     let image = ImageRef {
-        sop_class_uid: text(reference, tags::REFERENCED_SOP_CLASS_UID).unwrap_or_default(),
-        sop_instance_uid: text(reference, tags::REFERENCED_SOP_INSTANCE_UID)?,
+        sop_class_uid: uid(reference, tags::REFERENCED_SOP_CLASS_UID).unwrap_or_default(),
+        sop_instance_uid: uid(reference, tags::REFERENCED_SOP_INSTANCE_UID)?,
         frame: frames.first().unwrap_or(&1).checked_sub(1)?,
     };
     Some((image, frames.len() > 1))
@@ -291,6 +342,7 @@ struct Tree<'a> {
     private: Private,
     /// Segmentations that were asked for.
     files: HashMap<String, Option<Masks>>,
+    file_bytes: usize,
     fetch: &'a mut dyn FnMut(&str) -> Option<Vec<u8>>,
     budget: usize,
     groups: usize,
@@ -299,6 +351,9 @@ struct Tree<'a> {
 impl Tree<'_> {
     /// `DicomFile` limits the depth of sequences.
     fn walk(&mut self, item: &Obj) {
+        if self.report.full {
+            return;
+        }
         let children = items(item, tags::CONTENT_SEQUENCE);
         // Some programs put coordinates below a value without a group around it.
         if is_group(item) || children.iter().any(|c| is_type(c, "SCOORD")) {
@@ -317,14 +372,14 @@ impl Tree<'_> {
         if is_type(item, "NUM") {
             group.measurements.extend(measurement(item));
         }
-        let parent = name_of(item).filter(|_| is_type(item, "NUM"));
+        let parent = name_of(item).filter(|_| is_type(item, "NUM")).map(Rc::new);
         self.collect(item, parent.as_ref(), true, &mut group);
         group
     }
 
-    fn collect(&self, item: &Obj, value: Option<&Code>, top: bool, group: &mut Group) {
+    fn collect(&self, item: &Obj, value: Option<&Rc<Code>>, top: bool, group: &mut Group) {
         for child in items(item, tags::CONTENT_SEQUENCE) {
-            let name = name_of(child);
+            let name = name_of(child).map(Rc::new);
             let named = |code: &Code| name.as_ref().is_some_and(|n| n.is(code));
             let value_type = text(child, tags::VALUE_TYPE).unwrap_or_default();
             match value_type.as_str() {
@@ -369,7 +424,13 @@ impl Tree<'_> {
         }
     }
 
-    fn coordinates(&self, item: &Obj, name: Option<Code>, value: Option<&Code>, group: &mut Group) {
+    fn coordinates(
+        &self,
+        item: &Obj,
+        name: Option<Rc<Code>>,
+        value: Option<&Rc<Code>>,
+        group: &mut Group,
+    ) {
         let kind = text(item, tags::GRAPHIC_TYPE);
         let kind = kind.as_deref().and_then(GraphicType::parse);
         let points = item
@@ -392,7 +453,7 @@ impl Tree<'_> {
         let graphic = Graphic {
             kind,
             points: pairs.to_vec(),
-            purpose: name.unwrap_or(codes::SOURCE_OF_MEASUREMENT),
+            purpose: name.map_or(codes::SOURCE_OF_MEASUREMENT, Rc::unwrap_or_clone),
         };
         let image = source.map(|(image, _)| image);
         // Some programs repeat the coordinates below each value.
@@ -469,7 +530,7 @@ impl Tree<'_> {
         &mut self,
         mut group: Group,
         graphics: Vec<(Found, Option<ImageRef>)>,
-        style: Option<(Roi, String)>,
+        mut style: Option<(Roi, String)>,
     ) {
         let n = self.groups;
         let mut shapes = Vec::new();
@@ -484,7 +545,23 @@ impl Tree<'_> {
                 rest = after;
                 found.extend(cobb(&first.graphic, &second.graphic));
             } else {
+                // Coordinates are as long as the file says, except these.
+                let (points, copied) = match (first.graphic.kind, first.graphic.points.len()) {
+                    (GraphicType::Multipoint, n) => (n, 0),
+                    (GraphicType::Ellipse, _) => (1, geometry::MAX_RING * size_of::<Point>()),
+                    _ => (1, 0),
+                };
+                if shapes.len() + points > self.report.rois_left || copied > self.report.copies_left
+                {
+                    self.report.spend(usize::MAX, 0);
+                    break;
+                }
                 found = geometry::shapes(first);
+                if let (GraphicType::Ellipse, [Shape::ClosedPolygon(ring)]) =
+                    (first.graphic.kind, found.as_slice())
+                {
+                    self.report.spend(0, size_of_val(ring.as_slice()));
+                }
             }
             if found.is_empty() {
                 self.report.problems.push(Problem::Unsupported { group: n });
@@ -496,7 +573,23 @@ impl Tree<'_> {
             };
             shapes.extend(found.into_iter().map(|s| (s, image.clone())));
         }
-        for (shape, image) in shapes {
+        // More than one shape in a group share its texts and values.
+        let length = |t: &Option<String>| t.as_ref().map_or(0, String::len);
+        let mut shared = length(&group.label) + length(&group.finding) + length(&group.comment);
+        shared += group
+            .measurements
+            .iter()
+            .map(size_of_measurement)
+            .sum::<usize>();
+        if let Some((style, label)) = &mut style {
+            // Not its points or pixels, though.
+            style.shape = Shape::Point(Point::new(0.0, 0.0));
+            shared += style.name.len() + style.comments.len() + label.len();
+        }
+        for (i, (shape, image)) in shapes.into_iter().enumerate() {
+            if i > 0 && !self.report.spend(0, shared) {
+                return;
+            }
             let shape = match (shape, &group.finding) {
                 (Shape::Point(at), Some(text)) => {
                     let text = text.clone();
@@ -588,8 +681,14 @@ impl Tree<'_> {
 
     fn masks(&mut self, uid: &str) -> Option<&Masks> {
         if !self.files.contains_key(uid) {
-            let file = (self.fetch)(uid)
-                .and_then(|bytes| data::parse(bytes).ok())
+            let mut fetched = None;
+            if self.files.len() < MAX_FILES && self.file_bytes < MAX_FILE_BYTES {
+                fetched = (self.fetch)(uid);
+            }
+            let size = fetched.as_ref().map_or(0, Vec::len);
+            self.file_bytes = self.file_bytes.saturating_add(size);
+            let file = fetched
+                .and_then(|bytes| data::parse(&bytes.into()).ok())
                 .filter(|f| f.metadata().sop_instance_uid.as_deref() == Some(uid))
                 .and_then(|f| Masks::open(f).ok());
             if file.is_none() {
@@ -642,12 +741,17 @@ impl Tree<'_> {
                     .push(Problem::SegmentMissing { group: n });
             }
             for frame in frames {
+                if self.report.full {
+                    return;
+                }
                 let Some(masks) = self.files.get(&uid).and_then(Option::as_ref) else {
                     break;
                 };
                 let source = masks.frames[frame as usize].source.clone();
                 let Some(pixels) = masks.pixels(frame, &mut self.budget) else {
                     self.report.problems.push(Problem::TooLarge);
+                    // Do not try it again for each group that names it.
+                    self.files.insert(uid, None);
                     return;
                 };
                 let color = masks.color_of(frame);
@@ -658,7 +762,10 @@ impl Tree<'_> {
                     false => source.or(only.clone()),
                 };
                 let Some(image) = source else {
-                    self.report.problems.push(Problem::NoImage { group: n });
+                    if self.report.spend(1, 0) {
+                        let problem = Problem::NoImage { group: n };
+                        self.report.problems.push(problem);
+                    }
                     continue;
                 };
                 let group = group.take().unwrap_or_default();
@@ -688,6 +795,17 @@ impl Tree<'_> {
             }
         }
     }
+}
+
+fn size_of_measurement(m: &Measurement) -> usize {
+    let length = |c: &Code| c.value.len() + c.scheme.len() + c.meaning.len();
+    let codes = [
+        Some(&m.quantity),
+        Some(&m.unit),
+        m.derivation.as_ref(),
+        m.method.as_ref(),
+    ];
+    size_of::<Measurement>() + codes.into_iter().flatten().map(length).sum::<usize>()
 }
 
 fn measurement(item: &Obj) -> Option<Measurement> {
@@ -736,6 +854,12 @@ impl Masks {
     fn open(file: DicomFile) -> Result<Self, ReadError> {
         let obj = file.data_set();
         let kind = text(obj, tags::SEGMENTATION_TYPE);
+        // To find a frame in compressed data can mean to look through all of it. A bit for
+        // each pixel is not compressed in practice.
+        if !NATIVE.contains(&file.metadata().transfer_syntax_uid.as_str()) {
+            return Err(ReadError::SegmentationType);
+        }
+        // Rows and columns have 16 bits, and `pixels` counts them before it decodes.
         let image = file.image().map_err(ReadError::Dicom)?;
         if kind.as_deref() != Some("BINARY") || image.bits_allocated != 1 {
             return Err(ReadError::SegmentationType);
@@ -791,20 +915,23 @@ impl Masks {
 
     /// Frames that a reference means. An empty list stands for all.
     fn chosen(&self, segments: &[u32], frames: &[u32]) -> Vec<u32> {
+        // One more than can be used, so that it is noticed.
+        let most = MAX_ROIS + 1;
         if frames.is_empty() {
             let of = |s| self.frames_of.get(s).into_iter().flatten().copied();
             return match segments {
-                [] => (0..).take(self.frames.len()).collect(),
-                _ => segments.iter().flat_map(of).collect(),
+                [] => (0..).take(self.frames.len().min(most)).collect(),
+                _ => segments.iter().flat_map(of).take(most).collect(),
             };
         }
+        let segments: HashSet<u32> = segments.iter().copied().collect();
         let right = |f: &u32| {
             let segment = self.frames.get(*f as usize).map(|f| f.segment);
             let any = segments.is_empty();
             segment.is_some_and(|s| any || s.is_some_and(|s| segments.contains(&s)))
         };
         let frames = frames.iter().filter_map(|f| f.checked_sub(1));
-        frames.filter(right).collect()
+        frames.filter(right).take(most).collect()
     }
 
     /// 0 or 1 for each pixel. `None` over the limit or if the pixel data is cut short.
@@ -824,6 +951,9 @@ impl Masks {
     fn all(mut self, report: &mut Report) {
         let mut budget = MAX_MASK_PIXELS;
         for i in 0..self.frames.len() {
+            if report.full {
+                return;
+            }
             let source = self.frames[i].source.take();
             let Some(image) = source else {
                 report.problems.push(Problem::NoImage { group: i });
@@ -838,6 +968,9 @@ impl Masks {
             let segment = segment.and_then(|s| self.segments.get_mut(&s));
             let mut uid = None;
             if let Some(segment) = segment {
+                if !report.spend(0, segment.label.len()) {
+                    return;
+                }
                 roi.name.clone_from(&segment.label);
                 roi.color = segment.color.unwrap_or(roi.color);
                 uid = segment.uid.take();

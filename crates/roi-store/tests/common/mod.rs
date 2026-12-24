@@ -27,10 +27,14 @@ pub fn put_items(obj: &mut InMemDicomObject, tag: Tag, items: Vec<InMemDicomObje
 }
 
 pub fn encode(obj: InMemDicomObject, class: &str, uid: &str) -> Vec<u8> {
+    encode_as(obj, class, uid, EXPLICIT)
+}
+
+pub fn encode_as(obj: InMemDicomObject, class: &str, uid: &str, syntax: &str) -> Vec<u8> {
     let meta = FileMetaTableBuilder::new()
         .media_storage_sop_class_uid(class)
         .media_storage_sop_instance_uid(uid)
-        .transfer_syntax(EXPLICIT);
+        .transfer_syntax(syntax);
     let mut out = Vec::new();
     let file = obj.with_meta(meta).unwrap();
     file.write_all(&mut out).unwrap();
