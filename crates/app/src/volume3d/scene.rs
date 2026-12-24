@@ -131,6 +131,7 @@ impl Outline {
 struct Bone {
     ray: Vec3,
     crop: Option<CropBox>,
+    how: Cutting,
 }
 
 /// How the cuts are made.
@@ -176,6 +177,8 @@ pub struct Scene {
     pub grab: Option<Grab>,
     pub chosen: Option<Chosen>,
     pub marked: Option<Marked>,
+    /// The picture that the button of the mouse went down on.
+    pressed: Option<Wanted>,
     picking: Option<(Picking, Option<Bone>)>,
     pub cuts: Cuts,
     pub cutting: Cutting,
@@ -221,6 +224,7 @@ impl Scene {
             grab: None,
             chosen: None,
             marked: None,
+            pressed: None,
             picking: None,
             cuts: Cuts::default(),
             cutting: Cutting {
@@ -307,11 +311,25 @@ impl Scene {
         }
     }
 
-    /// Looks for the point under a pixel of the picture that is on the screen.
+    /// The button of the mouse went down on the picture that is on the screen.
+    pub fn press(&mut self) {
+        self.pressed = self.picture.shown().map(|s| s.wanted.clone());
+    }
+
+    /// Looks for the point under a pixel of the picture that is on the screen: with its camera,
+    /// mode, curve, crop box and cuts, whatever is wanted by now, and with all samples, also when
+    /// it is a draft. Nothing is said when it is not the picture that the button went down on.
     pub fn pick(&mut self, gfx: &Arc<Gfx>, pixel: [f64; 2]) {
+        let pressed = self.pressed.take();
         let Some(shown) = self.picture.shown() else {
             return;
         };
+        if pressed.as_ref() != Some(&shown.wanted) {
+            self.picking = None;
+            let text = "The picture changed during the click. Click again.";
+            self.marked = Some(Marked::Nothing(text.into()));
+            return;
+        }
         let connected = self.tool == Tool::Connected;
         if connected && self.cuts.is_busy() {
             return;
@@ -327,6 +345,7 @@ impl Scene {
         let bone = ray.map(|r| Bone {
             ray: r.direction,
             crop: shown.wanted.crop,
+            how: self.cutting,
         });
         let picking = Picking::start(gfx, shown.wanted.clone(), pixel);
         self.picking = Some((picking, bone));
@@ -337,13 +356,13 @@ impl Scene {
         let (picking, bone) = self.picking.as_ref()?;
         let (result, bone) = (picking.result()?.clone(), *bone);
         self.picking = None;
-        if let (Ok(Some(pick)), Some(Bone { ray, crop })) = (&result, bone) {
+        if let (Ok(Some(pick)), Some(Bone { ray, crop, how })) = (&result, bone) {
             self.cut(Action::Connected(Connected {
                 at: pick.position,
                 ray,
-                low: self.cutting.low,
-                keep_only: self.cutting.keep_only,
-                spare_others: self.cutting.spare_others,
+                low: how.low,
+                keep_only: how.keep_only,
+                spare_others: how.spare_others,
                 crop,
             }));
             return None;
@@ -529,8 +548,7 @@ impl Scene {
     /// The shaders for the present kind of picture are there. Until then nothing may be drawn,
     /// because it would wait for them.
     pub fn is_ready(&self, gfx: &Gfx) -> bool {
-        self.wanted(gfx)
-            .is_some_and(|w| gfx.caster.is_ready(&w.volume, &w.mode, w.mask.is_some()))
+        self.wanted(gfx).is_some_and(|w| gfx.is_ready(&w))
     }
 
     /// Brings the picture closer to the present state. Its size is known by now.
@@ -567,10 +585,15 @@ impl Scene {
         letters(&self.seen()).unwrap_or_default()
     }
 
+    /// The kind of the picture on the screen.
+    pub fn seen_mode(&self) -> Mode {
+        let shown = self.picture.shown();
+        shown.map_or(self.mode, |s| Mode::of(&s.wanted.mode))
+    }
+
     /// The kind of picture and the side it is seen from.
     pub fn title(&self) -> String {
-        let shown = self.picture.shown().map(|s| Mode::of(&s.wanted.mode));
-        let name = match shown.unwrap_or(self.mode) {
+        let name = match self.seen_mode() {
             Mode::Volume => "Volume rendering",
             mode => mode.name(),
         };
@@ -580,6 +603,17 @@ impl Scene {
     /// Millimetres of a pixel of the picture, only where that is the same for the whole picture.
     pub fn pixel_mm(&self) -> Option<f64> {
         pixel_mm(&self.seen(), self.seen_size())
+    }
+
+    /// The picture on the screen is one of the present state, at any quality. While shaders are
+    /// being made nothing new is asked for, and the one before stays: that is none.
+    fn is_present(&self) -> bool {
+        let wanted = self.on_gpu.as_ref().and_then(|g| self.wanted(g.gfx()));
+        match (wanted, self.picture.shown()) {
+            (Some(wanted), Some(shown)) => shown.wanted == wanted,
+            // An error has its own text in place of the picture.
+            _ => self.cuts.mask_error().is_some(),
+        }
     }
 
     /// The picture hides what is hidden now.
@@ -598,13 +632,16 @@ impl Scene {
             && (!needs_gpu
                 || self.gpu_error().is_some()
                 || self.picture.error().is_some()
-                || self.picking.is_none() && self.picture.is_settled() && self.cuts_are_shown())
+                || self.picking.is_none()
+                    && self.picture.is_settled()
+                    && self.is_present()
+                    && self.cuts_are_shown())
     }
 
     /// What was asked for last is on the screen, perhaps as a draft that is marked as one.
     pub fn answered(&self, needs_gpu: bool) -> bool {
         self.settled(needs_gpu)
-            || !self.cuts.is_busy() && self.picture.is_answered() && self.cuts_are_shown()
+            || !self.cuts.is_busy() && self.is_present() && self.cuts_are_shown()
     }
 
     /// For the output of `--flow`.

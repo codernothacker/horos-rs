@@ -13,6 +13,7 @@ use egui_kittest::kittest::Queryable;
 use make_test_data::volume3d as data;
 use std::path::Path;
 use std::sync::MutexGuard;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 use viewer_render::{ViewFrom, headless, memory, wgpu};
 use viewer_types::Vec3;
@@ -807,6 +808,116 @@ fn a_click_finds_the_point_and_moves_mpr() {
     assert!(matches!(press(&mut p, data::SPHERE), Marked::Nothing(_)));
     click(&mut p, "Remove the mark");
     assert_eq!(scene(&mut p, tab).marked, None);
+}
+
+/// A click moves the crosshair of MPR, so it must never be answered from another picture than
+/// the one that was clicked: not while shaders are made, not from a draft, not between two.
+#[test]
+fn a_click_belongs_to_the_picture_that_was_clicked() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let Some(_guard) = gfx(&mut p, SLOW) else {
+        return;
+    };
+    let tab = open(&mut p, 4000, "Straight");
+    let gfx = app(&mut p).features.volume3d.gfx.clone().unwrap();
+    let button = |p: &mut Program, pos, pressed| {
+        p.event(Event::PointerButton {
+            pos,
+            button: PointerButton::Primary,
+            pressed,
+            modifiers: Modifiers::NONE,
+        });
+        p.step();
+    };
+    let place = |p: &mut Program| {
+        let s = scene(p, tab);
+        at(s, pixel_of(s, data::SPHERE))
+    };
+    let answer = |p: &mut Program| {
+        until(p, "the point", |a| {
+            let scene = a.features.volume3d.window(tab).and_then(|w| w.scene());
+            scene.is_some_and(|s| s.marked.is_some())
+        });
+        scene(p, tab).marked.take().unwrap()
+    };
+    let from_middle = |marked| match marked {
+        Marked::Point(at, _) => std::array::from_fn::<f64, 3, _>(|i| at[i] - data::SPHERE[i]),
+        Marked::Nothing(why) => panic!("{why}"),
+    };
+    // To the left is +x and to the back +y, so this is the front side of the sphere.
+    let is_front =
+        |d: Vec3| d[0].abs() < 1.0 && (d[1] + data::SPHERE_RADIUS).abs() < 2.5 && d[2].abs() < 1.0;
+    let is_left =
+        |d: Vec3| (d[0] - data::SPHERE_RADIUS).abs() < 2.5 && d[1].abs() < 1.0 && d[2].abs() < 1.0;
+
+    // From the left as volume rendering, but its shader is not there yet.
+    gfx.no_rendering.store(true, Ordering::Relaxed);
+    let s = scene(&mut p, tab);
+    let front = s.camera();
+    s.look_from(ViewFrom::Left);
+    s.mode = Mode::Volume;
+    s.curve = Curve::of(viewer_render::Preset::ALL[0], s.look.window).unwrap();
+    s.curve.set_window(viewer_types::Window {
+        center: 470.0,
+        width: 20.0,
+    });
+    for _ in 0..5 {
+        p.step();
+        assert!(!settled(app(&mut p)), "the picture is still the one before");
+        assert!(!app(&mut p).features.volume3d.answered());
+        let s = scene(&mut p, tab);
+        assert_eq!(s.seen(), front);
+        assert_eq!(s.title(), "MIP. From the front");
+        assert_eq!(letters(s), ["R", "L", "H", "F"]);
+    }
+    // The answer is that of the picture which everybody still sees.
+    let to = place(&mut p);
+    p.hover_at(to);
+    button(&mut p, to, true);
+    button(&mut p, to, false);
+    let found = from_middle(answer(&mut p));
+    println!("seen from the left its depth would be {}", found[0]);
+    assert!(is_front(found), "{found:?}");
+
+    // The button goes down on this picture and up on the next one.
+    // Not with events, as egui takes a long press for no click.
+    scene(&mut p, tab).press();
+    gfx.no_rendering.store(false, Ordering::Relaxed);
+    until(&mut p, "the picture", settled);
+    assert_eq!(
+        scene(&mut p, tab).title(),
+        "Volume rendering. From the patient's left"
+    );
+    let pixel = pixel_of(scene(&mut p, tab), data::SPHERE);
+    scene(&mut p, tab).pick(&gfx, pixel);
+    assert!(matches!(answer(&mut p), Marked::Nothing(_)));
+
+    // On a draft, while something else is wanted already.
+    scene(&mut p, tab).look_from(ViewFrom::Anterior);
+    until(&mut p, "a draft", |a| {
+        let scene = a.features.volume3d.window(tab).and_then(|w| w.scene());
+        scene.is_some_and(|s| s.seen() == front)
+    });
+    let s = scene(&mut p, tab);
+    assert!(s.marks().iter().any(|m| m.starts_with("Draft")));
+    s.look_from(ViewFrom::Left);
+    let to = place(&mut p);
+    p.hover_at(to);
+    scene(&mut p, tab).press();
+    let pixel = pixel_of(scene(&mut p, tab), data::SPHERE);
+    scene(&mut p, tab).pick(&gfx, pixel);
+    let found = from_middle(answer(&mut p));
+    assert!(is_front(found), "{found:?}");
+
+    // And then the present one.
+    until(&mut p, "the picture", settled);
+    let to = place(&mut p);
+    p.hover_at(to);
+    button(&mut p, to, true);
+    button(&mut p, to, false);
+    let found = from_middle(answer(&mut p));
+    assert!(is_left(found), "{found:?}");
 }
 
 /// Until there is a picture for the new size, the old one is shown in its own shape, and all

@@ -114,6 +114,9 @@ pub struct Gfx {
     speeds: Mutex<[Speed; 2]>,
     /// What `viewer-render` measured, samples in a second.
     trials: Mutex<[Option<f64>; 2]>,
+    /// As if the shader for volume rendering was still being made.
+    #[cfg(test)]
+    pub no_rendering: AtomicBool,
     wake: Arc<dyn Fn() + Send + Sync>,
 }
 
@@ -187,10 +190,22 @@ impl Gfx {
             pace,
             speeds: Mutex::new([Speed(1.0); 2]),
             trials: Mutex::default(),
+            #[cfg(test)]
+            no_rendering: AtomicBool::new(false),
             device: device.clone(),
             queue: queue.clone(),
             wake,
         }))
+    }
+
+    /// The shaders for a picture are there.
+    pub fn is_ready(&self, wanted: &Wanted) -> bool {
+        #[cfg(test)]
+        if self.no_rendering.load(Ordering::Relaxed) && matches!(wanted.mode, RayMode::Volume(_)) {
+            return false;
+        }
+        let masked = wanted.mask.is_some();
+        self.caster.is_ready(&wanted.volume, &wanted.mode, masked)
     }
 
     /// The processor does the work of the adapter.
@@ -797,12 +812,6 @@ impl Picture {
     pub fn is_settled(&self) -> bool {
         let shown = self.shown.as_ref().filter(|s| s.is_full());
         shown.is_some_and(|s| self.asked.as_ref().is_some_and(|a| a.0 == s.wanted))
-    }
-
-    /// A picture of what was wanted last is on the screen, perhaps a draft.
-    pub fn is_answered(&self) -> bool {
-        let asked = self.asked.as_ref().map(|a| &a.0);
-        asked.is_some() && self.shown.as_ref().map(|s| &s.wanted) == asked
     }
 
     /// How much of the full picture is there, 0 to 1.
