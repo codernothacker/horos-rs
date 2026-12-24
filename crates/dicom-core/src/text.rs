@@ -62,7 +62,12 @@ impl CharacterSets {
         }
         value.fill(b' ');
         value[..latin.len()].copy_from_slice(latin);
-        let number = codes[0].rsplit(' ').next().unwrap_or_default();
+        Some(Self::of(codes))
+    }
+
+    fn of(codes: Vec<String>) -> Self {
+        let first = codes.first().map_or("", String::as_str);
+        let number = first.rsplit(' ').next().unwrap_or_default();
         let initial = match number {
             "13" => Upper::Single(encoding_rs::SHIFT_JIS),
             "101" => Upper::Single(encoding_rs::ISO_8859_2),
@@ -80,7 +85,7 @@ impl CharacterSets {
             "58" => Upper::Double(encoding_rs::GBK),
             _ => Upper::Latin1,
         };
-        Some(Self { codes, initial })
+        Self { codes, initial }
     }
 
     /// Decode the values of one element.
@@ -137,6 +142,24 @@ impl CharacterSets {
         }
         values
     }
+}
+
+/// The text that these bytes are in a file with this value of Specific Character Set, for
+/// who reads files without dicom-rs. What it does not know is read as Latin-1.
+pub fn decode_bytes(bytes: &[u8], character_set: &str, is_name: bool) -> String {
+    let codes: Vec<String> = character_set
+        .split('\\')
+        .map(|c| c.trim_matches(['\0', ' ']).to_owned())
+        .collect();
+    let whole = match codes.first().map_or("", String::as_str) {
+        "ISO_IR 192" => Some(encoding_rs::UTF_8),
+        "GB18030" | "GBK" => Some(encoding_rs::GB18030),
+        _ => None,
+    };
+    if let Some(encoding) = whole {
+        return encoding.decode_without_bom_handling(bytes).0.into_owned();
+    }
+    CharacterSets::of(codes).decode(bytes, is_name).join("\\")
 }
 
 /// Single values that dicom-rs 0.10 decodes correctly.
@@ -263,4 +286,28 @@ fn reinterpret(
     let all = 0..bytes.len() as u64;
     let parsed = bounded::read_object(&mut std::io::Cursor::new(&bytes), all, &ts).ok()?;
     parsed.into_iter().next().filter(|e| e.header().tag == tag)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::decode_bytes;
+
+    #[test]
+    fn bytes_in_many_character_sets() {
+        for (bytes, set, text) in [
+            (&b"M\xFCller"[..], "", "M\u{fc}ller"),
+            (b"M\xC3\xBCller", "ISO_IR 192", "M\u{fc}ller"),
+            (b"\xCD\xF5^\xCD\xF5", "GB18030", "\u{738b}^\u{738b}"),
+            (b"\xBB\xE2\\x", "ISO_IR 144 ", "\u{41b}\u{442}\\x"),
+            (
+                b"A=\x1b$B;3ED\x1b(B^\x1b$BB@O:\x1b(B",
+                "\\ISO 2022 IR 87",
+                "A=\u{5c71}\u{7530}^\u{592a}\u{90ce}",
+            ),
+            (b"\x1b$)C\xb1\xe8", "\\ISO 2022 IR 149", "\u{ae40}"),
+            (b"\x1b", "nonsense", ""),
+        ] {
+            assert_eq!(decode_bytes(bytes, set, true), text, "{set}");
+        }
+    }
 }

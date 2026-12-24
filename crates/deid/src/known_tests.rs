@@ -164,6 +164,50 @@ fn a_repeated_name_is_known() {
     assert_gone(&copy.to_ascii_lowercase(), &["smithson"], "");
 }
 
+/// In every text attribute that can stay, whatever the character sets say.
+#[test]
+fn other_spellings_do_not_stay_and_ordinary_words_do() {
+    let names: [(&str, &[u8]); 4] = [
+        ("ISO_IR 100", b"M\xFCller-Str\xF8m^Ute"),
+        ("ISO_IR 192", "Mu\u{308}ller-Strøm^Ute".as_bytes()),
+        // Not what the file says.
+        ("ISO_IR 100", "Müller-Strøm^Ute".as_bytes()),
+        ("", b"Mueller Stroem^Ute"),
+    ];
+    let kept = "Minute Mull, version 3";
+    for (character_set, name) in names {
+        for left in [
+            "Muller scan",
+            "by MUELLER",
+            "Strom 1",
+            "stroems",
+            "Ute's",
+            "mullerstroem",
+        ] {
+            let set = [
+                text(tags::SPECIFIC_CHARACTER_SET, VR::CS, character_set),
+                text(tags::PATIENT_NAME, VR::PN, name),
+                text(tags::MANUFACTURER, VR::LO, left),
+                text(tags::MANUFACTURER_MODEL_NAME, VR::LO, kept),
+                text(tags::BODY_PART_EXAMINED, VR::CS, "MUELLER"),
+                text(tags::PROTOCOL_NAME, VR::LO, b"M\xDCLLER".to_vec()),
+            ];
+            for (uid, syntax) in SYNTAXES {
+                let source = file(&set, uid, syntax);
+                let (copy, _) = Session::new(open()).deidentify_bytes(&source).unwrap();
+                let copy = plain(&copy, uid);
+                assert_gone(&copy, &["mueller", left], left);
+                let name = copy
+                    .windows(6)
+                    .any(|w| w == b"M\xDCLLER".to_ascii_lowercase());
+                assert!(!name, "{character_set}");
+                let kept = kept.to_ascii_lowercase();
+                assert!(copy.windows(kept.len()).any(|w| w == kept.as_bytes()));
+            }
+        }
+    }
+}
+
 /// Names and numbers that are in what this software writes, or in any image.
 #[test]
 fn ordinary_words_are_no_reason_to_refuse() {

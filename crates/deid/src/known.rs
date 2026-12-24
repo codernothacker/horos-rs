@@ -1,8 +1,11 @@
 //! What identifies the patient and staff in a source, and the search for it in the
 //! finished copy.
 
+use std::collections::BTreeSet;
+
 use dicom_core::{Tag, VR};
 use dicom_dictionary_std::tags;
+use viewer_dicom_core::decode_bytes;
 
 use crate::clean::{BLANK_PDF, DUMMY, DUMMY_SCHEME, SAFE_TEXT};
 use crate::counts::COUNTS;
@@ -13,6 +16,7 @@ use crate::dates;
 use crate::error::{Error, Result};
 use crate::mapping::Mapping;
 use crate::profile::{Profile, is_age, is_code, is_number};
+use crate::spelling::{self, Name, Text};
 
 /// Looked for inside of other values, where they get when a length is damaged.
 const SWALLOWED: &[Tag] = &[
@@ -31,35 +35,46 @@ const SWALLOWED: &[Tag] = &[
     tags::ADMISSION_ID,
 ];
 
-/// Names, numbers and birth dates, in lower case and of three bytes or more. Shorter
-/// ones are in every text by chance.
+/// What stands for somebody in a source, to look for it in the copy.
 #[derive(Default)]
-pub(crate) struct Known(Vec<Vec<u8>>);
+pub(crate) struct Known {
+    /// In all spellings.
+    names: BTreeSet<Name>,
+    /// Numbers and birth dates, in lower case and of three bytes or more, as they are and in
+    /// UTF-8. Shorter ones are in every text by chance.
+    numbers: BTreeSet<Vec<u8>>,
+    /// Names as they are, for what is not text, or not in the encoding that the file says.
+    /// Only those that count inside of a word.
+    encoded: BTreeSet<Vec<u8>>,
+    /// Every character set that the sources name.
+    character_sets: BTreeSet<String>,
+}
 
 impl Known {
     /// Also from values of other elements, private ones too, that have swallowed one.
     pub fn of(set: &[Element]) -> Self {
         let mut out = Self::default();
+        out.collect_character_sets(set);
         out.collect(set);
-        out.0.sort();
-        out.0.dedup();
         out
     }
 
     pub fn merge(&mut self, other: Self) {
-        self.0.extend(other.0);
-        self.0.sort();
-        self.0.dedup();
+        self.names.extend(other.names);
+        self.numbers.extend(other.numbers);
+        self.encoded.extend(other.encoded);
+        self.character_sets.extend(other.character_sets);
     }
 
-    fn collect(&mut self, set: &[Element]) {
+    fn collect_character_sets(&mut self, set: &[Element]) {
         for e in set {
             match &e.value {
-                Value::Items(items) => items.iter().for_each(|i| self.collect(i)),
-                Value::Bytes(bytes) if e.tag != PIXEL_DATA => {
-                    self.add(e.tag, bytes);
-                    for (tag, bytes) in swallowed(bytes) {
-                        self.add(tag, bytes);
+                Value::Items(items) => items.iter().for_each(|i| self.collect_character_sets(i)),
+                Value::Bytes(bytes) if e.tag == tags::SPECIFIC_CHARACTER_SET => {
+                    let text = String::from_utf8_lossy(trim(bytes)).into_owned();
+                    // Nobody uses more, and all text is read in each of them.
+                    if !text.is_empty() && self.character_sets.len() < 4 {
+                        self.character_sets.insert(text);
                     }
                 }
                 _ => {}
@@ -67,12 +82,28 @@ impl Known {
         }
     }
 
-    fn add(&mut self, tag: Tag, value: &[u8]) {
+    fn collect(&mut self, set: &[Element]) {
+        for e in set {
+            match &e.value {
+                Value::Items(items) => items.iter().for_each(|i| self.collect(i)),
+                Value::Bytes(bytes) if e.tag != PIXEL_DATA => {
+                    self.add(e.tag, e.vr, bytes);
+                    for (tag, bytes) in swallowed(bytes) {
+                        self.add(tag, VR::UN, bytes);
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    fn add(&mut self, tag: Tag, vr: VR, value: &[u8]) {
         if tag == tags::PATIENT_BIRTH_DATE {
             return self.add_date(trim(value));
         }
         let whole = is_whole(tag);
-        if !whole && dictionary_vr(tag).map(|v| v.relaxed()) != Some(VR::PN) {
+        let name = vr == VR::PN || dictionary_vr(tag).map(|v| v.relaxed()) == Some(VR::PN);
+        if !whole && !name {
             return;
         }
         // Control characters are not allowed in either. One begins a change of the
@@ -82,16 +113,37 @@ impl Known {
             b'^' | b'=' | b' ' | b',' | b'.' => !whole,
             _ => is_control(*b),
         };
-        let parts = value.split(separator).map(trim);
-        let parts = parts.filter(|p| p.len() >= 3);
-        self.0.extend(parts.map(<[u8]>::to_ascii_lowercase));
+        for part in value.split(separator).map(trim) {
+            let read = self.read(part, name);
+            // A number, or a name that has one.
+            if read.iter().any(|t| t.chars().any(char::is_numeric)) {
+                let read = read.iter().map(|t| t.to_lowercase().into_bytes());
+                let all = read.chain([part.to_ascii_lowercase()]);
+                self.numbers.extend(all.filter(|n| n.len() >= 3));
+            } else if part.len() >= 5 {
+                let mut names = BTreeSet::new();
+                read.iter().for_each(|t| spelling::add(&mut names, t, true));
+                if names.iter().any(Name::is_inside) {
+                    self.encoded.insert(part.to_ascii_lowercase());
+                }
+            }
+        }
+        for part in value.split(|b| *b == b'\\' || is_control(*b)) {
+            for text in self.read(part, name) {
+                // The letters of a number are no name.
+                if whole && text.chars().any(char::is_numeric) {
+                    continue;
+                }
+                spelling::add(&mut self.names, &text, whole);
+            }
+        }
     }
 
     /// As it is, and in the forms that people write.
     fn add_date(&mut self, date: &[u8]) {
         if let Some(date) = date.get(..8).filter(|d| d.iter().all(u8::is_ascii_digit)) {
             let ((y, m), d) = (date[..6].split_at(4), &date[6..]);
-            self.0.push(date.to_vec());
+            self.numbers.insert(date.to_vec());
             for (parts, between) in [
                 ([y, m, d], b"-"),
                 ([y, m, d], b"."),
@@ -101,18 +153,64 @@ impl Known {
                 ([d, m, y], b"-"),
                 ([m, d, y], b"/"),
             ] {
-                self.0.push(parts.join(&between[..]));
+                self.numbers.insert(parts.join(&between[..]));
             }
         }
     }
 
-    pub fn is_in(&self, text: &[u8], shortest: usize) -> bool {
-        let text = text.to_ascii_lowercase();
-        let known = self.0.iter().filter(|n| n.len() >= shortest);
-        known
-            .into_iter()
-            .any(|n| text.windows(n.len()).any(|w| w == n.as_slice()))
+    /// Text in every character set that it can be in. A file does not always tell the truth
+    /// about that, and UTF-8 is hardly anything else by chance.
+    fn read(&self, bytes: &[u8], name: bool) -> Vec<String> {
+        if bytes.iter().all(|b| b.is_ascii() && *b != 0x1B) {
+            return vec![String::from_utf8_lossy(bytes).into_owned()];
+        }
+        let mut out: Vec<String> = Vec::new();
+        out.extend(std::str::from_utf8(bytes).ok().map(str::to_owned));
+        let latin = |s: &&str| !matches!(*s, "ISO_IR 6" | "ISO_IR 100" | "ISO_IR 192");
+        let sets = self.character_sets.iter().map(String::as_str);
+        let other = match out.is_empty() {
+            true => sets.collect::<Vec<_>>(),
+            false => sets.filter(latin).collect(),
+        };
+        out.extend(other.iter().map(|s| decode_bytes(bytes, s, name)));
+        if out.is_empty() {
+            out.push(decode_bytes(bytes, "", name));
+        }
+        out.dedup();
+        out
     }
+
+    /// Whether the text says who somebody is. Names and numbers with fewer characters than
+    /// `shortest` do not count.
+    pub fn is_in_text(&self, text: &[u8], shortest: usize) -> bool {
+        // Most copies have hundreds of short values without a letter.
+        if text.is_empty() {
+            return false;
+        }
+        let small = text.to_ascii_lowercase();
+        let long = |n: &&Vec<u8>| n.len() >= shortest;
+        if holds(&small, self.numbers.iter().filter(long)) || holds(&small, &self.encoded) {
+            return true;
+        }
+        self.read(text, false).iter().any(|text| {
+            !text.is_ascii() && {
+                let small = text.to_lowercase();
+                holds(small.as_bytes(), self.numbers.iter().filter(long))
+            } || Text::new(text).names(&self.names, shortest)
+        })
+    }
+
+    /// The same for what is not text, where short ones are by chance.
+    pub fn is_in_bytes(&self, bytes: &[u8]) -> bool {
+        let small = bytes.to_ascii_lowercase();
+        let long = self.numbers.iter().filter(|n| n.len() >= 5);
+        holds(&small, long) || holds(&small, &self.encoded)
+    }
+}
+
+fn holds<'n>(text: &[u8], names: impl IntoIterator<Item = &'n Vec<u8>>) -> bool {
+    let mut names = names.into_iter();
+    names.any(|n| text.windows(n.len()).any(|w| w == n.as_slice()))
 }
 
 /// Numbers and the institution, which count only in one piece. Other names are looked for by
@@ -269,15 +367,16 @@ fn verify_element(
     let bytes = e.bytes();
     let clean = if !is_text(vr) {
         let count = unit(e.vr) == 0 || fits_count(e.tag, bytes.len() / unit(e.vr));
-        count && swallowed(bytes).next().is_none() && !known.is_in(bytes, 5)
+        count && swallowed(bytes).next().is_none() && !known.is_in_bytes(bytes)
     } else if patient {
         let value = trim(bytes);
         value.is_empty() || value == DUMMY.as_bytes() || mapping.is_pseudonym(value)
     } else {
         let mut values = bytes.split(|b| *b == b'\\').map(trim);
-        let short = if vr == VR::CS { 4 } else { 3 };
+        let short = if vr == VR::CS { 4 } else { 0 };
         // The whole value too, because text on several lines is not divided.
-        values.all(|v| is_harmless(e.tag, vr, v) || !known.is_in(v, short)) && fits_text(bytes, vr)
+        values.all(|v| is_harmless(e.tag, vr, v) || !known.is_in_text(v, short))
+            && fits_text(bytes, vr)
             || bytes == BLANK_PDF
     };
     match clean {

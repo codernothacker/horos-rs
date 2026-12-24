@@ -42,7 +42,10 @@ fn main() {
         Some("volume3d") => Some(volume3d::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),
         Some("print") => Some(print::make(&folder)),
-        Some("media") => Some(media::make(&folder)),
+        Some("media") => {
+            let made = media::make(&folder);
+            Some(made.and_then(|n| Ok(n + media::with_rois(&folder)?)))
+        }
         Some("report") => Some(report::make(&folder)),
         Some("roi") => Some(roi::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),

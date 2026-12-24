@@ -7,7 +7,7 @@
 use crate::browser;
 use crate::pacs::export::{check_mapping, is_inside};
 use crate::roi::copies;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::ControlFlow;
 use std::path::{Path, PathBuf};
 use viewer_deid::{Profile, Session};
@@ -16,7 +16,7 @@ use viewer_media::{
     Added, Container, Error, Forbidden, LeftOut, MediaProfile, Note, Progress, Report, Request,
     Room, syntax_name,
 };
-use viewer_roi_store::{RoiCopies, Summary};
+use viewer_roi_store::{Preview, RoiCopies, Summary};
 
 const NOT_FINISHED: &str = " - not finished";
 
@@ -139,7 +139,7 @@ pub struct Order {
     /// None for copies as they are, with the names of the patients.
     pub deidentify: Option<Profile>,
     /// ROIs in de-identified copies. Others have all files anyway.
-    pub rois: copies::Choice,
+    pub rois: copies::Wanted,
     /// A folder that exists.
     pub folder: PathBuf,
     /// Of what is made in it, without the ending.
@@ -238,7 +238,7 @@ impl Rois {
         &self,
         session: &mut Session,
         copied: &[&Path],
-        texts: bool,
+        texts: &HashSet<String>,
         summary: &mut Summary,
     ) -> Vec<Added> {
         let uid = |path: &&Path| Some((self.uids.get(*path)?.clone(), path.to_path_buf()));
@@ -253,6 +253,22 @@ impl Rois {
             }));
         }
         out
+    }
+}
+
+/// The ROIs that can go along, before the export is started.
+pub fn look_for_rois(library: &Library, what: &What) -> Result<Preview, String> {
+    match what {
+        What::Studies(ids) => copies::look(library, ids, |_| true),
+        What::Series(ids) => {
+            let mut studies: Vec<StudyId> = Vec::new();
+            for file in collect(library, what)?.files {
+                if !studies.contains(&file.study) {
+                    studies.push(file.study);
+                }
+            }
+            copies::look(library, &studies, |f| ids.contains(&f.series))
+        }
     }
 }
 
@@ -624,7 +640,7 @@ pub fn run(
     let made = match &mut session {
         Some(session) => {
             let mut add = |session: &mut Session, copied: &[&Path]| {
-                let files = rois.make(session, copied, order.rois.texts, &mut summary);
+                let files = rois.make(session, copied, &order.rois.texts, &mut summary);
                 made_anew = files.len();
                 files
             };

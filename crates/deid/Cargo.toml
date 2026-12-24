@@ -16,6 +16,7 @@ flate2 = "1"
 getrandom = "0.4"
 tempfile = "3"
 thiserror = "2"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 viewer-types = { path = "../types" }
