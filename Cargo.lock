@@ -4333,6 +4333,19 @@ name = "viewer-types"
 version = "0.0.1"
 
 [[package]]
+name = "viewer-volume-edit"
+version = "0.0.1"
+dependencies = [
+ "pollster 0.4.0",
+ "thiserror 2.0.24",
+ "viewer-render",
+ "viewer-roi",
+ "viewer-roi-tools",
+ "viewer-surface",
+ "viewer-types",
+]
+
+[[package]]
 name = "wasi"
 version = "0.11.1+wasi-snapshot-preview1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
