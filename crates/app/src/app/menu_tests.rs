@@ -124,3 +124,66 @@ fn a_movie_of_the_series_in_front_with_the_key() {
     p.run_steps(5);
     assert_eq!(app(&mut p).features.movie.pages.len(), 1);
 }
+
+/// Every entry of every menu of the bar, by opening them one after the other, is found.
+#[test]
+fn the_command_search_finds_every_entry_and_does_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    open(&mut p, "EX-0003");
+    p.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    p.run_steps(3);
+    let all = app(&mut p).search.as_ref().unwrap().1.all().to_vec();
+    assert!(all.len() > 120, "{}", all.len());
+    for name in [
+        "Import Files…",
+        "Flip Image Vertical",
+        "3D MIP",
+        "Quit",
+        "Oval",
+    ] {
+        assert!(all.iter().any(|f| f.name == name), "{name}");
+    }
+    p.key_press(Key::Escape);
+    p.run_steps(3);
+    assert!(app(&mut p).search.is_none());
+    let labels = |p: &Program| -> Vec<String> {
+        use eframe::egui::accesskit::Role;
+        let entries = p.query_all_by(|n| {
+            matches!(n.role(), Role::Button | Role::CheckBox | Role::RadioButton)
+        });
+        entries.filter_map(|n| n.accesskit_node().label()).collect()
+    };
+    let before = labels(&p);
+    for name in ["File", "Network", "Edit", "2D Viewer", "ROI", "Window"] {
+        menu(&p, name).click();
+        p.run_steps(3);
+        let mut shown = labels(&p);
+        for label in &before {
+            if let Some(i) = shown.iter().position(|l| l == label) {
+                shown.remove(i);
+            }
+        }
+        assert!(!shown.is_empty(), "{name}");
+        for label in shown {
+            let known = |f: &crate::look::search::Function| {
+                label.starts_with(&f.name) || f.menus.iter().any(|m| label.starts_with(m))
+            };
+            assert!(all.iter().any(known), "{name}: {label}");
+        }
+        p.key_press(Key::Escape);
+        p.run_steps(3);
+    }
+
+    // Typed and done with the keyboard.
+    p.key_press_modifiers(Modifiers::COMMAND, Key::K);
+    p.run_steps(3);
+    p.event(eframe::egui::Event::Text("flip vert".into()));
+    p.run_steps(3);
+    p.key_press(Key::Enter);
+    p.run_steps(3);
+    let a = app(&mut p);
+    assert!(a.search.is_none());
+    let view = a.views.values().next().unwrap();
+    assert!(view.active().unwrap().viewport.state().flip_v);
+}

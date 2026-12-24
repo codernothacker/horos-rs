@@ -7,6 +7,7 @@
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
 use crate::browser::{self, Activity};
+use crate::look::search;
 use crate::mpr::look::SavedLook;
 use crate::settings::Settings;
 use crate::tasks::Services;
@@ -329,7 +330,7 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
         [a, b] => {
             let possible = a.frame_count > 1 && b.frame_count > 1;
             ui.add_enabled_ui(possible, |ui| {
-                ui.menu_button("Fuse in MPR", |ui| {
+                search::sub(ui, "Fuse in MPR", |ui| {
                     for (base, over) in [(a, b), (b, a)] {
                         let names = [over, base].map(|s| {
                             let title = browser::series_title(s);

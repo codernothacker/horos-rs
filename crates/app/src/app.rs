@@ -15,6 +15,7 @@ use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Feature
 use crate::films;
 use crate::flow::{Flow, Outcome};
 use crate::handover::{self, Desk, Paths, Start};
+use crate::look::{self, search::Search};
 use crate::lost::{self, Lost};
 use crate::opening;
 use crate::restart::Restart;
@@ -177,6 +178,8 @@ impl Shell {
         }
         let adapter = adapter::in_use(&info);
         app.graphics_note = adapter.note();
+        look::set_software(&cc.egui_ctx, adapter.software());
+        look::more_letters(&cc.egui_ctx);
         if let Some(flow) = &flow {
             let name = format!("{} [{}]", info.name, info.backend);
             flow.set_adapter(name, adapter.software());
@@ -461,6 +464,8 @@ pub struct App {
     /// The study that was in front last.
     last_view: Option<ViewId>,
     width: f32,
+    /// The command search, and the window that it is in.
+    search: Option<(ViewportId, Search)>,
     /// The tab that covers the screen, and whether the system has done that already.
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
@@ -527,6 +532,7 @@ impl App {
             files_dialog,
             last_view: None,
             width: 0.0,
+            search: None,
             full_screen: None,
             features: Features::default(),
             backups: Backups::default(),

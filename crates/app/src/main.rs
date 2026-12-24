@@ -18,6 +18,7 @@ mod gpu_info;
 mod handover;
 mod hero;
 mod icon;
+mod look;
 mod lost;
 mod media;
 mod metadata;

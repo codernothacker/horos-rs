@@ -1,39 +1,39 @@
 //! Colours, type and the few widgets of our own. Everything about the look is here.
 
+use crate::look;
 use eframe::egui::containers::menu::is_in_menu;
 use eframe::egui::{
-    self, Color32, CornerRadius, FontData, FontDefinitions, FontFamily, FontId, Galley, Margin,
-    Painter, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui,
-    WidgetInfo, WidgetText, pos2, vec2,
+    self, Color32, CornerRadius, FontId, Galley, Margin, Painter, Pos2, Rect, Response, Role,
+    Sense, Stroke, StrokeKind, TextStyle, TextWrapMode, Ui, WidgetInfo, WidgetText, pos2, vec2,
 };
 use std::sync::Arc;
 
-// The grey of the Mac in its dark look. The images are the brightest there is.
+// Of the windows and lists that do not float, see [`look`] for the rest. The images are the
+// brightest there is.
 
 /// Behind the images. Nothing else is black.
 pub const IMAGE: Color32 = Color32::BLACK;
 /// Lists and thumbnails.
-pub const WELL: Color32 = Color32::from_rgb(0x1e, 0x1e, 0x1e);
+pub const WELL: Color32 = Color32::from_rgb(0x11, 0x14, 0x1b);
 /// Every second line of a list.
-pub const STRIPE: Color32 = Color32::from_rgb(0x28, 0x28, 0x28);
+pub const STRIPE: Color32 = Color32::from_rgb(0x16, 0x1a, 0x22);
 /// Bars and panels. The main window starts with this colour, so nothing there fills an area
 /// with it: each layer over the whole window costs a software adapter tens of milliseconds.
-pub const PANEL: Color32 = Color32::from_rgb(0x36, 0x36, 0x36);
+pub const PANEL: Color32 = Color32::from_rgb(0x1a, 0x1e, 0x27);
 /// Controls on a panel, and hovered rows.
-pub const RAISED: Color32 = Color32::from_rgb(0x4d, 0x4d, 0x4d);
-pub const HOVER: Color32 = Color32::from_rgb(0x5a, 0x5a, 0x5a);
+pub const RAISED: Color32 = Color32::from_rgb(0x2c, 0x32, 0x3e);
+pub const HOVER: Color32 = Color32::from_rgb(0x3a, 0x42, 0x50);
 /// A tool that is on or held down.
-pub const PRESSED: Color32 = Color32::from_rgb(0x74, 0x74, 0x74);
-pub const LINE: Color32 = Color32::from_rgb(0x4a, 0x4a, 0x4a);
-pub const TEXT: Color32 = Color32::from_rgb(0xe4, 0xe4, 0xe4);
-pub const DIM: Color32 = Color32::from_rgb(0xa8, 0xa8, 0xa8);
+pub const PRESSED: Color32 = Color32::from_rgb(0x4c, 0x56, 0x68);
+pub const LINE: Color32 = Color32::from_rgb(0x2f, 0x35, 0x41);
+pub const TEXT: Color32 = look::INK;
+pub const DIM: Color32 = look::DIM;
 /// Marks, and what has the keyboard.
-pub const ACCENT: Color32 = Color32::from_rgb(0x4c, 0xa3, 0xff);
+pub const ACCENT: Color32 = Color32::from_rgb(0x7d, 0xb4, 0xff);
 /// Behind the chosen line of a list. White is readable on it.
-pub const SELECTED: Color32 = Color32::from_rgb(0x00, 0x58, 0xd0);
-pub const WARN: Color32 = Color32::from_rgb(0xe8, 0xb4, 0x58);
+pub const SELECTED: Color32 = Color32::from_rgb(0x2f, 0x52, 0x8f);
+pub const WARN: Color32 = look::WARN;
 pub const ERROR: Color32 = Color32::from_rgb(0xf2, 0x8b, 0x7a);
-/// Text on images.
 /// The frame of the view that is used, among several.
 pub const ACTIVE: Color32 = Color32::from_rgb(222, 22, 22);
 /// The frame of key images.
@@ -48,24 +48,22 @@ pub const WARN_ON_LIGHT: Color32 = Color32::from_rgb(140, 40, 0);
 pub const SERIES_SHOWN: Color32 = Color32::from_rgb(249, 240, 140);
 pub const ANNOTATION: Color32 = Color32::WHITE;
 
-/// The type sizes of the Mac: lists and controls, and what is below icons and in small
+/// The type sizes: lists and controls, and what is below icons and in small
 /// controls.
 pub const BODY: f32 = 13.0;
 pub const SMALL: f32 = 11.0;
 /// Of a list.
 pub const ROW: f32 = 20.0;
 pub const CONTROL: f32 = 24.0;
-pub const RADIUS: CornerRadius = CornerRadius::same(4);
+pub const RADIUS: CornerRadius = CornerRadius::same(7);
 
 pub fn font(size: f32) -> FontId {
     FontId::proportional(size)
 }
 
-/// For the studies in the list. The normal one where the system has none.
-const BOLD: &str = "bold";
-
+/// For the studies in the list.
 pub fn bold(size: f32) -> FontId {
-    FontId::new(size, FontFamily::Name(BOLD.into()))
+    look::text(size, look::Weight::Semi)
 }
 
 pub fn program_icon() -> egui::IconData {
@@ -78,44 +76,7 @@ pub fn program_icon() -> egui::IconData {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    // The font of the system reads best at small sizes. Its absence is no problem.
-    let (normal, bold): (&[&str], &[&str]) = if cfg!(windows) {
-        (
-            &[r"C:\Windows\Fonts\segoeui.ttf"],
-            &[
-                r"C:\Windows\Fonts\seguisb.ttf",
-                r"C:\Windows\Fonts\segoeuib.ttf",
-            ],
-        )
-    } else {
-        (
-            &["/System/Library/Fonts/SFNS.ttf"],
-            &["/System/Library/Fonts/Supplemental/Arial Bold.ttf"],
-        )
-    };
-    let mut fonts = FontDefinitions::default();
-    let mut names = fonts
-        .families
-        .get(&FontFamily::Proportional)
-        .cloned()
-        .unwrap_or_default();
-    let mut add = |name: &str, files: &[&str]| {
-        let bytes = files.iter().find_map(|f| std::fs::read(f).ok())?;
-        let data = Arc::new(FontData::from_owned(bytes));
-        fonts.font_data.insert(name.into(), data);
-        Some(name.to_owned())
-    };
-    if let Some(name) = add("system-ui", normal) {
-        names.insert(0, name);
-    }
-    let heavy = add("system-ui-bold", bold);
-    fonts
-        .families
-        .insert(FontFamily::Proportional, names.clone());
-    // Letters that it does not have come from the normal one.
-    let heavy = heavy.into_iter().chain(names).collect();
-    fonts.families.insert(FontFamily::Name(BOLD.into()), heavy);
-    ctx.set_fonts(fonts);
+    ctx.set_fonts(look::fonts());
     // Images are judged in the dark, whatever the system uses.
     ctx.set_theme(egui::Theme::Dark);
     ctx.style_mut_of(egui::Theme::Dark, |style| {
