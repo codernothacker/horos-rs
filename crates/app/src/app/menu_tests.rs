@@ -1,5 +1,5 @@
 use super::Tab;
-use crate::testing::{Program, app, open, until, with_studies};
+use crate::testing::{Program, app, open, show_menu_bar, until, with_studies};
 use eframe::egui::{Key, Modifiers};
 use egui_kittest::kittest::{NodeT, Queryable};
 
@@ -18,6 +18,7 @@ fn is_grey(p: &Program, name: &str) -> bool {
 fn menus_follow_the_window_in_front() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = with_studies(folder.path());
+    show_menu_bar(&mut p);
     let bar = [
         "File",
         "Network",
@@ -76,6 +77,7 @@ fn menus_follow_the_window_in_front() {
 fn the_command_search_finds_every_entry_and_does_it() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = with_studies(folder.path());
+    show_menu_bar(&mut p);
     open(&mut p, "EX-0003");
     p.key_press_modifiers(Modifiers::COMMAND, Key::K);
     p.run_steps(3);

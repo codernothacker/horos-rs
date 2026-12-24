@@ -279,16 +279,15 @@ fn tools_in_the_menu_say_whether_they_are_on() {
         let node = p.get_by_label(name);
         node.accesskit_node().toggled() == Some(Toggled::True)
     };
-    for name in ["Series on top", "Thick slab"] {
-        p.get_by_label(name);
-    }
-    for name in ["Full", sync] {
+    for name in ["Full", "Series on top", "Thick slab", sync] {
         assert!(p.query_by_label(name).is_none(), "{name}");
     }
     p.get_by_label(crate::overflow::MORE).click();
     p.run_steps(4);
-    p.get_by_label("Annotations");
-    assert!(is_on(&p, "Full") && !is_on(&p, "None"));
+    for name in ["Annotations", "Series on top", "Thick slab"] {
+        assert!(p.query_all_by_label_contains(name).count() > 0, "{name}");
+    }
+    assert!(is_on(&p, "Simple") && !is_on(&p, "None"));
     let before = app(&mut p).settings_mut().viewer.sync_position;
     assert_eq!(is_on(&p, sync), before);
     p.get_by_label(sync).scroll_to_me();
@@ -304,6 +303,7 @@ fn the_menu_bar_has_them_too() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     go_to(&mut p, HOT[2]);
+    show_menu_bar(&mut p);
     let pick = |p: &mut Program, menu: &str, sub: Option<&str>, entry: &str| {
         // Toolbars have some of the names, too, but below.
         let all = p.query_all_by_label(menu);

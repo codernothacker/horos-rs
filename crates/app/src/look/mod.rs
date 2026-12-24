@@ -2,7 +2,7 @@
 //! and controls float above them. The widgets are in [`widgets`], the pictures on them in
 //! [`glyph`], and what finds every function by its name in [`search`].
 
-// Until the start screen and the viewer use all of it.
+// Some of it is only for the start screen.
 #![allow(dead_code)]
 
 mod day;

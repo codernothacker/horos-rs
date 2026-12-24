@@ -50,6 +50,9 @@ fn idle(p: &mut Program) {
 fn click(p: &mut Program, label: &str) {
     // A dialog that has just opened finds its place with the first frames.
     p.run_steps(2);
+    if label == "File" {
+        show_menu_bar(p);
+    }
     p.get_by_label(label).click();
     p.run_steps(2);
 }

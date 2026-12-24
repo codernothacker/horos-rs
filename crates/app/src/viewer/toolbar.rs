@@ -306,6 +306,10 @@ impl StudyView {
                 Entry::Space => {}
             }
         }
+        let text = "Place in the body, when a volume is loaded";
+        if ui.checkbox(&mut cx.settings.scout, text).changed() {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
         let hint = "Hide controls (J)";
         if ui.button(hint).clicked() {
             cx.settings.controls_hidden = true;
@@ -387,11 +391,19 @@ impl StudyView {
                     self.rois.set_tool((!used).then_some(Roi::Select));
                 }
             }
+            InDock::Cine if !on && self.active().is_some_and(Content::playing) => {
+                let hint = "Stop (space bar)";
+                if widgets::plain(ui, size.control(), Glyph::Stop, true, hint, "").clicked() {
+                    self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
+                }
+            }
             InDock::Slab | InDock::Fusion | InDock::Cine => {
                 let (panel, glyph, name, hint) = match item.what {
-                    InDock::Slab => (Panel::Slab, Glyph::Slab, "Thick slab", "Thick slab tools"),
-                    InDock::Fusion => (Panel::Fusion, Glyph::Layers, "Fusion", "Fusion tools"),
-                    _ => (Panel::Cine, Glyph::Film, "Cine", "Cine tools"),
+                    InDock::Slab => (Panel::Slab, Glyph::Slab, "Thick slab", "Tools for a slab"),
+                    InDock::Fusion => {
+                        (Panel::Fusion, Glyph::Layers, "Fusion", "Tools for a fusion")
+                    }
+                    _ => (Panel::Cine, Glyph::Film, "Cine", "Tools for a cine loop"),
                 };
                 if show(glyph, name, hint) {
                     self.rois.set_tool(None);

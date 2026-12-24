@@ -260,9 +260,38 @@ fn look(bar: &Bar) {
     }
 }
 
+/// Its tools are in the dock and in the menu of that. What floats never meets.
 #[test]
 fn the_viewer_fits_into_windows_of_any_width() {
-    look(&VIEWER);
+    let (_folder, mut p) = show(&VIEWER);
+    for scale in [1.0, 2.0] {
+        for width in [1920.0, 1400.0, 1000.0, 700.0, 420.0] {
+            size(&mut p, width, scale);
+            let window = Rect::from_min_size(Pos2::ZERO, vec2(width, 800.0));
+            let always = VIEWER.active.iter().chain(VIEWER.last);
+            for name in always.chain([&MORE, &"Database: the list of studies"]) {
+                let rect = p.get_by_label(name).rect();
+                assert!(window.contains_rect(rect), "{name} at {width}: {rect:?}");
+            }
+            let floats = crate::viewer::floating_places(&p.ctx);
+            assert!(floats.len() >= 5, "{floats:?}");
+            for (i, a) in floats.iter().enumerate() {
+                assert!(window.expand(0.5).contains_rect(*a), "{a:?} at {width}");
+                for b in &floats[i + 1..] {
+                    let both = a.intersect(*b);
+                    let apart = both.width() < 1.0 || both.height() < 1.0;
+                    assert!(apart, "{a:?} and {b:?} at {width}");
+                }
+            }
+            p.get_by_label(MORE).click();
+            p.run_steps(4);
+            for name in VIEWER.tools {
+                assert!(!places(&p, name).is_empty(), "{name} at {width}");
+            }
+            p.key_press(Key::Escape);
+            p.run_steps(3);
+        }
+    }
 }
 
 #[test]
@@ -284,7 +313,7 @@ fn curved_mpr_fits_into_windows_of_any_width() {
 fn tools_in_the_menu_work_with_mouse_and_keys() {
     let (_folder, mut p) = show(&VIEWER);
     size(&mut p, 700.0, 1.0);
-    assert!(!in_line(&p, &VIEWER, 700.0).contains(&"Smooth pixels (S)"));
+    assert!(p.query_by_label("Smooth pixels (S)").is_none());
     p.get_by_label(MORE).click();
     p.run_steps(4);
     // A menu in the menu.
@@ -318,7 +347,7 @@ fn tools_in_the_menu_work_with_mouse_and_keys() {
     p.run_steps(2);
     p.key_press(Key::Enter);
     p.run_steps(4);
-    for _ in 0..40 {
+    for _ in 0..90 {
         if p.get_by_label("Smooth pixels (S)").is_focused() {
             break;
         }

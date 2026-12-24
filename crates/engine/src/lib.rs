@@ -35,7 +35,7 @@ pub use acquisition::AcquisitionInfo;
 pub use annotation::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Annotations, EdgeLabels,
     Identity, Probe, ProbeValue, ScaleBar, annotate, annotation_field, annotation_lines,
-    direction_label, edge_labels, header_edge_labels, probe, scale_bar,
+    direction_label, edge_labels, header_edge_labels, person_name, probe, scale_bar,
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
 pub use color_table::{ColorTable, color_table, color_table_names};

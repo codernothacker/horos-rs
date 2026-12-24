@@ -71,6 +71,10 @@ pub struct Content {
     /// pixels.
     free: Rect,
     margins: [f64; 4],
+    /// Where the lowest text ends at most, see [`ImageText::line`].
+    pub(super) text_line: f32,
+    /// The reason why it does not follow, and since when that is written there, in seconds.
+    told: Option<(String, f64)>,
     /// Of the last step: positive, negative, or 0.
     direction: i32,
     wheel: f32,
@@ -220,6 +224,8 @@ impl Content {
             focus: None,
             free: Rect::EVERYTHING,
             margins: [0.0; 4],
+            text_line: f32::INFINITY,
+            told: None,
             direction: 0,
             wheel: 0.0,
             dragging: None,
@@ -626,7 +632,9 @@ impl Content {
                 source: entry.source.clone(),
             };
             let frame = Arc::clone(&shown.frame);
-            Some(Canvas::new(place, frame, rect, view, size, scale))
+            let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
+            canvas.room = self.free.intersect(rect);
+            Some(canvas)
         };
         places.zip(&self.cells).filter_map(canvas).collect()
     }
@@ -751,8 +759,11 @@ impl Content {
         let refused = marks.refused.as_deref();
         let refused = refused.filter(|_| input.settings.annotations);
         let mut refused = refused.zip(spots.first().map(|p| p.0));
-        let chip =
-            refused.map(|(text, rect)| (text, refusal_place(ui, rect, text, theme::WARN, 0.0)));
+        let short = self.is_told(ui, refused.map(|r| r.0));
+        let chip = refused.map(|(text, rect)| {
+            let shown = if short { "Not linked" } else { text };
+            (text, refusal_place(ui, rect, shown, theme::WARN, 0.0))
+        });
         // How far down the next one goes, for each cell.
         let mut down = vec![0.0; places.len()];
         let mut placed = |cell: usize, place: &Notice| {
@@ -825,10 +836,11 @@ impl Content {
         self.position_mark(ui, rect);
         self.status(ui, &places, response);
         if let Some((text, place)) = chip {
-            refusal(ui, "refusal", text, place, text);
+            let hint = if short { text } else { "" };
+            refusal(ui, "refusal", text, place, hint);
         }
         for (cell, text, place) in faults {
-            refusal(ui, ("film", cell), &text, place, &text);
+            refusal(ui, ("film", cell), &text, place, "");
         }
         for (i, (cell, mark, place)) in more.into_iter().enumerate() {
             #[cfg(test)]
@@ -836,6 +848,29 @@ impl Content {
             refusal(ui, ("kind", cell, i), &mark.text, place, &mark.hint);
         }
         self.marks = marks;
+    }
+
+    /// Whether the reason was there long enough to be read. Then a few words are enough, and
+    /// the rest comes with the mouse.
+    fn is_told(&mut self, ui: &Ui, reason: Option<&str>) -> bool {
+        let Some(reason) = reason else {
+            self.told = None;
+            return false;
+        };
+        let now = ui.input(|i| i.time);
+        let since = match &self.told {
+            Some((text, since)) if text == reason => *since,
+            _ => {
+                self.told = Some((reason.to_owned(), now));
+                now
+            }
+        };
+        let rest = since + READING - now;
+        if rest > 0.0 {
+            let rest = std::time::Duration::from_secs_f64(rest);
+            ui.ctx().request_repaint_after(rest);
+        }
+        rest <= 0.0
     }
 
     /// Where notices can begin in each cell: not below controls, and not on the date and the
@@ -991,7 +1026,12 @@ impl Content {
         }
         let painter = ui.painter().with_clip_rect(rect);
         let bar = table_name(viewport).and_then(color_table);
-        let bar = bar.and_then(|t| color_bar(&painter, rect, t, viewport, &self.cells[at]));
+        let mut beside = self.free.intersect(rect);
+        if settings.level() == Annotations::Simple {
+            // Below it are the lines about the image.
+            *beside.bottom_mut() -= (0.2 * beside.height()).min(72.0);
+        }
+        let bar = bar.and_then(|t| color_bar(&painter, beside, t, viewport, &self.cells[at]));
         let right = if let Some(labels) = bar {
             taken.extend(labels);
             BAR + 6.0
@@ -1023,6 +1063,7 @@ impl Content {
             series: series_title(&self.row),
             obstacles: controls::taken(ui.ctx()),
             free: self.free.intersect(rect),
+            line: self.text_line,
             header: &o.frame.header,
             viewport,
             settings,
@@ -1165,6 +1206,7 @@ fn refusal_place(ui: &Ui, rect: Rect, reason: &str, color: Color32, down: f32) -
 }
 
 fn refusal(ui: &Ui, id: impl egui::AsIdSalt, reason: &str, (rect, galley): Notice, hint: &str) {
+    let is_short = galley.text() != reason;
     let mark = ui.interact(rect, ui.scope_id().with(id), Sense::hover());
     mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, reason));
     let painter = ui.painter();
@@ -1172,10 +1214,13 @@ fn refusal(ui: &Ui, id: impl egui::AsIdSalt, reason: &str, (rect, galley): Notic
     // Its lines are around its place.
     let at = rect.center() - galley.rect.center().to_vec2();
     painter.galley(at, galley, theme::WARN);
-    if hint != reason {
+    if !hint.is_empty() && (hint != reason || is_short) {
         mark.on_hover_text(hint);
     }
 }
+
+/// Seconds for a reason why an image does not follow.
+const READING: f64 = 6.0;
 
 /// Width of the colour bar.
 const BAR: f32 = 10.0;

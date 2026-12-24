@@ -5,10 +5,11 @@ use super::values::{self, Pixels};
 use super::{Canvas, Label, Rois, Settings, icons};
 use crate::theme::{self, Symbol};
 use crate::viewer::image_text;
-use eframe::egui::epaint::{Mesh, Vertex};
+use eframe::egui::epaint::{Mesh, QuadraticBezierShape, Vertex};
+use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
-    Align2, Color32, ColorImage, Context, Painter, Pos2, Rect, Shape as Line, Stroke, StrokeKind,
-    TextureFilter, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
+    Align2, Color32, ColorImage, Context, Galley, Painter, Pos2, Rect, Shape as Line, Stroke,
+    StrokeKind, TextureFilter, TextureHandle, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -242,6 +243,10 @@ impl Rois {
             }
             let boxes: Vec<Rect> = shown.iter().map(|now| extent(&now.roi, canvas)).collect();
             for now in &shown {
+                let mut painter = painter.clone();
+                if self.faded {
+                    painter.set_opacity(0.25);
+                }
                 self.values(&painter, tile, canvas, now, settings, &boxes);
             }
             if let Some([a, b]) = self.editor.selection_frame(canvas.key) {
@@ -391,39 +396,45 @@ impl Rois {
         if !of.is_finite() || !of.expand(40.0).intersects(canvas.rect) {
             return;
         }
-        let font = theme::font(theme::SMALL);
-        let text = lines.join("\n");
         let color = if roi.color.iter().sum::<f32>() < 0.6 {
             theme::ANNOTATION
         } else {
             color_of(roi)
         };
-        let galley = painter.layout(text, font, color, canvas.rect.width().max(80.0) - 12.0);
-        let size = galley.size() + vec2(8.0, 4.0);
+        let room = canvas.room.intersect(canvas.rect).shrink(4.0);
+        // Small images have no room for cards.
+        let card = !self.plain && room.width() >= 380.0 && room.height() >= 280.0;
+        let galley = if card {
+            card_text(painter, &lines, self.accent, room.width() * 0.5)
+        } else {
+            let font = theme::font(theme::SMALL);
+            let width = room.width().max(80.0) - 12.0;
+            painter.layout(lines.join("\n"), font, color, width)
+        };
+        let (margin, gap) = if card {
+            (vec2(16.0, 9.0), 30.0)
+        } else {
+            (vec2(4.0, 2.0), 6.0)
+        };
+        let size = galley.size() + 2.0 * margin;
         let moved = now.id.and_then(|id| self.moved_labels.get(&id)).copied();
-        let base = of.right_bottom() + vec2(6.0, 4.0);
+        let base = of.right_bottom() + vec2(gap, 4.0);
         let inside = |at: Pos2| {
-            let room = canvas.rect.shrink(2.0);
             let x = at.x.min(room.right() - size.x).max(room.left());
             let y = at.y.min(room.bottom() - size.y).max(room.top());
             Rect::from_min_size(pos2(x, y), size)
         };
         let at = if let Some(moved) = moved {
-            let at = inside(base + moved);
-            painter.line_segment(
-                [at.center(), of.clamp(at.center())],
-                Stroke::new(1.0, color.gamma_multiply(0.6)),
-            );
-            at
+            inside(base + moved)
         } else {
             let places = [
                 base,
-                pos2(of.right() + 6.0, of.top()),
-                pos2(of.left(), of.bottom() + 6.0),
-                pos2(of.left(), of.top() - size.y - 6.0),
-                pos2(of.left() - size.x - 6.0, of.top()),
-                pos2(of.left() - size.x - 6.0, of.bottom() + 4.0),
-                pos2(of.right() + 6.0, of.top() - size.y - 4.0),
+                pos2(of.right() + gap, of.top()),
+                pos2(of.left(), of.bottom() + gap),
+                pos2(of.left(), of.top() - size.y - gap),
+                pos2(of.left() - size.x - gap, of.top()),
+                pos2(of.left() - size.x - gap, of.bottom() + 4.0),
+                pos2(of.right() + gap, of.top() - size.y - 4.0),
             ];
             let covered = |at: Rect, other: Rect| {
                 let common = at.intersect(other);
@@ -443,11 +454,19 @@ impl Rois {
                 .fold(places[0], |a, b| if b.1 < a.1 { *b } else { a });
             best.0
         };
-        painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(150));
-        // Beside the image all is black, and the box would not be seen.
-        let edge = Stroke::new(1.0, theme::DIM.gamma_multiply(0.6));
-        painter.rect_stroke(at, theme::RADIUS, edge, StrokeKind::Inside);
-        painter.galley(at.min + vec2(4.0, 2.0), galley, color);
+        if card || moved.is_some() {
+            tie(painter, at, of, color);
+        }
+        if card {
+            let ground = crate::look::shape(painter.ctx(), at, 16.0);
+            painter.add(ground);
+        } else {
+            painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(150));
+            // Beside the image all is black, and the box would not be seen.
+            let edge = Stroke::new(1.0, theme::DIM.gamma_multiply(0.6));
+            painter.rect_stroke(at, theme::RADIUS, edge, StrokeKind::Inside);
+        }
+        painter.galley(at.min + margin, galley, color);
         self.labels.push(Label {
             tile,
             id: now.id,
@@ -528,6 +547,47 @@ impl Rois {
     pub fn end_paint(&mut self) {
         self.drawings.end_frame();
     }
+}
+
+/// The first value large, in the colour of the study, and all the rest small.
+fn card_text(painter: &Painter, lines: &[String], accent: Color32, width: f32) -> Arc<Galley> {
+    use crate::look::{BODY, DIM, INK, Weight, text};
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width.max(120.0);
+    let mut put = |words: &str, size: f32, weight: Weight, color: Color32| {
+        job.append(words, 0.0, TextFormat::simple(text(size, weight), color));
+    };
+    // Such as "Length 14.6 mm", but not a name with a number.
+    let is_value = |l: &String| {
+        let first = l.split(' ').nth(1).and_then(|w| w.chars().next());
+        l.starts_with(char::is_alphabetic) && first.is_some_and(|c| c.is_ascii_digit())
+    };
+    let large = lines.iter().position(is_value);
+    for (i, line) in lines.iter().enumerate() {
+        if i > 0 {
+            put("\n", BODY, Weight::Medium, INK);
+        }
+        match line.split_once(' ').filter(|_| large == Some(i)) {
+            Some((what, value)) => {
+                put(&format!("{value}  "), 22.0, Weight::Bold, accent);
+                put(what, 14.0, Weight::Medium, DIM);
+            }
+            None => put(line, 13.0, Weight::Medium, INK),
+        }
+    }
+    painter.layout_job(job)
+}
+
+/// A light curve from a card to what it is about.
+fn tie(painter: &Painter, card: Rect, of: Rect, color: Color32) {
+    let from = of.clamp(card.center());
+    let to = card.clamp(from);
+    let middle = from + (to - from) * 0.5;
+    let bend = (to - from).rot90() * 0.18;
+    let points = [from, middle + bend, to];
+    let line = Stroke::new(1.5, color.gamma_multiply(0.8));
+    let curve = QuadraticBezierShape::from_points_stroke(points, false, Color32::TRANSPARENT, line);
+    painter.add(curve);
 }
 
 fn brush(
