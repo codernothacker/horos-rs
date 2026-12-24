@@ -11,8 +11,8 @@ use crate::store;
 
 /// Rules as in Horos, but nothing is ever deleted by itself.
 ///
-/// Studies that are locked, in a manual album, or added in the last seven
-/// days are never proposed. The date rules look at all studies of a patient
+/// Studies that are locked, in a manual album, added in the last seven days,
+/// or with conflicts that wait for a decision are never proposed. The date rules look at all studies of a patient
 /// together, so a recent examination protects the older ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AutocleanPolicy {
@@ -58,7 +58,8 @@ pub struct CleanCandidate {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct CleanReport {
     pub deleted: crate::DeleteReport,
-    /// Locked or put into an album since they were proposed, or gone.
+    /// Locked, put into an album or with a new conflict since they were
+    /// proposed, or gone.
     pub skipped: Vec<StudyId>,
 }
 
@@ -116,15 +117,19 @@ fn delete_images(
     id: i64,
     report: &mut DeleteReport,
 ) -> Result<()> {
-    let indexed: u32 = db.query_row(
-        &format!("SELECT count(*) FROM image WHERE {column} = ?1 AND path IS NOT NULL"),
-        [id],
-        |r| r.get(0),
-    )?;
-    db.execute(
-        &format!("INSERT OR IGNORE INTO pending (id) SELECT id FROM image WHERE {column} = ?1"),
-        [id],
-    )?;
+    let images = format!("FROM image WHERE {column} = ?1");
+    let conflicts = format!("FROM conflict WHERE image IN (SELECT id {images})");
+    let mut indexed: u32 = 0;
+    for (files, name) in [(&images, "ifnull(file, id)"), (&conflicts, "id")] {
+        indexed += db.query_row(&format!("SELECT count(path) {files}"), [id], |r| {
+            r.get::<_, u32>(0)
+        })?;
+        db.execute(
+            &format!("INSERT OR IGNORE INTO pending (id) SELECT {name} {files}"),
+            [id],
+        )?;
+    }
+    // The conflicts go with their images.
     let images = db.execute(&format!("DELETE FROM image WHERE {column} = ?1"), [id])?;
     report.images += images as u32;
     report.files_left += indexed;
@@ -176,7 +181,8 @@ pub(crate) fn propose(library: &Inner, policy: &AutocleanPolicy) -> Result<Vec<C
     let db = library.read();
     let mut query = db.prepare(
         "SELECT id, patient, date, ifnull(date_opened, date_added),
-            locked <> 0 OR date_added > ?1 OR id IN (SELECT study FROM album_study),
+            locked <> 0 OR date_added > ?1 OR id IN (SELECT study FROM album_study)
+                OR id IN (SELECT i.study FROM image i JOIN conflict c ON c.image = i.id),
             comment <> '' OR EXISTS
                 (SELECT 1 FROM series c WHERE c.study = s.id AND c.comment <> ''),
             (SELECT ifnull(sum(size), 0) FROM image i WHERE i.study = s.id AND i.path IS NULL)
@@ -265,6 +271,7 @@ pub(crate) fn apply(library: &Inner, studies: &[StudyId]) -> Result<CleanReport>
     let mut report = library.write(|tx| {
         let mut query = tx.prepare_cached(
             "SELECT locked = 0 AND id NOT IN (SELECT study FROM album_study)
+                AND id NOT IN (SELECT i.study FROM image i JOIN conflict c ON c.image = i.id)
              FROM study WHERE id = ?1",
         )?;
         let mut free = Vec::new();

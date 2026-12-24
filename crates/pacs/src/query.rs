@@ -13,10 +13,10 @@ use tokio::task::spawn_blocking;
 use viewer_library::{StudyId, StudyQuery};
 use viewer_net::{CancellationToken, Query, Status, uid};
 
-use crate::compare;
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
 use crate::service::{PacsService, Shared};
+use crate::values;
 
 /// Conditions that all have to hold. Blank ones do not count.
 ///
@@ -203,11 +203,11 @@ fn study_query(search: &StudySearch) -> Result<Query> {
 }
 
 fn number(object: &InMemDicomObject, tag: Tag) -> Option<u32> {
-    compare::text(object, tag).parse().ok()
+    values::text(object, tag).parse().ok()
 }
 
 fn study_row(object: &InMemDicomObject) -> Option<StudyResult> {
-    let text = |tag| compare::text(object, tag);
+    let text = |tag| values::text(object, tag);
     let study_instance_uid = text(tags::STUDY_INSTANCE_UID);
     let modalities = object.get(tags::MODALITIES_IN_STUDY);
     let modalities = modalities.and_then(|e| e.to_multi_str().ok());
@@ -237,7 +237,7 @@ fn study_row(object: &InMemDicomObject) -> Option<StudyResult> {
 }
 
 fn series_row(object: &InMemDicomObject, study_uid: &str) -> Option<SeriesResult> {
-    let text = |tag| compare::text(object, tag);
+    let text = |tag| values::text(object, tag);
     let series_instance_uid = text(tags::SERIES_INSTANCE_UID);
     uid::is_valid(&series_instance_uid).then(|| SeriesResult {
         study_instance_uid: study_uid.to_owned(),

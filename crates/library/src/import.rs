@@ -115,6 +115,10 @@ pub enum ImportEvent {
         done: u64,
         scanning: bool,
     },
+    /// Images that are new in the library, up to a hundred at a time. Sent
+    /// after they were recorded. Duplicates, conflicts and restored files are
+    /// not in it.
+    Imported(Vec<(ImageId, StudyId)>),
     /// Files in a folder that are not DICOM are only counted, not reported.
     FileFailed(FileIssue),
     /// A file differs from the one with its SOP Instance UID that is already

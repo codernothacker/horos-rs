@@ -4179,6 +4179,8 @@ dependencies = [
 name = "viewer-library"
 version = "0.0.1"
 dependencies = [
+ "dicom-core",
+ "flate2",
  "fs4",
  "png",
  "rusqlite",
@@ -4193,6 +4195,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-mpr"
+version = "0.0.1"
+dependencies = [
+ "serde_json",
+ "thiserror 2.0.24",
+ "viewer-dicom-core",
+ "viewer-engine",
+ "viewer-render",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-net"
 version = "0.0.1"
 dependencies = [
@@ -4201,6 +4215,7 @@ dependencies = [
  "dicom-dictionary-std",
  "dicom-encoding",
  "dicom-object",
+ "dicom-parser",
  "dicom-transfer-syntax-registry",
  "dicom-ul",
  "rcgen",
@@ -4260,6 +4275,13 @@ version = "0.0.1"
 dependencies = [
  "serde_json",
  "viewer-dicom-core",
+ "viewer-types",
+]
+
+[[package]]
+name = "viewer-surface"
+version = "0.0.1"
+dependencies = [
  "viewer-types",
 ]
 

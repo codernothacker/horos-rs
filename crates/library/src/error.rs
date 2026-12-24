@@ -35,6 +35,9 @@ pub enum Error {
     Filter,
     #[error("the image could not be decoded")]
     Decode,
+    /// Nothing was changed.
+    #[error("a stored file is damaged or was changed")]
+    Damaged,
 }
 
 impl Error {

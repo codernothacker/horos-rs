@@ -132,6 +132,27 @@ async fn small_pdus_and_large_batches() {
     server.shutdown().await;
 }
 
+/// The operations can run as tasks of a multi-threaded runtime.
+#[test]
+fn operations_can_move_between_threads() {
+    fn is_send(_: impl Send) {}
+    let client = client("127.0.0.1:1".parse().unwrap());
+    let (dir, cancel) = (std::path::Path::new("unused"), token());
+    let target = RetrieveTarget::Study {
+        study_uid: "1.2".into(),
+    };
+    let options = GetOptions::default();
+    let storage = StorageConfig::new(dir);
+    is_send(client.echo(&cancel));
+    is_send(client.store(&[], Some(Arc::new(FakeDecoder)), |_| {}, &cancel));
+    is_send(client.find(&Query::studies(), &cancel));
+    is_send(client.move_to(&target, "DEST", |_| {}, &cancel));
+    let recorder = Recorder::new();
+    is_send(client.get(&target, &options, storage, recorder, |_| {}, &cancel));
+    // As a task that owns everything.
+    is_send(async move { client.store(&[], None, |_| {}, &token()).await });
+}
+
 struct FakeDecoder;
 
 impl Transcoder for FakeDecoder {
@@ -318,6 +339,70 @@ async fn ae_titles_are_checked() {
 }
 
 #[tokio::test]
+async fn associations_are_reported() {
+    let source = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let recorder = Recorder::new();
+    let mut config = scp_config(dir.path());
+    config.allowed_calling_aes = Some(vec!["TEST-SCU".into(), "RAW-SCU".into()]);
+    config.shutdown_grace = Duration::from_millis(100);
+    let server = ScpServer::bind(config, recorder.clone()).await.unwrap();
+    let addr = server.local_addr();
+
+    let paths = [write_file(source.path(), CT, 1, ELE, 16)];
+    let sent = client(addr).store(&paths, None, |_| {}, &token()).await;
+    assert!(sent.unwrap().is_complete());
+    let closed = |n| {
+        let events = recorder.events.lock().unwrap();
+        let closed = |e: &&AssociationEvent| !matches!(e.kind, AssociationEventKind::Opened);
+        events.iter().filter(closed).count() == n
+    };
+    wait_until("the first is closed", || closed(1)).await;
+
+    let remote = RemoteNode::new("127.0.0.1", addr.port(), "ANY");
+    let stranger = DicomClient::new(ClientConfig::new("STRANGER"), remote);
+    stranger.echo(&token()).await.unwrap_err();
+    wait_until("the second is rejected", || closed(2)).await;
+
+    let raw = spawn_blocking(move || raw_client(addr, CT)).await.unwrap();
+    raw.abort().unwrap();
+    wait_until("the third is closed", || closed(3)).await;
+    let raw = spawn_blocking(move || raw_client(addr, CT)).await.unwrap();
+    drop(raw);
+    wait_until("the fourth is closed", || closed(4)).await;
+    let _raw = spawn_blocking(move || raw_client(addr, CT)).await.unwrap();
+    server.shutdown().await;
+
+    let events = recorder.events.lock().unwrap();
+    assert!(events.iter().all(|e| e.peer_address.ip() == addr.ip()));
+    let object = &recorder.objects.lock().unwrap()[0].object;
+    assert_eq!(object.peer_address, Some(events[0].peer_address));
+    // Nothing of the object.
+    let text = format!("{events:?}");
+    assert!(!text.contains("SYNTH") && !text.contains(&instance_uid(1)));
+    let seen: Vec<_> = events
+        .iter()
+        .map(|e| (e.association, e.calling_ae.as_str(), e.kind))
+        .collect();
+    use AssociationEventKind::{Closed, Opened, Rejected};
+    let closed = |objects, end| Closed { objects, end };
+    assert_eq!(
+        seen,
+        [
+            (1, "TEST-SCU", Opened),
+            (1, "TEST-SCU", closed(1, AssociationEnd::Released)),
+            (2, "STRANGER", Rejected(Rejection::CallingAeNotRecognized)),
+            (3, "RAW-SCU", Opened),
+            (3, "RAW-SCU", closed(0, AssociationEnd::AbortedByPeer)),
+            (4, "RAW-SCU", Opened),
+            (4, "RAW-SCU", closed(0, AssociationEnd::ConnectionLost)),
+            (5, "RAW-SCU", Opened),
+            (5, "RAW-SCU", closed(0, AssociationEnd::Aborted)),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn associations_are_limited() {
     let dir = tempfile::tempdir().unwrap();
     let mut config = scp_config(dir.path());
@@ -470,6 +555,51 @@ async fn handler_decides_the_status() {
         server.shutdown().await;
         assert_eq!(files(dir.path()).len(), left);
     }
+}
+
+/// Takes the file away, and then says no.
+struct Mover(std::path::PathBuf);
+
+impl StoreHandler for Mover {
+    async fn stored(&self, object: StoredObject) -> Status {
+        if object.object.sop_instance_uid == instance_uid(1) {
+            std::fs::rename(&object.path, &self.0).unwrap();
+        } else {
+            std::fs::remove_file(&object.path).unwrap();
+        }
+        Status::CANNOT_UNDERSTAND
+    }
+}
+
+#[tokio::test]
+async fn handler_may_take_the_file_and_refuse_it() {
+    let source = tempfile::tempdir().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let paths = [
+        write_file(source.path(), CT, 1, ELE, 16),
+        write_file(source.path(), CT, 2, ELE, 16),
+    ];
+    let moved = source.path().join("moved");
+    let server = ScpServer::bind(scp_config(dir.path()), Mover(moved.clone()))
+        .await
+        .unwrap();
+    let report = client(server.local_addr())
+        .store(&paths, None, |_| {}, &token())
+        .await
+        .unwrap();
+    assert!(report.interrupted.is_none(), "{report:?}");
+    for item in &report.items {
+        assert!(matches!(
+            item.outcome,
+            StoreOutcome::Answered {
+                status: Status::CANNOT_UNDERSTAND,
+                ..
+            }
+        ));
+    }
+    server.shutdown().await;
+    assert!(moved.is_file());
+    assert!(files(dir.path()).is_empty());
 }
 
 #[tokio::test]

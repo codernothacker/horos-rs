@@ -18,18 +18,35 @@ fn child() {
     std::thread::sleep(Duration::from_secs(120));
 }
 
-struct Killed(Child);
+struct Killed(Child, std::path::PathBuf);
 
 impl Killed {
     fn start(dir: &TempDir, crash_at: &str) -> Self {
+        let log = dir.path().join("child.log");
+        let errors = std::fs::File::create(&log).unwrap();
         let child = Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "tests::crash::child", "--ignored"])
+            .args(["--exact", "tests::crash::child", "--ignored", "--nocapture"])
             .env("VIEWER_PACS_CHILD", dir.path().join("library"))
             .env("VIEWER_PACS_CRASH", crash_at)
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
+            .stderr(errors)
             .spawn();
-        Self(child.unwrap())
+        Self(child.unwrap(), log)
+    }
+
+    /// Wait until it listens. When it ended instead, say why.
+    #[track_caller]
+    fn wait_listening(&mut self, port: u16) {
+        let start = Instant::now();
+        while std::net::TcpStream::connect(("127.0.0.1", port)).is_err() {
+            let log = || std::fs::read_to_string(&self.1).unwrap_or_default();
+            if let Some(status) = self.0.try_wait().unwrap() {
+                panic!("the child ended with {status}: {}", log());
+            }
+            let waited = start.elapsed();
+            assert!(waited < Duration::from_secs(30), "no listener: {}", log());
+            std::thread::sleep(Duration::from_millis(10));
+        }
     }
 }
 
@@ -60,9 +77,7 @@ fn receive_and_crash(at: &str) {
     let dir = side.close();
 
     let mut child = Killed::start(&dir, at);
-    wait_for("the child", || {
-        std::net::TcpStream::connect(("127.0.0.1", port)).is_ok()
-    });
+    child.wait_listening(port);
     let report = store(port, "SENDER", &paths);
     // Not one success was promised.
     assert!(report.interrupted.is_some());

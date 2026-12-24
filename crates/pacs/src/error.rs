@@ -109,7 +109,7 @@ reasons! {
     NothingFound = 22, "the node sent no objects";
     CountsDisagree = 23, "fewer or more objects arrived than announced";
     CountsUnknown = 24, "the node did not tell how many objects there are";
-    /// Success for the sender, but its version was not stored.
+    /// Only in logs of earlier versions, which did not store the second one.
     KeptFirst = 25, "an object with a known UID but other content arrived; the first one was kept";
     Quarantined = 26, "the object is damaged or cannot be stored, and was moved to the quarantine";
     CannotListen = 27, "the address or port cannot be used";

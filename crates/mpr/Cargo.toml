@@ -1,0 +1,21 @@
+[package]
+name = "viewer-mpr"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+viewer-types = { path = "../types" }
+viewer-engine = { path = "../engine" }
+# Only for `stack_slices`. This crate opens no files.
+viewer-dicom-core = { path = "../dicom-core" }
+thiserror = "2"
+
+[dev-dependencies]
+# The CPU reference for reslicing, to check planes and volumes against formulas.
+viewer-render = { path = "../render" }
+serde_json = "1"

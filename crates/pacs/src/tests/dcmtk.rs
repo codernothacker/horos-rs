@@ -274,7 +274,7 @@ fn send_compressed_to_dcmtk() {
         );
         assert_eq!(file.transfer_syntax_uid, EXPLICIT);
         let object = dicom_object::open_file(&file.path).unwrap();
-        let n = crate::compare::text(&object, tags::INSTANCE_NUMBER);
+        let n = crate::values::text(&object, tags::INSTANCE_NUMBER);
         assert_eq!(pixels(&object), pixels(&slice(5, 1, n.parse().unwrap())));
     }
     show("compressed images", &side);

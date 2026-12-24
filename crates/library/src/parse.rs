@@ -88,7 +88,7 @@ impl Parsed {
 }
 
 /// `DicomError` text can quote values from the file, so only its kind is kept.
-fn problem(e: &DicomError) -> FileProblem {
+pub(crate) fn problem(e: &DicomError) -> FileProblem {
     match e {
         DicomError::Io(e) => match e.kind() {
             io::ErrorKind::UnexpectedEof

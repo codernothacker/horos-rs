@@ -32,3 +32,6 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.charls-sys]
 opt-level = 3
+# Every received file is hashed.
+[profile.dev.package.sha2]
+opt-level = 3

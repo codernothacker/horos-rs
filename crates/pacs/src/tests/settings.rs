@@ -90,6 +90,8 @@ fn garbage_does_not_stop_the_listener() {
     let mut state = 0x9E37_79B9u32;
     for n in 0..40usize {
         let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        // At once: macOS refuses it when the peer has closed the connection.
+        let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
         let mut bytes: Vec<u8> = (0..n * 13)
             .map(|_| {
                 state ^= state << 13;
@@ -104,9 +106,6 @@ fn garbage_does_not_stop_the_listener() {
         }
         let _ = stream.write_all(&bytes);
         let _ = stream.shutdown(std::net::Shutdown::Write);
-        stream
-            .set_read_timeout(Some(Duration::from_secs(5)))
-            .unwrap();
         let _ = stream.read_to_end(&mut Vec::new());
     }
     let paths = write_study(dir.path(), 1, 1);

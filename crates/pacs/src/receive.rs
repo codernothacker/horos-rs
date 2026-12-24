@@ -4,23 +4,23 @@
 //! the object. Before that its origin is written down, so that routing rules
 //! see it even after a crash in between.
 
-use std::fs::File;
 use std::hash::{BuildHasher, RandomState};
+use std::net::IpAddr;
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use tokio::task::spawn_blocking;
-use viewer_library::{ImageId, Received, StudyId};
+use viewer_library::{Received, StudyId};
 use viewer_net::{IncomingObject, Status, StoreHandler, StoredObject};
 
-use crate::compare;
 use crate::db::{Arrival, lock, now};
 use crate::error::Reason;
 use crate::model::*;
 use crate::retrieve::Tracker;
 use crate::service::Shared;
+use crate::values;
 
 /// How long to wait when the watch of the library has the file.
 const WATCH_WAIT: Duration = Duration::from_secs(10);
@@ -55,16 +55,7 @@ impl StoreHandler for Intake {
 
     async fn stored(&self, object: StoredObject) -> Status {
         let (shared, source) = (self.shared.clone(), self.source.clone());
-        let done = spawn_blocking(move || {
-            let status = shared.take_in(&object, &source);
-            // The file is ours no more once the library has moved it, but
-            // after a failure `viewer_net` wants to delete it, and breaks off
-            // the association without an answer when it cannot.
-            if !status.is_accepted() && !object.path.exists() {
-                let _ = File::create_new(&object.path);
-            }
-            status
-        });
+        let done = spawn_blocking(move || shared.take_in(&object, &source));
         done.await.unwrap_or(Status::PROCESSING_FAILURE)
     }
 }
@@ -91,6 +82,37 @@ impl UidLocks {
     }
 }
 
+/// The nodes that a sender may be.
+///
+/// They have its AE title. Many devices keep the title they were delivered
+/// with, so when several nodes have it the address decides: first those whose
+/// host is this address, then those with a host name, which is not looked up,
+/// and only then those with another address. A node with several addresses, or
+/// behind a router, is so still found by its title. An address alone does not
+/// count, as several systems often share one.
+///
+/// **This is not authentication.** Anyone can claim an AE title, and an
+/// address proves little more. It only names the sender in the activity log
+/// and keeps rules from sending objects back.
+pub(crate) fn senders(nodes: &[Node], ae_title: &str, address: Option<IpAddr>) -> Vec<NodeId> {
+    let rank = |node: &Node| {
+        let host = node.config.host.trim_matches(['[', ']']);
+        match (address, host.parse::<IpAddr>()) {
+            // An IPv6 socket shows IPv4 addresses in another form.
+            (Some(a), Ok(b)) if a.to_canonical() == b.to_canonical() => 0,
+            (Some(_), Ok(_)) => 2,
+            _ => 1,
+        }
+    };
+    let titled = |n: &&Node| n.config.ae_title.trim() == ae_title.trim();
+    let best = nodes.iter().filter(titled).map(rank).min();
+    let found = nodes.iter().filter(titled);
+    found
+        .filter(|n| Some(rank(n)) == best)
+        .map(|n| n.id)
+        .collect()
+}
+
 #[derive(Debug, PartialEq)]
 pub(crate) enum Taken {
     Imported(StudyId),
@@ -103,7 +125,7 @@ impl Shared {
     fn take_in(&self, object: &StoredObject, source: &Source) -> Status {
         let uid = &object.object.sop_instance_uid;
         let _one = lock(self.uid_locks.of(uid));
-        let ids = compare::ids(&object.path);
+        let ids = values::ids(&object.path);
         let (study_uid, series_uid) = match &ids {
             Some(ids) => (ids.study_uid.as_str(), ids.series_uid.as_str()),
             None => ("", ""),
@@ -120,9 +142,8 @@ impl Shared {
         // The first one names the line in the activity log.
         let mut origins: Vec<NodeId> = Vec::new();
         if matches!(source, Source::Listener) {
-            let peer = object.object.peer_ae.trim();
-            let named = nodes.iter().filter(|n| n.config.ae_title.trim() == peer);
-            origins.extend(named.map(|n| n.id));
+            let address = object.object.peer_address.map(|a| a.ip());
+            origins = senders(&nodes, &object.object.peer_ae, address);
         }
         for tracker in &trackers {
             if !origins.contains(&tracker.node) {
@@ -226,33 +247,20 @@ impl Shared {
         study_uid: &str,
         readable: bool,
     ) -> Result<Taken, Reason> {
-        let uid = &object.object.sop_instance_uid;
-        // The library deletes a duplicate, so look at it before.
-        let known = self.library.files_by_sop_instance_uid(uid);
-        let differing: Vec<ImageId> = known
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|f| f.path.exists() && !compare::same_object(&f.path, &object.path))
-            .map(|f| f.image)
-            .collect();
         let start = Instant::now();
         loop {
             match (self.store.import)(&object.path) {
                 Ok(received) => {
-                    let dropped = |image| {
-                        // A conflict that is kept already may come again.
-                        let kept = || {
-                            let conflicts = self.library.conflicts().unwrap_or_default();
-                            conflicts.iter().any(|c| c.image == image)
-                        };
-                        differing.contains(&image) && !kept()
-                    };
-                    if let Some(taken) = outcome(received, dropped) {
+                    if let Some(taken) = outcome(received) {
                         return taken;
                     }
-                    // The watch has it, and may not be done.
-                    if let Some(study) = self.find(uid, readable.then_some(study_uid)) {
-                        return Ok(Taken::Imported(study));
+                    // The watch has it, but may not be done: it removes the
+                    // file only when the library has recorded it. Before that
+                    // the library may know another object with this UID.
+                    if !object.path.exists()
+                        && let Some(done) = self.taken_by_watch(object, study_uid, readable)
+                    {
+                        return done;
                     }
                     if start.elapsed() >= self.store.watch_wait || self.stop.is_cancelled() {
                         return Err(Reason::Library);
@@ -268,6 +276,25 @@ impl Shared {
         }
     }
 
+    /// What the watch did with a file that is gone. `None` when the library
+    /// does not know it, or cannot tell now.
+    fn taken_by_watch(
+        &self,
+        object: &StoredObject,
+        study_uid: &str,
+        readable: bool,
+    ) -> Option<Result<Taken, Reason>> {
+        // Names in the incoming folder are random, so this finds only it.
+        let name = object.path.file_name()?.to_string_lossy();
+        let quarantined = self.library.quarantined().ok()?;
+        if quarantined.iter().any(|q| q.original_name == name) {
+            return Some(Err(Reason::Quarantined));
+        }
+        let uid = &object.object.sop_instance_uid;
+        self.find(uid, readable.then_some(study_uid))
+            .map(|study| Ok(Taken::Imported(study)))
+    }
+
     /// The study with this object. Other studies can have the same UID.
     fn find(&self, uid: &str, study_uid: Option<&str>) -> Option<StudyId> {
         let files = self.library.files_by_sop_instance_uid(uid).ok()?;
@@ -281,17 +308,10 @@ impl Shared {
 }
 
 /// What the library's answer means for the sender. `None`: the watch has the
-/// file. `dropped` tells whether a duplicate of this image had other content
-/// that is not kept anywhere.
-pub(crate) fn outcome(
-    received: Received,
-    dropped: impl Fn(ImageId) -> bool,
-) -> Option<Result<Taken, Reason>> {
+/// file.
+pub(crate) fn outcome(received: Received) -> Option<Result<Taken, Reason>> {
     Some(match received {
         Received::Imported { study, .. } => Ok(Taken::Imported(study)),
-        Received::Duplicate { image, study } if dropped(image) => {
-            Ok(Taken::Conflict(study, Reason::KeptFirst))
-        }
         Received::Duplicate { study, .. } => Ok(Taken::Duplicate(study)),
         // Safely kept, so this is a success.
         Received::Conflict { study, .. } => Ok(Taken::Conflict(study, Reason::KeptBoth)),
