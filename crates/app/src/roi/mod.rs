@@ -1,0 +1,886 @@
+//! ROIs in the viewer: drawing, editing, measuring and saving. One [`Rois`] for each open
+//! study, so that an image that is in two tiles shows the same ROIs in both.
+//!
+//! The parts:
+//! - [`images`] knows the images, and gives them the numbers that the tools use;
+//! - [`canvas`] is an image on the screen, [`input`] takes the pointer and the keys there,
+//!   and [`paint`] draws on it;
+//! - [`values`] writes measured values with their units;
+//! - [`store`] reads and saves versions, on the thread in [`worker`];
+//! - [`bar`] has the tools, [`panel`] the properties of the selected ROI, and [`notices`] what
+//!   the user has to know or decide.
+
+mod bar;
+mod canvas;
+#[cfg(test)]
+mod horos_tests;
+mod icons;
+mod images;
+mod input;
+mod notices;
+mod paint;
+mod panel;
+mod settings;
+mod store;
+#[cfg(test)]
+mod store_tests;
+#[cfg(test)]
+mod tests;
+mod values;
+mod worker;
+
+pub use canvas::Canvas;
+pub use images::Place;
+pub use input::Under;
+pub use settings::Settings;
+pub use worker::Answer;
+
+pub use bar::TOOLS;
+
+use crate::feature::Request;
+use crate::tasks::{Services, lock};
+use crate::viewer::ViewId;
+use eframe::egui::{self, Rect, Vec2};
+use images::{Facts, Images, Known};
+use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+use store::{Choice, Found, ImageSnapshot, Loaded, RoiSnapshot, SaveFailure, Snapshot, Store};
+use values::{Measured, Pixels};
+use viewer_library::{ImageId, StudyId};
+#[cfg(test)]
+use viewer_roi::Point;
+use viewer_roi::Roi;
+use viewer_roi_store::Version;
+use viewer_roi_tools::{Document, Editor, ImageKey, Limits, Refusal, RoiId, Tool};
+use worker::{Job, Worker};
+
+/// Saved when nothing was changed for so long.
+const PAUSE: Duration = Duration::from_secs(2);
+/// After a save that failed.
+const AGAIN: Duration = Duration::from_secs(30);
+
+type Entry = (RoiId, Arc<Roi>);
+type OnImage = (ImageKey, Vec<Entry>);
+
+/// All ROIs at one moment.
+#[derive(Clone, Default)]
+struct Content(Vec<OnImage>);
+
+impl Content {
+    fn of(document: &Document) -> Self {
+        let on = |key| {
+            let rois = document.rois(key).map(|(id, roi)| (id, Arc::clone(roi)));
+            (key, rois.collect())
+        };
+        Self(document.images().map(on).collect())
+    }
+}
+
+impl PartialEq for Content {
+    fn eq(&self, other: &Self) -> bool {
+        let same = |(a, b): (&Entry, &Entry)| a.0 == b.0 && (Arc::ptr_eq(&a.1, &b.1) || a.1 == b.1);
+        self.0.len() == other.0.len()
+            && self.0.iter().zip(&other.0).all(|(a, b)| {
+                a.0 == b.0 && a.1.len() == b.1.len() && a.1.iter().zip(&b.1).all(same)
+            })
+    }
+}
+
+enum Reading {
+    /// For the first time, or once more after a failure.
+    Runs,
+    Done,
+    Failed(String),
+}
+
+/// Several versions of the same ROIs. Nothing can be changed until one is chosen.
+struct Conflict {
+    choices: Vec<Choice>,
+    /// One of them is on the screen, or all together.
+    shown: Option<usize>,
+    /// The first choice was never saved. It follows these versions.
+    mine: Option<Vec<Version>>,
+}
+
+/// Why the ROIs have to be saved before something else can happen.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Leaving {
+    Tab,
+    Program,
+}
+
+/// The values beside an ROI on the screen.
+#[derive(Clone, Debug)]
+pub struct Label {
+    pub tile: usize,
+    pub id: Option<RoiId>,
+    pub rect: Rect,
+    /// Where it would be if it was in nobody's way. The user moves it from there.
+    base: egui::Pos2,
+    pub lines: Vec<String>,
+}
+
+pub struct Rois {
+    /// The tile that commands without a pointer are for.
+    pub active: usize,
+    document: Document,
+    editor: Editor,
+    /// None leaves the mouse to the viewer.
+    tool: Option<Tool>,
+    images: Images,
+    store: Store,
+    worker: Option<Worker>,
+    /// Raised when statistics that are on their way no longer count.
+    epoch: u64,
+    reading: Reading,
+    /// The ROIs of the library have been shown once.
+    loaded: bool,
+    /// Read, but something is being drawn.
+    waiting: Option<Box<Loaded>>,
+    /// Files with ROIs that were read or written.
+    files: HashSet<ImageId>,
+    locked: bool,
+
+    /// The identity of each ROI in all versions.
+    uids: HashMap<RoiId, String>,
+    measured: HashMap<RoiId, Measured>,
+    /// Pixels that cannot be read.
+    unreadable: HashMap<RoiId, Arc<Roi>>,
+    texts: HashMap<RoiId, (Arc<Roi>, Vec<String>)>,
+
+    /// What the newest version has.
+    saved: Content,
+    /// The revision that `unsaved` is about.
+    seen: Option<u64>,
+    unsaved: bool,
+    /// Also when nothing was changed: a conflict was settled.
+    must_save: bool,
+    changed: Instant,
+    /// What is on its way to the library.
+    saving: Option<Content>,
+    saves: u64,
+    save_problem: Option<String>,
+    /// When it may be tried again without being asked.
+    not_before: Option<Instant>,
+    leaving: Option<Leaving>,
+    conflict: Option<Conflict>,
+    /// ROIs in the files that cannot be shown, so that the next version is without them.
+    left_out: usize,
+    left_out_accepted: bool,
+    /// About the files, in one notice until it is closed.
+    notes: Vec<String>,
+    /// There is a new version that the application does not know of.
+    news: bool,
+
+    /// Of the pointer.
+    grab: Option<input::Grab>,
+    message: Option<input::Said>,
+    labels: Vec<Label>,
+    /// The images that were drawn last, by tile.
+    on_screen: Vec<(usize, Canvas)>,
+    /// How far the user moved the values of an ROI.
+    moved_labels: HashMap<RoiId, Vec2>,
+    drawings: paint::Drawings,
+    form: panel::Form,
+    /// Chosen in the menu, back or forth.
+    undo_asked: Option<bool>,
+}
+
+impl Rois {
+    pub fn open(view: ViewId, study: StudyId, services: Services) -> Self {
+        let library = services.library.clone();
+        let store = Store { library, study };
+        let worker = Worker::start(view, store.clone(), &services.tasks.bus);
+        let reading = match &worker {
+            Ok(worker) => {
+                worker.ask(Job::Load);
+                Reading::Runs
+            }
+            Err(_) => Reading::Failed("the system gave no thread".into()),
+        };
+        Self {
+            active: 0,
+            document: Document::new(Limits::default()),
+            editor: Editor::default(),
+            tool: None,
+            images: Images::default(),
+            store,
+            worker: worker.ok(),
+            epoch: 0,
+            reading,
+            loaded: false,
+            waiting: None,
+            files: HashSet::new(),
+            locked: false,
+            uids: HashMap::new(),
+            measured: HashMap::new(),
+            unreadable: HashMap::new(),
+            texts: HashMap::new(),
+            saved: Content::default(),
+            seen: None,
+            unsaved: false,
+            must_save: false,
+            changed: Instant::now(),
+            saving: None,
+            saves: 0,
+            save_problem: None,
+            not_before: None,
+            leaving: None,
+            conflict: None,
+            left_out: 0,
+            left_out_accepted: false,
+            notes: Vec::new(),
+            news: false,
+            grab: None,
+            message: None,
+            labels: Vec::new(),
+            on_screen: Vec::new(),
+            moved_labels: HashMap::new(),
+            drawings: paint::Drawings::default(),
+            form: panel::Form::default(),
+            undo_asked: None,
+        }
+    }
+
+    // State
+
+    pub fn tool(&self) -> Option<Tool> {
+        self.tool
+    }
+
+    /// Nothing is on its way that would change what is on the screen.
+    pub fn settled(&self) -> bool {
+        !matches!(self.reading, Reading::Runs)
+            && self.waiting.is_none()
+            && self.labels.iter().all(|l| !l.is_waiting())
+    }
+
+    /// Something is not in the library yet.
+    pub fn is_unsaved(&self) -> bool {
+        let mine = self.conflict.as_ref().is_some_and(|c| c.mine.is_some());
+        self.unsaved || self.must_save || self.saving.is_some() || self.form.is_open() || mine
+    }
+
+    /// The end of the program waits.
+    pub fn is_leaving(&self) -> bool {
+        self.leaving.is_some()
+    }
+
+    /// Only the user can go on.
+    pub fn asks(&self) -> bool {
+        let blocked = self.save_problem.is_some() || self.conflict.is_some() || self.misses();
+        self.leaving.is_some() && self.saving.is_none() && blocked
+    }
+
+    /// The new version would lose something that nobody has agreed to.
+    fn misses(&self) -> bool {
+        self.left_out > 0 && !self.left_out_accepted && (self.unsaved || self.must_save)
+    }
+
+    /// Where a point of the first image of a tile is on the screen, for the tests.
+    #[cfg(test)]
+    pub fn to_screen(&self, tile: usize, at: Point) -> Option<egui::Pos2> {
+        let on = self.on_screen.iter().find(|c| c.0 == tile)?;
+        Some(on.1.to_screen(at))
+    }
+
+    /// The ROIs of the first image of a tile, the lowest first, for tests and `--flow`.
+    pub fn on_image(&self, tile: usize) -> Vec<Arc<Roi>> {
+        let on = self.on_screen.iter().find(|c| c.0 == tile);
+        let rois = on.into_iter().flat_map(|c| self.document.rois(c.1.key));
+        rois.map(|(_, roi)| Arc::clone(roi)).collect()
+    }
+
+    /// The values on the screen.
+    pub fn labels(&self) -> &[Label] {
+        &self.labels
+    }
+
+    /// Of the first image of a tile.
+    pub fn image_rect(&self, tile: usize) -> Option<Rect> {
+        Some(self.on_screen.iter().find(|c| c.0 == tile)?.1.rect)
+    }
+
+    /// Whether its first image can be drawn on.
+    pub fn is_described(&self, tile: usize) -> bool {
+        let on = self.on_screen.iter().find(|c| c.0 == tile);
+        self.can_edit() && on.is_some_and(|c| self.images.facts(c.1.key).is_some())
+    }
+
+    /// Why the ROIs cannot be changed now.
+    fn refusal(&self) -> Option<String> {
+        if self.locked {
+            return Some("The study is locked. Its ROIs can be seen, not changed.".into());
+        }
+        if self.leaving == Some(Leaving::Program) {
+            return Some("The program is closing.".into());
+        }
+        if self.conflict.is_some() {
+            return Some("Choose a version of the ROIs first.".into());
+        }
+        match &self.reading {
+            Reading::Runs => Some("The ROIs are being read.".into()),
+            Reading::Failed(why) => Some(format!("The ROIs could not be read: {why}")),
+            Reading::Done => None,
+        }
+    }
+
+    fn can_edit(&self) -> bool {
+        self.refusal().is_none()
+    }
+
+    // Commands
+
+    pub fn set_tool(&mut self, tool: Option<Tool>) {
+        self.finish_form();
+        self.tool = tool;
+        self.editor.set_tool(tool.unwrap_or_default());
+        self.grab = None;
+        if tool.is_none() {
+            // Without a tool, nothing can be done with what is selected.
+            self.editor.select([]);
+        }
+    }
+
+    pub fn undo(&mut self, back: bool) {
+        if !self.can_edit() {
+            return;
+        }
+        self.finish_form();
+        if back {
+            self.editor.undo(&mut self.document);
+        } else {
+            self.editor.redo(&mut self.document);
+        }
+    }
+
+    pub fn set_locked(&mut self, locked: bool) {
+        if locked && !self.locked {
+            // Gives up what is being drawn. What was drawn before stays on the screen.
+            self.finish_form();
+            self.editor.set_tool(self.editor.tool());
+            self.grab = None;
+            if self.is_unsaved() {
+                self.save_problem = Some(SaveFailure::Locked.to_string());
+            }
+        }
+        if !locked && self.locked {
+            self.save_problem = None;
+            self.not_before = None;
+        }
+        self.locked = locked;
+    }
+
+    /// The study was read again, so files and pixels may be others.
+    pub fn look_again(&mut self) {
+        self.images.forget_facts();
+        self.forget_values();
+        self.ask(Job::Look);
+    }
+
+    /// After an answer to a job of before, nobody asks for it any more.
+    fn forget_values(&mut self) {
+        self.epoch += 1;
+        self.measured.clear();
+        self.unreadable.clear();
+        self.texts.clear();
+        if let Some(worker) = &self.worker {
+            lock(&worker.shared.wanted).clear();
+        }
+    }
+
+    fn read_again(&mut self) {
+        self.reading = Reading::Runs;
+        self.ask(Job::Load);
+    }
+
+    fn ask(&self, job: Job) {
+        if let Some(worker) = &self.worker {
+            worker.ask(job);
+        }
+    }
+
+    // Results
+
+    pub fn receive(&mut self, answer: Answer) {
+        match answer {
+            Answer::Loaded(Ok(loaded)) => self.take_over_when_idle(loaded),
+            // Those on the screen stay, as nothing is known of others.
+            Answer::Loaded(Err(_)) if self.loaded => {}
+            Answer::Loaded(Err(why)) => self.reading = Reading::Failed(why),
+            Answer::Files(Ok(files)) => {
+                if !files.is_subset(&self.files) {
+                    self.ask(Job::Load);
+                }
+            }
+            // The next look may tell.
+            Answer::Files(Err(_)) => {}
+            Answer::Facts(epoch, key, facts) if epoch == self.images.epoch => {
+                let known = match facts {
+                    Ok(facts) => Known::Yes(facts),
+                    Err(why) => Known::No(why),
+                };
+                self.images.learn(key, known);
+            }
+            Answer::Stats(epoch, id, roi, measured) if epoch == self.epoch => match measured {
+                Some(measured) => {
+                    self.measured.insert(id, measured);
+                }
+                None => {
+                    self.unreadable.insert(id, roi);
+                }
+            },
+            Answer::Facts(..) | Answer::Stats(..) => {}
+            Answer::Saved(result) => self.save_ended(result),
+        }
+    }
+
+    /// Never while something is being drawn: it would vanish under the pointer.
+    fn take_over_when_idle(&mut self, loaded: Box<Loaded>) {
+        if self.saving.is_some() {
+            // The version that is on its way may be missing in it.
+            self.ask(Job::Look);
+        } else if self.editor.is_active() || self.form.is_open() || self.grab.is_some() {
+            self.waiting = Some(loaded);
+        } else {
+            self.take_over(*loaded);
+        }
+    }
+
+    fn take_over(&mut self, mut loaded: Loaded) {
+        self.reading = Reading::Done;
+        self.files = std::mem::take(&mut loaded.files);
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let old = {
+            let mut versions = lock(&worker.shared.versions);
+            let ids = |v: &[Version]| -> HashSet<String> {
+                v.iter().map(|v| v.sop_instance_uid.clone()).collect()
+            };
+            if self.loaded && ids(&versions.before) == ids(&loaded.before) {
+                return;
+            }
+            std::mem::replace(&mut versions.before, loaded.before.clone())
+        };
+        loaded.take_facts(&mut self.images);
+        let first = !std::mem::replace(&mut self.loaded, true);
+        self.notes = std::mem::take(&mut loaded.notes);
+        self.left_out = loaded.left_out;
+        self.left_out_accepted = false;
+        let mut choices = std::mem::take(&mut loaded.choices);
+        for choice in &mut choices {
+            choice.rois.extend(loaded.rois.iter().cloned());
+        }
+        // What was drawn here since the last save, if somebody else saved meanwhile.
+        let mut mine = None;
+        if let Some(conflict) = self.conflict.take() {
+            if let Some(versions) = conflict.mine {
+                mine = conflict.choices.into_iter().next().map(|c| (c, versions));
+            }
+        } else if !first && self.has_changes() {
+            let title = "As it was on the screen, not saved".into();
+            let rois = self.found();
+            mine = Some((Choice { title, rois }, old));
+        }
+        if let Some((choice, versions)) = mine {
+            if choices.is_empty() {
+                let rois = std::mem::take(&mut loaded.rois);
+                let number = store::count(rois.len(), "ROI", "ROIs");
+                let title = format!("As somebody else saved it, {number}");
+                choices.push(Choice { title, rois });
+            }
+            choices.insert(0, choice);
+            self.settle(choices, Some(versions));
+        } else if choices.is_empty() {
+            self.fill(loaded.rois);
+        } else {
+            self.settle(choices, None);
+        }
+    }
+
+    fn settle(&mut self, choices: Vec<Choice>, mine: Option<Vec<Version>>) {
+        self.conflict = Some(Conflict {
+            choices,
+            shown: Some(0),
+            mine,
+        });
+        self.must_save = false;
+        self.show_choice(Some(0));
+    }
+
+    /// Another set of ROIs, as it is in the library. There is no way back to the one before.
+    fn fill(&mut self, rois: Vec<Found>) {
+        self.document = Document::new(Limits::default());
+        self.editor.select([]);
+        self.grab = None;
+        self.form.close();
+        self.forget_values();
+        self.uids.clear();
+        self.moved_labels.clear();
+        self.drawings.clear();
+        let mut taken = HashSet::new();
+        for found in rois {
+            let key = self.images.key(&found.place);
+            // The same one twice, when several versions are shown together.
+            let uid = found.uid.filter(|uid| taken.insert(uid.clone()));
+            for id in self.document.load(key, [found.roi]) {
+                self.uids.extend(uid.clone().map(|uid| (id, uid)));
+            }
+        }
+        self.saved = Content::of(&self.document);
+        self.seen = Some(self.document.revision());
+        self.unsaved = false;
+    }
+
+    fn found(&self) -> Vec<Found> {
+        let on = |key| {
+            let place = self.images.place(key).cloned();
+            let rois = self.document.rois(key);
+            rois.filter_map(move |(id, roi)| {
+                Some(Found {
+                    place: place.clone()?,
+                    roi: Roi::clone(roi),
+                    uid: self.uids.get(&id).cloned(),
+                })
+            })
+        };
+        self.document.images().flat_map(on).collect()
+    }
+
+    /// One of the versions in conflict, or the ROIs of all.
+    fn show_choice(&mut self, which: Option<usize>) {
+        let Some(conflict) = &mut self.conflict else {
+            return;
+        };
+        conflict.shown = which;
+        let rois = match which {
+            Some(i) => conflict.choices.get(i).map(|c| c.rois.clone()),
+            None => {
+                let mut all: Vec<Found> = Vec::new();
+                for found in conflict.choices.iter().flat_map(|c| &c.rois) {
+                    let same = |f: &Found| f.place == found.place && f.roi == found.roi;
+                    if !all.iter().any(same) {
+                        all.push(found.clone());
+                    }
+                }
+                Some(all)
+            }
+        };
+        self.fill(rois.unwrap_or_default());
+    }
+
+    /// The version on the screen counts from now on, and follows all of them.
+    fn choose(&mut self) {
+        if self.conflict.take().is_some() {
+            self.must_save = true;
+            self.changed = Instant::now();
+        }
+    }
+
+    // Saving
+
+    fn has_changes(&self) -> bool {
+        self.must_save || Content::of(&self.document) != self.saved
+    }
+
+    /// Notes a change of the document since the last time.
+    fn look_for_changes(&mut self) {
+        let revision = self.document.revision();
+        if self.seen == Some(revision) {
+            return;
+        }
+        self.seen = Some(revision);
+        self.changed = Instant::now();
+        self.unsaved = Content::of(&self.document) != self.saved;
+        let document = &self.document;
+        self.measured.retain(|id, m| same_roi(document, *id, &m.of));
+        self.unreadable.retain(|id, of| same_roi(document, *id, of));
+        self.texts.retain(|id, t| same_roi(document, *id, &t.0));
+        if let Some(worker) = &self.worker {
+            let mut wanted = lock(&worker.shared.wanted);
+            wanted.retain(|id, of| same_roi(document, *id, of));
+        }
+    }
+
+    fn snapshot(&self, known: bool) -> Snapshot {
+        let on = |key| {
+            let rois = self.document.rois(key).map(|(id, roi)| {
+                let stats = self.stats_of(id, roi).and_then(|r| r.as_ref().ok());
+                RoiSnapshot {
+                    id,
+                    roi: Arc::clone(roi),
+                    uid: self.uids.get(&id).cloned(),
+                    stats: stats.copied(),
+                }
+            });
+            Some(ImageSnapshot {
+                key,
+                place: self.images.place(key)?.clone(),
+                facts: self.images.facts(key).cloned(),
+                rois: rois.collect(),
+            })
+        };
+        Snapshot {
+            images: self.document.images().filter_map(on).collect(),
+            any: self.images.place(ImageKey(0)).cloned(),
+            before: Vec::new(),
+            known: known.then(|| self.files.clone()),
+        }
+    }
+
+    fn stats_of(
+        &self,
+        id: RoiId,
+        roi: &Arc<Roi>,
+    ) -> Option<&Result<viewer_roi::Stats, viewer_roi::StatsError>> {
+        let measured = self.measured.get(&id)?;
+        Arc::ptr_eq(&measured.of, roi).then_some(&measured.result)
+    }
+
+    fn begin_save(&mut self) {
+        let nothing = !(self.unsaved || self.must_save);
+        let blocked = self.conflict.is_some() || self.waiting.is_some() || self.misses();
+        if self.saving.is_some() || nothing || blocked {
+            return;
+        }
+        if self.locked {
+            self.save_problem = Some(SaveFailure::Locked.to_string());
+            return;
+        }
+        self.save_problem = None;
+        self.saving = Some(Content::of(&self.document));
+        self.saves += 1;
+        self.ask(Job::Save(self.saves, self.snapshot(true)));
+    }
+
+    fn save_ended(&mut self, result: Result<Box<store::Saved>, SaveFailure>) {
+        let Some(content) = self.saving.take() else {
+            return;
+        };
+        match result {
+            Ok(saved) => {
+                self.saved = content;
+                self.must_save = false;
+                self.save_problem = None;
+                self.not_before = None;
+                self.left_out = 0;
+                self.news = true;
+                self.files.extend(saved.files);
+                self.uids.extend(saved.uids);
+                self.unsaved = Content::of(&self.document) != self.saved;
+                if saved.clipped > 0 {
+                    let what = store::count(saved.clipped, "ROI lies", "ROIs lie");
+                    let text = "partly outside the image. Here nothing of it is lost, but other \
+                                programs show the part inside.";
+                    let text = format!("{what} {text}");
+                    if !self.notes.contains(&text) {
+                        self.notes.push(text);
+                    }
+                }
+            }
+            // The answer is a question to the user, or their version if nothing was changed.
+            Err(SaveFailure::Outdated) => self.ask(Job::Load),
+            Err(why) => {
+                self.save_problem = Some(why.to_string());
+                self.not_before = Some(Instant::now() + AGAIN);
+            }
+        }
+    }
+
+    /// Before each frame, also while the study is behind another tab. Returns what can be
+    /// left now.
+    pub fn logic(&mut self, ctx: &egui::Context, services: Services) -> Option<Leaving> {
+        if self.waiting.is_some()
+            && let Some(loaded) = self.waiting.take()
+        {
+            self.take_over_when_idle(loaded);
+        }
+        if std::mem::take(&mut self.news) {
+            services.ask(Request::LibraryChanged);
+        }
+        self.look_for_changes();
+        if let Some(leaving) = self.leaving {
+            if !self.is_unsaved() {
+                self.leaving = None;
+                return Some(leaving);
+            }
+            if self.save_problem.is_none() {
+                self.begin_save();
+            }
+            return None;
+        }
+        let quiet = !self.editor.is_active() && !self.form.is_open();
+        if (self.unsaved || self.must_save) && self.saving.is_none() && quiet && !self.locked {
+            let due = self.changed + PAUSE;
+            let due = self.not_before.map_or(due, |n| due.max(n));
+            let left = due.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                self.begin_save();
+            } else {
+                ctx.request_repaint_after_for(left, egui::ViewportId::ROOT);
+            }
+        }
+        None
+    }
+
+    /// Whether the tab or the program can be closed at once. Otherwise the ROIs are being
+    /// saved, and [`Self::logic`] or a question to the user follows.
+    pub fn leave(&mut self, leaving: Leaving) -> bool {
+        self.editor.set_tool(self.editor.tool());
+        self.grab = None;
+        self.finish_form();
+        self.look_for_changes();
+        if !self.is_unsaved() {
+            return true;
+        }
+        self.leaving = Some(leaving);
+        self.save_problem = None;
+        self.begin_save();
+        false
+    }
+
+    /// Closes without the last changes, as the user wants.
+    fn give_up(&mut self) {
+        self.saved = Content::of(&self.document);
+        self.seen = Some(self.document.revision());
+        self.unsaved = false;
+        self.must_save = false;
+        self.conflict = None;
+        self.save_problem = None;
+    }
+
+    /// Waits until the last state is saved. For the end of the program, when nobody can be
+    /// asked any more: whatever is in doubt becomes a version of its own.
+    fn save_and_wait(&mut self) {
+        let Some(worker) = &self.worker else {
+            return;
+        };
+        let shared = Arc::clone(&worker.shared);
+        // Waits for a save that runs.
+        let mut versions = lock(&shared.versions);
+        shared.ended.store(true, Ordering::Release);
+        if self.locked {
+            return;
+        }
+        let in_time = versions.last.take().filter(|l| l.0 == self.saves);
+        if let (Some(content), Some((_, saved))) = (self.saving.take(), in_time) {
+            self.saved = content;
+            self.must_save = false;
+            self.uids.extend(saved.uids);
+        }
+        if let Some(conflict) = &self.conflict {
+            let Some(before) = conflict.mine.clone() else {
+                return;
+            };
+            // Both stay, and the question comes again.
+            self.show_choice(Some(0));
+            versions.before = before;
+        } else if !self.has_changes() {
+            return;
+        }
+        let _ = worker::save(&self.store, self.snapshot(false), &mut versions);
+    }
+
+    // What is asked for because of what is on the screen
+
+    /// Gives the canvases their keys, and asks for what is not known of them.
+    pub fn prepare(&mut self, canvases: &mut [Canvas]) {
+        for canvas in canvases {
+            canvas.key = self.images.key(&canvas.place);
+            let has_rois = self.document.rois(canvas.key).next().is_some();
+            if self.images.known(canvas.key).is_none() && (self.tool.is_some() || has_rois) {
+                self.images.learn(canvas.key, Known::Asked);
+                self.ask(Job::Facts(
+                    self.images.epoch,
+                    canvas.key,
+                    canvas.place.clone(),
+                ));
+            }
+        }
+    }
+
+    /// Whether everything is known that can be known of the pixels under this outline. Asks
+    /// for it otherwise.
+    fn count_pixels(&mut self, id: RoiId, roi: &Arc<Roi>, on: &Canvas) -> bool {
+        let same = |of: &Arc<Roi>| Arc::ptr_eq(of, roi);
+        if !values::shows_pixels(&roi.shape)
+            || self.measured.get(&id).is_some_and(|m| same(&m.of))
+            || self.unreadable.get(&id).is_some_and(same)
+        {
+            return true;
+        }
+        let Some(worker) = &self.worker else {
+            return false;
+        };
+        let mut wanted = lock(&worker.shared.wanted);
+        if !wanted.get(&id).is_some_and(same) {
+            wanted.insert(id, Arc::clone(roi));
+            drop(wanted);
+            self.ask(Job::Stats {
+                epoch: self.epoch,
+                id,
+                roi: Arc::clone(roi),
+                place: on.place.clone(),
+                frame: Some(Arc::clone(&on.frame)),
+            });
+        }
+        false
+    }
+
+    /// The text beside an ROI of the document. Never that of another outline.
+    fn text_of(&mut self, id: RoiId, roi: &Arc<Roi>, facts: &Facts, on: &Canvas) -> Vec<String> {
+        if let Some((of, lines)) = self.texts.get(&id)
+            && Arc::ptr_eq(of, roi)
+        {
+            return lines.clone();
+        }
+        let complete = self.count_pixels(id, roi, on);
+        let pixels = match self.stats_of(id, roi) {
+            Some(result) => Pixels::Known(result),
+            None if complete => Pixels::Unreadable,
+            None => Pixels::Coming,
+        };
+        let lines = values::lines(roi, facts, pixels);
+        if complete {
+            self.texts.insert(id, (Arc::clone(roi), lines.clone()));
+        }
+        lines
+    }
+
+    fn say(&mut self, text: impl Into<String>, at: egui::Pos2, now: f64) {
+        self.message = Some(input::Said {
+            text: text.into(),
+            at,
+            until: now + 3.0,
+        });
+    }
+
+    fn refuse(&mut self, why: Refusal, at: egui::Pos2, now: f64) {
+        self.say(why.to_string(), at, now);
+    }
+}
+
+fn same_roi(document: &Document, id: RoiId, roi: &Arc<Roi>) -> bool {
+    document.get(id).is_some_and(|now| Arc::ptr_eq(now, roi))
+}
+
+impl Label {
+    fn is_waiting(&self) -> bool {
+        self.lines.iter().any(|l| l.ends_with('\u{2026}'))
+    }
+}
+
+impl Drop for Rois {
+    /// However the study is closed: what was drawn is saved. Most often there is nothing left
+    /// to do here.
+    fn drop(&mut self) {
+        let save = std::panic::AssertUnwindSafe(|| {
+            self.finish_form();
+            self.save_and_wait();
+        });
+        let _ = std::panic::catch_unwind(save);
+    }
+}
