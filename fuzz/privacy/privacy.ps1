@@ -10,7 +10,9 @@ $marked = @("data") + @("data-archive" | Where-Object { Test-Path $_ })
 python fuzz/privacy/check.py mark $marked
 if ($LASTEXITCODE -ne 0) { throw "nothing was marked" }
 if ($part -eq "pacs") {
-  . crates/app/ci/pacs.ps1
+  # DCMTK for Windows does not know the option -s. Can go when pacs.ps1 is without it.
+  (Get-Content crates/app/ci/pacs.ps1 -Raw).Replace('"-s", ', '') | Set-Content pacs.ps1
+  . ./pacs.ps1
   Get-Content $env:GITHUB_ENV | Where-Object { $_ -like "VIEWER_FLOW_*" } | ForEach-Object {
     $name, $value = $_ -split "=", 2
     Set-Item "env:$name" $value
@@ -71,10 +73,13 @@ if ($part -eq "base") {
     for ($i = 4096; $i -lt $bytes.Length; $i += 97) { $bytes[$i] = 255 }
     [IO.File]::WriteAllBytes($f.FullName, $bytes)
   }
+  # The database is a folder, so it cannot be opened.
+  $null = New-Item -ItemType Directory qzwfolder/closed/library.sqlite -Force
   $n = 0
   foreach ($a in @("--library", "qzwfolder/new", "--import", "qzwfolder/missing"),
                  @("--library", "qzwfolder/file", "--import", "qzwfolder/data"),
-                 @("--library", "qzwfolder/damaged", "--import", "qzwfolder/data")) {
+                 @("--library", "qzwfolder/damaged", "--import", "qzwfolder/data"),
+                 @("--library", "qzwfolder/closed", "--import", "qzwfolder/data")) {
     $n++
     $null = New-Item -ItemType Directory "out/wrong-$n" -Force
     $code = Watch-Viewer ($a + @("--flow", "out/wrong-$n", "--flow-limit", "60") + $software) "out/wrong-$n-output" 4
