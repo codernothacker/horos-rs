@@ -1,0 +1,83 @@
+//! The menu "ROI" of the menu bar: what is there works here as well as in the bar with the
+//! tools.
+
+use super::commands::Table;
+use super::{Rois, Settings, TOOLS};
+use eframe::egui::{Button, Ui};
+use viewer_roi_tools::{Placement, Tool, edit};
+
+impl Rois {
+    /// True when the settings changed.
+    pub fn menu_entries(&mut self, ui: &mut Ui, settings: &mut Settings) -> bool {
+        let before = settings.clone();
+        let edits = self.can_edit();
+        let some = !self.editor.selection().is_empty();
+        let import = Button::new("Import ROI(s)…");
+        if ui.add_enabled(edits, import).clicked() {
+            self.pick_files();
+        }
+        if ui.button("Save Values as a Table (CSV)…").clicked() {
+            self.table = Some(Table::new());
+        }
+        ui.separator();
+        ui.menu_button("Tools", |ui| {
+            if ui.radio(self.tool.is_none(), "None").clicked() {
+                self.set_tool(None);
+            }
+            for (tool, name, key) in TOOLS {
+                let on = self.tool == Some(tool);
+                let button = Button::selectable(on, name).shortcut_text(key.name());
+                if ui.add(button).clicked() {
+                    self.set_tool(Some(tool));
+                }
+            }
+        });
+        if ui.add_enabled(some, Button::new("Copy ROIs")).clicked() {
+            self.copy(ui);
+        }
+        let paste = edits && self.clipboard.is_some();
+        for (text, placement) in [
+            ("Paste ROIs", Placement::PatientPosition),
+            ("Paste at the Same Pixels", Placement::SamePixels),
+        ] {
+            if ui.add_enabled(paste, Button::new(text)).clicked() {
+                self.paste(ui, placement);
+            }
+        }
+        let delete = Button::new("Delete Selected ROI(s)").shortcut_text("Del");
+        if ui.add_enabled(some && edits, delete).clicked() {
+            self.edit(ui, |r, ids, _| edit::remove(&mut r.document, ids));
+        }
+        let none = Button::new("Deselect All ROIs in this Series");
+        if ui.add_enabled(some, none).clicked() {
+            self.editor.select([]);
+        }
+        ui.separator();
+        ui.checkbox(&mut settings.list, "ROI Manager…");
+        if ui.add_enabled(some, Button::new("ROI Info…")).clicked() {
+            // Its fields are in the bar of the tools.
+            settings.list = true;
+            self.set_tool(Some(Tool::Select));
+        }
+        ui.checkbox(&mut settings.shown, "Display ROIs");
+        ui.checkbox(&mut settings.values, "Display Info");
+        ui.separator();
+        ui.menu_button("ROI Volume", |ui| {
+            if ui.button("Compute Volume…").clicked() {
+                self.start_volume(ui);
+            }
+        });
+        let propagate = Button::new("Propagate Selected ROI…");
+        if ui.add_enabled(some && edits, propagate).clicked() {
+            self.ask_range(ui);
+        }
+        ui.separator();
+        ui.add_enabled_ui(edits, |ui| {
+            if ui.button("Grow Region (2D/3D Segmentation)…").clicked() {
+                self.start_growing();
+            }
+            ui.menu_button("Brush ROIs", |ui| self.brush_menu(ui, settings));
+        });
+        *settings != before
+    }
+}

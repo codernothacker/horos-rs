@@ -69,7 +69,10 @@ fn click(p: &mut Program, label: &str) {
         true => Role::CheckBox,
         false => Role::Button,
     };
-    p.get_by_role_and_label(role, label).click();
+    // A menu of the menu bar can have the same name.
+    let all = p.query_all_by_role_and_label(role, label);
+    let last = all.max_by(|a, b| a.rect().top().total_cmp(&b.rect().top()));
+    last.expect("the button").click();
     p.run_steps(3);
 }
 

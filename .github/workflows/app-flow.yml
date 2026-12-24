@@ -40,6 +40,8 @@ jobs:
           # In this step, because the archive ends together with the step that starts it.
           if ("${{ matrix.part }}" -eq "pacs") { . crates/app/ci/pacs.ps1 }
           if ("${{ matrix.part }}" -eq "print") { . crates/app/ci/print.ps1 }
+          # For the widest window.
+          if ("${{ matrix.part }}" -eq "browser") { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue }
           New-Item -ItemType Directory out/flow | Out-Null
           $a = @("--library", "library", "--import", "data", "--flow", "out/flow",
                  "--flow-part", "${{ matrix.part }}",

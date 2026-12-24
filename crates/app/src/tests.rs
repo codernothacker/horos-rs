@@ -247,7 +247,9 @@ fn the_folder_dialog_can_be_used_again() {
         Ok(())
     };
     let click = |p: &mut Program| {
-        p.get_by_label("Import folder").click();
+        p.get_by_label("Import a DICOM file or folder").click();
+        p.run_steps(2);
+        p.get_by_label("Import Folder…").click();
         p.run_steps(2);
         DIALOGS.get()
     };
@@ -255,22 +257,24 @@ fn the_folder_dialog_can_be_used_again() {
     // No second dialog while one is open.
     assert_eq!(click(&mut p), 1);
 
-    app(&mut p).send(Message::Picked(None));
+    app(&mut p).send(Message::Picked(Vec::new()));
     p.step();
     assert!(app(&mut p).importing().is_none() && app(&mut p).trouble.is_none());
     assert_eq!(click(&mut p), 2);
 
-    app(&mut p).send(Message::Picked(Some(data.join("mr"))));
+    app(&mut p).send(Message::Picked(vec![data.join("mr")]));
     until(&mut p, "import", |a| a.report.is_some());
     assert_eq!(app(&mut p).report.take().unwrap().summary.imported, 24);
     p.step();
     assert_eq!(click(&mut p), 3);
 
     // A dialog that cannot be shown is explained, and may work the next time.
-    app(&mut p).send(Message::Picked(None));
+    app(&mut p).send(Message::Picked(Vec::new()));
     app(&mut p).folder_dialog = |_: &Tasks| Err("no dialog".into());
     p.step();
-    p.get_by_label("Import folder").click();
+    p.get_by_label("Import a DICOM file or folder").click();
+    p.run_steps(2);
+    p.get_by_label("Import Folder…").click();
     p.run_steps(2);
     assert_eq!(app(&mut p).trouble.as_deref(), Some("no dialog"));
     app(&mut p).folder_dialog = |_: &Tasks| {
@@ -395,7 +399,7 @@ fn one_view_can_cover_the_screen() {
     p.step();
     assert_eq!(full_screen_commands(&p, ViewportId::ROOT), [true]);
     // No tabs, but the images and the warning.
-    assert!(p.query_by_label("Studies").is_none());
+    assert!(p.query_by_label("Local Database").is_none());
     p.get_by_label("Image 1 of 24");
     p.get_by_label("Not for diagnostic use");
     p.key_press(Key::ArrowDown);
@@ -489,10 +493,10 @@ fn a_feature_has_tabs_windows_and_answers() {
     ask(&mut p, feature::Request::FullScreen(PROBE, true));
     p.step();
     assert_eq!(app(&mut p).features.probe.last, Some((false, true, true)));
-    assert!(p.query_by_label("Studies").is_none());
+    assert!(p.query_by_label("Local Database").is_none());
     ask(&mut p, feature::Request::OpenStudy(studies[0], None));
     p.step();
-    p.get_by_label("Studies");
+    p.get_by_label("Local Database");
     assert_eq!(view(app(&mut p)).unwrap().study, studies[0]);
 
     ask(&mut p, feature::Request::Trouble("No connection".into()));

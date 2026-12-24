@@ -28,6 +28,18 @@ pub struct FilterForm {
     opened: String,
 }
 
+/// Days back from today, in which a study was made.
+pub const INTERVALS: [(u32, &str); 8] = [
+    (0, "Today"),
+    (1, "Since yesterday"),
+    (6, "Last 7 days"),
+    (13, "Last 14 days"),
+    (30, "One month"),
+    (91, "Three months"),
+    (182, "Six months"),
+    (365, "One year"),
+];
+
 /// One condition, for clearing it alone.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Field {
@@ -105,6 +117,30 @@ impl FilterForm {
             opened_within_days: days(&self.opened, "Opened")?,
             ..self.plain.clone()
         })
+    }
+
+    /// The study date in words, when there is a condition for it.
+    pub fn interval(&self) -> Option<String> {
+        if self.dates == Dates::Any {
+            return None;
+        }
+        let named = INTERVALS
+            .iter()
+            .find(|(days, _)| self.dates == Dates::Last && self.last.trim() == days.to_string());
+        Some(named.map_or("Custom", |n| n.1).to_owned())
+    }
+
+    pub fn set_last_days(&mut self, days: Option<u32>) {
+        self.clear(Field::Date);
+        if let Some(days) = days {
+            self.dates = Dates::Last;
+            self.last = days.to_string();
+        }
+    }
+
+    /// The fields "From" and "To" can be filled in.
+    pub fn begin_custom_dates(&mut self) {
+        self.dates = Dates::Between;
     }
 
     pub fn clear(&mut self, field: Field) {
@@ -403,34 +439,39 @@ fn status_box(ui: &mut Ui, statuses: &mut Vec<StudyStatus>) -> Response {
 }
 
 /// Nothing chosen means all.
-pub fn modality_box(ui: &mut Ui, id: &str, chosen: &mut Vec<String>, known: &[String]) -> Response {
-    let text = match chosen.as_slice() {
+pub fn modality_text(chosen: &[String]) -> String {
+    match chosen {
         [] => "All modalities".to_owned(),
         [one] => one.clone(),
         [one, two] => format!("{one}, {two}"),
         more => format!("{} modalities", more.len()),
-    };
+    }
+}
+
+pub fn modality_choices(ui: &mut Ui, chosen: &mut Vec<String>, known: &[String]) {
+    if ui
+        .selectable_label(chosen.is_empty(), "All modalities")
+        .clicked()
+    {
+        chosen.clear();
+    }
+    // One that is no longer in the library can be taken out all the same.
+    let gone: Vec<String> = chosen
+        .iter()
+        .filter(|m| !known.contains(m))
+        .cloned()
+        .collect();
+    for m in known.iter().chain(&gone) {
+        choice(ui, chosen, m.clone(), m);
+    }
+}
+
+pub fn modality_box(ui: &mut Ui, id: &str, chosen: &mut Vec<String>, known: &[String]) -> Response {
     let list = ComboBox::from_id_salt(id)
-        .selected_text(text)
+        .selected_text(modality_text(chosen))
         .width(116.0)
         .close_behavior(PopupCloseBehavior::CloseOnClickOutside)
-        .show_ui(ui, |ui| {
-            if ui
-                .selectable_label(chosen.is_empty(), "All modalities")
-                .clicked()
-            {
-                chosen.clear();
-            }
-            // One that is no longer in the library can be taken out all the same.
-            let gone: Vec<String> = chosen
-                .iter()
-                .filter(|m| !known.contains(m))
-                .cloned()
-                .collect();
-            for m in known.iter().chain(&gone) {
-                choice(ui, chosen, m.clone(), m);
-            }
-        });
+        .show_ui(ui, |ui| modality_choices(ui, chosen, known));
     list.response
         .widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, "Modality"));
     list.response

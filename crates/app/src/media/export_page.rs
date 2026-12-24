@@ -358,6 +358,13 @@ impl ExportPage {
     }
 
     /// How much is done, while it runs.
+    /// Begins with an image of a disc as what to make.
+    pub fn make_disc(&mut self) {
+        if !self.is_running() {
+            self.kind = Kind::Iso;
+        }
+    }
+
     pub fn part(&self) -> Option<f32> {
         let at = self.running.as_ref()?.at;
         Some(at.map_or(0.0, |p| part(&p)))

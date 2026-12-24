@@ -1,0 +1,258 @@
+//! The menus "2D Viewer" and "ROI" of the menu bar, in the order and with the words of Horos.
+//! They do the same as the toolbar and the keys.
+
+use super::settings::Annotations;
+use super::{Content, KeyImages, StudyView, ViewContext, ViewRequest};
+use crate::feature::{self, Kind};
+use eframe::egui::{Button, ScrollArea, Ui};
+use std::f64::consts::{FRAC_PI_2, PI};
+use viewer_engine::{Clut, Command, WindowChoice, Zoom, color_table_names};
+
+/// Tiles below each other and side by side.
+const TILES: u32 = 4;
+
+fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
+    ui.add(Button::new(text).shortcut_text(key)).clicked()
+}
+
+impl StudyView {
+    pub fn image_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        ui.set_min_width(240.0);
+        let before = cx.settings.clone();
+        for (text, key, forward) in [
+            ("Next Series", "Ctrl+Right", true),
+            ("Previous Series", "Ctrl+Left", false),
+        ] {
+            let next = self.series_beside(forward);
+            let button = Button::new(text).shortcut_text(key);
+            if ui.add_enabled(next.is_some(), button).clicked()
+                && let Some(next) = next
+            {
+                self.show_series(self.active, next, cx.services);
+            }
+        }
+        for (text, forward) in [("Next Patient", true), ("Previous Patient", false)] {
+            if entry(ui, text, "") {
+                cx.requests.push(ViewRequest::OtherPatient(forward));
+            }
+        }
+        ui.separator();
+        let active = self.active().is_some();
+        ui.add_enabled_ui(active, |ui| {
+            if entry(ui, "Reset Image View", "R") {
+                self.apply(Command::Reset);
+            }
+            ui.menu_button("Scale", |ui| {
+                if entry(ui, "No Rescale Size (100%)", "") {
+                    self.apply(Command::SetZoom(Zoom::Scale(1.0)));
+                }
+                if entry(ui, "Scale To Fit", "F") {
+                    self.apply(Command::SetZoom(Zoom::Fit));
+                }
+            });
+            ui.menu_button("Orientation", |ui| {
+                for (text, key, command) in [
+                    ("Flip Image Horizontal", "H", Command::FlipHorizontal),
+                    ("Flip Image Vertical", "V", Command::FlipVertical),
+                    ("Rotation 0 Degrees", "", Command::SetRotation(0.0)),
+                    ("Rotation 90 Degrees", "", Command::SetRotation(FRAC_PI_2)),
+                    ("Rotation 180 Degrees", "", Command::SetRotation(PI)),
+                ] {
+                    if entry(ui, text, key) {
+                        self.apply(command);
+                    }
+                }
+            });
+        });
+        ui.checkbox(&mut cx.settings.overlays, "Display DICOM Overlays");
+        let mut smooth = self.active().map_or(self.smooth, Content::is_smooth);
+        if ui.checkbox(&mut smooth, "Smooth Pixels").clicked() {
+            self.toggle_smooth(cx);
+        }
+        ui.separator();
+        ui.menu_button("Sync Series (Same Study)", |ui| {
+            ui.checkbox(&mut cx.settings.sync_position, "Position");
+            ui.checkbox(&mut cx.settings.sync_window, "Window Width & Level");
+            ui.checkbox(&mut cx.settings.sync_zoom, "Zoom and Pan");
+        });
+        ui.separator();
+        self.key_entries(ui, active, cx);
+        ui.separator();
+        self.annotation_menu(ui, cx);
+        ui.add_enabled_ui(active, |ui| {
+            ui.menu_button("Window Width & Level", |ui| self.window_entries(ui));
+            ui.menu_button("Color Look Up Table", |ui| self.colour_entries(ui));
+        });
+        ui.separator();
+        self.tiling_menus(ui, active, cx);
+        ui.separator();
+        ui.add_enabled_ui(active, |ui| {
+            let playing = self.active().is_some_and(Content::playing);
+            let text = if playing { "Stop" } else { "Play" };
+            if entry(ui, text, "Space") {
+                self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
+            }
+        });
+        if entry(ui, "Keys and Mouse…", "F1") {
+            self.help = true;
+        }
+        if *cx.settings != before {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+    }
+
+    pub fn roi_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        ui.set_min_width(220.0);
+        if self.rois.menu_entries(ui, &mut cx.settings.rois) {
+            cx.requests.push(ViewRequest::SaveSettings);
+        }
+    }
+
+    /// For the menu "Edit". Of ROIs while a tool is active, else of the view.
+    pub fn undo_entries(&mut self, ui: &mut Ui) {
+        for (text, key, back) in [("Undo", "Ctrl+Z", true), ("Redo", "Ctrl+Shift+Z", false)] {
+            if entry(ui, text, key) {
+                self.undo(back);
+            }
+        }
+    }
+
+    pub fn print(&self, cx: &ViewContext) {
+        let shown = Some(Box::new(self.save()));
+        let study = self.study;
+        let command = feature::Command::Print { study, shown };
+        cx.services.ask(feature::Request::To(Kind::Print, command));
+    }
+
+    fn key_entries(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {
+        ui.add_enabled_ui(active, |ui| {
+            let on = self.active().is_some_and(Content::is_key);
+            let mark = Button::selectable(on, "Key Image").shortcut_text("K");
+            if ui.add(mark).clicked() {
+                self.toggle_key(cx.services);
+            }
+            let images = self.active().map(|c| &c.key_images);
+            let any = images.is_some_and(KeyImages::any);
+            let mut only = images.is_some_and(KeyImages::only);
+            ui.add_enabled_ui(any || only, |ui| {
+                if entry(ui, "Find Next Key Image", "N") {
+                    self.step_to_key(true);
+                }
+                if entry(ui, "Find Previous Key Image", "P") {
+                    self.step_to_key(false);
+                }
+                if ui.checkbox(&mut only, "Key Images Only").clicked() {
+                    self.show_only_keys(only, cx.services);
+                }
+            });
+        });
+    }
+
+    fn annotation_menu(&self, ui: &mut Ui, cx: &mut ViewContext) {
+        let s = &mut *cx.settings;
+        ui.menu_button("Annotations", |ui| {
+            let now = s.level();
+            for (text, level) in [
+                ("None", Annotations::None),
+                ("Graphics Only", Annotations::Graphic),
+                ("Basic (No Name)", Annotations::Basic),
+                ("Full (Patient Name)", Annotations::Full),
+            ] {
+                if ui.radio(now == level, text).clicked() {
+                    s.set_level(level);
+                }
+            }
+            ui.separator();
+            ui.checkbox(&mut s.reference_lines, "Display Cross Reference Lines");
+            ui.add_enabled_ui(s.reference_lines, |ui| {
+                ui.checkbox(&mut s.reference_ends, "First and Last Slice");
+            });
+        });
+    }
+
+    fn window_entries(&mut self, ui: &mut Ui) {
+        let mut chosen = None;
+        if entry(ui, "Default WL & WW", "0") {
+            chosen = Some(Command::SetWindow(WindowChoice::Default));
+        }
+        if entry(ui, "Full Dynamic", "") {
+            chosen = Some(Command::SetWindow(WindowChoice::AutoRange));
+        }
+        let (usual, file) = self.presets();
+        let mut number = 0;
+        for list in [usual, file] {
+            if !list.is_empty() {
+                ui.separator();
+            }
+            for p in list {
+                number += 1;
+                let key = Some(number).filter(|n| *n < 10);
+                let key = key.map(|n| n.to_string()).unwrap_or_default();
+                let text = format!("{}   {} / {}", p.name, p.center, p.width);
+                if entry(ui, &text, &key) {
+                    chosen = Some(Command::SetWindowValues(p.window()));
+                }
+            }
+        }
+        if let Some(command) = chosen {
+            self.apply(command);
+        }
+    }
+
+    fn colour_entries(&mut self, ui: &mut Ui) {
+        if entry(ui, "Invert", "I") {
+            self.apply(Command::ToggleInvert);
+        }
+        ui.separator();
+        let now = self.active().map(|c| c.viewport.state().clut.clone());
+        let mut chosen = None;
+        if ui.radio(now == Some(Clut::Gray), "No CLUT").clicked() {
+            chosen = Some(Clut::Gray);
+        }
+        ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
+            for name in color_table_names() {
+                let on = matches!(&now, Some(Clut::Named(n)) if n == name);
+                if ui.radio(on, name).clicked() {
+                    chosen = Some(Clut::Named(name.into()));
+                }
+            }
+        });
+        if let Some(clut) = chosen {
+            self.apply(Command::SetClut(clut));
+        }
+    }
+
+    fn tiling_menus(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {
+        ui.add_enabled_ui(active, |ui| {
+            ui.menu_button("Image Tiling", |ui| {
+                let now = self.active().map(Content::grid).unwrap_or_default();
+                for rows in 1..=TILES {
+                    if rows > 1 {
+                        ui.separator();
+                    }
+                    for columns in 1..=TILES {
+                        let on = (now.rows(), now.columns()) == (rows, columns);
+                        if ui.radio(on, format!("{rows} X {columns}")).clicked() {
+                            self.set_images(rows, columns);
+                        }
+                    }
+                }
+            });
+        });
+        let (rows, columns) = (self.grid.rows(), self.grid.columns());
+        ui.menu_button("Windows Tiling - Rows", |ui| {
+            for n in 1..=TILES {
+                if ui.radio(rows == n, n.to_string()).clicked() {
+                    self.set_layout(n, columns, cx.services);
+                }
+            }
+        });
+        ui.menu_button("Windows Tiling - Columns", |ui| {
+            for n in 1..=TILES {
+                if ui.radio(columns == n, n.to_string()).clicked() {
+                    self.set_layout(rows, n, cx.services);
+                }
+            }
+        });
+    }
+}

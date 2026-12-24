@@ -450,7 +450,7 @@ fn only_what_is_ticked_is_imported() {
     .unwrap();
 
     let mut p = empty_program(folder.path());
-    app(&mut p).send(Message::Picked(Some(disc.path().join("disc"))));
+    app(&mut p).send(Message::Picked(vec![disc.path().join("disc")]));
     read(&mut p);
     p.get_by_label_contains("2 files that the DICOMDIR names cannot be imported");
     p.get_by_label_contains("could lead out of the folder");
@@ -494,7 +494,7 @@ fn a_folder_without_a_dicomdir_is_imported_as_before() {
     let data = folder.path().join("data");
     make(&data).unwrap();
     let mut p = empty_program(folder.path());
-    app(&mut p).send(Message::Picked(Some(data.clone())));
+    app(&mut p).send(Message::Picked(vec![data.clone()]));
     assert_eq!(imported(&mut p), (28, 0, 0));
     assert!(app(&mut p).features.media.pages.is_empty());
     // A single file as well.

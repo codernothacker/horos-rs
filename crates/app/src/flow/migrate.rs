@@ -11,7 +11,6 @@ use crate::migrate::{Migrate, State};
 use eframe::egui;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
-use viewer_library::StudyQuery;
 
 type Begin = Box<dyn FnMut(&mut App) -> Result<(), String>>;
 type Done = Box<dyn FnMut(&mut App) -> Result<bool, String>>;
@@ -83,13 +82,13 @@ fn contents(folder: &Path) -> Result<Vec<(PathBuf, Vec<u8>)>, String> {
 }
 
 fn select(app: &mut App, patient: &str) -> Result<(), String> {
-    let library = app.with_features(|_, cx| cx.services.library.clone());
-    let library = library.ok_or("the library is not open")?;
-    let query = StudyQuery::default();
-    let rows = library.studies(&query).map_err(|e| e.to_string())?.rows;
-    let index = rows.iter().position(|r| r.patient_id == patient);
-    let index = index.ok_or("a study was not taken over")?;
-    app.browser.select(index as u32, rows[index].id);
+    let list = &mut app.browser;
+    let mut rows = (0..list.total().unwrap_or(0)).filter_map(|i| Some((i, list.row(i)?)));
+    let found = rows.find(|(_, r)| r.patient_id == patient);
+    let (index, study) = found
+        .map(|(i, r)| (i, r.id))
+        .ok_or("a study was not taken over")?;
+    list.select(index, study);
     Ok(())
 }
 
@@ -209,8 +208,8 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         |app| Ok(!app.browser.asks()),
     ));
     steps.push(Box::new(OpenStudy {
-        // The latest study comes first, and the second one has the ROIs.
-        place: 4,
+        // By name: Five, Four, Moved, Six, Three, and Two with the ROIs.
+        place: 5,
         layout: Some((1, 1)),
         name: "study-with-rois".into(),
     }));

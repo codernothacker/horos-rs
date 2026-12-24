@@ -1,13 +1,36 @@
+use super::split::Panes;
 use super::table::Column;
 use serde::{Deserialize, Serialize};
-use viewer_library::AutocleanPolicy;
+use viewer_library::{AutocleanPolicy, StudySort};
+
+/// A column of the list, as wide as the user has made it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Shown {
+    pub column: Column,
+    pub width: f32,
+}
+
+impl From<Column> for Shown {
+    fn from(column: Column) -> Self {
+        let width = column.info().width;
+        Self { column, width }
+    }
+}
 
 /// Remembered between starts. A value that is missing in the file gets its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// Columns that are shown. Their order is always the same.
-    pub columns: Vec<Column>,
+    /// Columns that are shown, from left to right. The name is always the first. None until
+    /// the user has changed something: then as many as there is room for. Versions before had
+    /// other columns under another name.
+    #[serde(rename = "list_columns")]
+    pub columns: Vec<Shown>,
+    pub sort: StudySort,
+    pub descending: bool,
+    pub panes: Panes,
+    pub toolbar: crate::toolbar::Look,
+    /// Albums, sources and activity at the left.
     pub albums: bool,
     pub clean: Clean,
 }
@@ -15,7 +38,11 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
-            columns: Column::DEFAULT.to_vec(),
+            columns: Vec::new(),
+            sort: StudySort::PatientName,
+            descending: false,
+            panes: Panes::default(),
+            toolbar: Default::default(),
             albums: true,
             clean: Clean::default(),
         }

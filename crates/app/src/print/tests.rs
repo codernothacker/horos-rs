@@ -209,9 +209,9 @@ fn finished(p: &mut Program) -> Report {
     page(app(p)).report.clone().unwrap()
 }
 
-/// The button of the viewer. It is in a menu when the window is narrow.
+/// The button of the viewer.
 fn click_print(p: &mut Program) {
-    crate::testing::tool(p, "Print or save as PDF");
+    tool(p, "Print or save as PDF");
 }
 
 #[test]

@@ -146,7 +146,7 @@ impl Content {
     }
 
     /// Puts the image of this moment in the tile. Returns the time until the next one.
-    fn tick(&mut self, now: Duration) -> Option<Duration> {
+    pub(super) fn tick(&mut self, now: Duration) -> Option<Duration> {
         let player = self.player.as_mut().filter(|p| p.playing)?;
         player.now = now;
         let frame = player.cine.frame(now);

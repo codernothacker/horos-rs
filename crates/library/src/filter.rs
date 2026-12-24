@@ -74,6 +74,10 @@ pub enum StudySort {
     DateAdded,
     DateOpened,
     ImageCount,
+    SeriesCount,
+    Locked,
+    ReferringPhysician,
+    Institution,
 }
 
 /// One page of the study list.
