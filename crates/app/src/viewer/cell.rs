@@ -1,0 +1,274 @@
+//! One image on screen: from the loader to the GPU and into the picture.
+
+use super::gpu::{Gfx, TileGpu, TilePaint, Upload, has_room, is_short_of_memory};
+use super::tile::State;
+use crate::tasks::lock;
+use eframe::egui::{Rect, Ui};
+use eframe::egui_wgpu;
+use std::sync::{Arc, Mutex};
+use viewer_engine::{FrameStatus, ImageInfo, LoadedFrame, Series, Viewport};
+use viewer_render::{GpuImage, RenderError};
+
+/// Text on the image always describes this one, which can be older than the one asked for
+/// while that is being loaded.
+pub struct OnScreen {
+    pub index: usize,
+    pub frame: Arc<LoadedFrame>,
+    /// `None` without a GPU, in tests.
+    image: Option<GpuImage>,
+    /// Counts images, because they cannot be compared.
+    id: u64,
+}
+
+/// The overlays of the image on screen, or none that are not empty.
+struct OverlayImage {
+    of: Arc<LoadedFrame>,
+    /// Pixels of the image in one of these.
+    reduce: u32,
+    image: Option<GpuImage>,
+    id: u64,
+}
+
+/// Overlays keep their thin lines when the image is shown small, see
+/// [`LoadedFrame::overlay_image`].
+pub fn overlay_scale(viewport: &Viewport) -> u32 {
+    let zoom = viewport.view().map_or(1.0, |v| v.zoom);
+    let pixels = (1.0 / zoom.max(1e-3)).ceil() as u32;
+    pixels.max(1).next_power_of_two()
+}
+
+/// A tile has one, or several with images of the series side by side.
+#[derive(Default)]
+pub struct Cell {
+    on_screen: Option<OnScreen>,
+    upload: Option<Upload>,
+    gpu: Arc<Mutex<TileGpu>>,
+    images: u64,
+    overlay: Option<OverlayImage>,
+    /// Its successor, while it is on its way.
+    next_overlay: Option<(u32, Upload)>,
+    /// Left, top, width and height in screen pixels, when it was last drawn.
+    pub place: [u32; 4],
+    /// Texts and their places.
+    #[cfg(test)]
+    pub written: Vec<(String, Rect)>,
+}
+
+impl Cell {
+    pub fn on_screen(&self) -> Option<&OnScreen> {
+        self.on_screen.as_ref()
+    }
+
+    /// Gives the memory on the graphics card back.
+    pub fn clear(&mut self) {
+        self.upload = None;
+        self.overlay = None;
+        self.next_overlay = None;
+        // It holds the texture that it drew last.
+        self.gpu = Arc::default();
+        self.on_screen = None;
+    }
+
+    /// Puts an image on screen once it is decoded and on the GPU. While a series is `playing`,
+    /// an image that is on its way there is shown even when its time is over. Otherwise large
+    /// ones would never be seen on a slow computer.
+    pub fn update(
+        &mut self,
+        series: &Series,
+        index: usize,
+        gfx: Option<&Arc<Gfx>>,
+        playing: bool,
+        ui: &Ui,
+    ) {
+        if let Some(upload) = self.upload.as_ref().filter(|_| playing) {
+            match upload.result() {
+                None if !gfx.is_some_and(|g| g.is_lost()) => return,
+                Some(Ok(image)) => {
+                    let (index, frame) = (upload.index, Arc::clone(upload.frame()));
+                    self.show(index, &frame, image);
+                }
+                _ => {}
+            }
+        }
+        let status = series.get(index);
+        let Some(frame) = status.ready() else {
+            if matches!(status, FrameStatus::Failed(_)) {
+                self.on_screen = None;
+            }
+            return;
+        };
+        if let Some(o) = &mut self.on_screen
+            && Arc::ptr_eq(&o.frame, frame)
+        {
+            // Can be at two places in a series.
+            o.index = index;
+            self.upload = None;
+            return;
+        }
+        let Some(gfx) = gfx else {
+            self.show(index, frame, None);
+            return;
+        };
+        let refused = |u: &Upload| matches!(u.result(), Some(Err(e)) if has_room(&e));
+        if self
+            .upload
+            .as_ref()
+            .is_none_or(|u| !u.is_of(frame) || refused(u))
+        {
+            self.upload = Some(gfx.upload(frame, index));
+        }
+        let mut result = self.upload.as_ref().and_then(Upload::result);
+        if let Some(Err(e)) = &result
+            && is_short_of_memory(e)
+            && self.on_screen.is_some()
+        {
+            self.clear();
+            // The image shown until now may have taken the room.
+            self.upload = Some(gfx.upload(frame, index));
+            result = self.upload.as_ref().and_then(Upload::result);
+            // Views that were hidden just now give theirs back at the end of this frame.
+            ui.ctx().request_repaint();
+        }
+        match result {
+            None => {}
+            Some(Err(e)) => {
+                gfx.note(&e);
+                if e != RenderError::DeviceLost {
+                    self.on_screen = None;
+                }
+            }
+            Some(Ok(image)) => self.show(index, frame, image),
+        }
+    }
+
+    fn show(&mut self, index: usize, frame: &Arc<LoadedFrame>, image: Option<GpuImage>) {
+        self.upload = None;
+        self.images += 1;
+        self.on_screen = Some(OnScreen {
+            index,
+            frame: Arc::clone(frame),
+            image,
+            id: self.images,
+        });
+    }
+
+    pub fn state(&self, series: &Series, index: usize) -> State {
+        if let Some(e) = lock(&self.gpu).error() {
+            return failed(e);
+        }
+        match series.get(index) {
+            FrameStatus::Ready(_) => match (&self.on_screen, &self.upload) {
+                (Some(o), _) if o.index == index => State::Shown,
+                (_, Some(u)) => match u.result() {
+                    Some(Err(e)) => failed(&e),
+                    _ => State::Loading,
+                },
+                _ => State::Loading,
+            },
+            FrameStatus::Failed(e) => State::Failed(e.to_string()),
+            FrameStatus::OutOfRange => State::Failed("the series has no images".into()),
+            FrameStatus::Stalled => State::Stalled,
+            FrameStatus::Loading | FrameStatus::NotScheduled => State::Loading,
+        }
+    }
+
+    /// The viewport as it is for the image on screen.
+    pub fn viewport(&self, of_tile: &Viewport, size: [f64; 2]) -> Option<Viewport> {
+        let o = self.on_screen.as_ref()?;
+        let mut viewport = of_tile.showing(o.index, ImageInfo::of(&o.frame));
+        viewport.resize(size);
+        Some(viewport)
+    }
+
+    /// Sees to it that the overlays of the image are on the GPU in the right size. Until then
+    /// those of another size are shown.
+    pub fn update_overlay(&mut self, on: bool, viewport: &Viewport, gfx: Option<&Arc<Gfx>>) {
+        let frame = self.on_screen.as_ref().map(|o| &o.frame);
+        let frame = frame.filter(|f| on && !f.overlays.is_empty()).cloned();
+        let (Some(frame), Some(gfx)) = (frame, gfx) else {
+            self.overlay = None;
+            self.next_overlay = None;
+            return;
+        };
+        let reduce = overlay_scale(viewport);
+        let fits = |o: &OverlayImage| Arc::ptr_eq(&o.of, &frame) && o.reduce == reduce;
+        if self.overlay.as_ref().is_some_and(fits) {
+            self.next_overlay = None;
+            return;
+        }
+        // Those of another image must not be seen on this one.
+        self.overlay.take_if(|o| !Arc::ptr_eq(&o.of, &frame));
+        let coming = |n: &(u32, Upload)| n.0 == reduce && n.1.is_of(&frame);
+        if !self.next_overlay.as_ref().is_some_and(coming) {
+            self.next_overlay = Some((reduce, gfx.upload_overlay(&frame, reduce)));
+        }
+        let result = self.next_overlay.as_ref().and_then(|n| n.1.result());
+        let Some(result) = result else {
+            return;
+        };
+        if let Err(e) = &result {
+            gfx.note(e);
+        }
+        self.images += 1;
+        self.overlay = Some(OverlayImage {
+            of: frame,
+            reduce,
+            // Without it, `overlay_problem` says so.
+            image: result.unwrap_or_default(),
+            id: self.images,
+        });
+    }
+
+    pub fn shows_overlay(&self) -> bool {
+        self.overlay.as_ref().is_some_and(|o| o.image.is_some())
+    }
+
+    /// Why the overlays of the image are not shown although they should be.
+    pub fn overlay_problem(&self) -> Option<&'static str> {
+        let frame = &self.on_screen.as_ref()?.frame;
+        if frame.overlay_error.is_some() {
+            return Some("An overlay cannot be read");
+        }
+        let failed = self.next_overlay.as_ref().and_then(|n| n.1.result());
+        matches!(failed, Some(Err(_))).then_some("The overlay cannot be shown")
+    }
+
+    /// Whether the image was drawn. It also draws the black around it.
+    pub fn paint(&self, ui: &Ui, rect: Rect, viewport: &Viewport, gfx: Option<&Arc<Gfx>>) -> bool {
+        let image = self.on_screen.as_ref().zip(gfx);
+        let Some((o, gfx, image)) = image.and_then(|(o, gfx)| Some((o, gfx, o.image.as_ref()?)))
+        else {
+            return false;
+        };
+        if gfx.is_lost() {
+            return false;
+        }
+        ui.painter()
+            .with_clip_rect(rect)
+            .add(egui_wgpu::Callback::new_paint_callback(
+                rect,
+                TilePaint {
+                    gfx: Arc::clone(gfx),
+                    gpu: Arc::clone(&self.gpu),
+                    rect,
+                    image: image.clone(),
+                    image_id: o.id,
+                    viewport: viewport.clone(),
+                    overlay: self.overlay.as_ref().and_then(|o| {
+                        let image = o.image.clone()?;
+                        Some((image, o.reduce, o.id))
+                    }),
+                },
+            ));
+        lock(&self.gpu).error().is_none()
+    }
+}
+
+fn failed(error: &RenderError) -> State {
+    match error {
+        // The application starts again with another device; no text could be drawn.
+        RenderError::DeviceLost => State::Loading,
+        e if is_short_of_memory(e) => State::Failed("Not enough graphics memory".into()),
+        e => State::Failed(e.to_string()),
+    }
+}

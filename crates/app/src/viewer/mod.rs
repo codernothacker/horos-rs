@@ -1,33 +1,42 @@
 //! An open study: tools, series and image tiles. Lives in a tab or in its own window.
 
+mod cell;
 mod check;
+mod cine;
 mod gpu;
+#[cfg(test)]
+mod gpu_tests;
 mod icons;
-#[allow(dead_code)] // Until the application uses it, with the restart.
+mod key_images;
+mod keys;
+mod link;
 mod session;
 mod settings;
 #[cfg(test)]
 mod tests;
 mod text;
 mod tile;
+mod toolbar;
 
 pub use check::TileRecord;
 pub use gpu::Gfx;
 pub use session::SavedView;
 pub use settings::Settings;
-pub use tile::{Content, State, Tile};
+pub use tile::{Content, Kept, State, Tile};
 
 use crate::browser::{CARD, Thumbnails, date, series_card};
+use crate::feature;
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
-use eframe::egui::{self, Align, Key, Layout, Modifiers, Stroke, Ui, pos2, vec2};
-use icons::Icon;
-use std::f64::consts::FRAC_PI_2;
+use eframe::egui::{self, Key, Stroke, Ui, pos2, vec2};
+use key_images::{KeyChange, KeyImages};
 use std::sync::Arc;
 use tile::TileInput;
-use viewer_engine::{Command, Grid, Rect as Area, Viewport, WindowChoice, WindowPreset, Zoom};
-use viewer_library::{SeriesId, SeriesRow, StudyId, StudyRow, display_name};
-use viewer_types::FrameRef;
+use viewer_engine::{
+    Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
+    Zoom, hang, select_protocol,
+};
+use viewer_library::{FrameEntry, SeriesId, SeriesRow, StudyId, StudyRow, display_name};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u32);
@@ -39,11 +48,9 @@ pub enum ViewRequest {
     Dock,
     Close,
     /// Something in the library is different now, so the study list reads it again.
-    #[allow(dead_code)] // For key images.
     LibraryChanged,
     SaveSettings,
     /// The window with this view covers the screen, and the main window shows nothing else.
-    #[allow(dead_code)] // For layouts.
     FullScreen(bool),
 }
 
@@ -51,7 +58,9 @@ pub enum ViewRequest {
 pub enum Answer {
     Study(u64, Result<Box<(StudyRow, Vec<SeriesRow>)>, String>),
     /// Images for a tile.
-    Frames(u64, Result<Vec<FrameRef>, String>),
+    Frames(u64, Result<Vec<FrameEntry>, String>),
+    /// A mark was written, or not.
+    KeyImage(KeyChange, Result<(), String>),
 }
 
 /// Dragged from the list of series onto a tile.
@@ -67,15 +76,25 @@ pub struct StudyView {
     start: Option<SeriesId>,
     grid: Grid,
     tiles: Vec<Tile>,
-    /// Left, top, width and height of each tile in screen pixels, when it was last drawn.
-    places: Vec<[u32; 4]>,
     active: usize,
+    /// The only tile that is shown, until it goes back to its place.
+    enlarged: Option<usize>,
+    /// The layout was chosen, so none is made for the kind of study.
+    laid_out: bool,
+    /// Something could not be saved.
+    problem: Option<String>,
+    /// The list of keys is open.
+    help: bool,
+    /// How new tiles draw pixels.
+    smooth: bool,
+    /// To be told to the application.
+    library_changed: bool,
     error: Option<String>,
     requests: u64,
     /// The request for the study and its series whose answer counts.
     reading: Option<u64>,
     /// How series that are read again were shown, by request.
-    before: Vec<(u64, Viewport, Option<FrameRef>)>,
+    before: Vec<(u64, Kept)>,
     /// To be shown when the study has been read.
     saved: Option<SavedView>,
     /// Drawn in this frame.
@@ -91,7 +110,6 @@ pub struct ViewContext<'a> {
     pub own_window: bool,
     /// Keys go to one view per window.
     pub keys: bool,
-    #[allow(dead_code)] // For layouts.
     pub full_screen: bool,
     /// For the application.
     pub requests: Vec<ViewRequest>,
@@ -110,8 +128,13 @@ impl StudyView {
             start,
             grid: Grid::new(1, 1),
             tiles: vec![Tile::Empty],
-            places: Vec::new(),
             active: 0,
+            enlarged: None,
+            laid_out: false,
+            problem: None,
+            help: false,
+            smooth: true,
+            library_changed: false,
             error: None,
             requests: 0,
             reading: None,
@@ -170,6 +193,7 @@ impl StudyView {
             // Asked for once more since then.
             Answer::Study(..) => {}
             Answer::Frames(request, frames) => self.frames_arrived(request, frames, services),
+            Answer::KeyImage(change, result) => self.key_written(change, result),
         }
     }
 
@@ -191,10 +215,47 @@ impl StudyView {
                 let known = |id: &SeriesId| self.series.iter().any(|s| s.id == *id);
                 if let Some(first) = self.start.take().filter(known) {
                     self.show_series(0, first, services);
+                } else if !std::mem::replace(&mut self.laid_out, true) {
+                    self.hang(services);
                 }
                 self.fill_tiles(services);
             }
             Err(e) => self.error = Some(e),
+        }
+    }
+
+    /// The layout and the first series for this kind of study.
+    fn hang(&mut self, services: Services) {
+        let Some(row) = &self.row else {
+            return;
+        };
+        let study = StudySummary {
+            modalities: row.modalities.clone(),
+            description: Some(row.description.clone()),
+        };
+        let summary = |s: &SeriesRow| SeriesSummary {
+            number: s.series_number,
+            description: Some(s.description.clone()),
+            modality: Some(s.modality.clone()),
+            plane: None,
+            frames: s.frame_count as usize,
+        };
+        let with_images = self.series.iter().filter(|s| s.frame_count > 0);
+        let (ids, series): (Vec<_>, Vec<_>) = with_images.map(|s| (s.id, summary(s))).unzip();
+        let protocols = HangingProtocol::defaults();
+        let Some(protocol) = select_protocol(&protocols, &study).filter(|_| !ids.is_empty()) else {
+            return;
+        };
+        // About the shape of the area beside the list of series on usual displays.
+        let hanging = hang(protocol, &series, 1.6);
+        self.grid = hanging.grid;
+        self.tiles.clear();
+        self.tiles.resize_with(self.grid.cells(), Tile::default);
+        self.active = 0;
+        for (i, place) in hanging.viewports.iter().enumerate() {
+            if let Some(id) = place.series.and_then(|s| ids.get(s)) {
+                self.show_series(i, *id, services);
+            }
         }
     }
 
@@ -206,8 +267,7 @@ impl StudyView {
             let Some(id) = tile.series() else {
                 continue;
             };
-            let content = tile.content();
-            let shown = content.map(|c| (c.viewport.clone(), c.source().cloned()));
+            let shown = tile.content().map(Content::keep);
             // Closes the series, so that its images can be forgotten.
             *tile = Tile::Empty;
             again.push((i, id, shown));
@@ -219,10 +279,8 @@ impl StudyView {
         services.loader.forget_closed();
         for (i, id, shown) in again {
             self.show_series(i, id, services);
-            if let (Some((viewport, frame)), Some(Tile::Waiting(request, _))) =
-                (shown, self.tiles.get(i))
-            {
-                self.before.push((*request, viewport, frame));
+            if let (Some(kept), Some(Tile::Waiting(request, _))) = (shown, self.tiles.get(i)) {
+                self.before.push((*request, kept));
             }
         }
     }
@@ -230,7 +288,7 @@ impl StudyView {
     fn frames_arrived(
         &mut self,
         request: u64,
-        frames: Result<Vec<FrameRef>, String>,
+        entries: Result<Vec<FrameEntry>, String>,
         services: Services,
     ) {
         let before = self.before.iter().position(|b| b.0 == request);
@@ -240,14 +298,17 @@ impl StudyView {
                 && *id == request
             {
                 let row = row.clone();
-                *tile = match frames {
-                    Ok(frames) if frames.is_empty() => {
+                *tile = match entries {
+                    Ok(entries) if entries.is_empty() => {
                         Tile::Failed(row, "It has no images.".into())
                     }
-                    Ok(frames) => {
-                        let mut content = Content::new(row, frames, services.loader);
-                        if let Some((_, viewport, frame)) = before {
-                            content.restore(&viewport, frame.as_ref());
+                    Ok(entries) => {
+                        let only = before.as_ref().is_some_and(|b| b.1.only_keys);
+                        let images = KeyImages::new(entries, only);
+                        let mut content = Content::with(row, images, services.loader);
+                        content.set_smooth(self.smooth);
+                        if let Some((_, kept)) = before {
+                            content.restore(&kept);
                         }
                         Tile::Open(Box::new(content))
                     }
@@ -271,13 +332,15 @@ impl StudyView {
         *place = Tile::Waiting(self.requests, row.clone());
         let (view, request, library) = (self.id, self.requests, services.library.clone());
         services.tasks.query(move |bus: &Bus| {
-            let frames = library.frames(id).map_err(|e| e.to_string());
+            let frames = library.frame_entries(id).map_err(|e| e.to_string());
             bus.send(Message::View(view, Answer::Frames(request, frames)));
         });
     }
 
     pub fn set_layout(&mut self, rows: u32, columns: u32, services: Services) {
         let grid = Grid::new(rows, columns);
+        self.laid_out = true;
+        self.enlarged = None;
         if grid == self.grid {
             return;
         }
@@ -310,10 +373,50 @@ impl StudyView {
     pub fn activate(&mut self, tile: usize) {
         if tile < self.tiles.len() {
             self.active = tile;
+            self.enlarged = self.enlarged.map(|_| tile);
         }
     }
 
-    /// Changes the active tile.
+    fn set_smooth(&mut self, on: bool) {
+        self.smooth = on;
+        for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
+            content.set_smooth(on);
+        }
+    }
+
+    fn toggle_smooth(&mut self, cx: &mut ViewContext) {
+        let on = !self.active().map_or(self.smooth, Content::is_smooth);
+        self.set_smooth(on);
+        cx.settings.smooth = on;
+        cx.requests.push(ViewRequest::SaveSettings);
+    }
+
+    fn undo(&mut self, back: bool) {
+        match self.active_mut() {
+            Some(content) if back => content.undo(),
+            Some(content) => content.redo(),
+            None => {}
+        }
+    }
+
+    /// Images of the series side by side in the active tile.
+    pub fn set_images(&mut self, rows: u32, columns: u32) {
+        if let Some(content) = self.active_mut() {
+            content.set_grid(Grid::new(rows, columns));
+        }
+    }
+
+    /// Shows the active tile alone, or all of them again.
+    pub fn toggle_enlarged(&mut self) {
+        let several = self.tiles.len() > 1 && self.enlarged.is_none();
+        self.enlarged = several.then_some(self.active);
+    }
+
+    fn is_visible(&self, tile: usize) -> bool {
+        self.enlarged.is_none_or(|e| e == tile)
+    }
+
+    /// Changes the active tile. Others follow when they are drawn, if they are linked.
     pub fn apply(&mut self, command: Command) {
         if let Some(content) = self.active_mut() {
             content.apply(command);
@@ -322,7 +425,7 @@ impl StudyView {
 
     pub fn apply_to_all(&mut self, command: &Command) {
         for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
-            content.apply(command.clone());
+            content.apply_alone(command.clone());
         }
     }
 
@@ -336,7 +439,6 @@ impl StudyView {
         self.tiles.get_mut(self.active)?.content_mut()
     }
 
-    #[cfg(test)]
     pub fn tiles(&self) -> &[Tile] {
         &self.tiles
     }
@@ -348,7 +450,10 @@ impl StudyView {
     /// Everything that can be shown is on screen.
     pub fn settled(&self) -> bool {
         let read = self.row.is_some() && self.reading.is_none();
-        self.error.is_some() || (read && self.tiles.iter().all(Tile::settled))
+        let mut visible = self.tiles.iter().enumerate();
+        let done =
+            visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));
+        self.error.is_some() || (read && done)
     }
 
     /// Call after all windows are drawn. A view behind another tab gives its memory back.
@@ -364,19 +469,42 @@ impl StudyView {
 
     pub fn ui(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         self.drawn = true;
+        if cx.gfx.is_some_and(|g| g.is_lost()) {
+            cx.services.ask(feature::Request::DeviceLost);
+        }
+        if self.smooth != cx.settings.smooth {
+            self.set_smooth(cx.settings.smooth);
+        }
+        if std::mem::take(&mut self.library_changed) {
+            cx.requests.push(ViewRequest::LibraryChanged);
+        }
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {
-            self.keys(ui);
+            self.keys(ui, cx);
         }
         egui::Panel::top(ui.scope_id().with((salt, "tools")))
             .frame(theme::bar(cx.own_window))
             .show_separator_line(true)
             .show(ui, |ui| self.tools(ui, cx));
-        egui::Panel::left(ui.scope_id().with((salt, "series")))
-            .frame(theme::well().inner_margin(6))
-            .exact_size(CARD.x + 26.0)
-            .resizable(false)
-            .show(ui, |ui| self.series_list(ui, cx));
+        if !cx.full_screen {
+            egui::Panel::left(ui.scope_id().with((salt, "series")))
+                .frame(theme::well().inner_margin(6))
+                .exact_size(CARD.x + 26.0)
+                .resizable(false)
+                .show(ui, |ui| self.series_list(ui, cx));
+        }
+        if let Some(problem) = self.problem.clone() {
+            egui::Panel::bottom(ui.scope_id().with((salt, "problem")))
+                .frame(theme::bar(cx.own_window))
+                .show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.colored_label(theme::ERROR, problem);
+                        if theme::tool(ui, theme::Close, false, "Close message").clicked() {
+                            self.problem = None;
+                        }
+                    });
+                });
+        }
         egui::CentralPanel::no_frame().show(ui, |ui| {
             if let Some(error) = &self.error {
                 let rect = ui.max_rect();
@@ -385,151 +513,9 @@ impl StudyView {
             }
             self.tile_grid(ui, cx);
         });
+        self.help_window(ui);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             cx.requests.push(ViewRequest::Close);
-        }
-    }
-
-    fn tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 2.0;
-            for (rows, columns) in LAYOUTS {
-                let on = self.grid == Grid::new(rows, columns);
-                let hint = format!("Layout {rows} x {columns}");
-                if theme::tool(ui, Icon::Grid(rows, columns), on, &hint).clicked() {
-                    self.set_layout(rows, columns, cx.services);
-                }
-            }
-            theme::gap(ui);
-            let inverted = self.active().is_some_and(|c| c.viewport.state().invert);
-            ui.add_enabled_ui(self.active().is_some(), |ui| {
-                self.window_menu(ui);
-                for (icon, on, hint, command) in [
-                    (Icon::Invert, inverted, "Invert (I)", Command::ToggleInvert),
-                    (
-                        Icon::FlipHorizontal,
-                        false,
-                        "Flip left to right (H)",
-                        Command::FlipHorizontal,
-                    ),
-                    (
-                        Icon::FlipVertical,
-                        false,
-                        "Flip top to bottom (V)",
-                        Command::FlipVertical,
-                    ),
-                    (
-                        Icon::Rotate,
-                        false,
-                        "Rotate clockwise",
-                        Command::Rotate(FRAC_PI_2),
-                    ),
-                    (Icon::Fit, false, "Fit (F)", Command::SetZoom(Zoom::Fit)),
-                    (
-                        Icon::Actual,
-                        false,
-                        "One screen pixel per image pixel",
-                        Command::SetZoom(Zoom::Scale(1.0)),
-                    ),
-                    (Icon::Reset, false, "Reset (R)", Command::Reset),
-                ] {
-                    if theme::tool(ui, icon, on, hint).clicked() {
-                        self.apply(command);
-                    }
-                }
-            });
-            theme::gap(ui);
-            let hint = "Text on images";
-            if theme::tool(ui, Icon::Text, cx.settings.annotations, hint).clicked() {
-                cx.settings.annotations = !cx.settings.annotations;
-                cx.requests.push(ViewRequest::SaveSettings);
-            }
-            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                ui.spacing_mut().item_spacing.x = 2.0;
-                if theme::tool(ui, theme::Close, false, "Close study").clicked() {
-                    cx.requests.push(ViewRequest::Close);
-                }
-                let (icon, hint, wish) = if cx.own_window {
-                    (Icon::Dock, "Back to the main window", ViewRequest::Dock)
-                } else {
-                    (Icon::OwnWindow, "Own window", ViewRequest::TearOff)
-                };
-                if theme::tool(ui, icon, false, hint).clicked() {
-                    cx.requests.push(wish);
-                }
-            });
-        });
-    }
-
-    fn window_menu(&mut self, ui: &mut Ui) {
-        let mut chosen = None;
-        ui.menu_button("Window", |ui| {
-            for (name, choice) in [
-                ("As in the file", WindowChoice::Default),
-                ("Full range of each image", WindowChoice::AutoRange),
-            ] {
-                if ui.button(name).clicked() {
-                    chosen = Some(Command::SetWindow(choice));
-                }
-            }
-            let Some(content) = self.active() else {
-                return;
-            };
-            let from_file = content.shown().map(|(_, f)| f.header.presets.clone());
-            for list in [
-                WindowPreset::for_modality(&content.row.modality),
-                from_file.unwrap_or_default(),
-            ] {
-                if list.is_empty() {
-                    continue;
-                }
-                ui.separator();
-                for p in list {
-                    let text = format!("{}   {} / {}", p.name, p.center, p.width);
-                    if ui.button(text).clicked() {
-                        chosen = Some(Command::SetWindowValues(p.window()));
-                    }
-                }
-            }
-        });
-        if let Some(command) = chosen {
-            self.apply(command);
-            ui.close();
-        }
-    }
-
-    fn keys(&mut self, ui: &Ui) {
-        let commands = [
-            (Key::ArrowUp, Command::Scroll(-1)),
-            (Key::ArrowLeft, Command::Scroll(-1)),
-            (Key::ArrowDown, Command::Scroll(1)),
-            (Key::ArrowRight, Command::Scroll(1)),
-            (Key::PageUp, Command::Scroll(-10)),
-            (Key::PageDown, Command::Scroll(10)),
-            (Key::Home, Command::GoTo(0)),
-            (Key::End, Command::GoTo(usize::MAX)),
-            (Key::I, Command::ToggleInvert),
-            (Key::H, Command::FlipHorizontal),
-            (Key::V, Command::FlipVertical),
-            (Key::F, Command::SetZoom(Zoom::Fit)),
-            (Key::R, Command::Reset),
-        ];
-        for (key, command) in commands {
-            let times = ui.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key));
-            for _ in 0..times {
-                self.apply(command.clone());
-            }
-        }
-        let Some(content) = self.active_mut() else {
-            return;
-        };
-        let redo = Modifiers::COMMAND | Modifiers::SHIFT;
-        if ui
-            .input_mut(|i| i.consume_key(redo, Key::Z) || i.consume_key(Modifiers::COMMAND, Key::Y))
-        {
-            content.viewport.redo();
-        } else if ui.input_mut(|i| i.consume_key(Modifiers::COMMAND, Key::Z)) {
-            content.viewport.undo();
         }
     }
 
@@ -570,6 +556,24 @@ impl StudyView {
         }
     }
 
+    /// With the shift key held, all tiles show the point under the pointer.
+    fn points(
+        &mut self,
+        ui: &Ui,
+        tiles: &[(usize, egui::Rect, egui::Response)],
+    ) -> Vec<Option<Result<CursorHit, Refusal>>> {
+        let shift = ui.input(|i| i.modifiers.shift_only() && !i.pointer.any_down());
+        let under = |t: &&(usize, egui::Rect, egui::Response)| t.2.hover_pos().is_some();
+        let Some((tile, rect, response)) = tiles.iter().find(under).filter(|_| shift) else {
+            return Vec::new();
+        };
+        let at = response.hover_pos().and_then(|pointer| {
+            let content = self.tiles[*tile].content()?;
+            content.point_at(pointer, *rect, ui.pixels_per_point().into())
+        });
+        self.show_point(*tile, at)
+    }
+
     fn tile_grid(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         // Tiles begin and end on whole pixels, so that images are not resampled.
         let scale = f64::from(ui.pixels_per_point());
@@ -582,19 +586,65 @@ impl StudyView {
             height: px(area.bottom()) - px(area.top()),
         };
         let mut dropped = None;
-        let mark_active = self.tiles.len() > 1;
-        self.places.clear();
-        if self.tiles.len() > 1 {
+        let mark_active = self.tiles.len() > 1 && self.enlarged.is_none();
+        let places: Vec<(usize, Area)> = match self.enlarged {
+            Some(tile) => vec![(tile, area)],
+            None => {
+                let cells = self.grid.split(area, TILE_GAP);
+                cells.into_iter().enumerate().collect()
+            }
+        };
+        if mark_active {
             self.gaps(ui);
         }
-        for (i, r) in self.grid.split(area, TILE_GAP).into_iter().enumerate() {
-            self.places
-                .push([r.x, r.y, r.width, r.height].map(|v| v as u32));
+        for i in (0..self.tiles.len()).filter(|i| !places.iter().any(|p| p.0 == *i)) {
+            if let Some(content) = self.tiles[i].content_mut() {
+                content.hide();
+            }
+        }
+        let mut drawn = Vec::new();
+        for (i, r) in places {
             let pt = |v: f64| (v / scale) as f32;
             let rect =
                 egui::Rect::from_min_size(pos2(pt(r.x), pt(r.y)), vec2(pt(r.width), pt(r.height)));
             if rect.width() < 1.0 || rect.height() < 1.0 {
                 continue;
+            }
+            let tile = &mut self.tiles[i];
+            let response = ui
+                .push_id(("tile", self.id, i), |ui| tile.input(ui, rect))
+                .inner;
+            if response.is_pointer_button_down_on() || response.clicked() {
+                self.active = i;
+            }
+            drawn.push((i, rect, response));
+        }
+        if drawn
+            .iter()
+            .any(|(_, _, response)| response.double_clicked())
+        {
+            if self.tiles.len() > 1 {
+                self.toggle_enlarged();
+                // The other tiles are drawn or left out from the next frame on.
+                ui.ctx().request_repaint();
+            } else {
+                self.apply(Command::SetZoom(Zoom::Fit));
+            }
+        }
+        self.tick(ui.ctx());
+        // One frame shows all that follows from the input.
+        self.follow(cx.settings);
+        let points = self.points(ui, &drawn);
+        for (i, ..) in &drawn {
+            if let Some(content) = self.tiles[*i].content_mut() {
+                content.update(ui, cx.gfx);
+            }
+        }
+        for (i, rect, response) in drawn {
+            let point = points.get(i).and_then(Option::as_ref);
+            let marks = self.marks(i, point, cx.settings);
+            if let Some(content) = self.tiles[i].content_mut() {
+                content.marks = marks;
             }
             let input = TileInput {
                 gfx: cx.gfx,
@@ -603,12 +653,9 @@ impl StudyView {
                 mark_active,
             };
             let tile = &mut self.tiles[i];
-            let response = ui
-                .push_id(("tile", self.id, i), |ui| tile.ui(ui, rect, &input))
-                .inner;
-            if response.is_pointer_button_down_on() || response.clicked() {
-                self.active = i;
-            }
+            ui.push_id(("tile", self.id, i), |ui| {
+                tile.draw(ui, rect, &response, &input);
+            });
             let mine = |d: &DraggedSeries| d.0 == self.id;
             if response
                 .dnd_hover_payload::<DraggedSeries>()

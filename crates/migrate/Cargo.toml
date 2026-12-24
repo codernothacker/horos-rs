@@ -1,0 +1,26 @@
+[package]
+name = "viewer-migrate"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+viewer-library = { path = "../library" }
+viewer-dicom-core = { path = "../dicom-core" }
+viewer-roi-store = { path = "../roi-store" }
+fs4 = { version = "1", features = ["sync"] }
+rusqlite = { version = "0.41", features = ["bundled", "limits"] }
+sha2 = "0.10"
+thiserror = "2"
+unicode-normalization = "0.1"
+
+[dev-dependencies]
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10"
+dicom-object = "0.10.1"
+serde_json = "1"
+tempfile = "3"

@@ -1,5 +1,6 @@
 //! Cine playback. Time is passed in, so nothing depends on how often the UI repaints.
 
+use std::collections::VecDeque;
 use std::ops::RangeInclusive;
 use std::time::Duration;
 
@@ -249,5 +250,50 @@ fn limit_rate(rate: f64) -> f64 {
         rate.clamp(Cine::MIN_RATE, Cine::MAX_RATE)
     } else {
         Cine::DEFAULT_RATE
+    }
+}
+
+/// How many images per second are really shown.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RateMeter {
+    /// Seconds.
+    times: VecDeque<f64>,
+}
+
+impl RateMeter {
+    /// Longest time that is looked back, unless fewer than [`Self::ENOUGH`] images are in it.
+    const SPAN: f64 = 2.0;
+    const ENOUGH: usize = 4;
+
+    /// Call when another image comes on screen. `now` as for [`Cine`].
+    pub fn shown(&mut self, now: Duration) {
+        let now = now.as_secs_f64();
+        self.times.push_back(now);
+        while self.times.len() > Self::ENOUGH && now - self.times[0] > Self::SPAN {
+            self.times.pop_front();
+        }
+    }
+
+    pub fn clear(&mut self) {
+        self.times.clear();
+    }
+
+    /// `None` until there is enough to tell.
+    pub fn rate(&self, now: Duration) -> Option<f64> {
+        let (first, last) = (*self.times.front()?, *self.times.back()?);
+        if self.times.len() < Self::ENOUGH {
+            return None;
+        }
+        let steps = (self.times.len() - 1) as f64;
+        let mean = (last - first) / steps;
+        // An image that is overdue counts against the rate as soon as it is.
+        let late = (now.as_secs_f64() - last - 1.5 * mean).max(0.0);
+        let rate = steps / (last - first + late);
+        rate.is_finite().then_some(rate)
+    }
+
+    /// The rate, when it is clearly lower than the wanted one.
+    pub fn behind(&self, wanted: f64, now: Duration) -> Option<f64> {
+        self.rate(now).filter(|rate| *rate < 0.93 * wanted)
     }
 }

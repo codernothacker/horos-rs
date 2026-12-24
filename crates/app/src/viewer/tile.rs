@@ -1,49 +1,63 @@
 //! One tile: a series, how it is shown, and what the mouse does to it.
 
 use super::Settings;
-use super::gpu::{Gfx, TileGpu, TilePaint, Upload};
-use super::text::image_text;
-use crate::tasks::lock;
+use super::cell::Cell;
+use super::cine::Player;
+use super::gpu::{Gfx, table_name};
+use super::key_images::KeyImages;
+use super::link::{Changed, Follow, Marks};
+use super::text::{ImageText, image_text};
 use crate::theme;
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, PointerButton, Rect, Response, Role, Sense, Stroke,
-    StrokeKind, Ui, WidgetInfo, pos2, vec2,
+    self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
+    Stroke, StrokeKind, Ui, WidgetInfo, pos2, vec2,
 };
-use eframe::egui_wgpu;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use viewer_engine::{
-    AnnotationInput, AnnotationLayout, Command, Focus, FrameLoader, FrameStatus, Identity,
-    ImageInfo, LoadedFrame, Series, Viewport, Zoom, annotate, edge_labels, probe, scale_bar,
+    AnnotationLine, Command, CursorHit, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
+    Interpolation, LoadedFrame, Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport,
+    color_table, probe,
 };
 use viewer_library::{SeriesId, SeriesRow};
-use viewer_render::GpuImage;
-use viewer_types::FrameRef;
+use viewer_types::{FrameRef, Vec3};
 
 /// Scroll distance on a trackpad, in points, that counts as one step of a wheel.
 const POINTS_PER_SLICE: f32 = 12.0;
+/// Between images of one tile, in screen pixels.
+const CELL_GAP: f64 = 1.0;
 
-/// The image on screen. Text on the tile always describes this one, which can be older than
-/// the one asked for while that is being loaded.
-struct OnScreen {
-    index: usize,
-    frame: Arc<LoadedFrame>,
-    /// `None` without a GPU, in tests.
-    image: Option<GpuImage>,
-    id: u64,
+/// How a series is shown, for when its images are read again.
+#[derive(Clone, Default)]
+pub struct Kept {
+    pub viewport: Viewport,
+    /// The image that was on screen.
+    pub source: Option<FrameRef>,
+    /// Images side by side.
+    pub grid: Grid,
+    pub only_keys: bool,
 }
 
 /// A series in a tile.
 pub struct Content {
     pub row: SeriesRow,
     series: Series,
+    /// Its frame is the current one, also when several images are shown.
     pub viewport: Viewport,
-    on_screen: Option<OnScreen>,
-    upload: Option<Upload>,
-    /// What the loader was last told: frame, direction, and whether the tile is visible.
-    focus: Option<(usize, i32)>,
+    tiling: Tiling,
+    cells: Vec<Cell>,
+    /// What the loader was last told. `None` while the tile is not visible.
+    focus: Option<Focus>,
+    /// Of the last step: positive, negative, or 0.
+    direction: i32,
     wheel: f32,
-    gpu: Arc<Mutex<TileGpu>>,
-    images: u64,
+    /// By the user, since the other tiles followed for the last time.
+    pub changed: Changed,
+    /// To be done when all positions are known.
+    pub follow: Option<Follow>,
+    /// Drawn on top.
+    pub marks: Marks,
+    pub player: Option<Player>,
+    pub key_images: KeyImages,
 }
 
 /// What the image asked for is doing.
@@ -101,12 +115,21 @@ impl Tile {
         match self {
             Self::Empty | Self::Failed(..) => true,
             Self::Waiting(..) => false,
-            Self::Open(c) => matches!(c.state(), State::Shown | State::Failed(_)),
+            Self::Open(content) => content.settled(),
         }
     }
 
-    pub fn ui(&mut self, ui: &mut Ui, rect: Rect, input: &TileInput) -> Response {
+    /// First what the mouse does to all tiles, then [`Self::draw`] for all, so that one frame
+    /// shows everything that an input changes.
+    pub fn input(&mut self, ui: &mut Ui, rect: Rect) -> Response {
         let response = ui.interact(rect, ui.scope_id(), Sense::click_and_drag());
+        if let Self::Open(content) = self {
+            content.input(ui, rect, &response);
+        }
+        response
+    }
+
+    pub fn draw(&mut self, ui: &mut Ui, rect: Rect, response: &Response, input: &TileInput) {
         if !matches!(self, Self::Open(_)) {
             ui.painter().rect_filled(rect, 0.0, theme::IMAGE);
         }
@@ -125,35 +148,49 @@ impl Tile {
                     theme::ERROR,
                 );
             }
-            Self::Open(content) => content.ui(ui, rect, &response, input),
+            Self::Open(content) => content.draw(ui, rect, response, input),
         }
         if input.active && input.mark_active {
             let line = Stroke::new(1.0, theme::ACCENT);
             ui.painter()
                 .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
         }
-        response
     }
 }
 
 impl Content {
-    pub fn new(row: SeriesRow, frames: Vec<FrameRef>, loader: &FrameLoader) -> Self {
+    pub fn with(row: SeriesRow, key_images: KeyImages, loader: &FrameLoader) -> Self {
+        let frames = key_images.frames();
         Self {
             viewport: Viewport::new(frames.len(), [1.0; 2]),
             series: loader.open(frames),
             row,
-            on_screen: None,
-            upload: None,
+            tiling: Tiling::default(),
+            cells: vec![Cell::default()],
             focus: None,
+            direction: 0,
             wheel: 0.0,
-            gpu: Arc::default(),
-            images: 0,
+            changed: Changed::NOTHING,
+            follow: None,
+            marks: Marks::default(),
+            player: None,
+            key_images,
         }
     }
 
-    /// Shows the images in the same way as before they were read again. `last` is the image
-    /// that was on screen.
-    pub fn restore(&mut self, before: &Viewport, last: Option<&FrameRef>) {
+    pub fn keep(&self) -> Kept {
+        Kept {
+            viewport: self.viewport.clone(),
+            source: self.source().cloned(),
+            grid: self.tiling.grid,
+            only_keys: self.key_images.only(),
+        }
+    }
+
+    /// Shows the images in the same way as before they were read again.
+    pub fn restore(&mut self, kept: &Kept) {
+        let (before, last) = (&kept.viewport, kept.source.as_ref());
+        self.set_grid(kept.grid);
         let at = |i: &usize| self.series.frame_ref(*i);
         let place = (0..self.series.len()).find(|i| last.is_some() && at(i) == last);
         let old = before.state();
@@ -161,10 +198,10 @@ impl Content {
             self.viewport = before.clone();
         } else {
             if old.flip_h {
-                self.viewport.apply(Command::FlipHorizontal);
+                self.viewport.apply_unrecorded(Command::FlipHorizontal);
             }
             if old.flip_v {
-                self.viewport.apply(Command::FlipVertical);
+                self.viewport.apply_unrecorded(Command::FlipVertical);
             }
             for command in [
                 Command::SetWindow(old.window),
@@ -173,11 +210,12 @@ impl Content {
                 Command::SetInterpolation(old.interpolation),
                 Command::SetClut(old.clut.clone()),
                 Command::SetZoom(old.zoom),
+                Command::SetCenter(old.center),
             ] {
-                self.viewport.apply(command);
+                self.viewport.apply_unrecorded(command);
             }
         }
-        self.apply(Command::GoTo(place.unwrap_or(old.frame)));
+        self.go_to(place.unwrap_or(old.frame));
     }
 
     /// The file and frame asked for.
@@ -185,116 +223,319 @@ impl Content {
         self.series.frame_ref(self.viewport.state().frame)
     }
 
+    /// Something that the user does to this tile, and that others may follow. Going to another
+    /// image by hand stops a loop.
     pub fn apply(&mut self, command: Command) {
-        let before = self.viewport.state().frame;
-        self.viewport.apply(command);
-        let after = self.viewport.state().frame;
-        if before != after {
-            self.focus_on(after, if after > before { 1 } else { -1 });
+        if matches!(command, Command::GoTo(_) | Command::Scroll(_)) {
+            self.stop();
+        }
+        let before = self.viewport.state().clone();
+        self.apply_alone(command);
+        self.note(&before);
+    }
+
+    pub fn undo(&mut self) {
+        let before = self.viewport.state().clone();
+        self.viewport.undo();
+        self.note(&before);
+    }
+
+    /// Not a step to undo.
+    pub fn set_smooth(&mut self, on: bool) {
+        let interpolation = if on {
+            Interpolation::Linear
+        } else {
+            Interpolation::Nearest
+        };
+        self.viewport
+            .apply_unrecorded(Command::SetInterpolation(interpolation));
+    }
+
+    pub fn is_smooth(&self) -> bool {
+        self.viewport.state().interpolation == Interpolation::Linear
+    }
+
+    pub fn redo(&mut self) {
+        let before = self.viewport.state().clone();
+        self.viewport.redo();
+        self.note(&before);
+    }
+
+    fn note(&mut self, before: &ViewState) {
+        self.changed = self
+            .changed
+            .or(Changed::between(before, self.viewport.state()));
+    }
+
+    /// Shows another image because of something outside this tile.
+    pub fn go_to(&mut self, frame: usize) {
+        self.go(frame, None);
+    }
+
+    /// `ahead` says where the next images are, if it is not in the direction of this step.
+    pub fn go(&mut self, frame: usize, ahead: Option<i32>) {
+        let before = self.viewport.state().clone();
+        self.viewport.apply_unrecorded(Command::GoTo(frame));
+        // Also when nothing changed, for a viewport that was just put in here.
+        let (frame, count) = (self.viewport.state().frame, self.viewport.frame_count());
+        self.tiling.show(frame, count);
+        self.changed_from(&before);
+        if let Some(ahead) = ahead {
+            self.direction = ahead;
+            if self.focus.is_some() {
+                self.aim();
+            }
         }
     }
 
-    fn focus_on(&mut self, frame: usize, direction: i32) {
-        self.focus = Some((frame, direction));
-        self.series.set_focus(Focus {
-            direction,
-            ..Focus::frame(frame)
-        });
+    /// A step of several images is a row of them. No other tile follows.
+    pub fn apply_alone(&mut self, command: Command) {
+        let before = self.viewport.state().clone();
+        let count = self.viewport.frame_count();
+        let command = match command {
+            Command::Scroll(by) if self.tiling.grid.cells() > 1 => {
+                let by = by.saturating_mul(self.tiling.grid.columns().into());
+                self.tiling.scroll(by, count);
+                Command::Scroll(by)
+            }
+            command => command,
+        };
+        self.viewport.apply(command);
+        self.changed_from(&before);
     }
 
-    /// The tile is not visible any more: it needs no memory for images it does not show.
+    /// Follows up on a change of the viewport.
+    pub fn changed_from(&mut self, before: &ViewState) {
+        let (old, new) = (before.frame, self.viewport.state().frame);
+        if old != new {
+            self.direction = if new > old { 1 } else { -1 };
+            self.tiling.show(new, self.viewport.frame_count());
+            if self.focus.is_some() {
+                self.aim();
+            }
+        }
+    }
+
+    /// Tells the loader what is visible.
+    fn aim(&mut self) {
+        let focus = Focus {
+            first: self.tiling.first,
+            count: self.tiling.grid.cells(),
+            direction: self.direction,
+            wrap: self.loops(),
+        };
+        if self.focus != Some(focus) {
+            self.focus = Some(focus);
+            self.series.set_focus(focus);
+        }
+    }
+
+    /// The tile is not visible any more: it needs no memory, neither for decoded images nor on
+    /// the graphics card.
     pub fn hide(&mut self) {
+        self.stop();
         if self.focus.take().is_some() {
             self.series.set_focus(Focus::default());
+            for cell in &mut self.cells {
+                cell.clear();
+            }
         }
     }
 
     pub fn retry(&mut self) {
-        self.series.retry(self.viewport.state().frame);
+        for (i, _) in self.wanted() {
+            self.series.retry(i);
+        }
     }
 
+    /// Frames to show, with the number of their cell.
+    fn wanted(&self) -> Vec<(usize, usize)> {
+        let frames = self.tiling.frames(self.viewport.frame_count());
+        let cells = frames.into_iter().enumerate();
+        cells.filter_map(|(cell, i)| Some((i?, cell))).collect()
+    }
+
+    /// Of the current image.
     pub fn state(&self) -> State {
         let frame = self.viewport.state().frame;
-        if let Some(e) = lock(&self.gpu).error() {
-            return State::Failed(e.to_string());
-        }
-        match self.series.get(frame) {
-            FrameStatus::Ready(_) => match (&self.on_screen, &self.upload) {
-                (Some(o), _) if o.index == frame => State::Shown,
-                (_, Some(u)) => match u.result() {
-                    Some(Err(e)) => State::Failed(e.to_string()),
-                    _ => State::Loading,
-                },
-                _ => State::Loading,
-            },
-            FrameStatus::Failed(e) => State::Failed(e.to_string()),
-            FrameStatus::OutOfRange => State::Failed("the series has no images".into()),
-            FrameStatus::Stalled => State::Stalled,
-            FrameStatus::Loading | FrameStatus::NotScheduled => State::Loading,
+        match self.current() {
+            Some(cell) => cell.state(&self.series, frame),
+            None => State::Failed("the series has no images".into()),
         }
     }
 
-    /// The image on screen and its index.
+    /// Nothing more will change without the user.
+    pub fn settled(&self) -> bool {
+        let done = |s| matches!(s, State::Shown | State::Failed(_));
+        self.wanted()
+            .iter()
+            .all(|(i, cell)| done(self.cells[*cell].state(&self.series, *i)))
+    }
+
+    /// The cell of the current image.
+    fn current(&self) -> Option<&Cell> {
+        let at = self.viewport.state().frame.checked_sub(self.tiling.first)?;
+        self.cells.get(at)
+    }
+
+    /// The current image, if it or an older one is on screen, and its index.
     pub fn shown(&self) -> Option<(usize, &Arc<LoadedFrame>)> {
-        self.on_screen.as_ref().map(|o| (o.index, &o.frame))
+        let shown = self.current()?.on_screen()?;
+        Some((shown.index, &shown.frame))
     }
 
-    /// Puts the wanted image on screen once it is decoded and on the GPU.
-    fn update(&mut self, gfx: Option<&Arc<Gfx>>) {
-        let index = self.viewport.state().frame;
-        if self.focus.map(|f| f.0) != Some(index) {
-            self.focus_on(index, 0);
-        }
-        let status = self.series.get(index);
-        let Some(frame) = status.ready() else {
-            if matches!(status, FrameStatus::Failed(_)) {
-                self.on_screen = None;
-            }
-            return;
-        };
-        if let Some(o) = &self.on_screen
-            && Arc::ptr_eq(&o.frame, frame)
-        {
-            // Can be at two places in a series.
-            if o.index != index {
-                let id = o.id;
-                self.on_screen = self.on_screen.take().map(|o| OnScreen { index, id, ..o });
-            }
-            return;
-        }
-        let image = match gfx {
-            None => None,
-            Some(gfx) => {
-                if self.upload.as_ref().is_none_or(|u| !u.is_of(frame)) {
-                    self.upload = Some(gfx.upload(frame));
-                }
-                match self.upload.as_ref().and_then(Upload::result) {
-                    None => return,
-                    Some(Err(_)) => {
-                        self.on_screen = None;
-                        return;
-                    }
-                    Some(Ok(image)) => Some(image),
-                }
-            }
-        };
-        self.upload = None;
-        self.images += 1;
-        self.viewport.set_image(ImageInfo::of(frame));
-        self.on_screen = Some(OnScreen {
-            index,
-            frame: Arc::clone(frame),
-            image,
-            id: self.images,
-        });
+    /// Images side by side in this tile.
+    pub fn grid(&self) -> Grid {
+        self.tiling.grid
     }
 
-    fn ui(&mut self, ui: &mut Ui, rect: Rect, response: &Response, input: &TileInput) {
+    pub fn set_grid(&mut self, grid: Grid) {
+        self.tiling.grid = grid;
+        self.tiling
+            .show(self.viewport.state().frame, self.viewport.frame_count());
+        self.cells.resize_with(grid.cells(), Cell::default);
+        if self.focus.is_some() {
+            self.aim();
+        }
+    }
+
+    // Positions, see `link.rs`.
+
+    /// The positions of all images are known, as far as the files have them.
+    pub fn is_placed(&self) -> bool {
+        self.series.headers_done() == self.series.len()
+    }
+
+    pub fn geometry(&self) -> Arc<SeriesGeometry> {
+        self.series.geometry()
+    }
+
+    /// Of the current image, if it can be read.
+    pub fn header(&self) -> Option<Arc<FrameHeader>> {
+        self.series.header(self.viewport.state().frame)?.ok()
+    }
+
+    /// Whether a window means the same for both.
+    pub fn same_unit(&self, other: &Self) -> bool {
+        let (Some(a), Some(b)) = (self.header(), other.header()) else {
+            return true;
+        };
+        a.file.modality == b.file.modality && a.unit == b.unit && a.color == b.color
+    }
+
+    /// Cells that show an image, and its index.
+    pub fn frames_on_screen(&self) -> impl Iterator<Item = (usize, usize)> {
+        let cells = self.cells.iter().enumerate();
+        cells.filter_map(|(i, c)| Some((i, c.on_screen()?.index)))
+    }
+
+    /// The point of the patient under the pointer, and where it is in this series.
+    pub fn point_at(&self, pointer: Pos2, rect: Rect, scale: f64) -> Option<(CursorHit, Vec3)> {
+        let places = self.places(rect, scale);
+        let at = places.iter().position(|(r, _)| r.contains(pointer))?;
+        let (rect, place) = places[at];
+        let cell = self.cells.get(at)?;
+        let shown = cell.on_screen()?;
+        let viewport = cell.viewport(&self.viewport, [place.width, place.height])?;
+        let on = (pointer - rect.min) * scale as f32;
+        let pixel = viewport.screen_to_pixel([on.x, on.y].map(f64::from))?;
+        let size = [shown.frame.frame.width, shown.frame.frame.height].map(f64::from);
+        let plane = shown.frame.header.geometry.as_ref()?;
+        let inside = (0..2).all(|i| pixel[i] >= -0.5 && pixel[i] <= size[i] - 0.5);
+        let hit = CursorHit {
+            index: shown.index,
+            pixel,
+            distance: 0.0,
+        };
+        inside.then(|| (hit, plane.pixel_to_patient(pixel[0], pixel[1])))
+    }
+
+    pub fn cells(&self) -> &[Cell] {
+        &self.cells
+    }
+
+    /// Puts the wanted images on screen.
+    pub fn update(&mut self, ui: &Ui, gfx: Option<&Arc<Gfx>>) {
+        self.aim();
+        self.cells
+            .resize_with(self.tiling.grid.cells(), Cell::default);
+        let frames = self.tiling.frames(self.viewport.frame_count());
+        // Images that only move to another place are not sent to the GPU again.
+        for i in 0..frames.len() {
+            let is_at = |cell: &Cell, frame: Option<usize>| {
+                frame.is_some() && cell.on_screen().map(|o| o.index) == frame
+            };
+            if !is_at(&self.cells[i], frames[i])
+                && let Some(from) = (0..frames.len()).find(|j| {
+                    is_at(&self.cells[*j], frames[i]) && !is_at(&self.cells[*j], frames[*j])
+                })
+            {
+                self.cells.swap(i, from);
+            }
+        }
+        let playing = self.playing();
+        for (cell, frame) in self.cells.iter_mut().zip(&frames) {
+            match frame {
+                Some(frame) => cell.update(&self.series, *frame, gfx, playing, ui),
+                None => cell.clear(),
+            }
+        }
+        self.count_images();
+        // The window for the series comes from the current image, or from another one when that
+        // cannot be shown.
+        let failed = matches!(self.state(), State::Failed(_));
+        let mut info = self.shown().map(|(_, frame)| ImageInfo::of(frame));
+        if info.is_none() && failed && self.viewport.image().is_none() {
+            let any = self.cells.iter().find_map(Cell::on_screen);
+            info = any.map(|o| ImageInfo::of(&o.frame));
+        }
+        if let Some(info) = info.filter(|i| self.viewport.image() != Some(i)) {
+            self.viewport.set_image(info);
+        }
+    }
+
+    /// Places of the cells in points, and in screen pixels.
+    fn places(&self, rect: Rect, scale: f64) -> Vec<(Rect, Area)> {
+        let px = |v: f32| (f64::from(v) * scale).round();
+        let area = Area {
+            x: px(rect.left()),
+            y: px(rect.top()),
+            width: px(rect.width()),
+            height: px(rect.height()),
+        };
+        let pt = |v: f64| (v / scale) as f32;
+        let place = |r: Area| {
+            let at = pos2(pt(r.x), pt(r.y));
+            (Rect::from_min_size(at, vec2(pt(r.width), pt(r.height))), r)
+        };
+        let cells = self.tiling.grid.split(area, CELL_GAP);
+        cells.into_iter().map(place).collect()
+    }
+
+    fn input(&mut self, ui: &Ui, rect: Rect, response: &Response) {
         let scale = f64::from(ui.pixels_per_point());
-        let size = [rect.width(), rect.height()].map(|v| (f64::from(v) * scale).round().max(1.0));
-        self.viewport.resize(size);
-        self.mouse(ui, rect, response, scale);
-        self.update(input.gfx);
+        let places = self.places(rect, scale);
+        if let Some((_, first)) = places.first() {
+            self.viewport
+                .resize([first.width, first.height].map(|v| v.max(1.0)));
+        }
+        let under = |p: Pos2| places.iter().position(|(r, _)| r.contains(p));
+        if self.cells.len() > 1
+            && response.is_pointer_button_down_on()
+            && let Some(at) = response.interact_pointer_pos().and_then(under)
+            && let Some((frame, _)) = self.wanted().get(at)
+        {
+            self.apply(Command::GoTo(*frame));
+        }
+        let origin = response
+            .hover_pos()
+            .and_then(under)
+            .map(|i| places[i].0.min);
+        self.mouse(ui, origin.unwrap_or(rect.min), response, scale);
+    }
+
+    fn draw(&mut self, ui: &mut Ui, rect: Rect, response: &Response, input: &TileInput) {
+        let scale = f64::from(ui.pixels_per_point());
         response.widget_info(|| {
             let text = format!(
                 "Image {} of {}",
@@ -303,37 +544,73 @@ impl Content {
             );
             WidgetInfo::labeled(Role::Image, true, text)
         });
-
-        let works = lock(&self.gpu).error().is_none();
-        let image = self.on_screen.as_ref().zip(input.gfx);
-        let image = image.and_then(|(o, gfx)| Some((o, gfx, o.image.as_ref()?)));
-        // An image also draws the black around it.
-        if image.is_none() || !works {
-            ui.painter().rect_filled(rect, 0.0, theme::IMAGE);
-        }
-        if let Some((o, gfx, image)) = image {
-            ui.painter()
-                .with_clip_rect(rect)
-                .add(egui_wgpu::Callback::new_paint_callback(
-                    rect,
-                    TilePaint {
-                        gfx: Arc::clone(gfx),
-                        gpu: Arc::clone(&self.gpu),
-                        rect,
-                        image: image.clone(),
-                        image_id: o.id,
-                        viewport: self.viewport.clone(),
-                    },
-                ));
-        }
-        if input.settings.annotations {
-            self.annotations(ui, rect, response, scale, input.settings);
+        let places = self.places(rect, scale);
+        let current = self.viewport.state().frame.checked_sub(self.tiling.first);
+        let marks = std::mem::take(&mut self.marks);
+        let refused = marks.refused.as_deref();
+        let refused = refused.filter(|_| input.settings.annotations);
+        let mut refused = refused.zip(places.first().map(|p| p.0));
+        let chip = refused.map(|(text, rect)| (text, refusal_place(ui, rect, text)));
+        for (i, (rect, place)) in places.iter().enumerate() {
+            let cell = &mut self.cells[i];
+            cell.place = [place.x, place.y, place.width, place.height].map(|v| v as u32);
+            #[cfg(test)]
+            cell.written.clear();
+            let viewport = cell.viewport(&self.viewport, [place.width, place.height]);
+            if let Some(viewport) = &viewport {
+                cell.update_overlay(input.settings.overlays, viewport, input.gfx);
+            }
+            let drawn = viewport
+                .as_ref()
+                .is_some_and(|v| cell.paint(ui, *rect, v, input.gfx));
+            if !drawn {
+                ui.painter().rect_filled(*rect, 0.0, theme::IMAGE);
+            }
+            let Some(viewport) = &viewport else {
+                continue;
+            };
+            let to_screen = |pixel: [f64; 2]| {
+                let at = viewport.pixel_to_screen(pixel).unwrap_or_default();
+                rect.min + vec2(at[0] as f32, at[1] as f32) / scale as f32
+            };
+            let painter = ui.painter().with_clip_rect(*rect);
+            for (_, line, main) in marks.lines.iter().filter(|l| l.0 == i) {
+                reference_line(&painter, [line.from, line.to].map(to_screen), *main);
+            }
+            let point = marks.point;
+            if let Some(hit) = point.filter(|h| Some(h.index) == cell.on_screen().map(|o| o.index))
+            {
+                cross(&painter, to_screen(hit.pixel));
+            }
+            if input.settings.annotations {
+                let taken = refused.take().and(chip.as_ref()).map(|c| c.1.0);
+                self.annotate(
+                    ui,
+                    i,
+                    *rect,
+                    viewport,
+                    response,
+                    scale,
+                    input.settings,
+                    taken,
+                );
+            }
+            if places.len() > 1 && current == Some(i) {
+                let line = Stroke::new(1.0, theme::DIM);
+                ui.painter()
+                    .rect_stroke(*rect, 0.0, line, StrokeKind::Inside);
+            }
         }
         self.position_mark(ui, rect);
-        self.status(ui, rect, response);
+        self.status(ui, &places, response);
+        if let Some((text, place)) = chip {
+            refusal(ui, text, place);
+        }
+        self.marks = marks;
     }
 
-    fn mouse(&mut self, ui: &Ui, rect: Rect, response: &Response, scale: f64) {
+    /// `origin` is the corner of the image under the pointer.
+    fn mouse(&mut self, ui: &Ui, origin: Pos2, response: &Response, scale: f64) {
         if response.drag_started() {
             self.viewport.begin_gesture();
         }
@@ -354,9 +631,6 @@ impl Content {
         if response.drag_stopped() {
             self.viewport.end_gesture();
         }
-        if response.double_clicked() {
-            self.apply(Command::SetZoom(Zoom::Fit));
-        }
         if response.dragged_by(PointerButton::Secondary) {
             ui.ctx().set_cursor_icon(CursorIcon::Grabbing);
         }
@@ -365,7 +639,7 @@ impl Content {
         };
         let zoom = ui.input(|i| i.zoom_delta());
         if zoom != 1.0 {
-            let anchor = (pointer - rect.min) * scale as f32;
+            let anchor = (pointer - origin) * scale as f32;
             self.apply(Command::ZoomAbout {
                 factor: zoom.into(),
                 anchor: [anchor.x, anchor.y].map(f64::from),
@@ -399,111 +673,73 @@ impl Content {
         }
     }
 
-    fn annotations(
-        &self,
+    #[allow(clippy::too_many_arguments)]
+    fn annotate(
+        &mut self,
         ui: &Ui,
+        at: usize,
         rect: Rect,
+        viewport: &Viewport,
         response: &Response,
         scale: f64,
         settings: &Settings,
+        taken: Option<Rect>,
     ) {
-        let Some(o) = &self.on_screen else {
-            return;
-        };
-        let header = &o.frame.header;
-        let viewport = &self.at(o.index);
-        let text = annotate(
-            &AnnotationLayout::default(),
-            &AnnotationInput {
-                header,
-                viewport,
-                identity: if settings.hide_identity {
-                    Identity::Hide
-                } else {
-                    Identity::Show
-                },
-            },
-        );
-        // Small tiles show what matters most to tell images apart.
-        let small = rect.width() < 300.0 || rect.height() < 240.0;
-        let size = if small { 10.5 } else { 12.0 };
-        let step = size + 3.0;
+        let player = self.player.as_ref().filter(|p| at == 0 && p.playing());
+        let shown = self.cells[at].on_screen().map(|o| o.index);
+        let line = |text: String, rank| AnnotationLine { text, rank };
+        let mut more = Vec::new();
+        more.extend(player.map(|p| line(p.speed(), 0)));
+        if let Some(index) = shown {
+            if self.key_images.is_key(index) {
+                more.push(line("Key image".into(), 0));
+            }
+            // The other number counts key images only.
+            let number = self.key_images.number(index);
+            if let Some(number) = number.filter(|_| self.key_images.only()) {
+                more.push(line(format!("Image {number} of the series"), 1));
+            }
+        }
         let painter = ui.painter().with_clip_rect(rect);
-        let inner = rect.shrink(6.0);
-        let write = |lines: &[String], align: Align2| {
-            let corner = align.pos_in_rect(&inner);
-            for (i, line) in lines.iter().enumerate() {
-                let dy = if align.y() == egui::Align::Min {
-                    i as f32 * step
-                } else {
-                    (i + 1) as f32 * step - lines.len() as f32 * step
-                };
-                let at = corner + vec2(0.0, dy);
-                image_text(&painter, at, align, line, size, theme::ANNOTATION);
-            }
+        let bar = table_name(viewport).and_then(color_table);
+        let bar = bar.and_then(|t| color_bar(&painter, rect, t, viewport, &self.cells[at]));
+        let mut taken: Vec<Rect> = taken.into_iter().collect();
+        let right = if let Some(labels) = bar {
+            taken.extend(labels);
+            BAR + 6.0
+        } else {
+            0.0
         };
-        write(&text.top_left, Align2::LEFT_TOP);
-        write(&text.top_right, Align2::RIGHT_TOP);
-        let mut lower_left = text.bottom_left;
-        let Some(view) = viewport.view() else {
+        let cell = &mut self.cells[at];
+        if settings.overlays {
+            more.extend(cell.overlay_problem().map(|text| line(text.into(), 1)));
+        }
+        let Some(o) = cell.on_screen() else {
             return;
         };
-        // The value under the pointer comes last, so that the lines above it do not move.
-        if let Some(p) = response.hover_pos() {
+        let pointer = response.hover_pos().filter(|p| rect.contains(*p));
+        let probe = pointer.map(|p| {
             let at = (p - rect.min) * scale as f32;
-            let map = view.screen_to_pixel(viewport.size());
-            let value = probe(&o.frame, map.apply([at.x, at.y].map(f64::from)));
-            lower_left.insert(0, value.map_or(String::new(), |v| v.to_string()));
-        }
-        write(&lower_left, Align2::LEFT_BOTTOM);
-        let mut lower_right = text.bottom_right;
-        if let Some(spacing) = header.pixel_spacing
-            && let Some(bar) = scale_bar(spacing, &view, f64::from(rect.width()) * scale / 4.0)
-        {
-            let label = if header.spacing_at_detector {
-                format!("{} at the detector", bar.label)
-            } else {
-                bar.label
-            };
-            let length = (bar.pixels / scale) as f32;
-            let end = pos2(inner.right(), inner.bottom() - 2.0);
-            let start = end - vec2(length, 0.0);
-            for (width, color) in [(3.5, Color32::BLACK), (1.2, theme::ANNOTATION)] {
-                let line = Stroke::new(width, color);
-                painter.line_segment([start, end], line);
-                for x in [start, end] {
-                    painter.line_segment([x, x - vec2(0.0, 5.0)], line);
-                }
-            }
-            // Leaves room for the bar.
-            lower_right.push(label);
-            lower_right.push(String::new());
-        }
-        write(&lower_right, Align2::RIGHT_BOTTOM);
-        if let Some(plane) = &header.geometry {
-            let letters = edge_labels(plane, &view);
-            let size = if small { 12.0 } else { 14.0 };
-            for (text, align) in [
-                (letters.left, Align2::LEFT_CENTER),
-                (letters.right, Align2::RIGHT_CENTER),
-                (letters.top, Align2::CENTER_TOP),
-                (letters.bottom, Align2::CENTER_BOTTOM),
-            ] {
-                let at = align.pos_in_rect(&inner);
-                image_text(&painter, at, align, text, size, theme::ANNOTATION);
-            }
-        }
-    }
-
-    /// The viewport as it was for the image on screen.
-    fn at(&self, index: usize) -> std::borrow::Cow<'_, Viewport> {
-        use std::borrow::Cow;
-        if self.viewport.state().frame == index {
-            return Cow::Borrowed(&self.viewport);
-        }
-        let mut viewport = self.viewport.clone();
-        viewport.apply(Command::GoTo(index));
-        Cow::Owned(viewport)
+            let pixel = viewport.screen_to_pixel([at.x, at.y].map(f64::from));
+            let value = pixel.and_then(|pixel| probe(&o.frame, pixel));
+            value.map_or(String::new(), |v| v.to_string())
+        });
+        let text = ImageText {
+            header: &o.frame.header,
+            viewport,
+            settings,
+            repeated: at > 0,
+            probe,
+            more,
+            taken,
+            right,
+            scale,
+        };
+        let written = text.draw(&ui.painter().with_clip_rect(rect), rect);
+        #[cfg(test)]
+        cell.written.extend(written);
+        #[cfg(not(test))]
+        drop(written);
     }
 
     /// Where the image is in the series, along the right edge.
@@ -512,6 +748,13 @@ impl Content {
         if count < 2 {
             return;
         }
+        let height = (rect.height() / count as f32).max(2.0);
+        for i in self.key_images.indices() {
+            let top = rect.top() + rect.height() * i as f32 / count as f32;
+            let at = pos2(rect.right() - 3.0, top);
+            let mark = Rect::from_min_size(at, vec2(3.0, height));
+            ui.painter().rect_filled(mark, 0.0, theme::WARN);
+        }
         let at = self.viewport.state().frame as f32 / (count - 1) as f32;
         let length = (rect.height() / count as f32).clamp(6.0, 60.0);
         let top = rect.top() + at * (rect.height() - length);
@@ -519,36 +762,162 @@ impl Content {
         ui.painter().rect_filled(mark, 0.0, theme::ACCENT);
     }
 
-    fn status(&mut self, ui: &mut Ui, rect: Rect, response: &Response) {
-        let number = self.viewport.state().frame + 1;
+    fn status(&mut self, ui: &mut Ui, places: &[(Rect, Area)], response: &Response) {
         let count = self.viewport.frame_count();
-        match self.state() {
-            State::Shown => {}
-            State::Failed(reason) => {
-                let title = format!("Image {number} of {count} cannot be shown");
-                theme::notice(ui, rect, &title, &reason, theme::ERROR);
-                response.context_menu(|ui| {
-                    if ui.button("Try again").clicked() {
-                        self.retry();
-                        ui.close();
-                    }
-                });
-            }
-            state => {
-                let text = match state {
-                    State::Stalled => "The disk does not answer",
-                    _ => "Loading",
-                };
-                let at = rect.center_bottom() - vec2(0.0, 26.0);
-                image_text(
-                    &ui.painter().with_clip_rect(rect),
-                    at,
-                    Align2::CENTER_BOTTOM,
-                    format!("{text}: image {number} of {count}"),
-                    12.0,
-                    theme::WARN,
-                );
+        let mut failed = false;
+        for (index, cell) in self.wanted() {
+            let (rect, number) = (places[cell].0, index + 1);
+            match self.cells[cell].state(&self.series, index) {
+                State::Shown => {}
+                State::Failed(reason) => {
+                    let title = format!("Image {number} of {count} cannot be shown");
+                    theme::notice(ui, rect, &title, &reason, theme::ERROR);
+                    failed = true;
+                }
+                // The image before stays until this one is there or its time is over.
+                State::Loading if self.playing() => {}
+                state => {
+                    let text = match state {
+                        State::Stalled => "The disk does not answer",
+                        _ => "Loading",
+                    };
+                    let at = rect.center_bottom() - vec2(0.0, 26.0);
+                    image_text(
+                        &ui.painter().with_clip_rect(rect),
+                        at,
+                        Align2::CENTER_BOTTOM,
+                        format!("{text}: image {number} of {count}"),
+                        12.0,
+                        theme::WARN,
+                    );
+                }
             }
         }
+        if failed {
+            response.context_menu(|ui| {
+                if ui.button("Try again").clicked() {
+                    self.retry();
+                    ui.close();
+                }
+            });
+        }
     }
+}
+
+/// Where the image of another tile cuts this one.
+fn reference_line(painter: &Painter, ends: [Pos2; 2], main: bool) {
+    let (width, color) = if main {
+        (1.5, theme::ACCENT)
+    } else {
+        (1.0, theme::ACCENT.gamma_multiply(0.7))
+    };
+    painter.line_segment(
+        ends,
+        Stroke::new(width + 2.0, Color32::from_black_alpha(140)),
+    );
+    if main {
+        painter.line_segment(ends, Stroke::new(width, color));
+    } else {
+        let line = Stroke::new(width, color);
+        painter.extend(egui::Shape::dashed_line(&ends, line, 5.0, 4.0));
+    }
+}
+
+/// Leaves the point itself free.
+fn cross(painter: &Painter, at: Pos2) {
+    for (width, color) in [(3.5, Color32::BLACK), (1.5, theme::WARN)] {
+        for direction in [
+            vec2(1.0, 0.0),
+            vec2(-1.0, 0.0),
+            vec2(0.0, 1.0),
+            vec2(0.0, -1.0),
+        ] {
+            let line = [at + direction * 4.0, at + direction * 13.0];
+            painter.line_segment(line, Stroke::new(width, color));
+        }
+    }
+}
+
+/// Below the letter at the top. The whole reason if there is room, else only what it is about.
+fn refusal_place(ui: &Ui, rect: Rect, reason: &str) -> (Rect, String) {
+    let short = reason.split(':').next().unwrap_or_default();
+    let place = |text: &str| {
+        let font = theme::font(theme::SMALL);
+        let galley = ui
+            .painter()
+            .layout_no_wrap(text.to_owned(), font, theme::WARN);
+        let size = galley.size() + vec2(10.0, 3.0);
+        let top = pos2(rect.center().x - size.x / 2.0, rect.top() + 26.0);
+        (Rect::from_min_size(top, size), text.to_owned())
+    };
+    let fits = |p: &(Rect, String)| p.0.width() < rect.width() - 12.0;
+    let whole = Some(place(reason)).filter(fits);
+    whole
+        .or_else(|| Some(place(short)).filter(fits))
+        .unwrap_or_else(|| place("!"))
+}
+
+fn refusal(ui: &Ui, reason: &str, (rect, text): (Rect, String)) {
+    let mark = ui.interact(rect, ui.scope_id().with("refusal"), Sense::hover());
+    mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, reason));
+    let painter = ui.painter();
+    painter.rect_filled(rect, theme::RADIUS, Color32::from_black_alpha(190));
+    let font = theme::font(theme::SMALL);
+    painter.text(
+        rect.center(),
+        Align2::CENTER_CENTER,
+        text,
+        font,
+        theme::WARN,
+    );
+    mark.on_hover_text(reason);
+}
+
+/// Width of the colour bar.
+const BAR: f32 = 10.0;
+
+/// The colours beside the image, with the values at both ends. Returns the places of these.
+fn color_bar(
+    painter: &Painter,
+    rect: Rect,
+    table: &[[u8; 4]; 256],
+    viewport: &Viewport,
+    cell: &Cell,
+) -> Option<[Rect; 2]> {
+    let window = viewport.windowing()?.to_exact().window;
+    let inverted = cell.on_screen()?.frame.frame.inverted != viewport.state().invert;
+    let height = (rect.height() * 0.5).min(256.0);
+    let bar = Rect::from_center_size(
+        pos2(rect.right() - 5.0 - BAR / 2.0, rect.center().y),
+        vec2(BAR, height),
+    );
+    let mut mesh = egui::Mesh::default();
+    for i in 0..256_u16 {
+        // The highest value is at the top.
+        let place = usize::from(if inverted { i } else { 255 - i });
+        let [r, g, b, _] = table[place];
+        let y = |i: u16| bar.top() + height * f32::from(i) / 256.0;
+        let row = Rect::from_x_y_ranges(bar.x_range(), y(i)..=y(i + 1));
+        mesh.add_colored_rect(row, Color32::from_rgb(r, g, b));
+    }
+    painter.rect_filled(bar.expand(1.0), 0.0, Color32::BLACK);
+    painter.add(mesh);
+    let text = |value: f64, y: f32| {
+        let decimals = usize::from(window.width < 20.0) * 2;
+        let text = format!("{value:.decimals$}");
+        let at = pos2(bar.left() - 4.0, y);
+        image_text(
+            painter,
+            at,
+            Align2::RIGHT_CENTER,
+            text,
+            10.5,
+            theme::ANNOTATION,
+        )
+    };
+    let half = window.width / 2.0;
+    Some([
+        text(window.center + half, bar.top()),
+        text(window.center - half, bar.bottom()),
+    ])
 }
