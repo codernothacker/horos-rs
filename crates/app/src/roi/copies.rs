@@ -187,9 +187,13 @@ pub fn look(
 }
 
 pub fn options(ui: &mut Ui, choice: &mut Choice) {
-    let drawn = ui.scope(|ui| draw(ui, choice)).response;
-    if choice.is_known() && std::mem::take(&mut choice.show) {
-        drawn.scroll_to_me(Some(Align::BOTTOM));
+    let drawn = ui.scope(|ui| draw(ui, choice)).response.rect;
+    if choice.show && choice.is_known() {
+        // The page learns only after a frame how long it has become.
+        choice.show = drawn.bottom() > ui.clip_rect().bottom();
+        let at_once = eframe::egui::style::ScrollAnimation::none();
+        ui.scroll_to_rect_animation(drawn, Some(Align::BOTTOM), at_once);
+        ui.ctx().request_repaint();
     }
 }
 
@@ -221,7 +225,7 @@ fn draw(ui: &mut Ui, choice: &mut Choice) {
     if preview.named > 0 && choice.along {
         let texts = count(preview.named, "text", "texts");
         let text = format!(
-            "{texts} of ROIs will be left out, with the name, a number or the birth date of the patient."
+            "Left out because of the name, a number or the birth date of the patient: {texts}."
         );
         hint(ui, &text);
     }
@@ -250,6 +254,7 @@ fn draw(ui: &mut Ui, choice: &mut Choice) {
             ScrollArea::both()
                 .id_salt("roi-texts")
                 .max_height(150.0)
+                .min_scrolled_height(150.0)
                 .auto_shrink([false, true])
                 .show_rows(ui, height, lines.len(), |ui, visible| {
                     ui.style_mut().wrap_mode = Some(TextWrapMode::Extend);
