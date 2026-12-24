@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
@@ -206,6 +206,17 @@ impl Library {
         search::studies(&self.inner.read(), query, now())
     }
 
+    /// The first study of the next patient below that study in the list of the query, on
+    /// whatever page, or of the one above. Studies of one patient need not be together.
+    pub fn other_patient(
+        &self,
+        query: &StudyQuery,
+        study: StudyId,
+        below: bool,
+    ) -> Result<Option<StudyId>> {
+        search::other_patient(&self.inner.read(), query, study, below, now())
+    }
+
     /// Images of all studies that the query finds, on all pages. It looks at every image, so it
     /// takes longer than a page of the list. Other queries go on in between.
     pub fn count_frames(&self, query: &StudyQuery) -> Result<u64> {
@@ -390,6 +401,77 @@ impl Library {
             "UPDATE study SET comment = ?2, comment_fold = ?3 WHERE id = ?1",
             params![study, comment, fold(comment)],
         )
+    }
+
+    /// One of the comments 2 to 4 of Horos, instead of the one that was there. Empty takes it
+    /// away.
+    pub fn set_more_comment(&self, study: StudyId, number: u32, comment: &str) -> Result<()> {
+        if !(2..=4).contains(&number) {
+            return Err(Error::NotFound("comment"));
+        }
+        let title = format!("Comment {number}");
+        self.inner.write(|tx| {
+            let known = "SELECT EXISTS (SELECT 1 FROM study WHERE id = ?1)";
+            if !tx.query_row(known, [study], |r| r.get(0))? {
+                return Err(Error::NotFound("study"));
+            }
+            tx.execute(
+                "DELETE FROM study_note WHERE study = ?1 AND title = ?2",
+                params![study, title],
+            )?;
+            if !comment.is_empty() {
+                tx.execute(
+                    "INSERT INTO study_note (study, title, text) VALUES (?1, ?2, ?3)",
+                    params![study, title, comment],
+                )?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Looks into one file of each study for what earlier versions of the library did not
+    /// keep. Can take long after such a version, and is nothing afterwards. Gives the number
+    /// of studies that were completed.
+    pub fn complete(&self, cancel: &AtomicBool) -> Result<usize> {
+        const AT_ONCE: usize = 50;
+        let mut done = 0;
+        loop {
+            let studies: Vec<StudyId> = {
+                let db = self.inner.read();
+                let sql = "SELECT id FROM study WHERE performing IS NULL OR study_id IS NULL
+                           ORDER BY id DESC LIMIT ?1";
+                let mut query = db.prepare_cached(sql)?;
+                let ids = query.query_map([AT_ONCE as i64], |r| r.get(0))?;
+                ids.collect::<rusqlite::Result<_>>()?
+            };
+            if studies.is_empty() {
+                return Ok(done);
+            }
+            let mut values = Vec::with_capacity(studies.len());
+            for study in studies {
+                if cancel.load(Ordering::Relaxed) {
+                    return Ok(done);
+                }
+                // One that was just deleted has none.
+                let files = self.study_files(study).unwrap_or_default();
+                let path = files.first().map(|f| f.path.clone());
+                values.push((
+                    study,
+                    path.map(|p| parse::later_values(&p)).unwrap_or_default(),
+                ));
+            }
+            self.inner.write(|tx| {
+                let mut set = tx.prepare_cached(
+                    "UPDATE study SET performing = ifnull(performing, ?2),
+                        study_id = ifnull(study_id, ?3) WHERE id = ?1",
+                )?;
+                for (study, [performing, study_id]) in &values {
+                    set.execute(params![study, performing, study_id])?;
+                }
+                Ok(())
+            })?;
+            done += values.len();
+        }
     }
 
     pub fn set_series_comment(&self, series: SeriesId, comment: &str) -> Result<()> {

@@ -6,6 +6,8 @@
 //! Copyright The Ruthos contributors, LGPL-3.0-only. Changed: folded text,
 //! more conditions, paging with a total, and stored smart filters.
 
+use std::sync::LazyLock;
+
 use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
@@ -16,6 +18,21 @@ use crate::text::{date, fold_words};
 
 /// Of a study `s`, see `StudyRow::date_added`.
 const ADDED: &str = "ifnull(s.original_added, s.date_added)";
+
+/// Horos has four comments. The others came here as notes, see `Library::set_note`.
+const MORE_COMMENTS: [&str; 3] = [
+    "ifnull((SELECT text FROM study_note WHERE study = s.id AND title = 'Comment 2'
+        ORDER BY id LIMIT 1), '')",
+    "ifnull((SELECT text FROM study_note WHERE study = s.id AND title = 'Comment 3'
+        ORDER BY id LIMIT 1), '')",
+    "ifnull((SELECT text FROM study_note WHERE study = s.id AND title = 'Comment 4'
+        ORDER BY id LIMIT 1), '')",
+];
+
+/// Those that the study was put into by hand, by name.
+const ALBUMS: &str = "ifnull((SELECT group_concat(name, ', ') FROM
+    (SELECT a.name AS name FROM album_study m JOIN album a ON a.id = m.album
+     WHERE m.study = s.id AND a.filter IS NULL ORDER BY a.name COLLATE NOCASE)), '')";
 
 struct Conditions {
     sql: Vec<String>,
@@ -97,14 +114,31 @@ impl Conditions {
                     "(s.date <> '' AND s.date >= ifnull(strftime('%Y%m%d', 'now', 'localtime', {arg}), ''))"
                 ));
             }
+            Some(DateRange::DaysAgo(days)) => {
+                let arg = self.arg(format!("-{days} days"));
+                self.sql.push(format!(
+                    "s.date = strftime('%Y%m%d', 'now', 'localtime', {arg})"
+                ));
+            }
+            Some(DateRange::LastHours(hours)) => {
+                let arg = self.arg(now - i64::from(*hours) * 3600);
+                let from = format!("strftime('%Y%m%d%H%M%S', {arg}, 'unixepoch', 'localtime')");
+                self.sql.push(format!(
+                    "(s.date <> '' AND s.date || substr(s.time || '000000', 1, 6)
+                      >= ifnull({from}, ''))"
+                ));
+            }
             None => {}
         }
-        for (days, column) in [
-            (f.added_within_days, ADDED),
-            (f.opened_within_days, "s.date_opened"),
+        const HOUR: i64 = 3600;
+        for (count, unit, column) in [
+            (f.added_within_days, 24 * HOUR, ADDED),
+            (f.opened_within_days, 24 * HOUR, "s.date_opened"),
+            (f.added_within_hours, HOUR, ADDED),
+            (f.opened_within_hours, HOUR, "s.date_opened"),
         ] {
-            if let Some(days) = days {
-                let arg = self.arg(now - i64::from(days) * 86400);
+            if let Some(count) = count {
+                let arg = self.arg(now - i64::from(count) * unit);
                 self.sql.push(format!("ifnull({column} >= {arg}, 0)"));
             }
         }
@@ -167,6 +201,12 @@ fn sort_key(sort: StudySort) -> (&'static str, bool) {
         StudySort::Locked => ("s.locked", false),
         StudySort::ReferringPhysician => ("s.referring COLLATE NOCASE", true),
         StudySort::Institution => ("s.institution COLLATE NOCASE", true),
+        StudySort::PerformingPhysician => ("ifnull(s.performing, '') COLLATE NOCASE", true),
+        StudySort::StudyId => ("ifnull(s.study_id, '') COLLATE NOCASE", true),
+        StudySort::Comment2 => (MORE_COMMENTS[0], true),
+        StudySort::Comment3 => (MORE_COMMENTS[1], true),
+        StudySort::Comment4 => (MORE_COMMENTS[2], true),
+        StudySort::Albums => (ALBUMS, true),
     }
 }
 
@@ -258,19 +298,7 @@ pub(crate) fn of_patient(db: &Connection, study_id: StudyId) -> Result<Vec<Study
     Ok(rows)
 }
 
-pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<StudyPage> {
-    let Some(c) = conditions(db, query, now)? else {
-        return Ok(StudyPage {
-            rows: Vec::new(),
-            total: 0,
-        });
-    };
-    let total = db.query_row(
-        &format!("SELECT count(*) {}", c.from()),
-        params_from_iter(&c.args),
-        |r| r.get(0),
-    )?;
-    // Only ids are sorted; the rest is read for the page alone.
+fn order_of(query: &StudyQuery) -> String {
     let (key, blank) = sort_key(query.sort);
     let direction = if query.descending { "DESC" } else { "ASC" };
     let none_last = if blank {
@@ -284,10 +312,53 @@ pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Res
     } else {
         String::new()
     };
+    format!("ORDER BY {none_last}, {key} {direction}, {time}s.id {direction}")
+}
+
+/// See `Library::other_patient`.
+pub(crate) fn other_patient(
+    db: &Connection,
+    query: &StudyQuery,
+    study: StudyId,
+    below: bool,
+    now: UnixTime,
+) -> Result<Option<StudyId>> {
+    let Some(c) = conditions(db, query, now)? else {
+        return Ok(None);
+    };
+    let sql = format!("SELECT s.id, s.patient {} {}", c.from(), order_of(query));
+    let mut rows = db.prepare(&sql)?;
+    let rows = rows.query_map(params_from_iter(&c.args), |r| Ok((r.get(0)?, r.get(1)?)))?;
+    let rows: Vec<(StudyId, PatientId)> = rows.collect::<rusqlite::Result<_>>()?;
+    let Some(at) = rows.iter().position(|r| r.0 == study) else {
+        return Ok(None);
+    };
+    let other = |r: &&(StudyId, PatientId)| r.1 != rows[at].1;
+    let found = if below {
+        rows[at..].iter().find(other)
+    } else {
+        rows[..at].iter().rev().find(other)
+    };
+    Ok(found.map(|r| r.0))
+}
+
+pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<StudyPage> {
+    let Some(c) = conditions(db, query, now)? else {
+        return Ok(StudyPage {
+            rows: Vec::new(),
+            total: 0,
+        });
+    };
+    let total = db.query_row(
+        &format!("SELECT count(*) {}", c.from()),
+        params_from_iter(&c.args),
+        |r| r.get(0),
+    )?;
+    // Only ids are sorted; the rest is read for the page alone.
     let sql = format!(
-        "SELECT s.id {} ORDER BY {none_last}, {key} {direction}, {time}s.id {direction}
-         LIMIT {} OFFSET {}",
+        "SELECT s.id {} {} LIMIT {} OFFSET {}",
         c.from(),
+        order_of(query),
         query.limit.map_or(-1, i64::from),
         query.offset
     );
@@ -303,8 +374,10 @@ pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Res
 }
 
 pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
-    let mut query = db.prepare_cached(
-        "SELECT s.id, s.uid, p.id, p.name, p.patient_id, p.birth_date, p.sex, s.date, s.time,
+    static SQL: LazyLock<String> = LazyLock::new(|| {
+        let [two, three, four] = MORE_COMMENTS;
+        format!(
+            "SELECT s.id, s.uid, p.id, p.name, p.patient_id, p.birth_date, p.sex, s.date, s.time,
             s.description, s.accession, s.referring, s.institution, s.modalities,
             ifnull(s.original_added, s.date_added),
             s.date_opened, s.status, s.comment, s.locked,
@@ -312,12 +385,15 @@ pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
             c.images, c.frames,
             (SELECT count(*) FROM key_image k JOIN image i ON i.id = k.image WHERE i.study = s.id),
             (SELECT count(*) FROM conflict c JOIN image i ON i.id = c.image WHERE i.study = s.id),
-            s.date_added
+            s.date_added, ifnull(s.performing, ''), ifnull(s.study_id, ''), {ALBUMS},
+            {two}, {three}, {four}
          FROM study s JOIN patient p ON p.id = s.patient,
             (SELECT count(*) AS images, ifnull(sum(frames), 0) AS frames
              FROM image WHERE study = ?1) c
-         WHERE s.id = ?1",
-    )?;
+         WHERE s.id = ?1"
+        )
+    });
+    let mut query = db.prepare_cached(&SQL)?;
     Ok(query.query_row([id], study_row).optional()?)
 }
 
@@ -371,5 +447,9 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         key_image_count: r.get(22)?,
         conflict_count: r.get(23)?,
         date_arrived: r.get(24)?,
+        performing_physician: r.get(25)?,
+        study_id: r.get(26)?,
+        albums: r.get(27)?,
+        more_comments: [r.get(28)?, r.get(29)?, r.get(30)?],
     })
 }

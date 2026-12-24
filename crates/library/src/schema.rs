@@ -173,6 +173,11 @@ CREATE TRIGGER attachment_deleted AFTER DELETE ON attachment BEGIN
     INSERT OR IGNORE INTO pending (id) VALUES (old.id);
 END;
 ",
+    "
+-- NULL when nobody has looked into the files yet, see `Library::complete`.
+ALTER TABLE study ADD COLUMN performing TEXT;
+ALTER TABLE study ADD COLUMN study_id TEXT;
+",
 ];
 
 pub(crate) fn configure(db: &Connection) -> Result<()> {

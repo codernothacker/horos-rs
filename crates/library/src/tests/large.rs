@@ -51,6 +51,47 @@ fn queries_with_twenty_thousand_images() {
     assert_eq!(frames, 10_050);
 }
 
+#[test]
+fn sorting_ten_thousand_studies() {
+    let t = Setup::new();
+    let images = (1..=10_000).map(|i| (i, i));
+    t.library.insert_generated_rows(images);
+    let query = |sort, limit| StudyQuery {
+        sort,
+        limit,
+        ..Default::default()
+    };
+    let all = t.library.studies(&query(StudySort::StudyDate, None));
+    let all: Vec<StudyId> = all.unwrap().rows.iter().map(|r| r.id).collect();
+    let notes = all.iter().map(|id| {
+        let title = "Comment 3".into();
+        let text = format!("text {}", id.0 % 100);
+        Annotation::Note(*id, StudyNote { title, text })
+    });
+    t.library.fill_in(&notes.collect::<Vec<_>>()).unwrap();
+    for name in ["A", "B"] {
+        let album = t.library.create_album(name).unwrap();
+        t.library.add_to_album(album, &all).unwrap();
+    }
+    for sort in [
+        StudySort::StudyDate,
+        StudySort::PerformingPhysician,
+        StudySort::Comment3,
+        StudySort::Albums,
+    ] {
+        let start = Instant::now();
+        let page = t.library.studies(&query(sort, Some(100))).unwrap();
+        let time = start.elapsed();
+        println!("{sort:?}: {:.1} ms", time.as_secs_f64() * 1e3);
+        assert_eq!(page.rows.len(), 100);
+        assert!(time < Duration::from_secs(2), "{sort:?} took {time:?}");
+    }
+    let start = Instant::now();
+    let query = query(StudySort::PatientName, None);
+    t.library.other_patient(&query, all[0], true).unwrap();
+    println!("next patient: {:?}", start.elapsed());
+}
+
 /// `VIEWER_CORPUS=<folder> cargo test -p viewer-library corpus -- --nocapture`
 #[test]
 fn corpus() {

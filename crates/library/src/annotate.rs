@@ -108,7 +108,10 @@ pub(crate) fn fill_in(db: &Connection, value: &Annotation) -> Result<Filled> {
         Annotation::Note(id, note) => set(
             state(
                 db,
-                "SELECT 1, EXISTS (SELECT 1 FROM study_note
+                // Of a study there is one of each comment, and it may have been changed here.
+                "SELECT ?2 NOT IN ('Comment 2', 'Comment 3', 'Comment 4') OR NOT EXISTS
+                    (SELECT 1 FROM study_note WHERE study = ?1 AND title = ?2),
+                 EXISTS (SELECT 1 FROM study_note
                     WHERE study = ?1 AND title = ?2 AND text = ?3)
                  FROM study WHERE id = ?1",
                 &[id, &note.title, &note.text],

@@ -785,3 +785,171 @@ fn a_series_without_a_picture() {
         Err(Error::NotFound("series"))
     ));
 }
+
+#[test]
+fn hours_and_one_day_alone() {
+    let t = Setup::new();
+    let db = super::taken_over::database(&t.library);
+    // Horos asks for the last hour and for yesterday.
+    for (n, back) in [
+        (1, "-30 minutes"),
+        (2, "-3 hours"),
+        (3, "-30 hours"),
+        (4, "-9 days"),
+    ] {
+        let sql = "SELECT strftime('%Y%m%d', 'now', 'localtime', ?1),
+                          strftime('%H%M%S', 'now', 'localtime', ?1)";
+        let (date, time): (String, String) = db
+            .query_row(sql, [back], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap();
+        let file = Dicom::new(n, 1, 1);
+        let file = file.set(8, 0x20, "DA", &date).set(8, 0x30, "TM", &time);
+        t.add(&n.to_string(), &file);
+    }
+    t.import();
+    let count = |range| {
+        let study_date = Some(range);
+        let filter = StudyFilter {
+            study_date,
+            ..Default::default()
+        };
+        find(&t.library, filter)
+    };
+    assert_eq!(count(DateRange::LastHours(1)), 1);
+    assert_eq!(count(DateRange::LastHours(6)), 2);
+    assert_eq!(count(DateRange::LastHours(48)), 3);
+    assert_eq!(count(DateRange::LastHours(u32::MAX)), 4);
+    assert_eq!(count(DateRange::DaysAgo(9)), 1);
+    let days = |n| count(DateRange::DaysAgo(n));
+    assert_eq!(days(0) + days(1) + days(2), 3);
+    assert_eq!(count(DateRange::DaysAgo(u32::MAX)), 0);
+
+    db.execute(
+        "UPDATE study SET date_added = date_added - 7200 WHERE id % 2 = 0",
+        [],
+    )
+    .unwrap();
+    let added = |hours| StudyFilter {
+        added_within_hours: Some(hours),
+        ..Default::default()
+    };
+    assert_eq!(find(&t.library, added(1)), 2);
+    assert_eq!(find(&t.library, added(3)), 4);
+    let opened = StudyFilter {
+        opened_within_hours: Some(1),
+        ..Default::default()
+    };
+    assert_eq!(find(&t.library, opened.clone()), 0);
+    let first = t.library.studies(&StudyQuery::default()).unwrap().rows[0].id;
+    t.library.mark_opened(first).unwrap();
+    assert_eq!(find(&t.library, opened), 1);
+    // An album without these conditions can be read by the versions before.
+    let plain = serde_json::to_string(&StudyFilter::default()).unwrap();
+    assert!(!plain.contains("hours"), "{plain}");
+}
+
+#[test]
+fn what_files_and_people_say_about_a_study_beyond_the_usual() {
+    let t = Setup::new();
+    let file = Dicom::new(1, 1, 1);
+    let file = file
+        .set(8, 0x1050, "PN", "Beta^B")
+        .set(0x20, 0x10, "SH", "ID 7");
+    t.add("1", &file);
+    t.add("2", &Dicom::new(2, 1, 1).set(8, 0x1050, "PN", "Alpha^A"));
+    t.import();
+    let rows = |sort| {
+        let query = StudyQuery {
+            sort,
+            descending: false,
+            ..Default::default()
+        };
+        t.library.studies(&query).unwrap().rows
+    };
+    let sorted = rows(StudySort::PerformingPhysician);
+    assert_eq!(sorted[0].performing_physician, "Alpha^A");
+    let (b, a) = (sorted[0].id, sorted[1].id);
+    assert_eq!(rows(StudySort::StudyId).len(), 2);
+    let study = |id| t.library.study(id).unwrap().unwrap();
+    assert_eq!(study(a).study_id, "ID 7");
+
+    for (number, text) in [(2, "two"), (4, "four"), (2, "zwei")] {
+        t.library.set_more_comment(a, number, text).unwrap();
+    }
+    assert_eq!(study(a).more_comments, ["zwei", "", "four"]);
+    assert_eq!(rows(StudySort::Comment2)[0].id, a);
+    // What another program had does not come over it, and not beside it.
+    let note = |text: &str| StudyNote {
+        title: "Comment 2".into(),
+        text: text.into(),
+    };
+    let filled = |id, text| {
+        t.library
+            .fill_in(&[Annotation::Note(id, note(text))])
+            .unwrap()
+    };
+    assert_eq!(filled(a, "old"), [Filled::Kept]);
+    assert_eq!(filled(a, "zwei"), [Filled::Same]);
+    assert_eq!(filled(b, "old"), [Filled::New]);
+    assert_eq!(study(b).more_comments[0], "old");
+    t.library.set_more_comment(a, 2, "").unwrap();
+    assert_eq!(study(a).more_comments[0], "");
+    assert!(t.library.set_more_comment(a, 1, "x").is_err());
+    assert!(t.library.set_more_comment(StudyId(99), 2, "x").is_err());
+
+    for (name, studies) in [("Zoo", vec![a]), ("ape", vec![a, b])] {
+        let album = t.library.create_album(name).unwrap();
+        t.library.add_to_album(album, &studies).unwrap();
+    }
+    let all = StudyFilter::default();
+    t.library.create_smart_album("Smart", &all).unwrap();
+    assert_eq!(study(a).albums, "ape, Zoo");
+    assert_eq!(study(b).albums, "ape");
+    assert_eq!(rows(StudySort::Albums)[0].id, b);
+
+    // A library that was made before these values.
+    let db = super::taken_over::database(&t.library);
+    db.execute("UPDATE study SET performing = NULL, study_id = NULL", [])
+        .unwrap();
+    assert_eq!(study(a).performing_physician, "");
+    let stop = std::sync::atomic::AtomicBool::new(true);
+    assert_eq!(t.library.complete(&stop).unwrap(), 0);
+    let go = std::sync::atomic::AtomicBool::new(false);
+    assert_eq!(t.library.complete(&go).unwrap(), 2);
+    assert_eq!(study(a).performing_physician, "Beta^B");
+    assert_eq!(study(a).study_id, "ID 7");
+    assert_eq!(t.library.complete(&go).unwrap(), 0);
+}
+
+#[test]
+fn the_next_patient_of_the_whole_list() {
+    let t = Setup::new();
+    let name = |n: u32| ["A", "B", "A", "C"][n as usize - 1];
+    for n in 1..=4 {
+        let file = Dicom::new(n, 1, 1).set(8, 0x20, "DA", &format!("2020010{n}"));
+        let file = file.set(0x10, 0x10, "PN", name(n));
+        t.add(&n.to_string(), &file.set(0x10, 0x20, "LO", name(n)));
+    }
+    t.import();
+    let query = StudyQuery {
+        sort: StudySort::StudyDate,
+        descending: false,
+        // Whatever page the list shows.
+        limit: Some(1),
+        ..Default::default()
+    };
+    let all = StudyQuery {
+        limit: None,
+        ..query.clone()
+    };
+    let rows = t.library.studies(&all).unwrap().rows;
+    let ids: Vec<StudyId> = rows.iter().map(|r| r.id).collect();
+    let next = |n: usize, below| t.library.other_patient(&query, ids[n], below).unwrap();
+    assert_eq!(next(0, true), Some(ids[1]));
+    assert_eq!(next(2, true), Some(ids[3]));
+    assert_eq!(next(2, false), Some(ids[1]));
+    assert_eq!(next(0, false), None);
+    assert_eq!(next(3, true), None);
+    let gone = t.library.other_patient(&query, StudyId(99), true).unwrap();
+    assert_eq!(gone, None);
+}

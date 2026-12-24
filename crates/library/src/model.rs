@@ -97,7 +97,10 @@ pub struct StudyRow {
     pub description: String,
     pub accession_number: String,
     pub referring_physician: String,
+    pub performing_physician: String,
     pub institution: String,
+    /// The Study ID of the files, not that of the library.
+    pub study_id: String,
     pub modalities: Vec<String>,
     /// When the study was added, also when that was in another program that it was taken
     /// over from. Searching and sorting use this one.
@@ -107,6 +110,10 @@ pub struct StudyRow {
     pub date_opened: Option<UnixTime>,
     pub status: StudyStatus,
     pub comment: String,
+    /// The second to the fourth.
+    pub more_comments: [String; 3],
+    /// Names of the albums that the study was put into by hand.
+    pub albums: String,
     pub locked: bool,
     pub series_count: u32,
     pub image_count: u32,

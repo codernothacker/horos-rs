@@ -253,8 +253,12 @@ fn study_row(db: &Connection, patient: PatientId, file: &Parsed, now: UnixTime) 
                 accession_fold = CASE accession WHEN '' THEN ?5 ELSE accession_fold END,
                 accession = CASE accession WHEN '' THEN ?4 ELSE accession END,
                 referring = CASE referring WHEN '' THEN ?6 ELSE referring END,
-                institution = CASE institution WHEN '' THEN ?7 ELSE institution END
-             WHERE id = ?1 AND '' IN (description, accession, referring, institution)",
+                institution = CASE institution WHEN '' THEN ?7 ELSE institution END,
+                performing = CASE WHEN ifnull(performing, '') = '' THEN ?8 ELSE performing END,
+                study_id = CASE WHEN ifnull(study_id, '') = '' THEN ?9 ELSE study_id END
+             WHERE id = ?1 AND ('' IN (description, accession, referring, institution)
+                OR (ifnull(performing, '') = '' AND ?8 <> '')
+                OR (ifnull(study_id, '') = '' AND ?9 <> ''))",
         )?
         .execute(params![
             id,
@@ -264,6 +268,8 @@ fn study_row(db: &Connection, patient: PatientId, file: &Parsed, now: UnixTime) 
             fold(&file.accession_number),
             file.referring_physician,
             file.institution,
+            file.performing_physician,
+            file.study_id,
         ])?;
         db.prepare_cached(
             "UPDATE study SET date = ?2, time = ?3
@@ -274,8 +280,8 @@ fn study_row(db: &Connection, patient: PatientId, file: &Parsed, now: UnixTime) 
     }
     db.prepare_cached(
         "INSERT INTO study (patient, key, uid, date, time, description, description_fold,
-         accession, accession_fold, referring, institution, date_added)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+         accession, accession_fold, referring, institution, date_added, performing, study_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
     )?
     .execute(params![
         patient,
@@ -290,6 +296,8 @@ fn study_row(db: &Connection, patient: PatientId, file: &Parsed, now: UnixTime) 
         file.referring_physician,
         file.institution,
         now,
+        file.performing_physician,
+        file.study_id,
     ])?;
     Ok(StudyId(db.last_insert_rowid()))
 }
