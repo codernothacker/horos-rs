@@ -4204,7 +4204,6 @@ dependencies = [
  "dicom-dictionary-std",
  "dicom-encoding",
  "dicom-object",
- "dicom-parser",
  "dicom-transfer-syntax-registry",
  "dicom-ul",
  "rcgen",
@@ -4217,6 +4216,7 @@ dependencies = [
  "tokio-util",
  "tracing",
  "uuid",
+ "viewer-dicom-core",
  "viewer-types",
 ]
 

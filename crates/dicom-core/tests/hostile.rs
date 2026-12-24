@@ -96,7 +96,12 @@ fn damaged_files() {
 fn generated() -> Vec<Vec<u8>> {
     let values = ramp(16, 16, 4095);
     let one = |stream: Vec<u8>| gray16(16, 16, 12, false).fragments(vec![0], vec![stream]);
-    let half = |shift: u32| values.iter().map(|v| (v >> shift) as u8).collect::<Vec<_>>();
+    let half = |shift: u32| {
+        values
+            .iter()
+            .map(|v| (v >> shift) as u8)
+            .collect::<Vec<_>>()
+    };
     let native = || gray16(16, 16, 12, false).put(0x7FE0_0010, "OW", words(&values));
     let item = DataSet::default().text(0x0008_0100, "SH", "T-1");
     let nested = DataSet::default().seq(0x0040_A730, vec![item; 3]);

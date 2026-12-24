@@ -1,6 +1,7 @@
 use std::io;
 
 use dicom_core::Tag;
+use viewer_dicom_core::bounded::BoundedError;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 
@@ -45,6 +46,25 @@ impl Error {
         move |e| Self::Io {
             action,
             kind: e.kind(),
+        }
+    }
+}
+
+impl From<BoundedError> for Error {
+    fn from(e: BoundedError) -> Self {
+        let (offset, reason) = match e {
+            BoundedError::Io(e) => return Self::io("read the data set")(e),
+            BoundedError::TooLarge | BoundedError::TooMany { .. } => return Self::TooLarge,
+            BoundedError::End { offset } => (offset, "unexpected end of data"),
+            BoundedError::TooLong { offset } => {
+                (offset, "an element is longer than the data that holds it")
+            }
+            BoundedError::TooDeep { offset } => (offset, "sequences are nested too deeply"),
+            _ => (0, "the data cannot be parsed"),
+        };
+        Self::Malformed {
+            offset: offset as usize,
+            reason,
         }
     }
 }

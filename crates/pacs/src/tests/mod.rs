@@ -4,6 +4,7 @@ mod crash;
 #[cfg(unix)]
 mod dcmtk;
 mod disk;
+mod hostile;
 mod large;
 mod peer;
 mod privacy;

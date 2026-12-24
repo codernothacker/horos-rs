@@ -8,8 +8,8 @@ use dicom_transfer_syntax_registry::entries;
 use viewer_types::{Frame, VoiFunction};
 
 use crate::attrs::{self, Obj, items};
-use crate::codec::{self, Codec, Decoded};
 use crate::bounded::{self, Encoding};
+use crate::codec::{self, Codec, Decoded};
 use crate::error::{DicomError, Result, contain};
 use crate::image::{FrameInfo, ImageInfo, Photometric, VoiLutFunction};
 use crate::layout::{Fragment, PixelLayout, ReadSeek, SampleKind, Walker};

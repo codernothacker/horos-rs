@@ -46,7 +46,7 @@ fn file(set: &[Element], uid: &str, syntax: Syntax, deflated: bool) -> Vec<u8> {
 
 /// Parse a copy: file meta and data set.
 fn parse(copy: &[u8]) -> (Vec<Element<'static>>, Vec<Element<'static>>, Vec<u8>) {
-    let (meta, start) = Reader::new(copy, 132).file_meta().unwrap();
+    let (meta, start) = Reader::new(copy, 132).unwrap().file_meta().unwrap();
     let uid = String::from_utf8(trim(find(&meta, Tag(2, 0x10)).unwrap().bytes()).to_vec());
     let uid = uid.unwrap();
     let mut body = copy[start..].to_vec();
@@ -62,8 +62,11 @@ fn parse(copy: &[u8]) -> (Vec<Element<'static>>, Vec<Element<'static>>, Vec<u8>)
         _ => Syntax::ExplicitLe,
     };
     let own = |b: &[u8]| -> &'static [u8] { Box::leak(b.to_vec().into_boxed_slice()) };
-    let set = Reader::new(own(&body), 0).data_set(syntax).unwrap();
-    let (meta, _) = Reader::new(own(copy), 132).file_meta().unwrap();
+    let set = Reader::new(own(&body), 0)
+        .unwrap()
+        .data_set(syntax)
+        .unwrap();
+    let (meta, _) = Reader::new(own(copy), 132).unwrap().file_meta().unwrap();
     (meta, set, body)
 }
 
@@ -537,7 +540,7 @@ fn no_marker_in_corpus_files() {
             println!("skipped {name}: no DICM prefix");
             continue;
         }
-        let (meta, start) = Reader::new(&bytes, 132).file_meta().unwrap();
+        let (meta, start) = Reader::new(&bytes, 132).unwrap().file_meta().unwrap();
         let uid = find(&meta, tags::TRANSFER_SYNTAX_UID).map_or(&b""[..], |e| trim(e.bytes()));
         let uid = String::from_utf8(uid.to_vec()).unwrap();
         let syntax = match uid.as_str() {
@@ -557,7 +560,7 @@ fn no_marker_in_corpus_files() {
             std::io::Read::read_to_end(&mut d, &mut out).unwrap();
             body = out;
         }
-        let mut set = match Reader::new(&body, 0).data_set(syntax) {
+        let mut set = match Reader::new(&body, 0).unwrap().data_set(syntax) {
             Ok(set) => set,
             Err(e) => {
                 println!("skipped {name}: {e}");

@@ -88,9 +88,11 @@ pub fn in_child(test: &str) {
     println!("{}", end(&text));
 }
 
-/// Try `f` on every hostile file. It may give an error or not.
+/// Try `f` on every hostile file, or on those that `VIEWER_HOSTILE` is part of
+/// the name of.
 pub fn each_case(longest: Duration, mut f: impl FnMut(&str, &[u8])) {
-    for (name, make) in cases() {
+    let only = std::env::var("VIEWER_HOSTILE").unwrap_or_default();
+    for (name, make) in cases().into_iter().filter(|c| c.0.contains(&only)) {
         let bytes = make();
         // Printed before, to tell which one ended the process.
         println!("{name}, {} bytes", bytes.len());
@@ -326,7 +328,12 @@ pub fn cases() -> Vec<Case> {
             implicit(closed(&plain(SQ, OPEN), 100_000))
         }),
         case("deep: UN", || {
-            explicit(closed(&plain_un_start(), 1).into_iter().chain(deep_un()).collect())
+            explicit(
+                closed(&plain_un_start(), 1)
+                    .into_iter()
+                    .chain(deep_un())
+                    .collect(),
+            )
         }),
         case("deep: UN of known sequences", || {
             let inner = closed(&plain(SQ, OPEN), 100_000);
@@ -380,11 +387,24 @@ pub fn cases() -> Vec<Case> {
         // Both ways to read each of these have to be tried, and the first one
         // fails only at the end of the file.
         case("again: UN", || {
+            // An implicit reader sees another length in each of these values
+            // and goes on within the next one.
             let start = [long(PRIVATE, b"UN", OPEN), plain(ITEM, OPEN)].concat();
-            // As implicit VR this is a value of 0x4144 bytes.
             let ends = [plain(ITEM_END, 0), plain(SEQUENCE_END, 0)].concat();
-            let one = [start, short(0x0009_1011, b"DA", b""), ends].concat();
-            explicit(one.repeat(200_000))
+            let lands = 0x424F - 4;
+            let value = long(0x0009_1011, b"OB", lands + 8);
+            let size = (start.len() + value.len() + ends.len()) as u32 + lands + 8;
+            let jump = plain(0x0009_1012, size - 8);
+            let one = [start, value, vec![1; lands as usize], jump, ends].concat();
+            let before_tiny = (20 + 12 + lands - 12) as usize;
+            let tiny = plain(0x0009_1012, 0).repeat(2_500_000);
+            let rest = long(0x0011_1011, b"OB", (before_tiny + tiny.len()) as u32);
+            let rest = [rest, vec![1; before_tiny], tiny].concat();
+            explicit([one.repeat(1200), rest].concat())
+        }),
+        case("again: zeros", || {
+            // Perhaps padding, but not up to the end.
+            explicit([vec![0; 40 << 20], vec![1; 12]].concat())
         }),
     ]
 }
@@ -492,4 +512,35 @@ pub fn mutations(files: &[Vec<u8>], count: usize, mut f: impl FnMut(usize, &[u8]
         files.len(),
         start.elapsed().as_secs_f64()
     );
+}
+
+/// Two versions of one object. What is a sequence in one is a value of an
+/// unknown kind in the other, and the other way round in the next level.
+pub fn alternating(levels: usize) -> [Vec<u8>; 2] {
+    let one = |first: usize| {
+        let is_open = |level: usize| (level + first).is_multiple_of(2);
+        let mut sizes = vec![0u32; levels + 1];
+        for level in (0..levels).rev() {
+            sizes[level] = sizes[level + 1] + if is_open(level) { 32 } else { 24 };
+        }
+        let mut set = implicit_identity();
+        // Before the identifiers of study and series, in order of tags.
+        let rest = set.split_off(set.len() - 2 * (8 + 8) + 2);
+        let mut inner = Vec::new();
+        for (level, size) in sizes[..levels].iter().enumerate() {
+            let len = if is_open(level) { OPEN } else { size - 8 };
+            inner.extend(plain(PRIVATE, len));
+            inner.extend(plain(ITEM, OPEN));
+        }
+        for level in (0..levels).rev() {
+            inner.extend(plain(ITEM_END, 0));
+            if is_open(level) {
+                inner.extend(plain(SEQUENCE_END, 0));
+            }
+        }
+        set.extend(inner);
+        set.extend(rest);
+        file(IMPLICIT, &set)
+    };
+    [one(0), one(1)]
 }

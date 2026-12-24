@@ -215,7 +215,11 @@ impl<'a> Walker<'a> {
                 continue;
             }
             let offset = self.pos();
-            let magic = if len >= 4 { self.reader.array(u64::MAX)? } else { [0; 4] };
+            let magic = if len >= 4 {
+                self.reader.array(u64::MAX)?
+            } else {
+                [0; 4]
+            };
             self.reader.go_to(offset + len)?;
             fragments.push(Fragment {
                 offset,
