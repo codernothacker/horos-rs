@@ -24,6 +24,14 @@ jobs:
           for file in fuzz fuzz/app; do
             cargo metadata --locked --format-version 1 --manifest-path "$file/Cargo.toml" > /dev/null
           done
+          # fuzz/app builds the source of the app: a crate that is missing there breaks the weekly run.
+          needs() {
+            cargo metadata --no-deps --locked --format-version 1 --manifest-path "$1" |
+              jq -r --arg name "$2" '.packages[] | select(.name == $name) | .dependencies[] | select(.kind == null and .target == null) | .name' |
+              tr -d '\r' | sort -u
+          }
+          missing=$(comm -23 <(needs crates/app/Cargo.toml viewer-app) <(needs fuzz/app/Cargo.toml viewer-fuzz-app))
+          [ -z "$missing" ] || { echo "Missing in fuzz/app/Cargo.toml: $missing"; exit 1; }
   # Side by side: the app, library, network and Horos import, and all others.
   # The last one is made by leaving out, so that no package can be forgotten.
   test:

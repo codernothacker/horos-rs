@@ -693,5 +693,12 @@ fn nothing_of_the_patient_in_debug_output() {
     let images = set(vec![(&file, 0, vec![])]);
     let ImageRois { image, .. } = &images.images[0];
     let shown = format!("{:?} {image:?} {:?}", images.header, save(&images));
-    assert!(!shown.contains("ller") && !shown.contains("1970"));
+    // UIDs that are made of random numbers can have any digits.
+    let mut parts = shown.split("2.25.");
+    let mut searched = parts.next().unwrap_or_default().to_owned();
+    for part in parts {
+        searched += " ";
+        searched += part.trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    assert!(!searched.contains("ller") && !searched.contains("1970"));
 }
