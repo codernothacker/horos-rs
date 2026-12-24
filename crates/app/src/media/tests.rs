@@ -477,7 +477,7 @@ fn only_what_is_ticked_is_imported() {
     // Again, by dropping it, with what the DICOMDIR does not name.
     app(&mut p).request(Request::To(
         Kind::Media,
-        Command::ReadMedia(disc.path().join("disc")),
+        Command::ReadMedia(vec![disc.path().join("disc")]),
     ));
     read(&mut p);
     p.get_by_label("Tick none").click();
@@ -498,10 +498,10 @@ fn a_folder_without_a_dicomdir_is_imported_as_before() {
     assert_eq!(imported(&mut p), (28, 0, 0));
     assert!(app(&mut p).features.media.pages.is_empty());
     // A single file as well.
-    ask(&mut p, Command::ReadMedia(data.join("undated.dcm")));
+    ask(&mut p, Command::ReadMedia(vec![data.join("undated.dcm")]));
     assert_eq!(imported(&mut p), (0, 1, 0));
     // One that is gone is explained by the import.
-    ask(&mut p, Command::ReadMedia(data.join("gone")));
+    ask(&mut p, Command::ReadMedia(vec![data.join("gone")]));
     until(&mut p, "import", |a| a.report.is_some());
 }
 
@@ -514,7 +514,7 @@ fn a_broken_dicomdir_does_not_keep_the_files_away() {
     // The DICOMDIR itself may be chosen too.
     ask(
         &mut p,
-        Command::ReadMedia(disc.path().join("disc/DICOMDIR")),
+        Command::ReadMedia(vec![disc.path().join("disc/DICOMDIR")]),
     );
     read(&mut p);
     p.get_by_label_contains("The DICOMDIR cannot be used");
@@ -527,7 +527,7 @@ fn leaving_the_choice_imports_nothing() {
     let disc = disc();
     let folder = tempfile::tempdir().unwrap();
     let mut p = empty_program(folder.path());
-    ask(&mut p, Command::ReadMedia(disc.path().join("disc")));
+    ask(&mut p, Command::ReadMedia(vec![disc.path().join("disc")]));
     read(&mut p);
     p.get_by_label("Tick none").click();
     p.run_steps(2);
@@ -538,4 +538,127 @@ fn leaving_the_choice_imports_nothing() {
     p.run_steps(3);
     assert!(app(&mut p).features.media.pages.is_empty());
     assert!(app(&mut p).importing().is_none() && app(&mut p).report.is_none());
+}
+
+#[test]
+fn only_the_folder_of_the_export_is_shown() {
+    fn note(folder: &Path) -> Result<(), String> {
+        assert!(folder.is_dir());
+        Err(format!("shown: {}", folder.display()))
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let out = std::path::absolute(folder.path().join("out")).unwrap();
+    let mut p = program(folder.path());
+    app(&mut p).features.media.opener = note;
+    for (kind, shown) in [(Made::Folder, out.join("set")), (Made::Zip, out.clone())] {
+        run(&mut p, folder.path(), |page| page.kind = kind);
+        until(&mut p, "name", |a| page(a).settled());
+        p.run_steps(2);
+        p.get_by_label("Show in folder").click();
+        until(&mut p, "folder", |a| a.trouble.is_some());
+        let told = app(&mut p).trouble.take().unwrap();
+        assert_eq!(told, format!("shown: {}", shown.display()));
+    }
+    // Neither what is gone nor a link.
+    fs::remove_file(out.join("set.zip")).unwrap();
+    p.run_steps(2);
+    p.get_by_label("Show in folder").click();
+    p.run_steps(3);
+    p.get_by_label("The export is not there any more.");
+    assert_eq!(app(&mut p).trouble, None);
+}
+
+/// A copy of the disc of [`disc`], with this name in the folder.
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for name in entries(from) {
+        let (from, to) = (from.join(&name), to.join(&name));
+        match from.is_dir() {
+            true => copy(&from, &to),
+            false => drop(fs::copy(&from, &to).unwrap()),
+        }
+    }
+}
+
+#[test]
+fn a_disc_is_found_among_several_paths_and_one_level_below() {
+    let disc = disc();
+    let folder = tempfile::tempdir().unwrap();
+    let at = |name: &str| folder.path().join("in").join(name);
+    copy(&disc.path().join("disc"), &at("one"));
+    copy(&disc.path().join("disc"), &at("box/two"));
+    copy(&disc.path().join("disc"), &at("deep/er/three"));
+    make(&at("plain")).unwrap();
+    let mut always = || true;
+    let paths = ["one", "box", "deep", "plain"].map(at);
+    let looked = look_at(paths.to_vec(), &mut always).unwrap();
+    let expected = Looked {
+        plain: vec![at("deep"), at("plain")],
+        dicomdirs: vec![at("one/DICOMDIR")],
+        above: vec![(at("box"), vec![at("box/two/DICOMDIR")])],
+    };
+    assert_eq!(looked, expected);
+    // Everything that is on a disc is that disc.
+    let all = ["one/DICOM", "one/DICOMDIR", "one/README.TXT"].map(at);
+    let looked = look_at(all.to_vec(), &mut always).unwrap();
+    assert_eq!(looked.dicomdirs, [at("one/DICOMDIR")]);
+    assert!(looked.plain.is_empty() && looked.above.is_empty());
+    assert_eq!(look_at(paths.to_vec(), &mut || false), None);
+
+    // From the command line.
+    let mut p = empty_program(folder.path());
+    app(&mut p).import_at_start(vec![at("box"), at("plain")], false);
+    assert_eq!(imported(&mut p), (28, 0, 0));
+    read(&mut p);
+    p.get_by_label_contains("There is no DICOMDIR here, but one in 1 folder below");
+    p.get_by_label("Choose from two").click();
+    p.run_steps(2);
+    until(&mut p, "second tab", |a| a.features.media.pages.len() == 2);
+    read(&mut p);
+    until(&mut p, "disc", |a| a.features.media.settled());
+    p.run_steps(2);
+    p.get_by_label("Import 10 files").click();
+    assert_eq!(imported(&mut p), (10, 0, 0));
+    // A script does not stop to ask.
+    app(&mut p).import_at_start(vec![at("one")], true);
+    assert_eq!(imported(&mut p), (0, 10, 0));
+}
+
+#[test]
+fn reading_a_disc_stops_with_its_tab() {
+    let disc = disc();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = empty_program(folder.path());
+    let stop = Arc::new(AtomicBool::new(false));
+    let of_page = Arc::clone(&stop);
+    app(&mut p).with_features(|f, cx| {
+        let folder = disc.path().join("disc");
+        let page = |n| ImportPage::new(n, folder, of_page);
+        f.media.open_import(page, cx);
+    });
+    p.run_steps(3);
+    p.get_by_label_contains("Reading the DICOMDIR");
+    assert!(!stop.load(Ordering::Relaxed));
+    p.get_by_label("Cancel").click();
+    p.run_steps(3);
+    assert!(stop.load(Ordering::Relaxed));
+    assert!(app(&mut p).features.media.pages.is_empty());
+    // Before it is known whether there is one.
+    ask(&mut p, Command::ReadMedia(vec![disc.path().join("disc")]));
+    app(&mut p).features.media.stop_looking();
+    p.run_steps(5);
+    assert!(app(&mut p).importing().is_none() && app(&mut p).report.is_none());
+}
+
+#[test]
+fn a_made_up_date_is_no_date() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    run(&mut p, folder.path(), |_| {});
+    let set = folder.path().join("out/set");
+    ask(&mut p, Command::ReadMedia(vec![set]));
+    read(&mut p);
+    p.get_by_label("No date: 1 file");
+    let old = p.query_by_label_contains("1900");
+    assert!(old.is_none());
 }
