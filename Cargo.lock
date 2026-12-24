@@ -4305,6 +4305,7 @@ dependencies = [
  "viewer-net",
  "viewer-pacs",
  "viewer-render",
+ "viewer-report",
  "viewer-roi",
  "viewer-roi-store",
  "viewer-roi-tools",
@@ -4312,8 +4313,10 @@ dependencies = [
  "viewer-types",
  "viewer-video",
  "viewer-volume-edit",
+ "windows",
  "windows-sys 0.61.2",
  "winresource",
+ "zip",
 ]
 
 [[package]]
@@ -4529,13 +4532,19 @@ version = "0.0.1"
 dependencies = [
  "dicom-core",
  "dicom-dictionary-std",
+ "flate2",
  "getrandom 0.4.4",
  "png",
  "quick-xml",
+ "serde",
+ "serde_json",
+ "tempfile",
  "thiserror 2.0.24",
+ "unicode-normalization",
  "viewer-dicom-core",
  "viewer-roi",
  "viewer-roi-store",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

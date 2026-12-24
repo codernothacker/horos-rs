@@ -25,6 +25,7 @@ pub enum Column {
     KeyImages,
     Accession,
     Status,
+    Report,
     Comment,
     Added,
     Opened,
@@ -44,7 +45,7 @@ pub struct ColumnInfo {
 
 impl Column {
     /// In the order in which they are shown.
-    pub const ALL: [Self; 14] = [
+    pub const ALL: [Self; 15] = [
         Self::Name,
         Self::Id,
         Self::BirthDate,
@@ -55,12 +56,13 @@ impl Column {
         Self::KeyImages,
         Self::Accession,
         Self::Status,
+        Self::Report,
         Self::Comment,
         Self::Added,
         Self::Opened,
         Self::Arrived,
     ];
-    pub const DEFAULT: [Self; 8] = [
+    pub const DEFAULT: [Self; 9] = [
         Self::Name,
         Self::Id,
         Self::StudyDate,
@@ -68,6 +70,7 @@ impl Column {
         Self::Description,
         Self::Images,
         Self::Status,
+        Self::Report,
         Self::Added,
     ];
 
@@ -120,6 +123,8 @@ impl Column {
                 StudyStatus::Empty => String::new(),
                 s => words::status(s).into(),
             }),
+            // Not in the library, see `table_row`.
+            Self::Report => column("Report", None, 76.0, 0.2, |_| String::new()),
             Self::Comment => column("Comment", Some(S::Comment), 110.0, 1.0, |r| {
                 r.comment.replace('\n', " ")
             }),
@@ -139,6 +144,7 @@ impl Column {
 
 /// A column with its left edge and width.
 struct Place {
+    column: Column,
     info: ColumnInfo,
     left: f32,
     width: f32,
@@ -148,19 +154,17 @@ struct Place {
 /// be wider than its room.
 fn places(chosen: &[Column], room: f32) -> Vec<Place> {
     let shown = |c: &Column| *c == Column::Name || chosen.contains(c);
-    let infos: Vec<ColumnInfo> = Column::ALL
-        .into_iter()
-        .filter(shown)
-        .map(Column::info)
-        .collect();
-    let fixed: f32 = infos.iter().map(|c| c.width).sum();
-    let grow: f32 = infos.iter().map(|c| c.grow).sum();
+    let infos = Column::ALL.into_iter().filter(shown);
+    let infos: Vec<_> = infos.map(|c| (c, c.info())).collect();
+    let fixed: f32 = infos.iter().map(|c| c.1.width).sum();
+    let grow: f32 = infos.iter().map(|c| c.1.grow).sum();
     let spare = (room - fixed).max(0.0);
     let mut x = 0.0;
-    let place = |info: ColumnInfo| {
+    let place = |(column, info): (Column, ColumnInfo)| {
         let width = info.width + spare * info.grow / grow;
         x += width;
         Place {
+            column,
             info,
             left: x - width,
             width,
@@ -277,7 +281,10 @@ impl Browser {
         let whole = ui.interact(rect, ui.scope_id().with("header"), Sense::CLICK);
         whole.context_menu(|ui| columns_menu(ui, cx));
         let painter = ui.painter_at(rect);
-        for Place { info, left, width } in places {
+        for Place {
+            info, left, width, ..
+        } in places
+        {
             let at = pos2(rect.left() + left - offset, rect.top());
             let cell = Rect::from_min_size(at, vec2(*width, rect.height()));
             if !cell.intersects(rect) {
@@ -355,7 +362,12 @@ impl Browser {
         let study = row.id;
         let selected = self.selection.contains(study);
         let focused = self.selection.focus().is_some_and(|f| f.1 == study);
-        let cells: Vec<String> = places.iter().map(|p| (p.info.text)(row)).collect();
+        let report = cx.reports.of(row);
+        let cell = |p: &Place| match p.column {
+            Column::Report => report.to_owned(),
+            _ => (p.info.text)(row),
+        };
+        let cells: Vec<String> = places.iter().map(cell).collect();
         let (locked, clash) = (row.locked, row.conflict_count > 0);
         response.widget_info(|| {
             let mut text = cells.join(", ");
@@ -380,7 +392,13 @@ impl Browser {
             ui.painter()
                 .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
         }
-        for (i, Place { info, left, width }) in places.iter().enumerate() {
+        for (
+            i,
+            Place {
+                info, left, width, ..
+            },
+        ) in places.iter().enumerate()
+        {
             let color = if i == 0 || selected {
                 theme::TEXT
             } else {

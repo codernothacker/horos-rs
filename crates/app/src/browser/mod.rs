@@ -25,9 +25,9 @@ mod work;
 
 pub use card::{CARD, series_card};
 pub use importing::{Importing, Report};
-pub use papers::Papers;
 #[cfg(test)]
 pub use papers::copy_to;
+pub use papers::{Papers, start_program};
 pub use settings::{Clean, Settings};
 pub use thumbnails::Thumbnails;
 pub use words::{count, series as series_title, size, study as study_name, time};
@@ -96,6 +96,8 @@ pub struct BrowserContext<'a> {
     pub services: Services<'a>,
     pub thumbnails: &'a mut Thumbnails,
     pub settings: &'a mut Settings,
+    /// Which studies have reports.
+    pub reports: &'a mut crate::report::States,
     pub importing: Option<&'a Importing>,
     /// Studies with a tab or window.
     pub open_studies: Vec<StudyId>,
