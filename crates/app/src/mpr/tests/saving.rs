@@ -45,6 +45,15 @@ fn save(p: &mut Program, tab: u32, order: Order) -> (SeriesId, Vec<LoadedFrame>)
     (new.id, frames.collect())
 }
 
+/// What the first file of a series says about how it was made.
+fn derivation(p: &mut Program, series: SeriesId) -> String {
+    let library = app(p).library().unwrap().clone();
+    let file = &library.frames(series).unwrap()[0].path;
+    let file = viewer_dicom_core::DicomFile::open(file).unwrap();
+    let element = file.data_set().get(tags::DERIVATION_DESCRIPTION).unwrap();
+    element.to_str().unwrap().into_owned()
+}
+
 /// Each pixel is what the volume holds at the place that the file says.
 fn values_are_right(volume: &SeriesVolume, image: &LoadedFrame, within: f64) {
     let plane = image.frame.geometry.expect("a place in the patient");
@@ -216,11 +225,7 @@ fn planes_of_a_range_are_a_series_that_opens_again() {
     let (saved, images) = save(&mut p, tab, order);
     assert_eq!(images.len(), range.count());
     // Kind, thickness and samples are told in the file.
-    let library = app(&mut p).library().unwrap().clone();
-    let file = &library.frames(saved).unwrap()[0].path;
-    let file = viewer_dicom_core::DicomFile::open(file).unwrap();
-    let element = file.data_set().get(tags::DERIVATION_DESCRIPTION).unwrap();
-    let about = element.to_str().unwrap();
+    let about = derivation(&mut p, saved);
     let samples = viewer_mpr::slab_samples(volume.grid(), normal, 8.0);
     let viewer_mpr::Samples::Even(count) = samples else {
         panic!("not straight");
@@ -295,8 +300,17 @@ fn suv_and_colours_are_kept() {
     assert!(rgba.chunks(4).any(|v| v[0] > v[2]));
     let origin = image.header.geometry.unwrap().origin;
     assert!(out.plane.patient_to_pixel(origin).2.abs() < 1e-6);
+    // A slab names the samples of both.
+    let s = scene(&mut p, tab);
+    s.set_slab(6.0, SlabMode::Max);
+    let order = s.one_plane(View::Sagittal).unwrap();
+    let (saved, _) = save(&mut p, tab, order);
+    let about = derivation(&mut p, saved);
+    let (below, on_top) = about.split_once(", of the series on top, ").unwrap();
+    assert!(below.contains("Slab: MIP, 6.0 mm, at most ") && on_top.starts_with("at most "));
     // The one on top alone has values again.
     let s = scene(&mut p, tab);
+    s.set_slab(0.0, SlabMode::Max);
     s.show = Show::Over;
     let over = Arc::clone(s.over.as_ref().unwrap().fusion.overlay());
     let order = s.one_plane(View::Sagittal).unwrap();

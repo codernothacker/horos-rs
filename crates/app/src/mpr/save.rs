@@ -514,7 +514,8 @@ impl Writer<'_> {
         let mode = super::draw::mode_name(self.mode);
         let thick = self.thickness;
         let mut text = format!(" Slab: {mode}, {thick:.1} mm");
-        for (volume, way) in self.layers {
+        for (i, (volume, way)) in self.layers.iter().enumerate() {
+            text += if i > 0 { ", of the series on top" } else { "" };
             let normal = way.plane(&flat.plane).normal();
             text += &match slab_samples(volume.grid(), normal, thick) {
                 Samples::Even(n) => format!(", {n} even samples for each pixel"),
