@@ -1,6 +1,6 @@
 # Used by .github/workflows/security.yml: goes through the viewer with made-up patients whose
 # data are unusual words, and looks for these words in all that it leaves behind.
-#   privacy.ps1 PART     base, pacs, mpr or restart, as in app-flow.yml
+#   privacy.ps1 PART     base, pacs or restart, as in app-flow.yml
 param([string]$part)
 . crates/app/ci/windows.ps1
 $of = if ($part -eq "restart") { "base" } else { $part }
@@ -70,7 +70,7 @@ if ($part -eq "base") {
   Copy-Item library/* qzwfolder/damaged -Recurse
   foreach ($f in Get-ChildItem qzwfolder/damaged -Filter *.sqlite*) {
     $bytes = [IO.File]::ReadAllBytes($f.FullName)
-    for ($i = 4096; $i -lt $bytes.Length; $i += 97) { $bytes[$i] = 255 }
+    for ($i = 0; $i -lt $bytes.Length; $i += 97) { $bytes[$i] = 255 }
     [IO.File]::WriteAllBytes($f.FullName, $bytes)
   }
   # The database is a folder, so it cannot be opened.
