@@ -35,8 +35,9 @@ jobs:
         run: |
           soffice --headless --convert-to pdf --outdir out/libreoffice out/template.odt out/report.odt
           pdftotext -layout out/libreoffice/report.pdf - | tee text.txt
+          # Narrow spaces are not always seen as spaces.
           for word in "Example Ann" "EX-1" "A < B" "12.5 mm" "Slice 3 & 4" "24 December 2026" "no electronic signature"; do
-            grep -qF "$word" text.txt || { echo "missing: $word"; exit 1; }
+            tr -d ' ' < text.txt | grep -qF "${word// /}" || { echo "missing: $word"; exit 1; }
           done
           test "$(pdfimages -list out/libreoffice/report.pdf | tail -n +3 | wc -l)" = 1
           pdftoppm -r 70 -png out/libreoffice/report.pdf out/libreoffice/report
