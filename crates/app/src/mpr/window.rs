@@ -18,6 +18,7 @@ use viewer_mpr::{
     BuildError, BuildOptions, Frames, Fusion, Job, PhaseStore, PointPair, Selection, SeriesVolume,
     Split, Start, TimePlan,
 };
+use viewer_types::Vec3;
 
 /// What a window needs from outside in each frame.
 pub struct Env<'a> {
@@ -77,6 +78,8 @@ pub struct Window {
     /// The stack that was picked.
     stack: Option<usize>,
     saved: Option<SavedScene>,
+    /// A place in the series that waits for the volume.
+    place: Option<(SeriesId, Vec3)>,
     requests: u64,
     pub drawn: bool,
     /// In the frame before.
@@ -117,6 +120,7 @@ impl Window {
             next_over: over,
             stack: None,
             saved: None,
+            place: None,
             requests: 0,
             drawn: false,
             was_drawn: false,
@@ -184,6 +188,33 @@ impl Window {
         match &mut self.stage {
             Stage::Ready(scene) => Some(scene),
             _ => None,
+        }
+    }
+
+    /// Moves the crosshair to a place in the patient coordinates of this series, as soon as it
+    /// is there. Nothing happens when this window has another series.
+    pub fn show_position(&mut self, series: SeriesId, at: Vec3) {
+        if at.iter().all(|x| x.is_finite()) {
+            self.place = Some((series, at));
+            self.go_to_place();
+        }
+    }
+
+    fn go_to_place(&mut self) {
+        let Some((series, at)) = self.place else {
+            return;
+        };
+        let over = match self.adding {
+            Adding::Finding(s, _) | Adding::Loading(s, _) => Some(s),
+            _ => self.next_over,
+        };
+        let done = match &mut self.stage {
+            Stage::Ready(scene) => scene.show_position(series, at) || over != Some(series),
+            Stage::Failed(..) => true,
+            _ => series != self.series && over != Some(series),
+        };
+        if done {
+            self.place = None;
         }
     }
 
@@ -292,6 +323,7 @@ impl Window {
             self.add(series, result);
         }
         let ctx = env.services.tasks.bus.ctx();
+        self.go_to_place();
         if let Stage::Ready(scene) = &mut self.stage {
             scene.logic(env.gfx, env.needs_gpu, ctx);
         }

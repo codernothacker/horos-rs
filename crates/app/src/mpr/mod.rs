@@ -243,6 +243,11 @@ impl Feature for Mpr {
         match command {
             Command::OpenSeries(series) => self.open(series, None, cx),
             Command::Fuse(base, over) => self.open(base, Some(over), cx),
+            Command::ShowPosition(series, at) => {
+                for window in self.windows.values_mut() {
+                    window.show_position(series, at);
+                }
+            }
             _ => {}
         }
     }
