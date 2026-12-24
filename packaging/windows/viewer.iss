@@ -6,6 +6,7 @@ AppId={{{#AppGuid}}
 AppName={#AppName}
 AppVersion={#AppVersion}
 AppPublisher={#AppPublisher}
+AppSupportURL={#AppSource}
 VersionInfoVersion={#AppVersion}
 UninstallDisplayName={#AppName}
 UninstallDisplayIcon={app}\{#AppExe}
@@ -33,7 +34,7 @@ OutputBaseFilename={#OutputName}
 
 [Messages]
 BeveledLabel=Not for diagnostic use
-WelcomeLabel2=This will install [name/ver] for your user account.%n%nNOT FOR DIAGNOSTIC USE. This program is not a medical device. Do not base a diagnosis or a treatment on it.%n%nIt is free software under the GNU Lesser General Public License, version 3, and comes without any warranty. The licence texts are installed with it.%n%nIt is recommended that you close all other applications before continuing.
+WelcomeLabel2=This will install [name/ver] for your user account.%n%nNOT FOR DIAGNOSTIC USE. This program is not a medical device. Do not base a diagnosis or a treatment on it.%n%nIt is free software under the GNU Lesser General Public License, version 3, and comes without any warranty. The licence texts and the address of its source code are installed with it.%n%nIt is recommended that you close all other applications before continuing.
 ConfirmUninstall=Do you want to remove %1?%n%nYour study library, settings and logs stay on this computer.
 
 [Files]
