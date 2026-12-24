@@ -13,7 +13,7 @@ param(
   [switch]$StandardUser
 )
 $ErrorActionPreference = "Stop"
-Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+Add-Type -AssemblyName System.Drawing
 $product = Get-Content "$PSScriptRoot/product.json" -Raw | ConvertFrom-Json
 $Setup = (Resolve-Path $Setup).Path
 $OldSetup = (Resolve-Path $OldSetup).Path
@@ -54,14 +54,20 @@ function Wait-For($seconds, $condition) {
   }
   $true
 }
-function Save-Screen($file) {
-  $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
-  $i = New-Object System.Drawing.Bitmap $b.Width, $b.Height
+# The window alone. GitHub's Arm machine shows a page of Windows above everything.
+function Save-Window($handle, $file) {
+  $r = New-Object Native+Rect
+  $null = [Native]::GetWindowRect($handle, [ref]$r)
+  $i = New-Object System.Drawing.Bitmap ($r.Right - $r.Left), ($r.Bottom - $r.Top)
   $g = [System.Drawing.Graphics]::FromImage($i)
-  $g.CopyFromScreen($b.Location, [System.Drawing.Point]::Empty, $b.Size)
-  $i.Save("$Out\$file.png", [System.Drawing.Imaging.ImageFormat]::Png)
+  $dc = $g.GetHdc()
+  # 2: also what is drawn by the graphics card.
+  $done = [Native]::PrintWindow($handle, $dc, 2)
+  $g.ReleaseHdc($dc)
   $g.Dispose()
+  $i.Save("$Out\$file.png", [System.Drawing.Imaging.ImageFormat]::Png)
   $i.Dispose()
+  Check "picture $file.png" $done
 }
 function Value($key, $value) {
   if (-not (Test-Path $key)) { return $null }
@@ -106,6 +112,27 @@ function Test-GpuInfo($log) {
     $p.ExitCode -eq 0 -and (Select-String -Quiet "viewer-app .* on windows" "$Out\$log.txt"))
 }
 
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class Native {
+  public struct Rect { public int Left, Top, Right, Bottom; }
+  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
+  [DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr window, IntPtr dc, uint flags);
+  [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+  static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string kind, string text);
+  [DllImport("user32.dll")] static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr w, IntPtr l);
+  // Presses a button, wherever it is in the window.
+  public static bool Press(IntPtr parent, string text) {
+    IntPtr button = FindWindowEx(parent, IntPtr.Zero, null, text);
+    if (button != IntPtr.Zero) { SendMessage(button, 0xF5, IntPtr.Zero, IntPtr.Zero); return true; }
+    for (IntPtr child = IntPtr.Zero; (child = FindWindowEx(parent, child, null, null)) != IntPtr.Zero;)
+      if (Press(child, text)) return true;
+    return false;
+  }
+}
+"@
+
 # What Windows itself offers under "Open with".
 Add-Type @"
 using System;
@@ -148,7 +175,7 @@ $version = [regex]::Match((Split-Path $Setup -Leaf), "\d+\.\d+\.\d+").Value
 $oldVersion = [regex]::Match((Split-Path $OldSetup -Leaf), "\d+\.\d+\.\d+").Value
 Write-Host "Windows $([Environment]::OSVersion.Version), $env:PROCESSOR_ARCHITECTURE, $Setup, $OldSetup"
 
-Step "The window of setup, then Cancel"
+Step "The window of setup"
 $p = Start-Process $Setup -PassThru
 $window = $null
 $found = Wait-For 90 {
@@ -156,13 +183,11 @@ $found = Wait-For 90 {
   $null -ne $script:window
 }
 Start-Sleep -Seconds 2
-Save-Screen "setup-1"
 Check "setup shows its window '$($window.MainWindowTitle)'" $found
-$shell = New-Object -ComObject WScript.Shell
-$null = $shell.AppActivate($window.Id)
-$shell.SendKeys("{ENTER}")
-Start-Sleep -Seconds 2
-Save-Screen "setup-2"
+Save-Window $window.MainWindowHandle "setup-1"
+Check "it has a button Next" ([Native]::Press($window.MainWindowHandle, "&Next"))
+Start-Sleep -Seconds 1
+Save-Window $window.MainWindowHandle "setup-2"
 # Both belong to the setup started above; nothing has been installed yet.
 Stop-Process -Id $window.Id, $p.Id -ErrorAction SilentlyContinue
 Check "nothing was installed" (-not (Test-Path $folder))
@@ -189,7 +214,7 @@ Test-GpuInfo "gpu-info-old"
 $oldHash = (Get-FileHash $exe).Hash
 
 Step "Open a file with the registered command"
-$file = Get-ChildItem $Data -Recurse -File | Select-Object -First 1
+$file = Get-ChildItem $Data -Recurse -File -Filter *.dcm | Where-Object Length -gt 10000 | Select-Object -First 1
 $copy = "$Out\a file.dcm"
 Copy-Item $file.FullName $copy
 $command = Value "$classes\$($product.prog_id)\shell\open\command" ""
@@ -198,8 +223,9 @@ $viewer = Start-Process $Matches[1] -ArgumentList $Matches[2].Replace("%1", $cop
 $null = $viewer.Handle
 $stored = Wait-For 120 { $viewer.HasExited -or (Get-ChildItem "$user\Library\images" -Recurse -Filter *.dcm -ErrorAction SilentlyContinue) }
 Start-Sleep -Seconds 5
-Save-Screen "opened-file"
 Check "the program runs" (-not $viewer.HasExited)
+$viewer.Refresh()
+Save-Window $viewer.MainWindowHandle "opened-file"
 Check "the file is in the library" ($stored -and @(Get-ChildItem "$user\Library\images" -Recurse -Filter *.dcm).Count -eq 1)
 
 Step "Upgrade and uninstall while it runs"
