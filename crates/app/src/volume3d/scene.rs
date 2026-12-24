@@ -3,9 +3,10 @@
 
 use super::crop::{Crop, Side};
 use super::curve::{Curve, presets};
-use super::eye::{Body, Eye, letters, pixel_mm, seen_from};
-use super::gpu::{Detail, Gfx, OnGpu, Picture, Wanted};
-use crate::mpr::look::{Look, SavedLook, Unit, full_range, no_suv};
+use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
+use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
+use crate::mpr::look::{Look, SavedLook, Unit, full_range, no_suv, reading};
+use crate::mpr::position;
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -14,7 +15,7 @@ use viewer_mpr::{SeriesVolume, Warning};
 use viewer_render::{
     Camera, CropBox, GpuVolume, RayMode, RenderError, SlabMode, ViewFrom, VolumeShape,
 };
-use viewer_types::dot;
+use viewer_types::{Vec3, dot};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Mode {
@@ -78,8 +79,8 @@ pub enum Grab {
     Pan,
     /// Where it began, in pixels.
     Zoom([f64; 2]),
-    /// A side of the crop box: where the side and the pointer were, and the way of the side in
-    /// the picture. See [`super::crop::along`].
+    /// A side of the crop box: where the side and the pointer were, and the way of the side on
+    /// the screen, both in points. See [`super::crop::along`].
     Side {
         side: Side,
         from: f64,
@@ -93,6 +94,15 @@ pub enum Grab {
 pub enum Chosen {
     Opacity(usize),
     Color(usize),
+}
+
+/// What was clicked.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Marked {
+    /// Where it is in the patient, and the value there as a text.
+    Point(Vec3, String),
+    /// Why there is no position.
+    Nothing(String),
 }
 
 pub struct Scene {
@@ -117,10 +127,16 @@ pub struct Scene {
     pub tool: Tool,
     pub grab: Option<Grab>,
     pub chosen: Option<Chosen>,
+    pub marked: Option<Marked>,
+    picking: Option<Picking>,
+    /// The name of a new preset while it is being typed.
+    pub naming: Option<String>,
     /// Picture without anything on it, for a comparison with the reference.
     pub bare: bool,
     /// How the series was opened.
     pub note: Option<String>,
+    /// A click has noticed that the graphics device is lost.
+    lost: bool,
 }
 
 impl Scene {
@@ -149,8 +165,12 @@ impl Scene {
             tool: Tool::Turn,
             grab: None,
             chosen: None,
+            marked: None,
+            picking: None,
+            naming: None,
             bare: false,
             note: None,
+            lost: false,
             volume,
         })
     }
@@ -215,6 +235,52 @@ impl Scene {
         match self.mode {
             Mode::Volume => self.curve.drag(dx, dy),
             _ => self.look.drag(dx, dy),
+        }
+    }
+
+    /// Looks for the point under a pixel of the picture that is on the screen.
+    pub fn pick(&mut self, gfx: &Arc<Gfx>, pixel: [f64; 2]) {
+        let Some(shown) = self.picture.shown() else {
+            return;
+        };
+        self.picking = None;
+        if Mode::of(&shown.wanted.mode) == Mode::Mean {
+            let text = "A mean belongs to no single position.";
+            self.marked = Some(Marked::Nothing(text.into()));
+            return;
+        }
+        self.picking = Some(Picking::start(gfx, shown.wanted.clone(), pixel));
+    }
+
+    /// The position in the patient, once, when a click has found one.
+    pub fn picked(&mut self) -> Option<Vec3> {
+        let result = self.picking.as_ref()?.result()?.clone();
+        self.picking = None;
+        let (marked, position) = match result {
+            Ok(Some(pick)) => {
+                // From all voxels, also when the picture has only some of them.
+                let value = match self.volume.sample(pick.position) {
+                    Some(sample) => reading(&sample),
+                    None => String::new(),
+                };
+                let marked = Marked::Point(pick.position, value);
+                (marked, Some(pick.position))
+            }
+            Ok(None) => (Marked::Nothing("Nothing is shown there.".into()), None),
+            Err(e) => {
+                self.lost |= e == RenderError::DeviceLost;
+                (Marked::Nothing(format!("{e}.")), None)
+            }
+        };
+        self.marked = Some(marked);
+        position
+    }
+
+    /// Value and position of what was clicked.
+    pub fn marked_text(&self) -> Option<String> {
+        match self.marked.as_ref()? {
+            Marked::Point(at, value) => Some(format!("{value}   {}", position(*at))),
+            Marked::Nothing(why) => Some(why.clone()),
         }
     }
 
@@ -305,6 +371,17 @@ impl Scene {
         }
     }
 
+    /// The number of pixels of that picture. It differs from [`Self::size`] until there is a
+    /// new one for a window that has changed.
+    pub fn seen_size(&self) -> [u32; 2] {
+        let shown = self.picture.shown();
+        shown.map_or(self.size(), |s| s.wanted.size)
+    }
+
+    pub fn zoom(&self) -> f64 {
+        zoom(&self.seen(), &self.body)
+    }
+
     pub fn letters(&self) -> EdgeLabels {
         letters(&self.seen()).unwrap_or_default()
     }
@@ -319,9 +396,9 @@ impl Scene {
         format!("{name}. {}", seen_from(&self.seen()))
     }
 
-    /// Millimetres of a screen pixel, only where that is the same for the whole picture.
+    /// Millimetres of a pixel of the picture, only where that is the same for the whole picture.
     pub fn pixel_mm(&self) -> Option<f64> {
-        pixel_mm(&self.seen(), self.size())
+        pixel_mm(&self.seen(), self.seen_size())
     }
 
     /// Everything is there and what is on the screen is no draft.
@@ -329,7 +406,7 @@ impl Scene {
         !needs_gpu
             || self.gpu_error().is_some()
             || self.picture.error().is_some()
-            || self.picture.is_settled()
+            || self.picking.is_none() && self.picture.is_settled()
     }
 
     pub fn error(&self) -> Option<String> {
@@ -339,7 +416,8 @@ impl Scene {
 
     pub fn lost_device(&self) -> bool {
         let picture = self.picture.error();
-        self.gpu_error() == Some(&RenderError::DeviceLost)
+        self.lost
+            || self.gpu_error() == Some(&RenderError::DeviceLost)
             || picture == Some(RenderError::DeviceLost)
     }
 
@@ -362,7 +440,8 @@ impl Scene {
     /// The same in a few words, on the picture.
     pub fn marks(&self) -> Vec<&'static str> {
         let mut marks = Vec::new();
-        if self.crop.hides() {
+        let shown = self.picture.shown();
+        if self.crop.hides() || shown.is_some_and(|s| s.wanted.crop.is_some()) {
             marks.push("Cropped: parts are hidden");
         }
         for warning in self.volume.warnings() {
@@ -377,7 +456,9 @@ impl Scene {
         if self.detail == Detail::Coarser {
             marks.push("Half resolution");
         }
-        if self.picture.shown().is_some_and(|s| !s.is_full()) {
+        // One of another size is stretched or shrunk.
+        let draft = |s: &Shown| !s.is_full() || s.wanted.size != self.size();
+        if self.picture.shown().is_some_and(draft) {
             marks.push("Draft: small structures can be missing");
         }
         marks

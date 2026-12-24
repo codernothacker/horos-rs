@@ -34,6 +34,9 @@ impl Scene {
             return Err("the volume has half the resolution".into());
         }
         let [_, _, width, height] = self.place;
+        if shown.wanted.size != [width, height] {
+            return Err("the picture has another size".into());
+        }
         let rays = Rays::new(self.volume.volume(), &shown.wanted)?;
         let mut pixels = Vec::new();
         for y in (0..height).step_by(step.max(1) as usize) {

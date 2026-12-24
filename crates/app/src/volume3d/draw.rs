@@ -3,7 +3,7 @@
 
 use super::crop::{self, Side};
 use super::gpu::Gfx;
-use super::scene::{Grab, Mode, Scene, Tool};
+use super::scene::{Grab, Marked, Mode, Scene, Tool};
 use crate::theme;
 use crate::theme::font;
 use eframe::egui::{
@@ -36,6 +36,25 @@ struct Place {
 }
 
 impl Place {
+    /// Where the picture is that is shown: all of `rect`, or its middle while one of another
+    /// size waits for the next. It is never distorted.
+    fn of(scene: &Scene, rect: Rect, scale: f32) -> Self {
+        let (now, then) = (scene.size(), scene.seen_size());
+        if now == then {
+            return Self { rect, scale };
+        }
+        let [now, then] = [now, then].map(|s| vec2(s[0] as f32, s[1] as f32).max(vec2(1.0, 1.0)));
+        let grown = (now.x / then.x).min(now.y / then.y);
+        // On whole pixels, like every picture.
+        let size = (then * grown).round().max(vec2(1.0, 1.0));
+        let corner = ((now - size) / 2.0).floor();
+        let rect = Rect::from_min_size(rect.min + corner / scale, size / scale);
+        Self {
+            rect,
+            scale: then.x / rect.width(),
+        }
+    }
+
     /// Pixel centres are whole numbers.
     fn point(&self, pixel: [f64; 2]) -> Pos2 {
         self.rect.min + vec2(pixel[0] as f32 + 0.5, pixel[1] as f32 + 0.5) / self.scale
@@ -45,6 +64,11 @@ impl Place {
         let d = (point - self.rect.min) * self.scale;
         [d.x - 0.5, d.y - 0.5].map(f64::from)
     }
+}
+
+#[cfg(test)]
+pub fn shown_in(scene: &Scene, rect: Rect, scale: f32) -> Rect {
+    Place::of(scene, rect, scale).rect
 }
 
 /// Text that stays readable on any image.
@@ -64,12 +88,13 @@ fn handles(scene: &Scene, place: Place) -> Vec<(Side, Pos2, [f64; 2])> {
     if !scene.crop.on {
         return Vec::new();
     }
-    let (camera, size) = (scene.seen(), scene.size());
+    let (camera, size) = (scene.seen(), scene.seen_size());
     let handle = |side: Side| {
         let way = crop::along(&scene.crop, side, &scene.whole, &camera, size)?;
         let middle = scene.crop.middle(side, &scene.whole);
         let pixel = camera.pixel_of(size, middle).ok()??;
-        Some((side, place.point(pixel), way))
+        let scale = f64::from(place.scale);
+        Some((side, place.point(pixel), way.map(|v| v / scale)))
     };
     Side::ALL.into_iter().filter_map(handle).collect()
 }
@@ -84,11 +109,13 @@ fn handle_at(scene: &Scene, place: Place, at: Pos2) -> Option<(Side, [f64; 2])> 
 }
 
 /// The mouse, before the picture is made, so that it answers in this frame.
-pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect) -> Response {
+pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> Response {
     let place = Place {
         rect,
         scale: ui.pixels_per_point(),
     };
+    // Where things are in the picture that the user sees.
+    let seen = Place::of(scene, rect, place.scale);
     let id = ui.scope_id().with("view3d");
     let response = ui.interact(rect, id, Sense::click_and_drag());
     if response.drag_started() {
@@ -97,11 +124,11 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect) -> Response {
         let keys = ui.input(|i| i.modifiers);
         scene.grab = Some(if !response.drag_started_by(PointerButton::Primary) {
             Grab::Pan
-        } else if let Some((side, way)) = handle_at(scene, place, from) {
+        } else if let Some((side, way)) = handle_at(scene, seen, from) {
             Grab::Side {
                 side,
                 from: scene.crop.get(side),
-                pointer: place.pixel(from),
+                pointer: [from.x, from.y].map(f64::from),
                 way,
             }
         } else if keys.command || keys.ctrl {
@@ -123,6 +150,13 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect) -> Response {
             scene.grab = None;
         }
     }
+    if response.clicked()
+        && let (Some(at), Some(gfx)) = (response.interact_pointer_pos(), gfx)
+        && seen.rect.contains(at)
+        && handle_at(scene, seen, at).is_none()
+    {
+        scene.pick(gfx, seen.pixel(at));
+    }
     let Some(pointer) = response.hover_pos() else {
         return response;
     };
@@ -130,7 +164,7 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect) -> Response {
     if factor != 1.0 {
         scene.zoom_at(factor, place.pixel(pointer));
     }
-    if scene.grab.is_none() && handle_at(scene, place, pointer).is_some() {
+    if scene.grab.is_none() && handle_at(scene, seen, pointer).is_some() {
         ui.ctx().set_cursor_icon(CursorIcon::Grab);
     }
     response
@@ -190,7 +224,7 @@ fn drag(ui: &Ui, scene: &mut Scene, grab: Grab, place: Place, response: &Respons
             pointer: start,
             way,
         } => {
-            let now = place.pixel(pointer);
+            let now = [pointer.x, pointer.y].map(f64::from);
             let by = [now[0] - start[0], now[1] - start[1]];
             scene.set_side(side, from + crop::moved(way, by));
         }
@@ -202,10 +236,7 @@ fn drag(ui: &Ui, scene: &mut Scene, grab: Grab, place: Place, response: &Respons
 
 /// Draws the picture and everything on it.
 pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Input) {
-    let place = Place {
-        rect,
-        scale: ui.pixels_per_point(),
-    };
+    let place = Place::of(scene, rect, ui.pixels_per_point());
     let title = scene.title();
     let marks = scene.marks();
     response.widget_info(|| {
@@ -220,14 +251,14 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     let inverted = scene.volume.inverted();
     let paint = input
         .gfx
-        .and_then(|gfx| picture.paint(gfx, rect, &scene.look, inverted));
+        .and_then(|gfx| picture.paint(gfx, place.rect, &scene.look, inverted));
     let error = picture.error();
-    if paint.is_none() || error.is_some() {
+    if paint.is_none() || error.is_some() || place.rect != rect {
         painter.rect_filled(rect, 0.0, theme::IMAGE);
     }
     let has_picture = paint.is_some() && error.is_none();
     if let Some(paint) = paint {
-        painter.add(egui_wgpu::Callback::new_paint_callback(rect, paint));
+        painter.add(egui_wgpu::Callback::new_paint_callback(place.rect, paint));
     }
     if let Some(error) = error {
         let title = "The volume cannot be shown like this";
@@ -239,12 +270,13 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     // Without a GPU, in tests, there is never a picture.
     if has_picture || input.gfx.is_none() {
         crop_box(&painter, scene, place);
+        marker(&painter, scene, place);
     }
     letters(&painter, scene, rect);
     if input.text {
-        corners(&painter, scene, place, &title, input);
+        corners(&painter, scene, rect, &title, input);
     }
-    scale(&painter, scene, place);
+    scale(&painter, scene, place, rect);
     banner(&painter, rect, &marks);
     if let Some(part) = picture.progress() {
         // The picture gets better: a thin line that is in nobody's way.
@@ -261,7 +293,7 @@ fn crop_box(painter: &Painter, scene: &Scene, place: Place) {
     if !scene.crop.on {
         return;
     }
-    let (camera, size) = (scene.seen(), scene.size());
+    let (camera, size) = (scene.seen(), scene.seen_size());
     let corners = crop::corners(&scene.crop.of(&scene.whole))
         .map(|c| camera.pixel_of(size, c).ok().flatten());
     let facing: Vec<Side> = Side::ALL
@@ -291,6 +323,31 @@ fn crop_box(painter: &Painter, scene: &Scene, place: Place) {
     }
 }
 
+/// What was clicked, also when something is in front of it now: a ring, as the point itself
+/// should be seen.
+fn marker(painter: &Painter, scene: &Scene, place: Place) {
+    let Some(Marked::Point(at, _)) = &scene.marked else {
+        return;
+    };
+    let pixel = scene.seen().pixel_of(scene.seen_size(), *at);
+    let Some(pixel) = pixel.ok().flatten() else {
+        return;
+    };
+    let middle = place.point(pixel);
+    for (width, color) in [(3.5, Color32::from_black_alpha(200)), (1.4, theme::ACCENT)] {
+        let line = Stroke::new(width, color);
+        painter.circle_stroke(middle, 7.0, line);
+        for out in [
+            vec2(1.0, 0.0),
+            vec2(-1.0, 0.0),
+            vec2(0.0, 1.0),
+            vec2(0.0, -1.0),
+        ] {
+            painter.line_segment([middle + out * 7.0, middle + out * 13.0], line);
+        }
+    }
+}
+
 /// Patient directions at the edges, always, also in drafts.
 fn letters(painter: &Painter, scene: &Scene, rect: Rect) {
     let labels = scene.letters();
@@ -315,8 +372,7 @@ fn text_size(rect: Rect) -> f32 {
     if small { 10.5 } else { 12.0 }
 }
 
-fn corners(painter: &Painter, scene: &Scene, place: Place, title: &str, input: &Input) {
-    let rect = place.rect;
+fn corners(painter: &Painter, scene: &Scene, rect: Rect, title: &str, input: &Input) {
     let size = text_size(rect);
     let step = size + 3.0;
     let inner = rect.shrink(6.0);
@@ -332,14 +388,14 @@ fn corners(painter: &Painter, scene: &Scene, place: Place, title: &str, input: &
             image_text(painter, at, align, line, size, theme::ANNOTATION);
         }
     };
-    let zoom = format!("Zoom {:.0} %", scene.eye.zoom(&scene.body) * 100.0);
+    let zoom = format!("Zoom {:.0} %", scene.zoom() * 100.0);
     write(&[title.to_owned(), zoom], Align2::LEFT_TOP);
     let patient = input.patient.filter(|_| size > 11.0);
     let mut lines: Vec<String> = patient.map(str::to_owned).into_iter().collect();
     lines.push(scene.name.clone());
     write(&lines, Align2::RIGHT_TOP);
     let unit = scene.unit();
-    let lines = if scene.mode == Mode::Volume {
+    let mut lines = if scene.mode == Mode::Volume {
         vec![
             "Rendering: not for measurements".to_owned(),
             unit.window(scene.curve.window()),
@@ -347,13 +403,14 @@ fn corners(painter: &Painter, scene: &Scene, place: Place, title: &str, input: &
     } else {
         vec![unit.window(scene.look.window)]
     };
+    lines.extend(scene.marked_text());
     write(&lines, Align2::LEFT_BOTTOM);
 }
 
 /// The bar is there only when a length is the same everywhere in the picture.
-fn scale(painter: &Painter, scene: &Scene, place: Place) {
-    let inner = place.rect.shrink(6.0);
-    let size = text_size(place.rect);
+fn scale(painter: &Painter, scene: &Scene, place: Place, rect: Rect) {
+    let inner = rect.shrink(6.0);
+    let size = text_size(rect);
     let align = Align2::RIGHT_BOTTOM;
     let Some(mm) = scene.pixel_mm() else {
         let at = inner.right_bottom();
@@ -369,7 +426,7 @@ fn scale(painter: &Painter, scene: &Scene, place: Place) {
         flip_v: false,
         pixel_aspect: 1.0,
     };
-    let Some(bar) = scale_bar([mm, mm], &view, f64::from(scene.size()[0]) / 4.0) else {
+    let Some(bar) = scale_bar([mm, mm], &view, f64::from(scene.seen_size()[0]) / 4.0) else {
         return;
     };
     let length = bar.pixels as f32 / place.scale;

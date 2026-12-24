@@ -225,6 +225,18 @@ pub fn pixel_mm(camera: &Camera, size: [u32; 2]) -> Option<f64> {
         .then(|| camera.field[0] / f64::from(size[0].max(1)))
 }
 
+/// Of a picture, 1 when the whole volume just fits.
+pub fn zoom(camera: &Camera, body: &Body) -> f64 {
+    let eye = Eye {
+        focus: camera.focus,
+        direction: camera.direction,
+        up: camera.up,
+        mm: camera.field[0].min(camera.field[1]),
+        perspective: camera.projection != Projection::Orthographic,
+    };
+    eye.zoom(body)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

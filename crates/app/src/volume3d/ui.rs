@@ -2,7 +2,7 @@
 //! no picture.
 
 use super::crop::{self, Crop, Side};
-use super::curve::{Curve, preset_name, presets as ready_made};
+use super::curve::{Curve, OwnPreset, preset_name, presets as ready_made};
 use super::draw;
 use super::editor::{self, editor};
 use super::eye::SIDES;
@@ -37,6 +37,8 @@ pub enum Wish {
 
 pub struct Frame<'a> {
     pub env: Env<'a>,
+    /// Presets of the user.
+    pub own: &'a mut Vec<OwnPreset>,
     /// Text on images and memory for volumes are the same for all windows with volumes.
     pub settings: &'a mut crate::mpr::Settings,
     pub hide_identity: bool,
@@ -66,7 +68,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
             .show(ui, |ui| {
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show(ui, |ui| side(ui, scene));
+                    .show(ui, |ui| side(ui, scene, f));
             });
     }
     let texts = w.scene().map(Scene::notices).unwrap_or_default();
@@ -213,7 +215,7 @@ fn heading(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
 }
 
-fn side(ui: &mut Ui, scene: &mut Scene) {
+fn side(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
     ui.spacing_mut().slider_width = 118.0;
     heading(ui, "Seen from");
     ui.horizontal_wrapped(|ui| {
@@ -243,12 +245,29 @@ fn side(ui: &mut Ui, scene: &mut Scene) {
     ui.separator();
     heading(ui, &scene.name);
     if scene.mode == Mode::Volume {
-        rendering(ui, scene);
+        rendering(ui, scene, f);
     } else {
         look(ui, scene);
     }
     ui.separator();
     cropping(ui, scene);
+    ui.separator();
+    marked(ui, scene);
+}
+
+/// What was clicked.
+fn marked(ui: &mut Ui, scene: &mut Scene) {
+    let Some(text) = scene.marked_text() else {
+        let text = "Click the picture for the position and value of a point. MPR windows of this \
+                    series go there.";
+        ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
+        return;
+    };
+    heading(ui, "Clicked point");
+    ui.label(text);
+    if ui.button("Remove the mark").clicked() {
+        scene.marked = None;
+    }
 }
 
 /// Window and colours of a projection.
@@ -316,19 +335,21 @@ fn look(ui: &mut Ui, scene: &mut Scene) {
 }
 
 /// Opacity, colours and light of volume rendering.
-fn rendering(ui: &mut Ui, scene: &mut Scene) {
+fn rendering(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
+    let (hounsfield, images) = (scene.is_hounsfield(), scene.look.window);
     let unit = scene.unit();
     ui.horizontal(|ui| {
         ui.menu_button("Preset", |ui| {
-            for preset in ready_made(scene.is_hounsfield()) {
+            for preset in ready_made(hounsfield) {
                 if ui.button(preset_name(*preset)).clicked() {
-                    if let Ok(curve) = Curve::of(*preset, scene.look.window) {
+                    if let Ok(curve) = Curve::of(*preset, images) {
                         scene.curve = curve;
                         scene.chosen = None;
                     }
                     ui.close();
                 }
             }
+            own_presets(ui, scene, f);
         });
         ui.menu_button("Colours", |ui| {
             for (i, colours) in CLUTS.iter().enumerate() {
@@ -345,6 +366,7 @@ fn rendering(ui: &mut Ui, scene: &mut Scene) {
         let light = ui.checkbox(&mut scene.curve.shading, "Shading");
         light.on_hover_text("Light from the viewer on surfaces");
     });
+    name_preset(ui, scene, f);
     ui.add_space(4.0);
     let sent = scene.on_gpu.as_ref().and_then(|g| g.sent());
     let values = editor::Values {
@@ -377,6 +399,79 @@ fn rendering(ui: &mut Ui, scene: &mut Scene) {
     let text = "Opacity is that of one millimetre. What is seen depends on these settings and is \
                 no measurement.";
     ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
+}
+
+/// In the menu: those of the user, and the way to a new one.
+fn own_presets(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
+    let hounsfield = scene.is_hounsfield();
+    ui.separator();
+    for preset in f.own.iter().filter(|p| p.is_for(hounsfield)) {
+        if ui.button(&preset.name).clicked() {
+            if let Some(curve) = preset.curve(scene.look.window) {
+                scene.curve = curve;
+                scene.chosen = None;
+            }
+            ui.close();
+        }
+    }
+    if ui.button("Save as preset…").clicked() {
+        scene.naming = Some(String::new());
+        ui.close();
+    }
+    if f.own.iter().any(|p| p.is_for(hounsfield)) {
+        ui.menu_button("Remove preset", |ui| {
+            let mut gone = None;
+            for (i, preset) in f.own.iter().enumerate() {
+                if preset.is_for(hounsfield) && ui.button(&preset.name).clicked() {
+                    gone = Some(i);
+                    ui.close();
+                }
+            }
+            if let Some(i) = gone {
+                f.own.remove(i);
+                f.wishes.push(Wish::SaveSettings);
+            }
+        });
+    }
+}
+
+fn name_preset(ui: &mut Ui, scene: &mut Scene, f: &mut Frame) {
+    let (hounsfield, images) = (scene.is_hounsfield(), scene.look.window);
+    let Some(text) = &mut scene.naming else {
+        return;
+    };
+    let field = egui::TextEdit::singleline(text)
+        .hint_text("Name of the preset")
+        .char_limit(OwnPreset::LONGEST);
+    let field = ui.add(field);
+    if text.is_empty() && !field.has_focus() && !field.lost_focus() {
+        field.request_focus();
+    }
+    let enter = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+    let mut close = field.lost_focus() && ui.input(|i| i.key_pressed(Key::Escape));
+    let new = OwnPreset::new(text, &scene.curve, hounsfield, images);
+    let there = |p: &OwnPreset| new.as_ref().is_some_and(|n| n.replaces(p));
+    let there = f.own.iter().position(there);
+    ui.horizontal(|ui| {
+        let save = if there.is_some() { "Replace" } else { "Save" };
+        let save = ui.add_enabled(new.is_some(), egui::Button::new(save));
+        if (save.clicked() || enter)
+            && let Some(new) = new
+        {
+            match there {
+                Some(i) => f.own[i] = new,
+                None => f.own.push(new),
+            }
+            f.wishes.push(Wish::SaveSettings);
+            close = true;
+        }
+        close |= ui.button("Cancel").clicked();
+    });
+    let text = "For all patients, so without a name of one.";
+    ui.label(RichText::new(text).size(theme::SMALL).color(theme::DIM));
+    if close {
+        scene.naming = None;
+    }
 }
 
 fn cropping(ui: &mut Ui, scene: &mut Scene) {
@@ -526,7 +621,7 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &mut Frame)
     }
     scene.place = [min.x, min.y, max.x - min.x, max.y - min.y].map(|n| n as u32);
     let rect = Rect::from_min_max(min / scale, max / scale);
-    let response = draw::mouse(ui, scene, rect);
+    let response = draw::mouse(ui, scene, rect, f.env.gfx);
     if let Some(gfx) = f.env.gfx {
         scene.draw(gfx, ui.ctx());
     }
