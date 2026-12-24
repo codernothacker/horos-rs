@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use rusqlite::{Connection, OptionalExtension, ToSql, params};
@@ -85,6 +86,20 @@ impl Library {
         if self.loss().is_none() {
             self.inner.checkpoint();
         }
+    }
+
+    /// Make a copy of the database, without the images, in the folder `backups` of the library.
+    /// [`Self::rebuild`] uses it when the database is lost. Does nothing when the newest copy
+    /// is younger than `age` or has everything. Four copies are kept: of the last three days
+    /// with changes, and one that is up to two weeks old. Each is checked before it counts.
+    ///
+    /// The library can be used meanwhile, but it takes time, so call it from a background
+    /// thread. The copies hold patient names like the database.
+    pub fn back_up(&self, age: Duration, cancel: &AtomicBool) -> Result<BackedUp> {
+        if self.loss().is_some() {
+            return Ok(BackedUp::NotNeeded);
+        }
+        backup::back_up(&self.inner.root, &*self.inner.fs, age, cancel)
     }
 
     pub fn root(&self) -> &Path {

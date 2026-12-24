@@ -26,6 +26,7 @@
 //! ```
 
 mod annotate;
+mod backup;
 mod clean;
 mod compare;
 mod conflict;
@@ -50,6 +51,7 @@ mod tests;
 mod text;
 mod thumbs;
 
+pub use backup::BackedUp;
 pub use clean::{AutocleanPolicy, CleanCandidate, CleanReason, CleanReport};
 pub use error::{Error, Result};
 pub use filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};

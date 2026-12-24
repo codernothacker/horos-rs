@@ -1,6 +1,7 @@
 //! What is shown instead of the study list when the database of the library is damaged or
 //! older than its files. Nothing is changed until the user has decided.
 
+use crate::browser;
 use crate::tasks::{Message, Tasks};
 use crate::theme;
 use eframe::egui::{Button, RichText, ScrollArea, Ui, vec2};
@@ -22,18 +23,38 @@ pub struct Lost {
     /// Until it is made again.
     library: Option<Library>,
     text: String,
+    rest: String,
     /// Files done, and all.
     progress: Arc<[AtomicU64; 2]>,
     failed: Option<String>,
 }
 
-const REST: &str = "This happens when the file library.sqlite-wal was removed, damaged or not \
-    copied along with the library. If you have that file or a backup, close the viewer, put it \
-    back, and start again: then nothing is lost.\n\n\
-    The viewer can also make the database again from the files in the library folder. All images \
-    in it come back. Lost are comments, states, albums and key images from after the last state \
-    that can still be read, and the list of images that were left in their own folders. No image \
-    is changed or deleted, and the old database is kept in the folder \"replaced\".";
+const WHY: &str = "This happens when the file library.sqlite-wal was removed, damaged or not \
+    copied along with the library. If you have that file or a backup of your own, close the \
+    viewer, put it back, and start again: then nothing is lost.";
+
+/// What making the database again brings back, and what not.
+fn rest(loss: &Loss) -> String {
+    let from = match loss.backup.map(browser::time) {
+        Some(time) => format!(
+            "The viewer can also make the database again. It has a copy of its own from {time}: \
+             comments, states, albums, key images and attachments come back as they were then, \
+             and all images from the files in the library folder, also newer ones. Lost is only \
+             what was written or marked after {time}, and which images were left in their own \
+             folders since then."
+        ),
+        None => "The viewer can also make the database again from the files in the library \
+                 folder. All images in it come back. Lost are comments, states, albums and key \
+                 images from after the last state that can still be read, and the list of images \
+                 that were left in their own folders. There is no copy of the database that is \
+                 newer."
+            .into(),
+    };
+    format!(
+        "{WHY}\n\n{from}\n\nNo image is changed or deleted, and the old database is kept in the \
+         folder \"replaced\"."
+    )
+}
 
 impl Lost {
     /// Of a library that has a loss.
@@ -43,6 +64,7 @@ impl Lost {
                 .loss()
                 .map(|l: Loss| l.to_string())
                 .unwrap_or_default(),
+            rest: library.loss().as_ref().map(rest).unwrap_or_default(),
             library: Some(library),
             progress: Arc::default(),
             failed: None,
@@ -81,7 +103,7 @@ impl Lost {
                     ui.add_space(8.0);
                     ui.label(&self.text);
                     ui.add_space(8.0);
-                    ui.label(RichText::new(REST).color(theme::DIM));
+                    ui.label(RichText::new(&self.rest).color(theme::DIM));
                     if let Some(failed) = &self.failed {
                         ui.add_space(8.0);
                         ui.colored_label(theme::ERROR, failed);
@@ -124,8 +146,12 @@ impl Lost {
 
 /// For the line at the bottom.
 pub fn outcome(done: &Rebuilt) -> String {
+    let from = match done.backup.map(browser::time) {
+        Some(time) => format!(" from the copy of {time}"),
+        None => String::new(),
+    };
     let mut text = format!(
-        "The database was made again. Images that came back: {}",
+        "The database was made again{from}. Images that came back from their files: {}",
         done.images
     );
     let mut add = |n: u32, what: &str| {

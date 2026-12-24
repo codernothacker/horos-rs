@@ -210,7 +210,7 @@ pub(crate) struct Inner {
     record: Mutex<Record>,
     /// If the database is not complete. It is a copy then, and nothing is changed.
     pub loss: Option<Loss>,
-    fs: Box<dyn FileSystem>,
+    pub fs: Box<dyn FileSystem>,
     ids: Mutex<Ids>,
     /// Sources being imported, so that the watch and the network receiver do
     /// not take the same file.
@@ -290,7 +290,7 @@ impl Inner {
             // A copy, brought to this version. It is removed when the library is well again.
             let n = (0..).find(|n| !root.join(format!("tmp/view-{n}")).exists());
             let path = root.join(format!("tmp/view-{}", n.unwrap_or(0)));
-            let db = health::copy_database(&root, &path, &*fs)?;
+            let (db, _) = health::copy_database(&root, &path, &*fs)?;
             (path, db, Box::new(ReadOnly(fs)) as Box<dyn FileSystem>)
         } else {
             let path = root.join(DATABASE);

@@ -18,7 +18,8 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension};
 use crate::error::{Error, Result};
 use crate::fs::FileSystem;
 use crate::inner::{ATTACHMENTS, CONFLICTS, IMAGES, QUARANTINE};
-use crate::schema;
+use crate::model::UnixTime;
+use crate::{backup, schema};
 
 pub(crate) const DATABASE: &str = "library.sqlite";
 /// All that belong to a database.
@@ -33,6 +34,9 @@ pub struct Loss {
     pub images: u64,
     /// Files in the library folder.
     pub files: u64,
+    /// When the copy of the database was made that has more than the database has now, see
+    /// [`crate::Library::back_up`]. [`crate::Library::rebuild`] uses it.
+    pub backup: Option<UnixTime>,
 }
 
 impl std::fmt::Display for Loss {
@@ -162,15 +166,15 @@ struct Known {
 }
 
 /// Reads without a trace: neither the database nor its log is changed, also not on closing.
-fn read_only(root: &Path) -> rusqlite::Result<Connection> {
+pub(crate) fn read_only(database: &Path) -> rusqlite::Result<Connection> {
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-    let db = Connection::open_with_flags(root.join(DATABASE), flags)?;
+    let db = Connection::open_with_flags(database, flags)?;
     db.busy_timeout(std::time::Duration::from_secs(5))?;
     Ok(db)
 }
 
 fn ask(root: &Path) -> rusqlite::Result<Known> {
-    let db = read_only(root)?;
+    let db = read_only(&root.join(DATABASE))?;
     let version = db.pragma_query_value(None, "user_version", |r| r.get(0))?;
     if version == 0 {
         return Ok(Known::default());
@@ -232,20 +236,28 @@ pub(crate) fn examine(root: &Path) -> Result<Option<Loss>> {
     }
     Ok(Some(Loss {
         damaged: known.is_none(),
+        backup: backup::newer_than(root, known.as_ref().map_or(-1, |k| k.changes)),
         images: known.map_or(0, |k| k.images),
         files: numbered(&root.join(IMAGES)).len() as u64,
     }))
 }
 
-/// Copy what can still be read of the database to a new file, in the form of this version.
-pub(crate) fn copy_database(root: &Path, to: &Path, fs: &dyn FileSystem) -> Result<Connection> {
+/// Copy what can still be read of the database to a new file, in the form of this version. If
+/// a backup has more, that one, and then its time.
+pub(crate) fn copy_database(
+    root: &Path,
+    to: &Path,
+    fs: &dyn FileSystem,
+) -> Result<(Connection, Option<UnixTime>)> {
+    // More than none, also without any change.
+    let mut have = -1;
     if !is_empty(root) {
-        let copied = read_only(root).and_then(|db| {
+        let copied = read_only(&root.join(DATABASE)).and_then(|db| {
             let to = to.to_str().ok_or(rusqlite::Error::InvalidQuery)?;
             db.execute("VACUUM INTO ?1", [to])
         });
         match copied {
-            Ok(_) => {}
+            Ok(_) => have = changes(&Connection::open(to)?)?,
             Err(e) if is_damage(&e) => {
                 // What came of it is of no use. A new one is made below.
                 if to.exists() {
@@ -256,8 +268,18 @@ pub(crate) fn copy_database(root: &Path, to: &Path, fs: &dyn FileSystem) -> Resu
             Err(e) => return Err(e.into()),
         }
     }
+    let aside = to.with_extension("backup");
+    let time = backup::restore(root, have, &aside, fs)?;
+    if time.is_some() {
+        if to.exists() {
+            fs.remove(to)
+                .map_err(Error::io("remove a temporary file"))?;
+        }
+        fs.rename(&aside, to)
+            .map_err(Error::io("copy the backup of the database"))?;
+    }
     let mut db = Connection::open(to)?;
     schema::configure(&db)?;
     schema::migrate(&mut db)?;
-    Ok(db)
+    Ok((db, time))
 }

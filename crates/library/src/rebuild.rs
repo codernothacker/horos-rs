@@ -37,6 +37,8 @@ pub struct Rebuilt {
     /// Files that belonged to a study, but only the old database could say to which. They
     /// stay where they are.
     pub attachments: u32,
+    /// When the copy was made that was used instead of the old database, because it had more.
+    pub backup: Option<UnixTime>,
     /// The folder with the old database.
     pub kept: PathBuf,
 }
@@ -92,11 +94,14 @@ pub(crate) fn rebuild(
         let _ = fs.remove(&file.path());
     }
     let copy = work.join(NEW);
-    let mut db = health::copy_database(root, &copy, fs)?;
+    let (mut db, backup) = health::copy_database(root, &copy, fs)?;
     let mut work = Work {
         root,
         fs,
-        done: Rebuilt::default(),
+        done: Rebuilt {
+            backup,
+            ..Default::default()
+        },
         start: now(),
     };
     work.fill(&mut db, progress)?;

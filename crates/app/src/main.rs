@@ -6,6 +6,7 @@
 mod adapter;
 mod app;
 mod args;
+mod backup;
 mod bench;
 mod browser;
 mod cpr;

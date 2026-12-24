@@ -1,3 +1,4 @@
+mod backups;
 mod browse;
 mod conflicts;
 mod crash;

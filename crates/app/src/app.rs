@@ -4,6 +4,7 @@
 
 use crate::adapter;
 use crate::args::Args;
+use crate::backup::Backups;
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
 use crate::feature::{self, Command, Feature, FeatureContext, FeatureTab, Features, Kind};
@@ -397,6 +398,7 @@ pub struct App {
     /// The tab that covers the screen, and whether the system has done that already.
     full_screen: Option<(Tab, bool)>,
     pub features: Features,
+    backups: Backups,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
 }
@@ -454,6 +456,7 @@ impl App {
             width: 0.0,
             full_screen: None,
             features: Features::default(),
+            backups: Backups::default(),
             closing: None,
             folder,
             tasks,
@@ -975,6 +978,11 @@ impl App {
                 features.get_mut(*kind).logic(cx);
             }
         });
+        if let Shelf::Open(library) = &self.shelf
+            && self.closing.is_none()
+        {
+            self.backups.logic(library, &self.tasks);
+        }
         if !self.library_open() {
             return;
         }
@@ -1583,6 +1591,9 @@ impl App {
             for kind in Kind::ALL {
                 self.features.get_mut(*kind).begin_close();
             }
+            if let Shelf::Open(library) = &self.shelf {
+                self.backups.at_the_end(library, &self.tasks);
+            }
         }
     }
 
@@ -1596,6 +1607,9 @@ impl App {
         if waited < FEATURE_GRACE {
             let features = Kind::ALL.iter().map(|k| self.features.get(*k));
             busy.extend(features.filter_map(Feature::closing));
+            if self.backups.is_running() {
+                busy.push("Copying the database");
+            }
         }
         busy
     }
@@ -1606,6 +1620,7 @@ impl App {
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
+        self.backups.stop();
         // Threads that still work with it would keep it from being closed.
         if let Shelf::Open(library) = &self.shelf {
             library.checkpoint();

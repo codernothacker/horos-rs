@@ -30,7 +30,7 @@ pub use papers::Papers;
 pub use papers::copy_to;
 pub use settings::{Clean, Settings};
 pub use thumbnails::Thumbnails;
-pub use words::{count, series as series_title, size, study as study_name};
+pub use words::{count, series as series_title, size, study as study_name, time};
 
 use crate::tasks::{Bus, Message, Services};
 use crate::theme;
