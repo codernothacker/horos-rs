@@ -13,7 +13,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
+      - run: choco install libreoffice-fresh --no-progress -y
       - run: cargo test -p viewer-report --no-fail-fast
+        env:
+          VIEWER_REQUIRE_OFFICE: 1
   documents:
     runs-on: ubuntu-latest
     timeout-minutes: 40
@@ -24,7 +27,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: sudo apt-get update && sudo apt-get install -y --no-install-recommends clang nasm libreoffice-writer libxml2-utils poppler-utils
       - run: cargo clippy -p viewer-report --all-targets -- -D warnings
-      - run: mkdir out && VIEWER_REPORT_OUT="$PWD/out" cargo test -p viewer-report --no-fail-fast
+      - run: mkdir out && VIEWER_REQUIRE_OFFICE=1 VIEWER_REPORT_OUT="$PWD/out" cargo test -p viewer-report --no-fail-fast
       - name: Schema
         run: |
           mkdir schema

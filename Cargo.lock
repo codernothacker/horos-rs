@@ -4522,6 +4522,7 @@ version = "0.0.1"
 dependencies = [
  "dicom-core",
  "dicom-dictionary-std",
+ "flate2",
  "getrandom 0.4.4",
  "png",
  "quick-xml",
@@ -4529,9 +4530,11 @@ dependencies = [
  "serde_json",
  "tempfile",
  "thiserror 2.0.24",
+ "unicode-normalization",
  "viewer-dicom-core",
  "viewer-roi",
  "viewer-roi-store",
+ "windows-sys 0.61.2",
  "zip",
 ]
 
