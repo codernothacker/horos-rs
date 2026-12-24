@@ -504,3 +504,57 @@ fn the_list_leads_to_the_image_and_its_histogram_has_every_pixel() {
     settle(&mut p);
     assert_eq!(rois(&mut p).on_image(0).len(), 1);
 }
+
+#[test]
+fn a_locked_study_is_only_looked_at() {
+    use viewer_roi_tools::edit;
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("one.roi");
+    std::fs::write(&file, POLYGON).unwrap();
+    let mut p = program(folder.path());
+    rectangle(&mut p);
+    command(&mut p, |r, ui| r.copy(ui));
+    let limits = Limits::default();
+    grow_at(&mut p, limits, (50.0, 60.0));
+    let before = last(&mut p);
+    let revision = rois(&mut p).document.revision();
+    rois(&mut p).set_locked(true);
+    command(&mut p, |r, ui| {
+        r.paste(ui, Placement::SamePixels);
+        r.edit(ui, |r, ids, image| {
+            edit::to_brush(&mut r.document, image, ids)
+        });
+    });
+    p.step();
+    // The button is there, and does nothing.
+    p.get_by_label("Make ROIs").click();
+    p.run_steps(2);
+    drop_file(&mut p, &file);
+    until(&mut p, "refused", |a| {
+        !view(a).unwrap().rois().notes.is_empty()
+    });
+    assert!(notes(&mut p).contains("locked"), "{}", notes(&mut p));
+    assert_eq!(rois(&mut p).document.revision(), revision);
+    assert_eq!(last(&mut p), before);
+    // Values can still be written.
+    let path = folder.path().join("rois.csv");
+    rois(&mut p).table = Some(Table {
+        scope: Scope::Image,
+        patient: false,
+        busy: true,
+    });
+    rois(&mut p).write_table(Some(path.clone()));
+    until(&mut p, "table", |a| view(a).unwrap().rois().table.is_none());
+    assert!(path.exists());
+}
+
+#[test]
+fn the_note_before_copies_fits_the_profile() {
+    let mut profile = viewer_deid::Profile::default();
+    let text = super::note_on_copies(&profile);
+    assert!(text.contains("left out") && text.contains("without their names"));
+    profile.allow_structured_reports = true;
+    profile.clean_descriptors = false;
+    let text = super::note_on_copies(&profile);
+    assert!(text.contains("emptied") && text.contains("name nobody"));
+}
