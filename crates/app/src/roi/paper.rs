@@ -6,6 +6,7 @@ use super::store::{Loaded, Store, count};
 use super::values::{self, Pixels};
 use super::{Reading, Rois, Settings, paint};
 use crate::theme;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use viewer_engine::{CancelToken, DicomSource, FrameSource};
 use viewer_film::{Ends, Mark};
@@ -14,9 +15,11 @@ use viewer_roi::{Channel, Point, Roi, Shape};
 use viewer_roi_tools::ImageKey;
 
 /// All ROIs of a study at one moment.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Sheet {
     rois: Vec<Entry>,
+    /// The files with ROIs that were there at that moment.
+    files: HashSet<ImageId>,
     /// Whether they are on the images in the viewer.
     pub shown: bool,
     /// Whether their values are.
@@ -27,7 +30,7 @@ pub struct Sheet {
     pub notes: Vec<String>,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 struct Entry {
     place: Place,
     roi: Arc<Roi>,
@@ -178,7 +181,79 @@ fn can_be_drawn(roi: &Roi) -> bool {
     something && points.as_flattened().iter().all(|v| v.is_finite())
 }
 
+/// What a look into the library has found.
+pub enum InLibrary {
+    /// No other files.
+    Same,
+    /// Other files with the same ROIs. The sheet knows them now.
+    Equal(Arc<Sheet>),
+    /// The number of ROIs that are others.
+    Changed(usize),
+}
+
+type OnImage<'a> = (&'a Place, &'a Arc<Roi>);
+
+/// ROIs that are only in one of two states. One that was changed or moved is counted once.
+fn changes(old: &[OnImage], new: &[OnImage]) -> usize {
+    let same = |a: &OnImage, b: &OnImage| a.0 == b.0 && (Arc::ptr_eq(a.1, b.1) || a.1 == b.1);
+    if old.len() == new.len() && old.iter().zip(new).all(|(a, b)| same(a, b)) {
+        return 0;
+    }
+    let mut left: HashMap<(ImageId, u32), Vec<&OnImage>> = HashMap::new();
+    for one in new {
+        let key = (one.0.image, one.0.source.frame);
+        left.entry(key).or_default().push(one);
+    }
+    let mut kept = 0;
+    for one in old {
+        let here = left.get_mut(&(one.0.image, one.0.source.frame));
+        if let Some(here) = here
+            && let Some(i) = here.iter().position(|n| same(one, n))
+        {
+            here.swap_remove(i);
+            kept += 1;
+        }
+    }
+    old.len().max(new.len()) - kept
+}
+
 impl Sheet {
+    fn all(&self) -> Vec<OnImage<'_>> {
+        self.rois.iter().map(|e| (&e.place, &e.roi)).collect()
+    }
+
+    fn changes(&self, now: &Self) -> usize {
+        changes(&self.all(), &now.all()) + self.left_out.abs_diff(now.left_out)
+    }
+
+    /// Whether the library still has these ROIs. While a viewer shows them, only files that it
+    /// does not know yet count. Waits for files.
+    pub fn look(
+        &self,
+        library: &Library,
+        study: StudyId,
+        settings: &Settings,
+        in_viewer: bool,
+    ) -> Result<InLibrary, String> {
+        let store = Store {
+            library: library.clone(),
+            study,
+        };
+        let files = store.files()?;
+        // One that an open viewer has just removed is no news.
+        if files == self.files || in_viewer && files.is_subset(&self.files) {
+            return Ok(InLibrary::Same);
+        }
+        let now = Self::read(library, study, settings)?;
+        Ok(match self.changes(&now) {
+            0 => InLibrary::Equal(Arc::new(Self {
+                files: now.files,
+                ..self.clone()
+            })),
+            n => InLibrary::Changed(n),
+        })
+    }
+
     fn new(settings: &Settings, all: Vec<Entry>, left_out: usize, notes: Vec<String>) -> Self {
         let before = all.len();
         let rois: Vec<Entry> = all.into_iter().filter(|e| can_be_drawn(&e.roi)).collect();
@@ -188,6 +263,7 @@ impl Sheet {
             left_out: left_out + before - rois.len(),
             notes,
             rois,
+            files: HashSet::new(),
         }
     }
 
@@ -213,12 +289,15 @@ impl Sheet {
                 numbers.join(" and ")
             ));
         }
-        let all = loaded.rois.into_iter().map(|found| Entry {
+        let rois = std::mem::take(&mut loaded.rois);
+        let all = rois.into_iter().map(|found| Entry {
             place: found.place,
             roi: Arc::new(found.roi),
             moved: None,
         });
-        Self::new(settings, all.collect(), left_out, notes)
+        let mut sheet = Self::new(settings, all.collect(), left_out, notes);
+        sheet.files = std::mem::take(&mut loaded.files);
+        sheet
     }
 
     pub fn len(&self) -> usize {
@@ -278,10 +357,48 @@ impl Sheet {
 }
 
 impl Rois {
+    /// Whether they were read. Before that, those of the library count.
+    pub fn can_be_printed(&self) -> bool {
+        self.loaded && !matches!(self.reading, Reading::Failed(_))
+    }
+
+    /// How many are not as on the sheet any more. Asked before each frame.
+    pub fn changed_since(&self, sheet: &mut Arc<Sheet>, settings: &Settings) -> usize {
+        let images = self.document.images();
+        let on = |key| {
+            let place = self.images.place(key);
+            let rois = self.document.rois(key);
+            rois.filter_map(move |(_, roi)| Some((place?, roi)))
+        };
+        let now: Vec<OnImage> = images.flat_map(on).collect();
+        let old = sheet.all();
+        let known = |(a, b): (&OnImage, &OnImage)| Arc::ptr_eq(a.1, b.1) && a.0 == b.0;
+        let left_out = self.left_out == sheet.left_out;
+        if left_out && old.len() == now.len() && old.iter().zip(&now).all(known) {
+            if sheet.files != self.files {
+                Arc::make_mut(sheet).files = self.files.clone();
+            }
+            return 0;
+        }
+        let Some(now) = self.for_paper(settings) else {
+            return 0;
+        };
+        let changed = sheet.changes(&now);
+        if changed == 0 {
+            // So that the next look is quick.
+            *sheet = Arc::new(Sheet {
+                rois: now.rois,
+                files: now.files,
+                ..Sheet::clone(sheet)
+            });
+        }
+        changed
+    }
+
     /// Everything as it is now, also what is not saved yet. None while the library has not
     /// been read.
     pub fn for_paper(&self, settings: &Settings) -> Option<Sheet> {
-        if !self.loaded || matches!(self.reading, Reading::Failed(_)) {
+        if !self.can_be_printed() {
             return None;
         }
         let on = |key| {
@@ -306,6 +423,7 @@ impl Rois {
         }
         let mut sheet = Sheet::new(settings, all, self.left_out, notes);
         sheet.shown |= self.tool.is_some();
+        sheet.files = self.files.clone();
         Some(sheet)
     }
 }
@@ -320,6 +438,59 @@ impl Rois {
         let ids = self.document.load(key, rois);
         self.moved_labels.insert(ids[0], moved.into());
     }
+
+    /// Moves the first one, or deletes it.
+    pub fn change_first(&mut self, by: Option<f64>) {
+        let key = self.document.images().next().expect("an image");
+        let (id, roi) = self.document.rois(key).next().expect("an ROI");
+        let change = match by {
+            Some(by) => {
+                let roi = Roi {
+                    shape: roi.shape.translated(by, 0.0),
+                    ..Roi::clone(roi)
+                };
+                viewer_roi_tools::Change::Replace { id, roi }
+            }
+            None => viewer_roi_tools::Change::Remove { id },
+        };
+        self.document.apply([change]).expect("a change");
+    }
+}
+
+/// A new version in the library, as if somebody else had saved it.
+#[cfg(test)]
+pub fn save_elsewhere(library: &Library, study: StudyId, change: impl FnOnce(&mut Vec<Roi>)) {
+    use super::store::{ImageSnapshot, RoiSnapshot, Snapshot};
+    let store = Store {
+        library: library.clone(),
+        study,
+    };
+    let loaded = store.load().unwrap();
+    // All are on one image.
+    let place = loaded.rois[0].place.clone();
+    let mut rois: Vec<Roi> = loaded.rois.into_iter().map(|f| f.roi).collect();
+    change(&mut rois);
+    let key = ImageKey(0);
+    let ids = viewer_roi_tools::Document::new(Default::default()).load(key, rois.clone());
+    let rois = ids.into_iter().zip(rois).map(|(id, roi)| RoiSnapshot {
+        id,
+        roi: Arc::new(roi),
+        uid: None,
+        stats: None,
+    });
+    let images = vec![ImageSnapshot {
+        key,
+        place: place.clone(),
+        facts: None,
+        rois: rois.collect(),
+    }];
+    let snapshot = Snapshot {
+        images,
+        any: Some(place),
+        before: loaded.before,
+        known: None,
+    };
+    store.save(&snapshot).unwrap();
 }
 
 #[cfg(test)]

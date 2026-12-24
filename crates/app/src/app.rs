@@ -1125,6 +1125,13 @@ impl App {
             let paths = std::mem::take(&mut self.media_next);
             self.request(feature::Request::To(Kind::Media, Command::ReadMedia(paths)));
         }
+        let views = &self.views;
+        let rois = |study| {
+            let view = views.values().find(|v| v.study == study);
+            view.map(StudyView::rois)
+        };
+        let settings = &self.settings.viewer.rois;
+        self.features.print.look_at_rois(rois, settings);
         self.with_features(|features, cx| {
             features.cpr.know(&features.mpr);
             features.volume3d.know(&features.mpr);
