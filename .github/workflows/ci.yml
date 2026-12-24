@@ -105,10 +105,12 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - part: app
-            tests: "-p viewer-app --no-fail-fast -- mpr:: volume3d:: fusion cpr::"
+          - part: app 1
+            run: python crates/app/ci/parts.py run targets-1
+          - part: app 2
+            run: python crates/app/ci/parts.py run targets-2
           - part: render
-            tests: "-p viewer-render --no-fail-fast"
+            run: cargo test -p viewer-render --no-fail-fast
     name: R32Uint targets, ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -118,7 +120,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - uses: Swatinem/rust-cache@v2
-      - run: cargo test ${{ matrix.tests }}
+      - run: ${{ matrix.run }}
       - name: Time of both kinds of targets
         if: matrix.part == 'render'
         run: cargo test -p viewer-render --test gpu -- --ignored --nocapture time_of_the_targets

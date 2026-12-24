@@ -1,5 +1,6 @@
 //! Prints how long reslices of 512 x 512 pixels take on this machine, from submission to idle.
 //! `cargo run --release -p viewer-render --example reslice_times`
+//! With a number after it, only so many pictures of the most usual cases.
 
 use std::ops::ControlFlow;
 use std::time::Instant;
@@ -9,6 +10,8 @@ use viewer_types::slab::Samples;
 use viewer_types::{PlaneGeometry, Volume};
 
 fn main() {
+    let short: Option<u32> = std::env::args().nth(1).map(|n| n.parse().unwrap());
+    let pictures = short.unwrap_or(60);
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
     let adapter = pollster::block_on(instance.request_adapter(&Default::default())).unwrap();
@@ -65,13 +68,16 @@ fn main() {
             ("30 mm, x2", 30.0, 61),
             ("30 mm, x4", 30.0, 121),
         ] {
+            if short.is_some() && (place != "inside" || label.ends_with("x4")) {
+                continue;
+            }
             let slab = Slab {
                 mode: SlabMode::Mean,
                 thickness,
                 samples: Samples::Even(samples),
             };
             let time = |name: &str, volume: &GpuVolume, every: u32| {
-                let mut times: Vec<f64> = (0..60)
+                let mut times: Vec<f64> = (0..pictures)
                     .map(|i| {
                         let started = Instant::now();
                         let plane = ReslicePlane {
@@ -96,12 +102,13 @@ fn main() {
                         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
                         started.elapsed().as_secs_f64() * 1e3
                     })
-                    .skip(10)
+                    .skip(pictures as usize / 6)
                     .collect();
                 times.sort_by(f64::total_cmp);
                 println!(
                     "{place}, {label}, {name}: median {:.2} ms, best {:.2} ms",
-                    times[25], times[0]
+                    times[times.len() / 2],
+                    times[0]
                 );
             };
             time("one texture", &whole, 1);
