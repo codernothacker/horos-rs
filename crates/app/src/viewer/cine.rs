@@ -29,6 +29,11 @@ impl Player {
         self.playing
     }
 
+    pub fn renumber(&mut self, frames: usize, frame: usize, place: impl Fn(usize) -> usize) {
+        self.cine.renumber(frames, frame, place, self.now);
+        self.last = None;
+    }
+
     /// The speed, and the real one when that is clearly lower.
     pub fn speed(&self) -> String {
         let wanted = self.cine.rate();

@@ -1,5 +1,6 @@
 //! An open study: tools, series and image tiles. Lives in a tab or in its own window.
 
+mod arrivals;
 mod cell;
 mod check;
 mod cine;
@@ -61,6 +62,7 @@ pub enum Answer {
     Study(u64, Result<Box<(StudyRow, Vec<SeriesRow>)>, String>),
     /// Images for a tile.
     Frames(u64, Result<Vec<FrameEntry>, String>),
+    Arrived(u64, Result<Box<arrivals::Arrived>, String>),
     /// A mark was written, or not.
     KeyImage(KeyChange, Result<(), String>),
     Rois(roi::Answer),
@@ -97,6 +99,8 @@ pub struct StudyView {
     requests: u64,
     /// The request for the study and its series whose answer counts.
     reading: Option<u64>,
+    /// The same after images were added, when the tiles keep what they show.
+    following: Option<u64>,
     /// How series that are read again were shown, by request.
     before: Vec<(u64, Kept)>,
     /// The image to show when this request is answered.
@@ -155,6 +159,7 @@ impl StudyView {
             error: None,
             requests: 0,
             reading: None,
+            following: None,
             before: Vec::new(),
             jump: None,
             saved: None,
@@ -173,6 +178,7 @@ impl StudyView {
     pub fn read(&mut self, services: Services) {
         self.requests += 1;
         self.reading = Some(self.requests);
+        self.following = None;
         let library = services.library.clone();
         let (view, request, study) = (self.id, self.requests, self.study);
         services.tasks.query(move |bus: &Bus| {
@@ -216,6 +222,7 @@ impl StudyView {
             // Asked for once more since then.
             Answer::Study(..) => {}
             Answer::Frames(request, frames) => self.frames_arrived(request, frames, services),
+            Answer::Arrived(request, result) => self.arrived(request, result, services),
             Answer::KeyImage(change, result) => self.key_written(change, result),
             Answer::Rois(answer) => self.rois.receive(answer),
         }
@@ -289,13 +296,20 @@ impl StudyView {
 
     /// Tiles whose series is gone become empty. The others show their images as before.
     fn read_tiles_again(&mut self, services: Services) {
-        self.before.clear();
+        let before = std::mem::take(&mut self.before);
         let mut again = Vec::new();
         for (i, tile) in self.tiles.iter_mut().enumerate() {
             let Some(id) = tile.series() else {
                 continue;
             };
-            let shown = tile.content().map(Content::keep);
+            let shown = match &*tile {
+                // It was to look like this when its images are there.
+                Tile::Waiting(request, _) => {
+                    let kept = before.iter().find(|b| b.0 == *request);
+                    kept.map(|b| b.1.clone())
+                }
+                tile => tile.content().map(Content::keep),
+            };
             // Closes the series, so that its images can be forgotten.
             *tile = Tile::Empty;
             again.push((i, id, shown));
@@ -548,7 +562,7 @@ impl StudyView {
 
     /// Everything that can be shown is on screen.
     pub fn settled(&self) -> bool {
-        let read = self.row.is_some() && self.reading.is_none();
+        let read = self.row.is_some() && self.reading.or(self.following).is_none();
         let mut visible = self.tiles.iter().enumerate();
         let done =
             visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));

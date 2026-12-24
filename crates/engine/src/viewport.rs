@@ -331,6 +331,17 @@ impl Viewport {
         self.size = size;
     }
 
+    /// Call when images were added to the series, or taken away. `place` gives the new number of
+    /// an image. Everything else stays, also what can be undone.
+    pub fn renumber(&mut self, frames: usize, place: impl Fn(usize) -> usize) {
+        self.frames = frames;
+        let states = [Some(&mut self.state), self.gesture.as_mut()];
+        let states = states.into_iter().flatten();
+        for state in states.chain(&mut self.past).chain(&mut self.future) {
+            state.frame = place(state.frame).min(frames.saturating_sub(1));
+        }
+    }
+
     /// Call when another decoded frame is shown. A change of matrix size keeps the same part
     /// of the image in view at the same size.
     pub fn set_image(&mut self, image: ImageInfo) {

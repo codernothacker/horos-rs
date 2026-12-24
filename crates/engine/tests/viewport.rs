@@ -368,3 +368,19 @@ fn bad_values_and_ends_of_the_series() {
     assert!(!none.apply(Command::Pan { dx: 1.0, dy: 1.0 }));
     assert_eq!(none.view(), None);
 }
+
+#[test]
+fn added_images_change_numbers_only() {
+    let mut v = Viewport::new(3, [512.0; 2]);
+    v.apply(Command::GoTo(1));
+    v.apply(Command::ToggleInvert);
+    v.apply(Command::GoTo(2));
+    // Two images come before the old ones, and one between each of them.
+    v.renumber(7, |i| 2 + 2 * i);
+    assert_eq!((v.frame_count(), v.state().frame), (7, 6));
+    assert!(v.state().invert);
+    assert!(v.undo());
+    assert!(!v.state().invert);
+    v.renumber(1, |i| i);
+    assert_eq!(v.state().frame, 0);
+}

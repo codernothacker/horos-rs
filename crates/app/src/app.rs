@@ -40,6 +40,12 @@ use viewer_render::memory;
 const IMPORT_GRACE: Duration = Duration::from_secs(3);
 /// How long it waits for the features, for example for transfers that are being cut off.
 const FEATURE_GRACE: Duration = Duration::from_secs(10);
+/// And for the copy of the database, from the time when all ROIs are saved.
+const COPY_GRACE: Duration = Duration::from_secs(10);
+/// Most often all has ended in this time, and the window closes without another frame.
+const CLOSE_AT_ONCE: Duration = Duration::from_millis(700);
+/// After that the window says what it waits for, and draws itself this often.
+const CLOSE_STEP: Duration = Duration::from_millis(100);
 /// Of the report of an import, until it was drawn once.
 const REPORT_HEIGHT: f32 = 320.0;
 /// Explorer starts the program once for each selected file. They are opened together when they
@@ -108,6 +114,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
             }),
         )
     }));
+    timing::closing("windows gone");
     let ended = match ended {
         Err(panic) if !restart.ask() => resume_unwind(panic),
         Err(_) => return restart.start(),
@@ -154,7 +161,7 @@ impl Shell {
             info.name, info.backend, info.device_type, state.target_format
         );
         // The main window is there, but not shown yet.
-        desktop::keep_titles_dark();
+        desktop::prepare_new_windows();
         restart.watch(state, &cc.egui_ctx)?;
         app.set_gpu(state)?;
         if let Some(session) = session {
@@ -404,6 +411,8 @@ pub struct App {
     backups: Backups,
     /// Since when the program waits for work before it ends.
     closing: Option<Instant>,
+    /// Since then the last copy of the database is made.
+    copying: Option<Instant>,
 }
 
 impl App {
@@ -461,6 +470,7 @@ impl App {
             features: Features::default(),
             backups: Backups::default(),
             closing: None,
+            copying: None,
             folder,
             tasks,
         };
@@ -1079,6 +1089,7 @@ impl App {
                 if let Some(summary) = summary
                     && let Some(importing) = self.importing.take()
                 {
+                    let studies = summary.studies.clone();
                     let report = importing.into_report(summary);
                     match self.opening.take() {
                         Some(paths) if report.summary.stopped.is_none() => {
@@ -1087,6 +1098,9 @@ impl App {
                         _ => self.add_report(report),
                     }
                     self.browser.refresh();
+                    for study in studies {
+                        self.on_views_of(study, StudyView::follow_arrivals);
+                    }
                 }
             }
             Message::Opened(study, report) => {
@@ -1281,7 +1295,7 @@ impl App {
                 // egui makes the window before it asks what is in it.
                 if !self.shown_windows.contains(&tab) {
                     self.shown_windows.push(tab);
-                    desktop::keep_titles_dark();
+                    desktop::prepare_new_windows();
                     self.windows_made
                         .push(started.elapsed().as_secs_f64() * 1e3);
                 }
@@ -1396,7 +1410,8 @@ impl App {
             }
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
-            R::StudyChanged(study) => self.study_changed(study),
+            R::StudyChanged(study) => self.on_views_of(study, StudyView::read),
+            R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
             R::SaveSettings => self.save_settings(),
             R::Trouble(text) => self.trouble = Some(text),
             R::Show(tab) => {
@@ -1417,11 +1432,11 @@ impl App {
         }
     }
 
-    fn study_changed(&mut self, study: StudyId) {
+    fn on_views_of(&mut self, study: StudyId, work: impl Fn(&mut StudyView, Services)) {
         let views = self.views.values().filter(|v| v.study == study);
         let views: Vec<ViewId> = views.map(|v| v.id).collect();
         for view in views {
-            self.with_view(view, StudyView::read);
+            self.with_view(view, &work);
         }
     }
 
@@ -1491,7 +1506,7 @@ impl App {
                 // Images in memory would keep their place although nobody can see them.
                 self.loader.forget_closed();
             }
-            Request::StudyChanged(study) => self.study_changed(study),
+            Request::StudyChanged(study) => self.on_views_of(study, StudyView::read),
             Request::SaveSettings => self.save_settings(),
         }
     }
@@ -1612,24 +1627,39 @@ impl App {
             return;
         }
         self.begin_close();
-        // Only the user can answer it, however long that takes.
+        // ROIs are saved by the logic of their view, and only the user can answer its questions,
+        // however long that takes. Nothing else needs a frame. Every look at it from a new one
+        // costs that frame, and closing by command two more: a second for each on a busy
+        // computer or without a graphics card.
+        let wait = if asked { CLOSE_AT_ONCE } else { CLOSE_STEP };
+        let started = Instant::now();
+        while !self.is_leaving_rois() && !self.busy().is_empty() && started.elapsed() < wait {
+            std::thread::sleep(Duration::from_millis(5));
+        }
         let asks = self.views.values().find(|v| v.rois().asks()).map(|v| v.id);
         if let Some(id) = asks {
             self.show(Tab::View(id));
         }
         if self.busy().is_empty() && asks.is_none() {
-            ctx.send_viewport_cmd(ViewportCommand::Close);
+            if !asked {
+                ctx.send_viewport_cmd(ViewportCommand::Close);
+            }
         } else {
             if asked {
                 ctx.send_viewport_cmd(ViewportCommand::CancelClose);
             }
-            ctx.request_repaint_after(Duration::from_millis(50));
+            ctx.request_repaint_after(Duration::from_millis(20));
         }
+    }
+
+    fn is_leaving_rois(&self) -> bool {
+        self.views.values().any(|v| v.rois().is_leaving())
     }
 
     fn begin_close(&mut self) {
         if self.closing.is_none() {
             self.closing = Some(Instant::now());
+            timing::closing("begun");
             if let Some(desk) = &self.desk {
                 desk.close();
             }
@@ -1640,7 +1670,10 @@ impl App {
             for view in self.views.values_mut() {
                 view.leave(Leaving::Program);
             }
-            // After the views, which may still have ROIs to save.
+        }
+        // It is to have the ROIs too, however long they took.
+        if self.copying.is_none() && !self.is_leaving_rois() {
+            self.copying = Some(Instant::now());
             if let Shelf::Open(library) = &self.shelf {
                 self.backups.at_the_end(library, &self.tasks);
             }
@@ -1654,16 +1687,18 @@ impl App {
         if waited < IMPORT_GRACE && self.importing.as_ref().is_some_and(|i| !i.is_finished()) {
             busy.push("Stopping the import");
         }
-        if self.views.values().any(|v| v.rois().is_leaving()) {
+        if self.is_leaving_rois() {
             // It ends in any case: with a new version, or with a question.
             busy.push("Saving ROIs");
         }
         if waited < FEATURE_GRACE {
             let features = Kind::ALL.iter().map(|k| self.features.get(*k));
             busy.extend(features.filter_map(Feature::closing));
-            if self.backups.is_running() {
-                busy.push("Copying the database");
-            }
+        }
+        // Not begun yet, it waits for the ROIs above.
+        let copying = self.copying.map_or(Duration::ZERO, |c| c.elapsed());
+        if copying < COPY_GRACE && self.backups.is_running() {
+            busy.push("Copying the database");
         }
         busy
     }
@@ -1676,11 +1711,13 @@ impl App {
         while !self.busy().is_empty() {
             std::thread::sleep(Duration::from_millis(20));
         }
+        timing::closing("work ended");
         self.backups.stop();
         // Threads that still work with it would keep it from being closed.
         if let Shelf::Open(library) = &self.shelf {
             library.checkpoint();
         }
+        timing::closing("database written");
     }
 }
 
