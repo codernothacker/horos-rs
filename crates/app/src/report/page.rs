@@ -21,7 +21,7 @@ pub type Cancel = Arc<AtomicBool>;
 /// From other threads, for one tab.
 pub enum Step {
     /// The study, its finished reports, and how many of them cannot be read.
-    Read(Result<(Option<StudyRow>, Vec<Shown>, usize), String>),
+    Read(Result<(Option<Box<StudyRow>>, Vec<Shown>, usize), String>),
     AskGoBack(String, u32),
     Picked(String, bool, Option<PathBuf>),
     /// With the file that the user has picked, if there is something to ask first.
@@ -223,7 +223,7 @@ impl ReportPage {
         match step {
             Step::Read(Ok((row, versions, unreadable))) => {
                 self.read = true;
-                self.row = row.map(Box::new);
+                self.row = row;
                 (self.versions, self.unreadable) = (versions, unreadable);
             }
             Step::Read(Err(e)) => {
@@ -438,7 +438,6 @@ impl ReportPage {
                     "The document is not where it was. Go back to a saved state.",
                 ),
                 State::Trouble(why) => warn(ui, &format!("The document is not kept: {why}")),
-                _ => {}
             }
             ui.horizontal_wrapped(|ui| {
                 if button(ui, "Edit", true).clicked() {
@@ -663,12 +662,12 @@ impl Look {
                 ui.label("Open the PDF in your program and look at it there.");
             }
             Some(Ok(texture)) => {
-                let size = texture.size_vec2();
+                let size = texture.resolution_vec2();
                 let image = Image::new((texture.id(), size * (width / size.x)));
                 let shown = ui.add(image.sense(Sense::hover()));
                 let text = format!("Page {} of the report", self.page + 1);
                 shown.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::WidgetType::Image, true, text.as_str())
+                    egui::WidgetInfo::labeled(egui::Role::Image, true, text.as_str())
                 });
             }
         }

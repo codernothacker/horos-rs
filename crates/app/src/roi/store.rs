@@ -136,14 +136,14 @@ pub struct Store {
 }
 
 /// The measurements of a study as they were saved last.
-pub struct Measured {
+pub struct SavedRois {
     pub set: Option<RoiSet>,
     /// What is not among them.
     pub notes: Vec<String>,
 }
 
 /// Reads the ROIs, and measures those that have no values in the file.
-pub fn measured(library: &Library, study: StudyId) -> Result<Measured, String> {
+pub fn measured(library: &Library, study: StudyId) -> Result<SavedRois, String> {
     let store = Store {
         library: library.clone(),
         study,
@@ -156,7 +156,7 @@ pub fn measured(library: &Library, study: StudyId) -> Result<Measured, String> {
         notes.push(text.into());
     }
     if loaded.rois.is_empty() {
-        return Ok(Measured { set: None, notes });
+        return Ok(SavedRois { set: None, notes });
     }
     let mut images: Vec<ImageSnapshot> = Vec::new();
     // Only to have ids.
@@ -192,7 +192,7 @@ pub fn measured(library: &Library, study: StudyId) -> Result<Measured, String> {
         ..Snapshot::default()
     };
     let set = store.set(&snapshot).map_err(|e| e.to_string())?;
-    Ok(Measured {
+    Ok(SavedRois {
         set: Some(set),
         notes,
     })

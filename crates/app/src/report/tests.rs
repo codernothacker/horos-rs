@@ -4,10 +4,12 @@ use super::*;
 use crate::app::App;
 use crate::testing::make_test_data::report::{make, pdf};
 use crate::testing::*;
+use eframe::egui::Role;
 use egui_kittest::kittest::{NodeT, Queryable};
 use std::cell::RefCell;
 use std::fs;
 use std::io::Read;
+use std::time::Duration;
 use viewer_dicom_core::DicomFile;
 use viewer_report::{Compared, Content, Found, default_template, fill, pdf_of};
 
@@ -62,7 +64,11 @@ fn show(p: &mut Program) {
 }
 
 fn click(p: &mut Program, label: &str) {
-    p.get_by_label(label).click();
+    let role = match label.ends_with("patient.") {
+        true => Role::CheckBox,
+        false => Role::Button,
+    };
+    p.get_by_role_and_label(role, label).click();
     p.run_steps(3);
 }
 
@@ -244,7 +250,7 @@ fn drafts_outlive_the_program() {
     let mut waits = Draft::open(&id).unwrap();
     assert_eq!(waits.kept().len(), 2);
     let image = {
-        let opened = Library::open(&library).unwrap();
+        let opened = Library::open_within(&library, Duration::from_secs(20)).unwrap();
         let study = opened.studies(&Default::default()).unwrap().rows[0].id;
         let files = opened.study_files(study).unwrap();
         DicomFile::open(&files[0].path).unwrap()
@@ -274,8 +280,9 @@ fn drafts_outlive_the_program() {
     assert_eq!(page(app(&mut p)).versions.len(), 1);
 
     // An earlier state, and the end of the draft.
-    click(&mut p, "Saved states");
+    p.get_by_label_contains("Saved states").click();
     p.run_steps(30);
+    assert_eq!(p.get_all_by_label("Go back to this").count(), 3);
     app(&mut p).with_features(|f, cx| {
         let wanted = Wanted::GoBack {
             draft: info.id.clone(),

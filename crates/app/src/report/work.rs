@@ -3,7 +3,7 @@
 
 use super::dates;
 use crate::print::collect::{Order, What, collect};
-use crate::roi::{Measured, measured};
+use crate::roi::{SavedRois, measured};
 use eframe::egui::text::FontDefinitions;
 use egui_system_font_provider::SystemFontProvider;
 use std::collections::{BTreeSet, HashMap};
@@ -152,7 +152,7 @@ pub fn new_report(
     };
     let measurements = match wish.measurements {
         true => {
-            let Measured { set, notes: more } = measured(library, wish.study)?;
+            let SavedRois { set, notes: more } = measured(library, wish.study)?;
             notes.extend(more);
             let places = places(library, wish.study, &files)?;
             set.map(|set| {
@@ -361,7 +361,7 @@ pub fn prepare(
     study: StudyId,
     draft: &Shared,
     is_closed: bool,
-    from: From<'_>,
+    from: Origin<'_>,
     cancel: &AtomicBool,
 ) -> Result<Prepared, String> {
     let kept = match draft.lock().ready(is_closed) {

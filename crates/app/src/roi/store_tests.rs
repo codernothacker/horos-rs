@@ -511,30 +511,22 @@ fn rois_of_all_kinds_make_a_table_with_units() {
         assert!(!i.image.sop_instance_uid.is_empty());
         "Image 1".into()
     });
-    println!("{table:#?}");
-    let has = |name: &str, what: &str, ends: &str| {
-        table
-            .rows
-            .iter()
-            .any(|r| r[0] == name && r[2].contains(what) && r[3].ends_with(ends))
-    };
-    for (name, what, unit) in [
-        ("Region 0", "Length", " mm"),
-        ("Region 2", "Angle", "°"),
-        ("Region 3", "Angle", "°"),
-        ("Region 4", "Area", " mm²"),
-        ("Region 5", "Area", " mm²"),
-        ("Region 6", "Area", " mm²"),
-        ("Region 8", "Area", " mm²"),
-        ("Region 11", "Area", " mm²"),
-        ("Region 5", "Mean", " HU"),
+    let rows: Vec<String> = table.rows.iter().map(|r| r.join("|")).collect();
+    for wanted in [
+        "Region 0|Image 1|Length|34.5 mm",
+        "Region 2|Image 1|Angle|90°",
+        "Region 3|Image 1|Cobb angle|26.4°",
+        "Region 4|Image 1|Area|80 mm²",
+        "Region 4|Image 1|Perimeter|36 mm",
+        "Region 5|Image 1|Area|251.3 mm²",
+        "Region 5|Image 1|Mean|110.0 HU",
+        "Region 5|Image 1|Standard Deviation|20.9 HU",
+        "Region 5|Image 1|Maximum|151 HU",
+        "Region 6|Image 1|Area|583.8 mm²",
     ] {
-        assert!(has(name, what, unit), "{name} {what} {unit}");
+        assert!(rows.iter().any(|r| r == wanted), "{wanted}: {rows:#?}");
     }
-    assert!(
-        table
-            .rows
-            .iter()
-            .all(|r| r[1] == "Image 1" && !r[3].contains("NaN"))
-    );
+    let any = |text: &str| rows.iter().any(|r| r.contains(text));
+    assert!(any("Region 8|Image 1|Area") && any("Region 11|Image 1|Mean"));
+    assert!(!any("pixels") && !any("Total") && !any("NaN"), "{rows:#?}");
 }

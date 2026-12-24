@@ -113,22 +113,11 @@ fn finished(app: &mut App, count: usize) -> Result<bool, String> {
 pub fn steps() -> Vec<Box<dyn Step>> {
     let show = ShowTab::new("report", FeatureTab(Kind::Report, TAB), |app| {
         let study = app.browser.row(0).ok_or("no study")?.id;
-        let library = app.library().ok_or("no library")?.clone();
-        let series = library.series(study).map_err(|e| e.to_string())?;
-        let series = series
-            .iter()
-            .find(|s| s.frame_count > 0)
-            .ok_or("no images")?;
-        let frames = library.frame_entries(series.id);
-        let frames = frames.map_err(|e| e.to_string())?;
-        for frame in [3, 11] {
-            let entry = frames.get(frame).ok_or("an image is missing")?;
-            let set = library.set_key_image(entry.image, entry.source.frame, true);
-            set.map_err(|e| e.to_string())?;
-        }
         Ok(Request::To(Kind::Report, Command::Reports(study)))
     });
+    let keys = step("report-key-images", key_images, |_| Ok(true));
     vec![
+        keys,
         Box::new(show),
         Box::new(TearOff(1)),
         Box::new(Dock(1)),
@@ -183,11 +172,30 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     ]
 }
 
-/// Another text about the same patient.
-fn another(app: &App) -> Result<Vec<u8>, String> {
+fn key_images(app: &mut App) -> Result<(), String> {
     let study = app.browser.row(0).ok_or("no study")?.id;
-    let files = app.library().ok_or("no library")?.study_files(study);
-    let files = files.map_err(|e| e.to_string())?;
+    with(app, |_, cx| {
+        let library = cx.services.library;
+        let series = library.series(study).map_err(|e| e.to_string())?;
+        let series = series.iter().find(|s| s.frame_count > 0);
+        let frames = library.frame_entries(series.ok_or("no images")?.id);
+        let frames = frames.map_err(|e| e.to_string())?;
+        for frame in [3, 11] {
+            let entry = frames.get(frame).ok_or("an image is missing")?;
+            let set = library.set_key_image(entry.image, entry.source.frame, true);
+            set.map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+}
+
+/// Another text about the same patient.
+fn another(app: &mut App) -> Result<Vec<u8>, String> {
+    let study = app.browser.row(0).ok_or("no study")?.id;
+    let files = with(app, |_, cx| {
+        let files = cx.services.library.study_files(study);
+        files.map_err(|e| e.to_string())
+    })?;
     let image = files.iter().find(|f| f.has_pixels).ok_or("no images")?;
     let image = DicomFile::open(&image.path).map_err(|e| e.to_string())?;
     let day = Day::new(2026, 12, 24).ok_or("no such day")?;

@@ -25,7 +25,7 @@ pub use states::States;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::Receiver;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 use viewer_library::{Library, StudyId, StudyRow};
 use viewer_report::{Draft, Drafts, Finished, Kept, Office, Shared, State, Watch};
 use work::{Origin, Prepared, Shown, Wish};
@@ -136,6 +136,16 @@ pub enum Answer {
 pub type Dialog =
     fn(&Tasks, &'static str, Box<dyn FnOnce(Option<PathBuf>) + Send>) -> Result<(), String>;
 
+/// The folder for files that are needed for a moment. The last thread that works, or the end
+/// of the program, removes it. What another program still shows goes at the next start.
+struct Folder(PathBuf);
+
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
 struct Known {
     shared: Shared,
     info: Info,
@@ -152,10 +162,9 @@ pub struct Report {
     loaded: bool,
     watch: Option<Watch>,
     pub states: States,
-    /// For the files that are needed for a moment.
-    folder: PathBuf,
-    /// Every thread that works has a copy.
-    working: Arc<()>,
+    /// Every thread that works has a copy. `None` before the start and after the end.
+    folder: Option<Arc<Folder>>,
+    working: Weak<Folder>,
     /// For the start of the program that edits or shows a file.
     pub opener: fn(&Path) -> Result<(), String>,
     pub office: fn() -> Option<Office>,
@@ -175,8 +184,8 @@ impl Default for Report {
             loaded: false,
             watch: None,
             states: States::default(),
-            folder: PathBuf::new(),
-            working: Arc::default(),
+            folder: None,
+            working: Weak::new(),
             opener: start_program,
             office: Office::find,
             dialog,
@@ -224,15 +233,19 @@ impl Report {
     }
 
     /// Runs on another thread, and the end of the program waits for it.
-    fn run(&self, services: Services, work: impl FnOnce(&Library, &Post<Answer>) + Send + 'static) {
-        let Some(post) = self.post() else {
+    fn run(
+        &self,
+        services: Services,
+        work: impl FnOnce(&Library, &Post<Answer>, &Path) + Send + 'static,
+    ) {
+        let (Some(post), Some(folder)) = (self.post(), self.folder.clone()) else {
             return;
         };
-        let (library, working) = (services.library.clone(), Arc::clone(&self.working));
+        let library = services.library.clone();
         let started = services.tasks.detached("report", move |_| {
-            work(&library, &post);
+            work(&library, &post, &folder.0);
             drop(library);
-            drop(working);
+            drop(folder);
         });
         if let Err(e) = started {
             services.ask(Request::Trouble(e));
@@ -280,11 +293,11 @@ impl Report {
         let Some(study) = self.pages.get(&tab).map(|p| p.study) else {
             return;
         };
-        self.run(services, move |library, post| {
-            let read = || -> Result<(Option<StudyRow>, Vec<Shown>, usize), String> {
+        self.run(services, move |library, post, _| {
+            let read = || -> Result<(Option<Box<StudyRow>>, Vec<Shown>, usize), String> {
                 let row = library.study(study).map_err(|e| e.to_string())?;
                 let (versions, unreadable) = work::versions(library, study)?;
-                Ok((row, versions, unreadable))
+                Ok((row.map(Box::new), versions, unreadable))
             };
             post.send(Answer::Page(tab, Step::Read(read())));
         });
@@ -314,11 +327,11 @@ impl Report {
             return;
         };
         let cancel = page.begin(id, file.is_some());
-        let (study, folder) = (page.study, self.folder.clone());
-        self.run(services, move |library, post| {
+        let study = page.study;
+        self.run(services, move |library, post, folder| {
             let origin = match (&file, &office) {
                 (Some(file), _) => Ok(Origin::File(file)),
-                (None, Some(office)) => Ok(Origin::Office(office, &folder)),
+                (None, Some(office)) => Ok(Origin::Office(office, folder)),
                 (None, None) => Err("LibreOffice is not installed.".to_owned()),
             };
             let prepared =
@@ -335,7 +348,7 @@ impl Report {
         let Some(pdf) = self.pages.get(&tab).and_then(ReportPage::pdf) else {
             return;
         };
-        self.run(services, move |_, post| {
+        self.run(services, move |_, post, _| {
             let drawn = pages::draw(&pdf, number, WIDTH);
             post.send(Answer::Page(tab, Step::Drawn(pdf, drawn)));
         });
@@ -346,11 +359,11 @@ impl Report {
         &self,
         tab: u32,
         services: Services,
-        file: impl FnOnce() -> Result<PathBuf, String> + Send + 'static,
+        file: impl FnOnce(&Path) -> Result<PathBuf, String> + Send + 'static,
     ) {
         let open = self.opener;
-        self.run(services, move |_, post| {
-            post.send(Answer::Done(tab, file().and_then(|f| open(&f))));
+        self.run(services, move |_, post, folder| {
+            post.send(Answer::Done(tab, file(folder).and_then(|f| open(&f))));
         });
     }
 
@@ -392,7 +405,7 @@ impl Report {
                     fonts: services.tasks.bus.ctx().fonts(|f| f.definitions().clone()),
                 };
                 let drafts = Drafts::new(services.library.root().join(DRAFTS));
-                self.run(services, move |library, post| {
+                self.run(services, move |library, post, _| {
                     let made = work::new_report(library, &drafts, wish);
                     let made = made.map(|(draft, notes)| (Box::new(draft), notes));
                     post.send(Answer::Created(tab, made));
@@ -402,7 +415,7 @@ impl Report {
                 let Some(shared) = self.shared(&id) else {
                     return;
                 };
-                self.start_program(tab, services, move || {
+                self.start_program(tab, services, move |_| {
                     let document = shared.lock().document();
                     match document.is_file() {
                         true => Ok(document),
@@ -418,7 +431,7 @@ impl Report {
                 let Some(shared) = self.shared(&draft) else {
                     return;
                 };
-                self.run(services, move |_, post| {
+                self.run(services, move |_, post, _| {
                     let done = shared.lock().go_back(copy, is_closed);
                     tell(&shared, post);
                     let answer = match done {
@@ -434,7 +447,7 @@ impl Report {
                 let Some(shared) = self.shared(&id) else {
                     return;
                 };
-                self.run(services, move |_, post| {
+                self.run(services, move |_, post, _| {
                     let done = shared.lock().discard();
                     let done = done.map(drop).map_err(|e| format!("Not discarded: {e}."));
                     post.send(Answer::Discarded(tab, id, done));
@@ -458,12 +471,10 @@ impl Report {
                     return;
                 };
                 page.was_shown();
-                let folder = self.folder.clone();
-                self.start_program(tab, services, move || work::write_to_look(&pdf, &folder));
+                self.start_program(tab, services, move |f| work::write_to_look(&pdf, f));
             }
             Wanted::Open(path) => {
-                let folder = self.folder.clone();
-                self.start_program(tab, services, move || work::copy_to_look(&path, &folder));
+                self.start_program(tab, services, move |f| work::copy_to_look(&path, f));
             }
             Wanted::Finish => {
                 let Some((id, ready, title)) = page.write() else {
@@ -472,11 +483,11 @@ impl Report {
                 let Some(shared) = self.shared(&id) else {
                     return;
                 };
-                let (folder, one) = (self.folder.clone(), Arc::clone(&self.one));
-                self.run(services, move |library, post| {
+                let one = Arc::clone(&self.one);
+                self.run(services, move |library, post, folder| {
                     let done = {
                         let _one = lock(&one);
-                        work::finish_report(library, study, &shared, &ready, &title, &folder)
+                        work::finish_report(library, study, &shared, &ready, &title, folder)
                     };
                     tell(&shared, post);
                     post.send(Answer::Page(tab, Step::Finished(done, ready)));
@@ -604,7 +615,9 @@ impl Feature for Report {
 
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
-        self.folder = cx.services.library.root().join(WORK);
+        let folder = Arc::new(Folder(cx.services.library.root().join(WORK)));
+        self.working = Arc::downgrade(&folder);
+        self.folder = Some(folder);
         if let Some(post) = self.post() {
             let started = Watch::start(move |draft, state| {
                 post.send(Answer::Draft(Box::new(Info::of(draft, state))));
@@ -617,10 +630,9 @@ impl Feature for Report {
                 }
             }
         }
-        let folder = self.folder.clone();
-        self.run(cx.services, move |library, post| {
+        self.run(cx.services, move |library, post, folder| {
             let drafts = Drafts::new(library.root().join(DRAFTS));
-            let (drafts, bad) = load(library, &drafts, &folder);
+            let (drafts, bad) = load(library, &drafts, folder);
             post.send(Answer::Drafts(drafts, bad));
         });
     }
@@ -716,15 +728,12 @@ impl Feature for Report {
         if let Some(watch) = &mut self.watch {
             watch.end();
         }
-        // What another program still shows is removed at the next start.
-        if !self.folder.as_os_str().is_empty() && Arc::strong_count(&self.working) == 1 {
-            let _ = std::fs::remove_dir_all(&self.folder);
-        }
+        self.folder = None;
     }
 
     fn closing(&self) -> Option<&'static str> {
         let watching = self.watch.as_ref().is_some_and(|w| !w.has_ended());
-        (watching || Arc::strong_count(&self.working) > 1).then_some("Keeping the reports")
+        (watching || self.working.strong_count() > 0).then_some("Keeping the reports")
     }
 
     fn save(&self) -> Value {
