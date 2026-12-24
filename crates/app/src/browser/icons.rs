@@ -114,6 +114,16 @@ impl Fresh {
         let arriving = (0..60).contains(&arrived).then_some(Self::Arriving);
         quarter.map(Self::Taken).or(arriving)
     }
+
+    pub fn words(&self) -> &'static str {
+        match self {
+            Self::Taken(4) => "Taken in the last 10 minutes",
+            Self::Taken(3) => "Taken in the last hour",
+            Self::Taken(2) => "Taken in the last 4 hours",
+            Self::Taken(_) => "Taken in the last 24 hours",
+            Self::Arriving => "Has just arrived",
+        }
+    }
 }
 
 impl Symbol for Fresh {

@@ -233,6 +233,10 @@ impl Feature for Print {
         }
     }
 
+    fn has_status(&self) -> bool {
+        self.pages.values().any(|p| p.progress().is_some())
+    }
+
     fn settled(&self) -> bool {
         let open = self
             .pages

@@ -5,7 +5,7 @@ use eframe::egui::{CursorIcon, Modifiers, PointerButton, Pos2, Rect, Response, U
 use serde::{Deserialize, Serialize};
 use viewer_engine::Command;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum MouseTool {
     Window,
     Move,

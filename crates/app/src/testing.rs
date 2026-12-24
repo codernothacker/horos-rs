@@ -275,6 +275,10 @@ impl Feature for Probe {
         ui.label("Probe status");
     }
 
+    fn has_status(&self) -> bool {
+        true
+    }
+
     fn begin_close(&mut self) {
         self.calls.push("begin close".into());
     }

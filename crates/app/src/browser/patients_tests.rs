@@ -245,12 +245,15 @@ fn series_are_opened_with_a_double_click() {
     let place = p.get_by_label(bone).rect().center();
     for _ in 0..2 {
         for pressed in [true, false] {
-            p.event(eframe::egui::Event::PointerButton {
-                pos: place,
-                button: eframe::egui::PointerButton::Primary,
-                pressed,
-                modifiers: Modifiers::NONE,
-            });
+            // In one frame, because the time between frames here is too long.
+            p.input_mut()
+                .events
+                .push(eframe::egui::Event::PointerButton {
+                    pos: place,
+                    button: eframe::egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Modifiers::NONE,
+                });
         }
         p.step();
     }

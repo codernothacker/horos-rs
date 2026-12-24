@@ -114,6 +114,12 @@ pub trait Feature {
     /// that opens a tab.
     fn status(&mut self, _: &mut Ui, _: &mut FeatureContext) {}
 
+    /// [`Self::status`] has something to say now. While images fill the window, the status bar
+    /// is only there for that.
+    fn has_status(&self) -> bool {
+        false
+    }
+
     /// Work that goes on, for the list "Activity" beside the studies.
     fn activity(&self) -> Vec<Activity> {
         Vec::new()

@@ -16,9 +16,10 @@ use viewer_dicom_core::DicomFile;
 use viewer_engine::{DicomSource, EdgeLabels, PixelUnit};
 use viewer_library::{SeriesRow, Thumbnail};
 use viewer_mpr::{BuildError, BuildOptions, Frames, Selection, SourceFrames, Spacing, StackPlan};
-use viewer_render::{Shading, 
+use viewer_render::{
     Camera, FULL, GpuVolume, Projection, Quality, RayMode, RaycastJob, Raycaster, RenderError,
-    ScalarFormat, TransferFunction, TransferPoint, ViewFrom, VolumeOptions, VolumeShape, headless,
+    ScalarFormat, Shading, TransferFunction, TransferPoint, ViewFrom, VolumeOptions, VolumeShape,
+    headless,
 };
 use viewer_types::{FrameRef, PlaneGeometry, Vec3, Volume, dot};
 
@@ -288,7 +289,9 @@ fn crop(volume: Volume) -> Result<Volume, Trouble> {
             voxels.extend_from_slice(&volume.voxels[(z * h + y) * w..][from[0]..to[0]]);
         }
     }
-    let corner = volume.first_slice.pixel_to_patient(from[0] as f64, from[1] as f64);
+    let corner = volume
+        .first_slice
+        .pixel_to_patient(from[0] as f64, from[1] as f64);
     let step = volume.slice_step;
     Ok(Volume {
         dims: size.map(|n| n as u32),

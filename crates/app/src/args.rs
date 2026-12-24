@@ -73,6 +73,8 @@ pub enum FlowPart {
     Roi,
     /// Several images in one: thick slabs and fusion.
     Combine,
+    /// The start screen with the patients.
+    Home,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -206,6 +208,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
                         "combine" => FlowPart::Combine,
+                        "home" => FlowPart::Home,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

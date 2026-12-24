@@ -465,6 +465,32 @@ fn each_patient_can_be_listed_once() {
 }
 
 #[test]
+fn patients_of_one_name_are_found() {
+    let t = Setup::new();
+    let people = [("MUSTER^EVA", "A"), ("Muster^Eva", "B"), ("TEST^EVA", "C")];
+    let nameless = [("", "D"), ("", "E")];
+    for (n, (name, id)) in (1..).zip(people.into_iter().chain(nameless)) {
+        let file = Dicom::new(n, 1, 1)
+            .set(0x0010, 0x0010, "PN", name)
+            .set(0x0010, 0x0020, "LO", id);
+        t.add(id, &file);
+    }
+    t.import();
+    let rows = t.library.studies(&StudyQuery::default()).unwrap().rows;
+    let of = |ids: &[&str]| -> Vec<_> {
+        let of = |id: &&str| rows.iter().find(|r| r.patient_id == *id).unwrap().patient;
+        let mut found: Vec<_> = ids.iter().map(of).collect();
+        found.sort();
+        found
+    };
+    let all = of(&["A", "B", "C", "D", "E"]);
+    assert_eq!(t.library.namesakes(&all).unwrap(), of(&["A", "B"]));
+    // Also when the other one is not on the screen.
+    assert_eq!(t.library.namesakes(&of(&["B", "C"])).unwrap(), of(&["B"]));
+    assert_eq!(t.library.namesakes(&[]).unwrap(), []);
+}
+
+#[test]
 fn a_large_picture_belongs_to_the_files_of_its_series() {
     let t = Setup::new();
     for image in 1..=3 {

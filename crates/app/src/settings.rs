@@ -21,6 +21,8 @@ pub struct Program {
     /// Megabytes of graphics memory for images and volumes. Without it the program chooses by
     /// the kind of the adapter.
     pub graphics_memory_mb: Option<u32>,
+    /// The menu bar is always there, and not only after Alt.
+    pub menu_bar: bool,
 }
 
 /// Each feature defines its own part, with a default for every value.

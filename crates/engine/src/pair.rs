@@ -281,7 +281,7 @@ fn same_size(
     density: [f64; 2],
 ) -> Result<(), Refusal> {
     check_size(from.header, to.header)?;
-    let (Some(view), Some(now)) = (source.view(), target.view()) else {
+    let (Some(view), Some(now)) = (source.free_view(), target.free_view()) else {
         return Err(Refusal::Empty);
     };
     let slice = |v: &Viewport, p: &SyncPeer| p.geometry.slice(v.state().frame).copied();

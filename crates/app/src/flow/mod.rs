@@ -10,6 +10,7 @@ mod combine;
 mod compare;
 mod cpr;
 mod handover;
+mod home;
 mod media;
 mod metadata;
 mod migrate;
@@ -473,6 +474,7 @@ impl Flow {
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
             FlowPart::Combine => combine::steps(),
+            FlowPart::Home => home::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

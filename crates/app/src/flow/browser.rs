@@ -13,13 +13,14 @@ use viewer_library::{AlbumKind, StudyFilter, StudySort};
 /// Studies in the library when this part began.
 static ALL: AtomicU32 = AtomicU32::new(0);
 
-type Begin = fn(&mut App) -> Result<(), String>;
+pub(super) type Begin = fn(&mut App) -> Result<(), String>;
 /// `None` while it is not done, else a line for the report.
-type End = fn(&mut App) -> Result<Option<String>, String>;
+pub(super) type End = fn(&mut App) -> Result<Option<String>, String>;
 
 pub fn steps() -> Vec<Box<dyn Step>> {
     let step = |name, begin: Begin, end: End| -> Box<dyn Step> { Box::new(Do(name, begin, end)) };
     vec![
+        step("menu-bar", menu_bar, idle),
         Box::new(Menu(Some(20.0))),
         Box::new(Menu(None)),
         step("small-pictures", small_pictures, pictures),
@@ -93,6 +94,12 @@ impl Step for Menu {
     }
 }
 
+/// It is hidden until somebody wants it.
+fn menu_bar(app: &mut App) -> Result<(), String> {
+    app.settings_mut().program.menu_bar = true;
+    Ok(())
+}
+
 fn select_all(app: &mut App) -> Result<(), String> {
     app.browser.select_all();
     Ok(())
@@ -160,7 +167,7 @@ fn close_study(app: &mut App) -> Result<(), String> {
 }
 
 /// Everything asked for is on the screen, with the time of the latest query.
-fn idle(app: &mut App) -> Result<Option<String>, String> {
+pub(super) fn idle(app: &mut App) -> Result<Option<String>, String> {
     if let Some(e) = app.browser.trouble() {
         return Err(e.to_owned());
     }
@@ -399,7 +406,7 @@ fn usual_columns(app: &mut App) -> Result<(), String> {
 }
 
 /// A command, and when its result is there.
-struct Do(&'static str, Begin, End);
+pub(super) struct Do(pub &'static str, pub Begin, pub End);
 
 impl Step for Do {
     fn name(&self) -> String {

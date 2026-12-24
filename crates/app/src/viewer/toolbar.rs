@@ -1,16 +1,20 @@
-//! The toolbar above the images: first what Horos has, in its order, then our own.
+//! The tools: those in the dock below the images, and all of them in its menu, first what
+//! Horos has, in its order, then our own.
 
 use super::cine::{MAX_RATE, clock};
+use super::controls::Panel;
 use super::fusion::Over;
 use super::icons::Icon;
 use super::key_images::KeyImages;
 use super::mouse::MouseTool;
 use super::settings::Annotations;
 use super::slab::{Slab, USUAL};
-use super::{Content, LAYOUTS, StudyView, Tile, ViewContext, ViewRequest, is_shown};
+use super::{Content, LAYOUTS, Settings, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
+use crate::look::{Glyph, Size, widgets};
 use crate::mpr::bar::{cluts, numbers};
 use crate::mpr::look::{Look, Unit, full_range, presets};
+use crate::roi::TOOLS;
 use crate::toolbar::{self as bar, Entry, Item, Place};
 use crate::{feature, theme};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
@@ -26,9 +30,10 @@ use viewer_engine::{
 };
 use viewer_library::{SeriesId, SeriesRow};
 use viewer_mpr::{SeriesVolume, View};
+use viewer_roi_tools::Tool as Roi;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-enum Tool {
+pub(super) enum Tool {
     Database,
     Windows,
     Series,
@@ -59,14 +64,83 @@ enum Tool {
     Overlays,
     Smooth,
     Print,
-    /// Why a tile does not follow, and ROIs that are not saved.
-    Notes,
     /// Of the window.
     Close,
 }
 
-/// The name of this kind of toolbar.
-pub const NAME: &str = "viewer";
+/// The name of the dock, for the sheet that chooses its tools.
+pub const DOCK: &str = "dock";
+
+/// A place in the dock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub(super) enum InDock {
+    Mouse(MouseTool),
+    Roi(Roi),
+    /// Whichever ROI tool is used.
+    Rois,
+    Slab,
+    Fusion,
+    Cine,
+    Key,
+    Volume,
+    Do(Tool),
+}
+
+const DOCKED: [Item<InDock>; 24] = {
+    const fn docked(what: InDock, key: &'static str, name: &'static str, rank: u8) -> Item<InDock> {
+        // Those without a rank are only offered.
+        let place = if rank > 0 {
+            Place::Usual
+        } else {
+            Place::Offered
+        };
+        Item {
+            what,
+            key,
+            name,
+            place,
+            rank,
+            active: false,
+        }
+    }
+    use InDock as D;
+    [
+        docked(D::Mouse(MouseTool::Window), "contrast", "Contrast", 20),
+        docked(D::Mouse(MouseTool::Move), "move", "Move", 19),
+        docked(D::Mouse(MouseTool::Zoom), "zoom", "Zoom", 18),
+        docked(D::Mouse(MouseTool::Scroll), "scroll", "Scroll", 12),
+        docked(D::Mouse(MouseTool::Rotate), "rotate", "Rotate", 0),
+        docked(D::Roi(Roi::Length), "length", "Length", 17),
+        docked(D::Roi(Roi::Oval), "oval", "Oval", 15),
+        docked(D::Roi(Roi::Angle), "angle", "Angle", 11),
+        docked(D::Roi(Roi::Arrow), "arrow", "Arrow", 9),
+        docked(D::Rois, "rois", "All ROI Tools", 14),
+        docked(D::Slab, "slab", "Thick Slab", 8),
+        docked(D::Fusion, "fusion", "Fusion", 7),
+        docked(D::Cine, "cine", "Cine", 13),
+        docked(D::Volume, "volume", "2D/3D", 16),
+        docked(D::Key, "key", "Key Image", 10),
+        docked(D::Do(Tool::Reset), "reset", "Reset", 0),
+        docked(D::Do(Tool::Fit), "fit", "Scale to Fit", 0),
+        docked(D::Do(Tool::Actual), "actual", "Actual Size", 0),
+        docked(D::Do(Tool::Invert), "invert", "Invert", 0),
+        docked(
+            D::Do(Tool::FlipHorizontal),
+            "flip-horizontal",
+            "Flip Horizontal",
+            0,
+        ),
+        docked(
+            D::Do(Tool::FlipVertical),
+            "flip-vertical",
+            "Flip Vertical",
+            0,
+        ),
+        docked(D::Do(Tool::Overlays), "overlays", "Overlays", 0),
+        docked(D::Do(Tool::Smooth), "smooth", "Smooth", 0),
+        docked(D::Do(Tool::Print), "print", "Print", 0),
+    ]
+};
 
 /// The rank says what goes into the menu first when the window is narrow.
 const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> Entry<Tool> {
@@ -80,7 +154,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 32] = {
+const ENTRIES: [Entry<Tool>; 31] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -114,14 +188,6 @@ const ENTRIES: [Entry<Tool>; 32] = {
         item(T::Smooth, "smooth", "Smooth", 3),
         item(T::Print, "print", "Print", 9),
         Entry::Item(Item {
-            what: T::Notes,
-            key: "notes",
-            name: "",
-            place: Place::Always,
-            rank: 0,
-            active: true,
-        }),
-        Entry::Item(Item {
             what: T::Close,
             key: "window-buttons",
             name: "",
@@ -131,6 +197,25 @@ const ENTRIES: [Entry<Tool>; 32] = {
         }),
     ]
 };
+
+fn roi_glyph(tool: Roi) -> (Glyph, &'static str) {
+    match tool {
+        Roi::Select => (Glyph::Pointer, "Select"),
+        Roi::Length => (Glyph::Length, "Length"),
+        Roi::Arrow => (Glyph::Arrow, "Arrow"),
+        Roi::Angle => (Glyph::Angle, "Angle"),
+        Roi::Cobb => (Glyph::Angle, "Cobb angle"),
+        Roi::Rect => (Glyph::Box, "Rectangle"),
+        Roi::Oval => (Glyph::Oval, "Oval"),
+        Roi::ClosedPolygon => (Glyph::Polygon, "Closed polygon"),
+        Roi::OpenPolygon => (Glyph::Polygon, "Open polygon"),
+        Roi::Pencil => (Glyph::Pencil, "Pencil"),
+        Roi::Point => (Glyph::Point, "Point"),
+        Roi::Text => (Glyph::Text, "Text"),
+        Roi::Brush => (Glyph::Brush, "Brush"),
+        Roi::Eraser => (Glyph::Close, "Eraser"),
+    }
+}
 
 /// Several series can have the same description, so here the number belongs to it.
 fn in_list(row: &SeriesRow) -> String {
@@ -201,37 +286,187 @@ impl StudyView {
         contents.filter_map(|c| c.marks.refused.as_deref()).next()
     }
 
-    pub(super) fn tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
-        let noted = self.rois.tool().is_none() && self.rois.is_unsaved()
-            || self.refused().is_some() && !cx.settings.annotations;
-        let playing = self.active().is_some_and(Content::playing);
-        let fused = self.active().is_some_and(|c| c.over().is_some());
-        let slab = self.active().is_some_and(|c| c.slab().is_some());
-        let entries: Vec<_> = ENTRIES
-            .into_iter()
-            .filter(|e| noted || !matches!(e, Entry::Item(i) if i.what == Tool::Notes))
-            .map(|e| match e {
-                Entry::Item(i) => Entry::Item(Item {
-                    active: i.active
-                        || match i.what {
-                            Tool::Browse => playing,
-                            Tool::Fusion => fused,
-                            Tool::ThickSlab => slab,
-                            _ => false,
-                        },
-                    ..i
-                }),
-                Entry::Space => Entry::Space,
-            })
-            .collect();
-        let mut look = std::mem::take(&mut cx.settings.toolbar);
-        let changed = bar::show(ui, NAME, &mut look, &entries, |ui, tool| {
-            self.tool(ui, cx, tool);
-        });
-        cx.settings.toolbar = look;
-        if changed {
-            cx.requests.push(ViewRequest::SaveSettings);
+    pub(super) fn is_noted(&self, settings: &Settings) -> bool {
+        self.rois.tool().is_none() && self.rois.is_unsaved()
+            || self.refused().is_some() && !settings.annotations
+    }
+
+    /// Why a tile does not follow, and ROIs that are not saved.
+    pub(super) fn warnings(&mut self, ui: &mut Ui, cx: &ViewContext) {
+        if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
+            theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
         }
+        self.rois.unsaved_mark(ui);
+    }
+
+    /// All tools below each other, for the menu of the dock.
+    pub(super) fn all_tools(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        for entry in ENTRIES {
+            match entry {
+                Entry::Item(item) => {
+                    ui.push_id(item.what, |ui| self.tool(ui, cx, item.what));
+                    ui.separator();
+                }
+                Entry::Space => {}
+            }
+        }
+        let hint = "Hide controls (J)";
+        if ui.button(hint).clicked() {
+            cx.settings.controls_hidden = true;
+            ui.close();
+        }
+        if ui.button("Choose what is in the dock\u{2026}").clicked() {
+            bar::open_sheet(ui.ctx(), DOCK);
+            ui.close();
+        }
+        if ui.button("Menu bar (Alt)").clicked() {
+            cx.requests.push(ViewRequest::MenuBar);
+            ui.close();
+        }
+    }
+
+    /// With the one that is used marked, so that it is always there.
+    pub(super) fn dock_entries(&self, panel: Panel) -> Vec<Entry<InDock>> {
+        let entry = |item: Item<InDock>| {
+            let active = match (item.what, panel) {
+                (InDock::Mouse(a), Panel::Mouse(b)) => a == b,
+                (InDock::Roi(tool), Panel::Rois) => self.rois.tool() == Some(tool),
+                (InDock::Rois, Panel::Rois) => !self.has_own_place(),
+                (InDock::Slab, Panel::Slab)
+                | (InDock::Fusion, Panel::Fusion)
+                | (InDock::Cine, Panel::Cine) => true,
+                _ => false,
+            };
+            Entry::Item(Item { active, ..item })
+        };
+        DOCKED.into_iter().map(entry).collect()
+    }
+
+    /// The ROI tool that is used is one of those beside the button for all.
+    fn has_own_place(&self) -> bool {
+        let own = [Roi::Length, Roi::Oval, Roi::Angle, Roi::Arrow];
+        self.rois.tool().is_some_and(|t| own.contains(&t))
+    }
+
+    pub(super) fn dock_item(
+        &mut self,
+        ui: &mut Ui,
+        size: Size,
+        item: Item<InDock>,
+        cx: &mut ViewContext,
+    ) {
+        let on = item.active;
+        let mut show = |glyph, name: &str, hint: &str| {
+            widgets::dock_tool(ui, size, glyph, on, name, hint, "").clicked()
+        };
+        match item.what {
+            InDock::Mouse(tool) => {
+                let (glyph, name) = match tool {
+                    MouseTool::Window => (Glyph::Contrast, "Contrast"),
+                    MouseTool::Move => (Glyph::Move, "Move"),
+                    MouseTool::Zoom => (Glyph::Zoom, "Zoom"),
+                    MouseTool::Scroll => (Glyph::Scroll, "Scroll"),
+                    MouseTool::Rotate => (Glyph::Turn, "Rotate"),
+                };
+                if show(glyph, name, tool.hint()) {
+                    self.rois.set_tool(None);
+                    self.extra = None;
+                    cx.settings.mouse.left = tool;
+                    cx.requests.push(ViewRequest::SaveSettings);
+                }
+            }
+            InDock::Roi(tool) => {
+                let (glyph, name) = roi_glyph(tool);
+                let key = TOOLS.iter().find(|t| t.0 == tool);
+                let key = key.map_or(String::new(), |t| format!(" ({})", t.2.name()));
+                if show(glyph, name, &format!("{name}{key}")) {
+                    self.rois.set_tool((!on).then_some(tool));
+                }
+            }
+            InDock::Rois => {
+                let other = self.rois.tool().filter(|_| on);
+                let (glyph, name) = other.map_or((Glyph::Pencil, "Draw"), roi_glyph);
+                if show(glyph, name, "Measure and draw ROIs (M)") {
+                    let used = self.rois.tool().is_some() && on;
+                    self.rois.set_tool((!used).then_some(Roi::Select));
+                }
+            }
+            InDock::Slab | InDock::Fusion | InDock::Cine => {
+                let (panel, glyph, name, hint) = match item.what {
+                    InDock::Slab => (Panel::Slab, Glyph::Slab, "Thick slab", "Thick slab tools"),
+                    InDock::Fusion => (Panel::Fusion, Glyph::Layers, "Fusion", "Fusion tools"),
+                    _ => (Panel::Cine, Glyph::Film, "Cine", "Cine tools"),
+                };
+                if show(glyph, name, hint) {
+                    self.rois.set_tool(None);
+                    self.extra = (!on).then_some(panel);
+                }
+            }
+            InDock::Key => {
+                let on = self.active().is_some_and(Content::is_key);
+                let hint = "Key image (K)";
+                ui.add_enabled_ui(self.active().is_some(), |ui| {
+                    let side = size.control();
+                    if widgets::plain(ui, side, Glyph::Mark, on, hint, "").clicked() {
+                        self.toggle_key(cx.services);
+                    }
+                });
+            }
+            InDock::Volume => {
+                let name = "2D/3D";
+                let button = widgets::plain(ui, size.control(), Glyph::Cube, false, name, "");
+                egui::Popup::menu(&button).show(|ui| self.volume_entries(ui, cx));
+            }
+            InDock::Do(tool) => self.single(ui, size, tool, cx),
+        }
+    }
+
+    /// A tool that does one thing at once.
+    fn single(&mut self, ui: &mut Ui, size: Size, tool: Tool, cx: &mut ViewContext) {
+        let state = self.active().map(|c| c.viewport.state());
+        let (glyph, hint, on) = match tool {
+            Tool::Fit => (Glyph::Fit, "Fit (F)", false),
+            Tool::Actual => (Glyph::Box, "One screen pixel per image pixel", false),
+            Tool::Invert => {
+                let on = state.is_some_and(|s| s.invert);
+                (Glyph::Contrast, "Invert (I)", on)
+            }
+            Tool::FlipHorizontal => (Glyph::Sort, "Flip left to right (H)", false),
+            Tool::FlipVertical => (Glyph::Sort, "Flip top to bottom (V)", false),
+            Tool::Overlays => (Glyph::Text, "Overlays (O)", cx.settings.overlays),
+            Tool::Smooth => {
+                let on = self.active().map_or(self.smooth, Content::is_smooth);
+                (Glyph::Brush, "Smooth pixels (S)", on)
+            }
+            Tool::Print => (Glyph::Print, "Print or save as PDF", false),
+            _ => (Glyph::Reset, "Reset (R)", false),
+        };
+        if !widgets::plain(ui, size.control(), glyph, on, hint, "").clicked() {
+            return;
+        }
+        match tool {
+            Tool::Fit => self.apply(Command::SetZoom(Zoom::Fit)),
+            Tool::Actual => self.apply(Command::SetZoom(Zoom::Scale(1.0))),
+            Tool::Invert => self.apply(Command::ToggleInvert),
+            Tool::FlipHorizontal => self.apply(Command::FlipHorizontal),
+            Tool::FlipVertical => self.apply(Command::FlipVertical),
+            Tool::Overlays => {
+                cx.settings.overlays = !on;
+                cx.requests.push(ViewRequest::SaveSettings);
+            }
+            Tool::Smooth => self.toggle_smooth(cx),
+            Tool::Print => self.print(cx),
+            _ => self.apply(Command::Reset),
+        }
+    }
+
+    pub(super) fn slab_group(&mut self, ui: &mut Ui) {
+        let several = self.active().is_some_and(|c| c.viewport.frame_count() > 1);
+        ui.add_enabled_ui(several, |ui| self.slab_tools(ui));
+    }
+
+    pub(super) fn fusion_group(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+        self.fusion_tools(ui, cx);
     }
 
     fn tool(&mut self, ui: &mut Ui, cx: &mut ViewContext, tool: Tool) {
@@ -368,14 +603,6 @@ impl StudyView {
                 }
                 return;
             }
-            Tool::Notes => {
-                return bar::group(ui, "", |ui| {
-                    if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
-                        theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
-                    }
-                    self.rois.unsaved_mark(ui);
-                });
-            }
             Tool::Close => return bar::group(ui, "", |ui| self.window_buttons(ui, cx)),
             Tool::Invert => ("Invert", Icon::Invert, "Invert (I)", Command::ToggleInvert),
             Tool::FlipHorizontal => (
@@ -448,7 +675,7 @@ impl StudyView {
     }
 
     /// How the view is divided, and how many images of a series are side by side.
-    fn layout_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+    pub(super) fn layout_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let icon = Icon::Grid(self.grid.rows().min(4), self.grid.columns().min(4));
         bar::menu(ui, "Windows", icon, "Windows", false, |ui| {
             for (rows, columns) in LAYOUTS {
@@ -505,6 +732,15 @@ impl StudyView {
         ui.add_enabled_ui(series.is_some(), |ui| {
             let hint = "The series of the active view in another way";
             bar::menu(ui, "2D/3D", Icon::Volume, hint, false, |ui| {
+                self.volume_entries(ui, cx);
+            });
+        });
+    }
+
+    fn volume_entries(&self, ui: &mut Ui, cx: &ViewContext) {
+        let series = self.active().map(|c| (c.row.id, c.row.frame_count > 1));
+        ui.add_enabled_ui(series.is_some(), |ui| {
+            ui.scope(|ui| {
                 use feature::{Command as C, Kind, Request};
                 let Some((id, several)) = series else {
                     return;
@@ -751,7 +987,7 @@ impl StudyView {
         ui.data_mut(|d| d.insert_temp(id, right));
     }
 
-    fn link_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+    pub(super) fn link_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let before = cx.settings.clone();
         let open = bar::menu(ui, "Link", Icon::Link, "Link", true, |ui| {
             let s = &mut *cx.settings;
@@ -832,7 +1068,7 @@ impl StudyView {
     }
 
     /// Level and width as numbers, to type or to drag.
-    fn window_fields(&mut self, ui: &mut Ui) {
+    pub(super) fn window_fields(&mut self, ui: &mut Ui) {
         let Some(content) = self.active_mut() else {
             return;
         };
@@ -940,11 +1176,19 @@ fn annotations(ui: &mut Ui, cx: &mut ViewContext) {
                         "Basic",
                         "Without the name of the patient",
                     ),
-                    (Annotations::Full, "Full", "With the name of the patient"),
+                    (Annotations::Full, "Full", "All corners, as in Horos"),
+                ],
+                [
+                    (
+                        Annotations::Simple,
+                        "Simple",
+                        "Who it is, when, which image and its window",
+                    ),
+                    (Annotations::Simple, "", ""),
                 ],
             ] {
                 ui.horizontal(|ui| {
-                    for (level, name, hint) in row {
+                    for (level, name, hint) in row.into_iter().filter(|r| !r.1.is_empty()) {
                         let radio = egui::RadioButton::new(now == level, name);
                         let width = if is_in_menu(ui) { 80.0 } else { 56.0 };
                         let size = vec2(width, ui.spacing().interact_size.y);
@@ -1021,7 +1265,7 @@ impl StudyView {
     }
 
     /// Loop and speed, and the rest of what can be set in a menu.
-    fn rate(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
+    pub(super) fn rate(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         const WIDTH: f32 = 128.0;
         let now = clock(ui.ctx());
         let usual = cx.settings.cine_rate;

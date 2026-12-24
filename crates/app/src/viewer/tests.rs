@@ -1,6 +1,6 @@
 //! Open studies, with clicks, keys and drags.
 
-use super::{State, StudyView, Tile};
+use super::{State, StudyView, Tile, Title};
 use crate::app::App;
 use crate::testing::*;
 use eframe::egui::{self, Key, Modifiers, PointerButton, vec2};
@@ -385,16 +385,34 @@ fn corner_text_never_meets() {
         ..FrameHeader::default()
     });
     let loaded = LoadedFrame::new(frame, Arc::clone(&header));
-    for hide_identity in [false, true] {
+    // The date as in the corner of an image that is not below the name.
+    let title = |hidden: bool| Title {
+        title: "14 November 2025".into(),
+        day: "14 Nov 2025".into(),
+        who: (!hidden).then(|| {
+            (
+                "Example-Wolfes, Alexandra".into(),
+                "EX-0123456, 1 Feb 1960, F".into(),
+            )
+        }),
+        color: crate::look::NOW,
+    };
+    let levels = [false, true].map(|hide| [false, true].map(|simple| (hide, simple)));
+    for (hide_identity, simple) in levels.into_iter().flatten() {
         for side in [150.0, 250.0, 400.0] {
             let area = Rect::from_min_size(pos2(10.0, 10.0), vec2(side, side));
             let mut viewport = Viewport::new(2048, [f64::from(side); 2]);
             viewport.set_image(ImageInfo::of(&loaded));
             let header = Arc::clone(&header);
+            let title = title(hide_identity);
             let mut p = egui_kittest::Harness::new_ui_state(
                 move |ui, written: &mut Vec<(String, Rect)>| {
                     crate::theme::apply(ui.ctx());
                     let text = ImageText {
+                        title: simple.then_some(&title),
+                        series: "Thorax with a long description".into(),
+                        obstacles: Vec::new(),
+                        free: area,
                         header: &header,
                         viewport: &viewport,
                         settings: &Settings {
@@ -423,7 +441,8 @@ fn corner_text_never_meets() {
                 }
             }
             let has = |start: &str| written.iter().any(|w| w.0.starts_with(start));
-            assert!(has("Im: 1/2048") && has("WL: "), "{side}: {written:?}");
+            let number = if simple { "1 of 2048" } else { "Im: 1/2048" };
+            assert!(has(number) && has("WL: "), "{side}: {written:?}");
             assert_eq!(has("Example-Wolfes"), !hide_identity, "{side}: {written:?}");
             // Four letters and the lines above are never left out.
             assert!(written.len() >= 6, "{side}: {written:?}");

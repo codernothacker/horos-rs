@@ -3,13 +3,16 @@
 use super::Settings;
 use super::cell::Cell;
 use super::cine::Player;
+use super::controls;
 use super::fusion::{Mark, Over, SavedOver};
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
 use super::mouse::{Buttons, Drag};
+use super::settings::Annotations;
 use super::slab::Slab;
-use super::text::{ImageText, image_text};
+use super::text::{ImageText, Title, image_text};
+use crate::browser::series_title;
 use crate::films;
 use crate::roi::{Canvas, Place};
 use crate::theme;
@@ -64,6 +67,10 @@ pub struct Content {
     cells: Vec<Cell>,
     /// What the loader was last told. `None` while the tile is not visible.
     focus: Option<Focus>,
+    /// Where no controls are, and what these cover at each side of the first image, in screen
+    /// pixels.
+    free: Rect,
+    margins: [f64; 4],
     /// Of the last step: positive, negative, or 0.
     direction: i32,
     wheel: f32,
@@ -103,6 +110,15 @@ pub struct TileInput<'a> {
     pub active: bool,
     /// Only with several tiles does the active one need a mark.
     pub mark_active: bool,
+    /// Without it the corners have all, also at the simple level.
+    pub title: Option<&'a Title>,
+}
+
+impl TileInput<'_> {
+    /// Of the study.
+    fn color(&self) -> eframe::egui::Color32 {
+        self.title.map_or(theme::ACTIVE, |t| t.color)
+    }
 }
 
 /// The place of a warning, and it in lines.
@@ -179,9 +195,12 @@ impl Tile {
             Self::Open(content) => content.draw(ui, rect, response, input),
         }
         if input.active && input.mark_active {
-            let line = Stroke::new(FRAME, theme::ACTIVE);
+            // Around all of it that would be the strongest thing on the screen.
+            let line = Stroke::new(1.0, input.color().gamma_multiply(0.6));
             ui.painter()
                 .rect_stroke(rect, 0.0, line, StrokeKind::Inside);
+            let top = Rect::from_min_size(rect.min, vec2(rect.width(), 3.0));
+            ui.painter().rect_filled(top, 0.0, input.color());
         }
     }
 }
@@ -199,6 +218,8 @@ impl Content {
             over: None,
             cells: vec![Cell::default()],
             focus: None,
+            free: Rect::EVERYTHING,
+            margins: [0.0; 4],
             direction: 0,
             wheel: 0.0,
             dragging: None,
@@ -575,6 +596,23 @@ impl Content {
         inside.then(|| (hit, plane.pixel_to_patient(pixel[0], pixel[1])))
     }
 
+    /// `free` is where no controls are. There the image is fitted, and text goes there.
+    pub fn leave_free(&mut self, rect: Rect, free: Rect, scale: f64) {
+        self.free = if free.width() > 60.0 && free.height() > 60.0 {
+            free
+        } else {
+            rect
+        };
+        let sides = [
+            self.free.left() - rect.left(),
+            self.free.top() - rect.top(),
+            rect.right() - self.free.right(),
+            rect.bottom() - self.free.bottom(),
+        ];
+        self.margins = sides.map(|v| (f64::from(v) * scale).round().max(0.0));
+        self.viewport.set_margins(self.margins);
+    }
+
     /// The images on the screen, for the ROI tools.
     pub fn canvases(&self, rect: Rect, scale: f64) -> Vec<Canvas> {
         let places = self.places(rect, scale).into_iter();
@@ -673,6 +711,7 @@ impl Content {
         if let Some((_, first)) = places.first() {
             self.viewport
                 .resize([first.width, first.height].map(|v| v.max(1.0)));
+            self.viewport.set_margins(self.margins);
         }
         let under = |p: Pos2| places.iter().position(|(r, _)| r.contains(p));
         if self.cells.len() > 1
@@ -706,26 +745,27 @@ impl Content {
             WidgetInfo::labeled(Role::Image, true, text)
         });
         let places = self.places(rect, scale);
+        let spots = self.free_of_text(&places, input.settings);
         let current = self.viewport.state().frame.checked_sub(self.tiling.first);
         let marks = std::mem::take(&mut self.marks);
         let refused = marks.refused.as_deref();
         let refused = refused.filter(|_| input.settings.annotations);
-        let mut refused = refused.zip(places.first().map(|p| p.0));
+        let mut refused = refused.zip(spots.first().map(|p| p.0));
         let chip =
             refused.map(|(text, rect)| (text, refusal_place(ui, rect, text, theme::WARN, 0.0)));
         // How far down the next one goes, for each cell.
         let mut down = vec![0.0; places.len()];
         let mut placed = |cell: usize, place: &Notice| {
-            if let (Some(down), Some((rect, _))) = (down.get_mut(cell), places.get(cell)) {
+            if let (Some(down), Some((rect, _))) = (down.get_mut(cell), spots.get(cell)) {
                 *down = place.0.bottom() - rect.top() - 26.0 + 4.0;
             }
         };
         if let Some((_, place)) = &chip {
             placed(0, place);
         }
-        let faults = self.faults(ui, &places, chip.as_ref().map(|c| c.1.0.height()));
+        let faults = self.faults(ui, &spots, chip.as_ref().map(|c| c.1.0.height()));
         faults.iter().for_each(|f| placed(f.0, &f.2));
-        let more = self.kinds(ui, &places, &down);
+        let more = self.kinds(ui, &spots, &down);
         for (i, (rect, place)) in places.iter().enumerate() {
             let cell = &mut self.cells[i];
             let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
@@ -774,19 +814,10 @@ impl Content {
                 let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
                 let kinds = more.iter().filter(|m| m.0 == i).map(|m| m.2.0);
                 let taken = chip.into_iter().chain(fault).chain(kinds).collect();
-                self.annotate(
-                    ui,
-                    i,
-                    *rect,
-                    viewport,
-                    response,
-                    scale,
-                    input.settings,
-                    taken,
-                );
+                self.annotate(ui, i, *rect, viewport, response, scale, input, taken);
             }
             if places.len() > 1 && current == Some(i) {
-                let line = Stroke::new(2.0, theme::ACTIVE);
+                let line = Stroke::new(2.0, input.color());
                 ui.painter()
                     .rect_stroke(*rect, 0.0, line, StrokeKind::Inside);
             }
@@ -805,6 +836,22 @@ impl Content {
             refusal(ui, ("kind", cell, i), &mark.text, place, &mark.hint);
         }
         self.marks = marks;
+    }
+
+    /// Where notices can begin in each cell: not below controls, and not on the date and the
+    /// name.
+    fn free_of_text(&self, places: &[(Rect, Area)], settings: &Settings) -> Vec<(Rect, Area)> {
+        let simple = settings.level() == Annotations::Simple;
+        let spot = |(at, (rect, area)): (usize, &(Rect, Area))| {
+            let mut free = self.free.intersect(*rect);
+            // In a wide image they have room between these.
+            if simple && at == 0 && free.width() < 800.0 {
+                let height = if free.width() < 330.0 { 30.0 } else { 40.0 };
+                *free.top_mut() += height;
+            }
+            (free, *area)
+        };
+        places.iter().enumerate().map(spot).collect()
     }
 
     /// What is wrong with the videos on the screen, with the number of the cell. This is not an
@@ -916,9 +963,10 @@ impl Content {
         viewport: &Viewport,
         response: &Response,
         scale: f64,
-        settings: &Settings,
+        input: &TileInput,
         mut taken: Vec<Rect>,
     ) {
+        let settings = input.settings;
         let player = self.player.as_ref().filter(|p| at == 0 && p.playing());
         let shown = self.cells[at].on_screen().map(|o| o.index);
         let line = |text: String, rank| AnnotationLine { text, rank };
@@ -969,7 +1017,12 @@ impl Content {
             let over = over.map_or(String::new(), |v| format!("  {v}"));
             value.map_or(String::new(), |v| format!("{v}{slab}{over}"))
         });
+        let simple = settings.level() == Annotations::Simple;
         let text = ImageText {
+            title: input.title.filter(|_| simple),
+            series: series_title(&self.row),
+            obstacles: controls::taken(ui.ctx()),
+            free: self.free.intersect(rect),
             header: &o.frame.header,
             viewport,
             settings,

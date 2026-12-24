@@ -212,6 +212,19 @@ impl Browser {
         !self.faces.waits
     }
 
+    /// For the flow.
+    pub fn show_drawer(&mut self, open: bool) {
+        self.drawer = open;
+    }
+
+    /// For the flow.
+    pub fn step_to_oldest(&mut self) {
+        let oldest = self.history.last().map(|r| r.id);
+        if let (Some((place, _)), Some(oldest)) = (self.selection.focus(), oldest) {
+            self.select(place, oldest);
+        }
+    }
+
     /// Goes to another study of the patient on the page: 1 is the one before in time.
     pub(super) fn step_in_time(&mut self, by: isize) {
         let Some((place, study)) = self.selection.focus() else {
@@ -592,8 +605,6 @@ impl Browser {
         let mut signs: Vec<(&dyn Symbol, Color32)> = Vec::new();
         if clash {
             signs.push((&icons::Attention, WARN));
-        } else if let Some(fresh) = &fresh {
-            signs.push((fresh, look::NOW));
         }
         if row.locked {
             signs.push((&icons::Lock, DIM));
@@ -646,7 +657,15 @@ impl Browser {
         self.row_input(ui, &response, index, row.id, cx);
         // Not while it is dragged or its menu is open.
         if !response.dragged() && !response.context_menu_opened() {
-            response.on_hover_ui(|ui| hint(ui, &who, &row, face.same_name, clash));
+            let report = (!report.is_empty()).then(|| format!("Report: {}", report.to_lowercase()));
+            let notes = [
+                (face.same_name).then(|| ("Another patient has the same name".into(), WARN)),
+                clash.then(|| ("Files of this study need a decision".into(), WARN)),
+                fresh.map(|f| (f.words().into(), DIM)),
+                (row.locked).then(|| ("Locked: it cannot be deleted".into(), DIM)),
+                report.map(|r| (r, DIM)),
+            ];
+            response.on_hover_ui(|ui| hint(ui, &who, &row, notes.into_iter().flatten()));
         }
     }
 
@@ -686,7 +705,7 @@ impl Browser {
     fn more_menu(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         let some = !self.selected().is_empty();
         ui.add_enabled_ui(some, |ui| {
-            ui.menu_button("Selected Exam", |ui| self.page_menu(ui, cx));
+            look::search::sub(ui, "Selected Exam", |ui| self.page_menu(ui, cx));
         });
         ui.separator();
         ui.add_enabled_ui(!cx.open_studies.is_empty(), |ui| {
@@ -694,6 +713,9 @@ impl Browser {
                 cx.requests.push(Request::ShowViewers);
             }
         });
+        if ui.button("Menu bar").clicked() {
+            cx.requests.push(Request::ShowMenu);
+        }
         let mut filters = self.show_filters;
         if ui.checkbox(&mut filters, "More filters").clicked() {
             self.show_filters = filters;
@@ -791,7 +813,7 @@ pub(super) fn import_entries(ui: &mut Ui, cx: &mut BrowserContext) {
     }
 }
 
-fn hint(ui: &mut Ui, who: &Name, row: &StudyRow, same: bool, clash: bool) {
+fn hint(ui: &mut Ui, who: &Name, row: &StudyRow, notes: impl Iterator<Item = (String, Color32)>) {
     let line = |ui: &mut Ui, words: &str, weight, color| {
         let words = egui::RichText::new(words).font(look::text(look::NOTE, weight));
         ui.label(words.color(color));
@@ -803,13 +825,8 @@ fn hint(ui: &mut Ui, who: &Name, row: &StudyRow, same: bool, clash: bool) {
     line(ui, &facts(row).join(", "), Weight::Medium, INK);
     let when = dates::at(&row.study_date, &row.study_time);
     line(ui, &format!("{}, {when}", title(row)), Weight::Medium, DIM);
-    if same {
-        let words = "Another patient has the same name";
-        line(ui, words, Weight::Medium, WARN);
-    }
-    if clash {
-        let words = "Files of this study need a decision";
-        line(ui, words, Weight::Medium, WARN);
+    for (words, color) in notes {
+        line(ui, &words, Weight::Medium, color);
     }
 }
 

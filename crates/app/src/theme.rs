@@ -42,10 +42,6 @@ pub const KEY: Color32 = Color32::from_rgb(255, 255, 0);
 pub const RULER: Color32 = Color32::from_rgb(0, 255, 0);
 /// Where another plane cuts an image.
 pub const CUT: Color32 = Color32::from_rgb(0, 190, 0);
-/// Behind the series that is in the view that is used, and those in the others.
-pub const SERIES_ACTIVE: Color32 = Color32::from_rgb(252, 177, 141);
-pub const WARN_ON_LIGHT: Color32 = Color32::from_rgb(140, 40, 0);
-pub const SERIES_SHOWN: Color32 = Color32::from_rgb(249, 240, 140);
 pub const ANNOTATION: Color32 = Color32::WHITE;
 
 /// The type sizes: lists and controls, and what is below icons and in small
@@ -135,6 +131,12 @@ pub fn dock_style(ui: &Ui) -> egui_dock::Style {
     s.tab_bar.bg_fill = WELL;
     s.tab_bar.hline_color = LINE;
     s.tab_bar.height = 28.0;
+    // It is hidden by the program, and not for the user to bring back.
+    s.buttons.show_tab_bar_size = 0.0;
+    s.buttons.show_tab_bar_hover_expand = 0.0;
+    s.buttons.show_tab_bar_color = Color32::TRANSPARENT;
+    s.buttons.show_tab_bar_active_color = Color32::TRANSPARENT;
+    s.tab.tab_body.hidden_tab_bar_drag_height = Some(0.0);
     s.tab_bar.corner_radius = CornerRadius::ZERO;
     s.tab.tab_body.inner_margin = Margin::ZERO;
     s.tab.tab_body.stroke = Stroke::NONE;

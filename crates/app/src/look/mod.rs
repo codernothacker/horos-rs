@@ -5,6 +5,7 @@
 // Until the start screen and the viewer use all of it.
 #![allow(dead_code)]
 
+mod day;
 mod font;
 pub mod glyph;
 pub mod search;
@@ -12,6 +13,7 @@ pub mod search;
 mod tests;
 pub mod widgets;
 
+pub use day::{day, day_title};
 pub use font::{Weight, fonts, more_letters, text};
 pub use glyph::Glyph;
 

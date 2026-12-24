@@ -59,6 +59,8 @@ pub struct Hero {
     pub series: SeriesId,
     pub kind: Kind,
     pub sides: EdgeLabels,
+    /// Where something is in it, from the left to the right, as parts of its width.
+    pub span: [f32; 2],
     pub texture: TextureHandle,
 }
 
@@ -75,6 +77,22 @@ impl Hero {
             Kind::Image(n, of) => format!("Preview: image {n} of {of}"),
         }
     }
+}
+
+fn span(image: &ColorImage) -> [f32; 2] {
+    let wide = image.width();
+    let mut ends = [wide, 0];
+    for row in image.pixels().chunks_exact(wide.max(1)) {
+        let there = |p: &egui::Color32| p.a() > 24;
+        if let Some(first) = row.iter().position(there) {
+            ends[0] = ends[0].min(first);
+            ends[1] = ends[1].max(row.iter().rposition(there).unwrap_or(first) + 1);
+        }
+    }
+    if ends[0] >= ends[1] {
+        return [0.0, 1.0];
+    }
+    ends.map(|x| x as f32 / wide as f32)
 }
 
 struct Made {
@@ -269,6 +287,7 @@ impl Heroes {
                         series: made.series,
                         kind: made.kind,
                         sides: made.sides,
+                        span: span(&made.image),
                         texture: ctx.load_texture("large picture", made.image, options),
                     });
                 }

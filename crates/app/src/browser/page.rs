@@ -69,7 +69,7 @@ impl Heights {
 
 impl Browser {
     /// The study that the page is about.
-    pub(super) fn page_row(&self) -> Option<&StudyRow> {
+    pub fn page_row(&self) -> Option<&StudyRow> {
         let (index, study) = self.selection.focus()?;
         let past = self.history.iter().find(|r| r.id == study);
         past.or_else(|| self.row(index).filter(|r| r.id == study))
@@ -82,6 +82,8 @@ impl Browser {
                 let detail = "Drop files or folders with DICOM images here, or use \"Import\".";
                 crate::theme::notice(ui, rect, title, detail, INK);
             }
+            self.hero_caption = None;
+            self.say_what_it_is_for(ui, rect, size);
             return;
         };
         self.page_seen = true;
@@ -94,8 +96,10 @@ impl Browser {
             pos2(rect.right() - wide + 0.03 * wide, top + 0.4 * air),
             vec2(wide, wide * 0.9),
         );
-        let letters = self.hero_ui(ui, place, &row, size, cx);
         let column = (rect.width() - 0.80 * wide).max(180.0);
+        // The buttons and the line of time need that much, also beside a large picture.
+        let text = rect.left() + column.clamp(LEAST_TEXT, 1.6 * LEAST_TEXT);
+        let letters = self.hero_ui(ui, place, &row, size, text, cx);
 
         let heights = Heights::of(size);
         let start = rect.top() + size.edge() + size.control();
@@ -171,6 +175,11 @@ impl Browser {
             let middle = Align2::CENTER_CENTER;
             crate::viewer::image_text(ui.painter(), at, middle, text, look::LARGE, INK);
         }
+        self.say_what_it_is_for(ui, rect, size);
+    }
+
+    /// Always there, as the bar at the bottom does not say it below a patient.
+    fn say_what_it_is_for(&mut self, ui: &Ui, rect: Rect, size: Size) {
         let low = rect.bottom() - if size == Size::Usual { 28.0 } else { 6.0 };
         let words = match self.hero_caption.take() {
             Some(caption) => format!("{caption}. Not for diagnostic use"),
@@ -186,6 +195,7 @@ impl Browser {
         place: Rect,
         row: &StudyRow,
         size: Size,
+        text: f32,
         cx: &mut BrowserContext,
     ) -> Vec<(Pos2, String)> {
         self.hero_caption = None;
@@ -200,38 +210,31 @@ impl Browser {
         let Seen::Picture(hero) = seen else {
             return Vec::new();
         };
-        let shown = hero_place(hero, place, size);
-        let response = ui.interact(shown, ui.scope_id().with("hero"), Sense::click());
+        let (shown, seen) = hero_place(hero, place, size, text);
+        let response = ui.interact(seen, ui.scope_id().with("hero"), Sense::click());
         let words = format!("{}, not for diagnostic use", hero.caption());
         response.widget_info(|| WidgetInfo::labeled(Role::Image, true, &words));
-        let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
         let texture = hero.texture.id();
         if hero.is_body() {
-            ui.painter().image(texture, shown, uv, Color32::WHITE);
+            dimmed(ui.painter(), texture, shown, text);
         } else {
             let image = egui::Image::new((texture, shown.size()));
             image.corner_radius(look::radius(28.0)).paint_at(ui, shown);
         }
-        // Where nothing lies on them: beside the name and below the buttons at the top.
-        let inside = if hero.is_body() { 0.0 } else { 14.0 };
+        // Beside a body, and inside of an image.
+        let out = if hero.is_body() {
+            0.5 * SIDE_LETTER
+        } else {
+            -14.0
+        };
         let sides = &hero.sides;
         let y = shown.top() + 0.36 * shown.height();
-        let left = if hero.is_body() { 0.20 } else { 0.0 };
         let letters = [
-            (
-                pos2(shown.left() + left * shown.width() + inside, y),
-                &sides.left,
-            ),
-            (pos2(place.right() - 0.045 * place.width(), y), &sides.right),
+            (pos2(seen.left() - out, y), &sides.left),
+            (pos2(seen.right() + out, y), &sides.right),
         ];
         let letters = letters.into_iter().filter(|l| !l.1.is_empty());
-        let mut letters: Vec<_> = letters.map(|(at, t)| (at, t.clone())).collect();
-        if !hero.is_body() {
-            letters[..]
-                .iter_mut()
-                .skip(1)
-                .for_each(|l| l.0.x = shown.right() - inside);
-        }
+        let letters: Vec<_> = letters.map(|(at, t)| (at, t.clone())).collect();
         self.hero_caption = Some(hero.caption());
         let (series, body) = (hero.series, hero.is_body());
         if response.double_clicked() {
@@ -484,25 +487,74 @@ fn series_name(series: &SeriesRow) -> String {
 }
 
 /// All of a single image, or the body with the air around it.
-fn hero_place(hero: &Hero, place: Rect, size: Size) -> Rect {
+/// Where the picture is, and what of it can be seen. It keeps out of the way of the text up to
+/// `text`, but becomes only a little smaller for that.
+fn hero_place(hero: &Hero, place: Rect, size: Size, text: f32) -> (Rect, Rect) {
+    let edge = place.right() - 0.03 * place.width();
     if hero.is_body() {
-        return place;
+        let [from, to] = hero.span;
+        let right = edge - SIDE_LETTER;
+        let room = (right - text - SIDE_LETTER).max(1.0);
+        let scale = (room / ((to - from) * place.width())).clamp(0.8, 1.0);
+        let shown = place.size() * scale;
+        let left = (right - to * shown.x).max(place.left());
+        let top = place.top() + (place.height() - shown.y) * 0.4;
+        let shown = Rect::from_min_size(pos2(left, top), shown);
+        let seen = shown.with_min_x(shown.lerp_inside(vec2(from, 0.0)).x);
+        return (shown, seen.with_max_x(shown.lerp_inside(vec2(to, 0.0)).x));
     }
     let air = if size == Size::Usual { 40.0 } else { 14.0 };
+    let left = place.left() + 0.20 * place.width();
+    let least = edge - 0.6 * place.width();
     let space = Rect::from_min_max(
-        pos2(place.left() + 0.20 * place.width(), place.top() + air),
-        pos2(place.right() - 0.03 * place.width(), place.bottom()),
+        pos2(left.max(text).min(least), place.top() + air),
+        pos2(edge, place.bottom()),
     );
     let texture = hero.texture.resolution_vec2();
     let fit = (space.width() / texture.x).min(space.height() / texture.y);
     let shown = texture * fit;
-    Rect::from_min_size(pos2(space.right() - shown.x, space.top()), shown)
+    let shown = Rect::from_min_size(pos2(space.right() - shown.x, space.top()), shown);
+    (shown, shown)
+}
+
+/// The picture gets dark to the left of `text`, so that words can be read there.
+fn dimmed(painter: &egui::Painter, texture: egui::TextureId, shown: Rect, text: f32) {
+    const SOFT: f32 = 40.0;
+    const DARK: Color32 = Color32::from_rgba_premultiplied(0x30, 0x30, 0x30, 0x30);
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let ends = [
+        (shown.left(), DARK),
+        (text.clamp(shown.left(), shown.right()), DARK),
+        (
+            (text + SOFT).clamp(shown.left(), shown.right()),
+            Color32::WHITE,
+        ),
+        (shown.right(), Color32::WHITE),
+    ];
+    for (i, (x, color)) in ends.into_iter().enumerate() {
+        let u = (x - shown.left()) / shown.width();
+        for (y, v) in [(shown.top(), 0.0), (shown.bottom(), 1.0)] {
+            let (pos, uv) = (pos2(x, y), pos2(u, v));
+            mesh.vertices.push(egui::epaint::Vertex { pos, uv, color });
+        }
+        if i > 0 {
+            let n = 2 * i as u32;
+            mesh.add_triangle(n - 2, n - 1, n);
+            mesh.add_triangle(n - 1, n, n + 1);
+        }
+    }
+    painter.add(egui::Shape::mesh(mesh));
 }
 
 struct Lines {
     size: f32,
     rows: Vec<Arc<Galley>>,
 }
+
+/// Room for a letter beside the picture.
+const SIDE_LETTER: f32 = 40.0;
+/// Room for the buttons.
+const LEAST_TEXT: f32 = 372.0;
 
 /// The name, as large as there is room, in two lines. It becomes smaller, and at last gets more
 /// lines, but nothing of it is cut.

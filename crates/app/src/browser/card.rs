@@ -1,123 +1,60 @@
-//! A series as a card with its picture, for the series list of the viewer.
+//! A series as a picture, for the series beside the images.
 
 use super::{Thumbnails, words};
+use crate::look;
 use crate::roi::is_roi_series;
-use crate::theme;
-use crate::theme::{DIM, HOVER, IMAGE, PANEL, RADIUS, SELECTED, SMALL, TEXT, WARN, font, line};
+use crate::theme::{DIM, IMAGE, SMALL, font};
 use eframe::egui::{
-    self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Role, Sense, Ui, Vec2, WidgetInfo,
-    emath::GuiRounding, pos2, vec2,
+    self, Align2, Color32, CursorIcon, Pos2, Rect, Response, Ui, Vec2, emath::GuiRounding, pos2,
 };
 use viewer_library::SeriesRow;
 
-pub const CARD: Vec2 = vec2(124.0, 150.0);
-/// Room for the picture, in points.
-const PICTURE: Vec2 = vec2(116.0, 108.0);
-
-/// What is known about a series elsewhere in the window.
-#[derive(Clone, Copy, PartialEq)]
-pub enum Mark {
-    None,
-    Selected,
-    /// In the view that is used.
-    Active,
-    /// In another view.
-    Shown,
-}
-
-impl From<bool> for Mark {
-    fn from(selected: bool) -> Self {
-        if selected { Self::Selected } else { Self::None }
-    }
-}
-
-/// A series: picture, description and number of images.
-pub fn series_card(
+/// A series: its picture, with description and number of images when the mouse is on it. `frame`
+/// is for a series that is on the screen.
+pub fn series_thumbnail(
     ui: &mut Ui,
     series: &SeriesRow,
-    mark: impl Into<Mark>,
+    side: f32,
+    frame: Option<Color32>,
     thumbnails: &mut Thumbnails,
 ) -> Response {
-    let mark = mark.into();
-    let selected = mark != Mark::None;
-    let (rect, response) = ui.allocate_exact_size(CARD, Sense::click_and_drag());
     let title = words::series(series);
     let is_rois = is_roi_series(series);
     let detail = match series.frame_count {
-        _ if is_rois => words::count(series.image_count.into(), "file", "files"),
-        0 => words::count(series.image_count.into(), "file", "files"),
+        n if is_rois || n == 0 => words::count(series.image_count.into(), "file", "files"),
         n => words::count(n.into(), "image", "images"),
     };
     let detail = format!("{}  {detail}", series.modality);
-    let detail = detail.trim();
-    let spoken = |note: &str| {
-        let rois = if is_rois { ", ROIs" } else { "" };
-        let text = format!("{title} {detail}{rois}{note}");
-        response.widget_info(|| WidgetInfo::selected(Role::Button, true, selected, &text));
-    };
-    if !ui.is_rect_visible(rect) {
-        spoken("");
-        return response;
-    }
-    let fill = match () {
-        _ if mark == Mark::Active => theme::SERIES_ACTIVE,
-        _ if mark == Mark::Shown => theme::SERIES_SHOWN,
-        _ if selected => SELECTED,
-        _ if response.hovered() || response.has_focus() => HOVER,
-        _ => PANEL,
-    };
-    let painter = ui.painter_at(rect);
-    painter.rect_filled(rect, RADIUS, fill);
-    let scale = ui.pixels_per_point();
-    let space = Rect::from_min_size(rect.min + vec2(4.0, 4.0), PICTURE);
-    let view = if is_rois {
+    let rois = if is_rois { ", ROIs" } else { "" };
+    let mut name = format!("{title} {}{rois}", detail.trim());
+    let place = Rect::from_min_size(ui.cursor().min, Vec2::splat(side));
+    let space = (side * ui.pixels_per_point()) as u32;
+    let view = if is_rois || !ui.is_rect_visible(place) {
         // Their pixels are masks, and no image.
         Default::default()
     } else {
-        thumbnails.get(series, [PICTURE.x, PICTURE.y].map(|v| (v * scale) as u32))
+        thumbnails.get(series, [space, space])
     };
-    spoken(&match view.note {
-        Some(note) => format!(", picture shows {note}"),
-        None => String::new(),
-    });
+    if let Some(note) = view.note {
+        name += &format!(", picture shows {note}");
+    }
     let instead = match series.frame_count {
         _ if is_rois => "ROIs",
         0 => "No images",
         _ if view.failed => "No preview",
         _ => "",
     };
-    picture(ui, space, view.texture, instead);
-    let left = rect.left() + 5.0;
-    // The colours of the views are light.
-    let light = matches!(mark, Mark::Active | Mark::Shown);
-    let [text, dim, warn] = if light {
-        [Color32::BLACK, Color32::from_gray(60), theme::WARN_ON_LIGHT]
-    } else {
-        [TEXT, DIM, WARN]
-    };
-    let name = line(ui, &title, SMALL, text, rect.width() - 10.0);
-    // Which image it is, when it is not the middle one. Below, to hide nothing of it.
-    let (detail, color) = match view.note {
-        Some(note) => (format!("{} {note}", series.modality), warn),
-        None => (detail.to_owned(), dim),
-    };
-    let below = line(ui, detail.trim(), SMALL, color, rect.width() - 10.0);
-    painter.galley(pos2(left, space.bottom() + 4.0), name, text);
-    painter.galley(pos2(left, space.bottom() + 19.0), below, color);
-    let mut hint = String::new();
+    let response = look::widgets::thumbnail(ui, side, view.texture, frame, instead, &name);
+    let mut hint = format!("{title}\n{}", detail.trim());
     if let Some(note) = view.note {
-        hint = format!("The picture shows {note}. The middle image cannot be read.");
+        hint += &format!("\nThe picture shows {note}. The middle image cannot be read.");
     }
     if !series.comment.is_empty() {
-        let gap = if hint.is_empty() { "" } else { "\n" };
-        hint += &format!("{gap}Comment: {}", series.comment);
+        hint += &format!("\nComment: {}", series.comment);
     }
-    let response = response.on_hover_cursor(CursorIcon::PointingHand);
-    if hint.is_empty() {
-        response
-    } else {
-        response.on_hover_text(hint)
-    }
+    response
+        .on_hover_cursor(CursorIcon::PointingHand)
+        .on_hover_text(hint)
 }
 
 /// A small picture in the middle of its space, or words instead of it.

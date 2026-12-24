@@ -381,6 +381,23 @@ impl Windows {
         }
     }
 
+    /// The tabs of the main window that are not behind others, from left to right.
+    fn fronts(&self) -> Vec<Tab> {
+        let leaves = self.dock.iter_leaves();
+        let fronts = leaves.filter_map(|(_, leaf)| leaf.tabs().get(leaf.active.0));
+        fronts.copied().collect()
+    }
+
+    /// Nothing is behind the studies but the list, so that no strip with tabs is needed.
+    fn needs_no_strip(&self) -> bool {
+        let mut leaves = self.dock.iter_leaves();
+        leaves.all(|(_, leaf)| {
+            let others = leaf.tabs().iter().filter(|t| **t != Tab::Studies);
+            let front = leaf.tabs().get(leaf.active.0);
+            matches!(front, Some(Tab::View(_))) && others.count() == 1
+        })
+    }
+
     /// The tab that gets the keys pressed in the main window.
     fn focused(&mut self) -> Option<Tab> {
         if let Some((_, tab)) = self.dock.find_active_focused() {
@@ -400,6 +417,13 @@ enum Shelf {
 }
 
 pub struct App {
+    /// The window that shows its menu bar for now.
+    menu_window: Option<ViewportId>,
+    /// While Alt is down: whether nothing else was pressed with it, and in which window.
+    alt: Option<(ViewportId, bool)>,
+    /// Two studies side by side have their controls together: over the whole main window, with
+    /// the tools for this view.
+    stage: Option<(egui::Rect, ViewId)>,
     folder: PathBuf,
     shelf: Shelf,
     settings: Settings,
@@ -536,6 +560,9 @@ impl App {
             last_view: None,
             width: 0.0,
             search: None,
+            menu_window: None,
+            alt: None,
+            stage: None,
             full_screen: None,
             features: Features::default(),
             backups: Backups::default(),
@@ -1414,13 +1441,16 @@ impl App {
         self.take_dropped_files(ui.ctx(), shown);
         // What covers the screen is alone there.
         let covered = self.full_screen.map(|f| f.0);
-        if covered.is_none_or(|t| self.windows.torn_off.contains(&t)) {
-            self.menu_bar(ui, shown, false);
+        let covered = covered.filter(|t| !self.windows.torn_off.contains(t));
+        self.menu_bar(ui, covered.or(shown), false, covered.is_some());
+        // Studies say themselves what has to be visible, and have the window for the images.
+        let quiet = self.only_studies_in_front() || self.only_patients_in_front();
+        if !quiet || self.has_to_tell() {
+            egui::Panel::bottom("status")
+                .frame(theme::bar(false))
+                .show_separator_line(true)
+                .show(ui, |ui| self.status_bar(ui));
         }
-        egui::Panel::bottom("status")
-            .frame(theme::bar(false))
-            .show_separator_line(true)
-            .show(ui, |ui| self.status_bar(ui));
         let show_report = self.report.is_some() && (self.show_report || !self.shows_images());
         if show_report && self.shows_images() {
             // The window with the report lies here, and not over an image.
@@ -1446,13 +1476,51 @@ impl App {
         self.drop_hint(ui.ctx());
     }
 
+    /// The main window has nothing but images of studies, without a list or another tab.
+    fn only_studies_in_front(&self) -> bool {
+        if !self.library_open() || self.closing.is_some() {
+            return false;
+        }
+        let covering = self.full_screen.map(|f| f.0);
+        if let Some(tab) = covering.filter(|t| !self.windows.torn_off.contains(t)) {
+            return matches!(tab, Tab::View(_));
+        }
+        let fronts = self.windows.fronts();
+        !fronts.is_empty() && fronts.iter().all(|t| matches!(t, Tab::View(_)))
+    }
+
+    /// The page of a patient, which says itself that it is not for diagnostic use.
+    fn only_patients_in_front(&self) -> bool {
+        self.library_open()
+            && self.closing.is_none()
+            && self.full_screen.is_none()
+            && self.settings.browser.view == crate::browser::View::Patients
+            && self.windows.fronts().iter().all(|t| *t == Tab::Studies)
+    }
+
+    /// The status bar has more than the notes that are always there.
+    fn has_to_tell(&self) -> bool {
+        let report = self.report.is_some() && !self.show_report;
+        let features = Kind::ALL.iter();
+        // A study shows its notes itself.
+        let notes = self.only_patients_in_front() && self.notes().len() > 1;
+        notes
+            || self.trouble.is_some()
+            || self.notice.is_some()
+            || self.importing.is_some()
+            || report
+            || self.report.is_none() && self.closed_report.is_some()
+            || features
+                .into_iter()
+                .any(|k| self.features.get(*k).has_status())
+    }
+
     /// Whether the main window shows anything but the study list. Nothing may lie over that.
     fn shows_images(&self) -> bool {
         let covering = self.full_screen.map(|f| f.0);
         let covering = covering.filter(|t| !self.windows.torn_off.contains(t));
-        let leaves = self.windows.dock.iter_leaves();
-        let mut fronts = leaves.filter_map(|(_, leaf)| leaf.tabs().get(leaf.active.0));
-        covering.is_some() || fronts.any(|t| *t != Tab::Studies)
+        let fronts = self.windows.fronts();
+        covering.is_some() || fronts.iter().any(|t| *t != Tab::Studies)
     }
 
     fn close_report(&mut self) {
@@ -1524,10 +1592,22 @@ impl App {
         let mut requests = Vec::new();
         let mut views = Vec::new();
         let mut closed = Vec::new();
+        let no_strip = self.windows.needs_no_strip();
+        for (_, leaf) in self.windows.dock.iter_leaves_mut() {
+            leaf.tab_bar_hidden = no_strip;
+        }
+        self.stage = match self.windows.fronts()[..] {
+            [Tab::View(a), Tab::View(b)] if self.pairs.iter().any(|p| p.has(a) && p.has(b)) => {
+                let leads = if keys == Some(Tab::View(b)) { b } else { a };
+                Some((ui.max_rect(), leads))
+            }
+            _ => None,
+        };
         let mut dock = std::mem::replace(&mut self.windows.dock, DockState::new(Vec::new()));
         let style = theme::dock_style(ui);
         DockArea::new(&mut dock)
             .style(style)
+            .hidable_tab_bars(no_strip)
             .show_leaf_close_all_buttons(false)
             .show_leaf_collapse_buttons(false)
             .show_inside(
@@ -1586,15 +1666,16 @@ impl App {
                 }
                 let mut requests = Vec::new();
                 self.take_dropped_files(ui.ctx(), Some(tab));
-                if self.full_screen.is_none_or(|f| f.0 != tab) {
-                    self.menu_bar(ui, Some(tab), true);
+                let covered = self.full_screen.is_some_and(|f| f.0 == tab);
+                self.menu_bar(ui, Some(tab), true, covered);
+                if !matches!(tab, Tab::View(_)) {
+                    egui::Panel::bottom("window-status")
+                        .frame(theme::bar(true))
+                        .show_separator_line(true)
+                        .show(ui, |ui| {
+                            ui.horizontal(|ui| self.standing_notes(ui));
+                        });
                 }
-                egui::Panel::bottom("window-status")
-                    .frame(theme::bar(true))
-                    .show_separator_line(true)
-                    .show(ui, |ui| {
-                        ui.horizontal(|ui| self.standing_notes(ui));
-                    });
                 egui::CentralPanel::no_frame().show(ui, |ui| {
                     requests = self.draw_tab(ui, tab, true, true);
                 });
@@ -1692,6 +1773,7 @@ impl App {
             return Vec::new();
         };
         let full_screen = self.full_screen.is_some_and(|f| f.0 == Tab::View(id));
+        let notes = self.notes();
         // While it is drawn, it can look at the one it is compared with.
         let Some(mut view) = self.views.remove(&id.0) else {
             return Vec::new();
@@ -1702,7 +1784,17 @@ impl App {
             let other = self.views.get(&pair.other(id).0)?;
             Some(Partner::new(pair, &view, other))
         });
+        let is_with = |v: &&StudyView| Some(v.id.0) == other || v.is_same_patient(&view);
+        let newer = |v: &&StudyView| v.is_newer_than(&view);
+        let place = self.views.values().filter(is_with).filter(newer).count();
+        let stage = self
+            .stage
+            .filter(|_| partner.is_some() && !own_window && !full_screen);
         let mut cx = ViewContext {
+            stage: stage.map(|s| s.0),
+            leads: stage.is_none_or(|s| s.1 == id),
+            place,
+            notes,
             gfx: self.gfx.as_ref(),
             services: Services {
                 library,
@@ -1744,6 +1836,8 @@ impl App {
             }
             ViewRequest::LibraryChanged => self.browser.refresh(),
             ViewRequest::SaveSettings => self.save_settings(),
+            ViewRequest::Search => self.search_from(id),
+            ViewRequest::MenuBar => self.toggle_menu_bar(self.window_of(Tab::View(id))),
             ViewRequest::FullScreen(on) => {
                 self.set_full_screen(on.then_some(Tab::View(id)));
             }
@@ -1887,6 +1981,7 @@ impl App {
             Request::PickFolder => self.pick(self.folder_dialog),
             Request::PickFiles => self.pick(self.files_dialog),
             Request::ShowViewers => self.show_viewers(),
+            Request::ShowMenu => self.toggle_menu_bar(ViewportId::ROOT),
             Request::CancelImport => self.cancel_import(),
             Request::Open { study, series } => {
                 self.open(study, series);
@@ -1985,21 +2080,28 @@ impl App {
         );
     }
 
-    /// What has to be visible in every window.
-    fn standing_notes(&self, ui: &mut Ui) {
-        theme::chip(ui, "Not for diagnostic use", theme::WARN);
+    /// What has to be visible in every window, and why.
+    fn notes(&self) -> Vec<(String, String)> {
+        let mut notes = vec![("Not for diagnostic use".to_owned(), String::new())];
         if let Shelf::Open(library) = &self.shelf
             && let Some(loss) = library.loss()
         {
             let why = format!("{loss} Start the viewer again to repair it.");
-            theme::chip(ui, "Library: only for reading", theme::WARN).on_hover_text(why);
+            notes.push(("Library: only for reading".into(), why));
         }
-        if let Some((text, why)) = &self.graphics_note {
-            theme::chip(ui, text, theme::WARN).on_hover_text(why);
-        }
-        for kind in Kind::ALL {
-            if let Some((text, why)) = self.features.get(*kind).warning() {
-                theme::chip(ui, &text, theme::WARN).on_hover_text(why);
+        notes.extend(self.graphics_note.clone());
+        let features = Kind::ALL.iter();
+        notes.extend(features.filter_map(|k| self.features.get(*k).warning()));
+        notes
+    }
+
+    fn standing_notes(&self, ui: &mut Ui) {
+        // The first one is on the page of a patient already.
+        let first = usize::from(self.only_patients_in_front());
+        for (text, why) in self.notes().into_iter().skip(first) {
+            let chip = theme::chip(ui, &text, theme::WARN);
+            if !why.is_empty() {
+                chip.on_hover_text(why);
             }
         }
     }

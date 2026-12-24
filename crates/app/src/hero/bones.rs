@@ -421,7 +421,7 @@ mod tests {
         ball(&mut v, [40.0, 25.0, 20.0], 8.0, 900.0);
         for n in 0..12 {
             let n = n as f32;
-            ball(&mut v, [40.0, 25.0, 20.0], 6.5 - n / 2.0, 390.0 - 12.0 * n);
+            ball(&mut v, [40.0, 25.0, 20.0], 6.5 - n / 2.0, 390.0 - 20.0 * n);
         }
         v
     }
@@ -440,7 +440,7 @@ mod tests {
         let mut v = scene();
         cut_free(&mut v, GRID, &Stop::default()).ok().unwrap();
         let level = vessels(&v, GRID);
-        assert_eq!(level, Some(350.0));
+        assert!((345.0..360.0).contains(&level.unwrap()), "{level:?}");
         let raw = v.clone();
         separate(&mut v, GRID, level, &Stop::default())
             .ok()

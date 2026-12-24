@@ -89,8 +89,15 @@ fn keyed(ui: &Ui, text: &str, modifiers: Modifiers, key: Key) -> Button<'static>
 }
 
 impl App {
-    /// With `own_window` for a tab that has a native window.
-    pub(super) fn menu_bar(&mut self, ui: &mut Ui, tab: Option<Tab>, own_window: bool) {
+    /// The keys, the command search and, when it is wanted, the menu bar. With `own_window` for
+    /// a tab that has a native window, and `covered` for one that covers the screen.
+    pub(super) fn menu_bar(
+        &mut self,
+        ui: &mut Ui,
+        tab: Option<Tab>,
+        own_window: bool,
+        covered: bool,
+    ) {
         let view = match tab {
             Some(Tab::View(id)) if self.views.contains_key(&id.0) => Some(id),
             _ => None,
@@ -100,11 +107,28 @@ impl App {
             view,
             own_window,
         };
+        let window = ui.ctx().viewport_id();
+        let asks = self.closing.is_some() || self.browser.asks();
+        if covered {
+            if !asks && ui.input_mut(|i| i.consume_key(COMMAND, Key::K)) {
+                self.begin_search(window, front);
+            }
+            self.search_ui(ui.ctx(), front);
+            return;
+        }
+        self.follow_alt(ui.ctx());
+        if !self.settings.program.menu_bar && self.menu_window != Some(window) {
+            if !asks {
+                self.menu_keys(ui, front);
+            }
+            self.search_ui(ui.ctx(), front);
+            return;
+        }
         egui::Panel::top("menu-bar")
             .frame(theme::bar(own_window).inner_margin(Margin::symmetric(4, 1)))
             .show_separator_line(true)
             .show(ui, |ui| {
-                if self.closing.is_some() || self.browser.asks() {
+                if asks {
                     ui.disable();
                 } else {
                     self.menu_keys(ui, front);
@@ -114,10 +138,54 @@ impl App {
         self.search_ui(ui.ctx(), front);
     }
 
-    /// Opens the command search for the window that is drawn now.
-    fn begin_search(&mut self, ctx: &egui::Context, front: Front) {
+    /// Alt alone shows the menu bar and hides it, as usual on Windows.
+    fn follow_alt(&mut self, ctx: &egui::Context) {
+        let window = ctx.viewport_id();
+        let (alt, other) = ctx.input(|i| {
+            let more = i.modifiers.ctrl || i.modifiers.shift || i.modifiers.command;
+            let pressed = i.events.iter().any(|e| {
+                matches!(
+                    e,
+                    egui::Event::Key { .. }
+                        | egui::Event::PointerButton { .. }
+                        | egui::Event::MouseWheel { .. }
+                        | egui::Event::WindowFocused(false)
+                )
+            });
+            (i.modifiers.alt, more || pressed || !i.focused)
+        });
+        self.alt = match self.alt.filter(|a| a.0 == window) {
+            None if alt => Some((window, !other)),
+            Some((_, alone)) if alt => Some((window, alone && !other)),
+            Some((_, alone)) => {
+                if alone && !other {
+                    self.toggle_menu_bar(window);
+                    ctx.request_repaint();
+                }
+                None
+            }
+            // Perhaps it is that of another window.
+            None => self.alt,
+        };
+    }
+
+    pub(super) fn toggle_menu_bar(&mut self, window: ViewportId) {
+        self.menu_window = (self.menu_window != Some(window)).then_some(window);
+    }
+
+    pub(super) fn search_from(&mut self, id: ViewId) {
+        let front = Front {
+            tab: Some(Tab::View(id)),
+            view: Some(id),
+            own_window: self.windows.torn_off.contains(&Tab::View(id)),
+        };
+        self.begin_search(self.window_of(Tab::View(id)), front);
+    }
+
+    /// Opens the command search.
+    fn begin_search(&mut self, window: ViewportId, front: Front) {
         let all = search::functions(|ui| self.menus(ui, front));
-        self.search = Some((ctx.viewport_id(), Search::new(all)));
+        self.search = Some((window, Search::new(all)));
     }
 
     fn search_ui(&mut self, ctx: &egui::Context, front: Front) {
@@ -172,7 +240,7 @@ impl App {
         if ui.input_mut(|i| i.consume_key(COMMAND, Key::K)) {
             // First the field for patients, where it stands. From there all functions.
             if !(front.is_list() && self.browser.go_to_search(ui.ctx())) {
-                self.begin_search(ui.ctx(), front);
+                self.begin_search(ui.ctx().viewport_id(), front);
             }
         }
         for (act, modifiers, key) in KEYS {
@@ -428,7 +496,7 @@ impl App {
     fn format_menu(&mut self, ui: &mut Ui, front: Front) {
         let bar = match front.tab {
             Some(Tab::Studies) => Some(TOOLBAR),
-            Some(Tab::View(_)) => Some("viewer"),
+            Some(Tab::View(_)) => Some("dock"),
             _ => None,
         };
         let customize = Button::new("Customize Toolbar…");
@@ -513,6 +581,10 @@ impl App {
         }
         self.entry(ui, "Close All Viewers", Act::CloseAll, front);
         ui.separator();
+        let always = &mut self.settings.program.menu_bar;
+        if ui.checkbox(always, "Always Show the Menu Bar").changed() {
+            self.save_settings();
+        }
         let all = Button::new("Bring All to Front");
         if ui.add_enabled(!self.views.is_empty(), all).clicked() {
             self.show_viewers();
