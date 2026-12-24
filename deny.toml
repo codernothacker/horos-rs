@@ -1,0 +1,59 @@
+# Check of the dependencies: cargo deny check. Runs in .github/workflows/security.yml.
+
+[graph]
+# What we ship. Development on macOS and the tests on Linux add nothing to that.
+targets = ["x86_64-pc-windows-msvc", "aarch64-pc-windows-msvc"]
+
+[advisories]
+# Known defects, also in crates that are only used by others, and withdrawn versions.
+unmaintained = "all"
+unsound = "all"
+yanked = "deny"
+ignore = [
+    # No defect is known in any of these; nobody works on them any more.
+    # `encoding` turns text of files into Unicode for `dicom-encoding`, which is
+    # reached with every file (see fuzz/README.md, `attributes`). Until dicom-rs
+    # changes to another crate.
+    { id = "RUSTSEC-2021-0153", reason = "needed by dicom-encoding 0.10.1, no other version; fuzzed" },
+    # Runs only in the compiler.
+    { id = "RUSTSEC-2024-0436", reason = "macro that runs while building, needed by egui_dock 0.23" },
+    # crates/app shows times and checks dates that the user types. dicom-core has it
+    # for its date and time values, which our crates never ask for: they read dates as
+    # text. So no file or peer reaches it.
+    { id = "RUSTSEC-2026-0543", reason = "clock and typed dates only; needed by dicom-core 0.10.1 as well" },
+]
+
+[licenses]
+# All may be part of a program that is distributed under LGPL-3.0-only. The same list as in
+# packaging/windows/about.toml, which collects the texts for the installer.
+allow = [
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "BSL-1.0",
+    "CC0-1.0",
+    "ISC",
+    "MIT",
+    "Unicode-3.0",
+    "Zlib",
+]
+exceptions = [
+    # Only the fonts that egui draws with. Both licences allow to pass them on inside
+    # a program; their texts have to come with it.
+    { crate = "epaint_default_fonts", allow = ["OFL-1.1", "Ubuntu-font-1.0"] },
+]
+# Our own crates are not published. They are LGPL-3.0-only.
+private = { ignore = true }
+confidence-threshold = 0.9
+unused-allowed-license = "deny"
+
+[bans]
+# Listed, not refused: they come from dependencies that are not equally up to date.
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
