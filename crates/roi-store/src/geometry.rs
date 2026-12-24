@@ -1,5 +1,7 @@
 //! Between the shapes of `viewer-roi` and the coordinates that DICOM knows.
 
+use std::rc::Rc;
+
 use sha2::{Digest, Sha256};
 use viewer_roi::{Point, Roi, Shape};
 
@@ -11,6 +13,8 @@ use crate::codes;
 const HALF: f64 = 0.5;
 /// How far straight pieces may be from an ellipse, in pixels.
 const ELLIPSE_TOLERANCE: f64 = 0.005;
+/// Points of an ellipse that becomes a polygon.
+pub(crate) const MAX_RING: usize = 1 << 16;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum GraphicType {
@@ -125,7 +129,7 @@ pub(crate) fn graphics(roi: &Roi, columns: u32, rows: u32) -> (Vec<Graphic>, boo
 fn ellipse_ring(center: Point, u: [f64; 2], v: [f64; 2]) -> Vec<Point> {
     let r = u[0].hypot(u[1]).max(v[0].hypot(v[1]));
     let n = std::f64::consts::PI / (2.0 * ELLIPSE_TOLERANCE / r).sqrt();
-    let n = n.ceil().clamp(16.0, 65536.0) as u32;
+    let n = n.ceil().clamp(16.0, MAX_RING as f64) as u32;
     (0..n)
         .map(|i| {
             let (s, c) = (std::f64::consts::TAU * f64::from(i) / f64::from(n)).sin_cos();
@@ -168,7 +172,7 @@ fn hex(hash: Sha256) -> String {
 #[derive(Clone, Debug)]
 pub(crate) struct Found {
     pub graphic: Graphic,
-    pub measurement: Option<Code>,
+    pub measurement: Option<Rc<Code>>,
 }
 
 fn point([x, y]: [f32; 2]) -> Point {
