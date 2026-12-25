@@ -56,6 +56,11 @@ fn studies_of_two_patients_are_merged_only_after_a_decision() {
     assert_eq!(lib.shown_in(first), second);
     let row = lib.study(second).unwrap().unwrap();
     assert!(row.merged_patients && row.merged_count == 1);
+    // Also where there is room for the first words only.
+    let series = lib.series(second).unwrap();
+    let titles: Vec<String> = series.iter().map(super::words::series).collect();
+    let marked = titles.iter().filter(|t| t.starts_with("OTHER PATIENT "));
+    assert_eq!((marked.count(), titles.len()), (1, 2), "{titles:?}");
     assert_eq!(files(&folder.path().join("library")), kept);
 
     // It is seen in the list, and can be taken apart.

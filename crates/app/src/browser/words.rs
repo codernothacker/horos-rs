@@ -78,14 +78,13 @@ pub fn series(series: &SeriesRow) -> String {
     }
     if let Some(from) = &series.merged_from {
         let mut whence = vec!["merged".to_owned(), date(&from.study.study_date)];
-        if from.other_patient {
-            whence.push(format!(
-                "OTHER PATIENT {}",
-                display_name(&from.study.patient_name)
-            ));
-        }
         whence.retain(|w| !w.trim().is_empty());
         title += &format!(" [{}]", whence.join(", "));
+        if from.other_patient {
+            // First, because the end is cut off where there is little room.
+            let name = display_name(&from.study.patient_name);
+            title = format!("OTHER PATIENT {name}: {title}");
+        }
     }
     title
 }

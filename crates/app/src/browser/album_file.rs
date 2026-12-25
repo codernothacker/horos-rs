@@ -44,9 +44,11 @@ pub struct AlbumsDialog {
 }
 
 impl AlbumsDialog {
-    pub fn arrived(&mut self, coming: Result<Vec<AlbumComing>, String>) {
+    pub fn arrived(&mut self, mut coming: Result<Vec<AlbumComing>, String>) {
         self.focused = false;
-        if let Ok(all) = &coming {
+        if let Ok(all) = &mut coming {
+            // What is added comes first, then what cannot be, and last what stays as it is.
+            all.sort_by_key(|a| (!a.changes(), !lines(a).iter().any(|l| l.1)));
             self.chosen = all.iter().map(AlbumComing::changes).collect();
         }
         self.coming = Some(coming);
