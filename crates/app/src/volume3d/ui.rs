@@ -455,10 +455,10 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
     if max.x - min.x < 8.0 || max.y - min.y < 8.0 {
         return;
     }
-    // Both eyes have the same number of pixels.
+    // Both eyes have the same number of pixels, and what parts them covers none.
     let beside = scene.stereo.how == How::SideBySide;
     let width = match beside {
-        true => ((max.x - min.x) / 2.0).floor(),
+        true => ((max.x - min.x) / 2.0 - 1.0).floor(),
         false => max.x - min.x,
     };
     scene.place = [min.x, min.y, width, max.y - min.y].map(|n| n as u32);
@@ -470,20 +470,26 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
     if let Some(gfx) = f.env.gfx {
         scene.draw(gfx, ui.ctx());
     }
+    let mut taken = places_taken(ui.ctx());
+    if let Some(right) = right {
+        // Texts at different heights could not be seen as one.
+        let across = right.min - rect.min;
+        let both = |t: Rect| [t, t.translate(across), t.translate(-across)];
+        taken = taken.into_iter().flat_map(both).collect();
+    }
     let input = draw::Input {
         gfx: f.env.gfx,
         text: f.settings.text,
         patient: patient.filter(|_| !f.hide_identity),
-        taken: places_taken(ui.ctx()),
+        taken,
     };
     draw::view(ui, scene, rect, &response, &input);
     if let Some(right) = right {
         scene.swap_eyes();
         draw::view(ui, scene, right, &response, &input);
         scene.swap_eyes();
-        let line = [right.left_top(), right.left_bottom()];
-        let stroke = egui::Stroke::new(1.0, theme::PANEL);
-        ui.painter().line_segment(line, stroke);
+        let between = Rect::from_min_max(rect.right_top(), right.left_bottom());
+        ui.painter().rect_filled(between, 0.0, theme::PANEL);
     }
     waiting(ui, scene, f);
 }

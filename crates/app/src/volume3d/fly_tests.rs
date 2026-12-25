@@ -598,3 +598,39 @@ fn a_flight_becomes_a_film_and_a_series() {
     });
     assert_eq!((count, eye(&mut p, tab)), (Some(1), before));
 }
+
+/// Both halves have the same texts at the same places, or they could not be seen as one.
+#[test]
+fn both_eyes_see_the_same_texts() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, Command::OpenEndoscopy);
+    scene(&mut p, tab).set_stereo(How::SideBySide);
+    for wide in [1000.0, 1600.0, 2752.0] {
+        p.set_size(vec2(wide, 900.0));
+        p.run_steps(8);
+        let s = scene(&mut p, tab);
+        let [x, y, w, h] = s.place.map(|n| n as f32);
+        let right = s.right.left as f32;
+        assert!(right >= x + w + 2.0, "{wide}: nothing parts them");
+        let texts = |left: f32| {
+            let half = Rect::from_min_size(Pos2::new(left, y), vec2(w, h));
+            let shapes = p.output().shapes.iter();
+            let ours = shapes.filter(|s| half.expand(0.5).contains_rect(s.clip_rect));
+            let mut texts: Vec<(String, [i32; 2])> = ours
+                .filter_map(|s| match &s.shape {
+                    eframe::egui::Shape::Text(text) => {
+                        let at = [text.pos.x - left, text.pos.y].map(|n| n.round() as i32);
+                        Some((text.galley.text().to_owned(), at))
+                    }
+                    _ => None,
+                })
+                .collect();
+            texts.sort();
+            texts
+        };
+        let [left, right] = [x, right].map(texts);
+        assert!(left.len() > 5, "{wide}: {left:?}");
+        assert_eq!(left, right, "{wide}");
+    }
+}

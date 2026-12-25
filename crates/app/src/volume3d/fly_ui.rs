@@ -204,8 +204,17 @@ fn flight(ui: &mut Ui, scene: &mut Scene) {
     });
     ui.horizontal(|ui| {
         let flight = &mut scene.fly.flight;
-        let field = DragValue::new(&mut flight.frames).range(2..=viewer_flight::MAX_FRAMES);
-        ui.add(field).on_hover_text("Images of the whole flight");
+        // Each key position is an image, so there are never fewer.
+        let mut count = flight.count().max(flight.frames);
+        let least = flight.keys.len().max(2) as u32;
+        let field = DragValue::new(&mut count).range(least..=viewer_flight::MAX_FRAMES.max(least));
+        if ui
+            .add(field)
+            .on_hover_text("Images of the whole flight")
+            .changed()
+        {
+            flight.frames = count;
+        }
         ui.label("images,");
         let field = DragValue::new(&mut scene.fly.rate).range(1.0..=60.0);
         ui.add(field.max_decimals(0));
