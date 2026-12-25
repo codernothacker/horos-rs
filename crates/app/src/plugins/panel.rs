@@ -28,6 +28,8 @@ use viewer_roi::Roi;
 
 /// Inside of the floating card.
 const WIDTH: f32 = 268.0;
+/// More than the texts at the bottom of an image need.
+const LOW: f32 = 100.0;
 /// The preview waits until the user stops moving something.
 const REST: Duration = Duration::from_millis(250);
 /// Rows of a table that are drawn. A file has all of them.
@@ -106,6 +108,12 @@ pub struct Panel {
     card: Option<Rect>,
     /// Height of the buttons below its list.
     foot: f32,
+    /// Height of the texts below it.
+    low: f32,
+    /// Its usual place below the upper edge of what is free.
+    top: f32,
+    /// Where it began in the last frames.
+    tops: [f32; 4],
     ended: bool,
 }
 
@@ -150,6 +158,9 @@ impl Panel {
             dragged: false,
             card: None,
             foot: 40.0,
+            low: LOW,
+            top: 0.0,
+            tops: [f32::MAX; 4],
             ended: false,
         }
     }
@@ -604,7 +615,27 @@ impl Panel {
                 usual.y = usual.y.max(other.bottom() + 8.0);
             }
         }
-        let below = others.iter().map(|r| r.top());
+        // The texts at the bottom go above the card where it reaches them, a frame later. They
+        // need their place back, or both would go out of each other's way for ever.
+        let pushed = |r: &Rect| {
+            let mut gaps = self.tops.iter().map(|top| top - r.bottom());
+            gaps.any(|gap| (0.0..7.0).contains(&gap))
+        };
+        if self.texts.iter().any(pushed) {
+            self.low = LOW;
+            usual.y = free.top() + self.top;
+        } else {
+            self.top = usual.y - free.top();
+            if !self.texts.is_empty() {
+                let home = |r: &&Rect| r.intersects(column) && r.bottom() > free.bottom() - 40.0;
+                let tops = self.texts.iter().filter(home).map(|r| r.top());
+                self.low = free.bottom() - tops.fold(free.bottom(), f32::min);
+            }
+        }
+        let below = others
+            .iter()
+            .map(|r| r.top())
+            .chain([free.bottom() - self.low]);
         let below = below.filter(|t| *t > usual.y + 160.0);
         let bottom = below.fold(free.bottom() + 8.0, f32::min) - 8.0;
         let most = |at: egui::Pos2| {
@@ -622,6 +653,11 @@ impl Panel {
         // changes, it goes back to where it was as soon as it can.
         if std::mem::take(&mut self.dragged) {
             self.moved = at - usual;
+        }
+        self.tops.rotate_right(1);
+        self.tops[0] = at.y;
+        if self.tops.iter().any(|top| *top != at.y) {
+            ctx.request_repaint();
         }
         let height = most(at).max(140.0);
         let area = Area::new(Id::unique(("plug-in", self.place)))
