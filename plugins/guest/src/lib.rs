@@ -59,6 +59,10 @@ pub struct Image {
     /// The user has changed values of this image.
     #[serde(default)]
     pub values_by_hand: bool,
+    /// Nobody knows which side of the body is which, as with images made of raw data: the
+    /// position and the directions are right between the images only.
+    #[serde(default)]
+    pub sides_unknown: bool,
     /// The centre of the first pixel, in mm to the left, to the back and to the head.
     pub position: Option<[f64; 3]>,
     pub directions: Option<Directions>,

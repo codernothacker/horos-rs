@@ -123,6 +123,11 @@ fn hash_line(ui: &mut Ui, hash: &str) {
 }
 
 impl Page {
+    #[cfg(test)]
+    pub fn asks(&self) -> bool {
+        self.offered.is_some()
+    }
+
     pub fn file(&mut self, file: Option<File>) {
         self.choosing = false;
         self.said = None;

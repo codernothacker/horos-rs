@@ -78,8 +78,11 @@ The crate `guest` has everything for Rust. In short:
   `input.volume` is there when the images are parallel and evenly apart, with their order.
 - `size_by_hand` of an image is true when the user has calibrated its spacing, and
   `values_by_hand` when the user has changed its pixel values. The program writes both beside every
-  result by itself. A program from before these two were there does not give them, and then they
-  count as false.
+  result by itself.
+- `sides_unknown` of an image is true when nobody knows which side of the body is which, as with
+  images made of raw data. The position and the directions are then right between the images, for
+  distances and volumes, but left, right, front, back, head and feet are guessed: do not name them.
+- A program from before these three were there does not give them, and then they count as false.
 - The images are those before a filter or a subtraction of the view. With studies of several
   patients merged into one, a plug-in gets the images, and if it may, the patient, of one study.
 - **Write exactly the images from `write[0]` up to but without `write[1]`**, each once, in the size

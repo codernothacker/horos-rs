@@ -43,6 +43,9 @@ pub struct ImageInfo {
     pub size_by_hand: bool,
     /// The user has changed pixel values.
     pub values_by_hand: bool,
+    /// The sides of the body are guessed, as with images made of raw data: the position and
+    /// the directions are right between the images only. Not in the first programs either.
+    pub sides_unknown: bool,
     /// The centre of the first pixel, in mm to the left, to the back and to the head.
     pub position: Option<Vec3>,
     pub directions: Option<Direction>,

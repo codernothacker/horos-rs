@@ -153,6 +153,7 @@ pub fn scope(
                 spacing: header.pixel_spacing,
                 size_by_hand: header.by_hand,
                 values_by_hand: header.changed,
+                sides_unknown: header.file.sides_unknown,
                 ..Default::default()
             };
             info.place(header.geometry, header.presets.first().map(|p| p.window()));
