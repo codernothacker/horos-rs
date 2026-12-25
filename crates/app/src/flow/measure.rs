@@ -400,6 +400,10 @@ struct Width {
 }
 
 impl Step for Width {
+    fn resizes(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         format!("width-{:.0}", self.points)
     }
