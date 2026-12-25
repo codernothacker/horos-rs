@@ -163,7 +163,7 @@ pub fn search_pill(ui: &mut Ui, size: Size, width: f32, words: &str) -> Response
     let left = rect.left() + height * 0.4;
     let y = rect.center().y;
     Glyph::Find.paint(ui.painter(), pos2(left + 10.0, y), 20.0, DIM);
-    let keys = galley(ui, "Ctrl K", SMALL, Weight::Medium, DIM);
+    let keys = galley(ui, &crate::keys::for_search(), SMALL, Weight::Medium, DIM);
     let right = rect.right() - height * 0.4 - keys.size().x;
     let room = right - left - 40.0;
     let words = line(ui, words, BODY, Weight::Medium, DIM, room);

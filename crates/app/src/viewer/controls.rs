@@ -535,7 +535,8 @@ impl StudyView {
                 ui.spacing_mut().item_spacing.x = look::GAP;
                 ui.spacing_mut().interact_size.y = size.control();
                 if search <= 0.0 {
-                    wanted = round(ui, size, Glyph::Find, false, words, "Ctrl K").clicked();
+                    wanted =
+                        round(ui, size, Glyph::Find, false, words, &keys::for_search()).clicked();
                 }
                 self.link_menu(ui, cx);
                 self.layout_menu(ui, cx);

@@ -298,6 +298,14 @@ pub fn all_of(id: &str) -> String {
         .unwrap_or_default()
 }
 
+/// In the fields for the search. Empty when it has no keys any more.
+pub fn for_search() -> String {
+    match is_usual("search") {
+        true => "Ctrl K".into(),
+        false => of("search"),
+    }
+}
+
 /// The keys that a text names, as `F` or `Ctrl+Z`, or those that the user has instead. Empty
 /// when there are none any more.
 pub fn instead_of(usual: &str) -> Cow<'_, str> {

@@ -142,6 +142,8 @@ fn texts_name_the_keys_of_today() {
         assert_eq!(told("Invert (I)"), "Invert (I)")
     });
     s.give(of_id("invert"), chord("Shift+N"), Some(chord("I")));
+    assert_eq!(for_search(), "Ctrl K");
+    s.set(of_id("search"), &[chord("F3")]);
     s.set(of_id("fit"), &[]);
     s.give(of_id("cine"), chord("B"), Some(chord("Space")));
     use_settings(&s);
@@ -156,6 +158,7 @@ fn texts_name_the_keys_of_today() {
         );
     });
     drawing(Scope::Mpr, || assert_eq!(told("Invert (I)"), "Invert (I)"));
+    assert_eq!(for_search(), "F3");
     use_settings(&Settings::default());
 }
 
