@@ -349,6 +349,10 @@ fn guessing_is_slowed_down_and_names_are_not_told() {
     // Somebody else is not held up.
     house.log_in("ward");
 
+    wait_for("the log", || {
+        let log = house.server.access(100).unwrap();
+        log.iter().any(|a| a.action == Action::LogInHeld)
+    });
     let log = house.server.access(100).unwrap();
     let failed = log
         .iter()
@@ -365,7 +369,7 @@ fn guessing_is_slowed_down_and_names_are_not_told() {
 fn many_guesses_at_once_do_not_help() {
     let house = House::new();
     let port = house.port;
-    let tries: Vec<_> = (0..20)
+    let tries: Vec<_> = (0..15)
         .map(|n| {
             std::thread::spawn(move || {
                 let body = log_in_body("all", &format!("wrong password {n}"));
@@ -402,6 +406,52 @@ fn another_password_or_right_ends_the_sessions() {
     assert_eq!(house.server.sessions(), 0);
 }
 
+#[test]
+fn images_and_what_is_not_allowed_are_written_down() {
+    let house = House::new();
+    let lines = |name: &str, action: Action| {
+        let log = house.server.access(100).unwrap().into_iter();
+        let own = log.filter(|a| a.account.as_deref() == Some(name) && a.action == action);
+        own.map(|a| (a.study, a.count)).collect::<Vec<_>>()
+    };
+    let ward = house.log_in("ward");
+    let (own, other) = (house.id(2), house.id(1));
+    let series = |study: u32| {
+        format!(
+            "/api/studies/{}/series/{}",
+            house.id(study).0,
+            house.series(study)
+        )
+    };
+    assert_eq!(ward.get(&format!("{}/frames/0", series(2))).status, 200);
+    assert_eq!(ward.get(&format!("{}/frames/1", series(2))).status, 200);
+    assert_eq!(ward.get(&format!("{}/picture", series(2))).status, 200);
+    wait_for("the images", || {
+        lines("ward", Action::View) == [(Some(own), 3)]
+    });
+
+    // Six ways to somebody else's study, and two to files.
+    let uid = study_uid(1);
+    ward.get(&format!("/api/studies/{}", other.0));
+    ward.get(&format!("{}/frames/0", series(1)));
+    ward.get(&format!("{}/picture", series(1)));
+    ward.post(&format!("/api/studies/{}/ticket", other.0), "{}");
+    house.dicomweb("ward", &format!("/dicom-web/studies/{uid}/metadata"), "");
+    let wado =
+        format!("/wado?requestType=WADO&studyUID={uid}&seriesUID={uid}.1&objectUID={uid}.1.1");
+    house.dicomweb("ward", &wado, "");
+    ward.post(&format!("/api/studies/{}/ticket", own.0), "{}");
+    house.dicomweb("ward", &format!("/dicom-web/studies/{}", study_uid(2)), "");
+    // What does not exist is nobody's.
+    ward.get("/api/studies/999999");
+    wait_for("the refusals", || {
+        let mut lines = lines("ward", Action::Refused);
+        lines.sort();
+        // The ticket for another study is refused before anybody looks for it.
+        lines == [(Some(other), 6), (Some(own), 2)] || lines == [(Some(own), 2), (Some(other), 6)]
+    });
+}
+
 /// A browser that is asked for a password keeps it and sends it for every site.
 #[test]
 fn a_browser_is_never_asked_for_a_password() {
@@ -433,8 +483,8 @@ fn the_log_and_the_traces_name_no_patient() {
         assert!(!all.contains(word), "{word}");
     }
     // Nor does the file.
-    let bytes = std::fs::read(house.library.root().join("web.sqlite")).unwrap();
-    let wal = std::fs::read(house.library.root().join("web.sqlite-wal")).unwrap_or_default();
+    let bytes = std::fs::read(house.library.root().join("web/web.sqlite")).unwrap();
+    let wal = std::fs::read(house.library.root().join("web/web.sqlite-wal")).unwrap_or_default();
     for word in [&b"script"[..], b"Thorax", PASSWORD.as_bytes()] {
         let holds = |b: &[u8]| b.windows(word.len()).any(|w| w == word);
         assert!(!holds(&bytes) && !holds(&wal));

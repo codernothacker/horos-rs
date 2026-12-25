@@ -2,14 +2,15 @@
 //! and the older WADO-URI. Storing (STOW-RS) is not offered.
 
 use std::fs::File;
-use std::io::{self, Read, Write};
+use std::io::{self, Write};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::sync::Mutex;
 
 use dicom_core::header::{HasLength, Header};
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::{tags, uids};
+use dicom_object::InMemDicomObject;
 use dicom_object::meta::FileMetaTableBuilder;
-use dicom_object::{InMemDicomObject, OpenFileOptions};
 use dicom_transfer_syntax_registry::entries::EXPLICIT_VR_LITTLE_ENDIAN;
 use hyper::Response;
 use hyper::header::HeaderValue;
@@ -19,13 +20,14 @@ use viewer_library::{DateRange, StoredFile, StudyFilter, StudyRow};
 use viewer_types::{FrameRef, VoiFunction, Window};
 
 use crate::api::copy;
-use crate::body::{Answer, answer as answer_with, pieces, whole};
+use crate::body::{Answer, Kept, answer as answer_with, pieces, whole};
 use crate::model::{Account, Action};
 use crate::parse::{self, Accepted, Outcome, Refusal, accept, dates, frames, matches, number, uid};
 use crate::picture::{load, shown};
 use crate::route::Asked;
 use crate::session::token;
-use crate::site::{FAILED, NOT_THERE, SeriesOf, Site};
+use crate::site::{FAILED, HIDDEN, NOT_THERE, SeriesOf, Site};
+use crate::store::lock;
 
 const EXPLICIT: &str = uids::EXPLICIT_VR_LITTLE_ENDIAN;
 const JSON: &str = "application/dicom+json";
@@ -306,7 +308,7 @@ async fn studies(asked: &Asked, account: Account) -> Outcome<Response<Answer>> {
                 for uid in uids {
                     match site.studies_by_uid(&own, &uid) {
                         Ok(more) => rows.extend(more.into_iter().filter(fits)),
-                        Err(NOT_THERE) => {}
+                        Err(NOT_THERE | HIDDEN) => {}
                         Err(e) => return Err(e),
                     }
                 }
@@ -567,8 +569,11 @@ async fn retrieve(
             let boundary = token().map_err(|_| FAILED)?;
             let kind =
                 format!("multipart/related; type=\"application/dicom\"; boundary={boundary}");
-            let permit = Site::permit(&asked.site.long_work).await?;
-            let body = pieces(move |out| parts(&files, syntax, &boundary, out), permit);
+            let (site, permit) = (asked.site.clone(), asked.site.long(account.id).await?);
+            let body = pieces(
+                move |out| parts(&site, &files, syntax, &boundary, out),
+                permit,
+            );
             answer_with(&kind, body)
         }
         ["metadata"] => {
@@ -580,7 +585,7 @@ async fn retrieve(
             if !json {
                 return Err(NOT_ACCEPTABLE);
             }
-            let permit = Site::permit(&asked.site.long_work).await?;
+            let permit = asked.site.long(account.id).await?;
             let body = pieces(move |out| metadata(&files, out), permit);
             answer_with(JSON, body)
         }
@@ -599,8 +604,7 @@ async fn retrieve(
             let kind = format!(
                 "multipart/related; type=\"application/octet-stream\"; boundary={boundary}"
             );
-            let work = move |_: &Site| raw_frames(&files[0], &list, &boundary);
-            whole_with(&kind, asked.site.on_thread(work).await?)
+            raw_frames(asked, &account, files, list, boundary, &kind).await?
         }
         ["rendered"] if one => rendered(asked, files, 1, &accepted).await?,
         ["frames", frame, "rendered"] if one => {
@@ -612,10 +616,6 @@ async fn retrieve(
     Ok(out)
 }
 
-fn whole_with(kind: &str, bytes: Vec<u8>) -> Response<Answer> {
-    answer_with(kind, Answer::Whole(bytes.into()))
-}
-
 fn wrong(what: &'static str) -> io::Error {
     io::Error::other(what)
 }
@@ -623,6 +623,7 @@ fn wrong(what: &'static str) -> io::Error {
 /// Every file as one part. One that cannot be made uncompressed is sent as it is, and its own
 /// header says so: leaving it out would look as if it were not there.
 fn parts(
+    site: &Site,
     files: &[StoredFile],
     syntax: Syntax,
     boundary: &str,
@@ -630,7 +631,7 @@ fn parts(
 ) -> io::Result<()> {
     for file in files {
         let made = match syntax {
-            Syntax::Explicit if file.transfer_syntax_uid != EXPLICIT => explicit(file),
+            Syntax::Explicit if file.transfer_syntax_uid != EXPLICIT => explicit(site, file)?,
             _ => None,
         };
         let syntax = match made {
@@ -642,7 +643,7 @@ fn parts(
             "--{boundary}\r\nContent-Type: application/dicom; transfer-syntax={syntax}\r\n\r\n"
         )?;
         match made {
-            Some(bytes) => out.write_all(&bytes)?,
+            Some(kept) => out.write_all(&kept.bytes)?,
             None => copy(&mut File::open(&file.path)?, out)?,
         }
         out.write_all(b"\r\n")?;
@@ -650,12 +651,39 @@ fn parts(
     write!(out, "--{boundary}--\r\n")
 }
 
-/// The file in Explicit VR Little Endian.
-fn explicit(file: &StoredFile) -> Option<Vec<u8>> {
+/// Bytes of the file without compression, as far as its header tells.
+fn uncompressed_size(file: &StoredFile) -> Option<u64> {
     let length = std::fs::metadata(&file.path).ok()?.len();
-    if length > MOST_IN_MEMORY {
-        return None;
-    }
+    let open = DicomFile::open(&file.path).ok()?;
+    let pixels = open.metadata().image.map_or(0, |i| {
+        [i.samples_per_pixel, i.bits_allocated.div_ceil(8), i.frames]
+            .iter()
+            .fold(u64::from(i.rows) * u64::from(i.columns), |all, n| {
+                all.saturating_mul((*n).into())
+            })
+    });
+    Some(length.max(pixels))
+}
+
+/// The file in Explicit VR Little Endian. `None` when it is too large for that, or cannot be
+/// read. An error when there is no memory left.
+fn explicit(site: &Site, file: &StoredFile) -> io::Result<Option<Kept>> {
+    /// A file that is taken apart needs more memory than it is long.
+    static ONE: Mutex<()> = Mutex::new(());
+    let size = catch_unwind(AssertUnwindSafe(|| uncompressed_size(file)));
+    let size = size.ok().flatten().filter(|n| *n <= MOST_IN_MEMORY);
+    let Some(size) = size else {
+        return Ok(None);
+    };
+    let room = site.room(size).map_err(|_| wrong("no memory is left"))?;
+    let _one = lock(&ONE);
+    Ok(make_explicit(file).map(|bytes| Kept {
+        bytes: bytes.into(),
+        room,
+    }))
+}
+
+fn make_explicit(file: &StoredFile) -> Option<Vec<u8>> {
     // A fault in a decoder is about this file only.
     let made = catch_unwind(AssertUnwindSafe(|| {
         let from = file.transfer_syntax_uid.as_str();
@@ -675,7 +703,7 @@ fn explicit(file: &StoredFile) -> Option<Vec<u8>> {
         meta.write(&mut out).ok()?;
         if plain.contains(&from) {
             // `DicomFile` leaves out the pixels.
-            let object = OpenFileOptions::new().open_file(&file.path).ok()?;
+            let object = viewer_net::read_file(&file.path, MOST_IN_MEMORY).ok()?;
             let syntax = EXPLICIT_VR_LITTLE_ENDIAN.erased();
             object.write_dataset_with_ts(&mut out, &syntax).ok()?;
         } else {
@@ -688,11 +716,12 @@ fn explicit(file: &StoredFile) -> Option<Vec<u8>> {
 
 /// Everything before the pixels.
 fn header_of(file: &StoredFile) -> Option<InMemDicomObject> {
-    let read = catch_unwind(AssertUnwindSafe(|| {
-        let open = OpenFileOptions::new().read_until(tags::PIXEL_DATA);
-        Some(open.open_file(&file.path).ok()?.into_inner())
-    }));
-    read.ok().flatten()
+    let length = std::fs::metadata(&file.path).ok()?.len();
+    // Without pixels all of it is header.
+    if !file.has_pixels && length > MOST_IN_MEMORY {
+        return None;
+    }
+    Some(DicomFile::open(&file.path).ok()?.data_set().clone())
 }
 
 fn metadata(files: &[StoredFile], out: &mut impl Write) -> io::Result<()> {
@@ -780,28 +809,67 @@ fn as_decoded(file: &StoredFile, object: &mut InMemDicomObject) {
     }
 }
 
-fn raw_frames(file: &StoredFile, list: &[u32], boundary: &str) -> Outcome<Vec<u8>> {
+/// Several frames are decoded one by one while they are sent.
+async fn raw_frames(
+    asked: &Asked,
+    account: &Account,
+    mut files: Vec<StoredFile>,
+    list: Vec<u32>,
+    boundary: String,
+    kind: &str,
+) -> Outcome<Response<Answer>> {
     const UNREADABLE: Refusal = Refusal(406, "these pixels cannot be decoded");
-    let open = DicomFile::open(&file.path).map_err(|_| UNREADABLE)?;
-    if list.iter().any(|f| *f > open.frame_count()) {
-        return Err(NOT_THERE);
-    }
-    let mut out = Vec::new();
-    for frame in list {
+    let file = files.swap_remove(0);
+    let decode = |open: &DicomFile, frame: u32| {
         let frame = open.decode_stored(frame - 1).map_err(|_| UNREADABLE)?;
-        if (out.len() + frame.data.len()) as u64 > MOST_IN_MEMORY {
-            return Err(Refusal(413, "these are too many frames at once"));
+        Ok(frame.data)
+    };
+    let head = format!(
+        "--{boundary}\r\nContent-Type: application/octet-stream; \
+         transfer-syntax={EXPLICIT}\r\n\r\n"
+    );
+    let end = format!("--{boundary}--\r\n");
+    let first = list.first().copied().ok_or(NOT_THERE)?;
+    let several = list.len() > 1;
+    let (part, tail) = (head.clone(), end.clone());
+    let wanted = list.clone();
+    // Whatever can be refused is refused before anything is sent.
+    let work = move |site: &Site| {
+        let open = DicomFile::open(&file.path).map_err(|_| UNREADABLE)?;
+        if wanted.iter().any(|f| *f > open.frame_count()) {
+            return Err(NOT_THERE);
         }
-        let head = format!(
-            "--{boundary}\r\nContent-Type: application/octet-stream; \
-             transfer-syntax={EXPLICIT}\r\n\r\n"
-        );
-        out.extend(head.as_bytes());
-        out.extend(frame.data);
+        let mut out = part.into_bytes();
+        out.extend(decode(&open, first)?);
         out.extend(b"\r\n");
+        if !several {
+            out.extend(tail.as_bytes());
+        }
+        Ok((open, site.keep(out)?))
+    };
+    let (open, begin) = asked.site.on_thread(work).await?;
+    if !several {
+        return Ok(whole(kind, begin));
     }
-    out.extend(format!("--{boundary}--\r\n").as_bytes());
-    Ok(out)
+    let (site, permit) = (asked.site.clone(), asked.site.long(account.id).await?);
+    let body = pieces(
+        move |out| {
+            out.write_all(&begin.bytes)?;
+            drop(begin);
+            for frame in &list[1..] {
+                let failed = |Refusal(_, why)| wrong(why);
+                let made = catch_unwind(AssertUnwindSafe(|| decode(&open, *frame)));
+                let made = made.map_err(|_| wrong("a fault in a decoder"))?;
+                let kept = site.keep(made.map_err(failed)?).map_err(failed)?;
+                out.write_all(head.as_bytes())?;
+                out.write_all(&kept.bytes)?;
+                out.write_all(b"\r\n")?;
+            }
+            out.write_all(end.as_bytes())
+        },
+        permit,
+    );
+    Ok(answer_with(kind, body))
 }
 
 #[derive(Default)]
@@ -907,7 +975,7 @@ async fn draw(
             "image/png" => picture.png(),
             _ => picture.jpeg(),
         };
-        bytes.ok_or(FAILED)
+        s.keep(bytes.ok_or(FAILED)?)
     });
     Ok(whole(kind, made.await?))
 }
@@ -968,13 +1036,16 @@ pub(crate) async fn wado_uri(asked: &Asked, account: Account) -> Outcome<Respons
             if !as_it_is && syntax.is_some_and(|s| s != EXPLICIT) {
                 return Err(NOT_ACCEPTABLE);
             }
-            let permit = Site::permit(&asked.site.long_work).await?;
+            let (site, permit) = (asked.site.clone(), asked.site.long(account.id).await?);
             let body = pieces(
                 move |out| {
-                    let made = (!as_it_is).then(|| explicit(&files[0])).flatten();
+                    let made = match as_it_is {
+                        true => None,
+                        false => explicit(&site, &files[0])?,
+                    };
                     match made {
-                        Some(bytes) => out.write_all(&bytes),
-                        None => copy(&mut File::open(&files[0].path)?.take(u64::MAX), out),
+                        Some(kept) => out.write_all(&kept.bytes),
+                        None => copy(&mut File::open(&files[0].path)?, out),
                     }
                 },
                 permit,

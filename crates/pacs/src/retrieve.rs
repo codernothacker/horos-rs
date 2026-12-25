@@ -15,6 +15,7 @@ use viewer_net::{
 use crate::db::lock;
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
+use crate::patient::PatientKey;
 use crate::receive::{Intake, Source};
 use crate::service::Shared;
 
@@ -30,6 +31,9 @@ pub struct RetrieveRequest {
     pub series_instance_uid: Option<String>,
     /// Number of objects according to a query, to be compared as well.
     pub expected: Option<u32>,
+    /// As the node named the patient, to find the study in the library afterwards: another
+    /// patient can have the same UID there.
+    pub patient: Option<PatientKey>,
 }
 
 impl fmt::Debug for RetrieveRequest {
@@ -170,10 +174,12 @@ impl Tracker {
         numbers.iter().flatten().all(|n| *n == received)
     }
 
-    fn end(&self, status: Result<Status, Reason>) -> RetrieveEnd {
+    /// `cancelled` by us. A node that stops by itself has not done its work.
+    fn end(&self, status: Result<Status, Reason>, cancelled: bool) -> RetrieveEnd {
         let counts = self.counts();
         match status {
-            Err(Reason::Cancelled) | Ok(Status::CANCEL) => RetrieveEnd::Cancelled,
+            Err(Reason::Cancelled) => RetrieveEnd::Cancelled,
+            Ok(Status::CANCEL) if cancelled => RetrieveEnd::Cancelled,
             Err(reason) => RetrieveEnd::Failed(reason),
             Ok(status) if !status.is_accepted() => {
                 let reason = Reason::Answer(status.code());
@@ -265,7 +271,7 @@ pub(crate) fn start(
         let entry = entry;
         let status = fetch(&shared, &node.config, &target, &tracker, &token).await;
         let report = RetrieveReport {
-            end: tracker.end(status),
+            end: tracker.end(status, token.is_cancelled()),
             counts: tracker.counts(),
         };
         let reason = match report.end {

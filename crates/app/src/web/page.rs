@@ -165,7 +165,7 @@ impl Page {
             let mut all = names;
             all.extend(own_address().map(|a| a.to_string()));
             // As people write it, without the prefix of Windows for long paths.
-            let folder = server.root().join("web");
+            let folder = server.folder();
             let folder = folder.to_string_lossy();
             let folder = match folder.strip_prefix(r"\\?\") {
                 Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),

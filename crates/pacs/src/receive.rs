@@ -131,7 +131,9 @@ impl Shared {
             None => ("", ""),
         };
         let trackers: Vec<Arc<Tracker>> = match source {
-            Source::Get(tracker) => vec![tracker.clone()],
+            // What was not asked for is kept like anything that is sent, but does not count.
+            Source::Get(t) if ids.is_none() || t.wants(study_uid, series_uid) => vec![t.clone()],
+            Source::Get(_) => Vec::new(),
             Source::Listener => lock(&self.moves)
                 .iter()
                 .filter(|t| t.wants(study_uid, series_uid))
@@ -141,9 +143,12 @@ impl Shared {
         let nodes = self.db.nodes().unwrap_or_default();
         // The first one names the line in the activity log.
         let mut origins: Vec<NodeId> = Vec::new();
-        if matches!(source, Source::Listener) {
-            let address = object.object.peer_address.map(|a| a.ip());
-            origins = senders(&nodes, &object.object.peer_ae, address);
+        match source {
+            Source::Listener => {
+                let address = object.object.peer_address.map(|a| a.ip());
+                origins = senders(&nodes, &object.object.peer_ae, address);
+            }
+            Source::Get(tracker) => origins.push(tracker.node),
         }
         for tracker in &trackers {
             if !origins.contains(&tracker.node) {

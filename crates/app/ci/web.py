@@ -132,6 +132,7 @@ def nothing_covered(page):
 def pixels(page):
     script = """() => {
       const c = document.getElementById("canvas");
+      if (!c.width || !c.height) return 0;
       const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
       let sum = 0;
       for (let i = 0; i < d.length; i += 4) sum += d[i];
@@ -236,8 +237,21 @@ def pages():
         assert len(images) == 12, f"{len(images)} files in the download"
         assert all(np.array_equal(i.pixel_array, files[i.SOPInstanceUID].pixel_array) for i in images)
 
-        page.click("#back")
-        page.wait_for_selector("#list:not([hidden])")
+        # Nobody is there any more: after half an hour nothing of the patient is left.
+        page.clock.install()
+        page.clock.run_for(1700_000)
+        assert page.locator("#viewer").is_visible() and pixels(page) > 0
+        page.clock.run_for(200_000)
+        page.wait_for_selector("#login:not([hidden])")
+        expect(page.locator("#login-error")).to_contain_text("session has ended")
+        assert pixels(page) == 0, "the image is left"
+        text = page.evaluate("document.body.textContent")
+        assert not any(w in text for w in ["Study 2100", "EX-21", "Example"]), "names are left"
+        shoot("ended")
+        page.fill("#name", NAME)
+        page.fill("#password", PASSWORD)
+        page.click("#login-form button")
+        page.wait_for_selector("#list:not([hidden]) #rows tr")
         page.click("#logout")
         page.wait_for_selector("#login:not([hidden])")
         assert page.locator("#rows tr").count() == 0, "names are left after the log-out"

@@ -4,7 +4,7 @@
 //! time by all of them. What the library has as a whole is not fetched again, neither is a study
 //! that somebody has deleted after it was fetched. A node that fails is asked less and less
 //! often, and a study that cannot be fetched as a whole is given up after some attempts, until
-//! the node has another number of images.
+//! the node has another number of images. That starts anew only so many times.
 //!
 //! The searches and what is known about earlier attempts are in `pacs.sqlite`, by UID. The list
 //! of what was found is in memory only.
@@ -25,7 +25,7 @@ use viewer_net::CancellationToken;
 use crate::db::{Db, lock, now};
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
-use crate::patient::PatientKey;
+use crate::patient::{Copies, Filed, PatientKey};
 use crate::query::{self, QueryEnd, QueryEvent, QueryJob, StudyResult, StudySearch, study_query};
 use crate::retrieve::{self, RetrieveCounts, RetrieveEnd, RetrieveEvent, RetrieveRequest};
 use crate::service::Shared;
@@ -47,6 +47,8 @@ const LONGEST_PAUSE: i64 = 3_600_000;
 const STUDY_PAUSE: i64 = if cfg!(test) { 20 } else { 300_000 };
 const LONGEST_STUDY_PAUSE: i64 = 6 * 3_600_000;
 const ATTEMPTS: u32 = 5;
+/// However often the node changes its mind about the number of images.
+const MOST_TRIES: u32 = 20;
 /// Studies that all searches together fetch at the same time.
 const AT_ONCE: usize = 2;
 const ROWS: usize = 1000;
@@ -55,6 +57,8 @@ const STAYS: i64 = 86_400_000;
 /// What no answer has had for so long is forgotten.
 const FORGOTTEN: i64 = 60 * 86_400_000;
 const RESULTS: u32 = 1000;
+/// Studies that a search remembers something about.
+const KNOWN: usize = 10_000;
 
 /// Earlier studies of the same patient that are fetched along with a new one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -230,8 +234,10 @@ pub struct AutoSearch {
 struct Known {
     /// Images that the node had then.
     count: Option<u32>,
-    /// It was here as a whole.
+    /// It was here as a whole, with any number of images.
     done: bool,
+    /// All attempts, with success or without, since somebody asked by hand.
+    tries: u32,
     /// Without success, with this number of images.
     attempts: u32,
     not_before: i64,
@@ -252,6 +258,39 @@ struct Kept {
     last: Option<i64>,
     nodes: BTreeMap<i64, Patience>,
     known: BTreeMap<String, Known>,
+}
+
+impl Known {
+    /// Another number of images is another study in some ways.
+    fn with_count(self, count: Option<u32>) -> Self {
+        match self.count == count {
+            true => self,
+            false => Self {
+                count,
+                done: self.done,
+                tries: self.tries,
+                ..Self::default()
+            },
+        }
+    }
+}
+
+impl Kept {
+    /// Those that no answer has had for the longest time.
+    fn forget_some(&mut self) {
+        let Some(many) = self.known.len().checked_sub(KNOWN).filter(|n| *n > 0) else {
+            return;
+        };
+        let mut all: Vec<_> = self
+            .known
+            .iter()
+            .map(|(u, k)| (k.seen, u.clone()))
+            .collect();
+        all.sort();
+        for (_, uid) in &all[..many] {
+            self.known.remove(uid);
+        }
+    }
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -626,6 +665,7 @@ fn step(study: &StudyResult, known: Option<&Known>, now: i64) -> Step {
     let here = study.local.map(|l| l.images).filter(|n| *n > 0);
     let same = known.filter(|k| k.count == study.image_count);
     let attempts = same.map_or(0, |k| k.attempts);
+    let (done, tries) = known.map_or((false, 0), |k| (k.done, k.tries));
     let enough = match (here, study.image_count) {
         (None, _) => false,
         (Some(here), Some(there)) => here >= there,
@@ -634,8 +674,9 @@ fn step(study: &StudyResult, known: Option<&Known>, now: i64) -> Step {
     };
     match same {
         _ if enough => Step::Here,
-        Some(k) if k.done && here.is_none() => Step::Removed,
-        Some(_) if attempts >= ATTEMPTS => Step::GivenUp,
+        // Whoever has removed it does not want what was added to it either.
+        _ if done && here.is_none() => Step::Removed,
+        _ if attempts >= ATTEMPTS || tries >= MOST_TRIES => Step::GivenUp,
         Some(k) if attempts > 0 && now < k.not_before.min(now + LONGEST_STUDY_PAUSE) => Step::Wait,
         None if here.is_some() => Step::Growing,
         _ => Step::Fetch,
@@ -796,18 +837,18 @@ impl Run {
             let uid = &study.study_instance_uid;
             let mut known = entry.kept.known.get(uid).copied();
             // Somebody asks for it: also what was given up is tried again.
-            if let Some(known) = known.as_mut().filter(|k| self.by_hand && k.count.is_some()) {
-                known.attempts = 0;
+            if let Some(known) = known.as_mut().filter(|_| self.by_hand) {
+                known.tries = 0;
+                if known.count.is_some() {
+                    known.attempts = 0;
+                }
             }
             let step = step(&study, known.as_ref(), now);
             let before = old.iter().position(|f| f.study.study_instance_uid == *uid);
             let before = before.map(|i| old.swap_remove(i));
             let mut note = match known {
-                Some(k) if k.count == study.image_count => k,
-                _ => Known {
-                    count: study.image_count,
-                    ..Known::default()
-                },
+                Some(k) => k.with_count(study.image_count),
+                None => Known::default().with_count(study.image_count),
             };
             (note.seen, note.done) = (now, note.done || step == Step::Here);
             entry.kept.known.insert(uid.clone(), note);
@@ -854,6 +895,7 @@ impl Run {
         });
         entry.found.truncate(ROWS);
         entry.kept.known.retain(|_, k| k.seen > now - FORGOTTEN);
+        entry.kept.forget_some();
         fetch
     }
 
@@ -902,10 +944,7 @@ impl Run {
             return false;
         };
         // It may have come meanwhile.
-        let (library, own) = (shared.library.clone(), uid.clone());
-        let here = spawn_blocking(move || library.studies_by_study_instance_uid(&own)).await;
-        let here = here.ok().and_then(Result::ok).unwrap_or_default();
-        let here = here.iter().map(|r| r.image_count).max().unwrap_or(0);
+        let here = images_here(shared, study).await;
         if here > 0 && study.image_count.is_some_and(|n| here >= n) {
             self.show(shared, node, study, Found::Here, earlier);
             return true;
@@ -914,6 +953,7 @@ impl Run {
             study_instance_uid: uid.clone(),
             series_instance_uid: None,
             expected: study.image_count,
+            patient: Some(PatientKey::of(study)),
         };
         let job = {
             let _starting = lock(&shared.auto.starting);
@@ -938,21 +978,25 @@ impl Run {
                 self.follow(shared, node, study, job, earlier).await
             }
         };
+        // What the node says about it is one thing, and what the library has another one.
+        let here = match end {
+            RetrieveEnd::Complete => images_here(shared, study).await,
+            _ => 0,
+        };
+        let whole = here > 0 && study.image_count.is_none_or(|n| here >= n);
         let state = shared.auto.update(self, |entry| {
             let known = entry.kept.known.entry(uid.clone()).or_default();
-            if known.count != study.image_count {
-                *known = Known::default();
+            *known = known.with_count(study.image_count);
+            known.seen = now();
+            if end != RetrieveEnd::Cancelled {
+                known.tries += 1;
             }
-            (known.count, known.seen) = (study.image_count, now());
             let reason = match end {
-                RetrieveEnd::Complete => {
-                    // Should the library still have less, this counts as an attempt.
-                    known.attempts += 1;
-                    known.reason = Reason::CountsDisagree.code();
-                    known.not_before = now() + study_pause(known.attempts);
-                    known.done = true;
+                RetrieveEnd::Complete if whole => {
+                    (known.done, known.attempts) = (true, 0);
                     return Found::Here;
                 }
+                RetrieveEnd::Complete => Reason::CountsDisagree,
                 RetrieveEnd::Cancelled => return Found::Later,
                 RetrieveEnd::Incomplete(reason) | RetrieveEnd::Failed(reason) => reason,
             };
@@ -967,7 +1011,7 @@ impl Run {
         if let Some(state) = state {
             self.show(shared, node, study, state, earlier);
         }
-        end == RetrieveEnd::Complete
+        end == RetrieveEnd::Complete && whole
     }
 
     async fn follow(
@@ -1025,11 +1069,7 @@ impl Run {
         study: &StudyResult,
         wanted: Earlier,
     ) {
-        let who = PatientKey {
-            name: study.patient_name.clone(),
-            id: study.patient_id.clone(),
-            birth_date: study.patient_birth_date.clone(),
-        };
+        let who = PatientKey::of(study);
         let Ok(search) = who.search(Some(RESULTS)) else {
             return;
         };
@@ -1056,6 +1096,18 @@ impl Run {
             }
         }
     }
+}
+
+/// Images of this study in the library, not of another patient with the same UID.
+async fn images_here(shared: &Arc<Shared>, study: &StudyResult) -> u32 {
+    let library = shared.library.clone();
+    let (uid, who) = (study.study_instance_uid.clone(), PatientKey::of(study));
+    let look = spawn_blocking(move || {
+        let rows = library.studies_by_study_instance_uid(&uid).ok()?;
+        let filed: Vec<Filed> = rows.iter().map(Filed::from).collect();
+        Some(Copies::of(&filed, Some(&who)).images)
+    });
+    look.await.ok().flatten().unwrap_or(0)
 }
 
 fn is_earlier(s: &StudyResult, than: &StudyResult) -> bool {
@@ -1116,7 +1168,9 @@ mod tests {
                 study: StudyId(1),
                 images: here,
                 complete: images.map(|n| n == here),
+                differs: false,
             }),
+            other_patient: false,
         }
     }
 
@@ -1156,10 +1210,20 @@ mod tests {
                 Some(known(Some(5), true, 1, 0)),
                 Step::Removed,
             ),
+            // Also when more of it was made.
             (
                 there(Some(6), 0),
                 Some(known(Some(5), true, 1, 0)),
-                Step::Fetch,
+                Step::Removed,
+            ),
+            // Tried too often, whatever number the node says now.
+            (
+                there(Some(6), 0),
+                Some(Known {
+                    tries: MOST_TRIES,
+                    ..known(Some(5), false, 1, 0)
+                }),
+                Step::GivenUp,
             ),
             // It has failed.
             (
@@ -1186,6 +1250,22 @@ mod tests {
         ] {
             assert_eq!(step(&study, known.as_ref(), now), wanted, "{known:?}");
         }
+    }
+
+    #[test]
+    fn only_so_much_is_remembered() {
+        let mut kept = Kept::default();
+        for n in 0..KNOWN as i64 + 5 {
+            let known = Known {
+                seen: 1000 - n,
+                ..Known::default()
+            };
+            kept.known.insert(format!("1.{n}"), known);
+        }
+        kept.forget_some();
+        assert_eq!(kept.known.len(), KNOWN);
+        assert!(kept.known.contains_key("1.0"));
+        assert!(!kept.known.contains_key(&format!("1.{}", KNOWN + 4)));
     }
 
     #[test]

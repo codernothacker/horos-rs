@@ -6,6 +6,8 @@ use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Once;
+use std::thread;
 use std::time::{Duration, SystemTime};
 use viewer_deid::Profile;
 use viewer_library::{Library, StudyId};
@@ -14,6 +16,8 @@ use zip::{CompressionMethod, ZipWriter};
 
 /// Whatever is older is removed. A mail program may read the files only when it sends them.
 const STAYS: Duration = Duration::from_secs(24 * 3600);
+/// Between two looks for old files.
+const AGAIN: Duration = Duration::from_secs(600);
 /// Many mail servers take no more.
 pub const LARGE: u64 = 20_000_000;
 /// More pictures than that go into a zip file.
@@ -58,6 +62,26 @@ pub fn remove(folder: &Path) {
 /// What earlier messages have left.
 pub fn clean() {
     clean_in(&root(), SystemTime::now());
+}
+
+/// Now, and again and again while the program runs.
+pub fn keep_clean() {
+    static ONE: Once = Once::new();
+    ONE.call_once(|| {
+        // It ends with the program, which does not wait for it.
+        let _ = thread::Builder::new().name("mail-clean".into()).spawn(|| {
+            loop {
+                clean();
+                thread::sleep(AGAIN);
+            }
+        });
+    });
+}
+
+/// The day for these files begins now.
+pub fn begin_day(folder: &Path) {
+    // A folder has the time of the last change in it.
+    let _ = tempfile::NamedTempFile::new_in(folder);
 }
 
 fn clean_in(root: &Path, now: SystemTime) {
@@ -320,6 +344,24 @@ mod tests {
         // Never something else, whatever is asked for.
         remove(dir.path());
         assert!(dir.path().exists());
+    }
+
+    #[test]
+    fn the_day_begins_when_the_files_are_handed_over() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("m-1");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("a"), "a").unwrap();
+        let time = || fs::metadata(&folder).unwrap().modified().unwrap();
+        let made = time();
+        thread::sleep(Duration::from_millis(1100));
+        begin_day(&folder);
+        assert!(time() > made);
+        assert_eq!(files_in(&folder).unwrap(), [folder.join("a")]);
+        clean_in(dir.path(), made + STAYS);
+        assert!(folder.exists());
+        clean_in(dir.path(), time() + STAYS);
+        assert!(!folder.exists());
     }
 
     #[test]

@@ -620,6 +620,7 @@ impl MoviePage {
         let layout = Layout {
             identity: match form.patient {
                 true => Identity::Show,
+                false if self.for_mail => Identity::HideAll,
                 false => Identity::Hide,
             },
             text: form.text,
@@ -1004,6 +1005,12 @@ impl MoviePage {
         ui.checkbox(&mut form.overlays, "Overlays of the files");
         ui.checkbox(&mut form.patient, "Name and ID of the patient");
         if !form.patient {
+            if self.for_mail {
+                hint(
+                    ui,
+                    "Dates and descriptions are left out of the corners as well.",
+                );
+            }
             hint(
                 ui,
                 if is_movie {

@@ -9,9 +9,11 @@ use dicom_encoding::transfer_syntax::TransferSyntaxIndex;
 use dicom_object::InMemDicomObject;
 use dicom_transfer_syntax_registry::{TransferSyntax, TransferSyntaxRegistry};
 use std::fs::File;
-use std::io::{self, Cursor, Read, Seek};
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
 use std::path::Path;
-use viewer_dicom_core::bounded::{BoundedError, Encoding, Reader, UNDEFINED, read_object};
+use viewer_dicom_core::bounded::{
+    BoundedError, Encoding, Reader, UNDEFINED, inflate_file, inflated_limit, read_object,
+};
 
 /// Limit for the File Meta Information, without its values in memory.
 const MAX_META: u64 = 64 << 20;
@@ -223,6 +225,28 @@ pub(crate) fn reencode(path: &Path, info: &FileInfo, target: &str) -> Result<Vec
     let object = read_object(&mut file, info.offset..info.offset + info.len, ts)
         .map_err(|_| Error::Dataset)?;
     encode(&object, target)
+}
+
+/// The whole data set of an uncompressed or deflated file of up to `limit` bytes, with the
+/// pixels and what follows them. Nothing that is claimed in it is believed. Blocking.
+pub fn read_file(path: &Path, limit: u64) -> Result<InMemDicomObject> {
+    let mut file = File::open(path).map_err(Error::Storage)?;
+    let end = file.metadata().map_err(Error::Storage)?.len();
+    if end > limit {
+        return Err(Error::DatasetTooLarge);
+    }
+    let (meta, start) = read_meta(&file, end)?;
+    if meta.transfer_syntax == uid::DEFLATED_EXPLICIT_VR_LE {
+        file.seek(SeekFrom::Start(start)).map_err(Error::Storage)?;
+        let most = inflated_limit(end.saturating_sub(start)).min(limit);
+        let bytes = inflate_file(&file, most).map_err(|_| Error::Dataset)?;
+        return decode(&bytes, uid::EXPLICIT_VR_LE);
+    }
+    if !is_uncompressed(&meta.transfer_syntax) {
+        return Err(Error::Dataset);
+    }
+    let syntax = registered(&meta.transfer_syntax)?;
+    read_object(&mut file, start..end, syntax).map_err(|_| Error::Dataset)
 }
 
 #[cfg(test)]

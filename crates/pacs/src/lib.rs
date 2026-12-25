@@ -59,7 +59,7 @@ mod values;
 pub use auto::{AutoConfig, AutoNode, AutoSearch, AutoState, AutoStudy, Earlier, Found};
 pub use error::{Error, Reason, Result};
 pub use model::*;
-pub use patient::{Agreement, PatientKey, PatientMatch};
+pub use patient::{Agreement, Copies, Filed, PatientKey, PatientMatch};
 pub use query::{
     LocalCopy, QueryEnd, QueryEvent, QueryJob, SeriesResult, StudyResult, StudySearch,
 };

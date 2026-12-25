@@ -391,6 +391,7 @@ fn a_retrieve_that_ends_early_is_not_complete() {
         study_instance_uid: format!("2.25.301794261948172.{study}"),
         series_instance_uid: None,
         expected: Some(expected),
+        patient: None,
     };
     let (cut, slow) = (id(&mut p, "cut"), id(&mut p, "slow"));
     with_desk(&mut p, |d, _| {
@@ -1026,4 +1027,90 @@ fn a_search_repeats_and_fetches_what_is_new() {
     until(&mut p, "paused", |a| desk(a).auto.paused);
     p.run_steps(2);
     p.get_by_label("All searches are paused.");
+}
+
+/// The archive has the UID for one patient, and the library for another: nobody may see the
+/// images of the other one, and what comes is not joined.
+#[test]
+fn the_same_uid_of_another_patient_is_not_taken_for_the_study() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", there.port)]);
+    // Values of the same length, so that the files stay whole.
+    let changed = |bytes: &[u8]| {
+        let mut out = bytes.to_vec();
+        for (from, to) in [
+            (&b"Example^Remote2010"[..], &b"Another^Person20xx"[..]),
+            (b"EX-2010", b"QQ-9999"),
+        ] {
+            let at = out.windows(from.len()).position(|w| w == from).unwrap();
+            out[at..at + from.len()].copy_from_slice(to);
+        }
+        let born = out
+            .windows(6)
+            .position(|w| w == *b"\x10\0\x30\0DA")
+            .unwrap()
+            + 8;
+        out[born..born + 8].copy_from_slice(b"19010101");
+        out
+    };
+    let has = |b: &[u8], text: &[u8]| b.windows(text.len()).any(|w| w == text);
+    let mut files = make_test_data::pacs::archive().into_iter().map(|f| f.1);
+    let one = files.find(|f| has(f, b"EX-2010")).unwrap();
+    let file = folder.path().join("other.dcm");
+    std::fs::write(&file, changed(&one)).unwrap();
+    let library = app(&mut p).library().unwrap().clone();
+    let job = library.import(vec![file], viewer_library::ImportOptions::default());
+    assert_eq!(job.unwrap().wait().unwrap().failed, 0);
+    let other = study_of(&mut p, "QQ-9999");
+
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    searched(&mut p);
+    let row = |p: &mut Program| {
+        let mut rows = desk(app(p)).query.rows.iter();
+        rows.find(|r| r.study.patient_id == "EX-2010")
+            .unwrap()
+            .clone()
+    };
+    let before = row(&mut p).study;
+    assert!(before.local.is_none() && before.other_patient);
+    select(&mut p, "EX-2010");
+    p.get_by_label("The library has a study with this UID for another patient");
+    p.get_by_label("Retrieve and open").click();
+    p.run_steps(2);
+    until(&mut p, "study", |a| {
+        view(a).is_some_and(StudyView::settled) && desk(a).retrieves.active() == 0
+    });
+    let own = study_of(&mut p, "EX-2010");
+    assert_ne!(own, other);
+    assert_eq!(view(app(&mut p)).unwrap().study, own);
+    assert_eq!(library.study(own).unwrap().unwrap().image_count, 12);
+    assert_eq!(library.study(other).unwrap().unwrap().image_count, 1);
+
+    // The node names somebody else than its files do: nothing is opened by itself.
+    let id_of = id(&mut p, "archive");
+    let view_id = view(app(&mut p)).unwrap().id;
+    app(&mut p).close_view(view_id);
+    with_desk(&mut p, |d, _| {
+        let what = viewer_pacs::RetrieveRequest {
+            study_instance_uid: "2.25.301794261948172.2011".into(),
+            series_instance_uid: None,
+            expected: Some(5),
+            patient: Some(viewer_pacs::PatientKey {
+                name: "Somebody^Else".into(),
+                id: "ZZ-1".into(),
+                birth_date: "19020202".into(),
+            }),
+        };
+        d.retrieves.start(&d.common, id_of, what, true);
+    });
+    until(&mut p, "told", |a| {
+        let last = desk(a).retrieves.list.last().unwrap();
+        last.misfiled && !last.is_running()
+    });
+    let (text, bad) = desk(app(&mut p)).retrieves.list.last().unwrap().text();
+    assert!(bad && text.contains("for another patient"), "{text}");
+    p.run_steps(3);
+    assert!(view(app(&mut p)).is_none());
 }

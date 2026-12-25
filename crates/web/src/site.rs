@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
+use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
@@ -17,11 +18,12 @@ use viewer_library::{
 };
 use viewer_types::FrameRef;
 
+use crate::body::Kept;
 use crate::error::Result;
 use crate::model::*;
 use crate::parse::{Outcome, Refusal};
 use crate::password::{Stored, random};
-use crate::session::{Sessions, Throttle};
+use crate::session::{Opened, Sessions, Throttle};
 use crate::store::{Store, fold, lock};
 
 /// Studies in one answer.
@@ -35,9 +37,17 @@ const KEPT: usize = 32;
 const BASIC: Duration = Duration::from_secs(300);
 /// Longest wait for a free thread.
 const QUEUE: Duration = Duration::from_secs(20);
+/// Long answers at the same time, of everybody and of one account.
+const LONG: usize = 8;
+const LONG_OF_ONE: usize = 3;
+/// Memory for answers that are being sent, and for making them, in MiB.
+const ROOM: usize = 1024;
 
+const WRONG: Refusal = Refusal(401, "this name and password do not fit");
 pub(crate) const BUSY: Refusal = Refusal(503, "too much at once; try again");
 pub(crate) const NOT_THERE: Refusal = Refusal(404, "this is not there");
+/// Goes out as [`NOT_THERE`], which nobody can tell apart, but is written into the access log.
+pub(crate) const HIDDEN: Refusal = Refusal(404, "hidden");
 pub(crate) const FAILED: Refusal = Refusal(500, "this did not work");
 
 pub(crate) struct Site {
@@ -51,8 +61,10 @@ pub(crate) struct Site {
     salt: [u8; 32],
     one_basic: tokio::sync::Mutex<()>,
     hashing: Semaphore,
-    pub work: Arc<Semaphore>,
-    pub long_work: Arc<Semaphore>,
+    work: Arc<Semaphore>,
+    long: Arc<Semaphore>,
+    long_of: Mutex<HashMap<AccountId, Arc<Semaphore>>>,
+    room: Arc<Semaphore>,
     seen: Mutex<HashMap<(AccountId, StudyId), (bool, Instant)>>,
     lists: Mutex<HashMap<SeriesId, (Frames, Instant)>>,
     pub names: RwLock<Vec<String>>,
@@ -61,6 +73,9 @@ pub(crate) struct Site {
 }
 
 type Frames = Arc<Vec<FrameRef>>;
+
+/// Leave for one long answer. To be kept until the client has all of it.
+pub(crate) struct Long(#[expect(dead_code)] [OwnedSemaphorePermit; 2]);
 
 /// A whole series, by its UID: the parts that the library has made of it.
 pub(crate) type SeriesOf = (String, Vec<SeriesRow>);
@@ -78,7 +93,9 @@ impl Site {
             one_basic: tokio::sync::Mutex::default(),
             hashing: Semaphore::new(2),
             work: Arc::new(Semaphore::new(4)),
-            long_work: Arc::new(Semaphore::new(3)),
+            long: Arc::new(Semaphore::new(LONG)),
+            long_of: Mutex::default(),
+            room: Arc::new(Semaphore::new(ROOM)),
             seen: Mutex::default(),
             lists: Mutex::default(),
             names: RwLock::default(),
@@ -109,6 +126,17 @@ impl Site {
         }
     }
 
+    pub fn log_soon(
+        self: &Arc<Self>,
+        account: Option<&str>,
+        from: IpAddr,
+        action: Action,
+        study: Option<StudyId>,
+    ) {
+        let (site, account) = (self.clone(), account.map(str::to_owned));
+        spawn_blocking(move || site.log(account.as_deref(), from, action, study));
+    }
+
     /// After something about an account was changed.
     pub fn forget(&self, account: AccountId) {
         lock(&self.sessions).close_all_of(account);
@@ -120,7 +148,11 @@ impl Site {
         lock(&self.seen).clear();
     }
 
-    async fn verify(self: &Arc<Self>, name: &str, password: &str) -> Outcome<Option<Account>> {
+    async fn verify(
+        self: &Arc<Self>,
+        name: &str,
+        password: &str,
+    ) -> Outcome<Option<(Account, Stored)>> {
         let permit = timeout(QUEUE, self.hashing.acquire()).await;
         let _permit = permit.map_err(|_| BUSY)?.map_err(|_| BUSY)?;
         let (site, name, password) = (self.clone(), name.to_owned(), password.to_owned());
@@ -131,9 +163,45 @@ impl Site {
                 None => (None, Stored::nobody()),
             };
             let good = stored.matches(&password);
-            Ok(account.filter(|_| good))
+            Ok(account.filter(|_| good).map(|a| (a, stored)))
         });
         checked.await.map_err(|_| FAILED)?
+    }
+
+    /// Whether the password that was checked still is the one of the account. Checking takes a
+    /// while. To be asked while holding the lock that [`Self::forget`] needs.
+    fn is_still(&self, account: AccountId, stored: &Stored) -> bool {
+        let now = self.store.secret(account).ok().flatten();
+        now.is_some_and(|now| now.salt == stored.salt && now.hash == stored.hash)
+    }
+
+    /// Reads it again each time, so that a change counts at once.
+    pub async fn account(self: &Arc<Self>, id: AccountId) -> Option<Account> {
+        let site = self.clone();
+        let read = spawn_blocking(move || site.store.account(id).ok().flatten());
+        read.await.ok().flatten()
+    }
+
+    /// A session of the pages after a log-in, unless the password was changed meanwhile.
+    pub async fn open_session(
+        self: &Arc<Self>,
+        account: AccountId,
+        stored: Stored,
+        old: Option<String>,
+    ) -> Outcome<Opened> {
+        let site = self.clone();
+        let open = spawn_blocking(move || {
+            let mut sessions = lock(&site.sessions);
+            // Always a new one, so that nobody can have prepared it.
+            if let Some(old) = old {
+                sessions.close(&old);
+            }
+            if !site.is_still(account, &stored) {
+                return Err(WRONG);
+            }
+            sessions.open(account, site.now()).map_err(|_| FAILED)
+        });
+        open.await.map_err(|_| FAILED)?
     }
 
     /// With name and password. `Err` with how long to wait where somebody has guessed.
@@ -142,24 +210,27 @@ impl Site {
         name: &str,
         password: &str,
         from: IpAddr,
-    ) -> Outcome<Result<Account, Duration>> {
+    ) -> Outcome<Result<(Account, Stored), Duration>> {
         // Whoever sends a very long name does not get to fill the memory with it.
         let short: String = fold(name).chars().take(64).collect();
         let attempt = lock(&self.throttle).attempt(&short, from, self.now());
         if let Err(wait) = attempt {
-            self.log(None, from, Action::LogInHeld, None);
+            self.log_soon(None, from, Action::LogInHeld, None);
             return Ok(Err(wait));
         }
         match self.verify(name, password).await? {
-            Some(account) => {
-                lock(&self.throttle).succeeded(&short, from);
-                Ok(Ok(account))
+            Some(found) => {
+                lock(&self.throttle).succeeded(&short, from, self.now());
+                Ok(Ok(found))
             }
             None => {
-                let known = self.store.by_name(name).ok().flatten();
-                let known = known.map(|(a, _)| a.name);
-                self.log(known.as_deref(), from, Action::LogInFailed, None);
-                Err(Refusal(401, "this name and password do not fit"))
+                let (site, name) = (self.clone(), name.to_owned());
+                spawn_blocking(move || {
+                    let known = site.store.by_name(&name).ok().flatten();
+                    let known = known.map(|(a, _)| a.name);
+                    site.log(known.as_deref(), from, Action::LogInFailed, None);
+                });
+                Err(WRONG)
             }
         }
     }
@@ -184,19 +255,26 @@ impl Site {
         let _one = one.map_err(|_| BUSY)?;
         let known = lock(&self.basic).get(&key).copied();
         if let Some((id, _)) = known.filter(|(_, since)| since.elapsed() < BASIC)
-            && let Some(account) = self.store.account(id).map_err(|_| FAILED)?
+            && let Some(account) = self.account(id).await
         {
             return Ok(Ok(account));
         }
-        let account = match self.log_in(name, password, from).await? {
-            Ok(account) => account,
+        let (account, stored) = match self.log_in(name, password, from).await? {
+            Ok(found) => found,
             Err(wait) => return Ok(Err(wait)),
         };
-        let mut all = lock(&self.basic);
-        all.retain(|_, (_, since)| since.elapsed() < BASIC);
-        all.insert(key, (account.id, Instant::now()));
-        drop(all);
-        self.log(Some(&account.name), from, Action::LogIn, None);
+        let (site, id) = (self.clone(), account.id);
+        let kept = spawn_blocking(move || {
+            let mut all = lock(&site.basic);
+            all.retain(|_, (_, since)| since.elapsed() < BASIC);
+            let still = site.is_still(id, &stored);
+            still.then(|| all.insert(key, (id, Instant::now())));
+            still
+        });
+        if !kept.await.map_err(|_| FAILED)? {
+            return Err(WRONG);
+        }
+        self.log_soon(Some(&account.name), from, Action::LogIn, None);
         Ok(Ok(account))
     }
 
@@ -215,12 +293,48 @@ impl Site {
         done.await.unwrap_or(Err(FAILED))
     }
 
-    pub async fn permit(from: &Arc<Semaphore>) -> Outcome<OwnedSemaphorePermit> {
+    /// Waits until this account may have another long answer.
+    pub async fn long(&self, account: AccountId) -> Outcome<Long> {
+        let own = {
+            let mut all = lock(&self.long_of);
+            let own = all.entry(account);
+            own.or_insert_with(|| Arc::new(Semaphore::new(LONG_OF_ONE)))
+                .clone()
+        };
+        // First its own, so that nobody waits here with one that others could use.
+        let own = Self::permit(&own).await?;
+        Ok(Long([own, Self::permit(&self.long).await?]))
+    }
+
+    async fn permit(from: &Arc<Semaphore>) -> Outcome<OwnedSemaphorePermit> {
         let permit = timeout(QUEUE, from.clone().acquire_owned()).await;
         permit.map_err(|_| BUSY)?.map_err(|_| BUSY)
     }
 
     // From here on for threads.
+
+    /// Waits for room in memory. Small things do not count.
+    pub fn room(&self, bytes: u64) -> Outcome<Option<OwnedSemaphorePermit>> {
+        let parts = bytes >> 20;
+        if parts > ROOM as u64 {
+            return Err(Refusal(413, "this is too much at once"));
+        }
+        if parts == 0 {
+            return Ok(None);
+        }
+        let room = self.room.clone().acquire_many_owned(parts as u32);
+        let room = Handle::current().block_on(async { timeout(QUEUE, room).await });
+        room.map_err(|_| BUSY)?.map(Some).map_err(|_| BUSY)
+    }
+
+    /// Counts these bytes until the client has them.
+    pub fn keep(&self, bytes: Vec<u8>) -> Outcome<Kept> {
+        let room = self.room(bytes.len() as u64)?;
+        Ok(Kept {
+            bytes: bytes.into(),
+            room,
+        })
+    }
 
     fn page(
         &self,
@@ -323,22 +437,40 @@ impl Site {
     pub fn study(&self, account: &Account, id: i64) -> Outcome<StudyRow> {
         let row = self.library.study(StudyId(id)).map_err(|_| FAILED)?;
         let row = row.ok_or(NOT_THERE)?;
-        self.may_see(account, &row)?.then_some(row).ok_or(NOT_THERE)
+        self.may_see(account, &row)?.then_some(row).ok_or(HIDDEN)
     }
 
     /// Several patients can have the same UID.
     pub fn studies_by_uid(&self, account: &Account, uid: &str) -> Outcome<Vec<StudyRow>> {
         let rows = self.library.studies_by_study_instance_uid(uid);
+        let rows = rows.map_err(|_| FAILED)?;
+        let hidden = !rows.is_empty();
         let mut out = Vec::new();
-        for row in rows.map_err(|_| FAILED)? {
+        for row in rows {
             if self.may_see(account, &row)? {
                 out.push(row);
             }
         }
         match out.is_empty() {
+            true if hidden => Err(HIDDEN),
             true => Err(NOT_THERE),
             false => Ok(out),
         }
+    }
+
+    /// The study that a path or a query of a request names, for the access log.
+    pub fn named(&self, path: &[String], query: &[(String, String)]) -> Option<StudyId> {
+        let path: Vec<&str> = path.iter().map(String::as_str).collect();
+        let uid = match path[..] {
+            ["api", _, study, ..] => {
+                let study = StudyId(study.parse().ok()?);
+                return self.library.study(study).ok()?.map(|r| r.id);
+            }
+            ["dicom-web", _, uid, ..] => uid,
+            _ => &query.iter().find(|q| q.0 == "studyUID")?.1,
+        };
+        let rows = self.library.studies_by_study_instance_uid(uid);
+        rows.ok()?.first().map(|r| r.id)
     }
 
     pub fn series(&self, study: StudyId) -> Outcome<Vec<SeriesRow>> {
@@ -384,5 +516,57 @@ impl Site {
 
     pub fn root(&self) -> &Path {
         self.library.root()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn site(dir: &Path) -> Arc<Site> {
+        let library = Library::open(dir.join("library")).unwrap();
+        Arc::new(Site::new(library, Store::open(dir).unwrap()).unwrap())
+    }
+
+    #[tokio::test]
+    async fn a_password_that_was_changed_while_it_was_checked_opens_nothing() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = site(dir.path());
+        let config = AccountConfig {
+            name: "a".into(),
+            albums: None,
+            files: true,
+        };
+        let old = "quiet river 42 stones";
+        let id = site
+            .store
+            .add_account(&config, &Stored::new(old).unwrap())
+            .unwrap();
+        let checked = site.verify("a", old).await.unwrap().unwrap().1;
+        let same = site.verify("a", old).await.unwrap().unwrap().1;
+        assert!(site.open_session(id, same, None).await.is_ok());
+        let new = Stored::new("another river 43 stones").unwrap();
+        site.store.set_password(id, &new).unwrap();
+        site.forget(id);
+        assert!(site.open_session(id, checked, None).await.is_err());
+        assert_eq!(lock(&site.sessions).count(site.now()), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn memory_is_shared_out() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = site(dir.path());
+        let own = site.clone();
+        let work = spawn_blocking(move || {
+            assert!(own.room((ROOM as u64 + 1) << 20).is_err());
+            assert!(own.room(1000).unwrap().is_none());
+            let all = own.room((ROOM as u64) << 20).unwrap();
+            assert_eq!(own.room.available_permits(), 0);
+            let other = own.clone();
+            let waits = spawn_blocking(move || other.room(1 << 20).is_ok());
+            drop(all);
+            waits
+        });
+        assert!(work.await.unwrap().await.unwrap());
     }
 }

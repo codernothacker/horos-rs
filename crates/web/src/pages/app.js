@@ -41,6 +41,7 @@ async function ask(path, more = {}) {
     if (answer.status === 401 && path !== "/api/login" && proof) loggedOut("Please log in again.");
     throw new Refused(answer.status, text);
   }
+  answered = Date.now();
   return answer;
 }
 
@@ -62,12 +63,57 @@ const time = (t) => t.length >= 4 ? `${t.slice(0, 2)}:${t.slice(2, 4)}` : "";
 
 // Log-in
 
+// Nothing of a patient stays on the screen when the session is over, also when nobody is there
+// and no request tells it. In milliseconds, as the clock says, which goes on while a computer sleeps.
+let answered = 0;
+let active = 0;
+let end = 0;
+
+function begun() {
+  answered = active = Date.now();
+  end = active + account.ends[1] * 1000;
+}
+
+async function watch() {
+  if (!account) return;
+  const now = Date.now();
+  if (now >= end || now - Math.min(answered, active) >= account.ends[0] * 1000) {
+    const own = proof;
+    loggedOut("Please log in again. The last session has ended.");
+    // Playing may have kept it on the server.
+    fetch("/api/logout", {
+      method: "POST", headers: { "X-Viewer-Proof": own, "Content-Type": "application/json" }, body: "{}",
+      credentials: "same-origin", cache: "no-store", redirect: "error",
+    }).catch(() => { /* it ends by itself */ });
+  } else if (active > answered && now - answered > 5 * 60000) {
+    // Somebody works with images that are here already.
+    try { await ask("/api/session"); } catch { /* the next time, or it is over */ }
+  }
+}
+setInterval(watch, 15000);
+for (const event of ["visibilitychange", "resume"]) document.addEventListener(event, watch);
+for (const event of ["pageshow", "focus"]) window.addEventListener(event, watch);
+for (const event of ["pointerdown", "pointermove", "wheel", "keydown"]) {
+  document.addEventListener(event, async () => {
+    // First, or coming back after an hour would look like never having been away.
+    if (Date.now() - active > 60000) await watch();
+    active = Date.now();
+  }, { passive: true, capture: true });
+}
+
 function loggedOut(text) {
+  searching++;
   proof = "";
   account = null;
   sessionStorage.removeItem(PROOF);
   closeStudy();
+  // At once: a page in the background does not draw.
+  paint();
+  [paper.width, painted] = [0, ""];
+  $("search").reset();
   $("rows").replaceChildren();
+  $("list-note").textContent = "";
+  $("who").textContent = "";
   $("password").value = "";
   $("login-error").textContent = text || "";
   show("login");
@@ -82,6 +128,7 @@ $("login-form").addEventListener("submit", async (event) => {
   try {
     const body = { name: $("name").value, password: $("password").value };
     account = await read("/api/login", { body });
+    begun();
     proof = account.proof;
     sessionStorage.setItem(PROOF, proof);
     $("password").value = "";
@@ -182,12 +229,14 @@ function closeStudy() {
 
 async function openStudy(id) {
   let found;
+  const own = account;
   try {
     found = await read(`/api/studies/${id}`);
   } catch (e) {
     $("list-note").textContent = e.message;
     return;
   }
+  if (!account || account !== own) return;
   closeStudy();
   study = found.study;
   show("viewer");
@@ -525,6 +574,7 @@ showSpeed();
   if (!proof) return loggedOut();
   try {
     account = await read("/api/session");
+    begun();
     await openList();
   } catch (e) {
     if ($("login").hidden) loggedOut(e.message);

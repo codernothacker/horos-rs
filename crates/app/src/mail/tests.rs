@@ -92,6 +92,9 @@ fn a_study_goes_without_its_patient_unless_somebody_decides_otherwise_each_time(
     assert_eq!(drafts.len(), 1);
     assert!(!drafts[0].0.contains(&family) && !drafts[0].1.contains(&family));
 
+    // The mail program may read them only when it sends the message.
+    let earlier = made.folder;
+
     // The same with the data of the patient: a question, and another one the next time.
     with_page(&mut p, |page, cx| {
         let library = cx.services.library.clone();
@@ -114,10 +117,20 @@ fn a_study_goes_without_its_patient_unless_somebody_decides_otherwise_each_time(
         });
         DRAFTS.lock().unwrap().clear();
     }
+    assert!(earlier.join("DICOM study.zip").is_file());
+    work::remove(&earlier);
     let folder = with_page(&mut p, |page, _| match &page.prepared {
         Some(Ok(made)) => made.folder.clone(),
         _ => unreachable!(),
     });
+    // A message that is closed after one that was handed over changes nothing about that one.
+    with_page(&mut p, |page, _| {
+        page.receive(Step::Opened(Outcome::Closed))
+    });
+    let last = *app(&mut p).features.mail.pages.keys().last().unwrap();
+    app(&mut p).request(Request::Close(FeatureTab(Kind::Mail, last)));
+    until(&mut p, "closed", |a| a.features.mail.pages.is_empty());
+    assert!(folder.exists());
     work::remove(&folder);
 }
 
@@ -145,6 +158,10 @@ fn pictures_are_chosen_on_the_page_for_exporting_them() {
     });
     p.run_steps(2);
     assert!(p.query_by_label("Save…").is_none());
+    // Neither names nor dates nor descriptions in the corners.
+    let movie = app(&mut p).features.movie.pages.values().next().unwrap();
+    let identity = movie.film().unwrap().layout().identity;
+    assert_eq!(identity, viewer_engine::Identity::HideAll);
     p.get_by_label("Into an e-mail…").click();
     p.run_steps(2);
     until(&mut p, "written", |a| {

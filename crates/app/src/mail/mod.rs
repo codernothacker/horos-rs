@@ -53,7 +53,7 @@ impl Feature for Mail {
 
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
-        let _ = cx.services.tasks.detached("mail-clean", |_| work::clean());
+        work::keep_clean();
     }
 
     fn logic(&mut self, _: &mut FeatureContext) {
@@ -69,8 +69,6 @@ impl Feature for Mail {
         let Some((post, _)) = &self.mail else {
             return;
         };
-        // Also in a program that runs for weeks.
-        let _ = cx.services.tasks.detached("mail-clean", |_| work::clean());
         self.last += 1;
         let mut page = MailPage::new(
             self.last,
@@ -105,6 +103,7 @@ impl Feature for Mail {
 
     fn begin_close(&mut self) {
         self.pages.values().for_each(MailPage::cancel);
+        work::clean();
     }
 
     fn closing(&self) -> Option<&'static str> {

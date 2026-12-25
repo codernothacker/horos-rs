@@ -179,3 +179,105 @@ fn headers_frames_and_pictures() {
     let bad = format!("{wado}&contentType=text%2Fhtml");
     assert_eq!(house.dicomweb("all", &bad, "").status, 406);
 }
+
+#[test]
+fn several_frames_of_one_image() {
+    let house = House::new();
+    let mut object = slice(4, 1, 1);
+    let text = |tag, text: &str| DataElement::new(tag, VR::IS, text);
+    object.put(text(tags::NUMBER_OF_FRAMES, "3"));
+    let pixels: Vec<u16> = (0..192).collect();
+    let pixels = PrimitiveValue::U16(pixels.into());
+    object.put(DataElement::new(tags::PIXEL_DATA, VR::OW, pixels));
+    house.import(&[file(object, uids::IMPLICIT_VR_LITTLE_ENDIAN)]);
+    let uid = study_uid(4);
+    let one = format!("/dicom-web/studies/{uid}/series/{uid}.1/instances/{uid}.1.1");
+    let reply = house.dicomweb("all", &format!("{one}/frames/3,1"), "");
+    let frame = |n: u16| -> Vec<u8> { (n * 64..(n + 1) * 64).flat_map(u16::to_le_bytes).collect() };
+    let all: Vec<Vec<u8>> = parts(&reply).into_iter().map(|p| p.1).collect();
+    assert_eq!(all, [frame(2), frame(0)]);
+    let reply = house.dicomweb("all", &format!("{one}/frames/1,4"), "");
+    assert_eq!(reply.status, 404);
+}
+
+/// Implicit VR: sequences without an end in each other, 200 000 of them.
+fn nested() -> Vec<u8> {
+    let one = [
+        0xFA, 0xFF, 0xFA, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, // a sequence
+        0xFE, 0xFF, 0x00, 0xE0, 0xFF, 0xFF, 0xFF, 0xFF, // its item
+    ];
+    one.repeat(200_000)
+}
+
+/// The parser would call itself for each of them, or believe the length.
+#[test]
+fn what_follows_the_pixels_is_checked_too() {
+    let house = House::new();
+    let syntax = uids::IMPLICIT_VR_LITTLE_ENDIAN;
+    let mut deep = file(slice(4, 1, 1), syntax);
+    deep.extend(nested());
+    let mut long = file(slice(5, 1, 1), syntax);
+    long.extend([0xE1, 0x7F, 0x10, 0x10, 0xF0, 0xFF, 0xFF, 0xFF, 1, 2]);
+    // No pixels, then zeros, which end a data set for some readers.
+    let mut hidden = slice(6, 1, 1);
+    for tag in [tags::PIXEL_DATA, tags::ROWS, tags::COLUMNS] {
+        hidden.remove_element(tag);
+    }
+    let class = uids::BASIC_TEXT_SR_STORAGE;
+    hidden.put(DataElement::new(tags::SOP_CLASS_UID, VR::UI, class));
+    let mut hidden = file(hidden, syntax);
+    hidden.extend([0; 8]);
+    hidden.extend(nested());
+    for (study, bytes) in [(4, deep), (5, long), (6, hidden)] {
+        house.import(std::slice::from_ref(&bytes));
+        let uid = study_uid(study);
+        let target = format!("/dicom-web/studies/{uid}");
+        let reply = house.dicomweb("all", &target, "");
+        let all = parts(&reply);
+        // As it is, and it says so.
+        assert!(
+            all[0].0.contains(&format!("transfer-syntax={syntax}\r")) || all[0].0.ends_with(syntax)
+        );
+        assert_eq!(all[0].1, bytes);
+        let reply = house.dicomweb("all", &format!("{target}/metadata"), "");
+        assert_eq!(reply.status, 200);
+        assert_eq!(reply.json()[0]["0020000D"]["Value"][0], uid);
+        let wado = format!(
+            "/wado?requestType=WADO&studyUID={uid}&seriesUID={uid}.1&objectUID={uid}.1.1\
+             &contentType=application%2Fdicom"
+        );
+        assert_eq!(house.dicomweb("all", &wado, "").body, bytes);
+    }
+}
+
+#[test]
+fn a_deflated_file_comes_out_uncompressed() {
+    let house = House::new();
+    let syntax = uids::DEFLATED_EXPLICIT_VR_LITTLE_ENDIAN;
+    let plain = file(slice(4, 1, 1), uids::EXPLICIT_VR_LITTLE_ENDIAN);
+    // The header of the file is not deflated.
+    let start = plain
+        .windows(6)
+        .position(|w| w == [8, 0, 0x16, 0, b'U', b'I']);
+    let mut head = Vec::new();
+    let meta = FileMetaTableBuilder::new()
+        .transfer_syntax(syntax)
+        .media_storage_sop_class_uid(uids::CT_IMAGE_STORAGE)
+        .media_storage_sop_instance_uid(format!("{}.1.1", study_uid(4)));
+    head.extend([0; 128]);
+    head.extend(b"DICM");
+    meta.build().unwrap().write(&mut head).unwrap();
+    let mut packer = flate2::write::DeflateEncoder::new(head, flate2::Compression::default());
+    packer.write_all(&plain[start.unwrap()..]).unwrap();
+    house.import(&[packer.finish().unwrap()]);
+    let reply = house.dicomweb("all", &format!("/dicom-web/studies/{}", study_uid(4)), "");
+    let (kind, bytes) = parts(&reply).remove(0);
+    assert!(kind.contains("1.2.840.10008.1.2.1") && !kind.contains(syntax));
+    let object = from_reader(&bytes[128..]).unwrap();
+    let wanted = slice(4, 1, 1);
+    let pixels = |o: &InMemDicomObject| {
+        let pixels = o.element(tags::PIXEL_DATA).unwrap();
+        pixels.to_bytes().unwrap().into_owned()
+    };
+    assert_eq!(pixels(&object), pixels(&wanted));
+}

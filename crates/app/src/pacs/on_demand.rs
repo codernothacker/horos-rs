@@ -183,10 +183,14 @@ impl OnDemand {
         if !matching.is_plausible() {
             return;
         }
+        let mut doubts = matching.doubts();
+        if study.other_patient {
+            doubts.push("a UID that the library has for another patient");
+        }
         let row = Row {
             node,
             study,
-            doubts: matching.doubts(),
+            doubts,
         };
         let uid = &row.study.study_instance_uid;
         // From several nodes the one with the most images.
@@ -264,6 +268,7 @@ impl OnDemand {
                 study_instance_uid: uid.into(),
                 series_instance_uid: None,
                 expected: row.study.image_count,
+                patient: Some(PatientKey::of(&row.study)),
             };
             retrieves.start(common, row.node, what, true);
         }

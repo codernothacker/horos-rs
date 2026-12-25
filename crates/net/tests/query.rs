@@ -233,6 +233,27 @@ async fn unconfirmed_cancel_aborts() {
 }
 
 #[tokio::test]
+async fn a_query_without_an_end_is_left() {
+    let (addr, peer) = Peer::run(false, |peer| {
+        let (context, _) = peer.receive();
+        peer.receive();
+        for n in 0..1000 {
+            peer.respond(context, FIND, 0xFF00, [0; 4], true);
+            peer.send_data(context, &study(n % 3));
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    });
+    let mut config = ClientConfig::new("TEST-SCU");
+    config.timeouts.query = Duration::from_millis(300);
+    let client = DicomClient::new(config, RemoteNode::new("127.0.0.1", addr.port(), "PEER"));
+    let start = Instant::now();
+    let e = client.find(&Query::studies(), &token()).await.unwrap_err();
+    assert!(matches!(e, Error::Timeout(TimeoutKind::Response)), "{e:?}");
+    assert!(start.elapsed() < Duration::from_secs(5));
+    drop(peer);
+}
+
+#[tokio::test]
 async fn silent_peer_times_out() {
     let (addr, peer) = Peer::run(false, |peer| {
         peer.receive();

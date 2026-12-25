@@ -16,7 +16,7 @@ use tokio::time::timeout;
 use crate::body::{Answer, json, refuse, secure, whole};
 use crate::model::{Account, Action};
 use crate::parse::{self, Door, Outcome, Refusal, admit, cookie, segments};
-use crate::site::{FAILED, NOT_THERE, Site};
+use crate::site::{FAILED, HIDDEN, NOT_THERE, Site};
 use crate::store::lock;
 use crate::{api, dicomweb};
 
@@ -51,24 +51,43 @@ impl Asked {
         format!("{}://{host}", if self.line.tls { "https" } else { "http" })
     }
 
-    fn cookie(&self) -> Option<String> {
+    pub fn cookie(&self) -> Option<String> {
         cookie(&self.parts.headers, cookie_name(self.line.tls))
     }
 
     /// The account of a session. The cookie alone is not enough.
-    pub fn session(&self) -> Option<Account> {
+    pub async fn session(&self) -> Option<Account> {
         let cookie = self.cookie()?;
         let proof = self.parts.headers.get(PROOF)?.to_str().ok()?;
         let now = self.site.now();
         let id = lock(&self.site.sessions).account(&cookie, proof, now)?;
-        // Read again each time, so that a change counts at once.
-        self.site.store.account(id).ok().flatten()
+        self.site.account(id).await
+    }
+
+    /// Seconds without a request after which a page ends its session, and until it ends anyway.
+    pub fn ends(&self, cookie: &str) -> [u64; 2] {
+        let left = lock(&self.site.sessions).left(cookie, self.site.now());
+        [crate::session::IDLE.as_secs(), left.as_secs()]
     }
 
     pub fn log(&self, account: &Account, action: Action, study: Option<viewer_library::StudyId>) {
-        let site = self.site.clone();
-        let (name, from) = (account.name.clone(), self.line.from);
-        tokio::task::spawn_blocking(move || site.log(Some(&name), from, action, study));
+        let from = self.line.from;
+        self.site.log_soon(Some(&account.name), from, action, study);
+    }
+
+    /// Writes down what the account may not have. The answer does not tell that it exists.
+    fn noted<T>(&self, account: &Account, answer: Outcome<T>) -> Outcome<T> {
+        let refused = answer.as_ref().err();
+        if refused.is_some_and(|r| *r == HIDDEN || r.0 == 403) {
+            let (site, account) = (self.site.clone(), account.name.clone());
+            let (from, path) = (self.line.from, self.path.clone());
+            let query = parse::query(&self.parts.uri).unwrap_or_default();
+            tokio::task::spawn_blocking(move || {
+                let study = site.named(&path, &query);
+                site.log(Some(&account), from, Action::Refused, study);
+            });
+        }
+        answer
     }
 }
 
@@ -110,7 +129,13 @@ pub(crate) async fn handle(
             answer(&asked, body).await
         }
     };
-    let answer = answer.unwrap_or_else(|Refusal(status, why)| refuse(status, why));
+    let answer = answer.unwrap_or_else(|refusal| {
+        let Refusal(status, why) = match refusal {
+            HIDDEN => NOT_THERE,
+            other => other,
+        };
+        refuse(status, why)
+    });
     secure(answer, line.tls)
 }
 
@@ -138,11 +163,13 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
             let now = asked.site.now();
             let taken = lock(&asked.site.sessions).take_ticket(&cookie, ticket, now);
             let (account, study) = taken.ok_or(NOT_THERE)?;
-            let account = asked.site.store.account(account).ok().flatten();
-            api::download(asked, account.ok_or(NOT_THERE)?, study).await
+            let account = asked.site.account(account).await.ok_or(NOT_THERE)?;
+            let made = api::download(asked, account.clone(), study).await;
+            asked.noted(&account, made)
         }
         (["api", rest @ ..], post) => {
-            let account = asked.session().ok_or(Refusal(401, "please log in"))?;
+            let account = asked.session().await;
+            let account = account.ok_or(Refusal(401, "please log in"))?;
             match (rest, post) {
                 (["logout"], true) => {
                     lock(&asked.site.sessions).close(&asked.cookie().unwrap_or_default());
@@ -159,14 +186,18 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
                         true => site.study(&own, study).map(|s| s.id),
                         false => Err(Refusal(403, "this account cannot take files")),
                     };
-                    asked.site.on_thread(allowed).await?;
+                    let allowed = asked.site.on_thread(allowed).await;
+                    asked.noted(&account, allowed)?;
                     let cookie = asked.cookie().ok_or(FAILED)?;
                     let now = asked.site.now();
                     let ticket = lock(&asked.site.sessions).ticket(&cookie, study, now);
                     let ticket = ticket.map_err(|_| FAILED)?.ok_or(crate::site::BUSY)?;
                     Ok(json(&serde_json::json!({ "ticket": ticket })))
                 }
-                (rest, false) => api::answer(asked, account, rest).await,
+                (rest, false) => {
+                    let made = api::answer(asked, account.clone(), rest).await;
+                    asked.noted(&account, made)
+                }
                 _ => Err(NOT_THERE),
             }
         }
@@ -178,10 +209,14 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
             if post {
                 return Err(Refusal(405, "storing is not offered"));
             }
-            dicomweb::answer(asked, account, rest).await
+            let made = dicomweb::answer(asked, account.clone(), rest).await;
+            asked.noted(&account, made)
         }
         (["wado"], false) => match other_program(asked).await? {
-            Ok(account) => dicomweb::wado_uri(asked, account).await,
+            Ok(account) => {
+                let made = dicomweb::wado_uri(asked, account.clone()).await;
+                asked.noted(&account, made)
+            }
             Err(refused) => Ok(refused),
         },
         _ => Err(NOT_THERE),
@@ -208,7 +243,7 @@ async fn other_program(asked: &Asked) -> Outcome<Result<Account, Response<Answer
             Err(refusal) => Err(refusal),
         };
     }
-    Ok(match asked.session() {
+    Ok(match asked.session().await {
         Some(account) => Ok(account),
         None => Err(challenge(asked, "please log in")),
     })
@@ -261,21 +296,19 @@ async fn log_in(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
     let given: LogIn =
         serde_json::from_slice(&bytes).map_err(|_| Refusal(400, "this cannot be read"))?;
     let (site, from) = (&asked.site, asked.line.from);
-    let account = match site.log_in(&given.name, &given.password, from).await? {
-        Ok(account) => account,
+    let (account, stored) = match site.log_in(&given.name, &given.password, from).await? {
+        Ok(found) => found,
         Err(wait) => return Ok(held(wait)),
     };
-    // Always a new one, so that nobody can have prepared it.
-    if let Some(old) = asked.cookie() {
-        lock(&site.sessions).close(&old);
-    }
-    let opened = lock(&site.sessions).open(account.id, site.now());
-    let opened = opened.map_err(|_| FAILED)?;
+    let opened = site
+        .open_session(account.id, stored, asked.cookie())
+        .await?;
     asked.log(&account, Action::LogIn, None);
     let mut out = json(&serde_json::json!({
         "proof": opened.proof,
         "name": account.name,
         "files": account.files,
+        "ends": asked.ends(&opened.cookie),
     }));
     let age = crate::session::LONGEST.as_secs();
     let cookie = cookie_header(asked.line.tls, &opened.cookie, age);

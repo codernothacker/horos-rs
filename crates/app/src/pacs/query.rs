@@ -20,8 +20,8 @@ use std::collections::BTreeMap;
 use std::sync::mpsc::channel;
 use viewer_library::display_name;
 use viewer_pacs::{
-    LocalCopy, NodeId, PacsService, QueryEnd, QueryEvent, QueryJob, RetrieveRequest, SeriesResult,
-    StudyResult,
+    LocalCopy, NodeId, PacsService, PatientKey, QueryEnd, QueryEvent, QueryJob, RetrieveRequest,
+    SeriesResult, StudyResult,
 };
 
 const LIMITS: [Option<u32>; 4] = [Some(100), Some(500), Some(5000), None];
@@ -182,9 +182,28 @@ fn local_text(local: Option<LocalCopy>) -> &'static str {
 }
 
 fn local_color(local: Option<LocalCopy>) -> Color32 {
-    match local.and_then(|l| l.complete) {
-        Some(false) => theme::WARN,
-        _ => theme::ACCENT,
+    match local.is_some_and(|l| l.complete == Some(false) || l.differs) {
+        true => theme::WARN,
+        false => theme::ACCENT,
+    }
+}
+
+/// For a list: what the library has, or that it has the study for somebody else.
+fn study_text(study: &StudyResult) -> (&'static str, Color32) {
+    match local_text(study.local) {
+        "" if study.other_patient => ("Other patient", theme::WARN),
+        text => (text, local_color(study.local)),
+    }
+}
+
+/// Whether the library names the patient differently.
+fn warning(study: &StudyResult) -> Option<&'static str> {
+    match study.other_patient {
+        true => Some("The library has a study with this UID for another patient"),
+        false if study.local.is_some_and(|l| l.differs) => {
+            Some("The library has another name, ID or birth date for it")
+        }
+        false => None,
     }
 }
 
@@ -202,7 +221,7 @@ impl Row {
             s.accession_number.clone(),
             number(s.series_count),
             number(s.image_count),
-            local_text(s.local).into(),
+            study_text(s).0.into(),
         ]
     }
 
@@ -223,7 +242,7 @@ impl Row {
             7 => text(&a.accession_number, &b.accession_number),
             8 => a.series_count.cmp(&b.series_count),
             9 => a.image_count.cmp(&b.image_count),
-            _ => local_text(a.local).cmp(local_text(b.local)),
+            _ => study_text(a).0.cmp(study_text(b).0),
         }
     }
 
@@ -348,8 +367,11 @@ impl Query {
         self.series_search.begin(self.last, vec![node]);
         self.series_of = self.selected.clone();
         let number = self.last;
+        let patient = self.selected_row().map(|r| PatientKey::of(&r.study));
         common.link.ask(move |service, post| {
-            begin(service, post, number, |s| s.query_series(node, &uid));
+            begin(service, post, number, |s| {
+                s.query_series(node, &uid, patient.as_ref())
+            });
         });
     }
 
@@ -381,6 +403,7 @@ impl Query {
             study_instance_uid: row.study.study_instance_uid.clone(),
             series_instance_uid: series.map(|s| s.series_instance_uid.clone()),
             expected: series.map_or(row.study.image_count, |s| s.image_count),
+            patient: Some(PatientKey::of(&row.study)),
         };
         retrieves.start(common, row.node, what, open);
     }
@@ -415,31 +438,37 @@ impl Query {
             study: here.study,
             images: here.images,
             complete: count.map(|n| n == here.images),
+            differs: here.differs,
         };
+        // Two patients can have the same UID.
+        let own = |r: &Row| {
+            let same = |p: &PatientKey| p.matching(&r.study).is_same_study();
+            r.study.study_instance_uid == what.study_instance_uid
+                && what.patient.as_ref().is_none_or(same)
+        };
+        let shown = self.series_of.as_ref();
+        let shown = self.rows.iter().find(|r| Some(&r.key()) == shown);
+        let shown = shown.is_some_and(own);
         match &what.series_instance_uid {
             None => {
                 for row in &mut self.rows {
-                    if row.study.study_instance_uid == what.study_instance_uid {
+                    if own(row) {
                         row.study.local = Some(copy(row.study.image_count));
                     }
                 }
-                let whole = |r: &Row| {
-                    r.study.study_instance_uid == what.study_instance_uid
-                        && r.study.image_count == Some(here.images)
-                };
-                let shown = self.series_of.as_ref();
-                if shown.is_some_and(|s| s.1 == what.study_instance_uid)
-                    && self.rows.iter().any(whole)
-                {
+                let whole = |r: &Row| own(r) && r.study.image_count == Some(here.images);
+                if shown && self.rows.iter().any(whole) {
                     for series in &mut self.series {
                         series.local = Some(LocalCopy {
                             study: here.study,
                             images: series.image_count.unwrap_or(1),
                             complete: Some(true),
+                            differs: here.differs,
                         });
                     }
                 }
             }
+            Some(_) if !shown => {}
             Some(uid) => {
                 for series in &mut self.series {
                     if series.series_instance_uid == *uid {
@@ -677,7 +706,7 @@ impl Query {
                     r.node == *node && r.study.study_instance_uid == *uid
                 });
                 let mut cells = r.cells().map(|c| (c, theme::TEXT));
-                cells[10].1 = local_color(r.study.local);
+                cells[10].1 = study_text(&r.study).1;
                 let uid = &r.study.study_instance_uid;
                 if let Some(running) = retrieves.latest(r.node, uid, None)
                     && running.is_running()
@@ -814,6 +843,9 @@ impl Query {
                     let text = format!("{}: {n} in the library", local_text(Some(local)));
                     ui.colored_label(local_color(Some(local)), text);
                 }
+                if let Some(text) = warning(&r.study) {
+                    ui.colored_label(theme::WARN, text);
+                }
                 return;
             };
             let (text, bad) = last.text();
@@ -831,6 +863,8 @@ impl Query {
                 {
                     cx.services.ask(Request::OpenStudy(here.study, None));
                 }
+            } else if let Some(text) = warning(&r.study).filter(|_| !last.misfiled) {
+                ui.colored_label(theme::WARN, text);
             }
         });
     }

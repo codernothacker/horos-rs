@@ -100,3 +100,16 @@ fn a_broken_download_is_seen_as_broken() {
     );
     assert!(raw(house.port, &request).is_none());
 }
+
+/// The page takes patient data off the screen by these.
+#[test]
+fn the_page_is_told_when_its_session_ends() {
+    let house = House::new();
+    let body = log_in_body("all", PASSWORD);
+    let given = post(house.port, "/api/login", "", &body).json();
+    assert_eq!(given["ends"][0], 1800);
+    let whole = given["ends"][1].as_u64().unwrap();
+    assert!((12 * 3600 - 5..=12 * 3600).contains(&whole), "{whole}");
+    let again = house.log_in("all").get("/api/session").json();
+    assert!(again["ends"][0] == 1800 && again["ends"][1].as_u64().unwrap() <= whole);
+}

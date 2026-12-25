@@ -202,7 +202,7 @@ impl Feature for Web {
 
     fn start(&mut self, cx: &mut FeatureContext) {
         // Whoever has never used it does not get its threads and files.
-        if cx.services.library.root().join("web.sqlite").exists() {
+        if WebServer::is_used(cx.services.library) {
             self.begin(cx);
         }
     }

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::convert::Infallible;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
-use std::path::Path;
+use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, channel};
@@ -25,17 +25,19 @@ use tokio_util::task::TaskTracker;
 use viewer_library::Library;
 use viewer_net::{ClientAuth, TlsServer};
 
-use crate::body::STALLED;
+use crate::body::{SLOWEST, STALLED};
 use crate::certificate::{fingerprint, is_name};
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::password::{Stored, check};
+use crate::rights;
 use crate::route::{Line, handle};
 use crate::site::Site;
-use crate::store::{Store, lock};
+use crate::store::{FILE_NAME, Store, lock};
 
-const CONNECTIONS: usize = 64;
-const FROM_ONE: usize = 24;
+const CONNECTIONS: usize = 128;
+/// A browser opens six.
+const FROM_ONE: usize = 16;
 /// For the headers of a request, and how long an open connection may wait for the next one.
 const HEADERS: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 15 });
 const HANDSHAKE: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 10 });
@@ -55,13 +57,21 @@ pub struct WebServer {
 impl WebServer {
     pub const SHUTDOWN_LIMIT: Duration = Duration::from_secs(5);
 
-    /// Opens or makes `web.sqlite` beside the library, and starts what is switched on.
+    /// Whether somebody has used it with this library.
+    pub fn is_used(library: &Library) -> bool {
+        rights::folder(library.root()).join(FILE_NAME).exists()
+    }
+
+    /// Opens or makes `web.sqlite` in a folder of the library that is closed to other users, and
+    /// starts what is switched on.
     pub fn open(library: Library) -> Result<Self> {
-        let store = Store::open(library.root())?;
+        let folder = rights::folder(library.root());
+        rights::close(&folder)?;
+        let store = Store::open(&folder)?;
         let settings = store.settings()?;
         let runtime = Builder::new_multi_thread()
             .worker_threads(2)
-            .max_blocking_threads(24)
+            .max_blocking_threads(32)
             .thread_name("web")
             .enable_all()
             .build()
@@ -202,9 +212,9 @@ impl WebServer {
         self.site.forget_all();
     }
 
-    /// Of the library that it shows.
-    pub fn root(&self) -> &Path {
-        self.site.root()
+    /// Closed to other users of the computer. For the key of a certificate.
+    pub fn folder(&self) -> PathBuf {
+        rights::folder(self.site.root())
     }
 }
 
@@ -378,7 +388,8 @@ impl House {
         });
         let io = TokioIo::new(Watched {
             stream,
-            stalled: None,
+            left: STALLED,
+            waiting: None,
         });
         let connection = http1::Builder::new()
             .timer(TokioTimer::new())
@@ -422,10 +433,13 @@ impl Drop for Place {
     }
 }
 
-/// Fails when the other side takes nothing for a while.
+/// Fails when the other side takes nothing for a while, or on the whole too little: every wait
+/// for it uses up a time, and what it takes gives some of that back.
 struct Watched<S> {
     stream: S,
-    stalled: Option<Pin<Box<Sleep>>>,
+    /// How long it may still let us wait.
+    left: Duration,
+    waiting: Option<(Instant, Pin<Box<Sleep>>)>,
 }
 
 impl<S> Watched<S> {
@@ -433,13 +447,21 @@ impl<S> Watched<S> {
         &mut self,
         cx: &mut Context<'_>,
         polled: Poll<io::Result<T>>,
+        taken: impl Fn(&T) -> usize,
     ) -> Poll<io::Result<T>> {
-        if polled.is_ready() {
-            self.stalled = None;
+        if let Poll::Ready(done) = &polled {
+            if let Some((since, _)) = self.waiting.take() {
+                self.left = self.left.saturating_sub(since.elapsed());
+            }
+            let bytes = done.as_ref().map_or(0, taken) as f64;
+            let earned = Duration::from_secs_f64(bytes / f64::from(SLOWEST));
+            self.left = (self.left + earned).min(STALLED);
             return polled;
         }
-        let stalled = self.stalled.get_or_insert_with(|| Box::pin(sleep(STALLED)));
-        match stalled.as_mut().poll(cx) {
+        let left = self.left;
+        let start = || (Instant::now(), Box::pin(sleep(left)));
+        let (_, end) = self.waiting.get_or_insert_with(start);
+        match end.as_mut().poll(cx) {
             Poll::Ready(()) => Poll::Ready(Err(io::ErrorKind::TimedOut.into())),
             Poll::Pending => Poll::Pending,
         }
@@ -464,18 +486,18 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for Watched<S> {
     ) -> Poll<io::Result<usize>> {
         let this = self.get_mut();
         let polled = Pin::new(&mut this.stream).poll_write(cx, bytes);
-        this.watch(cx, polled)
+        this.watch(cx, polled, |n| *n)
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let polled = Pin::new(&mut this.stream).poll_flush(cx);
-        this.watch(cx, polled)
+        this.watch(cx, polled, |()| 0)
     }
 
     fn poll_shutdown(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let this = self.get_mut();
         let polled = Pin::new(&mut this.stream).poll_shutdown(cx);
-        this.watch(cx, polled)
+        this.watch(cx, polled, |()| 0)
     }
 }
