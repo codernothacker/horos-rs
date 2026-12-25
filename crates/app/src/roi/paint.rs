@@ -396,9 +396,9 @@ impl<'a> Pen<'a> {
 /// A straight piece of a line, as two triangles. It reaches half its width beyond both ends:
 /// corners are closed, and one that has shrunk to a point is still seen.
 fn piece(mesh: &mut Mesh, [a, b]: [Pos2; 2], width: f32, color: Color32) {
-    let along = match (b - a).normalized() {
-        Vec2::ZERO => vec2(1.0, 0.0),
-        along => along,
+    let along = match a == b {
+        true => vec2(1.0, 0.0),
+        false => (b - a).normalized(),
     } * (width / 2.0);
     let (a, b, across) = (a - along, b + along, along.rot90());
     let n = mesh.vertices.len() as u32;
