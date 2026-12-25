@@ -286,7 +286,6 @@ fn the_vessels_are_left_when_the_mask_is_moved_by_the_known_way() {
     // The tools open above the dock.
     p.hover_at(Pos2::new(800.0, 1445.0));
     p.run_steps(8);
-    );
     // The second image, as in Horos.
     says(&mut p, "Subtraction: less image 2");
     let side = data::SIDE;
