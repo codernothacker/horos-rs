@@ -1,0 +1,509 @@
+//! Every function that has a key or can get one.
+
+use super::Chord;
+use crate::roi::TOOLS;
+use eframe::egui::{Key, Modifiers};
+use std::sync::LazyLock;
+use viewer_roi_tools::Tool;
+
+/// Where a key does something.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scope {
+    /// In all windows, also while something is typed.
+    Everywhere,
+    /// The list of studies.
+    List,
+    Viewer,
+    Mpr,
+    Cpr,
+    Volume3d,
+}
+
+impl Scope {
+    /// Whether the same key cannot do something else in each of them.
+    pub fn meets(self, other: Self) -> bool {
+        self == other || self == Self::Everywhere || other == Self::Everywhere
+    }
+}
+
+#[derive(Debug, PartialEq)]
+pub struct Action {
+    /// In the settings, so it never changes.
+    pub id: &'static str,
+    pub name: &'static str,
+    pub group: &'static str,
+    pub scope: Scope,
+    /// Any of them.
+    pub usual: Vec<Chord>,
+    /// Belongs to this key for good.
+    pub fixed: bool,
+}
+
+const NONE: Modifiers = Modifiers::NONE;
+const COMMAND: Modifiers = Modifiers::COMMAND;
+const SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
+
+/// Entries of the menu bar without a key in this program: the menus that they are in, and
+/// their name there. Only words of the program, as names of studies are in menus as well.
+pub const FUNCTIONS: [(&str, &[&str], &str); 20] = [
+    ("menu.patient.next", &["2D Viewer"], "Next Patient"),
+    ("menu.patient.before", &["2D Viewer"], "Previous Patient"),
+    ("menu.mpr", &["3D Viewer"], "3D MPR"),
+    ("menu.cpr", &["3D Viewer"], "3D Curved-MPR"),
+    ("menu.planes", &["3D Viewer"], "2D Orthogonal MPR"),
+    ("menu.mip", &["3D Viewer"], "3D MIP"),
+    ("menu.rendering", &["3D Viewer"], "3D Volume Rendering"),
+    ("menu.endoscopy", &["3D Viewer"], "3D Endoscopy"),
+    ("menu.roi.manager", &["ROI"], "ROI Manager\u{2026}"),
+    ("menu.roi.info", &["ROI"], "Display Info"),
+    ("menu.roi.show", &["ROI"], "Display ROIs"),
+    ("menu.roi.import", &["ROI"], "Import ROI(s)\u{2026}"),
+    (
+        "menu.roi.table",
+        &["ROI"],
+        "Save Values as a Table (CSV)\u{2026}",
+    ),
+    (
+        "menu.roi.propagate",
+        &["ROI"],
+        "Propagate Selected ROI\u{2026}",
+    ),
+    (
+        "menu.roi.grow",
+        &["ROI"],
+        "Grow Region (2D/3D Segmentation)\u{2026}",
+    ),
+    (
+        "menu.import.folder",
+        &["File", "Import"],
+        "Import Folder\u{2026}",
+    ),
+    (
+        "menu.auto_query",
+        &["Network"],
+        "DICOM Auto Query/Retrieve\u{2026}",
+    ),
+    ("menu.web", &["Network"], "Web Server\u{2026}"),
+    ("menu.logs", &["Network"], "Network Logs"),
+    ("menu.front", &["Window"], "Bring All to Front"),
+];
+
+/// A name for a file that stays when the order or the words change.
+fn tool_id(tool: Tool) -> &'static str {
+    match tool {
+        Tool::Select => "roi.select",
+        Tool::Length => "roi.length",
+        Tool::Arrow => "roi.arrow",
+        Tool::Angle => "roi.angle",
+        Tool::Cobb => "roi.cobb",
+        Tool::Rect => "roi.rectangle",
+        Tool::Oval => "roi.oval",
+        Tool::ClosedPolygon => "roi.closed_polygon",
+        Tool::OpenPolygon => "roi.open_polygon",
+        Tool::Pencil => "roi.pencil",
+        Tool::Point => "roi.point",
+        Tool::Text => "roi.text",
+        Tool::Brush => "roi.brush",
+        Tool::Eraser => "roi.eraser",
+    }
+}
+
+/// Of the windows in the menu, from the first one.
+pub const PRESETS: [&str; 9] = [
+    "window.1", "window.2", "window.3", "window.4", "window.5", "window.6", "window.7", "window.8",
+    "window.9",
+];
+
+type Line<'a> = (&'static str, &'static str, &'a [(Modifiers, Key)]);
+
+/// The same in MPR and curved MPR.
+/// In MPR and in curved MPR.
+type Shared = (
+    &'static str,
+    &'static str,
+    &'static str,
+    &'static [(Modifiers, Key)],
+);
+
+const PLANES: &[Shared] = &[
+    (
+        "mpr.controls",
+        "cpr.controls",
+        "Hide or show the controls",
+        &[(NONE, Key::J)],
+    ),
+    (
+        "mpr.before",
+        "cpr.before",
+        "Slice before",
+        &[(NONE, Key::ArrowUp), (NONE, Key::ArrowLeft)],
+    ),
+    (
+        "mpr.next",
+        "cpr.next",
+        "Next slice",
+        &[(NONE, Key::ArrowDown), (NONE, Key::ArrowRight)],
+    ),
+    (
+        "mpr.before_10",
+        "cpr.before_10",
+        "Ten slices before",
+        &[(NONE, Key::PageUp)],
+    ),
+    (
+        "mpr.next_10",
+        "cpr.next_10",
+        "Ten slices on",
+        &[(NONE, Key::PageDown)],
+    ),
+    ("mpr.invert", "cpr.invert", "Invert", &[(NONE, Key::I)]),
+    ("mpr.fit", "cpr.fit", "Fit", &[(NONE, Key::F)]),
+    ("mpr.reset", "cpr.reset", "Reset", &[(NONE, Key::R)]),
+    (
+        "mpr.play",
+        "cpr.play",
+        "Play or stop the times",
+        &[(NONE, Key::Space)],
+    ),
+    (
+        "mpr.redo",
+        "cpr.redo",
+        "Redo",
+        &[(SHIFT, Key::Z), (COMMAND, Key::Y)],
+    ),
+    ("mpr.undo", "cpr.undo", "Undo", &[(COMMAND, Key::Z)]),
+];
+
+const EVERYWHERE: &[Line] = &[
+    ("search", "Search for any function", &[(COMMAND, Key::K)]),
+    ("database", "Show Database Window", &[(COMMAND, Key::D)]),
+    ("import", "Import Files\u{2026}", &[(COMMAND, Key::O)]),
+    (
+        "query",
+        "Query / Retrieve Window\u{2026}",
+        &[(COMMAND, Key::R)],
+    ),
+    (
+        "send",
+        "Export to DICOM Network Node\u{2026}",
+        &[(SHIFT, Key::S)],
+    ),
+    (
+        "export",
+        "Export to DICOM File(s)\u{2026}",
+        &[(COMMAND, Key::E)],
+    ),
+    ("movie", "Export to Movie\u{2026}", &[(COMMAND, Key::S)]),
+    ("jpeg", "Export to JPEG\u{2026}", &[(SHIFT, Key::E)]),
+    ("png", "Export to PNG\u{2026}", &[]),
+    (
+        "tiff",
+        "Export to TIFF\u{2026}",
+        &[(COMMAND.plus(Modifiers::ALT), Key::E)],
+    ),
+    ("mail", "Send by E-mail\u{2026}", &[]),
+    ("burn", "Burn\u{2026}", &[]),
+    ("anonymize", "Anonymize\u{2026}", &[]),
+    ("print", "Print\u{2026}", &[(COMMAND, Key::P)]),
+    ("report", "Open Report\u{2026}", &[(SHIFT, Key::O)]),
+    ("meta_data", "Meta-Data\u{2026}", &[(SHIFT, Key::I)]),
+    ("workspace.save", "Save Workspace State\u{2026}", &[]),
+    ("workspace.load", "Load Workspace State\u{2026}", &[]),
+    ("minimize", "Minimize", &[(COMMAND, Key::M)]),
+    ("close", "Close Window", &[(COMMAND, Key::W)]),
+    ("close_all", "Close All Viewers", &[(SHIFT, Key::W)]),
+];
+
+const IMAGES: &[Line] = &[
+    (
+        "series.before",
+        "Previous series",
+        &[(COMMAND, Key::ArrowLeft)],
+    ),
+    ("series.next", "Next series", &[(COMMAND, Key::ArrowRight)]),
+    (
+        "image.before",
+        "Image before",
+        &[(NONE, Key::ArrowUp), (NONE, Key::ArrowLeft)],
+    ),
+    (
+        "image.next",
+        "Next image",
+        &[(NONE, Key::ArrowDown), (NONE, Key::ArrowRight)],
+    ),
+    (
+        "image.before_10",
+        "Ten images before",
+        &[(NONE, Key::PageUp)],
+    ),
+    ("image.next_10", "Ten images on", &[(NONE, Key::PageDown)]),
+    ("image.first", "First image", &[(NONE, Key::Home)]),
+    ("image.last", "Last image", &[(NONE, Key::End)]),
+    ("cine", "Play or stop", &[(NONE, Key::Space)]),
+    (
+        "cine.faster",
+        "Play faster",
+        &[(NONE, Key::Plus), (NONE, Key::Equals)],
+    ),
+    ("cine.slower", "Play slower", &[(NONE, Key::Minus)]),
+    ("key_image", "Mark as key image, or not", &[(NONE, Key::K)]),
+    ("key_image.before", "Key image before", &[(NONE, Key::P)]),
+    ("key_image.next", "Next key image", &[(NONE, Key::N)]),
+];
+
+const VIEW: &[Line] = &[
+    ("fit", "Fit", &[(NONE, Key::F)]),
+    ("actual", "One screen pixel per image pixel", &[]),
+    ("invert", "Invert", &[(NONE, Key::I)]),
+    ("flip.horizontal", "Flip left to right", &[(NONE, Key::H)]),
+    ("flip.vertical", "Flip top to bottom", &[(NONE, Key::V)]),
+    ("rotate.right", "Rotate clockwise", &[]),
+    ("rotate.left", "Rotate counterclockwise", &[]),
+    ("reset", "Reset", &[(NONE, Key::R)]),
+    ("magnifier", "Magnifying glass", &[(NONE, Key::Z)]),
+    ("smooth", "Smooth pixels", &[(NONE, Key::S)]),
+    ("overlays", "Overlays", &[(NONE, Key::O)]),
+    ("annotations", "Text on the images", &[]),
+    (
+        "redo",
+        "Redo; of ROIs while a tool is active",
+        &[(SHIFT, Key::Z), (COMMAND, Key::Y)],
+    ),
+    (
+        "undo",
+        "Undo; of ROIs while a tool is active",
+        &[(COMMAND, Key::Z)],
+    ),
+    (
+        "propagate",
+        "Propagate: the view changes in the other images, too",
+        &[(COMMAND, Key::G)],
+    ),
+    ("sync", "Series scroll together, or not", &[]),
+    ("enlarge", "One tile alone, or all again", &[]),
+    ("layout.1", "One tile", &[]),
+    ("layout.2", "Two tiles side by side", &[]),
+    ("layout.4", "Two by two tiles", &[]),
+    ("fullscreen", "Full screen", &[(NONE, Key::F11)]),
+    ("controls", "Hide or show the controls", &[(NONE, Key::J)]),
+    ("help", "The list of keys and mouse", &[(NONE, Key::F1)]),
+];
+
+const MOUSE: &[Line] = &[
+    ("mouse.window", "Left button: window level and width", &[]),
+    ("mouse.move", "Left button: move", &[]),
+    ("mouse.zoom", "Left button: zoom", &[]),
+    ("mouse.rotate", "Left button: rotate", &[]),
+    ("mouse.scroll", "Left button: change the image", &[]),
+];
+
+const MPR: &[Line] = &[
+    ("mpr.length", "Length", &[(NONE, Key::L)]),
+    ("mpr.angle", "Angle", &[(NONE, Key::A)]),
+    ("mpr.point", "Point", &[(NONE, Key::X)]),
+];
+
+const CPR: &[Line] = &[
+    ("cpr.path", "Draw the path", &[(NONE, Key::P)]),
+    ("cpr.automatic", "Find the path", &[(NONE, Key::A)]),
+    ("cpr.position", "Position on the path", &[(NONE, Key::S)]),
+    ("cpr.measure", "Measure", &[(NONE, Key::M)]),
+];
+
+const VOLUME: &[Line] = &[
+    (
+        "3d.controls",
+        "Hide or show the controls",
+        &[(NONE, Key::J)],
+    ),
+    ("3d.play", "Play or stop the flight", &[(NONE, Key::Space)]),
+    ("3d.turn", "Mouse: turn", &[(NONE, Key::T)]),
+    ("3d.window", "Mouse: window", &[(NONE, Key::W)]),
+    ("3d.move", "Mouse: move", &[(NONE, Key::M)]),
+    ("3d.zoom", "Mouse: zoom", &[(NONE, Key::Z)]),
+    ("3d.scissor", "Mouse: scissor", &[(NONE, Key::S)]),
+    ("3d.bone", "Mouse: bone removal", &[(NONE, Key::B)]),
+    ("3d.side.1", "Look from the front", &[(NONE, Key::Num1)]),
+    ("3d.side.2", "Look from the back", &[(NONE, Key::Num2)]),
+    ("3d.side.3", "Look from the left", &[(NONE, Key::Num3)]),
+    ("3d.side.4", "Look from the right", &[(NONE, Key::Num4)]),
+    ("3d.side.5", "Look from the head", &[(NONE, Key::Num5)]),
+    ("3d.side.6", "Look from the feet", &[(NONE, Key::Num6)]),
+    ("3d.invert", "Invert", &[(NONE, Key::I)]),
+    ("3d.fit", "Fit", &[(NONE, Key::F)]),
+    ("3d.reset", "Reset", &[(NONE, Key::R)]),
+    ("3d.undo", "Undo the last cut", &[(COMMAND, Key::Z)]),
+    ("3d.redo", "Redo the cut", &[(COMMAND, Key::Y)]),
+];
+
+/// They depend on what is going on, or are the same in all programs.
+const FIXED: &[(Scope, &str, Line)] = &[
+    (
+        Scope::List,
+        "List of studies",
+        (
+            "list.move",
+            "Another study, or a series",
+            &[
+                (NONE, Key::ArrowUp),
+                (NONE, Key::ArrowDown),
+                (NONE, Key::ArrowLeft),
+                (NONE, Key::ArrowRight),
+            ],
+        ),
+    ),
+    (
+        Scope::List,
+        "List of studies",
+        ("list.search", "Search for a patient", &[(COMMAND, Key::F)]),
+    ),
+    (
+        Scope::List,
+        "List of studies",
+        ("list.all", "Select all", &[(COMMAND, Key::A)]),
+    ),
+    (
+        Scope::List,
+        "List of studies",
+        ("list.open", "Open", &[(NONE, Key::Enter)]),
+    ),
+    (
+        Scope::Viewer,
+        "View",
+        (
+            "back",
+            "End the ROI tool; back to all tiles, or from the full screen",
+            &[(NONE, Key::Escape)],
+        ),
+    ),
+    (
+        Scope::Volume3d,
+        "3D",
+        (
+            "3d.arrows",
+            "Turn, or fly inside of a vessel",
+            &[
+                (NONE, Key::ArrowUp),
+                (NONE, Key::ArrowDown),
+                (NONE, Key::ArrowLeft),
+                (NONE, Key::ArrowRight),
+                (NONE, Key::PageUp),
+                (NONE, Key::PageDown),
+            ],
+        ),
+    ),
+];
+
+fn chords(keys: &[(Modifiers, Key)]) -> Vec<Chord> {
+    keys.iter().map(|(m, k)| Chord::new(*m, *k)).collect()
+}
+
+fn all() -> Vec<Action> {
+    let mut all = Vec::new();
+    let add = &mut |scope, group, lines: &[Line], fixed| {
+        for (id, name, keys) in lines {
+            all.push(Action {
+                id,
+                name,
+                group,
+                scope,
+                usual: chords(keys),
+                fixed,
+            });
+        }
+    };
+    let program = "Everywhere";
+    add(Scope::Everywhere, program, EVERYWHERE, false);
+    for (id, menus, name) in FUNCTIONS {
+        let group = match menus {
+            ["2D Viewer"] => "Images",
+            ["3D Viewer"] => "3D Viewer",
+            ["ROI"] => "ROIs",
+            _ => program,
+        };
+        add(Scope::Everywhere, group, &[(id, name, &[])], false);
+    }
+    add(Scope::Viewer, "Images", IMAGES, false);
+    add(Scope::Viewer, "View", VIEW, false);
+    let digits: [Key; 9] = [
+        Key::Num1,
+        Key::Num2,
+        Key::Num3,
+        Key::Num4,
+        Key::Num5,
+        Key::Num6,
+        Key::Num7,
+        Key::Num8,
+        Key::Num9,
+    ];
+    const NAMES: [&str; 9] = [
+        "First window of the menu",
+        "Second window of the menu",
+        "Third window of the menu",
+        "Fourth window of the menu",
+        "Fifth window of the menu",
+        "Sixth window of the menu",
+        "Seventh window of the menu",
+        "Eighth window of the menu",
+        "Ninth window of the menu",
+    ];
+    for ((id, name), key) in PRESETS.into_iter().zip(NAMES).zip(digits) {
+        add(
+            Scope::Viewer,
+            "Window",
+            &[(id, name, &[(NONE, key)])],
+            false,
+        );
+    }
+    let window: &[Line] = &[
+        ("window.file", "Window as in the file", &[(NONE, Key::Num0)]),
+        ("window.full", "Full dynamic", &[]),
+    ];
+    add(Scope::Viewer, "Window", window, false);
+    add(Scope::Viewer, "Mouse", MOUSE, false);
+    add(Scope::Mpr, "MPR", MPR, false);
+    add(Scope::Cpr, "Curved MPR", CPR, false);
+    for (mpr, cpr, name, keys) in PLANES {
+        add(Scope::Mpr, "MPR", &[(mpr, name, keys)], false);
+        add(Scope::Cpr, "Curved MPR", &[(cpr, name, keys)], false);
+    }
+    add(Scope::Volume3d, "3D", VOLUME, false);
+    for (scope, group, line) in FIXED {
+        add(*scope, group, &[*line], true);
+    }
+    for (tool, name, key) in TOOLS {
+        let line = (tool_id(tool), name, &[(NONE, key)][..]);
+        add(Scope::Viewer, "ROIs", &[line], false);
+    }
+    all
+}
+
+/// The groups in the order of the list.
+pub const GROUPS: [&str; 11] = [
+    "Everywhere",
+    "List of studies",
+    "Images",
+    "View",
+    "Window",
+    "Mouse",
+    "ROIs",
+    "3D Viewer",
+    "MPR",
+    "Curved MPR",
+    "3D",
+];
+
+pub fn actions() -> &'static [Action] {
+    static ALL: LazyLock<Vec<Action>> = LazyLock::new(all);
+    &ALL
+}
+
+/// By [`Action::id`].
+pub fn action(id: &str) -> Option<&'static Action> {
+    actions().iter().find(|a| a.id == id)
+}
+
+/// The tool for ROIs that a function chooses.
+pub fn roi_tool(id: &str) -> Option<Tool> {
+    TOOLS.iter().map(|t| t.0).find(|t| tool_id(*t) == id)
+}

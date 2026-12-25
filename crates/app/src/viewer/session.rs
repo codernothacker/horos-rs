@@ -432,6 +432,7 @@ impl StudyView {
         let [rows, columns] = saved.layout.map(|n| n.clamp(1, MOST));
         self.grid = Grid::new(rows, columns);
         self.laid_out = true;
+        self.hung.shown_as_saved();
         self.tiles.clear();
         self.tiles.resize_with(self.grid.cells(), Tile::default);
         self.active = saved.active.min(self.tiles.len() - 1);
@@ -462,7 +463,10 @@ impl StudyView {
                 self.before.push((request, kept));
             }
         }
-        self.tiles.iter().any(|t| t.series().is_some())
+        let any = self.tiles.iter().any(|t| t.series().is_some());
+        // With nothing at all it is damage, and the study opens as always.
+        self.hung.keeps_empty = any;
+        any
     }
 }
 

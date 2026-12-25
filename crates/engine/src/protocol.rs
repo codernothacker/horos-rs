@@ -57,7 +57,7 @@ pub enum LayoutRule {
 
 /// Selects the series for one viewport. Conditions that are absent always hold.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[serde(default)]
 pub struct SeriesRule {
     pub modality: Option<String>,
     /// All of these texts occur in the series description; upper and lower case are equal.
@@ -85,9 +85,50 @@ impl SeriesRule {
     }
 }
 
+/// The window that images open with.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpeningWindow {
+    /// The one in the file, or else the usual range.
+    #[default]
+    OfTheFile,
+    /// Smallest to largest value.
+    FullDynamic,
+    /// In the unit on screen, which is SUV for PET.
+    Values { center: f64, width: f64 },
+}
+
+/// Which earlier study opens beside. The same patient is always asked for.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Previous {
+    pub same_modality: bool,
+    pub same_description: bool,
+}
+
+impl Previous {
+    /// Position of the first of `earlier` that fits. Upper and lower case are equal in
+    /// descriptions, and a study without one is equal to none.
+    pub fn choose(&self, now: &StudySummary, earlier: &[StudySummary]) -> Option<usize> {
+        let text = |s: &StudySummary| {
+            let text = s.description.as_deref().unwrap_or("").trim();
+            (!text.is_empty()).then(|| text.to_lowercase())
+        };
+        earlier.iter().position(|e| {
+            let modality = now.modalities.iter().any(|m| e.modalities.contains(m));
+            (!self.same_modality || modality)
+                && (!self.same_description || (text(now).is_some() && text(now) == text(e)))
+        })
+    }
+}
+
+/// Rows and columns, and images in a viewport, as far as they can still be looked at.
+pub const MOST_ROWS: u32 = 8;
+/// See [`LayoutRule::AllSeries`].
+pub const MOST_SERIES: u32 = 16;
+
 /// Plain data, for storing as JSON or in another form.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
 pub struct HangingProtocol {
     pub name: String,
     /// All of these are in the study. Empty matches every study.
@@ -107,20 +148,82 @@ pub struct HangingProtocol {
     /// Keep a viewport empty when its rule matches no series, instead of closing the gap.
     #[serde(default)]
     pub keep_empty: bool,
+    /// Series are shown again when there are fewer of them than viewports.
+    #[serde(default)]
+    pub repeat: bool,
+    /// For the series of the first modality, or for all when none is named. A rule for a
+    /// viewport goes before.
+    #[serde(default)]
+    pub window: OpeningWindow,
+    /// Whether series scroll together, and whether changes go to all of them. `None` leaves
+    /// it as it is.
+    #[serde(default)]
+    pub sync: Option<bool>,
+    #[serde(default)]
+    pub propagate: Option<bool>,
+    #[serde(default)]
+    pub previous: Option<Previous>,
 }
 
 impl HangingProtocol {
+    /// Shows one series.
+    pub fn named(name: &str) -> Self {
+        Self {
+            name: name.into(),
+            modalities: Vec::new(),
+            descriptions: Vec::new(),
+            layout: LayoutRule::Grid(Grid::default()),
+            series: Vec::new(),
+            tiling: Grid::default(),
+            keep_empty: false,
+            repeat: false,
+            window: OpeningWindow::OfTheFile,
+            sync: None,
+            propagate: None,
+            previous: None,
+        }
+    }
+
+    /// With all sizes brought to what can be shown, for data that anybody may have written.
+    pub fn checked(mut self) -> Self {
+        let small = |g: Grid| Grid::new(g.rows().min(MOST_ROWS), g.columns().min(MOST_ROWS));
+        self.layout = match self.layout {
+            LayoutRule::Grid(grid) => LayoutRule::Grid(small(grid)),
+            LayoutRule::AllSeries { max } => LayoutRule::AllSeries {
+                max: max.clamp(1, MOST_SERIES),
+            },
+        };
+        self.tiling = small(self.tiling);
+        self.series.truncate((MOST_ROWS * MOST_ROWS) as usize);
+        let is_window = |center: f64, width: f64| {
+            center.is_finite() && width.is_finite() && width > 0.0 && width < 1e9
+        };
+        for rule in &mut self.series {
+            rule.tiling = small(rule.tiling);
+            rule.window.take_if(|w| !is_window(w.center, w.width));
+        }
+        if let OpeningWindow::Values { center, width } = self.window
+            && !is_window(center, width)
+        {
+            self.window = OpeningWindow::OfTheFile;
+        }
+        self
+    }
+
+    /// Whether [`HangingProtocol::window`] is meant for a series of this modality.
+    pub fn window_is_for(&self, modality: Option<&str>) -> bool {
+        self.modalities
+            .first()
+            .is_none_or(|m| Some(m.as_str()) == modality)
+    }
+
     /// Layouts to open with unless the user has others. They leave the order of the series
     /// alone; only a PET/CT study begins with its CT.
     pub fn defaults() -> Vec<Self> {
         let protocol = |name: &str, modalities: &[&str], layout: LayoutRule| Self {
-            name: name.into(),
             modalities: modalities.iter().map(|m| (*m).to_owned()).collect(),
-            descriptions: Vec::new(),
             layout,
-            series: Vec::new(),
-            tiling: Grid::default(),
-            keep_empty: false,
+            ..Self::named(name)
         };
         let of = |modality: &str| SeriesRule {
             modality: Some(modality.into()),
@@ -173,6 +276,14 @@ pub fn select_protocol<'a>(
         .map(|(_, p)| p)
 }
 
+/// Those that fit a study, in the order of the list.
+pub fn fitting_protocols<'a>(
+    protocols: &'a [HangingProtocol],
+    study: &'a StudySummary,
+) -> impl Iterator<Item = &'a HangingProtocol> {
+    protocols.iter().filter(|p| p.score(study).is_some())
+}
+
 /// Content of one viewport.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Placement {
@@ -219,8 +330,13 @@ pub fn hang(protocol: &HangingProtocol, series: &[SeriesSummary], aspect: f64) -
         waiting.extend(extra.series);
     }
     waiting.sort_by_key(|i| (series[*i].number.is_none(), series[*i].number, *i));
+    let shown = viewports.iter().filter_map(|v| v.series);
+    let mut again: Vec<usize> = shown.chain(waiting.iter().copied()).collect();
+    again.truncate(if protocol.repeat { grid.cells() } else { 0 });
+    let mut again = again.iter().cycle();
     while viewports.len() < grid.cells() {
         let next = (!waiting.is_empty()).then(|| waiting.remove(0));
+        let next = next.or_else(|| again.next().copied());
         viewports.push(Placement {
             series: next,
             tiling: protocol.tiling,

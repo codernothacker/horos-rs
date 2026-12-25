@@ -6,6 +6,7 @@
 mod adapter;
 mod app;
 mod args;
+mod arrange;
 mod backup;
 mod bench;
 mod browser;
@@ -18,6 +19,7 @@ mod gpu_info;
 mod handover;
 mod hero;
 mod icon;
+mod keys;
 mod look;
 mod lost;
 mod mail;

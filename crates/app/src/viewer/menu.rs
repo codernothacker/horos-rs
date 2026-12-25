@@ -6,18 +6,23 @@ use super::settings::Annotations;
 use super::toolbar::VIEWS;
 use super::{Content, KeyImages, StudyView, ViewContext, ViewRequest};
 use crate::feature::{self, Kind};
+use crate::keys;
 use crate::look::search;
 use eframe::egui::{Button, ScrollArea, Ui};
 use std::f64::consts::{FRAC_PI_2, PI};
 use viewer_engine::{Clut, Command, WindowChoice, Zoom, color_table_names};
 
+/// The usual key of a function, or for one without any its name in [`keys::actions`].
+pub(super) fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
+    let key = match keys::action(key) {
+        Some(_) => search::own_key(&keys::of(key)),
+        None => search::key(key),
+    };
+    ui.add(Button::new(text).shortcut_text(key)).clicked()
+}
+
 /// Tiles below each other and side by side.
 const TILES: u32 = 4;
-
-pub(super) fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
-    ui.add(Button::new(text).shortcut_text(search::key(key)))
-        .clicked()
-}
 
 impl StudyView {
     pub fn image_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
@@ -36,7 +41,12 @@ impl StudyView {
             }
         }
         for (text, forward) in [("Next Patient", true), ("Previous Patient", false)] {
-            if entry(ui, text, "") {
+            let id = if forward {
+                "menu.patient.next"
+            } else {
+                "menu.patient.before"
+            };
+            if entry(ui, text, id) {
                 cx.requests.push(ViewRequest::OtherPatient(forward));
             }
         }
@@ -47,7 +57,7 @@ impl StudyView {
                 self.apply(Command::Reset);
             }
             search::sub(ui, "Scale", |ui| {
-                if entry(ui, "No Rescale Size (100%)", "") {
+                if entry(ui, "No Rescale Size (100%)", "actual") {
                     self.apply(Command::SetZoom(Zoom::Scale(1.0)));
                 }
                 if entry(ui, "Scale To Fit", "F") {
@@ -123,6 +133,7 @@ impl StudyView {
         self.change_entries(ui, cx);
         ui.separator();
         self.tiling_menus(ui, active, cx);
+        self.protocol_menu(ui, cx);
         ui.separator();
         ui.add_enabled_ui(active, |ui| {
             let playing = self.active().is_some_and(Content::playing);
@@ -235,7 +246,7 @@ impl StudyView {
         if entry(ui, "Default WL & WW", "0") {
             chosen = Some(Command::SetWindow(WindowChoice::Default));
         }
-        if entry(ui, "Full Dynamic", "") {
+        if entry(ui, "Full Dynamic", "window.full") {
             chosen = Some(Command::SetWindow(WindowChoice::AutoRange));
         }
         if entry(ui, "Add Current WL/WW\u{2026}", "") {
@@ -250,10 +261,9 @@ impl StudyView {
             }
             for p in list {
                 number += 1;
-                let key = Some(number).filter(|n| *n < 10);
-                let key = key.map(|n| n.to_string()).unwrap_or_default();
+                let key = keys::PRESETS.get(number - 1).copied().unwrap_or_default();
                 let text = self.preset_text(&p);
-                if entry(ui, &text, &key) {
+                if entry(ui, &text, key) {
                     chosen = Some(Command::SetWindowValues(p.window()));
                 }
             }

@@ -12,6 +12,7 @@ use super::settings::Annotations;
 use super::slab::{Slab, USUAL};
 use super::{Content, LAYOUTS, Settings, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
+use crate::keys;
 use crate::look::{Glyph, Size, search, widgets};
 use crate::mpr::bar::{cluts, numbers, opacity_kind};
 use crate::mpr::look::{Look, full_range, presets, unit_of};
@@ -334,8 +335,7 @@ impl StudyView {
         if ui.checkbox(&mut cx.settings.scout, text).changed() {
             cx.requests.push(ViewRequest::SaveSettings);
         }
-        let hint = "Hide controls (J)";
-        if ui.button(hint).clicked() {
+        if ui.button(keys::told("Hide controls (J)")).clicked() {
             cx.settings.controls_hidden = true;
             ui.close();
         }
@@ -764,6 +764,7 @@ impl StudyView {
                     self.set_images(grid.rows(), grid.columns());
                 }
             });
+            ui.menu_button("Hanging Protocol", |ui| self.protocol_entries(ui, cx));
         });
     }
 
@@ -773,7 +774,12 @@ impl StudyView {
         let mut chosen = None;
         bar::menu(ui, "Series", Icon::Series, hint, false, |ui| {
             for (forward, name) in [(false, "Previous Series"), (true, "Next Series")] {
-                let key = if forward { "Ctrl+Right" } else { "Ctrl+Left" };
+                let key = if forward {
+                    "series.next"
+                } else {
+                    "series.before"
+                };
+                let key = keys::of(key);
                 if ui.add(Button::new(name).shortcut_text(key)).clicked() {
                     chosen = self.series_beside(forward);
                 }
@@ -1231,10 +1237,8 @@ impl StudyView {
                 for p in list {
                     let text = self.preset_text(p);
                     number += 1;
-                    let key = match number {
-                        1..=9 => number.to_string(),
-                        _ => String::new(),
-                    };
+                    let key = keys::PRESETS.get(number - 1);
+                    let key = key.map(|id| keys::of(id)).unwrap_or_default();
                     if ui.add(Button::new(text).shortcut_text(key)).clicked() {
                         chosen = Some(Command::SetWindowValues(p.window()));
                     }
@@ -1320,9 +1324,9 @@ impl StudyView {
                 let mark = ui.checkbox(&mut on, "Key Image");
                 let enabled = ui.is_enabled();
                 mark.widget_info(|| {
-                    WidgetInfo::selected(Role::CheckBox, enabled, on, "Key image (K)")
+                    WidgetInfo::selected(Role::CheckBox, enabled, on, keys::told("Key image (K)"))
                 });
-                if mark.on_hover_text("Key image (K)").changed() {
+                if mark.on_hover_text(keys::told("Key image (K)")).changed() {
                     self.toggle_key(cx.services);
                 }
                 ui.label(count.to_string())
@@ -1331,10 +1335,10 @@ impl StudyView {
             let shown = if only { "Key Images" } else { "All Images" };
             bar::popup(ui, "Key images", shown, 112.0, true, |ui| {
                 ui.add_enabled_ui(any || only, |ui| {
-                    if ui.button("Next (N)").clicked() {
+                    if ui.button(keys::told("Next (N)")).clicked() {
                         self.step_to_key(true);
                     }
-                    if ui.button("Previous (P)").clicked() {
+                    if ui.button(keys::told("Previous (P)")).clicked() {
                         self.step_to_key(false);
                     }
                     if ui.checkbox(&mut only, "Key images only").changed() {

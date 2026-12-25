@@ -270,6 +270,85 @@ fn series_are_hung_by_rule_and_then_by_number() {
     assert_eq!(PlaneKind::of([0.0, 0.0, 0.0]), None);
 }
 
+#[test]
+fn a_series_is_shown_again_only_when_asked() {
+    let s = |number| SeriesSummary {
+        number: Some(number),
+        ..SeriesSummary::default()
+    };
+    let mut p = HangingProtocol {
+        layout: LayoutRule::Grid(Grid::new(2, 2)),
+        ..HangingProtocol::named("Two by two")
+    };
+    let order = |p: &HangingProtocol, series: &[SeriesSummary]| {
+        let h = hang(p, series, 1.6);
+        h.viewports.iter().map(|v| v.series).collect::<Vec<_>>()
+    };
+    let two = [s(5), s(4)];
+    assert_eq!(order(&p, &two), [Some(1), Some(0), None, None]);
+    p.repeat = true;
+    assert_eq!(order(&p, &two), [Some(1), Some(0), Some(1), Some(0)]);
+    assert_eq!(order(&p, &[]), [None; 4]);
+    // Those that were kept empty stay so.
+    p.keep_empty = true;
+    p.series = vec![SeriesRule {
+        modality: Some("PT".into()),
+        ..SeriesRule::default()
+    }];
+    assert_eq!(order(&p, &two), [None, Some(1), Some(0), Some(1)]);
+}
+
+#[test]
+fn protocols_of_anybody_have_sizes_that_can_be_shown() {
+    let text = r#"{"name": "x", "modalities": ["PT"], "new in 2040": true,
+        "layout": {"grid": {"rows": 4000000000, "columns": 0}},
+        "tiling": {"rows": 3, "columns": 900},
+        "series": [{"window": {"name": "w", "center": 1, "width": 0}, "other": 1}],
+        "window": {"values": {"center": 2.5, "width": -5}},
+        "previous": {"same_modality": true}}"#;
+    let p: HangingProtocol = serde_json::from_str(text).unwrap();
+    let p = p.checked();
+    assert_eq!(p.layout, LayoutRule::Grid(Grid::new(8, 1)));
+    assert_eq!(p.tiling, Grid::new(3, 8));
+    assert_eq!(p.series[0].window, None);
+    assert_eq!(p.window, OpeningWindow::OfTheFile);
+    assert!(p.window_is_for(Some("PT")) && !p.window_is_for(Some("CT")));
+    assert!(HangingProtocol::named("").window_is_for(None));
+    let all = |max| HangingProtocol {
+        layout: LayoutRule::AllSeries { max },
+        ..HangingProtocol::named("")
+    };
+    assert_eq!(all(0).checked(), all(1));
+    assert_eq!(all(u32::MAX).checked(), all(16));
+    for p in HangingProtocol::defaults() {
+        assert_eq!(p.clone().checked(), p);
+    }
+}
+
+#[test]
+fn an_earlier_study_is_chosen_by_what_it_is() {
+    let earlier = [
+        study(&["MR"], "Knee"),
+        study(&["CT", "PT"], " chest "),
+        study(&["CT"], ""),
+    ];
+    let choose = |same_modality, same_description, now: &StudySummary| {
+        let p = Previous {
+            same_modality,
+            same_description,
+        };
+        p.choose(now, &earlier)
+    };
+    let now = study(&["CT"], "Chest");
+    assert_eq!(choose(false, false, &now), Some(0));
+    assert_eq!(choose(true, false, &now), Some(1));
+    assert_eq!(choose(true, true, &now), Some(1));
+    assert_eq!(choose(true, true, &study(&["MR"], "Chest")), None);
+    // Nothing is not a description.
+    assert_eq!(choose(false, true, &study(&["CT"], "")), None);
+    assert_eq!(Previous::default().choose(&now, &[]), None);
+}
+
 // ------------------------------------------------------------- annotations
 
 #[test]

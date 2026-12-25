@@ -4,6 +4,7 @@
 //! The report and the names of the pictures hold no patient data. The pictures do, when the
 //! images do.
 
+mod arrange;
 mod base;
 mod browser;
 mod combine;
@@ -514,6 +515,7 @@ impl Flow {
             FlowPart::Data => data::steps(),
             FlowPart::Plugins => plugins::steps(),
             FlowPart::Output => output::steps(),
+            FlowPart::Arrange => arrange::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

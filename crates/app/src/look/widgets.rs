@@ -2,6 +2,7 @@
 //! readers and tests its name.
 
 use super::*;
+use crate::keys;
 use eframe::egui::{
     Align2, Galley, Margin, Pos2, Response, Role, Sense, TextureHandle, Ui, Vec2, WidgetInfo, pos2,
     vec2,
@@ -65,6 +66,7 @@ fn state(ui: &Ui, response: &Response, on: bool) -> (Color32, Option<Color32>) {
 
 /// A round control that floats by itself. `name` is spoken and shown as its tip.
 pub fn round(ui: &mut Ui, size: Size, glyph: Glyph, on: bool, name: &str, keys: &str) -> Response {
+    let name = &*keys::told(name);
     let side = size.control();
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let enabled = ui.is_enabled();
@@ -81,6 +83,7 @@ pub fn round(ui: &mut Ui, size: Size, glyph: Glyph, on: bool, name: &str, keys: 
 
 /// As [`round`], but without a ground of its own, for places that already float.
 pub fn plain(ui: &mut Ui, side: f32, glyph: Glyph, on: bool, name: &str, keys: &str) -> Response {
+    let name = &*keys::told(name);
     let (rect, response) = ui.allocate_exact_size(Vec2::splat(side), Sense::click());
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, on, name));
@@ -160,7 +163,7 @@ pub fn search_pill(ui: &mut Ui, size: Size, width: f32, words: &str) -> Response
     let left = rect.left() + height * 0.4;
     let y = rect.center().y;
     Glyph::Find.paint(ui.painter(), pos2(left + 10.0, y), 20.0, DIM);
-    let keys = galley(ui, "Ctrl K", SMALL, Weight::Medium, DIM);
+    let keys = galley(ui, &crate::keys::for_search(), SMALL, Weight::Medium, DIM);
     let right = rect.right() - height * 0.4 - keys.size().x;
     let room = right - left - 40.0;
     let words = line(ui, words, BODY, Weight::Medium, DIM, room);
@@ -270,6 +273,7 @@ pub fn dock_tool(
     if !on {
         return plain(ui, size.control(), glyph, false, hint, keys);
     }
+    let hint = &*keys::told(hint);
     let height = size.control();
     let words = galley(ui, name, BODY, Weight::Semi, ON_LIGHT);
     let wide = vec2(words.size().x + 32.0 + height * 0.8, height);

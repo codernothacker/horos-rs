@@ -13,6 +13,7 @@ mod fusion_tests;
 mod gpu;
 #[cfg(test)]
 mod gpu_tests;
+mod hanging;
 pub mod icons;
 mod key_images;
 mod keys;
@@ -57,6 +58,8 @@ pub use check::{Expected, TileRecord};
 pub use controls::taken as floating_places;
 pub use controls::{style as floating_style, take as take_place, taken as places_taken};
 pub use gpu::{Gfx, OVERLAY};
+#[cfg(test)]
+pub use hanging::Protocols;
 pub use pair::{Pair, Partner, SavedPair};
 pub use preview::{Preview, Subject};
 pub use session::{SavedPicture, SavedView};
@@ -80,10 +83,7 @@ use text::Title;
 use tile::TileInput;
 use toolbar::settings_menu;
 use viewer_engine::person_name;
-use viewer_engine::{
-    Command, CursorHit, Grid, HangingProtocol, Rect as Area, Refusal, SeriesSummary, StudySummary,
-    Zoom, hang, select_protocol,
-};
+use viewer_engine::{Command, CursorHit, Grid, Rect as Area, Refusal, Zoom};
 use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow, StudyId, StudyRow};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -127,6 +127,8 @@ pub enum Answer {
     KeyImage(KeyChange, Result<(), String>),
     /// Studies that can be compared with this one.
     Earlier(u64, Result<Vec<StudyRow>, String>),
+    /// The earlier study that a protocol wants beside this one.
+    Previous(u64, Option<StudyId>),
     Rois(roi::Answer),
 }
 
@@ -149,6 +151,8 @@ pub struct StudyView {
     enlarged: Option<usize>,
     /// The layout was chosen, so none is made for the kind of study.
     laid_out: bool,
+    /// By a protocol.
+    hung: hanging::Hung,
     /// Something could not be saved.
     problem: Option<String>,
     /// The list of keys is open.
@@ -283,6 +287,7 @@ impl StudyView {
             active: 0,
             enlarged: None,
             laid_out: false,
+            hung: hanging::Hung::default(),
             problem: None,
             help: false,
             smooth: true,
@@ -388,6 +393,7 @@ impl StudyView {
             Answer::Arrived(request, result) => self.arrived(request, result, services),
             Answer::KeyImage(change, result) => self.key_written(change, result),
             Answer::Earlier(request, rows) => self.pairing.earlier_arrived(request, rows),
+            Answer::Previous(request, study) => self.previous_found(request, study, services),
             Answer::Rois(answer) => self.rois.receive(answer),
         }
     }
@@ -419,47 +425,14 @@ impl StudyView {
                 } else if !std::mem::replace(&mut self.laid_out, true) {
                     self.hang(services);
                 }
-                self.fill_tiles(services);
+                if !self.hung.keeps_empty {
+                    self.fill_tiles(services);
+                }
                 if std::mem::take(&mut self.begins_alone) {
                     self.show_alone();
                 }
             }
             Err(e) => self.error = Some(e),
-        }
-    }
-
-    /// The layout and the first series for this kind of study.
-    fn hang(&mut self, services: Services) {
-        let Some(row) = &self.row else {
-            return;
-        };
-        let study = StudySummary {
-            modalities: row.modalities.clone(),
-            description: Some(row.description.clone()),
-        };
-        let summary = |s: &SeriesRow| SeriesSummary {
-            number: s.series_number,
-            description: Some(s.description.clone()),
-            modality: Some(s.modality.clone()),
-            plane: None,
-            frames: s.frame_count as usize,
-        };
-        let with_images = self.series.iter().filter(|s| is_shown_first(s));
-        let (ids, series): (Vec<_>, Vec<_>) = with_images.map(|s| (s.id, summary(s))).unzip();
-        let protocols = HangingProtocol::defaults();
-        let Some(protocol) = select_protocol(&protocols, &study).filter(|_| !ids.is_empty()) else {
-            return;
-        };
-        // About the shape of the area beside the list of series on usual displays.
-        let hanging = hang(protocol, &series, 1.6);
-        self.grid = hanging.grid;
-        self.tiles.clear();
-        self.tiles.resize_with(self.grid.cells(), Tile::default);
-        self.active = 0;
-        for (i, place) in hanging.viewports.iter().enumerate() {
-            if let Some(id) = place.series.and_then(|s| ids.get(s)) {
-                self.show_series(i, *id, services);
-            }
         }
     }
 
@@ -511,6 +484,7 @@ impl StudyView {
         let before = before.map(|i| self.before.swap_remove(i));
         let jump = self.jump.take_if(|j| j.0 == request).map(|j| j.1);
         let mut again = None;
+        let mut new = None;
         for (i, tile) in self.tiles.iter_mut().enumerate() {
             if let Tile::Waiting(id, row) = tile
                 && *id == request
@@ -533,6 +507,9 @@ impl StudyView {
                                 viewer_engine::WindowChoice::PerFrame,
                             ));
                         }
+                        if before.is_none() {
+                            new = Some((content.row.id, i));
+                        }
                         if let Some((_, kept)) = before {
                             content.restore(&kept, services.loader);
                             over = kept.over;
@@ -547,6 +524,9 @@ impl StudyView {
                 again = over.map(|over| (i, over));
                 break;
             }
+        }
+        if let Some((series, i)) = new {
+            self.begin_as_hung(series, i);
         }
         if let Some((i, over)) = again {
             self.fuse_as(i, over, services);
@@ -596,6 +576,7 @@ impl StudyView {
     pub fn set_layout(&mut self, rows: u32, columns: u32, services: Services) {
         let grid = Grid::new(rows, columns);
         self.laid_out = true;
+        self.hung.keeps_empty = false;
         self.begins_alone = false;
         self.enlarged = None;
         if grid == self.grid {
@@ -830,6 +811,8 @@ impl StudyView {
         let mut visible = self.tiles.iter().enumerate();
         let done =
             visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));
+        let mut shown = self.tiles.iter().filter_map(Tile::content);
+        let done = done && !shown.any(Content::gets_window);
         let tools = self.tools.settled();
         self.error.is_some()
             || (read && done && tools && self.pair_settled() && self.rois.settled())
@@ -858,6 +841,7 @@ impl StudyView {
         if std::mem::take(&mut self.library_changed) {
             cx.requests.push(ViewRequest::LibraryChanged);
         }
+        self.follow_protocol(cx);
         let salt = ("view", self.id);
         if cx.keys && !ui.ctx().egui_wants_keyboard_input() {
             self.keys(ui, cx);
@@ -910,7 +894,7 @@ impl StudyView {
         self.rois.windows(ui);
         self.rois.leaving_question(ui);
         self.fusion_question(ui);
-        self.help_window(ui);
+        self.help_window(ui, cx);
         if self.error.is_some() && ui.input(|i| i.key_pressed(Key::Escape)) {
             cx.requests.push(ViewRequest::Close);
         }

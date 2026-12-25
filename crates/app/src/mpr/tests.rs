@@ -1025,3 +1025,26 @@ fn a_name_is_left_out_only_when_the_user_wants_it() {
         p.key_press(Key::Escape);
     }
 }
+
+/// A key that the user has given to a function works here, and its old one does nothing.
+#[test]
+fn keys_of_the_user_work_here() {
+    use crate::keys::{self, Chord};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let mut settings = keys::Settings::default();
+    let key = Chord::parse("Shift+Q").unwrap();
+    settings.set(keys::action("mpr.invert").unwrap(), &[key]);
+    keys::use_settings(&settings);
+    let mut after = |modifiers, key| {
+        p.key_press_modifiers(modifiers, key);
+        p.run_steps(2);
+        scene(&mut p, tab).base.look.invert
+    };
+    let first = after(Modifiers::NONE, Key::I);
+    assert_eq!(after(Modifiers::NONE, Key::Q), first);
+    assert_eq!(after(Modifiers::SHIFT, Key::Q), !first);
+    keys::use_settings(&keys::Settings::default());
+    assert_eq!(after(Modifiers::NONE, Key::I), first);
+}

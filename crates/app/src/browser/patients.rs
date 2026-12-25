@@ -275,7 +275,14 @@ impl Browser {
         Glyph::Find.paint(ui.painter(), pos2(left + 10.0, y), 20.0, DIM);
         let mut text = self.form.plain.text.clone();
         let end = if text.is_empty() {
-            let keys = widgets::line(ui, "Ctrl K", look::SMALL, Weight::Medium, DIM, 60.0);
+            let keys = widgets::line(
+                ui,
+                &crate::keys::for_search(),
+                look::SMALL,
+                Weight::Medium,
+                DIM,
+                60.0,
+            );
             let at = pos2(
                 rect.right() - height * 0.4 - keys.size().x,
                 y - keys.size().y / 2.0,

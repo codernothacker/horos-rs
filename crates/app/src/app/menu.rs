@@ -4,18 +4,13 @@
 use super::{App, Tab};
 use crate::browser::{Browser, BrowserContext, Request, TOOLBAR};
 use crate::feature::{self, Command, FeatureTab, Kind, Planes};
+use crate::keys::{self, Scope};
 use crate::look::search::{self, Answer, Search};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{mail, metadata, movie, pacs, plugins, theme, toolbar, web};
-use eframe::egui::{
-    self, Button, Key, KeyboardShortcut, Margin, MenuBar, Modifiers, Ui, ViewportCommand,
-    ViewportId,
-};
+use crate::{arrange, mail, metadata, movie, pacs, plugins, theme, toolbar, web};
+use eframe::egui::{self, Button, Margin, MenuBar, Ui, ViewportCommand, ViewportId};
 use viewer_library::{SeriesId, StudyId};
-
-const COMMAND: Modifiers = Modifiers::COMMAND;
-const SHIFT: Modifiers = Modifiers::COMMAND.plus(Modifiers::SHIFT);
 
 /// Works in every window.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -40,26 +35,35 @@ enum Act {
     Query,
     Minimize,
     CloseAll,
+    SaveWorkspace,
+    LoadWorkspace,
 }
 
-/// The keys of Horos with Ctrl instead of Cmd. Those with shift come first, because the others
-/// also take the key with it.
-const KEYS: [(Act, Modifiers, Key); 14] = [
-    (Act::Report, SHIFT, Key::O),
-    (Act::Send, SHIFT, Key::S),
-    (Act::Jpeg, SHIFT, Key::E),
-    (Act::Tiff, COMMAND.plus(Modifiers::ALT), Key::E),
-    (Act::CloseAll, SHIFT, Key::W),
-    (Act::MetaData, SHIFT, Key::I),
-    (Act::ShowDatabase, COMMAND, Key::D),
-    (Act::Import, COMMAND, Key::O),
-    (Act::Export, COMMAND, Key::E),
-    (Act::Movie, COMMAND, Key::S),
-    (Act::CloseWindow, COMMAND, Key::W),
-    (Act::Print, COMMAND, Key::P),
-    (Act::Query, COMMAND, Key::R),
-    (Act::Minimize, COMMAND, Key::M),
-];
+impl Act {
+    /// In [`keys::actions`], where the keys are those of Horos with Ctrl instead of Cmd.
+    const KEYS: [(Self, &str); 20] = [
+        (Self::ShowDatabase, "database"),
+        (Self::Import, "import"),
+        (Self::Query, "query"),
+        (Self::Send, "send"),
+        (Self::Export, "export"),
+        (Self::Movie, "movie"),
+        (Self::Jpeg, "jpeg"),
+        (Self::Png, "png"),
+        (Self::Tiff, "tiff"),
+        (Self::Mail, "mail"),
+        (Self::Burn, "burn"),
+        (Self::Anonymize, "anonymize"),
+        (Self::Print, "print"),
+        (Self::Report, "report"),
+        (Self::MetaData, "meta_data"),
+        (Self::SaveWorkspace, "workspace.save"),
+        (Self::LoadWorkspace, "workspace.load"),
+        (Self::Minimize, "minimize"),
+        (Self::CloseWindow, "close"),
+        (Self::CloseAll, "close_all"),
+    ];
+}
 
 /// The ways to see a series as a volume.
 const VOLUME: [&str; 6] = [
@@ -85,10 +89,24 @@ impl Front {
     }
 }
 
-fn keyed(ui: &Ui, text: &str, modifiers: Modifiers, key: Key) -> Button<'static> {
-    let shortcut = KeyboardShortcut::new(modifiers, key);
-    let shortcut = ui.ctx().format_shortcut(&shortcut);
-    Button::new(text.to_owned()).shortcut_text(search::key(shortcut))
+fn keyed(text: &str, id: &str) -> Button<'static> {
+    let button = Button::new(text.to_owned());
+    match keys::of(id).as_str() {
+        "" => button,
+        keys => button.shortcut_text(search::own_key(keys)),
+    }
+}
+
+/// Where the keys of a tab belong.
+pub(super) fn scope(tab: Option<Tab>) -> Scope {
+    match tab {
+        Some(Tab::Studies) => Scope::List,
+        Some(Tab::View(_)) => Scope::Viewer,
+        Some(Tab::Feature(FeatureTab(Kind::Mpr, _))) => Scope::Mpr,
+        Some(Tab::Feature(FeatureTab(Kind::Cpr, _))) => Scope::Cpr,
+        Some(Tab::Feature(FeatureTab(Kind::Volume3d, _))) => Scope::Volume3d,
+        Some(Tab::Feature(_)) | None => Scope::Everywhere,
+    }
 }
 
 impl App {
@@ -113,7 +131,8 @@ impl App {
         let window = ui.ctx().viewport_id();
         let asks = self.closing.is_some() || self.browser.asks();
         if covered {
-            if !asks && ui.input_mut(|i| i.consume_key(COMMAND, Key::K)) {
+            let search = |a: &keys::Action| a.id == "search";
+            if !asks && !keys::take_everywhere(ui, scope(tab), search).is_empty() {
                 self.begin_search(window, front);
             }
             self.search_ui(ui.ctx(), front);
@@ -193,8 +212,28 @@ impl App {
 
     /// Opens the command search.
     fn begin_search(&mut self, window: ViewportId, front: Front) {
-        let all = search::functions(|ui| self.menus(ui, front));
+        let mut all = search::functions(|ui| self.menus(ui, front));
+        // Entries without a usual key can have got one.
+        for (id, menus, name) in keys::FUNCTIONS {
+            let same =
+                |f: &&mut search::Function| f.name == name && f.menus.iter().eq(menus.iter());
+            if let Some(function) = all.iter_mut().find(same) {
+                function.keys = keys::of(id);
+            }
+        }
         self.search = Some((window, Search::new(all)));
+    }
+
+    /// All entries of the menus for the study that is open.
+    #[cfg(test)]
+    pub fn functions(&mut self) -> Vec<search::Function> {
+        let view = self.views.values().next().map(|v| v.id);
+        let front = Front {
+            tab: view.map(Tab::View),
+            view,
+            own_window: false,
+        };
+        search::functions(|ui| self.menus(ui, front))
     }
 
     fn search_ui(&mut self, ctx: &egui::Context, front: Front) {
@@ -215,6 +254,10 @@ impl App {
     }
 
     fn menus(&mut self, ui: &mut Ui, front: Front) {
+        keys::drawing(scope(front.tab), || self.all_menus(ui, front));
+    }
+
+    fn all_menus(&mut self, ui: &mut Ui, front: Front) {
         // All of them have room in the smallest window.
         if ui.available_width() < 560.0 {
             ui.spacing_mut().item_spacing.x = 0.0;
@@ -258,26 +301,46 @@ impl App {
     }
 
     fn menu_keys(&mut self, ui: &Ui, front: Front) {
-        if ui.input_mut(|i| i.consume_key(COMMAND, Key::K)) {
-            // First the field for patients, where it stands. From there all functions.
-            if !(front.is_list() && self.browser.go_to_search(ui.ctx())) {
-                self.begin_search(ui.ctx().viewport_id(), front);
-            }
-        }
-        for (act, modifiers, key) in KEYS {
-            // In Horos it resets the image there, and with another key it is for the query.
-            if act == Act::Query && front.view.is_some() {
-                continue;
-            }
-            if ui.input_mut(|i| i.consume_key(modifiers, key)) && self.can(act, front) {
-                self.act(act, front, ui.ctx());
+        let query = keys::action("query").map(|a| (a, keys::is_usual("query")));
+        // In Horos the usual key resets the image there, and with another key it is for the
+        // query.
+        let not_now = query
+            .filter(|q| q.1 && front.view.is_some())
+            .map(|q| q.0.id);
+        let wanted = |a: &keys::Action| Some(a.id) != not_now;
+        for action in keys::take_everywhere(ui, scope(front.tab), wanted) {
+            if action.id == "search" {
+                // First the field for patients, where it stands. From there all functions.
+                if !(front.is_list() && self.browser.go_to_search(ui.ctx())) {
+                    self.begin_search(ui.ctx().viewport_id(), front);
+                }
+            } else if let Some((act, _)) = Act::KEYS.iter().find(|k| k.1 == action.id) {
+                if self.can(*act, front) {
+                    self.act(*act, front, ui.ctx());
+                }
+            } else {
+                self.press_entry(action.id, front, ui.ctx());
             }
         }
     }
 
+    /// An entry of the menus that has no name of its own here.
+    fn press_entry(&mut self, id: &str, front: Front, ctx: &egui::Context) {
+        let Some((_, menus, name)) = keys::FUNCTIONS.iter().find(|f| f.0 == id) else {
+            return;
+        };
+        let all = search::functions(|ui| self.menus(ui, front));
+        let found = all
+            .iter()
+            .find(|f| f.name == *name && f.menus.iter().eq(menus.iter()));
+        if let Some(function) = found.filter(|f| f.enabled) {
+            search::press(ctx, function, |ui| self.menus(ui, front));
+        }
+    }
+
     fn entry(&mut self, ui: &mut Ui, text: &str, act: Act, front: Front) {
-        let button = match KEYS.iter().find(|k| k.0 == act) {
-            Some((_, modifiers, key)) => keyed(ui, text, *modifiers, *key),
+        let button = match Act::KEYS.iter().find(|k| k.0 == act) {
+            Some((_, id)) => keyed(text, id),
             None => Button::new(text),
         };
         if ui.add_enabled(self.can(act, front), button).clicked() {
@@ -313,6 +376,8 @@ impl App {
             Act::CloseWindow => front.tab.is_some() && !front.is_list(),
             Act::Minimize => true,
             Act::CloseAll => !self.views.is_empty(),
+            Act::SaveWorkspace => self.study_for_workspace(front.view).is_some(),
+            Act::LoadWorkspace => open,
         }
     }
 
@@ -389,6 +454,8 @@ impl App {
                 Some(Tab::Feature(tab)) => self.close_feature_tab(tab),
                 _ => {}
             },
+            Act::SaveWorkspace => self.save_workspace_from(front.view),
+            Act::LoadWorkspace => self.show_arrange(arrange::WORKSPACES),
             Act::Minimize => ctx.send_viewport_cmd(ViewportCommand::Minimized(true)),
             Act::CloseAll => {
                 let views: Vec<ViewId> = self.views.values().map(|v| v.id).collect();
@@ -414,6 +481,10 @@ impl App {
             };
             self.ask(movie::ask_images(study, series, format));
         }
+    }
+
+    fn show_arrange(&self, tab: u32) {
+        self.ask(feature::Request::Show(FeatureTab(Kind::Arrange, tab)));
     }
 
     fn show_network(&self, tab: u32) {
@@ -477,7 +548,7 @@ impl App {
         ui.separator();
         self.entry(ui, "Burn…", Act::Burn, front);
         self.entry(ui, "Anonymize…", Act::Anonymize, front);
-        let search = keyed(ui, "Search", COMMAND, Key::F);
+        let search = keyed("Search", "list.search");
         if ui.add_enabled(front.is_list(), search).clicked() {
             self.browser.begin_search();
         }
@@ -535,7 +606,7 @@ impl App {
             }
         }
         ui.separator();
-        let all = keyed(ui, "Select All", COMMAND, Key::A);
+        let all = keyed("Select All", "list.all");
         if ui.add_enabled(front.is_list(), all).clicked() {
             self.browser.select_all();
         }
@@ -554,7 +625,8 @@ impl App {
             toolbar::open_sheet(ui.ctx(), bar);
         }
         let covers = self.full_screen.is_some();
-        let full = Button::selectable(covers, "Fullscreen").shortcut_text(search::key("F11"));
+        let full = Button::selectable(covers, "Fullscreen")
+            .shortcut_text(search::own_key(&keys::of("fullscreen")));
         if ui.add_enabled(front.view.is_some(), full).clicked()
             && let Some(id) = front.view
         {
@@ -629,6 +701,15 @@ impl App {
             }
         }
         self.entry(ui, "Close All Viewers", Act::CloseAll, front);
+        ui.separator();
+        self.entry(ui, "Save Workspace State…", Act::SaveWorkspace, front);
+        self.entry(ui, "Load Workspace State…", Act::LoadWorkspace, front);
+        if ui.button("Hanging Protocols…").clicked() {
+            self.show_arrange(arrange::PROTOCOLS);
+        }
+        if ui.button("Keyboard Shortcuts…").clicked() {
+            self.show_arrange(arrange::KEYS);
+        }
         ui.separator();
         let always = &mut self.settings.program.menu_bar;
         if ui.checkbox(always, "Always Show the Menu Bar").changed() {

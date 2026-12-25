@@ -1,13 +1,29 @@
 //! What the keys and the mouse do, and the list of it.
 
+use super::mouse::MouseTool;
 use super::{StudyView, ViewContext, ViewRequest};
-use crate::roi::TOOLS;
+use crate::feature::{FeatureTab, Kind, Request};
+use crate::keys::{self, PRESETS, Scope, roi_tool};
 use crate::theme;
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
+use std::f64::consts::FRAC_PI_2;
 use viewer_engine::{
     Command, DisplayUnit, WindowChoice, WindowPreset, Zoom, own_windows, usual_presets,
 };
 use viewer_roi_tools::Tool;
+
+/// What stays a while after the key.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Switch {
+    Smooth,
+    Overlays,
+    Annotations,
+    Propagate,
+    Sync,
+    FullScreen,
+    Controls,
+    Help,
+}
 
 #[derive(Clone, Debug)]
 enum Act {
@@ -22,161 +38,76 @@ enum Act {
     Preset(usize),
     /// Of ROIs.
     Tool(Tool),
-    Undo,
-    Redo,
     Magnifier,
-    Smooth,
-    Overlays,
+    Mouse(MouseTool),
+    /// Backwards or not.
+    Undo(bool),
     /// The series after the one of the active tile, or the one before.
     OtherSeries(bool),
-    Propagate,
-    FullScreen,
+    Switch(Switch),
+    Enlarge,
+    Layout(u32, u32),
     Back,
-    Controls,
-    Help,
 }
 
-/// One line of the list. Any of the keys does it.
-struct Shortcut {
-    keys: Vec<(Modifiers, Key, Act)>,
-    /// Instead of the names of the keys.
-    name: Option<&'static str>,
-    text: &'static str,
+/// What a function of [`keys::actions`] does in a view. None for those of others.
+fn act_of(id: &str) -> Option<Act> {
+    let scroll = |by| Act::Image(Command::Scroll(by));
+    Some(match id {
+        "series.before" => Act::OtherSeries(false),
+        "series.next" => Act::OtherSeries(true),
+        "image.before" => scroll(-1),
+        "image.next" => scroll(1),
+        "image.before_10" => scroll(-10),
+        "image.next_10" => scroll(10),
+        "image.first" => Act::Image(Command::GoTo(0)),
+        "image.last" => Act::Image(Command::GoTo(usize::MAX)),
+        "cine" => Act::Cine,
+        "cine.faster" => Act::Speed(1.25),
+        "cine.slower" => Act::Speed(0.8),
+        "key_image" => Act::KeyImage,
+        "key_image.before" => Act::NextKey(false),
+        "key_image.next" => Act::NextKey(true),
+        "fit" => Act::Image(Command::SetZoom(Zoom::Fit)),
+        "actual" => Act::Image(Command::SetZoom(Zoom::Scale(1.0))),
+        "invert" => Act::Image(Command::ToggleInvert),
+        "flip.horizontal" => Act::Image(Command::FlipHorizontal),
+        "flip.vertical" => Act::Image(Command::FlipVertical),
+        "rotate.right" => Act::Image(Command::Rotate(FRAC_PI_2)),
+        "rotate.left" => Act::Image(Command::Rotate(-FRAC_PI_2)),
+        "reset" => Act::Image(Command::Reset),
+        "magnifier" => Act::Magnifier,
+        "smooth" => Act::Switch(Switch::Smooth),
+        "overlays" => Act::Switch(Switch::Overlays),
+        "annotations" => Act::Switch(Switch::Annotations),
+        "redo" => Act::Undo(false),
+        "undo" => Act::Undo(true),
+        "propagate" => Act::Switch(Switch::Propagate),
+        "sync" => Act::Switch(Switch::Sync),
+        "enlarge" => Act::Enlarge,
+        "layout.1" => Act::Layout(1, 1),
+        "layout.2" => Act::Layout(1, 2),
+        "layout.4" => Act::Layout(2, 2),
+        "fullscreen" => Act::Switch(Switch::FullScreen),
+        "controls" => Act::Switch(Switch::Controls),
+        "help" => Act::Switch(Switch::Help),
+        "back" => Act::Back,
+        "window.file" => Act::Image(Command::SetWindow(WindowChoice::Default)),
+        "window.full" => Act::Image(Command::SetWindow(WindowChoice::AutoRange)),
+        "mouse.window" => Act::Mouse(MouseTool::Window),
+        "mouse.move" => Act::Mouse(MouseTool::Move),
+        "mouse.zoom" => Act::Mouse(MouseTool::Zoom),
+        "mouse.rotate" => Act::Mouse(MouseTool::Rotate),
+        "mouse.scroll" => Act::Mouse(MouseTool::Scroll),
+        id => match PRESETS.iter().position(|p| *p == id) {
+            Some(number) => Act::Preset(number),
+            None => Act::Tool(roi_tool(id)?),
+        },
+    })
 }
 
-/// The keys, by group. The same list is used for the help, so nothing can be missing there.
-fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
-    let plain = |keys: &[(Key, Act)], text| Shortcut {
-        keys: keys
-            .iter()
-            .map(|(k, a)| (Modifiers::NONE, *k, a.clone()))
-            .collect(),
-        name: None,
-        text,
-    };
-    let image = |key, command, text| plain(&[(key, Act::Image(command))], text);
-    let both = |a, b, by: i64, text| {
-        let step = |by| Act::Image(Command::Scroll(by));
-        plain(&[(a, step(-by)), (b, step(by))], text)
-    };
-    let digits = [
-        Key::Num1,
-        Key::Num2,
-        Key::Num3,
-        Key::Num4,
-        Key::Num5,
-        Key::Num6,
-        Key::Num7,
-        Key::Num8,
-        Key::Num9,
-    ];
-    let digits = digits.iter().enumerate();
-    let presets: Vec<_> = digits.map(|(i, key)| (*key, Act::Preset(i))).collect();
-    let command = |modifiers, key, act: Act| (modifiers, key, act);
-    vec![
-        (
-            "Images",
-            vec![
-                // Before the same keys alone.
-                Shortcut {
-                    keys: vec![
-                        command(Modifiers::COMMAND, Key::ArrowLeft, Act::OtherSeries(false)),
-                        command(Modifiers::COMMAND, Key::ArrowRight, Act::OtherSeries(true)),
-                    ],
-                    name: None,
-                    text: "Previous series, next series",
-                },
-                both(Key::ArrowUp, Key::ArrowDown, 1, "Image before, next image"),
-                both(Key::ArrowLeft, Key::ArrowRight, 1, "The same"),
-                both(Key::PageUp, Key::PageDown, 10, "Ten images"),
-                plain(
-                    &[
-                        (Key::Home, Act::Image(Command::GoTo(0))),
-                        (Key::End, Act::Image(Command::GoTo(usize::MAX))),
-                    ],
-                    "First image, last image",
-                ),
-                plain(&[(Key::Space, Act::Cine)], "Play or stop"),
-                plain(
-                    &[
-                        (Key::Plus, Act::Speed(1.25)),
-                        (Key::Equals, Act::Speed(1.25)),
-                        (Key::Minus, Act::Speed(0.8)),
-                    ],
-                    "Play faster, slower",
-                ),
-                Shortcut {
-                    keys: vec![
-                        command(Modifiers::NONE, Key::K, Act::KeyImage),
-                        command(Modifiers::COMMAND, Key::K, Act::KeyImage),
-                    ],
-                    name: None,
-                    text: "Mark as key image, or not",
-                },
-                plain(
-                    &[(Key::P, Act::NextKey(false)), (Key::N, Act::NextKey(true))],
-                    "Key image before, next key image",
-                ),
-            ],
-        ),
-        (
-            "View",
-            vec![
-                image(Key::F, Command::SetZoom(Zoom::Fit), "Fit"),
-                image(Key::I, Command::ToggleInvert, "Invert"),
-                image(Key::H, Command::FlipHorizontal, "Flip left to right"),
-                image(Key::V, Command::FlipVertical, "Flip top to bottom"),
-                image(Key::R, Command::Reset, "Reset"),
-                plain(&[(Key::Z, Act::Magnifier)], "Magnifying glass"),
-                plain(&[(Key::S, Act::Smooth)], "Smooth pixels"),
-                plain(&[(Key::O, Act::Overlays)], "Overlays"),
-                Shortcut {
-                    // Redo first, because undo also takes the key with shift held.
-                    keys: vec![
-                        command(Modifiers::COMMAND | Modifiers::SHIFT, Key::Z, Act::Redo),
-                        command(Modifiers::COMMAND, Key::Y, Act::Redo),
-                        command(Modifiers::COMMAND, Key::Z, Act::Undo),
-                    ],
-                    name: None,
-                    text: "Redo, redo, undo; of ROIs while a tool is active",
-                },
-                Shortcut {
-                    keys: vec![command(Modifiers::COMMAND, Key::G, Act::Propagate)],
-                    name: None,
-                    text: "Propagate: the view changes in the other images, too",
-                },
-                plain(&[(Key::F11, Act::FullScreen)], "Full screen"),
-                plain(
-                    &[(Key::Escape, Act::Back)],
-                    "End the ROI tool; back to all tiles, or from the full screen",
-                ),
-                plain(&[(Key::J, Act::Controls)], "Hide or show the controls"),
-                plain(&[(Key::F1, Act::Help)], "This list"),
-            ],
-        ),
-        (
-            "Window",
-            vec![
-                Shortcut {
-                    name: Some("1 to 9"),
-                    ..plain(&presets, "Windows of the menu")
-                },
-                image(
-                    Key::Num0,
-                    Command::SetWindow(WindowChoice::Default),
-                    "As in the file",
-                ),
-            ],
-        ),
-        (
-            "ROIs",
-            TOOLS
-                .iter()
-                .map(|(tool, text, key)| plain(&[(*key, Act::Tool(*tool))], text))
-                .collect(),
-        ),
-    ]
-}
+/// The groups of the list that are about a view.
+const SHOWN: [&str; 6] = ["Everywhere", "Images", "View", "Window", "Mouse", "ROIs"];
 
 const MOUSE: [(&str, &str); 16] = [
     ("Wheel", "Change the image"),
@@ -214,30 +145,6 @@ const MOUSE: [(&str, &str); 16] = [
         "The usual keys, for ROIs while a tool is active",
     ),
 ];
-
-fn name(modifiers: Modifiers, key: Key) -> String {
-    let command = if cfg!(target_os = "macos") {
-        "Cmd+"
-    } else {
-        "Ctrl+"
-    };
-    let shift = if modifiers.shift { "Shift+" } else { "" };
-    let command = if modifiers.command { command } else { "" };
-    // The font of the system has no arrows.
-    let key = match key {
-        Key::ArrowUp => "Up",
-        Key::ArrowDown => "Down",
-        Key::ArrowLeft => "Left",
-        Key::ArrowRight => "Right",
-        Key::PageUp => "Page up",
-        Key::PageDown => "Page down",
-        Key::Plus => "+",
-        Key::Equals => "=",
-        Key::Minus => "-",
-        key => key.name(),
-    };
-    format!("{command}{shift}{key}")
-}
 
 impl StudyView {
     /// Windows that the number keys choose: usual ones for the modality, then those of the
@@ -285,20 +192,17 @@ impl StudyView {
             }
         }
         self.rois.clipboard_keys(ui);
-        for shortcut in shortcuts().into_iter().flat_map(|g| g.1) {
-            for (modifiers, key, act) in shortcut.keys {
-                if self.help && !matches!(act, Act::Help | Act::Back) {
-                    continue;
-                }
-                let idle = self.enlarged.is_none() && !cx.full_screen && !self.help;
-                if matches!(act, Act::Back) && idle {
-                    // For somebody else.
-                    continue;
-                }
-                let times = ui.input_mut(|i| i.count_and_consume_key(modifiers, key));
-                for _ in 0..times {
-                    self.act(&act, ui, cx);
-                }
+        let idle = self.enlarged.is_none() && !cx.full_screen && !self.help;
+        let help = self.help;
+        let wanted = |a: &keys::Action| match a.id {
+            // For somebody else.
+            "back" => !idle,
+            "help" => true,
+            _ => !help,
+        };
+        for action in keys::take(ui, Scope::Viewer, wanted) {
+            if let Some(act) = act_of(action.id) {
+                self.act(&act, ui, cx);
             }
         }
     }
@@ -317,30 +221,52 @@ impl StudyView {
                 }
             }
             Act::Tool(tool) => self.rois.set_tool(Some(*tool)),
-            Act::Undo => self.undo(true),
-            Act::Redo => self.undo(false),
             Act::Magnifier => self.magnify(!self.tools.magnifier),
-            Act::Smooth => self.toggle_smooth(cx),
-            Act::Overlays => {
-                cx.settings.overlays = !cx.settings.overlays;
+            Act::Mouse(tool) => {
+                self.rois.set_tool(None);
+                cx.settings.mouse.left = *tool;
                 cx.requests.push(ViewRequest::SaveSettings);
             }
+            Act::Undo(back) => self.undo(*back),
+            Act::Enlarge => self.toggle_enlarged(),
+            Act::Layout(rows, columns) => self.set_layout(*rows, *columns, cx.services),
             Act::OtherSeries(forward) => {
                 if let Some(id) = self.series_beside(*forward) {
                     self.show_series(self.active, id, cx.services);
                 }
             }
-            Act::Propagate => cx.toggle_propagate(),
-            Act::FullScreen => cx.requests.push(ViewRequest::FullScreen(!cx.full_screen)),
             Act::Back if self.help => self.help = false,
             Act::Back if self.enlarged.is_some() => self.toggle_enlarged(),
             Act::Back => cx.requests.push(ViewRequest::FullScreen(false)),
-            Act::Controls => cx.settings.controls_hidden = !cx.settings.controls_hidden,
-            Act::Help => self.help = !self.help,
+            Act::Switch(switch) => self.switch(*switch, cx),
         }
     }
 
-    pub(super) fn help_window(&mut self, ui: &Ui) {
+    fn switch(&mut self, switch: Switch, cx: &mut ViewContext) {
+        let s = &mut *cx.settings;
+        match switch {
+            Switch::Smooth => return self.toggle_smooth(cx),
+            Switch::Propagate => return cx.toggle_propagate(),
+            Switch::FullScreen => {
+                cx.requests.push(ViewRequest::FullScreen(!cx.full_screen));
+                return;
+            }
+            Switch::Help => {
+                self.help = !self.help;
+                return;
+            }
+            Switch::Controls => {
+                s.controls_hidden = !s.controls_hidden;
+                return;
+            }
+            Switch::Overlays => s.overlays = !s.overlays,
+            Switch::Annotations => s.annotations = !s.annotations,
+            Switch::Sync => s.sync_position = !s.sync_position,
+        }
+        cx.requests.push(ViewRequest::SaveSettings);
+    }
+
+    pub(super) fn help_window(&mut self, ui: &Ui, cx: &ViewContext) {
         if !self.help {
             return;
         }
@@ -359,17 +285,25 @@ impl StudyView {
             let height = ui.ctx().content_rect().height() - 120.0;
             let scroll = egui::ScrollArea::vertical().max_height(height);
             scroll.show(ui, |ui| {
-                for (group, list) in shortcuts() {
+                if ui.button("Keyboard Shortcuts\u{2026}").clicked() {
+                    let tab = FeatureTab(Kind::Arrange, crate::arrange::KEYS);
+                    cx.services.ask(Request::Show(tab));
+                    ui.close();
+                }
+                for group in SHOWN {
+                    let of_group = |a: &&keys::Action| a.group == group;
+                    let all = keys::actions().iter().filter(of_group);
                     ui.add_space(6.0);
                     ui.strong(group);
                     egui::Grid::new(group)
                         .num_columns(2)
                         .min_col_width(130.0)
                         .show(ui, |ui| {
-                            for s in list {
-                                let names = s.keys.iter().map(|(m, k, _)| name(*m, *k));
-                                let names: Vec<_> = names.collect();
-                                line(ui, s.name.unwrap_or(&names.join("  ")), s.text);
+                            for action in all {
+                                let names = keys::all_of(action.id);
+                                if !names.is_empty() {
+                                    line(ui, &names, action.name);
+                                }
                             }
                         });
                 }

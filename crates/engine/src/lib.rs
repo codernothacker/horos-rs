@@ -68,8 +68,9 @@ pub use own::{
 };
 pub use pair::{HandMatch, PairSettings, Place, Relation, check_size, follow_pair, pair_lines};
 pub use protocol::{
-    Hanging, HangingProtocol, LayoutRule, Placement, PlaneKind, SeriesRule, SeriesSummary,
-    StudySummary, hang, select_protocol,
+    Hanging, HangingProtocol, LayoutRule, MOST_ROWS, MOST_SERIES, OpeningWindow, Placement,
+    PlaneKind, Previous, SeriesRule, SeriesSummary, StudySummary, fitting_protocols, hang,
+    select_protocol,
 };
 pub use reference::{
     CursorHit, Line, ReferenceLines, locate_point, reference_line, reference_lines,

@@ -5,6 +5,7 @@
 mod customize;
 pub mod floating;
 
+use crate::keys;
 use crate::look::{self, Size, Weight, widgets};
 use crate::overflow::{self, Part, Spacing};
 use crate::theme::{self, SMALL, Symbol};
@@ -312,6 +313,7 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
     if is_in_menu(ui) {
         return theme::tool(ui, icon, on, hint);
     }
+    let hint = &*keys::told(hint);
     if floats(ui) {
         let named = floating::is_in_dock(ui) && ui.data(|d| d.get_temp(names_id())) == Some(true);
         let words = if named { name } else { "" };
@@ -324,7 +326,7 @@ pub fn button(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) 
 pub fn switch(ui: &mut Ui, name: &str, icon: impl Symbol, on: bool, hint: &str) -> Response {
     if is_in_menu(ui) {
         let mut checked = on;
-        return ui.checkbox(&mut checked, hint);
+        return ui.checkbox(&mut checked, keys::told(hint));
     }
     button(ui, name, icon, on, hint)
 }
@@ -550,6 +552,7 @@ pub fn cell(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
     if is_in_menu(ui) {
         return theme::tool(ui, icon, on, hint);
     }
+    let hint = &*keys::told(hint);
     if floats(ui) {
         return told(round(ui, icon, on, hint), hint);
     }

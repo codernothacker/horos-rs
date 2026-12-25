@@ -1,3 +1,4 @@
+use super::hanging::Protocols;
 use super::magnifier::Magnifier;
 use super::mouse::Buttons;
 use crate::toolbar::Look;
@@ -47,6 +48,8 @@ pub struct Settings {
     /// Own colour tables, opacity tables, windows and places of the texts.
     pub own: Own,
     pub magnifier: Magnifier,
+    /// How studies open.
+    pub protocols: Protocols,
     /// The tools below the images.
     pub dock: Look,
     /// Nothing floats above the images. Not kept until the next start.
@@ -79,6 +82,7 @@ impl Default for Settings {
             filters: Vec::new(),
             own: Own::default(),
             magnifier: Magnifier::default(),
+            protocols: Protocols::default(),
             dock: Look::default(),
             controls_hidden: false,
         }
