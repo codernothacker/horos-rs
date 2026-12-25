@@ -69,6 +69,11 @@ pub enum Error {
     TooSlow,
     #[error("the connection ended before everything was there")]
     CutOff,
+    #[error(
+        "the server does not say how much it sends, and without protection nobody can tell \
+         whether everything has arrived. Try the address with https://"
+    )]
+    NoLength,
     #[error("the zip file is damaged")]
     Zip,
     #[error("the zip file is protected with a password")]

@@ -64,6 +64,9 @@ pub struct Fetch<'a> {
     pub progress: &'a dyn Fn(u64, Option<u64>),
 }
 
+/// How a zip file begins.
+const ZIP: &[u8] = b"PK\x03\x04";
+
 struct Head {
     status: u16,
     lines: Vec<(String, String)>,
@@ -145,7 +148,7 @@ impl Fetch<'_> {
             let mut stream = BufReader::with_capacity(64 << 10, stream);
             let head = head(&mut stream)?;
             match head.status {
-                200 => return self.content(&head, &mut stream, out, &patience),
+                200 => return self.content(&head, address.secure, &mut stream, out, &patience),
                 301 | 302 | 303 | 307 | 308 => {
                     let to = head.get("location")?.ok_or(Error::Http)?;
                     let next = address.join(to)?;
@@ -225,6 +228,7 @@ impl Fetch<'_> {
     fn content(
         &self,
         head: &Head,
+        secure: bool,
         from: &mut impl BufRead,
         out: &mut File,
         patience: &Patience,
@@ -263,6 +267,7 @@ impl Fetch<'_> {
             length,
             there: 0,
             look: 0,
+            first: Vec::new(),
         };
         sink.room(length.unwrap_or(0))?;
         match (chunked, length) {
@@ -280,8 +285,14 @@ impl Fetch<'_> {
                 }
             },
             (false, Some(length)) => sink.exactly(from, length)?,
-            // To the end of the connection. With TLS its end is signed.
-            (false, None) => while sink.some(from, u64::MAX)? > 0 {},
+            // To the end of the connection. With TLS its end is signed. Without, only a zip file
+            // shows that it is whole: its list of files is the last thing in it.
+            (false, None) => {
+                while sink.some(from, u64::MAX)? > 0 {}
+                if !secure && sink.there > 0 && !sink.first.starts_with(ZIP) {
+                    return Err(Error::NoLength);
+                }
+            }
         }
         let there = sink.there;
         out.flush().map_err(Error::disk)?;
@@ -300,6 +311,8 @@ struct Sink<'a> {
     there: u64,
     /// When to look at the free space again.
     look: u64,
+    /// The first bytes.
+    first: Vec<u8>,
 }
 
 impl Sink<'_> {
@@ -323,6 +336,8 @@ impl Sink<'_> {
             return Err(Error::TooLarge(self.fetch.limits.download));
         }
         self.out.write_all(&piece[..n]).map_err(Error::disk)?;
+        let more = ZIP.len().saturating_sub(self.first.len()).min(n);
+        self.first.extend(&piece[..more]);
         from.consume(n);
         self.there += n as u64;
         if self.there >= self.look {
@@ -464,12 +479,16 @@ pub fn fuzz(data: &[u8], out: &mut File) {
         let same = address.same_server(&typed);
         assert_eq!(asked.contains("\r\nAuthorization: "), same);
         assert_eq!(asked.matches('\n').count(), 7 + usize::from(same));
-        assert!(asked.bytes().all(|b| matches!(b, b'\r' | b'\n' | b' '..=b'~')));
+        assert!(
+            asked
+                .bytes()
+                .all(|b| matches!(b, b'\r' | b'\n' | b' '..=b'~'))
+        );
         assert!(asked.split("\r\n").next().unwrap().split(' ').count() == 3);
         let Ok(head) = head(&mut stream) else { return };
         match head.status {
             200 => {
-                if let Ok(n) = fetch.content(&head, &mut stream, out, &patience) {
+                if let Ok(n) = fetch.content(&head, address.secure, &mut stream, out, &patience) {
                     assert!(n > 0 && out.metadata().unwrap().len() == n);
                 }
                 return;
