@@ -342,7 +342,7 @@ impl Step for File {
     }
 }
 
-/// So many images, as each takes seconds without a graphics card.
+/// So few images, as each takes seconds without a graphics card.
 const IMAGES: u32 = 10;
 
 fn film(app: &mut App, tab: u32, goal: Goal) -> Result<(), String> {
@@ -354,6 +354,11 @@ fn film(app: &mut App, tab: u32, goal: Goal) -> Result<(), String> {
         scene.film((goal, Route::Flight), 1.0, None, &gfx, &cx.services)
     });
     done.ok_or("the library is not open")?
+}
+
+/// Each key position is an image, however few are wanted.
+fn images(app: &mut App, tab: u32) -> Result<u32, String> {
+    Ok(IMAGES.max(scene(app, tab)?.fly.flight.keys.len() as u32))
 }
 
 struct Film(&'static str, u32);
@@ -396,12 +401,13 @@ impl Step for Film {
             stage.note = Some(format!("MP4 NOT TESTED: {e}"));
             return Ok(());
         }
+        let count = images(app, self.1)?;
         let film = viewer_video::encode::written(&stage.dir.join(self.0));
         let film = film.map_err(|e| e.to_string())?;
         stage.note = Some(format!("{film:?}"));
-        match film.pictures as u32 {
-            IMAGES if film.is_even(10.0) => Ok(()),
-            _ => Err("the times or the number of the images are wrong".into()),
+        match film.pictures == count && film.is_even(10.0) {
+            true => Ok(()),
+            false => Err(format!("wrong times, or not {count} images: {film:?}")),
         }
     }
 }
@@ -439,13 +445,14 @@ impl Step for InStudy {
     fn check(&mut self, _: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         let said = scene(app, INSIDE)?.turning.said.clone();
         said.ok_or("nothing was said")??;
+        let count = images(app, INSIDE)?;
         let ids = scene(app, INSIDE)?.ids.ok_or("the study is not known")?;
         let made = app.with_features(|_, cx| cx.services.library.series(ids.0));
         let made = made.ok_or("the library is not open")?;
         let made = made.map_err(|e| e.to_string())?;
         let ours = made.iter().find(|s| s.description == "Fly Thru");
         match ours.map(|s| s.image_count) {
-            Some(IMAGES) => Ok(()),
+            Some(n) if n == count => Ok(()),
             n => Err(format!("the series has {n:?} images")),
         }
     }
