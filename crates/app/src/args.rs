@@ -82,6 +82,8 @@ pub enum FlowPart {
     Roi,
     /// Sizes and values of pixels that are set by hand.
     Measure,
+    /// What is made of ROIs: histogram, plot, layers, and files for Horos.
+    Regions,
     /// The steps of a file.
     Script,
     /// Several images in one: thick slabs and fusion.
@@ -239,6 +241,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
                         "measure" => FlowPart::Measure,
+                        "regions" => FlowPart::Regions,
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
                         "tools" => FlowPart::Tools,
