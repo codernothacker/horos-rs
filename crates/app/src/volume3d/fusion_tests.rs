@@ -95,9 +95,11 @@ fn a_series_is_laid_over_and_taken_away() {
     let before = (s_window(&mut p, tab), over(&mut p, tab).look.window);
     scene(&mut p, tab).drag_window(30.0, 0.0);
     click(&mut p, "Dragging changes the window on top");
+    assert!(over(&mut p, tab).own_window);
     let between = s_window(&mut p, tab);
     scene(&mut p, tab).drag_window(30.0, 0.0);
-    assert!(between.width > before.0.width && s_window(&mut p, tab) == between);
+    assert!(between.width > before.0.width);
+    assert_eq!(s_window(&mut p, tab), between);
     assert!(over(&mut p, tab).look.window.width > before.1.width);
 
     // A new start brings it back as it was. The saved state has no names in it.

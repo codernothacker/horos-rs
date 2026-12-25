@@ -950,21 +950,15 @@ fn a_path_is_kept_in_a_file() {
     std::fs::write(&file, &text).unwrap();
 
     // Other images have the path of before.
-    let mut wrong = text.clone();
-    for uid in window(&mut p, tab)
-        .planes
-        .study
-        .as_ref()
-        .unwrap()
-        .series
-        .iter()
-    {
-        for uid in &uid.series_instance_uids {
-            wrong = wrong.replace(uid.as_str(), "1.2.3");
-        }
-    }
     let space = volume(&mut p, tab).space().frame_of_reference_uid;
-    let elsewhere = wrong.replace(space.as_deref().unwrap_or("null"), "1.2.4");
+    let with = |key: &str, value: serde_json::Value| {
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["series"] = serde_json::json!(["1.2.3"]);
+        file[key] = value;
+        file.to_string()
+    };
+    let wrong = with("series", serde_json::json!(["1.2.3"]));
+    let elsewhere = with("frame_of_reference", "1.2.4".into());
     let points = curve(&mut p, tab).points().to_vec();
     for (what, contents) in [
         ("other images", elsewhere.as_bytes()),
