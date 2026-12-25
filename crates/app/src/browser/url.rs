@@ -208,6 +208,9 @@ fn fetch(
             &|done| progress.done.store(done, Ordering::Relaxed),
         )?;
         std::fs::remove_file(&file).map_err(Error::Io)?;
+    } else {
+        // Windows moves no folder in which a file is open.
+        drop(fetched);
     }
     coming.finish().map_err(Error::Io)
 }

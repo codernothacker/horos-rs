@@ -9,6 +9,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::Duration;
 use viewer_library::{Library, MADE as FOLDER};
 
 /// Stays free on the drive, as with an import.
@@ -32,7 +33,15 @@ impl Coming {
     /// Everything in it is whole. Gives its place for the import.
     pub fn finish(mut self) -> io::Result<PathBuf> {
         let ready = self.path().with_extension("");
-        std::fs::rename(self.path(), &ready)?;
+        // On Windows a virus scanner may have one of the new files open for a moment.
+        let mut tries = 0;
+        while let Err(e) = std::fs::rename(self.path(), &ready) {
+            tries += 1;
+            if e.kind() != io::ErrorKind::PermissionDenied || tries > 40 {
+                return Err(e);
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
         self.0 = None;
         Ok(ready)
     }
