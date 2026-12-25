@@ -416,7 +416,11 @@ fn marks_now(scene: &Scene) -> Vec<String> {
         Some(part) if mark == DRAFT => draft(part),
         _ => mark.to_owned(),
     };
-    scene.marks().into_iter().map(words).collect()
+    // Where the camera is stands beside the button that brings it back. Saved pictures have
+    // no button, so they keep the words.
+    let marks = scene.marks().into_iter();
+    let marks = marks.filter(|m| !m.starts_with("The camera is"));
+    marks.map(words).collect()
 }
 
 /// What is written on a picture that is saved. The lines of the crop box and marks of the
