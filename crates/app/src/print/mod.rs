@@ -262,7 +262,7 @@ impl Feature for Print {
             let (what, series) = match page.what {
                 What::Shown => ("shown", None),
                 What::Image => ("image", None),
-                What::KeyImages => ("keys", None),
+                What::KeyImages | What::KeyImagesOfPatient => ("keys", None),
                 What::AllSeries => ("all", None),
                 What::Series(id) => ("series", Some(id.0)),
             };

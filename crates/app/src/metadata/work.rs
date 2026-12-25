@@ -5,7 +5,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 use std::io::{self, BufWriter, Write};
 use std::path::{Path, PathBuf};
 use viewer_dicom_core::{Element, ElementKind, Elements};
-use viewer_library::{ImageId, Library, SeriesId, StudyId};
+use viewer_library::{FilesHeld, ImageId, Library, SeriesId, StudyId};
 
 /// Bytes of one value in a text file. Pictures and the like are only told with their size.
 const SAVED_VALUE: u64 = 1 << 20;
@@ -19,10 +19,13 @@ pub struct File {
 pub struct Files {
     pub series: SeriesId,
     pub all: Vec<File>,
+    /// They stay where they are while the window knows them, also when they get compressed.
+    _held: FilesHeld,
 }
 
 pub fn files(library: &Library, study: StudyId, series: Option<SeriesId>) -> Result<Files, String> {
     let failed = |e: viewer_library::Error| e.to_string();
+    let _held = library.hold_files();
     let series = match series {
         Some(series) => series,
         None => {
@@ -42,7 +45,7 @@ pub fn files(library: &Library, study: StudyId, series: Option<SeriesId>) -> Res
     }
     match all.is_empty() {
         true => Err("The series has no files.".into()),
-        false => Ok(Files { series, all }),
+        false => Ok(Files { series, all, _held }),
     }
 }
 

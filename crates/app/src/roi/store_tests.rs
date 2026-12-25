@@ -505,11 +505,11 @@ fn rois_of_all_kinds_make_a_table_with_units() {
     let mut p = program(folder.path());
     settle(&mut p);
     let store = store(&mut p);
-    let none = super::measured(&store.library, store.study, true).unwrap();
+    let none = super::measured(&store.library, store.study, true, None).unwrap();
     assert!(none.set.is_none() && none.notes.is_empty() && none.sheet.len() == 0);
     let snapshot = elsewhere(&mut p, all_kinds(), false);
     store.save(&snapshot).unwrap();
-    let measured = super::measured(&store.library, store.study, true).unwrap();
+    let measured = super::measured(&store.library, store.study, true, None).unwrap();
     assert_eq!(measured.notes, [""; 0]);
     let table = viewer_report::measurement_table(
         &measured.set.unwrap(),

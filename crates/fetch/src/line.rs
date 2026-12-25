@@ -25,6 +25,8 @@ pub(crate) struct Patience<'a> {
     pub cancel: &'a AtomicBool,
     pub until: Instant,
     pub idle: Duration,
+    /// Fewer bytes than this in this time are too few.
+    pub slow: (Duration, u64),
 }
 
 impl Patience<'_> {
@@ -42,6 +44,8 @@ impl Patience<'_> {
 pub(crate) struct Line<'a> {
     tcp: TcpStream,
     patience: Patience<'a>,
+    /// Since when they are counted, and how many came or went.
+    counted: (Instant, u64),
 }
 
 impl<'a> Line<'a> {
@@ -49,7 +53,11 @@ impl<'a> Line<'a> {
         tcp.set_nonblocking(false)?;
         tcp.set_read_timeout(Some(LOOK))?;
         tcp.set_write_timeout(Some(LOOK))?;
-        Ok(Self { tcp, patience })
+        Ok(Self {
+            tcp,
+            patience,
+            counted: (Instant::now(), 0),
+        })
     }
 
     fn patiently(
@@ -59,6 +67,13 @@ impl<'a> Line<'a> {
         let begun = Instant::now();
         loop {
             self.patience.check().map_err(io::Error::other)?;
+            let (time, least) = self.patience.slow;
+            if self.counted.0.elapsed() >= time {
+                if self.counted.1 < least {
+                    return Err(io::Error::other(GivenUp::TooSlow));
+                }
+                self.counted = (Instant::now(), 0);
+            }
             match work(&mut self.tcp) {
                 Err(e)
                     if matches!(
@@ -71,7 +86,10 @@ impl<'a> Line<'a> {
                     }
                 }
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                done => return done,
+                done => {
+                    self.counted.1 += *done.as_ref().unwrap_or(&0) as u64;
+                    return done;
+                }
             }
         }
     }

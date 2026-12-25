@@ -113,6 +113,8 @@ pub struct Limits {
     pub connect: Duration,
     /// Without a single byte.
     pub idle: Duration,
+    /// Fewer bytes than this in this time are as good as none.
+    pub slow: (Duration, u64),
     /// For everything up to the last byte.
     pub total: Duration,
 }
@@ -127,6 +129,8 @@ impl Default for Limits {
             free: 1 << 30,
             connect: Duration::from_secs(20),
             idle: Duration::from_secs(60),
+            // A kilobyte in a second: no study would ever arrive.
+            slow: (Duration::from_secs(300), 300_000),
             total: Duration::from_secs(4 * 3600),
         }
     }
