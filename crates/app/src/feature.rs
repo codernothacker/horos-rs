@@ -376,6 +376,16 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
             let format = movie::Format::Jpeg;
             services.ask(movie::ask_images(one.study, Some(one.id), format));
         }
+        let mail = Button::new("Send by E-mail\u{2026}");
+        if ui.add_enabled(one.frame_count > 0, mail).clicked() {
+            let pictures = Command::Images {
+                study: one.study,
+                series: Some(one.id),
+                shown: None,
+                format: movie::Format::Jpeg,
+            };
+            services.ask(mail::ask(vec![one.study], Some(pictures)));
+        }
         let export = Button::new("Movie Export\u{2026}");
         if ui.add_enabled(one.frame_count > 1, export).clicked() {
             services.ask(movie::ask(one.study, one.id));

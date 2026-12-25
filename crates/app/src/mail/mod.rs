@@ -69,6 +69,8 @@ impl Feature for Mail {
         let Some((post, _)) = &self.mail else {
             return;
         };
+        // Also in a program that runs for weeks.
+        let _ = cx.services.tasks.detached("mail-clean", |_| work::clean());
         self.last += 1;
         let mut page = MailPage::new(
             self.last,
