@@ -317,7 +317,8 @@ impl Step for Planes {
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         let view = stage.view(app).ok_or("no open study")?;
         let series = view.series_named("Slices").ok_or("no such series")?;
-        stage.tab = Some(FeatureTab(Kind::Mpr, self.tab));
+        // What a tab refuses ends the flow.
+        stage.tab = Some(FeatureTab(Kind::Mpr, self.tab)).filter(|_| !self.refused);
         let command = feature::Command::OpenSeries(series);
         app.request(Request::To(Kind::Mpr, command));
         Ok(())
@@ -330,6 +331,10 @@ impl Step for Planes {
         _: &egui::Context,
     ) -> Result<bool, String> {
         let tab = FeatureTab(Kind::Mpr, self.tab);
+        let window = app.features.mpr.window(self.tab);
+        if self.refused && window.is_none_or(|w| w.error().is_none()) {
+            return Ok(false);
+        }
         Ok(app.feature_window(tab) == Some(false) && stage.settled(app))
     }
 

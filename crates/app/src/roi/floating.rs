@@ -9,7 +9,9 @@ use eframe::egui::{self, Align2, Area, Order, RichText, ScrollArea, Ui, vec2};
 const WIDTH: f32 = 300.0;
 
 impl Rois {
-    /// Beside the left edge of the active image, until it is moved. False when it was closed.
+    /// Beside the left edge of the active image, until it is moved, and never over the controls
+    /// above and below the images. In a narrow window the texts of the image are on the left, so
+    /// it is on the right there. False when it was closed.
     pub(super) fn floating(
         &self,
         ui: &Ui,
@@ -21,15 +23,25 @@ impl Rois {
         let window = ctx.content_rect();
         let free = self.active_canvas().map_or(ui.max_rect(), |c| c.room);
         let free = free.intersect(window);
-        let at = free.left_center() + vec2(26.0, 0.0);
+        let rooms = self.on_screen.iter().map(|c| c.1.room);
+        let images = rooms
+            .fold(free, |all, room| all.union(room))
+            .intersect(window);
+        let may = egui::Rect::from_x_y_ranges(window.x_range(), images.y_range());
+        let (at, pivot) = if images.width() < 900.0 {
+            let at = images.right_bottom() - vec2(44.0, 4.0);
+            (at, Align2::RIGHT_BOTTOM)
+        } else {
+            (free.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER)
+        };
         let mut open = true;
         let id = ui.scope_id().with(("roi-floating", name));
         let area = Area::new(id)
             .order(Order::Middle)
-            .pivot(Align2::LEFT_CENTER)
+            .pivot(pivot)
             .default_pos(at)
             .movable(true)
-            .constrain_to(window)
+            .constrain_to(may)
             .fade_in(false);
         let shown = area.show(ctx, |ui| {
             viewer::floating_style(ui);
@@ -44,7 +56,7 @@ impl Rois {
                     });
                 });
                 ui.add_space(2.0);
-                let most = (free.height() - 110.0).max(150.0);
+                let most = (images.height() - 66.0).max(150.0);
                 // Without the second line it would never get higher than it was at first.
                 ScrollArea::vertical()
                     .max_height(most)

@@ -146,7 +146,8 @@ fn a_line_of_known_length_gives_the_size() {
     assert!(has(&text, "Length 2.500 cm calibrated by hand"), "{text:?}");
     let written = on_image(&mut p);
     assert!(has(&written, "cm calibrated by hand"), "{written:?}");
-    // 10 by 5 pixels of 0.25 mm.
+    // 10 by 5 pixels of 0.25 mm. The panel lies there.
+    rois(&mut p).calibrate = None;
     rectangle(&mut p);
     let text = lines(&mut p);
     let area = "Area 3.125 mm\u{b2} calibrated by hand";
@@ -155,7 +156,9 @@ fn a_line_of_known_length_gives_the_size() {
     // At the detector it is another thing.
     take(&mut p, Key::L);
     pull(&mut p, &[(10.0, 100.0), (110.0, 100.0)]);
+    rois(&mut p).start_calibration();
     let panel = rois(&mut p).calibrate.as_mut().unwrap();
+    assert!(panel.square && (panel.size[0] - 0.25).abs() < 1e-6);
     (panel.typed, panel.size, panel.at_detector) = (true, [0.5, 0.5], true);
     click(&mut p, "Calibrate");
     calm(&mut p);
@@ -399,6 +402,7 @@ fn content_is_erased_through_the_slices_and_saved_as_a_new_series() {
     heights.sort_by(f64::total_cmp);
     assert_eq!(heights, [3.0, 6.0, 9.0, 12.0, 15.0]);
 
+    calm(&mut p);
     // The restored ones are exactly those of the files, and only one is generated.
     command(&mut p, |r, ui| {
         let key = r.active_canvas().unwrap().key;
@@ -453,4 +457,62 @@ fn a_group_moves_as_one() {
         (left[0] - 29.5).abs() < 0.1 && (left[1] - 69.5).abs() < 0.1,
         "{left:?}"
     );
+}
+
+#[test]
+fn the_menu_groups_locks_and_makes_unselectable_and_it_is_saved() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    crate::testing::show_menu_bar(&mut p);
+    rectangle(&mut p);
+    pull(&mut p, &[(59.5, 109.5), (69.5, 114.5)]);
+    settle(&mut p);
+    let select = |p: &mut Program| {
+        command(p, |r, _| {
+            let key = r.active_canvas().unwrap().key;
+            let ids: Vec<_> = r.document.rois(key).map(|r| r.0).collect();
+            r.editor.select(ids);
+        });
+    };
+    let state = |p: &mut Program| -> Vec<_> {
+        let all = rois(p).on_image(0);
+        all.iter()
+            .map(|r| (r.group.is_some(), r.locked, r.selectable))
+            .collect()
+    };
+    for (entry, wanted) in [
+        ("Group Selected ROIs", (true, false, true)),
+        ("Lock Selected ROI(s)", (true, true, true)),
+        ("Make Selected ROI(s) Unselectable", (true, true, false)),
+        ("Make All ROIs Selectable", (true, true, true)),
+        ("Unlock Selected ROI(s)", (true, false, true)),
+        ("Ungroup Selected ROIs", (false, false, true)),
+        ("Group Selected ROIs", (true, false, true)),
+    ] {
+        select(&mut p);
+        crate::testing::choose(&mut p, "ROI", entry);
+        assert_eq!(state(&mut p), [wanted; 2], "{entry}");
+    }
+    until(&mut p, "saved", |a| !view(a).unwrap().rois().is_unsaved());
+    crate::testing::tool(&mut p, "Close study");
+    p.step();
+    until(&mut p, "closed", |a| view(a).is_none());
+    crate::testing::open(&mut p, "Regions");
+    until(&mut p, "read again", |a| {
+        !view(a).unwrap().rois().on_image(0).is_empty()
+    });
+    assert_eq!(state(&mut p), [(true, false, true); 2]);
+
+    // The panels are reached there as well.
+    for (entry, title) in [
+        ("Calibrate Resolution\u{2026}", "Close Calibrate Resolution"),
+        (
+            "Set Pixel Values to\u{2026}",
+            "Close Set Pixel Values to\u{2026}",
+        ),
+    ] {
+        crate::testing::choose(&mut p, "ROI", entry);
+        click(&mut p, title);
+        assert!(p.query_by_label(title).is_none());
+    }
 }
