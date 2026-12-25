@@ -242,6 +242,9 @@ struct Known {
     done: bool,
     /// It has come, and the library has it for another patient.
     misfiled: bool,
+    /// Images of all patients with its UID after that, with this number of images on the node. 0
+    /// when that is not known, as in what earlier versions have stored.
+    all_images: u32,
     /// All attempts without success since somebody asked by hand.
     tries: u32,
     /// Without success, with this number of images.
@@ -277,6 +280,11 @@ fn is_same(a: &StudyResult, b: &StudyResult) -> bool {
 }
 
 impl Known {
+    /// All of it is still here, a part of it with another patient.
+    fn is_apart(&self, study: &StudyResult) -> bool {
+        self.misfiled && self.all_images > 0 && study.all_images >= self.all_images
+    }
+
     /// Another number of images is another study in some ways.
     fn with_count(self, count: Option<u32>) -> Self {
         match self.count == count {
@@ -708,8 +716,9 @@ fn step(study: &StudyResult, known: Option<&Known>, now: i64) -> Step {
         _ if here.is_none() && study.other_patient && known.is_some_and(before) => {
             Step::OtherPatient
         }
-        // It has come as a whole, and a part of it is with another patient.
-        Some(k) if here.is_some() && k.misfiled => Step::OtherPatient,
+        // It has come as a whole, and a part of it is with another patient. When some of all that
+        // was deleted, or the node has another number, it comes again.
+        Some(k) if here.is_some() && k.is_apart(study) => Step::OtherPatient,
         // Whoever has removed it does not want what was added to it either.
         _ if done && here.is_none() => Step::Removed,
         _ if attempts >= ATTEMPTS || tries >= MOST_TRIES => Step::GivenUp,
@@ -1031,7 +1040,9 @@ impl Run {
             _ => Copies::default(),
         };
         let whole = here.images > 0 && study.image_count.is_none_or(|n| here.images >= n);
-        // All of it is there, but not all of it is with this patient.
+        // All of it is there, but not all of it is with this patient. Images that somebody else
+        // had before do not stand for missing ones: a retrieve is only complete when as many
+        // came as the node has.
         let there = here.all_images > here.images
             && study.image_count.is_some_and(|n| here.all_images >= n);
         let misfiled = !whole && (there || (here.own.is_none() && here.other_patient));
@@ -1042,6 +1053,7 @@ impl Run {
             let reason = match end {
                 RetrieveEnd::Complete if whole || misfiled => {
                     (known.done, known.misfiled) = (known.done || whole, misfiled);
+                    known.all_images = if misfiled { here.all_images } else { 0 };
                     known.attempts = 0;
                     entry.kept.keep(study, known);
                     return if whole {
@@ -1054,6 +1066,7 @@ impl Run {
                 RetrieveEnd::Cancelled => return Found::Later,
                 RetrieveEnd::Incomplete(reason) | RetrieveEnd::Failed(reason) => reason,
             };
+            known.all_images = 0;
             known.attempts += 1;
             known.tries += 1;
             known.reason = reason.code();
@@ -1227,6 +1240,7 @@ mod tests {
                 unknown: false,
             }),
             other_patient: false,
+            all_images: 0,
         }
     }
 
@@ -1319,13 +1333,45 @@ mod tests {
                 assert_eq!(step(&study, Some(&known), now), Step::OtherPatient);
             }
         }
-        // A part of it: again when the node has another number.
-        let misfiled = Known {
-            misfiled: true,
-            ..known(Some(5), false, 0, 0)
+    }
+
+    /// Three images are with this patient, and two with another one.
+    #[test]
+    fn a_partly_misfiled_study_is_fetched_when_something_changes() {
+        let row = |count, all_images| StudyResult {
+            all_images,
+            ..there(Some(count), 3)
         };
-        let after = |n| step(&there(Some(n), 3), Some(&misfiled), now);
-        assert_eq!((after(5), after(6)), (Step::OtherPatient, Step::Growing));
+        let known = Known {
+            count: Some(5),
+            misfiled: true,
+            all_images: 5,
+            ..Known::default()
+        };
+        let next = |study: &StudyResult, known: &Known| step(study, Some(known), 1_000);
+        assert_eq!(next(&row(5, 5), &known), Step::OtherPatient);
+        // The node has one more: the first round waits, and every later one fetches.
+        assert_eq!(next(&row(6, 5), &known), Step::Growing);
+        let mut later = known.with_count(Some(6));
+        for _ in 0..3 {
+            assert_eq!(next(&row(6, 5), &later), Step::Fetch);
+            later = later.with_count(Some(6));
+        }
+        // The other copy was deleted.
+        assert_eq!(next(&row(5, 3), &known), Step::Fetch);
+        // What an earlier version has stored: once more, as it does not say enough.
+        let old = r#"{"count":5,"done":false,"misfiled":true,"tries":2,"attempts":0,"seen":7}"#;
+        let old: Known = serde_json::from_str(old).unwrap();
+        assert_eq!((old.tries, next(&row(5, 5), &old)), (2, Step::Fetch));
+        // Nothing of it is with this patient: never again, with any number.
+        for (count, known) in [(5, known), (6, known), (6, later), (5, old), (6, old)] {
+            let study = StudyResult {
+                other_patient: true,
+                all_images: 5,
+                ..there(Some(count), 0)
+            };
+            assert_eq!(next(&study, &known), Step::OtherPatient);
+        }
     }
 
     #[test]
