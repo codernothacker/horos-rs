@@ -16,7 +16,7 @@ use crate::keys;
 use crate::look::{Glyph, Size, search, widgets};
 use crate::mpr::bar::{cluts, numbers, opacity_kind};
 use crate::mpr::look::{Look, full_range, presets, unit_of};
-use crate::roi::TOOLS;
+use crate::roi::{TOOLS, usual_key};
 use crate::toolbar::{self as bar, Entry, Item, Place};
 use crate::{feature, theme};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
@@ -227,6 +227,7 @@ fn roi_glyph(tool: Roi) -> (Glyph, &'static str) {
         Roi::Text => (Glyph::Text, "Text"),
         Roi::Brush => (Glyph::Brush, "Brush"),
         Roi::Eraser => (Glyph::Close, "Eraser"),
+        Roi::Repulsor => (Glyph::Polygon, "Repulsor"),
     }
 }
 
@@ -404,7 +405,7 @@ impl StudyView {
             InDock::Roi(tool) => {
                 let (glyph, name) = roi_glyph(tool);
                 let key = TOOLS.iter().find(|t| t.0 == tool);
-                let key = key.map_or(String::new(), |t| format!(" ({})", t.2.name()));
+                let key = key.map_or(String::new(), |t| format!(" ({})", usual_key(t.2)));
                 if show(glyph, name, &format!("{name}{key}")) {
                     self.rois.set_tool((!on).then_some(tool));
                 }

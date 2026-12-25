@@ -57,6 +57,7 @@ pub use check::{Expected, TileRecord};
 #[cfg(test)]
 pub use controls::taken as floating_places;
 pub use controls::{style as floating_style, take as take_place, taken as places_taken};
+pub use flat::Shades;
 pub use gpu::{Gfx, OVERLAY};
 #[cfg(test)]
 pub use hanging::Protocols;

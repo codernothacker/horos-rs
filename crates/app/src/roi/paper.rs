@@ -107,6 +107,13 @@ impl Drawing {
                 size: 12.0 + width,
                 color,
             }),
+            // Its frame is there already.
+            Shape::Layer(layer) => outline.push(Mark::Text {
+                at: pair(layer.corners[0]),
+                text: super::layer::NOT_PRINTED.into(),
+                size: 12.0,
+                color,
+            }),
             Shape::Brush(mask) => {
                 let (x, y, w, h) = mask.bounds();
                 outline.push(Mark::Area {
@@ -168,7 +175,7 @@ fn around(roi: &Roi) -> Vec<[f64; 2]> {
             let (right, bottom) = (x + w as i32, y + h as i32);
             [[x, y], [right, bottom]].map(|p| p.map(f64::from)).to_vec()
         }
-        shape => shape.handles().into_iter().map(pair).collect(),
+        shape => shape.ends().into_iter().map(pair).collect(),
     }
 }
 

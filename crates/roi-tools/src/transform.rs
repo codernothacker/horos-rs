@@ -99,14 +99,22 @@ pub(crate) fn bounds(roi: &Roi) -> [f64; 4] {
         f64::NEG_INFINITY,
         f64::NEG_INFINITY,
     ];
-    for p in roi.outline().handles() {
+    let points = match &roi.shape {
+        Shape::Layer(layer) => layer.corners.to_vec(),
+        _ => roi.outline().handles(),
+    };
+    for p in points {
         b = [b[0].min(p.x), b[1].min(p.y), b[2].max(p.x), b[3].max(p.y)];
     }
     b
 }
 
 pub(crate) fn is_finite(shape: &Shape) -> bool {
-    shape.handles().iter().all(Point::is_finite)
+    let layer = match shape {
+        Shape::Layer(layer) => &layer.corners[..],
+        _ => &[],
+    };
+    shape.handles().iter().chain(layer).all(Point::is_finite)
 }
 
 /// The same ROI after `map`, on the image `to`. The flag is `true` if the kind had to
@@ -174,6 +182,7 @@ pub(crate) fn transformed(
         Shape::Cobb { first, second } => map_all(map, first.iter_mut().chain(second)),
         Shape::ClosedPolygon(p) | Shape::OpenPolygon(p) | Shape::Pencil(p) => map_all(map, p),
         Shape::Point(p) | Shape::Text { at: p, .. } => map_all(map, [p]),
+        Shape::Layer(layer) => map_all(map, &mut layer.corners),
         Shape::Brush(mask) => {
             *mask = resample(mask, map, to)?;
             if mask.count() == 0 {

@@ -142,6 +142,10 @@ pub(crate) fn write(context: Context, before: &[Version]) -> Result<Saved, SaveE
                     mask_pixels = mask_pixels.saturating_add(mask.data().len());
                     (Vec::new(), seg::is_outside(mask, &i.image))
                 }
+                Shape::Layer(layer) => {
+                    mask_pixels = mask_pixels.saturating_add(layer.picture.rgba().len());
+                    geometry::graphics(&entry.roi, i.image.columns, i.image.rows)
+                }
                 _ => geometry::graphics(&entry.roi, i.image.columns, i.image.rows),
             };
             if outside {
@@ -202,8 +206,8 @@ fn check_numbers(roi: &viewer_roi::Roi) -> Option<()> {
     };
     let [r, g, b] = roi.color;
     let style = [r, g, b, roi.opacity, roi.thickness].map(f64::from);
-    // The handles are all points of every shape.
-    let points = roi.shape.handles();
+    // The ends are all points of every other shape.
+    let points = roi.shape.ends();
     let ok =
         style.iter().chain(&sizes).all(|v| v.is_finite()) && points.iter().all(|p| p.is_finite());
     ok.then_some(())

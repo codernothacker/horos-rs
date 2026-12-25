@@ -75,7 +75,7 @@ pub fn compare(p: &mut Program, study: StudyId, session: &Path, task: &str) -> u
     }
     let told = rois(p).notes().to_vec();
     println!("\n{task}: {} noted, {} shown", noted.len(), shown.len());
-    let kinds = ["layer", "axis", "tagt"];
+    let kinds = ["axis", "tagt"];
     let mut missing = 0;
     for roi in noted {
         let (id, name) = (roi["id"].as_str().unwrap(), roi["name"].as_str().unwrap());
@@ -95,7 +95,7 @@ pub fn compare(p: &mut Program, study: StudyId, session: &Path, task: &str) -> u
     for note in &told {
         println!("notice: {note}");
     }
-    let kinds = ["Layer", "Axis", "TAGT"].iter();
+    let kinds = ["Axis", "TAGT"].iter();
     let named = kinds
         .filter(|k| told.iter().any(|t| t.contains(**k)))
         .count();

@@ -8,7 +8,7 @@
 //! it was made, and everything drawn over it has to follow that.
 
 use crate::mpr::coarse::coarser;
-use crate::mpr::gpu::Looks;
+use crate::mpr::gpu::{Looks, Tables};
 use crate::mpr::look::{CLUTS, Look, Opacity};
 use crate::tasks::lock;
 use crate::timing;
@@ -1315,9 +1315,17 @@ impl Paint {
         })
     }
 
-    fn display(&self, viewport: [f64; 2]) -> Result<DisplayParams<'_>, RenderError> {
+    /// What [`Self::display`] needs.
+    fn tables(&self) -> Tables<GpuClut> {
+        self.looks.tables(|i, opacity| self.gfx.clut(i, opacity))
+    }
+
+    fn display<'a>(
+        &'a self,
+        viewport: [f64; 2],
+        tables: &'a Tables<GpuClut>,
+    ) -> Result<DisplayParams<'a>, RenderError> {
         let size = self.images.first().map_or([1; 2], GpuImage::size);
-        let tables = self.looks.tables(|i, opacity| self.gfx.clut(i, opacity));
         let clut = |i, opacity| tables.get(i, opacity);
         let params = display(&self.images, size, viewport, &self.looks, clut);
         params.ok_or(RenderError::Gpu("there is no picture".into()))
@@ -1331,7 +1339,8 @@ impl Paint {
     ) -> Result<Vec<u8>, RenderError> {
         let gfx = &self.gfx;
         let viewport = size.map(f64::from);
-        let params = self.display(viewport)?;
+        let tables = self.tables();
+        let params = self.display(viewport, &tables)?;
         headless::render(&gfx.device, &gfx.queue, &params, size, format)
     }
 
@@ -1358,7 +1367,8 @@ impl Paint {
             return Ok(());
         };
         let viewport = [px.width_px, px.height_px].map(f64::from);
-        let params = self.display(viewport)?;
+        let tables = self.tables();
+        let params = self.display(viewport, &tables)?;
         let slot = gpu
             .slot
             .get_or_insert_with(|| renderer.new_slot(&gfx.device));

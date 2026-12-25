@@ -4,12 +4,14 @@ use std::sync::Arc;
 
 use dicom_core::Tag;
 use dicom_dictionary_std::tags;
+use viewer_roi::Shape;
 use viewer_roi::horos::{
     ArchivedRoi, ENCAPSULATED_DOCUMENT, ImportError, LEGACY_ROI, SERIES_DESCRIPTION, decode_rois,
 };
 use viewer_roi::typedstream::{Archive, Value};
 
 use crate::data::{MAX_ROIS, Obj, code, implicit_bytes, integer, items, text, uid};
+use crate::private::MAX_MASK_PIXELS;
 use crate::read::{LoadedRoi, Problem, ReadError, Report, RoiError};
 use crate::{Code, Fidelity, ImageRef};
 
@@ -72,6 +74,8 @@ pub(crate) fn read(
         .or_else(old)
         .ok_or(ReadError::NoArchive)?;
     let rois = decode(&archive).map_err(ReadError::Archive)?;
+    // A small file can hold large pictures.
+    let mut pictures = MAX_MASK_PIXELS;
     for (index, roi) in rois.into_iter().enumerate() {
         let converted = roi
             .map_err(RoiError::Archive)
@@ -83,6 +87,13 @@ pub(crate) fn read(
                 continue;
             }
         };
+        if let Shape::Layer(layer) = &roi.shape {
+            let Some(left) = pictures.checked_sub(layer.picture.rgba().len()) else {
+                report.problems.push(Problem::TooLarge);
+                break;
+            };
+            pictures = left;
+        }
         if on_whole_series {
             report.problems.push(Problem::OnWholeSeries { index });
         }

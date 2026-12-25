@@ -20,7 +20,7 @@ use viewer_roi_tools::Placement;
 /// An invented archive with the closed polygon (10, 10), (20.5, 10), (10, 30.25).
 const POLYGON: &[u8] = include_bytes!("../../../roi/tests/fixtures/v11.bin");
 
-fn go_to(p: &mut Program, image: usize) {
+pub fn go_to(p: &mut Program, image: usize) {
     study(p).apply(Command::GoTo(image));
     p.step();
     settle(p);
@@ -33,14 +33,14 @@ fn go_to(p: &mut Program, image: usize) {
 }
 
 /// 10 columns by 5 rows, which are 20 square millimetres.
-fn rectangle(p: &mut Program) {
+pub fn rectangle(p: &mut Program) {
     take(p, Key::Q);
     pull(p, &[(19.5, 39.5), (29.5, 44.5)]);
     settle(p);
 }
 
 /// How many ROIs each image of the series has.
-fn by_image(p: &mut Program) -> Vec<usize> {
+pub fn by_image(p: &mut Program) -> Vec<usize> {
     let rois = rois(p);
     let order = rois.order.clone().unwrap();
     let places = &order.series[0].places;
@@ -52,14 +52,14 @@ fn by_image(p: &mut Program) -> Vec<usize> {
 }
 
 /// Something that needs the area it is drawn in, as from the menu.
-fn command(p: &mut Program, run: impl FnOnce(&mut super::Rois, &egui::Ui)) {
+pub fn command(p: &mut Program, run: impl FnOnce(&mut super::Rois, &egui::Ui)) {
     let ctx = p.ctx.clone();
     let area = egui::UiBuilder::new().max_rect(ctx.content_rect());
     let ui = egui::Ui::new(ctx, egui::Id::unique("command-of-a-test"), area);
     run(rois(p), &ui);
 }
 
-fn notes(p: &mut Program) -> String {
+pub fn notes(p: &mut Program) -> String {
     rois(p).notes.join("\n")
 }
 
@@ -75,7 +75,7 @@ impl egui::DroppedFile for Dropped {
     }
 }
 
-fn drop_file(p: &mut Program, path: &Path) {
+pub fn drop_file(p: &mut Program, path: &Path) {
     let file: egui::DroppedFileHandle = Arc::new(Dropped(path.into()));
     p.input_mut().dropped_files.push(file);
     p.step();
@@ -111,7 +111,7 @@ fn a_dropped_file_of_horos_goes_to_the_image_that_is_shown() {
     rois(&mut p).document.undo();
     assert_eq!(by_image(&mut p), [0; 5]);
 
-    // The ROIs of a whole series have no place.
+    // An archive with the ending of another kind of file.
     rois(&mut p).notes.clear();
     let series = folder.path().join("all.rois_series");
     std::fs::write(&series, POLYGON).unwrap();
@@ -119,7 +119,8 @@ fn a_dropped_file_of_horos_goes_to_the_image_that_is_shown() {
     until(&mut p, "refused", |a| {
         !view(a).unwrap().rois().notes.is_empty()
     });
-    assert_eq!(notes(&mut p), horos_file::SERIES_REFUSED);
+    let text = notes(&mut p);
+    assert!(text.starts_with("all.rois_series was not opened"), "{text}");
     assert_eq!(by_image(&mut p), [0; 5]);
 
     // Damaged files change nothing.

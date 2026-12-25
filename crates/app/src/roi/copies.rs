@@ -326,6 +326,14 @@ pub fn lines(s: &Summary) -> Vec<(String, bool)> {
     );
     let (one, more) = ("text ROI", "text ROIs");
     say(s.text_rois_left_out, one, more, "left out.", true);
+    let text = "left out, because a name can be written in the picture.";
+    say(
+        s.layers_left_out,
+        "layer of ROIs",
+        "layers of ROIs",
+        text,
+        true,
+    );
     let text = "left out, because the image has no copy.";
     say(s.without_image, "ROI", "ROIs", text, true);
     let text = "left out, because the file cannot be read completely.";

@@ -126,7 +126,7 @@ fn rois_of_a_real_database_are_shown_as_in_horos() {
     let (preview, report) = take_over(&session.join("database/Horos Data"), &library);
     assert_eq!(preview.rois, report.rois);
     let r = report.rois;
-    assert_eq!((r.found, r.usable, r.other_kind), (31, 28, 3));
+    assert_eq!((r.found, r.usable, r.other_kind), (31, 29, 2));
     let mut all = 0;
     for (task, _, reports) in TASKS {
         // The study is the one with the image that the exported report names.

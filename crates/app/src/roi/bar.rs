@@ -3,26 +3,41 @@
 use super::icons::{Measure, NoTool, Redo, ToolIcon, Undo};
 use super::{Leaving, Rois, Settings};
 use crate::{keys, theme, toolbar};
-use eframe::egui::{self, Button, Color32, DragValue, Key, Ui};
+use eframe::egui::{self, Button, Color32, DragValue, Key, Modifiers, Ui};
 use viewer_roi_tools::{Radius, Tool};
 
 /// All tools with their names and keys, in the order of the bar.
-pub const TOOLS: [(Tool, &str, Key); 14] = [
-    (Tool::Select, "Select and move ROIs", Key::M),
-    (Tool::Length, "Length", Key::L),
-    (Tool::Arrow, "Arrow", Key::W),
-    (Tool::Angle, "Angle", Key::A),
-    (Tool::Cobb, "Cobb angle", Key::Y),
-    (Tool::Rect, "Rectangle", Key::Q),
-    (Tool::Oval, "Oval", Key::C),
-    (Tool::ClosedPolygon, "Closed polygon", Key::G),
-    (Tool::OpenPolygon, "Open polygon", Key::U),
-    (Tool::Pencil, "Pencil", Key::D),
-    (Tool::Point, "Point", Key::X),
-    (Tool::Text, "Text", Key::T),
-    (Tool::Brush, "Brush", Key::B),
-    (Tool::Eraser, "Eraser", Key::E),
+pub const TOOLS: [(Tool, &str, (Modifiers, Key)); 15] = [
+    (
+        Tool::Select,
+        "Select and move ROIs",
+        (Modifiers::NONE, Key::M),
+    ),
+    (Tool::Length, "Length", (Modifiers::NONE, Key::L)),
+    (Tool::Arrow, "Arrow", (Modifiers::NONE, Key::W)),
+    (Tool::Angle, "Angle", (Modifiers::NONE, Key::A)),
+    (Tool::Cobb, "Cobb angle", (Modifiers::NONE, Key::Y)),
+    (Tool::Rect, "Rectangle", (Modifiers::NONE, Key::Q)),
+    (Tool::Oval, "Oval", (Modifiers::NONE, Key::C)),
+    (
+        Tool::ClosedPolygon,
+        "Closed polygon",
+        (Modifiers::NONE, Key::G),
+    ),
+    (Tool::OpenPolygon, "Open polygon", (Modifiers::NONE, Key::U)),
+    (Tool::Pencil, "Pencil", (Modifiers::NONE, Key::D)),
+    (Tool::Point, "Point", (Modifiers::NONE, Key::X)),
+    (Tool::Text, "Text", (Modifiers::NONE, Key::T)),
+    (Tool::Brush, "Brush", (Modifiers::NONE, Key::B)),
+    (Tool::Eraser, "Eraser", (Modifiers::NONE, Key::E)),
+    // R alone in Horos, which is "Reset" here.
+    (Tool::Repulsor, "Repulsor", (Modifiers::SHIFT, Key::R)),
 ];
+
+/// As in the hints and menus, before the user has changed any.
+pub fn usual_key((modifiers, key): (Modifiers, Key)) -> String {
+    keys::Chord::new(modifiers, key).saved()
+}
 
 /// How to use a tool.
 fn help(tool: Tool) -> &'static str {
@@ -44,6 +59,10 @@ fn help(tool: Tool) -> &'static str {
         Tool::Text => "Click, then write in the field above.",
         Tool::Brush => "Paint. Ctrl or Cmd erases.",
         Tool::Eraser => "Erase from brushes. Ctrl or Cmd paints.",
+        Tool::Repulsor => {
+            "Drag near a line, a polygon or a pencil outline to push it away. The further from it \
+             you begin, the larger the circle."
+        }
     }
 }
 
@@ -61,7 +80,7 @@ impl Rois {
                 for (tool, name, key) in TOOLS {
                     let button = Button::selectable(self.tool == Some(tool), name);
                     if ui
-                        .add(button.shortcut_text(keys::instead_of(key.name()).into_owned()))
+                        .add(button.shortcut_text(keys::instead_of(&usual_key(key)).into_owned()))
                         .clicked()
                     {
                         self.set_tool(Some(tool));
@@ -134,7 +153,7 @@ impl Rois {
             }
             for (tool, name, key) in TOOLS {
                 let on = self.tool == Some(tool);
-                let hint = format!("{name} ({})", key.name());
+                let hint = format!("{name} ({})", usual_key(key));
                 let button = theme::tool(ui, ToolIcon(tool), on, &hint);
                 if button.on_hover_text(help(tool)).clicked() {
                     self.set_tool(Some(tool));

@@ -105,6 +105,7 @@ fn tool_id(tool: Tool) -> &'static str {
         Tool::Text => "roi.text",
         Tool::Brush => "roi.brush",
         Tool::Eraser => "roi.eraser",
+        Tool::Repulsor => "roi.repulsor",
     }
 }
 
@@ -472,7 +473,7 @@ fn all() -> Vec<Action> {
         add(*scope, group, &[*line], true);
     }
     for (tool, name, key) in TOOLS {
-        let line = (tool_id(tool), name, &[(NONE, key)][..]);
+        let line = (tool_id(tool), name, &[key][..]);
         add(Scope::Viewer, "ROIs", &[line], false);
     }
     all

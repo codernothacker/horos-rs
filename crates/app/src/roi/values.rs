@@ -188,6 +188,7 @@ pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
                 out.push(format!("{x:.1}, {y:.1}, {z:.1} mm in the patient"));
             }
         }
+        Shape::Layer(_) => out.push(super::layer::WHAT.into()),
         Shape::Text { .. } | Shape::Arrow { .. } => {}
         _ => {
             if let Some(v) = roi.length(spacing) {
@@ -202,7 +203,7 @@ pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
             }
         }
     }
-    if !out.is_empty() {
+    if !out.is_empty() && !matches!(roi.shape, Shape::Layer(_)) {
         out.extend(why.map(|why| format!("In pixels: {why}")));
         if roi.smoothing_unknown() {
             out.push("Taken as a smooth curve; the file does not say".into());

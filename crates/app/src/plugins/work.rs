@@ -324,6 +324,7 @@ fn kind(shape: &Shape) -> &'static str {
         Shape::Text { .. } => "text",
         Shape::Arrow { .. } => "arrow",
         Shape::Brush(_) => "mask",
+        Shape::Layer(_) => "layer",
     }
 }
 
@@ -363,6 +364,10 @@ pub fn go(
     let mut info = Vec::new();
     let mut drawn = Vec::new();
     for (place, roi, selected) in rois {
+        // A picture over the image is nothing to calculate with.
+        if matches!(roi.shape, Shape::Layer(_)) {
+            continue;
+        }
         let is_it = |n: &usize| {
             let there = &scope.places[*n];
             there.image == place.image && there.source.frame == place.source.frame

@@ -50,6 +50,14 @@ pub enum Refusal {
     OtherImage,
     #[error("Select two or more ROIs on one image.")]
     OneAlone,
+    #[error("Select two or more brush ROIs on one image.")]
+    OneBrush,
+    /// Of the repulsor. The words of Horos.
+    #[error(
+        "The Repulsor tool works only if ROIs (Length ROI, Opened and Closed Polygon ROI and \
+         Pencil ROI) are on the image."
+    )]
+    NoLine,
     #[error("No image between these ROIs is without one.")]
     NothingMissing,
 }

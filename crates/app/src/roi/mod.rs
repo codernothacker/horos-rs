@@ -25,6 +25,9 @@ pub mod copies;
 mod copies_tests;
 pub mod derived;
 mod floating;
+mod graphs;
+#[cfg(test)]
+mod graphs_tests;
 mod growing;
 #[cfg(test)]
 mod hand_tests;
@@ -34,6 +37,7 @@ mod horos_tests;
 mod icons;
 mod images;
 mod input;
+mod layer;
 mod list;
 #[cfg(test)]
 mod many_tests;
@@ -66,10 +70,11 @@ pub use by_hand::Calibration;
 pub use by_hand::{AsOf, Book, adjustment, back_up, revision};
 pub use canvas::Canvas;
 pub use commands::in_menu;
+pub use graphs::Kind as GraphKind;
 pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
 pub use input::Under;
-pub use list::WIDTH as LIST_WIDTH;
+pub use list::{WIDTH as LIST_WIDTH, kind};
 pub use paper::{Drawing, InLibrary, Sheet};
 pub use places::left_out;
 pub use settings::Settings;
@@ -78,9 +83,9 @@ pub use worker::Answer;
 #[cfg(test)]
 pub use paper::save_elsewhere;
 #[cfg(test)]
-pub use store_tests::{all_kinds, save_one_on_every_image, saved_regions};
+pub use store_tests::{printed_kinds as all_kinds, save_one_on_every_image, saved_regions};
 
-pub use bar::TOOLS;
+pub use bar::{TOOLS, usual_key};
 
 use crate::feature::Request;
 use crate::tasks::{Bus, Services, lock};
@@ -257,6 +262,7 @@ pub struct Rois {
     drawings: paint::Drawings,
     /// Those under the magnifying glass.
     lens: paint::Drawings,
+    layers: layer::Textures,
     /// Of images with very many ROIs, by tile and place in it: those of the last frame that were
     /// not drawn yet, and those of this one.
     sheets: HashMap<(usize, usize), sheet::Kept>,
@@ -282,6 +288,14 @@ pub struct Rois {
     growing: Option<Growing>,
     volume: Option<commands::Volume>,
     table: Option<commands::Table>,
+    /// Histogram and plot.
+    graphs: [Option<graphs::Graph>; 2],
+    /// Where the pointer is in the plot.
+    marked: Option<(ImageKey, Point)>,
+    /// To be saved for Horos while a name for the file is chosen.
+    for_horos: Option<horos_file::Order>,
+    /// Layers and files that are being made, read or written.
+    jobs: usize,
     rows: list::Rows,
     jump: Option<(SeriesId, Place)>,
 
@@ -360,6 +374,7 @@ impl Rois {
             faded: false,
             drawings: paint::Drawings::default(),
             lens: paint::Drawings::default(),
+            layers: layer::Textures::default(),
             sheets: HashMap::new(),
             sheets_now: HashMap::new(),
             places: places::Places::default(),
@@ -375,6 +390,10 @@ impl Rois {
             growing: None,
             volume: None,
             table: None,
+            graphs: [None, None],
+            marked: None,
+            for_horos: None,
+            jobs: 0,
             rows: list::Rows::default(),
             jump: None,
             book_seen: book.revision(),
@@ -401,6 +420,8 @@ impl Rois {
         !matches!(self.reading, Reading::Runs)
             && self.waiting.is_none()
             && self.pending.is_none()
+            && !self.graphs_wait()
+            && self.jobs == 0
             && self.to_reload.is_empty()
             && !self.calibrate.as_ref().is_some_and(|p| p.press)
             && self.ordered > 0
@@ -561,8 +582,10 @@ impl Rois {
         self.ask(Job::Load);
     }
 
-    fn ask(&self, job: Job) {
+    fn ask(&mut self, job: Job) {
         if let Some(worker) = &self.worker {
+            let counts = matches!(job, Job::Open(..) | Job::Layer(..) | Job::HorosFile(..));
+            self.jobs += usize::from(counts);
             worker.ask(job);
         }
     }
@@ -607,12 +630,29 @@ impl Rois {
             }
             Answer::Least(series, value) => self.least_found(series, value),
             Answer::Picked(place, paths) => self.open_files_on(place, paths),
-            Answer::Opened(key, opened) => self.files_opened(key, opened),
+            Answer::Opened(opened) => {
+                self.job_ended();
+                self.files_opened(opened);
+            }
+            Answer::Graph(kind, found) => self.graph_made(kind, found),
+            Answer::Layer(key, made) => {
+                self.job_ended();
+                self.layer_made(key, made);
+            }
+            Answer::HorosPath(path) => self.write_for_horos(path),
+            Answer::HorosFile(result) => {
+                self.job_ended();
+                self.written_for_horos(result);
+            }
             Answer::Grown(number, found) => self.grown(number, found),
             Answer::Volume(revision, result) => self.volume_ended(revision, result),
             Answer::TablePath(path) => self.write_table(path),
             Answer::Table(result) => self.table_ended(result),
         }
+    }
+
+    fn job_ended(&mut self) {
+        self.jobs = self.jobs.saturating_sub(1);
     }
 
     /// Never while something is being drawn: it would vanish under the pointer.
@@ -701,6 +741,7 @@ impl Rois {
         self.uids.clear();
         self.moved_labels.clear();
         self.drawings.clear();
+        self.layers.clear();
         self.sheets.clear();
         self.sheets_now.clear();
         let mut taken = HashSet::new();

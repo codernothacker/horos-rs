@@ -64,7 +64,7 @@ fn main() {
         Some("output") => Some(output::make(&folder)),
         Some("report") => Some(report::make(&folder)),
         Some("tools" | "images") => Some(tools::make(&folder)),
-        Some("roi" | "measure") => Some(roi::make(&folder)),
+        Some("roi" | "measure" | "regions") => Some(roi::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };

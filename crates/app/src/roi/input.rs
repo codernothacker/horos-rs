@@ -340,6 +340,7 @@ impl Rois {
             Tool::Text => CursorIcon::Text,
             // A circle is drawn instead.
             Tool::Brush | Tool::Eraser if canvas.is_some() => CursorIcon::None,
+            Tool::Repulsor if self.editor.is_active() => CursorIcon::None,
             _ => CursorIcon::Crosshair,
         };
         ui.ctx().set_cursor_icon(icon);

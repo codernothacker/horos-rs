@@ -349,7 +349,17 @@ impl Document {
 fn record_bytes(record: &Record) -> usize {
     let places = [&record.before, &record.after];
     let rois = places.into_iter().flatten().map(|roi| roi_bytes(roi));
-    size_of::<Record>() + rois.sum::<usize>()
+    // A layer that is moved keeps its picture, which the step that made it has counted.
+    let shared = match (&record.before, &record.after) {
+        (Some(a), Some(b)) => match (&a.shape, &b.shape) {
+            (Shape::Layer(a), Shape::Layer(b)) if Arc::ptr_eq(&a.picture, &b.picture) => {
+                2 * a.picture.rgba().len()
+            }
+            _ => 0,
+        },
+        _ => 0,
+    };
+    size_of::<Record>() + rois.sum::<usize>() - shared
 }
 
 fn roi_bytes(roi: &Roi) -> usize {
@@ -359,6 +369,7 @@ fn roi_bytes(roi: &Roi) -> usize {
         }
         Shape::Text { text, .. } => text.capacity(),
         Shape::Brush(mask) => mask.data().len(),
+        Shape::Layer(layer) => layer.picture.rgba().len(),
         _ => 0,
     };
     size_of::<Roi>() + roi.name.capacity() + roi.comments.capacity() + shape

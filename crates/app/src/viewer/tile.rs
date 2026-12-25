@@ -5,6 +5,7 @@ use super::cell::{Cell, Images};
 use super::changes::{Changes, KeptWindow, Meaning, SavedChanges};
 use super::cine::Player;
 use super::controls;
+use super::flat::Shades;
 use super::fusion::{Mark, Over, SavedOver};
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
@@ -698,7 +699,8 @@ impl Content {
             let shown = cell.on_screen()?;
             let entry = self.key_images.entry(shown.index)?;
             let size = [place.width, place.height];
-            let view = cell.viewport(&self.viewport, size)?.view()?;
+            let viewport = cell.viewport(&self.viewport, size)?;
+            let view = viewport.view()?;
             let place = Place {
                 image: entry.image,
                 source: entry.source.clone(),
@@ -707,6 +709,7 @@ impl Content {
             // plug-in has made.
             let frame = cell.original()?;
             let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
+            canvas.shades = Some(Shades::of(&viewport));
             canvas.room = self.free.intersect(rect);
             canvas.texts = cell.written.iter().map(|w| w.1).collect();
             Some(canvas)

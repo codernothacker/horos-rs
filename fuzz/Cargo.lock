@@ -4856,6 +4856,7 @@ dependencies = [
 name = "viewer-roi"
 version = "0.0.1"
 dependencies = [
+ "png",
  "viewer-dicom-core",
  "viewer-types",
 ]
@@ -4864,6 +4865,7 @@ dependencies = [
 name = "viewer-roi-store"
 version = "0.0.1"
 dependencies = [
+ "base64",
  "dicom-core",
  "dicom-dictionary-std",
  "dicom-object",

@@ -27,6 +27,7 @@ mod output;
 mod pacs;
 mod plugins;
 mod print;
+mod regions;
 mod report;
 mod restart;
 mod roi;
@@ -507,6 +508,7 @@ impl Flow {
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
             FlowPart::Measure => measure::steps(restarts),
+            FlowPart::Regions => regions::steps(),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),

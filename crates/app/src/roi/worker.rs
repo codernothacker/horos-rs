@@ -4,10 +4,10 @@ use super::images::{Facts, Place};
 use super::order::Order;
 use super::store::{Loaded, SaveFailure, Saved, Snapshot, Store};
 use super::values::Measured;
-use super::{growing, horos_file, list};
+use super::{graphs, growing, horos_file, layer, list};
 use crate::films;
 use crate::tasks::{Bus, Message, lock};
-use crate::viewer::{self, ViewId};
+use crate::viewer::{self, Shades, ViewId};
 use std::collections::{HashMap, HashSet};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::PathBuf;
@@ -32,13 +32,21 @@ pub enum Answer {
     Order(Result<Arc<Order>, String>),
     /// Files that the user chose for an image.
     Picked(Place, Vec<PathBuf>),
-    Opened(ImageKey, Result<horos_file::Opened, String>),
+    Opened(Result<horos_file::Opened, String>),
     /// The number says which search it was.
     Grown(u64, Result<Box<growing::Found>, String>),
     /// Of this revision of the document.
     Volume(u64, Result<SeriesVolume, String>),
     /// The smallest value of a series, `None` when it cannot be read.
     Least(SeriesId, Option<f32>),
+    /// Of the selected ROI.
+    Graph(graphs::Kind, Result<graphs::Found, String>),
+    /// A new ROI for this image.
+    Layer(ImageKey, Result<Roi, String>),
+    /// Where the ROIs that were chosen go, as a file of Horos.
+    HorosPath(Option<PathBuf>),
+    /// What there is to say about it.
+    HorosFile(Result<String, String>),
     TablePath(Option<PathBuf>),
     /// How many ROIs were written.
     Table(Result<usize, String>),
@@ -59,7 +67,22 @@ pub enum Job {
         histogram: bool,
     },
     Order,
-    Open(ImageKey, Place, Vec<PathBuf>),
+    /// For this image, or for the images of its series.
+    Open(
+        ImageKey,
+        Place,
+        Option<Vec<(ImageKey, Place)>>,
+        Vec<PathBuf>,
+    ),
+    Graph(
+        graphs::Kind,
+        Arc<Roi>,
+        Place,
+        Option<Arc<LoadedFrame>>,
+        graphs::Wish,
+    ),
+    Layer(ImageKey, Arc<Roi>, Arc<LoadedFrame>, Shades),
+    HorosFile(horos_file::Order, PathBuf),
     Volume(u64, Vec<PlaneGeometry>, Vec<(usize, Arc<Roi>)>),
     Table(Snapshot, CsvOptions, PathBuf),
     /// The number says which one it was.
@@ -104,6 +127,11 @@ impl Worker {
                 let images = films::source();
                 for job in work {
                     let saves = matches!(job, Job::Save(..));
+                    let counts = matches!(job, Job::Open(..) | Job::Layer(..) | Job::HorosFile(..));
+                    let graph = match &job {
+                        Job::Graph(kind, ..) => Some(*kind),
+                        _ => None,
+                    };
                     let done = AssertUnwindSafe(|| run(job, &store, &state, &images));
                     let answer = match catch_unwind(done) {
                         Ok(answer) => answer,
@@ -111,7 +139,14 @@ impl Worker {
                         Err(_) if saves => Some(Answer::Saved(Err(SaveFailure::Other(
                             "the program failed unexpectedly".into(),
                         )))),
-                        Err(_) => None,
+                        Err(_) if counts => Some(Answer::Opened(Err(
+                            "The program failed unexpectedly.".into(),
+                        ))),
+                        // Or the panel would never ask again.
+                        Err(_) => graph.map(|kind| {
+                            let why = "the program failed unexpectedly".to_owned();
+                            Answer::Graph(kind, Err(why))
+                        }),
                     };
                     if let Some(answer) = answer {
                         bus.send(Message::View(view, viewer::Answer::Rois(answer)));
@@ -159,10 +194,19 @@ fn run(job: Job, store: &Store, shared: &Shared, images: &films::Source) -> Opti
             let order = Order::read(&store.library, store.study);
             Some(Answer::Order(order.map(Arc::new)))
         }
-        Job::Open(key, place, paths) => {
+        Job::Open(key, place, series, paths) => {
             let facts = Facts::read(key, &place, images);
-            let opened = facts.map(|facts| horos_file::open(&paths, &facts));
-            Some(Answer::Opened(key, opened))
+            let series = series.as_deref();
+            let opened = facts.map(|facts| horos_file::open(&paths, key, &facts, series, images));
+            Some(Answer::Opened(opened))
+        }
+        Job::Graph(kind, roi, place, frame, wish) => {
+            let found = graphs::work(&roi, &place, frame, wish, images);
+            Some(Answer::Graph(kind, found))
+        }
+        Job::Layer(key, roi, frame, shades) => Some(layer::answer(key, &roi, &frame, &shades)),
+        Job::HorosFile(order, path) => {
+            Some(Answer::HorosFile(horos_file::write(&order, &path, images)))
         }
         Job::Volume(revision, planes, rois) => {
             let rois: Vec<(usize, &Roi)> = rois.iter().map(|(i, r)| (*i, &**r)).collect();

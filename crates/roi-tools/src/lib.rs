@@ -24,6 +24,7 @@ mod editor;
 pub mod grow;
 mod image;
 pub mod morphology;
+mod repulsor;
 mod transform;
 
 pub use clipboard::{Clipboard, Pasted, Placed, Placement, propagate};

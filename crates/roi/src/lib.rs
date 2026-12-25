@@ -42,11 +42,14 @@
 //! methods of [`Roi`] use the curve for everything. The functions that take a
 //! [`Shape`] take it as it is, straight between its points.
 
+mod archiver;
 mod fill;
 pub mod horos;
+mod layer;
 mod mask;
 mod measure;
 mod morph;
+mod profile;
 mod roi;
 mod shape;
 mod spline;
@@ -55,12 +58,14 @@ pub mod typedstream;
 mod ultrasound;
 mod volume;
 
+pub use layer::{Layer, Picture, PictureError};
 pub use mask::Mask;
 pub use measure::{
     LengthUnit, Spacing, SpacingOrigin, angle_degrees, area, calibrated, format_length_mm, length,
     length_3d_mm, perimeter,
 };
 pub use morph::{GENERATED, missing_rois};
+pub use profile::{Profile, Sample, profile};
 pub use roi::Roi;
 pub use shape::{Hit, HitParams, Point, Shape, hit_test};
 pub use spline::CURVE_TOLERANCE;

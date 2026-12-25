@@ -129,6 +129,7 @@ fn group(item: &Item, segments: &Segments) -> Obj {
         | Shape::Pencil(_)
         | Shape::Point(_)
         | Shape::Text { .. }
+        | Shape::Layer(_)
         | Shape::Brush(_) => true,
     };
     let measured = measured(item);

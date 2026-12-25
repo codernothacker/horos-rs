@@ -509,6 +509,7 @@ fn the_menu_groups_locks_and_makes_unselectable_and_it_is_saved() {
     assert_eq!(state(&mut p), [(true, false, true); 2]);
 
     // The panels are reached there as well.
+    described(&mut p);
     for (entry, title) in [
         ("Calibrate Resolution\u{2026}", "Close Calibrate Resolution"),
         (
@@ -516,7 +517,12 @@ fn the_menu_groups_locks_and_makes_unselectable_and_it_is_saved() {
             "Close Set Pixel Values to\u{2026}",
         ),
     ] {
-        crate::testing::choose(&mut p, "ROI", entry);
+        crate::testing::open_menu(&mut p, "ROI");
+        // The menu is higher than this window.
+        p.get_by_label(entry).scroll_to_me();
+        p.run_steps(4);
+        p.get_by_label(entry).click();
+        p.run_steps(3);
         click(&mut p, title);
         assert!(p.query_by_label(title).is_none());
     }
