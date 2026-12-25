@@ -63,6 +63,14 @@ impl SeriesGeometry {
         self.slices.get(index)?.as_ref()
     }
 
+    /// All planes at another place of the patient.
+    pub fn moved(mut self, by: Vec3) -> Self {
+        for slice in self.slices.iter_mut().flatten() {
+            slice.plane = crate::edits::moved_plane(&slice.plane, by);
+        }
+        self
+    }
+
     /// Slices parallel to `to`, with their index.
     pub(crate) fn parallel(
         &self,

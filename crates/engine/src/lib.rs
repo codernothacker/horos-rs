@@ -18,15 +18,19 @@ mod acquisition;
 mod annotation;
 mod cine;
 mod color_table;
+mod edits;
+mod filter;
 mod fit;
 mod layout;
 mod loader;
+mod order;
 mod pair;
 mod protocol;
 mod reference;
 mod slab;
 mod source;
 mod spatial;
+mod subtract;
 mod sync;
 mod unit;
 mod usual;
@@ -43,9 +47,12 @@ pub use annotation::{
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
 pub use color_table::{ColorTable, color_table, color_table_names};
+pub use edits::{Channel, Edits, Mask, Tint, edited, in_grey, moved_plane};
+pub use filter::{Kernel, LARGEST_WEIGHT, filtered};
 pub use fit::{Corner, FitLine, Fitted, fit_text};
 pub use layout::{Grid, Rect, Tiling};
 pub use loader::{Focus, FrameLoader, FrameStatus, LoaderConfig, LoaderStats, Series};
+pub use order::{SortBy, SortKey, sorted};
 pub use pair::{HandMatch, PairSettings, Place, Relation, check_size, follow_pair, pair_lines};
 pub use protocol::{
     Hanging, HangingProtocol, LayoutRule, Placement, PlaneKind, SeriesRule, SeriesSummary,
@@ -60,6 +67,7 @@ pub use source::{
     LoadedFrame, PixelUnit,
 };
 pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
+pub use subtract::{Gray, MOST_SHIFT, Subtraction, find_shift, subtracted, subtraction_window};
 pub use sync::{FrameSync, SyncOutcome, SyncPeer, SyncSettings, sync_frame, sync_viewport};
 pub use unit::{DisplayUnit, usual_presets};
 pub use usual::usual_range;

@@ -10,6 +10,7 @@ use viewer_types::{Frame, FrameRef, Pixels, PlaneGeometry, VoiFunction, Window};
 
 use crate::acquisition::AcquisitionInfo;
 use crate::cine::CineTiming;
+use crate::edits::Edits;
 use crate::slab::SlabFacts;
 use crate::viewport::{WindowPreset, Windowing};
 
@@ -107,6 +108,8 @@ pub struct FrameHeader {
     pub acquisition: AcquisitionInfo,
     /// Several images were made into this one. Never set by a [`FrameSource`].
     pub slab: Option<SlabFacts>,
+    /// What the user has done to it. Never set by a [`FrameSource`].
+    pub edits: Option<Arc<Edits>>,
 }
 
 impl Default for FrameHeader {
@@ -129,6 +132,7 @@ impl Default for FrameHeader {
             color: false,
             acquisition: AcquisitionInfo::default(),
             slab: None,
+            edits: None,
         }
     }
 }
@@ -419,6 +423,7 @@ impl DicomSource {
             color: image.photometric.is_color(),
             acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
             slab: None,
+            edits: None,
         })
     }
 }
