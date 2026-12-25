@@ -28,14 +28,15 @@ impl Rois {
             .fold(free, |all, room| all.union(room))
             .intersect(window);
         let may = egui::Rect::from_x_y_ranges(window.x_range(), images.y_range());
-        let (at, pivot) = if images.width() < 900.0 {
+        let narrow = images.width() < 900.0;
+        let (at, pivot) = if narrow {
             let at = images.right_bottom() - vec2(44.0, 4.0);
             (at, Align2::RIGHT_BOTTOM)
         } else {
             (free.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER)
         };
         let mut open = true;
-        let id = ui.scope_id().with(("roi-floating", name));
+        let id = ui.scope_id().with(("roi-floating", name, narrow));
         let area = Area::new(id)
             .order(Order::Middle)
             .pivot(pivot)
