@@ -118,7 +118,7 @@ impl Step for Size {
     ) -> Result<bool, String> {
         let width = app.width_in_points();
         stage.note = Some(format!("{width:.0} points wide"));
-        let there = (width - self.0).abs() < 40.0 || (self.0 > 1000.0 && width > 1000.0);
+        let there = (width - self.0).abs() < 40.0 || (self.0 > 2000.0 && width > 1700.0);
         Ok(there && idle(app)?.is_some())
     }
 }
