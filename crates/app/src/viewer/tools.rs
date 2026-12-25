@@ -9,7 +9,7 @@ use crate::look::widgets::{self, segment};
 use crate::look::{self, DIM, Glyph, search};
 use crate::theme;
 use eframe::egui::{
-    self, Align2, Area, DragValue, Id, Order as Layer, Rect, Response, Role, ScrollArea, Slider,
+    self, Align2, Area, DragValue, Id, Order as Layer, Response, Role, ScrollArea, Slider,
     TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
@@ -621,21 +621,16 @@ impl StudyView {
         let mut right = edge;
         let top = stage.for_panels(stage.all).top();
         if self.tools.position_on {
-            let place = self.floating_card(ui, "3D position", [right, top], stage, |view, ui| {
+            let left = self.floating_card(ui, "3D position", [right, top], stage, |view, ui| {
                 view.position_card(ui);
             });
-            // Those that the user has moved away take no room there.
-            if (place.right() - right).abs() < 2.0 {
-                right = place.left() - 12.0;
-            }
+            right = left.map_or(right, |left| left - 12.0);
         }
         if self.tools.editor.is_some() {
-            let place = self.floating_card(ui, "own filter", [right, top], stage, |view, ui| {
+            let left = self.floating_card(ui, "own filter", [right, top], stage, |view, ui| {
                 view.editor_card(ui, cx);
             });
-            if (place.right() - right).abs() < 2.0 {
-                right = place.left() - 12.0;
-            }
+            right = left.map_or(right, |left| left - 12.0);
         }
         let aside = if right < edge {
             stage.all.right() - right
@@ -648,7 +643,8 @@ impl StudyView {
         }
     }
 
-    /// It can be moved, and nothing is written below it.
+    /// It can be moved, and nothing is written below it. Returns where it begins, or nothing if
+    /// the user has moved it: then it takes no room at the side.
     fn floating_card(
         &mut self,
         ui: &Ui,
@@ -656,28 +652,40 @@ impl StudyView {
         [right, top]: [f32; 2],
         stage: Stage,
         content: impl FnOnce(&mut Self, &mut Ui),
-    ) -> Rect {
+    ) -> Option<f32> {
         let size = [stage.all.width() as i32, stage.all.height() as i32];
         let room = stage.for_panels(stage.all);
-        let area = Area::new(Id::unique((name, self.id, size)))
+        let id = Id::unique((name, self.id, size));
+        let moved_id = id.with("moved");
+        let mut moved = ui.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false);
+        let mut area = Area::new(id)
             .order(Layer::Middle)
             .pivot(Align2::RIGHT_TOP)
             .default_pos(pos2(right, top))
             .movable(true)
             .constrain_to(room)
-            .fade_in(false)
-            .show(ui.ctx(), |ui| {
-                controls::style(ui);
-                widgets::card(ui, |ui| {
-                    // The rest of the card is around it.
-                    let most = (room.height() - 32.0).max(80.0);
-                    ScrollArea::vertical()
-                        .max_height(most)
-                        .show(ui, |ui| content(self, ui));
-                });
+            .fade_in(false);
+        if !moved {
+            // Another card may have come or gone beside it.
+            area = area.current_pos(pos2(right, top));
+        }
+        let area = area.show(ui.ctx(), |ui| {
+            controls::style(ui);
+            widgets::card(ui, |ui| {
+                // The rest of the card is around it.
+                let most = (room.height() - 32.0).max(80.0);
+                ScrollArea::vertical()
+                    .max_height(most)
+                    .show(ui, |ui| content(self, ui));
             });
-        controls::take(ui.ctx(), area.response.rect);
-        area.response.rect
+        });
+        if area.response.dragged() && !moved {
+            moved = true;
+            ui.data_mut(|d| d.insert_temp(moved_id, true));
+        }
+        let rect = area.response.rect;
+        controls::take(ui.ctx(), rect);
+        (!moved).then_some(rect.left())
     }
 
     fn navigator(&mut self, ui: &Ui, stage: Stage, cx: &mut ViewContext) {
@@ -948,7 +956,8 @@ fn word(ui: &mut Ui, height: f32, words: &str, hint: &str) -> Response {
 /// The name of a panel, and the button that closes it.
 fn head(ui: &mut Ui, name: &str, open: &mut bool) {
     ui.horizontal(|ui| {
-        ui.strong(name);
+        // The panel is moved with it, so its text can not be marked.
+        ui.add(egui::Label::new(egui::RichText::new(name).strong()).selectable(false));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             let hint = format!("Close {name}");
             if widgets::plain(ui, 26.0, Glyph::Close, false, &hint, "").clicked() {

@@ -9,7 +9,7 @@ use super::{Content, StudyView};
 use crate::app::App;
 use crate::testing::make_test_data::{mpr, tools as data};
 use crate::testing::*;
-use eframe::egui::{Key, Modifiers, Pos2, Rect, vec2};
+use eframe::egui::{Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use std::path::Path;
 use viewer_engine::{Channel, Command, Kernel, SlabKind};
@@ -732,7 +732,10 @@ fn the_panels_cover_neither_controls_nor_texts() {
             p.set_size(vec2(wide, high));
             p.run_steps(4);
             // Small windows have room for one of the two.
+            study(&mut p).show_position(false);
             study(&mut p).edit_filter(Some(Kernel::sharpen()));
+            // The first makes way for the one that is opened after it.
+            p.run_steps(4);
             study(&mut p).show_position(wide > 1400.0 || panel == Panel::Subtract);
             study(&mut p).extra = Some(panel);
             if panel == Panel::Subtract {
@@ -761,4 +764,25 @@ fn the_panels_cover_neither_controls_nor_texts() {
             app(&mut p).with_view(id, |v, s| v.subtract_with(None, s.loader));
         }
     }
+}
+
+/// A panel stays where the user puts it, and the images get the room at the side back.
+#[test]
+fn a_panel_can_be_moved_by_hand() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), "EX-4001", &["Mixed order"]);
+    p.set_size(vec2(1600.0, 940.0));
+    study(&mut p).show_position(true);
+    settle(&mut p);
+    let before = p.get_by_label("3D Position").rect();
+    assert!(study(&mut p).panels_width() > 100.0);
+    let by = vec2(-500.0, 200.0);
+    crate::testing::drag(&mut p, PointerButton::Primary, before.center(), by);
+    settle(&mut p);
+    let after = p.get_by_label("3D Position").rect();
+    assert!(
+        (after.min - before.min - by).length() < 12.0,
+        "{before} {after}"
+    );
+    assert_eq!(study(&mut p).panels_width(), 0.0);
 }
