@@ -38,9 +38,9 @@ fn addresses() {
             study("", "", "", "7/1"),
         ),
         (
-            "horos://?methodName=DisplaySeries&SeriesInstanceUID=1.2",
+            "horos://?methodName=DisplaySeries&SeriesInstanceUID=1.2&PatientID=9",
             Order::Series {
-                patient_id: String::new(),
+                patient_id: "9".into(),
                 series_uid: "1.2".into(),
             },
         ),
@@ -265,7 +265,6 @@ fn slow_and_many() {
     // The port is free after the end.
     let address = server.address();
     drop(server);
-    std::thread::sleep(Duration::from_millis(500));
     assert!(TcpStream::connect_timeout(&address, Duration::from_secs(1)).is_err());
 }
 

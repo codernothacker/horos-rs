@@ -8,6 +8,7 @@ use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use subtle::ConstantTimeEq;
 
@@ -18,7 +19,7 @@ const TIME: Duration = Duration::from_secs(if cfg!(test) { 1 } else { 5 });
 /// How long the viewer may take until it shows something.
 const DONE: Duration = Duration::from_secs(20);
 const GUESTS: usize = 4;
-const LOOK: Duration = Duration::from_millis(100);
+const LOOK: Duration = Duration::from_millis(50);
 
 /// 32 digits that nobody can guess.
 pub fn new_token() -> Option<String> {
@@ -37,6 +38,7 @@ pub struct Asked {
 pub struct Server {
     stop: Arc<AtomicBool>,
     address: SocketAddr,
+    listens: Option<JoinHandle<()>>,
 }
 
 struct Desk {
@@ -68,10 +70,13 @@ impl Server {
             guests: AtomicUsize::new(0),
             stop: Arc::clone(&stop),
         });
-        std::thread::Builder::new()
-            .name("control".into())
-            .spawn(move || listen(&listener, &desk))?;
-        Ok(Self { stop, address })
+        let thread = std::thread::Builder::new().name("control".into());
+        let listens = Some(thread.spawn(move || listen(&listener, &desk))?);
+        Ok(Self {
+            stop,
+            address,
+            listens,
+        })
     }
 
     pub fn address(&self) -> SocketAddr {
@@ -82,8 +87,10 @@ impl Server {
 impl Drop for Server {
     fn drop(&mut self) {
         self.stop.store(true, Ordering::Relaxed);
-        // Wakes it, so that the port is free at once.
-        let _ = TcpStream::connect_timeout(&self.address, LOOK);
+        // It looks often enough. Then the port is free for the next one.
+        if let Some(thread) = self.listens.take() {
+            let _ = thread.join();
+        }
     }
 }
 

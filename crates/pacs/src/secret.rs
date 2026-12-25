@@ -36,7 +36,7 @@ impl Secret {
     }
 
     /// `None` when it was kept by another user, on another computer or for another run.
-    pub(crate) fn open(&self) -> Option<String> {
+    pub fn open(&self) -> Option<String> {
         match self.is_empty() {
             true => Some(String::new()),
             false => system::open(&self.0),

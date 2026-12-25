@@ -109,7 +109,11 @@ pub(crate) fn order(method: &str, values: &[(String, String)]) -> Result<Order, 
                     .iter()
                     .any(|v| !v.is_empty())
         }
-        Order::Series { series_uid, .. } => is_uid(series_uid) && !series_uid.is_empty(),
+        // As in Horos, the patient has to be named: the library is not searched by series.
+        Order::Series {
+            patient_id,
+            series_uid,
+        } => is_uid(series_uid) && !series_uid.is_empty() && !patient_id.is_empty(),
         Order::Patient { name, id } => !name.is_empty() || !id.is_empty(),
     };
     match good {

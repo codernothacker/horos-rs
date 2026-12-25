@@ -10,6 +10,7 @@
 //!
 //! Whatever comes in can have values of a patient, so none of it is in an error or in `Debug`.
 
+pub mod links;
 mod order;
 mod rpc;
 mod server;
