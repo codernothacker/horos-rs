@@ -7,7 +7,7 @@ use std::fmt;
 
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
-use viewer_library::display_name;
+use viewer_library::{StudyId, StudyRow, display_name};
 
 use crate::error::{Error, Result};
 use crate::query::{StudyResult, StudySearch};
@@ -53,6 +53,19 @@ impl PatientMatch {
     /// Worth being shown, with [`Self::doubts`]: the ID is the same, or name and birth date are.
     pub fn is_plausible(self) -> bool {
         self.id == Agreement::Same || [self.name, self.birth_date] == [Agreement::Same; 2]
+    }
+
+    /// For two studies with the same Study Instance UID, which nearly always are the same one.
+    /// A name or birth date that was corrected on one side changes nothing about that, but what
+    /// has less than two of the three in common may be somebody else.
+    pub fn is_same_study(self) -> bool {
+        let all = [self.id, self.name, self.birth_date];
+        !all.contains(&Agreement::Different) || self.common() >= 2
+    }
+
+    fn common(self) -> usize {
+        let all = [self.id, self.name, self.birth_date];
+        all.iter().filter(|a| **a == Agreement::Same).count()
     }
 
     /// Why it is not sure. Without values.
@@ -107,7 +120,20 @@ impl PatientKey {
         filled(&self.id) || (filled(&self.name) && self.birth_date.trim().len() == 8)
     }
 
+    /// Of a study on a node.
+    pub fn of(study: &StudyResult) -> Self {
+        Self {
+            name: study.patient_name.clone(),
+            id: study.patient_id.clone(),
+            birth_date: study.patient_birth_date.clone(),
+        }
+    }
+
     pub fn matching(&self, study: &StudyResult) -> PatientMatch {
+        self.compare(&Self::of(study))
+    }
+
+    fn compare(&self, other: &Self) -> PatientMatch {
         // An ID can have signs that are left out of names.
         let id = |s: &str| {
             let plain = s.nfkc().flat_map(char::to_lowercase);
@@ -116,9 +142,9 @@ impl PatientKey {
         };
         let name = |s: &str| fold(&display_name(s));
         PatientMatch {
-            id: compared(&id(&self.id), &id(&study.patient_id)),
-            name: compared(&name(&self.name), &name(&study.patient_name)),
-            birth_date: compared(self.birth_date.trim(), study.patient_birth_date.trim()),
+            id: compared(&id(&self.id), &id(&other.id)),
+            name: compared(&name(&self.name), &name(&other.name)),
+            birth_date: compared(self.birth_date.trim(), other.birth_date.trim()),
         }
     }
 
@@ -141,6 +167,64 @@ impl PatientKey {
             search.patient_id = exact(&self.id);
         }
         Ok(search)
+    }
+}
+
+/// A study of the library with the UID that is looked for.
+#[derive(Clone, Debug)]
+pub struct Filed {
+    pub study: StudyId,
+    pub images: u32,
+    pub patient: PatientKey,
+}
+
+impl From<&StudyRow> for Filed {
+    fn from(row: &StudyRow) -> Self {
+        Self {
+            study: row.id,
+            images: row.image_count,
+            patient: PatientKey {
+                name: row.patient_name.clone(),
+                id: row.patient_id.clone(),
+                birth_date: row.patient_birth_date.clone(),
+            },
+        }
+    }
+}
+
+/// What the library has under one Study Instance UID, for one patient.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Copies {
+    pub own: Option<StudyId>,
+    pub images: u32,
+    /// The library has another name, ID or birth date for it.
+    pub differs: bool,
+    /// Somebody else has the same UID there.
+    pub other_patient: bool,
+}
+
+impl Copies {
+    /// `filed` are all with the UID. Without a patient it is the one with the most images.
+    pub fn of(filed: &[Filed], patient: Option<&PatientKey>) -> Self {
+        let compared = filed.iter().map(|f| {
+            let same = [Agreement::Same; 3];
+            let [id, name, birth_date] = same;
+            let as_asked = PatientMatch {
+                id,
+                name,
+                birth_date,
+            };
+            (f, patient.map_or(as_asked, |p| p.compare(&f.patient)))
+        });
+        let (own, others): (Vec<_>, Vec<_>) = compared.partition(|(_, m)| m.is_same_study());
+        let best = own.iter().max_by_key(|(f, m)| (m.common(), f.images));
+        Self {
+            own: best.map(|(f, _)| f.study),
+            images: best.map_or(0, |(f, _)| f.images),
+            differs: best
+                .is_some_and(|(_, m)| [m.id, m.name, m.birth_date].contains(&Agreement::Different)),
+            other_patient: !others.is_empty(),
+        }
     }
 }
 
@@ -167,6 +251,7 @@ mod tests {
             series_count: None,
             image_count: None,
             local: None,
+            other_patient: false,
         }
     }
 
@@ -236,5 +321,34 @@ mod tests {
             ("7?", false)
         );
         assert_eq!(format!("{nobody:?}"), "PatientKey { .. }");
+    }
+
+    #[test]
+    fn the_copy_of_this_patient_is_found_among_those_with_one_uid() {
+        let filed = |n: i64, images, name, id, born| Filed {
+            study: StudyId(n),
+            images,
+            patient: key(name, id, born),
+        };
+        let who = key("Doe^Jane", "7", "19700131");
+        let all = [
+            filed(1, 90, "Roe^Richard", "8", "19500101"),
+            // A birth date that somebody has corrected.
+            filed(2, 50, "Doe^Jane", "7", "19700113"),
+            filed(3, 5, "DOE^JANE", "7", "19700131"),
+        ];
+        let of = |list: &[Filed]| {
+            let c = Copies::of(list, Some(&who));
+            (c.own.map(|s| s.0), c.images, c.differs, c.other_patient)
+        };
+        assert_eq!(of(&all), (Some(3), 5, false, true));
+        assert_eq!(of(&all[1..2]), (Some(2), 50, true, false));
+        assert_eq!(of(&all[..1]), (None, 0, false, true));
+        assert_eq!(of(&[]), (None, 0, false, false));
+        // An ID alone can be that of another hospital.
+        assert_eq!(of(&[filed(4, 1, "Roe^Richard", "7", "")]).0, None);
+        // Nothing is said about it.
+        assert_eq!(of(&[filed(5, 1, "", "", "")]).0, Some(5));
+        assert_eq!(Copies::of(&all, None).own, Some(StudyId(1)));
     }
 }

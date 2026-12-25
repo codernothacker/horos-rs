@@ -50,6 +50,7 @@ pub(crate) fn is_name(name: &str) -> bool {
 
 /// Writes `web-certificate.pem` and `web-key.pem` into `folder`, for this computer and the
 /// given names and addresses. It is valid for about a year. Files that are there are replaced.
+/// The folder is closed to other users of the computer.
 pub fn create_certificate(folder: &Path, names: &[String]) -> Result<WebTls> {
     let failed = |_: rcgen::Error| Error::Certificate;
     let mut all = vec!["localhost".to_owned(), "127.0.0.1".into()];
@@ -79,7 +80,7 @@ pub fn create_certificate(folder: &Path, names: &[String]) -> Result<WebTls> {
     let key = KeyPair::generate().map_err(failed)?;
     let certificate = params.self_signed(&key).map_err(failed)?;
 
-    fs::create_dir_all(folder)?;
+    crate::rights::close(folder)?;
     let out = WebTls {
         certificate: folder.join("web-certificate.pem"),
         key: folder.join("web-key.pem"),
@@ -89,8 +90,7 @@ pub fn create_certificate(folder: &Path, names: &[String]) -> Result<WebTls> {
     Ok(out)
 }
 
-/// Whole or not at all, and the key for the user alone. On Windows a file gets the rights of
-/// its folder, which is the user's.
+/// Whole or not at all, and for the user alone. On Windows a file gets the rights of its folder.
 fn write(path: &Path, text: &str) -> Result<()> {
     let beside = path.with_extension("new");
     let _ = fs::remove_file(&beside);

@@ -1,6 +1,6 @@
 //! Answers: a whole one, or one that comes in pieces from a thread. A client that does not
-//! take the pieces for a while loses the connection, so that nobody can hold the memory and
-//! the threads.
+//! take the pieces, or only slowly, loses the connection, so that nobody can hold the memory
+//! and the threads. See `Watched` in `server`.
 
 use std::io::{self, Write};
 use std::pin::Pin;
@@ -12,16 +12,33 @@ use http_body::{Body, Frame, SizeHint};
 use hyper::header::{self, HeaderValue};
 use hyper::{Response, StatusCode};
 use tokio::runtime::Handle;
-use tokio::sync::mpsc;
+use tokio::sync::{OwnedSemaphorePermit, mpsc};
 use tokio::time::timeout;
 
 const PIECE: usize = 64 * 1024;
 const WAITING: usize = 4;
 /// Longest time without progress while a client takes an answer.
 pub(crate) const STALLED: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
+/// Bytes in a second that a client has to take on the whole. Slower than any network that
+/// images are sent over.
+pub(crate) const SLOWEST: u32 = if cfg!(test) { 4 << 20 } else { 32 << 10 };
+
+/// Bytes, and the place in memory that they take up until the client has them.
+pub(crate) struct Kept {
+    pub bytes: Bytes,
+    #[expect(dead_code, reason = "given back when this is dropped")]
+    pub room: Option<OwnedSemaphorePermit>,
+}
+
+impl<T: Into<Bytes>> From<T> for Kept {
+    fn from(bytes: T) -> Self {
+        let bytes = bytes.into();
+        Self { bytes, room: None }
+    }
+}
 
 pub(crate) enum Answer {
-    Whole(Bytes),
+    Whole(Kept),
     Pieces(mpsc::Receiver<io::Result<Bytes>>),
 }
 
@@ -34,19 +51,23 @@ impl Body for Answer {
         cx: &mut Context<'_>,
     ) -> Poll<Option<io::Result<Frame<Bytes>>>> {
         match self.get_mut() {
-            Self::Whole(bytes) if bytes.is_empty() => Poll::Ready(None),
-            Self::Whole(bytes) => Poll::Ready(Some(Ok(Frame::data(std::mem::take(bytes))))),
+            Self::Whole(kept) if kept.bytes.is_empty() => Poll::Ready(None),
+            // In parts, so that this is dropped only when nearly all is on its way.
+            Self::Whole(kept) => {
+                let part = kept.bytes.len().min(WAITING * PIECE);
+                Poll::Ready(Some(Ok(Frame::data(kept.bytes.split_to(part)))))
+            }
             Self::Pieces(pieces) => pieces.poll_recv(cx).map(|p| p.map(|p| p.map(Frame::data))),
         }
     }
 
     fn is_end_stream(&self) -> bool {
-        matches!(self, Self::Whole(bytes) if bytes.is_empty())
+        matches!(self, Self::Whole(kept) if kept.bytes.is_empty())
     }
 
     fn size_hint(&self) -> SizeHint {
         match self {
-            Self::Whole(bytes) => SizeHint::with_exact(bytes.len() as u64),
+            Self::Whole(kept) => SizeHint::with_exact(kept.bytes.len() as u64),
             Self::Pieces(_) => SizeHint::default(),
         }
     }
@@ -111,7 +132,7 @@ pub(crate) fn pieces(
     Answer::Pieces(receiver)
 }
 
-pub(crate) fn whole(kind: &'static str, bytes: impl Into<Bytes>) -> Response<Answer> {
+pub(crate) fn whole(kind: &str, bytes: impl Into<Kept>) -> Response<Answer> {
     answer(kind, Answer::Whole(bytes.into()))
 }
 
@@ -170,4 +191,31 @@ pub(crate) fn secure(mut answer: Response<Answer>, tls: bool) -> Response<Answer
         headers.insert(header::STRICT_TRANSPORT_SECURITY, day);
     }
     answer
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::future::poll_fn;
+    use std::sync::Arc;
+    use tokio::sync::Semaphore;
+
+    /// The memory counts until nearly all of it is on its way.
+    #[tokio::test]
+    async fn an_answer_keeps_its_place_in_memory_until_the_end() {
+        let room = Arc::new(Semaphore::new(3));
+        let bytes = vec![7; 3 * WAITING * PIECE - 5];
+        let mut answer = Answer::Whole(Kept {
+            bytes: bytes.clone().into(),
+            room: room.clone().try_acquire_many_owned(3).ok(),
+        });
+        let mut out = Vec::new();
+        while let Some(part) = poll_fn(|cx| Pin::new(&mut answer).poll_frame(cx)).await {
+            assert_eq!(room.available_permits(), 0);
+            out.extend(part.unwrap().into_data().unwrap());
+        }
+        assert!(answer.is_end_stream() && out == bytes);
+        drop(answer);
+        assert_eq!(room.available_permits(), 3);
+    }
 }

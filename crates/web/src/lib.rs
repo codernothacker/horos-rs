@@ -15,6 +15,7 @@
 //!   Numbers and UIDs are only looked up in the library; no file name comes from a request.
 //! * `body`: a strict Content-Security-Policy, and nothing is kept by the browser. The pages
 //!   put text in as text, never as HTML.
+//! * `rights`: what is stored is for this user of the computer alone.
 //! * `server`: limits for connections, sizes and times.
 //! * The access log names accounts and numbers of studies, never patients.
 //!
@@ -30,6 +31,7 @@ mod model;
 mod parse;
 mod password;
 mod picture;
+mod rights;
 mod route;
 mod server;
 mod session;

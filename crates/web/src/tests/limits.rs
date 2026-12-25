@@ -73,7 +73,7 @@ fn slow_ones_lose_their_connection() {
 #[test]
 fn one_computer_cannot_take_all_connections() {
     let house = House::new();
-    let held: Vec<TcpStream> = (0..24).map(|_| connect(house.port)).collect();
+    let held: Vec<TcpStream> = (0..16).map(|_| connect(house.port)).collect();
     // The next one is closed at once.
     let mut one_more = connect(house.port);
     let mut out = Vec::new();
@@ -167,7 +167,7 @@ fn a_changed_file_does_not_open_the_door() {
         ..
     } = house;
     assert!(server.shutdown());
-    let db = rusqlite::Connection::open(root.join("web.sqlite")).unwrap();
+    let db = rusqlite::Connection::open(root.join("web/web.sqlite")).unwrap();
     db.execute("UPDATE setting SET value = ?1", [text]).unwrap();
     drop(db);
     let server = WebServer::open(library).unwrap();
@@ -175,4 +175,70 @@ fn a_changed_file_does_not_open_the_door() {
         matches!(server.state(), WebState::Failed(_))
     });
     assert!(TcpStream::connect(("127.0.0.1", port)).is_err());
+}
+
+/// 32 MiB that are sent as they are.
+fn large(house: &House) -> String {
+    const SIDE: u16 = 4096;
+    let mut object = slice(4, 1, 1);
+    for tag in [tags::ROWS, tags::COLUMNS] {
+        object.put(DataElement::new(tag, VR::US, PrimitiveValue::from(SIDE)));
+    }
+    let pixels: Vec<u16> = (0..usize::from(SIDE).pow(2)).map(|v| v as u16).collect();
+    let pixels = PrimitiveValue::U16(pixels.into());
+    object.put(DataElement::new(tags::PIXEL_DATA, VR::OW, pixels));
+    house.import(&[file(object, uids::EXPLICIT_VR_LITTLE_ENDIAN)]);
+    format!("/dicom-web/studies/{}", study_uid(4))
+}
+
+fn ask(house: &House, name: &str, target: &str) -> TcpStream {
+    let mut stream = connect(house.port);
+    let request = format!(
+        "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nConnection: close\r\n{}\r\n",
+        house.port,
+        basic(name, PASSWORD)
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    stream
+}
+
+#[test]
+fn taking_an_answer_very_slowly_ends_it() {
+    let house = House::new();
+    let target = large(&house);
+    let start = Instant::now();
+    // It always gets on, with far less than the least that is asked for.
+    let mut stream = ask(&house, "all", &target);
+    let (mut all, mut part) = (0, vec![0; 32 << 10]);
+    while let Ok(n) = stream.read(&mut part) {
+        if n == 0 {
+            break;
+        }
+        all += n;
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(start.elapsed() < Duration::from_secs(60));
+    }
+    assert!(all < 32 << 20, "{all}");
+    // At a usual pace it comes as a whole.
+    let reply = house.dicomweb("all", &target, "");
+    assert!(reply.status == 200 && reply.body.len() > 32 << 20);
+}
+
+#[test]
+fn one_account_does_not_take_the_place_of_the_others() {
+    let house = House::new();
+    house.account("other", None, true);
+    let target = large(&house);
+    let held: Vec<TcpStream> = (0..8).map(|_| ask(&house, "all", &target)).collect();
+    std::thread::sleep(Duration::from_millis(300));
+    let start = Instant::now();
+    let small = format!("/dicom-web/studies/{}", study_uid(1));
+    assert_eq!(house.dicomweb("other", &small, "").status, 200);
+    // Before the first of those has lost its connection.
+    assert!(
+        start.elapsed() < Duration::from_millis(1600),
+        "{:?}",
+        start.elapsed()
+    );
+    drop(held);
 }

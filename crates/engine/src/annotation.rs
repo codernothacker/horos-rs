@@ -64,6 +64,14 @@ impl AnnotationField {
         )
     }
 
+    /// Says when it was, or is free text, which can name somebody.
+    fn describes(self) -> bool {
+        matches!(
+            self,
+            Self::StudyDate | Self::ImageTime | Self::StudyDescription | Self::SeriesDescription
+        )
+    }
+
     /// How soon a line is left out when there is little room: the highest number first, and
     /// 0 never. Who it is, which image, and how the grey values came about always stay.
     fn rank(self) -> u8 {
@@ -128,6 +136,9 @@ pub enum Identity {
     /// Leaves out every patient field and the accession number. Study and series
     /// descriptions stay; pixels and descriptions can still contain a name.
     Hide,
+    /// Also the date and time, and the descriptions of study and series, for pictures that
+    /// leave the house.
+    HideAll,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -191,7 +202,12 @@ pub fn annotate(layout: &AnnotationLayout, input: &AnnotationInput) -> Annotatio
 
 /// The text of one field, or nothing when the files do not say it.
 pub fn annotation_field(which: AnnotationField, input: &AnnotationInput) -> Option<String> {
-    if input.identity == Identity::Hide && which.identifies() {
+    let hidden = match input.identity {
+        Identity::Show => false,
+        Identity::Hide => which.identifies(),
+        Identity::HideAll => which.identifies() || which.describes(),
+    };
+    if hidden {
         return None;
     }
     let (header, viewport) = (input.header, input.viewport);

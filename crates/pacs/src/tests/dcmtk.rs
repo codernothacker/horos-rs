@@ -226,7 +226,10 @@ fn send_and_query_dcmtk() {
     assert_eq!(find(on_day.clone()).len(), 2);
     day(&mut on_day, "20240116");
     assert_eq!(find(on_day).len(), 0);
-    let series = side.service.query_series(node, &study_uid(1)).unwrap();
+    let series = side
+        .service
+        .query_series(node, &study_uid(1), None)
+        .unwrap();
     let rows = series
         .events
         .iter()
@@ -255,6 +258,7 @@ fn send_compressed_to_dcmtk() {
         study_instance_uid: study_uid(5),
         series_instance_uid: None,
         expected: Some(3),
+        patient: None,
     };
     let report = side
         .service
@@ -296,6 +300,7 @@ fn retrieve(method: RetrieveMethod) {
             study_instance_uid: study_uid(study),
             series_instance_uid: series,
             expected: Some(expected),
+            patient: None,
         };
         let report = side.service.retrieve(node, &request).unwrap().wait();
         println!("---- our {method:?}: {report:?}");

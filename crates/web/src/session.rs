@@ -18,7 +18,8 @@ pub const LONGEST: Duration = Duration::from_secs(12 * 3600);
 /// Of one account. The oldest one ends for a new one.
 const EACH: usize = 10;
 const TICKET: Duration = Duration::from_secs(60);
-const TICKETS: usize = 100;
+/// Of one session. The oldest one is void for a new one.
+const TICKETS: usize = 10;
 
 type Key = [u8; 32];
 
@@ -96,6 +97,12 @@ impl Sessions {
         Some(session.account)
     }
 
+    /// Until the session ends, however much it is used.
+    pub fn left(&mut self, cookie: &str, now: Duration) -> Duration {
+        let session = self.all.get(&key(cookie));
+        session.map_or(Duration::ZERO, |s| (s.begun + LONGEST).saturating_sub(now))
+    }
+
     pub fn close(&mut self, cookie: &str) {
         self.all.remove(&key(cookie));
     }
@@ -118,8 +125,13 @@ impl Sessions {
     pub fn ticket(&mut self, cookie: &str, study: i64, now: Duration) -> Result<Option<String>> {
         self.clean(now);
         let session = key(cookie);
-        if self.tickets.len() >= TICKETS || !self.all.contains_key(&session) {
+        if !self.all.contains_key(&session) {
             return Ok(None);
+        }
+        let own = || self.tickets.iter().filter(|(_, t)| t.0 == session);
+        if own().count() >= TICKETS {
+            let oldest = own().min_by_key(|(_, t)| t.2).map(|(k, _)| *k);
+            oldest.and_then(|k| self.tickets.remove(&k));
         }
         let ticket = token()?;
         self.tickets
@@ -169,7 +181,12 @@ impl Who {
 
 /// Makes guessing slow.
 #[derive(Default)]
-pub(crate) struct Throttle(HashMap<Who, (u32, Duration)>);
+pub(crate) struct Throttle {
+    failures: HashMap<Who, (u32, Duration)>,
+    /// From where an account has logged in, and when. Failures of others do not hold it back
+    /// there.
+    good: HashMap<(String, IpAddr), Duration>,
+}
 
 /// All addresses of one network count as one for IPv6, as everybody has very many there.
 fn network(address: IpAddr) -> IpAddr {
@@ -205,34 +222,42 @@ impl Throttle {
     /// Counts as a failure at once, so that many attempts at the same time do not help. Take it
     /// back with [`Self::succeeded`]. `Err` with the time to wait.
     pub fn attempt(&mut self, name: &str, address: IpAddr, now: Duration) -> Result<(), Duration> {
-        self.0.retain(|_, (_, last)| now < *last + FORGET);
+        self.failures.retain(|_, (_, last)| now < *last + FORGET);
         let all = Self::of(name, address);
-        let wait = all.iter().filter_map(|who| {
-            let (failures, last) = self.0.get(who)?;
+        let known = self.good.contains_key(&(name.to_owned(), network(address)));
+        let counts = |who: &&Who| !(known && matches!(who, Who::Name(_)));
+        let wait = all.iter().filter(counts).filter_map(|who| {
+            let (failures, last) = self.failures.get(who)?;
             (*last + pause(who, *failures)).checked_sub(now)
         });
         if let Some(wait) = wait.max().filter(|w| !w.is_zero()) {
             return Err(wait);
         }
         for who in all {
-            if self.0.len() >= ENTRIES && !self.0.contains_key(&who) {
-                let oldest = self.0.iter().min_by_key(|(_, (_, last))| *last);
+            if self.failures.len() >= ENTRIES && !self.failures.contains_key(&who) {
+                let oldest = self.failures.iter().min_by_key(|(_, (_, last))| *last);
                 if let Some(oldest) = oldest.map(|(k, _)| k.clone()) {
-                    self.0.remove(&oldest);
+                    self.failures.remove(&oldest);
                 }
             }
-            let entry = self.0.entry(who).or_insert((0, now));
+            let entry = self.failures.entry(who).or_insert((0, now));
             *entry = (entry.0.saturating_add(1), now);
         }
         Ok(())
     }
 
     /// The failures of others with this name, or of other names from there, still count.
-    pub fn succeeded(&mut self, name: &str, address: IpAddr) {
+    pub fn succeeded(&mut self, name: &str, address: IpAddr, now: Duration) {
+        if self.good.len() >= ENTRIES {
+            let oldest = self.good.iter().min_by_key(|(_, last)| **last);
+            let oldest = oldest.map(|(k, _)| k.clone());
+            oldest.and_then(|k| self.good.remove(&k));
+        }
+        self.good.insert((name.to_owned(), network(address)), now);
         let [both, address, name] = Self::of(name, address);
-        self.0.remove(&both);
+        self.failures.remove(&both);
         for who in [address, name] {
-            if let Some((failures, _)) = self.0.get_mut(&who) {
+            if let Some((failures, _)) = self.failures.get_mut(&who) {
                 *failures = failures.saturating_sub(1);
             }
         }
@@ -304,6 +329,24 @@ mod tests {
     }
 
     #[test]
+    fn a_session_uses_up_only_its_own_tickets() {
+        let mut all = Sessions::default();
+        let one = all.open(AccountId(1), at(0)).unwrap();
+        let two = all.open(AccountId(2), at(0)).unwrap();
+        let good = all.ticket(&two.cookie, 5, at(0)).unwrap().unwrap();
+        let many: Vec<String> = (0..200)
+            .map(|n| all.ticket(&one.cookie, n, at(1)).unwrap().unwrap())
+            .collect();
+        assert_eq!(all.tickets.len(), 11);
+        assert_eq!(
+            all.take_ticket(&two.cookie, &good, at(2)),
+            Some((AccountId(2), 5))
+        );
+        let left = |t: &&String| all.tickets.contains_key(&key(t));
+        assert_eq!(many.iter().filter(left).count(), 10);
+    }
+
+    #[test]
     fn an_account_has_ten_sessions_at_most() {
         let mut all = Sessions::default();
         let opened: Vec<Opened> = (0..12)
@@ -333,7 +376,7 @@ mod tests {
         // Somebody else at another place can still log in, soon at least.
         let other = IpAddr::from([192, 0, 2, 7]);
         assert!(t.attempt("doe", other, at(86_500 + 30)).is_ok());
-        t.succeeded("doe", other);
+        t.succeeded("doe", other, at(86_530));
     }
 
     #[test]
@@ -345,6 +388,15 @@ mod tests {
         let from = |n: u8| IpAddr::from([198, 51, 100, n]);
         let tried = (0..100).filter(|n| t.attempt("doe", from(*n), at(0)).is_ok());
         assert_eq!(tried.count(), 20);
+        // Where it was right before, it still works, however often others fail elsewhere.
+        let mut t = Throttle::default();
+        assert!(t.attempt("doe", HOME, at(0)).is_ok());
+        t.succeeded("doe", HOME, at(0));
+        for n in 0..100 {
+            let _ = t.attempt("doe", from(n), at(1));
+        }
+        assert!(t.attempt("doe", from(200), at(1)).is_err());
+        assert!(t.attempt("doe", HOME, at(1)).is_ok());
         // The addresses that one computer can choose from count as one.
         let mut t = Throttle::default();
         let near = |n: u16| IpAddr::from([0x2001, 0xdb8, 1, 2, n, 9, 9, n]);
@@ -361,12 +413,12 @@ mod tests {
         let mut t = Throttle::default();
         for n in 0..100 {
             assert!(t.attempt("doe", HOME, at(n)).is_ok());
-            t.succeeded("doe", HOME);
+            t.succeeded("doe", HOME, at(n));
         }
         for n in 0..5000u32 {
             let from = IpAddr::from([10, (n >> 8) as u8, n as u8, 1]);
             let _ = t.attempt(&format!("n{n}"), from, at(200));
         }
-        assert!(t.0.len() <= ENTRIES);
+        assert!(t.failures.len() <= ENTRIES);
     }
 }

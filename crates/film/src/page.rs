@@ -349,7 +349,7 @@ impl Film {
             values.join("   ")
         };
         let file = &first.header.file;
-        let patient = if self.layout.identity == Identity::Hide {
+        let patient = if self.layout.identity != Identity::Show {
             "Patient data hidden".to_owned()
         } else if file.patient_name.is_none() && file.patient_id.is_none() {
             "The images do not name a patient".to_owned()
@@ -379,7 +379,7 @@ impl Film {
             };
             let y = area.bottom() - step;
             let mut text = format!("Not for diagnostic use{withheld}");
-            if self.layout.identity != Identity::Hide {
+            if self.layout.identity == Identity::Show {
                 text = format!("{text}   {patient}");
             }
             let room = area.width - 2.0;

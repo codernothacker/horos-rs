@@ -90,6 +90,13 @@ fn slice(study: u32, series: u32, image: u32) -> InMemDicomObject {
     ])
 }
 
+fn file(object: InMemDicomObject, syntax: &str) -> Vec<u8> {
+    let meta = FileMetaTableBuilder::new().transfer_syntax(syntax);
+    let mut out = Vec::new();
+    object.with_meta(meta).unwrap().write_all(&mut out).unwrap();
+    out
+}
+
 struct House {
     server: WebServer,
     library: Library,
@@ -265,6 +272,21 @@ impl House {
         house.account("ward", Some(vec![album]), false);
         house.start(|_| {});
         house
+    }
+
+    /// Puts files into the library, and gives their study.
+    fn import(&self, files: &[Vec<u8>]) -> StudyId {
+        let dir = tempfile::tempdir().unwrap();
+        let one = |(i, bytes): (usize, &Vec<u8>)| {
+            let path = dir.path().join(i.to_string());
+            std::fs::write(&path, bytes).unwrap();
+            path
+        };
+        let paths = files.iter().enumerate().map(one).collect();
+        let job = self.library.import(paths, ImportOptions::default());
+        let summary = job.unwrap().wait().unwrap();
+        assert_eq!(summary.failed, 0);
+        summary.studies[0]
     }
 
     fn account(&self, name: &str, albums: Option<Vec<AlbumId>>, files: bool) -> AccountId {

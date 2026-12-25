@@ -1,4 +1,4 @@
-//! `web.sqlite` beside the library: settings, accounts and the access log.
+//! `web.sqlite`: settings, accounts and the access log. Its folder is closed to other users.
 
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -94,6 +94,8 @@ impl Store {
     pub fn open(root: &Path) -> Result<Self> {
         let mut db = Connection::open(root.join(FILE_NAME))?;
         db.pragma_update(None, "journal_mode", "wal")?;
+        // Every image that somebody looks at is a line. The last ones may be lost with the power.
+        db.pragma_update(None, "synchronous", "normal")?;
         db.pragma_update(None, "secure_delete", true)?;
         let found: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         match found {
@@ -145,6 +147,12 @@ impl Store {
     pub fn account(&self, id: AccountId) -> Result<Option<Account>> {
         let sql = format!("{ACCOUNT} WHERE id = ?1");
         let found = lock(&self.0).query_row(&sql, [id.0], |r| account(r).map(|a| a.0));
+        Ok(found.optional()?)
+    }
+
+    pub fn secret(&self, id: AccountId) -> Result<Option<Stored>> {
+        let sql = format!("{ACCOUNT} WHERE id = ?1");
+        let found = lock(&self.0).query_row(&sql, [id.0], |r| account(r).map(|a| a.1));
         Ok(found.optional()?)
     }
 

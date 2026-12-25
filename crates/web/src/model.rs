@@ -107,6 +107,7 @@ actions! {
     WebSearch = 8, "DICOMweb search";
     WebRetrieve = 9, "DICOMweb retrieve";
     Refused = 10, "Asked for something not allowed";
+    View = 11, "Looked at images";
 }
 
 /// One line of the access log. It names the account and the study, never the patient.

@@ -42,7 +42,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use viewer_library::{Library, StudyId};
 use viewer_pacs::{
-    Activity, JobId, ListenerState, Node, NodeId, PacsService, Rule, SendFile, SendJob,
+    Activity, Copies, Filed, JobId, ListenerState, Node, NodeId, PacsService, PatientKey, Rule,
+    SendFile, SendJob,
 };
 
 /// The tabs. There is one of each.
@@ -201,15 +202,18 @@ impl Common {
         });
     }
 
-    /// Opens a study of the library.
-    fn open_local(&self, uid: String) {
+    /// Opens a study that the library has for this patient.
+    fn open_local(&self, uid: String, patient: PatientKey) {
         let library = self.library.clone();
         self.link.ask(move |_, post| {
             let rows = library.studies_by_study_instance_uid(&uid);
-            // The same UID with two patients: the larger one, as in the query.
-            let row = rows.unwrap_or_default().into_iter();
-            post.send(match row.max_by_key(|r| r.image_count) {
-                Some(row) => Answer::Local(row.id),
+            let filed: Vec<Filed> = rows.iter().flatten().map(Filed::from).collect();
+            let copies = Copies::of(&filed, Some(&patient));
+            post.send(match copies.own {
+                Some(study) => Answer::Local(study),
+                None if copies.other_patient => Answer::Trouble(
+                    "The library has this study for another patient. It was not opened.".into(),
+                ),
                 None => Answer::Trouble("This study is not in the library any more.".into()),
             });
         });

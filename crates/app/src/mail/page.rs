@@ -58,6 +58,9 @@ pub struct MailPage {
     order: u32,
     preparing: Option<(CancelToken, usize, usize)>,
     pub prepared: Option<Result<Prepared, String>>,
+    /// The mail program has got the files, perhaps with an earlier message, and may read them
+    /// only when it sends that. Only their age removes them then.
+    given: bool,
     /// The user has to say yes to sending what names the patient.
     pub asks: bool,
     opening: bool,
@@ -66,14 +69,9 @@ pub struct MailPage {
 }
 
 impl Drop for MailPage {
-    /// The mail program may still need files that it was given. They are removed a day later,
-    /// others at once.
     fn drop(&mut self) {
         self.cancel();
-        let given = self.opening || self.outcome == Some(Outcome::Handed);
-        if let Some(Ok(made)) = self.prepared.as_ref().filter(|_| !given) {
-            work::remove(&made.folder);
-        }
+        self.forget();
     }
 }
 
@@ -90,6 +88,7 @@ impl MailPage {
             order: 0,
             preparing: None,
             prepared: None,
+            given: false,
             asks: false,
             opening: false,
             outcome: None,
@@ -154,7 +153,8 @@ impl MailPage {
     /// What was made before is not what is wanted now.
     fn forget(&mut self) {
         (self.asks, self.outcome, self.wrong) = (false, None, None);
-        if let Some(Ok(made)) = self.prepared.take() {
+        let given = std::mem::take(&mut self.given) || self.opening;
+        if let Some(Ok(made)) = self.prepared.take().filter(|_| !given) {
             work::remove(&made.folder);
         }
     }
@@ -183,9 +183,14 @@ impl MailPage {
         };
         (self.opening, self.outcome) = (true, None);
         let (post, tab, opener) = (self.post.clone(), self.number, self.opener);
+        let folder = made.folder.clone();
         // The program does not wait for it at its end: the draft belongs to the mail program.
         let started = cx.services.tasks.detached("mail-program", move |_| {
-            post.send(Answer(tab, Step::Opened(opener(&draft))));
+            work::begin_day(&folder);
+            let outcome = opener(&draft);
+            // It can have been open for hours.
+            work::begin_day(&folder);
+            post.send(Answer(tab, Step::Opened(outcome)));
         });
         if let Err(e) = started {
             (self.opening, self.wrong) = (false, Some(e));
@@ -206,7 +211,10 @@ impl MailPage {
                 self.prepared = Some(*made);
             }
             step @ Step::Prepared(..) => step.discard(),
-            Step::Opened(outcome) => (self.opening, self.outcome) = (false, Some(outcome)),
+            Step::Opened(outcome) => {
+                (self.opening, self.outcome) = (false, Some(outcome));
+                self.given |= outcome == Outcome::Handed;
+            }
             Step::Shown(shown) => self.wrong = shown.err(),
         }
     }
@@ -356,8 +364,8 @@ impl MailPage {
         });
         hint(
             ui,
-            "The files are removed a day after the mail program has got them, and otherwise when \
-             you close this.",
+            "The files are removed a day after the mail program has got them, or at the next start \
+             if this program does not run then. Otherwise they are removed when you close this.",
         );
         if self.asks {
             let text = "The files name the patient, and e-mail can be read on its way. Do you \

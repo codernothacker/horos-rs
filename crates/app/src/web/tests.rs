@@ -50,7 +50,7 @@ fn nothing_listens_before_somebody_switches_it_on() {
     let mut p = with_studies(folder.path());
     // Not even its files are made.
     assert!(app(&mut p).features.web.desk.is_none());
-    assert!(!folder.path().join("library/web.sqlite").exists());
+    assert!(!folder.path().join("library/web").exists());
     open_tab(&mut p);
     assert_eq!(news(&mut p).state, WebState::Off);
     let settings = news(&mut p).settings.clone();

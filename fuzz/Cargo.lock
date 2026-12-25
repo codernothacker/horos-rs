@@ -4871,6 +4871,7 @@ dependencies = [
  "viewer-net",
  "viewer-pacs",
  "viewer-types",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

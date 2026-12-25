@@ -4794,6 +4794,7 @@ dependencies = [
  "dicom-json",
  "dicom-object",
  "dicom-transfer-syntax-registry",
+ "flate2",
  "form_urlencoded",
  "getrandom 0.4.4",
  "http-body",
@@ -4820,6 +4821,7 @@ dependencies = [
  "viewer-net",
  "viewer-pacs",
  "viewer-types",
+ "windows-sys 0.61.2",
  "zip",
 ]
 

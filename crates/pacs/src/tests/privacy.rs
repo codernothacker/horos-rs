@@ -76,6 +76,7 @@ fn nothing_personal_is_written_down() {
         study_instance_uid: UID.into(),
         series_instance_uid: Some(format!("{UID}.1")),
         expected: None,
+        patient: None,
     };
     shown += &format!("{request:?}");
     let report = side.service.retrieve(archive, &request).unwrap().wait();
@@ -111,7 +112,7 @@ fn nothing_personal_is_written_down() {
     };
     for e in [
         side.service.retrieve(archive, &bad).unwrap_err(),
-        side.service.query_series(archive, NAME).unwrap_err(),
+        side.service.query_series(archive, NAME, None).unwrap_err(),
         side.service
             .add_node(&NodeConfig::new(NAME, "a b", 1, AE))
             .unwrap_err(),

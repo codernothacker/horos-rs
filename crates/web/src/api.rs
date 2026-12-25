@@ -18,7 +18,7 @@ use crate::model::{Account, Action};
 use crate::parse::{Outcome, Refusal, dates, number, query};
 use crate::picture::{Rgb, load, values};
 use crate::route::Asked;
-use crate::site::{FAILED, NOT_THERE, PAGE, Site};
+use crate::site::{FAILED, NOT_THERE, PAGE};
 
 #[derive(Serialize)]
 struct Study {
@@ -93,6 +93,7 @@ pub(crate) async fn answer(
         ["session"] => Ok(json(&serde_json::json!({
             "name": account.name,
             "files": account.files,
+            "ends": asked.ends(&asked.cookie().unwrap_or_default()),
         }))),
         ["studies"] => {
             let (filter, offset) = filter(asked)?;
@@ -120,8 +121,9 @@ pub(crate) async fn answer(
         }
         ["studies", study, "series", series, "picture"] => {
             let (study, series): (i64, i64) = (number(study)?, number(series)?);
+            let own = account.clone();
             let png = site.on_thread(move |s| {
-                let row = s.study(&account, study)?;
+                let row = s.study(&own, study)?;
                 let mut rows = s.series(row.id)?.into_iter();
                 let row = rows.find(|r| r.id.0 == series).ok_or(NOT_THERE)?;
                 let no_films = |_: &_, _: &_, _| Err(viewer_library::NoPicture::Video);
@@ -130,20 +132,25 @@ pub(crate) async fn answer(
                 let rgb = Rgb::of_rgba([made.width, made.height], &made.rgba);
                 rgb.png().ok_or(FAILED)
             });
-            Ok(whole("image/png", png.await?))
+            let png = png.await?;
+            asked.log(&account, Action::View, Some(StudyId(study)));
+            Ok(whole("image/png", png))
         }
         ["studies", study, "series", series, "frames", frame] => {
             let (study, series): (i64, i64) = (number(study)?, number(series)?);
             let frame: usize = number(frame)?;
+            let own = account.clone();
             let bytes = site.on_thread(move |s| {
-                let frames = s.frames(&account, study, series)?;
+                let frames = s.frames(&own, study, series)?;
                 let frame = frames.get(frame).ok_or(NOT_THERE)?;
                 let loaded = load(&s.source, frame);
                 let loaded =
                     loaded.ok_or(Refusal(422, "this image cannot be shown in a browser"))?;
-                Ok(values(&loaded))
+                s.keep(values(&loaded))
             });
-            Ok(whole("application/octet-stream", bytes.await?))
+            let bytes = bytes.await?;
+            asked.log(&account, Action::View, Some(StudyId(study)));
+            Ok(whole("application/octet-stream", bytes))
         }
         _ => Err(NOT_THERE),
     }
@@ -187,7 +194,7 @@ pub(crate) async fn download(
         files.map_err(|_| FAILED)
     });
     let files = files.await?;
-    let permit = Site::permit(&asked.site.long_work).await?;
+    let permit = asked.site.long(account.id).await?;
     asked.log(&account, Action::Download, Some(StudyId(study)));
     let body = pieces(move |out| zip(&files, out), permit);
     let mut out = answer_with("application/zip", body);

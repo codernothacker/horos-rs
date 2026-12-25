@@ -24,6 +24,10 @@ pub enum Error {
     File(#[from] io::Error),
     #[error("the certificate or its key cannot be used")]
     Certificate,
+    #[error(
+        "the folder of the library is on a disk where passwords and keys cannot be kept from others"
+    )]
+    Open,
     #[error("the system gives no random numbers")]
     Random,
     #[error("could not start: {}", .0.kind())]

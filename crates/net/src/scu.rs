@@ -47,6 +47,8 @@ pub struct Timeouts {
     pub association: Duration,
     /// Each response, and each PDU of a data set.
     pub response: Duration,
+    /// All answers to a query. A peer that goes on for longer is left.
+    pub query: Duration,
     /// Acceptance of each PDU by the peer.
     pub write: Duration,
     /// Time for the peer to confirm a C-CANCEL before the association is
@@ -60,6 +62,7 @@ impl Default for Timeouts {
             connect: Duration::from_secs(10),
             association: Duration::from_secs(30),
             response: Duration::from_secs(120),
+            query: Duration::from_secs(900),
             write: Duration::from_secs(30),
             cancel_grace: Duration::from_secs(5),
         }

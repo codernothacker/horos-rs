@@ -8,12 +8,13 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use viewer_library::{StudyId, UnixTime};
 use viewer_pacs::{
-    Error, NodeId, PacsService, Reason, RetrieveCounts, RetrieveEnd, RetrieveEvent, RetrieveJob,
-    RetrieveReport, RetrieveRequest,
+    Copies, Error, Filed, NodeId, PacsService, Reason, RetrieveCounts, RetrieveEnd, RetrieveEvent,
+    RetrieveJob, RetrieveReport, RetrieveRequest,
 };
 
 /// Between two looks into the library while images arrive.
 const LOOK: Duration = Duration::from_millis(500);
+const MISFILED: &str = "The library has it for another patient than the node named";
 
 pub enum Step {
     Started(RetrieveJob),
@@ -22,7 +23,8 @@ pub enum Step {
     Done(RetrieveReport),
     /// Nothing more comes.
     Over,
-    Here(Option<Here>),
+    /// Also whether the library has the study for another patient than the one asked for.
+    Here(Option<Here>, bool),
 }
 
 /// What the library has of the study now.
@@ -33,6 +35,8 @@ pub struct Here {
     pub images: u32,
     /// Display series.
     pub series: u32,
+    /// With another name, ID or birth date than on the node.
+    pub differs: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -54,6 +58,8 @@ pub struct Retrieve {
     /// Open the study as soon as its first series is there.
     open: bool,
     pub here: Option<Here>,
+    /// The library has it only for another patient. It is not opened by itself then.
+    pub misfiled: bool,
     job: Option<RetrieveJob>,
     cancelled: bool,
     /// When the library was asked last, and whether it has not answered yet.
@@ -89,6 +95,14 @@ impl Retrieve {
 
     /// The state for a list, and whether it is a problem.
     pub fn text(&self) -> (String, bool) {
+        let (text, bad) = self.progress();
+        match self.misfiled && !self.is_running() {
+            true => (format!("{text}. {MISFILED}"), true),
+            false => (text, bad),
+        }
+    }
+
+    fn progress(&self) -> (String, bool) {
         let c = &self.counts;
         let of = |n: u32| match c.requested {
             Some(all) => format!("{n} of {all} images"),
@@ -162,6 +176,7 @@ impl Retrieves {
             state: State::Waiting,
             open,
             here: None,
+            misfiled: false,
             job: None,
             cancelled: false,
             looked: None,
@@ -231,8 +246,9 @@ impl Retrieves {
                 r.job = None;
                 return None;
             }
-            Step::Here(here) => {
+            Step::Here(here, others) => {
                 r.looking = false;
+                r.misfiled = here.is_none() && r.here.is_none() && others;
                 r.here = here.or(r.here);
                 found = here.map(|h| (r.what.clone(), h));
                 let ready = |h: &Here| !r.is_running() || h.series > 1;
@@ -305,11 +321,12 @@ fn begin(
 fn look(number: u32, what: RetrieveRequest, cx: &FeatureContext, post: Post<Answer>) {
     let library = cx.services.library.clone();
     cx.services.tasks.query(move |_| {
-        let find = || -> viewer_library::Result<Option<Here>> {
+        let find = || -> viewer_library::Result<(Option<Here>, bool)> {
             let rows = library.studies_by_study_instance_uid(&what.study_instance_uid)?;
-            // The same UID with two patients: the larger one, as in the query.
-            let Some(row) = rows.into_iter().max_by_key(|r| r.image_count) else {
-                return Ok(None);
+            let filed: Vec<Filed> = rows.iter().map(Filed::from).collect();
+            let copies = Copies::of(&filed, what.patient.as_ref());
+            let Some(row) = rows.into_iter().find(|r| Some(r.id) == copies.own) else {
+                return Ok((None, copies.other_patient));
             };
             let mut images = row.image_count;
             if let Some(uid) = &what.series_instance_uid {
@@ -317,13 +334,15 @@ fn look(number: u32, what: RetrieveRequest, cx: &FeatureContext, post: Post<Answ
                 let own = series.filter(|s| s.series_instance_uids.contains(uid));
                 images = own.map(|s| s.image_count).sum();
             }
-            Ok(Some(Here {
+            let here = Here {
                 study: row.id,
                 images,
                 series: row.series_count,
-            }))
+                differs: copies.differs,
+            };
+            Ok((Some(here), copies.other_patient))
         };
-        let here = find().ok().flatten();
-        post.send(Answer::Retrieve(number, Step::Here(here)));
+        let (here, others) = find().unwrap_or_default();
+        post.send(Answer::Retrieve(number, Step::Here(here, others)));
     });
 }

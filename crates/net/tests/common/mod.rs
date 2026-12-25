@@ -206,6 +206,7 @@ pub fn client(addr: SocketAddr) -> DicomClient {
 pub fn client_with(remote: RemoteNode) -> DicomClient {
     let mut config = ClientConfig::new("TEST-SCU");
     config.timeouts = Timeouts {
+        query: Duration::from_secs(20),
         connect: Duration::from_secs(5),
         association: Duration::from_secs(5),
         response: Duration::from_secs(20),

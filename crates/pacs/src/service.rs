@@ -270,9 +270,15 @@ impl PacsService {
         query::studies(&self.shared, nodes, search, |_| true)
     }
 
-    /// The series of a study on a node.
-    pub fn query_series(&self, node: NodeId, study_uid: &str) -> Result<QueryJob> {
-        query::series(&self.shared, node, study_uid)
+    /// The series of a study on a node. `patient` as the node named it, to compare them with the
+    /// study of this patient in the library.
+    pub fn query_series(
+        &self,
+        node: NodeId,
+        study_uid: &str,
+        patient: Option<&PatientKey>,
+    ) -> Result<QueryJob> {
+        query::series(&self.shared, node, study_uid, patient)
     }
 
     /// Fetch a study or series into the library, with the method set for the

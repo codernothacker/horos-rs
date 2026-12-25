@@ -16,8 +16,8 @@ use eframe::egui::{
 use std::time::Duration;
 use viewer_library::display_name;
 use viewer_pacs::{
-    AutoConfig, AutoId, AutoSearch, AutoStudy, Earlier, Found, NodeId, QueryEnd, Reason,
-    RetrieveRequest,
+    AutoConfig, AutoId, AutoSearch, AutoStudy, Earlier, Found, NodeId, PatientKey, QueryEnd,
+    Reason, RetrieveRequest,
 };
 
 const EVERY: [u64; 9] = [1, 5, 10, 15, 30, 60, 120, 360, 1440];
@@ -693,12 +693,13 @@ impl Auto {
 fn open_found(f: &AutoStudy, common: &Common, retrieves: &mut Retrieves) {
     let uid = f.study.study_instance_uid.clone();
     if f.state == Found::Here {
-        return common.open_local(uid);
+        return common.open_local(uid, PatientKey::of(&f.study));
     }
     let what = RetrieveRequest {
         study_instance_uid: uid,
         series_instance_uid: None,
         expected: f.study.image_count,
+        patient: Some(PatientKey::of(&f.study)),
     };
     retrieves.start(common, f.node, what, true);
 }
