@@ -494,11 +494,16 @@ impl ImageText<'_> {
         }
         more.extend(self.more.iter().map(|l| l.text.clone()));
         more.extend(self.probe.clone().filter(|p| !p.trim().is_empty()));
-        for words in more {
+        for (i, words) in more.into_iter().enumerate() {
             let galley = line(&words, body, Weight::Medium, dim, room);
-            let place = Rect::from_min_size(pos2(left, top), galley.size());
+            let mut place = Rect::from_min_size(pos2(left, top), galley.size());
+            if i == 0 && !self.repeated {
+                // The name of the series tells what was computed, so it is not left out as long
+                // as there is room below.
+                place = out.make_room(place, 1.0, inner);
+            }
             if out.is_free(place) && place.bottom() < inner.bottom() {
-                top += galley.size().y;
+                top = place.bottom();
                 out.put(place.min, Align2::LEFT_TOP, galley, dim);
             }
         }
@@ -609,9 +614,19 @@ impl ImageText<'_> {
         let font = look::text(size, Weight::Semi);
         let label = out.painter.layout_no_wrap(label, font, color);
         let space = vec2(length.max(label.size().x), label.size().y + 9.0);
-        let place = out.dodge(Align2::LEFT_BOTTOM.anchor_size(low.left_bottom(), space));
-        if !out.is_free(place) {
-            return;
+        let usual = Align2::LEFT_BOTTOM.anchor_size(low.left_bottom(), space);
+        let mut place = out.dodge(usual);
+        if place.top() < low.top().max(self.free.top()) || !out.is_free(place) {
+            // The small pictures leave nothing at the edge. Beside them, as low as possible.
+            let steps = |over: f32| (0..(over / 8.0).max(0.0) as u16).map(|i| f32::from(i) * 8.0);
+            let up = steps(low.height() / 2.0 - space.y);
+            let across = low.width() / 2.0 - space.x;
+            let mut places = up.flat_map(|y| steps(across).map(move |x| vec2(x, -y)));
+            let free = places.find(|by| out.is_free(usual.translate(*by).expand(3.0)));
+            match free {
+                Some(by) => place = usual.translate(by),
+                None => return,
+            }
         }
         let y = place.top() + 5.0;
         let (a, b) = (pos2(place.left(), y), pos2(place.left() + length, y));

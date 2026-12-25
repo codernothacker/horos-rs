@@ -96,6 +96,13 @@ fn study(app: &App, images: u32) -> Result<StudyId, String> {
     Ok(rows.next().ok_or("a study is missing")?.id)
 }
 
+/// The study with the lines. Files with ROIs count as images, and there are more and more.
+fn lines(app: &App) -> Result<StudyId, String> {
+    let mut rows = (0..2).filter_map(|i| app.browser.row(i));
+    let row = rows.find(|r| r.image_count != 24);
+    Ok(row.ok_or("the study with the lines is missing")?.id)
+}
+
 /// Draws a length and an area that `ci/print.py` finds on the paper, in the study with the
 /// lines.
 struct Measure;
@@ -167,8 +174,7 @@ impl Step for Measure {
 
 /// As the button of the viewer does, for the study with the lines.
 fn shown(app: &App) -> Result<Request, String> {
-    // With the file of its ROIs there are two.
-    let study = study(app, 2).or_else(|_| study(app, 1))?;
+    let study = lines(app)?;
     let view = app.view_of(study).and_then(|id| app.view(id));
     let view = view.ok_or("the study is not open")?;
     let command = Command::Print {
@@ -195,7 +201,7 @@ impl Step for Hand {
     }
 
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        let study = study(app, 2).or_else(|_| study(app, 1))?;
+        let study = lines(app)?;
         // To the front.
         stage.view = app.open(study, None);
         stage.tab = None;

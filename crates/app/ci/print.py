@@ -74,7 +74,7 @@ HAND = "Size of the pixels calibrated by hand"
 CHANGED = "Pixel values changed by hand"
 GOOD = "True size only as good as the calibration by hand"
 TRUE = "True size: 1 mm on paper is 1 mm in the patient"
-BAR = "50 mm calibrated by hand"
+BAR = "5 cm calibrated by hand"
 LENGTH = "Length 8.000 cm calibrated by hand"
 # For the names of the files: how long everything is in place of its size in the file, what is
 # written, and what must not be.

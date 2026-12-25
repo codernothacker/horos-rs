@@ -238,6 +238,17 @@ pub fn steps(restarts: usize) -> Steps {
                 false => Err("not calibrated".into()),
             },
         }),
+        Box::new(Act {
+            name: "volume-with-a-size-by-hand",
+            begin: |stage, app, ctx| {
+                let rois = stage.view_mut(app)?.rois_mut();
+                rois.close_panels();
+                rois.select_on(0, 0);
+                rois.start_volume(&ui(ctx));
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
         // The windows with the volume of the files are still open.
         Box::new(refused("no-3d-with-a-size-by-hand", Kind::Volume3d, 3)),
         Box::new(Volume {
