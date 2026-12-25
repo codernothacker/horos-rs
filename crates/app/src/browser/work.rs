@@ -7,7 +7,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{Arc, Mutex};
 use viewer_library::{
     Album, AlbumId, Conflict, ConflictId, Differences, Library, QuarantineEntry, Replaced, Result,
-    StudyId, StudyQuery, StudyRow, StudySort,
+    StudyId, StudyPart, StudyQuery, StudyRow, StudySort,
 };
 
 type Run = Box<dyn FnOnce(&Library) -> Done + Send>;
@@ -88,6 +88,16 @@ pub enum Done {
         result: std::result::Result<Vec<super::autoclean::Candidate>, String>,
     },
     Deleted(delete::Outcome),
+    /// What was merged into the study of a dialog.
+    Parts {
+        ticket: u64,
+        result: std::result::Result<Vec<StudyPart>, String>,
+    },
+    /// Studies were merged into this one or taken out of it, or why not.
+    Merged {
+        study: StudyId,
+        result: std::result::Result<(), String>,
+    },
     /// Windows asks for a program for an attached file.
     PaperAsked,
     /// An attached file was opened or saved, or why not.
@@ -280,6 +290,7 @@ impl Browser {
                 match &mut self.dialog {
                     Some(Dialog::Delete(d)) => d.facts = Some(result),
                     Some(Dialog::Comment(c)) => c.arrived(result),
+                    Some(Dialog::Merge(m)) => m.arrived(result),
                     _ => {}
                 }
             }
@@ -323,6 +334,14 @@ impl Browser {
                 }
             }
             Done::Deleted(outcome) => self.deleted(outcome),
+            Done::Parts { ticket, result } => {
+                if ticket == self.ticket
+                    && let Some(Dialog::Parts(p)) = &mut self.dialog
+                {
+                    p.arrived(result);
+                }
+            }
+            Done::Merged { study, result } => self.merged_now(study, result),
             Done::Paper(None) => {}
             Done::PaperAsked => self.say(crate::shell::ASKS, false),
             Done::Paper(Some(why)) => self.say(format!("The attached file: {why}"), true),

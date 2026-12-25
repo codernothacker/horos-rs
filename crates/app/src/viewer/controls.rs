@@ -444,6 +444,15 @@ impl StudyView {
         if hidden {
             return ("Name hidden".into(), look::day(&row.study_date));
         }
+        // Of merged studies the one of the image that is active.
+        let active = self.active().map(|c| &c.row);
+        let from = active.and_then(|r| r.merged_from.as_deref());
+        if row.merged_patients && active.is_some_and(|r| super::marked::Marked::of(r.id).is_some())
+        {
+            let about = "Each image says whose it is";
+            return ("Several patients".into(), about.into());
+        }
+        let row = from.map_or(row, |f| &f.study);
         // The family name first, as on the images of other programs.
         let name = person_name(&row.patient_name);
         let name = match name.trim() {

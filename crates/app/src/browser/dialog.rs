@@ -5,6 +5,7 @@ use super::autoclean::CleanDialog;
 use super::changes::CommentDialog;
 use super::decide::DecideDialog;
 use super::delete::DeleteDialog;
+use super::merge::{MergeDialog, PartsDialog};
 use super::papers::PapersDialog;
 use super::{Browser, BrowserContext};
 use crate::theme;
@@ -19,6 +20,8 @@ pub enum Dialog {
     Decide(DecideDialog),
     Clean(CleanDialog),
     Papers(PapersDialog),
+    Merge(MergeDialog),
+    Parts(PartsDialog),
 }
 
 impl Dialog {
@@ -26,7 +29,8 @@ impl Dialog {
         match self {
             Self::Name(_) | Self::DeleteAlbum(_) => 400.0,
             Self::Comment(_) => 460.0,
-            Self::Delete(_) | Self::Papers(_) => 560.0,
+            Self::Delete(_) | Self::Papers(_) | Self::Parts(_) => 560.0,
+            Self::Merge(_) => 720.0,
             Self::Smart(_) => 640.0,
             Self::Clean(_) => 680.0,
             Self::Decide(_) => 900.0,
@@ -145,6 +149,8 @@ impl Browser {
                     Dialog::Decide(d) => d.ui(ui, self),
                     Dialog::Clean(d) => d.ui(ui, self, cx),
                     Dialog::Papers(d) => d.ui(ui, self, cx),
+                    Dialog::Merge(d) => d.ui(ui, self),
+                    Dialog::Parts(d) => d.ui(ui, self),
                 }
             });
         // A click beside the dialog does nothing: it would throw away what was typed.

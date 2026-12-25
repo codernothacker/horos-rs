@@ -194,6 +194,15 @@ CREATE TABLE space_measure (
 ) STRICT;
 CREATE INDEX space_measure_study ON space_measure(study);
 ",
+    "
+-- Studies that are shown as one, see merge.rs. The study that this one was merged into, the
+-- one that both are shown in, and when.
+ALTER TABLE study ADD COLUMN merged_into INTEGER;
+ALTER TABLE study ADD COLUMN merged_root INTEGER;
+ALTER TABLE study ADD COLUMN merged_at INTEGER;
+CREATE INDEX study_merged_into ON study(merged_into) WHERE merged_into IS NOT NULL;
+CREATE INDEX study_merged_root ON study(merged_root) WHERE merged_root IS NOT NULL;
+",
 ];
 
 pub(crate) fn configure(db: &Connection) -> Result<()> {

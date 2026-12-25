@@ -293,7 +293,14 @@ impl Browser {
         if row.locked {
             parts.push("locked".into());
         }
+        if row.merged_count > 0 {
+            let words = super::table::merged_words(row.merged_count, row.merged_patients);
+            parts.push(words.trim_start_matches(", ").to_owned());
+        }
         parts.retain(|p| !p.is_empty());
+        if row.merged_patients && row.conflict_count == 0 {
+            return (parts.join(", "), WARN);
+        }
         if row.conflict_count > 0 {
             parts.push("files need a decision".into());
             return (parts.join(", "), WARN);

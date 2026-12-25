@@ -98,9 +98,10 @@ pub struct RoiSnapshot {
     pub stats: Option<Stats>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, Default)]
 pub struct Saved {
-    pub version: Version,
+    /// One, or of merged studies one for each that has ROIs.
+    pub versions: Vec<Version>,
     /// The identity that each ROI has in all versions.
     pub uids: Vec<(RoiId, String)>,
     /// ROIs that lie partly outside their image.
@@ -378,8 +379,106 @@ impl Store {
     }
 
     /// Saves everything as a new version. The files that were there stay as they are.
+    ///
+    /// Of merged studies each keeps the ROIs on its own images, as if they were not merged:
+    /// then they stay with them when the studies are parted again, and never get into a file
+    /// of another patient.
     pub fn save(&self, snapshot: &Snapshot) -> Result<Saved, SaveFailure> {
-        self.save_until(snapshot, Stop::Never)
+        let files = self.library.study_files(self.study).map_err(other)?;
+        let owner: HashMap<ImageId, StudyId> = files.iter().map(|f| (f.image, f.study)).collect();
+        let mut parts: Vec<StudyId> = Vec::new();
+        for file in &files {
+            if !parts.contains(&file.study) {
+                parts.push(file.study);
+            }
+        }
+        if parts.iter().all(|p| *p == self.study) {
+            return self.save_until(snapshot, Stop::Never);
+        }
+        let row = self.library.study(self.study).map_err(other)?;
+        if row.is_some_and(|r| r.locked) {
+            return Err(SaveFailure::Locked);
+        }
+        let uids: HashMap<&str, StudyId> = files
+            .iter()
+            .filter_map(|f| Some((f.sop_instance_uid.as_deref()?, f.study)))
+            .collect();
+        let mut all: Option<Saved> = None;
+        for part in parts {
+            let own = |image: &ImageId| owner.get(image).copied().unwrap_or(self.study) == part;
+            let mut wanted = snapshot.clone();
+            wanted.images.retain(|i| own(&i.place.image));
+            let of_part = |v: &Version| uids.get(v.sop_instance_uid.as_str()) == Some(&part);
+            wanted.before.retain(of_part);
+            if let Some(known) = &mut wanted.known {
+                known.retain(own);
+            }
+            wanted.any = wanted
+                .images
+                .first()
+                .map(|i| i.place.clone())
+                .or(wanted.any.filter(|p| own(&p.image)))
+                .or_else(|| {
+                    let first = files.iter().find(|f| f.study == part && f.has_pixels)?;
+                    Some(Place {
+                        image: first.image,
+                        source: FrameRef {
+                            path: first.path.clone(),
+                            frame: 0,
+                        },
+                    })
+                });
+            let store = Self {
+                library: self.library.clone(),
+                study: part,
+            };
+            let saved = store.save_changed(&wanted)?;
+            match &mut all {
+                None => all = Some(saved),
+                Some(all) => {
+                    all.versions.extend(saved.versions);
+                    all.uids.extend(saved.uids);
+                    all.clipped += saved.clipped;
+                    all.files.extend(saved.files);
+                }
+            }
+        }
+        Ok(all.unwrap_or_default())
+    }
+
+    /// Writes nothing when the library has exactly this already.
+    fn save_changed(&self, snapshot: &Snapshot) -> Result<Saved, SaveFailure> {
+        let there = self.load().map_err(SaveFailure::Other)?;
+        let wanted = snapshot.images.iter().flat_map(|i| {
+            let place = |r| (&i.place, r);
+            i.rois.iter().map(place)
+        });
+        let wanted: Vec<(&Place, &RoiSnapshot)> = wanted.collect();
+        let same = |(place, roi): &(&Place, &RoiSnapshot)| {
+            there.rois.iter().any(|f| {
+                f.place == **place && f.uid.is_some() && f.uid == roi.uid && f.roi == *roi.roi
+            })
+        };
+        let same = there.choices.is_empty()
+            && there.left_out == 0
+            && there.rois.len() == wanted.len()
+            && wanted.iter().all(same);
+        if !same {
+            return self.save_until(snapshot, Stop::Never);
+        }
+        let known = snapshot.known.as_ref();
+        if known.is_some_and(|known| there.files.iter().any(|f| !known.contains(f))) {
+            return Err(SaveFailure::Outdated);
+        }
+        let uids = wanted.iter();
+        Ok(Saved {
+            versions: there.before,
+            uids: uids
+                .filter_map(|w| Some((w.1.id, w.1.uid.clone()?)))
+                .collect(),
+            clipped: 0,
+            files: Vec::new(),
+        })
     }
 
     pub(super) fn save_until(&self, snapshot: &Snapshot, stop: Stop) -> Result<Saved, SaveFailure> {
@@ -445,7 +544,7 @@ impl Store {
         }
         files.extend(self.take_in(&ready, stop)?);
         Ok(Saved {
-            version: again.version,
+            versions: vec![again.version],
             uids,
             clipped: saved.clipped.len(),
             files,

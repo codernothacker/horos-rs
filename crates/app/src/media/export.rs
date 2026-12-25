@@ -62,7 +62,7 @@ pub fn collect(library: &Library, what: &What) -> Result<Chosen, String> {
     match what {
         What::Studies(ids) => {
             for id in ids {
-                studies.push((*id, library.study_files(*id).map_err(failed)?));
+                studies.extend(library.files_by_study(*id).map_err(failed)?);
             }
         }
         What::Series(ids) => {
@@ -79,7 +79,7 @@ pub fn collect(library: &Library, what: &What) -> Result<Chosen, String> {
     let mut out = Chosen::default();
     let mut images: Vec<ImageId> = Vec::new();
     for (n, (id, files)) in studies.into_iter().enumerate() {
-        let row = library.study(id).map_err(failed)?;
+        let row = library.separate_study(id).map_err(failed)?;
         let title = row.map_or_else(String::new, |r| {
             let date = browser::date(&r.study_date);
             let parts = [display_name(&r.patient_name), date, r.description];
@@ -195,7 +195,9 @@ impl Rois {
         let mut replaced = Vec::new();
         for study in studies {
             let files = library.study_files(study);
-            let files = files.map_err(|e| format!("The library cannot be read: {e}."))?;
+            let mut files = files.map_err(|e| format!("The library cannot be read: {e}."))?;
+            // What is merged into it comes on its own.
+            files.retain(|f| f.study == study);
             let rois = copies::find(&files);
             if rois.is_empty() {
                 continue;

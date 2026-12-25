@@ -41,6 +41,7 @@ mod import;
 mod inner;
 mod library;
 mod measure;
+mod merge;
 mod model;
 mod parse;
 mod pipeline;

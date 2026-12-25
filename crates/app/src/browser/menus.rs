@@ -186,6 +186,17 @@ impl Browser {
                 self.show_papers();
             }
         }
+        let several = egui::Button::new("Merge Selected Studies…");
+        let hint = "Shows them as one study. The files stay as they are.";
+        let merge = ui.add_enabled(studies.len() > 1, several);
+        let merge = merge.on_disabled_hover_text("Select two or more studies");
+        if merge.on_hover_text(hint).clicked() {
+            self.ask_merge();
+        }
+        if studies.len() == 1 && self.merged().is_some() && ui.button("Merged Studies…").clicked()
+        {
+            self.show_merged();
+        }
         search::sub(ui, "Add to album", |ui| {
             let overview = Arc::clone(&self.overview);
             for album in &overview.albums {

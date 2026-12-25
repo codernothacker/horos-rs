@@ -932,6 +932,7 @@ impl StudyView {
             who: (!hidden).then_some((name, about)),
             color: look::of_study(cx.place),
             other: 0.0,
+            by_image: self.row.as_ref().is_some_and(|r| r.merged_count > 0),
         }
     }
 

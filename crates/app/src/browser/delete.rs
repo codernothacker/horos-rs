@@ -212,6 +212,12 @@ impl DeleteDialog {
                 },
             );
         }
+        let merged: u32 = facts.studies.iter().map(|s| s.merged_count).sum();
+        if merged > 0 && facts.series.is_empty() {
+            let text = "Studies that were merged into these are deleted with them. To keep one, \
+                        take it out before, with Merged Studies\u{2026}";
+            ui.colored_label(theme::WARN, text);
+        }
         let open = facts
             .studies
             .iter()

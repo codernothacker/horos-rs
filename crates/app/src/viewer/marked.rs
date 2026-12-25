@@ -122,6 +122,7 @@ pub fn row_of(study: StudyId, id: SeriesId) -> Option<SeriesRow> {
     Some(SeriesRow {
         id,
         study,
+        merged_from: None,
         series_instance_uids: Vec::new(),
         split_label: String::new(),
         series_number: None,

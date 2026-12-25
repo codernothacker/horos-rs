@@ -15,6 +15,7 @@ use viewer_types::{FrameRef, PlaneGeometry};
 
 use crate::error::Result;
 use crate::grouping::{self, Order, Placed, Shape};
+use crate::merge;
 use crate::model::*;
 use crate::parse::{CONTENT_ID, Parsed};
 use crate::text::{fold, fold_words};
@@ -392,11 +393,9 @@ fn split_group(db: &Connection, study: StudyId, key: &str) -> Result<()> {
 
 /// After images were deleted: drop empty series, studies and patients.
 pub(crate) fn drop_empty(db: &Connection) -> Result<()> {
-    db.execute_batch(
-        "DELETE FROM series WHERE id NOT IN (SELECT series FROM image);
-         DELETE FROM study WHERE id NOT IN (SELECT study FROM image);
-         DELETE FROM patient WHERE id NOT IN (SELECT patient FROM study);",
-    )?;
+    db.execute_batch("DELETE FROM series WHERE id NOT IN (SELECT series FROM image);")?;
+    merge::drop_empty_studies(db)?;
+    db.execute_batch("DELETE FROM patient WHERE id NOT IN (SELECT patient FROM study);")?;
     Ok(())
 }
 

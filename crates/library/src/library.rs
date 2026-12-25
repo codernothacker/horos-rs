@@ -256,6 +256,43 @@ impl Library {
         search::namesakes(&self.inner.read(), patients)
     }
 
+    /// Show other studies in this one from now on, as one study. The files, the patients and
+    /// everything that is known of each stay as they are, so [`Self::unmerge`] brings back what
+    /// was there before. Images that arrive later for any of them are found in it too. A study
+    /// that was merged itself brings its parts along.
+    ///
+    /// The studies can be of different patients: ask the user before, see
+    /// [`StudyRow::merged_patients`]. Nothing is changed when one is locked.
+    ///
+    /// The number of a part goes on naming that part alone in all calls here, and is what
+    /// imports report; see [`Self::shown_in`]. The number of the study that is shown stands for
+    /// all of them.
+    pub fn merge_studies(&self, into: StudyId, others: &[StudyId]) -> Result<()> {
+        merge::merge(&self.inner, into, others)
+    }
+
+    /// Take these parts out again, see [`Self::parts`]. What was added to the shown study
+    /// since then, such as its status and its comment, stays with that one.
+    pub fn unmerge(&self, parts: &[StudyId]) -> Result<()> {
+        merge::undo(&self.inner, parts)
+    }
+
+    /// What was merged into this study, first merged first.
+    pub fn parts(&self, study: StudyId) -> Result<Vec<StudyPart>> {
+        merge::parts(&self.inner.read(), study)
+    }
+
+    /// The study that this one is shown in; itself when it is not merged.
+    pub fn shown_in(&self, study: StudyId) -> StudyId {
+        let found = merge::shown(&self.inner.read(), study);
+        found.ok().flatten().unwrap_or(study)
+    }
+
+    /// As [`Self::study`], without what is merged into it.
+    pub fn separate_study(&self, study: StudyId) -> Result<Option<StudyRow>> {
+        search::separate(&self.inner.read(), study)
+    }
+
     /// `None` when it does not exist.
     pub fn study(&self, study: StudyId) -> Result<Option<StudyRow>> {
         search::study(&self.inner.read(), study)
@@ -335,12 +372,34 @@ impl Library {
         Ok(frames.filter(|f| f.key_image).collect())
     }
 
-    /// Every file of a study, once each. Unlike [`Self::frames`] this has the
+    /// Every file of a study, once each. Those of studies that were merged into it come after
+    /// its own, and name the study they belong to. Unlike [`Self::frames`] this has the
     /// reports, documents, presentation states and other objects without
     /// pixels, so use it to send or export a study.
     pub fn study_files(&self, study: StudyId) -> Result<Vec<StoredFile>> {
-        // A study always has files, as has a series.
-        self.files("study", "i.study", &study)
+        let managed = |id| self.inner.file_path(id);
+        let db = self.inner.read();
+        let mut files = Vec::new();
+        for study in merge::members(&db, study)? {
+            files.extend(store::files_where(&db, "i.study", &study, &managed)?);
+        }
+        if files.is_empty() {
+            return Err(Error::NotFound("study"));
+        }
+        Ok(files)
+    }
+
+    /// As [`Self::study_files`], with the files of each study that was merged into it on their
+    /// own, so that they can be handed on as what they are.
+    pub fn files_by_study(&self, study: StudyId) -> Result<Vec<(StudyId, Vec<StoredFile>)>> {
+        let mut out: Vec<(StudyId, Vec<StoredFile>)> = Vec::new();
+        for file in self.study_files(study)? {
+            match out.last_mut().filter(|s| s.0 == file.study) {
+                Some(study) => study.1.push(file),
+                None => out.push((file.study, vec![file])),
+            }
+        }
+        Ok(out)
     }
 
     /// As [`Self::study_files`], for one display series.
@@ -373,18 +432,29 @@ impl Library {
         let db = self.inner.read();
         let sql = "SELECT title, text FROM study_note WHERE study = ?1 ORDER BY id";
         let mut query = db.prepare_cached(sql)?;
-        let rows = query.query_map([study], |r| {
-            Ok(StudyNote {
-                title: r.get(0)?,
-                text: r.get(1)?,
-            })
-        })?;
-        Ok(rows.collect::<rusqlite::Result<_>>()?)
+        let mut notes = Vec::new();
+        for study in merge::members(&db, study)? {
+            let rows = query.query_map([study], |r| {
+                Ok(StudyNote {
+                    title: r.get(0)?,
+                    text: r.get(1)?,
+                })
+            })?;
+            for note in rows {
+                notes.push(note?);
+            }
+        }
+        Ok(notes)
     }
 
     /// Files that belong to a study but are not DICOM, oldest first.
     pub fn attachments(&self, study: StudyId) -> Result<Vec<Attachment>> {
-        self.attachments_where("study", study.0)
+        let members = merge::members(&self.inner.read(), study)?;
+        let mut all = Vec::new();
+        for study in members {
+            all.extend(self.attachments_where("study", study.0)?);
+        }
+        Ok(all)
     }
 
     /// A read-only copy with the name of the attachment, to open it in another program. It is
@@ -516,11 +586,12 @@ impl Library {
         )
     }
 
-    /// Locked studies cannot be deleted.
+    /// Locked studies cannot be deleted or merged. Unlocking takes the lock from all that are
+    /// merged into it too.
     pub fn set_locked(&self, study: StudyId, locked: bool) -> Result<()> {
         self.change(
             "study",
-            "UPDATE study SET locked = ?2 WHERE id = ?1",
+            "UPDATE study SET locked = ?2 WHERE id = ?1 OR (merged_root = ?1 AND NOT ?2)",
             params![study, locked],
         )
     }
@@ -624,7 +695,7 @@ impl Library {
     pub fn remove_from_album(&self, album: AlbumId, studies: &[StudyId]) -> Result<()> {
         self.inner.write(|tx| {
             expect_album(tx, album, false)?;
-            for study in studies {
+            for study in &merge::with_members(tx, studies)? {
                 tx.execute(
                     "DELETE FROM album_study WHERE album = ?1 AND study = ?2",
                     params![album, study],
@@ -783,8 +854,29 @@ impl Library {
         let db = self.inner.read();
         // One state for all queries, whatever is imported meanwhile.
         let db = db.unchecked_transaction()?;
-        let keys = store::keys_of(&db, study)?;
-        let images = self.images(&db, "study", study.0)?;
+        let mut all = Vec::new();
+        for part in merge::members(&db, study)? {
+            let from = if part == study {
+                None
+            } else {
+                merge::from(&db, part)?.map(Arc::new)
+            };
+            for (mut row, frames) in self.series_of_one(&db, part)? {
+                row.study = study;
+                row.merged_from.clone_from(&from);
+                all.push((row, frames));
+            }
+        }
+        Ok(all)
+    }
+
+    fn series_of_one(
+        &self,
+        db: &Connection,
+        study: StudyId,
+    ) -> Result<Vec<(SeriesRow, Vec<FrameEntry>)>> {
+        let keys = store::keys_of(db, study)?;
+        let images = self.images(db, "study", study.0)?;
         let mut of_series: HashMap<SeriesId, Vec<&ImageRow>> = HashMap::new();
         // Display series that each real series is spread over.
         let mut spread: HashMap<&str, HashSet<SeriesId>> = HashMap::new();
@@ -830,6 +922,7 @@ impl Library {
             let row = SeriesRow {
                 id,
                 study,
+                merged_from: None,
                 series_instance_uids: uids,
                 split_label: label.join(", "),
                 modality: r.get(2)?,

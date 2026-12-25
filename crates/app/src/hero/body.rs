@@ -490,6 +490,7 @@ mod tests {
         SeriesRow {
             id: SeriesId(id),
             study: StudyId(1),
+            merged_from: None,
             series_instance_uids: Vec::new(),
             split_label: String::new(),
             series_number: None,

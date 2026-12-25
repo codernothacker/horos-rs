@@ -15,6 +15,7 @@ mod icons;
 mod importing;
 mod lower;
 mod menus;
+mod merge;
 mod names;
 mod outline;
 mod page;

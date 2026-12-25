@@ -264,7 +264,11 @@ fn compared(local: Option<&LocalCopy>, count: Option<u32>) -> Option<LocalCopy> 
 
 fn local_studies(shared: &Shared) -> viewer_library::Result<Local> {
     let mut out = Local::new();
-    for row in shared.library.studies(&StudyQuery::default())?.rows {
+    let all = StudyQuery {
+        separate: true,
+        ..StudyQuery::default()
+    };
+    for row in shared.library.studies(&all)?.rows {
         let Some(uid) = row.study_instance_uid else {
             continue;
         };

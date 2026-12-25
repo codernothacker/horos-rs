@@ -668,6 +668,7 @@ impl Browser {
         };
         let cells: Vec<String> = input.places.iter().map(cell).collect();
         let (locked, clash) = (row.locked, row.conflict_count > 0);
+        let (merged, patients) = (row.merged_count, row.merged_patients);
         let akin = patient.is_some_and(|(this, p)| this != study && p == row.patient);
         let several = row.series_count > 0;
         let age = dates::since(&row.study_date, &row.study_time, input.now);
@@ -676,6 +677,9 @@ impl Browser {
             let mut text = cells.join(", ");
             for (on, mark) in [(locked, ", locked"), (clash, ", needs a decision")] {
                 text += if on { mark } else { "" };
+            }
+            if merged > 0 {
+                text += &merged_words(merged, patients);
             }
             WidgetInfo::selected(Role::Button, true, selected, text)
         });
@@ -720,6 +724,9 @@ impl Browser {
                 }
                 if locked && !input.places.iter().any(|p| p.column == Column::Lock) {
                     mark(&icons::Lock, DIM);
+                }
+                if merged > 0 {
+                    mark(&icons::Merged, if patients { look::WARN } else { INK });
                 }
             }
             let text = cells[i].as_str();
@@ -1167,6 +1174,16 @@ fn draw_text(
     };
     let place = align.align_size_within_rect(galley.size(), cell);
     ui.painter().galley(place.min, galley, color);
+}
+
+/// Said after the values of a merged study.
+pub(super) fn merged_words(n: u32, patients: bool) -> String {
+    let with = if patients {
+        " of different patients"
+    } else {
+        ""
+    };
+    format!(", {} merged into it{with}", words::studies(n as usize))
 }
 
 #[cfg(test)]

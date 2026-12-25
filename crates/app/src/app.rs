@@ -909,6 +909,10 @@ impl App {
 
     /// Opens a study, or shows it when it is open already.
     pub fn open(&mut self, study: StudyId, series: Option<SeriesId>) -> Option<ViewId> {
+        let study = match &self.shelf {
+            Shelf::Open(library) => library.shown_in(study),
+            _ => study,
+        };
         // Another study would stay behind the one that covers the screen.
         let covering = self.full_screen.map(|f| f.0);
         let same = |v: &StudyView| v.study == study && covering == Some(Tab::View(v.id));
@@ -2007,7 +2011,12 @@ impl App {
     }
 
     fn on_views_of(&mut self, study: StudyId, work: impl Fn(&mut StudyView, Services)) {
-        let views = self.views.values().filter(|v| v.study == study);
+        let shown = match &self.shelf {
+            Shelf::Open(library) => library.shown_in(study),
+            _ => study,
+        };
+        let views = self.views.values();
+        let views = views.filter(|v| v.study == study || v.study == shown);
         let views: Vec<ViewId> = views.map(|v| v.id).collect();
         for view in views {
             self.with_view(view, &work);
@@ -2083,7 +2092,13 @@ impl App {
                 self.open_marked(marked, studies, within);
             }
             Request::CloseStudies(studies) => {
-                let views = self.views.values().filter(|v| studies.contains(&v.study));
+                // Also one that was opened before it was merged into one of them.
+                let shown = |study| match &self.shelf {
+                    Shelf::Open(library) => library.shown_in(study),
+                    _ => study,
+                };
+                let views = self.views.values();
+                let views = views.filter(|v| studies.contains(&shown(v.study)));
                 let views: Vec<ViewId> = views.map(|v| v.id).collect();
                 for view in views {
                     self.close_view(view);

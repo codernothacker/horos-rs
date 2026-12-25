@@ -4,6 +4,7 @@
 //! `{:?}` in a log line does no harm.
 
 use std::fmt;
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use viewer_types::FrameRef;
@@ -122,6 +123,22 @@ pub struct StudyRow {
     pub key_image_count: u32,
     /// Files waiting for a decision, see [`crate::Library::conflicts`].
     pub conflict_count: u32,
+    /// Studies that were merged into this one, see [`crate::Library::merge_studies`]. The
+    /// counts and modalities are those of all of them, the texts, dates and the state are its
+    /// own.
+    pub merged_count: u32,
+    /// Whether one of those is of another patient, by name, ID or birth date.
+    pub merged_patients: bool,
+}
+
+/// A study that was merged into another one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct StudyPart {
+    /// With its own values and counts, without the parts of its own.
+    pub study: StudyRow,
+    pub merged: UnixTime,
+    /// What had been merged into it before.
+    pub parts: Vec<StudyPart>,
 }
 
 /// A text about a study from another program, for reading only. `Debug` prints no text.
@@ -197,7 +214,12 @@ pub enum Filled {
 #[derive(Clone, PartialEq)]
 pub struct SeriesRow {
     pub id: SeriesId,
+    /// The one that was asked for.
     pub study: StudyId,
+    /// The study it belongs to when that was merged into the other one, see
+    /// [`crate::Library::merge_studies`]. Its texts and its patient are the right ones for the
+    /// images of the series.
+    pub merged_from: Option<Arc<MergedFrom>>,
     /// The real UIDs of the files in it: normally one, several for the
     /// combined localizers, none when the files have no UID.
     pub series_instance_uids: Vec<String>,
@@ -219,6 +241,14 @@ pub struct SeriesRow {
     pub key_image_count: u32,
     /// Frame in the middle of the display order. `None` without pixels.
     pub representative: Option<FrameEntry>,
+}
+
+/// Where a series of a merged study comes from.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MergedFrom {
+    pub study: StudyRow,
+    /// Not the patient of the study that it is shown in.
+    pub other_patient: bool,
 }
 
 /// One frame of a series.
@@ -245,6 +275,7 @@ pub enum AlbumKind {
 pub struct StoredFile {
     pub image: ImageId,
     pub series: SeriesId,
+    /// The study of the file, also when that is merged into the one that was asked for.
     pub study: StudyId,
     pub path: std::path::PathBuf,
     /// `None` when the file has none.

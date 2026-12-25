@@ -42,9 +42,12 @@ pub enum Error {
     NoCopy(Box<Error>),
     #[error("the {0} is not in the library")]
     NotFound(&'static str),
-    /// Nothing was deleted.
-    #[error("{} locked studies cannot be deleted", .0.len())]
+    /// Nothing was changed.
+    #[error("{} locked studies cannot be deleted or merged", .0.len())]
     Locked(Vec<StudyId>),
+    /// Less than two studies, or they are merged already.
+    #[error("there are no two studies to merge")]
+    NothingToMerge,
     /// Manual and smart albums take different calls.
     #[error("this does not work with this kind of album")]
     WrongAlbumKind,

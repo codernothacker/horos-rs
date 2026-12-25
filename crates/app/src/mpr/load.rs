@@ -66,7 +66,8 @@ fn look_up(library: &Library, id: SeriesId) -> Result<Found, viewer_library::Err
     };
     for row in library.studies_by_study_instance_uid(&uid)? {
         let series = library.series(row.id)?;
-        if series.iter().any(|s| s.id == id) {
+        // Of merged studies the one that the series belongs to, as it can be of another patient.
+        if series.iter().any(|s| s.id == id && s.merged_from.is_none()) {
             let measures = library.space_measures(row.id)?;
             found.measures = Some(Arc::new(measure::Store::new(measures)));
             found.study = Some(Study { row, series });
@@ -176,6 +177,7 @@ mod tests {
         let row = |id, uid: &str, label: &str| SeriesRow {
             id: SeriesId(id),
             study: StudyId(1),
+            merged_from: None,
             series_instance_uids: vec![uid.into()],
             split_label: label.into(),
             series_number: Some(3),

@@ -7,11 +7,11 @@ use rusqlite::{Connection, OptionalExtension};
 use crate::error::{Error, Result};
 use crate::inner::{Inner, now};
 use crate::model::{DeleteReport, PatientId, SeriesId, StudyId, UnixTime};
-use crate::store;
+use crate::{merge, store};
 
 /// Rules as in Horos, but nothing is ever deleted by itself.
 ///
-/// Studies that are locked, in a manual album, arrived in the last seven days,
+/// Studies that are locked, merged, in a manual album, arrived in the last seven days,
 /// or with conflicts that wait for a decision are never proposed. The date rules look at all studies of a patient
 /// together, so a recent examination protects the older ones.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -70,8 +70,9 @@ const DAY: i64 = 86400;
 
 pub(crate) fn delete_studies(library: &Inner, studies: &[StudyId]) -> Result<DeleteReport> {
     let report = library.write(|tx| {
-        refuse_locked(tx, studies)?;
-        delete(tx, studies)
+        let studies = merge::with_members(tx, studies)?;
+        refuse_locked(tx, &studies)?;
+        delete(tx, &studies)
     })?;
     finish(library, report)
 }
@@ -79,6 +80,7 @@ pub(crate) fn delete_studies(library: &Inner, studies: &[StudyId]) -> Result<Del
 /// Remove the files of what was deleted. After a crash before or in here the
 /// journal has them removed on the next start.
 fn finish(library: &Inner, mut report: DeleteReport) -> Result<DeleteReport> {
+    merge::note(library);
     let sweep = library.sweep()?;
     report.files_removed = sweep.removed;
     report.files_pending = sweep.stuck;
@@ -147,7 +149,11 @@ pub(crate) fn delete_series(library: &Inner, series: &[SeriesId]) -> Result<Dele
             studies.extend(study);
         }
         let studies: Vec<StudyId> = studies.into_iter().collect();
-        refuse_locked(tx, &studies)?;
+        let mut protected = Vec::new();
+        for study in &studies {
+            protected.extend(merge::shown(tx, *study)?);
+        }
+        refuse_locked(tx, &merge::with_members(tx, &protected)?)?;
         let mut report = DeleteReport::default();
         for id in series {
             delete_images(tx, "series", id.0, &mut report)?;
@@ -182,7 +188,9 @@ pub(crate) fn propose(library: &Inner, policy: &AutocleanPolicy) -> Result<Vec<C
     let db = library.read();
     let mut query = db.prepare(
         "SELECT id, patient, date, max(ifnull(date_opened, 0), date_added),
-            locked <> 0 OR date_added > ?1 OR id IN (SELECT study FROM album_study)
+            locked <> 0 OR merged_into IS NOT NULL
+                OR id IN (SELECT merged_into FROM study WHERE merged_into IS NOT NULL)
+                OR date_added > ?1 OR id IN (SELECT study FROM album_study)
                 OR id IN (SELECT i.study FROM image i JOIN conflict c ON c.image = i.id),
             comment <> '' OR EXISTS
                 (SELECT 1 FROM series c WHERE c.study = s.id AND c.comment <> '')
@@ -274,7 +282,9 @@ pub(crate) fn propose(library: &Inner, policy: &AutocleanPolicy) -> Result<Vec<C
 pub(crate) fn apply(library: &Inner, studies: &[StudyId]) -> Result<CleanReport> {
     let mut report = library.write(|tx| {
         let mut query = tx.prepare_cached(
-            "SELECT locked = 0 AND id NOT IN (SELECT study FROM album_study)
+            "SELECT locked = 0 AND merged_into IS NULL
+                AND id NOT IN (SELECT merged_into FROM study WHERE merged_into IS NOT NULL)
+                AND id NOT IN (SELECT study FROM album_study)
                 AND id NOT IN (SELECT i.study FROM image i JOIN conflict c ON c.image = i.id)
              FROM study WHERE id = ?1",
         )?;
