@@ -25,6 +25,7 @@ viewer-video = { path = "../../crates/video" }
 viewer-media = { path = "../../crates/media" }
 viewer-migrate = { path = "../../crates/migrate" }
 viewer-fetch = { path = "../../crates/fetch" }
+viewer-plugin = { path = "../../crates/plugin" }
 viewer-report = { path = "../../crates/report" }
 viewer-pacs = { path = "../../crates/pacs" }
 viewer-render = { path = "../../crates/render" }

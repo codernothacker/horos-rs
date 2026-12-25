@@ -26,6 +26,7 @@ pub mod order;
 mod pair;
 #[cfg(test)]
 mod pair_tests;
+mod preview;
 mod scout;
 mod session;
 mod settings;
@@ -49,6 +50,7 @@ pub use controls::taken as floating_places;
 pub use controls::{style as floating_style, take as take_place, taken as places_taken};
 pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
+pub use preview::{Preview, Subject};
 pub use session::{SavedPicture, SavedView};
 pub use settings::Settings;
 pub use single::Single;
@@ -188,6 +190,8 @@ pub struct StudyView {
     dragging: bool,
     /// Filters, subtraction and the panels for them.
     tools: tools::Tools,
+    /// See `preview.rs`.
+    plugins: preview::Held,
 }
 
 /// What a view needs from the application to draw itself.
@@ -214,6 +218,8 @@ pub struct ViewContext<'a> {
     pub place: usize,
     /// What has to be visible in every window, and why.
     pub notes: Vec<(String, String)>,
+    /// The plug-ins that are switched on.
+    pub plugins: Arc<Vec<crate::plugins::Offer>>,
     /// For the application.
     pub requests: Vec<ViewRequest>,
 }
@@ -294,6 +300,7 @@ impl StudyView {
             tools: tools::Tools::default(),
             dropped: None,
             pairing: pair::Pairing::default(),
+            plugins: preview::Held::default(),
         };
         view.read(services);
         let library = services.library.clone();
@@ -978,6 +985,7 @@ impl StudyView {
     fn tile_grid(&mut self, ui: &mut Ui, stage: Stage, cx: &mut ViewContext) {
         let own = ui.max_rect();
         let [images, free] = self.room(own, stage);
+        self.plugins.free = Some(free);
         let line = stage.text_line(own);
         // Nothing is painted twice.
         let [top, bottom] = [images.top(), images.bottom()];

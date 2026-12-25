@@ -28,6 +28,7 @@ viewer-types = { path = "../crates/types" }
 viewer-video = { path = "../crates/video", features = ["fuzzing"] }
 viewer-media = { path = "../crates/media" }
 viewer-web = { path = "../crates/web", features = ["fuzzing"] }
+viewer-plugin = { path = "../crates/plugin" }
 
 # To encode the seeds.
 charls = { version = "0.4.2", features = ["static"] }
@@ -38,6 +39,7 @@ flate2 = "1"
 openjp2 = { version = "0.7.2", default-features = false }
 turbojpeg-sys = { version = "1.2", default-features = false, features = ["cmake"] }
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
+wat = "1"
 
 # What `viewer-net` uses: `net_server` includes its modules, as they are private.
 bytes = "1.11"
@@ -108,6 +110,11 @@ test = false
 [[bin]]
 name = "deid"
 path = "targets/deid.rs"
+test = false
+
+[[bin]]
+name = "plugin"
+path = "targets/plugin.rs"
 test = false
 
 [[bin]]

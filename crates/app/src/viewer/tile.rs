@@ -674,8 +674,9 @@ impl Content {
                 image: entry.image,
                 source: entry.source.clone(),
             };
-            // ROIs measure the pixels before a filter or a mask, as in Horos.
-            let frame = Arc::clone(shown.frame.before.as_ref().unwrap_or(&shown.frame));
+            // ROIs measure the pixels before a filter or a mask, as in Horos, and not what a
+            // plug-in has made.
+            let frame = cell.original()?;
             let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
             canvas.room = self.free.intersect(rect);
             canvas.texts = cell.written.iter().map(|w| w.1).collect();
@@ -686,6 +687,12 @@ impl Content {
 
     pub fn cells(&self) -> &[Cell] {
         &self.cells
+    }
+
+    pub(super) fn set_preview(&mut self, preview: &Option<Arc<super::Preview>>) {
+        self.cells
+            .iter_mut()
+            .for_each(|c| c.preview.clone_from(preview));
     }
 
     /// Puts the wanted images on screen.
@@ -994,7 +1001,8 @@ impl Content {
             let mut down = *down;
             let edits = shown.and_then(|o| o.frame.header.edits.as_ref());
             let edits = edits.map(|e| self.edit_marks(e)).unwrap_or_default();
-            let marks = changed.into_iter().chain(slab).chain(edits);
+            let preview = cell_shown.preview_mark();
+            let marks = changed.into_iter().chain(preview).chain(slab).chain(edits);
             for mark in marks.chain(self.over_marks(cell_shown)) {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
                 down += place.0.height() + 4.0;

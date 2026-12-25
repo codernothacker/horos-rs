@@ -61,6 +61,7 @@ fn main() {
     web(&mut out);
     albums(&mut out);
     fetched(&mut out);
+    plugins(&mut out);
     out.choice(
         "deid",
         0x80,
@@ -776,5 +777,55 @@ fn fetched(out: &mut Out) {
         zip.start_file("zeros", options.large_file(true)).unwrap();
         zip.write_all(&[0; 5000]).unwrap();
         out.put("fetch_zip", &zip.finish().unwrap().into_inner());
+    }
+}
+
+/// The manifests of the examples, a package, a module that uses every function, and results.
+fn plugins(out: &mut Out) {
+    let manifests: [&[u8]; 3] = [
+        include_bytes!("../../plugins/median-filter/plugin.json"),
+        include_bytes!("../../plugins/roi-threshold/plugin.json"),
+        include_bytes!("../../plugins/series-table/plugin.json"),
+    ];
+    let module = wat::parse_str(
+        r#"(module
+        (import "viewer_v1" "input_length" (func $length (result i32)))
+        (import "viewer_v1" "input_read" (func $input (param i32)))
+        (import "viewer_v1" "frame_read" (func $read (param i32 i32 i32)))
+        (import "viewer_v1" "frame_write" (func $write (param i32 i32 i32)))
+        (import "viewer_v1" "output" (func $output (param i32 i32)))
+        (import "viewer_v1" "progress" (func $progress (param f64)))
+        (import "viewer_v1" "fail" (func $fail (param i32 i32)))
+        (memory (export "memory") 1) (data (i32.const 100) "{\"message\":\"a\"}")
+        (table 2 funcref) (elem (i32.const 0) $one)
+        (func $one (param $n i32)
+          (call $read (local.get $n) (i32.const 0) (i32.const 16))
+          (f32.store (i32.const 4) (f32.mul (f32.load (i32.const 0)) (f32.const 2)))
+          (call $write (local.get $n) (i32.const 0) (i32.const 16)))
+        (func (export "run") (local $n i32)
+          (call $input (i32.const 1000))
+          (if (i32.eqz (call $length)) (then (call $fail (i32.const 100) (i32.const 5))))
+          (loop $l
+            (call_indirect (param i32) (local.get $n) (i32.const 0))
+            (call $progress (f64.convert_i32_u (local.get $n)))
+            (local.set $n (i32.add (local.get $n) (i32.const 1)))
+            (br_if $l (i32.lt_u (local.get $n) (i32.const 2))))
+          (drop (memory.grow (i32.const 1)))
+          (memory.fill (i32.const 0) (i32.const 1) (i32.const 50))
+          (call $output (i32.const 100) (i32.const 15))))"#,
+    );
+    let module = module.unwrap();
+    for manifest in manifests {
+        out.choice("plugin", 0, manifest);
+        let package = viewer_plugin::pack(manifest, &module, Some(b"MIT"), None);
+        out.choice("plugin", 1, &package.unwrap());
+    }
+    out.choice("plugin", 2, &module);
+    for result in [
+        r#"{"rois":[{"image":1,"name":"a","comment":"b","color":[1,0,0.5],"shape":{"polygon":[[0,0],[1,0],[1,2.5]]}},{"image":0,"shape":{"mask":{"column":1,"row":0,"width":2,"height":2,"runs":[1,3]}}}]}"#,
+        r#"{"rois":[{"image":0,"shape":{"oval":{"center":[1,2],"radii":[1,1]}}},{"image":0,"shape":{"curve":[[0,0],[1,0],[1,2]]}},{"image":0,"shape":{"line":[[0,0],[1,1]]}}]}"#,
+        r#"{"message":"a","table":{"title":"t","columns":[{"name":"a","unit":"mm","decimals":2},{"name":"b"}],"rows":[[1.5,"x"],[null,"=1"]]}}"#,
+    ] {
+        out.choice("plugin", 3, result.as_bytes());
     }
 }

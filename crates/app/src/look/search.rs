@@ -120,6 +120,7 @@ const OTHER_WORDS: &[(&str, &str)] = &[
     ("Navigator Panel", "thumbnails strip overview"),
     ("SUV", "bq pet unit"),
     ("Query", "pacs search find retrieve"),
+    ("Plugins Manager", "extension add-on install sandbox"),
 ];
 
 /// Where all menus are drawn open: beside the window. The same in both contexts, so that the
