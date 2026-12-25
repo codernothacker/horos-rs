@@ -25,8 +25,16 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 }
 
 /// Nothing may cover anything at these widths.
-fn widths() -> [Box<dyn Step>; 4] {
-    [Some(1000.0), Some(1600.0), Some(2752.0), None].map(|w| Box::new(Width(w, 0)) as Box<dyn Step>)
+fn widths(panels: bool) -> Vec<Box<dyn Step>> {
+    let mut all = vec![(Some(1000.0), false)];
+    all.extend([1600.0, 2752.0].map(|w| (Some(w), panels)));
+    if panels {
+        // There is room for one panel only, so it takes the place of the other.
+        all.push((Some(1000.0), true));
+    }
+    all.push((None, false));
+    let step = |(width, position)| Box::new(Width(width, position, 0)) as Box<dyn Step>;
+    all.into_iter().map(step).collect()
 }
 
 fn angiogram() -> Vec<Box<dyn Step>> {
@@ -96,7 +104,7 @@ fn angiogram() -> Vec<Box<dyn Step>> {
         }),
         Box::new(Pixels),
     ];
-    steps.extend(widths());
+    steps.extend(widths(false));
     steps.push(Box::new(CloseStudy { then_all: false }));
     steps
 }
@@ -207,7 +215,7 @@ fn order() -> Vec<Box<dyn Step>> {
             },
         }),
     ];
-    steps.extend(widths());
+    steps.extend(widths(true));
     steps.push(Box::new(Act {
         name: "panels-closed",
         begin: |stage, app, _| {
@@ -356,23 +364,35 @@ fn screen(ctx: &egui::Context) -> Result<egui::Vec2, String> {
 
 /// Another width of the window, or that of before. The screen of the machine is not as wide as
 /// the widest, so everything is made smaller there instead.
-struct Width(Option<f32>, u32);
+/// With the panel for the 3D position, if that is wanted.
+struct Width(Option<f32>, bool, u32);
 
 impl Step for Width {
     fn name(&self) -> String {
         match self.0 {
+            Some(width) if self.1 => format!("width-{width:.0}-position"),
             Some(width) => format!("width-{width:.0}"),
             None => "width-of-before".into(),
         }
     }
 
-    fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
+    fn begin(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
+        // The comparison of the pixels was without texts.
+        app.settings_mut().viewer.annotations = true;
+        stage
+            .view_mut(app)?
+            .apply_to_all(&Command::SetZoom(Zoom::Fit));
         let screen = screen(ctx)?;
         let width = self.0.unwrap_or(1376.0);
         let zoom = ((screen.x - 24.0) / width).min(1.0);
         ctx.set_zoom_factor(zoom);
         let height = (width * 0.6).min((screen.y - 100.0) / zoom);
-        self.1 = 0;
+        self.2 = 0;
         let size = ViewportCommand::InnerSize(vec2(width, height));
         ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
         ctx.request_repaint();
@@ -395,8 +415,11 @@ impl Step for Width {
             ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
             ctx.request_repaint();
         }
-        if there && self.1 < 10 {
-            self.1 += 1;
+        if there && self.2 < 10 {
+            self.2 += 1;
+            if self.1 && self.2 == 5 {
+                stage.view_mut(app)?.show_position(true);
+            }
             // The tools of the dock open, and no button is below the pointer.
             let at = ctx.content_rect().center_bottom() - vec2(0.0, 4.0);
             super::send_events(ctx, vec![egui::Event::PointerMoved(at)]);
