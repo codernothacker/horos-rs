@@ -136,6 +136,8 @@ pub enum Warning {
         images: usize,
         slices: usize,
     },
+    /// Which way the images lie in the patient is only a guess.
+    UnknownSides,
 }
 
 impl fmt::Display for Warning {
@@ -173,6 +175,10 @@ impl fmt::Display for Warning {
             Self::NoCommonSuvFactor => {
                 write!(f, "SUV is not available: its factor varies between slices.")
             }
+            Self::UnknownSides => write!(
+                f,
+                "The sides of the patient are not known. The letters are only a guess."
+            ),
             Self::ChangedValues { images, slices } => write!(
                 f,
                 "Pixel values changed by hand in {images} of {slices} images. This is not what \
@@ -387,6 +393,9 @@ impl StackPlan {
         if images > 0 {
             let slices = frames.len();
             warnings.push(Warning::ChangedValues { images, slices });
+        }
+        if frames.iter().any(|f| headers[*f].file.sides_unknown) {
+            warnings.push(Warning::UnknownSides);
         }
         if let Spacing::Resampled {
             smallest_mm,
@@ -903,6 +912,11 @@ impl SeriesVolume {
     }
 
     /// To be shown with the images.
+    /// See [`Warning::UnknownSides`].
+    pub fn sides_unknown(&self) -> bool {
+        self.warnings.contains(&Warning::UnknownSides)
+    }
+
     pub fn warnings(&self) -> &[Warning] {
         &self.warnings
     }

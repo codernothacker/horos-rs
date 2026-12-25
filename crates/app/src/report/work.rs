@@ -43,6 +43,7 @@ pub struct Shown {
 
 /// All reports in a PDF, the newest first, and how many files cannot be read.
 pub fn versions(library: &Library, study: StudyId) -> Result<(Vec<Shown>, usize), String> {
+    let _held = library.hold_files();
     let files = library.study_files(study).map_err(text)?;
     let files = files.iter().filter(|f| is_report(f));
     let (mut out, mut unreadable) = (Vec::new(), 0);
@@ -106,11 +107,48 @@ fn heads(all: &[Shown], from: &[String]) -> Vec<Version> {
         .collect()
 }
 
-/// The first image of the study that can be read.
-fn image(files: &[StoredFile]) -> Result<DicomFile, String> {
-    let images = files.iter().filter(|f| f.has_pixels).take(20);
-    let image = images.filter_map(|f| DicomFile::open(&f.path).ok()).next();
-    image.ok_or("No image of the study can be read.".into())
+fn other_study(version: &Version, subject: &Subject) -> bool {
+    version.study_instance_uid != subject.study_instance_uid
+}
+
+/// The first image of the study that can be read. It says whose report it is, so it is never
+/// one of a study that was merged into this one.
+fn image(files: &[StoredFile], study: StudyId) -> Result<DicomFile, String> {
+    let own = files.iter().filter(|f| f.study == study && f.has_pixels);
+    let image = own
+        .take(20)
+        .filter_map(|f| DicomFile::open(&f.path).ok())
+        .next();
+    image.ok_or("No image of the study can be read, so no report can be made for it.".into())
+}
+
+/// Whom a report is about: the study itself, without what is merged into it.
+fn subject(library: &Library, study: StudyId, image: &DicomFile) -> Result<Subject, String> {
+    let uid = image.metadata().study_instance_uid.clone();
+    let uid =
+        uid.ok_or("The images have no Study Instance UID, so no report can belong to them.")?;
+    let row = library.separate_study(study).map_err(text)?;
+    let row = row.ok_or("The study is not in the library any more.")?;
+    Ok(Subject {
+        study_instance_uid: uid,
+        patient_id: row.patient_id,
+    })
+}
+
+/// The image that a draft is finished with. Fails unless study and patient are the ones that
+/// the draft was begun for.
+fn image_for(
+    library: &Library,
+    study: StudyId,
+    files: &[StoredFile],
+    draft: &Shared,
+) -> Result<DicomFile, String> {
+    let image = image(files, study)?;
+    if *draft.lock().subject() != subject(library, study, &image)? {
+        let text = "The draft was begun for another study or another patient. Begin a new report.";
+        return Err(text.into());
+    }
+    Ok(image)
 }
 
 /// What a new report is made of.
@@ -134,11 +172,21 @@ pub fn new_report(
     drafts: &Drafts,
     wish: Wish,
 ) -> Result<(Draft, Vec<String>), String> {
+    let _held = library.hold_files();
     let files = library.study_files(wish.study).map_err(text)?;
-    let file = image(&files)?;
-    let uid = file.metadata().study_instance_uid.clone();
-    let uid =
-        uid.ok_or("The images have no Study Instance UID, so no report can belong to them.")?;
+    let file = image(&files, wish.study)?;
+    let subject = subject(library, wish.study, &file)?;
+    if !wish.replaces.is_empty() {
+        let (all, _) = versions(library, wish.study)?;
+        if heads(&all, &wish.replaces)
+            .iter()
+            .any(|v| other_study(v, &subject))
+        {
+            let text = "This report belongs to a study that was merged into this one. Open that \
+                        study on its own to replace it.";
+            return Err(text.into());
+        }
+    }
     let row = library.study(wish.study).map_err(text)?;
     let row = row.ok_or("The study is not in the library any more.")?;
     let mut notes = Vec::new();
@@ -208,10 +256,6 @@ pub fn new_report(
                     links to other files.";
         notes.push(text.into());
     }
-    let subject = Subject {
-        study_instance_uid: uid,
-        patient_id: row.patient_id,
-    };
     let draft = drafts.create_after(subject, &filled.odt, wish.replaces, Some(made_of));
     Ok((draft.map_err(text)?, notes))
 }
@@ -509,8 +553,9 @@ pub fn prepare(
             pdf
         }
     };
+    let _held = library.hold_files();
     let files = library.study_files(study).map_err(text)?;
-    let compared = compare(&pdf, &image(&files)?);
+    let compared = compare(&pdf, &image_for(library, study, &files, draft)?);
     Ok(Prepared::Ready(Ready {
         copy: kept.number,
         pdf: Arc::new(pdf),
@@ -542,8 +587,9 @@ pub fn finish_report(
     title: &str,
     folder: &Path,
 ) -> Result<u32, String> {
+    let _held = library.hold_files();
     let files = library.study_files(study).map_err(text)?;
-    let image = image(&files)?;
+    let image = image_for(library, study, &files, draft)?;
     let (all, _) = versions(library, study)?;
     let changed = changed(library, study, draft)?;
     if std::mem::replace(&mut ready.changed, changed) != changed {
@@ -552,7 +598,8 @@ pub fn finish_report(
     let mut draft = draft.lock();
     let known = draft.finished().iter().map(|f| f.uid.clone());
     let known: Vec<String> = known.chain(draft.replaces().iter().cloned()).collect();
-    let before = heads(&all, &known);
+    let mut before = heads(&all, &known);
+    before.retain(|v| !other_study(v, draft.subject()));
     if before.is_empty() && !known.is_empty() {
         let text = "The earlier version is not in the library, so a new one cannot name it. \
                     Import it again first, or begin a new report.";
@@ -599,9 +646,7 @@ pub fn finish_report(
     draft.finish(ready.copy, uid, &bytes).map_err(text)?;
     take_in(library, &mut draft, uid, folder)?;
     let found = library.files_by_sop_instance_uid(uid).map_err(text)?;
-    let found = found
-        .iter()
-        .find(|f| f.study == study || library.shown_in(f.study) == study);
+    let found = found.iter().find(|f| f.study == study);
     let found = found.and_then(|f| DicomFile::open(&f.path).ok());
     if found.as_ref().and_then(pdf_of).as_ref() != Some(&*ready.pdf) {
         return Err(

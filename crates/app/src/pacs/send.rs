@@ -33,6 +33,8 @@ pub struct Send {
     pub studies: Vec<StudyId>,
     /// Studies that are still there, and their files.
     pub found: Option<(usize, u64)>,
+    /// One of them was merged from studies of different patients.
+    pub mixed: bool,
     pub node: Option<NodeId>,
     pub when: When,
     minutes: String,
@@ -45,7 +47,8 @@ pub struct Send {
 }
 
 pub enum Step {
-    Found(usize, u64),
+    /// How many studies and files, and whether one has several patients in it.
+    Found(usize, u64, bool),
     /// The job is stored, or why not.
     Queued(Result<(), String>),
 }
@@ -80,12 +83,13 @@ impl Send {
             let rows = asked
                 .iter()
                 .filter_map(|s| library.study(*s).ok().flatten());
-            let (mut n, mut files) = (0, 0);
+            let (mut n, mut files, mut mixed) = (0, 0, false);
             for row in rows {
                 n += 1;
+                mixed |= row.merged_patients;
                 files += u64::from(row.image_count);
             }
-            post.send(Answer::Send(number, Step::Found(n, files)));
+            post.send(Answer::Send(number, Step::Found(n, files, mixed)));
         });
         // With several nodes the user says which one: a wrong one could be another hospital.
         let mut nodes = common.nodes.iter().filter(|n| n.config.for_send);
@@ -96,6 +100,7 @@ impl Send {
         Self {
             studies,
             found: None,
+            mixed: false,
             node: only,
             when: When::Now,
             minutes: "60".into(),
@@ -183,6 +188,11 @@ impl Send {
         title(ui, &format!("Send {studies}"));
         if let Some((_, files)) = self.found {
             ui.colored_label(theme::DIM, count(files as usize, "file", "files"));
+        }
+        if self.mixed {
+            let text = "Different patients are merged here, and the original studies are sent, each \
+                        with its own patient and date.";
+            ui.label(RichText::new(text).color(theme::WARN));
         }
         let (mut close, mut export) = (false, false);
         if common.nodes.iter().any(|n| n.config.for_send) {

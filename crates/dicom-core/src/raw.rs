@@ -15,7 +15,7 @@ use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::{tags, uids};
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 
-use crate::file::MAX_FRAME_BYTES;
+use crate::file::{DicomFile, MAX_FRAME_BYTES};
 
 const PIECE: usize = 1 << 20;
 /// Longest side of a preview.
@@ -23,6 +23,17 @@ const PREVIEW: u32 = 512;
 /// More would not be told apart by an Instance Number that everybody can read.
 const MOST_FRAMES: u32 = 1_000_000;
 const IMPLEMENTATION: &str = "2.25.176320958841127703526419985304617720943";
+
+/// Position Reference Indicator of images whose position and direction are only a guess. What is
+/// made of them says it too.
+pub const SIDES_UNKNOWN: &str = "SIDES UNKNOWN";
+
+/// Whether position and direction are only a guess, see [`SIDES_UNKNOWN`].
+pub fn sides_are_unknown(file: &DicomFile) -> bool {
+    let said = file.data_set().get(tags::POSITION_REFERENCE_INDICATOR);
+    let said = said.and_then(|e| e.to_str().ok());
+    said.is_some_and(|v| v.trim_matches(['\0', ' ']) == SIDES_UNKNOWN)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RawKind {
@@ -93,10 +104,11 @@ pub struct RawFormat {
     pub big_endian: bool,
     /// Bytes before the first image.
     pub offset: u64,
-    /// Millimetres from pixel to pixel, to the right and down.
-    pub spacing: [f64; 2],
+    /// Millimetres from pixel to pixel, to the right and down. `None` when nobody knows them:
+    /// then no program can take a length for a true one.
+    pub spacing: Option<[f64; 2]>,
     /// From image to image.
-    pub distance: f64,
+    pub distance: Option<f64>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -112,6 +124,8 @@ pub enum RawError {
     TooLarge,
     #[error("the file is too short: {needed} bytes would be needed, and it has {there}")]
     TooShort { needed: u64, there: u64 },
+    #[error("the file changed while it was read")]
+    Changed,
     #[error("cancelled")]
     Cancelled,
     #[error("the file could not be read or written: {}", .0.kind())]
@@ -171,9 +185,8 @@ impl RawFormat {
         if !(1..=MOST_FRAMES).contains(&self.frames) {
             return Err(RawError::Frames);
         }
-        let [across, down] = self.spacing;
-        let distance = |d: f64| (1e-6..=1e4).contains(&d);
-        if ![across, down, self.distance].into_iter().all(distance) {
+        let known = self.spacing.into_iter().flatten().chain(self.distance);
+        if !known.into_iter().all(|d| (1e-6..=1e4).contains(&d)) {
             return Err(RawError::Distance);
         }
         // At most 2^32 * 8, and 2^55 with all images.
@@ -317,14 +330,33 @@ fn header(
     let mut obj = InMemDicomObject::new_empty();
     let o = &mut obj;
     let float = format.kind.is_float();
-    let [across, down] = format.spacing.map(decimal);
-    let spacing = format!("{down}\\{across}");
-    let distance = decimal(format.distance);
-    let position = format!("0\\0\\{}", decimal(f64::from(frame) * format.distance));
+    let spacing = format.spacing.map(|sizes| {
+        let [across, down] = sizes.map(decimal);
+        format!("{down}\\{across}")
+    });
+    let distance = format.distance.map(decimal);
+    // Images have a place only when all distances are known.
+    let position = format.distance.filter(|_| spacing.is_some());
+    let position = position.map(|d| format!("0\\0\\{}", decimal(f64::from(frame) * d)));
     const AXES: &str = "1\\0\\0\\0\\1\\0";
-    let derivation = "Made of a file with nothing but pixel values. Their shape, type and \
-                      distances were typed by a person. The sides of the patient are not known: \
-                      columns are taken to run to the left and rows to the back.";
+    let mut derivation = "Made of a file with nothing but pixel values. Their shape and type were \
+                          typed by a person."
+        .to_owned();
+    derivation += match (&spacing, &distance) {
+        (Some(_), Some(_)) => " So were the distances.",
+        (Some(_), None) => {
+            " So was the size of the pixels. The distance of the images is not known."
+        }
+        (None, Some(_)) => {
+            " So was the distance of the images. The size of the pixels is not known."
+        }
+        (None, None) => " The distances are not known.",
+    };
+    derivation += " The sides of the patient are not known";
+    derivation += match position {
+        Some(_) => ": columns are taken to run to the left and rows to the back.",
+        None => ".",
+    };
     let strings: [(Tag, VR, &str); 27] = [
         (tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192"),
         (tags::PATIENT_NAME, VR::PN, &text(about.patient_name, 64)),
@@ -354,9 +386,9 @@ fn header(
         (tags::INSTANCE_CREATION_TIME, VR::TM, about.time),
         (tags::CONTENT_DATE, VR::DA, about.date),
         (tags::CONTENT_TIME, VR::TM, about.time),
-        (tags::DERIVATION_DESCRIPTION, VR::ST, derivation),
+        (tags::DERIVATION_DESCRIPTION, VR::ST, &derivation),
         (tags::FRAME_OF_REFERENCE_UID, VR::UI, &uids_.place),
-        (tags::POSITION_REFERENCE_INDICATOR, VR::LO, ""),
+        (tags::POSITION_REFERENCE_INDICATOR, VR::LO, SIDES_UNKNOWN),
         (tags::BURNED_IN_ANNOTATION, VR::CS, "NO"),
     ];
     for (tag, vr, value) in strings {
@@ -399,13 +431,18 @@ fn header(
             put(o, tags::PLANAR_CONFIGURATION, VR::US, 0_u16);
         }
         for (tag, value) in [
-            (tags::PIXEL_SPACING, spacing.as_str()),
-            (tags::SLICE_THICKNESS, distance.as_str()),
-            (tags::SPACING_BETWEEN_SLICES, distance.as_str()),
-            (tags::IMAGE_POSITION_PATIENT, position.as_str()),
-            (tags::IMAGE_ORIENTATION_PATIENT, AXES),
+            (tags::PIXEL_SPACING, spacing.as_deref()),
+            (tags::SLICE_THICKNESS, distance.as_deref()),
+            (tags::SPACING_BETWEEN_SLICES, distance.as_deref()),
+            (tags::IMAGE_POSITION_PATIENT, position.as_deref()),
+            (
+                tags::IMAGE_ORIENTATION_PATIENT,
+                position.as_ref().map(|_| AXES),
+            ),
         ] {
-            put(o, tag, VR::DS, value);
+            if let Some(value) = value {
+                put(o, tag, VR::DS, value);
+            }
         }
         return obj;
     }
@@ -447,6 +484,10 @@ fn header(
     );
     sequence(o, tags::DIMENSION_ORGANIZATION_SEQUENCE, vec![item]);
     let mut index = InMemDicomObject::new_empty();
+    let pointer = match position {
+        Some(_) => tags::IMAGE_POSITION_PATIENT,
+        None => tags::INSTANCE_NUMBER,
+    };
     put(
         &mut index,
         tags::DIMENSION_ORGANIZATION_UID,
@@ -457,35 +498,37 @@ fn header(
         &mut index,
         tags::DIMENSION_INDEX_POINTER,
         VR::AT,
-        PrimitiveValue::Tags([tags::IMAGE_POSITION_PATIENT].as_slice().into()),
+        PrimitiveValue::Tags([pointer].as_slice().into()),
     );
-    put(
-        &mut index,
-        tags::FUNCTIONAL_GROUP_POINTER,
-        VR::AT,
-        PrimitiveValue::Tags([tags::PLANE_POSITION_SEQUENCE].as_slice().into()),
-    );
+    if position.is_some() {
+        put(
+            &mut index,
+            tags::FUNCTIONAL_GROUP_POINTER,
+            VR::AT,
+            PrimitiveValue::Tags([tags::PLANE_POSITION_SEQUENCE].as_slice().into()),
+        );
+    }
     sequence(o, tags::DIMENSION_INDEX_SEQUENCE, vec![index]);
 
     let mut shared = InMemDicomObject::new_empty();
     let mut measures = InMemDicomObject::new_empty();
-    put(&mut measures, tags::PIXEL_SPACING, VR::DS, spacing);
-    put(
-        &mut measures,
-        tags::SLICE_THICKNESS,
-        VR::DS,
-        distance.as_str(),
-    );
-    put(
-        &mut measures,
-        tags::SPACING_BETWEEN_SLICES,
-        VR::DS,
-        distance.as_str(),
-    );
-    sequence(&mut shared, tags::PIXEL_MEASURES_SEQUENCE, vec![measures]);
-    let mut axes = InMemDicomObject::new_empty();
-    put(&mut axes, tags::IMAGE_ORIENTATION_PATIENT, VR::DS, AXES);
-    sequence(&mut shared, tags::PLANE_ORIENTATION_SEQUENCE, vec![axes]);
+    for (tag, value) in [
+        (tags::PIXEL_SPACING, &spacing),
+        (tags::SLICE_THICKNESS, &distance),
+        (tags::SPACING_BETWEEN_SLICES, &distance),
+    ] {
+        if let Some(value) = value {
+            put(&mut measures, tag, VR::DS, value.as_str());
+        }
+    }
+    if spacing.is_some() || distance.is_some() {
+        sequence(&mut shared, tags::PIXEL_MEASURES_SEQUENCE, vec![measures]);
+    }
+    if position.is_some() {
+        let mut axes = InMemDicomObject::new_empty();
+        put(&mut axes, tags::IMAGE_ORIENTATION_PATIENT, VR::DS, AXES);
+        sequence(&mut shared, tags::PLANE_ORIENTATION_SEQUENCE, vec![axes]);
+    }
     let mut kind = InMemDicomObject::new_empty();
     put(&mut kind, tags::FRAME_TYPE, VR::CS, TYPE);
     sequence(
@@ -539,9 +582,11 @@ fn header(
         frame + 1,
     );
     sequence(&mut own, tags::FRAME_CONTENT_SEQUENCE, vec![content]);
-    let mut plane = InMemDicomObject::new_empty();
-    put(&mut plane, tags::IMAGE_POSITION_PATIENT, VR::DS, position);
-    sequence(&mut own, tags::PLANE_POSITION_SEQUENCE, vec![plane]);
+    if let Some(position) = position {
+        let mut plane = InMemDicomObject::new_empty();
+        put(&mut plane, tags::IMAGE_POSITION_PATIENT, VR::DS, position);
+        sequence(&mut own, tags::PLANE_POSITION_SEQUENCE, vec![plane]);
+    }
     sequence(o, tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE, vec![own]);
     obj
 }

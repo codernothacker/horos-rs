@@ -421,6 +421,16 @@ fn values_changed_by_hand_are_told() {
 }
 
 #[test]
+fn a_guess_about_the_sides_is_told() {
+    let mut series = Phantom::new([12, 9], axial(&even(6, 5.0)), ramp);
+    assert!(!series.build().unwrap().sides_unknown());
+    series.adjust = Arc::new(|i, h| Arc::make_mut(&mut h.file).sides_unknown = i == 3);
+    let built = series.build().unwrap();
+    assert!(built.sides_unknown());
+    assert!(built.warnings().contains(&Warning::UnknownSides));
+}
+
+#[test]
 fn refuses_large_gaps() {
     let gaps = |heights: &[f64]| Phantom::new([12, 9], axial(heights), ramp).build();
     assert!(gaps(&[0.0, 5.0, 10.0, 30.0]).is_ok());

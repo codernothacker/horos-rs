@@ -9,7 +9,7 @@ use viewer_types::FrameRef;
 
 use crate::fs::{FileSystem, RealFs};
 use crate::grouping::Order;
-use crate::inner::{Inner, Lock, full_path, now};
+use crate::inner::{FilesHeld, Inner, Lock, full_path, now};
 use crate::store::ImageRow;
 use crate::text::fold;
 use crate::*;
@@ -410,6 +410,12 @@ impl Library {
     /// As [`Self::study_files`], for one display series.
     pub fn series_files(&self, series: SeriesId) -> Result<Vec<StoredFile>> {
         self.files("series", "i.series", &series)
+    }
+
+    /// For everybody who reads places of files and opens them later. Files that are compressed
+    /// or decompressed meanwhile stay in their old places too until this is dropped.
+    pub fn hold_files(&self) -> FilesHeld {
+        FilesHeld::new(&self.inner)
     }
 
     /// The file of one image, or other object.

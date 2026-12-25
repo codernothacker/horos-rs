@@ -305,6 +305,7 @@ pub fn short_notes(volume: &SeriesVolume) -> Vec<&'static str> {
             Warning::UnknownThickness { .. } => "Slice thickness unknown",
             Warning::Replaced(_) => "Missing values replaced",
             Warning::ChangedValues { .. } => "Pixel values changed by hand",
+            Warning::UnknownSides => "Sides of the patient unknown",
             _ => continue,
         };
         if !notes.contains(&note) {

@@ -20,7 +20,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use viewer_engine::{CancelToken, FrameSource};
-use viewer_library::{ImageId, Library, Received, StoredFile, StudyId};
+use viewer_library::{ImageId, Library, Received, StoredFile, StudyId, write_whole};
 use viewer_roi::horos::ConvertError;
 use viewer_roi::{Channel, Roi, Stats};
 use viewer_roi_store::{
@@ -629,19 +629,7 @@ impl Store {
     ) -> Result<usize, String> {
         let set = self.set(snapshot).map_err(|e| e.to_string())?;
         let bytes = csv(&set, options);
-        let mut part = path.as_os_str().to_owned();
-        part.push(".part");
-        let part = PathBuf::from(part);
-        let written = std::fs::File::create(&part).and_then(|mut file| {
-            file.write_all(&bytes)?;
-            file.sync_all()?;
-            drop(file);
-            std::fs::rename(&part, path)
-        });
-        if let Err(e) = written {
-            let _ = std::fs::remove_file(&part);
-            return Err(e.kind().to_string());
-        }
+        write_whole(path, &bytes).map_err(|e| e.kind().to_string())?;
         Ok(set.images.iter().map(|i| i.rois.len()).sum())
     }
 

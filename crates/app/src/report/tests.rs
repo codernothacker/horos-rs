@@ -12,7 +12,7 @@ use std::io::Read;
 use std::time::Duration;
 use viewer_dicom_core::DicomFile;
 use viewer_library::StudyRow;
-use viewer_report::{Compared, Content, Found, default_template, fill, pdf_of};
+use viewer_report::{Compared, Content, Found, Subject, default_template, fill, pdf_of};
 
 thread_local! {
     /// The file that the user picks.
@@ -430,4 +430,119 @@ fn saved_rois_are_on_the_key_images() {
     look(&mut p);
     click(&mut p, "Finish the report");
     until(&mut p, "finished", |a| page(a).done == Some(1));
+}
+
+/// The images of one study cannot be read, and another patient's study is merged into it.
+#[test]
+fn a_report_never_takes_the_patient_of_a_merged_study() {
+    use super::work::{Origin, Prepared, Wish, finish_report, new_report, prepare};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    let library = app(&mut p).library().unwrap().clone();
+    let of = |patient: &str| {
+        let rows = (0..3).map(|i| app(&mut p).browser.row(i).unwrap().clone());
+        let row = rows.collect::<Vec<_>>();
+        row.into_iter().find(|r| r.patient_id == patient).unwrap()
+    };
+    let [shown, other] = ["EX-0001", "EX-0002"].map({
+        let mut of = of;
+        move |n| of(n)
+    });
+    let drafts = Drafts::new(folder.path().join("drafts"));
+    let watch = Watch::start(|_, _| {}).unwrap();
+    let wish = || Wish {
+        study: shown.id,
+        measurements: false,
+        key_images: false,
+        names: false,
+        template: None,
+        replaces: Vec::new(),
+        fonts: Default::default(),
+    };
+    library.merge_studies(shown.id, &[other.id]).unwrap();
+    let (draft, notes) = new_report(&library, &drafts, wish()).unwrap();
+    assert_eq!(draft.subject().patient_id, "EX-0001");
+    assert!(notes.iter().any(|n| n.contains("ANOTHER PATIENT")));
+    let of_other = Subject {
+        patient_id: "EX-0002".into(),
+        study_instance_uid: other.study_instance_uid.clone().unwrap(),
+    };
+    let word = odt("x");
+    let foreign = watch.add(drafts.create(of_other, &word).unwrap());
+    let draft = watch.add(draft);
+
+    let mine = folder.path().join("mine.pdf");
+    fs::write(&mine, pdf("EX-0001")).unwrap();
+    let cancel = Default::default();
+    let ready = |draft: &Shared| {
+        let from = Origin::File(&mine);
+        match prepare(&library, shown.id, draft, true, from, &cancel)? {
+            Prepared::Ready(ready) => Ok(ready),
+            Prepared::AskClosed => Err("asked".to_owned()),
+        }
+    };
+    let error = ready(&foreign).err().unwrap();
+    assert!(error.contains("another patient"), "{error}");
+    let mut good = ready(&draft).unwrap();
+    let mut finish = |draft: &Shared| {
+        finish_report(
+            &library,
+            shown.id,
+            draft,
+            &mut good,
+            "Report",
+            folder.path(),
+        )
+    };
+    let error = finish(&foreign).unwrap_err();
+    assert!(error.contains("another patient"), "{error}");
+
+    let files = library.study_files(shown.id).unwrap();
+    let own = files.iter().filter(|f| f.study == shown.id && f.has_pixels);
+    let lost: Vec<_> = own
+        .map(|f| (f.path.clone(), fs::read(&f.path).unwrap()))
+        .collect();
+    for (path, _) in &lost {
+        fs::remove_file(path).unwrap();
+    }
+    for error in [
+        new_report(&library, &drafts, wish()).err().unwrap(),
+        ready(&draft).err().unwrap(),
+        finish(&draft).unwrap_err(),
+    ] {
+        assert!(
+            error.starts_with("No image of the study can be read"),
+            "{error}"
+        );
+    }
+    for study in [shown.id, other.id] {
+        assert!(!work::has_finished(&library, study));
+    }
+
+    // With its images it goes to its own study.
+    for (path, bytes) in &lost {
+        fs::write(path, bytes).unwrap();
+    }
+    assert_eq!(finish(&draft), Ok(1));
+    let reports = |study| {
+        let files = library.study_files(study).unwrap();
+        files
+            .iter()
+            .filter(|f| f.study == study && work::is_report(f))
+            .count()
+    };
+    assert_eq!((reports(shown.id), reports(other.id)), (1, 0));
+
+    // A report of the other study is not replaced from here.
+    let (versions, _) = work::versions(&library, shown.id).unwrap();
+    let uid = versions[0].version.object.sop_instance_uid.clone();
+    library.unmerge(&[other.id]).unwrap();
+    library.merge_studies(other.id, &[shown.id]).unwrap();
+    let wish = Wish {
+        study: other.id,
+        replaces: vec![uid],
+        ..wish()
+    };
+    let error = new_report(&library, &drafts, wish).err().unwrap();
+    assert!(error.contains("merged into this one"), "{error}");
 }

@@ -8,7 +8,7 @@ use super::look::{CLUTS, Opacity};
 use super::scene::{Scene, Show, name};
 use crate::feature::Request;
 use crate::tasks::{Message, Services};
-use crate::volume3d::save::{Words, begin, finish, new_uid, take_file};
+use crate::volume3d::save::{Words, begin, finish, new_uid, reference_indicator, take_file};
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
@@ -274,14 +274,15 @@ fn write(
         kind => format!("the files cannot be written: {kind}"),
     };
     std::fs::create_dir_all(folder).map_err(failed)?;
-    let source = {
+    let (source, study) = {
         let files = library.series_files(order.source);
         let files = files.map_err(|e| e.to_string())?;
         let file = files.iter().find(|f| f.has_pixels);
         let file = file.ok_or("the files of the series are gone")?;
-        DicomFile::open(&file.path).map_err(|e| e.to_string())?
+        let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
+        // Not the one that it may be merged into.
+        (source, file.study)
     };
-    let study = order.study;
     let (flat, step, bent) = match order.content {
         Content::Flat(all, step) => (all, step, None),
         Content::Bent(make) => (Vec::new(), None, Some(make)),
@@ -466,7 +467,7 @@ impl Writer<'_> {
                 put(
                     tags::POSITION_REFERENCE_INDICATOR,
                     VR::LO,
-                    PrimitiveValue::Empty,
+                    reference_indicator(self.source),
                 );
             }
             let directions = [plane.row_dir, plane.col_dir].concat();

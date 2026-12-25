@@ -216,6 +216,7 @@ fn raw_data_with_a_look_at_it_first() {
     idle(&mut p);
     p.get_by_label_contains("Something is too large");
     assert!(!enabled(&p, "Import 1 image"));
+    p.get_by_label_contains("lengths and areas are given in pixels");
     let dialog = app(&mut p).browser.raw_dialog().unwrap();
     (dialog.format.width, dialog.format.height) = (40, 30);
     dialog.format.kind = viewer_dicom_core::RawKind::U8;
@@ -233,6 +234,80 @@ fn raw_data_with_a_look_at_it_first() {
     assert_eq!((row.image_count, row.patient_id.as_str()), (3, "RD0001"));
     until(&mut p, "nothing is left", |_| incoming(folder.path()) == 0);
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    // Nobody has typed a size, so there is none.
+    let first = |p: &mut Program, id: StudyId| {
+        let files = library(p).study_files(id).unwrap();
+        viewer_dicom_core::DicomFile::open(&files[0].path).unwrap()
+    };
+    let info = first(&mut p, row.id).frame_info(0).unwrap();
+    assert!(info.spacing.is_none() && info.geometry.is_err() && info.sides.is_none());
+
+    app(&mut p).browser.open_raw(file);
+    idle(&mut p);
+    let dialog = app(&mut p).browser.raw_dialog().unwrap();
+    (dialog.format.width, dialog.format.height) = (40, 30);
+    (dialog.format.kind, dialog.format.frames) = (viewer_dicom_core::RawKind::U8, 3);
+    dialog.name = "Example^Typed".into();
+    dialog.sizes = ["0,5", "", ""].map(Into::into);
+    idle(&mut p);
+    p.get_by_label_contains("Type both the width and the height");
+    assert!(!enabled(&p, "Import 3 images"));
+    let dialog = app(&mut p).browser.raw_dialog().unwrap();
+    dialog.sizes = ["0,5", "0.25", "2"].map(Into::into);
+    idle(&mut p);
+    click(&mut p, "Import 3 images");
+    all_in(&mut p, 3);
+    let row = (0..3).map(|i| app(&mut p).browser.row(i).unwrap().clone());
+    let row = row.into_iter().find(|r| r.patient_name == "Example^Typed");
+    let made = first(&mut p, row.unwrap().id);
+    let spacing = made.frame_info(0).unwrap().spacing.unwrap();
+    assert_eq!([spacing.column, spacing.row], [0.5, 0.25]);
+    // What is made of it says it too.
+    let words = crate::volume3d::save::Words {
+        series: "2.25.1",
+        series_number: "1",
+        description: "",
+        number: 1,
+        image_type: "DERIVED\\SECONDARY",
+        modality: "OT",
+        photometric: "RGB",
+        derivation: "",
+        named: false,
+    };
+    let (derived, _) = crate::volume3d::save::begin(&made, &words).unwrap();
+    let said = derived.element_by_name("PositionReferenceIndicator");
+    let said = said.unwrap().to_str().unwrap();
+    assert_eq!(said, viewer_dicom_core::SIDES_UNKNOWN);
+}
+
+#[test]
+fn a_raw_file_that_is_still_written_is_refused() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 1);
+    let file = folder.path().join("a.raw");
+    std::fs::write(&file, vec![1; 64 << 20]).unwrap();
+    app(&mut p).browser.open_raw(file.clone());
+    idle(&mut p);
+    let dialog = app(&mut p).browser.raw_dialog().unwrap();
+    (dialog.format.width, dialog.format.height) = (1024, 1024);
+    (dialog.format.kind, dialog.format.frames) = (viewer_dicom_core::RawKind::U8, 64);
+    idle(&mut p);
+    let written = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|scope| {
+        scope.spawn(|| {
+            use std::io::Write;
+            let mut more = std::fs::File::options().append(true).open(&file).unwrap();
+            while !written.load(std::sync::atomic::Ordering::Relaxed) {
+                more.write_all(&[2]).unwrap();
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        });
+        click(&mut p, "Import 64 images");
+        idle(&mut p);
+        written.store(true, std::sync::atomic::Ordering::Relaxed);
+    });
+    p.get_by_label("Nothing was imported: the file changed while it was read");
+    assert_eq!(incoming(folder.path()), 0);
 }
 
 /// The program ended after the files were made, and before they were imported, or while they
@@ -347,8 +422,8 @@ fn a_merged_study_does_not_stay_selected_on_the_page_of_patients() {
         kind: viewer_dicom_core::RawKind::U8,
         big_endian: false,
         offset: 0,
-        spacing: [1.0, 1.0],
-        distance: 1.0,
+        spacing: Some([1.0, 1.0]),
+        distance: Some(1.0),
     };
     let mut n = 0;
     let mut uid = || {

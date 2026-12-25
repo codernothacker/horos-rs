@@ -64,6 +64,9 @@ pub struct Fetch<'a> {
     pub progress: &'a dyn Fn(u64, Option<u64>),
 }
 
+/// How a zip file begins.
+const ZIP: &[u8] = b"PK\x03\x04";
+
 struct Head {
     status: u16,
     lines: Vec<(String, String)>,
@@ -145,7 +148,7 @@ impl Fetch<'_> {
             let mut stream = BufReader::with_capacity(64 << 10, stream);
             let head = head(&mut stream)?;
             match head.status {
-                200 => return self.content(&head, &mut stream, out, &patience),
+                200 => return self.content(&head, address.secure, &mut stream, out, &patience),
                 301 | 302 | 303 | 307 | 308 => {
                     let to = head.get("location")?.ok_or(Error::Http)?;
                     let next = address.join(to)?;
@@ -225,6 +228,7 @@ impl Fetch<'_> {
     fn content(
         &self,
         head: &Head,
+        secure: bool,
         from: &mut impl BufRead,
         out: &mut File,
         patience: &Patience,
@@ -263,6 +267,7 @@ impl Fetch<'_> {
             length,
             there: 0,
             look: 0,
+            first: Vec::new(),
         };
         sink.room(length.unwrap_or(0))?;
         match (chunked, length) {
@@ -280,8 +285,14 @@ impl Fetch<'_> {
                 }
             },
             (false, Some(length)) => sink.exactly(from, length)?,
-            // To the end of the connection. With TLS its end is signed.
-            (false, None) => while sink.some(from, u64::MAX)? > 0 {},
+            // To the end of the connection. With TLS its end is signed. Without, only a zip file
+            // shows that it is whole: its list of files is the last thing in it.
+            (false, None) => {
+                while sink.some(from, u64::MAX)? > 0 {}
+                if !secure && sink.there > 0 && !sink.first.starts_with(ZIP) {
+                    return Err(Error::NoLength);
+                }
+            }
         }
         let there = sink.there;
         out.flush().map_err(Error::disk)?;
@@ -300,6 +311,8 @@ struct Sink<'a> {
     there: u64,
     /// When to look at the free space again.
     look: u64,
+    /// The first bytes.
+    first: Vec<u8>,
 }
 
 impl Sink<'_> {
@@ -323,6 +336,8 @@ impl Sink<'_> {
             return Err(Error::TooLarge(self.fetch.limits.download));
         }
         self.out.write_all(&piece[..n]).map_err(Error::disk)?;
+        let more = ZIP.len().saturating_sub(self.first.len()).min(n);
+        self.first.extend(&piece[..more]);
         from.consume(n);
         self.there += n as u64;
         if self.there >= self.look {
@@ -421,6 +436,73 @@ fn base64(bytes: &[u8]) -> String {
         }
     }
     out
+}
+
+/// What servers answer, without a connection: the first line of `data` is the address that was
+/// typed, and behind it come the bytes of one server after another. `out` has to be empty.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz(data: &[u8], out: &mut File) {
+    let Some(end) = data.iter().position(|b| *b == b'\n') else {
+        return;
+    };
+    let typed = std::str::from_utf8(&data[..end]).map(str::parse::<Address>);
+    let Ok(Ok(typed)) = typed else { return };
+    let login = Login {
+        user: "somebody".into(),
+        password: "secret".into(),
+    };
+    let cancel = AtomicBool::new(false);
+    let fetch = Fetch {
+        address: &typed,
+        login: Some(&login),
+        plain: true,
+        limits: Limits {
+            download: 1 << 20,
+            ..Limits::default()
+        },
+        free: &|| Ok(1 << 40),
+        cancel: &cancel,
+        progress: &|there, _| assert!(there <= data.len() as u64),
+    };
+    let patience = Patience {
+        cancel: &cancel,
+        until: Instant::now() + fetch.limits.total,
+        idle: fetch.limits.idle,
+    };
+    let mut address = typed.clone();
+    let mut stream = &data[end + 1..];
+    for _ in 0..=REDIRECTS {
+        let mut asked = Vec::new();
+        fetch.ask(&mut asked, &address).unwrap();
+        let asked = String::from_utf8(asked).unwrap();
+        // Nothing of an address becomes a line of its own, and only one server gets the login.
+        let same = address.same_server(&typed);
+        assert_eq!(asked.contains("\r\nAuthorization: "), same);
+        assert_eq!(asked.matches('\n').count(), 7 + usize::from(same));
+        assert!(
+            asked
+                .bytes()
+                .all(|b| matches!(b, b'\r' | b'\n' | b' '..=b'~'))
+        );
+        assert!(asked.split("\r\n").next().unwrap().split(' ').count() == 3);
+        let Ok(head) = head(&mut stream) else { return };
+        match head.status {
+            200 => {
+                if let Ok(n) = fetch.content(&head, address.secure, &mut stream, out, &patience) {
+                    assert!(n > 0 && out.metadata().unwrap().len() == n);
+                }
+                return;
+            }
+            300..400 => match head.get("location") {
+                Ok(Some(to)) => match address.join(to) {
+                    Ok(next) => address = next,
+                    Err(_) => return,
+                },
+                _ => return,
+            },
+            _ => return,
+        }
+    }
 }
 
 #[cfg(test)]

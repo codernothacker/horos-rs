@@ -481,9 +481,18 @@ fn work_stops_while_the_tab_is_hidden() {
     p.step();
     assert!(curve(&mut p, tab).curved.is_running());
     let ends = [data::middle(4.0), data::middle(data::length() - 4.0)];
-    curve(&mut p, tab).start_search(&volume, ends, &ctx);
-    app(&mut p).show_studies();
-    for _ in 0..4 {
+    // On a busy computer the search can be over before the tab is hidden.
+    for _ in 0..20 {
+        curve(&mut p, tab).start_search(&volume, ends, &ctx);
+        app(&mut p).show_studies();
+        for _ in 0..4 {
+            p.step();
+        }
+        if curve(&mut p, tab).search.is_some() {
+            break;
+        }
+        app(&mut p).request(Request::Show(FeatureTab(FeatureKind::Cpr, tab)));
+        p.step();
         p.step();
     }
     let c = curve(&mut p, tab);

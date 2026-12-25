@@ -7,7 +7,7 @@ use crate::roi::{Place, is_roi_series};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use viewer_engine::{CHANGED, CancelToken, FrameHeader, FrameSource, LoadedFrame};
-use viewer_library::{Library, SeriesId, SeriesRow, StudyId, StudyRow};
+use viewer_library::{FilesHeld, Library, SeriesId, SeriesRow, StudyId, StudyRow};
 use viewer_plugin::{
     Control, Ended, ImageInfo, Images, Input, Job, Limits, Manifest, Module, Output, Patient,
     ROIS_OF_AN_IMAGE, RoiInfo, SeriesInfo, Values, WorksOn, scrub, too_many,
@@ -28,6 +28,7 @@ pub struct Scope {
     pub(super) series: Vec<SeriesInfo>,
     pub(super) patient: Patient,
     pub(super) private: Private,
+    _held: FilesHeld,
 }
 
 impl Scope {
@@ -98,6 +99,7 @@ pub fn scope(
         return Err(text.into());
     }
     let gone = "The study is not in the library any more.";
+    let held = library.hold_files();
     let shown = library.separate_study(study).map_err(|e| e.to_string())?;
     let shown = shown.ok_or(gone)?;
     let all = library.series(study).map_err(|e| e.to_string())?;
@@ -123,6 +125,7 @@ pub fn scope(
             born: row.patient_birth_date.clone(),
             sex: row.patient_sex.clone(),
         },
+        _held: held,
     };
     let source = films::source();
     for (n, s) in all.iter().filter(wanted).enumerate() {

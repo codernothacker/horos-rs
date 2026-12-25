@@ -262,6 +262,52 @@ fn a_file_that_is_not_the_same_never_takes_the_place() {
     assert_consistent(&t.library);
 }
 
+/// Compressing goes on while somebody exports: the places that he knows stay.
+#[test]
+fn files_stay_where_somebody_reads_them() {
+    let t = Setup::new();
+    for n in 1..=3 {
+        t.add(&format!("{n}.dcm"), &image(1, n));
+    }
+    t.import();
+    let first = t.library.hold_files();
+    let second = t.library.hold_files();
+    let known = all(&t.library);
+    let bytes: Vec<_> = known
+        .iter()
+        .map(|f| std::fs::read(&f.path).unwrap())
+        .collect();
+    assert_eq!(recode(&t.library, &With(Recode::Compress)).done, 3);
+    let there = || known.iter().filter(|f| f.path.exists()).count();
+    // The places are new for everybody who asks now, and a second change keeps those too.
+    let now = all(&t.library);
+    assert!(now.iter().zip(&known).all(|(a, b)| a.path != b.path));
+    assert_eq!(recode(&t.library, &With(Recode::Decompress)).done, 3);
+    drop(first);
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    assert_eq!(there(), 3);
+    for (file, bytes) in known.iter().zip(&bytes) {
+        assert!(std::fs::read(&file.path).unwrap() == *bytes);
+    }
+    drop(second);
+    let started = std::time::Instant::now();
+    while there() > 0 || now.iter().any(|f| f.path.exists()) {
+        assert!(
+            started.elapsed().as_secs() < 20,
+            "the old files stay for ever"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_consistent(&t.library);
+
+    // Deleted ones do not wait for anybody.
+    let _held = t.library.hold_files();
+    let known = all(&t.library);
+    let study = t.only_study().id;
+    t.library.delete_studies(&[study]).unwrap();
+    assert!(known.iter().all(|f| !f.path.exists()));
+}
+
 #[test]
 fn cancelled_or_without_room() {
     let t = Setup::new();
@@ -367,5 +413,6 @@ fn killed_while_compressing() {
             break;
         }
     }
-    assert_eq!(seen.into_iter().collect::<Vec<_>>(), [0, 1, 2]);
+    // Two threads replace them, so there is not always a step with only one.
+    assert!(seen.contains(&0) && seen.contains(&2), "{seen:?}");
 }

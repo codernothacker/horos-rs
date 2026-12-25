@@ -6,8 +6,8 @@ use crate::{
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::io::Write;
 use std::path::{Path, PathBuf};
+pub use viewer_library::write_whole;
 
 /// In the library folder, so that `--library` separates everything.
 const FILE: &str = "viewer-settings.json";
@@ -95,16 +95,6 @@ impl Settings {
     }
 }
 
-/// Another program finds either the old file or the whole new one, never a part.
-pub fn write_whole(path: &Path, text: &[u8]) -> std::io::Result<()> {
-    let new = path.with_extension("new");
-    let mut file = std::fs::File::create(&new)?;
-    file.write_all(text)?;
-    file.sync_all()?;
-    drop(file);
-    std::fs::rename(new, path)
-}
-
 /// `%LOCALAPPDATA%\Viewer\Library`, or the like on macOS.
 pub fn default_library() -> Result<PathBuf, String> {
     Ok(computer_folder()?.join("Library"))
@@ -132,12 +122,13 @@ mod tests {
         assert_eq!(Settings::load(dir.path()), Settings::default());
         let mut changed = Settings::default();
         changed.viewer.hide_identity = true;
-        // Over an older file, and with the rest of a write that was cut off.
+        // Over an older file.
         std::fs::write(dir.path().join(NEW_FILE), "{\"vie").unwrap();
         Settings::default().save(dir.path()).unwrap();
         changed.save(dir.path()).unwrap();
         assert_eq!(Settings::load(dir.path()), changed);
-        assert!(!dir.path().join(NEW_FILE).exists());
+        // Another file of that name is none of ours.
+        assert!(dir.path().join(NEW_FILE).exists());
         std::fs::write(dir.path().join(FILE), "{").unwrap();
         assert_eq!(Settings::load(dir.path()), Settings::default());
     }

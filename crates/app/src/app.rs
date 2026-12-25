@@ -1482,17 +1482,22 @@ impl App {
                     && let Some(importing) = self.importing.take()
                 {
                     let studies = summary.studies.clone();
+                    let made = importing.made.clone();
                     let report = importing.into_report(summary);
+                    let done = crate::browser::incoming::done(made, &report);
+                    if !done.is_empty() {
+                        let forget = move |_: &_| {
+                            for folder in done {
+                                let _ = std::fs::remove_dir_all(folder);
+                            }
+                        };
+                        let _ = self.tasks.detached("import-files", forget);
+                    }
                     match self.opening.take() {
                         Some(paths) if report.summary.stopped.is_none() => {
                             self.imported_to_open(paths, report);
                         }
                         _ => self.add_report(report),
-                    }
-                    if let Shelf::Open(library) = &self.shelf {
-                        let (root, waiting) = (library.root().to_owned(), self.import_next.clone());
-                        let forget = move |_: &_| crate::browser::incoming::forget(&root, &waiting);
-                        let _ = self.tasks.detached("import-files", forget);
                     }
                     self.browser.refresh();
                     for study in studies {

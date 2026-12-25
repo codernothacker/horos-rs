@@ -22,7 +22,7 @@ use std::collections::{BTreeSet, HashSet};
 use std::fs::{File, TryLockError};
 use std::io;
 use std::path::{Path, PathBuf};
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{Connection, OpenFlags, Transaction, TransactionBehavior, params};
@@ -221,8 +221,45 @@ pub(crate) struct Inner {
     /// Sources being imported, so that the watch and the network receiver do
     /// not take the same file.
     claims: Mutex<HashSet<PathBuf>>,
+    held: Mutex<Held>,
     /// Last, so that it is released after the database is closed.
     _lock: Lock,
+}
+
+/// Files that got another encoding, and who may still read the old ones.
+#[derive(Default)]
+struct Held {
+    readers: usize,
+    replaced: HashSet<FileId>,
+}
+
+/// While this lives, a file whose place was read from the library stays there, also when it
+/// gets another encoding meanwhile. Take it before the places are read. Files that are deleted
+/// go all the same.
+#[must_use]
+pub struct FilesHeld(Arc<Inner>);
+
+impl FilesHeld {
+    pub(crate) fn new(library: &Arc<Inner>) -> Self {
+        lock(&library.held).readers += 1;
+        Self(Arc::clone(library))
+    }
+}
+
+impl Drop for FilesHeld {
+    fn drop(&mut self) {
+        let waiting = {
+            let mut held = lock(&self.0.held);
+            held.readers -= 1;
+            held.readers == 0 && !held.replaced.is_empty()
+        };
+        if waiting {
+            // Not on the thread of a window. Without one they go with the next sweep.
+            let library = Arc::clone(&self.0);
+            let thread = std::thread::Builder::new().name("old-files".into());
+            let _ = thread.spawn(move || library.sweep().map(drop));
+        }
+    }
 }
 
 /// The lock on the library folder.
@@ -348,6 +385,7 @@ impl Inner {
             fs,
             ids: Mutex::default(),
             claims: Mutex::default(),
+            held: Mutex::default(),
             _lock: held,
         };
         if library.loss.is_none() {
@@ -522,6 +560,15 @@ impl Inner {
         lock(&self.ids).active.remove(&id);
     }
 
+    /// Before this file is replaced by one with another encoding. See [`FilesHeld`].
+    pub fn will_replace(&self, file: FileId) {
+        lock(&self.held).replaced.insert(file);
+    }
+
+    pub fn was_not_replaced(&self, file: FileId) {
+        lock(&self.held).replaced.remove(&file);
+    }
+
     /// Remove the files of all journal entries that nobody is working on.
     /// Entries whose files are held open elsewhere stay for the next time.
     pub fn sweep(&self) -> Result<Sweep> {
@@ -535,6 +582,16 @@ impl Inner {
         {
             let ids = lock(&self.ids);
             pending.retain(|id| !ids.active.contains(id));
+        }
+        // Also after reading: who comes later finds the new places.
+        {
+            let mut held = lock(&self.held);
+            if held.readers > 0 {
+                pending.retain(|id| !held.replaced.contains(id));
+            } else {
+                // Others are being replaced just now.
+                pending.iter().for_each(|id| _ = held.replaced.remove(id));
+            }
         }
         let mut sweep = Sweep::default();
         if pending.is_empty() {

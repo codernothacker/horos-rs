@@ -54,6 +54,7 @@ mod store;
 mod tests;
 mod text;
 mod thumbs;
+mod whole;
 
 pub use backup::{BackedUp, Upgraded};
 pub use clean::{AutocleanPolicy, CleanCandidate, CleanReason, CleanReport};
@@ -65,12 +66,14 @@ pub use import::{
     FileIssue, FileProblem, ImportEvent, ImportJob, ImportMode, ImportOptions, ImportSummary, MADE,
     Received, StopReason, WatchOptions,
 };
+pub use inner::FilesHeld;
 pub use library::Library;
 pub use model::*;
 pub use rebuild::Rebuilt;
 pub use recode::{LeftAlone, RecodeReport, RecodeStopped, Recoder};
 pub use text::file_name;
 pub use thumbs::{NoPicture, SeriesContent, Videos};
+pub use whole::write_whole;
 
 /// How a name is written, the same in the whole program.
 pub use viewer_types::person_name as display_name;

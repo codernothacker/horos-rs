@@ -256,7 +256,7 @@ impl Scene {
                         }
                         // Not before all of them are there, so that no part of a flight can be
                         // taken for the whole.
-                        made.take_in(&library, *study).map_err(failed)?;
+                        made.take_in(&library, file.study).map_err(failed)?;
                         Ok("The flight is in the study, in the series \"Fly Thru\".".into())
                     };
                     let result = write();

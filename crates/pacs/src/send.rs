@@ -161,6 +161,17 @@ impl Batch<'_> {
         let on_item = |item: &StoreItem| {
             let file = &files[next];
             next += 1;
+            let no_file = matches!(
+                item.outcome,
+                StoreOutcome::Unreadable | StoreOutcome::TranscodeFailed
+            ) && !item.path.exists();
+            // A library that compresses its files puts a new one into the place of the old one.
+            // It stays due, so the next batch sends the new one.
+            let now = no_file.then(|| path(&shared.library, file));
+            if matches!(&now, Some(Ok(now)) if *now != item.path) {
+                answered += 1;
+                return;
+            }
             let warning = |s: &viewer_net::Status| s.code() != 0;
             let (attempt, warning) = match &item.outcome {
                 StoreOutcome::Answered { status, .. } if status.is_accepted() => {
@@ -174,7 +185,9 @@ impl Batch<'_> {
                         (Attempt::Failed(reason), false)
                     }
                 }
-                StoreOutcome::Unreadable if !item.path.exists() => (Attempt::Missing, false),
+                _ if let Some(now) = now => {
+                    (now.err().unwrap_or(Attempt::Later(Reason::Library)), false)
+                }
                 StoreOutcome::Unreadable => (Attempt::Failed(Reason::Unreadable), false),
                 StoreOutcome::NotAccepted => (Attempt::Failed(Reason::NotAccepted), false),
                 StoreOutcome::NeedsTranscoding | StoreOutcome::TranscodeFailed => {
@@ -261,9 +274,14 @@ fn temporary(reason: Reason) -> Reason {
 }
 
 fn path(library: &Library, file: &DueFile) -> std::result::Result<std::path::PathBuf, Attempt> {
-    match library.image_file(file.image) {
-        Ok(found) if found.path.exists() => Ok(found.path),
-        Ok(_) | Err(viewer_library::Error::NotFound(_)) => Err(Attempt::Missing),
-        Err(_) => Err(Attempt::Later(Reason::Library)),
+    let mut before = None;
+    loop {
+        match library.image_file(file.image) {
+            Ok(found) if found.path.exists() => return Ok(found.path),
+            // Replaced between the question and the look at it.
+            Ok(found) if before.as_ref() != Some(&found.path) => before = Some(found.path),
+            Ok(_) | Err(viewer_library::Error::NotFound(_)) => return Err(Attempt::Missing),
+            Err(_) => return Err(Attempt::Later(Reason::Library)),
+        }
     }
 }

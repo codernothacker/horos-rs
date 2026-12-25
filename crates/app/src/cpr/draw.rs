@@ -672,6 +672,7 @@ fn volume_marks(scene: &Scene) -> impl Iterator<Item = String> {
         Warning::UnknownThickness { .. } => Some("Slice thickness unknown"),
         Warning::Replaced(_) => Some("Missing values replaced"),
         Warning::ChangedValues { .. } => Some("Pixel values changed by hand"),
+        Warning::UnknownSides => Some("Sides of the patient unknown"),
         _ => None,
     });
     let words: Vec<String> = words.map(str::to_owned).collect();
@@ -764,7 +765,8 @@ pub fn curved(
     let mut taken = input.taken.clone();
     taken.retain(|t| t.intersects(rect));
     // It goes with the position, so it is the first and the texts go out of its way.
-    letters(&painter, curve, made, &map, &mut taken);
+    let doubt = scene.sides_unknown();
+    letters(&painter, curve, made, &map, doubt, &mut taken);
     if input.text {
         curved_corners(
             &painter,
@@ -985,7 +987,14 @@ fn sides(right: Vec3) -> EdgeLabels {
 /// same everywhere. In a straightened one every row has its own, so they stand at the row of
 /// the position. The other two sides follow the path and have none. When the path lies, right
 /// is up.
-fn letters(painter: &Painter, curve: &Curve, made: &Made, map: &Map, taken: &mut Vec<Rect>) {
+fn letters(
+    painter: &Painter,
+    curve: &Curve,
+    made: &Made,
+    map: &Map,
+    doubt: bool,
+    taken: &mut Vec<Rect>,
+) {
     let view = made.geometry.view();
     let row = view.pixel_at(curve.arc)[1];
     let last = f64::from(made.sheet.size[0]) - 1.0;
@@ -998,7 +1007,7 @@ fn letters(painter: &Painter, curve: &Curve, made: &Made, map: &Map, taken: &mut
     if length < 1e-6 {
         return;
     }
-    let labels = sides(to.map(|v| v / length));
+    let labels = sides(to.map(|v| v / length)).doubted(doubt);
     let at = match made.order.shape.kind {
         Kind::Straightened => map.point(made.sheet.place([0.0, row])),
         Kind::Stretched => map.rect.center(),
@@ -1358,7 +1367,8 @@ pub fn section(
     }
     let mut taken = input.taken.clone();
     taken.retain(|t| t.intersects(rect));
-    planes::letters(&painter, out, rect, &mut taken);
+    let labels = out.labels.clone().doubted(scene.sides_unknown());
+    planes::letters(&painter, &labels, rect, &mut taken);
     for m in curve.measures.iter().chain(&curve.measuring) {
         if curve.is_on(m, Some(which)) {
             measure(&painter, curve, m, at);

@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-use viewer_dicom_core::DicomFile;
+use viewer_dicom_core::{DicomFile, SIDES_UNKNOWN, sides_are_unknown};
 use viewer_library::{Library, Received, SeriesId, StudyId};
 use viewer_render::{RenderError, headless};
 
@@ -151,7 +151,7 @@ impl Scene {
             shapes = output.shapes;
         }
         let letters = self.letters();
-        let parallel = self.pixel_mm().is_some();
+        let parallel = self.pixel_mm().is_some() && !self.volume.sides_unknown();
         let directions = parallel.then(|| [letters.right.to_string(), letters.bottom.to_string()]);
         let mode = Mode::of(&self.picture.shown()?.wanted.mode);
         Some(Drawing {
@@ -219,7 +219,7 @@ impl Scene {
         let library = services.library.clone();
         self.save_with(gfx, services, move |gfx, bus| {
             let pixels = drawing.pixels(gfx).map_err(|e| e.to_string())?;
-            let bytes = {
+            let (bytes, of) = {
                 let files = library.series_files(series).map_err(|e| e.to_string())?;
                 let file = files.iter().find(|f| f.has_pixels);
                 let file = file.ok_or("the files of the series are gone")?;
@@ -229,9 +229,10 @@ impl Scene {
                     number: "9300",
                     description: "3D pictures",
                 };
-                capture(&source, &pixels, &drawing.about, &series, number)?
+                let bytes = capture(&source, &pixels, &drawing.about, &series, number)?;
+                (bytes, file.study)
             };
-            take_in(&library, &bytes, study)?;
+            take_in(&library, &bytes, of)?;
             bus.send(Message::Request(Request::LibraryChanged));
             bus.send(Message::Request(Request::StudyChanged(study)));
             let text = "The picture is in the study, in the series \"3D pictures\".";
@@ -556,11 +557,24 @@ pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, Str
         VR::IS,
         words.number.to_string().into(),
     );
+    if sides_are_unknown(source) {
+        let value = reference_indicator(source);
+        put(tags::POSITION_REFERENCE_INDICATOR, VR::LO, value);
+    }
     // A picture of images that have lost something has lost it too.
     if text(tags::LOSSY_IMAGE_COMPRESSION).as_deref() == Some("01") {
         put(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01".into());
     }
     Ok((obj, instance))
+}
+
+/// What a derived file has to say about the place of its pixels: nothing, or that the sides of
+/// the patient are not known, as the source does.
+pub fn reference_indicator(source: &DicomFile) -> PrimitiveValue {
+    match sides_are_unknown(source) {
+        true => SIDES_UNKNOWN.into(),
+        false => PrimitiveValue::Empty,
+    }
 }
 
 /// Fails where a derived file lacks something that PS3.3 asks of a Secondary Capture image: a
@@ -783,7 +797,7 @@ pub fn capture(
     finish(obj, &instance)
 }
 
-/// Gives the file to the library.
+/// Gives the file to the library, see [`take_file`].
 pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), String> {
     let folder = library.root().join(FOLDER);
     std::fs::create_dir_all(&folder).map_err(not_written)?;
@@ -796,15 +810,12 @@ pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), St
     result
 }
 
-/// The same for one that is written. The library moves it.
+/// The same for one that is written. The library moves it. The study is the one that the
+/// source image itself belongs to, and not one that it was merged into.
 pub fn take_file(library: &Library, path: &Path, study: StudyId) -> Result<(), String> {
     let received = library.import_received(path).map_err(|e| e.to_string());
     match received? {
-        Received::Imported { study: there, .. }
-            if there == study || library.shown_in(there) == study =>
-        {
-            Ok(())
-        }
+        Received::Imported { study: there, .. } if there == study => Ok(()),
         Received::Imported { .. } => {
             Err("the library has put it into another study, because the patient differs".into())
         }

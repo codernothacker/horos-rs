@@ -869,6 +869,30 @@ fn studies_are_sent_from_the_study_list() {
 }
 
 #[test]
+fn a_study_with_two_patients_is_told_before_it_is_sent() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("Ward", free_port())]);
+    let studies = ["EX-2000", "EX-2001"].map(|n| study_of(&mut p, n));
+    let library = app(&mut p).library().unwrap().clone();
+    let mut told = |study| {
+        app(&mut p).request(Request::To(Kind::Pacs, Command::SendStudies(vec![study])));
+        p.run_steps(3);
+        until(&mut p, "dialog", |a| {
+            desk(a).send.as_ref().is_some_and(|s| s.found.is_some())
+        });
+        p.run_steps(2);
+        let text = "each with its own patient and date";
+        let told = p.query_by_label_contains(text).is_some();
+        let found = desk(app(&mut p)).send.as_ref().unwrap().found;
+        with_desk(&mut p, |d, _| d.send = None);
+        (told, found.unwrap())
+    };
+    assert_eq!(told(studies[0]), (false, (1, 6)));
+    library.merge_studies(studies[0], &[studies[1]]).unwrap();
+    assert_eq!(told(studies[0]), (true, (1, 8)));
+}
+
+#[test]
 fn an_open_listener_is_told_in_every_window() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path(), &[]);

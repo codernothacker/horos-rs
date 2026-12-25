@@ -179,6 +179,19 @@ impl Common {
         });
     }
 
+    /// For `--flow`: a node that nobody answers at.
+    pub fn add_example_node(&self) {
+        self.link.ask(|service, _| {
+            let _ = service.add_node(&viewer_pacs::NodeConfig::new(
+                "Ward",
+                "127.0.0.1",
+                104,
+                "WARD",
+            ));
+        });
+        self.read_all();
+    }
+
     fn read_all(&self) {
         self.link.ask(|service, post| {
             post.send(Answer::Settings(Box::new(service.settings())));
@@ -368,7 +381,9 @@ impl Desk {
             return;
         };
         match step {
-            send::Step::Found(studies, files) => dialog.found = Some((studies, files)),
+            send::Step::Found(studies, files, mixed) => {
+                (dialog.found, dialog.mixed) = (Some((studies, files)), mixed);
+            }
             send::Step::Queued(Ok(())) => {
                 self.send = None;
                 self.transfers.read_jobs(&self.common);
