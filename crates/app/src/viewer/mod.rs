@@ -758,7 +758,7 @@ impl StudyView {
         self.tiles.get(self.active)?.content()
     }
 
-    fn active_mut(&mut self) -> Option<&mut Content> {
+    pub fn active_mut(&mut self) -> Option<&mut Content> {
         self.tiles.get_mut(self.active)?.content_mut()
     }
 

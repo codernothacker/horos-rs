@@ -215,7 +215,9 @@ impl Cell {
         };
         match &status {
             FrameStatus::Ready(now) => match (&self.on_screen, &self.upload) {
-                (Some(o), _) if is_it(o, now) => State::Shown,
+                (Some(o), _) if is_it(o, &super::preview::instead(&self.preview, now)) => {
+                    State::Shown
+                }
                 (_, Some(u)) => match u.result() {
                     Some(Err(e)) => failed(&e),
                     _ => State::Loading,

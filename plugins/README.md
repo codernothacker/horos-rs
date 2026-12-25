@@ -72,6 +72,12 @@ The crate `guest` has everything for Rust. In short:
 - Values are numbers of 32 bits in the unit that the program shows, such as HU, row by row.
 - `input.images` says for each image its size, spacing, position in the patient, unit and window.
   `input.volume` is there when the images are parallel and evenly apart, with their order.
+- `size_by_hand` of an image is true when the user has calibrated its spacing, and
+  `values_by_hand` when the user has changed its pixel values. The program writes both beside every
+  result by itself. A program from before these two were there does not give them, and then they
+  count as false.
+- The images are those before a filter or a subtraction of the view. With studies of several
+  patients merged into one, a plug-in gets the images, and if it may, the patient, of one study.
 - **Write exactly the images from `write[0]` up to but without `write[1]`**, each once, in the size
   of the original, without NaN and infinity. For a preview that is one image. With `parallel` each
   instance gets a part. You may read any image.

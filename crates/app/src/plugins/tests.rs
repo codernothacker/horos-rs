@@ -13,8 +13,8 @@ use viewer_engine::{CancelToken, FrameSource};
 use viewer_library::SeriesId;
 use viewer_types::Pixels;
 
-const SIDE: usize = 64;
-const IMAGES: usize = 6;
+pub const SIDE: usize = 64;
+pub const IMAGES: usize = 6;
 
 const IMPORTS: &str = r#"
   (import "viewer_v1" "input_length" (func $input_length (result i32)))
@@ -25,7 +25,7 @@ const IMPORTS: &str = r#"
 "#;
 
 /// Each value is halved: -1000 becomes -500, and 45 becomes 22.5.
-const HALF: &str = r#"
+pub const HALF: &str = r#"
   (func (export "run") (local $image i32) (local $at i32)
     (loop $images
       (call $frame_read (local.get $image) (i32.const 0) (i32.const 4096))
@@ -41,7 +41,7 @@ const HALF: &str = r#"
 "#;
 
 /// The same for the image that is asked for, which is the first one here.
-const HALF_OF_ONE: &str = r#"
+pub const HALF_OF_ONE: &str = r#"
   (func (export "run") (local $at i32)
     (call $frame_read (i32.const 0) (i32.const 0) (i32.const 4096))
     (loop $pixels
@@ -81,13 +81,13 @@ const ROI: &str = r#"
   (func (export "run") (call $output (i32.const 0) (i32.const 87)))
 "#;
 
-const TABLE: &str = r#"
+pub const TABLE: &str = r#"
   (data (i32.const 0) "{\"table\":{\"title\":\"Sizes\",\"columns\":[{\"name\":\"What\"},{\"name\":\"Size\",\"unit\":\"mm\",\"decimals\":1}],\"rows\":[[\"=A1\",2.25]]}}")
   (func (export "run") (call $output (i32.const 0) (i32.const 118)))
 "#;
 
 /// All files below a folder, with what is in them.
-fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -101,7 +101,7 @@ fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// `more` of the manifest, and the file that would be installed.
-fn made(folder: &Path, name: &str, more: &str, functions: &str) -> PathBuf {
+pub fn made(folder: &Path, name: &str, more: &str, functions: &str) -> PathBuf {
     let text = format!("(module {IMPORTS} (memory (export \"memory\") 1) {functions})");
     let module = wat::parse_str(text).unwrap();
     let manifest = format!(
@@ -129,7 +129,7 @@ fn manager(p: &mut Program) {
     settle(p);
 }
 
-fn settle(p: &mut Program) {
+pub fn settle(p: &mut Program) {
     p.run_steps(4);
     until(p, "plug-ins", |a| {
         a.features.plugins.settled() && view(a).is_none_or(StudyView::settled)
@@ -138,14 +138,14 @@ fn settle(p: &mut Program) {
 }
 
 /// The manager is in front of the list.
-fn open_study(p: &mut Program) {
+pub fn open_study(p: &mut Program) {
     app(p).request(Request::ShowStudies);
     p.run_steps(4);
     open(p, "EX-9100");
 }
 
 /// Through the page, with the button.
-fn install(p: &mut Program, path: &Path) {
+pub fn install(p: &mut Program, path: &Path) {
     if app(p).features.plugins.page.is_none() {
         manager(p);
     }
@@ -155,14 +155,18 @@ fn install(p: &mut Program, path: &Path) {
     settle(p);
 }
 
-fn plugins(p: &mut Program) -> &mut Plugins {
+pub fn plugins(p: &mut Program) -> &mut Plugins {
     &mut app(p).features.plugins
 }
 
-fn run(p: &mut Program, name: &str, with_view: bool) {
+pub fn run(p: &mut Program, name: &str, with_view: bool) {
+    let study = app(p).browser.row(0).unwrap().id;
+    run_on(p, name, study, with_view);
+}
+
+pub fn run_on(p: &mut Program, name: &str, study: StudyId, with_view: bool) {
     let offers = plugins(p).offers();
     let offer = offers.iter().find(|o| o.title.starts_with(name)).unwrap();
-    let study = app(p).browser.row(0).unwrap().id;
     let view = view(app(p)).map(|v| v.id).filter(|_| with_view);
     let command = Command::RunPlugin {
         hash: offer.hash.clone(),
@@ -174,7 +178,7 @@ fn run(p: &mut Program, name: &str, with_view: bool) {
 }
 
 /// The panel of the window with images, or of the last tab.
-fn panel(p: &mut Program) -> &mut Panel {
+pub fn panel(p: &mut Program) -> &mut Panel {
     let view = view(app(p)).map(|v| v.id);
     let plugins = plugins(p);
     match plugins.floating.is_empty() {
@@ -183,11 +187,11 @@ fn panel(p: &mut Program) -> &mut Panel {
     }
 }
 
-fn message(p: &mut Program) -> Option<String> {
+pub fn message(p: &mut Program) -> Option<String> {
     panel(p).message().map(str::to_owned)
 }
 
-fn values(a: &mut App, series: SeriesId) -> Vec<Vec<f32>> {
+pub fn values(a: &mut App, series: SeriesId) -> Vec<Vec<f32>> {
     let entries = a.with_features(|_, cx| cx.services.library.frame_entries(series));
     let entries = entries.unwrap().unwrap();
     let read = |e: &viewer_library::FrameEntry| {
@@ -200,9 +204,9 @@ fn values(a: &mut App, series: SeriesId) -> Vec<Vec<f32>> {
     entries.iter().map(read).collect()
 }
 
-const FILTER: &str = r#""kind":"imageFilter","works_on":"series","gives":["images"]"#;
-const ONE: &str = r#""kind":"imageFilter","works_on":"image","gives":["images"]"#;
-const MESSAGE: &str = r#""kind":"other","works_on":"image","gives":["message"],"seconds":1"#;
+pub const FILTER: &str = r#""kind":"imageFilter","works_on":"series","gives":["images"]"#;
+pub const ONE: &str = r#""kind":"imageFilter","works_on":"image","gives":["images"]"#;
+pub const MESSAGE: &str = r#""kind":"other","works_on":"image","gives":["message"],"seconds":1"#;
 
 #[test]
 fn the_manager_installs_after_a_question_and_keeps_decisions() {

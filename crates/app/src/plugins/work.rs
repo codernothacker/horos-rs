@@ -6,8 +6,8 @@ use crate::films;
 use crate::roi::{Place, is_roi_series};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use viewer_engine::{CancelToken, FrameHeader, FrameSource, LoadedFrame};
-use viewer_library::{Library, SeriesId, StudyId};
+use viewer_engine::{CHANGED, CancelToken, FrameHeader, FrameSource, LoadedFrame};
+use viewer_library::{Library, SeriesId, SeriesRow, StudyId, StudyRow};
 use viewer_plugin::{
     Control, Ended, ImageInfo, Images, Input, Job, Limits, Manifest, Module, Output, Patient,
     RoiInfo, SeriesInfo, Values, WorksOn, scrub,
@@ -22,29 +22,83 @@ const PREVIEW_SECONDS: u32 = 10;
 pub struct Scope {
     pub places: Vec<Place>,
     pub headers: Vec<Arc<FrameHeader>>,
+    /// The one that all images are of, also when it is merged into another one.
+    pub study: StudyId,
     infos: Vec<ImageInfo>,
-    series: Vec<SeriesInfo>,
-    patient: Patient,
+    pub(super) series: Vec<SeriesInfo>,
+    pub(super) patient: Patient,
+    /// Names and IDs that must not be in any text: also those of studies merged with this one,
+    /// which can be of another patient.
+    pub(super) known: Vec<String>,
 }
 
-/// Of a series, or without one, of all series of the study.
+impl Scope {
+    fn scrub(&self, text: &str) -> String {
+        let known: Vec<&str> = self.known.iter().map(String::as_str).collect();
+        scrub(text, &known)
+    }
+}
+
+/// What a plug-in works on.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Of {
+    Series(SeriesId),
+    /// The series of this study, without those of studies that are merged with it.
+    Study(StudyId),
+    /// Key images and the like, which are of several series, and perhaps of several patients.
+    Marked,
+}
+
+/// Names and IDs of all patients whose images are shown together with this study.
+fn names(library: &Library, study: StudyId) -> Result<Vec<String>, String> {
+    let shown = library.shown_in(study);
+    let mut studies: Vec<StudyRow> = Vec::new();
+    let one = library.separate_study(shown).map_err(|e| e.to_string())?;
+    studies.extend(one);
+    let mut parts = library.parts(shown).map_err(|e| e.to_string())?;
+    while let Some(part) = parts.pop() {
+        studies.push(part.study);
+        parts.extend(part.parts);
+    }
+    let mut names = Vec::new();
+    for study in studies {
+        for text in [study.patient_name, study.patient_id] {
+            if !text.is_empty() && !names.contains(&text) {
+                names.push(text);
+            }
+        }
+    }
+    Ok(names)
+}
+
+/// `study` is the one that is shown, with all that is merged into it.
 pub fn scope(
     library: &Library,
     study: StudyId,
-    series: Option<SeriesId>,
+    of: Of,
     control: &Control,
     done: &AtomicUsize,
 ) -> Result<Scope, String> {
+    if of == Of::Marked {
+        let text = "These images are from several series. Open the series itself.";
+        return Err(text.into());
+    }
     let gone = "The study is not in the library any more.";
-    let row = library.study(study).map_err(|e| e.to_string())?;
-    let row = row.ok_or(gone)?;
+    let shown = library.separate_study(study).map_err(|e| e.to_string())?;
+    let shown = shown.ok_or(gone)?;
     let all = library.series(study).map_err(|e| e.to_string())?;
-    let wanted = |s: &&viewer_library::SeriesRow| match series {
-        Some(id) => s.id == id,
-        None => s.frame_count > 0 && !is_roi_series(s),
+    // The study that a series belongs to has the patient of its images.
+    let owner = |s: &SeriesRow| s.merged_from.as_ref().map_or(study, |m| m.study.id);
+    let wanted = |s: &&SeriesRow| match of {
+        Of::Series(id) => s.id == id,
+        Of::Marked => false,
+        Of::Study(id) => owner(s) == id && s.frame_count > 0 && !is_roi_series(s),
     };
-    let known = [row.patient_name.as_str(), row.patient_id.as_str()];
+    let from = all.iter().find(wanted).ok_or("There are no images.")?;
+    let row = from.merged_from.as_ref().map_or(&shown, |m| &m.study);
     let mut out = Scope {
+        known: names(library, study)?,
+        study: owner(from),
         places: Vec::new(),
         headers: Vec::new(),
         infos: Vec::new(),
@@ -62,7 +116,7 @@ pub fn scope(
         out.series.push(SeriesInfo {
             number: s.series_number,
             modality: s.modality.clone(),
-            description: scrub(&s.description, &known),
+            description: out.scrub(&s.description),
             images: entries.len(),
         });
         for entry in entries {
@@ -80,6 +134,8 @@ pub fn scope(
                 colour: header.color,
                 unit: header.unit.label().to_owned(),
                 spacing: header.pixel_spacing,
+                size_by_hand: header.by_hand,
+                values_by_hand: header.changed,
                 ..Default::default()
             };
             info.place(header.geometry, header.presets.first().map(|p| p.window()));
@@ -120,6 +176,48 @@ pub struct Order {
 pub struct Made {
     pub output: Output,
     pub rois: Vec<(Place, Roi)>,
+    /// What people have set about the images that it was computed from.
+    pub note: Option<String>,
+}
+
+/// How many images of a run are not as in their files, because somebody has set something about
+/// them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct ByHand {
+    pub images: usize,
+    /// With other pixel values.
+    pub values: usize,
+    /// With a calibrated size of the pixels.
+    pub sizes: usize,
+}
+
+impl ByHand {
+    pub fn of<'a>(headers: impl Iterator<Item = &'a FrameHeader>) -> Self {
+        let mut all = Self::default();
+        for header in headers {
+            all.images += 1;
+            all.values += usize::from(header.changed);
+            all.sizes += usize::from(header.by_hand);
+        }
+        all
+    }
+
+    /// For what is computed from them. In the words of the images themselves.
+    pub fn note(self) -> Option<String> {
+        let count = |n: usize| match self.images {
+            1 => "of the image".to_owned(),
+            all => format!("in {n} of {all} images"),
+        };
+        let values = (self.values > 0).then(|| format!("{CHANGED} {}.", count(self.values)));
+        let sizes = (self.sizes > 0).then(|| {
+            format!(
+                "Size of the pixels calibrated by hand {}.",
+                count(self.sizes)
+            )
+        });
+        let all: Vec<String> = values.into_iter().chain(sizes).collect();
+        (!all.is_empty()).then(|| all.join(" "))
+    }
 }
 
 struct Source {
@@ -143,7 +241,14 @@ impl Images for Source {
         let place = &self.scope.places[self.images[image]];
         let failed = |_| format!("Image {} cannot be read.", image + 1);
         let read = films::source().decode(&place.source, &self.cancel);
-        match read.map_err(failed)?.frame.pixels {
+        let read = read.map_err(failed)?;
+        // What was told about it, and what is said about the result, would be wrong.
+        let (now, told) = (&read.header, &self.scope.headers[self.images[image]]);
+        let set = |h: &FrameHeader| (h.changed, h.by_hand, h.pixel_spacing);
+        if set(now) != set(told) {
+            return Err("Somebody has changed an image meanwhile. Run it again.".into());
+        }
+        match read.frame.pixels {
             Pixels::Gray(values) => Ok(values),
             Pixels::Rgba8(_) => Err(format!("Image {} is in colour.", image + 1)),
         }
@@ -233,7 +338,10 @@ pub fn go(
         _ => (0..scope.places.len()).collect(),
     };
     let current = images.iter().position(|n| Some(*n) == current);
-    let known = [scope.patient.name.as_str(), scope.patient.id.as_str()];
+    let by_hand = ByHand::of(images.iter().map(|n| &*scope.headers[*n]));
+    if let Some(writer) = &writer {
+        writer.about(by_hand);
+    }
     let mut info = Vec::new();
     let mut drawn = Vec::new();
     for (place, roi, selected) in rois {
@@ -248,7 +356,7 @@ pub fn go(
             && roi.mask(1, 1).is_some();
         info.push(RoiInfo {
             image,
-            name: scrub(&roi.name, &known),
+            name: scope.scrub(&roi.name),
             kind: kind(&roi.shape),
             selected,
             area,
@@ -308,7 +416,11 @@ pub fn go(
             name => format!("{name} [{title}]"),
         };
         let comment = std::mem::take(&mut roi.comments);
-        let made = format!("Made by the plug-in {title}. Not for diagnostic use. {comment}");
+        let mut made = format!("Made by the plug-in {title}. Not for diagnostic use. ");
+        if let Some(note) = by_hand.note() {
+            made += &format!("{note} ");
+        }
+        made += &comment;
         roi.comments = made.trim_end().to_owned();
         (places[new.image].clone(), roi)
     };
@@ -316,6 +428,7 @@ pub fn go(
     let made = Made {
         rois: rois.into_iter().map(marked).collect(),
         output,
+        note: by_hand.note(),
     };
     let picture = crate::tasks::lock(&picture).take();
     Ok((made, picture))

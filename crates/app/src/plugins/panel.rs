@@ -2,7 +2,7 @@
 //! came of it.
 
 use super::save::Writer;
-use super::work::{self, Drawn, Order, Scope};
+use super::work::{self, Drawn, Of, Order, Scope};
 use super::{Answer, Item, Place};
 use crate::feature::{FeatureContext, Request};
 use crate::look::widgets::{self, plain};
@@ -19,7 +19,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use viewer_engine::LoadedFrame;
-use viewer_library::{SeriesId, StudyId};
+use viewer_library::{Library, SeriesId, StudyId};
 use viewer_plugin::{
     Control, Ended, Gives, Manifest, Module, Output, Package, Parameter, ParameterKind, Table,
     Value, Values, WorksOn,
@@ -50,6 +50,7 @@ pub struct Finished {
     rois: Vec<(roi::Place, Roi)>,
     /// The new one, and how many images it has.
     series: Option<(SeriesId, usize)>,
+    note: Option<String>,
 }
 
 pub enum Failure {
@@ -65,6 +66,8 @@ struct Shown {
     table: Option<Table>,
     rois: usize,
     series: Option<(SeriesId, usize)>,
+    /// What people have set about the images that it was computed from.
+    note: Option<String>,
 }
 
 pub struct Panel {
@@ -84,8 +87,10 @@ pub struct Panel {
     free: Option<Rect>,
     /// Texts on the images, which the card does not cover by itself.
     texts: Vec<Rect>,
-    /// What `scope` is about: a series, or the study. `None` when it has to be read again.
-    about: Option<Option<SeriesId>>,
+    /// What `scope` is about. `None` when it has to be read again.
+    about: Option<Of>,
+    /// Of what is set by hand about images, when `scope` was read.
+    revision: u64,
     reading: Option<(Arc<Control>, Arc<AtomicUsize>)>,
     scope: Option<Result<Arc<Scope>, String>>,
 
@@ -143,6 +148,7 @@ impl Panel {
             free: None,
             texts: Vec::new(),
             about: None,
+            revision: 0,
             reading: None,
             scope: None,
             wants_preview: true,
@@ -275,6 +281,11 @@ impl Panel {
         self.shown.as_ref()?.as_ref().ok()?.table.as_ref()
     }
 
+    /// What stands beside the result about sizes and values set by hand.
+    pub fn note(&self) -> Option<&str> {
+        self.shown.as_ref()?.as_ref().ok()?.note.as_deref()
+    }
+
     pub fn new_series(&self) -> Option<SeriesId> {
         let shown = self.shown.as_ref()?.as_ref().ok()?;
         shown.series.map(|s| s.0)
@@ -283,6 +294,12 @@ impl Panel {
     #[cfg(test)]
     pub fn message(&self) -> Option<&str> {
         self.shown.as_ref()?.as_ref().ok()?.message.as_deref()
+    }
+
+    /// The images have to be read again.
+    #[cfg(test)]
+    pub fn is_stale(&self) -> bool {
+        self.about.is_none()
     }
 
     #[cfg(test)]
@@ -295,16 +312,20 @@ impl Panel {
         self.card
     }
 
-    /// The study has more images now.
-    pub fn images_changed(&mut self, studies: &[StudyId]) {
-        if studies.contains(&self.study) {
+    /// These studies have other images now, or are merged with other ones.
+    pub fn images_changed(&mut self, studies: &[StudyId], library: &Library) {
+        let shown = library.shown_in(self.study);
+        let is_it = |s: &StudyId| *s == self.study || library.shown_in(*s) == shown;
+        if studies.iter().any(is_it) {
             self.about = None;
         }
     }
 
     /// The images of what the plug-in works on, once.
-    fn read(&mut self, series: Option<SeriesId>, services: Services, post: &Post<Answer>) {
-        if self.about == Some(series) || self.running.is_some() || self.wants_run {
+    fn read(&mut self, of: Of, services: Services, post: &Post<Answer>) {
+        let revision = roi::revision(services.library.root());
+        let known = self.about == Some(of) && self.revision == revision;
+        if known || self.running.is_some() || self.wants_run {
             return;
         }
         if let Some((control, _)) = self.reading.take() {
@@ -314,14 +335,14 @@ impl Panel {
             control.stop();
         }
         (self.scope, self.previewed) = (None, None);
-        self.about = Some(series);
+        (self.about, self.revision) = (Some(of), revision);
         self.run += 1;
         let (control, done) = (Arc::new(Control::default()), Arc::new(AtomicUsize::new(0)));
         self.reading = Some((Arc::clone(&control), Arc::clone(&done)));
         let (place, run, post) = (self.place, self.run, post.clone());
         let (library, study) = (services.library.clone(), self.study);
         let started = services.tasks.detached("plugin-images", move |_| {
-            let scope = work::scope(&library, study, series, &control, &done);
+            let scope = work::scope(&library, study, of, &control, &done);
             // Another one is being read already.
             if !control.cancel.load(Ordering::Relaxed) {
                 post.send(Answer::Panel(
@@ -341,11 +362,17 @@ impl Panel {
         self.free = view.free_place();
         self.texts = view.text_places();
         self.subject = view.subject();
-        let series = self.subject.as_ref().map(|s| s.series.id);
-        match (self.manifest.works_on, series) {
-            (WorksOn::Study, _) => self.read(None, services, post),
-            (_, Some(series)) => self.read(Some(series), services, post),
-            (_, None) => {}
+        if let Some(subject) = &self.subject {
+            let row = &subject.series;
+            let of = match self.manifest.works_on {
+                _ if row.id.0 < 0 => Of::Marked,
+                // Studies that are merged can be of different patients.
+                WorksOn::Study => {
+                    Of::Study(row.merged_from.as_ref().map_or(self.study, |m| m.study.id))
+                }
+                _ => Of::Series(row.id),
+            };
+            self.read(of, services, post);
         }
         self.follow_preview(view, services, post);
         if !self.new_rois.is_empty() {
@@ -376,7 +403,7 @@ impl Panel {
 
     /// The same for a tab, which has no images.
     pub(super) fn follow_study(&mut self, services: Services, post: &Post<Answer>) {
-        self.read(None, services, post);
+        self.read(Of::Study(self.study), services, post);
         if std::mem::take(&mut self.wants_run) {
             self.start(None, None, Vec::new(), services, post);
         }
@@ -489,7 +516,7 @@ impl Panel {
         self.run += 1;
         let (place, run, post) = (self.place, self.run, post.clone());
         let library = services.library.clone();
-        let (study, title) = (self.study, self.title());
+        let (study, title) = (scope.study, self.title());
         let images = self.gives_images();
         let started = services.tasks.detached("plugin", move |_| {
             let work = || {
@@ -512,6 +539,7 @@ impl Panel {
                     output: made.output,
                     rois: made.rois,
                     series,
+                    note: made.note,
                 })
             };
             let done = work();
@@ -558,6 +586,7 @@ impl Panel {
                             table: done.output.table,
                             rois: 0,
                             series: done.series,
+                            note: done.note,
                         };
                         (Ok(shown), None)
                     }
@@ -823,6 +852,10 @@ impl Panel {
             }
             _ => {}
         }
+        if let Some(changes) = self.subject.as_ref().and_then(|s| s.changes.as_ref()) {
+            let text = format!("It gets the unfiltered images, without: {changes}");
+            small(ui, &text, INK);
+        }
         if self.gives_images() {
             let text = "The result is a new series. The original stays as it is.";
             small(ui, text, DIM);
@@ -897,6 +930,10 @@ impl Panel {
             ui.horizontal(|ui| {
                 let text = || {
                     let mark = format!("Made by the plug-in {title}. Not for diagnostic use.");
+                    let mark = match &shown.note {
+                        Some(note) => format!("{mark} {note}"),
+                        None => mark,
+                    };
                     let mark = mark.replace([',', ';', '"'], " ");
                     format!("{mark}\r\n{}", table.csv())
                 };
@@ -912,6 +949,9 @@ impl Panel {
             Some(Ok(())) => small(ui, "The table is saved.", INK),
             Some(Err(e)) => small(ui, e, WARN),
             None => {}
+        }
+        if let Some(note) = &shown.note {
+            small(ui, note, WARN);
         }
         small(
             ui,

@@ -38,6 +38,11 @@ pub struct ImageInfo {
     pub unit: String,
     /// Between columns, and between rows, in mm.
     pub spacing: Option<[f64; 2]>,
+    /// The user has calibrated the spacing: it is not that of the file, and there is no
+    /// position. Not in the first programs with this interface, as the next one.
+    pub size_by_hand: bool,
+    /// The user has changed pixel values.
+    pub values_by_hand: bool,
     /// The centre of the first pixel, in mm to the left, to the back and to the head.
     pub position: Option<Vec3>,
     pub directions: Option<Direction>,

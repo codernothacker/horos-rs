@@ -12,6 +12,8 @@ mod panel;
 mod save;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod together_tests;
 mod work;
 
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request};
@@ -234,6 +236,13 @@ pub fn entries(
 impl Plugins {
     pub fn offers(&self) -> Arc<Vec<Offer>> {
         Arc::clone(&self.offers)
+    }
+
+    /// Other images, or other studies that are merged with these.
+    pub fn images_changed(&mut self, studies: &[StudyId], library: &Library) {
+        for panel in self.floating.values_mut().chain(self.tabs.values_mut()) {
+            panel.images_changed(studies, library);
+        }
     }
 
     fn read_store(&self, cx: &FeatureContext) {
@@ -502,10 +511,8 @@ impl Feature for Plugins {
         }
     }
 
-    fn imported(&mut self, studies: &[StudyId], _: &mut FeatureContext) {
-        for panel in self.floating.values_mut().chain(self.tabs.values_mut()) {
-            panel.images_changed(studies);
-        }
+    fn imported(&mut self, studies: &[StudyId], cx: &mut FeatureContext) {
+        self.images_changed(studies, cx.services.library);
     }
 
     fn ui(&mut self, tab: u32, ui: &mut Ui, cx: &mut FeatureContext) {

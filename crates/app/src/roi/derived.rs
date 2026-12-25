@@ -26,6 +26,11 @@ use viewer_types::{Pixels, VoiFunction};
 
 const SAFETY: &str = "(not for diagnostic use)";
 const NUMBER: &str = "9500";
+/// Of the description of every series that is made of changed values.
+pub const PREFIX: &str = "Changed by hand: ";
+/// Where the images had a size by hand. Follows on another sentence.
+pub const SIZE: &str = " The size of the pixels is that of the original file; a calibration by \
+                        hand is not in this one.";
 const FAILED: &str = "the program failed unexpectedly";
 
 pub struct Order {
@@ -254,6 +259,53 @@ impl Scale {
     }
 }
 
+/// Where it is in the patient, and how large its pixels are, as the original file says.
+pub fn place(file: &DicomFile, frame: u32, obj: &mut InMemDicomObject) -> Result<(), String> {
+    let info = file.frame_info(frame);
+    let info = info.map_err(|_| "a file cannot be read")?;
+    let meta = file.metadata();
+    let spacing = info
+        .spacing
+        .map(|s| (s.source, decimals(&[s.row, s.column])));
+    if let Ok(plane) = &info.geometry {
+        let directions = [plane.row_dir, plane.col_dir].concat();
+        for (tag, values) in [
+            (tags::IMAGE_POSITION_PATIENT, plane.origin.as_slice()),
+            (tags::IMAGE_ORIENTATION_PATIENT, &directions),
+            (tags::PIXEL_SPACING, &[plane.row_spacing, plane.col_spacing]),
+        ] {
+            put(obj, tag, VR::DS, decimals(values).into());
+        }
+        let thickness = info.slice_thickness.map(decimal);
+        let thickness = thickness.map_or(PrimitiveValue::Empty, Into::into);
+        put(obj, tags::SLICE_THICKNESS, VR::DS, thickness);
+        let frame = meta.frame_of_reference_uid.clone();
+        if let Some(uid) = frame {
+            put(obj, tags::FRAME_OF_REFERENCE_UID, VR::UI, uid.into());
+            let nothing = PrimitiveValue::Empty;
+            put(obj, tags::POSITION_REFERENCE_INDICATOR, VR::LO, nothing);
+        }
+        return Ok(());
+    }
+    // Has to be there where no other element tells the directions.
+    put(
+        obj,
+        tags::PATIENT_ORIENTATION,
+        VR::CS,
+        PrimitiveValue::Empty,
+    );
+    match spacing {
+        Some((SpacingSource::PixelSpacing, size)) => {
+            put(obj, tags::PIXEL_SPACING, VR::DS, size.into());
+        }
+        Some((SpacingSource::ImagerPixelSpacing, size)) => {
+            put(obj, tags::IMAGER_PIXEL_SPACING, VR::DS, size.into());
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 impl One<'_> {
     fn bytes(&self) -> Result<Vec<u8>, String> {
         let header = &self.loaded.header;
@@ -360,18 +412,17 @@ impl One<'_> {
         };
         let mut derivation = format!("Not for diagnostic use. {what}.{more}");
         if header.by_hand {
-            derivation += " The size of the pixels is that of the original file; a calibration by \
-                           hand is not in this one.";
+            derivation += SIZE;
         }
         if !self.loaded.overlays.is_empty() || self.loaded.overlay_error.is_some() {
             derivation += " The overlays of the original file are not in this one.";
         }
-        let room = 64 - SAFETY.len() - "Changed by hand:  ".len();
+        let room = 63 - SAFETY.len() - PREFIX.len();
         let title: String = self.title.chars().take(room).collect();
         let words = Words {
             series: self.series,
             series_number: NUMBER,
-            description: &format!("Changed by hand: {} {SAFETY}", title.trim()),
+            description: &format!("{PREFIX}{} {SAFETY}", title.trim()),
             number: self.number,
             image_type: "DERIVED\\SECONDARY",
             modality: self.modality(),
@@ -393,56 +444,9 @@ impl One<'_> {
         };
         put(out, tags::ROWS, VR::US, rows.into());
         put(out, tags::COLUMNS, VR::US, columns.into());
-        self.place(out)?;
+        place(self.file, self.frame, out)?;
         self.made_of(out);
         Ok((obj, instance))
-    }
-
-    /// Where it is in the patient, and how large its pixels are, as the original file says.
-    fn place(&self, obj: &mut InMemDicomObject) -> Result<(), String> {
-        let info = self.file.frame_info(self.frame);
-        let info = info.map_err(|_| "a file cannot be read")?;
-        let meta = self.file.metadata();
-        let spacing = info
-            .spacing
-            .map(|s| (s.source, decimals(&[s.row, s.column])));
-        if let Ok(plane) = &info.geometry {
-            let directions = [plane.row_dir, plane.col_dir].concat();
-            for (tag, values) in [
-                (tags::IMAGE_POSITION_PATIENT, plane.origin.as_slice()),
-                (tags::IMAGE_ORIENTATION_PATIENT, &directions),
-                (tags::PIXEL_SPACING, &[plane.row_spacing, plane.col_spacing]),
-            ] {
-                put(obj, tag, VR::DS, decimals(values).into());
-            }
-            let thickness = info.slice_thickness.map(decimal);
-            let thickness = thickness.map_or(PrimitiveValue::Empty, Into::into);
-            put(obj, tags::SLICE_THICKNESS, VR::DS, thickness);
-            let frame = meta.frame_of_reference_uid.clone();
-            if let Some(uid) = frame {
-                put(obj, tags::FRAME_OF_REFERENCE_UID, VR::UI, uid.into());
-                let nothing = PrimitiveValue::Empty;
-                put(obj, tags::POSITION_REFERENCE_INDICATOR, VR::LO, nothing);
-            }
-            return Ok(());
-        }
-        // Has to be there where no other element tells the directions.
-        put(
-            obj,
-            tags::PATIENT_ORIENTATION,
-            VR::CS,
-            PrimitiveValue::Empty,
-        );
-        match spacing {
-            Some((SpacingSource::PixelSpacing, size)) => {
-                put(obj, tags::PIXEL_SPACING, VR::DS, size.into());
-            }
-            Some((SpacingSource::ImagerPixelSpacing, size)) => {
-                put(obj, tags::IMAGER_PIXEL_SPACING, VR::DS, size.into());
-            }
-            None => {}
-        }
-        Ok(())
     }
 
     /// The image that it was made of.

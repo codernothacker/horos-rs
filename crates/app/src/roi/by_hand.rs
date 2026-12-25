@@ -157,6 +157,12 @@ fn book_of<'a>(books: &'a [Arc<Book>], path: &Path) -> Option<&'a Arc<Book>> {
     inside.or(books.last())
 }
 
+/// Another number after each change in a library.
+pub fn revision(root: &Path) -> u64 {
+    let books = lock(&BOOKS);
+    book_of(&books, root).map_or(0, |book| book.revision())
+}
+
 /// What the image of a file becomes. `header` is as the file has it.
 pub fn adjustment(frame: &FrameRef, header: &FrameHeader) -> Adjustment {
     let Some(uid) = &header.file.instance_uid else {
