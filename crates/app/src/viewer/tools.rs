@@ -4,6 +4,7 @@
 use super::controls::{self, Panel, Stage};
 use super::navigator::{HEIGHT, Navigator};
 use super::order::By;
+use super::own::{Editing, Reading};
 use super::{Content, StudyView, ViewContext, ViewRequest};
 use crate::look::widgets::{self, segment};
 use crate::look::{self, DIM, Glyph, search};
@@ -27,6 +28,12 @@ use viewer_types::{FrameRef, Pixels, Vec3, Window};
 #[derive(Default)]
 pub struct Tools {
     editor: Option<Editor>,
+    /// What the user makes, see `own.rs`.
+    pub(super) own: Option<Editing>,
+    pub(super) reading: Option<Reading>,
+    pub(super) wants_file: bool,
+    /// The magnifying glass is switched on.
+    pub(super) magnifier: bool,
     pub(super) navigator_on: bool,
     navigator: Option<Navigator>,
     pub(super) position_on: bool,
@@ -72,6 +79,15 @@ impl Tools {
         if (std::mem::replace(&mut self.card, high) - high).abs() > 0.5 {
             // The strip goes out of the way.
             ui.ctx().request_repaint();
+        }
+    }
+
+    /// For another panel at the right, where there is room for one only.
+    pub(super) fn make_room(&mut self) {
+        if self.one {
+            self.editor = None;
+            self.own = None;
+            self.position_on = false;
         }
     }
 
@@ -285,10 +301,10 @@ impl StudyView {
 
     /// For the menu, the tests and `--flow`.
     pub fn show_position(&mut self, on: bool) {
-        self.tools.position_on = on;
-        if on && self.tools.one {
-            self.tools.editor = None;
+        if on {
+            self.tools.make_room();
         }
+        self.tools.position_on = on;
     }
 
     fn all_filters(&self, cx: &ViewContext) -> Vec<Kernel> {
@@ -342,7 +358,7 @@ impl StudyView {
 
     pub(super) fn edit_filter(&mut self, kernel: Option<Kernel>) {
         let was = kernel.as_ref().map(|k| k.name.clone());
-        self.tools.position_on &= !self.tools.one;
+        self.tools.make_room();
         self.tools.editor = Some(Editor {
             kernel: kernel.unwrap_or_else(|| Kernel::identity(3)),
             was,
@@ -835,7 +851,12 @@ impl StudyView {
 
     pub(super) fn panels(&mut self, ui: &Ui, stage: Stage, cx: &mut ViewContext) {
         self.navigator(ui, stage, cx);
+        self.own_logic(cx);
         self.tools.one = stage.all.width() < 1400.0;
+        if self.tools.one && self.tools.own.is_some() {
+            self.tools.editor = None;
+            self.tools.position_on = false;
+        }
         let edge = stage.all.right() - stage.size.edge();
         let mut right = edge;
         let top = stage.for_panels(stage.all).top();
@@ -848,6 +869,12 @@ impl StudyView {
         if self.tools.editor.is_some() {
             let left = self.floating_card(ui, "own filter", [right, top], stage, |view, ui| {
                 view.editor_card(ui, cx);
+            });
+            right = left.map_or(right, |left| left - 12.0);
+        }
+        if self.tools.own.is_some() {
+            let left = self.floating_card(ui, "own tables", [right, top], stage, |view, ui| {
+                view.own_card(ui, cx);
             });
             right = left.map_or(right, |left| left - 12.0);
         }
@@ -879,7 +906,7 @@ impl StudyView {
         content: impl FnOnce(&mut Self, &mut Ui),
     ) -> Option<f32> {
         let size = [stage.all.width() as i32, stage.all.height() as i32];
-        let room = stage.for_panels(stage.all);
+        let room = stage.for_cards(stage.all);
         let id = Id::unique((name, self.id, size));
         let moved_id = id.with("moved");
         let mut moved = ui.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false);
@@ -899,6 +926,8 @@ impl StudyView {
             widgets::card(ui, |ui| {
                 // The rest of the card is around it.
                 let most = (room.height() - 32.0).max(80.0);
+                // Not only as high as it was with less in it.
+                ui.set_max_height(most);
                 ScrollArea::vertical()
                     .max_height(most)
                     .show(ui, |ui| content(self, ui));
@@ -1171,7 +1200,7 @@ fn named(response: &Response, name: &str, value: f64) {
 }
 
 /// A word that does something once.
-fn word(ui: &mut Ui, height: f32, words: &str, hint: &str) -> Response {
+pub(super) fn word(ui: &mut Ui, height: f32, words: &str, hint: &str) -> Response {
     let response = segment(ui, height, words, false);
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, hint));
@@ -1179,7 +1208,7 @@ fn word(ui: &mut Ui, height: f32, words: &str, hint: &str) -> Response {
 }
 
 /// The name of a panel, and the button that closes it.
-fn head(ui: &mut Ui, name: &str, open: &mut bool) {
+pub(super) fn head(ui: &mut Ui, name: &str, open: &mut bool) {
     ui.horizontal(|ui| {
         // The panel is moved with it, so its text can not be marked.
         ui.add(egui::Label::new(egui::RichText::new(name).strong()).selectable(false));

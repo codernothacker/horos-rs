@@ -5,4 +5,5 @@ mod growing;
 mod history;
 mod morphing;
 mod propagation;
+mod repulsor;
 mod robustness;

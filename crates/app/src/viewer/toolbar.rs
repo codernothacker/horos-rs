@@ -7,14 +7,16 @@ use super::fusion::Over;
 use super::icons::Icon;
 use super::key_images::KeyImages;
 use super::mouse::MouseTool;
+use super::own::own_names;
 use super::settings::Annotations;
 use super::slab::{Slab, USUAL};
 use super::{Content, LAYOUTS, Settings, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
+use crate::keys;
 use crate::look::{Glyph, Size, search, widgets};
 use crate::mpr::bar::{cluts, numbers, opacity_kind};
 use crate::mpr::look::{Look, full_range, presets, unit_of};
-use crate::roi::TOOLS;
+use crate::roi::{TOOLS, usual_key};
 use crate::toolbar::{self as bar, Entry, Item, Place};
 use crate::{feature, theme};
 use eframe::egui::containers::menu::{MenuButton, MenuConfig, SubMenuButton, is_in_menu};
@@ -86,12 +88,13 @@ pub(super) enum InDock {
     Filter,
     Subtract,
     Navigator,
+    Magnifier,
     Key,
     Volume,
     Do(Tool),
 }
 
-const DOCKED: [Item<InDock>; 27] = {
+const DOCKED: [Item<InDock>; 28] = {
     const fn docked(what: InDock, key: &'static str, name: &'static str, rank: u8) -> Item<InDock> {
         // Those without a rank are only offered.
         let place = if rank > 0 {
@@ -127,6 +130,7 @@ const DOCKED: [Item<InDock>; 27] = {
         docked(D::Key, "key", "Key Image", 10),
         docked(D::Filter, "filter", "Convolution Filters", 0),
         docked(D::Subtract, "subtraction", "Subtraction", 0),
+        docked(D::Magnifier, "magnifier", "Magnifying Glass", 0),
         docked(D::Navigator, "navigator", "Navigator Panel", 0),
         docked(D::Do(Tool::Reset), "reset", "Reset", 0),
         docked(D::Do(Tool::Fit), "fit", "Scale to Fit", 0),
@@ -223,6 +227,7 @@ fn roi_glyph(tool: Roi) -> (Glyph, &'static str) {
         Roi::Text => (Glyph::Text, "Text"),
         Roi::Brush => (Glyph::Brush, "Brush"),
         Roi::Eraser => (Glyph::Close, "Eraser"),
+        Roi::Repulsor => (Glyph::Polygon, "Repulsor"),
     }
 }
 
@@ -231,11 +236,11 @@ fn in_list(row: &SeriesRow) -> String {
     format!("{} {}", row.modality, series_title(row))
 }
 
-/// Window and colours of the series on top.
-fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
+/// Window and colours of the series on top. Says whether the opacity table is to be edited.
+fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) -> bool {
     let unit = unit_of(volume);
     let Some(look) = &mut over.look else {
-        return;
+        return false;
     };
     numbers(ui, look, &unit, 42.0);
     let hint = "Instead of the window of the images below";
@@ -244,6 +249,7 @@ fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
     ui.checkbox(&mut look.invert, "Inverted");
     ui.separator();
     opacity_kind(ui, look, &mut over.opacity);
+    let edit = ui.button("Opacity Table Editor\u{2026}").clicked();
     ui.separator();
     if let Some(clut) = cluts(ui, |clut| clut == look.clut) {
         look.clut = clut;
@@ -261,6 +267,7 @@ fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
             look.window = p.window();
         }
     }
+    edit
 }
 
 /// The planes of the patient.
@@ -329,8 +336,7 @@ impl StudyView {
         if ui.checkbox(&mut cx.settings.scout, text).changed() {
             cx.requests.push(ViewRequest::SaveSettings);
         }
-        let hint = "Hide controls (J)";
-        if ui.button(hint).clicked() {
+        if ui.button(keys::told("Hide controls (J)")).clicked() {
             cx.settings.controls_hidden = true;
             ui.close();
         }
@@ -399,7 +405,7 @@ impl StudyView {
             InDock::Roi(tool) => {
                 let (glyph, name) = roi_glyph(tool);
                 let key = TOOLS.iter().find(|t| t.0 == tool);
-                let key = key.map_or(String::new(), |t| format!(" ({})", t.2.name()));
+                let key = key.map_or(String::new(), |t| format!(" ({})", usual_key(t.2)));
                 if show(glyph, name, &format!("{name}{key}")) {
                     self.rois.set_tool((!on).then_some(tool));
                 }
@@ -416,6 +422,13 @@ impl StudyView {
                 let hint = "Stop (space bar)";
                 if widgets::plain(ui, size.control(), Glyph::Stop, true, hint, "").clicked() {
                     self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
+                }
+            }
+            InDock::Magnifier => {
+                let on = self.tools.magnifier;
+                let (side, hint) = (size.control(), "Magnifying glass (Z)");
+                if widgets::plain(ui, side, Glyph::Find, on, hint, "").clicked() {
+                    self.magnify(!on);
                 }
             }
             InDock::Navigator => {
@@ -521,7 +534,14 @@ impl StudyView {
             }
             Tool::Windows => return self.layout_menu(ui, cx),
             Tool::Series => return self.series_menu(ui, cx),
-            Tool::Annotations => return annotations(ui, cx),
+            Tool::Annotations => {
+                annotations(ui, cx);
+                if ui.button("Texts and Places\u{2026}").clicked() {
+                    self.edit_texts();
+                    ui.close();
+                }
+                return;
+            }
             Tool::Patient => {
                 let wish = bar::group(ui, "Patient", |ui| {
                     let patients = [
@@ -745,6 +765,7 @@ impl StudyView {
                     self.set_images(grid.rows(), grid.columns());
                 }
             });
+            ui.menu_button("Hanging Protocol", |ui| self.protocol_entries(ui, cx));
         });
     }
 
@@ -754,7 +775,12 @@ impl StudyView {
         let mut chosen = None;
         bar::menu(ui, "Series", Icon::Series, hint, false, |ui| {
             for (forward, name) in [(false, "Previous Series"), (true, "Next Series")] {
-                let key = if forward { "Ctrl+Right" } else { "Ctrl+Left" };
+                let key = if forward {
+                    "series.next"
+                } else {
+                    "series.before"
+                };
+                let key = keys::of(key);
                 if ui.add(Button::new(name).shortcut_text(key)).clicked() {
                     chosen = self.series_beside(forward);
                 }
@@ -848,6 +874,7 @@ impl StudyView {
         const WIDTH: f32 = 116.0;
         let now = self.active().and_then(Content::over).map(Over::name);
         let mut chosen = None;
+        let mut edit = false;
         bar::rows(ui, |ui| {
             ui.set_min_width(WIDTH);
             let shown = now.as_deref().unwrap_or(OFF);
@@ -877,12 +904,18 @@ impl StudyView {
                     true,
                     |ui| {
                         if let Some((volume, over)) = ready {
-                            look_on_top(ui, &volume, over);
+                            edit = look_on_top(ui, &volume, over);
+                        }
+                        if edit {
+                            ui.close();
                         }
                     },
                 );
             });
         });
+        if edit {
+            self.edit_opacity();
+        }
         if let Some(series) = chosen {
             self.lay_over(series, cx);
         }
@@ -1096,7 +1129,7 @@ impl StudyView {
             egui::ScrollArea::vertical()
                 .max_height(height)
                 .show(ui, |ui| {
-                    for name in color_table_names() {
+                    for name in color_table_names().chain(own_names()) {
                         let (rect, _) = ui.allocate_exact_size(vec2(150.0, 20.0), Sense::hover());
                         let strip =
                             egui::Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(48.0, 12.0));
@@ -1110,6 +1143,7 @@ impl StudyView {
                         }
                     }
                 });
+            self.own_colour_entries(ui);
             if chosen.is_some() {
                 ui.close();
             }
@@ -1169,6 +1203,7 @@ impl StudyView {
 
     fn window_menu(&mut self, ui: &mut Ui, width: f32) {
         let mut chosen = None;
+        let mut add = false;
         let (usual, file) = self.presets();
         let state = self.active().map(|c| c.viewport.state().window);
         let now = self.active().and_then(|c| c.viewport.windowing());
@@ -1190,6 +1225,10 @@ impl StudyView {
                     chosen = Some(Command::SetWindow(choice));
                 }
             }
+            if ui.button("Add Current WL/WW\u{2026}").clicked() {
+                add = true;
+                ui.close();
+            }
             let mut number = 0;
             for list in [&usual, &file] {
                 if list.is_empty() {
@@ -1199,16 +1238,17 @@ impl StudyView {
                 for p in list {
                     let text = self.preset_text(p);
                     number += 1;
-                    let key = match number {
-                        1..=9 => number.to_string(),
-                        _ => String::new(),
-                    };
+                    let key = keys::PRESETS.get(number - 1);
+                    let key = key.map(|id| keys::of(id)).unwrap_or_default();
                     if ui.add(Button::new(text).shortcut_text(key)).clicked() {
                         chosen = Some(Command::SetWindowValues(p.window()));
                     }
                 }
             }
         });
+        if add {
+            self.add_window();
+        }
         if let Some(command) = chosen {
             self.apply(command);
             ui.close();
@@ -1285,9 +1325,9 @@ impl StudyView {
                 let mark = ui.checkbox(&mut on, "Key Image");
                 let enabled = ui.is_enabled();
                 mark.widget_info(|| {
-                    WidgetInfo::selected(Role::CheckBox, enabled, on, "Key image (K)")
+                    WidgetInfo::selected(Role::CheckBox, enabled, on, keys::told("Key image (K)"))
                 });
-                if mark.on_hover_text("Key image (K)").changed() {
+                if mark.on_hover_text(keys::told("Key image (K)")).changed() {
                     self.toggle_key(cx.services);
                 }
                 ui.label(count.to_string())
@@ -1296,10 +1336,10 @@ impl StudyView {
             let shown = if only { "Key Images" } else { "All Images" };
             bar::popup(ui, "Key images", shown, 112.0, true, |ui| {
                 ui.add_enabled_ui(any || only, |ui| {
-                    if ui.button("Next (N)").clicked() {
+                    if ui.button(keys::told("Next (N)")).clicked() {
                         self.step_to_key(true);
                     }
-                    if ui.button("Previous (P)").clicked() {
+                    if ui.button(keys::told("Previous (P)")).clicked() {
                         self.step_to_key(false);
                     }
                     if ui.checkbox(&mut only, "Key images only").changed() {

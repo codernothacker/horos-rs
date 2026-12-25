@@ -39,8 +39,10 @@ pub enum Channel {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StatsError {
-    /// Length, angle, Cobb, arrow and text have no pixels.
+    /// Length, angle, Cobb, arrow, text and layer have no pixels.
     NoArea,
+    /// Only a length and an open polygon have a profile.
+    NoLine,
     /// No usable pixel: outside the frame, or smaller than a pixel.
     NoPixels,
     /// The pixel buffer does not match the frame size.
@@ -54,6 +56,7 @@ pub enum StatsError {
 impl std::fmt::Display for StatsError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
+            StatsError::NoLine => "this kind of ROI is no line",
             StatsError::NoArea => "this kind of ROI has no area",
             StatsError::NoPixels => "no pixel centre lies inside the ROI",
             StatsError::BadFrame => "pixel buffer does not match the frame size",
@@ -67,16 +70,16 @@ impl std::error::Error for StatsError {}
 
 /// The finite values of a frame under a shape. Every use walks over the pixels again
 /// instead of storing them.
-struct Values<'a> {
+pub(crate) struct Values<'a> {
     shape: &'a Shape,
     frame: &'a Frame,
     channel: Channel,
     /// Values are given times this, to have them exactly in `f32`.
-    scale: f64,
+    pub scale: f64,
 }
 
 impl<'a> Values<'a> {
-    fn new(shape: &'a Shape, frame: &'a Frame, channel: Channel) -> Result<Self, StatsError> {
+    pub fn new(shape: &'a Shape, frame: &'a Frame, channel: Channel) -> Result<Self, StatsError> {
         let len = (frame.width as usize).checked_mul(frame.height as usize);
         let have = match &frame.pixels {
             Pixels::Gray(p) => Some(p.len()),
@@ -99,9 +102,9 @@ impl<'a> Values<'a> {
         })
     }
 
-    /// `false` for shapes without area.
-    fn for_each(&self, mut f: impl FnMut(f32)) -> bool {
-        let value = |i: usize| match &self.frame.pixels {
+    /// Of the pixel at this index, times `scale`.
+    pub fn at(&self, i: usize) -> f32 {
+        match &self.frame.pixels {
             Pixels::Gray(p) => p[i],
             Pixels::Rgba8(p) => {
                 let [r, g, b] = [p[4 * i], p[4 * i + 1], p[4 * i + 2]].map(f32::from);
@@ -112,7 +115,11 @@ impl<'a> Values<'a> {
                     Channel::Blue => b,
                 }
             }
-        };
+        }
+    }
+
+    /// `false` for shapes without area.
+    fn for_each(&self, mut f: impl FnMut(f32)) -> bool {
         let width = self.frame.width as usize;
         fill::for_each_run(
             self.shape,
@@ -120,7 +127,7 @@ impl<'a> Values<'a> {
             self.frame.height,
             |row, cols| {
                 let start = row as usize * width;
-                cols.map(|c| value(start + c as usize))
+                cols.map(|c| self.at(start + c as usize))
                     .filter(|v| v.is_finite())
                     .for_each(&mut f);
             },

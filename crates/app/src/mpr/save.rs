@@ -642,9 +642,8 @@ impl Writer<'_> {
             plain_frame(flat.size, values)
         });
         let frames: Vec<_> = frames.collect();
-        let tables = Opacity::ALL.map(|o| CLUTS.iter().map(|c| c.table(o)).collect());
-        let tables: [Vec<Clut>; 4] = tables;
-        let clut = |i: usize, opacity: Opacity| -> &Clut { &tables[opacity as usize][i] };
+        let tables = self.looks.tables(|i, opacity| CLUTS[i].table(opacity));
+        let clut = |i: usize, opacity: Opacity| -> &Clut { tables.get(i, opacity) };
         let params = display(&frames, flat.size, self.looks, clut).ok_or("nothing is shown")?;
         let pixels = reference::render(&params, flat.size).map_err(|e| e.to_string())?;
         let bytes = pixels.iter().flatten();

@@ -4,6 +4,7 @@
 //! The report and the names of the pictures hold no patient data. The pictures do, when the
 //! images do.
 
+mod arrange;
 mod base;
 mod browser;
 mod combine;
@@ -14,6 +15,7 @@ mod fly;
 mod fused3d;
 mod handover;
 mod home;
+mod images;
 mod measure;
 mod media;
 mod metadata;
@@ -25,6 +27,7 @@ mod output;
 mod pacs;
 mod plugins;
 mod print;
+mod regions;
 mod report;
 mod restart;
 mod roi;
@@ -507,13 +510,16 @@ impl Flow {
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
             FlowPart::Measure => measure::steps(restarts),
+            FlowPart::Regions => regions::steps(),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),
+            FlowPart::Images => images::steps(),
             FlowPart::Home => home::steps(),
             FlowPart::Data => data::steps(),
             FlowPart::Plugins => plugins::steps(),
             FlowPart::Output => output::steps(),
+            FlowPart::Arrange => arrange::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

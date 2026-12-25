@@ -1,6 +1,7 @@
 //! The menu "ROI" of the menu bar: what is there works here as well as in the bar with the
 //! tools.
 
+use super::bar::usual_key;
 use super::{Rois, Settings, TOOLS};
 use crate::look::search;
 use eframe::egui::{Button, Ui};
@@ -16,6 +17,7 @@ impl Rois {
         if ui.add_enabled(edits, import).clicked() {
             self.pick_files();
         }
+        search::sub(ui, "Save ROIs for Horos", |ui| self.save_entries(ui));
         if ui.button("Save Values as a Table (CSV)…").clicked() {
             self.start_table();
         }
@@ -26,7 +28,8 @@ impl Rois {
             }
             for (tool, name, key) in TOOLS {
                 let on = self.tool == Some(tool);
-                let button = Button::selectable(on, name).shortcut_text(search::key(key.name()));
+                let button =
+                    Button::selectable(on, name).shortcut_text(search::key(usual_key(key)));
                 if ui.add(button).clicked() {
                     self.set_tool(Some(tool));
                 }
@@ -64,6 +67,7 @@ impl Rois {
         ui.checkbox(&mut settings.shown, "Display ROIs");
         ui.checkbox(&mut settings.values, "Display Info");
         ui.separator();
+        self.graph_entries(ui);
         search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));
         let propagate = Button::new("Propagate Selected ROI…");
         if ui.add_enabled(some && edits, propagate).clicked() {

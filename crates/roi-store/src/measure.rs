@@ -89,7 +89,8 @@ fn geometric(roi: &Roi, spacing: Spacing) -> Vec<Measurement> {
             make(codes::AREA, roi.area(spacing), &area, Some(area_method)),
             make(codes::PERIMETER, roi.perimeter(spacing), &length, None),
         ],
-        Shape::Point(_) | Shape::Text { .. } | Shape::Arrow { .. } => Vec::new(),
+        // A layer is a picture and has nothing to measure.
+        Shape::Point(_) | Shape::Text { .. } | Shape::Arrow { .. } | Shape::Layer(_) => Vec::new(),
     }
 }
 

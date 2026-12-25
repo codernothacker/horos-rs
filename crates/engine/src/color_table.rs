@@ -25,13 +25,25 @@ fn parse(line: &'static str) -> Option<(&'static str, ColorTable)> {
     Some((name, table))
 }
 
-/// In alphabetical order.
+/// Those of the program, in alphabetical order. See [`crate::own_color_tables`] for the others.
 pub fn color_table_names() -> impl Iterator<Item = &'static str> {
     tables().iter().map(|t| t.0)
 }
 
+pub(crate) fn is_built_in(name: &str) -> bool {
+    color_table_names().any(|n| n == name)
+}
+
+/// Also one that the user has made.
 pub fn color_table(name: &str) -> Option<&'static ColorTable> {
-    tables().iter().find(|t| t.0 == name).map(|t| &t.1)
+    named_color_table(name).map(|t| t.1)
+}
+
+/// With its name.
+pub fn named_color_table(name: &str) -> Option<(&'static str, &'static ColorTable)> {
+    let known = tables().iter().find(|t| t.0 == name);
+    let own = || crate::own_color_tables().into_iter().find(|t| t.0 == name);
+    known.map(|t| (t.0, &t.1)).or_else(own)
 }
 
 #[cfg(test)]

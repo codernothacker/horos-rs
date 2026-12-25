@@ -54,6 +54,7 @@ mod report;
 mod rois;
 mod source;
 mod store;
+mod tables;
 
 #[cfg(feature = "fuzzing")]
 pub use albums::fuzz_albums;
@@ -68,3 +69,4 @@ pub use preview::{AlbumPlan, Preview};
 pub use records::{KeptAlbum, Records};
 pub use report::*;
 pub use source::{OpenOptions, Source};
+pub use tables::{LARGEST_TABLES, Tables, read_tables, write_color_table};

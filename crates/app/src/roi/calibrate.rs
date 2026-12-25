@@ -490,6 +490,7 @@ impl Rois {
         self.volume = None;
         self.table = None;
         self.growing = None;
+        self.graphs = [None, None];
     }
 
     /// An ROI of the first image of a tile, from 0.

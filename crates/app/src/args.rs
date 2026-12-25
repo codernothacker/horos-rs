@@ -29,7 +29,8 @@ Tests:
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
                      measure, pacs, network, share, mpr, combine, tools, volume3d, fly, cpr,
                      print, media, report, migrate, metadata, movie, video, home, data,
-                     plugins or output. Each has its own data, see examples/make_test_data.
+                     plugins, output or arrange. Each has its own data, see
+                     examples/make_test_data.
                      Or script: the steps of a file
   --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
   --flow-screens     with --flow, also save the windows as they are on the screen, with
@@ -88,11 +89,15 @@ pub enum FlowPart {
     Roi,
     /// Sizes and values of pixels that are set by hand.
     Measure,
+    /// What is made of ROIs: histogram, plot, layers, and files for Horos.
+    Regions,
     /// The steps of a file.
     Script,
     /// Several images in one: thick slabs and fusion.
     Combine,
     Tools,
+    /// The magnifying glass, and own tables, windows and places of texts.
+    Images,
     /// The start screen with the patients.
     Home,
     /// Repeating searches, studies on other nodes, the web server and e-mail.
@@ -104,6 +109,8 @@ pub enum FlowPart {
     Plugins,
     /// Film on DICOM printers, raw data and the list as text.
     Output,
+    /// Hanging protocols, workspaces and keys.
+    Arrange,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -260,13 +267,16 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
                         "measure" => FlowPart::Measure,
+                        "regions" => FlowPart::Regions,
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
                         "tools" => FlowPart::Tools,
+                        "images" => FlowPart::Images,
                         "home" => FlowPart::Home,
                         "data" => FlowPart::Data,
                         "plugins" => FlowPart::Plugins,
                         "output" => FlowPart::Output,
+                        "arrange" => FlowPart::Arrange,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

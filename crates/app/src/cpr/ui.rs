@@ -4,6 +4,7 @@ use super::bar;
 use super::curve::{Layout, Tool};
 use super::draw::{self, Map};
 use super::window::Window;
+use crate::keys;
 use crate::mpr::bar::Arrangement;
 use crate::mpr::draw as planes;
 use crate::mpr::ui::{self as mpr_ui, Frame, Wish};
@@ -39,7 +40,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
-    let pressed = |modifiers, key| ui.input_mut(|i| i.count_and_consume_key(modifiers, key));
+    let pressed = |modifiers, key| keys::pressed(ui, keys::Scope::Cpr, modifiers, key);
     if pressed(Modifiers::NONE, Key::J) % 2 == 1 {
         f.wishes.push(Wish::Controls);
     }

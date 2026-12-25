@@ -3,15 +3,19 @@
 //! (0079,xx00) holds the version of the format and (0079,xx01) the JSON, where `xx` is
 //! the block of [`CREATOR`]. A reader that does not know the version leaves it alone.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use dicom_core::{PrimitiveValue, Tag, VR};
 use serde::{Deserialize, Serialize};
-use viewer_roi::{Mask, Point, Roi, Shape};
+use viewer_roi::{Layer, Mask, Picture, Point, Roi, Shape};
 
 use crate::data::{MAX_ROIS, Obj, is_uid, put, text};
 
 pub(crate) const GROUP: u16 = 0x0079;
 pub(crate) const CREATOR: &str = "VIEWER ROI STORE";
 const VERSION: &str = "1";
+/// With layers, which earlier programs do not know. They then read the public parts.
+const VERSION_2: &str = "2";
 /// Pixels of all brush masks of a file, inside and outside their images.
 pub(crate) const MAX_MASK_PIXELS: usize = 1 << 28;
 
@@ -73,6 +77,11 @@ enum ShapeData {
         /// Number of equal neighbours, and their value.
         runs: Vec<(u32, u8)>,
     },
+    Layer {
+        corners: [Pair; 4],
+        /// Base64.
+        png: String,
+    },
 }
 
 fn pair(p: &Point) -> Pair {
@@ -107,6 +116,11 @@ impl From<&Shape> for ShapeData {
                 text: text.clone(),
             },
             Shape::Arrow { head, tail } => ShapeData::Arrow([pair(head), pair(tail)]),
+            Shape::Layer(layer) => ShapeData::Layer {
+                corners: layer.corners.each_ref().map(pair),
+                // It fails only without memory. An empty one cannot be read, which is told.
+                png: STANDARD.encode(layer.picture.to_png().unwrap_or_default()),
+            },
             Shape::Brush(mask) => {
                 let (x, y, width, height) = mask.bounds();
                 let runs = mask.data().chunk_by(|a, b| a == b);
@@ -155,6 +169,14 @@ impl ShapeData {
                 head: at(head),
                 tail: at(tail),
             },
+            ShapeData::Layer { corners, png } => {
+                let picture = Picture::from_png(&STANDARD.decode(png).ok()?).ok()?;
+                *budget = budget.checked_sub(picture.rgba().len())?;
+                Shape::Layer(Layer {
+                    corners: corners.map(at),
+                    picture: picture.into(),
+                })
+            }
             ShapeData::Brush {
                 x,
                 y,
@@ -241,7 +263,10 @@ pub(crate) fn write(obj: &mut Obj, block: &Block) -> Result<(), serde_json::Erro
         json.push(b' ');
     }
     put(obj, Tag(GROUP, 0x0010), VR::LO, CREATOR);
-    put(obj, Tag(GROUP, 0x1000), VR::LO, VERSION);
+    let layer = |e: &Entry| matches!(e.shape, ShapeData::Layer { .. });
+    let new = block.rois.iter().any(layer);
+    let version = if new { VERSION_2 } else { VERSION };
+    put(obj, Tag(GROUP, 0x1000), VR::LO, version);
     let json = PrimitiveValue::U8(json.into());
     put(obj, Tag(GROUP, 0x1001), VR::OB, json);
     Ok(())
@@ -270,7 +295,7 @@ pub(crate) fn read(obj: &Obj) -> Content {
     let Some(version) = bytes(0) else {
         return Content::Damaged;
     };
-    if version.trim_ascii() != VERSION.as_bytes() {
+    if ![VERSION, VERSION_2].contains(&&*String::from_utf8_lossy(version.trim_ascii())) {
         return Content::Newer;
     }
     let block = bytes(1).and_then(|json| {

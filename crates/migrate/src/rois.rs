@@ -8,7 +8,6 @@
 use std::path::Path;
 
 use viewer_library::{Library, StudyId};
-use viewer_roi::horos::ConvertError;
 use viewer_roi_store::{Problem, RoiError};
 
 use crate::error::Result;
@@ -64,9 +63,9 @@ impl Rois {
             match problem {
                 Problem::OnWholeSeries { .. } => t.on_whole_series += 1,
                 Problem::Roi {
-                    error: RoiError::Convert(ConvertError::UnsupportedKind(_)),
+                    error: RoiError::Convert(e),
                     ..
-                } => t.other_kind += 1,
+                } if e.is_other_kind() => t.other_kind += 1,
                 Problem::Roi { .. } => t.unreadable += 1,
                 _ => {}
             }

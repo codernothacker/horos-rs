@@ -14,6 +14,8 @@ viewer-types = { path = "../types" }
 viewer-dicom-core = { path = "../dicom-core" }
 viewer-roi = { path = "../roi" }
 viewer-deid = { path = "../deid" }
+# For the pictures of layers, inside of JSON.
+base64 = "0.23"
 dicom-core = "0.10.1"
 dicom-dictionary-std = "0.10"
 dicom-object = "0.10.1"

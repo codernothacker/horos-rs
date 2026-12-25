@@ -6,14 +6,19 @@
 //! [`LEGACY_ROI`]. Reports, annotations and window states use the same element, so
 //! select SR files by their series description [`SERIES_DESCRIPTION`]. The image is
 //! named by the SR's Image Reference item (SOP Instance UID), and its frame by the
-//! SR's Instance Number. Exported `.roi` files hold the same archive.
+//! SR's Instance Number. Exported `.roi` files hold the same archive, and `.rois_series` files
+//! an array for each volume of the series, of an array for each image, of its ROIs.
 //!
 //! The field order is that of `-[ROI initWithCoder:]` (`ROI.m`). Horos writes class
 //! version 11; versions 12 to 15 come from OsiriX.
 
 use crate::typedstream::{self, Archive, ObjectId, Value};
-use crate::{Mask, Point, Roi, Shape};
+use crate::{Layer, Mask, Picture, PictureError, Point, Roi, Shape};
 use std::fmt;
+use std::sync::Arc;
+
+mod write;
+pub use write::{Place, VERSION, WriteError, encode_rois, encode_series};
 
 /// DICOM tag (group, element) that holds the archive.
 pub const ENCAPSULATED_DOCUMENT: (u16, u16) = (0x0042, 0x0011);
@@ -107,6 +112,11 @@ pub struct ArchivedRoi {
     pub group_id: f64,
     /// PNG or JPEG 2000 data of a [`Kind::Layer`].
     pub layer_image: Option<Vec<u8>>,
+    /// A layer has the alpha of its picture. Otherwise the brighter, the less can be seen
+    /// through it.
+    pub layer_alpha: bool,
+    /// A layer is shown in a colour of its own.
+    pub layer_tinted: bool,
     /// Text shown beside the ROI when it was saved. Display strings, not data.
     pub text_lines: [Option<String>; 5],
     pub display_text: bool,
@@ -200,18 +210,43 @@ pub fn decode_rois_with_limits(
     } else {
         decoder.array(*root).ok_or(ImportError::NotRois)?
     };
-    let mut rois = Vec::new();
-    for item in items {
-        let roi = match item {
-            Value::Object(id) if archive.is_kind_of(*id, "ROI") => decoder.roi(*id),
-            _ => Err(ImportError::NotRois),
-        };
-        if roi == Err(ImportError::TooLarge) {
-            return Err(ImportError::TooLarge);
+    decoder.rois(items)
+}
+
+/// The ROIs of one image, each as it could be read.
+pub type OfImage = Vec<Result<ArchivedRoi, ImportError>>;
+
+/// Reads a `.rois_series` file: for each volume of the series, for each image, its ROIs. The
+/// images have no names, only their order.
+pub fn decode_series(data: &[u8]) -> Result<Vec<Vec<OfImage>>, ImportError> {
+    decode_series_with_limits(data, Limits::default())
+}
+
+pub fn decode_series_with_limits(
+    data: &[u8],
+    limits: Limits,
+) -> Result<Vec<Vec<OfImage>>, ImportError> {
+    let archive = Archive::parse_with_limits(data, limits.archive)?;
+    let mut decoder = Decoder {
+        archive: &archive,
+        output_left: limits.max_output,
+    };
+    let [root] = archive.roots() else {
+        return Err(ImportError::NotRois);
+    };
+    let mut volumes = Vec::new();
+    for volume in decoder.items(root)? {
+        let mut images = Vec::new();
+        for image in decoder.items(volume)? {
+            // The same list can be named again and again, also when it is empty.
+            decoder.spend(size_of::<OfImage>())?;
+            let items = decoder.items(image)?;
+            images.push(decoder.rois(items)?);
         }
-        rois.push(roi);
+        decoder.spend(size_of::<Vec<OfImage>>())?;
+        volumes.push(images);
     }
-    Ok(rois)
+    Ok(volumes)
 }
 
 struct Decoder<'d, 'a> {
@@ -226,6 +261,32 @@ impl<'d, 'a> Decoder<'d, 'a> {
             .checked_sub(bytes)
             .ok_or(ImportError::TooLarge)?;
         Ok(())
+    }
+
+    fn items(&self, value: &Value<'a>) -> Result<&'d [Value<'a>], ImportError> {
+        let Value::Object(id) = value else {
+            return Err(ImportError::NotRois);
+        };
+        self.array(*id).ok_or(ImportError::NotRois)
+    }
+
+    fn rois(&mut self, items: &[Value<'a>]) -> Result<OfImage, ImportError> {
+        let mut rois = Vec::new();
+        for item in items {
+            let roi = match item {
+                Value::Object(id) if self.archive.is_kind_of(*id, "ROI") => self.roi(*id),
+                _ => Err(ImportError::NotRois),
+            };
+            if roi == Err(ImportError::TooLarge) {
+                return Err(ImportError::TooLarge);
+            }
+            // Those that cannot be read need memory as well.
+            if roi.is_err() {
+                self.spend(size_of::<ArchivedRoi>())?;
+            }
+            rois.push(roi);
+        }
+        Ok(rois)
     }
 
     fn array(&self, id: ObjectId) -> Option<&'d [Value<'a>]> {
@@ -311,6 +372,8 @@ impl<'d, 'a> Decoder<'d, 'a> {
             display_calcium_scoring: false,
             group_id: 0.0,
             layer_image: None,
+            layer_alpha: true,
+            layer_tinted: false,
             text_lines: Default::default(),
             display_text: true,
             selectable: true,
@@ -345,9 +408,9 @@ impl<'d, 'a> Decoder<'d, 'a> {
             }
         }
         if version >= 7 {
-            f.any()?; // isLayerOpacityConstant
-            f.any()?; // canColorizeLayer
-            f.any()?; // layerColor
+            roi.layer_alpha = f.bool()?;
+            let can_colorize = f.bool()?;
+            roi.layer_tinted = f.any()?.is_some() && can_colorize;
             roi.display_text = f.bool()?;
         }
         if version >= 8 {
@@ -535,6 +598,23 @@ pub enum ConvertError {
     Rotated,
     /// Too few points for this kind.
     MissingPoints,
+    /// Of a layer.
+    Picture(PictureError),
+    /// A layer in a colour of its own.
+    Tinted,
+}
+
+impl ConvertError {
+    /// The ROI can be read, and is of a kind that this program does not have. Otherwise it is
+    /// damaged.
+    pub fn is_other_kind(&self) -> bool {
+        matches!(
+            self,
+            ConvertError::UnsupportedKind(_)
+                | ConvertError::Tinted
+                | ConvertError::Picture(PictureError::OtherFormat)
+        )
+    }
 }
 
 impl fmt::Display for ConvertError {
@@ -543,6 +623,8 @@ impl fmt::Display for ConvertError {
             ConvertError::UnsupportedKind(k) => write!(f, "ROIs of kind {k:?} are not supported"),
             ConvertError::Rotated => f.write_str("rotated ROIs are not supported"),
             ConvertError::MissingPoints => f.write_str("the ROI has too few points"),
+            ConvertError::Picture(e) => e.fmt(f),
+            ConvertError::Tinted => f.write_str("coloured layers are not supported"),
         }
     }
 }
@@ -583,6 +665,20 @@ impl ArchivedRoi {
                 second: [c, d],
             },
             (Kind::Arrow, &[head, tail]) => Shape::Arrow { head, tail },
+            (Kind::Layer, &[a, b, c, d]) => {
+                if self.layer_tinted {
+                    return Err(ConvertError::Tinted);
+                }
+                let png = self.layer_image.as_deref().unwrap_or_default();
+                let mut picture = Picture::from_png(png).map_err(ConvertError::Picture)?;
+                if !self.layer_alpha {
+                    picture = picture.brightness_as_alpha();
+                }
+                Shape::Layer(Layer {
+                    corners: [a, b, c, d],
+                    picture: Arc::new(picture),
+                })
+            }
             // Horos turns an arrow with more points into an open polygon.
             (Kind::OpenPolygon, [_, ..]) | (Kind::Arrow, [_, _, _, ..]) => {
                 Shape::OpenPolygon(points())
@@ -596,7 +692,8 @@ impl ArchivedRoi {
                 | Kind::Arrow
                 | Kind::OpenPolygon
                 | Kind::ClosedPolygon
-                | Kind::Pencil,
+                | Kind::Pencil
+                | Kind::Layer,
                 _,
             ) => return Err(ConvertError::MissingPoints),
             (kind, _) => return Err(ConvertError::UnsupportedKind(kind)),

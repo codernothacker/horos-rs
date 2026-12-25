@@ -566,7 +566,7 @@ impl Drawn<'_> {
                 viewport,
                 identity: layout.identity,
             };
-            lines = annotation_lines(&fields(rect.width >= NAMED), &input);
+            lines = annotation_lines(&fields(self.header, rect.width >= NAMED), &input);
         }
         let always = self.notes.len();
         let notes = self.notes.iter().map(|note| AnnotationLine {
@@ -658,22 +658,15 @@ impl Drawn<'_> {
     }
 }
 
-/// The corners of the viewer, without the zoom and the size of the view. They are those of the
+/// The corners of the viewer with the places that the user has chosen, without the zoom and the size of the view. They are those of the
 /// screen, and mean nothing on paper and in a file.
-fn fields(patient: bool) -> AnnotationLayout {
-    let mut fields = AnnotationLayout::default();
-    if !patient {
-        fields.top_right.clear();
-    }
-    let corners = [
-        &mut fields.top_left,
-        &mut fields.top_right,
-        &mut fields.bottom_left,
-        &mut fields.bottom_right,
-    ];
-    for line in corners.into_iter().flatten() {
-        line.retain(|f| !matches!(f, AnnotationField::Zoom | AnnotationField::ViewSize));
-    }
+fn fields(header: &FrameHeader, patient: bool) -> AnnotationLayout {
+    let modality = header.file.modality.as_deref();
+    let mut fields = viewer_engine::own().texts.layout(modality);
+    fields.retain(|f| {
+        let screen = matches!(f, AnnotationField::Zoom | AnnotationField::ViewSize);
+        !screen && (patient || !f.is_of_series())
+    });
     fields
 }
 
@@ -710,7 +703,7 @@ mod tests {
                 top_right,
                 bottom_left,
                 bottom_right,
-            } = fields(patient);
+            } = fields(&FrameHeader::default(), patient);
             let all: Vec<_> = [top_left, top_right, bottom_left, bottom_right]
                 .into_iter()
                 .flatten()
@@ -721,5 +714,24 @@ mod tests {
             assert!(!all.contains(&AnnotationField::ViewSize));
             assert!(!all.contains(&AnnotationField::Zoom));
         }
+        // As the user has placed them, and only for this modality.
+        let mut own = viewer_engine::Own::default();
+        let mut layout = AnnotationLayout::default();
+        layout.put(AnnotationField::Window, Some(3));
+        layout.put(AnnotationField::ImageSize, None);
+        layout.put(AnnotationField::PatientName, None);
+        own.texts.by_modality.insert("CT".into(), layout);
+        own.install();
+        let place = |modality: &str, field, patient| {
+            let mut header = FrameHeader::default();
+            std::sync::Arc::make_mut(&mut header.file).modality = Some(modality.into());
+            fields(&header, patient).place(field).map(|p| p[0])
+        };
+        assert_eq!(place("CT", AnnotationField::Window, true), Some(3));
+        assert_eq!(place("CT", AnnotationField::ImageSize, true), None);
+        assert!(place("CT", AnnotationField::PatientName, true).is_some());
+        assert_eq!(place("MR", AnnotationField::Window, true), Some(0));
+        assert!(place("MR", AnnotationField::ImageSize, true).is_some());
+        viewer_engine::Own::default().install();
     }
 }

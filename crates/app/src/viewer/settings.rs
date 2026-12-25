@@ -1,7 +1,9 @@
+use super::hanging::Protocols;
+use super::magnifier::Magnifier;
 use super::mouse::Buttons;
 use crate::toolbar::Look;
 use serde::{Deserialize, Serialize};
-use viewer_engine::{Cine, Kernel};
+use viewer_engine::{Cine, Kernel, Own};
 
 /// Remembered between starts. A value that is missing in the file gets its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -43,6 +45,11 @@ pub struct Settings {
     pub use_voi_lut: bool,
     /// Own convolution filters.
     pub filters: Vec<Kernel>,
+    /// Own colour tables, opacity tables, windows and places of the texts.
+    pub own: Own,
+    pub magnifier: Magnifier,
+    /// How studies open.
+    pub protocols: Protocols,
     /// The tools below the images.
     pub dock: Look,
     /// Nothing floats above the images. Not kept until the next start.
@@ -73,6 +80,9 @@ impl Default for Settings {
             scout: true,
             use_voi_lut: true,
             filters: Vec::new(),
+            own: Own::default(),
+            magnifier: Magnifier::default(),
+            protocols: Protocols::default(),
             dock: Look::default(),
             controls_hidden: false,
         }

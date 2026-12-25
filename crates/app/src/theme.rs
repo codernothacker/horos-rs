@@ -1,5 +1,6 @@
 //! Colours, type and the few widgets of our own. Everything about the look is here.
 
+use crate::keys;
 use crate::look;
 use eframe::egui::containers::menu::is_in_menu;
 use eframe::egui::{
@@ -240,6 +241,7 @@ impl Symbol for Close {
 /// A square button. `hint` is its name for screen readers and tests, and its tooltip. In a
 /// menu it is a line with these words.
 pub fn tool(ui: &mut Ui, icon: impl Symbol, on: bool, hint: &str) -> Response {
+    let hint = &*keys::told(hint);
     let words = is_in_menu(ui).then(|| line(ui, hint, BODY, TEXT, 360.0));
     let size = match &words {
         Some(words) => vec2(words.size().x + 42.0, CONTROL),

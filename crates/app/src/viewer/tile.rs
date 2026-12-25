@@ -5,11 +5,13 @@ use super::cell::{Cell, Images};
 use super::changes::{Changes, KeptWindow, Meaning, SavedChanges};
 use super::cine::Player;
 use super::controls;
+use super::flat::Shades;
 use super::fusion::{Mark, Over, SavedOver};
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
 use super::made::Recipe;
+use super::magnifier::Lens;
 use super::mouse::{Buttons, Drag};
 use super::order::{By, SavedOrder};
 use super::remade::Joined;
@@ -29,8 +31,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationLine, Command, CursorHit, Edits, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
-    Interpolation, JoinedHow, LoadedFrame, Rect as Area, Series, Tiling, ViewState, Viewport,
-    color_table, probe,
+    Interpolation, JoinedHow, LoadedFrame, OpeningWindow, Rect as Area, Series, Tiling, ViewState,
+    Viewport, color_table, probe,
 };
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
@@ -83,6 +85,8 @@ pub struct Content {
     pub(super) windows: Vec<KeptWindow>,
     /// To be done when all files are read, and whether to go to the first image.
     pub(super) sort_soon: Option<(By, bool)>,
+    /// To be used when the image is known.
+    pub(super) window_soon: Option<OpeningWindow>,
     /// ROIs lie on the images.
     pub(super) has_rois: bool,
     /// Images with more ROIs than values can be shown.
@@ -105,6 +109,9 @@ pub struct Content {
     /// Of the last step: positive, negative, or 0.
     direction: i32,
     wheel: f32,
+    /// The magnifying glass, and the wheel over it.
+    pub(super) lens: Option<Lens>,
+    pub(super) lens_turn: f32,
     pub(super) dragging: Option<Drag>,
     /// By the user, since the other tiles followed for the last time.
     pub changed: Changed,
@@ -251,6 +258,7 @@ impl Content {
             meaning: None,
             windows: Vec::new(),
             sort_soon: None,
+            window_soon: None,
             has_rois: false,
             crowded: Vec::new(),
             above: Vec::new(),
@@ -263,6 +271,8 @@ impl Content {
             told: None,
             direction: 0,
             wheel: 0.0,
+            lens: None,
+            lens_turn: 0.0,
             dragging: None,
             changed: Changed::NOTHING,
             follow: None,
@@ -689,7 +699,8 @@ impl Content {
             let shown = cell.on_screen()?;
             let entry = self.key_images.entry(shown.index)?;
             let size = [place.width, place.height];
-            let view = cell.viewport(&self.viewport, size)?.view()?;
+            let viewport = cell.viewport(&self.viewport, size)?;
+            let view = viewport.view()?;
             let place = Place {
                 image: entry.image,
                 source: entry.source.clone(),
@@ -698,6 +709,7 @@ impl Content {
             // plug-in has made.
             let frame = cell.original()?;
             let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
+            canvas.shades = Some(Shades::of(&viewport));
             canvas.room = self.free.intersect(rect);
             canvas.texts = cell.written.iter().map(|w| w.1).collect();
             Some(canvas)
@@ -768,7 +780,7 @@ impl Content {
     }
 
     /// Places of the cells in points, and in screen pixels.
-    fn places(&self, rect: Rect, scale: f64) -> Vec<(Rect, Area)> {
+    pub(super) fn places(&self, rect: Rect, scale: f64) -> Vec<(Rect, Area)> {
         let px = |v: f32| (f64::from(v) * scale).round();
         let area = Area {
             x: px(rect.left()),
@@ -1114,6 +1126,7 @@ impl Content {
                 } = event
                     && !modifiers.command
                     && !modifiers.ctrl
+                    && !self.turns_lens(modifiers.shift, delta.x + delta.y)
                 {
                     self.wheel -= match unit {
                         egui::MouseWheelUnit::Point => delta.y / POINTS_PER_SLICE,

@@ -159,6 +159,7 @@ fn random_events_never_panic_or_store_bad_values() {
         Tool::Text,
         Tool::Brush,
         Tool::Eraser,
+        Tool::Repulsor,
     ];
     for seed in 0..40 {
         let mut rng = Rng::new(seed + 9000);

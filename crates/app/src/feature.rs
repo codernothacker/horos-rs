@@ -6,6 +6,7 @@
 //! Work on other threads reports through a mailbox of the feature, see
 //! [`crate::tasks::Bus::mailbox`], and is taken over in [`Feature::logic`].
 
+use crate::arrange::workspaces::Opened;
 use crate::browser::{self, Activity};
 use crate::look::search;
 use crate::mpr::look::SavedLook;
@@ -70,6 +71,7 @@ features! {
     Mail, mail: crate::mail::Mail;
     Plugins, plugins: crate::plugins::Plugins;
     Control, control: crate::control::Control;
+    Arrange, arrange: crate::arrange::Arrange;
     // REGISTER: features with tabs.
     #[cfg(test)]
     Probe, probe: crate::testing::Probe;
@@ -232,6 +234,10 @@ pub enum Request {
     /// A call on the graphics device said that it is lost. The program then starts itself again
     /// with what is open. It also notices by itself, a little later.
     DeviceLost,
+    /// The earlier study that a hanging protocol wants beside the one in this view.
+    OpenPrevious(ViewId, StudyId),
+    /// Instead of what is open.
+    OpenWorkspace(Box<Opened>),
     /// For another feature.
     To(Kind, Command),
 }

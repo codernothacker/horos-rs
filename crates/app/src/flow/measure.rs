@@ -340,7 +340,7 @@ pub fn steps(restarts: usize) -> Steps {
 }
 
 /// Each with a picture. Nothing may cover something else.
-fn widths(steps: &mut Steps) {
+pub(super) fn widths(steps: &mut Steps) {
     for points in [1600.0, 2752.0, 1000.0] {
         steps.push(Box::new(Width {
             points,
@@ -349,7 +349,7 @@ fn widths(steps: &mut Steps) {
     }
 }
 
-fn show(stage: &mut Stage, app: &mut App, series: &str) -> Result<(), String> {
+pub(super) fn show(stage: &mut Stage, app: &mut App, series: &str) -> Result<(), String> {
     let view = stage.view(app).ok_or("no open study")?;
     let series = view.series_named(series).ok_or("no such series")?;
     let id = stage.view.ok_or("no open study")?;
@@ -369,12 +369,12 @@ fn oval(stage: &mut Stage, app: &mut App, [x, y]: [f64; 2]) -> Result<(), String
 }
 
 /// Something that needs the area it is drawn in, as from the menu.
-fn ui(ctx: &egui::Context) -> egui::Ui {
+pub(super) fn ui(ctx: &egui::Context) -> egui::Ui {
     let area = egui::UiBuilder::new().max_rect(ctx.content_rect());
     egui::Ui::new(ctx.clone(), egui::Id::unique("command-of-the-flow"), area)
 }
 
-fn says(stage: &Stage, app: &App, wanted: &str) -> Result<(), String> {
+pub(super) fn says(stage: &Stage, app: &App, wanted: &str) -> Result<(), String> {
     let rois = stage.view(app).ok_or("no open study")?.rois();
     let lines: Vec<&String> = rois.labels().iter().flat_map(|l| &l.lines).collect();
     match lines.iter().any(|l| l.contains(wanted)) {

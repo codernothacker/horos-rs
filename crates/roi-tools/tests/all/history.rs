@@ -5,7 +5,7 @@ use viewer_roi_tools::grow::{Criterion, Field, Options, grow};
 use viewer_roi_tools::morphology::Operation;
 use viewer_roi_tools::*;
 
-const TOOLS: [Tool; 14] = [
+const TOOLS: [Tool; 15] = [
     Tool::Select,
     Tool::Length,
     Tool::Arrow,
@@ -20,6 +20,7 @@ const TOOLS: [Tool; 14] = [
     Tool::Text,
     Tool::Brush,
     Tool::Eraser,
+    Tool::Repulsor,
 ];
 
 /// A random gesture or command. The document may change once, or not at all.

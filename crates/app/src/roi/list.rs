@@ -5,7 +5,8 @@ use super::images::{Facts, Place};
 use super::values::{self, Pixels, number};
 use super::{Rois, paint};
 use crate::theme;
-use eframe::egui::{self, Align2, Rect, RichText, Sense, Stroke, Ui, pos2, vec2};
+use eframe::egui::epaint::Mesh;
+use eframe::egui::{self, Align2, Rect, Response, RichText, Sense, Stroke, Ui, pos2, vec2};
 use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::PixelUnit;
@@ -44,6 +45,7 @@ pub fn kind(shape: &Shape) -> &'static str {
         Shape::Point(_) => "Point",
         Shape::Text { .. } => "Text",
         Shape::Brush(_) => "Brush",
+        Shape::Layer(_) => "Layer",
     }
 }
 
@@ -252,7 +254,15 @@ impl Rois {
                 if let (Some(Ok(histogram)), false) =
                     (histogram, matches!(roi.shape, Shape::Point(_)))
                 {
-                    bars(ui, histogram, values::unit_of(&facts));
+                    let look = Bars {
+                        height: 90.0,
+                        chosen: None,
+                    };
+                    let unit = values::unit_of(&facts);
+                    if let (bars, Some(bin)) = bars(ui, histogram, unit, look) {
+                        let text = super::graphs::of_bin(histogram, bin, &facts);
+                        bars.on_hover_text_at_pointer(text);
+                    }
                 }
             }
             Some((Err(why), _)) => {
@@ -308,15 +318,29 @@ fn table(ui: &mut Ui, stats: &Stats, facts: &Facts) {
     ));
 }
 
-fn bars(ui: &mut Ui, histogram: &Histogram, unit: &str) {
+/// How a histogram is drawn.
+pub struct Bars {
+    pub height: f32,
+    /// In another colour.
+    pub chosen: Option<usize>,
+}
+
+/// Returns the bar that is pointed at.
+pub fn bars(
+    ui: &mut Ui,
+    histogram: &Histogram,
+    unit: &str,
+    look: Bars,
+) -> (Response, Option<usize>) {
     ui.add_space(4.0);
-    let size = vec2(ui.available_width().min(WIDTH), 90.0);
-    let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
+    let size = vec2(ui.available_width().min(WIDTH), look.height);
+    let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let painter = ui.painter_at(rect);
     painter.rect_filled(rect, 2.0, theme::IMAGE);
     let inner = rect.shrink(3.0);
     let most = histogram.counts.iter().copied().max().unwrap_or(0).max(1);
     let step = inner.width() / histogram.counts.len().max(1) as f32;
+    let mut mesh = Mesh::default();
     for (i, n) in histogram.counts.iter().enumerate().filter(|(_, n)| **n > 0) {
         // One pixel is still to be seen beside many.
         let height = (inner.height() * *n as f32 / most as f32).max(1.0);
@@ -325,21 +349,19 @@ fn bars(ui: &mut Ui, histogram: &Histogram, unit: &str) {
             pos2(left, inner.bottom() - height),
             pos2(left + (step - 0.5).max(0.5), inner.bottom()),
         );
-        painter.rect_filled(bar, 0.0, theme::ACCENT);
+        let on = look.chosen == Some(i);
+        mesh.add_colored_rect(bar, if on { theme::WARN } else { theme::ACCENT });
     }
+    painter.add(mesh);
     let edge = |i: usize| number(histogram.first + histogram.width * i as f64);
-    if let Some(at) = response.hover_pos().filter(|at| inner.contains(*at)) {
+    let hovered = response.hover_pos().filter(|at| inner.contains(*at));
+    let hovered = hovered.map(|at| {
         let i = ((at.x - inner.left()) / step) as usize;
-        let i = i.min(histogram.counts.len().saturating_sub(1));
+        i.min(histogram.counts.len().saturating_sub(1))
+    });
+    if let Some(i) = hovered {
         let x = inner.left() + (i as f32 + 0.5) * step;
         painter.vline(x, inner.y_range(), Stroke::new(1.0, theme::DIM));
-        let text = format!(
-            "{} to {} {unit}: {} pixels",
-            edge(i),
-            edge(i + 1),
-            histogram.counts[i]
-        );
-        response.on_hover_text_at_pointer(text);
     }
     ui.horizontal(|ui| {
         let small = |text: String| RichText::new(text).size(theme::SMALL).color(theme::DIM);
@@ -349,4 +371,5 @@ fn bars(ui: &mut Ui, histogram: &Histogram, unit: &str) {
             ui.label(small(format!("{last} {unit}")));
         });
     });
+    (response, hovered)
 }

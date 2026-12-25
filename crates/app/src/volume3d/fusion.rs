@@ -173,7 +173,7 @@ impl Over {
         let window = unit_of(self.volume()).window(self.look.window);
         let opacity = match mode {
             Mode::Volume => format!("opacity {:.0} %, by value", self.opacity * 100.0),
-            _ => opacity_text(self.opacity, self.look.by_value),
+            _ => opacity_text(self.opacity, &self.look),
         };
         format!("{}: {window}, {opacity}", self.short)
     }

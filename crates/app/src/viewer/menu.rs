@@ -1,22 +1,28 @@
 //! The menus "2D Viewer" and "ROI" of the menu bar, in the order and with the words of Horos.
 //! They do the same as the toolbar and the keys.
 
+use super::own::own_names;
 use super::settings::Annotations;
 use super::toolbar::VIEWS;
 use super::{Content, KeyImages, StudyView, ViewContext, ViewRequest};
 use crate::feature::{self, Kind};
+use crate::keys;
 use crate::look::search;
 use eframe::egui::{Button, ScrollArea, Ui};
 use std::f64::consts::{FRAC_PI_2, PI};
 use viewer_engine::{Clut, Command, WindowChoice, Zoom, color_table_names};
 
+/// The usual key of a function, or for one without any its name in [`keys::actions`].
+pub(super) fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
+    let key = match keys::action(key) {
+        Some(_) => search::own_key(&keys::of(key)),
+        None => search::key(key),
+    };
+    ui.add(Button::new(text).shortcut_text(key)).clicked()
+}
+
 /// Tiles below each other and side by side.
 const TILES: u32 = 4;
-
-fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
-    ui.add(Button::new(text).shortcut_text(search::key(key)))
-        .clicked()
-}
 
 impl StudyView {
     pub fn image_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
@@ -35,7 +41,12 @@ impl StudyView {
             }
         }
         for (text, forward) in [("Next Patient", true), ("Previous Patient", false)] {
-            if entry(ui, text, "") {
+            let id = if forward {
+                "menu.patient.next"
+            } else {
+                "menu.patient.before"
+            };
+            if entry(ui, text, id) {
                 cx.requests.push(ViewRequest::OtherPatient(forward));
             }
         }
@@ -46,7 +57,7 @@ impl StudyView {
                 self.apply(Command::Reset);
             }
             search::sub(ui, "Scale", |ui| {
-                if entry(ui, "No Rescale Size (100%)", "") {
+                if entry(ui, "No Rescale Size (100%)", "actual") {
                     self.apply(Command::SetZoom(Zoom::Scale(1.0)));
                 }
                 if entry(ui, "Scale To Fit", "F") {
@@ -108,6 +119,8 @@ impl StudyView {
         ui.add_enabled_ui(active, |ui| {
             search::sub(ui, "Window Width & Level", |ui| self.window_entries(ui));
             search::sub(ui, "Color Look Up Table", |ui| self.colour_entries(ui));
+            self.opacity_entries(ui);
+            self.magnifier_entries(ui, &mut cx.settings.magnifier);
             let several = self.active().is_some_and(Content::can_be_thick);
             ui.add_enabled_ui(several, |ui| {
                 search::sub(ui, "Thick Slab", |ui| {
@@ -120,6 +133,7 @@ impl StudyView {
         self.change_entries(ui, cx);
         ui.separator();
         self.tiling_menus(ui, active, cx);
+        self.protocol_menu(ui, cx);
         ui.separator();
         ui.add_enabled_ui(active, |ui| {
             let playing = self.active().is_some_and(Content::playing);
@@ -199,7 +213,7 @@ impl StudyView {
         });
     }
 
-    fn annotation_menu(&self, ui: &mut Ui, cx: &mut ViewContext) {
+    fn annotation_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let s = &mut *cx.settings;
         search::sub(ui, "Annotations", |ui| {
             let now = s.level();
@@ -215,6 +229,11 @@ impl StudyView {
                 }
             }
             ui.separator();
+            if entry(ui, "Choose Texts and Places\u{2026}", "") {
+                self.edit_texts();
+                ui.close();
+            }
+            ui.separator();
             ui.checkbox(&mut s.reference_lines, "Display Cross Reference Lines");
             ui.add_enabled_ui(s.reference_lines, |ui| {
                 ui.checkbox(&mut s.reference_ends, "First and Last Slice");
@@ -227,8 +246,12 @@ impl StudyView {
         if entry(ui, "Default WL & WW", "0") {
             chosen = Some(Command::SetWindow(WindowChoice::Default));
         }
-        if entry(ui, "Full Dynamic", "") {
+        if entry(ui, "Full Dynamic", "window.full") {
             chosen = Some(Command::SetWindow(WindowChoice::AutoRange));
+        }
+        if entry(ui, "Add Current WL/WW\u{2026}", "") {
+            self.add_window();
+            ui.close();
         }
         let (usual, file) = self.presets();
         let mut number = 0;
@@ -238,10 +261,9 @@ impl StudyView {
             }
             for p in list {
                 number += 1;
-                let key = Some(number).filter(|n| *n < 10);
-                let key = key.map(|n| n.to_string()).unwrap_or_default();
+                let key = keys::PRESETS.get(number - 1).copied().unwrap_or_default();
                 let text = self.preset_text(&p);
-                if entry(ui, &text, &key) {
+                if entry(ui, &text, key) {
                     chosen = Some(Command::SetWindowValues(p.window()));
                 }
             }
@@ -262,7 +284,7 @@ impl StudyView {
             chosen = Some(Clut::Gray);
         }
         ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-            for name in color_table_names() {
+            for name in color_table_names().chain(own_names()) {
                 let on = matches!(&now, Some(Clut::Named(n)) if n == name);
                 if ui.radio(on, name).clicked() {
                     chosen = Some(Clut::Named(name.into()));
@@ -272,6 +294,7 @@ impl StudyView {
         if let Some(clut) = chosen {
             self.apply(Command::SetClut(clut));
         }
+        self.own_colour_entries(ui);
     }
 
     fn tiling_menus(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {

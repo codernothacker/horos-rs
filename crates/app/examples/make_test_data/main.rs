@@ -46,7 +46,7 @@ fn main() {
         Some("video") => Some(video::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
         Some("home" | "data") => Some(body::make(&folder)),
-        Some("compare") => Some(compare::make(&folder)),
+        Some("compare" | "arrange") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
         Some("network" | "share") => Some(network::make(&folder)),
         // The same studies: they have what belongs together, and what does not.
@@ -63,8 +63,8 @@ fn main() {
         }
         Some("output") => Some(output::make(&folder)),
         Some("report") => Some(report::make(&folder)),
-        Some("tools") => Some(tools::make(&folder)),
-        Some("roi" | "measure") => Some(roi::make(&folder)),
+        Some("tools" | "images") => Some(tools::make(&folder)),
+        Some("roi" | "measure" | "regions") => Some(roi::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };

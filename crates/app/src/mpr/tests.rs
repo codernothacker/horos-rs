@@ -652,7 +652,8 @@ fn compare(p: &mut Program, tab: u32) {
         let size = [expected.place[2], expected.place[3]];
         let picture = &s.pictures[expected.view as usize];
         let images = picture.images().unwrap();
-        let params = display(images, size, &looks, |i, opacity| gfx.clut(i, opacity)).unwrap();
+        let tables = looks.tables(|i, opacity| gfx.clut(i, opacity));
+        let params = display(images, size, &looks, |i, o| tables.get(i, o)).unwrap();
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let shown = headless::render(&gfx.device, &gfx.queue, &params, size, format).unwrap();
         let (mut edges, mut bright) = (0, 0);
@@ -1023,4 +1024,27 @@ fn a_name_is_left_out_only_when_the_user_wants_it() {
         tool(&mut p, "Text on images");
         p.key_press(Key::Escape);
     }
+}
+
+/// A key that the user has given to a function works here, and its old one does nothing.
+#[test]
+fn keys_of_the_user_work_here() {
+    use crate::keys::{self, Chord};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = open(&mut p, 3000, "Straight");
+    let mut settings = keys::Settings::default();
+    let key = Chord::parse("Shift+Q").unwrap();
+    settings.set(keys::action("mpr.invert").unwrap(), &[key]);
+    keys::use_settings(&settings);
+    let mut after = |modifiers, key| {
+        p.key_press_modifiers(modifiers, key);
+        p.run_steps(2);
+        scene(&mut p, tab).base.look.invert
+    };
+    let first = after(Modifiers::NONE, Key::I);
+    assert_eq!(after(Modifiers::NONE, Key::Q), first);
+    assert_eq!(after(Modifiers::SHIFT, Key::Q), !first);
+    keys::use_settings(&keys::Settings::default());
+    assert_eq!(after(Modifiers::NONE, Key::I), first);
 }

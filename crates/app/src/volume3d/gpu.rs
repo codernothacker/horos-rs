@@ -8,12 +8,13 @@
 //! it was made, and everything drawn over it has to follow that.
 
 use crate::mpr::coarse::coarser;
-use crate::mpr::gpu::Looks;
+use crate::mpr::gpu::{Looks, Tables};
 use crate::mpr::look::{CLUTS, Look, Opacity};
 use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
 use eframe::egui_wgpu::{self, CallbackResources, ScreenDescriptor};
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -120,8 +121,8 @@ pub struct Gfx {
     glasses_wanted: AtomicBool,
     target: wgpu::TextureFormat,
     pub caster: Raycaster,
-    /// For each of [`Opacity::ALL`].
-    cluts: [Vec<GpuClut>; 4],
+    /// Of [`CLUTS`], those that were needed until now.
+    cluts: Mutex<BTreeMap<(usize, Opacity), GpuClut>>,
     pace: Pace,
     /// For projections, for volume rendering, and for that with another series in it.
     speeds: Mutex<[Speed; 3]>,
@@ -240,10 +241,7 @@ impl Gfx {
             glasses_wanted: AtomicBool::new(false),
             target,
             caster,
-            cluts: Opacity::ALL.map(|opacity| {
-                let tables = CLUTS.iter().map(|c| c.table(opacity));
-                tables.map(|t| GpuClut::upload(device, queue, &t)).collect()
-            }),
+            cluts: Mutex::default(),
             pace,
             speeds: Mutex::new([Speed::START; 3]),
             trials: Mutex::default(),
@@ -355,8 +353,11 @@ impl Gfx {
         self.pace.piece == Pace::SOFTWARE.piece
     }
 
-    pub fn clut(&self, i: usize, opacity: Opacity) -> &GpuClut {
-        &self.cluts[opacity as usize][i]
+    /// Into [`CLUTS`].
+    pub fn clut(&self, i: usize, opacity: Opacity) -> GpuClut {
+        let mut cluts = lock(&self.cluts);
+        let made = || GpuClut::upload(&self.device, &self.queue, &CLUTS[i].table(opacity));
+        cluts.entry((i, opacity)).or_insert_with(made).clone()
     }
 
     /// What pixels beside the volume get: black, whatever the window.
@@ -1314,9 +1315,18 @@ impl Paint {
         })
     }
 
-    fn display(&self, viewport: [f64; 2]) -> Result<DisplayParams<'_>, RenderError> {
+    /// What [`Self::display`] needs.
+    fn tables(&self) -> Tables<GpuClut> {
+        self.looks.tables(|i, opacity| self.gfx.clut(i, opacity))
+    }
+
+    fn display<'a>(
+        &'a self,
+        viewport: [f64; 2],
+        tables: &'a Tables<GpuClut>,
+    ) -> Result<DisplayParams<'a>, RenderError> {
         let size = self.images.first().map_or([1; 2], GpuImage::size);
-        let clut = |i, opacity| self.gfx.clut(i, opacity);
+        let clut = |i, opacity| tables.get(i, opacity);
         let params = display(&self.images, size, viewport, &self.looks, clut);
         params.ok_or(RenderError::Gpu("there is no picture".into()))
     }
@@ -1329,7 +1339,8 @@ impl Paint {
     ) -> Result<Vec<u8>, RenderError> {
         let gfx = &self.gfx;
         let viewport = size.map(f64::from);
-        let params = self.display(viewport)?;
+        let tables = self.tables();
+        let params = self.display(viewport, &tables)?;
         headless::render(&gfx.device, &gfx.queue, &params, size, format)
     }
 
@@ -1356,7 +1367,8 @@ impl Paint {
             return Ok(());
         };
         let viewport = [px.width_px, px.height_px].map(f64::from);
-        let params = self.display(viewport)?;
+        let tables = self.tables();
+        let params = self.display(viewport, &tables)?;
         let slot = gpu
             .slot
             .get_or_insert_with(|| renderer.new_slot(&gfx.device));

@@ -6,6 +6,7 @@ use super::mouse::MouseTool;
 use super::toolbar::DOCK;
 use super::{Content, DraggedSeries, StudyView, Tile, ViewContext, ViewId, ViewRequest};
 use crate::browser::series_thumbnail;
+use crate::keys;
 use crate::look::widgets::{self, plain, round, segment};
 use crate::look::{self, DIM, Glyph, INK, SMALL, Size, Weight, text};
 use crate::roi;
@@ -100,6 +101,16 @@ impl Stage {
             pos2(self.all.right(), self.bottom_of_images()),
         );
         free.intersect(view)
+    }
+
+    /// The same for a high panel, that must not reach the options of the tools above the dock.
+    pub(super) fn for_cards(&self, view: Rect) -> Rect {
+        let free = self.for_panels(view);
+        if self.hidden {
+            return free;
+        }
+        let options = self.options_bottom() - self.card - 6.0;
+        free.with_max_y(free.bottom().min(options))
     }
 
     /// The strip has its place above that of the pill, which comes and goes.
@@ -423,7 +434,8 @@ impl StudyView {
             stage.all.right_bottom() - vec2(170.0, STRIP - 2.0),
             stage.all.right_bottom() - vec2(8.0, 2.0),
         );
-        let words = egui::RichText::new("Show controls (J)").font(text(SMALL, Weight::Medium));
+        let words =
+            egui::RichText::new(keys::told("Show controls (J)")).font(text(SMALL, Weight::Medium));
         let button = egui::Button::new(words.color(DIM)).frame(false);
         if ui.put(place, button).clicked() {
             cx.settings.controls_hidden = false;
@@ -533,7 +545,8 @@ impl StudyView {
                 ui.spacing_mut().item_spacing.x = look::GAP;
                 ui.spacing_mut().interact_size.y = size.control();
                 if search <= 0.0 {
-                    wanted = round(ui, size, Glyph::Find, false, words, "Ctrl K").clicked();
+                    wanted =
+                        round(ui, size, Glyph::Find, false, words, &keys::for_search()).clicked();
                 }
                 self.link_menu(ui, cx);
                 self.layout_menu(ui, cx);
@@ -744,7 +757,10 @@ impl StudyView {
 
     /// The usual windows by name, the values, and all others with the colours in menus.
     fn contrast(&mut self, ui: &mut Ui, room: f32, height: f32) {
-        let (usual, _) = self.presets();
+        let (mut usual, _) = self.presets();
+        // Who makes a window wants it at hand.
+        let own = viewer_engine::own();
+        usual.sort_by_key(|p| !own.windows.iter().any(|w| w.name == p.name));
         let state = self.active().map(|c| c.viewport.state().window);
         let now = self.active().and_then(|c| c.viewport.windowing());
         let now = now.map(|w| w.window);
@@ -1001,6 +1017,7 @@ fn panel_is_text(panel: Panel) -> bool {
 
 /// A word that does something once.
 fn word_button(ui: &mut Ui, height: f32, word: &str, hint: &str) -> egui::Response {
+    let hint = &*keys::told(hint);
     let response = segment(ui, height, word, false);
     let enabled = ui.is_enabled();
     response.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, hint));

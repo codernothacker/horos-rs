@@ -317,6 +317,7 @@ pub(super) fn paths(roi: &Roi) -> Vec<Path> {
         }
         Shape::ClosedPolygon(p) | Shape::Pencil(p) => vec![closed(p.clone())],
         Shape::OpenPolygon(p) => vec![open(p.clone())],
+        Shape::Layer(layer) => vec![closed(layer.corners.to_vec())],
         Shape::Point(_) | Shape::Text { .. } | Shape::Brush(_) => Vec::new(),
     }
 }
@@ -462,6 +463,7 @@ impl Rois {
             }
             self.labels_of(ui, &painter, tile, canvas, &shown, settings);
             painter.set_opacity(1.0);
+            self.graph_mark(&painter, canvas);
             if let Some([a, b]) = self.editor.selection_frame(canvas.key) {
                 let corners = [a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)];
                 let corners = corners.map(|p| canvas.to_screen(p)).to_vec();
@@ -472,6 +474,38 @@ impl Rois {
         self.pointer(ui, &canvases);
         let on = canvases.into_iter().map(|c| (tile, c));
         self.on_screen.extend(on);
+    }
+
+    /// The outlines again under the magnifying glass.
+    pub fn paint_lens(&mut self, ui: &Ui, canvas: Canvas, settings: &Settings) {
+        if !settings.shown {
+            return;
+        }
+        let mut canvas = [canvas];
+        self.prepare(&mut canvas);
+        let [canvas] = &canvas;
+        let painter = ui.painter().with_clip_rect(canvas.rect);
+        let shown = self.document.rois(canvas.key);
+        let shown = shown.map(|(id, roi)| Now {
+            id: Some(id),
+            roi: Arc::clone(roi),
+            selected: false,
+            moving: false,
+        });
+        let shown: Vec<Now> = shown.collect();
+        // They are kept for another scale than those of the image.
+        std::mem::swap(&mut self.drawings, &mut self.lens);
+        let mut pen = Pen::new(&painter, shown.len());
+        for now in &shown {
+            self.outline(ui, &mut pen, canvas, now, shown.len() > MANY);
+        }
+        let place = (usize::MAX, 0);
+        let mut kept = self.sheets.remove(&place);
+        pen.finish(&mut kept);
+        if let Some(kept) = kept {
+            self.sheets_now.insert(place, kept);
+        }
+        std::mem::swap(&mut self.drawings, &mut self.lens);
     }
 
     fn outline(&mut self, ui: &Ui, pen: &mut Pen, canvas: &Canvas, now: &Now, many: bool) {
@@ -494,6 +528,11 @@ impl Rois {
             Some((id, before, by)) => (self.drawings.outline(Some(id), &before, scale), by),
             None => (self.drawings.outline(stored, roi, scale), [0.0; 2]),
         };
+        if let Shape::Layer(layer) = &roi.shape {
+            // Below its frame.
+            let opacity = roi.opacity.clamp(0.0, 1.0);
+            self.layers.draw(painter, canvas, now.id, layer, opacity);
+        }
         for path in paths.iter() {
             let to = |p: &Point| canvas.to_screen(Point::new(p.x + by[0], p.y + by[1]));
             let points = path.points.iter().map(to).collect();
@@ -764,6 +803,7 @@ impl Rois {
                     painter.circle_filled(pos, 1.0, color);
                 }
                 Tool::Select | Tool::Text => {}
+                Tool::Repulsor if self.repulsor_on(&painter, canvas) => {}
                 _ => {
                     let at = pos + vec2(16.0, 16.0);
                     icons::ToolIcon(tool).draw(&painter, at + vec2(1.0, 1.0), Color32::BLACK);
@@ -802,6 +842,8 @@ impl Rois {
     /// The study is behind another tab.
     pub fn hide(&mut self) {
         self.drawings.clear();
+        self.lens.clear();
+        self.layers.clear();
         self.labels.clear();
         self.on_screen.clear();
     }
@@ -818,10 +860,28 @@ impl Rois {
     /// After all of them.
     pub fn end_paint(&mut self, ctx: &Context) {
         self.drawings.end_frame();
+        self.lens.end_frame();
+        self.layers.end_frame();
         // The note about values that are left out is written before the ROIs.
         if self.places.end_frame() || self.crowded != self.crowded_before {
             ctx.request_repaint();
         }
+    }
+}
+
+impl Rois {
+    /// The circle of the repulsor while it pushes.
+    fn repulsor_on(&self, painter: &Painter, canvas: &Canvas) -> bool {
+        let facts = self.images.facts(canvas.key);
+        let Some((at, [rx, ry])) = facts.and_then(|f| self.editor.repulsor(&f.info)) else {
+            return false;
+        };
+        let points = (0..48).map(|i| {
+            let (s, c) = (f64::from(i) * std::f64::consts::TAU / 48.0).sin_cos();
+            canvas.to_screen(Point::new(at.x + rx * c, at.y + ry * s))
+        });
+        Pen::new(painter, 1).stroke(points.collect(), true, 1.5, theme::WARN);
+        true
     }
 }
 
@@ -967,7 +1027,7 @@ fn extent(roi: &Roi, canvas: &Canvas) -> Rect {
             let ends = [(x, y), (right, y), (x, bottom), (right, bottom)];
             ends.map(|(x, y)| Point::new(x.into(), y.into())).to_vec()
         }
-        shape => shape.handles(),
+        shape => shape.ends(),
     };
     let points: Vec<Pos2> = points.iter().map(|p| canvas.to_screen(*p)).collect();
     Rect::from_points(&points)
@@ -1007,14 +1067,14 @@ mod tests {
 
     #[test]
     fn a_moved_outline_is_the_one_of_before_elsewhere() {
-        for roi in crate::roi::all_kinds() {
+        for roi in crate::roi::store_tests::all_kinds() {
             let moved = |x, y| Roi {
                 shape: roi.shape.translated(x, y),
                 ..roi.clone()
             };
             let now = moved(3.5, -20.25);
             let Some([x, y]) = shift(&roi, &now) else {
-                assert!(matches!(roi.shape, Shape::Brush(_)));
+                assert!(matches!(roi.shape, Shape::Brush(_) | Shape::Layer(_)));
                 continue;
             };
             assert_eq!([x, y], [3.5, -20.25]);

@@ -50,6 +50,13 @@ fn close(p: &mut Program) {
     until(p, "closed", |a| view(a).is_none());
 }
 
+/// Those that are printed with nothing left out.
+pub fn printed_kinds() -> Vec<Roi> {
+    let mut all = all_kinds();
+    all.retain(|r| !matches!(r.shape, Shape::Layer(_)));
+    all
+}
+
 pub fn all_kinds() -> Vec<Roi> {
     let p = Point::new;
     let shapes = [
@@ -92,6 +99,13 @@ pub fn all_kinds() -> Vec<Roi> {
             at: p(90.0, 20.0),
             text: "Gr\u{f6}\u{df}e & Ort".into(),
         },
+        Shape::Layer(viewer_roi::Layer::on_pixels(
+            viewer_roi::Picture::new(8, 5, (0..160).collect())
+                .unwrap()
+                .into(),
+            130,
+            20,
+        )),
         Shape::Brush(Mask::new(30, 100, 4, 2, vec![0, 1, 1, 0, 1, 1, 1, 1]).unwrap()),
     ];
     let shapes = shapes.into_iter().enumerate();
@@ -169,7 +183,7 @@ fn every_kind_comes_back_as_it_was() {
     assert_eq!(versions(&mut p), 1);
     let before = drawn(&mut p);
     let uids = rois(&mut p).uids.len();
-    assert_eq!((before.len(), uids), (12, 12));
+    assert_eq!((before.len(), uids), (13, 13));
     close(&mut p);
     open(&mut p, "Regions");
     assert_eq!(drawn(&mut p), before);
@@ -183,7 +197,7 @@ fn every_kind_comes_back_as_it_was() {
     line(&mut p, 130.0);
     close(&mut p);
     open(&mut p, "Regions");
-    assert_eq!(drawn(&mut p).len(), 14);
+    assert_eq!(drawn(&mut p).len(), 15);
     assert_eq!(versions(&mut p), 2);
 
     // All deleted is a version, too.
@@ -537,12 +551,12 @@ fn rois_of_all_kinds_make_a_table_with_units() {
     );
     let any = |text: &str| rows.iter().any(|r| r.contains(text));
     assert!(any("Region 5|Image 1|Mean|110") && any("Region 6|Image 1|Area|5.83"));
-    assert!(any("Region 8|Image 1|Area") && any("Region 11|Image 1|Mean"));
+    assert!(any("Region 8|Image 1|Area") && any("Region 12|Image 1|Mean"));
     assert!(!any("pixels") && !any("Total") && !any("NaN"), "{rows:#?}");
 
     // The picture says the same.
     let sheet = measured.sheet;
-    assert_eq!((sheet.len(), sheet.left_out), (12, 0));
+    assert_eq!((sheet.len(), sheet.left_out), (13, 0));
     let place = &snapshot.images[0].place;
     let cancel = CancelToken::default();
     let images = films::source();

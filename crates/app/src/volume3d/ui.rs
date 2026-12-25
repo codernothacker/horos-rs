@@ -14,6 +14,7 @@ use super::scene::{Mode, Panel, Scene, Tool};
 use super::stereo::How;
 use super::surface::Parts;
 use super::window::{Env, Stage, Window};
+use crate::keys;
 use crate::theme;
 use crate::toolbar::floating;
 use crate::viewer::places_taken;
@@ -120,7 +121,8 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
-    let pressed = |key| ui.input_mut(|i| i.count_and_consume_key(Modifiers::NONE, key));
+    let of_3d = |modifiers, key| keys::pressed(ui, keys::Scope::Volume3d, modifiers, key);
+    let pressed = |key| of_3d(Modifiers::NONE, key);
     if pressed(Key::J) % 2 == 1 {
         f.wishes.push(Wish::Controls);
     }
@@ -197,7 +199,7 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     if pressed(Key::R) > 0 {
         scene.reset();
     }
-    let with = |key| ui.input_mut(|i| i.count_and_consume_key(Modifiers::COMMAND, key));
+    let with = |key| of_3d(Modifiers::COMMAND, key);
     if with(Key::Z) > 0 && scene.cuts.state.undo > 0 {
         scene.cut(Action::Undo);
     }

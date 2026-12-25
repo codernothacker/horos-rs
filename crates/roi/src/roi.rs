@@ -1,9 +1,9 @@
 use crate::spline::{Curve, curve};
 use crate::{
-    Channel, Histogram, HistogramSpec, Hit, HitParams, LengthUnit, Mask, Point, Shape, Spacing,
-    Stats, StatsError, UsSpacingError,
+    Channel, Histogram, HistogramSpec, Hit, HitParams, LengthUnit, Mask, Point, Profile, Shape,
+    Spacing, Stats, StatsError, UsSpacingError,
 };
-use crate::{measure, shape, stats};
+use crate::{measure, profile, shape, stats};
 use std::borrow::Cow;
 use viewer_dicom_core::UsRegion;
 use viewer_types::Frame;
@@ -69,6 +69,90 @@ impl Roi {
         })
     }
 
+    /// With further control points on the outline of a polygon or pencil, where it is within
+    /// `reach` of `center`: there no two neighbours are further apart than `step`. All in columns,
+    /// and a row is as high as `row` columns. The outline stays where it was, but for a smooth one
+    /// by far less than a pixel. A straight line between two points becomes an open polygon when it
+    /// gets more. `None` when there is nothing to add, or there would be more than `most` points.
+    pub fn refined(
+        &self,
+        center: Point,
+        reach: f64,
+        step: f64,
+        row: f64,
+        most: usize,
+    ) -> Option<Roi> {
+        let points = match &self.shape {
+            Shape::Length { a, b } => vec![*a, *b],
+            _ => self.control_points()?.0.to_vec(),
+        };
+        let outline = self.outline();
+        let from = self.curve().map(|c| c.from);
+        let distance = |a: Point, b: Point| (b.x - a.x).hypot((b.y - a.y) * row);
+        // The pieces of the outline between two control points, one after the other.
+        let segments = outline.segments();
+        let of = |i: usize| from.as_ref().and_then(|f| f.get(i)).copied().unwrap_or(i);
+        let mut out = Vec::new();
+        let mut start = 0;
+        for (i, point) in points.iter().enumerate() {
+            out.push(*point);
+            let count = segments[start..]
+                .iter()
+                .enumerate()
+                .take_while(|(k, _)| of(start + k) == i)
+                .count();
+            let pieces = &segments[start..start + count];
+            start += count;
+            let length: f64 = pieces.iter().map(|[a, b]| distance(*a, *b)).sum();
+            let near = |[a, b]: &[Point; 2]| {
+                let (ax, ay) = (a.x - center.x, (a.y - center.y) * row);
+                let (dx, dy) = (b.x - a.x, (b.y - a.y) * row);
+                let t = -(ax * dx + ay * dy) / (dx * dx + dy * dy);
+                let t = if t.is_finite() {
+                    t.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (ax + t * dx).hypot(ay + t * dy) <= reach
+            };
+            let parts = (length / step).ceil();
+            if !(parts > 1.0 && pieces.iter().any(near)) {
+                continue;
+            }
+            if parts > (most.saturating_sub(out.len())) as f64 {
+                return None;
+            }
+            let part = length / parts;
+            let (mut next, mut before) = (part, 0.0);
+            for &[a, b] in pieces {
+                let d = distance(a, b);
+                while next <= before + d && next < length - part / 2.0 {
+                    let t = (next - before) / d;
+                    out.push(Point::new(a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t));
+                    next += part;
+                }
+                before += d;
+            }
+        }
+        if out.len() == points.len() || out.len() > most {
+            return None;
+        }
+        let shape = match &self.shape {
+            Shape::ClosedPolygon(_) => Shape::ClosedPolygon(out),
+            Shape::Pencil(_) => Shape::Pencil(out),
+            _ => Shape::OpenPolygon(out),
+        };
+        Some(Roi {
+            shape,
+            // It was one.
+            smooth: match self.shape {
+                Shape::Length { .. } => Some(false),
+                _ => self.smooth,
+            },
+            ..self.clone()
+        })
+    }
+
     /// See [`Shape::contains`].
     pub fn contains(&self, p: Point) -> bool {
         self.outline().contains(p)
@@ -131,6 +215,16 @@ impl Roi {
         spec: HistogramSpec,
     ) -> Result<Histogram, StatsError> {
         stats::histogram(&self.outline(), frame, channel, spec)
+    }
+
+    /// See [`crate::profile`].
+    pub fn profile(
+        &self,
+        frame: &Frame,
+        channel: Channel,
+        spacing: Spacing,
+    ) -> Result<Profile, StatsError> {
+        profile::profile(&self.outline(), frame, channel, spacing)
     }
 
     /// See [`Spacing::of_us_regions`].

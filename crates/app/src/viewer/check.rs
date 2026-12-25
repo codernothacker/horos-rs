@@ -1,12 +1,12 @@
 //! What `--flow` asks a view about, so that it need not know how a view is made.
 
-use super::cell::overlay_scale;
+use super::cell::{Cell, overlay_scale};
 use super::cine::Player;
 use super::gpu::{Above, OVERLAY, display, table_name, without_gaps};
-use super::{State, StudyView, Tile};
+use super::{Content, State, StudyView, Tile};
 use crate::mpr::look::CLUTS;
 use serde::Serialize;
-use viewer_engine::color_table;
+use viewer_engine::{Viewport, color_table};
 use viewer_render::Clut;
 use viewer_types::Frame;
 
@@ -100,47 +100,13 @@ impl StudyView {
                 else {
                     continue;
                 };
-                let frame: Frame = without_gaps(&shown.frame);
-                let table = table_name(&viewport).and_then(color_table);
-                let table = table.map(|t| Clut(*t));
                 let reduce = overlay_scale(&viewport);
-                let overlay = shown.frame.overlay_image(reduce, OVERLAY);
-                let overlay = overlay.as_ref().filter(|_| cell.shows_overlay());
-                let lines = overlay.map(|o| Above::Lines(o, reduce));
-                // A flattened one is in the pixels already.
-                let over = content
-                    .over()
-                    .filter(|_| content.changes.flat.is_none() && content.less().is_none());
-                let fused = cell.fused(over);
-                let clut = fused.as_ref().map(|f| CLUTS[f.look.clut].table(f.table));
-                let slice = cell.slice();
-                let layer = match (slice.and_then(|s| s.frame.as_ref()), &fused, &clut) {
-                    (Some(frame), Some(fused), Some(clut)) => {
-                        Some(Above::Fused(frame, clut, fused))
-                    }
-                    _ if slice.is_some() => None,
-                    _ => lines,
-                };
-                let params = display(&viewport, &frame, table.as_ref(), layer);
-                let mut params = params.ok_or("nothing to compare")?;
-                let place = [width, height];
-                let render =
-                    |p: &_| viewer_render::reference::render(p, place).map_err(|e| e.to_string());
-                let pixels = render(&params)?;
-                let mut rounded = Vec::new();
-                if fused.is_some() && slice.is_some() {
-                    // Less than a hundredth of an entry of the table.
-                    for by in [-ROUNDING, 2.0 * ROUNDING] {
-                        if let Some(over) = &mut params.overlay {
-                            over.layer.window.center += by * over.layer.window.width;
-                        }
-                        rounded.push(render(&params)?);
-                    }
-                }
+                let size = [width, height];
+                let (pixels, rounded) = reference(content, cell, &viewport, reduce, size)?;
                 all.push(Expected {
                     tile: n + 1,
                     image: shown.index + 1,
-                    size: [frame.width, frame.height],
+                    size: [shown.frame.frame.width, shown.frame.frame.height],
                     place: cell.place,
                     pixels,
                     rounded,
@@ -149,5 +115,80 @@ impl StudyView {
             }
         }
         Ok(all)
+    }
+
+    /// What is under the magnifying glass, as the CPU draws it, without ROIs.
+    pub fn expected_lens(&self) -> Result<Option<Expected>, String> {
+        for (n, tile) in self.tiles.iter().enumerate() {
+            let Some((content, lens)) = tile.content().and_then(|c| Some((c, c.lens()?))) else {
+                continue;
+            };
+            let cell = content.cells().get(lens.cell).ok_or("no image")?;
+            let shown = cell.on_screen().ok_or("no image")?;
+            let [_, _, width, height] = lens.place;
+            let (reduce, size) = (cell.overlay_reduce(), [width, height]);
+            let (pixels, rounded) = reference(content, cell, &lens.viewport, reduce, size)?;
+            return Ok(Some(Expected {
+                tile: n + 1,
+                image: shown.index + 1,
+                size: [shown.frame.frame.width, shown.frame.frame.height],
+                place: lens.place,
+                pixels,
+                rounded,
+                notice: None,
+            }));
+        }
+        Ok(None)
+    }
+}
+
+type Picture = Vec<[f64; 3]>;
+
+/// The image of a cell as the CPU draws it, and what [`Expected::rounded`] is.
+fn reference(
+    content: &Content,
+    cell: &Cell,
+    viewport: &Viewport,
+    reduce: u32,
+    size: [u32; 2],
+) -> Result<(Picture, Vec<Picture>), String> {
+    let shown = cell.on_screen().ok_or("no image")?;
+    let frame: Frame = without_gaps(&shown.frame);
+    let table = table_name(viewport).and_then(color_table);
+    let table = table.map(|t| Clut(*t));
+    let overlay = shown.frame.overlay_image(reduce, OVERLAY);
+    let overlay = overlay.as_ref().filter(|_| cell.shows_overlay());
+    let lines = overlay.map(|o| Above::Lines(o, reduce));
+    // A flattened one is in the pixels already.
+    let over = content.over().filter(|_| !content.is_joined());
+    let fused = cell.fused(over);
+    let clut = fused.as_ref().map(|f| CLUTS[f.look.clut].table(f.table));
+    let slice = cell.slice();
+    let layer = match (slice.and_then(|s| s.frame.as_ref()), &fused, &clut) {
+        (Some(frame), Some(fused), Some(clut)) => Some(Above::Fused(frame, clut, fused)),
+        _ if slice.is_some() => None,
+        _ => lines,
+    };
+    let params = display(viewport, &frame, table.as_ref(), layer);
+    let mut params = params.ok_or("nothing to compare")?;
+    let render = |p: &_| viewer_render::reference::render(p, size).map_err(|e| e.to_string());
+    let pixels = render(&params)?;
+    let mut rounded = Vec::new();
+    if fused.is_some() && slice.is_some() {
+        // Less than a hundredth of an entry of the table.
+        for by in [-ROUNDING, 2.0 * ROUNDING] {
+            if let Some(over) = &mut params.overlay {
+                over.layer.window.center += by * over.layer.window.width;
+            }
+            rounded.push(render(&params)?);
+        }
+    }
+    Ok((pixels, rounded))
+}
+
+impl Content {
+    /// The other series is in the pixels, so it is not drawn again.
+    pub(super) fn is_joined(&self) -> bool {
+        self.changes.flat.is_some() || self.less().is_some()
     }
 }

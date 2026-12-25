@@ -98,12 +98,9 @@ impl Scene {
                     let values: Vec<_> = pixels.iter().map(|p| over.pixel(*p)).collect();
                     frames.push(frame(&values));
                 }
-                let tables = Opacity::ALL.map(|o| -> Vec<Clut> {
-                    let tables = CLUTS.iter().map(|c| c.table(o));
-                    tables.collect()
-                });
                 let looks = self.looks(&self.picture);
-                let clut = |i: usize, o: Opacity| &tables[o as usize][i];
+                let tables = looks.tables(|i, opacity| -> Clut { CLUTS[i].table(opacity) });
+                let clut = |i: usize, opacity: Opacity| tables.get(i, opacity);
                 let params = display(&frames, size, size.map(f64::from), &looks, clut);
                 let params = params.ok_or("there is no picture")?;
                 reference::render(&params, size).map_err(|e| e.to_string())?

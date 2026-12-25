@@ -9,7 +9,7 @@ pub(crate) const ON_ELLIPSE: f64 = 1.0 + 1e-12;
 
 /// Calls `run(row, columns)` for every run of included pixels inside a
 /// `width` x `height` frame. Returns `false` if the shape encloses no area by
-/// nature (length, angle, arrow, text).
+/// nature (length, angle, arrow, text, layer).
 pub(crate) fn for_each_run(
     shape: &Shape,
     width: u32,
@@ -42,7 +42,8 @@ pub(crate) fn for_each_run(
         | Shape::Angle { .. }
         | Shape::Cobb { .. }
         | Shape::Arrow { .. }
-        | Shape::Text { .. } => return false,
+        | Shape::Text { .. }
+        | Shape::Layer(_) => return false,
     }
     true
 }

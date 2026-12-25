@@ -171,6 +171,7 @@ fn expected(set: &RoiSet) -> serde_json::Value {
                 Shape::Point(p) => ("point", vec![*p]),
                 Shape::Text { at, .. } => ("text", vec![*at]),
                 Shape::Arrow { head, tail } => ("arrow", vec![*head, *tail]),
+                Shape::Layer(layer) => ("closed", layer.corners.to_vec()),
                 Shape::Brush(m) => {
                     for r in 0..i64::from(source.rows) {
                         let columns = 0..i64::from(source.columns);

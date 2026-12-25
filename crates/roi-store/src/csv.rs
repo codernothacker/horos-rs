@@ -155,6 +155,7 @@ fn kind(shape: &Shape) -> &'static str {
         Shape::Text { .. } => "Text",
         Shape::Arrow { .. } => "Arrow",
         Shape::Brush(_) => "Brush",
+        Shape::Layer(_) => "Layer",
     }
 }
 

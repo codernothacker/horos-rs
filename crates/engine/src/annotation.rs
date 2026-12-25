@@ -14,7 +14,7 @@ use crate::unit::DisplayUnit;
 use crate::view::ViewTransform;
 use crate::viewport::Viewport;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 #[non_exhaustive]
 pub enum AnnotationField {
@@ -53,6 +53,78 @@ pub enum AnnotationField {
 }
 
 impl AnnotationField {
+    /// In the order of the usual corners.
+    pub const ALL: [Self; 22] = [
+        Self::ImageSize,
+        Self::ViewSize,
+        Self::Window,
+        Self::PatientName,
+        Self::PatientId,
+        Self::PatientBirthDate,
+        Self::PatientSex,
+        Self::AccessionNumber,
+        Self::StudyDescription,
+        Self::StudyDate,
+        Self::Modality,
+        Self::SeriesNumber,
+        Self::SeriesDescription,
+        Self::Zoom,
+        Self::Rotation,
+        Self::Projection,
+        Self::Lossy,
+        Self::Image,
+        Self::Instance,
+        Self::Thickness,
+        Self::Location,
+        Self::ImageTime,
+    ];
+
+    /// For a list to choose from.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::PatientName => "Patient name",
+            Self::PatientId => "Patient ID",
+            Self::PatientBirthDate => "Date of birth",
+            Self::PatientSex => "Sex",
+            Self::AccessionNumber => "Accession number",
+            Self::StudyDescription => "Study description",
+            Self::StudyDate => "Study date",
+            Self::ImageTime => "Date and time of the image",
+            Self::Modality => "Modality",
+            Self::SeriesDescription => "Series description",
+            Self::SeriesNumber => "Series number",
+            Self::Image => "Image number",
+            Self::Instance => "Instance number",
+            Self::ImageSize => "Image size",
+            Self::ViewSize => "View size",
+            Self::Window => "Window level and width",
+            Self::Zoom => "Zoom",
+            Self::Rotation => "Rotation angle",
+            Self::Projection => "Side and projection",
+            Self::Lossy => "Lossy compression",
+            Self::Thickness => "Slice thickness",
+            Self::Location => "Slice location",
+        }
+    }
+
+    /// Whose image it is, which one, and how its values came about can be moved, but not taken
+    /// away.
+    pub fn is_fixed(self) -> bool {
+        self.rank() == 0
+    }
+
+    /// The patient, the study or the series, which is the same on all images of a series.
+    pub fn is_of_series(self) -> bool {
+        self.identifies()
+            || matches!(
+                self,
+                Self::StudyDescription
+                    | Self::Modality
+                    | Self::SeriesNumber
+                    | Self::SeriesDescription
+            )
+    }
+
     fn identifies(self) -> bool {
         matches!(
             self,

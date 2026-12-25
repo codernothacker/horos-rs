@@ -32,10 +32,7 @@ impl Curve {
     /// are not included.
     pub fn expected(&self, scene: &Scene) -> Result<Vec<Expected>, String> {
         let looks = scene.looks().ok_or("nothing is shown")?;
-        let tables = CLUTS
-            .iter()
-            .map(|c| c.table(Opacity::Solid))
-            .collect::<Vec<_>>();
+        let tables = looks.tables(|i, opacity| CLUTS[i].table(opacity));
         let made = self.curved.made.as_ref().ok_or("no curved picture")?;
         if self.curved.is_behind() {
             return Err("the curved view shows a draft".into());
@@ -47,7 +44,7 @@ impl Curve {
         let mut add = |name, place: [u32; 4], frame: Frame, view| {
             let size = [place[2], place[3]];
             let frames = [frame];
-            let clut = |i: usize, _: Opacity| -> &Clut { &tables[i] };
+            let clut = |i: usize, opacity: Opacity| -> &Clut { tables.get(i, opacity) };
             let mut params = display(&frames, size, &looks, clut).ok_or("nothing is shown")?;
             if let Some((view, interpolation)) = view {
                 (params.view, params.base.interpolation) = (view, interpolation);

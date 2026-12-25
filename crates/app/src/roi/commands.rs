@@ -5,7 +5,7 @@ use super::floating::told;
 use super::images::{Known, Place};
 use super::store::count;
 use super::worker::Job;
-use super::{Answer, Canvas, Growing, Rois, Settings, horos_file, values};
+use super::{Answer, Canvas, Growing, Rois, Settings, graphs, horos_file, values};
 use crate::look::search;
 use crate::tasks::{Bus, Message};
 use crate::theme;
@@ -185,9 +185,42 @@ impl Rois {
         if ui.button("Save values as a table (CSV)\u{2026}").clicked() {
             self.start_table();
         }
-        let open = Button::new("Open ROI file of Horos\u{2026}");
+        self.graph_entries(ui);
+        ui.separator();
+        let open = Button::new("Import ROI(s)\u{2026}");
         if ui.add_enabled(edits, open).clicked() {
             self.pick_files();
+        }
+        self.save_entries(ui);
+    }
+
+    /// What is made of the pixels under the selected ROI.
+    pub(super) fn graph_entries(&mut self, ui: &mut Ui) {
+        let one = self.selected_alone();
+        for (text, kind) in [
+            ("Histogram of Selected ROI\u{2026}", graphs::Kind::Histogram),
+            ("Plot of Selected ROI\u{2026}", graphs::Kind::Profile),
+        ] {
+            if ui.add_enabled(one.is_some(), Button::new(text)).clicked() {
+                self.start_graph(kind);
+            }
+        }
+        let layer = Button::new("Create Layer from Selected ROI");
+        let edits = self.can_edit();
+        if ui.add_enabled(one.is_some() && edits, layer).clicked() {
+            self.start_layer(ui);
+        }
+    }
+
+    /// Files that Horos can load.
+    pub(super) fn save_entries(&mut self, ui: &mut Ui) {
+        let some = !self.editor.selection().is_empty();
+        let selected = Button::new("Save Selected ROI(s)\u{2026}");
+        if ui.add_enabled(some, selected).clicked() {
+            self.start_for_horos(ui, false);
+        }
+        if ui.button("Save All ROIs of this Series\u{2026}").clicked() {
+            self.start_for_horos(ui, true);
         }
     }
 
@@ -307,6 +340,7 @@ impl Rois {
         ui.separator();
         self.state_menu(ui);
         ui.separator();
+        self.graph_entries(ui);
         ui.menu_button("ROI Volume", |ui| self.volume_menu(ui));
         self.image_entries(ui);
     }
@@ -318,6 +352,9 @@ impl Rois {
                 self.edit(ui, |r, ids, image| {
                     edit::to_brush(&mut r.document, image, ids)
                 });
+            }
+            if ui.button("Merge Selected Brush ROIs").clicked() {
+                self.merge_brushes(ui);
             }
             if ui.button("Fill holes").clicked() {
                 self.edit(ui, |r, ids, _| edit::fill_holes(&mut r.document, ids));
@@ -360,6 +397,11 @@ impl Rois {
                 }
             }
         });
+    }
+
+    /// "Merge Selected Brush ROIs".
+    pub fn merge_brushes(&mut self, ui: &Ui) {
+        self.edit(ui, |r, ids, _| edit::merge_brushes(&mut r.document, ids));
     }
 
     pub(super) fn tell(&mut self, ui: &Ui, text: impl Into<String>) {
@@ -931,14 +973,15 @@ impl Rois {
             return;
         }
         let key = self.images.key(&place);
-        self.ask(Job::Open(key, place, paths));
+        let series = self.order.clone().and_then(|order| {
+            let places = &order.series_of(&place)?.places;
+            let keyed = places.iter().map(|p| (self.images.key(p), p.clone()));
+            Some(keyed.collect())
+        });
+        self.ask(Job::Open(key, place, series, paths));
     }
 
-    pub(super) fn files_opened(
-        &mut self,
-        key: ImageKey,
-        result: Result<horos_file::Opened, String>,
-    ) {
+    pub(super) fn files_opened(&mut self, result: Result<horos_file::Opened, String>) {
         let opened = match result {
             Ok(opened) => opened,
             Err(why) => {
@@ -957,10 +1000,134 @@ impl Rois {
         self.notes.extend(opened.notes);
         // What is half drawn is given up, and the new ones can be moved at once.
         self.set_tool(Some(viewer_roi_tools::Tool::Select));
-        let add = |roi| viewer_roi_tools::Change::Add { image: key, roi };
-        if let Ok(applied) = self.document.apply(opened.rois.into_iter().map(add)) {
-            self.editor.select(applied.added);
+        let add = |(image, roi)| viewer_roi_tools::Change::Add { image, roi };
+        match self.document.apply(opened.rois.into_iter().map(add)) {
+            Ok(applied) => {
+                let text = "This step is too large to be undone.";
+                self.notes
+                    .extend((!applied.undoable).then(|| text.to_owned()));
+                // Of a whole series only those that are seen.
+                let here = self.active_canvas().map(|c| c.key);
+                let is_here = |id: &RoiId| self.document.image_of(*id) == here;
+                let here: Vec<RoiId> = applied.added.into_iter().filter(is_here).collect();
+                self.editor.select(here);
+            }
+            Err(why) => self.notes.push(format!("No ROI file was opened: {why}")),
         }
+    }
+
+    /// "Save Selected ROI(s)" and "Save All ROIs of this Series" of Horos.
+    pub(super) fn start_for_horos(&mut self, ui: &Ui, whole_series: bool) {
+        self.finish_form();
+        let order = if whole_series {
+            self.series_for_horos()
+        } else {
+            self.selected_for_horos()
+        };
+        let order = match order {
+            Ok(order) => order,
+            Err(why) => {
+                self.tell(ui, why);
+                return;
+            }
+        };
+        self.for_horos = Some(order);
+        let (title, kind, ending) = if whole_series {
+            (
+                "Save All ROIs of this Series",
+                "ROIs of a series",
+                "rois_series",
+            )
+        } else {
+            ("Save Selected ROI(s)", "ROIs of an image", "roi")
+        };
+        let name = rfd::AsyncFileDialog::new()
+            .set_title(title)
+            .add_filter(format!("{kind}, for Horos"), &[ending])
+            .set_file_name(format!("rois.{ending}"))
+            .save_file();
+        let view = self.view;
+        self.on_thread("roi-dialog", move |bus| {
+            let path = pollster::block_on(name).map(|f| f.path().to_owned());
+            let answer = viewer::Answer::Rois(Answer::HorosPath(path));
+            bus.send(Message::View(view, answer));
+        });
+    }
+
+    pub(super) fn selected_for_horos(&self) -> Result<horos_file::Order, &'static str> {
+        let ids = self.selected();
+        let key = ids.first().and_then(|id| self.document.image_of(*id));
+        let key = key.ok_or("Select an ROI first.")?;
+        if ids
+            .iter()
+            .any(|id| self.document.image_of(*id) != Some(key))
+        {
+            return Err("The selected ROIs are on several images. Such a file is for one image.");
+        }
+        let is_selected = |r: &(RoiId, &Arc<Roi>)| ids.contains(&r.0);
+        let rois = self.document.rois(key).filter(is_selected);
+        let image = horos_file::OfImage {
+            key,
+            rois: rois.map(|r| Arc::clone(r.1)).collect(),
+            place: self
+                .images
+                .place(key)
+                .cloned()
+                .ok_or("The image is gone.")?,
+        };
+        Ok(horos_file::Order {
+            images: vec![image],
+            whole_series: false,
+        })
+    }
+
+    pub(super) fn series_for_horos(&mut self) -> Result<horos_file::Order, &'static str> {
+        let here = self.active_canvas().map(|c| c.place.clone());
+        let order = self.order.clone();
+        let series = order.as_ref().and_then(|o| o.series_of(here.as_ref()?));
+        let series = series.ok_or("The images of the series are not known.")?;
+        let of_image = |place: &Place| {
+            let key = self.images.key(place);
+            horos_file::OfImage {
+                key,
+                place: place.clone(),
+                rois: self.document.rois(key).map(|r| Arc::clone(r.1)).collect(),
+            }
+        };
+        let images: Vec<_> = series.places.iter().map(of_image).collect();
+        if images.iter().all(|i| i.rois.is_empty()) {
+            return Err("There are no ROIs in this series.");
+        }
+        Ok(horos_file::Order {
+            images,
+            whole_series: true,
+        })
+    }
+
+    /// All ROIs of the series, without a dialog, for `--flow`.
+    pub fn save_for_horos(&mut self, path: PathBuf) -> Result<(), String> {
+        self.for_horos = Some(self.series_for_horos()?);
+        self.write_for_horos(Some(path));
+        Ok(())
+    }
+
+    /// For `--flow`.
+    pub fn deselect(&mut self) {
+        self.editor.select([]);
+    }
+
+    /// The file was chosen, or not.
+    pub(super) fn write_for_horos(&mut self, path: Option<PathBuf>) {
+        if let (Some(order), Some(path)) = (self.for_horos.take(), path) {
+            self.ask(Job::HorosFile(order, path));
+        }
+    }
+
+    pub(super) fn written_for_horos(&mut self, result: Result<String, String>) {
+        self.notes.push(match result {
+            Ok(text) => text,
+            Err(why) => format!("The file for Horos was not written: {why}."),
+        });
     }
 
     // Every frame
@@ -987,5 +1154,6 @@ impl Rois {
         self.table_window(ui);
         self.calibrate_window(ui);
         self.pixels_window(ui);
+        self.graph_windows(ui);
     }
 }

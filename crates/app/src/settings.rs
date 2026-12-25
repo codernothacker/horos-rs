@@ -1,7 +1,7 @@
 //! Where the library is, and the few things that are remembered between starts.
 
 use crate::{
-    browser, control, cpr, media, metadata, migrate, movie, mpr, pacs, print, report, viewer,
+    browser, control, cpr, keys, media, metadata, migrate, movie, mpr, pacs, print, report, viewer,
     volume3d,
 };
 use serde::de::DeserializeOwned;
@@ -45,6 +45,8 @@ pub struct Settings {
     /// Pictures as files.
     pub images: movie::Settings,
     pub control: control::Settings,
+    /// Those that the user has changed.
+    pub keys: keys::Settings,
     // REGISTER: settings of other features.
 }
 
@@ -75,6 +77,7 @@ impl Settings {
             movie: part(&all["movie"]),
             images: part(&all["images"]),
             control: part(&all["control"]),
+            keys: part(&all["keys"]),
         }
     }
 

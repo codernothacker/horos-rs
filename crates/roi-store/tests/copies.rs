@@ -136,6 +136,11 @@ fn text(text: &str) -> Shape {
     }
 }
 
+fn layer() -> Shape {
+    let picture = viewer_roi::Picture::new(3, 2, vec![90; 24]).unwrap();
+    Shape::Layer(viewer_roi::Layer::on_pixels(picture.into(), 4, 4))
+}
+
 fn brush() -> Shape {
     Shape::Brush(Mask::new(4, 5, 3, 3, vec![1, 0, 1, 1, 1, 1, 0, 1, 0]).unwrap())
 }
@@ -173,6 +178,8 @@ fn a_hidden_name_does_not_survive() {
         with_text(text("born 02.01.1970"), "", ""),
         with_text(text("calcified"), "Maximum", "to check"),
         with_text(brush(), "m\u{dc}LLER", "Lesion 2"),
+        // A name could be written in it.
+        with_text(layer(), "", ""),
     ];
     let set = set(vec![(&study.images[0], 0, rois)]);
     let saved = save(&set);
@@ -197,7 +204,7 @@ fn a_hidden_name_does_not_survive() {
     assert_eq!(
         copies.preview(&study.sources()),
         Preview {
-            rois: 6,
+            rois: 7,
             texts: texts(&["Lesion", "Maximum", "to check", "calcified", "Lesion 2"]),
             named: 5,
             unreadable: 0,
@@ -212,6 +219,7 @@ fn a_hidden_name_does_not_survive() {
             texts: if texts { 5 } else { 0 },
             texts_left_out: if texts { 3 } else { 5 },
             text_rois_left_out: if texts { 2 } else { 3 },
+            layers_left_out: 1,
             ..Summary::default()
         };
         assert_eq!(summary, expected);

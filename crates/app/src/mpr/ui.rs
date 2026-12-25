@@ -7,6 +7,7 @@ use super::gpu::Detail;
 use super::measure;
 use super::scene::{PhaseState, Scene};
 use super::window::{Adding, Env, Stage, Window, waiting_phase};
+use crate::keys;
 use crate::theme;
 use crate::toolbar::floating;
 use crate::viewer::places_taken;
@@ -69,7 +70,7 @@ pub fn ground(ui: &Ui, w: &Window, stage: &floating::Stage) {
 }
 
 fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
-    let pressed = |modifiers, key| ui.input_mut(|i| i.count_and_consume_key(modifiers, key));
+    let pressed = |modifiers, key| keys::pressed(ui, keys::Scope::Mpr, modifiers, key);
     if pressed(Modifiers::NONE, Key::J) % 2 == 1 {
         f.wishes.push(Wish::Controls);
     }

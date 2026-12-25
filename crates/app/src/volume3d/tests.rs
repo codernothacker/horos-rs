@@ -459,8 +459,9 @@ pub fn screen(p: &mut Program, tab: u32) -> (Vec<u8>, [u32; 2]) {
     };
     let images = shown.images();
     let viewport = size.map(f64::from);
+    let tables = looks.tables(|i, o| gfx.clut(i, o));
     let params = display(&images, images[0].size(), viewport, &looks, |i, o| {
-        gfx.clut(i, o)
+        tables.get(i, o)
     })
     .unwrap();
     let format = wgpu::TextureFormat::Rgba8Unorm;

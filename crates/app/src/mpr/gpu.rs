@@ -9,6 +9,7 @@ use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect};
 use eframe::egui_wgpu::{self, CallbackResources, ScreenDescriptor};
+use std::collections::BTreeMap;
 use std::ops::ControlFlow;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -58,8 +59,8 @@ pub struct Gfx {
     pub queue: wgpu::Queue,
     renderer: Renderer,
     reslicer: Reslicer,
-    /// For each [`Opacity`].
-    cluts: [Vec<GpuClut>; 4],
+    /// Of [`CLUTS`], those that were needed until now.
+    cluts: Mutex<BTreeMap<(usize, Opacity), GpuClut>>,
     pace: Pace,
     jobs: Sender<Arc<FullJob>>,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -85,10 +86,7 @@ impl Gfx {
         let gfx = Arc::new(Self {
             renderer: Renderer::new(device, queue, target)?,
             reslicer: Reslicer::new(device)?,
-            cluts: Opacity::ALL.map(|opacity| {
-                let tables = CLUTS.iter().map(|c| c.table(opacity));
-                tables.map(|t| GpuClut::upload(device, queue, &t)).collect()
-            }),
+            cluts: Mutex::default(),
             pace,
             device: device.clone(),
             queue: queue.clone(),
@@ -117,8 +115,10 @@ impl Gfx {
     }
 
     /// Into [`CLUTS`].
-    pub fn clut(&self, i: usize, opacity: Opacity) -> &GpuClut {
-        &self.cluts[opacity as usize][i]
+    pub fn clut(&self, i: usize, opacity: Opacity) -> GpuClut {
+        let mut cluts = lock(&self.cluts);
+        let made = || GpuClut::upload(&self.device, &self.queue, &CLUTS[i].table(opacity));
+        cluts.entry((i, opacity)).or_insert_with(made).clone()
     }
 
     /// What pixels outside the volume get: black, whatever the window.
@@ -631,6 +631,27 @@ pub struct Looks {
     pub over: Option<(Look, bool, f32)>,
 }
 
+impl Looks {
+    /// The colour tables that [`display`] asks for.
+    pub fn tables<C>(&self, make: impl Fn(usize, Opacity) -> C) -> Tables<C> {
+        let base = Some((self.base.clut, Opacity::Solid));
+        let over = self.over.as_ref();
+        let over = over.map(|(look, inverted, _)| (look.clut, look.opacity(*inverted)));
+        let wanted = base.into_iter().chain(over);
+        Tables(wanted.map(|(i, o)| ((i, o), make(i, o))).collect())
+    }
+}
+
+/// See [`Looks::tables`].
+pub struct Tables<C>(Vec<((usize, Opacity), C)>);
+
+impl<C> Tables<C> {
+    pub fn get(&self, clut: usize, opacity: Opacity) -> &C {
+        let wanted = self.0.iter().find(|t| t.0 == (clut, opacity));
+        &wanted.unwrap_or(&self.0[0]).1
+    }
+}
+
 /// The same description for the GPU and for the reference on the CPU.
 pub fn display<'a, I, C>(
     images: &'a [I],
@@ -712,9 +733,9 @@ impl Paint {
         gpu.prepared = None;
         let gfx = &self.gfx;
         let size = self.images.first().map_or([1, 1], GpuImage::size);
-        let Some(mut params) = display(&self.images, size, &self.looks, |i, opacity| {
-            gfx.clut(i, opacity)
-        }) else {
+        let tables = self.looks.tables(|i, opacity| gfx.clut(i, opacity));
+        let clut = |i, opacity| tables.get(i, opacity);
+        let Some(mut params) = display(&self.images, size, &self.looks, clut) else {
             return Ok(());
         };
         if let Some((view, interpolation)) = self.view {
