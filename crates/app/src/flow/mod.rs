@@ -861,13 +861,24 @@ impl Flow {
     }
 
     fn next(&mut self, step: &dyn Step) -> Result<(), String> {
-        let record = std::mem::take(&mut self.record);
+        let mut record = std::mem::take(&mut self.record);
+        // Those of the pictures as well.
+        for (what, ms) in timing::take_longest() {
+            let longest = record.longest_ms.entry(what).or_default();
+            *longest = longest.max(ms);
+        }
         let gaps = &record.gaps_ms;
         let long: Vec<f64> = gaps.iter().copied().filter(|g| *g >= 100.0).collect();
         let say = |line: String| self.shared.say(&line);
         say(format!("   gaps: {}", Summary::of(gaps.iter().copied())));
         if !long.is_empty() {
             say(format!("   gaps of 100 ms and more: {long:.0?}"));
+        }
+        // What is much longer than this was waiting for the adapter.
+        let own = record.longest_ms.get("frame").copied();
+        if own.is_some_and(|ms| ms >= 100.0) || gaps.iter().any(|g| *g >= 2000.0) {
+            let own = own.unwrap_or(0.0);
+            say(format!("   longest work on one frame: {own:.0} ms"));
         }
         let inputs = &record.input_to_picture_ms;
         if inputs.len() > 1 {

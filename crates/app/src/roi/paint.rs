@@ -325,18 +325,88 @@ pub(super) fn color_of(roi: &Roi) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// A line with a dark edge, so that it is seen on white as well.
-fn stroke(painter: &Painter, points: Vec<Pos2>, closed: bool, width: f32, color: Color32) {
-    let line = |points, stroke| {
-        if closed {
-            Line::closed_line(points, stroke)
-        } else {
-            Line::line(points, stroke)
+/// With more ROIs than this on an image their lines have no soft edges. That is a third of the
+/// triangles, which counts for adapters that are programs.
+const PLAIN: usize = 1000;
+
+/// Draws lines with a dark edge, so that they are seen on white as well.
+struct Pen<'a> {
+    painter: &'a Painter,
+    /// All lines of an image with very many ROIs.
+    plain: Option<Mesh>,
+}
+
+impl<'a> Pen<'a> {
+    fn new(painter: &'a Painter, rois: usize) -> Self {
+        let plain = (rois > PLAIN).then(Mesh::default);
+        Pen { painter, plain }
+    }
+
+    fn stroke(&mut self, points: Vec<Pos2>, closed: bool, width: f32, color: Color32) {
+        let edge = Color32::from_black_alpha(color.a() / 2);
+        if let Some(mesh) = &mut self.plain {
+            let clip = self.painter.clip_rect().expand(width + 1.5);
+            if !Rect::from_points(&points).intersects(clip) {
+                return;
+            }
+            let last = closed.then(|| Some([*points.last()?, *points.first()?]));
+            let pieces = points.windows(2).map(|w| [w[0], w[1]]);
+            let pieces = pieces.chain(last.flatten());
+            for (width, color) in [(width + 1.5, edge), (width, color)] {
+                pieces
+                    .clone()
+                    .for_each(|ends| piece(mesh, ends, width, color));
+            }
+            return;
         }
-    };
-    let edge = Color32::from_black_alpha(color.a() / 2);
-    painter.add(line(points.clone(), Stroke::new(width + 1.5, edge)));
-    painter.add(line(points, Stroke::new(width, color)));
+        let line = |points, stroke| {
+            if closed {
+                Line::closed_line(points, stroke)
+            } else {
+                Line::line(points, stroke)
+            }
+        };
+        let points_again = points.clone();
+        self.painter
+            .add(line(points_again, Stroke::new(width + 1.5, edge)));
+        self.painter.add(line(points, Stroke::new(width, color)));
+    }
+
+    /// A ring with a dot in it.
+    fn point(&mut self, at: Pos2, r: f32, width: f32, color: Color32) {
+        if self.plain.is_some() {
+            let corner = |i: u8| at + r * Vec2::angled(f32::from(i) * std::f32::consts::FRAC_PI_4);
+            self.stroke((0..8).map(corner).collect(), true, width, color);
+            self.stroke(vec![at, at], false, 3.0, color);
+            return;
+        }
+        let edge = Stroke::new(width + 1.5, Color32::from_black_alpha(120));
+        self.painter.circle_stroke(at, r, edge);
+        self.painter.circle_stroke(at, r, Stroke::new(width, color));
+        self.painter.circle_filled(at, 1.5, color);
+    }
+
+    fn finish(self) {
+        if let Some(mesh) = self.plain {
+            self.painter.add(mesh);
+        }
+    }
+}
+
+/// A straight piece of a line, as two triangles. It reaches half its width beyond both ends:
+/// corners are closed, and one that has shrunk to a point is still seen.
+fn piece(mesh: &mut Mesh, [a, b]: [Pos2; 2], width: f32, color: Color32) {
+    let along = match (b - a).normalized() {
+        Vec2::ZERO => vec2(1.0, 0.0),
+        along => along,
+    } * (width / 2.0);
+    let (a, b, across) = (a - along, b + along, along.rot90());
+    let n = mesh.vertices.len() as u32;
+    for at in [a + across, b + across, b - across, a - across] {
+        mesh.colored_vertex(at, color);
+    }
+    mesh.add_triangle(n, n + 1, n + 2);
+    mesh.add_triangle(n, n + 2, n + 3);
 }
 
 /// An ROI as it is now, also in the middle of a drag.
@@ -369,9 +439,11 @@ impl Rois {
             });
             let shown: Vec<Now> = shown.collect();
             let many = shown.len() > MANY;
+            let mut pen = Pen::new(&painter, shown.len());
             for now in &shown {
-                self.outline(ui, &painter, canvas, now, many);
+                self.outline(ui, &mut pen, canvas, now, many);
             }
+            pen.finish();
             self.handles(&painter, canvas, &shown);
             let preview = self.growing.as_ref().and_then(|g| g.preview(canvas.key));
             if let Some(roi) = preview.cloned()
@@ -399,7 +471,8 @@ impl Rois {
         self.on_screen.extend(on);
     }
 
-    fn outline(&mut self, ui: &Ui, painter: &Painter, canvas: &Canvas, now: &Now, many: bool) {
+    fn outline(&mut self, ui: &Ui, pen: &mut Pen, canvas: &Canvas, now: &Now, many: bool) {
+        let painter = pen.painter;
         let roi = &now.roi;
         // While it is dragged, the one in the document keeps its drawing.
         let color = color_of(roi).gamma_multiply(roi.opacity.clamp(0.0, 1.0));
@@ -408,23 +481,27 @@ impl Rois {
         // Of many, only what can be seen of them.
         // Zooming works them out again only now and then.
         let scale = many.then(|| canvas.scale().map(|s| s.log2().ceil().exp2()));
-        let paths = self.drawings.outline(stored, roi, scale);
+        // One that is only moved has the outline of before, at another place.
+        let before = now.id.filter(|_| now.moving);
+        let before = before.and_then(|id| {
+            let before = self.document.get(id)?;
+            Some((id, Arc::clone(before), shift(before, roi)?))
+        });
+        let (paths, by) = match before {
+            Some((id, before, by)) => (self.drawings.outline(Some(id), &before, scale), by),
+            None => (self.drawings.outline(stored, roi, scale), [0.0; 2]),
+        };
         for path in paths.iter() {
-            let points = path.points.iter().map(|p| canvas.to_screen(*p)).collect();
-            stroke(painter, points, path.closed, width, color);
+            let to = |p: &Point| canvas.to_screen(Point::new(p.x + by[0], p.y + by[1]));
+            let points = path.points.iter().map(to).collect();
+            pen.stroke(points, path.closed, width, color);
         }
         match &roi.shape {
             Shape::Length { a, b } => {
                 let [a, b] = [*a, *b].map(|p| canvas.to_screen(p));
                 let across = (b - a).normalized().rot90() * (width + 4.0);
                 for end in [a, b] {
-                    stroke(
-                        painter,
-                        vec![end - across, end + across],
-                        false,
-                        width,
-                        color,
-                    );
+                    pen.stroke(vec![end - across, end + across], false, width, color);
                 }
             }
             Shape::Arrow { head, tail } => {
@@ -432,7 +509,7 @@ impl Rois {
                 let back = (tail - head).normalized() * (width * 3.0 + 8.0);
                 let side = back.rot90() * 0.45;
                 for end in [head + back + side, head + back - side] {
-                    stroke(painter, vec![head, end], false, width, color);
+                    pen.stroke(vec![head, end], false, width, color);
                 }
             }
             Shape::Cobb { first, second } => {
@@ -445,13 +522,7 @@ impl Rois {
             Shape::Point(p) => {
                 let at = canvas.to_screen(*p);
                 let r = width + 4.0;
-                painter.circle_stroke(
-                    at,
-                    r,
-                    Stroke::new(width.min(4.0) + 1.5, Color32::from_black_alpha(120)),
-                );
-                painter.circle_stroke(at, r, Stroke::new(width.min(4.0), color));
-                painter.circle_filled(at, 1.5, color);
+                pen.point(at, r, width.min(4.0), color);
             }
             Shape::Text { at, text } => {
                 let at = canvas.to_screen(*at);
@@ -492,7 +563,7 @@ impl Rois {
                     let line = Stroke::new(1.0, color);
                     if many {
                         // Thousands of dashed ones take too long.
-                        painter.add(Line::line(corners.to_vec(), line));
+                        pen.stroke(corners.to_vec(), false, 1.0, color);
                     } else {
                         painter.extend(Line::dashed_line(&corners, line, 4.0, 4.0));
                     }
@@ -686,7 +757,7 @@ impl Rois {
                     } else {
                         theme::WARN
                     };
-                    stroke(&painter, points.collect(), true, 1.0, color);
+                    Pen::new(&painter, 1).stroke(points.collect(), true, 1.0, color);
                     painter.circle_filled(pos, 1.0, color);
                 }
                 Tool::Select | Tool::Text => {}
@@ -866,6 +937,22 @@ fn draw_blocks(painter: &Painter, canvas: &Canvas, blocks: &[Block], color: Colo
     painter.add(mesh);
 }
 
+/// How far an ROI was moved, when nothing else of its outline has changed.
+fn shift(before: &Roi, now: &Roi) -> Option<[f64; 2]> {
+    let same = std::mem::discriminant(&before.shape) == std::mem::discriminant(&now.shape);
+    if !same || before.smooth != now.smooth {
+        return None;
+    }
+    let (from, to) = (before.shape.handles(), now.shape.handles());
+    let (a, b) = (from.first()?, to.first()?);
+    let by = [b.x - a.x, b.y - a.y];
+    let is_moved = |(a, b): (&Point, &Point)| {
+        (b.x - a.x - by[0]).abs() < 1e-6 && (b.y - a.y - by[1]).abs() < 1e-6
+    };
+    let all = from.len() == to.len() && from.iter().zip(&to).all(is_moved);
+    all.then_some(by)
+}
+
 /// The part of the screen that an ROI takes. Not finite when it has no points.
 fn extent(roi: &Roi, canvas: &Canvas) -> Rect {
     let points = match &roi.shape {
@@ -911,6 +998,54 @@ mod tests {
         // A pattern with too many parts.
         let data = (0..32 * 32_u32).map(|i| u8::from((i + i / 32) % 2 == 0));
         assert!(blocks(&Mask::new(0, 0, 32, 32, data.collect()).unwrap()).is_none());
+    }
+
+    #[test]
+    fn a_moved_outline_is_the_one_of_before_elsewhere() {
+        for roi in crate::roi::all_kinds() {
+            let moved = |x, y| Roi {
+                shape: roi.shape.translated(x, y),
+                ..roi.clone()
+            };
+            let now = moved(3.5, -20.25);
+            let Some([x, y]) = shift(&roi, &now) else {
+                assert!(matches!(roi.shape, Shape::Brush(_)));
+                continue;
+            };
+            assert_eq!([x, y], [3.5, -20.25]);
+            for (a, b) in paths(&roi).iter().zip(paths(&now)) {
+                for (a, b) in a.points.iter().zip(b.points) {
+                    let off = (b.x - a.x - x).hypot(b.y - a.y - y);
+                    assert!(off < 1e-6, "{off}");
+                }
+            }
+            // One point elsewhere, or another size.
+            if roi.shape.handles().len() > 1 {
+                let to = Point::new(500.0, 400.0);
+                let shape = roi.shape.with_handle_moved(1, to).unwrap();
+                let other = Roi {
+                    shape,
+                    ..roi.clone()
+                };
+                assert_eq!(shift(&roi, &other), None);
+            }
+        }
+    }
+
+    #[test]
+    fn a_piece_without_length_is_still_seen() {
+        let at = pos2(20.0, 30.0);
+        for (end, size) in [
+            (at, vec2(3.0, 3.0)),
+            (at + vec2(0.0, 0.2), vec2(3.0, 3.2)),
+            (at + vec2(10.0, 0.0), vec2(13.0, 3.0)),
+        ] {
+            let mut mesh = Mesh::default();
+            piece(&mut mesh, [at, end], 3.0, Color32::WHITE);
+            let found = mesh.calc_bounds();
+            assert!((found.size() - size).length() < 1e-3, "{found:?}");
+            assert!(found.contains(at) && found.contains(end));
+        }
     }
 
     #[test]
