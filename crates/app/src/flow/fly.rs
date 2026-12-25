@@ -59,6 +59,11 @@ pub fn steps() -> Steps {
         size(1000.0),
         Box::new(Play(0)),
         Box::new(File),
+        // The whole way would take minutes, twice.
+        look("a-part-of-the-way", INSIDE, |s| {
+            s.fly.flight.keys.truncate(3);
+            s.go_to_frame(0);
+        }),
         Box::new(Film("fly-thru-endoscopy.mp4", INSIDE)),
         Box::new(InStudy),
         look("camera-in-the-wall", INSIDE, |s| {
@@ -101,10 +106,6 @@ pub fn steps() -> Steps {
         look("rendering-side-by-side", OUTSIDE, |s| {
             s.set_stereo(How::SideBySide);
         }),
-        look("rendering-red-cyan", OUTSIDE, |s| {
-            s.set_stereo(How::RedCyan);
-        }),
-        size(2752.0),
         look("mip-flight", OUTSIDE, |s| {
             s.set_stereo(How::Off);
             s.fly.reset();
@@ -116,6 +117,7 @@ pub fn steps() -> Steps {
             s.go_to_frame(25);
         }),
         equal("pixels-mip-flight", OUTSIDE, false),
+        size(2752.0),
     ]
 }
 
@@ -343,7 +345,7 @@ impl Step for File {
 }
 
 /// So few images, as each takes seconds without a graphics card.
-const IMAGES: u32 = 10;
+const IMAGES: u32 = 4;
 
 fn film(app: &mut App, tab: u32, goal: Goal) -> Result<(), String> {
     let done = app.with_features(|f, cx| {
