@@ -29,8 +29,8 @@ const RAW: RawFormat = RawFormat {
     kind: RawKind::I16,
     big_endian: true,
     offset: 352,
-    spacing: [0.8, 0.8],
-    distance: 1.6,
+    spacing: Some([0.8, 0.8]),
+    distance: Some(1.6),
 };
 
 pub fn steps() -> Vec<Box<dyn Step>> {
@@ -280,7 +280,7 @@ fn open_raw(app: &mut App, dir: &Path) -> Result<(), String> {
 
 fn raw_sizes(app: &mut App) -> Result<(), String> {
     let dialog = app.browser.raw_dialog().ok_or("the question is not open")?;
-    dialog.format = RAW;
+    dialog.type_all(RAW);
     dialog.show(20);
     Ok(())
 }
@@ -408,11 +408,7 @@ fn show_merged(app: &mut App) -> Result<(), String> {
 fn send_merged(app: &mut App) -> Result<(), String> {
     let (_, study) = merged(app)?;
     with(app, |desk, _| {
-        desk.common.link.ask(|service, _| {
-            let node = viewer_pacs::NodeConfig::new("Ward", "127.0.0.1", 104, "WARD");
-            let _ = service.add_node(&node);
-        });
-        desk.common.read_all();
+        desk.common.add_example_node();
         Ok(())
     })?;
     app.request(Request::To(Kind::Pacs, Command::SendStudies(vec![study])));

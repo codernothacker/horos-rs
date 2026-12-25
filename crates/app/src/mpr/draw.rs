@@ -15,7 +15,7 @@ use eframe::egui::{
 use eframe::egui_wgpu;
 use std::sync::Arc;
 use viewer_engine::person_name;
-use viewer_engine::{Line, ViewTransform, scale_bar};
+use viewer_engine::{EdgeLabels, Line, ViewTransform, scale_bar};
 use viewer_library::StudyRow;
 use viewer_mpr::{Command, SlabMode, View, ViewOutput};
 use viewer_types::Vec3;
@@ -531,7 +531,8 @@ pub fn view(
     if let Some(who) = who {
         texts.push(right_corner(&painter, scene, who, rect, &mut taken));
     }
-    letters(&painter, out, rect, &mut taken);
+    let labels = out.labels.clone().doubted(scene.sides_unknown());
+    letters(&painter, &labels, rect, &mut taken);
     let tag = left_corner(
         &painter, scene, out, place, response, &title, input, &mut taken,
     );
@@ -853,14 +854,14 @@ pub fn shortened(painter: &Painter, name: &str, size: f32, rect: Rect) -> String
 }
 
 /// Patient directions at the edges, which every view always has.
-pub fn letters(painter: &Painter, out: &ViewOutput, rect: Rect, taken: &mut Vec<Rect>) {
+pub fn letters(painter: &Painter, labels: &EdgeLabels, rect: Rect, taken: &mut Vec<Rect>) {
     let inner = rect.shrink(6.0);
     let size = if rect.width() < 260.0 { 13.0 } else { 15.0 };
     for (text, align) in [
-        (&out.labels.left, Align2::LEFT_CENTER),
-        (&out.labels.right, Align2::RIGHT_CENTER),
-        (&out.labels.top, Align2::CENTER_TOP),
-        (&out.labels.bottom, Align2::CENTER_BOTTOM),
+        (&labels.left, Align2::LEFT_CENTER),
+        (&labels.right, Align2::RIGHT_CENTER),
+        (&labels.top, Align2::CENTER_TOP),
+        (&labels.bottom, Align2::CENTER_BOTTOM),
     ] {
         let at = align.pos_in_rect(&inner);
         // The lines end there when the crosshair is in the middle, and must not cross them.

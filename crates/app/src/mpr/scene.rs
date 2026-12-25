@@ -699,6 +699,12 @@ impl Scene {
     }
 
     /// The same in a few words, for each image.
+    /// Letters are only a guess then.
+    pub fn sides_unknown(&self) -> bool {
+        let base = self.base.volume.as_ref();
+        base.is_some_and(|v| v.sides_unknown())
+    }
+
     pub fn marks(&self, view: View) -> Vec<String> {
         let mut marks: Vec<String> = Vec::new();
         let mut add = |text: &str| {

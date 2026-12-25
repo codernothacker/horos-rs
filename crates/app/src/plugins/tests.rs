@@ -419,6 +419,32 @@ fn the_patient_is_only_told_when_the_user_allowed_it() {
 }
 
 #[test]
+fn of_merged_studies_the_patient_of_the_images_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    let library = app(&mut p).library().unwrap().clone();
+    let rows = [0, 1].map(|i| app(&mut p).browser.row(i).unwrap().clone());
+    let [into, other] = &rows;
+    assert_ne!(into.patient_id, other.patient_id);
+    let theirs = library.series(other.id).unwrap();
+    let theirs = theirs.iter().find(|s| s.frame_count > 0).unwrap().id;
+    library.merge_studies(into.id, &[other.id]).unwrap();
+    let id = |series| {
+        let scope = work::scope(
+            &library,
+            into.id,
+            series,
+            &Default::default(),
+            &Default::default(),
+        );
+        scope.unwrap().patient.id
+    };
+    assert_eq!(id(Some(theirs)), other.patient_id);
+    // All images are of two patients.
+    assert_eq!(id(None), "");
+}
+
+#[test]
 fn rois_are_added_with_the_name_of_the_plug_in_and_can_be_undone() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());

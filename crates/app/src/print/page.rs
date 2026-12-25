@@ -26,7 +26,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{CancelToken, Grid, Identity};
 use viewer_film::{Error, Film, Layout, Paper, Picture, Scale, Scaling, Typesetter, Unseen};
-use viewer_library::{SeriesRow, StudyId};
+use viewer_library::{FilesHeld, SeriesRow, StudyId};
 
 /// More pages than this are printed only after a question.
 pub const MANY: usize = 50;
@@ -110,6 +110,8 @@ pub struct PrintPage {
     images: Arc<Images>,
     fonts: FontDefinitions,
     pub study: StudyId,
+    /// The images are read as long as the tab is open.
+    _held: FilesHeld,
     pub shown: Option<SavedView>,
     series: Option<Result<Vec<SeriesRow>, String>>,
 
@@ -182,6 +184,7 @@ impl PrintPage {
         let shown = shown.filter(some);
         let viewer = &cx.settings.viewer;
         let mut page = Self {
+            _held: cx.services.library.hold_files(),
             number,
             post,
             writing,

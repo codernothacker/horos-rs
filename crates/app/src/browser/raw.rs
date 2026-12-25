@@ -26,6 +26,9 @@ pub struct RawDialog {
     /// Of the file, or why it cannot be read.
     size: Result<u64, String>,
     pub format: RawFormat,
+    /// Width and height of a pixel and the distance of the images, as they are typed. Nobody
+    /// types them for the user: lengths that are wrong would look like true ones.
+    pub sizes: [String; 3],
     /// Shown, from 0.
     frame: u32,
     pub name: String,
@@ -97,9 +100,10 @@ impl RawDialog {
                 kind: RawKind::I16,
                 big_endian: false,
                 offset: 0,
-                spacing: [1.0, 1.0],
-                distance: 1.0,
+                spacing: None,
+                distance: None,
             },
+            sizes: Default::default(),
             frame: 0,
             name: "Raw Data".into(),
             id: "RD0001".into(),
@@ -163,10 +167,23 @@ impl RawDialog {
                 self.fit_ui(ui, size);
                 ui.colored_label(
                     theme::DIM,
-                    "The file does not say how the patient lies in the images. The letters at \
-                     their sides are a guess: columns to the left, rows to the back, images to \
-                     the head. The series says so in its name.",
+                    "The file does not say how the patient lies in the images. When all sizes \
+                     are known, the letters at their sides are a guess with a question mark: \
+                     columns to the left, rows to the back, images to the head. The series says \
+                     so in its name.",
                 );
+                match self.known() {
+                    Err(e) => ui.colored_label(theme::ERROR, e),
+                    Ok((None, _)) => ui.colored_label(
+                        theme::WARN,
+                        "Without the size of a pixel, lengths and areas are given in pixels.",
+                    ),
+                    Ok((_, None)) => ui.colored_label(
+                        theme::WARN,
+                        "Without the slice distance there is no MPR and no 3D.",
+                    ),
+                    Ok(_) => ui.label("The sizes are used as they are typed."),
+                };
                 ui.colored_label(
                     theme::DIM,
                     match self.format.kind {
@@ -184,7 +201,7 @@ impl RawDialog {
         }
         ui.add_space(8.0);
         let fits = self.format.fit(size).is_ok_and(|f| f.is_enough());
-        let ready = fits && list.incoming.is_none();
+        let ready = fits && self.known().is_ok() && list.incoming.is_none();
         let images = words::count(self.format.frames.into(), "image", "images");
         match choose(ui, &format!("Import {images}"), ready, false, &mut true) {
             Asked::Yes => {
@@ -194,6 +211,34 @@ impl RawDialog {
             Asked::Cancel => true,
             Asked::Open => false,
         }
+    }
+
+    /// The sizes of a pixel and the distance of the images, where they are typed.
+    fn known(&self) -> Result<(Option<[f64; 2]>, Option<f64>), &'static str> {
+        let read = |text: &String| match text.trim().replace(',', ".") {
+            none if none.is_empty() => Ok(None),
+            text => {
+                let size = text.parse::<f64>().ok();
+                let size = size.filter(|s| (0.0001..=10_000.0).contains(s));
+                let wrong = "Sizes are numbers from 0.0001 to 10000 mm.";
+                size.map(Some).ok_or(wrong)
+            }
+        };
+        let [width, height, distance] = &self.sizes;
+        let spacing = match (read(width)?, read(height)?) {
+            (Some(width), Some(height)) => Some([width, height]),
+            (None, None) => None,
+            _ => return Err("Type both the width and the height of a pixel, or none of them."),
+        };
+        Ok((spacing, read(distance)?))
+    }
+
+    /// As if somebody had typed all of it. For the tests and `--flow`.
+    pub fn type_all(&mut self, format: RawFormat) {
+        self.format = format;
+        let text = |size: Option<f64>| size.map_or(String::new(), |s| s.to_string());
+        let [width, height] = [0, 1].map(|i| text(format.spacing.map(|s| s[i])));
+        self.sizes = [width, height, text(format.distance)];
     }
 
     fn fields(&mut self, ui: &mut Ui) {
@@ -230,10 +275,13 @@ impl RawDialog {
             });
         });
         number(ui, "Offset", &mut f.offset, 0..=u64::MAX / 4, " bytes");
-        let far = 0.0001..=10_000.0;
-        number(ui, "Pixel width", &mut f.spacing[0], far.clone(), " mm");
-        number(ui, "Pixel height", &mut f.spacing[1], far.clone(), " mm");
-        number(ui, "Slice distance", &mut f.distance, far, " mm");
+        let names = ["Pixel width, mm", "Pixel height, mm", "Slice distance, mm"];
+        for (name, text) in names.into_iter().zip(&mut self.sizes) {
+            row(ui, name, |ui| input(ui, text, 130.0, "not known"));
+        }
+        if let Ok((spacing, distance)) = self.known() {
+            (self.format.spacing, self.format.distance) = (spacing, distance);
+        }
         ui.add_space(4.0);
         for (name, text) in [
             ("Patient name", &mut self.name),
@@ -253,9 +301,10 @@ impl RawDialog {
             Some(Ok((texture, _))) => {
                 // As large as the pixels are in the patient.
                 let f = &self.format;
+                let spacing = f.spacing.unwrap_or([1.0, 1.0]);
                 let size = vec2(
-                    f.width as f32 * f.spacing[0] as f32,
-                    f.height as f32 * f.spacing[1] as f32,
+                    f.width as f32 * spacing[0] as f32,
+                    f.height as f32 * spacing[1] as f32,
                 );
                 let size = (size * (PICTURE / size.max_elem())).max(vec2(1.0, 1.0));
                 let place = egui::Rect::from_center_size(rect.center(), size);
@@ -427,7 +476,9 @@ fn make(
     progress: &Arc<Progress>,
 ) -> Result<PathBuf, RawError> {
     let mut file = File::open(path)?;
-    let fit = format.fit(file.metadata()?.len())?;
+    let state = |file: &File| file.metadata().map(|m| (m.len(), m.modified().ok()));
+    let before = state(&file)?;
+    let fit = format.fit(before.0)?;
     if !fit.is_enough() {
         return Err(RawError::TooShort {
             needed: fit.needed,
@@ -460,6 +511,10 @@ fn make(
         &progress.cancel,
         &|n| progress.done.store(n.into(), Ordering::Relaxed),
     )?;
+    // Somebody may be writing it still. Then the images are of no state that it ever had.
+    if state(&file)? != before || state(&File::open(path)?)? != before {
+        return Err(RawError::Changed);
+    }
     Ok(coming.finish()?)
 }
 

@@ -167,6 +167,7 @@ pub fn studies(
     identified: bool,
     mut progress: impl FnMut(usize, usize) -> bool,
 ) -> Result<Prepared, String> {
+    let _held = library.hold_files();
     let folder = new_folder()?;
     let made = match identified {
         true => as_they_are(library, studies, &folder, &mut progress),

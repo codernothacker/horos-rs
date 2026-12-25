@@ -4,13 +4,13 @@
 //! and the normal import takes it, also after the program was killed in between.
 
 use super::dialog::Dialog;
-use super::{Activity, Browser, Request, words};
+use super::{Activity, Browser, Report, Request, words};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use viewer_library::{Library, MADE as FOLDER};
+use viewer_library::{FileIssue, Library, MADE as FOLDER};
 
 /// Stays free on the drive, as with an import.
 pub const MIN_FREE: u64 = 1 << 30;
@@ -72,14 +72,28 @@ pub fn left_over(root: &Path) -> Vec<PathBuf> {
     ready
 }
 
-/// After an import: the library has its own files now. `waiting` are not imported yet.
-pub fn forget(root: &Path, waiting: &[PathBuf]) {
-    for folder in all(root) {
-        let part = folder.extension().is_some_and(|e| e == "part");
-        if !part && !waiting.contains(&folder) {
-            let _ = std::fs::remove_dir_all(folder);
-        }
+/// Those among the sources of an import that are such folders.
+pub fn among(root: &Path, sources: &[PathBuf]) -> Vec<PathBuf> {
+    let folder = root.join(FOLDER);
+    let ours = |p: &&PathBuf| p.parent() == Some(&folder);
+    sources.iter().filter(ours).cloned().collect()
+}
+
+/// Which of them can be thrown away after the import: where the library has taken everything, or
+/// where no second try would change what is left. A folder with anything else stays for the next start of the program, and so
+/// do all of them when the import was stopped.
+pub fn done(mut made: Vec<PathBuf>, report: &Report) -> Vec<PathBuf> {
+    if report.summary.stopped.is_some() {
+        return Vec::new();
     }
+    // Not all of them are listed.
+    let listed = report.issues.len() as u64 == report.summary.failed;
+    let again = |i: &&FileIssue| !i.problem.is_final();
+    made.retain(|folder| {
+        let mut issues = report.issues.iter().filter(again);
+        listed && !issues.any(|i| i.path.starts_with(folder))
+    });
+    made
 }
 
 /// How far the making or fetching is. Shared with the thread that does it.
@@ -172,6 +186,54 @@ impl Browser {
             // The import says the rest itself.
             _ if taken && !failed => self.close_dialog(),
             _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viewer_library::{FileProblem, ImportSummary, StopReason};
+
+    #[test]
+    fn only_what_an_import_has_taken_is_thrown_away() {
+        let root = tempfile::tempdir().unwrap();
+        let place = root.path().join(FOLDER);
+        let folders = ["1", "2", "3.part"].map(|name| place.join(name));
+        let outside = root.path().join("of the user");
+        // The second one was finished meanwhile, and its import has not begun.
+        let sources = [folders[0].clone(), outside];
+        let taken = || among(root.path(), &sources);
+        assert_eq!(taken(), [folders[0].clone()]);
+        let report = |stopped, problem: Option<FileProblem>, failed| Report {
+            summary: ImportSummary {
+                stopped,
+                failed,
+                ..ImportSummary::default()
+            },
+            issues: problem
+                .into_iter()
+                .map(|problem| FileIssue {
+                    path: folders[0].join("a"),
+                    problem,
+                })
+                .collect(),
+        };
+        let locked = FileProblem::Io(io::ErrorKind::PermissionDenied);
+        for kept in [
+            report(Some(StopReason::Cancelled), None, 0),
+            report(Some(StopReason::DiskFull), None, 0),
+            report(None, Some(locked), 1),
+            report(None, None, 5),
+        ] {
+            assert!(done(taken(), &kept).is_empty());
+        }
+        // Damaged for ever, and the user is told.
+        for ended in [
+            report(None, Some(FileProblem::Damaged), 1),
+            report(None, None, 0),
+        ] {
+            assert_eq!(done(taken(), &ended), folders[..1]);
         }
     }
 }

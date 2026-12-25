@@ -16,12 +16,13 @@ use eframe::egui::{
     self, Color32, ColorImage, DragValue, FontDefinitions, Frame, Margin, Rect, ScrollArea, Slider,
     TextureHandle, TextureOptions, Ui, ViewportId, WidgetInfo, pos2, vec2,
 };
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 use viewer_engine::{CancelToken, Identity};
 use viewer_film::{Error, Film, Layout, Picture};
-use viewer_library::{SeriesId, StudyId, StudyRow};
+use viewer_library::{FilesHeld, SeriesId, StudyId, StudyRow};
 use viewer_video::encode::{RATES, SIDES};
 
 const JPEG_LOSES: &str = "JPEG loses quality: the files are smaller, but the pixels are not \
@@ -36,7 +37,7 @@ pub enum Step {
     Collecting(u32, usize, usize),
     Collected(
         u32,
-        Box<(Result<Collected, String>, Option<StudyRow>)>,
+        Box<Result<(Collected, Vec<StudyRow>), String>>,
         Result<Arc<Sheet>, String>,
     ),
     Preview((u32, usize), viewer_film::Result<ColorImage>),
@@ -123,8 +124,10 @@ pub struct MoviePage {
     pub study: StudyId,
     /// None for a study of the list.
     series: Option<SeriesId>,
-    /// The study in the library, for the names of files.
-    row: Option<StudyRow>,
+    /// The pictures are read as long as the tab is open.
+    _held: FilesHeld,
+    /// The studies that the pictures belong to, for the names of files.
+    rows: Vec<StudyRow>,
     /// What the images were collected for.
     asked: (Extent, bool),
     shown: Option<Shown>,
@@ -213,7 +216,8 @@ impl MoviePage {
         let mut page = Self {
             number,
             purpose,
-            row: None,
+            rows: Vec::new(),
+            _held: cx.services.library.hold_files(),
             asked: (extent, true),
             study,
             series,
@@ -560,10 +564,16 @@ impl MoviePage {
                     post.send(Answer(tab, Step::Collecting(number, done, total)));
                 }
             };
-            let row = library.study(order.study).ok().flatten();
             let rois = sheet.as_deref().ok();
             let all = collect(&library, &*images, &order, rois, &cancel, &mut progress);
-            Step::Collected(number, Box::new((all, row)), sheet)
+            let all = all.map(|all| {
+                let places = all.places.iter().chain(all.lost.iter().map(|l| &l.0));
+                let studies: BTreeSet<_> = places.filter_map(|p| p.study).collect();
+                let row = |s| library.separate_study(s).ok().flatten();
+                let rows = studies.into_iter().filter_map(row).collect();
+                (all, rows)
+            });
+            Step::Collected(number, Box::new(all), sheet)
         });
     }
 
@@ -649,8 +659,10 @@ impl MoviePage {
             }
             Step::Collected(number, found, sheet) => {
                 if number == self.orders {
-                    let (collected, row) = *found;
-                    self.row = row;
+                    let collected = found.map(|(collected, rows)| {
+                        self.rows = rows;
+                        collected
+                    });
                     self.collecting = None;
                     if let Ok(collected) = &collected
                         && self.form.rate <= 0.0
@@ -739,6 +751,16 @@ impl MoviePage {
         });
     }
 
+    /// The study that files are named after: that of the pictures themselves, which can have
+    /// been merged into the one that is open. None when they are of several, and unless it was
+    /// chosen.
+    fn study(&self, chosen: &[(Place, Option<usize>)]) -> Option<&StudyRow> {
+        let first = chosen.first()?.0.study?;
+        let one = chosen.iter().all(|c| c.0.study == Some(first));
+        let mut rows = self.rows.iter().filter(|_| one && self.form.named_files);
+        rows.find(|r| r.id == first)
+    }
+
     /// The name that the dialog begins with, for a file. None when a folder is made.
     pub fn file_name(&self) -> Option<String> {
         if self.form.format == Format::Mp4 {
@@ -749,7 +771,7 @@ impl MoviePage {
         }
         let place = self.collected().map(|c| self.chosen(c));
         let place = place.and_then(|c| Some(c.first()?.0.place + 1));
-        let study = self.row.as_ref().filter(|_| self.form.named_files);
+        let study = self.collected().and_then(|c| self.study(&self.chosen(c)));
         let name = study.map_or("Image".into(), files::of_study);
         let extension = self.form.format.extension();
         Some(format!("{name} {:04}.{extension}", place.unwrap_or(1)))
@@ -765,7 +787,7 @@ impl MoviePage {
             return Names::One;
         }
         let named = self.form.named_files;
-        let study = self.row.as_ref().filter(|_| named);
+        let study = self.study(&chosen);
         let folder = study.map_or("Images".into(), files::of_study);
         let extension = self.form.format.extension();
         let name = |(place, _): (Place, Option<usize>)| {

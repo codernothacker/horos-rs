@@ -397,6 +397,44 @@ fn a_study_gets_folders_and_nobody_is_named_unasked() {
     assert!(png(&all(&saved.path)[0]) == before);
 }
 
+#[test]
+fn files_of_a_merged_study_are_named_after_their_own_patient() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, make);
+    app(&mut p).report = None;
+    let library = app(&mut p).library().unwrap().clone();
+    let rows = [0, 1].map(|i| app(&mut p).browser.row(i).unwrap().clone());
+    let at = rows.iter().position(|r| r.patient_id == "EX-6000").unwrap();
+    let (own, other) = (&rows[at], &rows[1 - at]);
+    let name = |r: &viewer_library::StudyRow| viewer_library::display_name(&r.patient_name);
+    assert_ne!(name(own), name(other));
+    let theirs = library.series(own.id).unwrap();
+    let theirs = theirs.iter().find(|s| s.frame_count > 1).unwrap().id;
+    // The series of the one is shown in the study of the other.
+    library.merge_studies(other.id, &[own.id]).unwrap();
+    let mut folder_of = |series| {
+        app(&mut p).request(ask_images(other.id, series, Format::Png));
+        p.run_steps(3);
+        settle(&mut p);
+        change(&mut p, |page, _| page.form.named_files = true);
+        settle(&mut p);
+        let page = page(app(&mut p));
+        match page.names() {
+            Names::Images(folder, _) => folder,
+            // The study of the other has only one image.
+            Names::One => page.file_name().unwrap(),
+            names => panic!("{names:?} of {series:?}"),
+        }
+    };
+    let named = folder_of(Some(theirs));
+    assert!(named.contains(&name(own)), "{named}");
+    assert!(!named.contains(&name(other)), "{named}");
+    // Of both: nobody.
+    assert_eq!(folder_of(None), "Images");
+    library.unmerge(&[own.id]).unwrap();
+    assert!(folder_of(None).contains(&name(other)));
+}
+
 /// A file without a window begins with one that is made of its values, in both.
 #[test]
 fn a_series_without_a_window_looks_as_in_the_viewer() {

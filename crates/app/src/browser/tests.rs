@@ -908,6 +908,9 @@ fn a_series_is_deleted_and_the_rest_stays() {
     p.get_by_label_contains("Coronal, tall pixels").click();
     p.run_steps(2);
     click(&mut p, "Actions");
+    click(&mut p, "Selected series");
+    let rect = p.get_by_label("Delete this series…").rect();
+    assert!(p.ctx.content_rect().contains_rect(rect), "{rect:?}");
     click(&mut p, "Delete this series…");
     idle(&mut p);
     p.get_by_label("Delete 1 series with 12 images?");
@@ -1384,6 +1387,7 @@ fn series_are_opened_and_fused_in_mpr_from_the_list() {
     p.get_by_label_contains(&card(axial)).click();
     p.run_steps(2);
     click(&mut p, "Actions");
+    click(&mut p, "Selected series");
     click(&mut p, "Open in MPR");
     assert_eq!(app(&mut p).feature_window(tab(1)), Some(false));
 
@@ -1393,6 +1397,7 @@ fn series_are_opened_and_fused_in_mpr_from_the_list() {
         .click_modifiers(CTRL);
     p.run_steps(2);
     click(&mut p, "Actions");
+    click(&mut p, "Selected series");
     assert!(p.query_by_label("Open in MPR").is_none());
     p.get_by_label("Fuse in MPR").hover();
     p.run_steps(4);

@@ -6,7 +6,7 @@
 use crate::mpr::save::{decimal, decimals, even};
 use crate::roi::Place;
 use crate::tasks::lock;
-use crate::volume3d::save::{Words, begin, finish, new_uid, take_file};
+use crate::volume3d::save::{Words, begin, finish, new_uid, reference_indicator, take_file};
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
@@ -16,7 +16,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use viewer_dicom_core::DicomFile;
 use viewer_engine::{FrameHeader, PixelUnit};
-use viewer_library::{Library, SeriesId, StudyId};
+use viewer_library::{ImageId, Library, SeriesId, StudyId};
 use viewer_types::Window;
 
 /// In the library folder. Files are here only until the library has taken them.
@@ -44,7 +44,8 @@ pub struct Writer {
     window: Option<Window>,
     /// The one that was read last: the frames of a file come one after the other.
     source: Mutex<Option<(PathBuf, Arc<DicomFile>)>>,
-    files: Mutex<Vec<PathBuf>>,
+    /// Each with the image that it was made of.
+    files: Mutex<Vec<(PathBuf, ImageId)>>,
 }
 
 impl Writer {
@@ -87,7 +88,7 @@ impl Writer {
         let bytes = bytes.map_err(|e| format!("The images cannot be saved: {e}."))?;
         let path = self.folder.join(format!("{n:05}.dcm"));
         std::fs::write(&path, bytes).map_err(|e| failed(&e))?;
-        lock(&self.files).push(path);
+        lock(&self.files).push((path, place.image));
         Ok(())
     }
 
@@ -158,7 +159,7 @@ impl Writer {
             put(
                 tags::POSITION_REFERENCE_INDICATOR,
                 VR::LO,
-                PrimitiveValue::Empty,
+                reference_indicator(source),
             );
             let directions = [plane.row_dir, plane.col_dir].concat();
             for (tag, values) in [
@@ -259,8 +260,10 @@ impl Writer {
         let _taking = Taking::begin();
         let mut files = std::mem::take(&mut *lock(&self.files));
         files.sort();
-        for (n, file) in files.iter().enumerate() {
-            take_file(library, file, study).map_err(|e| (e, n))?;
+        for (n, (file, image)) in files.iter().enumerate() {
+            let of = library.image_file(*image);
+            let of = of.map_err(|e| (e.to_string(), n))?.study;
+            take_file(library, file, of).map_err(|e| (e, n))?;
         }
         let all = library.series(study);
         let all = all.map_err(|e| (e.to_string(), files.len()))?;

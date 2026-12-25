@@ -253,8 +253,8 @@ impl Browser {
             self.ask_delete();
         }
         if !self.series_selected.is_empty() {
-            ui.separator();
-            self.series_actions(ui, cx);
+            // On its own, or the menu is higher than a window.
+            search::sub(ui, "Selected series", |ui| self.series_actions(ui, cx));
         }
     }
 

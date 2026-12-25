@@ -4,10 +4,11 @@
 use super::save::Writer;
 use crate::films;
 use crate::roi::{Place, is_roi_series};
+use std::collections::BTreeSet;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use viewer_engine::{CancelToken, FrameHeader, FrameSource, LoadedFrame};
-use viewer_library::{Library, SeriesId, StudyId};
+use viewer_library::{FilesHeld, Library, SeriesId, StudyId, StudyRow};
 use viewer_plugin::{
     Control, Ended, ImageInfo, Images, Input, Job, Limits, Manifest, Module, Output, Patient,
     RoiInfo, SeriesInfo, Values, WorksOn, scrub,
@@ -24,7 +25,10 @@ pub struct Scope {
     pub headers: Vec<Arc<FrameHeader>>,
     infos: Vec<ImageInfo>,
     series: Vec<SeriesInfo>,
-    patient: Patient,
+    pub patient: Patient,
+    /// Names and IDs that no plug-in gets unasked.
+    known: Vec<String>,
+    _held: FilesHeld,
 }
 
 /// Of a series, or without one, of all series of the study.
@@ -36,25 +40,50 @@ pub fn scope(
     done: &AtomicUsize,
 ) -> Result<Scope, String> {
     let gone = "The study is not in the library any more.";
-    let row = library.study(study).map_err(|e| e.to_string())?;
-    let row = row.ok_or(gone)?;
+    let held = library.hold_files();
     let all = library.series(study).map_err(|e| e.to_string())?;
     let wanted = |s: &&viewer_library::SeriesRow| match series {
         Some(id) => s.id == id,
         None => s.frame_count > 0 && !is_roi_series(s),
     };
-    let known = [row.patient_name.as_str(), row.patient_id.as_str()];
+    // Of merged studies those that the images belong to.
+    let of = |s: &viewer_library::SeriesRow| s.merged_from.as_ref().map_or(study, |m| m.study.id);
+    let studies: BTreeSet<StudyId> = all.iter().filter(wanted).map(of).collect();
+    let mut rows = Vec::new();
+    for study in studies {
+        let row = library.separate_study(study).map_err(|e| e.to_string())?;
+        rows.push(row.ok_or(gone)?);
+    }
+    let known = rows
+        .iter()
+        .flat_map(|r| [r.patient_name.as_str(), r.patient_id.as_str()]);
+    let known: Vec<&str> = known.collect();
+    let who = |r: &StudyRow| Patient {
+        name: r.patient_name.clone(),
+        id: r.patient_id.clone(),
+        born: r.patient_birth_date.clone(),
+        sex: r.patient_sex.clone(),
+    };
+    // Nobody when they are of several.
+    let key = |r: &StudyRow| {
+        let Patient {
+            name,
+            id,
+            born,
+            sex,
+        } = who(r);
+        [name, id, born, sex]
+    };
+    let first = rows.first();
+    let patient = first.filter(|f| rows.iter().all(|r| key(r) == key(f)));
     let mut out = Scope {
         places: Vec::new(),
         headers: Vec::new(),
         infos: Vec::new(),
         series: Vec::new(),
-        patient: Patient {
-            name: row.patient_name.clone(),
-            id: row.patient_id.clone(),
-            born: row.patient_birth_date.clone(),
-            sex: row.patient_sex.clone(),
-        },
+        patient: patient.map(who).unwrap_or_default(),
+        known: known.iter().map(|k| (*k).to_owned()).collect(),
+        _held: held,
     };
     let source = films::source();
     for (n, s) in all.iter().filter(wanted).enumerate() {
@@ -233,7 +262,7 @@ pub fn go(
         _ => (0..scope.places.len()).collect(),
     };
     let current = images.iter().position(|n| Some(*n) == current);
-    let known = [scope.patient.name.as_str(), scope.patient.id.as_str()];
+    let known: Vec<&str> = scope.known.iter().map(String::as_str).collect();
     let mut info = Vec::new();
     let mut drawn = Vec::new();
     for (place, roi, selected) in rois {
