@@ -9,13 +9,17 @@ mod browser;
 mod combine;
 mod compare;
 mod cpr;
+mod data;
+mod fly;
 mod handover;
 mod home;
+mod measure;
 mod media;
 mod metadata;
 mod migrate;
 mod movie;
 mod mpr;
+mod network;
 mod pacs;
 mod plugins;
 mod print;
@@ -23,6 +27,7 @@ mod report;
 mod restart;
 mod roi;
 mod script;
+mod tools;
 mod video;
 mod viewer;
 mod volume3d;
@@ -171,6 +176,11 @@ impl Stage {
     pub fn view_mut<'a>(&self, app: &'a mut App) -> Result<&'a mut StudyView, String> {
         let view = self.view.and_then(|v| app.view_mut(v));
         view.ok_or_else(|| "no open study".into())
+    }
+
+    /// Since the step began.
+    pub fn elapsed(&self) -> Duration {
+        self.began.elapsed()
     }
 
     /// The open study, or the tab of the feature, shows what it should.
@@ -470,8 +480,10 @@ impl Flow {
             FlowPart::Browser => browser::steps(),
             FlowPart::Compare => compare::steps(),
             FlowPart::Pacs => pacs::steps(),
+            FlowPart::Network => network::steps(),
             FlowPart::Mpr => mpr::steps(),
             FlowPart::Volume3d => volume3d::steps(),
+            FlowPart::Fly => fly::steps(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),
@@ -481,9 +493,12 @@ impl Flow {
             FlowPart::Movie => movie::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
+            FlowPart::Measure => measure::steps(restarts),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
+            FlowPart::Tools => tools::steps(),
             FlowPart::Home => home::steps(),
+            FlowPart::Data => data::steps(),
             FlowPart::Plugins => plugins::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;

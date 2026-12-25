@@ -18,6 +18,10 @@ pub enum ImportMode {
     Index,
 }
 
+/// Folder beside the database for files that the program has made itself and that are to be
+/// imported. The library passes over all of its other folders in an import.
+pub const MADE: &str = "made";
+
 #[derive(Clone, Debug)]
 pub struct ImportOptions {
     pub mode: ImportMode,

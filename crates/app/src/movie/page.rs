@@ -4,6 +4,7 @@ use super::work::{self, DPI, Format, Names, Saved, Size, Sizes, Target, Trouble}
 use super::{Answer, Height, Settings, files};
 use crate::feature::{FeatureContext, Request};
 use crate::films;
+use crate::mail;
 use crate::pacs::widgets::{self, count, hint, main_button, title, warn};
 use crate::print::{Collected, Images, Order, Place, What, collect, typesetter, with_rois};
 use crate::roi::{InLibrary, Rois, Settings as RoiSettings, Sheet};
@@ -150,6 +151,10 @@ pub struct MoviePage {
     drawing: Option<((u32, usize), CancelToken)>,
     drawn: Option<Drawn>,
     not_drawn: Option<((u32, usize), String)>,
+    /// The pictures go into an e-mail.
+    pub for_mail: bool,
+    mail_folder: Option<PathBuf>,
+    pub written_for_mail: Option<mail::Pictures>,
     pub wants_file: bool,
     pub picking: bool,
     running: Option<Running>,
@@ -247,6 +252,9 @@ impl MoviePage {
             drawing: None,
             drawn: None,
             not_drawn: None,
+            for_mail: false,
+            mail_folder: None,
+            written_for_mail: None,
             wants_file: false,
             picking: false,
             running: None,
@@ -612,6 +620,7 @@ impl MoviePage {
         let layout = Layout {
             identity: match form.patient {
                 true => Identity::Show,
+                false if self.for_mail => Identity::HideAll,
                 false => Identity::Hide,
             },
             text: form.text,
@@ -683,6 +692,18 @@ impl MoviePage {
                 if let Err(Trouble::NoEncoder(why)) = &report {
                     self.encoder = Some(Err(why.clone()));
                     self.form.format = Format::Png;
+                }
+                if let Some(folder) = self.mail_folder.take() {
+                    match &report {
+                        Ok(saved) => {
+                            self.written_for_mail = Some(mail::Pictures {
+                                folder,
+                                identified: self.form.patient || self.form.named_files,
+                                missing: saved.missing,
+                            });
+                        }
+                        Err(_) => mail::remove(&folder),
+                    }
                 }
                 self.report = Some(report);
             }
@@ -762,7 +783,21 @@ impl MoviePage {
     /// The button, before the user is asked for a file.
     pub fn start(&mut self, cx: &FeatureContext) {
         cx.services.ask(Request::SaveSettings);
-        self.wants_file = true;
+        if !self.for_mail {
+            self.wants_file = true;
+            return;
+        }
+        match mail::new_folder() {
+            Ok(folder) => {
+                let to = match self.file_name() {
+                    Some(name) => folder.join(name),
+                    None => folder.clone(),
+                };
+                self.save_to(to, cx);
+                self.mail_folder = Some(folder);
+            }
+            Err(e) => self.wrong = Some(e),
+        }
     }
 
     fn settings(&self) -> Settings {
@@ -970,6 +1005,12 @@ impl MoviePage {
         ui.checkbox(&mut form.overlays, "Overlays of the files");
         ui.checkbox(&mut form.patient, "Name and ID of the patient");
         if !form.patient {
+            if self.for_mail {
+                hint(
+                    ui,
+                    "Dates and descriptions are left out of the corners as well.",
+                );
+            }
             hint(
                 ui,
                 if is_movie {
@@ -1095,7 +1136,12 @@ impl MoviePage {
             hint(ui, &format!("{images}, in a new folder"));
         }
         let ready = self.ready() && self.encoder.is_some();
-        if main_button(ui, "Save\u{2026}", ready).clicked() {
+        let text = if self.for_mail {
+            "Into an e-mail\u{2026}"
+        } else {
+            "Save\u{2026}"
+        };
+        if main_button(ui, text, ready).clicked() {
             self.keep_settings(cx);
             self.start(cx);
         }

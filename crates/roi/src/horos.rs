@@ -611,6 +611,9 @@ impl ArchivedRoi {
             thickness: self.thickness as f32,
             locked: self.locked,
             selectable: self.selectable,
+            // A time, only compared with others. 0 is no group.
+            group: (self.group_id.is_finite() && self.group_id != 0.0)
+                .then(|| self.group_id.to_bits()),
         })
     }
 }

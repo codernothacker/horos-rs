@@ -46,6 +46,8 @@ pub enum Error {
     Records(rusqlite::Error),
     #[error("the notes about earlier imports were made by a newer version")]
     NewerRecords,
+    #[error("this is not a file with albums, or it is damaged")]
+    NotAlbums,
     #[error("cancelled")]
     Cancelled,
 }

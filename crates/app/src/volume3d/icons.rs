@@ -87,6 +87,13 @@ impl Symbol for Panel {
                     painter.rect_filled(strip, 0.0, color.gamma_multiply(part));
                 }
             }
+            // A way with its key positions.
+            Self::Fly => {
+                line(&[at(-6.0, 6.0), at(-3.5, 0.0), at(2.0, 1.0), at(5.5, -5.5)]);
+                for (x, y, r) in [(-6.0, 6.0, 2.0), (-3.5, 0.0, 1.6), (5.5, -5.5, 2.4)] {
+                    painter.circle_filled(at(x, y), r, color);
+                }
+            }
             Self::Surface => {
                 let [top, left, right, low] =
                     [at(0.0, -7.0), at(-7.0, 1.0), at(7.0, 1.0), at(0.0, 7.0)];

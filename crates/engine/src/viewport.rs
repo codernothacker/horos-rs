@@ -412,6 +412,13 @@ impl Viewport {
         self.image = Some(image);
     }
 
+    /// The values of the images are other ones from now on, so the next one that is set says
+    /// which window the series begins with.
+    pub fn forget_window(&mut self) {
+        self.base = None;
+        self.image = None;
+    }
+
     /// Applies a command. Returns whether anything changed. Values that are not finite, and
     /// commands that need an image before the first [`Self::set_image`], change nothing.
     ///

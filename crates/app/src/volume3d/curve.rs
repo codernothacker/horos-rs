@@ -154,6 +154,66 @@ impl Curve {
         })
     }
 
+    /// For an eye inside: what is within is clear, and the wall is dense from the middle of
+    /// `wall` on. The inside is darker than the wall, or brighter.
+    pub fn of_wall(wall: Window, dark_inside: bool) -> Self {
+        let knots = [(0.0, 0.0), (0.35, 0.04), (0.65, 0.5), (1.0, 0.98)];
+        let colors = if dark_inside {
+            // As the lining of an organ is seen.
+            [[0.56, 0.2, 0.16], [0.86, 0.48, 0.38], [0.98, 0.8, 0.68]]
+        } else {
+            [[0.5, 0.1, 0.08], [0.82, 0.3, 0.2], [0.98, 0.66, 0.5]]
+        };
+        let stops = [0.0, 0.6, 1.0].into_iter().zip(colors);
+        let mut made = Self {
+            center: wall.center,
+            width: wall.width,
+            opacity: knots.map(|(at, opacity)| Knot { at, opacity }).to_vec(),
+            colors: stops.map(|(at, color)| Stop { at, color }).collect(),
+            shading: true,
+        };
+        if !dark_inside {
+            for knot in &mut made.opacity {
+                knot.at = 1.0 - knot.at;
+            }
+            for stop in &mut made.colors {
+                stop.at = 1.0 - stop.at;
+            }
+            made.opacity.reverse();
+            made.colors.reverse();
+        }
+        made
+    }
+
+    /// Between the second and the third of four curves, as `number` mixes four numbers. Curves
+    /// with another number of points cannot be mixed: then it is `now`, moved to its place.
+    pub fn between(around: [&Self; 4], now: &Self, number: impl Fn([f64; 4]) -> f64) -> Self {
+        let mut mixed = now.clone();
+        mixed.center = number(around.map(|c| c.center));
+        mixed.width = number(around.map(|c| c.width));
+        let same =
+            |c: &&Self| c.opacity.len() == now.opacity.len() && c.colors.len() == now.colors.len();
+        if !around.iter().all(same) {
+            return mixed;
+        }
+        for (i, knot) in mixed.opacity.iter_mut().enumerate() {
+            knot.at = number(around.map(|c| c.opacity[i].at));
+            knot.opacity = number(around.map(|c| c.opacity[i].opacity.into())) as f32;
+        }
+        for (i, stop) in mixed.colors.iter_mut().enumerate() {
+            stop.at = number(around.map(|c| c.colors[i].at));
+            for (k, part) in stop.color.iter_mut().enumerate() {
+                *part = number(around.map(|c| c.colors[i].color[k].into())) as f32;
+            }
+        }
+        // Two points can meet on their ways. Then the picture stays as it is known to work.
+        if mixed.is_usable() {
+            mixed
+        } else {
+            now.clone()
+        }
+    }
+
     pub fn window(&self) -> Window {
         Window {
             center: self.center,

@@ -1,7 +1,8 @@
 //! Tiles on a real adapter. Without one the tests are skipped with a notice.
 
-use super::cell::{Cell, overlay_scale};
+use super::cell::{Cell, Images, overlay_scale};
 use super::gpu::{Above, Gfx, OVERLAY, display, without_gaps};
+use super::made::Recipe;
 use super::tile::State;
 use crate::gpu_info::device_descriptor;
 use eframe::egui;
@@ -131,6 +132,10 @@ fn with_ui(mut act: impl FnMut(&egui::Ui)) {
     egui::__run_test_ui(|ui| act(ui));
 }
 
+fn from(series: &Series) -> Images<'_> {
+    Images { series, mask: None }
+}
+
 #[test]
 fn tables_and_overlays_equal_the_reference() {
     let Some(gpu) = gpu() else { return };
@@ -213,15 +218,33 @@ fn a_lost_device_is_no_error_of_an_image() {
     let Some(gpu) = gpu() else { return };
     let (_loader, series) = series(2);
     let mut cell = Cell::default();
-    with_ui(|ui| cell.update(&series, 0, None, Some(&gpu.gfx), false, ui));
-    assert_eq!(cell.state(&series, 0, None), State::Shown);
+    with_ui(|ui| {
+        cell.update(
+            &from(&series),
+            0,
+            &Recipe::default(),
+            Some(&gpu.gfx),
+            false,
+            ui,
+        )
+    });
+    assert_eq!(cell.state(&series, 0, &Recipe::default()), State::Shown);
     assert!(!gpu.gfx.is_lost());
     gpu.state.device.destroy();
     let _ = gpu.state.device.poll(wgpu::PollType::Poll);
-    with_ui(|ui| cell.update(&series, 1, None, Some(&gpu.gfx), false, ui));
+    with_ui(|ui| {
+        cell.update(
+            &from(&series),
+            1,
+            &Recipe::default(),
+            Some(&gpu.gfx),
+            false,
+            ui,
+        )
+    });
     assert!(gpu.gfx.is_lost());
     // Nothing to try again: the program starts anew.
-    assert_eq!(cell.state(&series, 1, None), State::Loading);
+    assert_eq!(cell.state(&series, 1, &Recipe::default()), State::Loading);
     // No more uploads, which would only fail again.
     let more = gpu.gfx.upload(series.get(0).ready().unwrap(), 0);
     assert!(more.result().is_none());
@@ -234,7 +257,7 @@ fn hidden_images_make_room_for_visible_ones() {
     let gfx = Some(&gpu.gfx);
     let mut cells: Vec<Cell> = (0..4).map(|_| Cell::default()).collect();
     let before = memory::used();
-    with_ui(|ui| cells[0].update(&series, 0, None, gfx, false, ui));
+    with_ui(|ui| cells[0].update(&from(&series), 0, &Recipe::default(), gfx, false, ui));
     let one = memory::used() - before;
     assert!(one > 0);
     // Room for two images.
@@ -242,12 +265,12 @@ fn hidden_images_make_room_for_visible_ones() {
     let update = |cells: &mut [Cell], wanted: [usize; 4]| {
         with_ui(|ui| {
             for (cell, i) in cells.iter_mut().zip(wanted) {
-                cell.update(&series, i, None, gfx, false, ui);
+                cell.update(&from(&series), i, &Recipe::default(), gfx, false, ui);
             }
         });
         let states = cells.iter().zip(wanted);
         states
-            .map(|(c, i)| c.state(&series, i, None))
+            .map(|(c, i)| c.state(&series, i, &Recipe::default()))
             .collect::<Vec<_>>()
     };
     let full = || State::Failed("Not enough graphics memory".into());
@@ -260,11 +283,11 @@ fn hidden_images_make_room_for_visible_ones() {
     assert_eq!(states, [shown(), shown(), full(), full()]);
     // A tile that is hidden gives its room back, and one that waits takes it by itself.
     cells[1].clear();
-    with_ui(|ui| cells[2].update(&series, 2, None, gfx, false, ui));
-    assert_eq!(cells[2].state(&series, 2, None), shown());
+    with_ui(|ui| cells[2].update(&from(&series), 2, &Recipe::default(), gfx, false, ui));
+    assert_eq!(cells[2].state(&series, 2, &Recipe::default()), shown());
     memory::set_budget(None);
-    with_ui(|ui| cells[3].update(&series, 3, None, gfx, false, ui));
-    assert_eq!(cells[3].state(&series, 3, None), shown());
+    with_ui(|ui| cells[3].update(&from(&series), 3, &Recipe::default(), gfx, false, ui));
+    assert_eq!(cells[3].state(&series, 3, &Recipe::default()), shown());
     for cell in &mut cells {
         cell.clear();
     }

@@ -1,5 +1,6 @@
 //! Images that somebody marked as important.
 
+use super::order::{Order, SavedOrder};
 use super::{Answer, Content, StudyView, Tile, ViewId};
 use crate::films;
 use crate::tasks::{Bus, Message, Services};
@@ -23,6 +24,8 @@ pub struct KeyImages {
     /// Places in `all`.
     shown: Vec<usize>,
     only: bool,
+    /// Of `all`.
+    pub(super) order: Order,
     /// What the videos among them have said.
     films: HashMap<ImageId, Arc<FilmFacts>>,
 }
@@ -46,10 +49,32 @@ impl KeyImages {
             all: all.collect(),
             shown: Vec::new(),
             only,
+            order: Order::default(),
             films: HashMap::new(),
         };
         images.choose(only);
         images
+    }
+
+    /// In the order in which they were shown before.
+    pub fn arranged(mut entries: Vec<FrameEntry>, only: bool, order: Option<&SavedOrder>) -> Self {
+        if let Some(order) = order {
+            order.arrange(&mut entries);
+        }
+        let mut images = Self::new(entries, only);
+        images.order = order.map(SavedOrder::order).unwrap_or_default();
+        images
+    }
+
+    /// `places` are those of all images in their new order.
+    pub fn arrange(&mut self, places: &[usize], order: Order) {
+        let mut old: Vec<Option<Image>> = self.all.drain(..).map(Some).collect();
+        let new = places.iter().filter_map(|p| old.get_mut(*p)?.take());
+        self.all = new.collect();
+        // None is lost, whatever the places say.
+        self.all.extend(old.into_iter().flatten());
+        self.order = order;
+        self.choose(self.only);
     }
 
     fn choose(&mut self, only: bool) {
@@ -86,7 +111,16 @@ impl KeyImages {
     /// written stay as the user set them.
     pub fn renewed(&self, entries: Vec<FrameEntry>) -> Self {
         let count = |e: &FrameEntry| Some(self.films.get(&e.image)?.frames);
-        let mut images = Self::new(films::with_all_frames(entries, count), false);
+        let mut entries = films::with_all_frames(entries, count);
+        match (self.order.by, self.save_order()) {
+            // New ones have their place between the others.
+            (None, Some(_)) => entries.reverse(),
+            // And these get theirs when their files are read, see `Content::renew`.
+            (Some(_), Some(order)) => order.arrange(&mut entries),
+            _ => {}
+        }
+        let mut images = Self::new(entries, false);
+        images.order = self.order;
         images.films.clone_from(&self.films);
         for old in self.all.iter().filter(|i| i.writing > 0) {
             for new in images.of(old.entry.image, old.entry.source.frame) {
@@ -117,6 +151,20 @@ impl KeyImages {
     /// The image at a place of the tile.
     pub fn entry(&self, index: usize) -> Option<&FrameEntry> {
         Some(&self.all[*self.shown.get(index)?].entry)
+    }
+
+    /// An image of the whole series, and its number there, from 1.
+    pub fn find(&self, source: &FrameRef) -> Option<(usize, &FrameEntry)> {
+        let mut all = self.all.iter().map(|i| &i.entry).enumerate();
+        let (i, entry) = all.find(|(_, e)| e.source == *source)?;
+        Some((i + 1, entry))
+    }
+
+    /// Of the whole series.
+    pub fn source_of(&self, image: ImageId, frame: u32) -> Option<FrameRef> {
+        let mut all = self.all.iter().map(|i| &i.entry);
+        let entry = all.find(|e| (e.image, e.source.frame) == (image, frame))?;
+        Some(entry.source.clone())
     }
 
     /// The place of an image in the tile, if it is shown there.
@@ -195,7 +243,7 @@ impl Content {
         let mut images = std::mem::replace(&mut self.key_images, KeyImages::new(Vec::new(), false));
         images.choose(only);
         *self = Self::with(self.row.clone(), images, loader);
-        self.restore(&kept);
+        self.restore(&kept, loader);
     }
 
     /// The next key image, or the one before. Does nothing when there is none.

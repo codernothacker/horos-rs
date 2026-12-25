@@ -582,3 +582,59 @@ fn rois_of_all_kinds_make_a_table_with_units() {
     }
     assert!(compared > 25, "{compared}");
 }
+
+/// One region on the first frame of every file with images, saved at once. Returns how many.
+pub fn save_one_on_every_image(library: &Library, study: viewer_library::StudyId) -> usize {
+    let store = Store {
+        library: library.clone(),
+        study,
+    };
+    let mut document = viewer_roi_tools::Document::new(Default::default());
+    let files = library.study_files(study).unwrap();
+    let images = files.iter().filter(|f| f.has_pixels).enumerate();
+    let images: Vec<_> = images
+        .map(|(i, f)| {
+            let key = ImageKey(i as _);
+            let roi = all_kinds().swap_remove(4);
+            let id = document.load(key, [roi.clone()])[0];
+            let rois = vec![RoiSnapshot {
+                id,
+                roi: Arc::new(roi),
+                uid: None,
+                stats: None,
+            }];
+            ImageSnapshot {
+                key,
+                place: super::Place {
+                    image: f.image,
+                    source: viewer_types::FrameRef {
+                        path: f.path.clone(),
+                        frame: 0,
+                    },
+                },
+                facts: None,
+                rois,
+            }
+        })
+        .collect();
+    let snapshot = Snapshot {
+        any: images.first().map(|i| i.place.clone()),
+        images,
+        before: Vec::new(),
+        known: None,
+    };
+    let n = snapshot.images.len();
+    assert_eq!(store.save(&snapshot).unwrap().uids.len(), n);
+    n
+}
+
+/// All that can be drawn on the images of the study.
+pub fn saved_regions(library: &Library, study: viewer_library::StudyId) -> usize {
+    let store = Store {
+        library: library.clone(),
+        study,
+    };
+    let loaded = store.load().unwrap();
+    assert!(loaded.choices.is_empty() && loaded.notes.is_empty());
+    loaded.rois.len()
+}

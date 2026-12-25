@@ -1,17 +1,12 @@
 //! Thick slab: several images of the series in one, for the cells of a tile.
 
 use super::Content;
-use eframe::egui::{Context, ViewportId};
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
-use std::sync::{Arc, OnceLock, Weak};
-use viewer_engine::{
-    CancelToken, FrameStatus, LoadError, LoadedFrame, Series, SlabFacts, SlabKind, thick_image,
-};
+use std::sync::Arc;
+use viewer_engine::{FrameStatus, LoadError, Series, SlabFacts, SlabKind};
 use viewer_mpr::{slab_facts, slab_reach};
 
-/// Slabs of up to so many values are made at once. That takes a few milliseconds.
-const INLINE: usize = 8 << 20;
 /// Of the memory for images, one in so many parts is for one slab.
 const PART: usize = 2;
 /// When it is switched on for the first time.
@@ -28,10 +23,6 @@ pub struct Slab {
 impl Slab {
     pub fn range(count: usize) -> RangeInclusive<usize> {
         2..=count.clamp(2, MOST)
-    }
-
-    pub fn is_of(&self, facts: &SlabFacts) -> bool {
-        (facts.kind, facts.wanted) == (self.kind, self.images)
     }
 }
 
@@ -67,140 +58,8 @@ impl SavedSlab {
     }
 }
 
-type Made = Result<Arc<LoadedFrame>, LoadError>;
-
-/// The slab at one place of the series.
-struct Making {
-    slab: Slab,
-    index: usize,
-    /// Images that are read again are other ones. This does not keep them in memory.
-    of: Vec<Weak<LoadedFrame>>,
-    done: Arc<OnceLock<Made>>,
-    cancel: CancelToken,
-}
-
-impl Making {
-    fn is_of(&self, slab: Slab, index: usize, frames: &[Arc<LoadedFrame>]) -> bool {
-        let same = |(a, b): (&Weak<_>, &Arc<_>)| a.as_ptr() == Arc::as_ptr(b);
-        (self.slab, self.index, self.of.len()) == (slab, index, frames.len())
-            && self.of.iter().zip(frames).all(same)
-    }
-}
-
-impl Drop for Making {
-    fn drop(&mut self) {
-        self.cancel.cancel();
-    }
-}
-
-/// Makes the slabs for one cell.
-#[derive(Default)]
-pub struct Maker {
-    now: Option<Making>,
-    /// The last answer, and what it was about.
-    said: Option<(Slab, usize, FrameStatus)>,
-}
-
-impl Maker {
-    pub fn clear(&mut self) {
-        *self = Self::default();
-    }
-
-    /// As [`Series::get`] says it for a single image. Like that, it never waits.
-    pub fn get(
-        &mut self,
-        series: &Series,
-        index: usize,
-        slab: Slab,
-        playing: bool,
-        ctx: &Context,
-    ) -> (usize, FrameStatus) {
-        // Otherwise large ones would never be seen while the series plays.
-        if let Some(now) = self.now.as_ref().filter(|n| playing && n.slab == slab)
-            && now.index != index
-            && !matches!(&self.said, Some((_, i, FrameStatus::Ready(_))) if *i == now.index)
-        {
-            let status = now.status();
-            let index = now.index;
-            self.said = Some((slab, index, status.clone()));
-            return (index, status);
-        }
-        let status = self.make(series, index, slab, ctx);
-        self.said = Some((slab, index, status.clone()));
-        (index, status)
-    }
-
-    /// The last answer, if it was about this.
-    pub fn status(&self, index: usize, slab: Slab) -> FrameStatus {
-        match &self.said {
-            Some((s, i, status)) if (*s, *i) == (slab, index) => status.clone(),
-            _ => FrameStatus::Loading,
-        }
-    }
-
-    fn make(&mut self, series: &Series, index: usize, slab: Slab, ctx: &Context) -> FrameStatus {
-        let end = index.saturating_add(slab.images).min(series.len());
-        let all: Vec<FrameStatus> = (index..end).map(|i| series.get(i)).collect();
-        let ready = all.iter().filter_map(|s| s.ready().cloned());
-        let frames: Vec<Arc<LoadedFrame>> = ready.collect();
-        let complete = !all.is_empty() && frames.len() == all.len();
-        if let Some(now) = self.now.as_ref().filter(|_| complete)
-            && now.is_of(slab, index, &frames)
-        {
-            return now.status();
-        }
-        let facts = match facts(series, index, slab) {
-            Some(Ok(facts)) => facts,
-            Some(Err(why)) => return FrameStatus::Failed(LoadError::decode(why)),
-            None => return waiting(all, index).unwrap_or(FrameStatus::Loading),
-        };
-        if let Some(status) = waiting(all, index) {
-            return status;
-        }
-        let making = Making {
-            slab,
-            index,
-            of: frames.iter().map(Arc::downgrade).collect(),
-            done: Arc::default(),
-            cancel: CancelToken::default(),
-        };
-        let values: usize = frames.iter().map(|f| f.bytes() / size_of::<f32>()).sum();
-        let (done, cancel) = (Arc::clone(&making.done), making.cancel.clone());
-        let ctx = ctx.clone();
-        let work = move || {
-            let made = std::panic::AssertUnwindSafe(|| thick_image(&frames, facts, &cancel));
-            let made = std::panic::catch_unwind(made).unwrap_or(Err(LoadError::Panicked));
-            let _ = done.set(made.map(Arc::new));
-        };
-        if values <= INLINE {
-            work();
-        } else {
-            let thread = std::thread::Builder::new().name("thick-slab".into());
-            let started = thread.spawn(move || {
-                work();
-                // All windows are drawn with the main one.
-                ctx.request_repaint_of(ViewportId::ROOT);
-            });
-            if started.is_err() {
-                return FrameStatus::Failed(LoadError::decode("The system gave no thread."));
-            }
-        }
-        self.now.insert(making).status()
-    }
-}
-
-impl Making {
-    fn status(&self) -> FrameStatus {
-        match self.done.get() {
-            Some(Ok(frame)) => FrameStatus::Ready(Arc::clone(frame)),
-            Some(Err(e)) => FrameStatus::Failed(e.clone()),
-            None => FrameStatus::Loading,
-        }
-    }
-}
-
 /// The first of the images that is not there.
-fn waiting(all: Vec<FrameStatus>, first: usize) -> Option<FrameStatus> {
+pub(super) fn waiting(all: Vec<FrameStatus>, first: usize) -> Option<FrameStatus> {
     let is_ready = |s: &FrameStatus| s.ready().is_some();
     let failed = |s: &FrameStatus| matches!(s, FrameStatus::Failed(_));
     let at = (all.iter().position(failed)).or_else(|| all.iter().position(|s| !is_ready(s)))?;
@@ -214,7 +73,13 @@ fn waiting(all: Vec<FrameStatus>, first: usize) -> Option<FrameStatus> {
 }
 
 /// What the slab is made of, or why there is none. `None` until the headers are read.
-fn facts(series: &Series, index: usize, slab: Slab) -> Option<Result<SlabFacts, String>> {
+/// `gray` says that colours become grey values before.
+pub(super) fn facts(
+    series: &Series,
+    index: usize,
+    slab: Slab,
+    gray: bool,
+) -> Option<Result<SlabFacts, String>> {
     let reach = slab_reach(index, slab.images, series.len());
     let nothing = Arc::default();
     let mut headers = vec![nothing; reach.start];
@@ -235,6 +100,11 @@ fn facts(series: &Series, index: usize, slab: Slab) -> Option<Result<SlabFacts, 
             "The images for it need {needed} MB, and the limit is {limit} MB. Choose fewer images."
         );
         return Some(Err(text));
+    }
+    if gray {
+        for header in headers.iter_mut().filter(|h| h.color) {
+            Arc::make_mut(header).color = false;
+        }
     }
     let facts = slab_facts(&headers, index, slab.images, slab.kind);
     Some(facts.map_err(|e| e.to_string()))

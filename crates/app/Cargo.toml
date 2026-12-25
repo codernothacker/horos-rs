@@ -15,6 +15,7 @@ viewer-library = { path = "../library" }
 viewer-deid = { path = "../deid" }
 viewer-mpr = { path = "../mpr" }
 viewer-cpr = { path = "../cpr" }
+viewer-flight = { path = "../flight" }
 viewer-surface = { path = "../surface" }
 viewer-dicom-core = { path = "../dicom-core" }
 viewer-roi = { path = "../roi" }
@@ -24,9 +25,11 @@ viewer-volume-edit = { path = "../volume-edit" }
 viewer-video = { path = "../video" }
 viewer-media = { path = "../media" }
 viewer-migrate = { path = "../migrate" }
+viewer-fetch = { path = "../fetch" }
 viewer-film = { path = "../film" }
 viewer-report = { path = "../report" }
 viewer-pacs = { path = "../pacs" }
+viewer-web = { path = "../web" }
 viewer-plugin = { path = "../plugin" }
 viewer-render = { path = "../render" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
@@ -50,6 +53,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # For files that are only to be looked at. They are removed again.
 tempfile = "3"
+# Studies for an e-mail.
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
 # Shows the pages of a PDF. The version of wgpu.
@@ -69,6 +74,7 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Com_StructuredStorage",
     "Win32_System_Console",
     "Win32_System_IO",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Registry",
@@ -92,5 +98,3 @@ rusqlite = { version = "0.41", features = ["bundled"] }
 viewer-net = { path = "../net" }
 # Small plug-ins, written as text.
 wat = "1"
-# To look into documents.
-zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }

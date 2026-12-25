@@ -24,6 +24,7 @@ thiserror = "2"
 tokio = { version = "1.38", features = ["macros", "rt-multi-thread", "sync", "time"] }
 tokio-util = { version = "0.7", features = ["rt"] }
 tracing = "0.1"
+unicode-normalization = "0.1"
 
 [dev-dependencies]
 dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }

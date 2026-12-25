@@ -240,27 +240,5 @@ fn resample(mask: &Mask, map: &Affine, to: &ImageInfo) -> Result<Mask, Refusal> 
 
 /// Without empty rows and columns at its border, and with 255 for every pixel.
 pub(crate) fn trimmed(mask: &Mask) -> Mask {
-    let (x, y, w, h) = mask.bounds();
-    let w = w as usize;
-    let on = |v: &u8| *v != 0;
-    let rows = || mask.data().chunks_exact(w.max(1));
-    let Some(top) = rows().position(|r| r.iter().any(on)) else {
-        return Mask::empty();
-    };
-    let bottom = h as usize - rows().rev().position(|r| r.iter().any(on)).unwrap_or(0);
-    let left = rows().filter_map(|r| r.iter().position(on)).min();
-    let right = rows().filter_map(|r| r.iter().rposition(on)).max();
-    let (Some(left), Some(right)) = (left, right) else {
-        return Mask::empty();
-    };
-    let kept = rows().take(bottom).skip(top);
-    let data = kept.flat_map(|r| r[left..=right].iter().map(|v| if on(v) { 0xFF } else { 0 }));
-    Mask::new(
-        x.saturating_add(left as i32),
-        y.saturating_add(top as i32),
-        (right - left + 1) as u32,
-        (bottom - top) as u32,
-        data.collect(),
-    )
-    .unwrap_or_else(Mask::empty)
+    mask.cropped()
 }

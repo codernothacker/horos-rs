@@ -2,8 +2,9 @@
 //! follows [`Scene::seen`], the camera of the picture that is on the screen.
 
 use super::crop::{self, Side};
-use super::gpu::Gfx;
+use super::gpu::{Gfx, Picture};
 use super::scene::{DRAFT, Grab, Marked, Mode, Outline, Scene, Tool};
+use super::stereo::How;
 use crate::mpr::draw::who_lines;
 use crate::theme;
 use crate::theme::font;
@@ -15,6 +16,7 @@ use eframe::egui::{
 use eframe::egui_wgpu;
 use std::sync::Arc;
 use viewer_engine::{ViewTransform, scale_bar};
+use viewer_render::Glass;
 
 /// Points of a trackpad that count as one step of a wheel, as in the other views.
 const POINTS_PER_STEP: f32 = 12.0;
@@ -120,8 +122,15 @@ fn handle_at(scene: &Scene, place: Place, at: Pos2) -> Option<(Side, [f64; 2])> 
         .map(|(_, side, way)| (side, way))
 }
 
-/// The mouse, before the picture is made, so that it answers in this frame.
-pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> Response {
+/// The mouse, before the picture is made, so that it answers in this frame. The picture of the
+/// right eye can be beside `rect`.
+pub fn mouse(
+    ui: &Ui,
+    scene: &mut Scene,
+    rect: Rect,
+    right: Option<Rect>,
+    gfx: Option<&Arc<Gfx>>,
+) -> Response {
     let place = Place {
         rect,
         scale: ui.pixels_per_point(),
@@ -129,10 +138,16 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
     // Where things are in the picture that the user sees.
     let seen = Place::of(scene, rect, place.scale);
     let id = ui.scope_id().with("view3d");
-    let response = ui.interact(rect, id, Sense::click_and_drag());
+    let whole = right.map_or(rect, |r| r.union(rect));
+    let response = ui.interact(whole, id, Sense::click_and_drag());
+    // A point of the right picture is the same one of the left.
+    let left = |p: Pos2| match right {
+        Some(r) if p.x >= r.left() => p - (r.min - rect.min),
+        _ => p,
+    };
     if response.drag_started() {
         let from = ui.input(|i| i.pointer.press_origin());
-        let from = from.unwrap_or(rect.center());
+        let from = left(from.unwrap_or(rect.center()));
         let keys = ui.input(|i| i.modifiers);
         let zoom = Grab::Zoom(place.pixel(from));
         // As in all windows of the program, which follow Horos.
@@ -160,6 +175,8 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
         } else {
             match scene.tool {
                 Tool::Turn | Tool::Connected => Grab::Turn,
+                // An outline belongs to one view, and here are two.
+                Tool::Scissor if scene.stereo.is_on() => Grab::Turn,
                 Tool::Window => Grab::Window,
                 Tool::Pan => Grab::Pan,
                 Tool::Zoom => zoom,
@@ -175,7 +192,14 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
         });
     }
     if let Some(grab) = scene.grab {
-        drag(ui, scene, grab, (place, seen), &response);
+        let pointer = response.interact_pointer_pos().map(left);
+        drag(
+            ui,
+            scene,
+            grab,
+            (place, seen),
+            (response.drag_delta(), pointer),
+        );
         if response.drag_stopped() || !response.is_pointer_button_down_on() {
             scene.grab = None;
         }
@@ -191,16 +215,28 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
         scene.press();
     }
     if response.clicked()
+        && !scene.stereo.is_on()
         && let (Some(at), Some(gfx)) = (response.interact_pointer_pos(), gfx)
         && seen.rect.contains(at)
         && handle_at(scene, seen, at).is_none()
     {
         scene.pick(gfx, seen.pixel(at));
     }
-    let Some(pointer) = response.hover_pos() else {
+    let Some(pointer) = response.hover_pos().map(left) else {
         return response;
     };
-    let factor = wheel(ui) * f64::from(ui.input(|i| i.zoom_delta()));
+    let steps = wheel(ui);
+    let pinch = f64::from(ui.input(|i| i.zoom_delta()));
+    if scene.endo.is_some() {
+        if steps != 0.0 {
+            scene.fly_by(steps);
+        }
+        if let Some(endo) = scene.endo.as_mut().filter(|_| pinch != 1.0) {
+            endo.set_angle(endo.pose.size / pinch);
+        }
+        return response;
+    }
+    let factor = STEP.powf(steps) * pinch;
     if factor != 1.0 {
         scene.zoom_at(factor, place.pixel(pointer));
     }
@@ -210,8 +246,8 @@ pub fn mouse(ui: &Ui, scene: &mut Scene, rect: Rect, gfx: Option<&Arc<Gfx>>) -> 
     response
 }
 
-/// How much larger the wheel makes the picture.
-fn wheel(ui: &Ui) -> f64 {
+/// Steps of the wheel, away from the user.
+pub fn wheel(ui: &Ui) -> f64 {
     let mut steps = 0.0;
     // Raw events: egui spreads a notch over several frames, and each would need a picture.
     ui.input(|i| {
@@ -233,7 +269,7 @@ fn wheel(ui: &Ui) -> f64 {
             }
         }
     });
-    STEP.powf(f64::from(steps.clamp(-20.0, 20.0)))
+    f64::from(steps.clamp(-20.0, 20.0))
 }
 
 fn drag(
@@ -241,13 +277,12 @@ fn drag(
     scene: &mut Scene,
     grab: Grab,
     (place, seen): (Place, Place),
-    response: &Response,
+    (by, pointer): (egui::Vec2, Option<Pos2>),
 ) {
-    let by = response.drag_delta();
     if by == egui::Vec2::ZERO {
         return;
     }
-    let Some(pointer) = response.interact_pointer_pos() else {
+    let Some(pointer) = pointer else {
         return;
     };
     let pixels = [by.x, by.y].map(|v| f64::from(v * place.scale));
@@ -269,6 +304,8 @@ fn drag(
             }
             return;
         }
+        // Up is ahead, and a step is as long as one of the wheel.
+        Grab::Zoom(_) if scene.endo.is_some() => scene.fly_by(-f64::from(by.y) * 0.1),
         Grab::Zoom(at) => scene.zoom_at((-f64::from(by.y) * 0.01).exp(), at),
         Grab::Side {
             side,
@@ -301,16 +338,28 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     let painter = ui.painter_at(rect);
     let picture = &scene.picture;
     let inverted = scene.volume.inverted();
-    let paint = input
-        .gfx
-        .and_then(|gfx| picture.paint(gfx, place.rect, &scene.look, inverted));
-    let error = picture.error();
-    if paint.is_none() || error.is_some() || place.rect != rect {
+    let paint = |picture: &Picture| {
+        let gfx = input.gfx?;
+        picture.paint(gfx, place.rect, &scene.look, inverted)
+    };
+    // One over the other, each only in the colours of its eye. They begin on black.
+    let coloured = scene.stereo.how == How::RedCyan;
+    let mut other = None;
+    let mut paint_left = paint(picture);
+    if coloured {
+        paint_left = paint_left.map(|p| p.behind(Glass::Red));
+        other = paint(&scene.right.picture).map(|p| p.behind(Glass::Cyan));
+    }
+    let paint = paint_left;
+    let error = scene.picture_error();
+    if coloured || paint.is_none() || error.is_some() || place.rect != rect {
         painter.rect_filled(rect, 0.0, theme::IMAGE);
     }
     let has_picture = paint.is_some() && error.is_none();
     if let Some(paint) = paint {
-        painter.add(egui_wgpu::Callback::new_paint_callback(place.rect, paint));
+        for paint in std::iter::once(paint).chain(other) {
+            painter.add(egui_wgpu::Callback::new_paint_callback(place.rect, paint));
+        }
     }
     if let Some(error) = error {
         let title = "The volume cannot be shown like this";
@@ -328,7 +377,10 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     let mut taken = input.taken.clone();
     taken.retain(|t| t.intersects(rect));
     if input.text {
-        let zoom = format!("Zoom: {:.0}%", scene.zoom() * 100.0);
+        let zoom = match &scene.endo {
+            Some(endo) => format!("Angle of view: {:.0}°", endo.pose.size),
+            None => format!("Zoom: {:.0}%", scene.zoom() * 100.0),
+        };
         let who = input
             .patient
             .map(|w| who_lines(&painter, w, text_size(rect), rect));
@@ -364,7 +416,11 @@ fn marks_now(scene: &Scene) -> Vec<String> {
         Some(part) if mark == DRAFT => draft(part),
         _ => mark.to_owned(),
     };
-    scene.marks().into_iter().map(words).collect()
+    // Where the camera is stands beside the button that brings it back. Saved pictures have
+    // no button, so they keep the words.
+    let marks = scene.marks().into_iter();
+    let marks = marks.filter(|m| !m.starts_with("The camera is"));
+    marks.map(words).collect()
 }
 
 /// What is written on a picture that is saved. The lines of the crop box and marks of the

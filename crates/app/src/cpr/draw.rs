@@ -671,6 +671,7 @@ fn volume_marks(scene: &Scene) -> impl Iterator<Item = String> {
         Warning::GapsBetweenSlices { .. } => Some("Gaps between slices"),
         Warning::UnknownThickness { .. } => Some("Slice thickness unknown"),
         Warning::Replaced(_) => Some("Missing values replaced"),
+        Warning::ChangedValues { .. } => Some("Pixel values changed by hand"),
         _ => None,
     });
     let words: Vec<String> = words.map(str::to_owned).collect();

@@ -7,7 +7,8 @@ use crate::feature::{Command, FeatureTab, Kind, Request};
 use crate::movie::Format;
 use crate::timing::Action;
 use crate::volume3d::{
-    Action as Action3d, Cut as CutKind, Mode, Outline, Scene, Side, Stage as Content, Tool, Window,
+    Action as Action3d, Cut as CutKind, Goal, Mode, Outline, Route, Scene, Side, Stage as Content,
+    Tool, Window,
 };
 use eframe::egui::{self, ViewportId};
 use std::time::Duration;
@@ -25,10 +26,10 @@ const EDGES: usize = 5;
 const STEP: u32 = 5;
 
 /// For full pictures on a software adapter. There are drafts long before.
-const FULL_LIMIT: Duration = Duration::from_secs(150);
+pub const FULL_LIMIT: Duration = Duration::from_secs(150);
 
-type Steps = Vec<Box<dyn Step>>;
-type Work = fn(&mut Scene);
+pub type Steps = Vec<Box<dyn Step>>;
+pub type Work = fn(&mut Scene);
 
 const SIDES: [(ViewFrom, &str, [&str; 4]); 3] = [
     (ViewFrom::Anterior, "front", ["R", "L", "H", "F"]),
@@ -41,7 +42,13 @@ pub fn steps() -> Steps {
         let name = name.to_owned();
         Box::new(Do { name, tab, work })
     };
-    let equal = |name, tab| -> Box<dyn Step> { Box::new(Pixels { name, tab }) };
+    let equal = |name, tab| -> Box<dyn Step> {
+        Box::new(Pixels {
+            name,
+            tab,
+            right: false,
+        })
+    };
     let mut steps: Steps = vec![Box::new(Pick("EX-4000")), open("straight", 1, "Straight")];
     for mode in Mode::ALL {
         for (from, side, letters) in SIDES {
@@ -163,13 +170,13 @@ fn window(app: &mut App, tab: u32) -> Result<&mut Window, String> {
     window.ok_or_else(|| "the 3D window is not there".into())
 }
 
-fn scene(app: &mut App, tab: u32) -> Result<&mut Scene, String> {
+pub fn scene(app: &mut App, tab: u32) -> Result<&mut Scene, String> {
     let scene = window(app, tab)?.scene_mut();
     scene.ok_or_else(|| "the 3D window shows no volume".into())
 }
 
 /// When the drafts and the full picture came.
-fn steps_of(scene: &Scene) -> String {
+pub fn steps_of(scene: &Scene) -> String {
     let steps = scene.picture.steps.iter().map(|(pixels, ms)| match pixels {
         1 => format!("full after {ms} ms"),
         n => format!("1/{n} after {ms} ms"),
@@ -177,7 +184,7 @@ fn steps_of(scene: &Scene) -> String {
     steps.collect::<Vec<_>>().join(", ")
 }
 
-fn no_draft(scene: &Scene) -> Result<(), String> {
+pub fn no_draft(scene: &Scene) -> Result<(), String> {
     match scene.picture.shown() {
         Some(shown) if shown.is_full() => Ok(()),
         Some(_) => Err("a draft stayed on the screen".into()),
@@ -186,7 +193,7 @@ fn no_draft(scene: &Scene) -> Result<(), String> {
 }
 
 /// The studies of a patient, and the first one selected.
-struct Pick(&'static str);
+pub struct Pick(pub &'static str);
 
 impl Step for Pick {
     fn name(&self) -> String {
@@ -211,7 +218,7 @@ impl Step for Pick {
     }
 }
 
-fn series(app: &App, description: &str) -> Result<SeriesId, String> {
+pub fn series(app: &App, description: &str) -> Result<SeriesId, String> {
     let mut all = app.browser.preview().into_iter().flatten();
     let found = all.find(|s| s.description == description);
     found.map(|s| s.id).ok_or("no such series".into())
@@ -327,10 +334,10 @@ impl Step for Seen {
 }
 
 /// A change that a user makes with the tools.
-struct Do {
-    name: String,
-    tab: u32,
-    work: Work,
+pub struct Do {
+    pub name: String,
+    pub tab: u32,
+    pub work: Work,
 }
 
 impl Step for Do {
@@ -595,9 +602,11 @@ impl Step for Drag {
 }
 
 /// Compares the picture with the reference on the CPU, without text.
-struct Pixels {
-    name: &'static str,
-    tab: u32,
+pub struct Pixels {
+    pub name: &'static str,
+    pub tab: u32,
+    /// Of the right eye, beside the other one.
+    pub right: bool,
 }
 
 impl Step for Pixels {
@@ -629,7 +638,16 @@ impl Step for Pixels {
         let picture = &root.ok_or("no picture of the main window")?.1;
         let scene = scene(app, self.tab)?;
         scene.bare = false;
-        let wanted = scene.reference(STEP)?;
+        let wanted = if self.right {
+            scene.swap_eyes();
+            let wanted = scene.reference(STEP);
+            scene.swap_eyes();
+            let mut wanted = wanted?;
+            wanted.place[0] = scene.right.left;
+            wanted
+        } else {
+            scene.reference(STEP)?
+        };
         let [left, top, width, height] = wanted.place;
         let (mut within, mut edges, mut coloured) = (0, 0, 0);
         for point in &wanted.points {
@@ -728,7 +746,13 @@ impl Step for Turn {
                 Ok(()) => (dir.join("turning.mp4"), Format::Mp4),
                 Err(_) => (dir, Format::Png),
             };
-            scene.film(to, format, 1.0, None, &gfx, &cx.services)
+            scene.film(
+                (Goal::File(to, format), Route::Turn),
+                1.0,
+                None,
+                &gfx,
+                &cx.services,
+            )
         });
         done.ok_or("the library is not open")?
     }

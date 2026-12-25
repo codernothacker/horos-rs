@@ -54,6 +54,8 @@ impl Rois {
             self.editor.select([]);
         }
         ui.separator();
+        self.state_menu(ui);
+        ui.separator();
         ui.checkbox(&mut settings.list, "ROI Manager…");
         if ui.add_enabled(some, Button::new("ROI Info…")).clicked() {
             // Its fields are in the bar of the tools.
@@ -63,11 +65,7 @@ impl Rois {
         ui.checkbox(&mut settings.shown, "Display ROIs");
         ui.checkbox(&mut settings.values, "Display Info");
         ui.separator();
-        search::sub(ui, "ROI Volume", |ui| {
-            if ui.button("Compute Volume…").clicked() {
-                self.start_volume(ui);
-            }
-        });
+        search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));
         let propagate = Button::new("Propagate Selected ROI…");
         if ui.add_enabled(some && edits, propagate).clicked() {
             self.ask_range(ui);
@@ -79,6 +77,7 @@ impl Rois {
             }
             search::sub(ui, "Brush ROIs", |ui| self.brush_menu(ui, settings));
         });
+        self.image_entries(ui);
         *settings != before
     }
 }

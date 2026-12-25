@@ -1,5 +1,6 @@
 //! Two services in one process, plus scripted and bad peers. Loopback only.
 
+mod auto;
 mod crash;
 #[cfg(unix)]
 mod dcmtk;

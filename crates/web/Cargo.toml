@@ -1,0 +1,64 @@
+[package]
+name = "viewer-web"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+# A door for the fuzz tests.
+fuzzing = []
+
+[dependencies]
+viewer-types = { path = "../types" }
+viewer-dicom-core = { path = "../dicom-core" }
+viewer-engine = { path = "../engine" }
+viewer-library = { path = "../library" }
+# TLS, as for the DICOM listener.
+viewer-net = { path = "../net" }
+# Undoes compression.
+viewer-pacs = { path = "../pacs" }
+argon2 = { version = "0.6", default-features = false, features = ["alloc", "zeroize"] }
+base64 = "0.23"
+bytes = "1.11"
+dicom-core = "0.10.1"
+dicom-dictionary-std = "0.10"
+dicom-json = "0.10.1"
+dicom-object = "0.10.1"
+dicom-transfer-syntax-registry = { version = "0.10.1", default-features = false }
+form_urlencoded = "1"
+getrandom = "0.4"
+http-body = "1"
+# HTTP/1.1 only: less that can go wrong, and enough for a few users.
+hyper = { version = "1", features = ["http1", "server"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+image = { version = "0.25", default-features = false, features = ["jpeg"] }
+png = "0.18"
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto", "pem"] }
+rusqlite = { version = "0.41", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+tokio = { version = "1.38", features = ["io-util", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio-util = { version = "0.7", features = ["rt"] }
+tracing = "0.1"
+unicode-normalization = "0.1"
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_System_Threading",
+] }
+
+[dev-dependencies]
+flate2 = "1"
+tempfile = "3"

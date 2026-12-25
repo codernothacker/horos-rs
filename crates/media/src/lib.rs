@@ -47,6 +47,7 @@ mod error;
 mod export;
 mod iso;
 mod read;
+mod recode;
 mod record;
 #[cfg(test)]
 mod tests;
@@ -60,4 +61,5 @@ pub use export::{
     Request, Room, Stage, export, export_and_add, space, syntax_name,
 };
 pub use read::{Dicomdir, ListedFile, Location, Patient, Problem, Series, Study};
+pub use recode::{Recode, Unsuitable};
 pub use record::Change;

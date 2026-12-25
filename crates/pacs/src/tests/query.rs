@@ -45,8 +45,22 @@ fn collect(job: &QueryJob) -> (Vec<(NodeId, StudyResult)>, Vec<Finished>) {
 fn several_nodes_at_once() {
     let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
     // Two of the two images of study 1, one of the three of study 2.
-    side.import(&write_study(dir.path(), 1, 2));
-    side.import(&write_study(dir.path(), 2, 1));
+    let of_anna = |study, n| {
+        let one = |i| {
+            let mut object = slice(study, 1, i);
+            set(
+                &mut object,
+                tags::SPECIFIC_CHARACTER_SET,
+                VR::CS,
+                "ISO_IR 192",
+            );
+            set(&mut object, tags::PATIENT_NAME, VR::PN, "Müller^Anna");
+            write(dir.path(), &format!("{study}-{i}"), &object, EXPLICIT)
+        };
+        (1..=n).map(one).collect::<Vec<_>>()
+    };
+    side.import(&of_anna(1, 2));
+    side.import(&of_anna(2, 1));
 
     let good = serve(|peer| {
         let (field, context, id) = peer.request().unwrap();
@@ -155,6 +169,65 @@ fn limit_and_cancel() {
     assert_eq!(ends, [(node, 20, 0, QueryEnd::Cancelled)]);
 }
 
+/// Answers with these rows, and ends with this status.
+fn answers(rows: Vec<InMemDicomObject>, status: u16) -> (Vec<StudyResult>, Finished) {
+    let port = serve(move |peer| {
+        let (_, context, _) = peer.request().unwrap();
+        peer.matches(context, &rows);
+        peer.respond(context, FIND, status, None, false);
+        peer.end();
+    });
+    let side = Side::new();
+    let node = side.node("node", port, "NODE");
+    let search = StudySearch {
+        modalities: vec!["CT".into()],
+        ..Default::default()
+    };
+    let (rows, ends) = collect(&side.service.query(&[node], &search).unwrap());
+    (rows.into_iter().map(|r| r.1).collect(), ends[0])
+}
+
+#[test]
+fn a_node_cannot_go_on_with_answers_that_nobody_sees() {
+    let other = |n| row(n, "A", "MR", 1);
+    let (rows, end) = answers((0..400).map(other).collect(), 0);
+    assert!(rows.is_empty());
+    assert_eq!((end.1, end.2, end.3), (0, 0, QueryEnd::LimitReached));
+    let no_uid = |_| {
+        let mut row = row(1, "A", "CT", 1);
+        set(&mut row, tags::STUDY_INSTANCE_UID, VR::UI, "x");
+        row
+    };
+    let (_, end) = answers((0..400).map(no_uid).collect(), 0);
+    assert_eq!((end.1, end.2, end.3), (0, 300, QueryEnd::LimitReached));
+}
+
+#[test]
+fn long_texts_are_cut_but_never_those_of_the_patient() {
+    let mut long = row(1, "Doe^Jane", "CT", 1);
+    set(
+        &mut long,
+        tags::STUDY_DESCRIPTION,
+        VR::UT,
+        &"é".repeat(3000),
+    );
+    let kinds = vec!["CT"; 1000].join("\\");
+    set(&mut long, tags::MODALITIES_IN_STUDY, VR::CS, &kinds);
+    let mut who = row(2, "Doe^Jane", "CT", 1);
+    set(&mut who, tags::PATIENT_ID, VR::UT, &"9".repeat(1000));
+    let (rows, end) = answers(vec![long, who], 0);
+    assert_eq!((rows.len(), end.2), (1, 1));
+    assert_eq!(rows[0].description.chars().count(), 257);
+    assert_eq!(rows[0].modalities.len(), 32);
+}
+
+#[test]
+fn a_node_that_stops_a_query_has_not_answered_it() {
+    let (rows, end) = answers(vec![row(1, "A", "CT", 1)], 0xFE00);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(end.3, QueryEnd::Failed(Reason::Answer(0xFE00)));
+}
+
 #[test]
 fn series_of_a_study() {
     let port = serve(|peer| {
@@ -176,7 +249,16 @@ fn series_of_a_study() {
     let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
     let study = side.import(&write_study(dir.path(), 1, 3));
     let node = side.node("node", port, "NODE");
-    let job = side.service.query_series(node, &study_uid(1)).unwrap();
+    let who = |name: &str| PatientKey {
+        name: name.into(),
+        id: "ID1".into(),
+        birth_date: String::new(),
+    };
+    let first = who("Test^Patient1");
+    let job = side
+        .service
+        .query_series(node, &study_uid(1), Some(&first))
+        .unwrap();
     let rows: Vec<_> = job
         .events
         .iter()
@@ -191,9 +273,10 @@ fn series_of_a_study() {
         study,
         images: 3,
         complete: Some(true),
+        differs: false,
     };
     assert_eq!((rows[0].local, rows[1].local), (Some(here), None));
-    assert!(side.service.query_series(node, "").is_err());
+    assert!(side.service.query_series(node, "", None).is_err());
 }
 
 fn wanted(expected: Option<u32>) -> RetrieveRequest {
@@ -201,6 +284,7 @@ fn wanted(expected: Option<u32>) -> RetrieveRequest {
         study_instance_uid: study_uid(1),
         series_instance_uid: None,
         expected,
+        patient: None,
     }
 }
 

@@ -7,22 +7,26 @@ Arm64 are attached to the runs of `installer.yml`.
 ## What it does
 
 - Study list with patients, a table, albums, smart albums, history and comments; import from
-  folders and discs; takes over a Horos database
+  folders and discs, of raw pixel data and from a web address; albums saved to a file; joining
+  and parting of studies; takes over a Horos database
 - 2D viewer: several studies side by side, linked scrolling, reference lines, thick slabs, colour
-  tables, key images, cine, measurements and ROIs, region growing, brush
+  tables, key images, cine, measurements and ROIs, region growing, brush; convolution filters,
+  subtraction of a mask image, conversion between colour and grey, sorting, navigator, 3D position
+- ROIs: groups, filling in those that are missing between slices, volumes; calibration of the pixel
+  size by hand; changing pixel values inside ROIs. The files are never changed, and the images say so
 - MPR, curved MPR, PET over CT with SUV, 3D (MIP, volume rendering, surfaces, bone removal,
-  scissors), saving of results as DICOM
-- PACS: find, retrieve, send, receive, routing rules, TLS; the listener is off by default
+  scissors), endoscopy with flights along a path, stereo, saving of results as DICOM
+- PACS: find, retrieve, send, receive, routing rules, TLS, repeated queries, earlier studies on
+  demand; the listener is off by default
+- Web server with accounts for browsers and DICOMweb, off by default; e-mail opens a draft in the
+  mail program, without patient data unless you choose otherwise
 - Plug-ins as WebAssembly in a sandbox, see `plugins/README.md`; those of Horos cannot run on Windows
 - Anonymising, export and discs, films as MP4, printing, reports as OpenDocument and PDF
 
 ## What Horos has and this does not
 
-Endoscopy and fly-through, stereo, image filters (convolution) and subtraction,
-calibration of the pixel size, merging of studies, raw data import, import from a web address,
-sorting or turning round a series by hand, conversion between colour and grey, generating missing
-ROIs, groups of ROIs, changing pixels inside ROIs, navigator and 3D position panels, automatic
-queries and PACS on demand, saving albums to a file, web server, e-mail.
+- Subtraction of two CT series
+- Plug-ins of Horos: they are programs for macOS
 
 ## Known limits
 

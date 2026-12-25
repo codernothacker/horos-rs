@@ -27,6 +27,8 @@ pub struct Roi {
     pub thickness: f32,
     pub locked: bool,
     pub selectable: bool,
+    /// ROIs of one image with the same number are selected, moved and deleted together.
+    pub group: Option<u64>,
 }
 
 impl Roi {
@@ -42,6 +44,7 @@ impl Roi {
             thickness: 2.0,
             locked: false,
             selectable: true,
+            group: None,
         }
     }
 

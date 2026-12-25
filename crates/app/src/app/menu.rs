@@ -7,7 +7,7 @@ use crate::feature::{self, Command, FeatureTab, Kind, Planes};
 use crate::look::search::{self, Answer, Search};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{metadata, movie, pacs, plugins, theme, toolbar};
+use crate::{mail, metadata, movie, pacs, plugins, theme, toolbar, web};
 use eframe::egui::{
     self, Button, Key, KeyboardShortcut, Margin, MenuBar, Modifiers, Ui, ViewportCommand,
     ViewportId,
@@ -23,6 +23,7 @@ enum Act {
     ShowDatabase,
     Import,
     Send,
+    Mail,
     Export,
     Movie,
     Jpeg,
@@ -60,12 +61,13 @@ const KEYS: [(Act, Modifiers, Key); 14] = [
 ];
 
 /// The ways to see a series as a volume.
-const VOLUME: [&str; 5] = [
+const VOLUME: [&str; 6] = [
     "3D MPR",
     "3D Curved-MPR",
     "2D Orthogonal MPR",
     "3D MIP",
     "3D Volume Rendering",
+    "3D Endoscopy",
 ];
 
 /// What the menus are about: the tab in front of the window that they are in.
@@ -297,7 +299,9 @@ impl App {
         match act {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
-            Act::Send | Act::Export | Act::Burn | Act::Anonymize => open && studies() > 0,
+            Act::Send | Act::Mail | Act::Export | Act::Burn | Act::Anonymize => {
+                open && studies() > 0
+            }
             Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff => open && studies() == 1,
             Act::MetaData => match front.view.and_then(|id| self.views.get(&id.0)) {
                 Some(view) => view.meta_data().is_some(),
@@ -327,6 +331,11 @@ impl App {
             }
             Act::Import => self.browser_request(Request::PickFiles),
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
+            Act::Mail => {
+                let view = front.view.and_then(|id| self.view_mut(id));
+                let shown = view.and_then(|v| v.images(movie::Format::Jpeg));
+                self.ask(mail::ask(studies, shown));
+            }
             Act::Export if front.is_list() => {
                 self.in_browser(|browser, cx| browser.export(cx));
             }
@@ -446,6 +455,7 @@ impl App {
             {
                 self.browser_request(Request::PickFolder);
             }
+            self.in_browser(|browser, _| browser.more_imports(ui));
         });
         search::sub(ui, "Export", |ui| {
             self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
@@ -455,6 +465,7 @@ impl App {
             self.entry(ui, "Export to TIFF…", Act::Tiff, front);
             self.entry(ui, "Export to DICOM File(s)…", Act::Export, front);
         });
+        self.entry(ui, "Send by E-mail…", Act::Mail, front);
         ui.separator();
         self.entry(ui, "Burn…", Act::Burn, front);
         self.entry(ui, "Anonymize…", Act::Anonymize, front);
@@ -487,6 +498,17 @@ impl App {
         self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);
         ui.separator();
         self.entry(ui, "Query / Retrieve Window…", Act::Query, front);
+        if ui.button("DICOM Auto Query/Retrieve…").clicked() {
+            self.show_network(pacs::AUTO);
+        }
+        if ui.button("PACS On-Demand…").clicked() {
+            self.show_network(pacs::SETTINGS);
+        }
+        ui.separator();
+        if ui.button("Web Server…").clicked() {
+            let tab = FeatureTab(Kind::Web, web::TAB);
+            self.ask(feature::Request::Show(tab));
+        }
         ui.separator();
         if ui.button("Network Logs").clicked() {
             self.show_network(pacs::TRANSFERS);
@@ -572,6 +594,7 @@ impl App {
             (VOLUME[2], Kind::Mpr, Command::OpenPlanes(planes)),
             (VOLUME[3], Kind::Volume3d, Command::OpenSeries(series)),
             (VOLUME[4], Kind::Volume3d, Command::OpenRendering(series)),
+            (VOLUME[5], Kind::Volume3d, Command::OpenEndoscopy(series)),
         ];
         for (text, kind, command) in entries {
             if ui.button(text).clicked() {

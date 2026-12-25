@@ -43,7 +43,9 @@ pub(super) fn instead(
     preview: &Option<Arc<Preview>>,
     frame: &Arc<LoadedFrame>,
 ) -> Arc<LoadedFrame> {
-    let preview = preview.as_ref().filter(|p| Arc::ptr_eq(&p.of, frame));
+    // Also in place of a filtered image: the plug-in has worked on the one before the filter.
+    let of = frame.before.as_ref().unwrap_or(frame);
+    let preview = preview.as_ref().filter(|p| Arc::ptr_eq(&p.of, of));
     Arc::clone(preview.map_or(frame, |p| &p.made))
 }
 
@@ -54,10 +56,11 @@ impl Cell {
         Arc::ptr_eq(&preview.made, &shown.frame).then_some(preview)
     }
 
-    /// The image on the screen as it is in the file.
+    /// The image on the screen without a filter, a mask or the work of a plug-in.
     pub(super) fn original(&self) -> Option<Arc<LoadedFrame>> {
         let shown = self.previewed().map(|p| &p.of);
-        shown.or(self.on_screen().map(|o| &o.frame)).cloned()
+        let shown = shown.or(self.on_screen().map(|o| &o.frame))?;
+        Some(Arc::clone(shown.before.as_ref().unwrap_or(shown)))
     }
 
     #[cfg(test)]

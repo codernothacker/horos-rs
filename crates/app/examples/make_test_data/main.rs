@@ -13,15 +13,18 @@ pub mod browser;
 pub mod compare;
 pub mod cpr;
 pub mod dicom;
+pub mod fly;
 pub mod media;
 pub mod metadata;
 pub mod migrate;
 pub mod mpr;
+pub mod network;
 pub mod pacs;
 pub mod plugins;
 pub mod print;
 pub mod report;
 pub mod roi;
+pub mod tools;
 pub mod video;
 pub mod viewer;
 pub mod volume3d;
@@ -41,12 +44,14 @@ fn main() {
         Some("viewer") => Some(viewer::make(&folder)),
         Some("video") => Some(video::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
-        Some("home") => Some(body::make(&folder)),
+        Some("home" | "data") => Some(body::make(&folder)),
         Some("compare") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
+        Some("network") => Some(network::make(&folder)),
         // The same studies: they have what belongs together, and what does not.
         Some("mpr" | "combine") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),
+        Some("fly") => Some(fly::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),
         Some("plugins") => Some(plugins::make(&folder, 512, 60)),
         Some("metadata") => Some(metadata::make(&folder)),
@@ -56,7 +61,8 @@ fn main() {
             Some(made.and_then(|n| Ok(n + media::with_rois(&folder)?)))
         }
         Some("report") => Some(report::make(&folder)),
-        Some("roi") => Some(roi::make(&folder)),
+        Some("tools") => Some(tools::make(&folder)),
+        Some("roi" | "measure") => Some(roi::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,
     };

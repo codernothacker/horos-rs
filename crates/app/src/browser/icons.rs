@@ -36,6 +36,19 @@ impl Symbol for Lock {
     }
 }
 
+/// Small, two sheets as one: studies that were merged.
+pub struct Merged;
+
+impl Symbol for Merged {
+    fn draw(&self, painter: &Painter, center: Pos2, color: Color32) {
+        let line = Stroke::new(1.2, color);
+        for at in [vec2(-1.5, -1.5), vec2(1.5, 1.5)] {
+            let sheet = Rect::from_center_size(center + at, vec2(6.0, 6.0));
+            painter.rect_stroke(sheet, 1.0, line, StrokeKind::Middle);
+        }
+    }
+}
+
 /// Small, an exclamation mark in a triangle.
 pub struct Attention;
 

@@ -3,7 +3,7 @@
 use crate::assoc::{Association, Ctl, MAX_CONTEXTS};
 use crate::command::{Command, elem, field};
 use crate::dataset;
-use crate::error::{Error, ProtocolError, Result};
+use crate::error::{Error, ProtocolError, Result, TimeoutKind};
 use crate::receive::{Receiver, StorageConfig, StoreHandler, answer_other};
 use crate::scu::{DicomClient, finish, uncompressed_context};
 use crate::status::Status;
@@ -14,10 +14,13 @@ use dicom_object::InMemDicomObject;
 use std::fmt;
 use std::ops::ControlFlow;
 use std::sync::Arc;
+use std::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 /// Limit for one C-FIND match or list of failed instances.
 const MAX_IDENTIFIER: usize = 16 * 1024 * 1024;
+/// Matches that [`DicomClient::find`] collects. The query is cancelled after them.
+const MAX_MATCHES: usize = 100_000;
 /// Every operation has its own association with a single request.
 const MESSAGE_ID: u16 = 1;
 
@@ -303,7 +306,7 @@ impl Default for GetOptions {
 }
 
 impl DicomClient {
-    /// C-FIND, collecting all matches.
+    /// C-FIND, collecting all matches, up to 100 000.
     pub async fn find(&self, query: &Query, cancel: &CancellationToken) -> Result<FindOutcome> {
         let mut matches = Vec::new();
         let status = self
@@ -311,7 +314,10 @@ impl DicomClient {
                 query,
                 |m| {
                     matches.push(m);
-                    ControlFlow::Continue(())
+                    match matches.len() {
+                        MAX_MATCHES => ControlFlow::Break(()),
+                        _ => ControlFlow::Continue(()),
+                    }
                 },
                 cancel,
             )
@@ -341,7 +347,11 @@ impl DicomClient {
             self.send_request(&mut assoc, request, &query.identifier, &cancel)
                 .await?;
             let mut ctl = self.cancellable(&cancel, context.id);
+            let until = Instant::now() + self.config.timeouts.query;
             loop {
+                if Instant::now() >= until {
+                    return Err(Error::Timeout(TimeoutKind::Response));
+                }
                 let rsp = assoc
                     .recv_response(&mut ctl, field::C_FIND_RQ, MESSAGE_ID)
                     .await?;

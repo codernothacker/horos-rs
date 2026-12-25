@@ -213,6 +213,11 @@ impl<'a> Rays<'a> {
         let on_plane = add(add(camera.focus, place[0], self.right), -place[1], self.up);
         let (from, along, start) = match camera.projection {
             Projection::Orthographic => (on_plane, self.forward, -1e9),
+            Projection::OffAxis { distance, shift } => {
+                let eye = add(camera.focus, -distance, self.forward);
+                let eye = add(eye, shift, self.right);
+                (eye, unit(add(on_plane, -1.0, eye)), 0.0)
+            }
             Projection::Perspective { distance } => {
                 let eye = add(camera.focus, -distance, self.forward);
                 (eye, unit(add(on_plane, -1.0, eye)), 0.0)

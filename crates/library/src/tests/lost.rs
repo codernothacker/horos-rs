@@ -11,7 +11,7 @@ use crate::fs::RealFs;
 const WAL: &str = "library.sqlite-wal";
 
 /// As a program that is killed leaves it: nothing is closed.
-fn copy_open(library: &Library, to: &Path) {
+pub(super) fn copy_open(library: &Library, to: &Path) {
     copy(library.root(), to);
 }
 
@@ -51,7 +51,7 @@ fn uids(library: &Library) -> Vec<String> {
     out
 }
 
-fn rebuild(root: &Path) -> Rebuilt {
+pub(super) fn rebuild(root: &Path) -> Rebuilt {
     Library::rebuild(root, Duration::ZERO, |_, _| ()).unwrap()
 }
 

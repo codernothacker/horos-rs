@@ -23,8 +23,9 @@ Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
-                     pacs, mpr, combine, volume3d, cpr, print, media, report, migrate,
-                     metadata, movie or plugins. Each has its own data, see examples/make_test_data.
+                     measure, pacs, network, mpr, combine, tools, volume3d, fly, cpr, print,
+                     media, report, migrate, metadata, movie, video, home, data or
+                     plugins. Each has its own data, see examples/make_test_data.
                      Or script: the steps of a file
   --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
   --flow-screens     with --flow, also save the windows as they are on the screen, with
@@ -68,6 +69,7 @@ pub enum FlowPart {
     Pacs,
     Mpr,
     Volume3d,
+    Fly,
     Cpr,
     Print,
     Media,
@@ -78,12 +80,19 @@ pub enum FlowPart {
     /// After a lost graphics device.
     Restart,
     Roi,
+    /// Sizes and values of pixels that are set by hand.
+    Measure,
     /// The steps of a file.
     Script,
     /// Several images in one: thick slabs and fusion.
     Combine,
+    Tools,
     /// The start screen with the patients.
     Home,
+    /// Repeating searches, studies on other nodes, the web server and e-mail.
+    Network,
+    /// What changes how studies and files are kept, and other ways into the library.
+    Data,
     Plugins,
 }
 
@@ -216,8 +225,10 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "browser" => FlowPart::Browser,
                         "compare" => FlowPart::Compare,
                         "pacs" => FlowPart::Pacs,
+                        "network" => FlowPart::Network,
                         "mpr" => FlowPart::Mpr,
                         "volume3d" => FlowPart::Volume3d,
+                        "fly" => FlowPart::Fly,
                         "cpr" => FlowPart::Cpr,
                         "print" => FlowPart::Print,
                         "media" => FlowPart::Media,
@@ -227,9 +238,12 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "movie" => FlowPart::Movie,
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
+                        "measure" => FlowPart::Measure,
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
+                        "tools" => FlowPart::Tools,
                         "home" => FlowPart::Home,
+                        "data" => FlowPart::Data,
                         "plugins" => FlowPart::Plugins,
                         other => return Err(format!("unknown part {other}")),
                     };

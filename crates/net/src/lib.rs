@@ -38,6 +38,7 @@ mod store;
 mod tls;
 pub mod uid;
 
+pub use dataset::read_file;
 pub use error::{AbortSource, Error, ProtocolError, Rejection, Result, TimeoutKind};
 pub use query::{
     FindOutcome, GetOptions, Query, QueryLevel, RetrieveOutcome, RetrieveTarget, SubOperations,

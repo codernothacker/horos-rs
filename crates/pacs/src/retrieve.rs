@@ -15,8 +15,9 @@ use viewer_net::{
 use crate::db::lock;
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
+use crate::patient::PatientKey;
 use crate::receive::{Intake, Source};
-use crate::service::{PacsService, Shared};
+use crate::service::Shared;
 
 /// With C-MOVE the last objects may still be on their way when the node says
 /// that it is done.
@@ -30,6 +31,9 @@ pub struct RetrieveRequest {
     pub series_instance_uid: Option<String>,
     /// Number of objects according to a query, to be compared as well.
     pub expected: Option<u32>,
+    /// As the node named the patient, to find the study in the library afterwards: another
+    /// patient can have the same UID there.
+    pub patient: Option<PatientKey>,
 }
 
 impl fmt::Debug for RetrieveRequest {
@@ -86,6 +90,10 @@ pub struct RetrieveJob {
 impl RetrieveJob {
     pub fn cancel(&self) {
         self.cancel.cancel();
+    }
+
+    pub(crate) fn token(&self) -> CancellationToken {
+        self.cancel.clone()
     }
 
     /// Wait for the end. Not for the user interface thread.
@@ -166,10 +174,12 @@ impl Tracker {
         numbers.iter().flatten().all(|n| *n == received)
     }
 
-    fn end(&self, status: Result<Status, Reason>) -> RetrieveEnd {
+    /// `cancelled` by us. A node that stops by itself has not done its work.
+    fn end(&self, status: Result<Status, Reason>, cancelled: bool) -> RetrieveEnd {
         let counts = self.counts();
         match status {
-            Err(Reason::Cancelled) | Ok(Status::CANCEL) => RetrieveEnd::Cancelled,
+            Err(Reason::Cancelled) => RetrieveEnd::Cancelled,
+            Ok(Status::CANCEL) if cancelled => RetrieveEnd::Cancelled,
             Err(reason) => RetrieveEnd::Failed(reason),
             Ok(status) if !status.is_accepted() => {
                 let reason = Reason::Answer(status.code());
@@ -188,12 +198,33 @@ impl Tracker {
     }
 }
 
+/// Studies that are being fetched as a whole.
+#[derive(Default)]
+pub(crate) struct Fetching(Mutex<Vec<String>>);
+
+impl Fetching {
+    pub fn has(&self, study_uid: &str) -> bool {
+        lock(&self.0).iter().any(|u| u == study_uid)
+    }
+}
+
+/// Takes the study from the list, however the retrieve ends.
+struct Entry(Arc<Shared>, String);
+
+impl Drop for Entry {
+    fn drop(&mut self) {
+        let mut all = lock(&self.0.fetching.0);
+        if let Some(at) = all.iter().position(|u| *u == self.1) {
+            all.swap_remove(at);
+        }
+    }
+}
+
 pub(crate) fn start(
-    service: &PacsService,
+    shared: &Arc<Shared>,
     node: NodeId,
     what: &RetrieveRequest,
 ) -> Result<RetrieveJob> {
-    let shared = service.shared();
     let study_uid = what.study_instance_uid.clone();
     let series_uid = what.series_instance_uid.clone();
     if !uid::is_valid(&study_uid) || !series_uid.as_deref().is_none_or(uid::is_valid) {
@@ -203,7 +234,7 @@ pub(crate) fn start(
     if !node.config.for_query {
         return Err(Error::Invalid("this node is not used for queries"));
     }
-    let running = matches!(service.listener_state(), ListenerState::Running { .. });
+    let running = matches!(*lock(&shared.listener), ListenerState::Running { .. });
     if node.config.retrieve == RetrieveMethod::Move && !running {
         return Err(Error::ListenerOff);
     }
@@ -230,11 +261,17 @@ pub(crate) fn start(
         events: sender.clone(),
     });
     let cancel = shared.stop.child_token();
+    let entry = what.series_instance_uid.is_none().then(|| {
+        lock(&shared.fetching.0).push(what.study_instance_uid.clone());
+        Entry(shared.clone(), what.study_instance_uid.clone())
+    });
+    let spawner = shared;
     let (shared, token) = (shared.clone(), cancel.clone());
-    service.spawn(async move {
+    spawner.spawn(async move {
+        let entry = entry;
         let status = fetch(&shared, &node.config, &target, &tracker, &token).await;
         let report = RetrieveReport {
-            end: tracker.end(status),
+            end: tracker.end(status, token.is_cancelled()),
             counts: tracker.counts(),
         };
         let reason = match report.end {
@@ -251,6 +288,7 @@ pub(crate) fn start(
         };
         let name = Some(node.config.name.as_str());
         shared.log(name, ActivityKind::Retrieve, counts, reason);
+        drop(entry);
         let _ = sender.send(RetrieveEvent::Done(report));
     });
     Ok(RetrieveJob { events, cancel })

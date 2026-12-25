@@ -593,6 +593,9 @@ pub(crate) struct Context {
     pub offsets: Vec<i64>,
     /// Modalities of the series in the database.
     pub modalities: BTreeSet<String>,
+    /// Rules that count hours back from now are taken over. Not for a database of Horos: its
+    /// studies are asked with the dates that Horos has noted, and those are others here.
+    pub hours: bool,
 }
 
 /// Modalities that DICOM defines (PS3.3 C.7.3.1.1.1) or once did. A rule finds a modality
@@ -750,7 +753,7 @@ impl Context {
 }
 
 /// `YYYYMMDD` of a day since 1970, after Howard Hinnant's `civil_from_days`.
-fn calendar_date(day: i64) -> Option<String> {
+pub(crate) fn calendar_date(day: i64) -> Option<String> {
     let z = day + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -892,6 +895,22 @@ impl Rule {
                             _ => return Err(NotExact::TimeOfDay),
                         }
                     }
+                    (Field::Date(which), Value::Ago(seconds))
+                        if context.hours && *op == Op::Ge && seconds % 3600 == 0 =>
+                    {
+                        let hours = u32::try_from(seconds / 3600);
+                        let hours = hours.map_err(|_| NotExact::RelativeDate)?;
+                        let slot = match which {
+                            DateField::Added => &mut filter.added_within_hours,
+                            DateField::Opened => &mut filter.opened_within_hours,
+                            DateField::Study if filter.study_date.is_none() => {
+                                filter.study_date = Some(DateRange::LastHours(hours));
+                                continue;
+                            }
+                            _ => return Err(NotExact::Combination),
+                        };
+                        *slot = Some(slot.map_or(hours, |h| h.min(hours)));
+                    }
                     (Field::Date(DateField::Added | DateField::Opened), _) => {
                         return Err(NotExact::AddedOrOpened);
                     }
@@ -919,6 +938,9 @@ impl Rule {
                 },
                 _ => return Err(NotExact::Combination),
             }
+        }
+        if filter.study_date.is_some() && (since.is_some() || from.is_some() || to.is_some()) {
+            return Err(NotExact::Combination);
         }
         if since.is_some() {
             if from.is_some() || to.is_some() {
@@ -958,7 +980,7 @@ mod tests {
     fn half_past() -> Context {
         Context {
             offsets: vec![19_800],
-            modalities: BTreeSet::new(),
+            ..Context::default()
         }
     }
 

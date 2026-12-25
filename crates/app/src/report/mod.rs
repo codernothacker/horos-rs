@@ -712,10 +712,12 @@ impl Feature for Report {
     }
 
     fn imported(&mut self, studies: &[StudyId], cx: &mut FeatureContext) {
+        let library = cx.services.library;
+        let shown: Vec<StudyId> = studies.iter().map(|s| library.shown_in(*s)).collect();
         let tabs = self
             .pages
             .iter()
-            .filter(|(_, p)| studies.contains(&p.study));
+            .filter(|(_, p)| studies.contains(&p.study) || shown.contains(&p.study));
         for tab in tabs.map(|(tab, _)| *tab).collect::<Vec<_>>() {
             self.read(tab, cx.services);
         }

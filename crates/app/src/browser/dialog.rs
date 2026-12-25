@@ -1,11 +1,16 @@
 //! Dialogs. There is one at a time, and the list does not react while it is open.
 
+use super::album_file::AlbumsDialog;
 use super::albums::{DeleteAlbum, NameDialog, SmartDialog};
 use super::autoclean::CleanDialog;
 use super::changes::CommentDialog;
 use super::decide::DecideDialog;
 use super::delete::DeleteDialog;
+use super::merge::{MergeDialog, PartsDialog};
+use super::pack::PackDialog;
 use super::papers::PapersDialog;
+use super::raw::RawDialog;
+use super::url::UrlDialog;
 use super::{Browser, BrowserContext};
 use crate::theme;
 use eframe::egui::{self, Button, Color32, Frame, Id, Key, Modal, Modifiers, RichText, Stroke, Ui};
@@ -19,6 +24,12 @@ pub enum Dialog {
     Decide(DecideDialog),
     Clean(CleanDialog),
     Papers(PapersDialog),
+    Merge(MergeDialog),
+    Parts(PartsDialog),
+    Pack(PackDialog),
+    Raw(Box<RawDialog>),
+    Url(Box<UrlDialog>),
+    Albums(AlbumsDialog),
 }
 
 impl Dialog {
@@ -26,7 +37,13 @@ impl Dialog {
         match self {
             Self::Name(_) | Self::DeleteAlbum(_) => 400.0,
             Self::Comment(_) => 460.0,
-            Self::Delete(_) | Self::Papers(_) => 560.0,
+            Self::Delete(_)
+            | Self::Albums(_)
+            | Self::Url(_)
+            | Self::Pack(_)
+            | Self::Papers(_)
+            | Self::Parts(_) => 560.0,
+            Self::Merge(_) | Self::Raw(_) => 720.0,
             Self::Smart(_) => 640.0,
             Self::Clean(_) => 680.0,
             Self::Decide(_) => 900.0,
@@ -53,6 +70,17 @@ fn mark_focus(ui: &Ui, button: &egui::Response) {
     }
 }
 
+fn press_id() -> Id {
+    Id::unique("flow presses the button")
+}
+
+/// For `--flow`: the next frame counts as a click on the button of the dialog that does it, as
+/// soon as it can be clicked.
+pub fn press(ctx: &egui::Context) {
+    ctx.data_mut(|d| d.insert_temp(press_id(), true));
+    ctx.request_repaint();
+}
+
 /// The buttons at the end of a dialog. "Cancel" comes first and has the focus from the start,
 /// so that Enter does no harm. `focused` says that this was done, or is not wanted.
 pub fn choose(ui: &mut Ui, yes: &str, ready: bool, harmful: bool, focused: &mut bool) -> Asked {
@@ -69,9 +97,11 @@ pub fn choose(ui: &mut Ui, yes: &str, ready: bool, harmful: bool, focused: &mut 
             .stroke(Stroke::new(1.0, line))
             .min_size(size);
         let yes = ui.add_enabled(ready, button);
+        let pressed =
+            yes.enabled() && ui.ctx().data_mut(|d| d.remove_temp(press_id())) == Some(true);
         match () {
             _ if cancel.clicked() => Asked::Cancel,
-            _ if yes.clicked() => Asked::Yes,
+            _ if yes.clicked() || pressed => Asked::Yes,
             _ => Asked::Open,
         }
     })
@@ -120,6 +150,11 @@ pub fn lines<T>(ui: &mut Ui, id: &str, height: f32, rows: &[T], text: impl Fn(&T
 
 impl Browser {
     pub(super) fn dialogs(&mut self, ctx: &egui::Context, cx: &mut BrowserContext) {
+        if let Some(picture) = self.raw_picture.take()
+            && let Some(Dialog::Raw(d)) = &mut self.dialog
+        {
+            d.arrived(ctx, picture);
+        }
         let Some(mut dialog) = self.dialog.take() else {
             return;
         };
@@ -145,6 +180,12 @@ impl Browser {
                     Dialog::Decide(d) => d.ui(ui, self),
                     Dialog::Clean(d) => d.ui(ui, self, cx),
                     Dialog::Papers(d) => d.ui(ui, self, cx),
+                    Dialog::Merge(d) => d.ui(ui, self),
+                    Dialog::Parts(d) => d.ui(ui, self),
+                    Dialog::Pack(d) => d.ui(ui, self, cx),
+                    Dialog::Raw(d) => d.ui(ui, self),
+                    Dialog::Url(d) => d.ui(ui, self),
+                    Dialog::Albums(d) => d.ui(ui, self),
                 }
             });
         // A click beside the dialog does nothing: it would throw away what was typed.
@@ -168,6 +209,13 @@ impl Browser {
     pub fn close_dialog(&mut self) {
         self.dialog = None;
         self.ticket += 1;
+    }
+
+    /// Ticks what has to be ticked first. For `--flow`.
+    pub fn agree(&mut self) {
+        if let Some(Dialog::Merge(d)) = &mut self.dialog {
+            d.agree();
+        }
     }
 
     pub fn asks(&self) -> bool {

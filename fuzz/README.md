@@ -31,6 +31,7 @@ This folder is a workspace of its own, so the normal build knows nothing of it. 
 | `transcode` | images that are converted before they are sent |
 | `net_server` | an association with the SCP, from the first byte |
 | `net_client` | answers of an archive to echo, find, get, move and store |
+| `web` | requests to the web server: names, headers, cookies, conditions, bodies |
 | `library_import` | import into a library, thumbnails, received files |
 | `deid` | de-identification; no name may be left in the result |
 | `roi_archive` | ROIs of Horos and OsiriX (`typedstream`, property lists) |

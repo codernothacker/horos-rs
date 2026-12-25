@@ -937,6 +937,7 @@ impl Run<'_> {
     fn agree(&self, filter: &StudyFilter, asked: &[usize]) -> Step<bool> {
         let page = self.library.studies(&StudyQuery {
             filter: filter.clone(),
+            separate: true,
             ..StudyQuery::default()
         })?;
         let found: HashSet<StudyId> = page.rows.iter().map(|r| r.id).collect();

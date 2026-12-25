@@ -41,10 +41,12 @@ mod import;
 mod inner;
 mod library;
 mod measure;
+mod merge;
 mod model;
 mod parse;
 mod pipeline;
 mod rebuild;
+mod recode;
 mod schema;
 mod search;
 mod store;
@@ -60,12 +62,13 @@ pub use error::{Error, Result};
 pub use filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
 pub use health::Loss;
 pub use import::{
-    FileIssue, FileProblem, ImportEvent, ImportJob, ImportMode, ImportOptions, ImportSummary,
+    FileIssue, FileProblem, ImportEvent, ImportJob, ImportMode, ImportOptions, ImportSummary, MADE,
     Received, StopReason, WatchOptions,
 };
 pub use library::Library;
 pub use model::*;
 pub use rebuild::Rebuilt;
+pub use recode::{LeftAlone, RecodeReport, RecodeStopped, Recoder};
 pub use text::file_name;
 pub use thumbs::{NoPicture, SeriesContent, Videos};
 

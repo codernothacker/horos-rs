@@ -502,3 +502,34 @@ fn brush_painting() {
     assert!(!outside.contains(p(1e300, -1e300)));
     assert_eq!(count(&outside.translated(1e300, -1e300)), 0);
 }
+
+#[test]
+fn a_line_of_known_length_calibrates() {
+    let square = Spacing::PIXELS;
+    let line = |x: f64, y: f64| [Point::new(10.0, 20.0), Point::new(10.0 + x, 20.0 + y)];
+    // 3, 4, 5: 50 pixels are 25 mm.
+    assert_eq!(
+        viewer_roi::calibrated(line(30.0, 40.0), 25.0, square),
+        Some([0.5, 0.5])
+    );
+    // Rows twice as far apart as columns: the line is hypot(30, 80) columns long.
+    let tall = Spacing::millimetres(0.7, 1.4).unwrap();
+    let [col, row] = viewer_roi::calibrated(line(30.0, 40.0), 25.0, tall).unwrap();
+    assert!((col - 25.0 / 7300.0_f64.sqrt()).abs() < 1e-12 && (row - 2.0 * col).abs() < 1e-12);
+    // And measured again it has the length that was typed.
+    let by_hand = Spacing::by_hand(col, row, true).unwrap();
+    let [a, b] = line(30.0, 40.0);
+    let again = viewer_roi::length(&Shape::Length { a, b }, by_hand).unwrap();
+    assert!((again - 25.0).abs() < 1e-9);
+    assert!(by_hand.is_by_hand() && by_hand.may_be_magnified());
+    let in_patient = Spacing::by_hand(col, row, false).unwrap();
+    assert!(in_patient.is_by_hand() && !in_patient.may_be_magnified());
+    for (l, mm) in [
+        ((0.0, 0.0), 5.0),
+        ((9.0, 0.0), 0.0),
+        ((9.0, 0.0), -1.0),
+        ((9.0, 0.0), f64::NAN),
+    ] {
+        assert_eq!(viewer_roi::calibrated(line(l.0, l.1), mm, square), None);
+    }
+}

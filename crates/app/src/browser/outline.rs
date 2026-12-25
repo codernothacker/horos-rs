@@ -149,6 +149,7 @@ mod tests {
         let row = |i| SeriesRow {
             id: viewer_library::SeriesId(i as i64),
             study: StudyId(1),
+            merged_from: None,
             series_instance_uids: Vec::new(),
             split_label: String::new(),
             series_number: None,

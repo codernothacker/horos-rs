@@ -7,11 +7,15 @@
 //!   and [`paint`] draws on it;
 //! - [`values`] writes measured values with their units;
 //! - [`store`] reads and saves versions, on the thread in [`worker`];
+//! - [`by_hand`] keeps the sizes and the values of pixels that somebody has set, [`calibrate`]
+//!   and [`pixels`] are the panels for them, and [`derived`] makes a new series of the values;
 //! - [`paper`] gives them to the pages that are printed;
 //! - [`bar`] has the tools, [`panel`] the properties of the selected ROI, and [`notices`] what
 //!   the user has to know or decide.
 
 mod bar;
+mod by_hand;
+mod calibrate;
 mod canvas;
 mod commands;
 #[cfg(test)]
@@ -19,7 +23,11 @@ mod commands_tests;
 pub mod copies;
 #[cfg(test)]
 mod copies_tests;
+mod derived;
+mod floating;
 mod growing;
+#[cfg(test)]
+mod hand_tests;
 mod horos_file;
 #[cfg(test)]
 mod horos_tests;
@@ -33,6 +41,7 @@ mod order;
 mod paint;
 mod panel;
 mod paper;
+mod pixels;
 mod plugins;
 mod settings;
 mod store;
@@ -48,6 +57,7 @@ mod tests;
 mod values;
 mod worker;
 
+pub use by_hand::{Book, adjustment, back_up};
 pub use canvas::Canvas;
 pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
@@ -60,7 +70,7 @@ pub use worker::Answer;
 #[cfg(test)]
 pub use paper::save_elsewhere;
 #[cfg(test)]
-pub use store_tests::all_kinds;
+pub use store_tests::{all_kinds, save_one_on_every_image, saved_regions};
 
 pub use bar::TOOLS;
 
@@ -257,11 +267,26 @@ pub struct Rois {
     table: Option<commands::Table>,
     rows: list::Rows,
     jump: Option<(SeriesId, Place)>,
+
+    // What is set by hand about the images.
+    book: Arc<Book>,
+    /// The state of the book that is on the screen.
+    book_seen: u64,
+    /// Their pixels or headers are others now.
+    to_reload: Vec<viewer_types::FrameRef>,
+    calibrate: Option<calibrate::Panel>,
+    size_steps: Vec<calibrate::Step<Option<Arc<by_hand::Calibration>>>>,
+    set_pixels: Option<pixels::Panel>,
+    value_steps: Vec<calibrate::Step<by_hand::Values>>,
+    pending: Option<pixels::Waiting>,
+    least: HashMap<SeriesId, pixels::Least>,
+    saving_series: derived::Saving,
 }
 
 impl Rois {
     pub fn open(view: ViewId, study: StudyId, services: Services) -> Self {
         let library = services.library.clone();
+        let book = Book::open(library.root());
         let store = Store { library, study };
         let worker = Worker::start(view, store.clone(), &services.tasks.bus);
         let reading = match &worker {
@@ -329,6 +354,16 @@ impl Rois {
             table: None,
             rows: list::Rows::default(),
             jump: None,
+            book_seen: book.revision(),
+            book,
+            to_reload: Vec::new(),
+            calibrate: None,
+            size_steps: Vec::new(),
+            set_pixels: None,
+            value_steps: Vec::new(),
+            pending: None,
+            least: HashMap::new(),
+            saving_series: derived::Saving::default(),
         }
     }
 
@@ -342,6 +377,9 @@ impl Rois {
     pub fn settled(&self) -> bool {
         !matches!(self.reading, Reading::Runs)
             && self.waiting.is_none()
+            && self.pending.is_none()
+            && self.to_reload.is_empty()
+            && !self.calibrate.as_ref().is_some_and(|p| p.press)
             && self.ordered > 0
             && self.labels.iter().all(|l| !l.is_waiting())
     }
@@ -542,6 +580,7 @@ impl Rois {
                     self.order = Some(order);
                 }
             }
+            Answer::Least(series, value) => self.least_found(series, value),
             Answer::Picked(place, paths) => self.open_files_on(place, paths),
             Answer::Opened(key, opened) => self.files_opened(key, opened),
             Answer::Grown(number, found) => self.grown(number, found),
@@ -582,6 +621,8 @@ impl Rois {
         loaded.take_facts(&mut self.images);
         let first = !std::mem::replace(&mut self.loaded, true);
         self.notes = std::mem::take(&mut loaded.notes);
+        self.notes
+            .extend(self.book.trouble.clone().filter(|_| first));
         self.left_out = loaded.left_out;
         self.left_out_accepted = false;
         let mut choices = std::mem::take(&mut loaded.choices);
@@ -815,6 +856,7 @@ impl Rois {
         if std::mem::take(&mut self.news) {
             services.ask(Request::LibraryChanged);
         }
+        self.look_at_book(services);
         self.look_for_changes();
         self.continue_commands();
         if let Some(leaving) = self.leaving {
@@ -839,6 +881,20 @@ impl Rois {
             }
         }
         None
+    }
+
+    /// Pixel sizes or values were set by hand, here or in another view.
+    fn look_at_book(&mut self, services: Services) {
+        let revision = self.book.revision();
+        if std::mem::replace(&mut self.book_seen, revision) != revision {
+            self.images.forget_facts();
+            self.forget_values();
+            self.end_growing();
+        }
+        if !self.to_reload.is_empty() {
+            services.loader.reload(&self.to_reload);
+            self.to_reload.clear();
+        }
     }
 
     /// Whether the tab or the program can be closed at once. Otherwise the ROIs are being
@@ -948,7 +1004,8 @@ impl Rois {
                 id,
                 roi: Arc::clone(roi),
                 place: place.clone(),
-                frame: frame.map(Arc::clone),
+                // The one on the screen may still have the values of before a change.
+                frame: frame.filter(|_| self.book_seen == 0).map(Arc::clone),
                 histogram,
             });
         }

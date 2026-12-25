@@ -212,6 +212,12 @@ impl DeleteDialog {
                 },
             );
         }
+        let merged: u32 = facts.studies.iter().map(|s| s.merged_count).sum();
+        if merged > 0 && facts.series.is_empty() {
+            let text = "Studies that were merged into these are deleted with them. To keep one, \
+                        take it out before, with Merged Studies\u{2026}";
+            ui.colored_label(theme::WARN, text);
+        }
         let open = facts
             .studies
             .iter()
@@ -316,9 +322,10 @@ impl Browser {
         }
     }
 
+    /// Or their files are being replaced: then a window would miss them.
     pub(super) fn deletes(&self, study: StudyId) -> bool {
         let deleting = self.deleting.as_ref();
-        deleting.is_some_and(|d| d.studies.contains(&study))
+        deleting.is_some_and(|d| d.studies.contains(&study)) || self.packs(study)
     }
 
     pub(super) fn go_on_deleting(&mut self, ctx: &egui::Context, cx: &mut BrowserContext) {

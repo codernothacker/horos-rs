@@ -25,7 +25,7 @@ use viewer_render::{Clut, ReslicePlane, reference};
 use viewer_types::{PlaneGeometry, Vec3, VoiFunction, dot};
 
 /// In the library folder. Files are here only until the library has taken them.
-const FOLDER: &str = "mpr-saving";
+pub const FOLDER: &str = "mpr-saving";
 const LONGEST: f64 = 1024.0;
 pub const MOST: usize = 2000;
 const SAFETY: &str = "(not for diagnostic use)";
@@ -219,10 +219,10 @@ impl Saving {
 }
 
 /// Counts for as long as it lives.
-struct Taking;
+pub struct Taking;
 
 impl Taking {
-    fn begin() -> Self {
+    pub fn begin() -> Self {
         TAKING.fetch_add(1, Ordering::AcqRel);
         Self
     }

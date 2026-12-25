@@ -609,6 +609,10 @@ impl Browser {
         if row.locked {
             signs.push((&icons::Lock, DIM));
         }
+        if row.merged_count > 0 {
+            let color = if row.merged_patients { WARN } else { DIM };
+            signs.push((&icons::Merged, color));
+        }
         let signs_wide = 16.0 * signs.len() as f32 + if report.is_empty() { 0.0 } else { 20.0 };
         let high = if signs_wide > 0.0 { 10.0 } else { 0.0 };
         let at = pos2(right - words, middle - high - time.size().y / 2.0);
@@ -663,6 +667,11 @@ impl Browser {
                 clash.then(|| ("Files of this study need a decision".into(), WARN)),
                 fresh.map(|f| (f.words().into(), DIM)),
                 (row.locked).then(|| ("Locked: it cannot be deleted".into(), DIM)),
+                (row.merged_count > 0).then(|| {
+                    let words = super::table::merged_words(row.merged_count, row.merged_patients);
+                    let color = if row.merged_patients { WARN } else { DIM };
+                    (words.trim_start_matches(", ").to_owned(), color)
+                }),
                 report.map(|r| (r, DIM)),
             ];
             response.on_hover_ui(|ui| hint(ui, &who, &row, notes.into_iter().flatten()));
@@ -682,7 +691,7 @@ impl Browser {
             let import = ui.add_enabled_ui(ready, |ui| {
                 widgets::pill(ui, size, Some(Glyph::Import), "Import")
             });
-            Popup::menu(&import.inner).show(|ui| import_entries(ui, cx));
+            Popup::menu(&import.inner).show(|ui| self.import_entries(ui, cx));
         });
     }
 
@@ -753,7 +762,8 @@ impl Browser {
         places: &mut HashMap<StudyId, u32>,
     ) {
         for study in wanted {
-            if places.contains_key(study) {
+            // One that was merged into another is nowhere, or a command would be for it as well.
+            if places.contains_key(study) || library.shown_in(*study) != *study {
                 continue;
             }
             let row = library.study(*study).ok().flatten();
@@ -801,16 +811,6 @@ fn row_height(size: Size) -> f32 {
     match size {
         Size::Usual => 70.0,
         Size::Small => 56.0,
-    }
-}
-
-pub(super) fn import_entries(ui: &mut Ui, cx: &mut BrowserContext) {
-    // The dialogs of Windows choose either files or a folder.
-    if ui.button("Import Files…").clicked() {
-        cx.requests.push(Request::PickFiles);
-    }
-    if ui.button("Import Folder…").clicked() {
-        cx.requests.push(Request::PickFolder);
     }
 }
 

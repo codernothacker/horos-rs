@@ -116,6 +116,9 @@ pub struct SourceImage {
     /// has none, it is measured in pixels.
     pub us_regions: Vec<UsRegion>,
     pub value_unit: ValueUnit,
+    /// The pixel values are not those of the file: somebody has changed them. The caller sets
+    /// this, and the statistics say so.
+    pub values_changed: bool,
     /// With both, a segmentation has a position in the patient.
     pub geometry: Option<PlaneGeometry>,
     pub frame_of_reference_uid: Option<String>,
@@ -156,11 +159,18 @@ impl SourceImage {
             spacing,
             us_regions: file.us_regions(),
             value_unit,
+            values_changed: false,
             geometry,
             frame_of_reference_uid: meta.frame_of_reference_uid.clone(),
             slice_thickness: info.slice_thickness,
             lossy: lossy(obj),
         })
+    }
+
+    /// Measures with a pixel size that somebody has given, whatever the file says.
+    pub fn calibrate(&mut self, spacing: Spacing) {
+        self.spacing = spacing;
+        self.us_regions.clear();
     }
 
     /// Scale to measure this ROI with.

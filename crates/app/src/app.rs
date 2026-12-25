@@ -626,6 +626,9 @@ impl App {
         let started = self.tasks.detached("library-open", move |bus| {
             use viewer_library::Error as E;
             let library = open(folder, LIBRARY_WAIT);
+            if let Ok(library) = &library {
+                roi::Book::open(library.root());
+            }
             if let Err(e @ (E::NoRoomForCopy { .. } | E::NoCopy(_))) = &library {
                 bus.send(Message::NoCopy(e.to_string()));
                 return;
@@ -909,6 +912,10 @@ impl App {
 
     /// Opens a study, or shows it when it is open already.
     pub fn open(&mut self, study: StudyId, series: Option<SeriesId>) -> Option<ViewId> {
+        let study = match &self.shelf {
+            Shelf::Open(library) => library.shown_in(study),
+            _ => study,
+        };
         // Another study would stay behind the one that covers the screen.
         let covering = self.full_screen.map(|f| f.0);
         let same = |v: &StudyView| v.study == study && covering == Some(Tab::View(v.id));
@@ -1230,7 +1237,6 @@ impl App {
         self.full_screen.is_some_and(|f| f.0 == Tab::View(view))
     }
 
-    #[cfg(test)]
     pub fn importing(&self) -> Option<&Importing> {
         self.importing.as_ref()
     }
@@ -1420,6 +1426,8 @@ impl App {
         self.browser.use_settings(&self.settings.browser);
         self.thumbnails.set_library(library.clone());
         self.heroes.forget();
+        // Made or fetched before the program ended.
+        self.import(crate::browser::incoming::left_over(library.root()));
         self.shelf = Shelf::Open(library);
         self.with_features(|features, cx| {
             for kind in Kind::ALL {
@@ -1477,6 +1485,11 @@ impl App {
                             self.imported_to_open(paths, report);
                         }
                         _ => self.add_report(report),
+                    }
+                    if let Shelf::Open(library) = &self.shelf {
+                        let (root, waiting) = (library.root().to_owned(), self.import_next.clone());
+                        let forget = move |_: &_| crate::browser::incoming::forget(&root, &waiting);
+                        let _ = self.tasks.detached("import-files", forget);
                     }
                     self.browser.refresh();
                     for study in studies {
@@ -1824,12 +1837,18 @@ impl App {
         let importing = self.importing.as_ref().map(Importing::activity);
         let features = Kind::ALL.iter();
         let features = features.flat_map(|k| self.features.get(*k).activity());
-        let activity: Vec<_> = importing.into_iter().chain(features).collect();
+        let activity: Vec<_> = (importing.into_iter())
+            .chain(self.browser.activities())
+            .chain(features)
+            .collect();
         // Windows with images that can be seen beside the list.
         let beside = self.windows.dock.main_surface().iter();
         let beside = beside.filter(|n| n.is_leaf()).count() > 1;
         let quiet = activity.is_empty() && !beside && self.windows.torn_off.is_empty();
         let name = library.root().file_name().unwrap_or_default();
+        let chosen = &self.settings.pacs.on_demand;
+        let row = self.browser.page_row();
+        self.features.pacs.look_at(row, chosen);
         let mut cx = BrowserContext {
             services: Services {
                 library,
@@ -1846,6 +1865,7 @@ impl App {
             library_name: name.to_string_lossy().into_owned(),
             sources: self.features.pacs.sources(),
             activity,
+            distant: self.features.pacs.distant(),
             importing: self.importing.as_ref(),
             open_studies: self.views.values().map(|v| v.study).collect(),
             keys,
@@ -1968,6 +1988,11 @@ impl App {
 
     pub fn request(&mut self, request: feature::Request) {
         use feature::Request as R;
+        if let R::To(_, command) = &request
+            && self.views.values().any(|v| v.changes_before(command))
+        {
+            self.notice = Some(crate::viewer::ORIGINALS.into());
+        }
         match request {
             R::OpenStudy(study, series) => {
                 self.open(study, series);
@@ -1998,9 +2023,13 @@ impl App {
             R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
             R::DeviceLost => self.device_lost = true,
             R::To(kind, command) => {
+                let inner = match &command {
+                    Command::ForMail(inner) => inner,
+                    command => command,
+                };
                 if let Command::Print { study, .. }
                 | Command::Movie { study, .. }
-                | Command::Images { study, .. } = &command
+                | Command::Images { study, .. } = inner
                 {
                     // As they are now, not as they were saved last.
                     let view = self.views.values().find(|v| v.study == *study);
@@ -2017,7 +2046,12 @@ impl App {
     }
 
     fn on_views_of(&mut self, study: StudyId, work: impl Fn(&mut StudyView, Services)) {
-        let views = self.views.values().filter(|v| v.study == study);
+        let shown = match &self.shelf {
+            Shelf::Open(library) => library.shown_in(study),
+            _ => study,
+        };
+        let views = self.views.values();
+        let views = views.filter(|v| v.study == study || v.study == shown);
         let views: Vec<ViewId> = views.map(|v| v.id).collect();
         for view in views {
             self.with_view(view, &work);
@@ -2077,6 +2111,7 @@ impl App {
     pub fn browser_request(&mut self, request: Request) {
         match request {
             Request::PickFolder => self.pick(self.folder_dialog),
+            Request::Import(folder) => self.import(vec![folder]),
             Request::PickFiles => self.pick(self.files_dialog),
             Request::ShowViewers => self.show_viewers(),
             Request::ShowMenu => self.toggle_menu_bar(ViewportId::ROOT),
@@ -2093,7 +2128,13 @@ impl App {
                 self.open_marked(marked, studies, within);
             }
             Request::CloseStudies(studies) => {
-                let views = self.views.values().filter(|v| studies.contains(&v.study));
+                // Also one that was opened before it was merged into one of them.
+                let shown = |study| match &self.shelf {
+                    Shelf::Open(library) => library.shown_in(study),
+                    _ => study,
+                };
+                let views = self.views.values();
+                let views = views.filter(|v| studies.contains(&shown(v.study)));
                 let views: Vec<ViewId> = views.map(|v| v.id).collect();
                 for view in views {
                     self.close_view(view);

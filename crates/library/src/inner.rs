@@ -5,6 +5,7 @@
 //! library.sqlite        database
 //! library.lock          held while the library is open
 //! library.state         number of changes, see health.rs
+//! library.merges        which studies are merged, see merge.rs
 //! replaced/             databases that were made again, see rebuild.rs
 //! files/<shard>/<id>.dcm    copies made by the library
 //! thumbs/<shard>/<id>-<frame>.v2.png
@@ -35,7 +36,7 @@ use crate::model::*;
 use crate::parse::Parsed;
 use crate::store::{self, Existing, Stored, Touched};
 use crate::text::file_name;
-use crate::{compare, conflict, content, parse, rebuild, schema};
+use crate::{compare, conflict, content, merge, parse, rebuild, schema};
 
 /// Ids written to the journal at once, to save a commit per file.
 const RESERVE: usize = 64;
@@ -352,6 +353,7 @@ impl Inner {
         if library.loss.is_none() {
             lock(&library.record).write(changes);
             library.recover()?;
+            merge::note(&library);
             // So that a database that is new or was upgraded does not depend on its log.
             library.checkpoint();
         }
@@ -479,7 +481,7 @@ impl Inner {
     }
 
     /// A copy in progress.
-    fn part_path(&self, id: FileId) -> PathBuf {
+    pub fn part_path(&self, id: FileId) -> PathBuf {
         self.temp_path(&format!("{:010x}.part", id.0))
     }
 
@@ -836,7 +838,7 @@ impl Inner {
         Ok(copied)
     }
 
-    fn move_in(&self, from: &Path, kind: &str, id: FileId) -> Result<()> {
+    pub fn move_in(&self, from: &Path, kind: &str, id: FileId) -> Result<()> {
         let folder = self.shard(kind, id);
         let store = |f: &dyn Fn() -> io::Result<()>| f().map_err(Error::io("store a file"));
         if !folder.is_dir() {

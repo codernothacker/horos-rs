@@ -346,6 +346,8 @@ pub struct Moment {
     pub color: Color32,
     /// The page is about it: it has a ring.
     pub chosen: bool,
+    /// It is on another computer: a ring instead of the dot.
+    pub away: bool,
 }
 
 /// The studies of a patient on a line. Returns the one that was clicked. Those that would lie
@@ -371,7 +373,7 @@ pub fn timeline(ui: &mut Ui, moments: &[Moment], width: f32) -> Option<usize> {
     for i in 1..moments.len() {
         let line = [dot(i - 1) + vec2(10.0, 0.0), dot(i) - vec2(10.0, 0.0)];
         if line[1].x > line[0].x {
-            let color = if moments[i - 1].color == REST {
+            let color = if moments[i - 1].color == REST || moments[i - 1].away {
                 Color32::from_white_alpha(0x33)
             } else {
                 moments[i - 1].color
@@ -385,14 +387,20 @@ pub fn timeline(ui: &mut Ui, moments: &[Moment], width: f32) -> Option<usize> {
         let left = rect.left() + lefts[i];
         let place = Rect::from_min_size(pos2(left, rect.top()), vec2(widths[i], rect.height()));
         let response = ui.interact(place, id.with(i), Sense::click());
-        let name = format!("{} {}", moments[i].when, moments[i].what);
+        let away = if moments[i].away { ", not here" } else { "" };
+        let name = format!("{} {}{away}", moments[i].when, moments[i].what);
         let enabled = ui.is_enabled();
         let chosen = moments[i].chosen;
         response.widget_info(|| WidgetInfo::selected(Role::Button, enabled, chosen, &name));
         if response.hovered() || response.has_focus() {
             ui.painter().rect_filled(place, radius(10.0), hovered());
         }
-        ui.painter().circle_filled(dot(i), DOT, moments[i].color);
+        if moments[i].away {
+            let line = Stroke::new(2.0, moments[i].color);
+            ui.painter().circle_stroke(dot(i), DOT - 1.0, line);
+        } else {
+            ui.painter().circle_filled(dot(i), DOT, moments[i].color);
+        }
         if chosen {
             let ring = Stroke::new(2.0, INK);
             ui.painter().circle_stroke(dot(i), DOT + 3.5, ring);

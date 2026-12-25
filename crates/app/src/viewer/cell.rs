@@ -2,7 +2,7 @@
 
 use super::fusion::{Over, Slice, Wanted};
 use super::gpu::{Fused, Gfx, OnTop, TileGpu, TilePaint, Upload, has_room, is_short_of_memory};
-use super::slab::{Maker, Slab};
+use super::made::{Maker, Recipe};
 use super::tile::State;
 use crate::tasks::lock;
 use eframe::egui::{Rect, Ui};
@@ -49,12 +49,19 @@ pub fn overlay_scale(viewport: &Viewport) -> u32 {
     pixels.max(1).next_power_of_two()
 }
 
+/// Where a cell gets its images from.
+pub struct Images<'a> {
+    pub series: &'a Series,
+    /// The one that is taken off the others.
+    pub mask: Option<&'a Series>,
+}
+
 /// A tile has one, or several with images of the series side by side.
 #[derive(Default)]
 pub struct Cell {
     on_screen: Option<OnScreen>,
     upload: Option<Upload>,
-    slab: Maker,
+    maker: Maker,
     gpu: Arc<Mutex<TileGpu>>,
     images: u64,
     overlay: Option<OverlayImage>,
@@ -78,7 +85,7 @@ impl Cell {
     /// Gives the memory on the graphics card back.
     pub fn clear(&mut self) {
         self.upload = None;
-        self.slab.clear();
+        self.maker.clear();
         self.overlay = None;
         self.next_overlay = None;
         self.slice = None;
@@ -102,9 +109,9 @@ impl Cell {
     /// ones would never be seen on a slow computer.
     pub fn update(
         &mut self,
-        series: &Series,
+        images: &Images,
         index: usize,
-        slab: Option<Slab>,
+        recipe: &Recipe,
         gfx: Option<&Arc<Gfx>>,
         playing: bool,
         ui: &Ui,
@@ -119,12 +126,13 @@ impl Cell {
                 _ => {}
             }
         }
-        let (index, status) = match slab {
-            Some(slab) => self.slab.get(series, index, slab, playing, ui.ctx()),
-            None => {
-                self.slab.clear();
-                (index, series.get(index))
-            }
+        let (index, status) = if recipe.is_empty() {
+            self.maker.clear();
+            (index, images.series.get(index))
+        } else {
+            let Images { series, mask } = images;
+            self.maker
+                .get(series, *mask, index, recipe, playing, ui.ctx())
         };
         let Some(frame) = status.ready() else {
             if matches!(status, FrameStatus::Failed(_)) {
@@ -188,24 +196,26 @@ impl Cell {
         });
     }
 
-    pub fn state(&self, series: &Series, index: usize, slab: Option<Slab>) -> State {
+    pub fn state(&self, series: &Series, index: usize, recipe: &Recipe) -> State {
         if let Some(e) = lock(&self.gpu).error() {
             return failed(e);
         }
-        let status = match slab {
-            Some(slab) => self.slab.status(index, slab),
-            None => series.get(index),
+        let status = if recipe.is_empty() {
+            series.get(index)
+        } else {
+            self.maker.status(index, recipe)
         };
-        // While the slab is switched on or off, the image from before is still there.
-        let is_it = |o: &OnScreen| {
-            let made = o.frame.header.slab.as_ref();
-            o.index == index && made.is_some() == slab.is_some() && {
-                made.zip(slab).is_none_or(|(facts, slab)| slab.is_of(facts))
-            }
+        // While something is switched on or off, the image from before is still there.
+        let is_it = |o: &OnScreen, now: &Arc<LoadedFrame>| {
+            let is_made = |f: &LoadedFrame| {
+                f.header.slab.is_some() || f.header.edits.is_some() || f.before.is_some()
+            };
+            let same = Arc::ptr_eq(&o.frame, now) || !is_made(&o.frame) && !is_made(now);
+            o.index == index && same
         };
-        match status {
-            FrameStatus::Ready(_) => match (&self.on_screen, &self.upload) {
-                (Some(o), _) if is_it(o) => State::Shown,
+        match &status {
+            FrameStatus::Ready(now) => match (&self.on_screen, &self.upload) {
+                (Some(o), _) if is_it(o, now) => State::Shown,
                 (_, Some(u)) => match u.result() {
                     Some(Err(e)) => failed(&e),
                     _ => State::Loading,

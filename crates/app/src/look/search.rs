@@ -96,7 +96,7 @@ impl Function {
 }
 
 /// What people also call these functions.
-const OTHER_WORDS: [(&str, &str); 15] = [
+const OTHER_WORDS: &[(&str, &str)] = &[
     ("Window Width & Level", "contrast brightness preset wl ww"),
     ("Color Look Up Table", "colour palette clut"),
     ("Annotations", "text overlay corners"),
@@ -105,11 +105,20 @@ const OTHER_WORDS: [(&str, &str); 15] = [
     ("Image Tiling", "layout split grid"),
     ("3D Volume Rendering", "vr"),
     ("3D MIP", "maximum intensity"),
+    (
+        "3D Endoscopy",
+        "virtual colonoscopy bronchoscopy fly through",
+    ),
     ("Fusion", "overlay pet blend"),
     ("Thick Slab", "mip mean thickness"),
     ("Play", "cine movie film"),
     ("Key Image", "mark star favourite"),
     ("Burn", "cd dvd disc"),
+    ("Convolution Filters", "sharpen smooth blur edge kernel"),
+    ("Subtraction", "dsa angiography mask"),
+    ("BW / RGB", "colour color grey gray convert"),
+    ("Navigator Panel", "thumbnails strip overview"),
+    ("SUV", "bq pet unit"),
     ("Query", "pacs search find retrieve"),
     ("Plugins Manager", "extension add-on install sandbox"),
 ];

@@ -179,7 +179,7 @@ fn with_sequence(mut file: Vec<u8>) -> Vec<u8> {
     file
 }
 
-fn pet(files: &mut Files) -> std::io::Result<()> {
+pub fn pet(files: &mut Files) -> std::io::Result<()> {
     let image = |series, i, class, modality, description: &str| {
         Dicom::new(3001, series, i, class, modality, description)
             .patient("Example^Fusion", "EX-3001", "19580505", "O")

@@ -14,6 +14,7 @@ viewer-dicom-core = { path = "../dicom-core" }
 viewer-roi = { path = "../roi" }
 viewer-roi-store = { path = "../roi-store" }
 fs4 = { version = "1", features = ["sync"] }
+serde_json = "1"
 rusqlite = { version = "0.41", features = ["bundled", "limits"] }
 sha2 = "0.10"
 thiserror = "2"
@@ -24,5 +25,4 @@ zip = { version = "9", default-features = false }
 dicom-core = "0.10.1"
 dicom-dictionary-std = "0.10"
 dicom-object = "0.10.1"
-serde_json = "1"
 tempfile = "3"

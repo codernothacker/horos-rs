@@ -3,8 +3,9 @@
 //! lie over the window gets into it, and no name that is not wanted.
 
 use super::draw;
-use super::gpu::{Gfx, Paint};
+use super::gpu::{Gfx, Paint, Picture};
 use super::scene::{Mode, Scene};
+use super::stereo::How;
 use crate::tasks::{Bus, Message, Services};
 use crate::{feature::Request, theme};
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
@@ -36,7 +37,11 @@ pub struct Pixels {
 
 /// The picture of a window as it was at a moment, ready to be drawn on another thread.
 pub struct Drawing {
-    paint: Paint,
+    /// One picture, or one for each eye.
+    paints: Vec<Paint>,
+    stereo: How,
+    /// Of one of them.
+    each: [u32; 2],
     size: [u32; 2],
     scale: f32,
     shapes: Vec<ClippedPrimitive>,
@@ -89,21 +94,35 @@ impl Saving {
 impl Scene {
     /// The full picture of the present state is on the screen.
     pub fn is_full(&self) -> bool {
-        self.picture.shown().is_some_and(|s| s.is_full())
+        let full = |p: &Picture| p.shown().is_some_and(|s| s.is_full());
+        full(&self.picture)
+            && (!self.stereo.is_on() || full(&self.right.picture))
             && self.settled(true)
             && self.error().is_none()
     }
 
     /// What is on the screen now. `None` for drafts and while anything is missing.
-    pub fn drawing(&self, gfx: &Arc<Gfx>, scale: f32, patient: Option<&str>) -> Option<Drawing> {
+    pub fn drawing(
+        &mut self,
+        gfx: &Arc<Gfx>,
+        scale: f32,
+        patient: Option<&str>,
+    ) -> Option<Drawing> {
         if !self.is_full() {
             return None;
         }
-        let size = self.seen_size();
-        let points = vec2(size[0] as f32, size[1] as f32) / scale;
+        let stereo = self.stereo.how;
+        let beside = stereo == How::SideBySide;
+        let each = self.seen_size();
+        let size = [each[0] * if beside { 2 } else { 1 }, each[1]];
+        let points = vec2(each[0] as f32, each[1] as f32) / scale;
         let rect = Rect::from_min_size(pos2(0.0, 0.0), points);
         let inverted = self.volume.inverted();
-        let paint = self.picture.paint(gfx, rect, &self.look, inverted)?;
+        let paint = |p: &Picture| p.paint(gfx, rect, &self.look, inverted);
+        let mut paints = vec![paint(&self.picture)?];
+        if self.stereo.is_on() {
+            paints.push(paint(&self.right.picture)?);
+        }
         let mut marks = self.marks();
         marks.push("Not for diagnostic use");
         let ctx = egui::Context::default();
@@ -113,7 +132,7 @@ impl Scene {
         // Fonts are there from the second frame on.
         for _ in 0..2 {
             let mut input = egui::RawInput {
-                screen_rect: Some(rect),
+                screen_rect: Some(rect.with_max_x(size[0] as f32 / scale)),
                 ..Default::default()
             };
             let root = input.viewports.entry(input.viewport_id).or_default();
@@ -121,6 +140,12 @@ impl Scene {
             let output = ctx.run_pass(input, |ctx| {
                 let painter = ctx.layer_painter(egui::LayerId::background());
                 draw::saved(&painter, self, rect, scale, patient, &marks);
+                if beside {
+                    let rect = rect.translate(vec2(points.x, 0.0));
+                    self.swap_eyes();
+                    draw::saved(&painter, self, rect, scale, patient, &marks);
+                    self.swap_eyes();
+                }
             });
             textures.push(output.textures_delta);
             shapes = output.shapes;
@@ -130,13 +155,22 @@ impl Scene {
         let directions = parallel.then(|| [letters.right.to_string(), letters.bottom.to_string()]);
         let mode = Mode::of(&self.picture.shown()?.wanted.mode);
         Some(Drawing {
-            paint,
+            paints,
+            stereo,
+            each,
             size,
             scale,
             shapes: ctx.tessellate(shapes, scale),
             textures,
             about: About {
-                kind: format!("{}. {}", mode.hint(), self.side()),
+                kind: match (&self.endo, stereo) {
+                    (Some(_), _) => format!("3D Endoscopy: {}", mode.hint()),
+                    _ => format!("{}. {}", mode.hint(), self.side()),
+                } + match stereo {
+                    How::Off => "",
+                    How::SideBySide => ". Stereo: left eye and right eye beside each other",
+                    How::RedCyan => ". Stereo: left eye in red, right eye in green and blue",
+                },
                 directions,
                 marks,
                 named: patient.is_some(),
@@ -190,7 +224,12 @@ impl Scene {
                 let file = files.iter().find(|f| f.has_pixels);
                 let file = file.ok_or("the files of the series are gone")?;
                 let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
-                capture(&source, &pixels, &drawing.about, &uid, number)?
+                let series = Named {
+                    uid: &uid,
+                    number: "9300",
+                    description: "3D pictures",
+                };
+                capture(&source, &pixels, &drawing.about, &series, number)?
             };
             take_in(&library, &bytes, study)?;
             bus.send(Message::Request(Request::LibraryChanged));
@@ -227,12 +266,34 @@ impl Drop for Drawing {
 }
 
 impl Drawing {
+    /// The picture without text, or those of both eyes as they are seen. RGBA.
+    fn picture(&self, format: wgpu::TextureFormat) -> Result<Vec<u8>, RenderError> {
+        let all: Result<Vec<_>, _> = self
+            .paints
+            .iter()
+            .map(|p| p.pixels(self.each, format))
+            .collect();
+        let mut all = all?.into_iter();
+        let left = all.next().unwrap_or_default();
+        let Some(right) = all.next() else {
+            return Ok(left);
+        };
+        Ok(match self.stereo {
+            How::SideBySide => {
+                let row = self.each[0] as usize * 4;
+                let rows = left.chunks(row).zip(right.chunks(row));
+                rows.flat_map(|(l, r)| [l, r]).flatten().copied().collect()
+            }
+            _ => red_cyan(&left, &right),
+        })
+    }
+
     /// Waits for the adapter.
     pub fn pixels(&self, gfx: &Gfx) -> Result<Pixels, RenderError> {
         let (device, queue) = (&gfx.device, &gfx.queue);
         let [width, height] = self.size;
         let format = wgpu::TextureFormat::Rgba8Unorm;
-        let picture = self.paint.pixels(self.size, format)?;
+        let picture = self.picture(format)?;
         let extent = wgpu::Extent3d {
             width,
             height,
@@ -302,6 +363,18 @@ impl Drawing {
             size: self.size,
         })
     }
+}
+
+/// How bright the left picture is in red, and the right one in green and blue: the same as
+/// `fs_grey` in `display.wgsl`. RGBA.
+fn red_cyan(left: &[u8], right: &[u8]) -> Vec<u8> {
+    let grey = |p: &[u8; 4]| {
+        let [r, g, b, _] = p.map(f32::from);
+        (0.299 * r + 0.587 * g + 0.114 * b).round() as u8
+    };
+    let both = left.as_chunks::<4>().0.iter().zip(right.as_chunks::<4>().0);
+    both.flat_map(|(l, r)| [grey(l), grey(r), grey(r), 255])
+        .collect()
 }
 
 /// Where to write after a dialog. It has asked before it gave the name of a file that exists.
@@ -576,13 +649,91 @@ pub fn finish(obj: InMemDicomObject, instance: &str) -> Result<Vec<u8>, String> 
     Ok(bytes)
 }
 
+/// The series that a picture goes into.
+pub struct Named<'a> {
+    pub uid: &'a str,
+    pub number: &'a str,
+    pub description: &'a str,
+}
+
+/// Pictures that become a series when all of them are there. Until then they are files in a
+/// folder, which goes with this.
+pub struct Series {
+    folder: PathBuf,
+    uid: String,
+    description: &'static str,
+    files: Vec<PathBuf>,
+}
+
+/// Takes away what a run of the program that ended too soon has left.
+pub fn forget_old(library: &Library) {
+    let _ = std::fs::remove_dir_all(library.root().join(FOLDER));
+}
+
+fn not_written(e: std::io::Error) -> String {
+    match e.kind() {
+        std::io::ErrorKind::StorageFull => "the disk is full".to_owned(),
+        kind => format!("the file cannot be written: {kind}"),
+    }
+}
+
+impl Series {
+    pub fn new(library: &Library, description: &'static str) -> Result<Self, String> {
+        let uid = new_uid()?;
+        let folder = library.root().join(FOLDER).join(&uid);
+        std::fs::create_dir_all(&folder).map_err(not_written)?;
+        Ok(Self {
+            folder,
+            uid,
+            description,
+            files: Vec::new(),
+        })
+    }
+
+    pub fn add(
+        &mut self,
+        source: &DicomFile,
+        pixels: &Pixels,
+        about: &About,
+    ) -> Result<(), String> {
+        let number = self.files.len() as u32 + 1;
+        let series = Named {
+            uid: &self.uid,
+            number: "9301",
+            description: self.description,
+        };
+        let bytes = capture(source, pixels, about, &series, number)?;
+        let path = self.folder.join(format!("{number:05}.dcm"));
+        std::fs::write(&path, bytes).map_err(not_written)?;
+        self.files.push(path);
+        Ok(())
+    }
+
+    pub fn take_in(self, library: &Library, study: StudyId) -> Result<(), String> {
+        let all = self.files.len();
+        for (i, path) in self.files.iter().enumerate() {
+            take_file(library, path, study).map_err(|e| match i {
+                0 => e,
+                _ => format!("only {i} of {all} images are in the study: {e}"),
+            })?;
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Series {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.folder);
+    }
+}
+
 /// A Secondary Capture file for the study of `source`. It has no pixel spacing, so that no
 /// program offers to measure in it: a length in a projection is not one in the patient.
 pub fn capture(
     source: &DicomFile,
     pixels: &Pixels,
     about: &About,
-    series: &str,
+    series: &Named,
     number: u32,
 ) -> Result<Vec<u8>, String> {
     let mut derivation = format!("{} of a volume made of the images.", about.kind);
@@ -590,9 +741,9 @@ pub fn capture(
         derivation += &format!(" {mark}.");
     }
     let words = Words {
-        series,
-        series_number: "9300",
-        description: "3D pictures",
+        series: series.uid,
+        series_number: series.number,
+        description: series.description,
         number,
         image_type: "DERIVED\\SECONDARY",
         modality: "OT",
@@ -635,13 +786,9 @@ pub fn capture(
 /// Gives the file to the library.
 pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), String> {
     let folder = library.root().join(FOLDER);
-    let failed = |e: std::io::Error| match e.kind() {
-        std::io::ErrorKind::StorageFull => "the disk is full".to_owned(),
-        kind => format!("the file cannot be written: {kind}"),
-    };
-    std::fs::create_dir_all(&folder).map_err(failed)?;
+    std::fs::create_dir_all(&folder).map_err(not_written)?;
     let path = folder.join(format!("{}.dcm", new_uid()?));
-    let written = std::fs::write(&path, bytes).map_err(failed);
+    let written = std::fs::write(&path, bytes).map_err(not_written);
     let result = written.and_then(|()| take_file(library, &path, study));
     if result.is_err() {
         let _ = std::fs::remove_file(&path);
@@ -653,7 +800,11 @@ pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), St
 pub fn take_file(library: &Library, path: &Path, study: StudyId) -> Result<(), String> {
     let received = library.import_received(path).map_err(|e| e.to_string());
     match received? {
-        Received::Imported { study: there, .. } if there == study => Ok(()),
+        Received::Imported { study: there, .. }
+            if there == study || library.shown_in(there) == study =>
+        {
+            Ok(())
+        }
         Received::Imported { .. } => {
             Err("the library has put it into another study, because the patient differs".into())
         }

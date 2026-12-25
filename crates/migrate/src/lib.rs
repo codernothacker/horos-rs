@@ -41,10 +41,12 @@
 //! of Horos as its predecessor. A file that Horos has written again since an earlier import
 //! is kept as a conflict for the user to decide, and the one that is here stays in use.
 
+mod albums;
 mod error;
 mod files;
 mod folder;
 mod migrate;
+mod plist;
 mod predicate;
 mod preview;
 mod records;
@@ -53,6 +55,10 @@ mod rois;
 mod source;
 mod store;
 
+pub use albums::{
+    AlbumComing, AlbumFile, AlbumStep, AlbumsSaved, add_albums, compare_albums, read_albums,
+    save_albums,
+};
 pub use error::{Error, Result, UseSign};
 pub use migrate::{Options, migrate, records_dir};
 pub use predicate::NotExact;

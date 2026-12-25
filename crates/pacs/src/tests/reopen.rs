@@ -109,7 +109,7 @@ fn close_with_work(work: Duration) -> (bool, Duration, bool) {
     let side = Side::new();
     let shared = side.service.shared().clone();
     let (started, wait) = std::sync::mpsc::channel();
-    side.service.spawn(async move {
+    shared.clone().spawn(async move {
         tokio::task::spawn_blocking(move || {
             started.send(()).unwrap();
             std::thread::sleep(work);

@@ -38,11 +38,13 @@
 //! errors, in `Debug` output or in tracing output. `pacs.sqlite` does hold the
 //! UIDs of received and routed objects, like the library database next to it.
 
+mod auto;
 mod db;
 mod error;
 mod listener;
 mod model;
 mod net;
+mod patient;
 mod query;
 mod receive;
 mod retrieve;
@@ -54,8 +56,10 @@ mod tests;
 mod transcode;
 mod values;
 
+pub use auto::{AutoConfig, AutoNode, AutoSearch, AutoState, AutoStudy, Earlier, Found};
 pub use error::{Error, Reason, Result};
 pub use model::*;
+pub use patient::{Agreement, Copies, Filed, PatientKey, PatientMatch};
 pub use query::{
     LocalCopy, QueryEnd, QueryEvent, QueryJob, SeriesResult, StudyResult, StudySearch,
 };
@@ -63,3 +67,4 @@ pub use retrieve::{
     RetrieveCounts, RetrieveEnd, RetrieveEvent, RetrieveJob, RetrieveReport, RetrieveRequest,
 };
 pub use service::PacsService;
+pub use transcode::uncompressed;

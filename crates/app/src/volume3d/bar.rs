@@ -4,8 +4,11 @@
 use super::crop::{self, Crop, Side};
 use super::curve::{Curve, OwnPreset, preset_name, presets as ready_made};
 use super::cuts::{Action, Cut, amount};
+use super::endo::Spot;
 use super::eye::SIDES;
 use super::scene::{Marked, Mode, Panel, Scene, Tool};
+use super::stereo::How;
+use super::turning::Route;
 use super::ui::{Frame, Wish};
 use super::window::Window;
 use crate::look::{Glyph, widgets};
@@ -20,6 +23,7 @@ use eframe::egui::{
     self, Button, Checkbox, Color32, DragValue, Key, Label, RichText, Slider, Ui, vec2,
 };
 use viewer_engine::person_name;
+use viewer_flight::Fill;
 use viewer_types::Window as Levels;
 
 /// Of the menus in the groups.
@@ -45,12 +49,20 @@ enum What {
     Surface,
     Text,
     Fit,
+    /// Of the endoscope.
+    Look,
+    Organ,
+    Fly,
+    Stereo,
 }
 
 fn row_of(what: What) -> Row {
     use What as W;
     match what {
         W::Tools => Row::Hand(7),
+        W::Look => Row::Hand(5),
+        W::Organ => Row::Opens(Glyph::Oval),
+        W::Stereo => Row::Opens(Glyph::Glasses),
         W::Levels => Row::Menu,
         W::Mode => Row::Opens(Glyph::Layers),
         W::File => Row::Opens(Glyph::Plus),
@@ -71,14 +83,23 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
     let mut entries = Vec::new();
     if let Some(scene) = w.scene() {
         let volume = scene.mode == Mode::Volume;
+        let inside = scene.endo.is_some();
         let is = |panel| scene.panel == Some(panel);
         let levels = if volume {
             "WL/WW & CLUT & Opacity"
         } else {
             "WL/WW & CLUT"
         };
-        entries.push(item(W::Tools, "Mouse button function", Usual, 20, true));
-        entries.push(item(W::Mode, "Mode", Usual, 19, false));
+        if inside {
+            entries.push(item(W::Look, "Mouse button function", Usual, 20, true));
+            entries.push(item(W::Organ, "Organ", Usual, 19, false));
+        } else {
+            entries.push(item(W::Tools, "Mouse button function", Usual, 20, true));
+            entries.push(item(W::Mode, "Mode", Usual, 19, false));
+        }
+        let fly = is(Panel::Fly);
+        let rank = if inside { 17 } else { 4 };
+        entries.push(item(W::Fly, "Fly Thru", Usual, rank, fly));
         // The key stays the same, so that the settings are those of both.
         entries.push(match item(W::Levels, levels, Usual, 18, false) {
             Entry::Item(i) => Entry::Item(toolbar::Item {
@@ -90,7 +111,9 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         if volume {
             let on = is(Panel::Editor);
             entries.push(item(W::Editor, "CLUT Editor", Usual, 15, on));
-            entries.push(item(W::Presets, "3D Presets", Usual, 16, false));
+            if !inside {
+                entries.push(item(W::Presets, "3D Presets", Usual, 16, false));
+            }
         }
         entries.push(item(W::File, "DICOM File", Usual, 9, false));
         entries.push(item(W::Movie, "Movie Export", Usual, 5, false));
@@ -98,13 +121,20 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         if volume {
             entries.push(item(W::Shading, "Shading", Usual, 11, false));
         }
+        if !inside {
+            entries.push(item(W::Perspective, "Perspective", Usual, 10, false));
+        }
+        let stereo = scene.stereo.is_on();
+        entries.push(item(W::Stereo, "Stereo", Usual, 3, stereo));
+        entries.push(Entry::Space);
+        entries.push(item(W::Sides, "Orientations", Usual, 14, false));
+        entries.push(item(W::Reset, "Reset", Usual, 17, false));
+        if !inside {
+            entries.push(item(W::Cuts, "Scissor State", Usual, 12, false));
+            let surface = is(Panel::Surface);
+            entries.push(item(W::Surface, "Surface", Usual, 8, surface));
+        }
         entries.extend([
-            item(W::Perspective, "Perspective", Usual, 10, false),
-            Entry::Space,
-            item(W::Sides, "Orientations", Usual, 14, false),
-            item(W::Reset, "Reset", Usual, 17, false),
-            item(W::Cuts, "Scissor State", Usual, 12, false),
-            item(W::Surface, "Surface", Usual, 8, is(Panel::Surface)),
             item(W::Text, "Annotations", Usual, 7, false),
             item(W::Fit, "Fit", Offered, 6, false),
         ]);
@@ -167,8 +197,14 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         return;
     };
     match what {
-        What::Tools => {
-            let choices = TOOLS.map(|(t, hint)| (t, t, scene.tool == t, hint));
+        What::Tools | What::Look => {
+            let tools = if what == What::Look {
+                &INSIDE[..]
+            } else {
+                &TOOLS
+            };
+            let choices = tools.iter();
+            let choices = choices.map(|&(t, hint)| (t, t, scene.tool == t, hint));
             let group = "Mouse button function";
             let clicked = toolbar::group(ui, group, |ui| floating::hand(ui, choices));
             if let Some(tool) = clicked {
@@ -181,6 +217,12 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
             }
         }
         What::Mode => modes(ui, scene),
+        What::Organ => organ(ui, scene),
+        What::Stereo => stereo(ui, scene),
+        What::Fly => {
+            let hint = "Fly Thru: key positions, and the flight between them";
+            panel(ui, scene, "Fly Thru", Panel::Fly, hint);
+        }
         What::Levels if scene.mode == Mode::Volume => rendering(ui, scene),
         What::Levels => {
             let volume = scene.volume.clone();
@@ -214,7 +256,10 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         What::Perspective => perspective(ui, scene),
         What::Sides => sides(ui, scene),
         What::Reset => {
-            let hint = "View as at the start (R)";
+            let hint = match scene.endo {
+                Some(_) => "Back to where the camera began (R)",
+                None => "View as at the start (R)",
+            };
             if toolbar::button(ui, "Reset", Icon::Reset, false, hint).clicked() {
                 scene.reset();
             }
@@ -233,7 +278,10 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
             }
         }
         What::Fit => {
-            let hint = "Whole volume in the picture (F)";
+            let hint = match scene.endo {
+                Some(_) => "Look along the longest free way (F)",
+                None => "Whole volume in the picture (F)",
+            };
             if toolbar::button(ui, "Fit", Icon::Fit, false, hint).clicked() {
                 scene.fit();
             }
@@ -260,6 +308,76 @@ const TOOLS: [(Tool, &str); 7] = [
         "Bone removal: click it to hide all that is connected (B)",
     ),
 ];
+
+/// Of the endoscope. What it holds is flown and not turned.
+const INSIDE: [(Tool, &str); 5] = [
+    (Tool::Turn, "Look round (T, or Left and Right)"),
+    (
+        Tool::Zoom,
+        "Fly ahead and back (Z, the right button, the wheel, or Up and Down)",
+    ),
+    (Tool::Pan, "Move sideways (M, Ctrl, or the middle button)"),
+    (Tool::Roll, "Rotate the picture (hold Ctrl and Shift)"),
+    (Tool::Window, "Where the wall begins (W, or hold Alt)"),
+];
+
+/// What fills the organ decides what is wall.
+fn organ(ui: &mut Ui, scene: &mut Scene) {
+    let now = scene.endo.map(|e| e.fill);
+    toolbar::group(ui, "Organ", |ui| {
+        toolbar::rows(ui, |ui| {
+            toolbar::choices(ui);
+            for (fill, name, hint) in [
+                (
+                    Fill::Air,
+                    "Air",
+                    "Colon, airways: air inside, and the wall is brighter",
+                ),
+                (
+                    Fill::Contrast,
+                    "Contrast",
+                    "Vessels with contrast: bright inside, and the wall is darker",
+                ),
+            ] {
+                let choice = toolbar::choice(ui, now == Some(fill), name);
+                if choice.on_hover_text(hint).clicked() {
+                    scene.go_inside(fill);
+                }
+            }
+        });
+    });
+}
+
+fn stereo(ui: &mut Ui, scene: &mut Scene) {
+    toolbar::group(ui, "Stereo", |ui| {
+        toolbar::rows(ui, |ui| {
+            row(ui, "Picture:", NAMES, |ui| {
+                toolbar::choices(ui);
+                for (how, name, hint) in How::ALL {
+                    let choice = toolbar::choice(ui, scene.stereo.how == how, name);
+                    if choice.on_hover_text(hint).clicked() {
+                        scene.set_stereo(how);
+                    }
+                }
+            });
+            if !scene.stereo.is_on() {
+                return;
+            }
+            row(ui, "Eyes:", NAMES, |ui| {
+                if let Some(mut mm) = scene.eye_distance() {
+                    let speed = mm / 100.0;
+                    let field = DragValue::new(&mut mm).speed(speed).max_decimals(1);
+                    let field = ui.add(field.suffix(" mm"));
+                    let hint = "Distance of the eyes, in the size of the patient. More is deeper";
+                    if field.on_hover_text(hint).changed() {
+                        scene.set_eye_distance(mm);
+                    }
+                    dim(ui, &format!("{:.1}°", scene.stereo.degrees));
+                }
+            });
+        });
+    });
+}
 
 fn panel(ui: &mut Ui, scene: &mut Scene, name: &str, panel: Panel, hint: &str) {
     let on = scene.panel == Some(panel);
@@ -476,8 +594,12 @@ fn files(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
 
 /// The volume turning once around, as a film.
 fn film(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
-    let hint = "Movie Export: the volume turning once around, as MP4 or PNG images";
+    let hint = "Movie Export: the volume turning once around, or a flight, as MP4 or PNG images";
     toolbar::menu(ui, "Movie Export", Movie, hint, true, |ui| {
+        if scene.endo.is_some() {
+            super::fly_ui::export(ui, scene, f);
+            return;
+        }
         let turning = &mut scene.turning;
         ui.horizontal(|ui| {
             ui.label("Once around in");
@@ -494,10 +616,14 @@ fn film(ui: &mut Ui, scene: &mut Scene, patient: Option<&str>, f: &Frame) {
         let save = ui.add_enabled(ready, Button::new("Save as movie…"));
         let save = save.on_disabled_hover_text("As soon as the full picture is there");
         if save.clicked() {
-            if let Err(e) = scene.ask_for_film(&f.env.services) {
+            if let Err(e) = scene.ask_for_film(Route::Turn, &f.env.services) {
                 scene.turning.said = Some(Err(e));
             }
             ui.close();
+        }
+        if scene.fly.flight.count() > 0 {
+            ui.separator();
+            super::fly_ui::export(ui, scene, f);
         }
     });
 }
@@ -508,13 +634,13 @@ fn film_file(ui: &Ui, w: &mut Window, f: &Frame) {
     let (Some(scene), Some(gfx)) = (w.scene_mut(), f.env.gfx) else {
         return;
     };
-    let Some((to, format)) = scene.film_file() else {
+    let Some(film) = scene.film_file() else {
         return;
     };
     let named = scene.saving.with_name && !f.hide_identity;
     let patient = patient.as_deref().filter(|_| named);
     let scale = ui.pixels_per_point();
-    if let Err(e) = scene.film(to, format, scale, patient, gfx, &f.env.services) {
+    if let Err(e) = scene.film(film, scale, patient, gfx, &f.env.services) {
         scene.turning.said = Some(Err(e));
     }
 }
@@ -662,10 +788,11 @@ fn cuts(ui: &mut Ui, scene: &mut Scene, f: &Frame) {
 fn has_to_say(scene: &Scene, hidden: bool) -> bool {
     let cuts = &scene.cuts;
     let said = [&cuts.said, &scene.saving.said, &scene.turning.said];
-    let more = matches!(scene.tool, Tool::Scissor | Tool::Connected)
+    let more = scene.endo.is_none() && matches!(scene.tool, Tool::Scissor | Tool::Connected)
         || scene.marked_text().is_some()
         || cuts.state.voxels > 0;
     more && !hidden
+        || scene.spot().is_some_and(|s| s != Spot::Free)
         || scene.turning.progress().is_some()
         || cuts.progress().is_some()
         || cuts.asks()
@@ -704,7 +831,22 @@ fn says(ui: &mut Ui, scene: &mut Scene) {
             }
             return;
         }
+        let nowhere = match scene.spot() {
+            Some(Spot::Wall) => "The camera is in a wall, so there is nothing to see.",
+            Some(Spot::Outside) => "The camera is outside the volume.",
+            Some(Spot::Free) | None => "",
+        };
+        if !nowhere.is_empty() {
+            ui.colored_label(theme::WARN, nowhere);
+            if ui.button("Go to the nearest hollow part").clicked() {
+                scene.go_to_hollow();
+            }
+            return;
+        }
         match scene.tool {
+            Tool::Scissor | Tool::Connected if scene.stereo.is_on() => {
+                dim(ui, "Switch stereo off to hide parts.");
+            }
             Tool::Scissor => scissor(ui, scene),
             Tool::Connected => connected(ui, scene),
             _ => marked(ui, scene),

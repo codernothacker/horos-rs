@@ -4,9 +4,11 @@
 //!
 //! - `window.rs`: from the library to a volume, with all refusals,
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
+//! - `endo.rs`, `fly.rs`, `stereo.rs`: the eye inside the volume, flights, and two eyes,
 //! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
-//! - `bar.rs`, `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`: widgets, the picture and the mouse,
+//! - `bar.rs`, `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`, `planes.rs`, `fly_ui.rs`:
+//!   widgets, the picture and the mouse,
 //! - `check.rs`: comparisons with a reference on the CPU, for `--flow` and tests.
 //!
 //! Loading, windows and colours, the coarser volume and some icons are those of `mpr`.
@@ -20,11 +22,18 @@ mod curve;
 mod cuts;
 mod draw;
 mod editor;
+mod endo;
 pub mod eye;
+mod fly;
+#[cfg(test)]
+mod fly_tests;
+mod fly_ui;
 mod gpu;
 mod icons;
+mod planes;
 pub mod save;
 mod scene;
+mod stereo;
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -35,7 +44,9 @@ mod window;
 pub use crop::Side;
 pub use cuts::{Action, Cut};
 pub use save::{Pixels, with_extension, write_beside, write_png};
-pub use scene::{Mode, Outline, Scene, Tool};
+pub use scene::{Mode, Outline, Panel, Scene, Tool};
+pub use stereo::How;
+pub use turning::{Goal, Route};
 pub use window::{Stage, Window};
 
 use crate::adapter;
@@ -55,7 +66,7 @@ use std::sync::mpsc::Receiver;
 use viewer_library::SeriesId;
 use viewer_render::RenderError;
 // Here already, because this folder's package does not change `Cargo.toml`.
-use window::{Env, SavedWindow};
+use window::{Env, First, SavedWindow};
 
 /// Text on images and memory for volumes are those of MPR.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -214,7 +225,7 @@ impl Volume3d {
         Some(work(&mut self.windows, &env))
     }
 
-    fn open(&mut self, series: SeriesId, mode: Mode, cx: &FeatureContext) {
+    fn open(&mut self, series: SeriesId, first: First, cx: &FeatureContext) {
         if self.windows.is_empty() {
             window::forget_old_cuts(cx.services.library.root());
         }
@@ -223,7 +234,7 @@ impl Volume3d {
         let tab = self.last;
         let opened = self.with_windows(cx, |windows, env| {
             let mut window = Window::open(tab, series, env);
-            window.first = mode;
+            window.first = first;
             windows.insert(tab, window);
         });
         if opened.is_some() {
@@ -244,6 +255,7 @@ impl Feature for Volume3d {
 
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
+        save::forget_old(cx.services.library);
     }
 
     fn logic(&mut self, cx: &mut FeatureContext) {
@@ -284,8 +296,9 @@ impl Feature for Volume3d {
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
         match command {
-            Command::OpenSeries(series) => self.open(series, Mode::Mip, cx),
-            Command::OpenRendering(series) => self.open(series, Mode::Volume, cx),
+            Command::OpenSeries(series) => self.open(series, First::Mode(Mode::Mip), cx),
+            Command::OpenRendering(series) => self.open(series, First::Mode(Mode::Volume), cx),
+            Command::OpenEndoscopy(series) => self.open(series, First::Inside, cx),
             _ => {}
         }
     }

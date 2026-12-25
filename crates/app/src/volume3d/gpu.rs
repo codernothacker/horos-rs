@@ -21,10 +21,10 @@ use std::time::{Duration, Instant};
 use viewer_mpr::SeriesVolume;
 use viewer_render::wgpu;
 use viewer_render::{
-    Camera, CropBox, DisplayParams, FULL, GpuClut, GpuImage, GpuVolume, Interpolation, Layer, Pick,
-    Preparation, Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget, Raycaster,
-    RenderError, Renderer, ScalarFormat, ViewSlot, ViewTransform, VolumeMask, VolumeOptions,
-    VolumeShape, headless,
+    Camera, CropBox, DisplayParams, FULL, Glass, GpuClut, GpuImage, GpuVolume, Interpolation,
+    Layer, Pick, Preparation, Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget,
+    Raycaster, RenderError, Renderer, ScalarFormat, ViewSlot, ViewTransform, VolumeMask,
+    VolumeOptions, VolumeShape, headless,
 };
 use viewer_types::{Volume, dot};
 
@@ -114,6 +114,10 @@ pub struct Gfx {
     pub device: wgpu::Device,
     pub queue: wgpu::Queue,
     pub renderer: Renderer,
+    /// For red and cyan glasses. Made when somebody wants them.
+    glasses: OnceLock<Result<[Renderer; 2], RenderError>>,
+    glasses_wanted: AtomicBool,
+    target: wgpu::TextureFormat,
     pub caster: Raycaster,
     cluts: Vec<GpuClut>,
     pace: Pace,
@@ -227,6 +231,9 @@ impl Gfx {
         let tables = CLUTS.iter().map(|c| c.table(Opacity::Solid));
         Ok(Arc::new(Self {
             renderer: Renderer::new(device, queue, target)?,
+            glasses: OnceLock::new(),
+            glasses_wanted: AtomicBool::new(false),
+            target,
             caster,
             cluts: tables.map(|t| GpuClut::upload(device, queue, &t)).collect(),
             pace,
@@ -254,6 +261,24 @@ impl Gfx {
             self.rendering_wanted.store(true, Ordering::Relaxed);
         }
         ready
+    }
+
+    /// Whether both eyes can have their colours. The first question has them made.
+    pub fn glasses(self: &Arc<Self>) -> Option<&Result<[Renderer; 2], RenderError>> {
+        if self.glasses.get().is_none() && !self.glasses_wanted.swap(true, Ordering::Relaxed) {
+            let gfx = Arc::clone(self);
+            let thread = std::thread::Builder::new().name("3d-glasses".into());
+            let started = thread.spawn(move || {
+                let one = |g| Renderer::for_glass(&gfx.device, &gfx.queue, gfx.target, g);
+                let made = caught(|| Ok([one(Glass::Red)?, one(Glass::Cyan)?]));
+                let _ = gfx.glasses.set(made);
+                (gfx.wake)();
+            });
+            if let Err(e) = started {
+                let _ = self.glasses.set(Err(RenderError::Gpu(e.to_string())));
+            }
+        }
+        self.glasses.get()
     }
 
     /// The processor does the work of the adapter.
@@ -676,6 +701,10 @@ struct Counts {
 pub struct Picture {
     counts: Counts,
     shown: Option<Shown>,
+    /// For one of two eyes: done, but not on the screen before the other one is.
+    ready: Option<Shown>,
+    /// It is for one of two eyes.
+    pub paired: bool,
     work: Option<Work>,
     /// Used again when it has the right size and format.
     spare: Option<RaycastTarget>,
@@ -707,7 +736,7 @@ impl Picture {
         let result = timing::timed("3d picture", || self.follow(gfx, &wanted, ctx));
         if let Err(e) = result {
             // The picture before would be taken for this one.
-            (self.shown, self.work) = (None, None);
+            (self.shown, self.ready, self.work) = (None, None, None);
             self.error = Some(e);
         }
     }
@@ -736,7 +765,7 @@ impl Picture {
         let go_on = self.advance(gfx)?;
         // Until the next piece, or for what is wanted now.
         let done = |s: &Shown| s.is_full() && s.wanted == *wanted;
-        if !self.shown.as_ref().is_some_and(done) {
+        if !self.latest().is_some_and(done) {
             if go_on {
                 ctx.request_repaint_of(ViewportId::ROOT);
             } else {
@@ -749,7 +778,7 @@ impl Picture {
 
     /// Which picture is due, if any.
     fn next(&self, gfx: &Gfx, wanted: &Wanted, ctx: &egui::Context) -> Option<Quality> {
-        let shown = self.shown.as_ref().filter(|s| s.wanted == *wanted);
+        let shown = self.latest().filter(|s| s.wanted == *wanted);
         let Some(shown) = shown else {
             if wanted.cost(FULL) <= gfx.budget(&wanted.mode, false) {
                 return Some(FULL);
@@ -792,7 +821,7 @@ impl Picture {
         } else {
             self.counts.drafts += 1;
         }
-        let shown = self.shown.as_ref().is_some_and(|s| s.wanted == *wanted);
+        let shown = self.latest().is_some_and(|s| s.wanted == *wanted);
         self.work = Some(Work {
             cost: wanted.cost(quality),
             finer: shown || quality == FULL,
@@ -893,7 +922,11 @@ impl Picture {
             }
             gfx.pictures.fetch_add(1, Ordering::Relaxed);
             // The adapter works in the order of submissions, so it is done before it is drawn.
-            let before = self.shown.replace(Shown {
+            let place = match self.paired {
+                true => &mut self.ready,
+                false => &mut self.shown,
+            };
+            let before = place.replace(Shown {
                 wanted: work.wanted,
                 quality: work.quality,
                 target: work.target,
@@ -902,6 +935,24 @@ impl Picture {
             self.spare = before.map(|s| s.target);
         }
         Ok(true)
+    }
+
+    /// What was finished last, whether it is on the screen or waits for the other eye.
+    fn latest(&self) -> Option<&Shown> {
+        self.ready.as_ref().or(self.shown.as_ref())
+    }
+
+    /// The quality of what is done for `wanted`.
+    pub fn done_for(&self, wanted: &Wanted) -> Option<Quality> {
+        let done = self.latest().filter(|s| s.wanted == *wanted);
+        done.map(|s| s.quality)
+    }
+
+    /// Puts what is ready on the screen.
+    pub fn show_ready(&mut self) {
+        if let Some(ready) = self.ready.take() {
+            self.spare = self.shown.replace(ready).map(|s| s.target);
+        }
     }
 
     /// A picture is on its way.
@@ -932,6 +983,7 @@ impl Picture {
     /// Nothing can be shown at the moment.
     pub fn clear(&mut self) {
         (self.shown, self.work, self.spare) = (None, None, None);
+        self.ready = None;
         (self.asked, self.error) = (None, None);
     }
 
@@ -975,6 +1027,7 @@ impl Picture {
             number: shown.number,
             look: look.clone(),
             inverted,
+            glass: None,
         })
     }
 }
@@ -1051,6 +1104,8 @@ pub fn display<'a, I, C>(
 struct ViewGpu {
     slot: Option<ViewSlot>,
     prepared: Option<(u64, Look, bool, [i32; 4])>,
+    /// The slot is for this one.
+    glass: Option<Glass>,
     error: Option<RenderError>,
 }
 
@@ -1062,9 +1117,30 @@ pub struct Paint {
     number: u64,
     look: Look,
     inverted: bool,
+    /// Drawn only in the colours of one eye.
+    glass: Option<Glass>,
 }
 
 impl Paint {
+    pub fn behind(self, glass: Glass) -> Self {
+        Self {
+            glass: Some(glass),
+            ..self
+        }
+    }
+
+    /// `None` while the one for its glass is not there.
+    fn renderer(&self) -> Option<&Renderer> {
+        let Some(glass) = self.glass else {
+            return Some(&self.gfx.renderer);
+        };
+        let [red, cyan] = self.gfx.glasses()?.as_ref().ok()?;
+        Some(match glass {
+            Glass::Red => red,
+            Glass::Cyan => cyan,
+        })
+    }
+
     /// The picture without a window. Waits for the adapter.
     pub fn pixels(
         &self,
@@ -1090,19 +1166,25 @@ impl Paint {
         .viewport_in_pixels();
         let place = [px.left_px, px.top_px, px.width_px, px.height_px];
         let wanted = (self.number, self.look.clone(), self.inverted, place);
+        if gpu.glass != self.glass {
+            (gpu.glass, gpu.slot, gpu.prepared) = (self.glass, None, None);
+        }
         if gpu.prepared.as_ref() == Some(&wanted) && gpu.error.is_none() {
             return Ok(());
         }
         gpu.prepared = None;
         let gfx = &self.gfx;
+        let Some(renderer) = self.renderer() else {
+            return Ok(());
+        };
         let viewport = [px.width_px, px.height_px].map(f64::from);
         let size = self.image.size();
         let clut = |i| gfx.clut(i);
         let params = display(&self.image, size, viewport, &self.look, self.inverted, clut);
         let slot = gpu
             .slot
-            .get_or_insert_with(|| gfx.renderer.new_slot(&gfx.device));
-        gfx.renderer.prepare(
+            .get_or_insert_with(|| renderer.new_slot(&gfx.device));
+        renderer.prepare(
             &gfx.device,
             &gfx.queue,
             slot,
@@ -1139,8 +1221,9 @@ impl egui_wgpu::CallbackTrait for Paint {
         // After an error the slot may still hold the previous picture.
         if gpu.error.is_none()
             && let Some(slot) = &gpu.slot
+            && let Some(renderer) = self.renderer()
         {
-            self.gfx.renderer.draw(pass, slot);
+            renderer.draw(pass, slot);
         }
     }
 }

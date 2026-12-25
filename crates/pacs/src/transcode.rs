@@ -46,6 +46,12 @@ impl Transcoder for Decompress {
 /// Elements to replace or add, or `None` to leave out.
 type Changes = BTreeMap<Tag, Option<([u8; 2], Vec<u8>)>>;
 
+/// The data set of a compressed file in Explicit VR Little Endian, without the header of the
+/// file. `from` is its transfer syntax. `None` where [`Decompress`] refuses.
+pub fn uncompressed(path: &Path, from: &str) -> Option<Vec<u8>> {
+    catch_unwind(|| transcode(path, from, false)).ok().flatten()
+}
+
 pub(crate) fn transcode(path: &Path, from: &str, implicit: bool) -> Option<Vec<u8>> {
     if from == uid::DEFLATED_EXPLICIT_VR_LE || from == uid::EXPLICIT_VR_BE {
         return None;

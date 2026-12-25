@@ -379,6 +379,12 @@ fn corner_text_with_and_without_identity() {
         assert!(!all.contains(secret), "{secret}");
     }
     assert_eq!(hidden.bottom_left, shown.bottom_left);
+    // For other people: no date and no free text either.
+    let sent = annotate(&layout, &input(Identity::HideAll));
+    assert_eq!(sent.top_right, ["CT Se: 3"]);
+    assert!(sent.bottom_right.is_empty());
+    assert_eq!(sent.bottom_left, shown.bottom_left);
+    assert_eq!(sent.top_left, shown.top_left);
 }
 
 /// Reports quote the number of the file.

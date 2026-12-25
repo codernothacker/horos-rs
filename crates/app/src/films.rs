@@ -3,12 +3,12 @@
 use std::path::Path;
 use std::sync::LazyLock;
 use viewer_dicom_core::DicomFile;
-use viewer_engine::DicomSource;
+use viewer_engine::{AdjustedSource, DicomSource};
 use viewer_library::{FrameEntry, NoPicture};
 use viewer_types::{Frame, FrameRef};
 use viewer_video::{Films, VideoSource};
 
-pub type Source = VideoSource<DicomSource>;
+pub type Source = AdjustedSource<VideoSource<DicomSource>>;
 
 /// The open videos. Each has a decoder, and reading one again takes time.
 pub fn films() -> &'static Films {
@@ -22,9 +22,10 @@ pub fn films() -> &'static Films {
 }
 
 /// Images of all kinds. Every reader has its own, so that none waits for another; only the
-/// videos are shared.
+/// videos are shared. They come with the pixel sizes and values that were set by hand.
 pub fn source() -> Source {
-    VideoSource::new(DicomSource::default(), films().clone())
+    let files = VideoSource::new(DicomSource::default(), films().clone());
+    AdjustedSource::new(files, crate::roi::adjustment)
 }
 
 /// For the library, which has no decoder for videos.

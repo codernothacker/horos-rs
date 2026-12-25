@@ -14,7 +14,9 @@ use crate::error::{Error, Reason, Result};
 macro_rules! id {
     ($($(#[$doc:meta])* $name:ident)*) => {$(
         $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+        #[derive(
+            Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize,
+        )]
         pub struct $name(pub i64);
 
         impl rusqlite::ToSql for $name {
@@ -31,7 +33,7 @@ macro_rules! id {
     )*};
 }
 
-id!(NodeId RuleId JobId);
+id!(NodeId RuleId JobId AutoId);
 
 pub(crate) fn check_ae(title: &str) -> Result<()> {
     let printable = |b: u8| (0x20..0x7F).contains(&b) && b != b'\\';
@@ -489,6 +491,8 @@ pub enum Event {
     /// A send job was made, or one of its files has a new state.
     Job(JobId),
     Activity,
+    /// A search that repeats has begun, found something or ended.
+    Auto(AutoId),
 }
 
 /// How an object came into the library. The numbers are stored.

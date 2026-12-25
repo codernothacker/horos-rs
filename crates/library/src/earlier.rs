@@ -1,11 +1,13 @@
 //! Two studies to compare: which earlier ones there are, and whether they belong to one patient.
 
+use std::collections::HashSet;
+
 use rusqlite::{Connection, params};
 
 use crate::error::Result;
 use crate::model::{StudyId, StudyRow};
-use crate::search;
 use crate::text::{fold, fold_words};
+use crate::{merge, search};
 
 /// Objects that come with images of any kind, so they say nothing about the study.
 const COMPANIONS: [&str; 10] = [
@@ -72,10 +74,17 @@ pub(crate) fn earlier(db: &Connection, study: StudyId, limit: usize) -> Result<V
     let ids = query.query_map(params![study], |r| r.get(0))?;
     let ids: Vec<StudyId> = ids.collect::<rusqlite::Result<_>>()?;
     let mut rows = Vec::new();
+    // Merged ones once, as they are shown, and not those that this one is shown with.
+    let mut seen = HashSet::from([merge::shown(db, study)?]);
     for id in ids {
         if rows.len() >= limit {
             break;
         }
+        let root = merge::shown(db, id)?;
+        if !seen.insert(root) {
+            continue;
+        }
+        let id = root.unwrap_or(id);
         rows.extend(search::study(db, id)?.filter(same_kind));
     }
     Ok(rows)

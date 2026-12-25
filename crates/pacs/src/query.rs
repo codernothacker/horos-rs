@@ -9,13 +9,15 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use dicom_core::Tag;
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
+use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 use viewer_library::{StudyId, StudyQuery};
 use viewer_net::{CancellationToken, Query, Status, uid};
 
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
-use crate::service::{PacsService, Shared};
+use crate::patient::{Copies, Filed, PatientKey};
+use crate::service::Shared;
 use crate::values;
 
 /// Conditions that all have to hold. Blank ones do not count.
@@ -24,11 +26,14 @@ use crate::values;
 /// patient name has to begin with the text, words of the description can be
 /// anywhere, and the two numbers have to be equal. Whether upper and lower
 /// case differ is up to the node.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StudySearch {
     /// Last name first. Spaces separate the parts of the name.
     pub patient_name: String,
     pub patient_id: String,
+    /// `YYYYMMDD`.
+    pub birth_date: Option<String>,
     pub accession_number: String,
     pub description: String,
     /// `YYYYMMDD`, included.
@@ -39,6 +44,21 @@ pub struct StudySearch {
     pub modalities: Vec<String>,
     /// Studies from each node. `None` for all.
     pub limit: Option<u32>,
+}
+
+impl StudySearch {
+    /// Nothing in it makes the answer shorter: it asks for the whole archive.
+    pub fn is_everything(&self) -> bool {
+        let any = |text: &str| text.chars().all(|c| c.is_whitespace() || "*?^".contains(c));
+        any(&self.patient_name)
+            && any(&self.patient_id)
+            && any(&self.accession_number)
+            && any(&self.description)
+            && self.birth_date.is_none()
+            && self.date_from.is_none()
+            && self.date_to.is_none()
+            && self.modalities.is_empty()
+    }
 }
 
 impl fmt::Debug for StudySearch {
@@ -56,6 +76,8 @@ pub struct LocalCopy {
     /// Whether the node has as many. `None` when it did not tell, or when
     /// the library has mixed the series with others.
     pub complete: Option<bool>,
+    /// The library has another name, ID or birth date for it.
+    pub differs: bool,
 }
 
 /// Missing values are empty strings.
@@ -77,7 +99,10 @@ pub struct StudyResult {
     pub institution: String,
     pub series_count: Option<u32>,
     pub image_count: Option<u32>,
+    /// Of this patient, see [`PatientMatch::is_same_study`](crate::PatientMatch::is_same_study).
     pub local: Option<LocalCopy>,
+    /// The library has this UID for somebody else.
+    pub other_patient: bool,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -145,6 +170,12 @@ impl QueryJob {
     }
 }
 
+impl QueryJob {
+    pub(crate) fn token(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+}
+
 impl Drop for QueryJob {
     fn drop(&mut self) {
         self.cancel.cancel();
@@ -172,7 +203,7 @@ fn date_range(from: Option<&str>, to: Option<&str>) -> Result<Option<String>> {
     Ok((!from.is_empty() || !to.is_empty()).then(|| format!("{from}-{to}")))
 }
 
-fn study_query(search: &StudySearch) -> Result<Query> {
+pub(crate) fn study_query(search: &StudySearch) -> Result<Query> {
     let mut query = Query::studies();
     let mut add = |tag, value: String| {
         if !value.is_empty() {
@@ -193,6 +224,11 @@ fn study_query(search: &StudySearch) -> Result<Query> {
     add(tags::PATIENT_ID, plain(&search.patient_id));
     add(tags::ACCESSION_NUMBER, plain(&search.accession_number));
     add(tags::STUDY_DESCRIPTION, description);
+    let born = search.birth_date.as_deref();
+    if let Some(born) = born.filter(|b| !b.trim().is_empty()) {
+        date_range(Some(born), None)?;
+        add(tags::PATIENT_BIRTH_DATE, born.trim().to_owned());
+    }
     let dates = date_range(search.date_from.as_deref(), search.date_to.as_deref())?;
     add(tags::STUDY_DATE, dates.unwrap_or_default());
     // Only one value can be asked for. The rows are checked here as well.
@@ -206,8 +242,32 @@ fn number(object: &InMemDicomObject, tag: Tag) -> Option<u32> {
     values::text(object, tag).parse().ok()
 }
 
+/// Longer than any value that means something: a name has 3 x 64 characters.
+const LONGEST: usize = 256;
+/// More kinds of images than any study has.
+const MOST_MODALITIES: usize = 32;
+
+/// Nobody looks at more than the beginning.
+fn cut(mut text: String) -> String {
+    if let Some((end, _)) = text.char_indices().nth(LONGEST) {
+        text.truncate(end);
+        text.push('\u{2026}');
+        text.shrink_to_fit();
+    }
+    text
+}
+
 fn study_row(object: &InMemDicomObject) -> Option<StudyResult> {
-    let text = |tag| values::text(object, tag);
+    let text = |tag| cut(values::text(object, tag));
+    // The patient is compared by these, so half of one is worse than none.
+    let who = [
+        tags::PATIENT_NAME,
+        tags::PATIENT_ID,
+        tags::PATIENT_BIRTH_DATE,
+    ];
+    if who.map(text).iter().any(|t| t.ends_with('\u{2026}')) {
+        return None;
+    }
     let study_instance_uid = text(tags::STUDY_INSTANCE_UID);
     let modalities = object.get(tags::MODALITIES_IN_STUDY);
     let modalities = modalities.and_then(|e| e.to_multi_str().ok());
@@ -226,18 +286,20 @@ fn study_row(object: &InMemDicomObject) -> Option<StudyResult> {
             .iter()
             .flat_map(|list| list.iter())
             .map(|m| m.trim_matches([' ', '\0']).to_uppercase())
-            .filter(|m| !m.is_empty())
+            .filter(|m| (1..=16).contains(&m.len()))
+            .take(MOST_MODALITIES)
             .collect(),
         referring_physician: text(tags::REFERRING_PHYSICIAN_NAME),
         institution: text(tags::INSTITUTION_NAME),
         series_count: number(object, tags::NUMBER_OF_STUDY_RELATED_SERIES),
         image_count: number(object, tags::NUMBER_OF_STUDY_RELATED_INSTANCES),
         local: None,
+        other_patient: false,
     })
 }
 
 fn series_row(object: &InMemDicomObject, study_uid: &str) -> Option<SeriesResult> {
-    let text = |tag| values::text(object, tag);
+    let text = |tag| cut(values::text(object, tag));
     let series_instance_uid = text(tags::SERIES_INSTANCE_UID);
     uid::is_valid(&series_instance_uid).then(|| SeriesResult {
         study_instance_uid: study_uid.to_owned(),
@@ -252,7 +314,7 @@ fn series_row(object: &InMemDicomObject, study_uid: &str) -> Option<SeriesResult
     })
 }
 
-/// What the library has, by Study Instance UID or Series Instance UID.
+/// What the library has, by Series Instance UID.
 type Local = HashMap<String, LocalCopy>;
 
 fn compared(local: Option<&LocalCopy>, count: Option<u32>) -> Option<LocalCopy> {
@@ -262,29 +324,32 @@ fn compared(local: Option<&LocalCopy>, count: Option<u32>) -> Option<LocalCopy> 
     })
 }
 
-fn local_studies(shared: &Shared) -> viewer_library::Result<Local> {
-    let mut out = Local::new();
-    for row in shared.library.studies(&StudyQuery::default())?.rows {
-        let Some(uid) = row.study_instance_uid else {
-            continue;
-        };
-        let copy = LocalCopy {
-            study: row.id,
-            images: row.image_count,
-            complete: Some(true),
-        };
-        // The same UID with two patients: the larger one.
-        let known = out.entry(uid).or_insert(copy);
-        if copy.images > known.images {
-            *known = copy;
+/// By Study Instance UID. Several patients can have the same one.
+fn local_studies(shared: &Shared) -> viewer_library::Result<HashMap<String, Vec<Filed>>> {
+    let mut out: HashMap<String, Vec<Filed>> = HashMap::new();
+    let all = StudyQuery {
+        separate: true,
+        ..StudyQuery::default()
+    };
+    for row in shared.library.studies(&all)?.rows {
+        let filed = Filed::from(&row);
+        if let Some(uid) = row.study_instance_uid {
+            out.entry(uid).or_default().push(filed);
         }
     }
     Ok(out)
 }
 
-fn local_series(shared: &Shared, study_uid: &str) -> viewer_library::Result<Local> {
+fn local_series(
+    shared: &Shared,
+    study_uid: &str,
+    patient: Option<&PatientKey>,
+) -> viewer_library::Result<Local> {
     let mut out = Local::new();
-    let Some(study) = local_studies(shared)?.get(study_uid).map(|l| l.study) else {
+    let rows = shared.library.studies_by_study_instance_uid(study_uid)?;
+    let filed: Vec<Filed> = rows.iter().map(Filed::from).collect();
+    let copies = Copies::of(&filed, patient);
+    let Some(study) = copies.own else {
         return Ok(out);
     };
     for row in shared.library.series(study)? {
@@ -294,6 +359,7 @@ fn local_series(shared: &Shared, study_uid: &str) -> viewer_library::Result<Loca
                 study,
                 images: 0,
                 complete: Some(true),
+                differs: copies.differs,
             });
             copy.images += row.image_count;
             if mixed {
@@ -305,17 +371,19 @@ fn local_series(shared: &Shared, study_uid: &str) -> viewer_library::Result<Loca
 }
 
 pub(crate) fn studies(
-    service: &PacsService,
+    shared: &Arc<Shared>,
     nodes: &[NodeId],
     search: &StudySearch,
+    wanted: impl Fn(&StudyResult) -> bool + Send + Sync + 'static,
 ) -> Result<QueryJob> {
+    let also = wanted;
     let query = study_query(search)?;
     let mut wanted: Vec<_> = search.modalities.iter().map(|m| plain(m)).collect();
     wanted.iter_mut().for_each(|m| *m = m.to_uppercase());
-    let shared = service.shared().clone();
-    let read = move || local_studies(&shared);
+    let library = shared.clone();
+    let read = move || local_studies(&library);
     start(
-        service,
+        shared,
         nodes,
         query,
         search.limit,
@@ -329,21 +397,39 @@ pub(crate) fn studies(
             if !wanted.is_empty() && !row.modalities.is_empty() && !row.modalities.iter().any(any) {
                 return Match::Other;
             }
-            row.local = compared(local.get(&row.study_instance_uid), row.image_count);
+            if !also(&row) {
+                return Match::Other;
+            }
+            let filed = local.get(&row.study_instance_uid);
+            let copies = filed.map(|f| Copies::of(f, Some(&PatientKey::of(&row))));
+            let copies = copies.unwrap_or_default();
+            row.local = copies.own.map(|study| LocalCopy {
+                study,
+                images: copies.images,
+                complete: row.image_count.map(|n| n == copies.images),
+                differs: copies.differs,
+            });
+            row.other_patient = copies.other_patient;
             Match::Row(Found::Study(Box::new(row)))
         },
     )
 }
 
-pub(crate) fn series(service: &PacsService, node: NodeId, study_uid: &str) -> Result<QueryJob> {
+pub(crate) fn series(
+    shared: &Arc<Shared>,
+    node: NodeId,
+    study_uid: &str,
+    patient: Option<&PatientKey>,
+) -> Result<QueryJob> {
     if !uid::is_valid(study_uid) {
         return Err(Error::Invalid("this is not a Study Instance UID"));
     }
     let query = Query::series(study_uid);
-    let (shared, study) = (service.shared().clone(), study_uid.to_owned());
+    let (library, study) = (shared.clone(), study_uid.to_owned());
     let study_uid = study.clone();
-    let read = move || local_series(&shared, &study);
-    start(service, &[node], query, None, read, move |object, local| {
+    let patient = patient.cloned();
+    let read = move || local_series(&library, &study, patient.as_ref());
+    start(shared, &[node], query, None, read, move |object, local| {
         let Some(mut row) = series_row(object, &study_uid) else {
             return Match::Unusable;
         };
@@ -351,6 +437,9 @@ pub(crate) fn series(service: &PacsService, node: NodeId, study_uid: &str) -> Re
         Match::Row(Found::Series(Box::new(row)))
     })
 }
+
+/// Answers of one node that are looked at, for a search without a limit, too.
+const MOST_MATCHES: u32 = if cfg!(test) { 300 } else { 50_000 };
 
 enum Found {
     Study(Box<StudyResult>),
@@ -364,15 +453,14 @@ enum Match {
     Unusable,
 }
 
-fn start(
-    service: &PacsService,
+fn start<L: Default + Send + Sync + 'static>(
+    shared: &Arc<Shared>,
     nodes: &[NodeId],
     query: Query,
     limit: Option<u32>,
-    read_local: impl FnOnce() -> viewer_library::Result<Local> + Send + 'static,
-    convert: impl Fn(&InMemDicomObject, &Local) -> Match + Send + Sync + 'static,
+    read_local: impl FnOnce() -> viewer_library::Result<L> + Send + 'static,
+    convert: impl Fn(&InMemDicomObject, &L) -> Match + Send + Sync + 'static,
 ) -> Result<QueryJob> {
-    let shared = service.shared();
     let mut chosen: Vec<Node> = Vec::new();
     for id in nodes {
         let node = shared.db.node(*id)?;
@@ -385,8 +473,9 @@ fn start(
     }
     let (sender, events) = channel();
     let cancel = shared.stop.child_token();
+    let spawner = shared;
     let (convert, shared, token) = (Arc::new(convert), shared.clone(), cancel.clone());
-    service.spawn(async move {
+    spawner.spawn(async move {
         // Rows without the flag are better than none.
         let local = spawn_blocking(read_local).await;
         let local = Arc::new(local.ok().and_then(Result::ok).unwrap_or_default());
@@ -413,9 +502,16 @@ async fn ask(
     cancel: &CancellationToken,
 ) {
     let (mut rows, mut unusable, mut more) = (0u32, 0u32, false);
+    // Also those that are left out, as a node could go on with them for ever.
+    let mut seen = 0u32;
     let end = async {
         let client = shared.client(&node.config).await?;
         let on_match = |object: InMemDicomObject| {
+            seen += 1;
+            if seen > MOST_MATCHES {
+                more = true;
+                return ControlFlow::Break(());
+            }
             match convert(&object) {
                 Match::Other => {}
                 Match::Unusable => unusable += 1,
@@ -444,7 +540,9 @@ async fn ask(
         // Also when the node did not confirm in time.
         _ if more => QueryEnd::LimitReached,
         Ok(Status::SUCCESS) => QueryEnd::Complete,
-        Ok(Status::CANCEL) | Err(Reason::Cancelled) => QueryEnd::Cancelled,
+        Err(Reason::Cancelled) => QueryEnd::Cancelled,
+        // Unless the node has stopped by itself.
+        Ok(Status::CANCEL) if cancel.is_cancelled() => QueryEnd::Cancelled,
         Ok(status) => QueryEnd::Failed(Reason::Answer(status.code())),
         Err(_) if cancel.is_cancelled() => QueryEnd::Cancelled,
         Err(reason) => QueryEnd::Failed(reason),

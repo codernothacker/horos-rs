@@ -7,6 +7,8 @@ mod earlier;
 mod large;
 mod lost;
 mod measures;
+mod merges;
+mod recoded;
 mod taken_over;
 mod upgrade;
 

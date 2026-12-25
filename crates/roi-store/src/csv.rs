@@ -16,7 +16,7 @@ pub struct CsvOptions {
 ///
 /// Text that a spreadsheet would take for a formula starts with an apostrophe.
 pub fn csv(set: &RoiSet, options: CsvOptions) -> Vec<u8> {
-    let columns: [(&str, Column); 17] = [
+    let columns: [(&str, Column); 19] = [
         ("Length (mm)", Column::Length(LengthUnit::Millimetre)),
         ("Length (pixels)", Column::Length(LengthUnit::Pixel)),
         ("Angle (degrees)", Column::Angle),
@@ -25,6 +25,7 @@ pub fn csv(set: &RoiSet, options: CsvOptions) -> Vec<u8> {
         ("Perimeter (mm)", Column::Perimeter(LengthUnit::Millimetre)),
         ("Perimeter (pixels)", Column::Perimeter(LengthUnit::Pixel)),
         ("Corrected for magnification", Column::Corrected),
+        ("Calibrated by hand", Column::ByHand),
         ("Pixel count", Column::Count),
         ("Mean", Column::Statistic(codes::MEAN)),
         ("Standard deviation", Column::Statistic(codes::SD)),
@@ -33,6 +34,7 @@ pub fn csv(set: &RoiSet, options: CsvOptions) -> Vec<u8> {
         ("Median", Column::Statistic(codes::MEDIAN)),
         ("Sum", Column::Statistic(codes::TOTAL)),
         ("Unit of pixel values", Column::ValueUnit),
+        ("Pixel values changed by hand", Column::Changed),
         ("Comment", Column::Comment),
     ];
     let mut out = String::from("\u{feff}");
@@ -72,9 +74,11 @@ enum Column {
     Area(LengthUnit),
     Perimeter(LengthUnit),
     Corrected,
+    ByHand,
     Count,
     Statistic(Code),
     ValueUnit,
+    Changed,
     Comment,
 }
 
@@ -91,6 +95,10 @@ impl Column {
                 m.unit.is(&codes::PIXELS) == pixel && quantities.iter().any(|q| m.quantity.is(q))
             })
         };
+        let made_by = |codes: &[Code]| {
+            let method = |m: &Measurement| m.method.as_ref().is_some_and(|c| codes.contains(c));
+            values.iter().any(method)
+        };
         match self {
             Column::Length(unit) => sized(*unit, &[codes::LENGTH, codes::PATH_LENGTH]),
             Column::Area(unit) => sized(*unit, &[codes::AREA]),
@@ -98,16 +106,15 @@ impl Column {
             Column::Angle => find(&|m| m.unit.is(&codes::DEGREE)),
             Column::Count => find(&|m| m.quantity.is(&codes::PIXEL_COUNT)),
             Column::Statistic(code) => find(&|m| {
-                let by_pixel = m.method.as_ref() == Some(&codes::PIXEL_CENTRES);
-                by_pixel && m.derivation.as_ref().unwrap_or(&m.quantity).is(code)
+                let by_pixel = [codes::PIXEL_CENTRES, codes::CHANGED_PIXELS];
+                m.method.as_ref().is_some_and(|c| by_pixel.contains(c))
+                    && m.derivation.as_ref().unwrap_or(&m.quantity).is(code)
             }),
             Column::Corrected => {
                 let sized = values
                     .iter()
                     .any(|m| m.unit.is(&codes::MM) || m.unit.is(&codes::MM2));
-                let at_detector = values
-                    .iter()
-                    .any(|m| m.method.as_ref() == Some(&codes::AT_DETECTOR));
+                let at_detector = made_by(&[codes::AT_DETECTOR, codes::BY_HAND_AT_DETECTOR]);
                 match (sized, at_detector) {
                     (false, _) => "",
                     // Or not known to be.
@@ -116,6 +123,11 @@ impl Column {
                 }
                 .to_owned()
             }
+            Column::ByHand if made_by(&[codes::BY_HAND, codes::BY_HAND_AT_DETECTOR]) => {
+                "yes".to_owned()
+            }
+            Column::Changed if made_by(&[codes::CHANGED_PIXELS]) => "yes".to_owned(),
+            Column::ByHand | Column::Changed => String::new(),
             Column::ValueUnit if entry.stats.is_some() => {
                 safe(&image.image.value_unit.unit().value)
             }

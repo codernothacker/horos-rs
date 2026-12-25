@@ -11,7 +11,7 @@ use std::collections::HashMap;
 use std::ops::ControlFlow;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
-use viewer_engine::{CancelToken, DicomSource, FrameSource, LoadedFrame};
+use viewer_engine::{CancelToken, FrameSource, LoadedFrame};
 use viewer_roi::{Mask, Point, Roi, Shape};
 use viewer_roi_tools::grow::{
     Connectivity, Criterion, Field, GrowError, Options as GrowOptions, grow,
@@ -21,6 +21,10 @@ use viewer_types::{Pixels, PlaneGeometry, dot};
 
 /// For the values of a series. Larger ones are refused before anything is read.
 const LARGEST: u64 = 2 << 30;
+
+/// Their places in the patient contradict a size by hand.
+const BY_HAND: &str = "The size of the pixels of this series is calibrated by hand, so its images \
+                       are no volume. Regions can be found in single images.";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Limits {
@@ -496,7 +500,7 @@ fn through_series(
 /// Images in the order of their position. Anything else is no volume, and neighbours in it
 /// would mean nothing.
 fn read(places: &[(ImageKey, Place)], state: &Progress) -> Result<Volume, String> {
-    let source = DicomSource::default();
+    let source = crate::films::source();
     state.images.store(places.len() as u64, Ordering::Relaxed);
     let mut slices: Vec<(f64, usize)> = Vec::with_capacity(places.len());
     let mut first: Option<(PlaneGeometry, [u32; 2])> = None;
@@ -505,6 +509,9 @@ fn read(places: &[(ImageKey, Place)], state: &Progress) -> Result<Volume, String
         let header = header.map_err(|_| format!("Image {} cannot be read.", i + 1))?;
         if header.color {
             return Err(GrowError::Colour.to_string());
+        }
+        if header.by_hand {
+            return Err(BY_HAND.into());
         }
         let plane = header
             .geometry

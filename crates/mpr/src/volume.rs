@@ -74,6 +74,11 @@ pub enum BuildError {
     Color { frame: usize },
     #[error("Image {} has no usable position, orientation or pixel spacing.", .frame + 1)]
     NoGeometry { frame: usize },
+    #[error(
+        "The pixel size of image {} was calibrated by hand, so it does not fit its position. Go \
+         back to the size of the file (ROI menu, Calibrate Resolution) for this.", .frame + 1
+    )]
+    ByHand { frame: usize },
     #[error("Image {} differs from the others in {what}, so the series is not one stack.", .frame + 1)]
     Mixed { frame: usize, what: &'static str },
     #[error(
@@ -126,6 +131,11 @@ pub enum Warning {
     Replaced(Replaced),
     /// The factor to SUV is not the same for all slices, so there is none for the volume.
     NoCommonSuvFactor,
+    /// Somebody has replaced pixel values.
+    ChangedValues {
+        images: usize,
+        slices: usize,
+    },
 }
 
 impl fmt::Display for Warning {
@@ -163,6 +173,11 @@ impl fmt::Display for Warning {
             Self::NoCommonSuvFactor => {
                 write!(f, "SUV is not available: its factor varies between slices.")
             }
+            Self::ChangedValues { images, slices } => write!(
+                f,
+                "Pixel values changed by hand in {images} of {slices} images. This is not what \
+                 was acquired."
+            ),
         }
     }
 }
@@ -251,6 +266,9 @@ pub(crate) fn check_parallel(
     }
     for &frame in frames {
         let h = header(frame)?;
+        if h.by_hand {
+            return Err(BuildError::ByHand { frame });
+        }
         let plane = h.geometry.ok_or(BuildError::NoGeometry { frame })?;
         // The numbers come from a file, by way of a source that is not known here.
         let is_unit = |v: Vec3| (length(v) - 1.0).abs() < 1e-3;
@@ -365,6 +383,11 @@ impl StackPlan {
         }
 
         let mut warnings = Vec::new();
+        let images = frames.iter().filter(|f| headers[**f].changed).count();
+        if images > 0 {
+            let slices = frames.len();
+            warnings.push(Warning::ChangedValues { images, slices });
+        }
         if let Spacing::Resampled {
             smallest_mm,
             largest_mm,

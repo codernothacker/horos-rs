@@ -10,6 +10,7 @@ use viewer_types::{Frame, FrameRef, Pixels, PlaneGeometry, VoiFunction, Window};
 
 use crate::acquisition::AcquisitionInfo;
 use crate::cine::CineTiming;
+use crate::edits::Edits;
 use crate::slab::SlabFacts;
 use crate::viewport::{WindowPreset, Windowing};
 
@@ -107,6 +108,12 @@ pub struct FrameHeader {
     pub acquisition: AcquisitionInfo,
     /// Several images were made into this one. Never set by a [`FrameSource`].
     pub slab: Option<SlabFacts>,
+    /// What the user has done to it. Never set by a [`FrameSource`].
+    pub edits: Option<Arc<Edits>>,
+    /// The spacing was calibrated by hand. Everything that uses it has to say so.
+    pub by_hand: bool,
+    /// Pixel values were changed by hand. The image and all that is made of it have to say so.
+    pub changed: bool,
 }
 
 impl Default for FrameHeader {
@@ -129,6 +136,9 @@ impl Default for FrameHeader {
             color: false,
             acquisition: AcquisitionInfo::default(),
             slab: None,
+            edits: None,
+            by_hand: false,
+            changed: false,
         }
     }
 }
@@ -161,6 +171,9 @@ pub struct LoadedFrame {
     pub overlay_error: Option<String>,
     /// The film that it is a part of.
     pub film: Option<Arc<FilmFacts>>,
+    /// The image as it was before the user changed its pixels, see [`crate::Edits`]. This is
+    /// what ROIs measure.
+    pub before: Option<Arc<LoadedFrame>>,
 }
 
 impl LoadedFrame {
@@ -190,6 +203,7 @@ impl LoadedFrame {
             overlays: Vec::new(),
             overlay_error: None,
             film: None,
+            before: None,
         }
     }
 
@@ -419,6 +433,9 @@ impl DicomSource {
             color: image.photometric.is_color(),
             acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
             slab: None,
+            edits: None,
+            by_hand: false,
+            changed: false,
         })
     }
 }

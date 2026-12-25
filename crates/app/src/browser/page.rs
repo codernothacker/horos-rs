@@ -8,6 +8,7 @@ use crate::feature::{self, Command, Kind};
 use crate::hero::{Hero, Seen};
 use crate::look::widgets::{self, Moment};
 use crate::look::{self, DIM, Glyph, INK, Size, WARN, Weight};
+use crate::pacs::distant::{self, Spot};
 use crate::roi::is_roi_series;
 use eframe::egui::text::{LayoutJob, TextFormat};
 use eframe::egui::{
@@ -160,7 +161,7 @@ impl Browser {
                     y += size.control() + heights.before_time;
                     let time = (column + 16.0).max(360.0).min(wide);
                     let place = Rect::from_min_size(pos2(left, y), vec2(time, 84.0));
-                    split::part(ui, place, "time", |ui| self.time_line(ui, &row));
+                    split::part(ui, place, "time", |ui| self.time_line(ui, &row, cx));
                     let top = all.bottom() - heights.bottom - heights.series_row();
                     let place = Rect::from_min_max(
                         pos2(left - 4.0, top - 4.0),
@@ -293,12 +294,20 @@ impl Browser {
         if row.locked {
             parts.push("locked".into());
         }
+        if row.merged_count > 0 {
+            let words = super::table::merged_words(row.merged_count, false);
+            parts.push(words.trim_start_matches(", ").to_owned());
+        }
         parts.retain(|p| !p.is_empty());
         if row.conflict_count > 0 {
             parts.push("files need a decision".into());
-            return (parts.join(", "), WARN);
         }
-        (parts.join(", "), DIM)
+        if row.merged_patients {
+            // First, because a narrow window has no room for all of it.
+            parts.insert(0, "Different patients merged".into());
+        }
+        let warned = row.conflict_count > 0 || row.merged_patients;
+        (parts.join(", "), if warned { WARN } else { DIM })
     }
 
     fn buttons(&mut self, ui: &mut Ui, row: &StudyRow, size: Size, cx: &mut BrowserContext) {
@@ -344,14 +353,17 @@ impl Browser {
 
     /// All studies of the patient. The one on the page has a ring, and the one that it would be
     /// compared with has its own colour.
-    fn time_line(&mut self, ui: &mut Ui, row: &StudyRow) {
+    fn time_line(&mut self, ui: &mut Ui, row: &StudyRow, cx: &BrowserContext) {
         let known = self.history.iter().any(|r| r.id == row.id);
         let rows: Vec<&StudyRow> = match known {
             true => self.history.iter().rev().collect(),
             false => vec![row],
         };
         let earlier = self.earlier.filter(|e| e.0 == row.id).map(|e| e.1);
-        let days = rows.iter().filter_map(|r| dates::number(&r.study_date));
+        let away = &cx.distant.0;
+        let days = rows.iter().map(|r| &r.study_date);
+        let days = days.chain(away.iter().map(|d| &d.date));
+        let days = days.filter_map(|d| dates::number(d));
         let (first, last) = days.fold((i32::MAX, i32::MIN), |(a, b), d| (a.min(d), b.max(d)));
         let count = |text: &str| {
             let same = rows
@@ -359,12 +371,25 @@ impl Browser {
                 .filter(|r| dates::brief(&r.study_date, false) == text);
             same.count()
         };
-        let moments: Vec<Moment> = rows
+        let place = |date: &str| match last - first {
+            ..=0 => 0.0,
+            all => (dates::number(date).unwrap_or(first) - first) as f32 / all as f32,
+        };
+        let times = rows.iter();
+        let times = times.map(|r| (r.study_date.as_str(), r.study_time.as_str()));
+        let spots = distant::merge(&times.collect::<Vec<_>>(), away);
+        let moments: Vec<Moment> = spots
             .iter()
-            .map(|r| {
+            .map(|spot| {
+                let r = match spot {
+                    Spot::Here(i) => rows[*i],
+                    Spot::Away(i) => {
+                        let when = dates::brief(&away[*i].date, false);
+                        return away[*i].moment(when, place(&away[*i].date));
+                    }
+                };
                 let when = dates::brief(&r.study_date, false);
                 let exact = count(&when) > 1;
-                let day = dates::number(&r.study_date).unwrap_or(first);
                 Moment {
                     when: if exact {
                         dates::brief(&r.study_date, true)
@@ -372,33 +397,37 @@ impl Browser {
                         when
                     },
                     what: r.modalities.join(" "),
-                    place: match last - first {
-                        ..=0 => 0.0,
-                        all => (day - first) as f32 / all as f32,
-                    },
+                    place: place(&r.study_date),
                     color: match () {
                         _ if r.id == row.id => look::NOW,
                         _ if earlier == Some(r.id) => look::BEFORE,
                         _ => look::REST,
                     },
                     chosen: r.id == row.id,
+                    away: false,
                 }
             })
             .collect();
         let ids: Vec<_> = rows.iter().map(|r| r.id).collect();
         let width = ui.available_width();
         // Many studies need more room than there is.
-        let needed = moments.len() as f32 * 84.0;
+        let needed = moments.len() as f32 * 84.0 + away.len() as f32 * 70.0;
         let clicked = egui::ScrollArea::horizontal()
             .id_salt(("time", ids.first()))
             .stick_to_right(true)
             .auto_shrink([false, true])
             .show(ui, |ui| widgets::timeline(ui, &moments, width.max(needed)));
-        if let Some(study) = clicked.inner.and_then(|i| ids.get(i).copied())
-            && let Some((place, _)) = self.selection.focus()
-        {
-            self.select(place, study);
+        match clicked.inner.and_then(|i| spots.get(i).copied()) {
+            Some(Spot::Away(i)) => distant::choose(ui, &away[i]),
+            Some(Spot::Here(i)) => {
+                if let Some((place, _)) = self.selection.focus() {
+                    self.select(place, ids[i]);
+                }
+            }
+            None => {}
         }
+        distant::panel(ui, away, cx.services);
+        distant::note(ui, ui.max_rect(), cx.distant.1.as_ref());
     }
 
     fn series_cards(&mut self, ui: &mut Ui, side: f32, cx: &mut BrowserContext) {

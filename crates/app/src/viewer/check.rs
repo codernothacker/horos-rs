@@ -100,7 +100,9 @@ impl StudyView {
                 let overlay = shown.frame.overlay_image(reduce, OVERLAY);
                 let overlay = overlay.as_ref().filter(|_| cell.shows_overlay());
                 let lines = overlay.map(|o| Above::Lines(o, reduce));
-                let fused = cell.fused(content.over());
+                // A flattened one is in the pixels already.
+                let over = content.over().filter(|_| content.changes.flat.is_none());
+                let fused = cell.fused(over);
                 let clut = fused.as_ref().map(|f| CLUTS[f.look.clut].table(f.table));
                 let slice = cell.slice();
                 let layer = match (slice.and_then(|s| s.frame.as_ref()), &fused, &clut) {

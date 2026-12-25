@@ -46,6 +46,7 @@ mod fill;
 pub mod horos;
 mod mask;
 mod measure;
+mod morph;
 mod roi;
 mod shape;
 mod spline;
@@ -56,9 +57,10 @@ mod volume;
 
 pub use mask::Mask;
 pub use measure::{
-    LengthUnit, Spacing, SpacingOrigin, angle_degrees, area, format_length_mm, length,
+    LengthUnit, Spacing, SpacingOrigin, angle_degrees, area, calibrated, format_length_mm, length,
     length_3d_mm, perimeter,
 };
+pub use morph::{GENERATED, missing_rois};
 pub use roi::Roi;
 pub use shape::{Hit, HitParams, Point, Shape, hit_test};
 pub use spline::CURVE_TOLERANCE;
