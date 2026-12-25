@@ -549,7 +549,7 @@ fn rois_of_all_kinds_make_a_table_with_units() {
 
     // The picture says the same.
     let sheet = measured.sheet;
-    assert_eq!((sheet.len(), sheet.left_out), (12, 0));
+    assert_eq!((sheet.len(), sheet.left_out), (13, 0));
     let place = &snapshot.images[0].place;
     let cancel = CancelToken::default();
     let images = films::source();

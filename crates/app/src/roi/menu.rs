@@ -16,7 +16,7 @@ impl Rois {
         if ui.add_enabled(edits, import).clicked() {
             self.pick_files();
         }
-        self.save_entries(ui);
+        search::sub(ui, "Save ROIs for Horos", |ui| self.save_entries(ui));
         if ui.button("Save Values as a Table (CSV)…").clicked() {
             self.start_table();
         }

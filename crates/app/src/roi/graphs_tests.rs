@@ -37,14 +37,14 @@ fn the_histogram_follows_the_roi() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     go_to(&mut p, 0);
-    // The columns 100 to 109 and the rows 40 to 44, beside the panel.
+    // The columns 170 to 179 and the rows 40 to 44, beside the panel.
     take(&mut p, Key::Q);
-    pull(&mut p, &[(99.5, 39.5), (109.5, 44.5)]);
+    pull(&mut p, &[(169.5, 39.5), (179.5, 44.5)]);
     settle(&mut p);
     rois(&mut p).start_graph(Kind::Histogram);
     for moved in [0, 7] {
         found(&mut p, Kind::Histogram);
-        let values = (40..45).flat_map(|y| (100..110).map(move |x| value(x + moved, y, 1)));
+        let values = (40..45).flat_map(|y| (170..180).map(move |x| value(x + moved, y, 1)));
         let values: Vec<f64> = values.collect();
         let min = values.iter().copied().fold(f64::MAX, f64::min);
         let max = values.iter().copied().fold(f64::MIN, f64::max);
@@ -64,8 +64,10 @@ fn the_histogram_follows_the_roi() {
         // Seven columns to the right.
         take(&mut p, Key::M);
         if moved == 0 {
-            pull(&mut p, &[(104.0, 42.0), (108.0, 42.0), (111.0, 42.0)]);
+            pull(&mut p, &[(174.0, 42.0), (178.0, 42.0), (181.0, 42.0)]);
             settle(&mut p);
+            let ends = last(&mut p).shape.ends();
+            assert!((ends[0].x - 176.5).abs() < 0.05, "{ends:?}");
         }
     }
     // Without a selection there is nothing to show, and no old values.
