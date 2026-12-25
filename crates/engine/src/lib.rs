@@ -26,6 +26,7 @@ mod layout;
 mod less;
 mod loader;
 mod order;
+mod own;
 mod pair;
 mod protocol;
 mod reference;
@@ -52,7 +53,7 @@ pub use annotation::{
     direction_label, edge_labels, header_edge_labels, probe, scale_bar,
 };
 pub use cine::{Cine, CineMode, CineTiming, Direction, RateMeter};
-pub use color_table::{ColorTable, color_table, color_table_names};
+pub use color_table::{ColorTable, color_table, color_table_names, named_color_table};
 pub use edits::{Channel, Edits, Mask, Tint, edited, in_grey, moved_plane};
 pub use filter::{Kernel, LARGEST_WEIGHT, filtered};
 pub use fit::{Corner, FitLine, Fitted, fit_text};
@@ -60,6 +61,11 @@ pub use layout::{Grid, Rect, Tiling};
 pub use less::{Limits, OUTSIDE, less_series};
 pub use loader::{Focus, FrameLoader, FrameStatus, LoaderConfig, LoaderStats, Series};
 pub use order::{SortBy, SortKey, sorted};
+pub use own::{
+    ColorStop, LONGEST_NAME, MOST_OWN, Own, OwnColorTable, OwnOpacityTable, OwnWindow, Texts,
+    clean_name, find_opacity_table, opacity_table, opacity_tables, own, own_color_tables,
+    own_windows,
+};
 pub use pair::{HandMatch, PairSettings, Place, Relation, check_size, follow_pair, pair_lines};
 pub use protocol::{
     Hanging, HangingProtocol, LayoutRule, Placement, PlaneKind, SeriesRule, SeriesSummary,

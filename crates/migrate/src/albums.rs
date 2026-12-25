@@ -140,6 +140,7 @@ fn albums(list: &Value, context: &Context) -> Option<Vec<Listed>> {
 /// A file with albums, without a library to compare it with.
 #[cfg(feature = "fuzzing")]
 pub fn fuzz_albums(data: &[u8]) {
+    let _ = crate::read_tables(data, "x");
     let Some(list) = plist::read(data) else {
         return;
     };
