@@ -14,15 +14,15 @@ use dicom_dictionary_std::{StandardDataDictionary, tags, uids};
 use viewer_dicom_core::bounded::{
     self, Encoding, Header, ITEM, ITEM_END, Reader, SEQUENCE_END, UNDEFINED, has_long_length,
 };
-use viewer_dicom_core::{DicomError, DicomFile};
+use viewer_dicom_core::{DicomError, DicomFile, Photometric, encode_jpeg_2000};
 
 use crate::wire;
 
 /// Uncompressed pixels are built in memory.
 const MAX_PIXELS: u64 = 2 << 30;
 
-/// Elements to replace or add, or `None` to leave out.
-type Changes = BTreeMap<Tag, Option<([u8; 2], Vec<u8>)>>;
+/// Elements to replace or add, encoded with their headers, or `None` to leave out.
+type Changes = BTreeMap<Tag, Option<Vec<u8>>>;
 
 /// Whether the pixels have to be decoded to write this without compression.
 pub(crate) fn is_compressed(syntax: &str) -> bool {
@@ -55,6 +55,76 @@ pub(crate) fn to_explicit(data_set: &[u8], file: &DicomFile) -> Option<Vec<u8>> 
 }
 
 fn convert(data_set: &[u8], file: &DicomFile) -> Option<Vec<u8>> {
+    let changes = match is_compressed(&file.metadata().transfer_syntax_uid) {
+        true => decoded(file)?,
+        false => Changes::new(),
+    };
+    with_changes(data_set, file, &changes)
+}
+
+/// The data set in Explicit VR Little Endian with JPEG 2000 without loss. `None` when it cannot
+/// have that: compressed already, Big Endian, no whole numbers of up to 16 bits, more than
+/// [`MAX_PIXELS`], or something in the unused bits of the pixels.
+pub(crate) fn to_jpeg_2000(data_set: &[u8], file: &DicomFile) -> Option<Vec<u8>> {
+    let run = || with_changes(data_set, file, &encoded(file)?);
+    catch_unwind(AssertUnwindSafe(run)).ok()?
+}
+
+/// Compressed frames, one fragment for each.
+fn encoded(file: &DicomFile) -> Option<Changes> {
+    if is_compressed(&file.metadata().transfer_syntax_uid) {
+        return None;
+    }
+    pixel_bytes(file).filter(|n| *n <= MAX_PIXELS)?;
+    let info = file.image().ok()?;
+    let mut offsets: Vec<u8> = Vec::new();
+    let mut frames: Vec<u8> = Vec::new();
+    let mut photometric = info.photometric;
+    for frame in 0..info.frames {
+        let stored = file.decode_stored(frame).ok()?;
+        photometric = stored.image.photometric;
+        offsets.extend(u32::try_from(frames.len()).ok()?.to_le_bytes());
+        let mut code = encode_jpeg_2000(&stored).ok()?;
+        if code.len() % 2 == 1 {
+            code.push(0);
+        }
+        wire::put_header(&mut frames, ITEM, *b"  ", u32::try_from(code.len()).ok()?);
+        frames.extend(code);
+    }
+    let mut pixels = Vec::with_capacity(frames.len() + offsets.len() + 28);
+    wire::put_header(&mut pixels, tags::PIXEL_DATA, *b"OB", UNDEFINED);
+    wire::put_header(&mut pixels, ITEM, *b"  ", offsets.len() as u32);
+    pixels.extend(offsets);
+    pixels.append(&mut frames);
+    wire::put_header(&mut pixels, SEQUENCE_END, *b"  ", 0);
+    let term = match photometric {
+        Photometric::Rgb => "YBR_RCT",
+        other => other.defined_term()?,
+    };
+    let mut changes = Changes::from([
+        (
+            tags::PHOTOMETRIC_INTERPRETATION,
+            element(tags::PHOTOMETRIC_INTERPRETATION, *b"CS", term.as_bytes()),
+        ),
+        (tags::PIXEL_DATA, Some(pixels)),
+        (tags::EXTENDED_OFFSET_TABLE, None),
+        (tags::EXTENDED_OFFSET_TABLE_LENGTHS, None),
+        (tags::ENCAPSULATED_PIXEL_DATA_VALUE_TOTAL_LENGTH, None),
+    ]);
+    if info.samples_per_pixel > 1 {
+        let zero = element(tags::PLANAR_CONFIGURATION, *b"US", &[0, 0]);
+        changes.insert(tags::PLANAR_CONFIGURATION, zero);
+    }
+    Some(changes)
+}
+
+fn element(tag: Tag, vr: [u8; 2], value: &[u8]) -> Option<Vec<u8>> {
+    let mut out = Vec::with_capacity(value.len() + 13);
+    wire::put(&mut out, tag, vr, value);
+    Some(out)
+}
+
+fn with_changes(data_set: &[u8], file: &DicomFile, changes: &Changes) -> Option<Vec<u8>> {
     let syntax = file.metadata().transfer_syntax_uid.as_str();
     let inflated;
     let (data_set, encoding) = match syntax {
@@ -65,10 +135,6 @@ fn convert(data_set: &[u8], file: &DicomFile) -> Option<Vec<u8>> {
         }
         other => (data_set, Encoding::of(other)),
     };
-    let changes = match is_compressed(syntax) {
-        true => decoded(file)?,
-        false => Changes::new(),
-    };
     let len = data_set.len() as u64;
     let mut walk = Walk {
         data: data_set,
@@ -76,7 +142,7 @@ fn convert(data_set: &[u8], file: &DicomFile) -> Option<Vec<u8>> {
         signed: false,
     };
     let mut out = Vec::with_capacity(data_set.len());
-    walk.main(&changes, encoding, &mut out)?;
+    walk.main(changes, encoding, &mut out)?;
     Some(out)
 }
 
@@ -106,28 +172,27 @@ fn decoded(file: &DicomFile) -> Option<Changes> {
     if pixels.len() % 2 == 1 {
         pixels.push(0);
     }
-    let us = |v: u32| Some((*b"US", (v as u16).to_le_bytes().to_vec()));
-    let cs = |v: &str| {
-        let mut v = v.as_bytes().to_vec();
-        v.resize(v.len().next_multiple_of(2), b' ');
-        Some((*b"CS", v))
+    let us = |tag, v: u32| (tag, element(tag, *b"US", &(v as u16).to_le_bytes()));
+    let cs = |tag, v: &str| (tag, element(tag, *b"CS", v.as_bytes()));
+    let planar = match image.samples_per_pixel > 1 {
+        true => us(tags::PLANAR_CONFIGURATION, 0),
+        false => (tags::PLANAR_CONFIGURATION, None),
     };
-    let planar = (image.samples_per_pixel > 1).then(|| us(0)).flatten();
-    let interpretation = cs(image.photometric.defined_term()?);
+    let interpretation = image.photometric.defined_term()?;
     let vr = if image.bits_allocated > 8 {
         *b"OW"
     } else {
         *b"OB"
     };
     let mut changes = Changes::from([
-        (tags::SAMPLES_PER_PIXEL, us(image.samples_per_pixel)),
-        (tags::PHOTOMETRIC_INTERPRETATION, interpretation),
-        (tags::PLANAR_CONFIGURATION, planar),
-        (tags::BITS_ALLOCATED, us(image.bits_allocated)),
-        (tags::BITS_STORED, us(image.bits_stored)),
-        (tags::HIGH_BIT, us(image.high_bit)),
-        (tags::PIXEL_REPRESENTATION, us(image.signed.into())),
-        (tags::PIXEL_DATA, Some((vr, pixels))),
+        us(tags::SAMPLES_PER_PIXEL, image.samples_per_pixel),
+        cs(tags::PHOTOMETRIC_INTERPRETATION, interpretation),
+        planar,
+        us(tags::BITS_ALLOCATED, image.bits_allocated),
+        us(tags::BITS_STORED, image.bits_stored),
+        us(tags::HIGH_BIT, image.high_bit),
+        us(tags::PIXEL_REPRESENTATION, image.signed.into()),
+        (tags::PIXEL_DATA, element(tags::PIXEL_DATA, vr, &pixels)),
         (tags::EXTENDED_OFFSET_TABLE, None),
         (tags::EXTENDED_OFFSET_TABLE_LENGTHS, None),
         (tags::ENCAPSULATED_PIXEL_DATA_VALUE_TOTAL_LENGTH, None),
@@ -137,7 +202,7 @@ fn decoded(file: &DicomFile) -> Option<Changes> {
     ]);
     let from = file.metadata().transfer_syntax_uid.as_str();
     if from == uids::JPEG_BASELINE8_BIT || from == uids::JPEG_EXTENDED12_BIT {
-        changes.insert(tags::LOSSY_IMAGE_COMPRESSION, cs("01"));
+        changes.extend([cs(tags::LOSSY_IMAGE_COMPRESSION, "01")]);
     }
     Some(changes)
 }
@@ -173,12 +238,10 @@ impl<'a> Walk<'a> {
             if here == Some(ITEM_END) {
                 continue;
             }
-            while let Some((tag, value)) =
+            while let Some((_, element)) =
                 new.next_if(|(tag, _)| here.is_none_or(|here| **tag <= here))
             {
-                if let Some((vr, value)) = value {
-                    wire::put(out, *tag, *vr, value);
-                }
+                out.extend(element.iter().flatten());
             }
             let Some(header) = header else {
                 return Some(());

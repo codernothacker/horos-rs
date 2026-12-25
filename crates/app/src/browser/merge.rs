@@ -89,6 +89,8 @@ fn or_none(text: String) -> String {
 
 impl MergeDialog {
     pub fn arrived(&mut self, facts: Result<Facts, String>) {
+        // "Cancel" is at another place now, so it has to get the focus again.
+        self.focused = false;
         self.studies = Some(facts.map(|f| {
             let mut studies = f.studies;
             studies.sort_by_key(|s| self.order.iter().position(|id| *id == s.id));
@@ -236,6 +238,7 @@ pub struct PartsDialog {
 
 impl PartsDialog {
     pub fn arrived(&mut self, parts: Result<Vec<StudyPart>, String>) {
+        self.focused = false;
         self.parts = Some(parts);
     }
 

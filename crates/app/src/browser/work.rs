@@ -105,7 +105,7 @@ pub enum Done {
 }
 
 /// In the menu with the studies that were opened last.
-const RECENT: u32 = 15;
+const RECENT: u32 = 20;
 
 /// What is shown around the list.
 #[derive(Default, PartialEq)]

@@ -481,7 +481,7 @@ impl Inner {
     }
 
     /// A copy in progress.
-    fn part_path(&self, id: FileId) -> PathBuf {
+    pub fn part_path(&self, id: FileId) -> PathBuf {
         self.temp_path(&format!("{:010x}.part", id.0))
     }
 
@@ -838,7 +838,7 @@ impl Inner {
         Ok(copied)
     }
 
-    fn move_in(&self, from: &Path, kind: &str, id: FileId) -> Result<()> {
+    pub fn move_in(&self, from: &Path, kind: &str, id: FileId) -> Result<()> {
         let folder = self.shard(kind, id);
         let store = |f: &dyn Fn() -> io::Result<()>| f().map_err(Error::io("store a file"));
         if !folder.is_dir() {

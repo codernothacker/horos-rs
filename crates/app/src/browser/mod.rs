@@ -5,6 +5,8 @@ mod albums;
 mod autoclean;
 mod card;
 mod changes;
+#[cfg(test)]
+mod data_tests;
 mod dates;
 mod decide;
 mod delete;

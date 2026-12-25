@@ -46,6 +46,7 @@ mod model;
 mod parse;
 mod pipeline;
 mod rebuild;
+mod recode;
 mod schema;
 mod search;
 mod store;
@@ -67,6 +68,7 @@ pub use import::{
 pub use library::Library;
 pub use model::*;
 pub use rebuild::Rebuilt;
+pub use recode::{LeftAlone, RecodeReport, RecodeStopped, Recoder};
 pub use text::file_name;
 pub use thumbs::{NoPicture, SeriesContent, Videos};
 

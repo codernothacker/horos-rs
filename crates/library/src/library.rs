@@ -413,6 +413,24 @@ impl Library {
         files.pop().ok_or(Error::NotFound("image"))
     }
 
+    /// Give images files with other pixel data and the same content, for example compressed
+    /// without loss. Each new file is compared with the old one before it takes its place;
+    /// linked files, locked studies and everything that does not come out the same stay as they
+    /// are. `progress` gets the number of files that were looked at.
+    ///
+    /// The paths of the frames change, and the old files go. A view of the study has to read
+    /// its frames again.
+    pub fn recode<W: Send>(
+        &self,
+        images: &[ImageId],
+        min_free: u64,
+        how: &dyn Recoder<W>,
+        cancel: &AtomicBool,
+        progress: &(dyn Fn(usize) + Sync),
+    ) -> Result<RecodeReport<W>> {
+        recode::run(&self.inner, images, min_free, how, cancel, progress)
+    }
+
     /// Files with this SOP Instance UID; empty when there are none.
     ///
     /// Normally there is one. The library keeps a UID once per study, so there

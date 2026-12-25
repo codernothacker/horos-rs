@@ -20,7 +20,7 @@ const NONE: Modifiers = Modifiers::NONE;
 const CTRL: Modifiers = Modifiers::COMMAND;
 
 /// A library with this many made-up studies.
-fn small(folder: &Path, studies: u32) -> Program {
+pub(super) fn small(folder: &Path, studies: u32) -> Program {
     let make = |data: &Path| make_test_data::browser::make_some(data, studies);
     let mut p = with_data(folder, studies, make);
     app(&mut p).report = None;
@@ -41,13 +41,13 @@ fn with_conflicts(folder: &Path) -> Program {
     p
 }
 
-fn idle(p: &mut Program) {
+pub(super) fn idle(p: &mut Program) {
     // What was clicked in the last step.
     p.run_steps(2);
     until(p, "idle", |a| a.browser.idle());
 }
 
-fn click(p: &mut Program, label: &str) {
+pub(super) fn click(p: &mut Program, label: &str) {
     // A dialog that has just opened finds its place with the first frames.
     p.run_steps(2);
     if label == "File" {
@@ -64,12 +64,12 @@ fn type_in(p: &mut Program, field: &str, text: &str) {
     p.run_steps(2);
 }
 
-fn key(p: &mut Program, modifiers: Modifiers, key: Key) {
+pub(super) fn key(p: &mut Program, modifiers: Modifiers, key: Key) {
     p.key_press_modifiers(modifiers, key);
     p.run_steps(2);
 }
 
-fn study(p: &mut Program, index: u32) -> StudyId {
+pub(super) fn study(p: &mut Program, index: u32) -> StudyId {
     app(p).browser.row(index).unwrap().id
 }
 
@@ -83,7 +83,7 @@ fn click_row(p: &mut Program, index: u32, modifiers: Modifiers) {
     p.run_steps(2);
 }
 
-fn select(p: &mut Program, indexes: &[u32]) {
+pub(super) fn select(p: &mut Program, indexes: &[u32]) {
     let ids: Vec<StudyId> = indexes.iter().map(|i| study(p, *i)).collect();
     let list = &mut app(p).browser;
     list.select(indexes[0], ids[0]);
@@ -93,11 +93,11 @@ fn select(p: &mut Program, indexes: &[u32]) {
     idle(p);
 }
 
-fn library(p: &mut Program) -> Library {
+pub(super) fn library(p: &mut Program) -> Library {
     app(p).library().unwrap().clone()
 }
 
-fn total(p: &mut Program) -> u32 {
+pub(super) fn total(p: &mut Program) -> u32 {
     idle(p);
     app(p).browser.total().unwrap()
 }
@@ -109,7 +109,7 @@ fn trouble(p: &mut Program) -> String {
 }
 
 /// Image files below a folder.
-fn files(folder: &Path) -> Vec<PathBuf> {
+pub(super) fn files(folder: &Path) -> Vec<PathBuf> {
     let mut found = Vec::new();
     for entry in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let path = entry.path();
@@ -123,7 +123,7 @@ fn files(folder: &Path) -> Vec<PathBuf> {
     found
 }
 
-fn enabled(p: &Program, label: &str) -> bool {
+pub(super) fn enabled(p: &Program, label: &str) -> bool {
     !p.get_by_label(label).accesskit_node().is_disabled()
 }
 
