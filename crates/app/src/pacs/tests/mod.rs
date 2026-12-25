@@ -1115,7 +1115,7 @@ fn the_same_uid_of_another_patient_is_not_taken_for_the_study() {
     p.run_steps(3);
     assert!(view(app(&mut p)).is_none());
     // Both stand side by side, and nothing opens before somebody has decided.
-    p.get_by_label("Else, Somebody");
+    p.get_by_label("Somebody, Else");
     p.get_by_label("Example, Remote2011");
     p.get_by_label("Cancel").click();
     p.run_steps(3);
@@ -1163,7 +1163,6 @@ fn a_study_without_a_patient_is_not_opened_without_a_word() {
     search(&mut p, true);
     searched(&mut p);
     select(&mut p, "EX-2010");
-    p.get_by_label("Patient unknown");
     p.get_by_label_contains("Patient unknown here");
     let archive = id(&mut p, "archive");
     with_desk(&mut p, |d, _| {

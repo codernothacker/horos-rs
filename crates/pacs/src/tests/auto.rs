@@ -407,7 +407,8 @@ fn another_spelling_is_the_same_study() {
 fn a_study_that_was_merged_into_another_one_is_counted_alone() {
     let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
     let one = side.import(&write_study(dir.path(), 1, 2));
-    let other = side.import(&write_study(&dir.path().join("b"), 2, 3));
+    let second = tempfile::tempdir().unwrap();
+    let other = side.import(&write_study(second.path(), 2, 3));
     side.library.merge_studies(one, &[other]).unwrap();
     let rows = Copies::filed(&side.library, &study_uid(1)).unwrap();
     assert_eq!((rows.len(), rows[0].study, rows[0].images), (1, one, 2));
