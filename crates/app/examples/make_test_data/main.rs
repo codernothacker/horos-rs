@@ -19,6 +19,7 @@ pub mod metadata;
 pub mod migrate;
 pub mod mpr;
 pub mod network;
+pub mod output;
 pub mod pacs;
 pub mod plugins;
 pub mod print;
@@ -60,6 +61,7 @@ fn main() {
             let made = media::make(&folder);
             Some(made.and_then(|n| Ok(n + media::with_rois(&folder)?)))
         }
+        Some("output") => Some(output::make(&folder)),
         Some("report") => Some(report::make(&folder)),
         Some("tools") => Some(tools::make(&folder)),
         Some("roi" | "measure") => Some(roi::make(&folder)),

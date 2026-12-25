@@ -1,7 +1,7 @@
 //! The printers of Windows: the dialog of the system, what the driver says about the paper, and
 //! rows of dots for it. Nothing is decided here.
 
-use super::printer::{Output, PerSheet, Printer, Printing, per_sheet};
+use super::printer::{Note, Output, PerSheet, Printer, Printing, per_sheet};
 use std::ffi::c_void;
 use std::io;
 use std::os::windows::ffi::OsStrExt;
@@ -242,6 +242,7 @@ fn describe(name: String, setup: Vec<u64>) -> Result<Printer, String> {
         percent,
         per_sheet: ticket.map_or(PerSheet::Unknown, |t| per_sheet(&t)),
         setup,
+        dicom: None,
     })
 }
 
@@ -531,11 +532,11 @@ impl Output for Job {
         check(unsafe { EndPage(self.dc.0) })
     }
 
-    fn finish(mut self: Box<Self>) -> Result<()> {
+    fn finish(mut self: Box<Self>) -> Result<Vec<Note>> {
         // SAFETY: the job has begun, and all its pages have ended.
         check(unsafe { EndDoc(self.dc.0) })?;
         self.finished = true;
-        Ok(())
+        Ok(Vec::new())
     }
 }
 

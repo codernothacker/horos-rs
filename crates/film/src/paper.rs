@@ -32,7 +32,7 @@ impl Rect {
         }
     }
 
-    pub(crate) fn inset(&self, by: f64) -> Self {
+    pub fn inset(&self, by: f64) -> Self {
         Self {
             x: self.x + by,
             y: self.y + by,

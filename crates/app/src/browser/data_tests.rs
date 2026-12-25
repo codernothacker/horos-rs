@@ -304,6 +304,7 @@ fn copies_without_the_patient_still_say_that_the_sides_are_a_guess() {
         study_description: "Raw",
         date: "20200101",
         time: "120000",
+        place: None,
     };
     let mut n = 0;
     let mut uid = || {
@@ -517,6 +518,7 @@ fn a_merged_study_does_not_stay_selected_on_the_page_of_patients() {
             study_description: date,
             date,
             time: "120000",
+            place: None,
         };
         let more = more.join(date);
         std::fs::create_dir_all(&more).unwrap();
@@ -551,4 +553,73 @@ fn a_merged_study_does_not_stay_selected_on_the_page_of_patients() {
     idle(&mut p);
     assert_eq!(total(&mut p), 4, "patients");
     assert_eq!(app(&mut p).browser.selected(), [into]);
+}
+
+/// Reads quoted cells as a spreadsheet does.
+fn cells(text: &str, separator: char) -> Vec<Vec<String>> {
+    let mut rows = vec![vec![String::new()]];
+    let (mut quoted, mut letters) = (false, text.chars().peekable());
+    while let Some(c) = letters.next() {
+        match c {
+            '"' if quoted && letters.peek() == Some(&'"') => {
+                rows.last_mut().unwrap().last_mut().unwrap().push('"');
+                letters.next();
+            }
+            '"' => quoted = !quoted,
+            c if !quoted && c == separator => rows.last_mut().unwrap().push(String::new()),
+            '\r' if !quoted => {}
+            '\n' if !quoted => rows.push(vec![String::new()]),
+            c => rows.last_mut().unwrap().last_mut().unwrap().push(c),
+        }
+    }
+    rows.pop();
+    rows
+}
+
+#[test]
+fn the_list_is_saved_without_formulas() {
+    use super::super::testing::make_test_data::output;
+    use viewer_library::Separator;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_data(folder.path(), 2, output::make);
+    app(&mut p).browser.ask_save_list();
+    idle(&mut p);
+    p.get_by_label("Save Database List As");
+    p.get_by_label("Save 2 studies…");
+    let file = folder.path().join("list.csv");
+    let dialog = app(&mut p).browser.list_dialog().unwrap();
+    (dialog.all_columns, dialog.separator) = (true, Separator::Semicolon);
+    app(&mut p).browser.save_list(file.clone());
+    idle(&mut p);
+    p.get_by_label_contains("The file has the names of the patients in it.");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let rows = cells(text.strip_prefix('\u{feff}').unwrap(), ';');
+    assert_eq!(rows.len(), 3);
+    let at = |title: &str| rows[0].iter().position(|t| t == title).unwrap();
+    assert!(!rows[0].iter().any(|t| t == "Report"));
+    let of = |id: &str| rows.iter().find(|r| r[at("Patient ID")] == id).unwrap();
+    let first = of(output::ID);
+    assert_eq!(first[at("Patient name")], "Example, Output");
+    assert_eq!(first[at("Date of Birth")], "1970-01-31");
+    assert_eq!(first[at("Date Acquired")], "2025-03-14 10:15:00");
+    assert_eq!(first[at("# im")], "16");
+    assert_eq!(
+        first[at("Study Description")],
+        "Made-up volume; lines, and steps"
+    );
+    let other = of("'+49 30");
+    assert_eq!(other[at("Study Description")], "'=2+5");
+    assert_eq!(other[at("Patient name")], "Example, \"Quoted\"");
+
+    // Only one of them, with the columns that are shown.
+    select(&mut p, &[0]);
+    app(&mut p).browser.ask_save_list();
+    idle(&mut p);
+    click(&mut p, "Only the selected: 1 study");
+    app(&mut p).browser.save_list(file.clone());
+    idle(&mut p);
+    let text = std::fs::read_to_string(&file).unwrap();
+    let rows = cells(text.trim_start_matches('\u{feff}'), ',');
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][0], "Patient name");
 }

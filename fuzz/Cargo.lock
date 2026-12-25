@@ -4550,6 +4550,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-dicom-print"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "dicom-object",
+ "serde",
+ "thiserror 2.0.24",
+ "tokio",
+ "viewer-net",
+]
+
+[[package]]
 name = "viewer-engine"
 version = "0.0.1"
 dependencies = [
@@ -4659,6 +4672,7 @@ dependencies = [
  "viewer-cpr",
  "viewer-deid",
  "viewer-dicom-core",
+ "viewer-dicom-print",
  "viewer-engine",
  "viewer-fetch",
  "viewer-film",

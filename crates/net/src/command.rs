@@ -3,6 +3,7 @@
 use crate::error::{Error, ProtocolError, Result};
 use crate::status::Status;
 use crate::uid;
+use dicom_core::Tag;
 use std::collections::BTreeMap;
 
 pub(crate) mod field {
@@ -12,6 +13,12 @@ pub(crate) mod field {
     pub const C_MOVE_RQ: u16 = 0x0021;
     pub const C_ECHO_RQ: u16 = 0x0030;
     pub const C_CANCEL_RQ: u16 = 0x0FFF;
+    pub const N_EVENT_REPORT_RQ: u16 = 0x0100;
+    pub const N_GET_RQ: u16 = 0x0110;
+    pub const N_SET_RQ: u16 = 0x0120;
+    pub const N_ACTION_RQ: u16 = 0x0130;
+    pub const N_CREATE_RQ: u16 = 0x0140;
+    pub const N_DELETE_RQ: u16 = 0x0150;
     /// Bit set in the command field of every response.
     pub const RESPONSE: u16 = 0x8000;
 }
@@ -19,6 +26,7 @@ pub(crate) mod field {
 /// Element numbers in group 0000.
 pub(crate) mod elem {
     pub const AFFECTED_SOP_CLASS: u16 = 0x0002;
+    pub const REQUESTED_SOP_CLASS: u16 = 0x0003;
     pub const COMMAND_FIELD: u16 = 0x0100;
     pub const MESSAGE_ID: u16 = 0x0110;
     pub const RESPONDED_ID: u16 = 0x0120;
@@ -27,6 +35,10 @@ pub(crate) mod elem {
     pub const DATA_SET_TYPE: u16 = 0x0800;
     pub const STATUS: u16 = 0x0900;
     pub const AFFECTED_SOP_INSTANCE: u16 = 0x1000;
+    pub const REQUESTED_SOP_INSTANCE: u16 = 0x1001;
+    pub const EVENT_TYPE: u16 = 0x1002;
+    pub const ATTRIBUTES: u16 = 0x1005;
+    pub const ACTION_TYPE: u16 = 0x1008;
     pub const REMAINING: u16 = 0x1020;
     pub const COMPLETED: u16 = 0x1021;
     pub const FAILED: u16 = 0x1022;
@@ -43,6 +55,14 @@ impl Command {
     pub fn request(command: u16, message_id: u16, sop_class: &str) -> Self {
         Self::default()
             .uid(elem::AFFECTED_SOP_CLASS, sop_class)
+            .u16(elem::COMMAND_FIELD, command)
+            .u16(elem::MESSAGE_ID, message_id)
+            .u16(elem::DATA_SET_TYPE, NO_DATA_SET)
+    }
+
+    /// A request that still lacks its SOP class.
+    pub fn to_be_completed(command: u16, message_id: u16) -> Self {
+        Self::default()
             .u16(elem::COMMAND_FIELD, command)
             .u16(elem::MESSAGE_ID, message_id)
             .u16(elem::DATA_SET_TYPE, NO_DATA_SET)
@@ -76,6 +96,13 @@ impl Command {
 
     pub fn u16(mut self, element: u16, value: u16) -> Self {
         self.0.insert(element, value.to_le_bytes().to_vec());
+        self
+    }
+
+    pub fn tags(mut self, element: u16, tags: &[Tag]) -> Self {
+        let numbers = tags.iter().flat_map(|t| [t.group(), t.element()]);
+        self.0
+            .insert(element, numbers.flat_map(u16::to_le_bytes).collect());
         self
     }
 

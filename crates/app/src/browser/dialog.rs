@@ -6,6 +6,7 @@ use super::autoclean::CleanDialog;
 use super::changes::CommentDialog;
 use super::decide::DecideDialog;
 use super::delete::DeleteDialog;
+use super::list_file::ListDialog;
 use super::merge::{MergeDialog, PartsDialog};
 use super::pack::PackDialog;
 use super::papers::PapersDialog;
@@ -30,6 +31,7 @@ pub enum Dialog {
     Raw(Box<RawDialog>),
     Url(Box<UrlDialog>),
     Albums(AlbumsDialog),
+    List(ListDialog),
 }
 
 impl Dialog {
@@ -39,6 +41,7 @@ impl Dialog {
             Self::Comment(_) => 460.0,
             Self::Delete(_)
             | Self::Albums(_)
+            | Self::List(_)
             | Self::Url(_)
             | Self::Pack(_)
             | Self::Papers(_)
@@ -186,6 +189,7 @@ impl Browser {
                     Dialog::Raw(d) => d.ui(ui, self),
                     Dialog::Url(d) => d.ui(ui, self),
                     Dialog::Albums(d) => d.ui(ui, self),
+                    Dialog::List(d) => d.ui(ui, self),
                 }
             });
         // A click beside the dialog does nothing: it would throw away what was typed.

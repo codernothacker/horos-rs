@@ -18,7 +18,6 @@ const SIZE: f64 = 3.0;
 const CONTROL: f64 = 50.0;
 /// Smaller images make no sense, mm.
 const LEAST: f64 = 8.0;
-const INK: [u8; 3] = [0; 3];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Scaling {
@@ -55,6 +54,9 @@ pub struct Layout {
     pub text: bool,
     /// Colour of the drawings that come with the images, if they are wanted.
     pub overlays: Option<[u8; 3]>,
+    /// The page is black with white text, as on film. White paper around the images would
+    /// dazzle on a light box.
+    pub black: bool,
 }
 
 impl Default for Layout {
@@ -67,6 +69,7 @@ impl Default for Layout {
             identity: Identity::Show,
             text: true,
             overlays: None,
+            black: false,
         }
     }
 }
@@ -185,6 +188,10 @@ impl Film {
         })
     }
 
+    fn is_black(&self) -> bool {
+        self.dark || self.layout.black
+    }
+
     pub fn paper(&self) -> &Paper {
         &self.paper
     }
@@ -287,7 +294,7 @@ impl Film {
                 }
             }
             rgb.clear();
-            rgb.resize(line * count as usize, if self.dark { 0 } else { 255 });
+            rgb.resize(line * count as usize, if self.is_black() { 0 } else { 255 });
             let ops: Vec<&Op> = around
                 .iter()
                 .chain(strips.iter().filter_map(|s| s.1.as_ref()).flatten())
@@ -332,9 +339,10 @@ impl Film {
             return Vec::new();
         };
         let area = self.area;
+        let ink = if self.is_black() { [255; 3] } else { [0; 3] };
         let style = Style {
             size: SIZE,
-            color: INK,
+            color: ink,
             halo: false,
         };
         let step = SIZE * LINE;
@@ -373,10 +381,6 @@ impl Film {
             n => format!("   {n} ROIs without their names or texts"),
         };
         if self.dark {
-            let style = Style {
-                color: [255; 3],
-                ..style
-            };
             let y = area.bottom() - step;
             let mut text = format!("Not for diagnostic use{withheld}");
             if self.layout.identity == Identity::Show {
@@ -419,7 +423,7 @@ impl Film {
             writer.bar(
                 [area.right() - CONTROL, y + step * 0.75],
                 CONTROL,
-                INK,
+                ink,
                 false,
             );
             let at = [area.right() - CONTROL - 1.5, y];

@@ -108,6 +108,8 @@ pub enum Done {
     AlbumsRead(Option<std::result::Result<Vec<AlbumComing>, String>>),
     /// What to say about it. `None` when no name was chosen.
     AlbumsSaved(Option<std::result::Result<String, String>>),
+    /// The list was saved as text, with so many studies. `None` when no name was chosen.
+    ListSaved(Option<std::result::Result<usize, String>>),
     /// To be imported as raw data.
     RawFile(Option<PathBuf>),
     RawPicture(std::result::Result<RawPreview, String>),
@@ -360,6 +362,7 @@ impl Browser {
             Done::Packed(report) => self.packed(report),
             Done::AlbumsRead(coming) => self.albums_read(coming),
             Done::AlbumsSaved(done) => self.albums_saved(done),
+            Done::ListSaved(done) => self.list_saved(done),
             Done::RawFile(None) => {}
             Done::RawFile(Some(path)) if self.dialog.is_none() => self.open_raw(path),
             Done::RawFile(Some(_)) => {

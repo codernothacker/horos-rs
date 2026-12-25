@@ -2,6 +2,7 @@
 //! Query/Retrieve over TCP or TLS.
 //!
 //! * [`DicomClient`] is the SCU side: C-ECHO, C-STORE, C-FIND, C-MOVE and C-GET.
+//! * [`Session`] is the SCU side of the services with "N-", as printers want them.
 //! * [`ScpServer`] is the SCP side: C-ECHO and C-STORE, driven by a
 //!   [`StoreHandler`] which decides the status of every received object.
 //!
@@ -29,6 +30,7 @@ mod dataset;
 mod error;
 #[cfg(test)]
 mod hostile_tests;
+mod normalized;
 mod query;
 mod receive;
 mod scp;
@@ -40,6 +42,7 @@ pub mod uid;
 
 pub use dataset::read_file;
 pub use error::{AbortSource, Error, ProtocolError, Rejection, Result, TimeoutKind};
+pub use normalized::{Answer, Call, Event, Service, Session, is_ae_title};
 pub use query::{
     FindOutcome, GetOptions, Query, QueryLevel, RetrieveOutcome, RetrieveTarget, SubOperations,
 };

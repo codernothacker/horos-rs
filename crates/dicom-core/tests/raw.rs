@@ -28,6 +28,7 @@ const ABOUT: RawAbout = RawAbout {
     study_description: "Raw Data Secondary Capture",
     date: "20250131",
     time: "123000",
+    place: None,
 };
 
 /// Of two images of three by two.
