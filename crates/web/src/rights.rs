@@ -346,7 +346,10 @@ mod tests {
         let (away, link) = (dir.path().join("away"), dir.path().join("link"));
         std::fs::create_dir(&away).unwrap();
         // So that changed rights would look different.
-        assert!(run("icacls", &[away.to_str().unwrap(), "/grant", "*S-1-1-0:F"]));
+        assert!(run(
+            "icacls",
+            &[away.to_str().unwrap(), "/grant", "*S-1-1-0:F"]
+        ));
         let before = rights(&away);
         let (from, to) = (link.to_str().unwrap(), away.to_str().unwrap());
         assert!(run("cmd", &["/c", "mklink", "/J", from, to]));
