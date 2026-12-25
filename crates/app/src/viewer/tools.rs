@@ -29,6 +29,8 @@ pub struct Tools {
     pub(super) position_on: bool,
     /// The room that they had last at the right edge.
     aside: f32,
+    /// How high the card above the dock was last.
+    pub(super) card: f32,
     /// There is room for one of them only.
     one: bool,
     /// The panel moves the series on top and not the images.
@@ -61,6 +63,15 @@ impl Drop for Finding {
 }
 
 impl Tools {
+    /// Call it after the card was drawn.
+    pub(super) fn note_card(&mut self, ui: &Ui) {
+        let high = ui.min_rect().height();
+        if (std::mem::replace(&mut self.card, high) - high).abs() > 0.5 {
+            // The strip goes out of the way.
+            ui.ctx().request_repaint();
+        }
+    }
+
     pub fn settled(&self) -> bool {
         let navigator = self.navigator.as_ref().filter(|_| self.navigator_on);
         self.finding.is_none() && navigator.is_none_or(Navigator::settled)

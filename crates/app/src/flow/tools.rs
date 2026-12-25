@@ -444,21 +444,31 @@ impl Step for Same {
         // One pixel of the image is one of the screen, around the middle.
         for y in -45..45_i64 {
             for x in -45..45_i64 {
-                let [one, two] = [a, b].map(|area| {
+                let pixel = |area: &crate::viewer::Expected, right: i64, down: i64| {
                     let [left, top, width, height] = area.place.map(i64::from);
-                    let at = (top + height / 2 + y) * picture.width() as i64;
-                    picture.pixels()[(at + left + width / 2 + x) as usize].to_array()
-                });
-                coloured += u32::from(one[0].abs_diff(one[2]) > 40);
-                for (i, j) in one.iter().zip(two) {
-                    worst = worst.max(i.abs_diff(j));
+                    let row = top + height / 2 + y + down;
+                    let at = row * picture.width() as i64 + left + width / 2 + x + right;
+                    picture.pixels()[at as usize].to_array()
+                };
+                let two = pixel(b, 0, 0);
+                coloured += u32::from(two[0].abs_diff(two[2]) > 40);
+                // The images can lie half a pixel of the screen apart, so it has to be between
+                // the pixels around.
+                let around = (-1..=1).flat_map(|d| (-1..=1).map(move |r| (r, d)));
+                let around: Vec<[u8; 4]> = around.map(|(r, d)| pixel(a, r, d)).collect();
+                for (i, v) in two.into_iter().enumerate() {
+                    let values = around.iter().map(|p| p[i]);
+                    let least = values.clone().min().unwrap_or(0);
+                    let most = values.max().unwrap_or(255);
+                    worst = worst
+                        .max(least.saturating_sub(v))
+                        .max(v.saturating_sub(most));
                 }
             }
         }
         stage.note = Some(format!(
-            "{coloured} coloured pixels, the largest difference is {worst} of 255"
+            "{coloured} coloured pixels, at most {worst} of 255 outside of those around"
         ));
-        // The two may lie on the pixels of the screen in different ways.
         match worst {
             0..=3 if coloured > 50 => Ok(()),
             _ => Err(format!("{worst} of 255, {coloured} coloured")),

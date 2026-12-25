@@ -59,6 +59,8 @@ pub struct Stage {
     pub options: bool,
     /// How high the strip with the small images is, above that pill.
     pub strip: f32,
+    /// How high the pill or the card above the dock is.
+    pub card: f32,
     /// How wide the panels at the right edge are.
     pub aside: f32,
 }
@@ -103,7 +105,7 @@ impl Stage {
     /// The strip has its place above that of the pill, which comes and goes.
     fn bottom_of_images(&self) -> f32 {
         if self.strip > 0.0 {
-            self.options_bottom() - self.size.segments() - 6.0 - self.strip
+            self.options_bottom() - self.card - 6.0 - self.strip
         } else {
             self.dock_top() - self.size.edge() / 2.0
         }
@@ -279,9 +281,14 @@ impl StudyView {
             one,
             options: one,
             strip: self.navigator_height(),
+            card: 0.0,
             aside: self
                 .panels_width()
                 .max(partner.map_or(0.0, |v| v.panels_width())),
+        };
+        stage.card = match self.panel(cx) {
+            Panel::Rois | Panel::Subtract => self.tools.card.max(stage.size.segments()),
+            _ => stage.size.segments(),
         };
         if stage.is_narrow() {
             let wide = all.width() - 2.0 * stage.size.edge();
@@ -314,6 +321,12 @@ impl StudyView {
             let rest = std::time::Duration::from_secs_f64(options.until - now);
             ctx.request_repaint_after(rest);
         }
+        #[cfg(test)]
+        println!(
+            "O {pass} {near} {pointer:?} {down} {used} {} {:?}",
+            options.shown,
+            self.panel(cx)
+        );
         options.pass = pass;
         ctx.data_mut(|d| d.insert_temp(id, options));
         options.shown
@@ -686,6 +699,7 @@ impl StudyView {
             if panel == Panel::Rois {
                 ui.set_max_width(widest.min(880.0));
                 let changed = widgets::card(ui, |ui| self.rois.bar(ui, &mut cx.settings.rois));
+                self.tools.note_card(ui);
                 if changed.inner {
                     cx.requests.push(ViewRequest::SaveSettings);
                 }
@@ -694,6 +708,7 @@ impl StudyView {
             if panel == Panel::Subtract {
                 ui.set_max_width(widest.min(880.0));
                 widgets::card(ui, |ui| self.subtraction_card(ui, cx));
+                self.tools.note_card(ui);
                 return;
             }
             let margin = Margin::symmetric(if panel_is_text(panel) { 14 } else { 4 }, 4);

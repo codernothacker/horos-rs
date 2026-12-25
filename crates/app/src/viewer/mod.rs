@@ -43,7 +43,7 @@ mod tools;
 mod tools_tests;
 
 pub use changes::ORIGINALS;
-pub use check::TileRecord;
+pub use check::{Expected, TileRecord};
 #[cfg(test)]
 pub use controls::taken as floating_places;
 pub use controls::{style as floating_style, take as take_place, taken as places_taken};
