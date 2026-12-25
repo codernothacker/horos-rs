@@ -9,8 +9,8 @@ use crate::look::widgets::{self, segment};
 use crate::look::{self, DIM, Glyph, search};
 use crate::theme;
 use eframe::egui::{
-    self, Align2, Area, DragValue, Id, Order as Layer, Rect, Response, Role, Slider, TextEdit, Ui,
-    WidgetInfo, pos2, vec2,
+    self, Align2, Area, DragValue, Id, Order as Layer, Rect, Response, Role, ScrollArea, Slider,
+    TextEdit, Ui, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
@@ -27,6 +27,10 @@ pub struct Tools {
     pub(super) navigator_on: bool,
     navigator: Option<Navigator>,
     pub(super) position_on: bool,
+    /// The room that they had last at the right edge.
+    aside: f32,
+    /// There is room for one of them only.
+    one: bool,
     /// The panel moves the series on top and not the images.
     moves_top: bool,
     finding: Option<Finding>,
@@ -170,8 +174,19 @@ impl StudyView {
         let placed = self.active().and_then(Content::file_header);
         let placed = placed.is_some_and(|h| h.geometry.is_some());
         ui.add_enabled_ui(placed || self.tools.position_on, |ui| {
-            ui.checkbox(&mut self.tools.position_on, "3D Position Panel");
+            let mut on = self.tools.position_on;
+            if ui.checkbox(&mut on, "3D Position Panel").clicked() {
+                self.show_position(on);
+            }
         });
+    }
+
+    /// For the menu, the tests and `--flow`.
+    pub fn show_position(&mut self, on: bool) {
+        self.tools.position_on = on;
+        if on && self.tools.one {
+            self.tools.editor = None;
+        }
     }
 
     fn all_filters(&self, cx: &ViewContext) -> Vec<Kernel> {
@@ -225,6 +240,7 @@ impl StudyView {
 
     pub(super) fn edit_filter(&mut self, kernel: Option<Kernel>) {
         let was = kernel.as_ref().map(|k| k.name.clone());
+        self.tools.position_on &= !self.tools.one;
         self.tools.editor = Some(Editor {
             kernel: kernel.unwrap_or_else(|| Kernel::identity(3)),
             was,
@@ -583,20 +599,41 @@ impl StudyView {
         }
     }
 
+    pub(super) fn panels_width(&self) -> f32 {
+        self.tools.aside
+    }
+
     pub(super) fn panels(&mut self, ui: &Ui, stage: Stage, cx: &mut ViewContext) {
         self.navigator(ui, stage, cx);
-        let mut right = stage.all.right() - stage.size.edge();
-        let top = stage.free(stage.all).top() + 34.0;
+        self.tools.one = stage.all.width() < 1400.0;
+        let edge = stage.all.right() - stage.size.edge();
+        let mut right = edge;
+        let top = stage.for_panels(stage.all).top();
         if self.tools.position_on {
             let place = self.floating_card(ui, "3D position", [right, top], stage, |view, ui| {
                 view.position_card(ui);
             });
-            right = place.left() - 12.0;
+            // Those that the user has moved away take no room there.
+            if (place.right() - right).abs() < 2.0 {
+                right = place.left() - 12.0;
+            }
         }
         if self.tools.editor.is_some() {
-            self.floating_card(ui, "own filter", [right, top], stage, |view, ui| {
+            let place = self.floating_card(ui, "own filter", [right, top], stage, |view, ui| {
                 view.editor_card(ui, cx);
             });
+            if (place.right() - right).abs() < 2.0 {
+                right = place.left() - 12.0;
+            }
+        }
+        let aside = if right < edge {
+            stage.all.right() - right
+        } else {
+            0.0
+        };
+        if (std::mem::replace(&mut self.tools.aside, aside) - aside).abs() > 0.5 {
+            // The texts go out of the way.
+            ui.ctx().request_repaint();
         }
     }
 
@@ -610,16 +647,23 @@ impl StudyView {
         content: impl FnOnce(&mut Self, &mut Ui),
     ) -> Rect {
         let size = [stage.all.width() as i32, stage.all.height() as i32];
+        let room = stage.for_panels(stage.all);
         let area = Area::new(Id::unique((name, self.id, size)))
             .order(Layer::Middle)
             .pivot(Align2::RIGHT_TOP)
             .default_pos(pos2(right, top))
             .movable(true)
-            .constrain_to(stage.free(stage.all))
+            .constrain_to(room)
             .fade_in(false)
             .show(ui.ctx(), |ui| {
                 controls::style(ui);
-                widgets::card(ui, |ui| content(self, ui));
+                widgets::card(ui, |ui| {
+                    // The rest of the card is around it.
+                    let most = (room.height() - 32.0).max(80.0);
+                    ScrollArea::vertical()
+                        .max_height(most)
+                        .show(ui, |ui| content(self, ui));
+                });
             });
         controls::take(ui.ctx(), area.response.rect);
         area.response.rect
@@ -638,7 +682,7 @@ impl StudyView {
         let Some(mut shown) = navigator else {
             return;
         };
-        let room = stage.free(stage.all);
+        let room = stage.for_panels(stage.all);
         let width = shown.width(room.width() - 2.0 * stage.size.edge());
         let at = pos2(room.center().x, room.bottom() + HEIGHT + 4.0);
         let color = look::of_study(cx.place);
@@ -737,12 +781,12 @@ impl StudyView {
         let mut open = true;
         head(ui, "Convolution Filter", &mut open);
         let kernel = &mut editor.kernel;
-        let name = TextEdit::singleline(&mut kernel.name)
-            .hint_text("Name of the filter")
-            .char_limit(40)
-            .desired_width(f32::INFINITY);
-        ui.add(name);
         ui.horizontal(|ui| {
+            let name = TextEdit::singleline(&mut kernel.name)
+                .hint_text("Name of the filter")
+                .char_limit(40)
+                .desired_width(170.0);
+            ui.add(name);
             for (size, words) in [(3, "3 x 3"), (5, "5 x 5")] {
                 if segment(ui, 30.0, words, kernel.size == size).clicked() && kernel.size != size {
                     *kernel = kernel.resized(size);
@@ -825,8 +869,8 @@ impl StudyView {
     /// For `--flow`: all of them at once.
     pub fn show_panels(&mut self, on: bool) {
         self.tools.navigator_on = on;
-        self.tools.position_on = on;
         self.tools.editor = None;
+        self.show_position(on);
         if on {
             self.extra = Some(Panel::Filter);
             self.edit_filter(Some(Kernel::sharpen()));

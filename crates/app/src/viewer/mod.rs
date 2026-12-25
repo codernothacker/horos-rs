@@ -954,6 +954,7 @@ impl StudyView {
     /// images goes below all controls, and more rows only below the thumbnails: they are fitted
     /// into what these leave free. Many small ones stay beside them.
     fn room(&self, own: egui::Rect, stage: Stage) -> [egui::Rect; 2] {
+        let own = stage.beside_panels(own);
         let free = stage.free(own);
         let one_image = |t: &Tile| t.content().is_none_or(|c| c.grid().cells() == 1);
         let tiles = self.tiles.iter().enumerate();
@@ -1105,6 +1106,11 @@ impl StudyView {
         self.rois.accent = look::of_study(cx.place);
         self.rois.plain = stage.hidden;
         self.rois.faded = self.dragging && !taken;
+        let with_rois: Vec<usize> = drawn.iter().map(|d| d.0).collect();
+        let with_rois = with_rois
+            .into_iter()
+            .filter(|i| !self.rois.on_image(*i).is_empty());
+        let with_rois: Vec<usize> = with_rois.collect();
         self.rois.begin_paint();
         let mut title = self.title_on_images(cx);
         let heights = drawn.iter().map(|(_, r, _)| free.intersect(*r).height());
@@ -1120,7 +1126,7 @@ impl StudyView {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);
             self.partner_marks(i, &mut marks, cx);
-            let has_rois = self.rois.labels().iter().any(|l| l.tile == i);
+            let has_rois = with_rois.contains(&i);
             if let Some(content) = self.tiles[i].content_mut() {
                 content.marks = marks;
                 content.has_rois = has_rois;

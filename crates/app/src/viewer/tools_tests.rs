@@ -270,10 +270,11 @@ fn the_vessels_are_left_when_the_mask_is_moved_by_the_known_way() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path(), "EX-4000", &["Contrast run"]);
     go(&mut p, 9);
-    p.set_size(vec2(1600.0, 940.0));
+    // All tools have room, so that nothing is scrolled.
+    p.set_size(vec2(1600.0, 1500.0));
     p.run_steps(4);
     open_menu(&mut p, "Filters & Series");
-    entry_with_menu(&mut p, "Subtraction");
+    p.get_by_label_contains("Subtraction").click();
     p.run_steps(4);
     p.get_by_label("Subtract").click();
     p.run_steps(2);
@@ -282,6 +283,9 @@ fn the_vessels_are_left_when_the_mask_is_moved_by_the_known_way() {
         p.run_steps(2);
     }
     settle(&mut p);
+    // The tools open above the dock.
+    p.hover_at(Pos2::new(800.0, 1460.0));
+    p.run_steps(8);
     // The second image, as in Horos.
     says(&mut p, "Subtraction: less image 2");
     let side = data::SIDE;
@@ -656,6 +660,12 @@ fn a_flattened_fusion_has_the_colours_of_the_fusion() {
     let near = (mpr::HOT[2] - at) / 2.0;
     study(&mut p).apply(Command::GoTo(near.round() as usize));
     settle(&mut p);
+    let window = viewer_types::Window {
+        center: 500.0,
+        width: 2000.0,
+    };
+    study(&mut p).apply(Command::SetWindowValues(window));
+    settle(&mut p);
     let content = active(&mut p);
     let alone = Shades::of(&content.viewport)
         .draw(content.shown().unwrap().1)
@@ -717,12 +727,13 @@ fn the_panels_cover_neither_controls_nor_texts() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path(), "EX-4001", &["Mixed order"]);
     study(&mut p).tools.navigator_on = true;
-    study(&mut p).tools.position_on = true;
-    study(&mut p).edit_filter(Some(Kernel::sharpen()));
     for (wide, high) in [(1000.0, 640.0), (1600.0, 940.0), (2752.0, 1600.0)] {
         for panel in [Panel::Filter, Panel::Subtract] {
             p.set_size(vec2(wide, high));
             p.run_steps(4);
+            // Small windows have room for one of the two.
+            study(&mut p).edit_filter(Some(Kernel::sharpen()));
+            study(&mut p).show_position(wide > 1400.0 || panel == Panel::Subtract);
             study(&mut p).extra = Some(panel);
             if panel == Panel::Subtract {
                 let id = study(&mut p).id;

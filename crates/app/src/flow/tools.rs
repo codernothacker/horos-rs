@@ -26,7 +26,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 
 /// Nothing may cover anything at these widths.
 fn widths() -> [Box<dyn Step>; 4] {
-    [Some(1000.0), Some(1600.0), Some(2752.0), None].map(|w| Box::new(Width(w)) as Box<dyn Step>)
+    [Some(1000.0), Some(1600.0), Some(2752.0), None].map(|w| Box::new(Width(w, 0)) as Box<dyn Step>)
 }
 
 fn angiogram() -> Vec<Box<dyn Step>> {
@@ -228,16 +228,23 @@ fn pet() -> Vec<Box<dyn Step>> {
             name: "pet-and-ct".into(),
         }),
         Box::new(Act {
+            name: "ct-twice",
+            begin: |stage, app, _| {
+                let id = stage.view.ok_or("no open study")?;
+                let ct = series(stage, app, "CT")?;
+                app.with_view(id, |v, s| {
+                    (0..2).for_each(|tile| v.show_series(tile, ct, s))
+                });
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
             name: "fusion",
             begin: |stage, app, _| {
                 let id = stage.view.ok_or("no open study")?;
-                let [ct, pet] = [series(stage, app, "CT")?, series(stage, app, "PET")?];
-                app.with_view(id, |v, s| {
-                    for tile in 0..2 {
-                        v.show_series(tile, ct, s);
-                        v.fuse(tile, pet, s);
-                    }
-                });
+                let pet = series(stage, app, "PET")?;
+                app.with_view(id, |v, s| (0..2).for_each(|tile| v.fuse(tile, pet, s)));
                 stage.view_mut(app)?.apply_to_all(&Command::GoTo(29));
                 Ok(())
             },
@@ -267,7 +274,7 @@ fn pet() -> Vec<Box<dyn Step>> {
         }),
         Box::new(Pixels),
         Box::new(Act {
-            name: "in-the-unit-of-the-file",
+            name: "pet-twice",
             begin: |stage, app, _| {
                 app.settings_mut().viewer.annotations = true;
                 let id = stage.view.ok_or("no open study")?;
@@ -275,6 +282,13 @@ fn pet() -> Vec<Box<dyn Step>> {
                 app.with_view(id, |v, s| {
                     (0..2).for_each(|tile| v.show_series(tile, pet, s))
                 });
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "values-of-the-file",
+            begin: |stage, app, _| {
                 let view = stage.view_mut(app)?;
                 view.apply_to_all(&Command::GoTo(18));
                 view.content_in(1)?.in_file_unit(true);
@@ -333,9 +347,16 @@ fn left_over(stage: &Stage, app: &App) -> Result<f64, String> {
     Ok(f64::sqrt(sum / count))
 }
 
+/// The width and height of the screen, as they are when nothing is made smaller.
+fn screen(ctx: &egui::Context) -> Result<egui::Vec2, String> {
+    let size = ctx.input(|i| i.viewport().monitor_size);
+    let size = size.ok_or("the size of the screen is not known")?;
+    Ok(size * ctx.zoom_factor())
+}
+
 /// Another width of the window, or that of before. The screen of the machine is not as wide as
 /// the widest, so everything is made smaller there instead.
-struct Width(Option<f32>);
+struct Width(Option<f32>, u32);
 
 impl Step for Width {
     fn name(&self) -> String {
@@ -346,14 +367,12 @@ impl Step for Width {
     }
 
     fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
-        let screen = ctx
-            .input(|i| i.viewport().monitor_size)
-            .map(|s| s * ctx.zoom_factor());
-        let screen = screen.ok_or("the size of the screen is not known")?;
+        let screen = screen(ctx)?;
         let width = self.0.unwrap_or(1376.0);
         let zoom = ((screen.x - 24.0) / width).min(1.0);
-        let height = (width * 0.6).min((screen.y - 100.0) / zoom);
         ctx.set_zoom_factor(zoom);
+        let height = (width * 0.6).min((screen.y - 100.0) / zoom);
+        self.1 = 0;
         let size = ViewportCommand::InnerSize(vec2(width, height));
         ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
         ctx.request_repaint();
@@ -371,10 +390,17 @@ impl Step for Width {
         let there = (width - wanted).abs() < 40.0;
         if !there {
             // The size was for the zoom of before.
-            let height = ctx.content_rect().height();
+            let height = (wanted * 0.6).min((screen(ctx)?.y - 100.0) / ctx.zoom_factor());
             let size = ViewportCommand::InnerSize(vec2(wanted, height));
             ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
             ctx.request_repaint();
+        }
+        if there && self.1 < 10 {
+            self.1 += 1;
+            // The tools of the dock open below the pointer.
+            let at = ctx.content_rect().center_bottom() - vec2(0.0, 40.0);
+            super::send_events(ctx, vec![egui::Event::PointerMoved(at)]);
+            return Ok(false);
         }
         let zoom = ctx.zoom_factor();
         stage.note = Some(format!("{width:.0} points wide, drawn at {zoom:.2}"));

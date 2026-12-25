@@ -59,12 +59,25 @@ pub struct Stage {
     pub options: bool,
     /// How high the strip with the small images is, above that pill.
     pub strip: f32,
+    /// How wide the panels at the right edge are.
+    pub aside: f32,
 }
 
 impl Stage {
     /// Which part of a view is free, and whether the images go below the controls. When there
     /// are many small images, they stay beside them.
     pub fn free(&self, view: Rect) -> Rect {
+        self.beside_panels(self.for_panels(view))
+    }
+
+    /// The images and their texts stay beside the panels at the right.
+    pub fn beside_panels(&self, view: Rect) -> Rect {
+        let right = self.all.right() - if self.hidden { 0.0 } else { self.aside };
+        view.with_max_x(view.right().min(right).max(view.left()))
+    }
+
+    /// The same without what the panels at the right take.
+    pub fn for_panels(&self, view: Rect) -> Rect {
         if self.hidden {
             let top = view.top().max(self.all.top());
             return view.with_min_y(top).with_max_y(view.bottom() - STRIP);
@@ -266,6 +279,9 @@ impl StudyView {
             one,
             options: one,
             strip: self.navigator_height(),
+            aside: self
+                .panels_width()
+                .max(partner.map_or(0.0, |v| v.panels_width())),
         };
         if stage.is_narrow() {
             let wide = all.width() - 2.0 * stage.size.edge();
@@ -611,6 +627,17 @@ impl StudyView {
         cx.settings.dock = look;
         if changed {
             cx.requests.push(ViewRequest::SaveSettings);
+        }
+        // The one that is used has its button, although it is only offered at first.
+        let mut tools = tools;
+        for entry in entries {
+            if let toolbar::Entry::Item(item) = entry
+                && item.active
+                && matches!(panel, Panel::Filter | Panel::Subtract)
+                && !tools.iter().any(|t| t.key == item.key)
+            {
+                tools.push(item);
+            }
         }
         // At both sides there is room for text in the corners.
         let room = stage.all.width() - 2.0 * (size.edge() + 150.0);
