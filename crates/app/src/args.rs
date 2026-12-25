@@ -24,7 +24,7 @@ Tests:
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
                      pacs, mpr, combine, volume3d, cpr, print, media, report, migrate,
-                     metadata or movie. Each has its own data, see examples/make_test_data.
+                     metadata, movie or plugins. Each has its own data, see examples/make_test_data.
                      Or script: the steps of a file
   --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
   --flow-screens     with --flow, also save the windows as they are on the screen, with
@@ -84,6 +84,7 @@ pub enum FlowPart {
     Combine,
     /// The start screen with the patients.
     Home,
+    Plugins,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +230,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
                         "home" => FlowPart::Home,
+                        "plugins" => FlowPart::Plugins,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

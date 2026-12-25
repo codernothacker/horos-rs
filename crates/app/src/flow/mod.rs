@@ -17,6 +17,7 @@ mod migrate;
 mod movie;
 mod mpr;
 mod pacs;
+mod plugins;
 mod print;
 mod report;
 mod restart;
@@ -483,6 +484,7 @@ impl Flow {
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Home => home::steps(),
+            FlowPart::Plugins => plugins::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

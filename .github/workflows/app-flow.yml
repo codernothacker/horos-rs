@@ -17,7 +17,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","video","roi","browser","compare","restart","pacs","mpr","combine","volume3d","cpr","print","media","report","migrate","metadata","movie","home"]' || format('["{0}"]', inputs.part)) }}
+        part: ${{ fromJSON(inputs.part == 'all' && '["base","viewer","video","roi","browser","compare","restart","pacs","mpr","combine","volume3d","cpr","print","media","report","migrate","metadata","movie","home","plugins"]' || format('["{0}"]', inputs.part)) }}
     name: ${{ matrix.part }}
     runs-on: windows-latest
     timeout-minutes: 45
@@ -26,6 +26,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release -p viewer-app --bin viewer-app --example make_test_data
       - run: target/release/examples/make_test_data.exe ${{ matrix.part == 'restart' && 'base' || matrix.part }} data
+      - name: The examples of plug-ins, and how long the filter takes for 300 images
+        if: matrix.part == 'plugins'
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory out/packages | Out-Null
+          $pairs = foreach ($name in "median-filter", "roi-threshold", "series-table") { "plugins/$name"; "out/packages/$name.vplug" }
+          cargo run --release -p viewer-plugin --example pack_plugin -- $pairs
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+          cargo test --release -p viewer-plugin --test examples -- --ignored --nocapture
+          if ($LASTEXITCODE -ne 0) { exit 1 }
       - name: LibreOffice
         if: matrix.part == 'report'
         shell: pwsh
@@ -45,7 +55,7 @@ jobs:
           if ("${{ matrix.part }}" -eq "pacs") { . crates/app/ci/pacs.ps1 }
           if ("${{ matrix.part }}" -eq "print") { . crates/app/ci/print.ps1 }
           # For the widest window.
-          if ("${{ matrix.part }}" -in "browser", "home") { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue }
+          if ("${{ matrix.part }}" -in "browser", "home", "plugins") { Set-DisplayResolution -Width 1920 -Height 1080 -Force -ErrorAction Continue }
           New-Item -ItemType Directory out/flow | Out-Null
           $a = @("--library", "library", "--import", "data", "--flow", "out/flow",
                  "--flow-part", "${{ matrix.part }}",

@@ -141,7 +141,7 @@ enum RawCell {
 }
 
 impl Output {
-    pub(crate) fn read(
+    pub fn read(
         json: &[u8],
         manifest: &Manifest,
         images: &[ImageInfo],

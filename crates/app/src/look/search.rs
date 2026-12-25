@@ -96,7 +96,7 @@ impl Function {
 }
 
 /// What people also call these functions.
-const OTHER_WORDS: [(&str, &str); 14] = [
+const OTHER_WORDS: [(&str, &str); 15] = [
     ("Window Width & Level", "contrast brightness preset wl ww"),
     ("Color Look Up Table", "colour palette clut"),
     ("Annotations", "text overlay corners"),
@@ -111,6 +111,7 @@ const OTHER_WORDS: [(&str, &str); 14] = [
     ("Key Image", "mark star favourite"),
     ("Burn", "cd dvd disc"),
     ("Query", "pacs search find retrieve"),
+    ("Plugins Manager", "extension add-on install sandbox"),
 ];
 
 /// Where all menus are drawn open: beside the window. The same in both contexts, so that the

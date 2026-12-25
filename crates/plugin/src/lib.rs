@@ -50,4 +50,4 @@ pub use output::{Cell, Column, NewRoi, Output, OutputError, Table};
 pub use package::{Package, PackageError, pack};
 pub use run::{Control, Ended, Images, Job, Limits, run};
 pub use sandbox::{HOST, Module, ModuleError};
-pub use store::{Entry, Installed, Store, StoreError};
+pub use store::{Entry, Installed, Store, StoreError, read_file};

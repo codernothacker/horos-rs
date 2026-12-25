@@ -13,11 +13,12 @@ Arm64 are attached to the runs of `installer.yml`.
 - MPR, curved MPR, PET over CT with SUV, 3D (MIP, volume rendering, surfaces, bone removal,
   scissors), saving of results as DICOM
 - PACS: find, retrieve, send, receive, routing rules, TLS; the listener is off by default
+- Plug-ins as WebAssembly in a sandbox, see `plugins/README.md`; those of Horos cannot run on Windows
 - Anonymising, export and discs, films as MP4, printing, reports as OpenDocument and PDF
 
 ## What Horos has and this does not
 
-Endoscopy and fly-through, stereo, plug-ins, image filters (convolution) and subtraction,
+Endoscopy and fly-through, stereo, image filters (convolution) and subtraction,
 calibration of the pixel size, merging of studies, raw data import, import from a web address,
 sorting or turning round a series by hand, conversion between colour and grey, generating missing
 ROIs, groups of ROIs, changing pixels inside ROIs, navigator and 3D position panels, automatic
@@ -40,6 +41,7 @@ queries and PACS on demand, saving albums to a file, web server, e-mail.
 - `roi`, `roi-tools`, `roi-store`: ROI model, tools and storage
 - `net`, `pacs`: DICOM networking, nodes and rules
 - `deid`, `media`, `film`, `video`, `report`: anonymising, discs, printing, films, reports
+- `plugin`: sandbox and packages for plug-ins, with examples in `plugins/`
 - `app`: egui desktop application
 - `vendor/`: a changed copy of wgpu-hal, see `vendor/README.md`
 

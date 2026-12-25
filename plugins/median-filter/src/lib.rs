@@ -51,30 +51,15 @@ fn median(values: &[f32], [columns, rows]: [usize; 2], radius: usize) -> Vec<f32
 }
 
 /// Nineteen comparisons (J. L. Smith, "Implementing median filters in XC4000E FPGAs", 1996).
-fn of_nine(mut v: [f32; 9]) -> f32 {
-    for (a, b) in [
-        (1, 2),
-        (4, 5),
-        (7, 8),
-        (0, 1),
-        (3, 4),
-        (6, 7),
-        (1, 2),
-        (4, 5),
-        (7, 8),
-        (0, 3),
-        (5, 8),
-        (4, 7),
-        (3, 6),
-        (1, 4),
-        (2, 5),
-        (4, 7),
-        (4, 2),
-        (6, 4),
-        (4, 2),
-    ] {
-        let (low, high) = (v[a].min(v[b]), v[a].max(v[b]));
-        (v[a], v[b]) = (low, high);
+fn of_nine([mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h, mut i]: [f32; 9]) -> f32 {
+    // Not `min` and `max`, which take care of numbers that do not occur here.
+    macro_rules! sort {
+        ($($low:ident $high:ident),*) => {
+            $(($low, $high) = if $high < $low { ($high, $low) } else { ($low, $high) };)*
+        };
     }
-    v[4]
+    sort!(b c, e f, h i, a b, d e, g h, b c, e f, h i, a d);
+    sort!(f i, e h, d g, b e, c f, e h, e c, g e, e c);
+    let _ = (a, b, c, d, f, g, h, i);
+    e
 }

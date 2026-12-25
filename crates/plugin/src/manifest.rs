@@ -297,7 +297,8 @@ impl Parameter {
                 if ![default, min, max].into_iter().all(fine) || min >= max {
                     return wrong(format!("the limits of {name} are not usable"));
                 }
-                if !(min..=max).contains(&default) || *decimals > 6 {
+                let value = Value::Number(*default);
+                if *decimals > 6 || self.kind.settle(&value) != Some(value) {
                     return wrong(format!("the default or the decimals of {name}"));
                 }
             }

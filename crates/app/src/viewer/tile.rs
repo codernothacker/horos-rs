@@ -638,7 +638,7 @@ impl Content {
                 image: entry.image,
                 source: entry.source.clone(),
             };
-            let frame = Arc::clone(&shown.frame);
+            let frame = cell.original()?;
             let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
             canvas.room = self.free.intersect(rect);
             canvas.texts = cell.written.iter().map(|w| w.1).collect();
@@ -649,6 +649,12 @@ impl Content {
 
     pub fn cells(&self) -> &[Cell] {
         &self.cells
+    }
+
+    pub(super) fn set_preview(&mut self, preview: &Option<Arc<super::Preview>>) {
+        self.cells
+            .iter_mut()
+            .for_each(|c| c.preview.clone_from(preview));
     }
 
     /// Puts the wanted images on screen.
@@ -937,7 +943,8 @@ impl Content {
                 }
             });
             let mut down = *down;
-            for mark in slab.into_iter().chain(self.over_marks(cell_shown)) {
+            let marks = cell_shown.preview_mark().into_iter().chain(slab);
+            for mark in marks.chain(self.over_marks(cell_shown)) {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
                 down += place.0.height() + 4.0;
                 all.push((cell, mark, place));

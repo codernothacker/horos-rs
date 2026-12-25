@@ -61,6 +61,7 @@ pub struct Cell {
     /// Its successor, while it is on its way.
     next_overlay: Option<(u32, Upload)>,
     slice: Option<SliceImage>,
+    pub(super) preview: Option<Arc<super::preview::Preview>>,
     /// Left, top, width and height in screen pixels, when it was last drawn.
     pub place: [u32; 4],
     /// Top and bottom, in points from the top, of a warning that stays without annotations too.
@@ -131,6 +132,7 @@ impl Cell {
             }
             return;
         };
+        let frame = &super::preview::instead(&self.preview, frame);
         if let Some(o) = &mut self.on_screen
             && Arc::ptr_eq(&o.frame, frame)
         {

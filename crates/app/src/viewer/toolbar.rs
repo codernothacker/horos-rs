@@ -11,7 +11,7 @@ use super::settings::Annotations;
 use super::slab::{Slab, USUAL};
 use super::{Content, LAYOUTS, Settings, StudyView, Tile, ViewContext, ViewRequest, is_shown};
 use crate::browser::series_title;
-use crate::look::{Glyph, Size, widgets};
+use crate::look::{Glyph, Size, search, widgets};
 use crate::mpr::bar::{cluts, numbers, opacity_kind};
 use crate::mpr::look::{Look, full_range, presets, unit_of};
 use crate::roi::TOOLS;
@@ -312,6 +312,10 @@ impl StudyView {
                 Entry::Space => {}
             }
         }
+        let (study, view) = (Some(self.study), Some(self.id));
+        search::sub(ui, "Plugins", |ui| {
+            crate::plugins::entries(ui, cx.services, &cx.plugins, study, view);
+        });
         let text = "Place in the body, when a volume is loaded";
         if ui.checkbox(&mut cx.settings.scout, text).changed() {
             cx.requests.push(ViewRequest::SaveSettings);

@@ -33,6 +33,7 @@ mod order;
 mod paint;
 mod panel;
 mod paper;
+mod plugins;
 mod settings;
 mod store;
 pub use store::{SavedRois, images_with_rois, measured};

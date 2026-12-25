@@ -363,7 +363,7 @@ struct Writer<'a> {
 }
 
 /// 1, 2 or 5 with zeros, not less than this.
-fn even(least: f64) -> f64 {
+pub fn even(least: f64) -> f64 {
     let power = 10f64.powf(least.log10().floor());
     let found = [1.0, 2.0, 5.0, 10.0].map(|n| n * power);
     // As it is written, so that whoever reads it has the same number.
@@ -372,7 +372,7 @@ fn even(least: f64) -> f64 {
 }
 
 /// As many digits as a Decimal String has room for.
-fn decimal(value: f64) -> String {
+pub fn decimal(value: f64) -> String {
     for digits in (0..=14).rev() {
         let mut text = format!("{value:.digits$}");
         if text.contains('.') {
@@ -388,7 +388,7 @@ fn decimal(value: f64) -> String {
     format!("{value:.8e}")
 }
 
-fn decimals(values: &[f64]) -> String {
+pub fn decimals(values: &[f64]) -> String {
     let all: Vec<String> = values.iter().map(|v| decimal(*v)).collect();
     all.join("\\")
 }

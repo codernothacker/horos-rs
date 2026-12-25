@@ -175,7 +175,7 @@ fn file(folder: &Path, hash: &str) -> PathBuf {
 }
 
 /// Not more than so many bytes, whatever the file says about its size.
-pub fn read(path: &Path, largest: u64) -> io::Result<Vec<u8>> {
+fn read(path: &Path, largest: u64) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut file = fs::File::open(path)?.take(largest + 1);
     file.read_to_end(&mut out)?;
@@ -183,6 +183,11 @@ pub fn read(path: &Path, largest: u64) -> io::Result<Vec<u8>> {
         true => Err(io::ErrorKind::FileTooLarge.into()),
         false => Ok(out),
     }
+}
+
+/// A package that the user has chosen, not longer than one can be.
+pub fn read_file(path: &Path) -> io::Result<Vec<u8>> {
+    read(path, LARGEST)
 }
 
 /// Another program finds the old file or the whole new one.

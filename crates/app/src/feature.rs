@@ -65,6 +65,7 @@ features! {
     Migrate, migrate: crate::migrate::Migrate;
     Movie, movie: crate::movie::Movie;
     MetaData, meta_data: crate::metadata::MetaData;
+    Plugins, plugins: crate::plugins::Plugins;
     // REGISTER: features with tabs.
     #[cfg(test)]
     Probe, probe: crate::testing::Probe;
@@ -315,6 +316,12 @@ pub enum Command {
     },
     /// The reports of a study, and the way to a new one.
     Reports(StudyId),
+    /// Shows the panel of a plug-in, over the images of a view or as a tab.
+    RunPlugin {
+        hash: String,
+        study: StudyId,
+        view: Option<ViewId>,
+    },
 }
 
 /// Menu entries that open chosen series in another feature. For the study list, and for a menu
