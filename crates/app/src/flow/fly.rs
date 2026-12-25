@@ -444,7 +444,7 @@ impl Step for InStudy {
         let made = made.ok_or("the library is not open")?;
         let made = made.map_err(|e| e.to_string())?;
         let ours = made.iter().find(|s| s.description == "Fly Thru");
-        match ours.map(|s| s.image_count as u32) {
+        match ours.map(|s| s.image_count) {
             Some(IMAGES) => Ok(()),
             n => Err(format!("the series has {n:?} images")),
         }

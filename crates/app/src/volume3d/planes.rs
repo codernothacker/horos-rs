@@ -8,7 +8,7 @@ use crate::theme;
 use crate::viewer::image_text;
 use eframe::egui::{
     self, Align2, Color32, ColorImage, CursorIcon, Painter, Pos2, Rect, Response, Role, Sense,
-    Shape, Stroke, TextureHandle, TextureOptions, Ui, Vec2, WidgetInfo, pos2, vec2,
+    Shape, Stroke, TextureHandle, TextureOptions, Ui, WidgetInfo, pos2, vec2,
 };
 use viewer_flight::{Plane, Side};
 use viewer_types::{Vec3, Window, dot};
@@ -361,13 +361,15 @@ mod tests {
             },
             size: [100, 50],
         };
-        let rect = Rect::from_min_size(Pos2::ZERO, Vec2::splat(300.0));
+        let rect = Rect::from_min_size(Pos2::ZERO, vec2(300.0, 300.0));
         let place = Place::within(rect, plane);
         let near = |a: Pos2, b: Pos2| assert!(a.distance(b) < 1e-3, "{a:?} {b:?}");
         near(place.point([10.0, 0.0, 30.0]), pos2(1.5, 76.5));
         near(place.point([12.0, 0.0, 20.0]), pos2(4.5, 91.5));
         let back = place.patient(pos2(4.5, 91.5));
         let far = |i: usize, v: f64| assert!((back[i] - v).abs() < 1e-3, "{back:?}");
-        (far(0, 12.0), far(1, 20.0), far(2, 20.0));
+        far(0, 12.0);
+        far(1, 20.0);
+        far(2, 20.0);
     }
 }

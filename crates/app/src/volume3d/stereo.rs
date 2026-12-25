@@ -90,7 +90,7 @@ pub struct Right {
 /// More is better.
 fn rank(quality: Option<Quality>) -> f64 {
     quality.map_or(0.0, |q| {
-        1.0 / (f64::from(q.pixels) * f64::from(q.pixels) * f64::from(q.gap))
+        1.0 / (f64::from(q.pixels) * f64::from(q.pixels) * q.gap)
     })
 }
 

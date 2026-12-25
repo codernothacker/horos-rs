@@ -255,7 +255,7 @@ impl Feature for Volume3d {
 
     fn start(&mut self, cx: &mut FeatureContext) {
         self.mail = Some(cx.services.tasks.bus.mailbox());
-        save::forget_old(&cx.services.library);
+        save::forget_old(cx.services.library);
     }
 
     fn logic(&mut self, cx: &mut FeatureContext) {
