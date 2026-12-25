@@ -16,7 +16,7 @@ use crate::web::secret;
 use eframe::egui::{self, RichText, ScrollArea, Ui, vec2};
 use std::net::Ipv4Addr;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::Duration;
 use viewer_nearby::Found;
 use viewer_pacs::{Node, NodeConfig, NodeId, NodeWeb, Reason, RetrieveMethod, Secret};
@@ -43,10 +43,18 @@ pub fn fingerprint(print: &Print) -> String {
     pairs.join(":")
 }
 
+/// Of all questions for a certificate, whoever asks, so that no answer is taken for that of
+/// another question.
+static ASKED: AtomicU32 = AtomicU32::new(0);
+
+fn next_question() -> u32 {
+    ASKED.fetch_add(1, Ordering::Relaxed).wrapping_add(1)
+}
+
 /// The certificate that a server shows, and what the user says to it.
 #[derive(Clone, Default)]
 pub struct Check {
-    number: u32,
+    pub(super) number: u32,
     pub asks: bool,
     pub seen: Option<Result<Print, String>>,
     /// It is the one that the other computer shows.
@@ -61,7 +69,7 @@ impl Check {
         post: Post<Answer>,
         wrap: impl FnOnce(u32, Result<Print, String>) -> Answer + Send + 'static,
     ) {
-        let number = self.number + 1;
+        let number = next_question();
         *self = Self {
             number,
             asks: true,
@@ -83,15 +91,15 @@ impl Check {
 
     pub fn receive(&mut self, number: u32, seen: Result<Print, String>) {
         if number == self.number {
-            (self.asks, self.seen) = (false, Some(seen));
+            // The user says it of the one that is shown, and of no later one.
+            (self.asks, self.seen, self.same) = (false, Some(seen), false);
         }
     }
 
     /// What came of it belongs to another address.
     pub fn forget(&mut self) {
-        let number = self.number + 1;
         *self = Self {
-            number,
+            number: next_question(),
             ..Self::default()
         };
     }

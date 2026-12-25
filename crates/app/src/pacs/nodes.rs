@@ -2,7 +2,7 @@
 
 use super::auto::node_choice;
 use super::files::Purpose;
-use super::form::{ListenerForm, NodeForm, Reach, listener_text, must_ask};
+use super::form::{ListenerForm, NodeForm, OPEN_LOGIN, Reach, listener_text, must_ask};
 use super::rules::Rules;
 use super::shared::{Check, fingerprint};
 use super::widgets::{
@@ -101,7 +101,8 @@ pub fn advice(why: Reason) -> &'static str {
         Reason::NotWeb => {
             "Check the web address. It ends where the word studies would follow, or for WADO-URI with the service itself."
         }
-        Reason::NotProtected => "Ask for its address with https://.",
+        Reason::NotProtected | Reason::OpenLogin => "Ask for its address with https://.",
+        Reason::OtherServer => "Ask for the address of the service itself, and type that one here.",
         _ => "",
     }
 }
@@ -141,8 +142,11 @@ fn web_service(ui: &mut Ui, f: &mut NodeForm, check: &mut Check, common: &Common
         ui.checkbox(&mut w.plain, text);
         hint(
             ui,
-            "Names, images and the password can be read by others on the way to this node.",
+            "Names and images can be read by others on the way to this node.",
         );
+        if w.has_open_login() {
+            warn(ui, OPEN_LOGIN);
+        }
         return;
     }
     match &w.certificate {

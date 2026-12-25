@@ -1272,6 +1272,46 @@ fn a_study_without_a_patient_is_not_opened_without_a_word() {
     p.get_by_label("Open anyway");
 }
 
+/// The answer of a server that was chosen before comes after the user has confirmed another.
+#[test]
+fn a_late_certificate_changes_nothing() {
+    use super::shared::Step;
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    // Both take connections and say nothing, so only the test answers.
+    let silent = || TcpListener::bind("127.0.0.1:0").unwrap();
+    let (first, second) = (silent(), silent());
+    let at = |l: &TcpListener| l.local_addr().unwrap().to_string();
+    with_desk(&mut p, |d, _| {
+        let number = |d: &Desk| d.shared.form.as_ref().unwrap().check.number;
+        d.shared.choose("Ward 3", &at(&first), &d.common);
+        let before = number(d);
+        d.shared.choose("Ward 3", &at(&second), &d.common);
+        let now = number(d);
+        assert_ne!(before, now);
+        let answer = |d: &mut Desk, number, print| {
+            let step = Step::Certificate(number, Ok([print; 32]));
+            d.shared.receive(step, &d.common);
+        };
+        let agreed = |d: &Desk| d.shared.form.as_ref().unwrap().check.agreed();
+        answer(d, now, 7);
+        assert_eq!(agreed(d), None);
+        let form = d.shared.form.as_mut().unwrap();
+        (form.user, form.password) = ("friend".into(), "made up".into());
+        form.check.same = true;
+        answer(d, before, 8);
+        assert_eq!(agreed(d), Some([7; 32]));
+        // What is stored is the one that the user has confirmed, with its address.
+        let config = d.shared.form.as_ref().unwrap().read().unwrap();
+        let web = config.web.unwrap();
+        assert_eq!(web.certificate, Some([7; 32]));
+        assert!(web.address.contains(&at(&second)));
+        // Whatever is shown anew has to be compared anew.
+        answer(d, now, 9);
+        assert_eq!(agreed(d), None);
+    });
+}
+
 /// Another viewer whose web server shares its library, with one account.
 fn sharing(folder: &Path) -> (viewer_web::WebServer, u16) {
     let data = folder.join("shared-data");

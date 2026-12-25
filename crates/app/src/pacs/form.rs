@@ -122,6 +122,9 @@ pub fn is_plain(c: &NodeConfig) -> bool {
     open || (!c.is_web_only() && c.tls.is_none())
 }
 
+pub const OPEN_LOGIN: &str = "A user name and a password are only sent over https://. Ask for \
+    such an address, or leave both empty.";
+
 /// The web service of a node as typed.
 #[derive(Clone, Default, PartialEq)]
 pub struct WebForm {
@@ -131,16 +134,20 @@ pub struct WebForm {
     pub password: String,
     stored: Secret,
     /// The server that the stored one is for. Another one never gets it.
-    server: Option<(String, u16)>,
+    server: Option<Server>,
     /// Compared and confirmed by the user.
     pub certificate: Option<[u8; 32]>,
     pub plain: bool,
     pub query: bool,
 }
 
-fn server(address: &str) -> Option<(String, u16)> {
+/// Whether it is protected, its name and its port.
+type Server = (bool, String, u16);
+
+fn server(address: &str) -> Option<Server> {
     let address: viewer_fetch::Address = address.parse().ok()?;
-    Some((address.server().to_owned(), address.port()))
+    let name = address.server().to_owned();
+    Some((address.is_secure(), name, address.port()))
 }
 
 impl WebForm {
@@ -162,6 +169,13 @@ impl WebForm {
         address.is_ok_and(|a| !a.is_secure())
     }
 
+    /// There is a login, but it would not be sent.
+    pub fn has_open_login(&self) -> bool {
+        let address: Result<viewer_fetch::Address, _> = self.address.parse();
+        address.is_ok_and(|a| !a.is_secure() && !a.is_here())
+            && !(self.user.trim().is_empty() && self.password.is_empty())
+    }
+
     /// A password is stored, and would be used.
     pub fn has_password(&self) -> bool {
         !self.stored.is_empty() && self.server == server(&self.address)
@@ -170,20 +184,26 @@ impl WebForm {
     fn read(&self) -> Result<NodeWeb, String> {
         let password = match self.password.is_empty() {
             false => Secret::new(&self.password).ok_or("Windows cannot keep the password.")?,
+            // Without a name there is no login any more.
+            true if self.user.trim().is_empty() => Secret::default(),
             true if self.has_password() => self.stored.clone(),
-            true if !self.stored.is_empty() && !self.user.trim().is_empty() => {
+            true if !self.stored.is_empty() => {
                 return Err("Type the password again, as the web address is another one.".into());
             }
             true => Secret::default(),
         };
-        Ok(NodeWeb {
+        let web = NodeWeb {
             address: self.address.trim().into(),
             user: self.user.trim().into(),
             password,
             certificate: self.certificate.filter(|_| !self.is_open()),
             plain: self.plain && self.is_open(),
             query: self.query,
-        })
+        };
+        match web.has_open_login() {
+            true => Err(OPEN_LOGIN.into()),
+            false => Ok(web),
+        }
     }
 }
 
@@ -258,7 +278,7 @@ impl NodeForm {
     pub fn read(&self) -> Result<NodeConfig, String> {
         if self.is_web_only() {
             let place = server(&self.web.address);
-            let (host, port) = place.ok_or("The web address of the node is not complete.")?;
+            let (_, host, port) = place.ok_or("The web address of the node is not complete.")?;
             let mut config = NodeConfig::new(self.name.trim(), host, port, "");
             (config.retrieve, config.for_send) = (self.retrieve, false);
             config.web = Some(self.web.read()?);
@@ -610,13 +630,28 @@ mod tests {
         };
         // Another service of the same server.
         assert!(at("https://one.example/other").read().is_ok());
-        for other in ["https://two.example/dicom-web", "https://one.example:8443/"] {
+        for other in [
+            "https://two.example/dicom-web",
+            "https://one.example:8443/",
+            "http://one.example:443/dicom-web",
+        ] {
+            assert!(!at(other).web.has_password(), "{other}");
             assert!(at(other).read().is_err(), "{other}");
         }
         let mut again = at("https://two.example/dicom-web");
         again.web.password = "another word".into();
         let password = again.read().unwrap().web.unwrap().password;
         assert_eq!(password.open().as_deref(), Some("another word"));
+
+        // Without protection a login is only possible on this computer.
+        let mut open = again.clone();
+        (open.web.address, open.web.plain) = ("http://two.example/dicom-web".into(), true);
+        assert_eq!(open.read().unwrap_err(), OPEN_LOGIN);
+        open.web.address = "http://127.0.0.1:8042/dicom-web".into();
+        assert!(open.read().is_ok());
+        (open.web.user, open.web.password) = (String::new(), String::new());
+        open.web.address = "http://two.example/dicom-web".into();
+        assert!(open.read().unwrap().web.unwrap().password.is_empty());
 
         // Without protection only when the user says so, and that is to be seen.
         assert!(!is_plain(&NodeConfig {
