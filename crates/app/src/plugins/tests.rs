@@ -300,6 +300,19 @@ fn a_filter_has_a_preview_and_makes_a_new_series() {
         panic!("in colour");
     };
     assert_eq!((n, shown[7]), (1, original[1][7] / 2.0));
+    // Away and back before the other one is made, and after something has taken it away.
+    p.key_press(egui::Key::ArrowUp);
+    p.run_steps(1);
+    p.key_press(egui::Key::ArrowDown);
+    settle(&mut p);
+    let study = view(app(&mut p)).unwrap();
+    assert!(study.shows_preview());
+    let id = study.id;
+    app(&mut p).with_view(id, |view, _| view.set_preview(None));
+    p.run_steps(1);
+    settle(&mut p);
+    let study = view(app(&mut p)).unwrap();
+    assert!(study.shows_preview());
     p.get_by_label("Close the plug-in").click();
     settle(&mut p);
     let study = view(app(&mut p)).unwrap();

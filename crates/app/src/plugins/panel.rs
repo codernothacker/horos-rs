@@ -397,19 +397,22 @@ impl Panel {
             }));
         }
         let wanted = self.wants_preview && self.can_preview() && self.running.is_none();
-        // The one of the values before stays until there is a new one, but not on its own.
+        // The one of the values before stays until there is a new one, and while an image is
+        // being read, but not on another image.
         let same_image = self
             .previewed
             .as_ref()
-            .zip(frame.as_ref())
-            .is_some_and(|(p, f)| Arc::ptr_eq(&p.0, f));
+            .is_some_and(|p| frame.as_ref().is_none_or(|f| Arc::ptr_eq(&p.0, f)));
         if view.has_preview() && (!wanted || self.preview_error.is_some() || !same_image) {
             view.set_preview(None);
-            if !wanted {
-                self.previewed = None;
-            }
         }
         view.keep_preview();
+        // It was made, but came too late, or was taken away since then.
+        let lost = !view.has_preview() && self.previewing.is_none() && self.preview_error.is_none();
+        if !wanted || lost {
+            self.previewed = None;
+        }
+        let made = made && !lost;
         if !wanted || made {
             if !wanted && let Some(control) = self.previewing.take() {
                 control.stop();
@@ -529,7 +532,8 @@ impl Panel {
             Step::Preview(made) => {
                 self.previewing = None;
                 match made {
-                    Ok(image) => self.preview = image,
+                    Ok(Some(image)) => self.preview = Some(image),
+                    Ok(None) => self.preview_error = Some("There is no image.".into()),
                     // The next one begins at once.
                     Err(Ended::Cancelled) => self.previewed = None,
                     Err(e) => self.preview_error = Some(e.to_string()),
