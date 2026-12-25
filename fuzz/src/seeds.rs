@@ -682,9 +682,9 @@ fn web(out: &mut Out) {
     for text in [
         format!("GET\n/api/studies?text=a%20b&from=20240101\n{host}cookie: viewer=abc\n"),
         format!("POST\n/api/login\n{host}{origin}\n{{\"name\":\"a\",\"password\":\"b\"}}"),
-        format!("GET\n/dicomweb/studies?PatientID=1&limit=5\n{host}authorization: Basic YTpi\n"),
+        format!("GET\n/dicom-web/studies?PatientID=1&limit=5\n{host}authorization: Basic YTpi\n"),
         format!(
-            "GET\n/dicomweb/studies/1.2/series/1.3/instances/1.4/frames/1,2\n{host}accept: \
+            "GET\n/dicom-web/studies/1.2/series/1.3/instances/1.4/frames/1,2\n{host}accept: \
              multipart/related; type=\"application/octet-stream\"; transfer-syntax=*, */*;q=0.1\n"
         ),
         "GET\n/\nhost: [::1]:3333\n".into(),

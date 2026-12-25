@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 
 /// What the message begins with. It names no patient.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub struct Draft {
     pub subject: String,
     pub text: String,

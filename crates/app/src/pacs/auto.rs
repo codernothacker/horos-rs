@@ -517,6 +517,11 @@ impl Auto {
             return;
         };
         let (config, state) = (&search.config, &search.state);
+        // Somebody is here, so what is new has been seen now.
+        if state.new > 0 && !state.running && ui.input(|i| i.pointer.is_moving()) {
+            let id = search.id;
+            common.link.ask(move |service, _| service.auto_looked(id));
+        }
         ui.horizontal_wrapped(|ui| {
             title(ui, &config.name);
             let what = if config.retrieve {

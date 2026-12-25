@@ -85,7 +85,13 @@ impl Distant {
             ui.painter().galley(pos2(left + 10.0, y), words, color);
         };
         line(rect.top() + 3.0, &title, look::SMALL, Weight::Semi, DIM);
-        let below = format!("{day}  {place}");
+        // The words are not only for those who see the colour. The node is in the panel.
+        let short = match (&self.transfer, self.doubts.is_empty()) {
+            (Some((text, _)), _) => text.as_str(),
+            (None, true) => "not here",
+            (None, false) => "doubtful, not here",
+        };
+        let below = format!("{day}  {short}");
         let color = if self.doubts.is_empty() { DIM } else { WARN };
         line(rect.top() + 19.0, &below, 12.0, Weight::Medium, color);
         response

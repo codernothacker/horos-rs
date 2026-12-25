@@ -39,7 +39,7 @@ def dicomweb(verify):
     files = sent()
     session = create_session_from_user_pass(NAME, PASSWORD)
     session.verify = verify
-    client = DICOMwebClient(ADDRESS + "dicomweb", session=session)
+    client = DICOMwebClient(ADDRESS + "dicom-web", session=session)
     studies = client.search_for_studies()
     uids = {s["0020000D"]["Value"][0] for s in studies}
     assert uids == {d.StudyInstanceUID for d in files.values()}, "other studies"
@@ -76,14 +76,14 @@ def refused(verify):
     def ask(path, method="GET", **more):
         return requests.request(method, ADDRESS + path, verify=verify, timeout=30, **more)
 
-    for path in ["api/studies", "dicomweb/studies", "api/account"]:
+    for path in ["api/studies", "dicom-web/studies", "api/account"]:
         assert ask(path).status_code in (401, 404), path
-    assert ask("dicomweb/studies", auth=(NAME, "not the password")).status_code == 401
+    assert ask("dicom-web/studies", auth=(NAME, "not the password")).status_code == 401
     assert ask("", headers={"Host": "elsewhere.example"}).status_code >= 400
     login = {"name": NAME, "password": PASSWORD}
     foreign = {"Origin": "https://elsewhere.example"}
     assert ask("api/login", "POST", json=login, headers=foreign).status_code >= 400
-    answer = ask("dicomweb/studies", "POST", data=b"x", auth=(NAME, PASSWORD))
+    answer = ask("dicom-web/studies", "POST", data=b"x", auth=(NAME, PASSWORD))
     assert answer.status_code >= 400
     page = ask("")
     assert "default-src 'none'" in page.headers["Content-Security-Policy"]
