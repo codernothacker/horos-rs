@@ -268,7 +268,20 @@ Test-GpuInfo "gpu-info-new"
 Check "the files of the user are unchanged" (-not (Compare-Object $before (Fingerprint)))
 
 Step "Uninstall"
+# As the program registers links (crates/control/src/links.rs). The second one was taken over by
+# another program, and registering the third one was cut short.
+$own = "`"$exe`" --address `"%1`""
+$links = @{ "dicom-viewer" = $own; "horos" = "`"C:\other.exe`" `"%1`""; "osirix" = $null }
+foreach ($scheme in $links.Keys) {
+  Check "nobody has the link ${scheme}:" (-not (Test-Path "$classes\$scheme"))
+  $null = New-Item "$classes\$scheme"
+  $null = New-ItemProperty "$classes\$scheme" -Name "ViewerLink" -Value $own
+  if ($links[$scheme]) { $null = New-Item "$classes\$scheme\shell\open\command" -Force -Value $links[$scheme] }
+}
 Check "silent uninstall" ((Uninstall "uninstall") -eq 0)
+Check "its links are gone" (-not ((Test-Path "$classes\dicom-viewer") -or (Test-Path "$classes\osirix")))
+Check "the link of another program stays" ((Value "$classes\horos\shell\open\command" "") -eq $links["horos"])
+Remove-Item "$classes\horos" -Recurse
 Check-Removed
 Check "the files of the user are unchanged" (-not (Compare-Object $before (Fingerprint)))
 Check "the other program for .dcm is unchanged" (
