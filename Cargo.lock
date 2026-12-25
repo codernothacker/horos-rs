@@ -4476,6 +4476,7 @@ dependencies = [
  "viewer-cpr",
  "viewer-deid",
  "viewer-dicom-core",
+ "viewer-dicom-print",
  "viewer-engine",
  "viewer-fetch",
  "viewer-film",

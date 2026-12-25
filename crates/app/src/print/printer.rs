@@ -1,5 +1,5 @@
 //! Where pages go. The printers of the system are behind [`Printing`], so that everything
-//! else works with a made-up one and with files.
+//! else works with a made-up one and with files. DICOM printers are in [`super::dicom`].
 
 use std::fs::File;
 use std::io::{BufWriter, Write};
@@ -18,6 +18,8 @@ pub struct Printer {
     pub per_sheet: PerSheet,
     /// The settings of the driver, as it wants them back.
     pub setup: Vec<u64>,
+    /// It is none of the system, but a DICOM printer.
+    pub dicom: Option<super::dicom::Sheet>,
 }
 
 /// Pages that the driver puts on one side of a sheet. More than one are smaller than the
@@ -69,7 +71,15 @@ pub trait Output {
     fn begin_page(&mut self) -> Result<()>;
     fn band(&mut self, band: &Band) -> Result<()>;
     fn end_page(&mut self) -> Result<()>;
-    fn finish(self: Box<Self>) -> Result<()>;
+    /// Gives what the user has to know about the job.
+    fn finish(self: Box<Self>) -> Result<Vec<Note>>;
+}
+
+/// About pages that were sent.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Note {
+    pub warns: bool,
+    pub text: String,
 }
 
 /// Dots per inch in files. As fine as the images of most modalities, and text stays sharp.
@@ -126,7 +136,7 @@ impl Output for PdfFile {
         self.pdf()?.end_page()
     }
 
-    fn finish(mut self: Box<Self>) -> Result<()> {
+    fn finish(mut self: Box<Self>) -> Result<Vec<Note>> {
         if let Some(pdf) = self.pdf.take() {
             let mut file = pdf.finish()?;
             file.flush()?;
@@ -134,7 +144,7 @@ impl Output for PdfFile {
             drop(file);
             std::fs::rename(&self.unfinished, &self.path)?;
         }
-        Ok(())
+        Ok(Vec::new())
     }
 }
 

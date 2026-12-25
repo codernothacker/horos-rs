@@ -1,7 +1,9 @@
 //! The tab: what to print and how, the pages as they will be, and the button.
 
 use super::collect::{Collected, Order, What, collect, has_parts};
-use super::printer::{Output, PdfFile, PerSheet, Printer, Printing, SIZES, sheet};
+use super::dicom;
+use super::editor::{CertificateFile, Editor, Wish};
+use super::printer::{Note, Output, PdfFile, PerSheet, Printer, Printing, SIZES, sheet};
 use super::work::{Images, preview, print};
 use super::{Answer, Settings};
 use crate::browser::series_title;
@@ -24,6 +26,7 @@ use egui_system_font_provider::SystemFontProvider;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
+use viewer_dicom_print::{About, Color, Printer as DicomPrinter, about};
 use viewer_engine::{CancelToken, Grid, Identity};
 use viewer_film::{Error, Film, Layout, Paper, Picture, Scale, Scaling, Typesetter, Unseen};
 use viewer_library::{FilesHeld, SeriesRow, StudyId};
@@ -55,6 +58,11 @@ pub enum Step {
     Picked(Option<PathBuf>),
     /// Pages that are done.
     Progress(usize),
+    /// What the printer has said about the job.
+    Notes(Vec<Note>),
+    /// The answer of a DICOM printer to a question, with its number.
+    Asked(u32, Result<About, String>),
+    Certificate(CertificateFile, PathBuf),
     Done(Report),
 }
 
@@ -100,6 +108,8 @@ struct Form {
     paper: Paper,
     layout: Layout,
     rois: bool,
+    /// The printer has no colours.
+    grey: bool,
 }
 
 pub struct PrintPage {
@@ -123,7 +133,14 @@ pub struct PrintPage {
     /// With measurements.
     pub rois: bool,
     pub form: Settings,
+    /// Of the system, or a DICOM printer.
     pub printer: Option<Printer>,
+    /// The one of the system, also while a DICOM printer is chosen.
+    system: Option<Printer>,
+    /// The settings of a DICOM printer are in the column.
+    pub editor: Option<Editor>,
+    checks: u32,
+    pub wants_certificate: Option<CertificateFile>,
     smooth: bool,
 
     collecting: Option<Collecting>,
@@ -163,6 +180,7 @@ pub struct PrintPage {
     pub picking: bool,
     running: Option<Running>,
     pub report: Option<Report>,
+    pub notes: Vec<Note>,
     pub wrong: Option<String>,
 }
 
@@ -203,7 +221,11 @@ impl PrintPage {
             patient: !viewer.hide_identity,
             rois: sheet.as_ref().map_or(viewer.rois.shown, |s| s.shown),
             form: cx.settings.print.clone(),
+            system: printer.clone(),
             printer,
+            editor: None,
+            checks: 0,
+            wants_certificate: None,
             smooth: viewer.smooth,
             collecting: None,
             asked: None,
@@ -230,9 +252,18 @@ impl PrintPage {
             picking: false,
             running: None,
             report: None,
+            notes: Vec::new(),
             wrong: None,
         };
         page.suggest(cx);
+        let print = &cx.settings.print;
+        let last = print.dicom_printers.iter();
+        let last = last
+            .filter(|p| Some(&p.name) == print.dicom.as_ref())
+            .cloned();
+        if let Some(last) = last.last() {
+            page.use_dicom(last);
+        }
         let library = cx.services.library.clone();
         page.work(cx, "print-series", move || {
             let mut rows = library.series(study).map_err(|e| e.to_string());
@@ -241,7 +272,7 @@ impl PrintPage {
             }
             Step::Series(rows)
         });
-        if page.printer.is_none() {
+        if page.system.is_none() {
             page.ask_printer(cx, |printing, _| Step::Usual(printing.usual()));
         }
         page
@@ -272,7 +303,7 @@ impl PrintPage {
             return;
         };
         self.waiting = true;
-        let printer = self.printer.clone();
+        let printer = self.system.clone();
         self.work(cx, "print-setup", move || job(&*printing, printer.as_ref()));
     }
 
@@ -361,6 +392,118 @@ impl PrintPage {
         self.ask_printer(cx, |printing, now| Step::Chosen(printing.choose(now)));
     }
 
+    /// Takes a DICOM printer. It is not asked.
+    fn use_dicom(&mut self, settings: DicomPrinter) {
+        match dicom::printer(Arc::new(settings), self.form.landscape) {
+            Ok(printer) => self.printer = Some(printer),
+            Err(e) => {
+                self.printer = self.system.clone();
+                self.wrong = Some(e);
+            }
+        }
+    }
+
+    fn dicom(&self) -> Option<&dicom::Sheet> {
+        self.printer.as_ref()?.dicom.as_ref()
+    }
+
+    /// Changes to a DICOM printer by its name, or back to that of the system or to files.
+    pub fn choose_dicom(&mut self, name: Option<&str>, cx: &mut FeatureContext) {
+        (self.wrong, self.report, self.asking) = (None, None, None);
+        self.notes.clear();
+        let print = &mut cx.settings.print;
+        let mut all = print.dicom_printers.iter();
+        let found = all.find(|p| Some(p.name.as_str()) == name).cloned();
+        print.dicom = found.as_ref().map(|p| p.name.clone());
+        match found {
+            Some(settings) => self.use_dicom(settings),
+            None => self.printer = self.system.clone(),
+        }
+        cx.services.ask(Request::SaveSettings);
+    }
+
+    /// Shows the settings of a DICOM printer, or empty ones for a new one.
+    pub fn edit(&mut self, printer: Option<&DicomPrinter>) {
+        self.checks += 1;
+        self.editor = Some(Editor::new(printer, self.checks));
+    }
+
+    /// Asks the DICOM printer in the editor how it is. It prints nothing.
+    pub fn check_printer(&mut self, cx: &FeatureContext) {
+        let others = &cx.settings.print.dicom_printers;
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let printer = match editor.read(others) {
+            Ok(printer) => printer,
+            Err(e) => {
+                editor.wrong = Some(e);
+                return;
+            }
+        };
+        let cancel = CancelToken::default();
+        self.checks += 1;
+        (editor.wrong, editor.checked) = (None, None);
+        (editor.checks, editor.checking) = (self.checks, Some(cancel.clone()));
+        let number = self.checks;
+        self.work(cx, "print-check-printer", move || {
+            let answer = about(&printer, dicom::stop(&cancel));
+            Step::Asked(number, answer.map_err(|e| e.to_string()))
+        });
+    }
+
+    /// Keeps what is in the editor, and takes that printer.
+    pub fn save_printer(&mut self, cx: &mut FeatureContext) {
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        let all = &mut cx.settings.print.dicom_printers;
+        let printer = match editor.read(all) {
+            Ok(printer) => printer,
+            Err(e) => {
+                editor.wrong = Some(e);
+                return;
+            }
+        };
+        let old = editor.old.take();
+        let name = printer.name.clone();
+        match all.iter_mut().find(|p| Some(&p.name) == old.as_ref()) {
+            Some(place) => *place = printer,
+            None => all.push(printer),
+        }
+        self.editor = None;
+        self.choose_dicom(Some(&name), cx);
+    }
+
+    fn remove_printer(&mut self, cx: &mut FeatureContext) {
+        let old = self.editor.take().and_then(|mut e| e.old.take());
+        let all = &mut cx.settings.print.dicom_printers;
+        all.retain(|p| Some(&p.name) != old.as_ref());
+        self.choose_dicom(None, cx);
+    }
+
+    /// Settings of a DICOM printer can change in another tab, and its film is turned here.
+    fn follow_dicom(&mut self, cx: &FeatureContext) {
+        let Some(sheet) = self.dicom().filter(|_| !self.is_running()) else {
+            return;
+        };
+        let mut all = cx.settings.print.dicom_printers.iter();
+        match all.find(|p| p.name == sheet.settings.name) {
+            Some(now) if *now == *sheet.settings && sheet.landscape == self.form.landscape => {}
+            Some(now) => self.use_dicom(now.clone()),
+            None => self.printer = self.system.clone(),
+        }
+    }
+
+    /// The system has answered.
+    fn system_is(&mut self, printer: Option<Printer>) {
+        self.waiting = false;
+        if self.dicom().is_none() {
+            self.printer = printer.clone();
+        }
+        self.system = printer;
+    }
+
     /// Prints what the preview shows, or first asks about many pages or for a file.
     pub fn start(&mut self, to: Target, cx: &mut FeatureContext) {
         self.asking = None;
@@ -379,6 +522,7 @@ impl PrintPage {
             return;
         }
         (self.wrong, self.report) = (None, None);
+        self.notes.clear();
         // For the next time. What a view had is not a habit.
         let [rows, columns] = match self.what {
             What::Shown | What::Image => {
@@ -390,17 +534,27 @@ impl PrintPage {
         cx.settings.print = Settings {
             rows,
             columns,
+            // They may have changed in another tab.
+            dicom_printers: std::mem::take(&mut cx.settings.print.dicom_printers),
+            dicom: cx.settings.print.dicom.take(),
             ..self.form.clone()
         };
         cx.services.ask(Request::SaveSettings);
         match to {
             Target::Pdf => self.wants_file = true,
             Target::Printer => {
-                let (Some(printing), Some(printer)) = (self.printing.clone(), self.printer.clone())
-                else {
+                let Some(printer) = self.printer.clone() else {
                     return;
                 };
-                self.run(cx, None, move || {
+                if let Some(sheet) = printer.dicom.clone() {
+                    let exact = self.form.true_size;
+                    let open = move |stop: &CancelToken| dicom::open(&printer, &sheet, exact, stop);
+                    return self.run(cx, None, open);
+                }
+                let Some(printing) = self.printing.clone() else {
+                    return;
+                };
+                self.run(cx, None, move |_| {
                     let output = printing.open(&printer)?;
                     if output.surface() != printer.surface {
                         return Err("The printer has other paper than before. Choose it again, \
@@ -431,7 +585,7 @@ impl PrintPage {
             return;
         };
         let file = path.clone();
-        self.run(cx, Some(path), move || {
+        self.run(cx, Some(path), move |_| {
             let made = PdfFile::create(&file, film.paper());
             Ok(Box::new(made.map_err(|e| e.to_string())?))
         });
@@ -441,7 +595,7 @@ impl PrintPage {
         &mut self,
         cx: &FeatureContext,
         file: Option<PathBuf>,
-        open: impl FnOnce() -> Result<Box<dyn Output>, String> + Send + 'static,
+        open: impl FnOnce(&CancelToken) -> Result<Box<dyn Output>, String> + Send + 'static,
     ) {
         let Some(film) = self.film().cloned() else {
             return;
@@ -454,6 +608,7 @@ impl PrintPage {
         let sheet = self.sheet.as_ref().and_then(|s| s.as_ref().ok());
         let look = sheet.map(|s| look(s, self.study, self.in_viewer, cx));
         let images = self.orders;
+        let is_dicom = file.is_none() && self.dicom().is_some();
         let started = cx.services.tasks.detached("print", move |_| {
             let _writing = writing;
             let all = || -> Result<usize, String> {
@@ -468,13 +623,19 @@ impl PrintPage {
                         return Err("nothing was printed, because ROIs have changed.".into());
                     }
                 }
-                let output = open()?;
+                let output = open(&stop)?;
                 let mut texts = typesetter(fonts);
                 // Nothing that is printed comes from the memory of the preview.
                 let source = films::source();
                 let progress = |done| post.send(Answer(number, Step::Progress(done)));
-                print(&film, &source, output, &mut texts, &stop, progress)
-                    .map_err(|e| e.to_string())
+                let done = print(&film, &source, output, &mut texts, &stop, progress);
+                let (missing, notes) = done.map_err(|e| match e {
+                    // It says all by itself.
+                    Error::Output(why) if is_dicom => why,
+                    e => e.to_string(),
+                })?;
+                post.send(Answer(number, Step::Notes(notes)));
+                Ok(missing)
             };
             let report = match all() {
                 Ok(missing) => Report::Printed {
@@ -571,6 +732,7 @@ impl PrintPage {
             && !self.is_running()
             && !self.waiting
             && !self.picking
+            && self.editor.is_none()
     }
 
     /// What the user has to know about the ROIs before anything is printed.
@@ -640,6 +802,13 @@ impl PrintPage {
 
     /// Why the printer cannot be used like this.
     fn refused(&self) -> Option<String> {
+        if self.dicom().is_some() && !self.patient {
+            return Some(
+                "Every film names its patient. Switch on \"Name, ID and date of birth\", or save \
+                 the pages as PDF."
+                    .into(),
+            );
+        }
         let printer = self.printer.as_ref().filter(|_| self.form.true_size)?;
         if let PerSheet::Known(pages @ 2..) = printer.per_sheet {
             return Some(format!(
@@ -667,7 +836,13 @@ impl PrintPage {
         }
         let done = self.is_seen() || self.trouble().is_some();
         let page = self.drawn.as_ref().is_none_or(|d| d.0.1 == self.page);
-        done && page && !self.renew && self.drawing.is_none() && !self.waiting && !self.is_running()
+        let asks = self.editor.as_ref().is_some_and(|e| e.checking.is_some());
+        done && page
+            && !asks
+            && !self.renew
+            && self.drawing.is_none()
+            && !self.waiting
+            && !self.is_running()
     }
 
     fn order(&self) -> Order {
@@ -686,6 +861,7 @@ impl PrintPage {
 
     fn wanted(&self) -> Form {
         let form = &self.form;
+        let settings = self.dicom().map(|d| &d.settings);
         Form {
             images: self.orders,
             paper: match &self.printer {
@@ -704,9 +880,11 @@ impl PrintPage {
                 },
                 text: form.text,
                 overlays: form.overlays.then_some(OVERLAY),
+                black: settings.is_some_and(|s| !s.medium.is_paper()),
                 ..Layout::default()
             },
             rois: self.rois,
+            grey: settings.is_some_and(|s| s.color == Color::Grey),
         }
     }
 
@@ -718,7 +896,9 @@ impl PrintPage {
         if self.asked.as_ref() != Some(&order) {
             self.collect(order, cx);
         }
-        let turned = self.printer.as_ref().map(|p| p.paper.is_landscape());
+        self.follow_dicom(cx);
+        let system = self.printer.as_ref().filter(|p| p.dicom.is_none());
+        let turned = system.map(|p| p.paper.is_landscape());
         let landscape = self.form.landscape;
         if turned.is_some_and(|t| t != landscape) && self.stuck != Some(landscape) {
             self.ask_printer(cx, move |printing, now| {
@@ -840,26 +1020,28 @@ impl PrintPage {
             Step::Usual(printer) => {
                 self.waiting = false;
                 match printer {
-                    Ok(printer) => self.printer = printer,
+                    Ok(printer) => self.system_is(printer),
                     // It is not the user's wish, so it is no trouble either.
                     Err(e) => self.wrong = Some(format!("The usual printer cannot be used. {e}")),
                 }
             }
             Step::Chosen(Ok(Some(printer))) => {
-                self.waiting = false;
                 self.stuck = None;
-                self.form.landscape = printer.paper.is_landscape();
-                self.printer = Some(printer);
+                if self.dicom().is_none() {
+                    self.form.landscape = printer.paper.is_landscape();
+                }
+                self.system_is(Some(printer));
             }
             Step::Chosen(Ok(None)) => self.waiting = false,
+            // It is turned when it is needed again.
+            Step::Turned(_) if self.dicom().is_some() => self.waiting = false,
             Step::Turned(Ok(printer)) => {
-                self.waiting = false;
                 if printer.paper.is_landscape() != self.form.landscape {
                     self.stuck = Some(self.form.landscape);
                     self.form.landscape = printer.paper.is_landscape();
                     self.wrong = Some("This printer does not turn its paper.".into());
                 }
-                self.printer = Some(printer);
+                self.system_is(Some(printer));
             }
             Step::Chosen(Err(e)) => (self.waiting, self.wrong) = (false, Some(e)),
             Step::Turned(Err(e)) => {
@@ -895,6 +1077,17 @@ impl PrintPage {
                     running.done = done;
                 }
             }
+            Step::Notes(notes) => self.notes = notes,
+            Step::Asked(number, answer) => {
+                if let Some(editor) = self.editor.as_mut().filter(|e| e.checks == number) {
+                    (editor.checking, editor.checked) = (None, Some(answer));
+                }
+            }
+            Step::Certificate(file, path) => {
+                if let Some(editor) = &mut self.editor {
+                    editor.picked(file, path);
+                }
+            }
             Step::Done(report) => {
                 self.running = None;
                 self.report = Some(report);
@@ -921,10 +1114,11 @@ impl PrintPage {
         let cancel = CancelToken::default();
         self.drawing = Some((of, cancel.clone()));
         let (images, fonts) = (Arc::clone(&self.images), self.fonts.clone());
+        let grey = self.film.as_ref().is_some_and(|f| f.0.grey);
         self.work(cx, "print-preview", move || {
             let mut texts = typesetter(fonts);
             let dpi = f64::from(of.2);
-            let image = preview(&film, of.1, dpi, &*images, &mut texts, &cancel);
+            let image = preview(&film, of.1, dpi, grey, &*images, &mut texts, &cancel);
             Step::Preview(of, image)
         });
     }
@@ -950,11 +1144,21 @@ impl PrintPage {
                     egui::Panel::bottom(egui::Id::unique(("print-go", self.number)))
                         .frame(Frame::new().inner_margin(Margin::symmetric(0, 8)))
                         .show_separator_line(false)
-                        .show(ui, |ui| self.go_ui(ui, cx));
+                        .show(ui, |ui| match self.editor {
+                            Some(_) => self.editor_go_ui(ui, cx),
+                            None => self.go_ui(ui, cx),
+                        });
                     ScrollArea::vertical()
                         .id_salt("print-choices")
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
+                            if let Some(editor) = &mut self.editor {
+                                if let Wish::Pick(file) = editor.ui(ui) {
+                                    self.wants_certificate = Some(file);
+                                    ui.ctx().request_repaint_of(ViewportId::ROOT);
+                                }
+                                return;
+                            }
                             self.what_ui(ui, cx);
                             ui.add_space(10.0);
                             self.form_ui(ui, cx);
@@ -1044,7 +1248,7 @@ impl PrintPage {
         }
     }
 
-    fn form_ui(&mut self, ui: &mut Ui, cx: &FeatureContext) {
+    fn form_ui(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         title(ui, "Pages");
         let form = &mut self.form;
         ui.horizontal(|ui| {
@@ -1071,7 +1275,11 @@ impl PrintPage {
         match &self.printer {
             Some(printer) => {
                 let [w, h] = printer.paper.size;
-                hint(ui, &format!("Paper of the printer: {w:.0} x {h:.0} mm"));
+                let what = match &printer.dicom {
+                    Some(d) if !d.settings.medium.is_paper() => "Film",
+                    _ => "Paper",
+                };
+                hint(ui, &format!("{what} of the printer: {w:.0} x {h:.0} mm"));
             }
             None => named(ui, "Paper", |ui| {
                 ComboBox::from_id_salt(("print-paper", self.number))
@@ -1119,23 +1327,112 @@ impl PrintPage {
                  the pages.",
             );
         }
-        if self.printing.is_some() {
-            ui.add_space(6.0);
-            title(ui, "Printer");
-            let name = match &self.printer {
-                Some(printer) => printer.name.as_str(),
-                None if self.waiting => "Asking for the usual printer",
-                None => "No printer is chosen",
+        ui.add_space(6.0);
+        title(ui, "Printer");
+        self.printer_ui(ui, cx);
+    }
+
+    fn printer_ui(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
+        let all = &cx.settings.print.dicom_printers;
+        let system = match (&self.system, &self.printing) {
+            (_, None) => "None: only as PDF",
+            (Some(printer), _) => printer.name.as_str(),
+            (None, _) if self.waiting => "Asking for the usual printer",
+            _ => "No printer is chosen",
+        };
+        let now = self.dicom().map(|d| Arc::clone(&d.settings));
+        if !all.is_empty() {
+            let mut chosen = now.as_ref().map(|n| n.name.as_str());
+            let before = chosen;
+            ui.add_enabled_ui(!self.waiting && !self.is_running(), |ui| {
+                ComboBox::from_id_salt(("print-printer", self.number))
+                    .width(ui.available_width())
+                    .truncate()
+                    .selected_text(chosen.unwrap_or(system))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut chosen, None, system);
+                        for p in all {
+                            let text = format!("{} (DICOM)", p.name);
+                            ui.selectable_value(&mut chosen, Some(&p.name), text);
+                        }
+                    });
+            });
+            if chosen != before {
+                let chosen = chosen.map(str::to_owned);
+                self.choose_dicom(chosen.as_deref(), cx);
+                return;
+            }
+        } else if self.printing.is_some() {
+            ui.add(egui::Label::new(system).truncate());
+        }
+        if let Some(now) = now {
+            let copies = match now.copies {
+                1 => String::new(),
+                n => format!(", {n} copies"),
             };
-            ui.add(egui::Label::new(name).truncate());
-            if button(ui, "Choose printer and paper…", !self.waiting).clicked() {
+            let kind = format!("{}, {}{copies}", now.medium.text(), now.color.text());
+            hint(ui, &kind);
+            if now.color == Color::Grey {
+                hint(ui, "Colours become grey, here and on the film.");
+            }
+            ui.horizontal(|ui| {
+                if button(ui, "Change…", !self.is_running()).clicked() {
+                    self.edit(Some(&now));
+                }
+                if button(ui, "Add DICOM printer…", !self.is_running()).clicked() {
+                    self.edit(None);
+                }
+            });
+            return;
+        }
+        ui.horizontal_wrapped(|ui| {
+            if self.printing.is_some()
+                && button(ui, "Choose printer and paper…", !self.waiting).clicked()
+            {
                 self.choose_printer(cx);
             }
+            if button(ui, "Add DICOM printer…", !self.is_running()).clicked() {
+                self.edit(None);
+            }
+        });
+        if self.printing.is_some() {
             hint(
                 ui,
                 "Copies and both sides are set there. Nothing is printed yet.",
             );
         }
+    }
+
+    /// The buttons for the settings of a DICOM printer.
+    fn editor_go_ui(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
+        ui.spacing_mut().item_spacing.y = 6.0;
+        let Some(editor) = &mut self.editor else {
+            return;
+        };
+        if editor.removes {
+            if editor.removes_ui(ui) {
+                self.remove_printer(cx);
+            }
+            return;
+        }
+        if let Some(why) = &editor.wrong {
+            ui.colored_label(theme::ERROR, why);
+        }
+        let (free, old) = (editor.checking.is_none(), editor.old.is_some());
+        ui.horizontal_wrapped(|ui| {
+            if main_button(ui, "Save", true).clicked() {
+                self.save_printer(cx);
+            } else if button(ui, "Cancel", true).clicked() {
+                self.editor = None;
+            } else if button(ui, "Check connection", free).clicked() {
+                self.check_printer(cx);
+            } else if old
+                && button(ui, "Remove…", true).clicked()
+                && let Some(editor) = &mut self.editor
+            {
+                editor.removes = true;
+            }
+        });
     }
 
     fn go_ui(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
@@ -1148,6 +1445,8 @@ impl PrintPage {
             ui.horizontal(|ui| {
                 ui.label(match stopping {
                     true => "Stopping".into(),
+                    // A DICOM printer tells what becomes of them.
+                    false if running.done == running.pages => "Waiting for the printer".into(),
                     false => format!("{} of {} pages", running.done, running.pages),
                 });
                 if button(ui, "Cancel", !stopping).clicked() {
@@ -1177,6 +1476,12 @@ impl PrintPage {
                         ui,
                         &format!("{images} could not be read. Their places on the pages say so."),
                     );
+                }
+                for note in &self.notes {
+                    match note.warns {
+                        true => warn(ui, &note.text),
+                        false => hint(ui, &note.text),
+                    }
                 }
             }
             Some(Report::Stopped) => warn(
@@ -1227,7 +1532,8 @@ impl PrintPage {
             return;
         }
         ui.horizontal_wrapped(|ui| {
-            if self.printing.is_some() {
+            let printer = self.printing.is_some() || self.printer.is_some();
+            if printer {
                 let text = match self.pages() {
                     0 => "Print".into(),
                     _ => format!("Print {pages}"),
@@ -1237,7 +1543,7 @@ impl PrintPage {
                 }
             }
             let ready = self.ready(Target::Pdf);
-            let save = match self.printing.is_some() {
+            let save = match printer {
                 true => button(ui, "Save as PDF…", ready),
                 false => main_button(ui, "Save as PDF…", ready),
             };

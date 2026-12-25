@@ -626,3 +626,55 @@ fn an_enlarged_part_stays_that_part() {
     picture.viewport.resize([1.0; 2]);
     assert!((width(picture) - 40.0 / 256.0).abs() < 1e-3);
 }
+
+#[test]
+fn film_is_black_around_the_images_and_its_text_is_white() {
+    let mut source = Source::default();
+    let picture = source.add(&Image {
+        // Every dot of the image is the same grey.
+        value: |_, _| 500.5,
+        ..Image::default()
+    });
+    let on = |black, picture| {
+        let layout = Layout {
+            black,
+            ..true_size()
+        };
+        film(layout, vec![picture])
+    };
+    let (dark, light) = (on(true, picture.clone()), on(false, picture));
+    let surface = dark.paper().surface([150.0; 2]);
+    let [dark_dots, light_dots] = [&dark, &light].map(|f| draw(f, 0, surface, &source, 100));
+    let whole = Rect {
+        x: 0.0,
+        y: 0.0,
+        width: dark.paper().size[0],
+        height: dark.paper().size[1],
+    };
+    let (_, cell) = dark.on_page(0).next().unwrap();
+    let above = Rect {
+        height: cell.y - 0.5,
+        ..whole
+    };
+    let below = Rect {
+        y: cell.bottom() + 0.5,
+        height: whole.height - cell.bottom() - 0.5,
+        ..whole
+    };
+    for (i, area) in [above, below].into_iter().enumerate() {
+        let (dark, light) = (part(&dark_dots, area), part(&light_dots, area));
+        // Name and study above; the notes and the line of 50 mm below.
+        assert!(dark.iter().any(|c| *c == [255; 3]), "{i}");
+        assert!(light.iter().any(|c| *c == [0; 3]), "{i}");
+        // One is the negative of the other.
+        for (d, l) in dark.iter().zip(&light) {
+            assert!(
+                (0..3).all(|c| d[c].abs_diff(255 - l[c]) <= 1),
+                "{d:?} {l:?}"
+            );
+        }
+    }
+    // The images are the same.
+    let inside = cell.inset(1.0);
+    assert!(part(&dark_dots, inside) == part(&light_dots, inside));
+}

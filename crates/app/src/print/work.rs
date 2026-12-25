@@ -1,6 +1,6 @@
 //! Drawing pages for the screen and for the printer, away from the UI thread.
 
-use super::printer::Output;
+use super::printer::{Note, Output};
 use crate::films;
 use eframe::egui::{Color32, ColorImage};
 use std::collections::VecDeque;
@@ -63,11 +63,20 @@ impl FrameSource for Images {
     }
 }
 
+/// How light a colour is, after ITU-R BT.601. A grey stays what it is.
+pub fn grey_of([r, g, b]: [u8; 3]) -> u8 {
+    let sum = 299 * u32::from(r) + 587 * u32::from(g) + 114 * u32::from(b);
+    ((sum + 500) / 1000) as u8
+}
+
 /// A page as a picture. It is drawn by the same code as for the printer, with fewer dots.
+/// `grey` is for a printer that has no colours.
+#[allow(clippy::too_many_arguments)]
 pub fn preview(
     film: &Film,
     page: usize,
     dpi: f64,
+    grey: bool,
     source: &dyn FrameSource,
     texts: &mut Typesetter,
     cancel: &CancelToken,
@@ -77,13 +86,17 @@ pub fn preview(
     let mut pixels = Vec::with_capacity(size[0] * size[1]);
     film.render(page, &surface, source, texts, cancel, ROWS, &mut |band| {
         let dots = band.rgb.as_chunks::<3>().0;
-        pixels.extend(dots.iter().map(|[r, g, b]| Color32::from_rgb(*r, *g, *b)));
+        pixels.extend(dots.iter().map(|dot| match grey {
+            true => Color32::from_gray(grey_of(*dot)),
+            false => Color32::from_rgb(dot[0], dot[1], dot[2]),
+        }));
         Ok(())
     })?;
     Ok(ColorImage::new(size, pixels))
 }
 
-/// Sends all pages. Returns the number of images that could not be read. `progress` gets the
+/// Sends all pages. Returns the number of images that could not be read, and what the printer
+/// has said. `progress` gets the
 /// number of pages that are done.
 pub fn print(
     film: &Film,
@@ -92,7 +105,7 @@ pub fn print(
     texts: &mut Typesetter,
     cancel: &CancelToken,
     mut progress: impl FnMut(usize),
-) -> viewer_film::Result<usize> {
+) -> viewer_film::Result<(usize, Vec<Note>)> {
     let surface = to.surface();
     let mut missing = 0;
     for page in 0..film.pages() {
@@ -107,6 +120,6 @@ pub fn print(
     if cancel.is_cancelled() {
         return Err(Error::Cancelled);
     }
-    to.finish()?;
-    Ok(missing)
+    let notes = to.finish()?;
+    Ok((missing, notes))
 }

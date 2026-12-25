@@ -23,6 +23,8 @@ const FILM: &str = uids::BASIC_FILM_BOX;
 
 /// Referenced Print Job Sequence. The dictionary has another one with this name.
 const PRINT_JOB_SEQUENCE: Tag = Tag(0x2100, 0x0500);
+/// That one. Some answer with it, though the standard does not want it there.
+const OTHER_PRINT_JOB_SEQUENCE: Tag = Tag(0x2120, 0x0070);
 
 /// How often somebody who wants to stop is heard, and how often a job is asked how it is.
 const LOOK: Duration = Duration::from_millis(50);
@@ -376,7 +378,9 @@ impl Talk {
         let answer = self.session.call(&print, token).await?;
         self.asked = false;
         self.heed(Step::Print, answer.status)?;
-        let job = referenced(answer.data.as_ref(), PRINT_JOB_SEQUENCE);
+        let data = answer.data.as_ref();
+        let job = referenced(data, PRINT_JOB_SEQUENCE)
+            .or_else(|| referenced(data, OTHER_PRINT_JOB_SEQUENCE));
         let known = job.is_some();
         self.jobs.push(Queued {
             uid: job.unwrap_or_default(),

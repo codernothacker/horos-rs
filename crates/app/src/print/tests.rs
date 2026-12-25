@@ -27,7 +27,7 @@ struct Got {
 }
 
 #[derive(Default)]
-struct MadeUp {
+pub struct MadeUp {
     got: Arc<Mutex<Got>>,
     /// Shrinks everything.
     percent: Option<i32>,
@@ -65,6 +65,7 @@ fn made_up(landscape: bool, percent: Option<i32>) -> Printer {
         percent,
         per_sheet: PerSheet::Known(1),
         setup: Vec::new(),
+        dicom: None,
     }
 }
 
@@ -144,10 +145,10 @@ impl Output for Job {
         Ok(())
     }
 
-    fn finish(mut self: Box<Self>) -> viewer_film::Result<()> {
+    fn finish(mut self: Box<Self>) -> viewer_film::Result<Vec<printer::Note>> {
         self.finished = true;
         self.got.lock().unwrap().finished += 1;
-        Ok(())
+        Ok(Vec::new())
     }
 }
 
@@ -157,7 +158,7 @@ impl Drop for Job {
     }
 }
 
-fn program(folder: &Path, printer: Option<MadeUp>) -> Program {
+pub fn program(folder: &Path, printer: Option<MadeUp>) -> Program {
     let mut p = with_data(folder, 2, make);
     prepare(&mut p, printer);
     p
@@ -172,13 +173,13 @@ fn prepare(p: &mut Program, printer: Option<MadeUp>) {
     });
 }
 
-fn study(p: &mut Program, id: &str) -> StudyId {
+pub fn study(p: &mut Program, id: &str) -> StudyId {
     let library = app(p).library().unwrap();
     let rows = library.studies(&StudyQuery::default()).unwrap().rows;
     rows.iter().find(|r| r.patient_id == id).unwrap().id
 }
 
-fn ask(p: &mut Program, study: StudyId, shown: Option<SavedView>) {
+pub fn ask(p: &mut Program, study: StudyId, shown: Option<SavedView>) {
     let shown = shown.map(Box::new);
     let command = Command::Print { study, shown };
     app(p).request(Request::To(Kind::Print, command));
@@ -187,16 +188,19 @@ fn ask(p: &mut Program, study: StudyId, shown: Option<SavedView>) {
     settle(p);
 }
 
-fn settle(p: &mut Program) {
+pub fn settle(p: &mut Program) {
     p.run_steps(3);
     until(p, "pages", |a| page(a).settled());
 }
 
-fn page(app: &App) -> &PrintPage {
+pub fn page(app: &App) -> &PrintPage {
     app.features.print.pages.values().last().expect("a tab")
 }
 
-fn change<R>(p: &mut Program, work: impl FnOnce(&mut PrintPage, &mut FeatureContext) -> R) -> R {
+pub fn change<R>(
+    p: &mut Program,
+    work: impl FnOnce(&mut PrintPage, &mut FeatureContext) -> R,
+) -> R {
     let done = app(p).with_features(|f, cx| {
         let page = f.print.pages.values_mut().last().expect("a tab");
         work(page, cx)
@@ -204,7 +208,7 @@ fn change<R>(p: &mut Program, work: impl FnOnce(&mut PrintPage, &mut FeatureCont
     done.expect("the library is open")
 }
 
-fn finished(p: &mut Program) -> Report {
+pub fn finished(p: &mut Program) -> Report {
     until(p, "report", |a| page(a).report.is_some());
     page(app(p)).report.clone().unwrap()
 }

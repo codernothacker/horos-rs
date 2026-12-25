@@ -427,3 +427,50 @@ fn a_page_that_is_not_whole_is_not_sent() {
     assert!(matches!(e.error, Error::Page));
     assert_eq!(server.films().len(), 0);
 }
+
+/// `PYNETDICOM_PYTHON=… cargo test -p viewer-dicom-print -- --ignored`
+#[test]
+#[ignore = "needs a Python with pynetdicom and numpy"]
+fn another_printer_takes_a_film() {
+    use std::io::{BufRead, BufReader, Read};
+    use std::process::{Command, Stdio};
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/pynetdicom_printer.py");
+    let mut server = Command::new(std::env::var("PYNETDICOM_PYTHON").unwrap())
+        .args(["-I", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut said = BufReader::new(server.stdout.take().unwrap());
+    let mut port = String::new();
+    said.read_line(&mut port).unwrap();
+    let printer = Printer {
+        name: "Other".into(),
+        host: "127.0.0.1".into(),
+        port: port.trim().parse().unwrap(),
+        ae_title: "PRINTER".into(),
+        our_ae_title: "TEST-SCU".into(),
+        ..Printer::default()
+    };
+    let known = about(&printer, never());
+    let exact = Page {
+        width: Some(200.0),
+        ..ramp()
+    };
+    let done = all(&printer, &[ramp(), exact]);
+    drop(server.stdin.take());
+    let mut rest = String::new();
+    said.read_to_string(&mut rest).unwrap();
+    server.wait().unwrap();
+    assert!(known.is_ok(), "{known:?}");
+    let done = done.unwrap();
+    assert_eq!((done.pages, done.printed), (2, Printed::Done));
+    let lines: Vec<&str> = rest.lines().collect();
+    assert_eq!(
+        lines,
+        [
+            "256 3 MONOCHROME2 None IDENTITY True",
+            "256 3 MONOCHROME2 200.000 IDENTITY True"
+        ]
+    );
+}

@@ -48,6 +48,7 @@ viewer-dicom-core = { path = "../../crates/dicom-core" }
 viewer-roi = { path = "../../crates/roi" }
 viewer-roi-tools = { path = "../../crates/roi-tools" }
 viewer-film = { path = "../../crates/film" }
+viewer-dicom-print = { path = "../../crates/dicom-print" }
 viewer-web = { path = "../../crates/web" }
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 egui_system_font_provider = "0.38"

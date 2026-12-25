@@ -27,6 +27,7 @@ viewer-video = { path = "../video" }
 viewer-media = { path = "../media" }
 viewer-migrate = { path = "../migrate" }
 viewer-fetch = { path = "../fetch" }
+viewer-dicom-print = { path = "../dicom-print" }
 viewer-film = { path = "../film" }
 viewer-report = { path = "../report" }
 viewer-pacs = { path = "../pacs" }

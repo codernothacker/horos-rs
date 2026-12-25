@@ -5,6 +5,10 @@
 //! that says so.
 
 pub mod collect;
+pub mod dicom;
+#[cfg(test)]
+mod dicom_tests;
+pub mod editor;
 pub mod page;
 pub mod printer;
 #[cfg(test)]
@@ -20,6 +24,7 @@ use crate::tasks::{Post, Tasks};
 use crate::theme;
 use crate::viewer::SavedView;
 pub use collect::{Collected, Order, Place, What, collect};
+use editor::CertificateFile;
 use eframe::egui::Ui;
 use page::{PrintPage, Step};
 pub use page::{typesetter, with_rois};
@@ -45,6 +50,10 @@ pub struct Settings {
     pub overlays: bool,
     /// Name of a size for files. A printer has its own.
     pub paper: String,
+    /// DICOM printers, each with a name of its own.
+    pub dicom_printers: Vec<viewer_dicom_print::Printer>,
+    /// The one that was chosen last, if it was one of them.
+    pub dicom: Option<String>,
 }
 
 impl Default for Settings {
@@ -57,6 +66,8 @@ impl Default for Settings {
             text: true,
             overlays: true,
             paper: "A4".into(),
+            dicom_printers: Vec::new(),
+            dicom: None,
         }
     }
 }
@@ -114,6 +125,25 @@ fn dialog(tasks: &Tasks, tab: u32, post: Post<Answer>) -> Result<(), String> {
     tasks.detached("print-dialog", move |_| {
         let picked = pollster::block_on(file).map(|f| f.path().to_owned());
         post.send(Answer(tab, Step::Picked(picked)));
+    })
+}
+
+fn choose_certificate(
+    tasks: &Tasks,
+    tab: u32,
+    file: CertificateFile,
+    post: Post<Answer>,
+) -> Result<(), String> {
+    let dialog = rfd::AsyncFileDialog::new()
+        .set_title("File in the PEM format")
+        .pick_file();
+    tasks.detached("print-dialog", move |_| {
+        if let Some(picked) = pollster::block_on(dialog) {
+            post.send(Answer(
+                tab,
+                Step::Certificate(file, picked.path().to_owned()),
+            ));
+        }
     })
 }
 
@@ -178,6 +208,10 @@ impl Feature for Print {
                 continue;
             }
             page.logic(cx);
+            if let (Some(file), Some((post, _))) = (page.wants_certificate.take(), &self.mail) {
+                let asked = choose_certificate(cx.services.tasks, *tab, file, post.clone());
+                page.wrong = asked.err();
+            }
             if std::mem::take(&mut page.wants_file)
                 && let Some((post, _)) = &self.mail
             {
