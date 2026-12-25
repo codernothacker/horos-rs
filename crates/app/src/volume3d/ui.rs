@@ -7,8 +7,11 @@ use super::cuts::{Action, Cut};
 use super::draw;
 use super::editor::{self, editor};
 use super::eye::SIDES;
+use super::fly_ui;
 use super::gpu::Detail;
+use super::planes;
 use super::scene::{Mode, Panel, Scene, Tool};
+use super::stereo::How;
 use super::surface::Parts;
 use super::window::{Env, Stage, Window};
 use crate::theme;
@@ -83,10 +86,22 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                         .auto_shrink([false, false])
                         .show(ui, |ui| match panel {
                             Panel::Editor => edit_curve(ui, scene),
+                            Panel::Fly => fly_ui::panel(ui, scene, f),
                             _ => surface(ui, scene),
                         });
                 });
         }
+    }
+    if let Some(scene) = w.scene_mut().filter(|s| s.endo.is_some()) {
+        let wide = (all.width() * 0.24)
+            .clamp(150.0, 420.0)
+            .min(all.width() * 0.4);
+        egui::Panel::right(ui.scope_id().with((salt, "planes")))
+            .show_separator_line(false)
+            .frame(egui::Frame::new())
+            .exact_size(wide)
+            .resizable(false)
+            .show(ui, |ui| planes::show(ui, scene));
     }
     egui::CentralPanel::no_frame().show(ui, |ui| {
         let stage = floating::Stage::of(ui, id, f.controls_hidden);
@@ -118,6 +133,23 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     };
     let [width, height] = scene.size();
     let step = DEGREES / 180.0 * f64::from(width.min(height));
+    if scene.endo.is_some() {
+        // As in Horos: ahead and back with the arrows, and the others look to the sides.
+        let steps = pressed(Key::ArrowUp) as f64 - pressed(Key::ArrowDown) as f64;
+        let more = pressed(Key::PageUp) as f64 - pressed(Key::PageDown) as f64;
+        if steps != 0.0 || more != 0.0 {
+            scene.fly_by(steps + 5.0 * more);
+        }
+    }
+    if scene.fly.flight.count() > 0 && pressed(Key::Space) % 2 == 1 {
+        match scene.fly.is_playing() {
+            true => scene.fly.stop(),
+            false => scene.play(),
+        }
+    }
+    if scene.fly.placing.is_some() && pressed(Key::Escape) > 0 {
+        scene.fly.placing = None;
+    }
     for (key, by) in [
         (Key::ArrowLeft, [-step, 0.0]),
         (Key::ArrowRight, [step, 0.0]),
@@ -125,6 +157,8 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
         (Key::ArrowDown, [0.0, step]),
     ] {
         for _ in 0..pressed(key) {
+            // The key says where to look, and a drag where the picture goes.
+            let by = by.map(|v| if scene.endo.is_some() { -v } else { v });
             scene.turn(by);
         }
     }
@@ -149,7 +183,8 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
         (Key::S, Tool::Scissor),
         (Key::B, Tool::Connected),
     ] {
-        if pressed(key) > 0 {
+        let cuts = matches!(tool, Tool::Scissor | Tool::Connected);
+        if pressed(key) > 0 && !(cuts && scene.endo.is_some()) {
             scene.tool = tool;
         }
     }
@@ -420,9 +455,18 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
     if max.x - min.x < 8.0 || max.y - min.y < 8.0 {
         return;
     }
-    scene.place = [min.x, min.y, max.x - min.x, max.y - min.y].map(|n| n as u32);
-    let rect = Rect::from_min_max(min / scale, max / scale);
-    let response = draw::mouse(ui, scene, rect, f.env.gfx);
+    // Both eyes have the same number of pixels.
+    let beside = scene.stereo.how == How::SideBySide;
+    let width = match beside {
+        true => ((max.x - min.x) / 2.0).floor(),
+        false => max.x - min.x,
+    };
+    scene.place = [min.x, min.y, width, max.y - min.y].map(|n| n as u32);
+    let rect = Rect::from_min_size(min / scale, vec2(width, max.y - min.y) / scale);
+    let right = beside.then(|| rect.translate(vec2((max.x - min.x - width) / scale, 0.0)));
+    scene.right.left = (max.x - width) as u32;
+    scene.fly_on(ui.ctx());
+    let response = draw::mouse(ui, scene, rect, right, f.env.gfx);
     if let Some(gfx) = f.env.gfx {
         scene.draw(gfx, ui.ctx());
     }
@@ -433,12 +477,20 @@ fn picture(ui: &mut Ui, scene: &mut Scene, patient: Option<&[String; 3]>, f: &mu
         taken: places_taken(ui.ctx()),
     };
     draw::view(ui, scene, rect, &response, &input);
+    if let Some(right) = right {
+        scene.swap_eyes();
+        draw::view(ui, scene, right, &response, &input);
+        scene.swap_eyes();
+        let line = [right.left_top(), right.left_bottom()];
+        let stroke = egui::Stroke::new(1.0, theme::PANEL);
+        ui.painter().line_segment(line, stroke);
+    }
     waiting(ui, scene, f);
 }
 
 /// What the picture waits for.
 fn waiting(ui: &mut Ui, scene: &Scene, f: &Frame) {
-    if !f.env.needs_gpu || scene.picture.error().is_some() {
+    if !f.env.needs_gpu || scene.picture_error().is_some() {
         return;
     }
     let on_gpu = scene.on_gpu.as_ref();
@@ -446,7 +498,7 @@ fn waiting(ui: &mut Ui, scene: &Scene, f: &Frame) {
         ("Preparing the volume", Some(on_gpu.progress()))
     } else if scene.picture.shown().is_none() && scene.cuts.is_busy() {
         ("Bringing back what was hidden", None)
-    } else if !f.env.gfx.is_some_and(|gfx| scene.is_ready(gfx)) {
+    } else if !f.env.gfx.is_some_and(|gfx| scene.is_ready(gfx)) || !scene.glasses_are_there() {
         // Once for a graphics device and driver.
         ("Preparing the graphics device", None)
     } else {

@@ -17,6 +17,7 @@ viewer-library = { path = "../../crates/library" }
 viewer-deid = { path = "../../crates/deid" }
 viewer-mpr = { path = "../../crates/mpr" }
 viewer-cpr = { path = "../../crates/cpr" }
+viewer-flight = { path = "../../crates/flight" }
 viewer-surface = { path = "../../crates/surface" }
 viewer-roi-store = { path = "../../crates/roi-store" }
 viewer-volume-edit = { path = "../../crates/volume-edit" }

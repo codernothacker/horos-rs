@@ -2,6 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 use viewer_engine::{EdgeLabels, direction_label};
+use viewer_flight::Pose;
 use viewer_render::{Camera, CropBox, Projection, RenderError, ViewFrom};
 use viewer_types::{Vec3, dot};
 
@@ -225,6 +226,23 @@ impl Eye {
         self.pan(back, body, size);
     }
 
+    /// For a key of a flight. The size is that of the picture as it is.
+    pub fn pose(&self, body: &Body, size: [u32; 2]) -> Pose {
+        let mut held = *self;
+        held.hold(body, size);
+        Pose {
+            at: held.focus,
+            direction: held.direction,
+            up: held.up,
+            size: held.mm,
+        }
+    }
+
+    pub fn set_pose(&mut self, pose: &Pose) {
+        (self.focus, self.direction, self.up) = (pose.at, pose.direction, pose.up);
+        (self.mm, self.fitted) = (pose.size, false);
+    }
+
     /// For saved values, which can be anything.
     pub fn is_usable(&self, body: &Body) -> bool {
         self.mm.is_finite()
@@ -232,6 +250,13 @@ impl Eye {
             && length(sub(self.focus, body.center)) <= 2.0 * body.radius
             && self.camera(body, [100, 100]).axes().is_ok()
     }
+}
+
+/// Of a key that comes from a file.
+pub fn is_usable(pose: &Pose, body: &Body) -> bool {
+    let mut eye = Eye::new(body);
+    eye.set_pose(pose);
+    pose.is_usable() && eye.is_usable(body)
 }
 
 /// Patient directions at the edges of a picture.

@@ -469,9 +469,9 @@ impl RaycastJob<'_> {
             background,
             shaded,
             gap: self.gap as f32,
-            near: match self.camera.projection {
-                Projection::Orthographic => -1e9,
-                Projection::Perspective { .. } => 0.0,
+            near: match self.camera.projection.eye() {
+                None => -1e9,
+                Some(_) => 0.0,
             },
             outside,
             threshold: VISIBLE_OPACITY,
@@ -1187,7 +1187,13 @@ fn pipeline(
             ..brick_entry(places + 2)
         });
     }
-    crate::display::fullscreen_pipeline(device, "a 3D view", source, &entries, format)
+    crate::display::fullscreen_pipeline(
+        device,
+        "a 3D view",
+        source,
+        &entries,
+        ("fs_main", format.into()),
+    )
 }
 
 fn group(

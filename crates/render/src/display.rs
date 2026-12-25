@@ -208,6 +208,16 @@ pub struct Renderer {
     target: wgpu::TextureFormat,
     no_clut: GpuClut,
     srgb_target: bool,
+    eye: Option<Glass>,
+}
+
+/// The glass before an eye, for two pictures over each other. Each picture is drawn in grey and
+/// only into the colours that its eye sees; the others stay as they are.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Glass {
+    Red,
+    /// Green and blue.
+    Cyan,
 }
 
 impl Renderer {
@@ -217,6 +227,25 @@ impl Renderer {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         target: wgpu::TextureFormat,
+    ) -> Result<Self, RenderError> {
+        Self::with(device, queue, target, None)
+    }
+
+    /// For one eye of a red and cyan picture.
+    pub fn for_glass(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: wgpu::TextureFormat,
+        glass: Glass,
+    ) -> Result<Self, RenderError> {
+        Self::with(device, queue, target, Some(glass))
+    }
+
+    fn with(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: wgpu::TextureFormat,
+        eye: Option<Glass>,
     ) -> Result<Self, RenderError> {
         if !support::allows(device, target, wgpu::TextureUsages::RENDER_ATTACHMENT) {
             return Err(support::lost_or(
@@ -231,6 +260,7 @@ impl Renderer {
             target,
             no_clut: GpuClut::upload(device, queue, &Clut([[0; 4]; 256])),
             srgb_target: target.is_srgb(),
+            eye,
         };
         made.pipeline(device, [false; 2])?;
         // Compiling takes time that the first reslice should not wait for.
@@ -280,7 +310,20 @@ impl Renderer {
                 texture_entry(5, D2),
                 texture_entry(6, D2),
             ],
-            self.target,
+            match self.eye {
+                None => ("fs_main", self.target.into()),
+                Some(glass) => {
+                    let colours = match glass {
+                        Glass::Red => wgpu::ColorWrites::RED,
+                        Glass::Cyan => wgpu::ColorWrites::GREEN | wgpu::ColorWrites::BLUE,
+                    };
+                    let target = wgpu::ColorTargetState {
+                        write_mask: colours | wgpu::ColorWrites::ALPHA,
+                        ..self.target.into()
+                    };
+                    ("fs_grey", target)
+                }
+            },
         )?;
         Ok(slot.get_or_init(|| made))
     }
@@ -463,7 +506,7 @@ pub(crate) fn fullscreen_pipeline(
     label: &'static str,
     source: &str,
     entries: &[wgpu::BindGroupLayoutEntry],
-    target: wgpu::TextureFormat,
+    (entry, target): (&str, wgpu::ColorTargetState),
 ) -> Result<(wgpu::BindGroupLayout, wgpu::RenderPipeline), RenderError> {
     checked(device, label, || {
         let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
@@ -493,9 +536,9 @@ pub(crate) fn fullscreen_pipeline(
             multisample: wgpu::MultisampleState::default(),
             fragment: Some(wgpu::FragmentState {
                 module: &module,
-                entry_point: Some("fs_main"),
+                entry_point: Some(entry),
                 compilation_options: Default::default(),
-                targets: &[Some(target.into())],
+                targets: &[Some(target)],
             }),
             multiview_mask: None,
             cache: None,

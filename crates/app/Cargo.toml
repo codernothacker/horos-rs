@@ -15,6 +15,7 @@ viewer-library = { path = "../library" }
 viewer-deid = { path = "../deid" }
 viewer-mpr = { path = "../mpr" }
 viewer-cpr = { path = "../cpr" }
+viewer-flight = { path = "../flight" }
 viewer-surface = { path = "../surface" }
 viewer-dicom-core = { path = "../dicom-core" }
 viewer-roi = { path = "../roi" }

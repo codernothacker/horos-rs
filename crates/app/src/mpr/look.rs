@@ -135,6 +135,22 @@ pub struct SavedLook {
     by_value: bool,
 }
 
+impl SavedLook {
+    /// Between the second and the third of four looks, as `number` mixes four numbers. What
+    /// cannot be mixed is that of `now`.
+    pub fn between(around: [&Self; 4], now: &Self, number: impl Fn([f64; 4]) -> f64) -> Self {
+        Self {
+            center: number(around.map(|l| l.center)),
+            width: number(around.map(|l| l.width)),
+            ..now.clone()
+        }
+    }
+
+    pub fn is_usable(&self) -> bool {
+        self.center.is_finite() && self.width.is_finite() && self.width > 0.0
+    }
+}
+
 impl Look {
     pub fn of(volume: &SeriesVolume) -> Self {
         let from_file = volume.window().map(|w| (w, volume.voi_function()));

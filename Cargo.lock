@@ -4302,6 +4302,7 @@ dependencies = [
  "viewer-dicom-core",
  "viewer-engine",
  "viewer-film",
+ "viewer-flight",
  "viewer-library",
  "viewer-media",
  "viewer-migrate",
@@ -4391,6 +4392,18 @@ dependencies = [
  "thiserror 2.0.24",
  "viewer-engine",
  "viewer-render",
+ "viewer-types",
+]
+
+[[package]]
+name = "viewer-flight"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "viewer-cpr",
+ "viewer-mpr",
  "viewer-types",
 ]
 

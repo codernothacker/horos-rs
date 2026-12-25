@@ -41,7 +41,7 @@ mod volume;
 
 pub use device::{is_lost, occupy};
 pub use display::{
-    Clut, DisplayParams, GpuClut, Interpolation, Layer, Overlay, Renderer, ViewSlot,
+    Clut, DisplayParams, Glass, GpuClut, Interpolation, Layer, Overlay, Renderer, ViewSlot,
 };
 pub use error::RenderError;
 pub use raycast::{

@@ -773,6 +773,7 @@ impl StudyView {
                     ("3D Curved-MPR", Kind::Cpr, C::OpenSeries(id)),
                     ("3D MIP", Kind::Volume3d, C::OpenSeries(id)),
                     ("3D Volume Rendering", Kind::Volume3d, C::OpenRendering(id)),
+                    ("3D Endoscopy", Kind::Volume3d, C::OpenEndoscopy(id)),
                 ] {
                     if ui.add_enabled(several, Button::new(name)).clicked() {
                         cx.services.ask(Request::To(kind, command));

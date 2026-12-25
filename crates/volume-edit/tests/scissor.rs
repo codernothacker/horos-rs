@@ -15,10 +15,7 @@ fn view(camera: &Camera, size: [u32; 2]) -> View {
         axes: camera.axes().unwrap(),
         field: camera.field,
         size,
-        eye: match camera.projection {
-            Projection::Orthographic => None,
-            Projection::Perspective { distance } => Some(distance),
-        },
+        eye: camera.projection.eye().map(|e| e[0]),
     }
 }
 

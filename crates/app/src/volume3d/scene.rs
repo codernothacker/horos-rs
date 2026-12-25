@@ -4,9 +4,13 @@
 use super::crop::{Crop, Side};
 use super::curve::{Curve, presets};
 use super::cuts::{Action, Connected, Cut, Cuts, Kept, Seen, Target};
+use super::endo::{Endo, Spot, first_wall, looks_to, lumen};
 use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
+use super::fly::{Fly, SavedFly};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
+use super::planes::Planes;
 use super::save::Saving;
+use super::stereo::{How as StereoHow, Right, Stereo};
 use super::surface::{How, Parts, Surface};
 use super::turning::Turning;
 use crate::mpr::look::{Look, SavedLook, Unit, no_suv, reading, unit_of, usual_range};
@@ -18,6 +22,7 @@ use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
 use viewer_engine::{EdgeLabels, PixelUnit};
+use viewer_flight::Fill;
 use viewer_library::{SeriesId, StudyId};
 use viewer_mpr::{SeriesVolume, Warning};
 use viewer_render::{
@@ -89,6 +94,7 @@ pub enum Tool {
 pub enum Panel {
     Editor,
     Surface,
+    Fly,
     // Only icons.
     Crop,
     Presets,
@@ -223,6 +229,14 @@ pub struct Scene {
     pub ids: Option<(StudyId, SeriesId)>,
     /// A click has noticed that the graphics device is lost.
     lost: bool,
+    /// The eye is inside: 3D Endoscopy.
+    pub endo: Option<Endo>,
+    /// A place inside that is being looked for, and where the eye was then.
+    going_inside: Option<(Endo, Receiver<Option<Endo>>)>,
+    pub planes: Planes,
+    pub fly: Fly,
+    pub stereo: Stereo,
+    pub right: Right,
 }
 
 impl Scene {
@@ -286,6 +300,12 @@ impl Scene {
             note: None,
             ids: None,
             lost: false,
+            endo: None,
+            going_inside: None,
+            planes: Planes::default(),
+            fly: Fly::default(),
+            stereo: Stereo::default(),
+            right: Right::default(),
             volume,
         })
     }
@@ -309,36 +329,165 @@ impl Scene {
     // Commands
 
     pub fn look_from(&mut self, from: ViewFrom) {
+        self.fly.stop();
+        if let Some(endo) = &mut self.endo {
+            [endo.pose.direction, endo.pose.up] = from.axes();
+            return;
+        }
         self.eye.look_from(from, &self.body);
     }
 
     pub fn turn(&mut self, by: [f64; 2]) {
-        self.eye.turn(by, &self.body, self.size());
+        self.fly.stop();
+        let size = self.size();
+        match &mut self.endo {
+            Some(endo) => endo.look(by, size),
+            None => self.eye.turn(by, &self.body, size),
+        }
     }
 
     pub fn roll(&mut self, radians: f64) {
-        self.eye.roll(radians, &self.body, self.size());
+        self.fly.stop();
+        let size = self.size();
+        match &mut self.endo {
+            // What is seen turns with the pointer, so the eye turns against it.
+            Some(endo) => endo.pose = endo.pose.rolled(-radians),
+            None => self.eye.roll(radians, &self.body, size),
+        }
     }
 
     pub fn pan(&mut self, by: [f64; 2]) {
-        self.eye.pan(by, &self.body, self.size());
+        self.fly.stop();
+        let size = self.size();
+        match &mut self.endo {
+            Some(endo) => endo.shift(by, size, &self.body),
+            None => self.eye.pan(by, &self.body, size),
+        }
     }
 
     pub fn zoom_at(&mut self, factor: f64, pixel: [f64; 2]) {
-        self.eye.zoom_at(factor, pixel, &self.body, self.size());
+        self.fly.stop();
+        if self.endo.is_none() {
+            self.eye.zoom_at(factor, pixel, &self.body, self.size());
+        }
     }
 
+    /// The whole volume, or the longest free way before an eye that is inside.
     pub fn fit(&mut self) {
-        self.eye.fit(&self.body);
+        self.fly.stop();
+        match &mut self.endo {
+            Some(endo) => {
+                if let Some(lumen) = lumen(&self.volume, &self.curve, endo.fill) {
+                    endo.look_along(&lumen);
+                }
+            }
+            None => self.eye.fit(&self.body),
+        }
     }
 
-    /// From the front, whole, and parallel as at the start.
+    /// From the front, whole, and parallel as at the start. An eye that is inside goes to where
+    /// it began.
     pub fn reset(&mut self) {
+        self.fly.stop();
+        if let Some(endo) = &self.endo {
+            self.look_inside(Endo::new(endo.fill, &self.body));
+            return;
+        }
         self.eye = Eye::new(&self.body);
+        self.eye.perspective = self.stereo.is_on();
     }
 
     pub fn set_perspective(&mut self, on: bool) {
+        if !on {
+            self.set_stereo(StereoHow::Off);
+        }
         self.eye.perspective = on;
+    }
+
+    // Inside
+
+    /// Begins with 3D Endoscopy, with a wall for what fills the organ.
+    pub fn go_inside(&mut self, fill: Fill) {
+        let images = Look::of(&self.volume).window;
+        let wall = first_wall(fill, self.is_hounsfield(), images);
+        self.curve = Curve::of_wall(wall, fill == Fill::Air);
+        (self.chosen, self.mode) = (None, Mode::Volume);
+        let start = Endo::new(fill, &self.body);
+        // Where it is stays, when it is inside already.
+        let start = self.endo.map_or(start, |e| Endo { pose: e.pose, fill });
+        // The way through another organ leads nowhere in this one.
+        if self.endo.is_some_and(|e| e.fill != fill) {
+            (self.fly.ends, self.fly.placing) = ([None; 2], None);
+        }
+        self.endo = Some(start);
+        self.look_inside(start);
+    }
+
+    /// To the hollow part that is nearest to the present place.
+    pub fn go_to_hollow(&mut self) {
+        if let Some(endo) = self.endo {
+            self.look_inside(endo);
+        }
+    }
+
+    /// Looks for a hollow part near `from`, on a thread.
+    fn look_inside(&mut self, from: Endo) {
+        self.endo = Some(from);
+        let (sender, answer) = channel();
+        let (volume, wake) = (Arc::clone(&self.volume), Arc::clone(&self.wake));
+        let curve = self.curve.clone();
+        let started = std::thread::Builder::new()
+            .name("3d-hollow".into())
+            .spawn(move || {
+                let _ = sender.send(from.inside(&volume, &curve));
+                wake();
+            });
+        // Without a thread the eye stays where it is, and the picture says where that is.
+        self.going_inside = started.is_ok().then_some((from, answer));
+    }
+
+    fn came_inside(&mut self) {
+        let Some((from, answer)) = &self.going_inside else {
+            return;
+        };
+        let found = match answer.try_recv() {
+            Err(std::sync::mpsc::TryRecvError::Empty) => return,
+            found => found.ok().flatten(),
+        };
+        // Not when the user has moved meanwhile.
+        let stayed = self.endo == Some(*from);
+        self.going_inside = None;
+        match found {
+            Some(found) if stayed => self.endo = Some(found),
+            None => {
+                let why = "No hollow part was found. Choose what fills the organ, or move the \
+                           camera in the planes.";
+                self.fly.said = Some(Err(why.into()));
+            }
+            _ => {}
+        }
+    }
+
+    /// Ahead by so many steps, or back.
+    pub fn fly_by(&mut self, steps: f64) {
+        self.fly.stop();
+        if let Some(endo) = &mut self.endo {
+            endo.fly(steps, &self.volume, &self.curve, &self.body);
+        }
+    }
+
+    /// To a place in the patient, looking the same way.
+    pub fn move_camera(&mut self, to: Vec3) {
+        self.fly.stop();
+        if let Some(endo) = &mut self.endo {
+            endo.move_to(to, &self.body);
+        }
+    }
+
+    /// Of the eye, when it is inside.
+    pub fn spot(&self) -> Option<Spot> {
+        let curve = (self.mode == Mode::Volume).then_some(&self.curve);
+        Some(self.endo.as_ref()?.spot(&self.volume, curve))
     }
 
     pub fn set_side(&mut self, side: Side, to: f64) {
@@ -534,6 +683,8 @@ impl Scene {
         }
         self.surface.logic();
         self.saving.logic();
+        self.came_inside();
+        self.fly_logic();
         if let Some(gfx) = gfx {
             self.film_logic(gfx);
         }
@@ -563,6 +714,7 @@ impl Scene {
         self.detail = detail;
         self.on_gpu = None;
         self.picture.clear();
+        self.right.picture.clear();
     }
 
     pub fn ray_mode(&self, outside: f32) -> Result<RayMode, RenderError> {
@@ -575,8 +727,12 @@ impl Scene {
         Ok(RayMode::Projection { mode, outside })
     }
 
+    /// Of the only eye, or of the middle between both.
     pub fn camera(&self) -> Camera {
-        self.eye.camera(&self.body, self.size())
+        match &self.endo {
+            Some(endo) => endo.camera(self.size()),
+            None => self.eye.camera(&self.body, self.size()),
+        }
     }
 
     pub fn crop_box(&self) -> Option<CropBox> {
@@ -584,7 +740,12 @@ impl Scene {
     }
 
     /// The picture that belongs to the present state. `None` while something is on its way.
+    /// With stereo that of the left eye.
     pub fn wanted(&self, gfx: &Gfx) -> Option<Wanted> {
+        self.wanted_by(gfx, -1.0)
+    }
+
+    pub(super) fn wanted_middle(&self, gfx: &Gfx) -> Option<Wanted> {
         let on_gpu = self.on_gpu.as_ref()?;
         let outside = gfx.outside(&self.volume, self.look.invert);
         Some(Wanted {
@@ -609,7 +770,9 @@ impl Scene {
         if !self.is_ready(gfx) {
             return;
         }
-        if let Some(wanted) = self.wanted(gfx) {
+        if self.stereo.is_on() {
+            self.draw_pair(gfx, ctx);
+        } else if let Some(wanted) = self.wanted(gfx) {
             self.picture.update(gfx, wanted, ctx);
         }
     }
@@ -647,14 +810,19 @@ impl Scene {
     /// The kind of picture and the side it is seen from.
     pub fn title(&self) -> String {
         let name = match self.seen_mode() {
+            _ if self.endo.is_some() => "3D Endoscopy",
             Mode::Volume => "Volume rendering",
             mode => mode.name(),
         };
-        format!("{name}. {}", self.side())
+        let stereo = if self.stereo.is_on() { ". Stereo" } else { "" };
+        format!("{name}. {}{stereo}", self.side())
     }
 
     pub fn side(&self) -> String {
-        seen_from(&self.seen()).to_string()
+        match self.endo {
+            Some(_) => looks_to(&self.seen()),
+            None => seen_from(&self.seen()).to_string(),
+        }
     }
 
     /// Millimetres of a pixel of the picture, only where that is the same for the whole picture.
@@ -664,10 +832,10 @@ impl Scene {
 
     /// The picture on the screen is one of the present state, at any quality. While shaders are
     /// being made nothing new is asked for, and the one before stays: that is none.
-    fn is_present(&self) -> bool {
+    pub(super) fn is_present(&self) -> bool {
         let wanted = self.on_gpu.as_ref().and_then(|g| self.wanted(g.gfx()));
         match (wanted, self.picture.shown()) {
-            (Some(wanted), Some(shown)) => shown.wanted == wanted,
+            (Some(wanted), Some(shown)) => shown.wanted == wanted && self.right_is_present(),
             // An error has its own text in place of the picture.
             _ => self.cuts.mask_error().is_some(),
         }
@@ -688,11 +856,15 @@ impl Scene {
         !self.cuts.is_busy()
             && !self.surface.is_busy()
             && !self.saving.is_busy()
+            && !self.fly.is_busy()
+            && self.going_inside.is_none()
             && (!needs_gpu
                 || self.gpu_error().is_some()
-                || self.picture.error().is_some()
+                || self.picture_error().is_some()
                 || self.picking.is_none()
                     && self.picture.is_settled()
+                    && self.right_is_settled()
+                    && self.glasses_are_there()
                     && self.is_present()
                     && self.cuts_are_shown())
     }
@@ -717,14 +889,34 @@ impl Scene {
         )
     }
 
+    /// Of either eye.
+    pub fn picture_error(&self) -> Option<RenderError> {
+        let glasses = || {
+            let gfx = self.needed_glasses()?;
+            gfx.glasses()?.as_ref().err().cloned()
+        };
+        let error = self.picture.error().or_else(|| self.right_error());
+        error.or_else(glasses)
+    }
+
+    fn needed_glasses(&self) -> Option<&Arc<Gfx>> {
+        let on_gpu = self.on_gpu.as_ref()?;
+        (self.stereo.how == StereoHow::RedCyan).then(|| on_gpu.gfx())
+    }
+
+    /// The colours for both eyes can be drawn, or are not needed.
+    pub fn glasses_are_there(&self) -> bool {
+        self.needed_glasses().is_none_or(|g| g.glasses().is_some())
+    }
+
     pub fn error(&self) -> Option<String> {
         let gpu = self.gpu_error().cloned();
         let gpu = gpu.or(self.cuts.mask_error().cloned());
-        gpu.or(self.picture.error()).map(|e| e.to_string())
+        gpu.or(self.picture_error()).map(|e| e.to_string())
     }
 
     pub fn lost_device(&self) -> bool {
-        let picture = self.picture.error();
+        let picture = self.picture_error();
         self.lost
             || self.gpu_error() == Some(&RenderError::DeviceLost)
             || picture == Some(RenderError::DeviceLost)
@@ -742,6 +934,7 @@ impl Scene {
             &self.surface.said,
             &self.saving.said,
             &self.turning.said,
+            &self.fly.said,
         ] {
             if let Some(Err(e)) = said {
                 all.push(e.clone());
@@ -766,6 +959,11 @@ impl Scene {
     pub fn marks(&self) -> Vec<&'static str> {
         let mut marks = Vec::new();
         let shown = self.picture.shown();
+        match self.spot() {
+            Some(Spot::Wall) => marks.push("The camera is in a wall"),
+            Some(Spot::Outside) => marks.push("The camera is outside the volume"),
+            Some(Spot::Free) | None => {}
+        }
         if self.crop.hides() || shown.is_some_and(|s| s.wanted.crop.is_some()) {
             marks.push("Cropped: parts are hidden");
         }
@@ -802,6 +1000,9 @@ impl Scene {
             curve: self.curve.clone(),
             crop: self.crop,
             detail: self.detail,
+            endo: self.endo,
+            fly: Some(self.save_fly()),
+            stereo: self.stereo,
             cuts: match self.cuts.kept {
                 Kept::Nothing => SavedCuts::Nothing,
                 Kept::File => SavedCuts::File,
@@ -823,6 +1024,17 @@ impl Scene {
         }
         self.mode = saved.mode;
         self.look.restore(&saved.look);
+        if let Some(endo) = saved.endo.filter(|e| e.is_usable(&self.body)) {
+            (self.endo, self.mode) = (Some(endo), Mode::Volume);
+            self.going_inside = None;
+        }
+        if let Some(fly) = &saved.fly {
+            self.restore_fly(fly);
+        }
+        if saved.stereo.is_usable() {
+            self.stereo.degrees = saved.stereo.degrees;
+            self.set_stereo(saved.stereo.how);
+        }
         self.detail = saved.detail;
         match saved.cuts {
             SavedCuts::Nothing => {}
@@ -859,6 +1071,12 @@ pub struct SavedScene {
     curve: Curve,
     crop: Crop,
     detail: Detail,
+    #[serde(default)]
+    endo: Option<Endo>,
+    #[serde(default)]
+    fly: Option<SavedFly>,
+    #[serde(default)]
+    stereo: Stereo,
     #[serde(default)]
     cuts: SavedCuts,
 }

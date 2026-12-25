@@ -2,6 +2,7 @@
 //! report, which has to show that a machine's GPU stack gives correct pixels.
 
 use crate::device::{checked, create_texture, wait};
+use crate::display::Glass;
 use crate::{
     Clut, DisplayParams, GpuImage, GpuVolume, Interpolation, Layer, RenderError, Renderer,
     ResliceJob, ReslicePlane, ResliceTarget, Reslicer, ScalarFormat, Slab, SlabMode, UploadOptions,
@@ -80,7 +81,38 @@ pub fn render(
     format: wgpu::TextureFormat,
 ) -> Result<Vec<u8>, RenderError> {
     let renderer = Renderer::new(device, queue, format)?;
-    let mut slot = renderer.new_slot(device);
+    over_each_other(device, queue, &[(renderer, params)], size, format)
+}
+
+/// The pictures of the left and of the right eye over each other, for a red glass before the
+/// left eye and a cyan one before the right.
+pub fn render_glasses(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    [left, right]: [&DisplayParams; 2],
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Result<Vec<u8>, RenderError> {
+    let eyes = [
+        (
+            Renderer::for_glass(device, queue, format, Glass::Red)?,
+            left,
+        ),
+        (
+            Renderer::for_glass(device, queue, format, Glass::Cyan)?,
+            right,
+        ),
+    ];
+    over_each_other(device, queue, &eyes, size, format)
+}
+
+fn over_each_other(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layers: &[(Renderer, &DisplayParams)],
+    size: [u32; 2],
+    format: wgpu::TextureFormat,
+) -> Result<Vec<u8>, RenderError> {
     let (texture, _memory) = create_texture(
         device,
         "an offscreen image",
@@ -99,29 +131,29 @@ pub fn render(
             view_formats: &[],
         },
     )?;
-    renderer.prepare(
-        device,
-        queue,
-        &mut slot,
-        params,
-        [0.0; 2],
-        size.map(f64::from),
-    )?;
+    let mut slots = Vec::new();
+    for (renderer, params) in layers {
+        let mut slot = renderer.new_slot(device);
+        let viewport = size.map(f64::from);
+        renderer.prepare(device, queue, &mut slot, params, [0.0; 2], viewport)?;
+        slots.push(slot);
+    }
     checked(device, "an offscreen image", || {
         let mut encoder = device.create_command_encoder(&Default::default());
         let view = texture.create_view(&Default::default());
-        renderer.draw(
-            &mut encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &view,
-                    depth_slice: None,
-                    resolve_target: None,
-                    ops: Default::default(),
-                })],
-                ..Default::default()
-            }),
-            &slot,
-        );
+        let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+            color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                view: &view,
+                depth_slice: None,
+                resolve_target: None,
+                ops: Default::default(),
+            })],
+            ..Default::default()
+        });
+        for ((renderer, _), slot) in layers.iter().zip(&slots) {
+            renderer.draw(&mut pass, slot);
+        }
+        drop(pass);
         queue.submit([encoder.finish()]);
     })?;
     read_texture(device, queue, &texture)
