@@ -565,11 +565,9 @@ pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, Str
         put(tags::IMAGE_LATERALITY, VR::CS, side.into());
     }
     let stated = text(tags::BURNED_IN_ANNOTATION);
-    let named = match words.named {
-        true => Some("YES"),
-        false => names_in_pixels([stated.as_deref()].into_iter()),
-    };
-    put_named(&mut obj, named);
+    // "NO" is only for those who have asked all images that the new one is made of.
+    let named = words.named || stated.as_deref() == Some("YES");
+    put_named(&mut obj, named.then_some("YES"));
     Ok((obj, instance))
 }
 

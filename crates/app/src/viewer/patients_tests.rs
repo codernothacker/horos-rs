@@ -252,8 +252,9 @@ fn each_file_goes_to_the_study_of_its_image() {
     });
     open(&mut p, "EX-4002");
     let [own, later] = ["With contrast", "Later"].map(|n| named(&mut p, n));
-    mark(&library, own, 0);
-    mark(&library, later, 9);
+    // As far from each other as the slices of the other series are.
+    mark(&library, own, 1);
+    mark(&library, later, 2);
     show(&mut p, Marked::Keys.id(None));
     let less = named(&mut p, "Without contrast");
     let id = study(&mut p).id;

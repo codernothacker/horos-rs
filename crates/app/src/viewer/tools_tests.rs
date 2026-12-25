@@ -499,11 +499,13 @@ pub(super) fn saved(p: &mut Program, all: bool) -> (String, Vec<(LoadedFrame, Di
     let before: Vec<_> = study(p).series_rows().iter().map(|r| r.id).collect();
     let id = study(p).id;
     app(p).with_view(id, |v, s| v.save_changed(all, s));
-    until(p, "a derived series", |a| {
-        let v = view(a).unwrap();
-        v.saving().said.is_some() && v.series_rows().len() > before.len()
-    });
+    until(p, "an answer", |a| view(a).unwrap().saving().said.is_some());
     study(p).saving().said.clone().unwrap().unwrap();
+    until(p, "a derived series", |a| {
+        view(a).unwrap().series_rows().len() > before.len()
+    });
+    // The images are opened again then, and until that is done nothing can be changed.
+    settle(p);
     let rows = study(p).series_rows().to_vec();
     let row = rows.into_iter().find(|r| !before.contains(&r.id)).unwrap();
     let library = app(p).library().unwrap().clone();
