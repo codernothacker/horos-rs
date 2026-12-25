@@ -160,6 +160,8 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                 _ => Ok(false),
             },
         )),
+        Box::new(Narrow(1600.0)),
+        Box::new(Narrow(2752.0)),
         Box::new(Narrow(1000.0)),
         Box::new(Do(
             "web-encrypted",
@@ -190,6 +192,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                 None => Ok(mail_page(app)?.asks),
             }
         })),
+        Box::new(TearOff(1)),
+        Box::new(Dock(1)),
+        Box::new(Narrow(1600.0)),
+        Box::new(Narrow(2752.0)),
     ]);
     steps
 }

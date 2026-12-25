@@ -225,7 +225,7 @@ impl MailPage {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     egui::Frame::new().inner_margin(12).show(ui, |ui| {
-                        ui.set_max_width(900.0);
+                        ui.set_max_width(ui.available_width().min(900.0));
                         part().show(ui, |ui| {
                             ui.set_min_width(ui.available_width());
                             self.content(ui, cx);

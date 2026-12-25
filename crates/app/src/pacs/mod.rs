@@ -639,8 +639,8 @@ impl Feature for Pacs {
         }
         let text = match desk.auto.unseen() {
             0 => None,
-            1 => Some("1 new study on other nodes".to_owned()),
-            n => Some(format!("{n} new studies on other nodes")),
+            1 => Some("1 new study from other nodes".to_owned()),
+            n => Some(format!("{n} new studies from other nodes")),
         };
         if text.is_some_and(|t| ui.link(t).clicked()) {
             show(cx, AUTO);

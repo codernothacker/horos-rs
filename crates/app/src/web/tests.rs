@@ -127,6 +127,11 @@ fn an_account_a_page_and_a_second_question() {
     assert!(!news(&mut p).settings.others);
     p.get_by_label("Cancel");
     p.get_by_label("Let other computers in");
+    // The whole question can be read in a narrow window, also after a wide one.
+    p.set_size(eframe::egui::vec2(700.0, 700.0));
+    p.run_steps(3);
+    let text = p.get_by_label_contains("Do not make the port reachable");
+    assert!(text.rect().right() <= 700.0, "{:?}", text.rect());
     // Not answered with yes here: a test does not open the computer that it runs on.
     with_page(&mut p, |page, link| {
         let form = page.form.as_mut().unwrap();

@@ -164,7 +164,13 @@ impl Page {
         link.ask(move |server, post| {
             let mut all = names;
             all.extend(own_address().map(|a| a.to_string()));
+            // As people write it, without the prefix of Windows for long paths.
             let folder = server.root().join("web");
+            let folder = folder.to_string_lossy();
+            let folder = match folder.strip_prefix(r"\\?\") {
+                Some(plain) if !plain.starts_with("UNC") => PathBuf::from(plain),
+                _ => PathBuf::from(&*folder),
+            };
             let made = viewer_web::create_certificate(&folder, &all);
             post.send(Answer::Certificate(made.map_err(|e| e.to_string())));
         });
@@ -274,7 +280,7 @@ impl Page {
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
                     egui::Frame::new().inner_margin(12).show(ui, |ui| {
-                        ui.set_max_width(1200.0);
+                        ui.set_max_width(ui.available_width().min(1200.0));
                         let whole = ui.available_width();
                         let group = |ui: &mut Ui, content: &mut dyn FnMut(&mut Ui)| {
                             part().show(ui, |ui| {
