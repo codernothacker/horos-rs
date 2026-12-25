@@ -372,7 +372,9 @@ impl Desk {
             return;
         };
         match step {
-            send::Step::Found(studies, files) => dialog.found = Some((studies, files)),
+            send::Step::Found(studies, files, mixed) => {
+                (dialog.found, dialog.mixed) = (Some((studies, files)), mixed);
+            }
             send::Step::Queued(Ok(())) => {
                 self.send = None;
                 self.transfers.read_jobs(&self.common);

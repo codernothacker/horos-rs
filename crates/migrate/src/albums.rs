@@ -6,6 +6,10 @@
 //! keys, so Horos reads them. Two are added that Horos passes over: [`FILTER`] with the rule of
 //! this program, which says it exactly, and [`VERSION`].
 //!
+//! One key of Horos is not written: `patientUID`, which it makes of the name, the ID and the
+//! date of birth as its settings say. It is used for the empty study only that Horos makes when
+//! it does not have a study, and is set when the images arrive.
+//!
 //! Differences to Horos when a file is read: a study that the library does not have is
 //! counted, where Horos makes an empty one for it, and a study that belongs to somebody else
 //! here (another Patient ID with the same UID) is not added.
@@ -120,14 +124,45 @@ pub fn read_albums(path: &Path, library: &Library, offsets: Vec<i64>) -> Result<
         modalities: library.modalities()?.into_iter().collect(),
         hours: true,
     };
-    let Some(Value::List(all)) = plist::read(&bytes) else {
-        return Err(Error::NotAlbums);
-    };
-    let albums: Option<Vec<Listed>> = all.iter().map(|a| listed(a, &context)).collect();
-    let albums = albums.filter(|a| a.len() <= MOST_ALBUMS);
+    let list = plist::read(&bytes).and_then(|list| albums(&list, &context));
     Ok(AlbumFile {
-        albums: albums.ok_or(Error::NotAlbums)?,
+        albums: list.ok_or(Error::NotAlbums)?,
     })
+}
+
+fn albums(list: &Value, context: &Context) -> Option<Vec<Listed>> {
+    let Value::List(all) = list else { return None };
+    let albums: Option<Vec<Listed>> = all.iter().map(|a| listed(a, context)).collect();
+    albums.filter(|a| a.len() <= MOST_ALBUMS)
+}
+
+/// A file with albums, without a library to compare it with.
+#[cfg(feature = "fuzzing")]
+pub fn fuzz_albums(data: &[u8]) {
+    let Some(list) = plist::read(data) else {
+        return;
+    };
+    // What was understood can be written. Characters that XML does not have are lost the first
+    // time, and then nothing changes any more.
+    let again = |list: &Value| {
+        let text = plist::write(list);
+        let list = plist::read(text.as_bytes()).expect("written here");
+        (list, text)
+    };
+    let (_, first) = again(&again(&list).0);
+    assert_eq!(again(&plist::read(first.as_bytes()).unwrap()).1, first);
+    let context = Context {
+        offsets: vec![-18_000, 3600],
+        modalities: ["CT", "MR", "SR"].map(String::from).into(),
+        hours: true,
+    };
+    for album in albums(&list, &context).unwrap_or_default() {
+        if let Content::Smart(filter) = album.content
+            && let Ok(filter) = *filter
+        {
+            let _ = predicate(&filter, &|date, _| Some(day_number(date)? * 86_400));
+        }
+    }
 }
 
 fn listed(album: &Value, context: &Context) -> Option<Listed> {

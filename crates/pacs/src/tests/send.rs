@@ -206,6 +206,49 @@ fn deleted_files_are_reported() {
     assert_eq!(done.problem, Some(Reason::Missing));
 }
 
+/// Writes the same file once more, as an encoder would that saves nothing.
+struct Again;
+
+impl viewer_library::Recoder<()> for Again {
+    fn space(&self, _: &Path) -> std::io::Result<Result<u64, ()>> {
+        Ok(Ok(1 << 20))
+    }
+
+    fn write(&self, from: &Path, to: &mut std::fs::File) -> std::io::Result<Result<(), ()>> {
+        to.write_all(&std::fs::read(from)?)?;
+        Ok(Ok(()))
+    }
+}
+
+#[test]
+fn files_that_get_a_new_place_meanwhile_are_sent() {
+    let side = Side::new();
+    let study = large_study(&side, 20);
+    let files = side.library.study_files(study).unwrap();
+    let images: Vec<_> = files.iter().map(|f| f.image).collect();
+    // The first answer comes when all other files have been replaced: the send has begun, and
+    // knows the old places.
+    let library = side.library.clone();
+    let all = images.clone();
+    let sink = Sink::with(free_port(), Duration::ZERO, None, move |n| {
+        if n == 0 {
+            let cancel = std::sync::atomic::AtomicBool::new(false);
+            let done = library.recode(&all, 0, &Again, &cancel, &|_| {}).unwrap();
+            assert_eq!(done.done, 20);
+        }
+        Status::SUCCESS
+    });
+    let node = side.node("sink", sink.port, "SINK");
+    let job = side.service.send_study(study, node, Schedule::Now).unwrap();
+    let done = side.finished(job);
+    assert!(files.iter().all(|f| !f.path.exists()));
+    assert_eq!((done.counts.sent, done.problem), (20, None));
+    assert_eq!((sink.count(), sink.distinct()), (20, 20));
+    // Nothing went wrong, so nothing is said.
+    let log = side.activity(ActivityKind::Send);
+    assert_eq!(log.iter().map(|a| a.counts.failed).sum::<u32>(), 0);
+}
+
 #[test]
 fn a_silent_node_does_not_hold_up_another() {
     let (side, sink) = (Side::new(), Sink::new());

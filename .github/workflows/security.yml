@@ -73,7 +73,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [attributes, bounded, codecs, deid, dicom_file, library_import, media,
+        target: [albums, attributes, bounded, codecs, deid, dicom_file, fetch_http, fetch_zip,
+          library_import, media,
           net_client, net_server, roi_archive, roi_read, settings, transcode,
           video_bare, video_ps, video_ts, web]
     name: fuzz ${{ matrix.target }}

@@ -19,6 +19,8 @@ use std::io;
 use std::time::Duration;
 
 pub use address::Address;
+#[cfg(feature = "fuzzing")]
+pub use client::fuzz;
 pub use client::{Fetch, Login};
 pub use unpack::{Unpacked, is_zip, unpack};
 

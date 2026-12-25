@@ -59,6 +59,8 @@ fn main() {
     settings(&mut out);
     films(&mut out);
     web(&mut out);
+    albums(&mut out);
+    fetched(&mut out);
     out.choice(
         "deid",
         0x80,
@@ -691,5 +693,88 @@ fn web(out: &mut Out) {
         "GET\n/\nhost: viewer.example\nsec-fetch-site: cross-site\n".into(),
     ] {
         out.put("web", text.as_bytes());
+    }
+}
+
+/// Files with albums, as Horos writes them, as this program does, and in the binary form.
+fn albums(out: &mut Out) {
+    const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \
+                        \"-//Apple//DTD PLIST 1.0//EN\" \
+                        \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\">\n";
+    let smart = |rule: &str, more: &str| {
+        let rule = rule.replace('&', "&amp;").replace('<', "&lt;");
+        format!(
+            "<dict><key>name</key><string>A &amp; B</string><key>predicateString</key>\
+             <string>{rule}</string><key>smartAlbum</key><true/>{more}</dict>"
+        )
+    };
+    for rule in [
+        "(dateAdded >= $NSDATE_LASTHOUR)",
+        "(modality CONTAINS[cd] 'MR') AND (date >= $NSDATE_YESTERDAY AND date <= $NSDATE_TODAY)",
+        "(comment != '' AND comment != NIL)",
+        "date >= CAST(94588200.000000, \"NSDate\") AND date <= CAST(315512940.000000, \"NSDate\")",
+        "NOT (stateText IN {1, 2} || lockedStudy == 1) && date BETWEEN {-1.5e3, CAST(0, \"NSDate\")}",
+        "ANY series.modality == \"CT\" OR patientID BEGINSWITH \"A\\\"\" OR name LIKE[c] '*a?'",
+        "TRUEPREDICATE",
+    ] {
+        let text = format!("{HEAD}<array>{}</array></plist>\n", smart(rule, ""));
+        out.put("albums", text.as_bytes());
+    }
+    let own = "<key>horosViewerFilter</key><string>{\"patient_name\":\"m\"}</string>\
+               <key>horosViewerVersion</key><integer>1</integer>";
+    let studies = "<dict><key>name</key><string>&#xDC;bung</string><key>studies</key><array><dict>\
+                   <key>date</key><date>2020-01-02T03:04:05Z</date><key>patientID</key>\
+                   <string>P1</string><key>studyInstanceUID</key><string>2.25.1</string></dict>\
+                   <dict/></array><key>x</key><data>AAAA</data><key>y</key><real>-1.5</real></dict>";
+    let text = format!("{HEAD}<array>{}{studies}</array></plist>", smart("", own));
+    out.put("albums", text.as_bytes());
+    out.put(
+        "albums",
+        include_bytes!("../../crates/migrate/tests/fixtures/plistlib.bin"),
+    );
+}
+
+/// Answers of web servers as `viewer_fetch::fuzz` reads them, and zip files.
+fn fetched(out: &mut Out) {
+    for (address, answers) in [
+        (
+            "https://a.example/x?y=1",
+            "HTTP/1.1 200 OK\r\nContent-Length: 5\r\nContent-Type: application/dicom\r\n\r\nhello",
+        ),
+        (
+            "http://[::1]:8080/a/b",
+            "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n\
+             5;x=y\r\nhello\r\nA\r\n0123456789\r\n0\r\n\r\n",
+        ),
+        (
+            "a.example",
+            "HTTP/1.1 302 Found\r\nLocation: ../c/./d?e#f\r\n\r\nHTTP/1.0 301 Moved\r\nLocation: \
+             //b.example:81\r\n\r\nHTTP/1.1 307 T\r\nlocation: http://c.example\r\n\r\n\
+             HTTP/1.1 200 OK\r\nContent-Encoding: identity\r\n\r\nto the end",
+        ),
+        (
+            "HTTP://1.2.3.4",
+            "HTTP/1.1 401 No\r\nWWW-Authenticate: Basic realm=\"x\"\r\n\r\n",
+        ),
+    ] {
+        out.put("fetch_http", format!("{address}\n{answers}").as_bytes());
+    }
+    let set = gray16(4, 4, 16, false).file(EXPLICIT);
+    for method in [
+        zip::CompressionMethod::Stored,
+        zip::CompressionMethod::Deflated,
+    ] {
+        use std::io::Write;
+        let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = zip::write::SimpleFileOptions::default().compression_method(method);
+        zip.add_directory("study/", options).unwrap();
+        for name in ["study/1.dcm", "../2.dcm", "DICOMDIR", "__MACOSX/x"] {
+            zip.start_file(name, options).unwrap();
+            zip.write_all(&set).unwrap();
+        }
+        zip.add_symlink("link", "../secret", options).unwrap();
+        zip.start_file("zeros", options.large_file(true)).unwrap();
+        zip.write_all(&[0; 5000]).unwrap();
+        out.put("fetch_zip", &zip.finish().unwrap().into_inner());
     }
 }

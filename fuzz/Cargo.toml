@@ -18,7 +18,9 @@ wgpu-hal = { path = "../vendor/wgpu-hal" }
 libfuzzer-sys = "=0.4.13"
 viewer-deid = { path = "../crates/deid" }
 viewer-dicom-core = { path = "../crates/dicom-core" }
+viewer-fetch = { path = "../crates/fetch", features = ["fuzzing"] }
 viewer-library = { path = "../crates/library" }
+viewer-migrate = { path = "../crates/migrate", features = ["fuzzing"] }
 viewer-net = { path = "../crates/net" }
 viewer-roi = { path = "../crates/roi" }
 viewer-roi-store = { path = "../crates/roi-store" }
@@ -35,6 +37,7 @@ dicom-object = "0.10.1"
 flate2 = "1"
 openjp2 = { version = "0.7.2", default-features = false }
 turbojpeg-sys = { version = "1.2", default-features = false, features = ["cmake"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 
 # What `viewer-net` uses: `net_server` includes its modules, as they are private.
 bytes = "1.11"
@@ -140,4 +143,19 @@ test = false
 [[bin]]
 name = "web"
 path = "targets/web.rs"
+test = false
+
+[[bin]]
+name = "albums"
+path = "targets/albums.rs"
+test = false
+
+[[bin]]
+name = "fetch_http"
+path = "targets/fetch_http.rs"
+test = false
+
+[[bin]]
+name = "fetch_zip"
+path = "targets/fetch_zip.rs"
 test = false

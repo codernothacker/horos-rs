@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 const DEPTH: u32 = 16;
 /// Values in one file, also when they are named several times.
 const MOST: usize = 4_000_000;
+/// Bytes of text in one binary file, where many values can share one.
+const MOST_TEXT: usize = 256 << 20;
 /// 2001-01-01 in seconds since 1970, where the binary form begins to count.
 const REFERENCE: f64 = 978_307_200.0;
 
@@ -307,6 +309,7 @@ struct Binary<'a> {
     /// Of a reference to an object.
     reference: usize,
     values: usize,
+    text: usize,
 }
 
 fn number(bytes: &[u8]) -> Option<u64> {
@@ -334,6 +337,7 @@ fn binary(bytes: &[u8]) -> Option<Value> {
         offsets: offsets.collect::<Option<_>>()?,
         reference,
         values: 0,
+        text: 0,
     };
     reader.object(top, 0)
 }
@@ -376,6 +380,10 @@ impl<'a> Binary<'a> {
             }
             5 | 6 => {
                 let len = self.len(low, &mut from)?;
+                self.text = self.text.checked_add(len)?;
+                if self.text > MOST_TEXT {
+                    return None;
+                }
                 if kind == 5 {
                     let text = std::str::from_utf8(self.take(from, len)?).ok()?;
                     Value::Text(text.to_owned())
@@ -496,6 +504,20 @@ mod tests {
             own.extend(n.to_be_bytes());
         }
         assert_eq!(read(&own), None);
+        // A text of 60 kB that is named 60 000 times.
+        let mut shared = b"bplist00\xAF\x11\xEA\x60".to_vec();
+        shared.extend([1; 60_000]);
+        let text = shared.len() as u64;
+        shared.extend(b"\x5F\x11\xEA\x60");
+        shared.extend([b'a'; 60_000]);
+        let table = shared.len() as u64;
+        shared.extend(8_u32.to_be_bytes());
+        shared.extend((text as u32).to_be_bytes());
+        shared.extend([0, 0, 0, 0, 0, 0, 4, 1]);
+        for n in [2, 0, table] {
+            shared.extend(n.to_be_bytes());
+        }
+        assert_eq!(read(&shared), None);
         // Entities of its own, with which a small text becomes a large one.
         let lol = "<!DOCTYPE plist [<!ENTITY a \"aaaa\">]><plist><string>&a;</string></plist>";
         assert_eq!(read(lol.as_bytes()), None);

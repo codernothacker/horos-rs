@@ -6,8 +6,8 @@ use common::*;
 use viewer_library::*;
 use viewer_migrate::*;
 
-/// Written by hand after `saveAlbumsToPath:` of Horos (DicomDatabase.mm) with the DTD line of
-/// `writeToFile:`. One album is known here, one study is not, and one has another patient.
+/// After `saveAlbumsToPath:` of Horos (DicomDatabase.mm), with all keys that it can have and in
+/// the form of `writeToFile:atomically:` of macOS, tabs and order included. One album is known here, one study is not, and one has another patient.
 const HOROS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -34,10 +34,22 @@ const HOROS: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 		<key>studies</key>
 		<array>
 			<dict>
+				<key>accessionNumber</key>
+				<string>A1</string>
 				<key>date</key>
 				<date>2020-01-02T03:04:05Z</date>
+				<key>dateOfBirth</key>
+				<date>1949-12-31T23:00:00Z</date>
+				<key>modality</key>
+				<string>CT\SR</string>
+				<key>name</key>
+				<string>Thorax</string>
 				<key>patientID</key>
 				<string>P1</string>
+				<key>patientName</key>
+				<string>Example One</string>
+				<key>patientUID</key>
+				<string>EXAMPLE ONE-P1-19500101</string>
 				<key>studyInstanceUID</key>
 				<string>2.25.1</string>
 			</dict>

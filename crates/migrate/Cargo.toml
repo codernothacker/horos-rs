@@ -8,6 +8,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# `fuzz_albums`, for the fuzz tests.
+fuzzing = []
+
 [dependencies]
 viewer-library = { path = "../library" }
 viewer-dicom-core = { path = "../dicom-core" }
