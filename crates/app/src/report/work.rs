@@ -6,14 +6,14 @@ use crate::print::collect::{Order, What, collect};
 use crate::roi::{Drawing, SavedRois, Sheet, measured, value_of};
 use eframe::egui::text::FontDefinitions;
 use egui_system_font_provider::SystemFontProvider;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use viewer_dicom_core::DicomFile;
 use viewer_engine::{CancelToken, FrameSource, Grid, Identity};
 use viewer_film::{Film, Layout, Paper, Rect, Typesetter, Unseen};
-use viewer_library::{ImageId, Library, Received, StoredFile, StudyId};
+use viewer_library::{ImageId, Library, Received, StoredFile, StudyId, StudyRow};
 use viewer_report::*;
 use viewer_roi_store::{Software, SourceImage};
 
@@ -151,6 +151,37 @@ fn image_for(
     Ok(image)
 }
 
+/// The study, and what is merged into it of the same patient. A report has nothing of another
+/// patient. When there are several, each with what tells it from the others: usually its date.
+fn of_patient(library: &Library, study: StudyId) -> Result<HashMap<StudyId, String>, String> {
+    let own = library.separate_study(study).map_err(text)?;
+    let mut all = vec![own.ok_or("The study is not in the library any more.")?];
+    let merged = library.series(study).map_err(text)?;
+    for from in merged.into_iter().filter_map(|s| s.merged_from) {
+        if !from.other_patient && all.iter().all(|s| s.id != from.study.id) {
+            all.push(from.study.clone());
+        }
+    }
+    let day = |s: &StudyRow| match s.study_date.as_str() {
+        "" => "an unknown day".into(),
+        date => dates::of(date),
+    };
+    let time = |s: &StudyRow| match (s.study_time.get(..2), s.study_time.get(2..4)) {
+        (Some(hour), Some(minute)) => format!("{} {hour}:{minute}", day(s)),
+        _ => day(s),
+    };
+    let names: Vec<_> = all.iter().map(day).collect();
+    let times: Vec<_> = all.iter().map(time).collect();
+    let once = |all: &[String], what: &String| all.iter().filter(|a| *a == what).count() == 1;
+    let name = |i: usize| match () {
+        _ if all.len() == 1 => String::new(),
+        _ if once(&names, &names[i]) => names[i].clone(),
+        _ if once(&times, &times[i]) => times[i].clone(),
+        _ => format!("{}, study {} of {}", times[i], i + 1, all.len()),
+    };
+    Ok((0..all.len()).map(|i| (all[i].id, name(i))).collect())
+}
+
 /// What a new report is made of.
 #[derive(Clone)]
 pub struct Wish {
@@ -173,7 +204,9 @@ pub fn new_report(
     wish: Wish,
 ) -> Result<(Draft, Vec<String>), String> {
     let _held = library.hold_files();
-    let files = library.study_files(wish.study).map_err(text)?;
+    let mut files = library.study_files(wish.study).map_err(text)?;
+    let studies = of_patient(library, wish.study)?;
+    files.retain(|f| studies.contains_key(&f.study));
     let file = image(&files, wish.study)?;
     let subject = subject(library, wish.study, &file)?;
     if !wish.replaces.is_empty() {
@@ -201,7 +234,8 @@ pub fn new_report(
         };
         notes.push(format!(
             "{what} merged into this one.{whose} The report names the patient and the data of the \
-             study they were merged into. Key images and measurements can come from all of them."
+             study they were merged into. Key images and measurements come from all studies of \
+             this patient."
         ));
     }
     let template = match &wish.template {
@@ -214,9 +248,12 @@ pub fn new_report(
             std::fs::read(path).map_err(|e| format!("The template cannot be read: {}", io(e)))?
         }
     };
-    let places = places(library, wish.study, &files)?;
+    let places = places(library, wish.study, &studies, &files)?;
     let rois = match wish.measurements || wish.key_images {
-        true => measured(library, wish.study, wish.measurements)?,
+        true => {
+            let images = files.iter().map(|f| f.image).collect();
+            measured(library, wish.study, wish.measurements, Some(&images))?
+        }
         false => SavedRois::default(),
     };
     notes.extend(rois.notes);
@@ -231,6 +268,27 @@ pub fn new_report(
         true => key_images(library, &wish, &places, &files, &rois.sheet, &mut notes)?,
         false => Vec::new(),
     };
+    if row.merged_patients {
+        let all = library.key_images(wish.study).map_err(text)?;
+        let own: HashSet<ImageId> = files.iter().map(|f| f.image).collect();
+        let keys = all
+            .iter()
+            .filter(|k| wish.key_images && !own.contains(&k.image));
+        let count = |n: usize, one: &str, more: &str| match n {
+            0 => None,
+            1 => Some(format!("1 {one}")),
+            n => Some(format!("{n} {more}")),
+        };
+        let keys = count(keys.count(), "key image", "key images");
+        let rois = count(rois.elsewhere, "ROI", "ROIs");
+        let left_out: Vec<String> = keys.into_iter().chain(rois).collect();
+        if !left_out.is_empty() {
+            let left_out = left_out.join(" and ");
+            notes.push(format!(
+                "Left out, because they are of another patient: {left_out}."
+            ));
+        }
+    }
     let on = shown.iter().map(|(on, _)| on.clone()).collect();
     let on = (!wish.measurements).then_some(on);
     let made_of = Rois::new(on, marks(&rois.sheet, &files));
@@ -285,8 +343,11 @@ fn changed(library: &Library, study: StudyId, draft: &Shared) -> Result<usize, S
     let Some(then) = then else {
         return Ok(0);
     };
-    let files = library.study_files(study).map_err(text)?;
-    let now = measured(library, study, false)?.sheet;
+    let mut files = library.study_files(study).map_err(text)?;
+    let studies = of_patient(library, study)?;
+    files.retain(|f| studies.contains_key(&f.study));
+    let images = files.iter().map(|f| f.image).collect();
+    let now = measured(library, study, false, Some(&images))?.sheet;
     Ok(then.changed(&marks(&now, &files)))
 }
 
@@ -298,15 +359,28 @@ fn uids(files: &[StoredFile]) -> HashMap<ImageId, &String> {
 
 type Places = HashMap<(String, u32), String>;
 
-/// `Series 2, image 14` for each frame, by SOP Instance UID and frame.
-fn places(library: &Library, study: StudyId, files: &[StoredFile]) -> Result<Places, String> {
+/// `Series 2, image 14` for each frame, by SOP Instance UID and frame. With the date of the study
+/// where there are several.
+fn places(
+    library: &Library,
+    study: StudyId,
+    studies: &HashMap<StudyId, String>,
+    files: &[StoredFile],
+) -> Result<Places, String> {
     let uids = uids(files);
     let mut out = HashMap::new();
     for series in library.series(study).map_err(text)? {
-        let title = series.series_number.map_or_else(
+        let of = series.merged_from.as_ref().map_or(study, |m| m.study.id);
+        let Some(date) = studies.get(&of) else {
+            continue;
+        };
+        let mut title = series.series_number.map_or_else(
             || series.description.clone(),
             |number| format!("Series {number}"),
         );
+        if !date.is_empty() {
+            title += &format!(" of {date}");
+        }
         for (i, entry) in library
             .frame_entries(series.id)
             .map_err(text)?
@@ -338,7 +412,9 @@ fn key_images(
     rois: &Sheet,
     notes: &mut Vec<String>,
 ) -> Result<Vec<(String, KeyImage)>, String> {
-    let entries = library.key_images(wish.study).map_err(text)?;
+    let mut entries = library.key_images(wish.study).map_err(text)?;
+    let own: HashSet<ImageId> = files.iter().map(|f| f.image).collect();
+    entries.retain(|e| own.contains(&e.image));
     if entries.is_empty() {
         return Ok(Vec::new());
     }
@@ -355,7 +431,7 @@ fn key_images(
     let order = Order {
         study: wish.study,
         shown: None,
-        what: What::KeyImages,
+        what: What::KeyImagesOfPatient,
         every: 1,
         same_part: false,
         smooth: true,
@@ -607,9 +683,10 @@ pub fn finish_report(
     }
     let keys = library.key_images(study).map_err(text)?;
     let keys: BTreeSet<i64> = keys.iter().map(|k| k.image.0).collect();
+    let studies = of_patient(library, study)?;
     let sources: Vec<Reference> = files
         .iter()
-        .filter(|f| keys.contains(&f.image.0))
+        .filter(|f| keys.contains(&f.image.0) && studies.contains_key(&f.study))
         .filter_map(|f| {
             Some(Reference {
                 sop_class_uid: f.sop_class_uid.clone()?,

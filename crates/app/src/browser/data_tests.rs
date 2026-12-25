@@ -280,6 +280,85 @@ fn raw_data_with_a_look_at_it_first() {
     assert_eq!(said, viewer_dicom_core::SIDES_UNKNOWN);
 }
 
+/// The whole way: raw data, copies without the patient, and the letters on their images.
+#[test]
+fn copies_without_the_patient_still_say_that_the_sides_are_a_guess() {
+    use viewer_deid::{Dates, Profile, Session};
+    use viewer_engine::{DicomSource, FrameSource, ViewTransform, header_edge_labels};
+    let folder = tempfile::tempdir().unwrap();
+    let raw = folder.path().join("a.raw");
+    std::fs::write(&raw, [7; 64]).unwrap();
+    let format = viewer_dicom_core::RawFormat {
+        width: 8,
+        height: 8,
+        frames: 1,
+        kind: viewer_dicom_core::RawKind::U8,
+        big_endian: false,
+        offset: 0,
+        spacing: Some([1.0, 1.0]),
+        distance: Some(1.0),
+    };
+    let about = viewer_dicom_core::RawAbout {
+        patient_name: "Sides^Unknown",
+        patient_id: "SIDES UNKNOWN 1",
+        study_description: "Raw",
+        date: "20200101",
+        time: "120000",
+    };
+    let mut n = 0;
+    let mut uid = || {
+        n += 1;
+        Ok(format!("2.25.816{n}"))
+    };
+    let mut file = std::fs::File::open(&raw).unwrap();
+    let (to, no) = (folder.path(), Default::default());
+    viewer_dicom_core::raw_to_dicom(&format, &mut file, &about, to, &mut uid, &no, &|_| {})
+        .unwrap();
+    let source = folder.path().join("0000000.dcm");
+    let letters = |path: &std::path::Path| {
+        let frame = viewer_types::FrameRef {
+            path: path.into(),
+            frame: 0,
+        };
+        let header = DicomSource::new(false).header(&frame).unwrap();
+        let view = ViewTransform {
+            center: [4.0; 2],
+            zoom: 1.0,
+            rotation: 0.0,
+            flip_h: false,
+            flip_v: false,
+            pixel_aspect: 1.0,
+        };
+        let l = header_edge_labels(&header, &view);
+        [l.left, l.right, l.top, l.bottom]
+    };
+    let guess = ["R?", "L?", "A?", "P?"];
+    assert_eq!(letters(&source), guess);
+    for options in 0..32 {
+        let on = |bit: u32| options & (1 << bit) != 0;
+        for dates in [Dates::Remove, Dates::Shift, Dates::Keep] {
+            let mut profile = Profile::default();
+            profile.dates = dates;
+            profile.retain_patient_characteristics = on(0);
+            profile.retain_device_identity = on(1);
+            profile.retain_uids = on(2);
+            profile.clean_descriptors = on(3);
+            profile.keep_overlays = on(4);
+            let copy = folder.path().join("copy.dcm");
+            let done = Session::new(profile).deidentify_file(&source, &copy);
+            done.unwrap();
+            let made = viewer_dicom_core::DicomFile::open(&copy).unwrap();
+            assert!(viewer_dicom_core::sides_are_unknown(&made), "{options}");
+            assert_eq!(letters(&copy), guess, "{options}");
+            assert_ne!(
+                made.metadata().patient_id.as_deref(),
+                Some("SIDES UNKNOWN 1")
+            );
+            std::fs::remove_file(&copy).unwrap();
+        }
+    }
+}
+
 #[test]
 fn a_raw_file_that_is_still_written_is_refused() {
     let folder = tempfile::tempdir().unwrap();

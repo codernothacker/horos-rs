@@ -119,6 +119,7 @@ impl Fetch<'_> {
             cancel: self.cancel,
             until: Instant::now() + self.limits.total,
             idle: self.limits.idle,
+            slow: self.limits.slow,
         };
         let mut address = self.address.clone();
         let mut was_public = false;
@@ -468,6 +469,7 @@ pub fn fuzz(data: &[u8], out: &mut File) {
         cancel: &cancel,
         until: Instant::now() + fetch.limits.total,
         idle: fetch.limits.idle,
+        slow: fetch.limits.slow,
     };
     let mut address = typed.clone();
     let mut stream = &data[end + 1..];

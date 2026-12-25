@@ -118,9 +118,9 @@ async fn client(operation: u8, address: SocketAddr, file: &PathBuf) {
         connect: second,
         association: second,
         response: second,
+        query: second,
         write: second,
         cancel_grace: second,
-        query: second,
     };
     let client = DicomClient::new(config, RemoteNode::new("127.0.0.1", address.port(), "PEER"));
     let token = CancellationToken::new();

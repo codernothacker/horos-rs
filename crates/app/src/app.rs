@@ -904,6 +904,31 @@ impl App {
         }
     }
 
+    /// By the user: what the program has made for it is not wanted any more. At the end of the
+    /// program it stays for the next start.
+    pub fn give_up_import(&mut self) {
+        if let Shelf::Open(library) = &self.shelf {
+            let waiting = crate::browser::incoming::among(library.root(), &self.import_next);
+            self.forget_made(waiting);
+        }
+        if let Some(importing) = &mut self.importing {
+            importing.given_up = true;
+        }
+        self.cancel_import();
+    }
+
+    fn forget_made(&self, folders: Vec<PathBuf>) {
+        if folders.is_empty() {
+            return;
+        }
+        let forget = move |_: &_| {
+            for folder in folders {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+        };
+        let _ = self.tasks.detached("import-files", forget);
+    }
+
     pub fn cancel_import(&mut self) {
         self.import_next.clear();
         self.media_next.clear();
@@ -1482,17 +1507,10 @@ impl App {
                     && let Some(importing) = self.importing.take()
                 {
                     let studies = summary.studies.clone();
-                    let made = importing.made.clone();
+                    let (made, given_up) = (importing.made.clone(), importing.given_up);
                     let report = importing.into_report(summary);
-                    let done = crate::browser::incoming::done(made, &report);
-                    if !done.is_empty() {
-                        let forget = move |_: &_| {
-                            for folder in done {
-                                let _ = std::fs::remove_dir_all(folder);
-                            }
-                        };
-                        let _ = self.tasks.detached("import-files", forget);
-                    }
+                    let done = crate::browser::incoming::done(made, &report, given_up);
+                    self.forget_made(done);
                     match self.opening.take() {
                         Some(paths) if report.summary.stopped.is_none() => {
                             self.imported_to_open(paths, report);
@@ -2130,7 +2148,7 @@ impl App {
             Request::PickFiles => self.pick(self.files_dialog),
             Request::ShowViewers => self.show_viewers(),
             Request::ShowMenu => self.toggle_menu_bar(ViewportId::ROOT),
-            Request::CancelImport => self.cancel_import(),
+            Request::CancelImport => self.give_up_import(),
             Request::Open { study, series } => {
                 self.open(study, series);
             }

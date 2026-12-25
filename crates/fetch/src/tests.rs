@@ -66,6 +66,7 @@ fn limits() -> Limits {
         free: 1 << 10,
         connect: Duration::from_secs(10),
         idle: Duration::from_secs(20),
+        slow: (Duration::from_secs(20), 1),
         total: Duration::from_secs(60),
     }
 }
@@ -399,6 +400,23 @@ fn protected() {
     assert!(refused.run().is_err());
 }
 
+/// One byte after the other, without an end.
+fn crawling() -> SocketAddr {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = listener.local_addr().unwrap();
+    std::thread::spawn(move || {
+        while let Ok((mut tcp, _)) = listener.accept() {
+            std::thread::spawn(move || {
+                let _ = tcp.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000000\r\n\r\n");
+                while tcp.write_all(b"x").is_ok() {
+                    std::thread::sleep(Duration::from_millis(20));
+                }
+            });
+        }
+    });
+    address
+}
+
 #[test]
 fn nobody_waits_for_ever() {
     // Accepts, and says nothing.
@@ -416,15 +434,31 @@ fn nobody_waits_for_ever() {
     assert!(matches!(ask.run(), Err(Error::TooSlow)));
 
     // One byte after the other: never idle, and never at an end.
-    let dripping = TcpListener::bind("127.0.0.1:0").unwrap();
-    let drip = plain(dripping.local_addr().unwrap());
-    std::thread::spawn(move || {
-        let (mut tcp, _) = dripping.accept().unwrap();
-        let _ = tcp.write_all(b"HTTP/1.1 200 OK\r\n\r\n");
-        while tcp.write_all(b"x").is_ok() {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-    });
+    let drip = plain(crawling());
+    let address = plain(crawling());
+    let ask = Asked {
+        limits: Limits {
+            slow: (Duration::from_millis(500), 1000),
+            total: Duration::from_secs(5),
+            ..limits()
+        },
+        ..Asked::new(&address)
+    };
+    let slow = Instant::now();
+    assert!(matches!(ask.run(), Err(Error::TooSlow)));
+    assert!(slow.elapsed() < Duration::from_secs(4));
+    // The same is no harm where it is enough.
+    let ask = Asked {
+        limits: Limits {
+            slow: (Duration::from_millis(500), 2),
+            total: Duration::from_secs(2),
+            ..limits()
+        },
+        ..Asked::new(&address)
+    };
+    let enough = Instant::now();
+    assert!(matches!(ask.run(), Err(Error::TooSlow)));
+    assert!(enough.elapsed() >= Duration::from_secs(2));
     let ask = Asked {
         limits: Limits {
             total: Duration::from_millis(700),

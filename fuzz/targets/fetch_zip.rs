@@ -13,6 +13,7 @@ const LIMITS: Limits = Limits {
     free: 0,
     connect: std::time::Duration::ZERO,
     idle: std::time::Duration::ZERO,
+    slow: (std::time::Duration::ZERO, 0),
     total: std::time::Duration::ZERO,
 };
 

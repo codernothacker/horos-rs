@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Duration;
-use viewer_library::{FileIssue, Library, MADE as FOLDER};
+use viewer_library::{FileIssue, Library, MADE as FOLDER, StopReason};
 
 /// Stays free on the drive, as with an import.
 pub const MIN_FREE: u64 = 1 << 30;
@@ -80,11 +80,14 @@ pub fn among(root: &Path, sources: &[PathBuf]) -> Vec<PathBuf> {
 }
 
 /// Which of them can be thrown away after the import: where the library has taken everything, or
-/// where no second try would change what is left. A folder with anything else stays for the next start of the program, and so
-/// do all of them when the import was stopped.
-pub fn done(mut made: Vec<PathBuf>, report: &Report) -> Vec<PathBuf> {
-    if report.summary.stopped.is_some() {
-        return Vec::new();
+/// where no second try would change what is left. A folder with anything else stays for the next
+/// start of the program, and so do all of them when the import was stopped: by a full disk or
+/// the end of the program. When the user has cancelled it, none is asked for again.
+pub fn done(mut made: Vec<PathBuf>, report: &Report, given_up: bool) -> Vec<PathBuf> {
+    match report.summary.stopped {
+        None => {}
+        Some(StopReason::Cancelled) if given_up => return made,
+        Some(_) => return Vec::new(),
     }
     // Not all of them are listed.
     let listed = report.issues.len() as u64 == report.summary.failed;
@@ -193,7 +196,7 @@ impl Browser {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use viewer_library::{FileProblem, ImportSummary, StopReason};
+    use viewer_library::{FileProblem, ImportSummary};
 
     #[test]
     fn only_what_an_import_has_taken_is_thrown_away() {
@@ -226,14 +229,19 @@ mod tests {
             report(None, Some(locked), 1),
             report(None, None, 5),
         ] {
-            assert!(done(taken(), &kept).is_empty());
+            assert!(done(taken(), &kept, false).is_empty());
         }
         // Damaged for ever, and the user is told.
         for ended in [
             report(None, Some(FileProblem::Damaged), 1),
             report(None, None, 0),
         ] {
-            assert_eq!(done(taken(), &ended), folders[..1]);
+            assert_eq!(done(taken(), &ended, false), folders[..1]);
         }
+        let cancelled = report(Some(StopReason::Cancelled), None, 0);
+        assert_eq!(done(taken(), &cancelled, true), folders[..1]);
+        // It had ended for another reason before.
+        let full = report(Some(StopReason::DiskFull), None, 0);
+        assert!(done(taken(), &full, true).is_empty());
     }
 }

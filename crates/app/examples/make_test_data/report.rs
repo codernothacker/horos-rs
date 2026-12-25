@@ -1,6 +1,6 @@
 //! For the part `report` of the flow. Studies are numbered from 8000.
 
-use super::dicom::{Files, numbered_slices};
+use super::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files, numbered_slices};
 use std::io::Error;
 use std::path::Path;
 use viewer_dicom_core::DicomFile;
@@ -15,6 +15,34 @@ pub fn make(folder: &Path) -> std::io::Result<usize> {
     numbered_slices(&mut files, 8000, "Letter")?;
     let image = std::fs::read(folder.join(format!("volume/{WITH_ROIS:02}.dcm")))?;
     files.write("rois.dcm", rois(image)?)?;
+    Ok(files.count)
+}
+
+/// Studies that all have a series 1 with ROIs on its image 2: number, patient, and date.
+#[allow(dead_code)] // For the tests.
+pub fn make_some(folder: &Path, studies: &[(u32, &str, &str)]) -> std::io::Result<usize> {
+    let mut files = Files::new(folder);
+    for (study, patient, date) in studies {
+        for i in 1..=3 {
+            let mut c = Canvas::new(64, 64, 0.0);
+            c.square(8, 8, 48, 100.0);
+            let slice = Dicom::new(*study, 1, i, CT_CLASS, "CT", "Volume")
+                .patient(&format!("Example^{patient}"), patient, "19650101", "O")
+                .study(date, "Some")
+                .plane(
+                    [-63.0, -63.0, f64::from(i) * 2.0],
+                    "1\\0\\0\\0\\1\\0",
+                    [2.0, 2.0],
+                    2.0,
+                )
+                .signed(&c, 0.0, 1.0)
+                .bytes(EXPLICIT);
+            if i == 2 {
+                files.write(&format!("{study}/rois.dcm"), rois(slice.clone())?)?;
+            }
+            files.write(&format!("{study}/{i}.dcm"), slice)?;
+        }
+    }
     Ok(files.count)
 }
 
