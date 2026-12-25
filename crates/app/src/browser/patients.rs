@@ -762,7 +762,8 @@ impl Browser {
         places: &mut HashMap<StudyId, u32>,
     ) {
         for study in wanted {
-            if places.contains_key(study) {
+            // One that was merged into another is nowhere, or a command would be for it as well.
+            if places.contains_key(study) || library.shown_in(*study) != *study {
                 continue;
             }
             let row = library.study(*study).ok().flatten();

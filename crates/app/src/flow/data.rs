@@ -61,12 +61,12 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         size(1600.0),
         size(1000.0),
         step("merge-decided", agree, idle),
-        yes("merged", one_less),
+        yes("merged", is_merged),
         step("merged-table", table, idle),
         step("merged-studies", show_merged, idle),
         size(1600.0),
         size(1000.0),
-        step("taken-apart", take_apart, one_more),
+        step("taken-apart", take_apart, is_apart),
         // Compressing
         step("one-study", first_study, large_picture),
         step("compress", |app| pack(app, Recode::Compress), idle),
@@ -244,10 +244,6 @@ fn one_more(app: &mut App) -> Result<Option<String>, String> {
     by(app, 1)
 }
 
-fn one_less(app: &mut App) -> Result<Option<String>, String> {
-    by(app, -1)
-}
-
 // Raw data
 
 /// A ball in a noisy room, with a hole along its axis.
@@ -375,6 +371,26 @@ fn merged(app: &App) -> Result<(u32, viewer_library::StudyId), String> {
     row.ok_or_else(|| "nothing is merged".into())
 }
 
+/// The number of patients says nothing: the patient may have other studies.
+fn is_merged(app: &mut App) -> Result<Option<String>, String> {
+    if let Some(e) = app.browser.trouble() {
+        return Err(e.to_owned());
+    }
+    let ready = large_picture(app)?.filter(|_| !app.browser.asks() && merged(app).is_ok());
+    match app.browser.selected().len() {
+        1 | 0 => Ok(ready),
+        n if ready.is_some() => Err(format!("{n} studies are still selected")),
+        _ => Ok(None),
+    }
+}
+
+fn is_apart(app: &mut App) -> Result<Option<String>, String> {
+    if let Some(e) = app.browser.trouble() {
+        return Err(e.to_owned());
+    }
+    Ok(large_picture(app)?.filter(|_| merged(app).is_err()))
+}
+
 fn show_merged(app: &mut App) -> Result<(), String> {
     let (place, study) = merged(app)?;
     app.browser.select(place, study);
@@ -383,7 +399,6 @@ fn show_merged(app: &mut App) -> Result<(), String> {
 }
 
 fn take_apart(app: &mut App) -> Result<(), String> {
-    BEFORE.store(app.browser.total().unwrap_or(0), Ordering::Relaxed);
     let (_, study) = merged(app)?;
     app.browser.close_dialog();
     app.browser.take_apart(study);

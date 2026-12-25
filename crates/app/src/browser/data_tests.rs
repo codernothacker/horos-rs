@@ -323,3 +323,73 @@ fn where_a_user_of_horos_looks() {
         p.get_by_label(name);
     }
 }
+
+/// The patient has an older study, so the row stays. The merged study must not stay selected
+/// with it.
+#[test]
+fn a_merged_study_does_not_stay_selected_on_the_page_of_patients() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    app(&mut p).settings_mut().browser.view = super::View::Patients;
+    p.run_steps(3);
+    idle(&mut p);
+    let raw = folder.path().join("a.raw");
+    std::fs::write(&raw, [7; 64]).unwrap();
+    let format = viewer_dicom_core::RawFormat {
+        width: 8,
+        height: 8,
+        frames: 1,
+        kind: viewer_dicom_core::RawKind::U8,
+        big_endian: false,
+        offset: 0,
+        spacing: [1.0, 1.0],
+        distance: 1.0,
+    };
+    let mut n = 0;
+    let mut uid = || {
+        n += 1;
+        Ok(format!("2.25.815{n}"))
+    };
+    let more = folder.path().join("more");
+    for date in ["19990101", "20010101"] {
+        let about = viewer_dicom_core::RawAbout {
+            patient_name: "Example^Twice",
+            patient_id: "TWICE",
+            study_description: date,
+            date,
+            time: "120000",
+        };
+        let more = more.join(date);
+        std::fs::create_dir_all(&more).unwrap();
+        let mut file = std::fs::File::open(&raw).unwrap();
+        let no = Default::default();
+        viewer_dicom_core::raw_to_dicom(&format, &mut file, &about, &more, &mut uid, &no, &|_| {})
+            .unwrap();
+    }
+    app(&mut p).import(vec![more]);
+    until(&mut p, "import", |a| a.report.is_some());
+    app(&mut p).report = None;
+    idle(&mut p);
+    assert_eq!(total(&mut p), 4, "patients");
+    let lib = library(&mut p);
+    let rows: Vec<_> = (0..4)
+        .map(|i| app(&mut p).browser.row(i).unwrap().clone())
+        .collect();
+    let first = rows
+        .iter()
+        .find(|r| r.patient_id == "TWICE")
+        .unwrap()
+        .clone();
+    assert_eq!(first.study_date, "20010101");
+    assert_eq!(lib.studies_of_patient(first.id).unwrap().len(), 2);
+
+    let place = (0..4).find(|i| study(&mut p, *i) == first.id).unwrap();
+    let other = (place + 1) % 4;
+    let into = study(&mut p, other);
+    select(&mut p, &[place, other]);
+    lib.merge_studies(into, &[first.id]).unwrap();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    assert_eq!(total(&mut p), 4, "patients");
+    assert_eq!(app(&mut p).browser.selected(), [into]);
+}
