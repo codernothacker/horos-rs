@@ -191,6 +191,11 @@ impl Content {
         }
     }
 
+    /// What changes the values of the images on the screen, in words.
+    pub fn told(&self) -> Option<String> {
+        self.save_changes().told()
+    }
+
     /// Something of the images on the screen is not as in the files.
     pub fn is_changed(&self) -> bool {
         let c = &self.changes;

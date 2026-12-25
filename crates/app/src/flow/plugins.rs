@@ -13,7 +13,9 @@ use crate::plugins::{Panel, Plugins};
 use eframe::egui::{self, Event, Key, Modifiers};
 use std::path::PathBuf;
 use std::time::Duration;
-use viewer_engine::{CancelToken, FrameSource, LoadedFrame};
+use viewer_engine::{
+    CancelToken, FrameSource, Kernel, LoadedFrame, ValueChange, ValuePlace, Work as Change,
+};
 use viewer_library::{SeriesId, StudyId};
 use viewer_plugin::Value;
 use viewer_roi::{Point, Roi, Shape};
@@ -51,11 +53,28 @@ impl Step for Work {
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        nothing_is_covered(stage, app)?;
         (self.0.check)(stage, app)
     }
 
     fn limit(&self) -> Duration {
         Duration::from_secs(300)
+    }
+}
+
+/// The panel lies over no text of the images, and not over the letters of the sides.
+fn nothing_is_covered(stage: &Stage, app: &mut App) -> Result<(), String> {
+    let card = plugins(app, |p| p.at_work(stage.view).and_then(|p| p.card()))?;
+    let (Some(card), Some(view)) = (card, stage.view(app)) else {
+        return Ok(());
+    };
+    let covered = view.written().find(|w| {
+        let both = w.1.intersect(card);
+        both.width() > 1.0 && both.height() > 1.0
+    });
+    match covered {
+        None => Ok(()),
+        Some(text) => Err(format!("the panel lies over a text at {}", text.1)),
     }
 }
 
@@ -251,6 +270,42 @@ fn close_panel(stage: &Stage, app: &mut App) -> Result<(), String> {
     })
 }
 
+fn set_filter(stage: &Stage, app: &mut App, on: bool) -> Result<(), String> {
+    let content = stage.view_mut(app)?.active_mut();
+    let kernel = Kernel {
+        name: "Edges".into(),
+        size: 3,
+        normalization: 1,
+        matrix: vec![0, -1, 0, -1, 5, -1, 0, -1, 0],
+    };
+    let content = content.ok_or("no open series")?;
+    content.set_filter(on.then_some(kernel), false);
+    Ok(())
+}
+
+/// The first image gets 100 where it has more than 400, or what its file has. As the panel
+/// "Set Pixel Values to" does it, which has its own steps in the part `measure`.
+fn change_values(stage: &Stage, app: &mut App, on: bool) -> Result<(), String> {
+    let place = stage.view(app).and_then(|v| v.subject());
+    let source = place.ok_or("no image")?.place.source;
+    let header = films::source().header(&source).map_err(|e| e.to_string())?;
+    let uid = header.file.instance_uid.clone().ok_or("no UID")?;
+    let change = ValueChange {
+        place: ValuePlace::Everywhere,
+        work: Change::Set {
+            value: 100.0,
+            limits: [Some(400.0), None],
+        },
+    };
+    let changes = if on { vec![change] } else { Vec::new() };
+    let done = app.with_features(|_, cx| {
+        let book = crate::roi::Book::open(cx.services.library.root());
+        book.set_values(vec![((uid, source.frame), changes.into())]);
+        cx.services.loader.reload(&[source]);
+    });
+    done.ok_or_else(|| "the library is not open".into())
+}
+
 /// A module whose only function is `loop { }`, in the binary format of WebAssembly.
 const ENDLESS: &[u8] = &[
     0, b'a', b's', b'm', 1, 0, 0, 0, // The version.
@@ -338,6 +393,42 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(Zoom(1590.0 / 2752.0)),
         act("preview-2752", nothing, preview_is_right),
         Box::new(Zoom(1.0)),
+        act(
+            "preview-instead-of-a-filter",
+            |stage, app, _| set_filter(stage, app, true),
+            |stage, app| {
+                preview_is_right(stage, app)?;
+                let view = stage.view(app).ok_or("no open study")?;
+                let old = view.active().ok_or("no open series")?;
+                let (series, place) = (old.row.id, old.viewport.state().frame);
+                let subject = view.subject().and_then(|s| s.frame);
+                let subject = subject.ok_or("there is no original image")?;
+                let (file, _) = stored(app, series, place)?;
+                let same = values(&file)? == values(&subject)?;
+                same.then_some(())
+                    .ok_or("the plug-in did not get the image before the filter".into())
+            },
+        ),
+        act(
+            "the-filter-again",
+            |stage, app, _| close_panel(stage, app),
+            |stage, app| {
+                let view = stage.view(app).ok_or("no open study")?;
+                let shown = view.active().and_then(|c| c.shown());
+                let (_, shown) = shown.ok_or("no image")?;
+                (!view.shows_preview() && shown.before.is_some())
+                    .then_some(())
+                    .ok_or("the filtered image is not back".into())
+            },
+        ),
+        act(
+            "without-filter",
+            |stage, app, _| {
+                set_filter(stage, app, false)?;
+                run(stage, app, "Median")
+            },
+            preview_is_right,
+        ),
         act(
             "radius-3",
             |stage, app, _| {
@@ -432,7 +523,36 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             },
         ),
         Box::new(Narrow(1000.0)),
+        act("threshold-1000", nothing, |_, _| Ok(())),
         Box::new(Narrow(1600.0)),
+        act(
+            "values-by-hand",
+            |stage, app, _| {
+                change_values(stage, app, true)?;
+                go(stage, app)
+            },
+            |stage, app| {
+                let note = panel(stage, app, |p| {
+                    p.note().map(str::to_owned).ok_or("no note".into())
+                })?;
+                stage.note = Some(note);
+                Ok(())
+            },
+        ),
+        act(
+            "values-of-the-file",
+            |stage, app, _| {
+                change_values(stage, app, false)?;
+                go(stage, app)
+            },
+            |stage, app| {
+                let noted = panel(stage, app, |p| Ok(p.note().is_some()))?;
+                match noted {
+                    true => Err("the note is still there".into()),
+                    false => Ok(()),
+                }
+            },
+        ),
         act(
             "endless",
             |stage, app, _| {

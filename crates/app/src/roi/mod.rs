@@ -57,7 +57,9 @@ mod tests;
 mod values;
 mod worker;
 
-pub use by_hand::{Book, adjustment, back_up};
+#[cfg(test)]
+pub use by_hand::Calibration;
+pub use by_hand::{Book, adjustment, back_up, revision};
 pub use canvas::Canvas;
 pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;

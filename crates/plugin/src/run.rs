@@ -1,7 +1,7 @@
 //! Runs a plug-in to its end, or ends it.
 
 use crate::input::{Input, VolumeInfo};
-use crate::sandbox::{self, Module, Part};
+use crate::sandbox::{self, Clock, Module, Part};
 use crate::{Gives, INTERFACE, Manifest, Output};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
@@ -133,6 +133,8 @@ pub fn run(module: &Module, job: Job, control: &Arc<Control>) -> Result<Output, 
     *control.parts.lock().unwrap_or_else(PoisonError::into_inner) = vec![0.0; parts];
     let infos = Arc::new(std::mem::take(&mut input.images));
     let rois = Arc::new(input.rois.iter().map(|r| r.image).collect::<Vec<_>>());
+    let seconds = limits.seconds.min(manifest.seconds);
+    let clock = Arc::new(Clock::new(seconds, infos.len()));
     let prepare = |number: usize| {
         let at = |n: usize| first + (end - first) * n / parts;
         let write = [at(number), at(number + 1)];
@@ -147,7 +149,7 @@ pub fn run(module: &Module, job: Job, control: &Arc<Control>) -> Result<Output, 
             number,
             manifest: Arc::clone(&manifest),
             memory: memory << 20,
-            seconds: limits.seconds.min(manifest.seconds),
+            clock: Arc::clone(&clock),
         })
     };
     let next = AtomicUsize::new(0);

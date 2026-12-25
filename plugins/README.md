@@ -25,7 +25,11 @@ In the program: Plugins > Plugins Manager > Install from a file. The program nev
 plug-ins, and nobody but their authors has checked them.
 
 The file is a zip file with `plugin.json`, `module.wasm`, and if you like `LICENSE.txt` and
-`README.txt`. Anything else in it is refused.
+`README.txt`. Anything else in it is refused. The module may have 4 MB and the file 5 MB.
+
+The file is kept in the folder of the library. What the user has agreed to, such as switching it on
+or letting it see names, is kept on the computer: on another one with the same library the plug-in
+does nothing until somebody agrees there.
 
 To begin your own, copy one of the folders, change the name in `Cargo.toml` and everything in
 `plugin.json`, and add the folder to `members` in `plugins/Cargo.toml`. In another language that
@@ -43,7 +47,7 @@ makes WebAssembly, put `module.wasm` beside `plugin.json`, without a `Cargo.toml
 | `gives`       | Any of `images`, `rois`, `table`, `message`. Other results are refused.             |
 | `patient`     | `true` if it needs the name, ID, birth date and sex. The user is asked.             |
 | `memory_mb`   | The most memory it may use, up to 1024; 256 if it is missing                        |
-| `seconds`     | The longest it may run, up to 3600; 120 if it is missing                            |
+| `seconds`     | The longest it may run, up to 3600, all parts together; 120 if it is missing        |
 | `parallel`    | `true` if each image is computed on its own. Several instances then share the work. |
 | `parameters`  | What the user can set. The program makes the controls.                              |
 
@@ -72,11 +76,19 @@ The crate `guest` has everything for Rust. In short:
 - Values are numbers of 32 bits in the unit that the program shows, such as HU, row by row.
 - `input.images` says for each image its size, spacing, position in the patient, unit and window.
   `input.volume` is there when the images are parallel and evenly apart, with their order.
+- `size_by_hand` of an image is true when the user has calibrated its spacing, and
+  `values_by_hand` when the user has changed its pixel values. The program writes both beside every
+  result by itself. A program from before these two were there does not give them, and then they
+  count as false.
+- The images are those before a filter or a subtraction of the view. With studies of several
+  patients merged into one, a plug-in gets the images, and if it may, the patient, of one study.
 - **Write exactly the images from `write[0]` up to but without `write[1]`**, each once, in the size
   of the original, without NaN and infinity. For a preview that is one image. With `parallel` each
   instance gets a part. You may read any image.
 - `input.mask(n)` has a 1 for each pixel inside an ROI, by the same rule as the program itself.
-- Tables, ROIs and a message go into an `Output`, which is given once.
+- Tables, ROIs and a message go into an `Output`, which is given once, as JSON of at most 8 MB. A
+  table has at most 40 columns and 200 000 cells. An image can have 200 ROIs, with those that are
+  there, and a run can give 5000.
 - `progress(0.5)` moves the bar. `fail("...")` ends with a sentence for the user, for example when
   there is no ROI.
 
@@ -111,9 +123,10 @@ from the module `viewer_v1`. All numbers are `i32`, places are in its own memory
 - It ends a plug-in that needs more memory or time than it may, that reads or writes outside its
   memory, or that gives a result with a wrong size or a number that is not finite. The user sees why,
   and nothing of the result is kept.
-- Names of series and ROIs are given without the words of the patient's name and ID, unless the
-  user has allowed the plug-in to see them. Whoever writes a report into the pixels of an image
-  puts it where a plug-in can read it: this cannot be recognised.
+- Names of series and ROIs are given without the patient's name, ID and accession number, and
+  without the day of birth in numbers, unless the user has allowed the plug-in to see them. Names
+  are also found with one wrong letter. This is not complete: a nickname, a name with two mistakes
+  or a birth date with a written month stays, and so does a report in the pixels of an image.
 
 It is not for diagnostic use, and neither are the results of plug-ins.
 
@@ -121,7 +134,7 @@ It is not for diagnostic use, and neither are the results of plug-ins.
 
 The module is interpreted, which is several times slower than a program of its own. In exchange it
 is the same on every computer, and there is no way out of it by way of generated machine code. The
-example `median-filter` needs 7 s for 300 images of 512 x 512 with a radius of 1, and 38 s with a
-radius of 2, measured with four threads on a small Windows machine in December 2026. Work with
-whole rows instead of asking for each pixel whether it is at the edge, and set `parallel` where it
-is right.
+example `median-filter` needs 7 to 14 s for 300 images of 512 x 512 with a radius of 1, and 38 to
+57 s with a radius of 2, measured with four threads on small Windows machines in December 2026.
+Work with whole rows instead of asking for each pixel whether it is at the edge, and set
+`parallel` where it is right.

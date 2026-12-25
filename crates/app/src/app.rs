@@ -87,6 +87,9 @@ pub fn run(args: &Args) -> Result<u8, String> {
     };
     let session = Session::take(&folder).filter(|_| !args.restarted.is_empty());
     let place_file = place::file(args.unattended());
+    if args.unattended() {
+        crate::plugins::unattended();
+    }
     // After a lost device the session knows it, also what was changed since the start.
     let last = place_file.as_deref().and_then(Place::load);
     let last = last.filter(|_| session.is_none());
@@ -1999,7 +2002,7 @@ impl App {
             }
             R::LibraryChanged => self.browser.refresh(),
             R::Import(paths) => self.import(paths),
-            R::StudyChanged(study) => self.on_views_of(study, StudyView::read),
+            R::StudyChanged(study) => self.study_changed(study),
             R::StudiesArrived => {
                 let views: Vec<ViewId> = self.views.values().map(|v| v.id).collect();
                 for view in views {
@@ -2043,6 +2046,13 @@ impl App {
                 self.with_features(|features, cx| features.get_mut(kind).command(command, cx));
             }
         }
+    }
+
+    fn study_changed(&mut self, study: StudyId) {
+        if let Shelf::Open(library) = &self.shelf {
+            self.features.plugins.images_changed(&[study], library);
+        }
+        self.on_views_of(study, StudyView::read);
     }
 
     fn on_views_of(&mut self, study: StudyId, work: impl Fn(&mut StudyView, Services)) {
@@ -2143,7 +2153,7 @@ impl App {
                 self.loader.forget_closed();
                 films::films().close();
             }
-            Request::StudyChanged(study) => self.on_views_of(study, StudyView::read),
+            Request::StudyChanged(study) => self.study_changed(study),
             Request::SaveSettings => self.save_settings(),
         }
     }

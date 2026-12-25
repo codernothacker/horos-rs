@@ -37,6 +37,8 @@ pub struct Subject {
     /// Several images are shown as one.
     pub slab: bool,
     pub window: Option<Window>,
+    /// What this view does to the images. A plug-in gets them as they were before.
+    pub changes: Option<String>,
 }
 
 pub(super) fn instead(
@@ -84,6 +86,15 @@ impl StudyView {
         // Not the one from before while this one is being read.
         let at = |c: &&Cell| c.on_screen().map(|o| o.index) == Some(content.viewport.state().frame);
         let frame = content.cells().iter().find(at).and_then(Cell::original);
+        // A window for a subtraction or for colours says nothing about the values before.
+        let same = |f: &LoadedFrame| {
+            let edits = f.header.edits.as_deref();
+            edits.is_none_or(|e| {
+                e.gray.is_none() && e.mask.is_none() && e.tint.is_none() && !e.file_unit
+            })
+        };
+        let same = content.shown().is_some_and(|(_, f)| same(f));
+        let window = content.viewport.windowing().filter(|_| same);
         Some(Subject {
             series: content.row.clone(),
             place: Place {
@@ -92,7 +103,8 @@ impl StudyView {
             },
             frame: frame.filter(|f| f.header.slab.is_none()),
             slab: content.slab.is_some(),
-            window: content.viewport.windowing().map(|w| w.window),
+            window: window.map(|w| w.window),
+            changes: content.told(),
         })
     }
 
@@ -127,9 +139,13 @@ impl StudyView {
 
     /// The texts on the images. The letters at the edges go out of the way by themselves.
     pub fn text_places(&self) -> Vec<egui::Rect> {
-        let shown = self.tiles.iter().filter_map(super::Tile::content);
-        let written = shown.flat_map(|c| c.cells()).flat_map(|c| &c.written);
-        let words = written.filter(|w| w.0.chars().count() > 2);
+        let words = self.written().filter(|w| w.0.chars().count() > 2);
         words.map(|w| w.1).collect()
+    }
+
+    /// All texts on the images with their places.
+    pub fn written(&self) -> impl Iterator<Item = &(String, egui::Rect)> {
+        let shown = self.tiles.iter().filter_map(super::Tile::content);
+        shown.flat_map(|c| c.cells()).flat_map(|c| &c.written)
     }
 }

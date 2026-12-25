@@ -21,10 +21,10 @@
 //!
 //! wasmtime makes machine code and is about ten times as fast. It needs memory that can be
 //! written and executed, and nobody tests it for Windows on Arm64. wasmi interprets, and behaves
-//! the same everywhere. On a small Windows machine of GitHub with four threads the example
-//! `median-filter` takes 7 s for as many images, and 38 s with 5x5 pixels. That is slow, but it
-//! is work in the background that can be stopped, and a preview is one image. The modules are
-//! plain WebAssembly, so the runtime can be changed without changing a plug-in.
+//! the same everywhere. On small Windows machines of GitHub with four threads the example
+//! `median-filter` takes 7 to 14 s for as many images, and 38 to 57 s with 5x5 pixels. That is
+//! slow, but it is work in the background that can be stopped, and a preview is one image. The
+//! modules are plain WebAssembly, so the runtime can be changed without changing a plug-in.
 //!
 //! # What is checked
 //!
@@ -47,7 +47,7 @@ pub use manifest::{
     Choice, Gives, INTERFACE, Kind, Manifest, ManifestError, Parameter, ParameterKind, Value,
     Values, WorksOn,
 };
-pub use output::{Cell, Column, NewRoi, Output, OutputError, Table};
+pub use output::{Cell, Column, NewRoi, Output, OutputError, ROIS_OF_AN_IMAGE, Table, too_many};
 pub use package::{Package, PackageError, pack};
 pub use run::{Control, Ended, Images, Job, Limits, run};
 pub use sandbox::{HOST, Module, ModuleError};

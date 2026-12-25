@@ -13,8 +13,8 @@ use viewer_engine::{CancelToken, FrameSource};
 use viewer_library::SeriesId;
 use viewer_types::Pixels;
 
-const SIDE: usize = 64;
-const IMAGES: usize = 6;
+pub const SIDE: usize = 64;
+pub const IMAGES: usize = 6;
 
 const IMPORTS: &str = r#"
   (import "viewer_v1" "input_length" (func $input_length (result i32)))
@@ -25,7 +25,7 @@ const IMPORTS: &str = r#"
 "#;
 
 /// Each value is halved: -1000 becomes -500, and 45 becomes 22.5.
-const HALF: &str = r#"
+pub const HALF: &str = r#"
   (func (export "run") (local $image i32) (local $at i32)
     (loop $images
       (call $frame_read (local.get $image) (i32.const 0) (i32.const 4096))
@@ -41,7 +41,7 @@ const HALF: &str = r#"
 "#;
 
 /// The same for the image that is asked for, which is the first one here.
-const HALF_OF_ONE: &str = r#"
+pub const HALF_OF_ONE: &str = r#"
   (func (export "run") (local $at i32)
     (call $frame_read (i32.const 0) (i32.const 0) (i32.const 4096))
     (loop $pixels
@@ -81,13 +81,13 @@ const ROI: &str = r#"
   (func (export "run") (call $output (i32.const 0) (i32.const 87)))
 "#;
 
-const TABLE: &str = r#"
+pub const TABLE: &str = r#"
   (data (i32.const 0) "{\"table\":{\"title\":\"Sizes\",\"columns\":[{\"name\":\"What\"},{\"name\":\"Size\",\"unit\":\"mm\",\"decimals\":1}],\"rows\":[[\"=A1\",2.25]]}}")
   (func (export "run") (call $output (i32.const 0) (i32.const 118)))
 "#;
 
 /// All files below a folder, with what is in them.
-fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
+pub fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
     let mut out = Vec::new();
     for entry in std::fs::read_dir(folder).unwrap() {
         let path = entry.unwrap().path();
@@ -101,7 +101,7 @@ fn files(folder: &Path) -> Vec<(PathBuf, Vec<u8>)> {
 }
 
 /// `more` of the manifest, and the file that would be installed.
-fn made(folder: &Path, name: &str, more: &str, functions: &str) -> PathBuf {
+pub fn made(folder: &Path, name: &str, more: &str, functions: &str) -> PathBuf {
     let text = format!("(module {IMPORTS} (memory (export \"memory\") 1) {functions})");
     let module = wat::parse_str(text).unwrap();
     let manifest = format!(
@@ -129,7 +129,7 @@ fn manager(p: &mut Program) {
     settle(p);
 }
 
-fn settle(p: &mut Program) {
+pub fn settle(p: &mut Program) {
     p.run_steps(4);
     until(p, "plug-ins", |a| {
         a.features.plugins.settled() && view(a).is_none_or(StudyView::settled)
@@ -138,14 +138,14 @@ fn settle(p: &mut Program) {
 }
 
 /// The manager is in front of the list.
-fn open_study(p: &mut Program) {
+pub fn open_study(p: &mut Program) {
     app(p).request(Request::ShowStudies);
     p.run_steps(4);
     open(p, "EX-9100");
 }
 
 /// Through the page, with the button.
-fn install(p: &mut Program, path: &Path) {
+pub fn install(p: &mut Program, path: &Path) {
     if app(p).features.plugins.page.is_none() {
         manager(p);
     }
@@ -155,14 +155,18 @@ fn install(p: &mut Program, path: &Path) {
     settle(p);
 }
 
-fn plugins(p: &mut Program) -> &mut Plugins {
+pub fn plugins(p: &mut Program) -> &mut Plugins {
     &mut app(p).features.plugins
 }
 
-fn run(p: &mut Program, name: &str, with_view: bool) {
+pub fn run(p: &mut Program, name: &str, with_view: bool) {
+    let study = app(p).browser.row(0).unwrap().id;
+    run_on(p, name, study, with_view);
+}
+
+pub fn run_on(p: &mut Program, name: &str, study: StudyId, with_view: bool) {
     let offers = plugins(p).offers();
     let offer = offers.iter().find(|o| o.title.starts_with(name)).unwrap();
-    let study = app(p).browser.row(0).unwrap().id;
     let view = view(app(p)).map(|v| v.id).filter(|_| with_view);
     let command = Command::RunPlugin {
         hash: offer.hash.clone(),
@@ -174,7 +178,7 @@ fn run(p: &mut Program, name: &str, with_view: bool) {
 }
 
 /// The panel of the window with images, or of the last tab.
-fn panel(p: &mut Program) -> &mut Panel {
+pub fn panel(p: &mut Program) -> &mut Panel {
     let view = view(app(p)).map(|v| v.id);
     let plugins = plugins(p);
     match plugins.floating.is_empty() {
@@ -183,11 +187,11 @@ fn panel(p: &mut Program) -> &mut Panel {
     }
 }
 
-fn message(p: &mut Program) -> Option<String> {
+pub fn message(p: &mut Program) -> Option<String> {
     panel(p).message().map(str::to_owned)
 }
 
-fn values(a: &mut App, series: SeriesId) -> Vec<Vec<f32>> {
+pub fn values(a: &mut App, series: SeriesId) -> Vec<Vec<f32>> {
     let entries = a.with_features(|_, cx| cx.services.library.frame_entries(series));
     let entries = entries.unwrap().unwrap();
     let read = |e: &viewer_library::FrameEntry| {
@@ -200,9 +204,9 @@ fn values(a: &mut App, series: SeriesId) -> Vec<Vec<f32>> {
     entries.iter().map(read).collect()
 }
 
-const FILTER: &str = r#""kind":"imageFilter","works_on":"series","gives":["images"]"#;
-const ONE: &str = r#""kind":"imageFilter","works_on":"image","gives":["images"]"#;
-const MESSAGE: &str = r#""kind":"other","works_on":"image","gives":["message"],"seconds":1"#;
+pub const FILTER: &str = r#""kind":"imageFilter","works_on":"series","gives":["images"]"#;
+pub const ONE: &str = r#""kind":"imageFilter","works_on":"image","gives":["images"]"#;
+pub const MESSAGE: &str = r#""kind":"other","works_on":"image","gives":["message"],"seconds":1"#;
 
 #[test]
 fn the_manager_installs_after_a_question_and_keeps_decisions() {
@@ -471,6 +475,119 @@ fn a_table_over_a_study_needs_no_window_with_images() {
     assert_eq!(copied.as_deref(), Some(expected));
 }
 
+/// Of 8000 rows only those in sight are drawn.
+#[test]
+fn a_long_table_does_not_slow_the_window_down() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let rows = vec!["[7]"; 8000].join(",");
+    let json =
+        format!(r#"{{"table":{{"title":"Long","columns":[{{"name":"N"}}],"rows":[{rows}]}}}}"#);
+    let path = made(folder.path(), "Long", TABLES, &gives(&json));
+    install(&mut p, &path);
+    run(&mut p, "Long", false);
+    panel(&mut p).begin();
+    settle(&mut p);
+    assert_eq!(panel(&mut p).table().unwrap().rows.len(), 8000);
+    let drawn = p.query_all_by_label("7").count();
+    assert!((5..60).contains(&drawn), "{drawn} rows are drawn");
+}
+
+/// A module whose only work is to give this result.
+fn gives(json: &str) -> String {
+    let data = json.replace('"', "\\\"");
+    let length = json.len();
+    format!(
+        r#"(data (i32.const 0) "{data}")
+           (func (export "run") (call $output (i32.const 0) (i32.const {length})))"#
+    )
+}
+
+const TABLES: &str = r#""kind":"database","works_on":"study","gives":["table"]"#;
+
+#[test]
+fn an_image_does_not_get_more_rois_with_each_run() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let one = r#"{"image":0,"shape":{"point":[9,9]}}"#;
+    let json = format!(r#"{{"rois":[{}]}}"#, vec![one; 120].join(","));
+    let more = r#""kind":"roiTool","works_on":"image","gives":["rois"]"#;
+    let path = made(folder.path(), "Many", more, &gives(&json));
+    install(&mut p, &path);
+    open_study(&mut p);
+    run(&mut p, "Many", true);
+    panel(&mut p).begin();
+    settle(&mut p);
+    assert_eq!(panel(&mut p).error(), None);
+    panel(&mut p).begin();
+    settle(&mut p);
+    let why = panel(&mut p).error().unwrap().to_owned();
+    let expected = "The result of the plug-in is not used: image 1 would have more than 200 ROIs.";
+    assert_eq!(why, expected);
+    assert_eq!(view(app(&mut p)).unwrap().rois().on_image(0).len(), 120);
+}
+
+/// The library is opened on another computer, which has no decisions about it.
+#[test]
+fn a_library_from_elsewhere_asks_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let asks = format!("{MESSAGE},\"patient\":true");
+    let path = made(folder.path(), "Who", &asks, WHO);
+    manager(&mut p);
+    plugins(&mut p).choose(path);
+    plugins(&mut p).agree(true);
+    settle(&mut p);
+    assert_eq!(plugins(&mut p).offers().len(), 1);
+    drop(p);
+    let decisions = folder
+        .path()
+        .join("library/viewer-plugins-of-a-script.json");
+    std::fs::remove_file(decisions).unwrap();
+
+    let mut p = start(folder.path().join("library"), Vec::new());
+    until(&mut p, "start", |a| a.library_open());
+    settle(&mut p);
+    assert!(plugins(&mut p).offers().is_empty());
+    manager(&mut p);
+    p.get_by_label_contains("It was installed on another computer");
+    p.get_by_label("Look at it\u{2026}").click();
+    until(&mut p, "file", |a| {
+        a.features
+            .plugins
+            .page
+            .as_ref()
+            .is_some_and(|p| !p.choosing)
+    });
+    p.run_steps(3);
+    assert!(plugins(&mut p).offers().is_empty(), "only asked");
+    p.get_by_label_contains("It asks for the name, ID");
+    p.get_by_label("Install").click();
+    settle(&mut p);
+    assert_eq!(plugins(&mut p).offers().len(), 1);
+    let one = &plugins(&mut p).installed()[0];
+    assert!(one.agreed && !one.entry.patient, "not allowed this time");
+}
+
+#[test]
+fn another_plug_in_with_the_same_name_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let path = made(folder.path(), "Half", FILTER, HALF);
+    install(&mut p, &path);
+    let text = format!("(module {IMPORTS} (memory (export \"memory\") 1) {HALF})");
+    let module = wat::parse_str(text).unwrap();
+    let manifest = format!(
+        r#"{{"interface":1,"id":"other","name":"HAL-F","version":"2","author":"Else",{FILTER}}}"#
+    );
+    let package = viewer_plugin::pack(manifest.as_bytes(), &module, None, None).unwrap();
+    let path = folder.path().join("other.vplug");
+    std::fs::write(&path, package).unwrap();
+    plugins(&mut p).choose(path);
+    p.run_steps(3);
+    p.get_by_label_contains("Half 1.5 by Test has the same name and is another plug-in");
+}
+
 #[test]
 fn the_menus_have_the_groups_of_horos_and_the_search_finds_a_plug_in() {
     let folder = tempfile::tempdir().unwrap();
@@ -506,15 +623,23 @@ fn the_panel_covers_no_other_control() {
     install(&mut p, &path);
     open_study(&mut p);
     run(&mut p, "Half", true);
-    for wide in [1000.0, 1600.0, 2752.0] {
-        p.set_size(egui::vec2(wide, wide * 0.6));
+    // In the low one the panel takes all the height that there is.
+    for (wide, high) in [
+        (1000.0, 560.0),
+        (1000.0, 600.0),
+        (1600.0, 960.0),
+        (2752.0, 1650.0),
+    ] {
+        p.set_size(egui::vec2(wide, high));
         p.run_steps(6);
         settle(&mut p);
         let card = panel(&mut p).card().unwrap();
         assert!(p.ctx.content_rect().contains_rect(card), "{wide}: {card}");
         let button = p.get_by_label("Make series").rect();
         assert!(card.contains_rect(button), "{wide}: {button} is cut off");
-        let texts = view(app(&mut p)).unwrap().text_places();
+        let study = view(app(&mut p)).unwrap();
+        let texts: Vec<egui::Rect> = study.written().map(|w| w.1).collect();
+        assert!(study.written().any(|w| w.0 == "L"), "{wide}: no sides");
         let mut others = crate::viewer::places_taken(&p.ctx);
         assert!(texts.len() > 3, "{texts:?}");
         others.extend(texts);

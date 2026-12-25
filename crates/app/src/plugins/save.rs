@@ -3,8 +3,9 @@
 //! First every file is written beside the library, and when the plug-in has ended well, the
 //! library takes them.
 
+use super::work::ByHand;
 use crate::mpr::save::{decimal, decimals, even};
-use crate::roi::Place;
+use crate::roi::{Place, derived};
 use crate::tasks::lock;
 use crate::volume3d::save::{Words, begin, finish, new_uid, take_file};
 use dicom_core::value::DataSetSequence;
@@ -13,9 +14,9 @@ use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use viewer_dicom_core::DicomFile;
-use viewer_engine::{FrameHeader, PixelUnit};
+use viewer_engine::{CHANGED, FrameHeader, PixelUnit};
 use viewer_library::{Library, SeriesId, StudyId};
 use viewer_types::Window;
 
@@ -45,6 +46,8 @@ pub struct Writer {
     /// The one that was read last: the frames of a file come one after the other.
     source: Mutex<Option<(PathBuf, Arc<DicomFile>)>>,
     files: Mutex<Vec<PathBuf>>,
+    /// Of all images of the run.
+    by_hand: OnceLock<ByHand>,
 }
 
 impl Writer {
@@ -59,7 +62,13 @@ impl Writer {
             window,
             source: Mutex::new(None),
             files: Mutex::default(),
+            by_hand: OnceLock::new(),
         })
+    }
+
+    /// Before the first image is written.
+    pub fn about(&self, by_hand: ByHand) {
+        let _ = self.by_hand.set(by_hand);
     }
 
     fn source(&self, path: &Path) -> Result<Arc<DicomFile>, String> {
@@ -103,12 +112,24 @@ impl Writer {
             Some(number) => format!(", from series {number}"),
             None => String::new(),
         };
-        let derivation = format!(
+        let by_hand = self.by_hand.get().copied().unwrap_or_default();
+        let mut derivation = format!(
             "Not for diagnostic use. Computed by the plug-in {}{of}, image {}. The makers of this \
              program have not checked the plug-in.",
             self.title,
             n + 1
         );
+        if header.changed {
+            derivation += &format!(" {CHANGED} before that.");
+        } else if by_hand.values > 0 {
+            derivation += &format!(" {CHANGED} before that in other images it was made of.");
+        }
+        if by_hand.sizes > 0 {
+            derivation += " The plug-in got a size of the pixels calibrated by hand.";
+        }
+        if header.by_hand {
+            derivation += derived::SIZE;
+        }
         let modality = about.modality.as_deref().unwrap_or("OT");
         let text = |tag: Tag| {
             let value = source.data_set().get(tag)?.to_str().ok()?;
@@ -119,7 +140,7 @@ impl Writer {
         let words = Words {
             series: &self.series,
             series_number: "9500",
-            description: &description(&self.title),
+            description: &description(&self.title, by_hand.values > 0),
             number: n as u32 + 1,
             image_type: "DERIVED\\SECONDARY",
             modality,
@@ -153,6 +174,19 @@ impl Writer {
         put(tags::ROWS, VR::US, rows.into());
         put(tags::COLUMNS, VR::US, columns.into());
         let frame = about.frame_of_reference_uid.as_deref();
+        // Its size by hand must not look like one of the device. It has no position, see
+        // `HandSpacing`.
+        let of_file = header.by_hand;
+        if of_file {
+            derived::place(source, header.frame, &mut obj)?;
+            if let Some(ways) = text(tags::PATIENT_ORIENTATION) {
+                let ways = PrimitiveValue::from(ways);
+                obj.put(DataElement::new(tags::PATIENT_ORIENTATION, VR::CS, ways));
+            }
+        }
+        let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
+            obj.put(DataElement::new(tag, vr, value));
+        };
         if let Some((plane, uid)) = header.geometry.zip(frame) {
             put(tags::FRAME_OF_REFERENCE_UID, VR::UI, uid.into());
             put(
@@ -171,7 +205,7 @@ impl Writer {
             let thickness = header.slice_thickness.map(decimal);
             let thickness = thickness.map_or(PrimitiveValue::Empty, PrimitiveValue::from);
             put(tags::SLICE_THICKNESS, VR::DS, thickness);
-        } else {
+        } else if !of_file {
             let ways = text(tags::PATIENT_ORIENTATION);
             let ways = ways.map_or(PrimitiveValue::Empty, PrimitiveValue::from);
             put(tags::PATIENT_ORIENTATION, VR::CS, ways);
@@ -249,7 +283,7 @@ impl Writer {
         finish(obj, &instance)
     }
 
-    /// Gives all files to the library. The new series and how many images it has, or what
+    /// Gives all files to the library, for the study of the original images. The new series and how many images it has, or what
     /// went wrong and how many are there.
     pub fn take(
         &self,
@@ -286,11 +320,13 @@ fn item(elements: &[(Tag, VR, &str)]) -> InMemDicomObject {
     item
 }
 
-/// Not more than 64 letters, and the warning is always there. The whole name is in the
+/// Not more than 64 letters, and the warnings are always there. The whole name is in the
 /// description of the derivation.
-fn description(title: &str) -> String {
-    let title: String = title.chars().take(63 - SAFETY.len()).collect();
-    format!("{} {SAFETY}", title.trim_end())
+fn description(title: &str, changed: bool) -> String {
+    let before = if changed { derived::PREFIX } else { "" };
+    let room = 63 - SAFETY.len() - before.len();
+    let title: String = title.chars().take(room).collect();
+    format!("{before}{} {SAFETY}", title.trim_end())
 }
 
 fn failed(e: &std::io::Error) -> String {
@@ -370,12 +406,18 @@ mod tests {
 
     #[test]
     fn a_long_name_leaves_room_for_the_warning() {
-        let long = description(&"Name ".repeat(12));
+        let long = description(&"Name ".repeat(12), false);
         assert!(
             long.len() <= 64 && long.ends_with(" (not for diagnostic use)"),
             "{long}"
         );
-        assert_eq!(description("Half 1.5"), "Half 1.5 (not for diagnostic use)");
+        assert_eq!(
+            description("Half 1.5", false),
+            "Half 1.5 (not for diagnostic use)"
+        );
+        let changed = description(&"Name ".repeat(12), true);
+        assert!(changed.len() <= 64 && changed.starts_with("Changed by hand: Name "));
+        assert!(changed.ends_with(" (not for diagnostic use)"), "{changed}");
     }
 
     #[test]

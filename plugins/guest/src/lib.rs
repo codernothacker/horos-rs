@@ -52,6 +52,13 @@ pub struct Image {
     pub unit: String,
     /// Between columns, and between rows, in mm.
     pub spacing: Option<[f64; 2]>,
+    /// The user has calibrated the spacing, so it is not that of the file. Older programs do
+    /// not say it, as the next one.
+    #[serde(default)]
+    pub size_by_hand: bool,
+    /// The user has changed values of this image.
+    #[serde(default)]
+    pub values_by_hand: bool,
     /// The centre of the first pixel, in mm to the left, to the back and to the head.
     pub position: Option<[f64; 3]>,
     pub directions: Option<Directions>,

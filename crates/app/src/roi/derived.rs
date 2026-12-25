@@ -32,6 +32,11 @@ use viewer_types::{FrameRef, Pixels, PlaneGeometry, VoiFunction, dot};
 const SAFETY: &str = "(not for diagnostic use)";
 const NUMBER: &str = "9500";
 const OF_VIEW: &str = "9600";
+/// Of the description of every series that is made of changed values.
+pub const PREFIX: &str = "Changed by hand: ";
+/// Where the images had a size by hand. Follows on another sentence.
+pub const SIZE: &str = " The size of the pixels is that of the original file; a calibration by \
+                        hand is not in this one.";
 const FAILED: &str = "the program failed unexpectedly";
 
 pub struct Order {
@@ -387,6 +392,64 @@ impl Scale {
     }
 }
 
+/// Where it is in the patient, and how large its pixels are, as the original file says.
+pub fn place(file: &DicomFile, frame: u32, obj: &mut InMemDicomObject) -> Result<(), String> {
+    place_with(file, frame, |plane, thickness| (*plane, thickness), obj)
+}
+
+/// As [`place`], with another plane and thickness than those of the file.
+fn place_with(
+    file: &DicomFile,
+    frame: u32,
+    placed: impl FnOnce(&PlaneGeometry, Option<f64>) -> (PlaneGeometry, Option<f64>),
+    obj: &mut InMemDicomObject,
+) -> Result<(), String> {
+    let info = file.frame_info(frame);
+    let info = info.map_err(|_| "a file cannot be read")?;
+    let meta = file.metadata();
+    let spacing = info
+        .spacing
+        .map(|s| (s.source, decimals(&[s.row, s.column])));
+    if let Ok(plane) = &info.geometry {
+        let (plane, thickness) = placed(plane, info.slice_thickness);
+        let directions = [plane.row_dir, plane.col_dir].concat();
+        for (tag, values) in [
+            (tags::IMAGE_POSITION_PATIENT, plane.origin.as_slice()),
+            (tags::IMAGE_ORIENTATION_PATIENT, &directions),
+            (tags::PIXEL_SPACING, &[plane.row_spacing, plane.col_spacing]),
+        ] {
+            put(obj, tag, VR::DS, decimals(values).into());
+        }
+        let thickness = thickness.map(decimal);
+        let thickness = thickness.map_or(PrimitiveValue::Empty, Into::into);
+        put(obj, tags::SLICE_THICKNESS, VR::DS, thickness);
+        let frame = meta.frame_of_reference_uid.clone();
+        if let Some(uid) = frame {
+            put(obj, tags::FRAME_OF_REFERENCE_UID, VR::UI, uid.into());
+            let nothing = PrimitiveValue::Empty;
+            put(obj, tags::POSITION_REFERENCE_INDICATOR, VR::LO, nothing);
+        }
+        return Ok(());
+    }
+    // Has to be there where no other element tells the directions.
+    put(
+        obj,
+        tags::PATIENT_ORIENTATION,
+        VR::CS,
+        PrimitiveValue::Empty,
+    );
+    match spacing {
+        Some((SpacingSource::PixelSpacing, size)) => {
+            put(obj, tags::PIXEL_SPACING, VR::DS, size.into());
+        }
+        Some((SpacingSource::ImagerPixelSpacing, size)) => {
+            put(obj, tags::IMAGER_PIXEL_SPACING, VR::DS, size.into());
+        }
+        None => {}
+    }
+    Ok(())
+}
+
 impl One<'_> {
     fn bytes(&self) -> Result<Vec<u8>, String> {
         let header = &self.loaded.header;
@@ -506,14 +569,13 @@ impl One<'_> {
         }
         let mut derivation = format!("Not for diagnostic use. {}.{more}", what.join(". "));
         if header.by_hand {
-            derivation += " The size of the pixels is that of the original file; a calibration by \
-                           hand is not in this one.";
+            derivation += SIZE;
         }
         if !self.loaded.overlays.is_empty() || self.loaded.overlay_error.is_some() {
             derivation += " The overlays of the original file are not in this one.";
         }
         let title = match self.view {
-            None => format!("Changed by hand: {}", self.title),
+            None => format!("{PREFIX}{}", self.title),
             // Both have some room, and more where the other one is short.
             Some(view) => {
                 let (name, title) = (view.made.name(), self.title.trim());
@@ -555,57 +617,10 @@ impl One<'_> {
         };
         put(out, tags::ROWS, VR::US, rows.into());
         put(out, tags::COLUMNS, VR::US, columns.into());
-        self.place(out)?;
+        let placed = |plane: &_, thickness| self.placed(plane, thickness);
+        place_with(self.file, self.frame, placed, out)?;
         self.made_of(out);
         Ok((obj, instance))
-    }
-
-    /// Where it is in the patient, and how large its pixels are, as the original file says.
-    fn place(&self, obj: &mut InMemDicomObject) -> Result<(), String> {
-        let info = self.file.frame_info(self.frame);
-        let info = info.map_err(|_| "a file cannot be read")?;
-        let meta = self.file.metadata();
-        let spacing = info
-            .spacing
-            .map(|s| (s.source, decimals(&[s.row, s.column])));
-        if let Ok(plane) = &info.geometry {
-            let (plane, thickness) = self.placed(plane, info.slice_thickness);
-            let directions = [plane.row_dir, plane.col_dir].concat();
-            for (tag, values) in [
-                (tags::IMAGE_POSITION_PATIENT, plane.origin.as_slice()),
-                (tags::IMAGE_ORIENTATION_PATIENT, &directions),
-                (tags::PIXEL_SPACING, &[plane.row_spacing, plane.col_spacing]),
-            ] {
-                put(obj, tag, VR::DS, decimals(values).into());
-            }
-            let thickness = thickness.map(decimal);
-            let thickness = thickness.map_or(PrimitiveValue::Empty, Into::into);
-            put(obj, tags::SLICE_THICKNESS, VR::DS, thickness);
-            let frame = meta.frame_of_reference_uid.clone();
-            if let Some(uid) = frame {
-                put(obj, tags::FRAME_OF_REFERENCE_UID, VR::UI, uid.into());
-                let nothing = PrimitiveValue::Empty;
-                put(obj, tags::POSITION_REFERENCE_INDICATOR, VR::LO, nothing);
-            }
-            return Ok(());
-        }
-        // Has to be there where no other element tells the directions.
-        put(
-            obj,
-            tags::PATIENT_ORIENTATION,
-            VR::CS,
-            PrimitiveValue::Empty,
-        );
-        match spacing {
-            Some((SpacingSource::PixelSpacing, size)) => {
-                put(obj, tags::PIXEL_SPACING, VR::DS, size.into());
-            }
-            Some((SpacingSource::ImagerPixelSpacing, size)) => {
-                put(obj, tags::IMAGER_PIXEL_SPACING, VR::DS, size.into());
-            }
-            None => {}
-        }
-        Ok(())
     }
 
     /// A view can have moved it. A thick slab is in the middle between its first and last image.
