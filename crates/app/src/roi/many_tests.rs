@@ -113,7 +113,7 @@ fn the_note_lies_over_the_rois() {
     let note = shapes.iter().position(|s| is_note(&s.shape)).unwrap();
     let place = shapes[note].shape.visual_bounding_rect();
     let lines = shapes.iter().enumerate().filter(|(_, s)| {
-        let is_line = matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 4);
+        let is_line = matches!(&s.shape, egui::Shape::Mesh(m) if m.vertices.len() >= 8 * ALL);
         is_line && s.shape.visual_bounding_rect().intersects(place)
     });
     let last = lines.map(|(i, _)| i).max().expect("ROIs where the note is");
