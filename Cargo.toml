@@ -16,6 +16,7 @@ unsafe_op_in_unsafe_fn = "deny"
 
 # See vendor/README.md.
 [patch.crates-io]
+egui-wgpu = { path = "vendor/egui-wgpu" }
 wgpu-hal = { path = "vendor/wgpu-hal" }
 
 [profile.dev]

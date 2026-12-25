@@ -117,6 +117,8 @@ impl Step for OpenLibrary {
     }
 
     fn done(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<bool, String> {
+        // Again, because the settings of the library are read after the start and replace it.
+        app.settings_mut().browser.view = View::Table;
         self.passes += 1;
         // It is shown after its first frame.
         if self.passes == 5 {
@@ -774,7 +776,7 @@ impl Step for Pixels {
         let border = (5.0 * scale).ceil() as usize;
         for area in stage.view(app).ok_or("no open study")?.expected()? {
             let [left, top, width, height] = area.place.map(|v| v as usize);
-            let (mut worst, mut compared) = (0, 0);
+            let (mut worst, mut compared, mut entries) = (0, 0, 0);
             let notice = area
                 .notice
                 .map(|n| n.map(|y| (f64::from(y) * scale) as usize));
@@ -784,12 +786,34 @@ impl Step for Pixels {
                 }
                 for x in border..width.saturating_sub(border) {
                     let shown = picture.pixels()[(top + y) * picture.width() + left + x];
-                    let wanted = area.pixels[y * width + x];
+                    let off = |wanted: [f64; 3]| {
+                        let shown = shown.to_array().into_iter();
+                        let each = shown.zip(wanted);
+                        let each = each.map(|(s, w)| s.abs_diff((w * 255.0).round() as u8));
+                        each.max().unwrap_or(0)
+                    };
                     compared += 1;
-                    for (s, w) in shown.to_array().iter().zip(wanted) {
-                        worst = worst.max(s.abs_diff((w * 255.0).round() as u8));
+                    let mut least = off(area.pixels[y * width + x]);
+                    if least > PIXEL_TOLERANCE {
+                        for pixels in &area.rounded {
+                            least = least.min(off(pixels[y * width + x]));
+                        }
+                        entries += usize::from(least <= PIXEL_TOLERANCE);
                     }
+                    worst = worst.max(least);
                 }
+            }
+            if entries > 0 {
+                eprintln!(
+                    "   tile {}: {entries} pixels took the next colour",
+                    area.tile
+                );
+            }
+            // Only where a value lies between two entries, so never many.
+            if entries * 1000 > compared {
+                return Err(format!(
+                    "{entries} of {compared} pixels have another colour"
+                ));
             }
             stage.pixels.push(PixelCheck {
                 tile: area.tile,
