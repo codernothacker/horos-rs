@@ -98,6 +98,7 @@ fn studies_on_the_timeline_do_not_cover_each_other() {
         place,
         color: REST,
         chosen: false,
+        away: false,
     };
     let at = |of: &[f32], width| {
         let moments: Vec<_> = of.iter().map(|p| moment(*p)).collect();

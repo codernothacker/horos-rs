@@ -25,6 +25,7 @@ viewer-roi-store = { path = "../crates/roi-store" }
 viewer-types = { path = "../crates/types" }
 viewer-video = { path = "../crates/video", features = ["fuzzing"] }
 viewer-media = { path = "../crates/media" }
+viewer-web = { path = "../crates/web", features = ["fuzzing"] }
 
 # To encode the seeds.
 charls = { version = "0.4.2", features = ["static"] }
@@ -134,4 +135,9 @@ test = false
 [[bin]]
 name = "video_bare"
 path = "targets/video_bare.rs"
+test = false
+
+[[bin]]
+name = "web"
+path = "targets/web.rs"
 test = false

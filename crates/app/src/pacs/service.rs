@@ -35,6 +35,7 @@ pub struct Changes {
     pub listener: Option<ListenerState>,
     pub received: BTreeSet<StudyId>,
     pub jobs: bool,
+    pub auto: bool,
     pub activity: bool,
 }
 
@@ -44,6 +45,7 @@ impl Changes {
             Event::Listener(state) => self.listener = Some(state),
             Event::Received(study) => drop(self.received.insert(study)),
             Event::Job(_) => self.jobs = true,
+            Event::Auto(_) => self.auto = true,
             Event::Activity => self.activity = true,
             _ => {}
         }

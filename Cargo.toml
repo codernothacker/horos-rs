@@ -37,6 +37,11 @@ opt-level = 3
 opt-level = 3
 [profile.dev.package.charls-sys]
 opt-level = 3
+# Passwords are meant to take long, but not that long.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
 # Every received file is hashed.
 [profile.dev.package.sha2]
 opt-level = 3

@@ -45,6 +45,7 @@ viewer-dicom-core = { path = "../../crates/dicom-core" }
 viewer-roi = { path = "../../crates/roi" }
 viewer-roi-tools = { path = "../../crates/roi-tools" }
 viewer-film = { path = "../../crates/film" }
+viewer-web = { path = "../../crates/web" }
 egui_system_font_provider = "0.38"
 
 # The program itself is not made for Linux, where GitHub runs this.

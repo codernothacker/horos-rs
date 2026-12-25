@@ -23,7 +23,7 @@ Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
-                     pacs, mpr, combine, volume3d, cpr, print, media, report, migrate,
+                     pacs, network, mpr, combine, volume3d, cpr, print, media, report, migrate,
                      metadata or movie. Each has its own data, see examples/make_test_data.
                      Or script: the steps of a file
   --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
@@ -84,6 +84,8 @@ pub enum FlowPart {
     Combine,
     /// The start screen with the patients.
     Home,
+    /// Repeating searches, studies on other nodes, the web server and e-mail.
+    Network,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -215,6 +217,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "browser" => FlowPart::Browser,
                         "compare" => FlowPart::Compare,
                         "pacs" => FlowPart::Pacs,
+                        "network" => FlowPart::Network,
                         "mpr" => FlowPart::Mpr,
                         "volume3d" => FlowPart::Volume3d,
                         "cpr" => FlowPart::Cpr,

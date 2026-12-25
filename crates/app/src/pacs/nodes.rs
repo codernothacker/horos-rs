@@ -1,5 +1,6 @@
 //! The tab with the nodes, what others see of this viewer, and the routing rules.
 
+use super::auto::node_choice;
 use super::files::Purpose;
 use super::form::{ListenerForm, NodeForm, Reach, listener_text, must_ask};
 use super::rules::Rules;
@@ -7,7 +8,7 @@ use super::widgets::{
     Answered, button, field, hint, main_button, named, page, question, title, warn,
 };
 use super::{Answer, Common};
-use crate::feature::FeatureContext;
+use crate::feature::{FeatureContext, Request};
 use crate::theme;
 use eframe::egui::{self, Align, ComboBox, Frame, Layout, ScrollArea, Ui, vec2};
 use std::path::Path;
@@ -301,6 +302,9 @@ impl Nodes {
                         self.node(ui, common, cx);
                         ui.add_space(8.0);
                         ui.separator();
+                        on_demand(ui, common, cx);
+                        ui.add_space(8.0);
+                        ui.separator();
                         self.listener_ui(ui, common, cx);
                         ui.add_space(8.0);
                         ui.separator();
@@ -592,6 +596,25 @@ impl Nodes {
                 Answered::NotYet => {}
             }
         }
+    }
+}
+
+/// Which nodes are asked for other studies of the patient who is selected.
+fn on_demand(ui: &mut Ui, common: &Common, cx: &mut FeatureContext) {
+    title(ui, "PACS On-Demand");
+    hint(
+        ui,
+        "Studies that these nodes have of the patient who is selected in the list are shown \
+         beside those that are here, and fetched when you open them. For that, the ID of each \
+         patient you select is sent to the nodes.",
+    );
+    let chosen = &mut cx.settings.pacs.on_demand;
+    let mut nodes: Vec<_> = chosen.iter().map(|n| NodeId(*n)).collect();
+    let before = nodes.clone();
+    ui.horizontal_wrapped(|ui| node_choice(ui, &mut nodes, common));
+    if nodes != before {
+        *chosen = nodes.iter().map(|n| n.0).collect();
+        cx.services.ask(Request::SaveSettings);
     }
 }
 

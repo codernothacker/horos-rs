@@ -1,0 +1,295 @@
+//! Pictures for browsers.
+
+use std::io::Cursor;
+
+use image::codecs::jpeg::JpegEncoder;
+use image::{ExtendedColorType, ImageEncoder};
+use viewer_engine::{CancelToken, DicomSource, FrameSource, LoadedFrame};
+use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
+
+/// Larger ones are not sent to a browser. A mammogram has 20 to 30 million pixels.
+const MOST_PIXELS: u64 = 100_000_000;
+const HEADER: usize = 40;
+
+/// 8 bits for each colour, without alpha.
+pub(crate) struct Rgb {
+    pub size: [u32; 2],
+    pub bytes: Vec<u8>,
+}
+
+impl Rgb {
+    pub fn png(&self) -> Option<Vec<u8>> {
+        let mut out = Vec::new();
+        let mut encoder = png::Encoder::new(&mut out, self.size[0], self.size[1]);
+        encoder.set_color(png::ColorType::Rgb);
+        let mut writer = encoder.write_header().ok()?;
+        writer.write_image_data(&self.bytes).ok()?;
+        writer.finish().ok()?;
+        Some(out)
+    }
+
+    pub fn jpeg(&self) -> Option<Vec<u8>> {
+        let mut out = Cursor::new(Vec::new());
+        let encoder = JpegEncoder::new_with_quality(&mut out, 90);
+        let [width, height] = self.size;
+        let kind = ExtendedColorType::Rgb8;
+        encoder.write_image(&self.bytes, width, height, kind).ok()?;
+        Some(out.into_inner())
+    }
+
+    pub fn of_rgba(size: [u32; 2], rgba: &[u8]) -> Self {
+        let bytes = rgba
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .flat_map(|p| [p[0], p[1], p[2]]);
+        Self {
+            size,
+            bytes: bytes.collect(),
+        }
+    }
+
+    /// Not larger than this, by the mean of the pixels that become one.
+    pub fn within(self, most: [u32; 2]) -> Self {
+        let [w, h] = self.size;
+        let factor = (f64::from(most[0]) / f64::from(w)).min(f64::from(most[1]) / f64::from(h));
+        if factor >= 1.0 || w == 0 || h == 0 {
+            return self;
+        }
+        let small = |n: u32| ((f64::from(n) * factor).round() as u32).max(1);
+        let size = [small(w), small(h)];
+        let mut bytes = Vec::with_capacity(size[0] as usize * size[1] as usize * 3);
+        let part = |i: u32, of: u32, from: u32| {
+            let at = |i: u32| (u64::from(i) * u64::from(from) / u64::from(of)) as usize;
+            at(i)..at(i + 1).max(at(i) + 1)
+        };
+        for y in 0..size[1] {
+            for x in 0..size[0] {
+                let (rows, columns) = (part(y, size[1], h), part(x, size[0], w));
+                let count = (rows.len() * columns.len()) as u64;
+                let mut sum = [0u64; 3];
+                for row in rows {
+                    let line = row * w as usize;
+                    let line = &self.bytes[(line + columns.start) * 3..(line + columns.end) * 3];
+                    for p in line.as_chunks::<3>().0 {
+                        (0..3).for_each(|c| sum[c] += u64::from(p[c]));
+                    }
+                }
+                bytes.extend(sum.map(|s| ((s + count / 2) / count) as u8));
+            }
+        }
+        Self { size, bytes }
+    }
+}
+
+pub(crate) fn load(source: &DicomSource, frame: &FrameRef) -> Option<LoadedFrame> {
+    let header = source.header(frame).ok()?;
+    if u64::from(header.width) * u64::from(header.height) > MOST_PIXELS {
+        return None;
+    }
+    source.decode(frame, &CancelToken::default()).ok()
+}
+
+/// The window that a program shows at first.
+fn first_window(loaded: &LoadedFrame) -> Window {
+    let range = |[a, b]: [f64; 2]| Window {
+        center: (a + b) / 2.0,
+        width: (b - a).max(1e-6),
+    };
+    loaded.frame.default_window.unwrap_or_else(|| {
+        let whole = loaded.range.unwrap_or_default().map(f64::from);
+        range(loaded.usual.unwrap_or(whole))
+    })
+}
+
+fn function(frame: &Frame) -> VoiFunction {
+    match frame.default_window {
+        // The range of the pixels, ends included.
+        None if frame.voi_function != VoiFunction::Lut => VoiFunction::LinearExact,
+        _ => frame.voi_function,
+    }
+}
+
+/// As a picture, at `window` or as it is shown at first.
+pub(crate) fn shown(loaded: &LoadedFrame, window: Option<(Window, VoiFunction)>) -> Rgb {
+    let frame = &loaded.frame;
+    let size = [frame.width, frame.height];
+    let values = match &frame.pixels {
+        Pixels::Rgba8(rgba) => return Rgb::of_rgba(size, rgba),
+        Pixels::Gray(values) => values,
+    };
+    let lut = frame.voi_lut.as_ref();
+    let (window, function, lut) = match window {
+        Some((window, function)) => (window, function, None),
+        None => {
+            let function = function(frame);
+            let lut = lut.filter(|_| function == VoiFunction::Lut);
+            (first_window(loaded), function, lut)
+        }
+    };
+    let mut bytes = Vec::with_capacity(values.len() * 3);
+    for v in values.iter() {
+        let v = f64::from(*v);
+        let part = match lut {
+            Some(lut) => lut.fraction(v),
+            None => window
+                .apply(function, v)
+                .unwrap_or_else(|| window.linear_exact(v)),
+        };
+        let part = if part.is_nan() { 0.0 } else { part };
+        let grey = (part * 255.0).round() as u8;
+        let grey = if frame.inverted { 255 - grey } else { grey };
+        bytes.extend([grey; 3]);
+    }
+    Rgb { size, bytes }
+}
+
+/// The values themselves for our own viewer, which has the window in the browser.
+///
+/// 40 bytes, all little-endian: `HWF1`, width, height (u32); kind (0 grey, 1 colour),
+/// function (0 linear, 1 linear exact, 2 sigmoid, 3 a table that is applied already), inverted,
+/// flags (1 compressed with loss, 2 values are rounded) (u8); slope, intercept, centre, width,
+/// height / width of a pixel, frames per second or 0 (f32). Then u16 for each pixel, or three
+/// bytes for a coloured one.
+pub(crate) fn values(loaded: &LoadedFrame) -> Vec<u8> {
+    let frame = &loaded.frame;
+    let window = first_window(loaded);
+    let function = function(frame);
+    let (mut slope, mut intercept, mut kind, mut rounded) = (1.0f32, 0.0f32, 0u8, false);
+    let mut shown = [window.center as f32, window.width as f32];
+    let mut code = match function {
+        VoiFunction::Linear => 0u8,
+        VoiFunction::LinearExact => 1,
+        VoiFunction::Sigmoid => 2,
+        VoiFunction::Lut => 1,
+    };
+    let mut pixels: Vec<u8>;
+    match (&frame.pixels, &frame.voi_lut) {
+        (Pixels::Rgba8(rgba), _) => {
+            kind = 1;
+            pixels = Rgb::of_rgba([frame.width, frame.height], rgba).bytes;
+        }
+        (Pixels::Gray(all), Some(lut)) if function == VoiFunction::Lut => {
+            // What the table gives, from 0 to 65535. The browser needs no tables then.
+            code = 3;
+            shown = [32767.5, 65535.0];
+            pixels = Vec::with_capacity(all.len() * 2);
+            for v in all.iter() {
+                let v = (lut.fraction(f64::from(*v)) * 65535.0).round() as u16;
+                pixels.extend(v.to_le_bytes());
+            }
+        }
+        (Pixels::Gray(all), _) => {
+            let [low, high] = loaded.range.unwrap_or_default();
+            let range = f64::from(high) - f64::from(low);
+            intercept = low;
+            if loaded.fractional || range > 65535.0 {
+                slope = ((range / 65535.0) as f32).max(f32::MIN_POSITIVE);
+                rounded = true;
+            }
+            pixels = Vec::with_capacity(all.len() * 2);
+            for v in all.iter() {
+                let v = (f64::from(*v) - f64::from(low)) / f64::from(slope);
+                pixels.extend((v.round() as u16).to_le_bytes());
+            }
+        }
+    }
+    let mut out = Vec::with_capacity(HEADER + pixels.len());
+    out.extend(b"HWF1");
+    out.extend(frame.width.to_le_bytes());
+    out.extend(frame.height.to_le_bytes());
+    let flags = u8::from(loaded.header.file.lossy) | u8::from(rounded) << 1;
+    out.extend([kind, code, u8::from(frame.inverted), flags]);
+    let rate = loaded.header.file.cine.rate.unwrap_or(0.0) as f32;
+    let aspect = loaded.header.pixel_aspect as f32;
+    for v in [slope, intercept, shown[0], shown[1], aspect, rate] {
+        out.extend(v.to_le_bytes());
+    }
+    debug_assert_eq!(out.len(), HEADER);
+    out.append(&mut pixels);
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use viewer_engine::FrameHeader;
+
+    fn loaded(values: &[f32], window: Option<Window>) -> LoadedFrame {
+        let frame = Frame {
+            width: values.len() as u32,
+            height: 1,
+            pixels: Pixels::Gray(values.into()),
+            inverted: false,
+            geometry: None,
+            pixel_spacing: None,
+            default_window: window,
+            voi_function: VoiFunction::Linear,
+            voi_lut: None,
+        };
+        LoadedFrame::new(frame, Arc::new(FrameHeader::default()))
+    }
+
+    fn u16s(bytes: &[u8]) -> Vec<u16> {
+        let pairs = bytes[HEADER..].as_chunks::<2>().0;
+        pairs.iter().map(|b| u16::from_le_bytes(*b)).collect()
+    }
+
+    fn f32_at(bytes: &[u8], at: usize) -> f32 {
+        f32::from_le_bytes(bytes[at..at + 4].try_into().unwrap())
+    }
+
+    #[test]
+    fn whole_numbers_stay_exact() {
+        let window = Window {
+            center: 40.0,
+            width: 400.0,
+        };
+        let out = values(&loaded(&[-1024.0, 0.0, 3071.0], Some(window)));
+        assert_eq!(&out[..4], b"HWF1");
+        assert_eq!(out[12..16], [0, 0, 0, 0]);
+        assert_eq!((f32_at(&out, 16), f32_at(&out, 20)), (1.0, -1024.0));
+        assert_eq!((f32_at(&out, 24), f32_at(&out, 28)), (40.0, 400.0));
+        assert_eq!(u16s(&out), [0, 1024, 4095]);
+        // 0.25 and 100000: within half a step.
+        let out = values(&loaded(&[0.25, 100_000.0, 50_000.0], None));
+        assert_eq!(out[15], 2);
+        let (slope, intercept) = (f32_at(&out, 16), f32_at(&out, 20));
+        for (v, wanted) in u16s(&out).iter().zip([0.25, 100_000.0, 50_000.0]) {
+            let got = f32::from(*v) * slope + intercept;
+            assert!((got - wanted).abs() < 1.0, "{got} {wanted}");
+        }
+        // Not a number is not a crash.
+        assert_eq!(u16s(&values(&loaded(&[f32::NAN, 1.0], None))).len(), 2);
+    }
+
+    #[test]
+    fn windows_by_the_formula_of_the_standard() {
+        let frame = loaded(&[-160.0, 40.0, 240.0, 1000.0], None);
+        let window = Window {
+            center: 40.0,
+            width: 400.0,
+        };
+        let rgb = shown(&frame, Some((window, VoiFunction::Linear)));
+        // PS3.3 C.11.2.1.2.1: ((40 - 39.5) / 399 + 0.5) * 255 = 127.8
+        let grey: Vec<u8> = rgb.bytes.iter().step_by(3).copied().collect();
+        assert_eq!(grey, [0, 128, 255, 255]);
+        assert_eq!(&rgb.png().unwrap()[..4], b"\x89PNG");
+        assert_eq!(&rgb.jpeg().unwrap()[..2], b"\xFF\xD8");
+    }
+
+    #[test]
+    fn smaller_ones_are_means() {
+        let bytes = [0, 0, 0, 100, 100, 100, 10, 10, 10, 30, 30, 30];
+        let rgb = Rgb {
+            size: [4, 1],
+            bytes: bytes.to_vec(),
+        };
+        let small = rgb.within([2, 2]);
+        assert_eq!(
+            (small.size, small.bytes),
+            ([2, 1], vec![50, 50, 50, 20, 20, 20])
+        );
+    }
+}

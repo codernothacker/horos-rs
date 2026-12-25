@@ -20,6 +20,7 @@ mod hero;
 mod icon;
 mod look;
 mod lost;
+mod mail;
 mod media;
 mod metadata;
 mod migrate;
@@ -47,6 +48,7 @@ mod timing;
 mod toolbar;
 mod viewer;
 mod volume3d;
+mod web;
 
 use args::Mode;
 use std::process::ExitCode;

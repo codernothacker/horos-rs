@@ -3,12 +3,15 @@
 //! The work is in `viewer-pacs` and `viewer-deid`. `service.rs` and `export.rs` call them from
 //! other threads; everything comes back as an [`Answer`].
 
+pub mod auto;
 // Also for exports to discs, see `crate::media`.
+pub mod distant;
 pub mod export;
 pub mod export_page;
 mod files;
 mod form;
 mod nodes;
+pub mod on_demand;
 mod query;
 mod retrieve;
 mod rules;
@@ -47,6 +50,7 @@ pub const QUERY: u32 = 1;
 pub const TRANSFERS: u32 = 2;
 pub const SETTINGS: u32 = 3;
 pub const EXPORT: u32 = 4;
+pub const AUTO: u32 = 5;
 
 /// While images arrive, the study list and open studies are read again this often.
 const FOLLOW: Duration = Duration::from_secs(2);
@@ -59,6 +63,9 @@ pub struct Settings {
     pub limit: Option<u32>,
     /// Numbers of the nodes that a search does not ask.
     pub nodes_left_out: Vec<i64>,
+    /// Numbers of the nodes that are asked for other studies of the selected patient: "PACS
+    /// On-Demand". None is asked before somebody chooses it.
+    pub on_demand: Vec<i64>,
 }
 
 impl Default for Settings {
@@ -66,6 +73,7 @@ impl Default for Settings {
         Self {
             limit: Some(500),
             nodes_left_out: Vec::new(),
+            on_demand: Vec::new(),
         }
     }
 }
@@ -86,6 +94,10 @@ pub enum Answer {
     Files(JobId, Vec<SendFile>),
     Activity(Vec<Activity>),
     Query(u64, query::Step),
+    Auto(auto::Step),
+    OnDemand(u64, on_demand::Step),
+    /// To be opened.
+    Local(StudyId),
     Retrieve(u32, retrieve::Step),
     Page(nodes::Step),
     Send(u32, send::Step),
@@ -132,7 +144,7 @@ impl Common {
     }
 
     /// Asks the service for a change. Its events tell about the result.
-    fn change(
+    pub fn change(
         &self,
         failed: &'static str,
         change: impl FnOnce(&PacsService) -> viewer_pacs::Result<()> + std::marker::Send + 'static,
@@ -179,6 +191,30 @@ impl Common {
         self.read_rules();
     }
 
+    /// Stores another node, as it is.
+    pub fn add_node(&self, config: viewer_pacs::NodeConfig) {
+        self.link.ask(move |service, post| {
+            if let Err(e) = service.add_node(&config) {
+                post.send(Answer::Trouble(format!("The node was not stored: {e}.")));
+            }
+            post.send(Answer::Nodes(service.nodes().unwrap_or_default()));
+        });
+    }
+
+    /// Opens a study of the library.
+    fn open_local(&self, uid: String) {
+        let library = self.library.clone();
+        self.link.ask(move |_, post| {
+            let rows = library.studies_by_study_instance_uid(&uid);
+            // The same UID with two patients: the larger one, as in the query.
+            let row = rows.unwrap_or_default().into_iter();
+            post.send(match row.max_by_key(|r| r.image_count) {
+                Some(row) => Answer::Local(row.id),
+                None => Answer::Trouble("This study is not in the library any more.".into()),
+            });
+        });
+    }
+
     /// Opens a dialog of the system before the next frame.
     fn pick(&self, purpose: Purpose, _: &FeatureContext) {
         self.wants.set(Some(purpose));
@@ -199,6 +235,8 @@ pub struct Desk {
     pub query: query::Query,
     pub retrieves: retrieve::Retrieves,
     pub transfers: transfers::Transfers,
+    pub auto: auto::Auto,
+    pub on_demand: on_demand::OnDemand,
     pub nodes: nodes::Nodes,
     pub send: Option<Send>,
     dialogs: u32,
@@ -241,6 +279,8 @@ impl Desk {
             query: query::Query::default(),
             retrieves: retrieve::Retrieves::default(),
             transfers: transfers::Transfers::default(),
+            auto: auto::Auto::default(),
+            on_demand: on_demand::OnDemand::default(),
             nodes: nodes::Nodes::default(),
             send: None,
             dialogs: 0,
@@ -258,6 +298,7 @@ impl Desk {
                 common.state = State::Open;
                 common.read_all();
                 self.transfers.read_jobs(common);
+                self.auto.read(common);
             }
             Answer::Failed(why) => common.state = State::Failed(why),
             Answer::Ended => {
@@ -270,6 +311,9 @@ impl Desk {
                     common.listener = state;
                 }
                 self.arrived.extend(changes.received);
+                if changes.auto {
+                    self.auto.read(common);
+                }
                 self.transfers
                     .changed(changes.jobs, changes.activity, common);
             }
@@ -283,11 +327,17 @@ impl Desk {
             Answer::Jobs(jobs) => self.transfers.jobs_arrived(jobs, common),
             Answer::Files(job, files) => self.transfers.files_arrived(job, files),
             Answer::Activity(activity) => self.transfers.activity_arrived(activity),
+            Answer::Auto(step) => self.auto.receive(step, common),
+            Answer::OnDemand(number, step) => self.on_demand.receive(number, step),
+            Answer::Local(study) => cx.services.ask(Request::OpenStudy(study, None)),
             Answer::Query(number, step) => self.query.receive(number, step, common),
             Answer::Retrieve(number, step) => {
                 let post = common.post.clone();
                 if let Some((what, here)) = self.retrieves.receive(number, step, cx, &post) {
                     self.query.arrived(&what, here);
+                    if here.images > 0 {
+                        self.on_demand.arrived(&what.study_instance_uid);
+                    }
                 }
             }
             Answer::Page(step) => {
@@ -297,6 +347,7 @@ impl Desk {
                 if removed {
                     common.read_rules();
                     self.transfers.read_jobs(common);
+                    self.auto.read(common);
                 }
             }
             Answer::Send(number, step) => self.sending(number, step, cx),
@@ -366,6 +417,7 @@ impl Desk {
             QUERY => !self.query.is_running() && self.retrieves.active() == 0,
             TRANSFERS => self.transfers.settled(),
             SETTINGS => self.nodes.settled(),
+            AUTO => self.auto.settled(),
             _ => self.export.settled(),
         };
         let dialog = |s: &Send| s.found.is_some() && !s.busy;
@@ -399,6 +451,24 @@ impl Pacs {
         nodes.map(source).collect()
     }
 
+    /// The list of studies shows this one. Asks the chosen nodes for others of the patient.
+    pub fn look_at(&mut self, row: Option<&viewer_library::StudyRow>, chosen: &[i64]) {
+        if let Some(desk) = self.desk.as_mut().filter(|d| d.is_open()) {
+            let nodes = desk.common.nodes.iter().filter(|n| n.config.for_query);
+            let nodes = nodes.filter(|n| chosen.contains(&n.id.0)).map(|n| n.id);
+            desk.on_demand.look_at(row, nodes.collect());
+        }
+    }
+
+    /// Studies of that patient that are not here, and what is to be said about the search.
+    pub fn distant(&self) -> (Vec<on_demand::Distant>, Option<(String, bool)>) {
+        let Some(desk) = &self.desk else {
+            return Default::default();
+        };
+        let all = desk.on_demand.distant(&desk.common, &desk.retrieves);
+        (all, desk.on_demand.note(&desk.common))
+    }
+
     /// Why nothing works, when that is so.
     fn why_not(&self) -> Option<&str> {
         match &self.desk {
@@ -421,6 +491,7 @@ impl Feature for Pacs {
             QUERY => "Query",
             TRANSFERS => "Transfers",
             SETTINGS => "Nodes and listener",
+            AUTO => "DICOM Auto Query/Retrieve",
             _ => "De-identified copies",
         }
         .into()
@@ -438,6 +509,10 @@ impl Feature for Pacs {
             desk.receive(answer, cx);
         }
         desk.follow(cx);
+        if let Some(left) = desk.on_demand.go_on(&desk.common) {
+            let ctx = cx.services.tasks.bus.ctx();
+            ctx.request_repaint_after_for(left, ViewportId::ROOT);
+        }
         let common = &mut desk.common;
         if let Some(purpose) = common.wants.take()
             && !std::mem::replace(&mut common.picking, true)
@@ -457,6 +532,13 @@ impl Feature for Pacs {
                 return show(cx, EXPORT);
             }
             Command::SendStudies(studies) => (studies, None),
+            Command::FetchDistant(uid) => {
+                if let Some(desk) = &mut self.desk {
+                    let retrieves = &mut desk.retrieves;
+                    desk.on_demand.open(&uid, &desk.common, retrieves);
+                }
+                return;
+            }
             Command::SendTo(node, studies) => (studies, Some(node)),
             _ => return,
         };
@@ -504,6 +586,7 @@ impl Feature for Pacs {
             QUERY => desk.query.ui(ui, common, &mut desk.retrieves, cx),
             TRANSFERS => desk.transfers.ui(ui, common, &mut desk.retrieves, cx),
             SETTINGS => desk.nodes.ui(ui, common, cx),
+            AUTO => desk.auto.ui(ui, common, &mut desk.retrieves, cx),
             _ => desk.export.ui(ui, common, cx),
         }
     }
@@ -523,6 +606,7 @@ impl Feature for Pacs {
         ui.menu_button("PACS", |ui| {
             for (name, tab) in [
                 ("Query and retrieve", QUERY),
+                ("Auto Query/Retrieve", AUTO),
                 ("Transfers and activity", TRANSFERS),
                 ("Nodes and listener", SETTINGS),
             ] {
@@ -552,6 +636,14 @@ impl Feature for Pacs {
         }
         if !work.is_empty() {
             ui.colored_label(theme::DIM, work.join(", "));
+        }
+        let text = match desk.auto.unseen() {
+            0 => None,
+            1 => Some("1 new study on other nodes".to_owned()),
+            n => Some(format!("{n} new studies on other nodes")),
+        };
+        if text.is_some_and(|t| ui.link(t).clicked()) {
+            show(cx, AUTO);
         }
         let Some(dialog) = &mut desk.send else {
             return;
@@ -589,6 +681,10 @@ impl Feature for Pacs {
             let text = format!("{sent} of {files} files");
             all.push(entry("Sending", text, Some(part), TRANSFERS));
         }
+        if desk.auto.is_running() {
+            let text = "Searching".into();
+            all.push(entry("Auto Query/Retrieve", text, None, AUTO));
+        }
         if desk.export.is_writing() {
             let text = "De-identified copies".into();
             all.push(entry("Exporting", text, None, EXPORT));
@@ -607,6 +703,7 @@ impl Feature for Pacs {
     fn begin_close(&mut self) {
         if let Some(desk) = &mut self.desk {
             desk.query.cancel();
+            desk.on_demand = Default::default();
             desk.export.cancel();
             desk.common.link.stop();
         }

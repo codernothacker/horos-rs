@@ -1,0 +1,77 @@
+:root {
+  color-scheme: dark;
+  --back: #0e1013; --panel: #15181d; --raised: #1f242b; --line: #2b313a;
+  --text: #e8eaed; --weak: #9aa3af; --accent: #6ea8fe; --bad: #ff8f8f;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html, body { height: 100%; margin: 0; background: var(--back); color: var(--text);
+  font: 14px/1.45 "Segoe UI", system-ui, sans-serif; }
+h1 { font-size: 18px; font-weight: 600; margin: 0; }
+button, input, select { font: inherit; color: inherit; background: var(--raised);
+  border: 1px solid var(--line); border-radius: 8px; padding: 6px 12px; }
+button { cursor: pointer; }
+button:hover { background: #2a313b; }
+button.main { background: var(--accent); border-color: var(--accent); color: #0b1220; font-weight: 600; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.error { color: var(--bad); min-height: 1.45em; margin: 0; }
+.small { color: var(--weak); font-size: 12px; margin: 0; }
+.note { color: var(--weak); padding: 0 20px; }
+
+#login { height: 100%; display: grid; place-items: center; padding: 20px; }
+.card { display: grid; gap: 14px; width: min(360px, 100%); padding: 28px; background: var(--panel);
+  border: 1px solid var(--line); border-radius: 16px; }
+.card label { display: grid; gap: 4px; color: var(--weak); }
+.card input { color: var(--text); padding: 9px 12px; }
+
+header { display: flex; align-items: center; gap: 12px; padding: 10px 20px; background: var(--panel);
+  border-bottom: 1px solid var(--line); }
+#search { display: flex; flex-wrap: wrap; gap: 8px; flex: 1; align-items: center; }
+#search label { color: var(--weak); display: flex; gap: 6px; align-items: center; }
+#text { flex: 1; min-width: 200px; }
+#who { color: var(--weak); }
+
+#list { min-height: 100%; }
+#list header { position: sticky; top: 0; z-index: 1; }
+table { width: 100%; border-collapse: collapse; }
+th, td { text-align: left; padding: 8px 12px; border-bottom: 1px solid var(--line); overflow-wrap: anywhere; }
+th { color: var(--weak); font-weight: 500; }
+th:first-child, td:first-child { padding-left: 20px; }
+.number { text-align: right; padding-right: 20px; white-space: nowrap; }
+tbody tr { cursor: pointer; }
+tbody tr:hover, tbody tr:focus-visible { background: var(--panel); }
+.more { text-align: center; }
+
+#viewer { height: 100%; display: grid; grid-template: auto 1fr / 176px 1fr; }
+#viewer header { grid-column: 1 / 3; }
+#about { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#series { overflow-y: auto; background: var(--panel); border-right: 1px solid var(--line); padding: 8px; display: grid;
+  gap: 8px; align-content: start; }
+#series button { display: grid; gap: 4px; padding: 6px; text-align: left; font-size: 12px; overflow-wrap: anywhere; }
+#series button[aria-current="true"] { border-color: var(--accent); }
+#series .picture { width: 100%; aspect-ratio: 1; object-fit: contain; background: #000; border-radius: 6px; display: block; }
+#stage { position: relative; background: #000; overflow: hidden; touch-action: none; user-select: none; outline-offset: -2px; }
+#canvas { position: absolute; inset: 0; width: 100%; height: 100%; }
+.corner { position: absolute; white-space: pre; font-size: 13px; text-shadow: 0 0 3px #000, 0 0 3px #000; pointer-events: none;
+  max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+#top-left { top: 10px; left: 12px; }
+#top-right { top: 10px; right: 12px; text-align: right; }
+#bottom-left { bottom: 74px; left: 12px; }
+#bottom-right { bottom: 74px; right: 12px; text-align: right; }
+#stage-note { position: absolute; inset: 40% 20% auto; text-align: center; color: var(--weak); pointer-events: none; }
+#dock { position: absolute; bottom: 14px; left: 50%; transform: translateX(-50%); display: flex; gap: 6px;
+  align-items: center; padding: 6px; background: rgb(21 24 29 / 92%); border: 1px solid var(--line); border-radius: 14px;
+  max-width: calc(100% - 16px); }
+#dock button { border-color: transparent; background: transparent; }
+#dock button:hover { background: var(--raised); }
+#dock button[aria-pressed="true"] { background: var(--accent); color: #0b1220; }
+#dock .line { width: 1px; height: 22px; background: var(--line); }
+#speed-label { display: flex; align-items: center; gap: 6px; color: var(--weak); }
+#speed { width: 90px; padding: 0; }
+#speed-text { min-width: 32px; }
+@media (max-width: 800px) {
+  #viewer { grid-template-columns: 96px 1fr; }
+  #speed-label { display: none; }
+  #dock button { padding: 6px 8px; }
+  .corner { font-size: 11px; }
+}

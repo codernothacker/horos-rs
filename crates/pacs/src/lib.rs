@@ -67,3 +67,4 @@ pub use retrieve::{
     RetrieveCounts, RetrieveEnd, RetrieveEvent, RetrieveJob, RetrieveReport, RetrieveRequest,
 };
 pub use service::PacsService;
+pub use transcode::uncompressed;

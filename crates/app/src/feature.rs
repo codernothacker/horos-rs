@@ -12,7 +12,7 @@ use crate::mpr::look::SavedLook;
 use crate::settings::Settings;
 use crate::tasks::Services;
 use crate::viewer::{SavedView, ViewId};
-use crate::{metadata, movie};
+use crate::{mail, metadata, movie};
 use eframe::egui::{Button, Ui, ViewportId};
 use eframe::egui_wgpu::RenderState;
 use serde_json::Value;
@@ -65,6 +65,8 @@ features! {
     Migrate, migrate: crate::migrate::Migrate;
     Movie, movie: crate::movie::Movie;
     MetaData, meta_data: crate::metadata::MetaData;
+    Web, web: crate::web::Web;
+    Mail, mail: crate::mail::Mail;
     // REGISTER: features with tabs.
     #[cfg(test)]
     Probe, probe: crate::testing::Probe;
@@ -275,6 +277,9 @@ pub enum Command {
     Fuse(SeriesId, SeriesId),
     /// For PACS.
     SendStudies(Vec<StudyId>),
+    /// Fetches a study of the selected patient from the node that has it, and opens it. By
+    /// its UID.
+    FetchDistant(String),
     /// De-identified copies in a folder.
     Anonymize(Vec<StudyId>),
     /// To this node, after a question.
@@ -305,6 +310,15 @@ pub enum Command {
         shown: Option<Box<movie::Shown>>,
         format: movie::Format,
     },
+    /// Another command of this kind, for pictures that go into an e-mail and not into a folder.
+    ForMail(Box<Command>),
+    /// Studies for an e-mail. With what asks for pictures of them, if that is possible.
+    Mail {
+        studies: Vec<StudyId>,
+        pictures: Option<Box<Command>>,
+    },
+    /// Pictures that were written for an e-mail.
+    MailPictures(mail::Pictures),
     /// All elements of an image: that of the viewer, which it then follows, the first of a
     /// series, or the first of a study.
     MetaData {
@@ -414,6 +428,12 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
         && let [study] = studies
     {
         services.ask(metadata::ask(*study, None));
+    }
+    let hint = "In a new message of your mail program, without patient data unless you want it";
+    let mail = Button::new("Send by E-mail\u{2026}");
+    let mail = ui.add_enabled(!studies.is_empty(), mail);
+    if mail.on_hover_text(hint).clicked() {
+        services.ask(mail::ask(studies.to_vec(), None));
     }
     let hint = "To a folder, disc image or zip file with a DICOMDIR";
     let export = ui.add_enabled(!studies.is_empty(), Button::new("Export…"));

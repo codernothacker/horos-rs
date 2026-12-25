@@ -180,6 +180,12 @@ impl Feature for Movie {
         }
         for (tab, page) in &mut self.pages {
             page.logic(cx);
+            if let Some(pictures) = page.written_for_mail.take() {
+                let command = Command::MailPictures(pictures);
+                cx.services.ask(Request::To(Kind::Mail, command));
+                cx.services
+                    .ask(Request::Close(FeatureTab(Kind::Movie, *tab)));
+            }
             if std::mem::take(&mut page.wants_file)
                 && let Some((post, _)) = &self.mail
             {
@@ -193,6 +199,10 @@ impl Feature for Movie {
     }
 
     fn command(&mut self, command: Command, cx: &mut FeatureContext) {
+        let (command, for_mail) = match command {
+            Command::ForMail(command) => (*command, true),
+            command => (command, false),
+        };
         let (purpose, study, series, shown) = match command {
             Command::Movie {
                 study,
@@ -215,9 +225,10 @@ impl Feature for Movie {
         let writing = Arc::clone(&self.writing);
         let rois = self.rois.take();
         let shown = shown.map(|s| *s);
-        let page = MoviePage::new(
+        let mut page = MoviePage::new(
             self.last, purpose, study, series, shown, rois, post, writing, cx,
         );
+        page.for_mail = for_mail;
         self.pages.insert(self.last, page);
         let tab = FeatureTab(Kind::Movie, self.last);
         cx.services.ask(Request::Show(tab));
