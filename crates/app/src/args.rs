@@ -78,6 +78,8 @@ pub enum FlowPart {
     /// After a lost graphics device.
     Restart,
     Roi,
+    /// Sizes and values of pixels that are set by hand.
+    Measure,
     /// The steps of a file.
     Script,
     /// Several images in one: thick slabs and fusion.
@@ -226,6 +228,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "movie" => FlowPart::Movie,
                         "restart" => FlowPart::Restart,
                         "roi" => FlowPart::Roi,
+                        "measure" => FlowPart::Measure,
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
                         "home" => FlowPart::Home,

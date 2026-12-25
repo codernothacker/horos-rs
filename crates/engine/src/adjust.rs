@@ -172,7 +172,7 @@ fn changed(pixels: &Pixels, width: u32, changes: &[ValueChange]) -> Pixels {
                         Work::Restore => now.copy_from_slice(&original[4 * from..4 * to]),
                         Work::Set { value, limits } => {
                             let value = value.round().clamp(0.0, 255.0) as u8;
-                            for pixel in now.chunks_exact_mut(4) {
+                            for pixel in now.as_chunks_mut::<4>().0 {
                                 let channels = pixel[..3].iter_mut();
                                 let hit = channels.filter(|v| within(f32::from(**v), limits));
                                 hit.for_each(|v| *v = value);

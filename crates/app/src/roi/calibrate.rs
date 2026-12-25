@@ -46,6 +46,8 @@ pub struct Panel {
     /// To replace the true size of the file, for this image.
     pub agreed: Option<(ImageId, u32)>,
     pub said: Option<Result<String, String>>,
+    /// The button is pressed as soon as it can be, for `--flow`.
+    pub(super) press: bool,
 }
 
 impl Default for Panel {
@@ -59,6 +61,7 @@ impl Default for Panel {
             series: false,
             agreed: None,
             said: None,
+            press: false,
         }
     }
 }
@@ -292,10 +295,10 @@ impl Rois {
             let mut by = None;
             if panel.typed {
                 ui.horizontal(|ui| {
-                    let field = |v| {
+                    fn field(v: &mut f64) -> DragValue<'_> {
                         let field = DragValue::new(v).range(0.0..=1000.0).speed(0.001);
                         field.max_decimals(6).suffix(" mm")
-                    };
+                    }
                     ui.label("Width");
                     ui.add(field(&mut panel.size[0]));
                     if panel.square {
@@ -390,7 +393,8 @@ impl Rois {
             ui.add_space(4.0);
             ui.horizontal(|ui| {
                 let fits = allowed && size.is_some() && ready.is_some();
-                if ui.add_enabled(fits, Button::new("Calibrate")).clicked() {
+                let button = ui.add_enabled(fits, Button::new("Calibrate"));
+                if button.clicked() || (fits && std::mem::take(&mut panel.press)) {
                     go = size.map(|size| (size, by));
                 }
                 let can = refusal.is_none();
@@ -438,6 +442,56 @@ impl Rois {
             self.calibrate(Some(size), targets);
         } else if back && let Some(targets) = self.targets(series) {
             self.calibrate(None, targets);
+        }
+    }
+}
+
+/// For `--flow`.
+impl Rois {
+    pub fn fill_calibration(&mut self, mm: f64) {
+        self.start_calibration();
+        if let Some(panel) = &mut self.calibrate {
+            panel.mm = mm;
+        }
+    }
+
+    pub fn press_calibrate(&mut self) {
+        if let Some(panel) = &mut self.calibrate {
+            panel.press = true;
+        }
+    }
+
+    /// In the whole series, with the answer to the question.
+    pub fn replace_true_size(&mut self, size: [f64; 2]) {
+        let here = self.active_canvas();
+        let here = here.map(|c| (c.place.image, c.place.source.frame));
+        self.calibrate = Some(Panel {
+            typed: true,
+            size,
+            series: true,
+            agreed: here,
+            press: true,
+            ..Panel::default()
+        });
+    }
+
+    pub fn take_calibration_back(&mut self) {
+        self.undo_calibration();
+    }
+
+    pub fn close_panels(&mut self) {
+        self.calibrate = None;
+        self.set_pixels = None;
+        self.volume = None;
+    }
+
+    /// The first ROI of the first image of a tile.
+    pub fn select_first(&mut self, tile: usize) {
+        let on = self.on_screen.iter().find(|c| c.0 == tile);
+        let first = on.and_then(|c| self.document.rois(c.1.key).next());
+        if let Some(id) = first.map(|r| r.0) {
+            self.set_tool(Some(Tool::Select));
+            self.editor.select([id]);
         }
     }
 }

@@ -881,6 +881,7 @@ impl Loaded {
                 info: f.info.clone(),
                 header: f.header.clone(),
                 study: f.study.clone(),
+                in_file: f.in_file,
             });
             let mut facts = facts;
             facts.info.key = key;

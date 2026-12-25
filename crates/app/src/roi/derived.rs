@@ -261,7 +261,8 @@ impl One<'_> {
             Pixels::Gray(values) => self.gray(values),
             Pixels::Rgba8(values) => {
                 let (mut obj, instance) = self.object("RGB", "")?;
-                let pixels = values.chunks_exact(4).flat_map(|p| [p[0], p[1], p[2]]);
+                let pixels = values.as_chunks::<4>().0.iter();
+                let pixels = pixels.flat_map(|p| [p[0], p[1], p[2]]);
                 let mut pixels: Vec<u8> = pixels.collect();
                 // Values have an even length.
                 pixels.resize(pixels.len().next_multiple_of(2), 0);
@@ -361,6 +362,9 @@ impl One<'_> {
         if header.by_hand {
             derivation += " The size of the pixels is that of the original file; a calibration by \
                            hand is not in this one.";
+        }
+        if !self.loaded.overlays.is_empty() || self.loaded.overlay_error.is_some() {
+            derivation += " The overlays of the original file are not in this one.";
         }
         let room = 64 - SAFETY.len() - "Changed by hand:  ".len();
         let title: String = self.title.chars().take(room).collect();

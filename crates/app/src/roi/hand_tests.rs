@@ -1,1 +1,437 @@
-//! Sizes and values set by hand.
+//! Sizes and values of pixels that are set by hand, groups, and ROIs between drawn ones, with
+//! the panels in the program. The expected numbers are worked out by hand.
+
+use super::pixels::Kind;
+use super::tests::{at, last, lines, program, pull, rois, settle, study, take};
+use crate::app::App;
+use crate::testing::make_test_data::roi::{self as data, HEIGHT, WIDTH};
+use crate::testing::{Program, app, texts, until, view};
+use eframe::egui::{self, Key};
+use egui_kittest::kittest::Queryable;
+use viewer_engine::{CancelToken, Command, FrameSource};
+use viewer_roi::Shape;
+use viewer_types::{FrameRef, Pixels};
+
+fn show(p: &mut Program, series: &str) {
+    let id = study(p).series_named(series).unwrap();
+    let a = app(p);
+    let v = view(a).unwrap().id;
+    a.with_view(v, |view, services| view.show_series(0, id, services));
+    settle(p);
+    take(p, Key::M);
+}
+
+fn go_to(p: &mut Program, image: usize) {
+    study(p).apply(Command::GoTo(image));
+    p.step();
+    settle(p);
+    if rois(p).tool().is_none() {
+        take(p, Key::M);
+    }
+    described(p);
+}
+
+fn described(p: &mut Program) {
+    until(p, "description", |a| {
+        view(a).unwrap().rois().active_facts().is_some()
+    });
+}
+
+fn click(p: &mut Program, name: &str) {
+    p.run_steps(2);
+    p.get_by_label(name).click();
+    p.run_steps(3);
+}
+
+/// Nothing is on its way any more.
+fn calm(p: &mut Program) {
+    p.run_steps(2);
+    until(p, "all done", |a| {
+        view(a).is_some_and(|v| v.settled() && v.rois().pending.is_none())
+    });
+    described(p);
+    p.run_steps(2);
+}
+
+fn command(p: &mut Program, run: impl FnOnce(&mut super::Rois, &egui::Ui)) {
+    let ctx = p.ctx.clone();
+    let area = egui::UiBuilder::new().max_rect(ctx.content_rect());
+    let ui = egui::Ui::new(ctx, egui::Id::unique("command-of-a-test"), area);
+    run(rois(p), &ui);
+}
+
+fn on_image(p: &mut Program) -> Vec<String> {
+    let rect = p.ctx.content_rect();
+    texts(p, rect)
+}
+
+fn has(all: &[String], text: &str) -> bool {
+    all.iter().any(|t| t.contains(text))
+}
+
+/// 10 columns by 5 rows.
+fn rectangle(p: &mut Program) {
+    take(p, Key::Q);
+    pull(p, &[(19.5, 39.5), (29.5, 44.5)]);
+    settle(p);
+}
+
+/// As the program shows it now, and as the file has it.
+fn values(p: &mut Program) -> [Vec<f32>; 2] {
+    let rois = rois(p);
+    let place = rois.active_canvas().unwrap().place.source.clone();
+    let read = |source: &dyn FrameSource, place: &FrameRef| {
+        let loaded = source.decode(place, &CancelToken::default()).unwrap();
+        let Pixels::Gray(values) = &loaded.frame.pixels else {
+            panic!()
+        };
+        values.to_vec()
+    };
+    [
+        read(&crate::films::source(), &place),
+        read(&viewer_engine::DicomSource::default(), &place),
+    ]
+}
+
+fn named(p: &mut Program, name: &str) {
+    let r = rois(p);
+    let id = *r.editor.selection().iter().next().unwrap();
+    let roi = viewer_roi::Roi {
+        name: name.into(),
+        ..viewer_roi::Roi::clone(r.document.get(id).unwrap())
+    };
+    r.document
+        .apply([viewer_roi_tools::Change::Replace { id, roi }])
+        .unwrap();
+}
+
+fn series_values(p: &mut Program) -> Vec<Vec<f32>> {
+    let place = rois(p).active_canvas().unwrap().place.clone();
+    let order = rois(p).order.clone().unwrap();
+    let source = crate::films::source();
+    let read = |place: &super::Place| {
+        let loaded = source.decode(&place.source, &CancelToken::default());
+        match loaded.unwrap().frame.pixels {
+            Pixels::Gray(values) => values.to_vec(),
+            Pixels::Rgba8(_) => panic!(),
+        }
+    };
+    let series = order.series_of(&place).unwrap();
+    series.places.iter().map(read).collect()
+}
+
+#[test]
+fn a_line_of_known_length_gives_the_size() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    show(&mut p, "No size");
+    pull(&mut p, &[(10.0, 80.0), (110.0, 80.0)]);
+    assert!(has(&lines(&mut p), "Length 100.0 pixels"));
+    rois(&mut p).start_calibration();
+    p.run_steps(3);
+    // Nothing is calibrated before the true length is there.
+    click(&mut p, "Calibrate");
+    assert!(has(&lines(&mut p), "Length 100.0 pixels"));
+    rois(&mut p).calibrate.as_mut().unwrap().mm = 25.0;
+    click(&mut p, "Calibrate");
+    calm(&mut p);
+    let text = lines(&mut p);
+    assert!(has(&text, "Length 2.500 cm calibrated by hand"), "{text:?}");
+    let written = on_image(&mut p);
+    assert!(has(&written, "cm calibrated by hand"), "{written:?}");
+    // 10 by 5 pixels of 0.25 mm.
+    rectangle(&mut p);
+    let text = lines(&mut p);
+    let area = "Area 3.125 mm\u{b2} calibrated by hand";
+    assert!(has(&text, area), "{text:?}");
+
+    // At the detector it is another thing.
+    pull(&mut p, &[(10.0, 100.0), (110.0, 100.0)]);
+    let panel = rois(&mut p).calibrate.as_mut().unwrap();
+    (panel.typed, panel.size, panel.at_detector) = (true, [0.5, 0.5], true);
+    click(&mut p, "Calibrate");
+    calm(&mut p);
+    let text = lines(&mut p);
+    let area = "Area 12.500 mm\u{b2} at the detector, calibrated by hand";
+    assert!(has(&text, area), "{text:?}");
+
+    // What is saved says it as well.
+    let unsaved = |a: &App| view(a).unwrap().rois().is_unsaved();
+    until(&mut p, "saved", |a| !unsaved(a));
+    let store = super::store::Store {
+        library: rois(&mut p).store.library.clone(),
+        study: rois(&mut p).store.study,
+    };
+    let measured = super::measured(&store.library, store.study, true).unwrap();
+    let set = measured.set.unwrap();
+    let table = viewer_report::measurement_table(&set, |_| "Image".into(), super::value_of);
+    let rows: Vec<String> = table.rows.iter().map(|r| r.join("|")).collect();
+    assert!(has(
+        &rows,
+        "12.500 mm\u{b2} at the detector, calibrated by hand"
+    ));
+
+    // Back in two steps, and nothing of it is left.
+    click(&mut p, "Undo");
+    calm(&mut p);
+    assert!(has(
+        &lines(&mut p),
+        "Area 3.125 mm\u{b2} calibrated by hand"
+    ));
+    click(&mut p, "Undo");
+    calm(&mut p);
+    let text = lines(&mut p);
+    assert!(
+        has(&text, "Area 50.0 pixels") && !has(&text, "hand"),
+        "{text:?}"
+    );
+}
+
+#[test]
+fn a_true_size_is_replaced_only_after_a_question() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    rectangle(&mut p);
+    let mut copy = |image: usize| {
+        go_to(&mut p, image);
+        pull(&mut p, &[(19.5, 39.5), (29.5, 44.5)]);
+        settle(&mut p);
+    };
+    copy(2);
+    assert!(has(&lines(&mut p), "Area 20.000 mm\u{b2}"));
+    rois(&mut p).start_calibration();
+    let panel = rois(&mut p).calibrate.as_mut().unwrap();
+    // As the file has it, and not square.
+    assert_eq!((panel.size, panel.square), ([0.5, 0.8], false));
+    (panel.typed, panel.size, panel.series) = (true, [1.0, 1.0], true);
+    calm(&mut p);
+    click(&mut p, "Calibrate");
+    calm(&mut p);
+    assert!(has(&lines(&mut p), "Area 20.000 mm\u{b2}"), "not asked");
+    click(&mut p, "Replace the true size by mine");
+    click(&mut p, "Calibrate");
+    calm(&mut p);
+    let text = lines(&mut p);
+    assert!(
+        has(&text, "Area 50.000 mm\u{b2} calibrated by hand"),
+        "{text:?}"
+    );
+
+    // Nothing is cut through such images. The images are 3 mm apart all the same: 50 mm² over
+    // 6 mm.
+    let place = rois(&mut p).active_canvas().unwrap().place.source.clone();
+    let header = crate::films::source().header(&place).unwrap();
+    assert!(header.by_hand && header.geometry.is_none());
+    command(&mut p, |r, ui| {
+        let key = r.active_canvas().unwrap().key;
+        let id = r.document.rois(key).next().unwrap().0;
+        r.editor.select([id]);
+        r.start_volume(ui);
+    });
+    until(&mut p, "volume", |a| {
+        view(a).unwrap().rois().volume_text().is_some()
+    });
+    let text = rois(&mut p).volume_text().unwrap();
+    assert_eq!(
+        text[0], "Volume 300.00 mm\u{b3} calibrated by hand",
+        "{text:?}"
+    );
+    rois(&mut p).volume = None;
+
+    click(&mut p, "Size of the File");
+    calm(&mut p);
+    let text = lines(&mut p);
+    assert!(
+        has(&text, "Area 20.000 mm\u{b2}") && !has(&text, "hand"),
+        "{text:?}"
+    );
+    let header = crate::films::source().header(&place).unwrap();
+    assert!(!header.by_hand && header.geometry.is_some());
+}
+
+#[test]
+fn pixel_values_are_set_and_brought_back_exactly() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    rectangle(&mut p);
+    rois(&mut p).start_pixels();
+    let panel = rois(&mut p).set_pixels.as_mut().unwrap();
+    assert_eq!(panel.which, Kind::Named);
+    (panel.value, panel.series) = (Some(-500.0), false);
+    calm(&mut p);
+    click(&mut p, "Set");
+    calm(&mut p);
+    let text = lines(&mut p);
+    assert!(has(&text, "Mean -500 HU  SD 0"), "{text:?}");
+    assert!(has(&text, "Pixel values changed by hand"), "{text:?}");
+    let written = on_image(&mut p);
+    let marks = written.iter().filter(|t| *t == viewer_engine::CHANGED);
+    assert!(marks.count() >= 1, "{written:?}");
+    let [now, file] = values(&mut p);
+    for (i, (now, file)) in now.iter().zip(&file).enumerate() {
+        let (x, y) = (i as u32 % WIDTH, i as u32 / WIDTH);
+        let inside = (20..30).contains(&x) && (40..45).contains(&y);
+        assert_eq!(*file, data::value(x, y, 1) as f32);
+        assert_eq!(*now, if inside { -500.0 } else { *file }, "{x} {y}");
+    }
+
+    // Outside, only values from 100 to 200, both included.
+    let panel = rois(&mut p).set_pixels.as_mut().unwrap();
+    (panel.outside, panel.value) = (true, Some(7.0));
+    (panel.limited, panel.limits) = ([true; 2], [100.0, 200.0]);
+    click(&mut p, "Set");
+    calm(&mut p);
+    let [now, _] = values(&mut p);
+    let limited = now.iter().zip(&file).filter(|(now, _)| **now == 7.0);
+    let within = file.iter().filter(|v| (100.0..=200.0).contains(*v)).count();
+    let seven = file.iter().filter(|v| **v == 7.0).count();
+    assert_eq!(limited.count(), within + seven);
+    click(&mut p, "Undo");
+    calm(&mut p);
+    let [now, _] = values(&mut p);
+    assert_eq!(now.iter().zip(&file).filter(|(a, b)| a != b).count(), 50);
+    click(&mut p, "Restore All");
+    calm(&mut p);
+    let [now, file] = values(&mut p);
+    assert!(now == file && !has(&lines(&mut p), "changed by hand"));
+    let place = rois(&mut p).active_canvas().unwrap().place.source.clone();
+    assert!(!crate::films::source().header(&place).unwrap().changed);
+}
+
+#[test]
+fn content_is_erased_through_the_slices_and_saved_as_a_new_series() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    rectangle(&mut p);
+    named(&mut p, "Bed");
+    go_to(&mut p, 2);
+    take(&mut p, Key::Q);
+    pull(&mut p, &[(29.5, 39.5), (39.5, 44.5)]);
+    named(&mut p, "Bed");
+    settle(&mut p);
+    let original = series_values(&mut p);
+    command(&mut p, |r, ui| r.start_content(ui, false));
+    calm(&mut p);
+    // Between both, in the middle.
+    go_to(&mut p, 1);
+    let made = last(&mut p);
+    assert!(made.is_generated() && made.name == "Bed");
+    let Shape::Rect { .. } = &made.shape else {
+        panic!("{made:?}")
+    };
+    assert!(has(&lines(&mut p), "Generated between drawn ROIs"));
+    let now = series_values(&mut p);
+    // The smallest value of the series: 0 * 2 - 159 + 10.
+    for (slice, left) in [(0, 20), (1, 25), (2, 30)] {
+        for y in 0..HEIGHT {
+            for x in 0..WIDTH {
+                let i = (y * WIDTH + x) as usize;
+                let inside = (left..left + 10).contains(&x) && (40..45).contains(&y);
+                let wanted = if inside { -149.0 } else { original[slice][i] };
+                assert_eq!(now[slice][i], wanted, "{slice} {x} {y}");
+            }
+        }
+    }
+    assert!(now[3..] == original[3..]);
+
+    rois(&mut p).save_series();
+    until(&mut p, "a derived series", |a| {
+        let v = view(a).unwrap();
+        v.rois().saving_series().said.is_some()
+            && v.series_rows()
+                .iter()
+                .any(|s| s.description.contains("Changed by hand"))
+    });
+    let said = rois(&mut p).saving_series().said.clone().unwrap().unwrap();
+    assert!(said.starts_with("5 derived images"), "{said}");
+    let rows = study(&mut p).series_rows().to_vec();
+    let row = rows
+        .iter()
+        .find(|s| s.description.contains("Changed by hand"))
+        .unwrap();
+    assert!(row.description.contains("not for diagnostic use"));
+    let library = rois(&mut p).store.library.clone();
+    let files = library.series_files(row.id).unwrap();
+    assert_eq!(files.len(), 5);
+    let source = viewer_engine::DicomSource::default();
+    let mut heights = Vec::new();
+    for entry in library.frame_entries(row.id).unwrap() {
+        let loaded = source
+            .decode(&entry.source, &CancelToken::default())
+            .unwrap();
+        let Pixels::Gray(values) = &loaded.frame.pixels else {
+            panic!()
+        };
+        let plane = loaded.header.geometry.unwrap();
+        heights.push(plane.origin[2]);
+        let slice = (plane.origin[2] / 3.0).round() as usize - 1;
+        assert!(values[..] == now[slice][..], "{slice}");
+        assert_eq!([plane.col_spacing, plane.row_spacing], data::SPACING);
+        assert_eq!(loaded.header.unit, viewer_engine::PixelUnit::Hounsfield);
+        let file = viewer_dicom_core::DicomFile::open(&entry.source.path).unwrap();
+        crate::volume3d::save::is_complete(&file);
+        let text = |tag| {
+            file.data_set()
+                .get(tag)
+                .unwrap()
+                .to_str()
+                .unwrap()
+                .to_string()
+        };
+        assert!(text(dicom_dictionary_std::tags::IMAGE_TYPE).starts_with("DERIVED"));
+        let derivation = text(dicom_dictionary_std::tags::DERIVATION_DESCRIPTION);
+        let words = if slice < 3 {
+            "Pixel values changed by hand."
+        } else {
+            "as they were"
+        };
+        assert!(derivation.contains(words), "{derivation}");
+    }
+    heights.sort_by(f64::total_cmp);
+    assert_eq!(heights, [3.0, 6.0, 9.0, 12.0, 15.0]);
+
+    // The restored ones are exactly those of the files, and only one is generated.
+    command(&mut p, |r, ui| {
+        let key = r.active_canvas().unwrap().key;
+        let id = r.document.rois(key).next().unwrap().0;
+        r.editor.select([id]);
+        r.start_content(ui, true);
+    });
+    calm(&mut p);
+    assert!(series_values(&mut p) == original);
+    assert_eq!(rois(&mut p).generated_rois().len(), 1);
+}
+
+#[test]
+fn a_group_moves_as_one() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    rectangle(&mut p);
+    pull(&mut p, &[(59.5, 39.5), (69.5, 44.5)]);
+    settle(&mut p);
+    command(&mut p, |r, _| {
+        let key = r.active_canvas().unwrap().key;
+        let ids: Vec<_> = r.document.rois(key).map(|r| r.0).collect();
+        viewer_roi_tools::edit::group(&mut r.document, &ids).unwrap();
+        r.editor.select([]);
+    });
+    take(&mut p, Key::M);
+    let _ = at(&mut p, 24.0, 42.0);
+    // The selecting tool.
+    rois(&mut p).set_tool(Some(viewer_roi_tools::Tool::Select));
+    p.step();
+    pull(&mut p, &[(20.0, 39.5), (30.0, 49.5)]);
+    settle(&mut p);
+    let all = rois(&mut p).on_image(0);
+    let left: Vec<f64> = all
+        .iter()
+        .map(|r| match r.shape {
+            Shape::Rect { a, b } => a.x.min(b.x),
+            _ => panic!(),
+        })
+        .collect();
+    assert!(
+        (left[0] - 29.5).abs() < 0.1 && (left[1] - 69.5).abs() < 0.1,
+        "{left:?}"
+    );
+}

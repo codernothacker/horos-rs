@@ -198,7 +198,7 @@ impl Rois {
         let (images, least) = match waiting {
             Waiting::Missing(images, _) => (images.clone(), None),
             Waiting::Content(images, series, _, restore) => {
-                (images.clone(), Some(*series).filter(|_| !restore))
+                (images.clone(), (!restore).then_some(*series))
             }
             Waiting::Set(order) => (order.images.clone(), None),
         };
@@ -373,13 +373,6 @@ impl Rois {
         }
     }
 
-    /// Whether the files of the active series are shown with other values.
-    pub fn values_are_changed(&mut self) -> bool {
-        let images = self.active_series().map(|s| s.1).unwrap_or_default();
-        let facts = images.iter().filter_map(|k| self.images.facts(*k));
-        facts.into_iter().any(|f| f.header.changed)
-    }
-
     pub fn start_pixels(&mut self) {
         self.finish_form();
         let panel = Panel {
@@ -450,10 +443,7 @@ impl Rois {
                 ui.selectable_value(&mut panel.restore, true, "Values of the file");
             });
             if !panel.restore {
-                let usual = match least {
-                    Some(value) => Some(value.map_or(0.0, f64::from)),
-                    None => None,
-                };
+                let usual = least.map(|value| value.map_or(0.0, f64::from));
                 let mut value = panel.value.or(usual).unwrap_or(0.0);
                 ui.horizontal(|ui| {
                     ui.label("Set to");

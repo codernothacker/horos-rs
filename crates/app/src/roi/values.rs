@@ -79,7 +79,7 @@ pub fn of_measurement(m: &Measurement) -> String {
     let Some(value) = m.value else {
         return "cannot be measured".into();
     };
-    let method = m.method.as_ref().map_or("", |c| c.value.as_str());
+    let method = m.method.as_ref().map_or("", |c| &*c.value);
     let how = [
         matches!(method, "AT_DETECTOR" | "BY_HAND_DETECTOR"),
         matches!(method, "BY_HAND" | "BY_HAND_DETECTOR"),

@@ -132,6 +132,9 @@ fn read(path: &Path) -> Result<Option<Sizes>, Fault> {
     Ok(Some(sizes))
 }
 
+/// Sizes of images, and none where that of the file counts.
+pub type Before = Vec<(Key, Option<Arc<Calibration>>)>;
+
 /// All that is set by hand in one library.
 pub struct Book {
     root: PathBuf,
@@ -241,10 +244,7 @@ impl Book {
 
     /// Sets or removes sizes, and writes the file. Returns how it was before. When the file
     /// cannot be written, nothing has changed.
-    pub fn calibrate(
-        &self,
-        new: Vec<(Key, Option<Arc<Calibration>>)>,
-    ) -> Result<Vec<(Key, Option<Arc<Calibration>>)>, String> {
+    pub fn calibrate(&self, new: Before) -> Result<Before, String> {
         if self.closed {
             return Err(self.trouble.clone().unwrap_or_default());
         }

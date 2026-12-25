@@ -377,6 +377,8 @@ impl Rois {
         !matches!(self.reading, Reading::Runs)
             && self.waiting.is_none()
             && self.pending.is_none()
+            && self.to_reload.is_empty()
+            && !self.calibrate.as_ref().is_some_and(|p| p.press)
             && self.ordered > 0
             && self.labels.iter().all(|l| !l.is_waiting())
     }

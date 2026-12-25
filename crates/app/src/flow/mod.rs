@@ -11,6 +11,7 @@ mod compare;
 mod cpr;
 mod handover;
 mod home;
+mod measure;
 mod media;
 mod metadata;
 mod migrate;
@@ -480,6 +481,7 @@ impl Flow {
             FlowPart::Movie => movie::steps(),
             FlowPart::Restart => restart::steps(restarts),
             FlowPart::Roi => roi::steps(restarts),
+            FlowPart::Measure => measure::steps(restarts),
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Home => home::steps(),

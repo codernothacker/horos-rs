@@ -606,7 +606,7 @@ impl Rois {
     // Volume
 
     /// Of all ROIs in the series that are called like the selected one.
-    pub(super) fn start_volume(&mut self, ui: &Ui) {
+    pub fn start_volume(&mut self, ui: &Ui) {
         let id = self.selected().first().copied();
         let of = id.and_then(|id| {
             let place = self.images.place(self.document.image_of(id)?)?;
