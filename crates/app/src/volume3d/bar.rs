@@ -6,15 +6,17 @@ use super::curve::{Curve, OwnPreset, preset_name, presets as ready_made};
 use super::cuts::{Action, Cut, amount};
 use super::endo::Spot;
 use super::eye::SIDES;
+use super::fusion::Adding;
+use super::gpu::Detail;
 use super::scene::{Marked, Mode, Panel, Scene, Tool};
 use super::stereo::How;
 use super::turning::Route;
-use super::ui::{Frame, Wish};
+use super::ui::{Frame, Wish, fraction, memory};
 use super::window::Window;
 use crate::look::{Glyph, widgets};
 use crate::mpr::bar::{self, item, row};
 use crate::mpr::icons::Icon;
-use crate::mpr::look::{Unit, full_range, presets};
+use crate::mpr::look::{CLUTS, Unit, full_range, presets};
 use crate::theme;
 use crate::toolbar::floating::{self, About, Row, Stage, Way};
 use crate::toolbar::{self, Entry, Place};
@@ -22,6 +24,7 @@ use crate::viewer::icons::Icon::Movie;
 use eframe::egui::{
     self, Button, Checkbox, Color32, DragValue, Key, Label, RichText, Slider, Ui, vec2,
 };
+use std::sync::Arc;
 use viewer_engine::person_name;
 use viewer_flight::Fill;
 use viewer_types::Window as Levels;
@@ -54,6 +57,8 @@ enum What {
     Organ,
     Fly,
     Stereo,
+    /// Another series on top.
+    Fusion,
 }
 
 fn row_of(what: What) -> Row {
@@ -63,6 +68,7 @@ fn row_of(what: What) -> Row {
         W::Look => Row::Hand(5),
         W::Organ => Row::Opens(Glyph::Oval),
         W::Stereo => Row::Opens(Glyph::Glasses),
+        W::Fusion => Row::Opens(Glyph::Fusion),
         W::Levels => Row::Menu,
         W::Mode => Row::Opens(Glyph::Layers),
         W::File => Row::Opens(Glyph::Plus),
@@ -70,6 +76,11 @@ fn row_of(what: What) -> Row {
         W::Cuts => Row::Tools(2),
         _ => Row::Tools(1),
     }
+}
+
+/// Opens what belongs to the series on top, or closes it.
+pub fn show_fusion(ctx: &egui::Context, tab: u32, on: bool) {
+    floating::show(ctx, floating::id(NAME, tab), on.then_some(What::Fusion));
 }
 
 pub fn escape(ui: &Ui, id: egui::Id) -> bool {
@@ -124,6 +135,7 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
         if !inside {
             entries.push(item(W::Perspective, "Perspective", Usual, 10, false));
         }
+        entries.push(item(W::Fusion, "Fusion", Usual, 12, scene.over.is_some()));
         let stereo = scene.stereo.is_on();
         entries.push(item(W::Stereo, "Stereo", Usual, 3, stereo));
         entries.push(Entry::Space);
@@ -159,21 +171,31 @@ pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
             Way::Window => Wish::TearOff,
         });
     }
+    let asks = !matches!(w.adding, Adding::Nothing);
     let Some(scene) = w.scene_mut() else {
         return;
     };
     let notices = scene.notices();
     let says = has_to_say(scene, stage.hidden);
-    if says || !notices.is_empty() {
+    if says || asks || !notices.is_empty() {
+        let mut answer = None;
         stage.told(ui, |ui| {
-            if says {
+            if let Some(scene) = w.scene_mut().filter(|_| says) {
                 ui.horizontal_wrapped(|ui| self::says(ui, scene));
             }
             for text in &notices {
                 let text = RichText::new(text).color(theme::WARN).size(12.0);
                 ui.add(egui::Label::new(text).wrap());
             }
+            answer = adding(ui, w, f);
         });
+        match answer {
+            Some(Answer::Anyway) => w.fuse_anyway(),
+            Some(Answer::Stop) => w.stop_adding(),
+            Some(Answer::Again(series)) => w.fuse(series, &f.env),
+            Some(Answer::Send(detail)) => w.try_on_top_again(detail),
+            None => {}
+        }
     }
     if stage.hidden {
         return;
@@ -193,10 +215,15 @@ pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
 fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
     let patient = w.study.as_ref().map(|s| person_name(&s.row.patient_name));
     let tab = w.tab;
+    if what == What::Fusion {
+        fusion(ui, w, f);
+        return;
+    }
     let Some(scene) = w.scene_mut() else {
         return;
     };
     match what {
+        What::Fusion => {}
         What::Tools | What::Look => {
             let tools = if what == What::Look {
                 &INSIDE[..]
@@ -377,6 +404,152 @@ fn stereo(ui: &mut Ui, scene: &mut Scene) {
             });
         });
     });
+}
+
+/// Another series on top, with the words of MPR.
+fn fusion(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
+    let candidates = w.candidates();
+    let idle = matches!(w.adding, Adding::Nothing | Adding::Failed(..));
+    let mut chosen = None;
+    let Some(scene) = w.scene_mut() else {
+        return;
+    };
+    let volume_rendering = scene.mode == Mode::Volume;
+    let mut remove = false;
+    toolbar::group(ui, "Fusion", |ui| {
+        toolbar::rows(ui, |ui| {
+            row(ui, "Series:", NAMES, |ui| {
+                let shown = scene.over.as_ref().map(|o| o.name.clone());
+                let fused = shown.is_some();
+                let shown = shown.unwrap_or_else(|| "None".into());
+                let any = idle && (fused || !candidates.is_empty());
+                let menu = ui.add_enabled_ui(any, |ui| {
+                    toolbar::popup(ui, "Lay a series over", &shown, MENU, false, |ui| {
+                        for (id, name) in &candidates {
+                            if ui.button(name).clicked() {
+                                chosen = Some(*id);
+                            }
+                        }
+                        if fused {
+                            ui.separator();
+                            remove = ui.button("Remove series on top").clicked();
+                        }
+                    });
+                });
+                menu.response
+                    .on_disabled_hover_text("The study has no other series with several images");
+            });
+            let Some(over) = &mut scene.over else {
+                return;
+            };
+            row(ui, "Opacity:", NAMES, |ui| {
+                let mut percent = over.opacity * 100.0;
+                let slider = Slider::new(&mut percent, 0.0..=100.0);
+                let slider = ui.add(slider.fixed_decimals(0).suffix(" %"));
+                if slider
+                    .on_hover_text("Opacity of the series on top")
+                    .changed()
+                {
+                    over.opacity = percent / 100.0;
+                }
+            });
+            row(ui, "On top:", NAMES, |ui| {
+                let shown = CLUTS[over.look.clut].name;
+                toolbar::popup(ui, "Series on top", shown, MENU, true, |ui| {
+                    ui.set_width(270.0);
+                    ui.label(RichText::new(&over.name).color(theme::DIM));
+                    let volume = Arc::clone(over.volume());
+                    bar::levels_of(ui, Some(&volume), &mut over.look);
+                    ui.separator();
+                    ui.checkbox(&mut over.own_window, "Dragging changes the window on top");
+                    // In a volume rendering it always grows with the value.
+                    if !volume_rendering {
+                        ui.separator();
+                        bar::opacity_kind(ui, &mut over.look, &mut over.opacity);
+                    }
+                });
+            });
+        });
+    });
+    if remove {
+        scene.remove_over();
+    }
+    if let Some(series) = chosen {
+        w.fuse(series, &f.env);
+    }
+}
+
+/// What the user says to a series that is to come on top.
+enum Answer {
+    Anyway,
+    Stop,
+    Again(viewer_library::SeriesId),
+    Send(Detail),
+}
+
+fn adding(ui: &mut Ui, w: &Window, f: &mut Frame) -> Option<Answer> {
+    let mut answer = None;
+    ui.horizontal_wrapped(|ui| {
+        let mut button = |ui: &mut Ui, text: &str, hint: &str, is: Answer| {
+            let button = ui.button(text);
+            let button = if hint.is_empty() {
+                button
+            } else {
+                button.on_hover_text(hint)
+            };
+            if button.clicked() {
+                answer = Some(is);
+            }
+        };
+        match &w.adding {
+            Adding::Nothing => {}
+            Adding::Finding(..) | Adding::Loading(..) => {
+                ui.label("Loading the other series");
+                if let Adding::Loading(_, job) = &w.adding {
+                    let p = job.progress();
+                    theme::progress(ui, 200.0, fraction(p.done, p.total));
+                }
+                button(ui, "Cancel the other series", "", Answer::Stop);
+            }
+            Adding::Failed(reason, again) => {
+                let text = "The other series cannot be laid over this one.";
+                ui.colored_label(theme::ERROR, format!("{text} {reason}"));
+                if let Some(series) = again {
+                    memory(ui, f);
+                    button(ui, "Try again", "", Answer::Again(*series));
+                }
+                button(ui, "Close message", "", Answer::Stop);
+            }
+            Adding::Refused(layer, refusal) => {
+                let text = format!(
+                    "\"{}\" was not laid over the volume: {refusal}. Their positions may not fit \
+                     together.",
+                    layer.name
+                );
+                ui.colored_label(theme::WARN, text);
+                button(ui, "Leave it out", "", Answer::Stop);
+                let hint = "The picture then stays marked as fused by your choice";
+                button(ui, "Fuse anyway", hint, Answer::Anyway);
+            }
+            Adding::NoRoom(over, error) => {
+                let text = format!(
+                    "\"{}\" cannot be sent to the graphics device: {error}.",
+                    over.name
+                );
+                ui.colored_label(theme::ERROR, text);
+                let detail = w.scene().map_or(Detail::Full, |s| s.detail);
+                if detail == Detail::Full {
+                    let hint = "Both volumes then take an eighth of the memory. Small structures \
+                                can be missing.";
+                    let half = Answer::Send(Detail::Coarser);
+                    button(ui, "Use half the resolution", hint, half);
+                }
+                button(ui, "Try again", "", Answer::Send(detail));
+                button(ui, "Leave it out", "", Answer::Stop);
+            }
+        }
+    });
+    answer
 }
 
 fn panel(ui: &mut Ui, scene: &mut Scene, name: &str, panel: Panel, hint: &str) {

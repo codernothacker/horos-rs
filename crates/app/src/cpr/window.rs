@@ -2,6 +2,7 @@
 //! path through it.
 
 use super::curve::{Curve, SavedCurve};
+use super::files::Files;
 use crate::browser::date;
 use crate::mpr::Loaded;
 use crate::mpr::gpu::OnGpu;
@@ -20,6 +21,7 @@ pub struct Window {
     /// The series on its way from the library to three planes, with all refusals.
     pub planes: Planes,
     pub curve: Curve,
+    pub files: Files,
     /// The volume on the GPU, when an MPR window has sent it already.
     sent: Option<GpuVolume>,
     /// Number of the texture that came from there.
@@ -44,6 +46,7 @@ impl Window {
         Self {
             planes: Planes::open(tab, series, None, env),
             curve: Curve::default(),
+            files: Files::default(),
             sent: None,
             shared: None,
         }
@@ -53,6 +56,7 @@ impl Window {
         Self {
             planes: Planes::again(saved.planes, env),
             curve: Curve::restore(saved.curve),
+            files: Files::default(),
             sent: None,
             shared: None,
         }
@@ -123,6 +127,7 @@ impl Window {
             self.planes.logic(env);
         }
         self.planes.was_drawn = std::mem::take(&mut self.planes.drawn);
+        self.files.logic(&mut self.curve, &mut self.planes);
         self.curve.logic(visible);
         if let Stage::Ready(scene) = &self.planes.stage {
             self.curve.starts_at(scene.planes.get().crosshair());
@@ -147,6 +152,9 @@ impl Window {
 
     /// Everything that can be shown is on screen. A tab behind another one shows nothing.
     pub fn settled(&self, needs_gpu: bool) -> bool {
+        if self.files.is_busy() {
+            return false;
+        }
         let hidden = !(self.planes.drawn || self.planes.was_drawn);
         let Stage::Ready(scene) = &self.planes.stage else {
             return self.planes.settled(needs_gpu);

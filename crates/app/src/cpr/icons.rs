@@ -12,6 +12,8 @@ pub enum Icon {
     Measure,
     Layout(Layout),
     CurvedAxis,
+    /// A path in a file.
+    File,
 }
 
 impl Symbol for Icon {
@@ -58,6 +60,11 @@ impl Symbol for Icon {
                 for x in [-3.0, 0.5, 4.0] {
                     line(&[at(x, -6.0), at(x, 6.0)]);
                 }
+            }
+            Self::File => {
+                let page = Rect::from_center_size(center, vec2(12.0, 15.0));
+                painter.rect_stroke(page, 1.5, stroke, StrokeKind::Middle);
+                line(&bend.map(|p| center + (p - center) * 0.6));
             }
             Self::Layout(layout) => {
                 let frame = Rect::from_center_size(center, vec2(15.0, 13.0));

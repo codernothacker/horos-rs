@@ -50,6 +50,7 @@ mod recode;
 mod schema;
 mod search;
 mod store;
+mod table;
 #[cfg(test)]
 mod tests;
 mod text;
@@ -71,6 +72,7 @@ pub use library::Library;
 pub use model::*;
 pub use rebuild::Rebuilt;
 pub use recode::{LeftAlone, RecodeReport, RecodeStopped, Recoder};
+pub use table::{Separator, table_row};
 pub use text::file_name;
 pub use thumbs::{NoPicture, SeriesContent, Videos};
 pub use whole::write_whole;

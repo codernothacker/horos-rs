@@ -5,6 +5,7 @@ mod centreline;
 mod common;
 mod cross_section;
 mod editor;
+mod file;
 mod frame;
 mod path;
 mod refusals;

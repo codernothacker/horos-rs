@@ -4475,6 +4475,7 @@ dependencies = [
  "viewer-cpr",
  "viewer-deid",
  "viewer-dicom-core",
+ "viewer-dicom-print",
  "viewer-engine",
  "viewer-fetch",
  "viewer-film",
@@ -4520,6 +4521,8 @@ dependencies = [
 name = "viewer-cpr"
 version = "0.0.1"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.24",
  "viewer-mpr",
  "viewer-render",
@@ -4562,6 +4565,19 @@ dependencies = [
  "thiserror 2.0.24",
  "turbojpeg-sys",
  "viewer-types",
+]
+
+[[package]]
+name = "viewer-dicom-print"
+version = "0.0.1"
+dependencies = [
+ "dicom-core",
+ "dicom-dictionary-std",
+ "dicom-object",
+ "serde",
+ "thiserror 2.0.24",
+ "tokio",
+ "viewer-net",
 ]
 
 [[package]]

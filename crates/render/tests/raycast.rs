@@ -182,7 +182,8 @@ impl Scene<'_> {
         (mask[i] == 0, unsure)
     }
 
-    fn pixel(&self, x: f64, y: f64) -> Expected {
+    /// A point of the ray of a pixel, its direction, and where it begins, mm from there.
+    fn ray(&self, x: f64, y: f64) -> (Vec3, Vec3, f64) {
         let c = &self.camera;
         let forward = normal(c.direction);
         let right = normal(outer(forward, c.up));
@@ -197,7 +198,7 @@ impl Scene<'_> {
             -place[1] * c.field[1],
             up,
         );
-        let (from, along, start) = match c.projection {
+        match c.projection {
             Projection::Orthographic => (on_plane, forward, -1e9),
             Projection::OffAxis { distance, shift } => {
                 let eye = add(add(c.focus, -distance, forward), shift, right);
@@ -207,15 +208,129 @@ impl Scene<'_> {
                 let eye = add(c.focus, -distance, forward);
                 (eye, normal(add(on_plane, -1.0, eye)), 0.0)
             }
-        };
+        }
+    }
+
+    /// The part of a ray that is in the volume and in the crop box, mm.
+    fn part(&self, (from, along, start): (Vec3, Vec3, f64)) -> [f64; 2] {
         let xyz = axes(self.volume);
         let dims = self.volume.dims.map(f64::from);
         let middle = patient(self.volume, dims.map(|n| (n - 1.0) / 2.0));
         let half = std::array::from_fn(|i| times(dims[i] / 2.0, xyz[i]));
-        let mut part = between(middle, half, from, along, [start, 1e9]);
-        if let Some(crop) = &self.crop {
-            part = between(crop.center, crop.half_axes, from, along, part);
+        let part = between(middle, half, from, along, [start, 1e9]);
+        match &self.crop {
+            Some(crop) => between(crop.center, crop.half_axes, from, along, part),
+            None => part,
         }
+    }
+
+    fn voxel(&self, p: Vec3) -> Vec3 {
+        solve(
+            axes(self.volume),
+            add(p, -1.0, self.volume.first_slice.origin),
+        )
+    }
+
+    /// The colour of a surface in the light of the viewer.
+    fn lit(&self, v: Vec3, along: Vec3, rgb: [f64; 3], s: Shading) -> [f64; 3] {
+        let xyz = axes(self.volume);
+        let change: Vec3 = std::array::from_fn(|i| {
+            let mut e = [0.0; 3];
+            e[i] = 1.0;
+            self.value(add(v, 1.0, e)) - self.value(add(v, -1.0, e))
+        });
+        // The change along each voxel axis is the slope times that axis.
+        let rows = std::array::from_fn(|i| [xyz[0][i], xyz[1][i], xyz[2][i]]);
+        let slope = solve(rows, change);
+        let size = inner(slope, slope).sqrt();
+        if size == 0.0 {
+            return rgb;
+        }
+        let facing = inner(slope, along).abs() / size;
+        let gloss = f64::from(s.specular) * facing.powf(f64::from(s.power));
+        let lit = f64::from(s.ambient) + f64::from(s.diffuse) * facing;
+        // Full from a thousandth of the range between the nearest voxels on.
+        let nearest = xyz.map(|a| inner(a, a).sqrt()).into_iter();
+        let nearest = nearest.fold(f64::MAX, f64::min);
+        let voxels = self.volume.voxels.iter().map(|&v| f64::from(v));
+        let range = voxels.clone().fold(f64::MIN, f64::max) - voxels.fold(f64::MAX, f64::min);
+        let strength = (size * nearest / (range * 1e-3)).min(1.0);
+        rgb.map(|c| c + ((c * lit + gloss).min(1.0) - c) * strength)
+    }
+
+    /// With another volume in it: step by step along the ray, with the light that each material
+    /// takes on its own part of a step as a power of what is left after 1 mm.
+    fn pixel_with(&self, top: &Volume, transfer: &TransferFunction, x: f64, y: f64) -> Expected {
+        let RayMode::Volume(look) = &self.mode else {
+            panic!("only for colours");
+        };
+        let over = Scene {
+            volume: top,
+            mask: None,
+            ..self.clone()
+        };
+        let ray = self.ray(x, y);
+        let (from, along, _) = ray;
+        let parts = [self.part(ray), over.part(ray)];
+        let there: Vec<[f64; 2]> = parts.into_iter().filter(|p| p[1] > p[0]).collect();
+        let begin = there.iter().map(|p| p[0]).fold(f64::MAX, f64::min);
+        let length = there.iter().map(|p| p[1]).fold(f64::MIN, f64::max) - begin;
+        let count = match there.is_empty() {
+            true => 0,
+            false => (length / self.gap - 1e-3).ceil().max(1.0) as usize,
+        };
+        let step = length / count.max(1) as f64;
+        // Where rounding decides whether a volume is met, or about the number of steps.
+        let wanted = length / self.gap - 1e-3;
+        let mut unsure = parts.iter().any(|p| (p[1] - p[0]).abs() < 1e-3)
+            || (count > 0 && (wanted - wanted.round()).abs() < 2e-4);
+        let (mut left, mut color) = (1.0, [0.0; 3]);
+        for j in 0..count {
+            let near = begin + j as f64 * step;
+            let mut found: Vec<([f64; 3], f64)> = Vec::new();
+            for (i, scene) in [self, &over].into_iter().enumerate() {
+                let (a, b) = (near.max(parts[i][0]), (near + step).min(parts[i][1]));
+                if b <= a {
+                    continue;
+                }
+                let v = scene.voxel(add(from, (a + b) / 2.0, along));
+                let (hidden, close) = scene.hidden(v);
+                unsure |= close;
+                if hidden {
+                    continue;
+                }
+                let transfer = [&look.transfer, transfer][i];
+                let [r, g, b_, a_] = transfer.at(scene.value(v));
+                let mut rgb = [r, g, b_];
+                if let (Some(s), 0) = (look.shading, i) {
+                    rgb = scene.lit(v, along, rgb, s);
+                }
+                found.push((rgb, (1.0 - a_).powf(b - a)));
+            }
+            let through: f64 = found.iter().map(|f| f.1).product();
+            if through == 1.0 {
+                continue;
+            }
+            for (rgb, own) in found {
+                let share = own.ln() / through.ln();
+                for i in 0..3 {
+                    color[i] += left * (1.0 - through) * share * rgb[i];
+                }
+            }
+            left *= through;
+        }
+        Expected {
+            result: (0..3)
+                .map(|i| color[i] + left * f64::from(look.background[i]))
+                .collect(),
+            unsure,
+        }
+    }
+
+    fn pixel(&self, x: f64, y: f64) -> Expected {
+        let ray = self.ray(x, y);
+        let (from, along, _) = ray;
+        let part = self.part(ray);
         let length = part[1] - part[0];
         let wanted = length / self.gap - 1e-3;
         let mut unsure =
@@ -231,7 +346,7 @@ impl Scene<'_> {
         let (mut light, mut color) = (1.0, [0.0; 3]);
         for j in 0..count {
             let p = add(from, part[0] + (j as f64 + 0.5) * step, along);
-            let v = solve(xyz, add(p, -1.0, self.volume.first_slice.origin));
+            let v = self.voxel(p);
             let (hidden, close) = self.hidden(v);
             unsure |= close;
             if hidden {
@@ -243,28 +358,7 @@ impl Scene<'_> {
                 let [r, g, b, a] = look.transfer.at(value);
                 let mut rgb = [r, g, b];
                 if let Some(s) = look.shading {
-                    let change: Vec3 = std::array::from_fn(|i| {
-                        let mut e = [0.0; 3];
-                        e[i] = 1.0;
-                        self.value(add(v, 1.0, e)) - self.value(add(v, -1.0, e))
-                    });
-                    // The change along each voxel axis is the slope times that axis.
-                    let rows = std::array::from_fn(|i| [xyz[0][i], xyz[1][i], xyz[2][i]]);
-                    let slope = solve(rows, change);
-                    let size = inner(slope, slope).sqrt();
-                    if size > 0.0 {
-                        let facing = inner(slope, along).abs() / size;
-                        let gloss = f64::from(s.specular) * facing.powf(f64::from(s.power));
-                        let lit = f64::from(s.ambient) + f64::from(s.diffuse) * facing;
-                        // Full from a thousandth of the range between the nearest voxels on.
-                        let nearest = xyz.map(|a| inner(a, a).sqrt()).into_iter();
-                        let nearest = nearest.fold(f64::MAX, f64::min);
-                        let voxels = self.volume.voxels.iter().map(|&v| f64::from(v));
-                        let range = voxels.clone().fold(f64::MIN, f64::max)
-                            - voxels.fold(f64::MAX, f64::min);
-                        let strength = (size * nearest / (range * 1e-3)).min(1.0);
-                        rgb = rgb.map(|c| c + ((c * lit + gloss).min(1.0) - c) * strength);
-                    }
+                    rgb = self.lit(v, along, rgb, s);
                 }
                 let opacity = 1.0 - (1.0 - a).powf(step);
                 for i in 0..3 {
@@ -310,10 +404,19 @@ impl Scene<'_> {
 
     /// The worst difference from the CPU without the unsure pixels, which must be few.
     fn error(&self, shown: &[Vec<f64>], tolerance: f64) -> f64 {
+        self.error_of(shown, tolerance, |x, y| self.pixel(x, y))
+    }
+
+    fn error_of(
+        &self,
+        shown: &[Vec<f64>],
+        tolerance: f64,
+        pixel: impl Fn(f64, f64) -> Expected,
+    ) -> f64 {
         let (mut worst, mut left_out) = (0.0f64, 0);
         for (i, got) in shown.iter().enumerate() {
             let i = i as u32;
-            let expected = self.pixel(f64::from(i % self.size[0]), f64::from(i / self.size[0]));
+            let expected = pixel(f64::from(i % self.size[0]), f64::from(i / self.size[0]));
             let error = difference(got, &expected.result);
             if error > tolerance && expected.unsure {
                 left_out += 1;
@@ -642,6 +745,267 @@ fn opacity_of_an_even_cube_follows_the_formula() {
         }
     }
     eprintln!("even cube: worst difference from the formula {worst:.1e}");
+}
+
+// Another volume on top
+
+/// Glowing where the values are high.
+fn glow() -> TransferFunction {
+    TransferFunction::new(vec![
+        point(-200.0, [0.0; 3], 0.0),
+        point(300.0, [1.0, 0.2, 0.0], 0.05),
+        point(900.0, [1.0, 1.0, 0.3], 0.4),
+    ])
+    .unwrap()
+}
+
+/// With other voxels than [`tilted`], turned against it, and reaching out of it.
+fn other() -> Volume {
+    let (s, c) = 1.1f64.sin_cos();
+    let mut volume = plain([13, 17, 11], |p| {
+        (900.0 * (p[0] * 0.7).sin() * (p[1] * 0.4).cos() + 200.0 * (p[2] - 5.0).cos()) as f32
+    });
+    volume.first_slice = PlaneGeometry {
+        origin: [-26.0, 22.0, 104.0],
+        row_dir: [c, 0.0, s],
+        col_dir: [0.0, 1.0, 0.0],
+        col_spacing: 2.1,
+        row_spacing: 1.7,
+    };
+    volume.slice_step = [-2.5 * s, 0.0, 2.5 * c];
+    volume
+}
+
+#[test]
+fn two_volumes_match_the_cpu_and_bricks_match_one_texture() {
+    gpu_or_skip!();
+    let waves = |i: u32| {
+        let [x, y, z] = [i % 31, i / 31 % 27, i / 837].map(f64::from);
+        (((x * 0.5).sin() + (y * 0.4 + 1.0).cos() + (z * 0.7).sin()) * 330.0) as f32
+    };
+    let (data, second) = (tilted([31, 27, 15], waves), other());
+    let mask = some_mask(&data);
+    let whole = [upload(&data), upload(&second)];
+    let split = [in_bricks(&data, 16), in_bricks(&second, 9)];
+    let parts = split.each_ref().map(GpuVolume::brick_count);
+    assert!(parts[0] >= 4 && parts[1] > 4, "{parts:?}");
+    let (mut worst, mut seams) = (0.0f64, 0.0f64);
+    for shading in [None, Some(Shading::default())] {
+        every_scene(&data, &colorful(shading), &mask, |scene, name| {
+            let gpu_mask = scene.mask_on_gpu();
+            let draw = |[volume, second]: &[GpuVolume; 2]| {
+                let job = RaycastJob {
+                    top: Some(Top {
+                        volume: second,
+                        transfer: glow(),
+                    }),
+                    ..scene.job(volume, gpu_mask.as_ref())
+                };
+                drawn(raycaster(), &job, scene.size)
+            };
+            let shown = draw(&whole);
+            let error = scene.error_of(&shown, COLOR_TOLERANCE, |x, y| {
+                scene.pixel_with(&second, &glow(), x, y)
+            });
+            assert!(error <= COLOR_TOLERANCE, "{shading:?} {name}: {error}");
+            worst = worst.max(error);
+            // The second one changes much, or this would say nothing.
+            let alone = scene.on_gpu(&whole[0]);
+            let changed = alone.iter().zip(&shown);
+            let changed = changed.map(|(a, b)| difference(a, b)).fold(0.0, f64::max);
+            assert!(changed > 0.2, "{name}: {changed}");
+            // 8 places for both and a mask are more than there are.
+            if scene.mask.is_none() {
+                for (a, b) in shown.iter().zip(&draw(&split)) {
+                    seams = seams.max(difference(a, b));
+                }
+                assert!(seams <= 1.01 / 255.0, "{shading:?} {name}: seams {seams}");
+            }
+        });
+    }
+    eprintln!(
+        "two volumes in steps of 8 bits: GPU - CPU {:.2}, split - whole {:.2}",
+        worst * 255.0,
+        seams * 255.0
+    );
+}
+
+/// Red from 0 to 20 mm and green from 12.5 to 32.5 mm along the ray, both even. The light that is
+/// left after 1 mm is 1 - a and 1 - b, so what comes from each of the three parts is known.
+#[test]
+fn two_even_cubes_follow_the_formula() {
+    gpu_or_skip!();
+    let red = plain([20; 3], |_| 100.0);
+    // 20 mm in other voxels.
+    let mut green = plain([40, 5, 10], |_| 7.0);
+    green.first_slice.col_spacing = 0.5;
+    green.first_slice.row_spacing = 4.0;
+    green.slice_step = [0.0, 0.0, 2.0];
+    // From -0.5 on in y, half a voxel before the first centre, as the other one.
+    green.first_slice.origin = [-0.25, -0.5 + 12.5 + 2.0, 0.5];
+    let (gpu_red, gpu_green) = (upload(&red), upload(&green));
+    let camera = Camera {
+        focus: [9.5; 3],
+        // From the front to the back.
+        direction: [0.0, 1.0, 0.0],
+        up: [0.0, 0.0, 1.0],
+        field: [0.1; 2],
+        projection: Projection::Orthographic,
+    };
+    let even = |color, opacity| TransferFunction::new(vec![point(0.0, color, opacity)]).unwrap();
+    for (a, b) in [(0.02f32, 0.05f32), (0.1, 0.01), (0.03, 0.0), (0.0, 0.2)] {
+        let (left_a, left_b) = (1.0 - f64::from(a), 1.0 - f64::from(b));
+        let first = left_a.powf(12.5);
+        let both = (left_a * left_b).powf(7.5);
+        let last = left_b.powf(12.5);
+        let share = left_a.ln() / (left_a * left_b).ln();
+        let from_red = (1.0 - first) + first * (1.0 - both) * share;
+        let from_green = first * (1.0 - both) * (1.0 - share) + first * both * (1.0 - last);
+        for gap in [0.05, 0.5, 1.3, 7.0, 90.0] {
+            let look = VolumeLook {
+                transfer: even([1.0, 0.0, 0.0], a),
+                shading: None,
+                background: [0.0, 0.0, 1.0],
+            };
+            let job = RaycastJob {
+                gap,
+                top: Some(Top {
+                    volume: &gpu_green,
+                    transfer: even([0.0, 1.0, 0.0], b),
+                }),
+                ..RaycastJob::new(&gpu_red, camera, RayMode::Volume(look), FULL)
+            };
+            let shown = &drawn(raycaster(), &job, [1, 1])[0];
+            let all = shown[0] + shown[1] + shown[2];
+            assert!((all - 1.0).abs() <= 2.0 / 255.0, "{shown:?}");
+            // What is behind both is right for any distance between samples.
+            let behind = first * both * last;
+            let near = |x: f64, y: f64| (x - y).abs() <= 0.5 / 255.0 + 1.1e-3;
+            assert!(near(shown[2], behind), "{a} {b} {gap}: {shown:?} {behind}");
+            // The order within a sample is not seen, so the shares need small ones.
+            if gap <= 0.05 {
+                let wanted = [from_red, from_green];
+                let error = difference(&shown[..2], &wanted);
+                assert!(error <= 1.0 / 255.0, "{a} {b}: {shown:?} {wanted:?}");
+            }
+        }
+    }
+}
+
+/// One hot voxel of coarse slices that are stored from the head to the feet, seen in a large even
+/// volume. Where it has to be in the picture is worked out by hand from the meaning of LPS.
+#[test]
+fn a_hot_spot_on_top_is_at_its_place() {
+    gpu_or_skip!();
+    let mut base = plain([50, 60, 40], |_| 10.0);
+    base.first_slice.origin = [-25.0, -30.0, 100.0];
+    // Coronal slices of 3 mm, columns to the patient's left, rows to the feet, front to back.
+    let mut hot = plain([10, 12, 14], |p| {
+        if p == [7.0, 2.0, 9.0] { 1000.0 } else { 0.0 }
+    });
+    hot.first_slice = PlaneGeometry {
+        origin: [-12.0, -20.0, 136.0],
+        row_dir: [1.0, 0.0, 0.0],
+        col_dir: [0.0, 0.0, -1.0],
+        col_spacing: 2.0,
+        row_spacing: 4.0,
+    };
+    hot.slice_step = [0.0, 3.0, 0.0];
+    // 7 columns of 2 mm to the left, 9 slices of 3 mm to the back, 2 rows of 4 mm to the feet.
+    let place = [-12.0 + 14.0, -20.0 + 27.0, 136.0 - 8.0];
+    let (gpu_base, gpu_hot) = (upload(&base), upload(&hot));
+    let size = [101, 101];
+    let glass = look(&[point(0.0, [0.3; 3], 0.001)], None);
+    let glow = [
+        point(0.0, [0.0; 3], 0.0),
+        point(1000.0, [1.0, 0.0, 0.0], 0.9),
+    ];
+    for (from, right, down) in [
+        // The patient's left is at the right of the picture, and the head is up.
+        (ViewFrom::Anterior, place[0], 120.0 - (place[2] - 120.0)),
+        // The back is at the right.
+        (ViewFrom::Left, place[1], 120.0 - (place[2] - 120.0)),
+        // From the feet: left is at the right, and the front is up.
+        (ViewFrom::Feet, place[0], place[1]),
+    ] {
+        let [direction, up] = from.axes();
+        let camera = Camera {
+            focus: [0.0, 0.0, 120.0],
+            direction,
+            up,
+            // 0.5 mm for a pixel, with the middle of the picture at pixel 50.
+            field: [50.5, 50.5],
+            projection: Projection::Orthographic,
+        };
+        let middle_down = if from == ViewFrom::Feet { 0.0 } else { 120.0 };
+        let wanted = [50.0 + right / 0.5, 50.0 + (down - middle_down) / 0.5];
+        let top = Top {
+            volume: &gpu_hot,
+            transfer: TransferFunction::new(glow.to_vec()).unwrap(),
+        };
+        let job = RaycastJob::new(&gpu_base, camera, glass.clone(), FULL).with_top(top, FULL);
+        let shown = drawn(raycaster(), &job, size);
+        // The middle of what is red, by its weight.
+        let (mut sum, mut at) = (0.0, [0.0; 2]);
+        for (i, p) in shown.iter().enumerate() {
+            let red = (p[0] - p[1]).max(0.0);
+            sum += red;
+            at[0] += red * (i % 101) as f64;
+            at[1] += red * (i / 101) as f64;
+        }
+        let at = at.map(|v| v / sum);
+        assert!(
+            difference(&at, &wanted) < 0.1,
+            "{from:?}: {at:?} {wanted:?}"
+        );
+        // Nothing else is red, such as a mirrored one.
+        let far = shown.iter().enumerate().filter(|(i, p)| {
+            let beside = [(i % 101) as f64 - wanted[0], (i / 101) as f64 - wanted[1]];
+            beside[0].hypot(beside[1]) > 16.0 && p[0] - p[1] > -0.09
+        });
+        assert_eq!(far.count(), 0, "{from:?}");
+    }
+}
+
+#[test]
+fn a_volume_on_top_without_anything_changes_nothing() {
+    let (device, queue) = gpu_or_skip!();
+    let data = tilted([31, 27, 15], noise);
+    let (base, second) = (upload(&data), upload(&other()));
+    let size = [64, 48];
+    let camera = Camera::fit(base.shape(), ViewFrom::Left, Projection::Orthographic, size);
+    let mode = colorful(Some(Shading::default()));
+    let clear = |volume| Top {
+        volume,
+        transfer: TransferFunction::new(vec![point(0.0, [1.0; 3], 0.0)]).unwrap(),
+    };
+    let alone = RaycastJob::new(&base, camera, mode.clone(), FULL);
+    // The same volume, so that the samples are the same ones.
+    let both = alone.clone().with_top(clear(&base), FULL);
+    assert_eq!(alone.gap, both.gap);
+    let pictures = [&alone, &both].map(|job| drawn(raycaster(), job, size));
+    for (a, b) in pictures[0].iter().zip(&pictures[1]) {
+        assert!(difference(a, b) <= 1.01 / 255.0, "{a:?} {b:?}");
+    }
+    // The finer voxels of either decide about the samples.
+    let job = alone.clone().with_top(clear(&second), FULL);
+    assert!((job.gap - 0.4).abs() < 1e-9, "{}", job.gap);
+    let job = RaycastJob::new(&second, camera, mode, FULL).with_top(clear(&base), FULL);
+    assert!((job.gap - 0.4).abs() < 1e-9, "{}", job.gap);
+    // One that is ten metres away takes no more samples than a ray may have.
+    let mut away = other();
+    away.first_slice.origin[2] += 10_000.0;
+    let away = upload(&away);
+    let job = alone.clone().with_top(clear(&away), FULL);
+    assert!(job.longest() / job.gap < f64::from(MAX_RAY_SAMPLES));
+    let shown = drawn(raycaster(), &job, [4, 4]);
+    assert_eq!(shown.len(), 16);
+    // Two projections are two pictures.
+    let job = RaycastJob::new(&base, camera, project(SlabMode::Max), FULL);
+    let job = job.with_top(clear(&second), FULL);
+    let target = raycaster().target(device, &job.mode, size).unwrap();
+    let result = raycaster().submit_job(device, queue, &job, &target);
+    assert!(matches!(result, Err(RenderError::InvalidRaycast(_))));
 }
 
 /// Rounding errors in even material must not look like a surface.

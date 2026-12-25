@@ -29,6 +29,7 @@ enum Act {
     Jpeg,
     Png,
     Tiff,
+    Raw,
     MetaData,
     Burn,
     Anonymize,
@@ -299,7 +300,7 @@ impl App {
         match act {
             Act::ShowDatabase | Act::Query => open,
             Act::Import => open && self.importing.is_none(),
-            Act::Send | Act::Mail | Act::Export | Act::Burn | Act::Anonymize => {
+            Act::Send | Act::Mail | Act::Export | Act::Raw | Act::Burn | Act::Anonymize => {
                 open && studies() > 0
             }
             Act::Print | Act::Report | Act::Jpeg | Act::Png | Act::Tiff => open && studies() == 1,
@@ -340,6 +341,12 @@ impl App {
                 self.in_browser(|browser, cx| browser.export(cx));
             }
             Act::Export => self.ask(to(Kind::Media, Command::Export(studies))),
+            Act::Raw => match front.is_list().then(|| self.browser.chosen_series()) {
+                Some(series) if !series.is_empty() => {
+                    self.ask(to(Kind::Media, Command::ExportSeriesRaw(series)));
+                }
+                _ => self.ask(to(Kind::Media, Command::ExportRaw(studies))),
+            },
             Act::Jpeg => self.export_images(front, movie::Format::Jpeg),
             Act::Png => self.export_images(front, movie::Format::Png),
             Act::Tiff => self.export_images(front, movie::Format::Tiff),
@@ -463,6 +470,7 @@ impl App {
             self.entry(ui, "Export to JPEG…", Act::Jpeg, front);
             self.entry(ui, "Export to PNG…", Act::Png, front);
             self.entry(ui, "Export to TIFF…", Act::Tiff, front);
+            self.entry(ui, "Export to Raw Data…", Act::Raw, front);
             self.entry(ui, "Export to DICOM File(s)…", Act::Export, front);
         });
         self.entry(ui, "Send by E-mail…", Act::Mail, front);

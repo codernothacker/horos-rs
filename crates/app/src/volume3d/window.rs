@@ -1,6 +1,7 @@
 //! One 3D window: its series on the way from the library to the screen.
 
 use super::cuts::Cuts;
+use super::fusion::{Adding, SavedOver};
 use super::gpu::{Detail, Gfx};
 use super::scene::{Mode, SavedScene, Scene};
 use crate::browser::date;
@@ -32,7 +33,7 @@ pub struct Env<'a> {
 }
 
 impl Env<'_> {
-    fn options(&self) -> BuildOptions {
+    pub fn options(&self) -> BuildOptions {
         BuildOptions {
             max_bytes: self.room,
             ..Default::default()
@@ -40,7 +41,7 @@ impl Env<'_> {
     }
 
     /// The main window draws all others.
-    fn wake(&self) -> impl Fn() + Send + Sync + use<> + 'static {
+    pub fn wake(&self) -> impl Fn() + Send + Sync + use<> + 'static {
         let ctx = self.services.tasks.bus.ctx().clone();
         move || ctx.request_repaint_of(ViewportId::ROOT)
     }
@@ -91,6 +92,10 @@ pub struct Window {
     pub series: SeriesId,
     pub study: Option<Study>,
     pub stage: Stage,
+    /// Another series on top, on its way.
+    pub adding: Adding,
+    /// To be there again when the volume is.
+    pub(super) saved_over: Option<SavedOver>,
     /// The one that was picked.
     part: Option<usize>,
     saved: Option<SavedScene>,
@@ -98,7 +103,7 @@ pub struct Window {
     pub first: First,
     /// When the volume shows only a part of the series.
     note: Option<String>,
-    requests: u64,
+    pub(super) requests: u64,
     /// When its volume was asked for.
     as_of: AsOf,
     /// What is hidden, for a new start of the program. It goes with the window.
@@ -129,8 +134,17 @@ pub enum First {
     Inside,
 }
 
+/// `CT 4`
+pub fn short_name(row: &SeriesRow) -> String {
+    let number = row.series_number.map(|n| format!(" {n}"));
+    match &*row.modality {
+        "" => format!("Series{}", number.unwrap_or_default()),
+        modality => format!("{modality}{}", number.unwrap_or_default()),
+    }
+}
+
 /// `CT 4 Bone`
-fn series_name(row: &SeriesRow) -> String {
+pub fn series_name(row: &SeriesRow) -> String {
     let number = row.series_number.map(|n| n.to_string());
     let parts = [
         row.modality.clone(),
@@ -167,6 +181,8 @@ impl Window {
             series,
             study: None,
             stage: Stage::Finding,
+            adding: Adding::Nothing,
+            saved_over: None,
             part: None,
             saved: None,
             first: First::Mode(Mode::default()),
@@ -185,6 +201,7 @@ impl Window {
     pub fn again(saved: SavedWindow, env: &Env) -> Self {
         let mut window = Self::open(saved.tab, SeriesId(saved.series), env);
         window.part = saved.part;
+        window.saved_over = saved.scene.as_ref().and_then(|s| s.over.clone());
         window.saved = saved.scene;
         if saved.inside {
             window.first = First::Inside;
@@ -199,7 +216,11 @@ impl Window {
             part: self.part,
             inside: self.first == First::Inside,
             scene: match &self.stage {
-                Stage::Ready(scene) => Some(scene.save()),
+                Stage::Ready(scene) => {
+                    let mut saved = scene.save();
+                    saved.over = saved.over.or_else(|| self.saved_over.clone());
+                    Some(saved)
+                }
                 // Not there yet, but not forgotten either.
                 _ => self.saved.clone(),
             },
@@ -268,9 +289,13 @@ impl Window {
     }
 
     pub fn found(&mut self, request: u64, found: Result<Box<Found>, String>, env: &Env) {
-        if request != self.requests {
+        let mut found = Some(found);
+        if self.found_on_top(request, &mut found, env) || request != self.requests {
             return;
         }
+        let Some(found) = found else {
+            return;
+        };
         let mut found = match found {
             Ok(found) => found,
             Err(e) => {
@@ -352,6 +377,13 @@ impl Window {
                 self.pick(part, env);
             }
         }
+        if let (Stage::Ready(scene), Adding::Nothing) = (&self.stage, &self.adding)
+            && scene.over.is_none()
+            && let Some(over) = &self.saved_over
+        {
+            self.fuse(over.series(), env);
+        }
+        self.adding_logic(env);
         if let Stage::Ready(scene) = &mut self.stage {
             scene.logic(env.gfx);
             if let Some(position) = scene.picked() {
@@ -368,6 +400,7 @@ impl Window {
             Ok(scene) => scene,
             Err(e) => return Stage::Failed(e.to_string(), false),
         };
+        scene.short = row.map(short_name).unwrap_or_else(|| "Series".into());
         scene.note = self.note.clone();
         scene.ids = self.study.as_ref().map(|s| (s.row.id, self.series));
         scene.wake = Arc::clone(&self.wake);
@@ -384,6 +417,9 @@ impl Window {
 
     /// Everything that can be shown is on screen. A tab behind another one shows nothing.
     pub fn settled(&self, needs_gpu: bool) -> bool {
+        if matches!(self.adding, Adding::Finding(..) | Adding::Loading(..)) {
+            return false;
+        }
         match &self.stage {
             Stage::Finding | Stage::Loading(_) => false,
             Stage::Parts(_) | Stage::Failed(..) => true,
@@ -409,7 +445,12 @@ impl Window {
             Stage::Ready(scene) => scene.state(),
         };
         let drawn = self.drawn || self.was_drawn;
-        format!("3D {}: drawn {drawn}, {stage}", self.tab)
+        let adding = match &self.adding {
+            Adding::Nothing => "",
+            Adding::Finding(..) | Adding::Loading(..) => "loading another series, ",
+            _ => "another series is not on top, ",
+        };
+        format!("3D {}: drawn {drawn}, {adding}{stage}", self.tab)
     }
 
     pub fn error(&self) -> Option<String> {
@@ -430,14 +471,19 @@ fn only(label: &str) -> String {
     format!("Only {label} of this series.")
 }
 
-fn failed(error: &BuildError) -> Stage {
-    let more = match error {
+/// What can help.
+pub fn more_room(error: &BuildError) -> &'static str {
+    match error {
         BuildError::TooLarge { .. } => {
             " Close other 3D or MPR windows, or allow more memory for volumes below."
         }
         BuildError::OutOfMemory { .. } => " Close other programs, or 3D or MPR windows.",
         _ => "",
-    };
+    }
+}
+
+fn failed(error: &BuildError) -> Stage {
+    let more = more_room(error);
     let again = matches!(
         error,
         BuildError::Cancelled

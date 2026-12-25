@@ -40,6 +40,15 @@ impl TransferFunction {
         Ok(Self(points))
     }
 
+    /// White, and so thin that no ray ends in it.
+    pub(crate) fn faint() -> Self {
+        Self(vec![TransferPoint {
+            value: 0.0,
+            color: [1.0; 3],
+            opacity: 1e-6,
+        }])
+    }
+
     pub fn points(&self) -> &[TransferPoint] {
         &self.0
     }

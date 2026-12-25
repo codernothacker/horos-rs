@@ -112,7 +112,7 @@ impl Scene {
     }
 
     /// Of one eye: -1 for the left one, 1 for the right one. The same for both without stereo.
-    pub fn wanted_by(&self, gfx: &Gfx, eye: f64) -> Option<Wanted> {
+    pub fn wanted_by(&self, gfx: &Arc<Gfx>, eye: f64) -> Option<Wanted> {
         let mut wanted = self.wanted_middle(gfx)?;
         if self.stereo.is_on()
             && let Some([distance, _]) = wanted.camera.projection.eye()

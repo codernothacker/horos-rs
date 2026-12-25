@@ -122,7 +122,7 @@ pub fn steps() -> Steps {
 }
 
 /// The width of the main window. A small screen may not have room for the widest one.
-struct Size(f32);
+pub struct Size(pub f32);
 
 impl Step for Size {
     fn name(&self) -> String {

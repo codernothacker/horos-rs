@@ -224,13 +224,13 @@ pub fn series(app: &App, description: &str) -> Result<SeriesId, String> {
     found.map(|s| s.id).ok_or("no such series".into())
 }
 
-struct Open {
+pub struct Open {
     name: &'static str,
     tab: u32,
     series: &'static str,
 }
 
-fn open(name: &'static str, tab: u32, series: &'static str) -> Box<dyn Step> {
+pub fn open(name: &'static str, tab: u32, series: &'static str) -> Box<dyn Step> {
     Box::new(Open { name, tab, series })
 }
 
@@ -454,7 +454,7 @@ impl Step for Surface {
 }
 
 /// Adds the picture to the study.
-struct Save(u32);
+pub struct Save(pub u32);
 
 impl Step for Save {
     fn name(&self) -> String {
@@ -559,10 +559,10 @@ impl Step for Bone {
 }
 
 /// Turns the volume in every frame, as a drag does. Drafts may be shown until it stops.
-struct Drag {
-    name: &'static str,
-    left: u32,
-    drafts: u32,
+pub struct Drag {
+    pub name: &'static str,
+    pub left: u32,
+    pub drafts: u32,
 }
 
 impl Step for Drag {

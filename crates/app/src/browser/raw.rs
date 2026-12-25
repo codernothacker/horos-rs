@@ -9,11 +9,13 @@ use super::{Browser, words};
 use crate::theme;
 use eframe::egui::{self, Button, ColorImage, ComboBox, DragValue, TextureHandle, Ui, vec2};
 use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use viewer_dicom_core::{
-    RawAbout, RawError, RawFormat, RawKind, RawPreview, raw_preview, raw_to_dicom,
+    RAW_HEADER_MAX, RawAbout, RawDescription, RawError, RawFormat, RawKind, RawPlace, RawPreview,
+    raw_preview, raw_to_dicom,
 };
 use viewer_library::Library;
 
@@ -29,6 +31,10 @@ pub struct RawDialog {
     /// Width and height of a pixel and the distance of the images, as they are typed. Nobody
     /// types them for the user: lengths that are wrong would look like true ones.
     pub sizes: [String; 3],
+    /// What a description beside the file says about the patient.
+    place: Option<RawPlace>,
+    /// Whether there is one, or why it is of no use.
+    described: Option<Result<(), String>>,
     /// Shown, from 0.
     frame: u32,
     pub name: String,
@@ -88,8 +94,9 @@ fn number<T: egui::emath::Numeric>(
 
 impl RawDialog {
     fn new(path: PathBuf) -> Self {
+        let (path, description) = described(path);
         let size = std::fs::metadata(&path).map(|m| m.len());
-        Self {
+        let mut dialog = Self {
             path,
             size: size.map_err(|e| format!("The file cannot be read: {}", e.kind())),
             // As in Horos, but for the type, which it has as 16 bits, signed.
@@ -104,6 +111,8 @@ impl RawDialog {
                 distance: None,
             },
             sizes: Default::default(),
+            place: None,
+            described: None,
             frame: 0,
             name: "Raw Data".into(),
             id: "RD0001".into(),
@@ -114,7 +123,14 @@ impl RawDialog {
             running: false,
             error: None,
             focused: false,
-        }
+        };
+        dialog.described = description.map(|description| {
+            let description = description?;
+            dialog.type_all(description.format);
+            dialog.place = description.order.place();
+            Ok(())
+        });
+        dialog
     }
 
     pub fn runs(&self) -> bool {
@@ -165,12 +181,32 @@ impl RawDialog {
                     });
                 });
                 self.fit_ui(ui, size);
+                match &self.described {
+                    Some(Ok(())) => {
+                        ui.label(
+                            "The sizes and the type are those of the description beside the \
+                             file (.mhd).",
+                        );
+                    }
+                    Some(Err(e)) => {
+                        let text = format!("The description beside the file is not used: {e}.");
+                        ui.colored_label(theme::WARN, text);
+                    }
+                    None => {}
+                }
+                let place = "The description also says how the patient lies in the images, and \
+                             the letters at their sides follow it.";
+                let known = self.place.is_some() && matches!(self.known(), Ok((Some(_), Some(_))));
                 ui.colored_label(
                     theme::DIM,
-                    "The file does not say how the patient lies in the images. When all sizes \
+                    if known {
+                        place
+                    } else {
+                        "The file does not say how the patient lies in the images. When all sizes \
                      are known, the letters at their sides are a guess with a question mark: \
                      columns to the left, rows to the back, images to the head. The series says \
-                     so in its name.",
+                     so in its name."
+                    },
                 );
                 match self.known() {
                     Err(e) => ui.colored_label(theme::ERROR, e),
@@ -416,13 +452,44 @@ impl RawDialog {
         let progress = list.begin_incoming(Kind::Raw);
         let (path, format) = (self.path.clone(), self.format);
         let words = [&self.name, &self.id, &self.description].map(Clone::clone);
+        let place = self.place;
         list.long(move |library| {
-            let made = make(library, &path, &format, &words, &progress);
+            let made = make(library, &path, &format, place, &words, &progress);
             Done::CameIn(match made {
                 Err(RawError::Cancelled) => None,
                 made => Some(made.map_err(|e| e.to_string())),
             })
         });
+    }
+}
+
+/// The file with the pixels, and what a description says: the file itself when it is one, or
+/// the one beside it with the same name.
+fn described(path: PathBuf) -> (PathBuf, Option<Result<RawDescription, String>>) {
+    let is_one = path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("mhd"));
+    let beside = match is_one {
+        true => path.clone(),
+        false => path.with_extension("mhd"),
+    };
+    let read = || {
+        let file = File::open(&beside).ok()?;
+        let mut text = Vec::new();
+        file.take(RAW_HEADER_MAX).read_to_end(&mut text).ok()?;
+        let text = String::from_utf8_lossy(&text).into_owned();
+        Some(RawDescription::read(&text).map_err(|e| e.to_string()))
+    };
+    match read() {
+        Some(Ok(description)) => {
+            let pixels = path.with_file_name(&description.file);
+            // It may belong to another file.
+            if !is_one && pixels != path {
+                return (path, None);
+            }
+            (pixels, Some(Ok(description)))
+        }
+        other => (path, other),
     }
 }
 
@@ -472,6 +539,7 @@ fn make(
     library: &Library,
     path: &Path,
     format: &RawFormat,
+    place: Option<RawPlace>,
     [name, id, description]: &[String; 3],
     progress: &Arc<Progress>,
 ) -> Result<PathBuf, RawError> {
@@ -500,6 +568,7 @@ fn make(
         study_description: description,
         date: &date.to_string(),
         time: &time.to_string(),
+        place,
     };
     let mut uid = || crate::volume3d::save::new_uid().map_err(std::io::Error::other);
     raw_to_dicom(

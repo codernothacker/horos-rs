@@ -19,6 +19,7 @@ pub mod metadata;
 pub mod migrate;
 pub mod mpr;
 pub mod network;
+pub mod output;
 pub mod pacs;
 pub mod plugins;
 pub mod print;
@@ -49,7 +50,7 @@ fn main() {
         Some("pacs") => Some(pacs::make(&folder)),
         Some("network" | "share") => Some(network::make(&folder)),
         // The same studies: they have what belongs together, and what does not.
-        Some("mpr" | "combine") => Some(mpr::make(&folder)),
+        Some("mpr" | "combine" | "fused3d") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),
         Some("fly") => Some(fly::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),
@@ -60,6 +61,7 @@ fn main() {
             let made = media::make(&folder);
             Some(made.and_then(|n| Ok(n + media::with_rois(&folder)?)))
         }
+        Some("output") => Some(output::make(&folder)),
         Some("report") => Some(report::make(&folder)),
         Some("tools") => Some(tools::make(&folder)),
         Some("roi" | "measure") => Some(roi::make(&folder)),

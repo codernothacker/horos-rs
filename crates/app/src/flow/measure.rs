@@ -547,10 +547,7 @@ impl Volume {
                 let scene = f.mpr.window(self.tab)?.scene()?;
                 scene.marks(viewer_mpr::View::Axial)
             }
-            Kind::Volume3d => {
-                let marks = f.volume3d.window(self.tab)?.scene()?.marks();
-                marks.into_iter().map(str::to_owned).collect()
-            }
+            Kind::Volume3d => f.volume3d.window(self.tab)?.scene()?.marks(),
             _ => f.cpr.window(self.tab)?.marks(),
         })
     }

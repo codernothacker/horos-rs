@@ -305,6 +305,9 @@ pub enum Command {
     /// To a folder, disc image or archive.
     Export(Vec<StudyId>),
     ExportSeries(Vec<SeriesId>),
+    /// The values of the pixels, with a description beside them.
+    ExportRaw(Vec<StudyId>),
+    ExportSeriesRaw(Vec<SeriesId>),
     /// A disc image, which the system burns.
     Burn(Vec<StudyId>),
     /// Files, folders and discs. Those with a DICOMDIR let the user choose, the others are
@@ -427,6 +430,12 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
         let ids = series.iter().map(|s| s.id).collect();
         services.ask(Request::To(Kind::Media, Command::ExportSeries(ids)));
     }
+    let export = Button::new("Export to Raw Data\u{2026}");
+    let images = series.iter().any(|s| s.frame_count > 0);
+    if ui.add_enabled(images, export).clicked() {
+        let ids = series.iter().map(|s| s.id).collect();
+        services.ask(Request::To(Kind::Media, Command::ExportSeriesRaw(ids)));
+    }
 }
 
 /// The same for whole studies.
@@ -470,6 +479,15 @@ pub fn study_entries(ui: &mut Ui, services: Services, studies: &[StudyId]) {
     let export = ui.add_enabled(!studies.is_empty(), Button::new("Export…"));
     if export.on_hover_text(hint).clicked() {
         let command = Command::Export(studies.to_vec());
+        services.ask(Request::To(Kind::Media, command));
+    }
+    let hint = "The values of the pixels, with a text that says what is in the file";
+    let raw = ui.add_enabled(
+        !studies.is_empty(),
+        Button::new("Export to Raw Data\u{2026}"),
+    );
+    if raw.on_hover_text(hint).clicked() {
+        let command = Command::ExportRaw(studies.to_vec());
         services.ask(Request::To(Kind::Media, command));
     }
     let pictures = Button::new("Export as JPEG, PNG or TIFF\u{2026}");

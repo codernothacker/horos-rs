@@ -338,7 +338,7 @@ fn edit_curve(ui: &mut Ui, scene: &mut Scene) {
 
 // The picture, or why there is none
 
-fn fraction(done: usize, total: usize) -> Option<f32> {
+pub fn fraction(done: usize, total: usize) -> Option<f32> {
     (total > 0).then(|| done as f32 / total as f32)
 }
 
@@ -422,7 +422,7 @@ fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     }
 }
 
-fn memory(ui: &mut Ui, f: &mut Frame) {
+pub fn memory(ui: &mut Ui, f: &mut Frame) {
     ui.horizontal(|ui| {
         ui.label("Memory for all volumes");
         let field = DragValue::new(&mut f.settings.memory_mb)

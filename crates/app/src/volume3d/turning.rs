@@ -7,7 +7,7 @@
 use super::eye::Eye;
 use super::fly::KeyState;
 use super::gpu::{Gfx, Wanted};
-use super::save::{About, Drawing, Pixels, Series};
+use super::save::{About, Drawing, Pixels, Series, Sources};
 use super::scene::Scene;
 use crate::feature::Request;
 use crate::movie::{Format, Output, Target, Trouble, encoder};
@@ -16,7 +16,6 @@ use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, channel, sync_channel};
-use viewer_dicom_core::DicomFile;
 use viewer_flight::Key;
 use viewer_library::{SeriesId, StudyId};
 
@@ -207,6 +206,7 @@ impl Scene {
         let (done, job) = channel();
         let (gfx, wake) = (Arc::clone(gfx), Arc::clone(&self.wake));
         let library = services.library.clone();
+        let top = self.both().map(|b| b.1);
         services.tasks.detached("3d-film", move |bus| {
             // The window gives no more of them when it was stopped.
             let next = || -> Result<(Pixels, About), Trouble> {
@@ -243,20 +243,16 @@ impl Scene {
                 Goal::Study(study, series) => {
                     let write = || -> Result<String, Trouble> {
                         let failed = |e: String| Trouble::Failed(e);
-                        let files = library.series_files(*series);
-                        let files = files.map_err(|e| failed(e.to_string()))?;
-                        let file = files.iter().find(|f| f.has_pixels);
-                        let file = file.ok_or(failed("the files of the series are gone".into()))?;
-                        let source = DicomFile::open(&file.path);
-                        let source = source.map_err(|e| failed(e.to_string()))?;
+                        let sources = Sources::open(&library, *series, top);
+                        let sources = sources.map_err(failed)?;
                         let mut made = Series::new(&library, "Fly Thru").map_err(failed)?;
                         for _ in 0..count {
                             let (pixels, about) = next()?;
-                            made.add(&source, &pixels, &about).map_err(failed)?;
+                            made.add(&sources, &pixels, &about).map_err(failed)?;
                         }
                         // Not before all of them are there, so that no part of a flight can be
                         // taken for the whole.
-                        made.take_in(&library, file.study).map_err(failed)?;
+                        made.take_in(&library, sources.study).map_err(failed)?;
                         Ok("The flight is in the study, in the series \"Fly Thru\".".into())
                     };
                     let result = write();

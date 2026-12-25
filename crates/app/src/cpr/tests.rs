@@ -884,3 +884,107 @@ fn a_frame_without_a_change_computes_no_picture() {
     p.run_steps(30);
     assert_eq!(numbers(&mut p), hidden);
 }
+
+/// Written, opened again, and refused where it does not belong.
+#[test]
+fn a_path_is_kept_in_a_file() {
+    use super::files::Said;
+    let _alone = alone();
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let tab = with_path(&mut p);
+    let file = folder.path().join("path.cprpath");
+    let to = |p: &mut Program, tab, file: &Path| {
+        let w = window(p, tab);
+        w.files.save_to(file.into(), &w.curve, &w.planes)
+    };
+    let from = |p: &mut Program, tab, file: &Path| {
+        let w = window(p, tab);
+        w.files.open_from(file, &w.planes);
+        p.step();
+        until(p, "the path", settled);
+        p.step();
+        curve(p, tab).said.clone()
+    };
+    curve(&mut p, tab).shape.turn = 0.5;
+    curve(&mut p, tab).apart_mm = 7.0;
+    let before = curve(&mut p, tab).to_file();
+    let made = curve(&mut p, tab).path.clone().unwrap();
+    to(&mut p, tab, &file).unwrap();
+    p.step();
+    assert_eq!(
+        curve(&mut p, tab).said,
+        Some(Said::Fine("The path is saved.".into()))
+    );
+    assert!(p.query_by_label("The path is saved.").is_some());
+    // Not what belongs to the patient.
+    let text = std::fs::read_to_string(&file).unwrap();
+    for word in ["Example", "EX-5000", "Curved tube"] {
+        assert!(!text.contains(word), "{word}");
+    }
+
+    curve(&mut p, tab).clear();
+    curve(&mut p, tab).shape.turn = 0.0;
+    p.step();
+    assert!(matches!(from(&mut p, tab, &file), Some(Said::Fine(_))));
+    let c = curve(&mut p, tab);
+    let again = c.to_file();
+    assert!((again.turn, again.apart_mm) == (0.5, 7.0) && !c.is_proposed());
+    for (a, b) in again.points.iter().zip(&before.points) {
+        assert!(far(*a, *b) < 1e-9);
+    }
+    // The same picture: also the direction across the path is that of before.
+    let now = c.path.clone().unwrap();
+    for arc in [0.0, 50.0, made.length().mm()] {
+        assert!(far(now.at(arc).normal, made.at(arc).normal) < 1e-6);
+    }
+    c.undo();
+    assert!(c.points().is_empty() && c.said.is_none());
+
+    // One that was found and that nobody has checked is still not checked.
+    let unchecked = text.replace("\"unchecked\": false", "\"unchecked\": true");
+    assert_ne!(unchecked, text);
+    std::fs::write(&file, unchecked).unwrap();
+    from(&mut p, tab, &file);
+    assert!(curve(&mut p, tab).is_proposed());
+    std::fs::write(&file, &text).unwrap();
+
+    // Other images have the path of before.
+    let space = volume(&mut p, tab).space().frame_of_reference_uid;
+    let with = |key: &str, value: serde_json::Value| {
+        let mut file: serde_json::Value = serde_json::from_str(&text).unwrap();
+        file["series"] = serde_json::json!(["1.2.3"]);
+        file[key] = value;
+        file.to_string()
+    };
+    let wrong = with("series", serde_json::json!(["1.2.3"]));
+    let elsewhere = with("frame_of_reference", "1.2.4".into());
+    let points = curve(&mut p, tab).points().to_vec();
+    for (what, contents) in [
+        ("other images", elsewhere.as_bytes()),
+        ("no file with a path", b"bplist00".as_slice()),
+    ] {
+        std::fs::write(&file, contents).unwrap();
+        let Some(Said::Failed(said)) = from(&mut p, tab, &file) else {
+            panic!("{what} are opened");
+        };
+        assert!(said.contains(what), "{said}");
+        assert_eq!(curve(&mut p, tab).points(), points);
+    }
+    for path in [folder.path().to_owned(), folder.path().join("none")] {
+        assert!(matches!(from(&mut p, tab, &path), Some(Said::Failed(_))));
+    }
+    // In the same space it is opened, and says that it is from another series.
+    if space.is_some() {
+        std::fs::write(&file, &wrong).unwrap();
+        let Some(Said::Other(said)) = from(&mut p, tab, &file) else {
+            panic!("it does not say that the series is another one");
+        };
+        assert!(said.contains("another series"), "{said}");
+    }
+
+    // Both can be found.
+    testing::open_menu(&mut p, "Path File");
+    assert!(p.query_by_label("Save curved path...").is_some());
+    assert!(p.query_by_label("Open curved path...").is_some());
+}

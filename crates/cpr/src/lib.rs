@@ -8,6 +8,7 @@
 //!    [`CurvedView::draft`].
 //! 3. A [`CrossSection`] is a plane at a right angle to the path, for the reslicer.
 //! 4. [`find_centreline`] proposes the points between two places in a vessel with contrast.
+//! 5. [`write_path`] and [`read_path`] keep a path in a file and check that it fits.
 //!
 //! Patient space is DICOM LPS in millimetres. Pixel coordinates are `[column, row]`, whole at
 //! the centres. The path runs down the image; Horos draws it from left to right.
@@ -33,6 +34,7 @@
 mod centreline;
 mod compute;
 mod editor;
+mod file;
 mod math;
 mod measure;
 mod path;
@@ -43,6 +45,10 @@ mod view;
 pub use centreline::{Centreline, CentrelineError, CentrelineOptions, find_centreline};
 pub use compute::{ComputeError, CurvedImage, compute, slab_samples};
 pub use editor::{Edit, PathEditor};
+pub use file::{
+    EXTENSION, FileError, Fit, Images, MAX_FILE_BYTES, SavedPath, read as read_path,
+    write as write_path,
+};
 pub use measure::{
     AcrossMm, Axes, AxisDistance, CentrelineMm, Measurement, ProjectionMm, StraightMm,
 };

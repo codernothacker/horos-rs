@@ -13,6 +13,8 @@ workspace = true
 viewer-types = { path = "../types" }
 viewer-mpr = { path = "../mpr" }
 thiserror = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 
 [dev-dependencies]
 # The CPU reference for reslicing: a straight path must give the same picture as a plane.

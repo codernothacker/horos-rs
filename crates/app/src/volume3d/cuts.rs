@@ -150,6 +150,8 @@ pub struct Target {
     pub gfx: Arc<Gfx>,
     pub volume: GpuVolume,
     pub number: u64,
+    /// The series on top, which is not cut but needs its own shader beside a mask.
+    pub top: Option<GpuVolume>,
 }
 
 #[derive(Default)]
@@ -628,6 +630,10 @@ fn draw(target: &Target, edit: &VolumeEdit) -> Result<Drawn, RenderError> {
     };
     gfx.caster
         .prepare(&gfx.device, &gfx.queue, &target.volume, true)?;
+    if let Some(top) = &target.top {
+        // If this fails, the picture says why.
+        let _ = gfx.prepare_pair(&target.volume, top, true);
+    }
     Ok(Drawn {
         mask,
         revision: edit.revision(),

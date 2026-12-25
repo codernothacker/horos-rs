@@ -8,6 +8,7 @@
 //! it was made, and everything drawn over it has to follow that.
 
 use crate::mpr::coarse::coarser;
+use crate::mpr::gpu::Looks;
 use crate::mpr::look::{CLUTS, Look, Opacity};
 use crate::tasks::lock;
 use crate::timing;
@@ -21,12 +22,12 @@ use std::time::{Duration, Instant};
 use viewer_mpr::SeriesVolume;
 use viewer_render::wgpu;
 use viewer_render::{
-    Camera, CropBox, DisplayParams, FULL, Glass, GpuClut, GpuImage, GpuVolume, Interpolation,
-    Layer, Pick, Preparation, Quality, RayMode, RaycastJob, RaycastPasses, RaycastTarget,
-    Raycaster, RenderError, Renderer, ScalarFormat, ViewSlot, ViewTransform, VolumeMask,
-    VolumeOptions, VolumeShape, headless,
+    Affine2, Camera, CropBox, DisplayParams, FULL, Glass, GpuClut, GpuImage, GpuVolume,
+    Interpolation, Layer, Overlay, Pick, Preparation, Quality, RayMode, RaycastJob, RaycastPasses,
+    RaycastTarget, Raycaster, RenderError, Renderer, ScalarFormat, Top, TransferFunction, ViewSlot,
+    ViewTransform, VolumeMask, VolumeOptions, VolumeShape, headless,
 };
-use viewer_types::{Volume, dot};
+use viewer_types::Volume;
 
 /// How much work the adapter gets, in samples as `viewer-render` counts them.
 #[derive(Clone, Copy, Debug)]
@@ -119,16 +120,21 @@ pub struct Gfx {
     glasses_wanted: AtomicBool,
     target: wgpu::TextureFormat,
     pub caster: Raycaster,
-    cluts: Vec<GpuClut>,
+    /// For each of [`Opacity::ALL`].
+    cluts: [Vec<GpuClut>; 4],
     pace: Pace,
-    /// For projections and for volume rendering.
-    speeds: Mutex<[Speed; 2]>,
+    /// For projections, for volume rendering, and for that with another series in it.
+    speeds: Mutex<[Speed; 3]>,
     /// What `viewer-render` measured, samples in a second.
-    trials: Mutex<[Option<f64>; 2]>,
+    trials: Mutex<[Option<f64>; 3]>,
     /// How many pictures were handed out.
     pictures: AtomicU64,
     /// Somebody waits for the shader for volume rendering.
     rendering_wanted: AtomicBool,
+    /// The shader for a volume rendering with another series in it is being made.
+    making_pair: AtomicBool,
+    /// It could not be made. Then the picture says why.
+    no_pair: AtomicBool,
     /// As if the shader for volume rendering was still being made.
     #[cfg(test)]
     pub no_rendering: AtomicBool,
@@ -207,9 +213,9 @@ impl Speed {
 }
 
 /// Of [`Gfx::speeds`].
-fn kind(mode: &RayMode) -> usize {
-    usize::from(matches!(mode, RayMode::Volume(_)))
-}
+const PROJECTION: usize = 0;
+const RENDERING: usize = 1;
+const TOGETHER: usize = 2;
 
 /// Volumes and pictures cannot be compared, so each gets a number.
 static NUMBERS: AtomicU64 = AtomicU64::new(1);
@@ -228,19 +234,23 @@ impl Gfx {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Arc<Self>, RenderError> {
         let caster = Raycaster::new(device)?.with_pass_limit(pace.piece);
-        let tables = CLUTS.iter().map(|c| c.table(Opacity::Solid));
         Ok(Arc::new(Self {
             renderer: Renderer::new(device, queue, target)?,
             glasses: OnceLock::new(),
             glasses_wanted: AtomicBool::new(false),
             target,
             caster,
-            cluts: tables.map(|t| GpuClut::upload(device, queue, &t)).collect(),
+            cluts: Opacity::ALL.map(|opacity| {
+                let tables = CLUTS.iter().map(|c| c.table(opacity));
+                tables.map(|t| GpuClut::upload(device, queue, &t)).collect()
+            }),
             pace,
-            speeds: Mutex::new([Speed::START; 2]),
+            speeds: Mutex::new([Speed::START; 3]),
             trials: Mutex::default(),
             pictures: AtomicU64::new(0),
             rendering_wanted: AtomicBool::new(false),
+            making_pair: AtomicBool::new(false),
+            no_pair: AtomicBool::new(false),
             #[cfg(test)]
             no_rendering: AtomicBool::new(false),
             device: device.clone(),
@@ -261,6 +271,65 @@ impl Gfx {
             self.rendering_wanted.store(true, Ordering::Relaxed);
         }
         ready
+    }
+
+    /// The same for what the series on top needs besides. Asking has it made, so that the volume
+    /// can be turned meanwhile.
+    pub fn is_ready_with_top(self: &Arc<Self>, wanted: &Wanted) -> bool {
+        let Some(top) = &wanted.top else {
+            return true;
+        };
+        let masked = wanted.mask.is_some();
+        if let How::Over { .. } = top.how {
+            return self.caster.is_ready(&top.volume, &wanted.mode, false);
+        }
+        if self
+            .caster
+            .is_ready_with_top(&wanted.volume, &top.volume, masked)
+            || self.no_pair.load(Ordering::Relaxed)
+        {
+            return true;
+        }
+        if !self.making_pair.swap(true, Ordering::Relaxed) {
+            let (gfx, volumes) = (
+                Arc::clone(self),
+                (wanted.volume.clone(), top.volume.clone()),
+            );
+            let thread = std::thread::Builder::new().name("3d-pair".into());
+            let started = thread.spawn(move || {
+                let made = caught(|| gfx.prepare_pair(&volumes.0, &volumes.1, masked));
+                drop(volumes);
+                gfx.no_pair.store(made.is_err(), Ordering::Relaxed);
+                gfx.making_pair.store(false, Ordering::Relaxed);
+                (gfx.wake)();
+            });
+            if started.is_err() {
+                self.no_pair.store(true, Ordering::Relaxed);
+            }
+        }
+        false
+    }
+
+    /// Makes the shader for a volume rendering with another series in it. Waits for it.
+    pub fn prepare_pair(
+        &self,
+        volume: &GpuVolume,
+        top: &GpuVolume,
+        masked: bool,
+    ) -> Result<(), RenderError> {
+        let (device, queue) = (&self.device, &self.queue);
+        let made = self
+            .caster
+            .prepare_with_top(device, queue, volume, top, masked)?;
+        self.learn(made, TOGETHER);
+        Ok(())
+    }
+
+    fn learn(&self, made: Vec<Preparation>, kind: usize) {
+        for speed in made.iter().filter_map(|p| p.speed) {
+            lock(&self.trials)[kind] = Some(speed);
+            lock(&self.speeds)[kind].measured(speed, &self.pace);
+        }
     }
 
     /// Whether both eyes can have their colours. The first question has them made.
@@ -286,8 +355,8 @@ impl Gfx {
         self.pace.piece == Pace::SOFTWARE.piece
     }
 
-    pub fn clut(&self, i: usize) -> &GpuClut {
-        &self.cluts[i]
+    pub fn clut(&self, i: usize, opacity: Opacity) -> &GpuClut {
+        &self.cluts[opacity as usize][i]
     }
 
     /// What pixels beside the volume get: black, whatever the window.
@@ -313,8 +382,8 @@ impl Gfx {
     }
 
     /// Samples for one frame.
-    fn budget(&self, mode: &RayMode, draft: bool) -> u64 {
-        let speed = lock(&self.speeds)[kind(mode)].now;
+    fn budget(&self, wanted: &Wanted, draft: bool) -> u64 {
+        let speed = lock(&self.speeds)[wanted.kind()].now;
         let part = if draft { self.pace.draft } else { 1.0 };
         (self.pace.frame as f64 * speed * part) as u64
     }
@@ -450,15 +519,10 @@ impl OnGpu {
 /// Makes the shaders and learns how fast they are.
 fn prepare(gfx: &Gfx, volume: &GpuVolume) -> Result<(), RenderError> {
     let (caster, device, queue) = (&gfx.caster, &gfx.device, &gfx.queue);
-    let learn = |made: Vec<Preparation>, kind: usize| {
-        for speed in made.iter().filter_map(|p| p.speed) {
-            lock(&gfx.trials)[kind] = Some(speed);
-            lock(&gfx.speeds)[kind].measured(speed, &gfx.pace);
-        }
-    };
     let pictures = || gfx.pictures.load(Ordering::Relaxed);
     let before = pictures();
-    learn(caster.prepare_projection(device, queue, volume, false)?, 0);
+    let made = caster.prepare_projection(device, queue, volume, false)?;
+    gfx.learn(made, PROJECTION);
     (gfx.wake)();
     // A window begins with a projection. Its first picture goes before the next shader.
     let begun = Instant::now();
@@ -468,7 +532,8 @@ fn prepare(gfx: &Gfx, volume: &GpuVolume) -> Result<(), RenderError> {
     {
         std::thread::sleep(Duration::from_millis(2));
     }
-    learn(caster.prepare_rendering(device, queue, volume, false)?, 1);
+    let made = caster.prepare_rendering(device, queue, volume, false)?;
+    gfx.learn(made, RENDERING);
     Ok(())
 }
 
@@ -533,7 +598,32 @@ pub struct Wanted {
     pub crop: Option<CropBox>,
     /// What is not hidden, and a number that tells it from others.
     pub mask: Option<(VolumeMask, u64)>,
+    /// Another series.
+    pub top: Option<OnTop>,
     pub size: [u32; 2],
+}
+
+/// The series on top, at its own place in the patient.
+#[derive(Clone)]
+pub struct OnTop {
+    pub volume: GpuVolume,
+    pub number: u64,
+    pub how: How,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum How {
+    /// In a volume rendering: both are in the same space, and a ray goes through both.
+    Within(TransferFunction),
+    /// A projection of its own, laid over that of the volume. `outside` is its value where a
+    /// ray meets nothing.
+    Over { outside: f32 },
+}
+
+impl PartialEq for OnTop {
+    fn eq(&self, other: &Self) -> bool {
+        self.number == other.number && self.how == other.how
+    }
 }
 
 impl PartialEq for Wanted {
@@ -543,6 +633,7 @@ impl PartialEq for Wanted {
             && self.mode == other.mode
             && self.crop == other.crop
             && self.cuts() == other.cuts()
+            && self.top == other.top
             && self.size == other.size
     }
 }
@@ -553,35 +644,85 @@ impl Wanted {
         self.mask.as_ref().map(|m| m.1)
     }
 
+    fn kind(&self) -> usize {
+        match (&self.mode, &self.top) {
+            (RayMode::Projection { .. }, _) => PROJECTION,
+            (RayMode::Volume(_), None) => RENDERING,
+            (RayMode::Volume(_), Some(_)) => TOGETHER,
+        }
+    }
+
     /// The camera as it is, but fewer pixels: a draft shows exactly the same part.
     pub fn job(&self, quality: Quality) -> RaycastJob<'_> {
-        RaycastJob {
+        let job = RaycastJob {
             crop: self.crop,
             mask: self.mask.as_ref().map(|m| &m.0),
             ..RaycastJob::new(&self.volume, self.camera, self.mode.clone(), quality)
+        };
+        match &self.top {
+            Some(OnTop {
+                volume,
+                how: How::Within(transfer),
+                ..
+            }) => {
+                let transfer = transfer.clone();
+                job.with_top(Top { volume, transfer }, quality)
+            }
+            _ => job,
         }
+    }
+
+    /// The projection that is laid over that of [`Self::job`]. What is hidden of the volume is
+    /// not hidden of the other one.
+    pub fn job_on_top(&self, quality: Quality) -> Option<RaycastJob<'_>> {
+        let top = self.top.as_ref()?;
+        let (How::Over { outside }, RayMode::Projection { mode, .. }) = (&top.how, &self.mode)
+        else {
+            return None;
+        };
+        let mode = RayMode::Projection {
+            mode: *mode,
+            outside: *outside,
+        };
+        Some(RaycastJob {
+            crop: self.crop,
+            ..RaycastJob::new(&top.volume, self.camera, mode, quality)
+        })
+    }
+
+    fn jobs(&self, quality: Quality) -> impl Iterator<Item = RaycastJob<'_>> {
+        std::iter::once(self.job(quality)).chain(self.job_on_top(quality))
     }
 
     /// Samples for the whole picture, at most, as `viewer-render` counts them.
     fn cost(&self, quality: Quality) -> u64 {
-        let job = self.job(quality);
-        let shape = self.volume.shape();
-        let part = self.crop.unwrap_or_else(|| CropBox::whole(shape));
-        let [a, b, c] = part.half_axes;
-        let longest = [(1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0)]
-            .map(|(m, n)| {
-                let v: [f64; 3] = std::array::from_fn(|i| a[i] + m * b[i] + n * c[i]);
-                2.0 * dot(v, v).sqrt()
-            })
-            .into_iter()
-            .fold(0.0, f64::max);
-        let each = match &self.mode {
+        self.jobs(quality).map(|j| self.cost_of(&j, quality)).sum()
+    }
+
+    fn cost_of(&self, job: &RaycastJob, quality: Quality) -> u64 {
+        let each = match &job.mode {
             RayMode::Projection { .. } => 1,
             RayMode::Volume(look) if look.shading.is_some() => 8,
             RayMode::Volume(_) => 2,
-        };
+        } + if job.top.is_some() { 2 } else { 0 };
         let [w, h] = quality.size(self.size).map(u64::from);
-        w * h * each * ((longest / job.gap).ceil() as u64 + 1)
+        w * h * each * ((job.longest() / job.gap).ceil() as u64 + 1)
+    }
+}
+
+/// One of the pictures that make the one on the screen.
+struct Part {
+    target: RaycastTarget,
+    passes: RaycastPasses,
+    /// Samples of all of it.
+    cost: u64,
+}
+
+impl Part {
+    /// Samples that were handed out.
+    fn done(&self) -> u64 {
+        let (done, all) = self.passes.progress();
+        (self.cost as f64 * done as f64 / all.max(1) as f64) as u64
     }
 }
 
@@ -589,19 +730,30 @@ impl Wanted {
 struct Work {
     wanted: Wanted,
     quality: Quality,
-    target: RaycastTarget,
-    passes: RaycastPasses,
-    /// Samples of all of it.
-    cost: u64,
+    /// With that of the series on top, if it has its own.
+    parts: Vec<Part>,
     /// Made because nothing moved, so it is of no use when something does.
     finer: bool,
     began: Instant,
 }
 
+impl Work {
+    /// 0 to 1.
+    fn progress(&self) -> f64 {
+        let all: u64 = self.parts.iter().map(|p| p.cost).sum();
+        self.parts.iter().map(Part::done).sum::<u64>() as f64 / all.max(1) as f64
+    }
+
+    fn targets(self) -> Vec<RaycastTarget> {
+        self.parts.into_iter().map(|p| p.target).collect()
+    }
+}
+
 pub struct Shown {
     pub wanted: Wanted,
     pub quality: Quality,
-    target: RaycastTarget,
+    /// One, or a second one of the series on top.
+    targets: Vec<RaycastTarget>,
     number: u64,
 }
 
@@ -610,9 +762,8 @@ impl Shown {
         self.quality == FULL
     }
 
-    #[cfg(test)]
-    pub fn image(&self) -> &GpuImage {
-        self.target.image()
+    pub fn images(&self) -> Vec<GpuImage> {
+        self.targets.iter().map(|t| t.image().clone()).collect()
     }
 }
 
@@ -706,8 +857,8 @@ pub struct Picture {
     /// It is for one of two eyes.
     pub paired: bool,
     work: Option<Work>,
-    /// Used again when it has the right size and format.
-    spare: Option<RaycastTarget>,
+    /// Used again when they have the right size and format.
+    spare: Vec<RaycastTarget>,
     /// What was wanted last, and since when.
     asked: Option<(Wanted, Instant)>,
     waiting: Arc<Mutex<Waiting>>,
@@ -753,7 +904,7 @@ impl Picture {
         if self.work.as_ref().is_some_and(outdated)
             && let Some(work) = self.work.take()
         {
-            self.spare = Some(work.target);
+            self.spare = work.targets();
             self.counts.dropped += 1;
         }
         if self.work.is_none() {
@@ -780,10 +931,10 @@ impl Picture {
     fn next(&self, gfx: &Gfx, wanted: &Wanted, ctx: &egui::Context) -> Option<Quality> {
         let shown = self.latest().filter(|s| s.wanted == *wanted);
         let Some(shown) = shown else {
-            if wanted.cost(FULL) <= gfx.budget(&wanted.mode, false) {
+            if wanted.cost(FULL) <= gfx.budget(wanted, false) {
                 return Some(FULL);
             }
-            let budget = gfx.budget(&wanted.mode, true);
+            let budget = gfx.budget(wanted, true);
             let fits = |q: &&Quality| wanted.cost(**q) <= budget;
             return Some(*DRAFTS.iter().find(fits).unwrap_or(&DRAFTS[4]));
         };
@@ -796,7 +947,7 @@ impl Picture {
             return None;
         }
         // On a slow adapter the picture gets better in steps, each of which is worth waiting for.
-        let budget = gfx.budget(&wanted.mode, false).max(1);
+        let budget = gfx.budget(wanted, false).max(1);
         let soon = (SOON * budget).max(FINER * wanted.cost(shown.quality));
         if wanted.cost(FULL) <= soon {
             return Some(FULL);
@@ -810,12 +961,19 @@ impl Picture {
         let size = quality.size(wanted.size);
         let format = gfx.caster.format_of(&wanted.mode)?;
         let fits = |t: &RaycastTarget| t.image().size() == size && t.texture().format() == format;
-        let target = match self.spare.take().filter(fits) {
-            Some(target) => target,
-            None => gfx.caster.target(&gfx.device, &wanted.mode, size)?,
-        };
-        let job = wanted.job(quality);
-        let passes = gfx.caster.start(&gfx.device, &gfx.queue, &job, &target)?;
+        let mut spare = std::mem::take(&mut self.spare).into_iter().filter(fits);
+        let mut parts = Vec::new();
+        for job in wanted.jobs(quality) {
+            let target = match spare.next() {
+                Some(target) => target,
+                None => gfx.caster.target(&gfx.device, &wanted.mode, size)?,
+            };
+            parts.push(Part {
+                passes: gfx.caster.start(&gfx.device, &gfx.queue, &job, &target)?,
+                cost: wanted.cost_of(&job, quality),
+                target,
+            });
+        }
         if quality == FULL {
             self.counts.fulls += 1;
         } else {
@@ -823,12 +981,10 @@ impl Picture {
         }
         let shown = self.latest().is_some_and(|s| s.wanted == *wanted);
         self.work = Some(Work {
-            cost: wanted.cost(quality),
             finer: shown || quality == FULL,
             wanted: wanted.clone(),
             quality,
-            target,
-            passes,
+            parts,
             began: Instant::now(),
         });
         Ok(())
@@ -860,42 +1016,44 @@ impl Picture {
             }
         }
         // There can be another trial during a picture.
-        if let Some(speed) = work.passes.speed() {
-            let kind = kind(&work.wanted.mode);
+        let kind = work.wanted.kind();
+        for speed in work.parts.iter().filter_map(|p| p.passes.speed()) {
             lock(&gfx.speeds)[kind].tried(speed, &gfx.pace);
             lock(&gfx.trials)[kind] = Some(speed);
         }
-        let budget = gfx.budget(&work.wanted.mode, work.quality != FULL);
-        // By their samples and not by their number: `viewer-render` makes them as small as it
-        // thinks is right for the adapter.
-        let samples = |passes: &RaycastPasses| {
-            let (done, all) = passes.progress();
-            (work.cost as f64 * done as f64 / all.max(1) as f64) as u64
-        };
+        let budget = gfx.budget(&work.wanted, work.quality != FULL);
         let waiting = Arc::clone(&self.waiting);
         gfx.queue.on_submitted_work_done(move || {
             lock(&waiting).began = Some(Instant::now());
         });
-        let before = samples(&work.passes);
-        let (mut finished, mut handed) = (false, 0);
+        // By their samples and not by their number: `viewer-render` makes them as small as it
+        // thinks is right for the adapter.
+        let samples = |parts: &[Part]| parts.iter().map(Part::done).sum::<u64>();
+        let before = samples(&work.parts);
+        // The one after the last pixel says that there is no more.
+        let is_done = |part: &Part| {
+            let (done, all) = part.passes.progress();
+            done == all
+        };
+        let mut handed = 0;
         for _ in 0..PIECES {
-            if work.passes.submit_next(&gfx.device, &gfx.queue)?.is_none() {
-                finished = true;
+            let Some(part) = work.parts.iter_mut().find(|p| !is_done(p)) else {
+                break;
+            };
+            if part.passes.submit_next(&gfx.device, &gfx.queue)?.is_none() {
                 break;
             }
             self.counts.pieces += 1;
-            handed = samples(&work.passes) - before;
+            handed = samples(&work.parts) - before;
             if handed >= budget {
                 break;
             }
         }
-        // The one after the last pixel says that there is no more.
-        let (done, all) = work.passes.progress();
-        finished |= done == all;
+        let finished = work.parts.iter().all(is_done);
         lock(&self.waiting).frames += 1;
         self.counts.frames += 1;
         let (waiting, wake) = (Arc::clone(&self.waiting), Arc::clone(&gfx.wake));
-        let (kind, whole) = (kind(&work.wanted.mode), handed >= budget);
+        let whole = handed >= budget;
         gfx.queue.on_submitted_work_done(move || {
             let mut waiting = lock(&waiting);
             waiting.frames -= 1;
@@ -927,12 +1085,12 @@ impl Picture {
                 false => &mut self.shown,
             };
             let before = place.replace(Shown {
-                wanted: work.wanted,
+                wanted: work.wanted.clone(),
                 quality: work.quality,
-                target: work.target,
+                targets: work.targets(),
                 number: number(),
             });
-            self.spare = before.map(|s| s.target);
+            self.spare = before.map(|s| s.targets).unwrap_or_default();
         }
         Ok(true)
     }
@@ -951,7 +1109,8 @@ impl Picture {
     /// Puts what is ready on the screen.
     pub fn show_ready(&mut self) {
         if let Some(ready) = self.ready.take() {
-            self.spare = self.shown.replace(ready).map(|s| s.target);
+            let before = self.shown.replace(ready);
+            self.spare = before.map(|s| s.targets).unwrap_or_default();
         }
     }
 
@@ -964,11 +1123,11 @@ impl Picture {
     pub fn state(&self) -> String {
         let shown = self.shown.as_ref().map(|s| (s.wanted.size, s.quality));
         let work = self.work.as_ref().map(|w| {
-            let (done, all) = w.passes.progress();
+            let done = w.progress() * 100.0;
             let cost = w.wanted.cost(w.quality) as f64 / 1e6;
             let (size, since) = (w.quality.size(w.wanted.size), w.began.elapsed());
             format!(
-                "{size:?} {:?}, {done}/{all} of {cost:.0} M samples in {since:.1?}",
+                "{size:?} {:?}, {done:.0} % of {cost:.0} M samples in {since:.1?}",
                 w.quality
             )
         });
@@ -982,8 +1141,8 @@ impl Picture {
 
     /// Nothing can be shown at the moment.
     pub fn clear(&mut self) {
-        (self.shown, self.work, self.spare) = (None, None, None);
-        self.ready = None;
+        (self.shown, self.ready, self.work) = (None, None, None);
+        self.spare = Vec::new();
         (self.asked, self.error) = (None, None);
     }
 
@@ -1006,29 +1165,33 @@ impl Picture {
     /// How much of the full picture is there, 0 to 1.
     pub fn progress(&self) -> Option<f32> {
         let work = self.work.as_ref().filter(|w| w.quality == FULL)?;
-        let (done, all) = work.passes.progress();
-        Some(done as f32 / all.max(1) as f32)
+        Some(work.progress() as f32)
     }
 
-    /// Fills `rect`, which must have the shape of the picture that is shown.
-    pub fn paint(&self, gfx: &Arc<Gfx>, rect: Rect, look: &Look, inverted: bool) -> Option<Paint> {
+    /// Fills `rect`, which must have the shape of the picture that is shown. `looks` has the
+    /// series on top only if it is the one of that picture.
+    pub fn paint(&self, gfx: &Arc<Gfx>, rect: Rect, looks: Looks) -> Option<Paint> {
         let shown = self.shown()?;
         // Volume rendering already has its colours.
         let colours = matches!(shown.wanted.mode, RayMode::Volume(_));
-        let (look, inverted) = match colours {
-            true => (&Look::default(), false),
-            false => (look, inverted),
-        };
         Some(Paint {
             gfx: Arc::clone(gfx),
             gpu: Arc::clone(&self.gpu),
             rect,
-            image: shown.target.image().clone(),
+            images: shown.images(),
             number: shown.number,
-            look: look.clone(),
-            inverted,
+            looks: if colours { plain() } else { looks },
             glass: None,
         })
+    }
+}
+
+/// For a picture that has its colours.
+pub fn plain() -> Looks {
+    Looks {
+        base: Look::default(),
+        base_inverted: false,
+        over: None,
     }
 }
 
@@ -1062,31 +1225,41 @@ impl Picking {
 }
 
 /// The same description for the GPU and for the reference on the CPU. The picture fills the
-/// viewport, whatever its number of pixels. The look is for projections only.
+/// viewport, whatever its number of pixels. The looks are for projections only.
 pub fn display<'a, I, C>(
-    image: &'a I,
+    images: &'a [I],
     size: [u32; 2],
     viewport: [f64; 2],
-    look: &Look,
-    inverted: bool,
-    clut: impl Fn(usize) -> &'a C,
-) -> DisplayParams<'a, I, C> {
+    looks: &Looks,
+    clut: impl Fn(usize, Opacity) -> &'a C,
+) -> Option<DisplayParams<'a, I, C>> {
     let zoom: [f64; 2] = std::array::from_fn(|i| viewport[i] / f64::from(size[i].max(1)));
-    let same = size.map(f64::from) == viewport;
-    DisplayParams {
-        base: Layer {
-            image,
-            window: look.window,
-            voi: look.voi,
-            invert: look.invert ^ inverted,
-            clut: (look.clut > 0).then(|| clut(look.clut)),
-            interpolation: if same {
-                Interpolation::Nearest
-            } else {
-                Interpolation::Linear
-            },
-        },
-        overlay: None,
+    let interpolation = match size.map(f64::from) == viewport {
+        true => Interpolation::Nearest,
+        false => Interpolation::Linear,
+    };
+    let layer = |image, look: &Look, inverted: bool, clut| Layer {
+        image,
+        window: look.window,
+        voi: look.voi,
+        invert: look.invert ^ inverted,
+        clut,
+        interpolation,
+    };
+    let base = &looks.base;
+    let colours = (base.clut > 0).then(|| clut(base.clut, Opacity::Solid));
+    Some(DisplayParams {
+        base: layer(images.first()?, base, looks.base_inverted, colours),
+        overlay: looks.over.as_ref().zip(images.get(1)).map(|(over, image)| {
+            let (look, inverted, opacity) = over;
+            let colours = clut(look.clut, look.opacity(*inverted));
+            Overlay {
+                layer: layer(image, look, *inverted, Some(colours)),
+                // Both have the same camera.
+                pixel_from_base: Affine2::IDENTITY,
+                opacity: *opacity,
+            }
+        }),
         view: ViewTransform {
             center: size.map(|n| (f64::from(n) - 1.0) / 2.0),
             zoom: zoom[0],
@@ -1096,14 +1269,14 @@ pub fn display<'a, I, C>(
             pixel_aspect: zoom[1] / zoom[0],
         },
         background: [0.0; 3],
-    }
+    })
 }
 
 /// GPU objects of one view, touched only while painting.
 #[derive(Default)]
 struct ViewGpu {
     slot: Option<ViewSlot>,
-    prepared: Option<(u64, Look, bool, [i32; 4])>,
+    prepared: Option<(u64, Looks, [i32; 4])>,
     /// The slot is for this one.
     glass: Option<Glass>,
     error: Option<RenderError>,
@@ -1113,10 +1286,10 @@ pub struct Paint {
     gfx: Arc<Gfx>,
     gpu: Arc<Mutex<ViewGpu>>,
     rect: Rect,
-    image: GpuImage,
+    /// With that of the series on top, if it has its own.
+    images: Vec<GpuImage>,
     number: u64,
-    look: Look,
-    inverted: bool,
+    looks: Looks,
     /// Drawn only in the colours of one eye.
     glass: Option<Glass>,
 }
@@ -1141,6 +1314,13 @@ impl Paint {
         })
     }
 
+    fn display(&self, viewport: [f64; 2]) -> Result<DisplayParams<'_>, RenderError> {
+        let size = self.images.first().map_or([1; 2], GpuImage::size);
+        let clut = |i, opacity| self.gfx.clut(i, opacity);
+        let params = display(&self.images, size, viewport, &self.looks, clut);
+        params.ok_or(RenderError::Gpu("there is no picture".into()))
+    }
+
     /// The picture without a window. Waits for the adapter.
     pub fn pixels(
         &self,
@@ -1149,9 +1329,7 @@ impl Paint {
     ) -> Result<Vec<u8>, RenderError> {
         let gfx = &self.gfx;
         let viewport = size.map(f64::from);
-        let clut = |i| gfx.clut(i);
-        let (image, inverted) = (&self.image, self.inverted);
-        let params = display(image, image.size(), viewport, &self.look, inverted, clut);
+        let params = self.display(viewport)?;
         headless::render(&gfx.device, &gfx.queue, &params, size, format)
     }
 
@@ -1165,7 +1343,7 @@ impl Paint {
         }
         .viewport_in_pixels();
         let place = [px.left_px, px.top_px, px.width_px, px.height_px];
-        let wanted = (self.number, self.look.clone(), self.inverted, place);
+        let wanted = (self.number, self.looks.clone(), place);
         if gpu.glass != self.glass {
             (gpu.glass, gpu.slot, gpu.prepared) = (self.glass, None, None);
         }
@@ -1178,9 +1356,7 @@ impl Paint {
             return Ok(());
         };
         let viewport = [px.width_px, px.height_px].map(f64::from);
-        let size = self.image.size();
-        let clut = |i| gfx.clut(i);
-        let params = display(&self.image, size, viewport, &self.look, self.inverted, clut);
+        let params = self.display(viewport)?;
         let slot = gpu
             .slot
             .get_or_insert_with(|| renderer.new_slot(&gfx.device));

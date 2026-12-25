@@ -5,6 +5,7 @@
 //! - `window.rs`: from the library to a volume, with all refusals,
 //! - `eye.rs`, `crop.rs`, `curve.rs`, `scene.rs`: what is shown and how, without widgets,
 //! - `endo.rs`, `fly.rs`, `stereo.rs`: the eye inside the volume, flights, and two eyes,
+//! - `fusion.rs`: another series on top,
 //! - `cuts.rs`: hiding parts of the volume, on a thread,
 //! - `gpu.rs`: uploads, drafts and full pictures,
 //! - `bar.rs`, `ui.rs`, `editor.rs`, `draw.rs`, `icons.rs`, `planes.rs`, `fly_ui.rs`:
@@ -28,6 +29,9 @@ mod fly;
 #[cfg(test)]
 mod fly_tests;
 mod fly_ui;
+mod fusion;
+#[cfg(test)]
+mod fusion_tests;
 mod gpu;
 mod icons;
 mod planes;
@@ -41,6 +45,7 @@ mod turning;
 mod ui;
 mod window;
 
+pub use bar::show_fusion;
 pub use crop::Side;
 pub use cuts::{Action, Cut};
 pub use save::{Pixels, with_extension, write_beside, write_png};
@@ -149,6 +154,15 @@ impl Volume3d {
         });
     }
 
+    /// Lays another series over the volume of a window.
+    pub fn fuse(&mut self, tab: u32, series: SeriesId, cx: &FeatureContext) {
+        self.with_windows(cx, |windows, env| {
+            if let Some(window) = windows.get_mut(&tab) {
+                window.fuse(series, env);
+            }
+        });
+    }
+
     /// Learns which volumes MPR has. Before the logic of each frame.
     pub fn know(&mut self, mpr: &Mpr) {
         self.known.clear();
@@ -161,16 +175,18 @@ impl Volume3d {
         let known = self.known.iter();
         let mut counted: Vec<_> = known.map(|k| Arc::as_ptr(&k.volume)).collect();
         for window in self.windows.values() {
-            if let Some(scene) = window.scene()
-                && !counted.contains(&Arc::as_ptr(&scene.volume))
-            {
-                counted.push(Arc::as_ptr(&scene.volume));
-                self.used += size_of_val(&*scene.volume.volume().voxels) as u64;
+            let own = window.scene().map(|s| &s.volume);
+            for volume in own.into_iter().chain(window.volumes_on_top()) {
+                if !counted.contains(&Arc::as_ptr(volume)) {
+                    counted.push(Arc::as_ptr(volume));
+                    self.used += size_of_val(&*volume.volume().voxels) as u64;
+                }
             }
             self.known.extend(window.loaded());
         }
         // The volumes are only needed when a window looks for one.
-        let looks = |w: &Window| matches!(w.stage, Stage::Finding);
+        let finds = |w: &Window| matches!(w.adding, fusion::Adding::Finding(..));
+        let looks = |w: &Window| matches!(w.stage, Stage::Finding) || finds(w);
         if !self.windows.values().any(looks) {
             self.known.clear();
         }

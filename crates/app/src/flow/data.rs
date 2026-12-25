@@ -97,7 +97,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 }
 
 /// The width of the main window. A small screen may not have room for the widest one.
-struct Size(f32);
+pub(super) struct Size(pub f32);
 
 impl Step for Size {
     fn name(&self) -> String {
@@ -130,7 +130,7 @@ impl Step for Size {
 }
 
 /// The button of the open dialog that does what it is about.
-struct Yes(&'static str, End);
+pub(super) struct Yes(pub &'static str, pub End);
 
 impl Step for Yes {
     fn name(&self) -> String {
@@ -170,7 +170,11 @@ impl Step for Yes {
 }
 
 /// As [`Do`], with the folder of the flow for a file.
-struct File(&'static str, fn(&mut App, &Path) -> Result<(), String>, End);
+pub(super) struct File(
+    pub &'static str,
+    pub fn(&mut App, &Path) -> Result<(), String>,
+    pub End,
+);
 
 impl Step for File {
     fn name(&self) -> String {
@@ -243,7 +247,7 @@ fn by(app: &mut App, change: i64) -> Result<Option<String>, String> {
     Ok(large_picture(app)?.filter(|_| there))
 }
 
-fn one_more(app: &mut App) -> Result<Option<String>, String> {
+pub(super) fn one_more(app: &mut App) -> Result<Option<String>, String> {
     if let Some(e) = app.browser.trouble() {
         return Err(e.to_owned());
     }
@@ -285,7 +289,7 @@ fn raw_sizes(app: &mut App) -> Result<(), String> {
     Ok(())
 }
 
-fn raw_is_seen(app: &mut App) -> Result<Option<String>, String> {
+pub(super) fn raw_is_seen(app: &mut App) -> Result<Option<String>, String> {
     let dialog = app.browser.raw_dialog().ok_or("the question is not open")?;
     Ok(dialog.is_settled().then(String::new))
 }
@@ -311,6 +315,7 @@ fn serve(dir: &Path) -> Result<u16, String> {
         study_description: "Fetched from a server",
         date: "20250131",
         time: "120000",
+        place: None,
     };
     let mut n = 0;
     let mut uid = || {
@@ -478,7 +483,7 @@ fn save_albums(app: &mut App, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn saved(app: &mut App) -> Result<Option<String>, String> {
+pub(super) fn saved(app: &mut App) -> Result<Option<String>, String> {
     if let Some(e) = app.browser.trouble() {
         return Err(e.to_owned());
     }

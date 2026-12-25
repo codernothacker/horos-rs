@@ -11,6 +11,7 @@ mod compare;
 mod cpr;
 mod data;
 mod fly;
+mod fused3d;
 mod handover;
 mod home;
 mod measure;
@@ -20,6 +21,7 @@ mod migrate;
 mod movie;
 mod mpr;
 mod network;
+mod output;
 mod pacs;
 mod plugins;
 mod print;
@@ -494,6 +496,7 @@ impl Flow {
             FlowPart::Mpr => mpr::steps(),
             FlowPart::Volume3d => volume3d::steps(),
             FlowPart::Fly => fly::steps(),
+            FlowPart::Fused3d => fused3d::steps(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),
@@ -510,6 +513,7 @@ impl Flow {
             FlowPart::Home => home::steps(),
             FlowPart::Data => data::steps(),
             FlowPart::Plugins => plugins::steps(),
+            FlowPart::Output => output::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {
