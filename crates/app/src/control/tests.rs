@@ -142,7 +142,7 @@ fn the_list_shows_what_was_meant() {
     let data = folder.path().join("numbers");
     std::fs::create_dir(&data).unwrap();
     for (name, mut bytes) in make_test_data::pacs::archive() {
-        for (old, new) in [(b"EX-2010 ", b"12      "), (b"EX-2020 ", b"3123    ")] {
+        for (old, new) in [(b"EX-2010 ", b"12      "), (b"EX-2011 ", b"3123    ")] {
             while let Some(at) = bytes.windows(8).position(|w| w == old) {
                 bytes[at..at + 8].copy_from_slice(new);
             }
@@ -177,7 +177,7 @@ fn the_list_shows_what_was_meant() {
     assert_eq!(app(&mut p).browser.only(), Some(&of("12")[..]));
 
     // It is seen why there are so few, and taken away there.
-    p.get_by_label_contains("What another program asked for")
+    p.get_by_label("Remove filter What another program asked for")
         .click();
     until(&mut p, "all", |a| total(a) == Some(all as u64));
 }
