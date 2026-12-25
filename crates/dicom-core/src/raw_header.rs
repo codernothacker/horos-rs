@@ -261,7 +261,7 @@ impl RawDescription {
             let known = self
                 .more
                 .iter()
-                .any(|(name, _)| name == "PositionsOfImages");
+                .any(|(name, _)| *name == "PositionsOfImages");
             let text = match known {
                 true => "in the file of PositionsOfImages, for each image",
                 false => "unknown",
