@@ -4,7 +4,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AlbumId, StudyRow, StudyStatus};
+use crate::model::{AlbumId, StudyId, StudyRow, StudyStatus};
 
 /// Conditions that all have to hold. The default matches every study.
 ///
@@ -104,6 +104,8 @@ pub struct StudyQuery {
     pub filter: StudyFilter,
     /// Only studies of this album; the filter applies as well.
     pub album: Option<AlbumId>,
+    /// Only these studies, or those that they are shown in; the rest applies as well.
+    pub only: Option<Vec<StudyId>>,
     pub sort: StudySort,
     /// Studies without a value come last either way.
     pub descending: bool,
@@ -125,6 +127,7 @@ impl Default for StudyQuery {
         Self {
             filter: StudyFilter::default(),
             album: None,
+            only: None,
             sort: StudySort::default(),
             descending: true,
             offset: 0,

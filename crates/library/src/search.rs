@@ -300,6 +300,11 @@ pub(crate) fn count_album(
 fn conditions(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<Option<Conditions>> {
     let mut c = Conditions::new(db, query.one_of_each_patient, query.separate)?;
     c.filter(&query.filter, now);
+    if let Some(only) = &query.only {
+        let ids: Vec<_> = only.iter().map(|id| id.0.to_string()).collect();
+        c.sql.push(format!("s.id IN ({})", ids.join(", ")));
+        c.end_group();
+    }
     if let Some(id) = query.album {
         let filter: Option<Option<String>> = db
             .query_row("SELECT filter FROM album WHERE id = ?1", [id], |r| r.get(0))

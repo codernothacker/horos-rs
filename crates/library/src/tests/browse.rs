@@ -146,6 +146,24 @@ fn sorting_and_paging() {
         ..all
     };
     let two = rows.iter().find(|r| r.patient_id == "ID2").unwrap();
+    // Some that were chosen, and all else still applies.
+    let chosen = |only: Vec<StudyId>, id: &str| {
+        let query = StudyQuery {
+            only: Some(only),
+            filter: StudyFilter {
+                patient_id: id.into(),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let list = t.library.studies(&query).unwrap();
+        assert_eq!(list.total as usize, list.rows.len());
+        list.rows.into_iter().map(|r| r.id).collect::<Vec<_>>()
+    };
+    assert_eq!(chosen(vec![two.id], ""), [two.id]);
+    assert_eq!(chosen(vec![two.id], "ID1"), []);
+    assert_eq!(chosen(rows.iter().map(|r| r.id).collect(), "").len(), 3);
+    assert_eq!(chosen(Vec::new(), ""), []);
     assert_eq!(
         t.library.count_frames(&one).unwrap(),
         u64::from(two.frame_count)
