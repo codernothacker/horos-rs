@@ -26,6 +26,21 @@ pub struct WebSettings {
     /// Names of this computer that a browser may ask for, besides its addresses. A request for
     /// any other name is refused, because it was led here by somebody else.
     pub names: Vec<String>,
+    /// Tells the network that the library is here, so that other viewers find it. Only with a
+    /// certificate; and when other computers cannot connect, this computer alone is told.
+    pub announce: bool,
+    /// What others see then. Everybody can read it. Made up when it is empty.
+    pub shown_as: String,
+}
+
+/// Whether other viewers can find the library, see [`WebSettings::announce`].
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Announced {
+    #[default]
+    No,
+    Yes,
+    /// The network is not one of a house, or something else keeps it from working.
+    Failed,
 }
 
 impl Default for WebSettings {
@@ -37,6 +52,8 @@ impl Default for WebSettings {
             others: false,
             tls: None,
             names: Vec::new(),
+            announce: false,
+            shown_as: String::new(),
         }
     }
 }

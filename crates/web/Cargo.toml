@@ -18,6 +18,7 @@ viewer-types = { path = "../types" }
 viewer-dicom-core = { path = "../dicom-core" }
 viewer-engine = { path = "../engine" }
 viewer-library = { path = "../library" }
+viewer-nearby = { path = "../nearby" }
 # TLS, as for the DICOM listener.
 viewer-net = { path = "../net" }
 # Undoes compression.
@@ -63,5 +64,6 @@ windows-sys = { version = "0.61", features = [
 ] }
 
 [dev-dependencies]
+viewer-fetch = { path = "../fetch" }
 flate2 = "1"
 tempfile = "3"

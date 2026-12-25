@@ -5,6 +5,7 @@ mod attack;
 mod files;
 mod limits;
 mod pages;
+mod sharing;
 mod tls;
 
 use std::io::{Read, Write};

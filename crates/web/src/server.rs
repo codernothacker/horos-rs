@@ -23,10 +23,11 @@ use tokio::time::{Sleep, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use viewer_library::Library;
+use viewer_nearby::Announcer;
 use viewer_net::{ClientAuth, TlsServer};
 
 use crate::body::{SLOWEST, STALLED};
-use crate::certificate::{fingerprint, is_name};
+use crate::certificate::{fingerprint, is_name, own_address};
 use crate::error::{Error, Result};
 use crate::model::*;
 use crate::password::{Stored, check};
@@ -49,6 +50,7 @@ pub struct WebServer {
     settings: Mutex<WebSettings>,
     wanted: watch::Sender<WebSettings>,
     state: Arc<Mutex<WebState>>,
+    announced: Arc<Mutex<Announced>>,
     stop: CancellationToken,
     tasks: TaskTracker,
     runtime: Option<Runtime>,
@@ -83,6 +85,7 @@ impl WebServer {
             settings: Mutex::new(settings),
             wanted,
             state: Arc::new(Mutex::new(WebState::Off)),
+            announced: Arc::default(),
             stop: CancellationToken::new(),
             tasks: TaskTracker::new(),
             runtime: Some(runtime),
@@ -90,6 +93,7 @@ impl WebServer {
         let house = House {
             site: out.site.clone(),
             state: out.state.clone(),
+            announced: out.announced.clone(),
             stop: out.stop.clone(),
             tasks: out.tasks.clone(),
             from: Arc::default(),
@@ -128,11 +132,26 @@ impl WebServer {
 
     /// Checks and stores them. The server follows soon, see [`Self::state`].
     pub fn set_settings(&self, settings: &WebSettings) -> Result<()> {
+        let mut settings = settings.clone();
         if settings.port == 0 {
             return Err(Error::Invalid("the port is missing"));
         }
         if settings.names.len() > 20 || settings.names.iter().any(|n| !is_name(n)) {
             return Err(Error::Invalid("this is not the name of a computer"));
+        }
+        settings.shown_as = settings.shown_as.trim().to_owned();
+        if settings.announce {
+            if settings.tls.is_none() {
+                return Err(Error::Invalid(
+                    "a library is only announced with a certificate",
+                ));
+            }
+            if settings.shown_as.is_empty() {
+                settings.shown_as = format!("Viewer {}", random()?.to_uppercase());
+            }
+        }
+        if !settings.shown_as.is_empty() && !viewer_nearby::is_label(&settings.shown_as) {
+            return Err(Error::Invalid("the name for others is too long"));
         }
         if settings.enabled {
             if self.site.store.accounts()?.is_empty() {
@@ -148,14 +167,19 @@ impl WebServer {
             }
         }
         let mut own = lock(&self.settings);
-        self.site.store.set_settings(settings)?;
+        self.site.store.set_settings(&settings)?;
         *own = settings.clone();
-        self.wanted.send_replace(settings.clone());
+        self.wanted.send_replace(settings);
         Ok(())
     }
 
     pub fn state(&self) -> WebState {
         lock(&self.state).clone()
+    }
+
+    /// Whether other viewers are told of the library.
+    pub fn announced(&self) -> Announced {
+        *lock(&self.announced)
     }
 
     pub fn accounts(&self) -> Result<Vec<Account>> {
@@ -228,6 +252,13 @@ impl Drop for WebServer {
     }
 }
 
+/// Eight digits that say nothing.
+fn random() -> Result<String> {
+    let mut bytes = [0; 4];
+    getrandom::fill(&mut bytes).map_err(|_| Error::Random)?;
+    Ok(bytes.iter().map(|b| format!("{b:02x}")).collect())
+}
+
 fn tls_of(tls: &WebTls) -> Result<(TlsServer, String)> {
     let certificate = std::fs::read(&tls.certificate).map_err(|_| Error::Certificate)?;
     let key = std::fs::read(&tls.key).map_err(|_| Error::Certificate)?;
@@ -240,6 +271,7 @@ fn tls_of(tls: &WebTls) -> Result<(TlsServer, String)> {
 struct House {
     site: Arc<Site>,
     state: Arc<Mutex<WebState>>,
+    announced: Arc<Mutex<Announced>>,
     stop: CancellationToken,
     tasks: TaskTracker,
     from: Arc<Mutex<HashMap<IpAddr, usize>>>,
@@ -258,6 +290,7 @@ impl House {
             // All connections of the settings before end with them.
             let open = self.stop.child_token();
             let _open = open.clone().drop_guard();
+            let mut announcer = None;
             if settings.enabled {
                 self.set(WebState::Starting);
                 if let Ok(mut names) = self.site.names.write() {
@@ -265,6 +298,7 @@ impl House {
                 }
                 match self.bind(&settings).await {
                     Ok((listener, tls)) => {
+                        announcer = self.announce(&settings, tls.is_some());
                         self.tasks
                             .spawn(self.clone().accept(listener, tls, open.clone()));
                     }
@@ -274,11 +308,38 @@ impl House {
                 lock(&self.site.sessions).close_all();
                 self.set(WebState::Off);
             }
-            tokio::select! {
-                () = self.stop.cancelled() => return,
-                changed = wanted.changed() => if changed.is_err() { return },
+            let ends = tokio::select! {
+                () = self.stop.cancelled() => true,
+                changed = wanted.changed() => changed.is_err(),
+            };
+            // It says goodbye, which takes a moment.
+            let _ = tokio::task::spawn_blocking(move || drop(announcer)).await;
+            *lock(&self.announced) = Announced::No;
+            if ends {
+                return;
             }
         }
+    }
+
+    fn announce(&self, settings: &WebSettings, tls: bool) -> Option<Announcer> {
+        // Without TLS whoever finds it could not check who it is.
+        if !settings.announce || !tls {
+            return None;
+        }
+        let own = match settings.others {
+            true => viewer_nearby::near(own_address()),
+            false => Some(Ipv4Addr::LOCALHOST),
+        };
+        let made_up = random().map(|r| format!("viewer-{r}"));
+        let announcer = own.zip(made_up.ok()).and_then(|(own, made_up)| {
+            Announcer::start(own, settings.port, &settings.shown_as, &made_up).ok()
+        });
+        *lock(&self.announced) = match announcer {
+            Some(_) => Announced::Yes,
+            None => Announced::Failed,
+        };
+        self.site.emit(WebEvent::State);
+        announcer
     }
 
     async fn bind(
