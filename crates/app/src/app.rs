@@ -1961,7 +1961,7 @@ impl App {
         if let R::To(_, command) = &request
             && self.views.values().any(|v| v.changes_before(command))
         {
-            self.notice = Some(viewer::ORIGINALS.into());
+            self.notice = Some(crate::viewer::ORIGINALS.into());
         }
         match request {
             R::OpenStudy(study, series) => {

@@ -1,6 +1,8 @@
 //! Filters, subtraction, colours, the order of images and the panels, on the made-up studies
 //! of the part "tools" of the flow.
 
+use super::controls::Panel;
+use super::flat::Shades;
 use super::order::By;
 use super::slab::Slab;
 use super::{Content, StudyView};
@@ -226,8 +228,9 @@ fn rois_measure_the_values_before_a_filter() {
     active(&mut p).sort(By::LocationUp);
     settle(&mut p);
     let points = [[30.0, 50.0], [50.0, 70.0]];
+    study(&mut p).rois_mut().set_tool(Some(Tool::Oval));
+    settle(&mut p);
     let rois = study(&mut p).rois_mut();
-    rois.set_tool(Some(Tool::Oval));
     rois.draw(0, Tool::Oval, &points, false).unwrap();
     settle(&mut p);
     let label = |p: &mut Program| study(p).rois().labels()[0].lines.clone();
@@ -267,9 +270,17 @@ fn the_vessels_are_left_when_the_mask_is_moved_by_the_known_way() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path(), "EX-4000", &["Contrast run"]);
     go(&mut p, 9);
-    tool(&mut p, "Tools for a subtraction");
-    p.run_steps(2);
+    p.set_size(vec2(1600.0, 940.0));
+    p.run_steps(4);
+    open_menu(&mut p, "Filters & Series");
+    entry_with_menu(&mut p, "Subtraction");
+    p.run_steps(4);
     p.get_by_label("Subtract").click();
+    p.run_steps(2);
+    for _ in 0..2 {
+        p.key_press(Key::Escape);
+        p.run_steps(2);
+    }
     settle(&mut p);
     // The second image, as in Horos.
     says(&mut p, "Subtraction: less image 2");
@@ -405,8 +416,9 @@ fn sorting_and_flipping_keep_everything_on_its_image() {
         view(a).unwrap().active().unwrap().is_key()
     });
     let points = [[30.0, 50.0], [50.0, 70.0]];
+    study(&mut p).rois_mut().set_tool(Some(Tool::Oval));
+    settle(&mut p);
     let rois = study(&mut p).rois_mut();
-    rois.set_tool(Some(Tool::Oval));
     rois.draw(0, Tool::Oval, &points, false).unwrap();
     study(&mut p).rois_mut().set_tool(None);
     settle(&mut p);
@@ -644,16 +656,30 @@ fn a_flattened_fusion_has_the_colours_of_the_fusion() {
     let near = (mpr::HOT[2] - at) / 2.0;
     study(&mut p).apply(Command::GoTo(near.round() as usize));
     settle(&mut p);
+    let content = active(&mut p);
+    let alone = Shades::of(&content.viewport)
+        .draw(content.shown().unwrap().1)
+        .unwrap();
     active(&mut p).set_flat(true);
     settle(&mut p);
     says(&mut p, "Flattened: ");
     let made = colours(&mut p);
-    // In the hot sphere there is more than grey, and far from the body there is nothing.
+    // SUV 8 is above the window, where the table is white and covers all. In the rest of the
+    // body it is 0.7 of 6, so little of the CT is covered by a dark colour.
     let plane = active(&mut p).header().unwrap().geometry.unwrap();
-    let (x, y, _) = plane.patient_to_pixel(mpr::HOT);
-    let hot = (y.round() as usize * 100 + x.round() as usize) * 4;
-    let [r, g, b] = [made[hot], made[hot + 1], made[hot + 2]];
-    assert!(r > 150 && (r > g || g > b), "{r} {g} {b}");
+    let at = |point: [f64; 3]| {
+        let (x, y, _) = plane.patient_to_pixel(point);
+        (y.round() as usize * 100 + x.round() as usize) * 4
+    };
+    let hot = at(mpr::HOT);
+    assert_eq!(made[hot..hot + 3], [255; 3]);
+    assert!(alone[hot] < 250, "{}", alone[hot]);
+    let body = at([20.0, 25.0, mpr::HOT[2]]);
+    let [before, after] = [&alone, &made].map(|v| f64::from(v[body]));
+    let part = 1.0 - 0.7 / 6.0;
+    assert!(before > 50.0 && after < before, "{before} {after}");
+    assert!(after >= (before * part).floor(), "{before} {after}");
+    // Far from the body there is nothing.
     let grey = made[..3].to_vec();
     assert!(grey.iter().all(|v| *v < 20), "{grey:?}");
     // And back.
@@ -667,13 +693,15 @@ fn the_navigator_goes_to_the_image_that_is_clicked() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path(), "EX-4001", &["Mixed order"]);
     p.set_size(vec2(1600.0, 940.0));
+    p.run_steps(4);
     choose(&mut p, "Filters & Series", "Navigator Panel");
     p.key_press(Key::Escape);
     settle(&mut p);
     p.get_by_label("Go to image 9").click();
     settle(&mut p);
     assert_eq!(active(&mut p).viewport.state().frame, 8);
-    p.get_by_label("Navigator Panel").click();
+    choose(&mut p, "Filters & Series", "Navigator Panel");
+    p.key_press(Key::Escape);
     settle(&mut p);
     assert!(p.query_by_label("Go to image 9").is_none());
 }
@@ -692,17 +720,16 @@ fn the_panels_cover_neither_controls_nor_texts() {
     study(&mut p).tools.position_on = true;
     study(&mut p).edit_filter(Some(Kernel::sharpen()));
     for (wide, high) in [(1000.0, 640.0), (1600.0, 940.0), (2752.0, 1600.0)] {
-        for panel in ["Tools for filters", "Tools for a subtraction"] {
+        for panel in [Panel::Filter, Panel::Subtract] {
             p.set_size(vec2(wide, high));
             p.run_steps(4);
-            tool(&mut p, panel);
-            if panel.ends_with("subtraction") {
-                active(&mut p);
+            study(&mut p).extra = Some(panel);
+            if panel == Panel::Subtract {
                 let id = study(&mut p).id;
                 app(&mut p).with_view(id, |v, s| v.subtract_with(Some(1), s.loader));
             }
             settle(&mut p);
-            let what = format!("{wide} {panel}");
+            let what = format!("{wide} {panel:?}");
             let window = Rect::from_min_size(Pos2::ZERO, vec2(wide, high));
             let taken = super::floating_places(&p.ctx);
             assert!(taken.len() >= 5, "{what}: {taken:?}");
