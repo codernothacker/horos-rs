@@ -1,6 +1,7 @@
 //! Region growing on one image or through a series: a window with the limits, a preview on the
 //! images, and brushes when the user agrees. The search runs on its own thread.
 
+use super::floating::told;
 use super::images::{Facts, Place};
 use super::{Answer, Canvas, Rois, values};
 use crate::tasks::{Message, lock};
@@ -332,18 +333,11 @@ impl Rois {
             .as_deref()
             .map_or("", |f: &Facts| values::unit_of(f))
             .to_owned();
-        let mut open = true;
         let (mut keep, mut stop) = (false, false);
         let mut limits = growing.limits;
         let editable = self.refusal();
-        let window = egui::Window::new("Region growing")
-            .id(ui.scope_id().with("region-growing"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open)
-            .default_pos(ui.max_rect().right_top() + egui::vec2(-330.0 - super::LIST_WIDTH, 130.0));
-        window.show(ui.ctx(), |ui| {
-            ui.set_width(300.0);
+        let side = egui::Align::Max;
+        let open = self.floating_on(ui, side, "growing", "Region growing", |ui| {
             fields(ui, &mut limits, &unit);
             ui.separator();
             // Always the same number of lines, so that the window keeps its size.
@@ -372,9 +366,9 @@ impl Rois {
                 }
                 _ => ("Click where the region is".into(), theme::TEXT),
             };
-            ui.colored_label(color, text);
+            told(ui, text, color);
             if let Some(why) = &editable {
-                ui.colored_label(theme::WARN, why);
+                told(ui, why, theme::WARN);
             }
             ui.horizontal(|ui| {
                 let ready = growing.found.is_some() && editable.is_none();

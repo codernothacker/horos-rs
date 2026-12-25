@@ -1,7 +1,6 @@
 //! The menu "ROI" of the menu bar: what is there works here as well as in the bar with the
 //! tools.
 
-use super::commands::Table;
 use super::{Rois, Settings, TOOLS};
 use crate::look::search;
 use eframe::egui::{Button, Ui};
@@ -18,7 +17,7 @@ impl Rois {
             self.pick_files();
         }
         if ui.button("Save Values as a Table (CSV)…").clicked() {
-            self.table = Some(Table::new());
+            self.start_table();
         }
         ui.separator();
         search::sub(ui, "Tools", |ui| {

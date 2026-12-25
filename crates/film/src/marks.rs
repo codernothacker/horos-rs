@@ -100,6 +100,10 @@ impl std::ops::AddAssign for Unseen {
     }
 }
 
+/// Texts for which no room was found on an image, after which it is not looked for any more. All
+/// that are missing are counted.
+const TRIED: usize = 50;
+
 /// Where the text beside a drawing goes.
 pub(crate) struct Placed {
     pub rect: Rect,
@@ -207,6 +211,8 @@ impl Place<'_> {
         });
         let fixed: Vec<Rect> = fixed.iter().copied().chain(typed).collect();
         let mut placed: Vec<Placed> = Vec::new();
+        let mut taken = fixed.clone();
+        let mut refused = 0;
         let mut unseen = Unseen::default();
         let is_moved = |m: &Mark| matches!(m, Mark::Label { moved: Some(_), .. });
         // Those that the user has put somewhere come first, the others get out of their way.
@@ -240,10 +246,13 @@ impl Place<'_> {
                         moved,
                         ..
                     } if !lines.is_empty() => {
-                        let taken: Vec<Rect> = placed.iter().map(|p| p.rect).collect();
-                        let taken = [&fixed[..], &taken].concat();
-                        let found = self.label(texts, lines, *moved, of, &taken, &boxes);
+                        // The image is full by then, and each search takes its time.
+                        let found = (refused < TRIED)
+                            .then(|| self.label(texts, lines, *moved, of, &taken, &boxes))
+                            .flatten();
                         fits &= found.is_some();
+                        refused += usize::from(found.is_none());
+                        taken.extend(found.iter().map(|p| p.rect));
                         placed.extend(found.map(|p| Placed { color: *color, ..p }));
                     }
                     _ => {}
@@ -338,7 +347,7 @@ impl Place<'_> {
             height,
         };
         let sum = |at: &Rect, of: &[Rect]| of.iter().map(|b| covered(at, b)).sum::<f64>();
-        let is_free = |at: &Rect| sum(at, taken) < 1e-9;
+        let is_free = |at: &Rect| taken.iter().all(|b| covered(at, b) < 1e-9);
         let base = [of.right() + gap, of.bottom() + near];
         let wanted = match moved {
             Some(moved) => {

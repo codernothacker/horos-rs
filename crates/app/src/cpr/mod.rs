@@ -75,7 +75,6 @@ pub struct Cpr {
 }
 
 impl Cpr {
-    #[cfg(test)]
     pub fn window(&self, tab: u32) -> Option<&Window> {
         self.windows.get(&tab)
     }

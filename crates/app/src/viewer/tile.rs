@@ -85,6 +85,8 @@ pub struct Content {
     pub(super) sort_soon: Option<(By, bool)>,
     /// ROIs lie on the images.
     pub(super) has_rois: bool,
+    /// Images with more ROIs than values can be shown.
+    pub(super) crowded: Vec<(Place, usize)>,
     cells: Vec<Cell>,
     /// What the loader was last told. `None` while the tile is not visible.
     focus: Option<Focus>,
@@ -248,6 +250,7 @@ impl Content {
             windows: Vec::new(),
             sort_soon: None,
             has_rois: false,
+            crowded: Vec::new(),
             cells: vec![Cell::default()],
             focus: None,
             free: Rect::EVERYTHING,
@@ -1015,6 +1018,16 @@ impl Content {
             let mut down = *down;
             let edits = shown.and_then(|o| o.frame.header.edits.as_ref());
             let edits = edits.map(|e| self.edit_marks(e)).unwrap_or_default();
+            let entry = shown.and_then(|o| self.key_images.entry(o.index));
+            let crowded = entry.and_then(|entry| {
+                let here = |p: &Place| p.image == entry.image && p.source == entry.source;
+                self.crowded.iter().find(|c| here(&c.0))
+            });
+            let crowded = crowded.map(|(_, rois)| Mark {
+                text: crate::roi::left_out(*rois),
+                hint: "The list of the ROIs shows the values of every one.".into(),
+                color: theme::ANNOTATION,
+            });
             // The marks of the fusion tell a flattened one.
             let less = shown.and_then(|o| o.frame.header.joined.as_ref());
             let less = less.filter(|j| j.how != JoinedHow::Flattened);
@@ -1028,7 +1041,7 @@ impl Content {
                 });
             let preview = cell_shown.preview_mark();
             let marks = changed.into_iter().chain(preview).chain(slab);
-            let marks = marks.chain(less).chain(edits);
+            let marks = marks.chain(less).chain(edits).chain(crowded);
             for mark in marks.chain(self.over_marks(cell_shown)) {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
                 down += place.0.height() + 4.0;

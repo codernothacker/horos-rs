@@ -399,6 +399,152 @@ fn what_a_view_shows_comes_out_with_its_window_and_part() {
     assert!(windows.into_iter().all(|w| w == window));
 }
 
+/// The longest white run in the rows through the image, in mm. It is mostly black.
+fn longest(surface: &Surface, dots: &[u8]) -> f64 {
+    let rows = dots.chunks_exact(surface.size[0] as usize * 3);
+    let runs = rows.map(|row| {
+        let pixels = row.as_chunks::<3>().0.iter();
+        if pixels.clone().filter(|p| p[0] < 60).count() * 5 < pixels.len() {
+            return 0;
+        }
+        // The paper is white, too.
+        let first = pixels.clone().position(|p| p[0] < 60).unwrap_or(0);
+        let last = pixels.clone().rposition(|p| p[0] < 60).unwrap_or(0);
+        let inside = pixels.take(last).skip(first).map(|p| p[0] > 128);
+        let (mut best, mut now) = (0, 0);
+        for light in inside {
+            now = if light { now + 1 } else { 0 };
+            best = best.max(now);
+        }
+        best
+    });
+    f64::from(runs.max().unwrap()) * 25.4 / surface.dpi[0]
+}
+
+/// What was set by hand in the viewer comes out of the printer, and the page knows of it.
+#[test]
+fn sizes_and_values_by_hand_are_on_the_paper() {
+    let folder = tempfile::tempdir().unwrap();
+    let got = Arc::new(Mutex::new(Got::default()));
+    let printer = MadeUp {
+        got: Arc::clone(&got),
+        ..MadeUp::default()
+    };
+    let mut p = program(folder.path(), Some(printer));
+    open(&mut p, "EX-6001");
+    let id = view(app(&mut p)).unwrap().id;
+    fn by_hand(
+        p: &mut Program,
+        id: crate::viewer::ViewId,
+        work: impl FnOnce(&mut crate::roi::Rois),
+        says: &str,
+    ) {
+        // In front of the page.
+        let study = app(p).view(id).unwrap().study;
+        assert_eq!(app(p).open(study, None), Some(id));
+        let v = app(p).view_mut(id).unwrap();
+        v.rois_mut().set_tool(Some(viewer_roi_tools::Tool::Select));
+        until(p, "description", |a| {
+            view(a).is_some_and(|v| v.settled() && v.rois().is_described(0))
+        });
+        work(app(p).view_mut(id).unwrap().rois_mut());
+        p.run_steps(3);
+        until(p, "a text", |a| {
+            let labels = view(a).unwrap().rois().labels();
+            let mut lines = labels.iter().flat_map(|l| &l.lines);
+            view(a).unwrap().settled() && lines.any(|l| l.contains(says))
+        });
+        let v = app(p).view_mut(id).unwrap();
+        v.rois_mut().close_panels();
+        v.rois_mut().set_tool(None);
+        p.run_steps(2);
+    }
+    let print = |p: &mut Program| {
+        let study = study(p, "EX-6001");
+        let shown = app(p).view(id).unwrap().save();
+        ask(p, study, Some(shown));
+        change(p, |page, cx| {
+            page.form.true_size = true;
+            page.choose_printer(cx);
+        });
+        settle(p);
+        until(p, "printer", |a| page(a).ready(Target::Printer));
+        change(p, |page, cx| page.start(Target::Printer, cx));
+        let report = finished(p);
+        assert!(
+            matches!(
+                report,
+                Report::Printed {
+                    pages: 1,
+                    missing: 0,
+                    ..
+                }
+            ),
+            "{report:?}"
+        );
+        let film = Arc::clone(page(app(p)).film().unwrap());
+        let header = Arc::clone(&film.on_page(0).next().unwrap().0.header);
+        let last = got.lock().unwrap().pages.pop().unwrap();
+        (header, longest(&last.0, &last.1), last)
+    };
+    by_hand(
+        &mut p,
+        id,
+        |r| {
+            let area = [[140.5, 90.5], [220.5, 130.5]];
+            r.draw(0, viewer_roi_tools::Tool::Rect, &area, false)
+                .unwrap();
+        },
+        "Area 12.800 cm\u{b2}",
+    );
+    let (header, mm, before) = print(&mut p);
+    assert!(!header.by_hand && !header.changed);
+    // 200 columns of 0.5 mm, and two dots of 0.17 mm at the ends.
+    assert!((mm - 100.0).abs() < 0.4, "{mm}");
+
+    // 0.4 and 0.64 mm: 80 columns by 40 rows.
+    by_hand(
+        &mut p,
+        id,
+        |r| r.replace_true_size([0.4, 0.64]),
+        "Area 8.192 cm\u{b2} calibrated by hand",
+    );
+    let (header, mm, _) = print(&mut p);
+    assert!(header.by_hand && !header.changed);
+    assert!((mm - 80.0).abs() < 0.4, "{mm}");
+
+    by_hand(
+        &mut p,
+        id,
+        |r| r.take_calibration_back(),
+        "Area 12.800 cm\u{b2}",
+    );
+    by_hand(
+        &mut p,
+        id,
+        |r| {
+            r.select_on(0, 0);
+            r.set_values_inside(1000.0).unwrap();
+        },
+        viewer_engine::CHANGED,
+    );
+    let (header, mm, after) = print(&mut p);
+    assert!(!header.by_hand && header.changed);
+    assert!((mm - 100.0).abs() < 0.4, "{mm}");
+    // The area is white now, 40 by 32 mm of it, but for the texts and lines on it.
+    let light = |(surface, dots): &(Surface, Vec<u8>)| {
+        let light = dots
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .filter(|p| p[0] > 200)
+            .count();
+        light as f64 * (25.4 / surface.dpi[0]) * (25.4 / surface.dpi[1])
+    };
+    let more = light(&after) - light(&before);
+    assert!((1100.0..1290.0).contains(&more), "{more} mm\u{b2}");
+}
+
 #[test]
 fn a_pdf_has_its_name_only_when_it_is_complete() {
     let folder = tempfile::tempdir().unwrap();
@@ -552,7 +698,7 @@ fn rois_are_printed_with_the_texts_of_the_screen() {
     until(&mut p, "image", |a| view(a).unwrap().settled());
     let moved = [31.0, -17.0];
     let v = app(&mut p).view_mut(id).unwrap();
-    v.rois_mut().put(0, crate::roi::all_kinds(), moved);
+    v.rois_mut().put_moved(0, crate::roi::all_kinds(), moved);
     p.run_steps(3);
     until(&mut p, "values", |a| view(a).unwrap().settled());
     let v = view(app(&mut p)).unwrap();
@@ -645,7 +791,7 @@ fn rois_beside_the_enlarged_part_and_hidden_ones_are_announced() {
     let size = v.active().unwrap().viewport.image().unwrap().size;
     let middle = size.map(|n| f64::from(n) / 2.0);
     let rois = vec![at(1.0, 1.0), at(middle[0], middle[1]), at(3.0, 1.0)];
-    v.rois_mut().put(0, rois, [0.0; 2]);
+    v.rois_mut().put_moved(0, rois, [0.0; 2]);
     v.apply(Change::SetZoom(Zoom::Scale(40.0)));
     p.run_steps(3);
     until(&mut p, "image", |a| view(a).unwrap().settled());
@@ -698,7 +844,7 @@ fn with_rois(p: &mut Program) -> (StudyId, crate::viewer::ViewId) {
     let id = view(app(p)).unwrap().id;
     until(p, "image", |a| view(a).unwrap().settled());
     let v = app(p).view_mut(id).unwrap();
-    v.rois_mut().put(0, crate::roi::all_kinds(), [0.0; 2]);
+    v.rois_mut().put_moved(0, crate::roi::all_kinds(), [0.0; 2]);
     p.run_steps(3);
     until(p, "values", |a| view(a).unwrap().settled());
     (study, id)

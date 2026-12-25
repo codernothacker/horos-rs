@@ -52,3 +52,11 @@ pub use page::{Band, Film, Layout, Outcome, Scale, Scaling};
 pub use paper::{Paper, Rect, Surface};
 pub use pdf::PdfWriter;
 pub use text::Typesetter;
+
+#[cfg(test)]
+extern crate self as viewer_film;
+#[cfg(test)]
+#[path = "../tests/common/mod.rs"]
+mod common;
+#[cfg(test)]
+mod notes_tests;

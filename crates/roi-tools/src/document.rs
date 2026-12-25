@@ -1,6 +1,7 @@
 use crate::Refusal;
+use crate::transform::bounds;
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use viewer_roi::{Point, Roi, Shape};
 
 /// An image, by a number that the caller chooses.
@@ -55,15 +56,29 @@ pub struct Applied {
     pub undoable: bool,
 }
 
-/// Position among the ROIs of the image, and the ROI.
-type Place = (usize, Arc<Roi>);
+/// An ROI with where it is.
+#[derive(Debug)]
+struct Entry {
+    roi: Arc<Roi>,
+    /// Of the outline, worked out when it is asked for the first time.
+    bounds: OnceLock<[f64; 4]>,
+}
+
+impl From<Arc<Roi>> for Entry {
+    fn from(roi: Arc<Roi>) -> Self {
+        Entry {
+            roi,
+            bounds: OnceLock::new(),
+        }
+    }
+}
 
 #[derive(Debug)]
 struct Record {
     id: RoiId,
     image: ImageKey,
-    before: Option<Place>,
-    after: Option<Place>,
+    before: Option<Arc<Roi>>,
+    after: Option<Arc<Roi>>,
 }
 
 #[derive(Debug)]
@@ -75,8 +90,9 @@ struct Step {
 /// The ROIs of a set of images, in drawing order, with undo and redo.
 #[derive(Debug, Default)]
 pub struct Document {
-    /// No empty lists.
-    images: BTreeMap<ImageKey, Vec<(RoiId, Arc<Roi>)>>,
+    /// None is empty. A newer ROI has a larger number and lies on top of the others, also when
+    /// it comes back with undo or redo.
+    images: BTreeMap<ImageKey, BTreeMap<RoiId, Entry>>,
     image_of: HashMap<RoiId, ImageKey>,
     next_id: u64,
     limits: Limits,
@@ -97,8 +113,7 @@ impl Document {
     }
 
     pub fn get(&self, id: RoiId) -> Option<&Arc<Roi>> {
-        let list = self.images.get(self.image_of.get(&id)?)?;
-        list.iter().find(|(i, _)| *i == id).map(|(_, roi)| roi)
+        Some(&self.images.get(self.image_of.get(&id)?)?.get(&id)?.roi)
     }
 
     pub fn image_of(&self, id: RoiId) -> Option<ImageKey> {
@@ -107,8 +122,34 @@ impl Document {
 
     /// The ROIs of an image, the lowest first.
     pub fn rois(&self, image: ImageKey) -> impl DoubleEndedIterator<Item = (RoiId, &Arc<Roi>)> {
-        let list = self.images.get(&image).map_or(&[][..], Vec::as_slice);
-        list.iter().map(|(id, roi)| (*id, roi))
+        let all = self.images.get(&image).into_iter().flatten();
+        all.map(|(id, entry)| (*id, &entry.roi))
+    }
+
+    /// The same, with `[left, top, right, bottom]` of each outline. It is not finite for an
+    /// ROI without points.
+    pub(crate) fn placed(
+        &self,
+        image: ImageKey,
+    ) -> impl DoubleEndedIterator<Item = (RoiId, &Arc<Roi>, [f64; 4])> {
+        let all = self.images.get(&image).into_iter().flatten();
+        all.map(|(id, e)| (*id, &e.roi, *e.bounds.get_or_init(|| bounds(&e.roi))))
+    }
+
+    /// Those whose outline is within a distance of a point, in columns and rows.
+    pub(crate) fn near(
+        &self,
+        image: ImageKey,
+        at: Point,
+        [x, y]: [f64; 2],
+    ) -> impl DoubleEndedIterator<Item = (RoiId, &Arc<Roi>)> {
+        // A brush ends half a pixel beside the centre of its last one.
+        let (x, y) = (x + 1.0, y + 1.0);
+        let is_near = move |b: &[f64; 4]| {
+            b[0] - x <= at.x && at.x <= b[2] + x && b[1] - y <= at.y && at.y <= b[3] + y
+        };
+        let all = self.placed(image).filter(move |(.., b)| is_near(b));
+        all.map(|(id, roi, _)| (id, roi))
     }
 
     /// The images with at least one ROI.
@@ -123,19 +164,32 @@ impl Document {
             .iter()
             .filter_map(|id| Some((self.image_of(*id)?, self.get(*id)?.group?)))
             .collect();
-        for (image, group) in groups {
-            let members = self.rois(image);
-            let members = members.filter(|(_, r)| r.selectable && r.group == Some(group));
-            all.extend(members.map(|(id, _)| id));
-        }
+        all.extend(self.members(&groups, true));
         all
+    }
+
+    /// All that are in one of these groups.
+    pub(crate) fn members(
+        &self,
+        groups: &BTreeSet<(ImageKey, u64)>,
+        only_selectable: bool,
+    ) -> Vec<RoiId> {
+        let images: BTreeSet<ImageKey> = groups.iter().map(|g| g.0).collect();
+        let on = |image: ImageKey| {
+            let wanted = move |r: &Roi| {
+                let in_one = r.group.is_some_and(|g| groups.contains(&(image, g)));
+                in_one && (r.selectable || !only_selectable)
+            };
+            self.rois(image).filter(move |(_, r)| wanted(r))
+        };
+        images.into_iter().flat_map(on).map(|(id, _)| id).collect()
     }
 
     /// A number that no group has.
     pub(crate) fn free_group(&self) -> u64 {
         // Those of Horos are the bits of a number and far larger. After the largest comes 1.
         let used: BTreeSet<u64> = (self.images.values().flatten())
-            .filter_map(|(_, roi)| roi.group)
+            .filter_map(|(_, entry)| entry.roi.group)
             .collect();
         let small = used.range(..1 << 52).next_back();
         small.map_or(1, |g| g + 1)
@@ -198,7 +252,7 @@ impl Document {
                 let id = self.new_id();
                 self.image_of.insert(id, image);
                 let list = self.images.entry(image).or_default();
-                list.push((id, Arc::new(roi)));
+                list.insert(id, Arc::new(roi).into());
                 id
             })
             .collect();
@@ -245,31 +299,26 @@ impl Document {
     fn record(&mut self, change: Change) -> Result<Option<Record>, Refusal> {
         let (id, roi) = match change {
             Change::Add { image, roi } => {
-                let index = self.images.get(&image).map_or(0, Vec::len);
                 return Ok(Some(Record {
                     id: self.new_id(),
                     image,
                     before: None,
-                    after: Some((index, Arc::new(roi))),
+                    after: Some(Arc::new(roi)),
                 }));
             }
             Change::Replace { id, roi } => (id, Some(roi)),
             Change::Remove { id } => (id, None),
         };
         let image = self.image_of(id).ok_or(Refusal::NoSuchRoi)?;
-        let mut list = self.rois(image).enumerate();
-        let (index, old) = list
-            .find(|(_, (i, _))| *i == id)
-            .map(|(n, (_, old))| (n, Arc::clone(old)))
-            .ok_or(Refusal::NoSuchRoi)?;
+        let old = Arc::clone(self.get(id).ok_or(Refusal::NoSuchRoi)?);
         if roi.as_ref() == Some(&*old) {
             return Ok(None);
         }
         Ok(Some(Record {
             id,
             image,
-            before: Some((index, old)),
-            after: roi.map(|r| (index, Arc::new(r))),
+            before: Some(old),
+            after: roi.map(Arc::new),
         }))
     }
 
@@ -281,18 +330,15 @@ impl Document {
             &record.before
         };
         let list = self.images.entry(record.image).or_default();
-        let at = list.iter().position(|(id, _)| *id == record.id);
-        match (at, to) {
-            (Some(at), Some((_, roi))) => list[at].1 = Arc::clone(roi),
-            (Some(at), None) => {
-                list.remove(at);
-                self.image_of.remove(&record.id);
-            }
-            (None, Some((index, roi))) => {
-                list.insert((*index).min(list.len()), (record.id, Arc::clone(roi)));
+        match to {
+            Some(roi) => {
+                list.insert(record.id, Arc::clone(roi).into());
                 self.image_of.insert(record.id, record.image);
             }
-            (None, None) => {}
+            None => {
+                list.remove(&record.id);
+                self.image_of.remove(&record.id);
+            }
         }
         if list.is_empty() {
             self.images.remove(&record.image);
@@ -302,7 +348,7 @@ impl Document {
 
 fn record_bytes(record: &Record) -> usize {
     let places = [&record.before, &record.after];
-    let rois = places.into_iter().flatten().map(|(_, roi)| roi_bytes(roi));
+    let rois = places.into_iter().flatten().map(|roi| roi_bytes(roi));
     size_of::<Record>() + rois.sum::<usize>()
 }
 

@@ -7,7 +7,7 @@ use crate::{
     Affine, Applied, Change, Document, ImageInfo, ImageKey, Radius, Refusal, RoiId, Style,
 };
 use crate::{grow::Region, morphology};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use viewer_roi::{Point, Roi, Shape, missing_rois};
 
@@ -126,14 +126,11 @@ pub fn group(document: &mut Document, ids: &[RoiId]) -> Result<Applied, Refusal>
 pub fn ungroup(document: &mut Document, ids: &[RoiId]) -> Result<Applied, Refusal> {
     let mut all = document.with_groups(ids.iter().copied());
     // Also those that cannot be selected now.
-    let groups: Vec<_> = all
+    let groups = all
         .iter()
         .filter_map(|id| Some((document.image_of(*id)?, document.get(*id)?.group?)))
         .collect();
-    for (image, group) in groups {
-        let members = document.rois(image);
-        all.extend(members.filter(|m| m.1.group == Some(group)).map(|m| m.0));
-    }
+    all.extend(document.members(&groups, false));
     set_all(document, all, |roi| roi.group = None)
 }
 
@@ -176,7 +173,9 @@ pub fn generate_missing(
     size: [u32; 2],
 ) -> Result<Applied, Refusal> {
     let images: Vec<ImageKey> = slices.iter().map(|s| s.image).collect();
-    let old = generated(document, &images, Some(name));
+    let old: BTreeSet<RoiId> = generated(document, &images, Some(name))
+        .into_iter()
+        .collect();
     let positions: Vec<f64> = slices.iter().map(|s| s.position).collect();
     let mut given: Vec<(usize, &Roi)> = Vec::new();
     for (i, image) in images.iter().enumerate() {

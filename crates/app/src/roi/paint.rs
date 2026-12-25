@@ -1,8 +1,9 @@
 //! ROIs on the image: outlines, handles, brushes and the values beside them.
 
 use super::images::Facts;
+use super::places::{IN_A_FRAME, MANY, Scene, Wanted};
 use super::values::{self, Pixels};
-use super::{Canvas, Label, Rois, Settings, icons};
+use super::{Canvas, Label, Place, Rois, Settings, icons};
 use crate::theme::{self, Symbol};
 use crate::viewer::image_text;
 use eframe::egui::epaint::{Mesh, QuadraticBezierShape, Vertex};
@@ -15,7 +16,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use viewer_render::memory::Reservation;
 use viewer_roi::{Mask, Point, Roi, Shape};
-use viewer_roi_tools::{RoiId, Tool};
+use viewer_roi_tools::{RoiId, Tool, View};
 
 /// Columns and rows of a brush in one texture.
 const PART: i32 = 256;
@@ -37,9 +38,24 @@ struct Part {
 pub struct Drawings {
     /// `None` is the ROI that is being drawn.
     brushes: HashMap<Option<RoiId>, HashMap<(i32, i32), Part>>,
-    outlines: HashMap<RoiId, (Arc<Roi>, Arc<Vec<Path>>)>,
+    /// The brushes of the document that are on the graphics card as they are.
+    loaded: HashMap<RoiId, Arc<Roi>>,
+    blocks: HashMap<RoiId, (Arc<Roi>, Blocks)>,
+    outlines: HashMap<RoiId, Outline>,
     drawn: HashSet<Option<RoiId>>,
 }
+
+struct Outline {
+    of: Arc<Roi>,
+    /// What a pixel is on the screen, when the outline is only as exact as is seen there.
+    scale: Option<[f64; 2]>,
+    paths: Arc<Vec<Path>>,
+}
+
+/// Left, top, right and bottom of pixels in a brush. The last two are not in it.
+type Block = [i32; 4];
+/// None when there would be too many of them.
+type Blocks = Option<Arc<Vec<Block>>>;
 
 /// Points that are joined by lines.
 pub(super) struct Path {
@@ -48,6 +64,14 @@ pub(super) struct Path {
 }
 
 impl Drawings {
+    /// ROIs that were drawn in the last frame.
+    #[cfg(test)]
+    pub fn count(&self) -> usize {
+        let small = self.blocks.values().filter(|b| b.1.is_some()).count();
+        let drawn = |o: &&Outline| !o.paths.is_empty();
+        small + self.outlines.values().filter(drawn).count()
+    }
+
     pub fn clear(&mut self) {
         *self = Self::default();
     }
@@ -56,7 +80,37 @@ impl Drawings {
     pub fn end_frame(&mut self) {
         let drawn = std::mem::take(&mut self.drawn);
         self.brushes.retain(|id, _| drawn.contains(id));
+        self.loaded.retain(|id, _| drawn.contains(&Some(*id)));
+        self.blocks.retain(|id, _| drawn.contains(&Some(*id)));
         self.outlines.retain(|id, _| drawn.contains(&Some(*id)));
+    }
+
+    /// The pixels of a small brush. None when it has too many parts, and needs a texture.
+    fn blocks(&mut self, id: RoiId, roi: &Arc<Roi>, mask: &Mask) -> Blocks {
+        self.drawn.insert(Some(id));
+        match self.blocks.get(&id) {
+            Some((of, blocks)) if Arc::ptr_eq(of, roi) => blocks.clone(),
+            _ => {
+                let blocks = blocks(mask).map(Arc::new);
+                self.blocks.insert(id, (Arc::clone(roi), blocks.clone()));
+                blocks
+            }
+        }
+    }
+
+    /// As [`Self::load`], but one of the document is only looked at when it is another.
+    fn load_stored(&mut self, ctx: &Context, id: RoiId, roi: &Arc<Roi>, mask: &Mask) -> bool {
+        if self.loaded.get(&id).is_some_and(|of| Arc::ptr_eq(of, roi)) {
+            self.drawn.insert(Some(id));
+            return true;
+        }
+        let done = self.load(ctx, Some(id), mask);
+        if done {
+            self.loaded.insert(id, Arc::clone(roi));
+        } else {
+            self.loaded.remove(&id);
+        }
+        done
     }
 
     /// False when there is no room for it on the graphics card. Nothing is kept of it then.
@@ -111,21 +165,106 @@ impl Drawings {
         true
     }
 
-    fn outline(&mut self, id: Option<RoiId>, roi: &Arc<Roi>) -> Arc<Vec<Path>> {
+    fn outline(
+        &mut self,
+        id: Option<RoiId>,
+        roi: &Arc<Roi>,
+        scale: Option<[f64; 2]>,
+    ) -> Arc<Vec<Path>> {
         self.drawn.insert(id);
+        let make = || {
+            let mut paths = paths(roi);
+            if let Some(scale) = scale {
+                for path in &mut paths {
+                    path.points = as_seen(&path.points, scale);
+                }
+            }
+            Arc::new(paths)
+        };
         let Some(id) = id else {
-            return Arc::new(paths(roi));
+            return make();
         };
         match self.outlines.get(&id) {
-            Some((of, paths)) if Arc::ptr_eq(of, roi) => Arc::clone(paths),
+            Some(o) if Arc::ptr_eq(&o.of, roi) && o.scale == scale => Arc::clone(&o.paths),
             _ => {
-                let paths = Arc::new(paths(roi));
-                self.outlines
-                    .insert(id, (Arc::clone(roi), Arc::clone(&paths)));
+                let paths = make();
+                let kept = Outline {
+                    of: Arc::clone(roi),
+                    scale,
+                    paths: Arc::clone(&paths),
+                };
+                self.outlines.insert(id, kept);
                 paths
             }
         }
     }
+}
+
+/// Without the points that change nothing that can be seen: less than half a point of the screen.
+fn as_seen(points: &[Point], [x, y]: [f64; 2]) -> Vec<Point> {
+    const OFF: f64 = 0.4;
+    /// Longer pieces are not looked for, so that the work stays small.
+    const SKIPPED: usize = 32;
+    let to = |p: Point, q: Point| [(q.x - p.x) * x, (q.y - p.y) * y];
+    let is_near = |from: Point, end: Point, p: &Point| {
+        let ([ex, ey], [px, py]) = (to(from, end), to(from, *p));
+        let length = ex * ex + ey * ey;
+        let along = if length > 0.0 {
+            ((px * ex + py * ey) / length).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        (px - along * ex).hypot(py - along * ey) <= OFF
+    };
+    let Some((first, last)) = points.first().zip(points.last()) else {
+        return Vec::new();
+    };
+    let mut out = vec![*first];
+    let mut from = 0;
+    for i in 1..points.len() {
+        // Everything between the last point that stays and this one.
+        let between = &points[from + 1..i];
+        let whole =
+            between.len() > SKIPPED || !between.iter().all(|p| is_near(points[from], points[i], p));
+        if whole {
+            out.push(points[i - 1]);
+            from = i - 1;
+        }
+    }
+    if points.len() > 1 {
+        out.push(*last);
+    }
+    out
+}
+
+/// Rows of pixels that are next to each other, with the same ones below them in one block.
+fn blocks(mask: &Mask) -> Option<Vec<Block>> {
+    /// More are drawn faster as a texture.
+    const MOST: usize = 128;
+    let (x, y, w, _) = mask.bounds();
+    let mut done: Vec<Block> = Vec::new();
+    // Those that end at the row before.
+    let mut above: Vec<Block> = Vec::new();
+    for (row, top) in mask.data().chunks(w.max(1) as usize).zip(y..) {
+        let mut here = Vec::new();
+        let mut at = x;
+        for run in row.chunk_by(|a, b| (*a != 0) == (*b != 0)) {
+            let end = at + run.len() as i32;
+            if run[0] != 0 {
+                let same = above.iter().position(|b| b[0] == at && b[2] == end);
+                let begin = same.map_or(top, |i| above.swap_remove(i)[1]);
+                here.push([at, begin, end, top + 1]);
+            }
+            at = end;
+        }
+        done.append(&mut above);
+        above = here;
+        if done.len() + above.len() > MOST {
+            return None;
+        }
+    }
+    done.append(&mut above);
+    Some(done)
 }
 
 /// Parts of a mask that are not empty. They lie on a fixed grid of the image, so that a stroke
@@ -229,9 +368,11 @@ impl Rois {
                 }
             });
             let shown: Vec<Now> = shown.collect();
+            let many = shown.len() > MANY;
             for now in &shown {
-                self.outline(ui, &painter, canvas, now);
+                self.outline(ui, &painter, canvas, now, many);
             }
+            self.handles(&painter, canvas, &shown);
             let preview = self.growing.as_ref().and_then(|g| g.preview(canvas.key));
             if let Some(roi) = preview.cloned()
                 && let Shape::Brush(mask) = &roi.shape
@@ -241,14 +382,12 @@ impl Rois {
                     brush(drawings, &painter, canvas, None, theme::WARN);
                 }
             }
-            let boxes: Vec<Rect> = shown.iter().map(|now| extent(&now.roi, canvas)).collect();
-            for now in &shown {
-                let mut painter = painter.clone();
-                if self.faded {
-                    painter.set_opacity(0.25);
-                }
-                self.values(&painter, tile, canvas, now, settings, &boxes);
+            let mut painter = painter.clone();
+            if self.faded {
+                painter.set_opacity(0.25);
             }
+            self.labels_of(ui, &painter, tile, canvas, &shown, settings);
+            painter.set_opacity(1.0);
             if let Some([a, b]) = self.editor.selection_frame(canvas.key) {
                 let corners = [a, Point::new(b.x, a.y), b, Point::new(a.x, b.y)];
                 let corners = corners.map(|p| canvas.to_screen(p)).to_vec();
@@ -260,16 +399,16 @@ impl Rois {
         self.on_screen.extend(on);
     }
 
-    fn outline(&mut self, ui: &Ui, painter: &Painter, canvas: &Canvas, now: &Now) {
+    fn outline(&mut self, ui: &Ui, painter: &Painter, canvas: &Canvas, now: &Now, many: bool) {
         let roi = &now.roi;
         // While it is dragged, the one in the document keeps its drawing.
         let color = color_of(roi).gamma_multiply(roi.opacity.clamp(0.0, 1.0));
         let width = roi.thickness.clamp(0.5, 20.0);
-        let paths = if now.moving {
-            Arc::new(paths(roi))
-        } else {
-            self.drawings.outline(now.id, roi)
-        };
+        let stored = now.id.filter(|_| !now.moving);
+        // Of many, only what can be seen of them.
+        // Zooming works them out again only now and then.
+        let scale = many.then(|| canvas.scale().map(|s| s.log2().ceil().exp2()));
+        let paths = self.drawings.outline(stored, roi, scale);
         for path in paths.iter() {
             let points = path.points.iter().map(|p| canvas.to_screen(*p)).collect();
             stroke(painter, points, path.closed, width, color);
@@ -323,7 +462,16 @@ impl Rois {
                 }
             }
             Shape::Brush(mask) => {
-                if self.drawings.load(ui.ctx(), now.id, mask) {
+                let small = match stored {
+                    Some(id) => self.drawings.blocks(id, roi, mask),
+                    None => blocks(mask).map(Arc::new),
+                };
+                if let Some(blocks) = small {
+                    draw_blocks(painter, canvas, &blocks, color);
+                } else if match stored {
+                    Some(id) => self.drawings.load_stored(ui.ctx(), id, roi, mask),
+                    None => self.drawings.load(ui.ctx(), now.id, mask),
+                } {
                     brush(&self.drawings, painter, canvas, now.id, color);
                 } else {
                     let (x, y, w, h) = mask.bounds();
@@ -342,36 +490,118 @@ impl Rois {
                     let corners = [(l, t), (r, t), (r, b), (l, b), (l, t)];
                     let corners = corners.map(|(x, y)| canvas.to_screen(Point::new(x, y)));
                     let line = Stroke::new(1.0, color);
-                    painter.extend(Line::dashed_line(&corners, line, 4.0, 4.0));
+                    if many {
+                        // Thousands of dashed ones take too long.
+                        painter.add(Line::line(corners.to_vec(), line));
+                    } else {
+                        painter.extend(Line::dashed_line(&corners, line, 4.0, 4.0));
+                    }
                 }
             }
             _ => {}
         }
-        if now.selected {
-            let active = self.editor.active_point(&self.document);
-            for (i, p) in roi.shape.handles().iter().enumerate() {
-                let size = Vec2::splat(HANDLE);
-                let handle = Rect::from_center_size(canvas.to_screen(*p), size);
-                let on = now.id.is_some_and(|id| active == Some((id, i)));
-                let fill = if on { theme::WARN } else { Color32::WHITE };
-                painter.rect_filled(handle, 1.0, fill);
-                let edge = Stroke::new(1.0, Color32::BLACK);
-                painter.rect_stroke(handle, 1.0, edge, StrokeKind::Outside);
-            }
-        }
     }
 
-    /// Text for an ROI: never of an older outline than the one that is drawn.
-    #[allow(clippy::too_many_arguments)]
-    fn values(
+    /// Of the selected ones, in one mesh: there may be thousands.
+    fn handles(&self, painter: &Painter, canvas: &Canvas, shown: &[Now]) {
+        let active = self.editor.active_point(&self.document);
+        let mut mesh = Mesh::default();
+        for now in shown.iter().filter(|now| now.selected) {
+            for (i, p) in now.roi.shape.handles().iter().enumerate() {
+                let handle = Rect::from_center_size(canvas.to_screen(*p), Vec2::splat(HANDLE));
+                if !handle.intersects(painter.clip_rect()) {
+                    continue;
+                }
+                let on = now.id.is_some_and(|id| active == Some((id, i)));
+                let fill = if on { theme::WARN } else { Color32::WHITE };
+                mesh.add_colored_rect(handle.expand(1.0), Color32::BLACK);
+                mesh.add_colored_rect(handle, fill);
+            }
+        }
+        painter.add(mesh);
+    }
+
+    /// The values beside the ROIs of an image. Of many ROIs only those that the user looks at.
+    fn labels_of(
         &mut self,
+        ui: &Ui,
         painter: &Painter,
         tile: usize,
         canvas: &Canvas,
+        shown: &[Now],
+        settings: &Settings,
+    ) {
+        let has_text = |now: &&Now| settings.values || !now.roi.name.is_empty();
+        let all: Vec<&Now> = shown.iter().filter(has_text).collect();
+        let chosen = if all.len() <= MANY && self.labels.len() + all.len() <= IN_A_FRAME {
+            all
+        } else {
+            self.crowded.push((tile, canvas.place.clone(), all.len()));
+            let under = self.under_pointer(ui, canvas);
+            let is_first = |now: &&&Now| now.id.is_none() || now.id == under;
+            let selected = all.iter().filter(|now| now.selected && !is_first(now));
+            // What is drawn or pointed at now is never the one that is left out.
+            let selected: Vec<&&Now> = selected.take(MANY).collect();
+            all.iter()
+                .filter(is_first)
+                .chain(selected)
+                .copied()
+                .collect()
+        };
+        let cards: Vec<Card> = chosen
+            .iter()
+            .filter_map(|now| self.card(painter, canvas, now, settings))
+            .collect();
+        let of = chosen.iter().map(|now| extent(&now.roi, canvas));
+        let boxes = if shown.len() <= MANY {
+            shown.iter().map(|now| extent(&now.roi, canvas)).collect()
+        } else {
+            of.collect()
+        };
+        let scene = Scene {
+            room: canvas.room.intersect(canvas.rect).shrink(4.0),
+            texts: canvas.texts.clone(),
+            boxes,
+            wanted: cards.iter().map(|c| c.wanted.clone()).collect(),
+        };
+        let places = self.places.of(tile, canvas.key, scene);
+        for (card, at) in cards.into_iter().zip(places) {
+            card.draw(painter, at);
+            self.labels.push(Label {
+                tile,
+                id: card.wanted.id,
+                rect: at,
+                base: card.wanted.base(),
+                lines: card.lines,
+            });
+        }
+    }
+
+    /// The ROI under the pointer, with or without a tool.
+    fn under_pointer(&self, ui: &Ui, canvas: &Canvas) -> Option<RoiId> {
+        let pos = ui.input(|i| i.pointer.hover_pos())?;
+        let is_free = ui.ctx().layer_id_at(pos).is_none_or(|l| l == ui.layer_id());
+        if !is_free || !canvas.rect.contains(pos) {
+            return None;
+        }
+        let view = View {
+            image: &self.images.facts(canvas.key)?.info,
+            scale: canvas.scale(),
+        };
+        let hit = self
+            .editor
+            .hit(&self.document, view, canvas.to_image(pos))?;
+        Some(hit.0)
+    }
+
+    /// Text for an ROI: never of an older outline than the one that is drawn.
+    fn card(
+        &mut self,
+        painter: &Painter,
+        canvas: &Canvas,
         now: &Now,
         settings: &Settings,
-        boxes: &[Rect],
-    ) {
+    ) -> Option<Card> {
         let roi = &now.roi;
         let mut lines = Vec::new();
         if !roi.name.is_empty() {
@@ -390,11 +620,11 @@ impl Rois {
             }
         }
         if lines.is_empty() {
-            return;
+            return None;
         }
         let of = extent(roi, canvas);
         if !of.is_finite() || !of.expand(40.0).intersects(canvas.rect) {
-            return;
+            return None;
         }
         let color = if roi.color.iter().sum::<f32>() < 0.6 {
             theme::ANNOTATION
@@ -418,75 +648,20 @@ impl Rois {
         };
         let size = galley.size() + 2.0 * margin;
         let moved = now.id.and_then(|id| self.moved_labels.get(&id)).copied();
-        let base = of.right_bottom() + vec2(gap, 4.0);
-        let inside = |at: Pos2| {
-            let x = at.x.min(room.right() - size.x).max(room.left());
-            let y = at.y.min(room.bottom() - size.y).max(room.top());
-            Rect::from_min_size(pos2(x, y), size)
-        };
-        let at = if let Some(moved) = moved {
-            inside(base + moved)
-        } else {
-            let places = [
-                base,
-                pos2(of.right() + gap, of.top()),
-                pos2(of.left(), of.bottom() + gap),
-                pos2(of.left(), of.top() - size.y - gap),
-                pos2(of.left() - size.x - gap, of.top()),
-                pos2(of.left() - size.x - gap, of.bottom() + 4.0),
-                pos2(of.right() + gap, of.top() - size.y - 4.0),
-            ];
-            let covered = |at: Rect, other: Rect| {
-                let common = at.intersect(other);
-                common.width().max(0.0) * common.height().max(0.0)
-            };
-            // What is written on the image is never covered. Text over text cannot be read, text
-            // over an ROI only hides it.
-            const NEVER: f32 = 1e9;
-            let cost = |at: Rect| {
-                let others = self.labels.iter().filter(|l| l.tile == tile);
-                let cards: f32 = others.map(|l| covered(at, l.rect)).sum();
-                let rois: f32 = boxes.iter().map(|b| covered(at, *b)).sum();
-                let texts = canvas.texts.iter().filter(|t| covered(at, **t) > 0.0);
-                texts.count() as f32 * NEVER + cards * 100.0 + rois
-            };
-            // The first of the best.
-            let best = |all: &mut dyn Iterator<Item = Pos2>, far: &dyn Fn(Rect) -> f32| {
-                let all = all.map(&inside).map(|at| (at, cost(at) + far(at)));
-                all.reduce(|a, b| if b.1 < a.1 { b } else { a })
-            };
-            let near = best(&mut places.into_iter(), &|_| 0.0);
-            // Anywhere on the image, but not far, where all of these would cover a text.
-            let full = near.is_none_or(|n| cost(n.0) >= NEVER);
-            let steps = |from: f32, to: f32| {
-                (0..=((to - from) / 16.0).max(0.0) as u16).map(move |i| from + f32::from(i) * 16.0)
-            };
-            let mut all = steps(room.top(), room.bottom() - size.y)
-                .flat_map(|y| steps(room.left(), room.right() - size.x).map(move |x| pos2(x, y)));
-            let far = |at: Rect| at.center().distance(of.center());
-            let best = if full { best(&mut all, &far) } else { near };
-            best.map_or(inside(base), |b| b.0)
-        };
-        if card || moved.is_some() {
-            tie(painter, at, of, color);
-        }
-        if card {
-            let ground = crate::look::shape(painter.ctx(), at, 16.0);
-            painter.add(ground);
-        } else {
-            painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(150));
-            // Beside the image all is black, and the box would not be seen.
-            let edge = Stroke::new(1.0, theme::DIM.gamma_multiply(0.6));
-            painter.rect_stroke(at, theme::RADIUS, edge, StrokeKind::Inside);
-        }
-        painter.galley(at.min + margin, galley, color);
-        self.labels.push(Label {
-            tile,
-            id: now.id,
-            rect: at,
-            base,
+        Some(Card {
+            wanted: Wanted {
+                id: now.id,
+                of,
+                size,
+                gap,
+                moved,
+            },
             lines,
-        });
+            galley,
+            margin,
+            color,
+            card,
+        })
     }
 
     /// The brush at its size, the picture of the tool, and what it refused.
@@ -543,6 +718,13 @@ impl Rois {
         painter.galley(at.min + vec2(6.0, 4.0), galley, theme::WARN);
     }
 
+    /// The images whose ROIs are too many to show the values of all, with their number.
+    pub fn crowded_before(&self, tile: usize) -> Vec<(Place, usize)> {
+        let here = self.crowded_before.iter().filter(|c| c.0 == tile);
+        here.map(|(_, place, rois)| (place.clone(), *rois))
+            .collect()
+    }
+
     /// The study is behind another tab.
     pub fn hide(&mut self) {
         self.drawings.clear();
@@ -554,11 +736,46 @@ impl Rois {
     pub fn begin_paint(&mut self) {
         self.labels.clear();
         self.on_screen.clear();
+        self.crowded_before = std::mem::take(&mut self.crowded);
     }
 
     /// After all of them.
-    pub fn end_paint(&mut self) {
+    pub fn end_paint(&mut self, ctx: &Context) {
         self.drawings.end_frame();
+        // The note about values that are left out is written before the ROIs.
+        if self.places.end_frame() || self.crowded != self.crowded_before {
+            ctx.request_repaint();
+        }
+    }
+}
+
+/// The values of an ROI, before they have a place.
+struct Card {
+    wanted: Wanted,
+    lines: Vec<String>,
+    galley: Arc<Galley>,
+    margin: Vec2,
+    color: Color32,
+    /// In the look of the panels, or a small box.
+    card: bool,
+}
+
+impl Card {
+    fn draw(&self, painter: &Painter, at: Rect) {
+        if self.card || self.wanted.moved.is_some() {
+            tie(painter, at, self.wanted.of, self.color);
+        }
+        if self.card {
+            let ground = crate::look::shape(painter.ctx(), at, 16.0);
+            painter.add(ground);
+        } else {
+            painter.rect_filled(at, theme::RADIUS, Color32::from_black_alpha(150));
+            // Beside the image all is black, and the box would not be seen.
+            let edge = Stroke::new(1.0, theme::DIM.gamma_multiply(0.6));
+            painter.rect_stroke(at, theme::RADIUS, edge, StrokeKind::Inside);
+        }
+        let galley = Arc::clone(&self.galley);
+        painter.galley(at.min + self.margin, galley, self.color);
     }
 }
 
@@ -633,6 +850,22 @@ fn brush(
     }
 }
 
+fn draw_blocks(painter: &Painter, canvas: &Canvas, blocks: &[Block], color: Color32) {
+    // As in `brush`.
+    let color = color.gamma_multiply(0.5);
+    let mut mesh = Mesh::default();
+    for [left, top, right, bottom] in blocks {
+        let n = mesh.vertices.len() as u32;
+        for (x, y) in [(left, top), (right, top), (right, bottom), (left, bottom)] {
+            let at = Point::new(f64::from(*x) - 0.5, f64::from(*y) - 0.5);
+            mesh.colored_vertex(canvas.to_screen(at), color);
+        }
+        mesh.add_triangle(n, n + 1, n + 2);
+        mesh.add_triangle(n, n + 2, n + 3);
+    }
+    painter.add(mesh);
+}
+
 /// The part of the screen that an ROI takes. Not finite when it has no points.
 fn extent(roi: &Roi, canvas: &Canvas) -> Rect {
     let points = match &roi.shape {
@@ -656,6 +889,58 @@ fn live(roi: &Roi, facts: &Facts) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_small_brush_is_drawn_in_blocks() {
+        // An L: two columns by three rows, and four more pixels to the right of the last row.
+        let row = |on: usize| (0..6).map(move |i| u8::from(i < on));
+        let data = [2, 2, 6].into_iter().flat_map(row).collect();
+        let mask = Mask::new(-1, 5, 6, 3, data).unwrap();
+        let mut found = blocks(&mask).unwrap();
+        found.sort();
+        assert_eq!(found, [[-1, 5, 1, 7], [-1, 7, 5, 8]]);
+        // The same pixels again, whatever the pattern.
+        let data: Vec<u8> = (0..20 * 10_u32).map(|i| u8::from(i * i % 7 < 3)).collect();
+        let mask = Mask::new(3, -4, 20, 10, data).unwrap();
+        let found = blocks(&mask).unwrap();
+        for (x, y) in (-6..8).flat_map(|y| (1..26).map(move |x| (x, y))) {
+            let on = |b: &&Block| (b[0]..b[2]).contains(&x) && (b[1]..b[3]).contains(&y);
+            let times = found.iter().filter(on).count();
+            assert_eq!(times, usize::from(mask.contains(x.into(), y.into())));
+        }
+        // A pattern with too many parts.
+        let data = (0..32 * 32_u32).map(|i| u8::from((i + i / 32) % 2 == 0));
+        assert!(blocks(&Mask::new(0, 0, 32, 32, data.collect()).unwrap()).is_none());
+    }
+
+    #[test]
+    fn points_that_nobody_sees_are_left_out() {
+        let circle = |n: u32| -> Vec<Point> {
+            let at = |i| f64::from(i) * std::f64::consts::TAU / f64::from(n);
+            (0..n)
+                .map(|i| Point::new(100.0 + 10.0 * at(i).cos(), 10.0 * at(i).sin()))
+                .collect()
+        };
+        let all = circle(1000);
+        let seen = as_seen(&all, [2.0, 2.0]);
+        assert!((8..40).contains(&seen.len()), "{}", seen.len());
+        assert_eq!((seen[0], seen.last()), (all[0], all.last()));
+        // By hand: the middle of each piece is not further from the circle than 0.4 points,
+        // here 0.2 pixels, and a little for the points between.
+        for w in seen.windows(2) {
+            let middle = (w[0].x + w[1].x - 200.0) / 2.0;
+            let off = 10.0 - middle.hypot((w[0].y + w[1].y) / 2.0);
+            assert!((0.0..0.21).contains(&off), "{off}");
+        }
+        assert_eq!(as_seen(&all[..1], [1.0; 2]).len(), 1);
+        assert_eq!(as_seen(&all[..2], [100.0; 2]).len(), 2);
+        let corner = [(0.0, 0.0), (5.0, 0.0), (10.0, 0.0), (10.0, 5.0)];
+        let corner = corner.map(|(x, y)| Point::new(x, y));
+        assert_eq!(
+            as_seen(&corner, [1.0; 2]),
+            [corner[0], corner[2], corner[3]]
+        );
+    }
 
     #[test]
     fn a_brush_is_split_without_a_loss() {
