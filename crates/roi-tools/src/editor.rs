@@ -1,8 +1,8 @@
 use crate::edit::{self, by_hand, check, moved, unlocked};
 use crate::image::pixel_size;
-use crate::transform::{bounds, trimmed};
+use crate::transform::trimmed;
 use crate::{Applied, Change, Document, ImageInfo, ImageKey, Radius, Refusal, RoiId};
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 use viewer_roi::{Hit, HitParams, Mask, Point, Roi, Shape};
 
@@ -243,6 +243,14 @@ enum Gesture {
     },
 }
 
+#[cfg(test)]
+thread_local! {
+    /// ROIs whose outline was tested against a point.
+    static TESTED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// So many ROIs at one point are looked at for an outline there, when the point is inside one.
+const MAX_TESTED: usize = 200;
 /// More points are not added to one outline.
 const MAX_POINTS: usize = 1 << 16;
 /// Shortest distance between two points of a pencil, in pixels.
@@ -332,12 +340,10 @@ impl Editor {
             Some((_, Gesture::Handle { item, .. })) => std::slice::from_ref(&**item),
             _ => &[],
         };
-        let stored = document.rois(image).map(|(id, roi)| Shown {
+        let edited: HashMap<RoiId, &Roi> = edited.iter().map(|e| (e.id, &e.now)).collect();
+        let stored = document.rois(image).map(move |(id, roi)| Shown {
             id: Some(id),
-            roi: edited
-                .iter()
-                .find(|e| e.id == id)
-                .map_or(&**roi, |e| &e.now),
+            roi: edited.get(&id).copied().unwrap_or(&**roi),
             selected: self.selection.contains(&id),
         });
         let draft = self.draft.as_ref().filter(|_| here.is_some());
@@ -363,14 +369,25 @@ impl Editor {
         let params = self.params(view)?;
         let mut edge = None;
         let mut inside = None;
-        for (id, roi) in document.rois(view.image.key).rev() {
+        let mut tested = 0;
+        let reach = [params.scale_x, params.scale_y].map(|s| params.radius / s);
+        for (id, roi) in document.near(view.image.key, at, reach).rev() {
             if !roi.selectable {
                 continue;
             }
-            match roi.hit_test(at, params) {
-                Some(hit @ Hit::Handle(_)) if self.selection.contains(&id) => {
-                    return Some((id, hit));
+            let selected = self.selection.contains(&id);
+            // What was found lies above all others. Only a handle would still be before it.
+            if edge.is_some() || (inside.is_some() && tested >= MAX_TESTED) {
+                let on_handle = |h: &Point| on_screen(view, *h, at) <= params.radius;
+                if !selected || !roi.shape.handles().iter().any(on_handle) {
+                    continue;
                 }
+            }
+            tested += 1;
+            #[cfg(test)]
+            TESTED.set(TESTED.get() + 1);
+            match roi.hit_test(at, params) {
+                Some(hit @ Hit::Handle(_)) if selected => return Some((id, hit)),
                 Some(hit @ (Hit::Handle(_) | Hit::Edge(_))) => edge = edge.or(Some((id, hit))),
                 Some(hit @ Hit::Inside) => inside = inside.or(Some((id, hit))),
                 None => {}
@@ -881,14 +898,12 @@ impl Editor {
             Gesture::Frame { start, end } => {
                 let (left, right) = (start.x.min(end.x), start.x.max(end.x));
                 let (top, bottom) = (start.y.min(end.y), start.y.max(end.y));
-                let within = |roi: &Roi| {
-                    let b = bounds(roi);
-                    left <= b[0] && top <= b[1] && b[2] <= right && b[3] <= bottom
-                };
+                let within =
+                    |b: [f64; 4]| left <= b[0] && top <= b[1] && b[2] <= right && b[3] <= bottom;
                 let found = document
-                    .rois(image)
-                    .filter(|(_, roi)| roi.selectable && within(roi));
-                let found = document.with_groups(found.map(|(id, _)| id));
+                    .placed(image)
+                    .filter(|(_, roi, b)| roi.selectable && within(*b));
+                let found = document.with_groups(found.map(|(id, ..)| id));
                 self.selection.extend(found);
                 Outcome::Selection
             }
@@ -1126,4 +1141,82 @@ fn square(from: Point, to: Point, [col, row]: [f64; 2]) -> Point {
         from.x + side.copysign(x) / col,
         from.y + side.copysign(y) / row,
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use viewer_roi::Spacing;
+
+    /// 5000 smooth polygons in a grid of 100 columns, 10 pixels apart.
+    fn many() -> Document {
+        let mut document = Document::default();
+        let corners = [(0.0, 0.0), (6.0, 1.0), (5.0, 6.0), (1.0, 5.0)];
+        let one = |i: u32| {
+            let (x, y) = (f64::from(i % 100) * 10.0, f64::from(i / 100) * 10.0);
+            let corners = corners.map(|(a, b)| Point::new(x + a, y + b));
+            Roi::new(Shape::ClosedPolygon(corners.to_vec()))
+        };
+        document.load(ImageKey(0), (0..5000).map(one));
+        document
+    }
+
+    #[test]
+    fn a_click_looks_at_few_of_many() {
+        let mut document = many();
+        let image = ImageInfo {
+            key: ImageKey(0),
+            width: 1000,
+            height: 500,
+            spacing: Spacing::PIXELS,
+            plane: None,
+            frame_of_reference: None,
+        };
+        let view = View {
+            image: &image,
+            scale: [10.0; 2],
+        };
+        let mut editor = Editor::default();
+        // Row 20, column 30.
+        let at = Point::new(303.0, 203.0);
+        TESTED.set(0);
+        let (id, hit) = editor.hit(&document, view, at).unwrap();
+        assert_eq!(hit, Hit::Inside);
+        assert_eq!(document.rois(image.key).nth(2030).unwrap().0, id);
+        assert!((1..=4).contains(&TESTED.get()), "{}", TESTED.get());
+
+        // As many on one spot: few of them are looked at, and it is the one on top.
+        let mut heap = Document::default();
+        let oval = Shape::Oval {
+            center: Point::new(50.0, 50.0),
+            rx: 20.0,
+            ry: 20.0,
+        };
+        heap.load(image.key, vec![Roi::new(oval); 5000]);
+        TESTED.set(0);
+        let (id, hit) = editor.hit(&heap, view, Point::new(50.0, 50.0)).unwrap();
+        assert_eq!(hit, Hit::Inside);
+        assert_eq!(heap.rois(image.key).next_back().unwrap().0, id);
+        assert_eq!(TESTED.get(), MAX_TESTED);
+
+        // The rectangle takes all of them, and they move together.
+        let mut send = |document: &mut Document, event| editor.handle(document, view, event);
+        let pointer = |x, y| Pointer {
+            at: Point::new(x, y),
+            modifiers: Modifiers::default(),
+        };
+        send(&mut document, Event::Down(pointer(-20.0, -20.0)));
+        send(&mut document, Event::Up(pointer(1100.0, 600.0)));
+        assert_eq!(editor.selection().len(), 5000);
+        let mut send = |document: &mut Document, event| editor.handle(document, view, event);
+        send(&mut document, Event::Down(pointer(303.0, 203.0)));
+        send(&mut document, Event::Move(pointer(313.0, 203.0)));
+        for (shown, (id, stored)) in editor
+            .shown(&document, image.key)
+            .zip(document.rois(image.key))
+        {
+            assert_eq!(shown.id, Some(id));
+            assert_eq!(*shown.roi, moved(stored, 10.0, 0.0).unwrap());
+        }
+    }
 }

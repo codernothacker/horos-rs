@@ -2,8 +2,10 @@
 
 use super::{Canvas, Rois};
 use eframe::egui::{self, CursorIcon, Key, Pos2, Response, Ui, Vec2};
-use viewer_roi::{Hit, Point};
-use viewer_roi_tools::{Event, ImageKey, Modifiers, Outcome, Pointer, Radius, RoiId, Tool, View};
+use viewer_roi::{Hit, Point, Roi};
+use viewer_roi_tools::{
+    Change, Event, ImageKey, Modifiers, Outcome, Pointer, Radius, RoiId, Tool, View,
+};
 
 /// A tile and its images on the screen.
 pub struct Under<'a> {
@@ -384,6 +386,27 @@ impl Rois {
             None if done => Ok(()),
             None => Err(format!("{tool:?} did nothing")),
         }
+    }
+
+    /// Adds ROIs to the first image of a tile as one step, for `--flow`.
+    pub fn put(&mut self, tile: usize, all: impl IntoIterator<Item = Roi>) -> Result<(), String> {
+        let on = self.on_screen.iter().find(|c| c.0 == tile);
+        let image = on.ok_or("no image is shown")?.1.key;
+        let all = all.into_iter().map(|roi| Change::Add { image, roi });
+        let done = self.document.apply(all).map_err(|e| e.to_string())?;
+        done.undoable
+            .then_some(())
+            .ok_or("too large to undo".into())
+    }
+
+    /// Selects all on the first image of a tile, for `--flow`.
+    pub fn select_all_on(&mut self, tile: usize) -> Result<(), String> {
+        let on = self.on_screen.iter().find(|c| c.0 == tile);
+        let image = on.ok_or("no image is shown")?.1.key;
+        self.set_tool(Some(Tool::Select));
+        let all: Vec<RoiId> = self.document.rois(image).map(|r| r.0).collect();
+        self.editor.select(all);
+        Ok(())
     }
 
     /// The radius of the brush in pixels of the image.

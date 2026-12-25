@@ -28,7 +28,7 @@ const KEY: char = '\u{e001}';
 /// A menu inside of the menu bar or of another menu.
 pub fn sub(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
     if !OPEN.get() {
-        ui.menu_button(name, content);
+        ui.menu_button(name, |ui| in_reach(ui, content));
         return;
     }
     ui.vertical(|ui| {
@@ -37,6 +37,27 @@ pub fn sub(ui: &mut Ui, name: &str, content: impl FnOnce(&mut Ui)) {
             .accesskit_node_builder(id, |node| node.set_label(format!("{MENU}{name}")));
         content(ui);
     });
+}
+
+/// A menu that is higher than the window can be scrolled: its last entries are out of reach
+/// otherwise. All others stay as they are, as a scroll area makes a new menu too small at first.
+pub fn in_reach(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
+    /// For the bar that it hangs on, and the frame of the menu.
+    const REST: f32 = 64.0;
+    let most = (ui.ctx().content_rect().height() - REST).max(120.0);
+    let id = ui.scope_id().with("height of all entries");
+    let known: Option<f32> = ui.data(|d| d.get_temp(id));
+    let height = if known.is_some_and(|height| height > most) {
+        let area = egui::ScrollArea::vertical();
+        let area = area.max_height(most).min_scrolled_height(most);
+        area.show(ui, content).content_size.y
+    } else {
+        ui.scope(content).response.rect.height()
+    };
+    if known != Some(height) {
+        ui.data_mut(|d| d.insert_temp(id, height));
+        ui.ctx().request_repaint();
+    }
 }
 
 /// For `Button::shortcut_text`.

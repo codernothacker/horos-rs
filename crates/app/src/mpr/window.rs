@@ -10,6 +10,7 @@ use super::scene::{Layer, Over, PhaseState, SavedScene, Scene, Time};
 use super::turns::Planes;
 use crate::browser::date;
 use crate::feature::Planes as FirstPlanes;
+use crate::roi::AsOf;
 use crate::tasks::{Post, Services};
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
@@ -102,6 +103,8 @@ pub struct Window {
     place: Option<(SeriesId, Vec3)>,
     measures: Option<Arc<Store>>,
     requests: u64,
+    /// When its volume was asked for.
+    as_of: AsOf,
     pub drawn: bool,
     /// In the frame before.
     pub was_drawn: bool,
@@ -146,6 +149,7 @@ impl Window {
             place: None,
             measures: None,
             requests: 0,
+            as_of: AsOf::now(env.services.library.root()),
             drawn: false,
             was_drawn: false,
         };
@@ -189,6 +193,7 @@ impl Window {
     pub fn reload(&mut self, env: &Env) {
         self.requests += 1;
         self.stage = Stage::Finding;
+        self.as_of = AsOf::now(env.services.library.root());
         find(
             env.services,
             self.series,
@@ -250,9 +255,9 @@ impl Window {
         }
     }
 
-    /// The base, when it is the whole series.
+    /// The base, when it is the whole series, and as the images are now.
     pub fn loaded(&self) -> Option<Loaded> {
-        let scene = self.scene()?;
+        let scene = self.scene().filter(|_| self.as_of.is_current())?;
         if scene.time.is_some() || scene.note.is_some() {
             return None;
         }

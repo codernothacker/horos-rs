@@ -1,12 +1,14 @@
 //! Commands on ROIs that need no pointer on the image: copies, brushes, volumes and files.
 //! What needs other images than those on the screen waits until their files are described.
 
+use super::floating::told;
 use super::images::{Known, Place};
 use super::store::count;
 use super::worker::Job;
 use super::{Answer, Canvas, Growing, Rois, Settings, horos_file, values};
 use crate::look::search;
 use crate::tasks::{Bus, Message};
+use crate::theme;
 use crate::viewer;
 use eframe::egui::{self, Button, DragValue, Ui};
 use std::path::PathBuf;
@@ -19,6 +21,11 @@ use viewer_roi_tools::{
     Applied, Clipboard, Document, ImageInfo, ImageKey, Pasted, Placement, Radius, Refusal, RoiId,
     edit, propagate,
 };
+
+/// Where "Calibrate Resolution" was last in a menu, for the flow that clicks there.
+pub fn in_menu() -> egui::Id {
+    egui::Id::unique("calibrate-in-the-menu")
+}
 
 /// Which ROIs a table has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -176,7 +183,7 @@ impl Rois {
         ui.separator();
         ui.checkbox(&mut settings.list, "List and statistics");
         if ui.button("Save values as a table (CSV)\u{2026}").clicked() {
-            self.table = Some(Table::new());
+            self.start_table();
         }
         let open = Button::new("Open ROI file of Horos\u{2026}");
         if ui.add_enabled(edits, open).clicked() {
@@ -274,9 +281,12 @@ impl Rois {
         if ui.button("Set Pixel Values to\u{2026}").clicked() {
             self.start_pixels();
         }
-        if ui.button("Calibrate Resolution\u{2026}").clicked() {
+        let calibrate = ui.button("Calibrate Resolution\u{2026}");
+        if calibrate.clicked() {
             self.start_calibration();
         }
+        let id = in_menu();
+        ui.data_mut(|d| d.insert_temp(id, calibrate.rect.center()));
     }
 
     /// With the right button on an image while a tool for ROIs is used.
@@ -489,29 +499,23 @@ impl Rois {
     }
 
     pub(super) fn range_window(&mut self, ui: &Ui) {
-        let Some(range) = &mut self.range else {
+        let Some(range) = &self.range else {
             return;
         };
-        let mut open = true;
+        let (mut from, mut to) = (range.from, range.to);
         let (mut go, mut cancel) = (false, false);
-        let window = egui::Window::new("Copy to other images")
-            .id(ui.scope_id().with("roi-range"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open);
-        window.show(ui.ctx(), |ui| {
-            ui.set_width(300.0);
+        let open = self.floating(ui, "range", "Copy to other images", |ui| {
             let n = count(range.ids.len(), "ROI", "ROIs");
-            ui.label(format!(
-                "{n} at the same place in the patient, on the images of the series:"
-            ));
+            let text =
+                format!("{n} at the same place in the patient, on the images of the series:");
+            told(ui, text, theme::TEXT);
             let waits = range.waits.is_some();
             ui.add_enabled_ui(!waits, |ui| {
                 ui.horizontal(|ui| {
                     ui.label("From image");
-                    ui.add(DragValue::new(&mut range.from).range(1..=range.all));
+                    ui.add(DragValue::new(&mut from).range(1..=range.all));
                     ui.label("to");
-                    ui.add(DragValue::new(&mut range.to).range(1..=range.all));
+                    ui.add(DragValue::new(&mut to).range(1..=range.all));
                     ui.label(format!("of {}", range.all));
                 });
             });
@@ -523,6 +527,9 @@ impl Rois {
                 }
             });
         });
+        if let Some(range) = &mut self.range {
+            (range.from, range.to) = (from, to);
+        }
         if !open || cancel {
             self.range = None;
         } else if go {
@@ -726,6 +733,13 @@ impl Rois {
                 found.max_gap_mm
             ),
         ];
+        if !volume.scale.is_empty() {
+            out.push(
+                "By hand: the areas, from the size of the pixels that was calibrated by hand. \
+                 From the files: the distances between the images."
+                    .into(),
+            );
+        }
         out.extend(volume.notes.iter().cloned());
         if !found.missing.is_empty() {
             let numbers = found.missing.iter().take(12).map(|i| (i + 1).to_string());
@@ -790,28 +804,34 @@ impl Rois {
 
     // Tables
 
+    pub fn start_table(&mut self) {
+        self.table = Some(Table::new());
+    }
+
     pub(super) fn table_window(&mut self, ui: &Ui) {
-        let Some(table) = &mut self.table else {
+        let Some(table) = &self.table else {
             return;
         };
-        let mut open = true;
+        let (busy, mut scope, mut patient) = (table.busy, table.scope, table.patient);
         let mut save = false;
-        let window = egui::Window::new("Values as a table")
-            .id(ui.scope_id().with("roi-table"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open);
-        window.show(ui.ctx(), |ui| {
-            ui.set_width(320.0);
-            ui.add_enabled_ui(!table.busy, |ui| {
-                ui.radio_value(&mut table.scope, Scope::Image, "ROIs of this image");
-                ui.radio_value(&mut table.scope, Scope::Series, "ROIs of this series");
-                ui.radio_value(&mut table.scope, Scope::Study, "All ROIs of the study");
-                ui.checkbox(&mut table.patient, "With the name and ID of the patient");
-                ui.weak("Names and comments of ROIs are written as they were typed.");
+        let open = self.floating(ui, "table", "Values as a table", |ui| {
+            ui.add_enabled_ui(!busy, |ui| {
+                ui.radio_value(&mut scope, Scope::Image, "ROIs of this image");
+                ui.radio_value(&mut scope, Scope::Series, "ROIs of this series");
+                ui.radio_value(&mut scope, Scope::Study, "All ROIs of the study");
+                ui.checkbox(&mut patient, "With the name and ID of the patient");
+                told(
+                    ui,
+                    "Names and comments of ROIs are written as they were typed.",
+                    theme::DIM,
+                );
                 save = ui.button("Save\u{2026}").clicked();
             });
         });
+        let Some(table) = &mut self.table else {
+            return;
+        };
+        (table.scope, table.patient) = (scope, patient);
         if save {
             table.busy = true;
             let name = rfd::AsyncFileDialog::new()

@@ -16,6 +16,7 @@ mod gpu_tests;
 pub mod icons;
 mod key_images;
 mod keys;
+pub mod less;
 mod link;
 mod made;
 pub mod marked;
@@ -27,6 +28,7 @@ mod pair;
 #[cfg(test)]
 mod pair_tests;
 mod preview;
+pub mod remade;
 mod scout;
 mod session;
 mod settings;
@@ -192,6 +194,8 @@ pub struct StudyView {
     tools: tools::Tools,
     /// See `preview.rs`.
     plugins: preview::Held,
+    /// Changed images on their way into the study.
+    saving: roi::derived::Saving,
 }
 
 /// What a view needs from the application to draw itself.
@@ -298,6 +302,7 @@ impl StudyView {
             title_needs: 0.0,
             dragging: false,
             tools: tools::Tools::default(),
+            saving: roi::derived::Saving::default(),
             dropped: None,
             pairing: pair::Pairing::default(),
             plugins: preview::Held::default(),
@@ -758,7 +763,7 @@ impl StudyView {
         self.tiles.get(self.active)?.content()
     }
 
-    fn active_mut(&mut self) -> Option<&mut Content> {
+    pub fn active_mut(&mut self) -> Option<&mut Content> {
         self.tiles.get_mut(self.active)?.content_mut()
     }
 
@@ -1098,6 +1103,7 @@ impl StudyView {
         }
         self.tick(ui.ctx());
         self.take_shift();
+        self.saving.logic();
         self.use_voi_lut(cx.settings.use_voi_lut);
         // One frame shows all that follows from the input.
         self.follow(cx.settings);
@@ -1136,9 +1142,12 @@ impl StudyView {
             let mut marks = self.marks(i, point, cx.settings);
             self.partner_marks(i, &mut marks, cx);
             let has_rois = with_rois.contains(&i);
+            // Of the frame before, as the ROIs are drawn over the image.
+            let crowded = self.rois.crowded_before(i);
             if let Some(content) = self.tiles[i].content_mut() {
                 content.marks = marks;
                 content.has_rois = has_rois;
+                content.crowded = crowded;
             }
             let input = TileInput {
                 gfx: cx.gfx,
@@ -1175,7 +1184,7 @@ impl StudyView {
             }
         }
         self.check_status(ui, cx);
-        self.rois.end_paint();
+        self.rois.end_paint(ui.ctx());
         if let Some((tile, series, at)) = dropped {
             self.drop_series(tile, series, at, cx.services);
         }

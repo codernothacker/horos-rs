@@ -8,6 +8,7 @@ use crate::viewer::marked::Marked;
 use crate::viewer::{StudyView, ViewRequest};
 use eframe::egui::{self, Color32, ColorImage, ViewportId};
 use serde::{Deserialize, Serialize};
+use viewer_roi::{Point, Roi, Shape};
 use viewer_roi_tools::Tool;
 
 pub fn steps(restarts: usize) -> Vec<Box<dyn Step>> {
@@ -46,6 +47,8 @@ pub fn steps(restarts: usize) -> Vec<Box<dyn Step>> {
     for on in [true, false] {
         steps.push(Box::new(MarkedImages { on }));
     }
+    steps.push(Box::new(Many { selected: false }));
+    steps.push(Box::new(Many { selected: true }));
     steps.push(Box::new(OneMore));
     steps.push(Box::new(Lose));
     steps
@@ -382,6 +385,68 @@ impl Step for MarkedImages {
             return Err("not the image with the ROIs".into());
         }
         Ok(())
+    }
+}
+
+/// Far more ROIs on one image than anybody draws, as a program may write them, and then all of
+/// them selected. They are taken away again.
+struct Many {
+    selected: bool,
+}
+
+const MANY: u32 = 5000;
+
+impl Step for Many {
+    fn name(&self) -> String {
+        let selected = if self.selected { "-selected" } else { "" };
+        format!("thousands-of-rois{selected}")
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let rois = stage.view_mut(app)?.rois_mut();
+        if self.selected {
+            return rois.select_all_on(0);
+        }
+        let one = |i: u32| {
+            let at = Point::new(
+                f64::from(i % 100) * 1.9 + 4.0,
+                f64::from(i / 100) * 2.5 + 8.0,
+            );
+            Roi::new(Shape::Oval {
+                center: at,
+                rx: 0.8,
+                ry: 1.0,
+            })
+        };
+        rois.put(0, (0..MANY).map(one))
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(stage.settled(app))
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let rois = stage.view_mut(app)?.rois_mut();
+        let (all, labels) = (rois.on_image(0).len(), rois.labels().len());
+        stage.note = Some(format!("{all} ROIs, values of {labels}"));
+        if self.selected {
+            // Those that were drawn come back alone.
+            rois.set_tool(None);
+            rois.undo(true);
+        }
+        let right = if self.selected {
+            (100..=201).contains(&labels)
+        } else {
+            labels <= 1
+        };
+        (all > MANY as usize && right)
+            .then_some(())
+            .ok_or_else(|| "too many values, or too few".into())
     }
 }
 

@@ -244,6 +244,7 @@ impl Store {
         from: &str,
         action: Action,
         study: Option<StudyId>,
+        times: u32,
     ) -> Result<bool> {
         let (now, study) = (now(), study.map(|s| s.0));
         let mut db = lock(&self.0);
@@ -255,16 +256,16 @@ impl Store {
             )?;
         }
         let counted = tx.execute(
-            "UPDATE access SET count = count + 1, until = ?1
+            "UPDATE access SET count = count + ?7, until = ?1
              WHERE id = (SELECT max(id) FROM access WHERE until > ?1 - ?6 AND account IS ?2
                  AND origin = ?3 AND action = ?4 AND study IS ?5)",
-            params![now, account, from, action.code(), study, TOGETHER],
+            params![now, account, from, action.code(), study, TOGETHER, times],
         )?;
         if counted == 0 {
             tx.execute(
                 "INSERT INTO access (time, until, count, account, origin, action, study)
-                 VALUES (?1, ?1, 1, ?2, ?3, ?4, ?5)",
-                params![now, account, from, action.code(), study],
+                 VALUES (?1, ?1, ?6, ?2, ?3, ?4, ?5)",
+                params![now, account, from, action.code(), study, times],
             )?;
             let last = tx.last_insert_rowid();
             tx.execute(
@@ -366,11 +367,15 @@ mod tests {
         let (_dir, store) = open();
         let study = Some(StudyId(3));
         for _ in 0..3 {
-            store.log(Some("a"), "::1", Action::Open, study).unwrap();
+            store.log(Some("a"), "::1", Action::Open, study, 1).unwrap();
         }
-        store.log(Some("b"), "::1", Action::Open, study).unwrap();
-        store.log(None, "::1", Action::LogInFailed, None).unwrap();
-        store.log(None, "::1", Action::LogInFailed, None).unwrap();
+        store.log(Some("b"), "::1", Action::Open, study, 1).unwrap();
+        store
+            .log(None, "::1", Action::LogInFailed, None, 1)
+            .unwrap();
+        store
+            .log(None, "::1", Action::LogInFailed, None, 1)
+            .unwrap();
         let log = store.access(10).unwrap();
         let short: Vec<_> = log
             .iter()

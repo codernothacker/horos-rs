@@ -6,6 +6,7 @@
 pub mod auto;
 // Also for exports to discs, see `crate::media`.
 pub mod distant;
+pub mod doubt;
 pub mod export;
 pub mod export_page;
 mod files;
@@ -42,8 +43,7 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use viewer_library::{Library, StudyId};
 use viewer_pacs::{
-    Activity, Copies, Filed, JobId, ListenerState, Node, NodeId, PacsService, PatientKey, Rule,
-    SendFile, SendJob,
+    Activity, JobId, ListenerState, Node, NodeId, PacsService, PatientKey, Rule, SendFile, SendJob,
 };
 
 /// The tabs. There is one of each.
@@ -99,6 +99,8 @@ pub enum Answer {
     OnDemand(u64, on_demand::Step),
     /// To be opened.
     Local(StudyId),
+    /// To be opened, but it may be of another patient.
+    Doubt(doubt::Doubt),
     Retrieve(u32, retrieve::Step),
     Page(nodes::Step),
     Send(u32, send::Step),
@@ -215,21 +217,12 @@ impl Common {
         });
     }
 
-    /// Opens a study that the library has for this patient.
-    fn open_local(&self, uid: String, patient: PatientKey) {
-        let library = self.library.clone();
-        self.link.ask(move |_, post| {
-            let rows = library.studies_by_study_instance_uid(&uid);
-            let filed: Vec<Filed> = rows.iter().flatten().map(Filed::from).collect();
-            let copies = Copies::of(&filed, Some(&patient));
-            post.send(match copies.own {
-                Some(study) => Answer::Local(study),
-                None if copies.other_patient => Answer::Trouble(
-                    "The library has this study for another patient. It was not opened.".into(),
-                ),
-                None => Answer::Trouble("This study is not in the library any more.".into()),
-            });
-        });
+    /// Opens a study that a node has and the library too. Asks when it may be of somebody else.
+    fn open_local(&self, uid: &str, patient: PatientKey, node: NodeId) {
+        let (library, name) = (self.library.clone(), self.node_name(node));
+        let uid = uid.to_owned();
+        self.link
+            .ask(move |_, post| post.send(doubt::look(&library, &uid, patient, name)));
     }
 
     /// Opens a dialog of the system before the next frame.
@@ -256,6 +249,7 @@ pub struct Desk {
     pub on_demand: on_demand::OnDemand,
     pub nodes: nodes::Nodes,
     pub send: Option<Send>,
+    pub doubt: Option<doubt::Doubt>,
     dialogs: u32,
     pub export: export_page::Export,
     /// Studies that have got images since the lists were read.
@@ -300,6 +294,7 @@ impl Desk {
             on_demand: on_demand::OnDemand::default(),
             nodes: nodes::Nodes::default(),
             send: None,
+            doubt: None,
             dialogs: 0,
             export: export_page::Export::default(),
             arrived: BTreeSet::new(),
@@ -346,6 +341,7 @@ impl Desk {
             Answer::Activity(activity) => self.transfers.activity_arrived(activity),
             Answer::Auto(step) => self.auto.receive(step, common),
             Answer::OnDemand(number, step) => self.on_demand.receive(number, step),
+            Answer::Doubt(doubt) => self.doubt = Some(doubt),
             Answer::Local(study) => cx.services.ask(Request::OpenStudy(study, None)),
             Answer::Query(number, step) => self.query.receive(number, step, common),
             Answer::Retrieve(number, step) => {
@@ -663,6 +659,15 @@ impl Feature for Pacs {
         };
         if text.is_some_and(|t| ui.link(t).clicked()) {
             show(cx, AUTO);
+        }
+        match desk.doubt.as_ref().map(|d| d.ui(ui.ctx())) {
+            None | Some(doubt::Next::Stay) => {}
+            Some(next) => {
+                desk.doubt = None;
+                if let doubt::Next::Open(study) = next {
+                    cx.services.ask(Request::OpenStudy(study, None));
+                }
+            }
         }
         let Some(dialog) = &mut desk.send else {
             return;

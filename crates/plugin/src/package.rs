@@ -8,12 +8,13 @@ use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipArchive, ZipWriter};
 
 /// Of the file.
-pub const LARGEST: u64 = 16 << 20;
+pub const LARGEST: u64 = 5 << 20;
 
-/// What may be in it, and how large that is unpacked.
+/// What may be in it, and how large that is unpacked. A module is translated before the user has
+/// agreed to it, and at each start, so its size is also a limit for that time.
 const ENTRIES: [(&str, u64); 4] = [
     (MANIFEST, 256 << 10),
-    (MODULE, 16 << 20),
+    (MODULE, 4 << 20),
     ("LICENSE.txt", 256 << 10),
     ("README.txt", 256 << 10),
 ];

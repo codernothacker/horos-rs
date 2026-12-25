@@ -372,7 +372,8 @@ fn all_here(app: &mut App) -> Result<bool, String> {
     }
     let library = app.library().ok_or("no library")?;
     let rows = library.studies(&StudyQuery::default());
-    Ok(rows.map_err(|e| e.to_string())?.rows.len() == 4)
+    // And the page says so too.
+    Ok(rows.map_err(|e| e.to_string())?.rows.len() == 4 && found(app, Found::Here)?)
 }
 
 // The web server

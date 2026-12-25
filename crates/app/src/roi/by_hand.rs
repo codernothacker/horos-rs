@@ -157,6 +157,12 @@ fn book_of<'a>(books: &'a [Arc<Book>], path: &Path) -> Option<&'a Arc<Book>> {
     inside.or(books.last())
 }
 
+/// Another number after each change in a library.
+pub fn revision(root: &Path) -> u64 {
+    let books = lock(&BOOKS);
+    book_of(&books, root).map_or(0, |book| book.revision())
+}
+
 /// What the image of a file becomes. `header` is as the file has it.
 pub fn adjustment(frame: &FrameRef, header: &FrameHeader) -> Adjustment {
     let Some(uid) = &header.file.instance_uid else {
@@ -187,6 +193,23 @@ pub fn back_up(root: &Path) {
     {
         // The next one is tried soon, and the file itself is still there.
         let _ = write_whole(&folder.join(FILE), &text);
+    }
+}
+
+/// The moment at which something was made of the images, such as a volume.
+pub struct AsOf(Arc<Book>, u64);
+
+impl AsOf {
+    /// In the library with this folder.
+    pub fn now(root: &Path) -> Self {
+        let book = Book::open(root);
+        let revision = book.revision();
+        Self(book, revision)
+    }
+
+    /// Whether nothing was set by hand since then.
+    pub fn is_current(&self) -> bool {
+        self.0.revision() == self.1
     }
 }
 

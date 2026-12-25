@@ -1135,6 +1135,67 @@ fn the_same_uid_of_another_patient_is_not_taken_for_the_study() {
     });
     let (text, bad) = desk(app(&mut p)).retrieves.list.last().unwrap().text();
     assert!(bad && text.contains("for another patient"), "{text}");
+    until(&mut p, "question", |a| desk(a).doubt.is_some());
     p.run_steps(3);
     assert!(view(app(&mut p)).is_none());
+    // Both stand side by side, and nothing opens before somebody has decided.
+    p.get_by_label("Somebody, Else");
+    p.get_by_label("Example, Remote2011");
+    p.get_by_label("Cancel").click();
+    p.run_steps(3);
+    assert!(desk(app(&mut p)).doubt.is_none() && view(app(&mut p)).is_none());
+    with_desk(&mut p, |d, _| {
+        let last = d.retrieves.list.last().unwrap().what.clone();
+        let (uid, who) = (last.study_instance_uid, last.patient.unwrap());
+        d.common.open_local(&uid, who, id_of);
+    });
+    until(&mut p, "question", |a| desk(a).doubt.is_some());
+    p.run_steps(3);
+    p.get_by_label("Open anyway").click();
+    p.run_steps(2);
+    until(&mut p, "study", |a| view(a).is_some_and(StudyView::settled));
+    let opened = view(app(&mut p)).unwrap().study;
+    assert_eq!(opened, study_of(&mut p, "EX-2011"));
+}
+
+/// A library can have a study without any name.
+#[test]
+fn a_study_without_a_patient_is_not_opened_without_a_word() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive(Manner::Good);
+    let mut p = program(folder.path(), &[node("archive", there.port)]);
+    let mut files = make_test_data::pacs::archive().into_iter().map(|f| f.1);
+    let has = |b: &[u8], text: &[u8]| b.windows(text.len()).any(|w| w == text);
+    let mut one = files.find(|f| has(f, b"EX-2010")).unwrap();
+    // Spaces are no value.
+    for text in [&b"Example^Remote2010"[..], b"EX-2010"] {
+        let at = one.windows(text.len()).position(|w| w == text).unwrap();
+        one[at..at + text.len()].fill(b' ');
+    }
+    let born = one
+        .windows(6)
+        .position(|w| w == *b"\x10\0\x30\0DA")
+        .unwrap()
+        + 8;
+    one[born..born + 8].fill(b' ');
+    let file = folder.path().join("other.dcm");
+    std::fs::write(&file, one).unwrap();
+    let library = app(&mut p).library().unwrap().clone();
+    let job = library.import(vec![file], viewer_library::ImportOptions::default());
+    assert_eq!(job.unwrap().wait().unwrap().failed, 0);
+    tab(&mut p, QUERY);
+    search(&mut p, true);
+    searched(&mut p);
+    select(&mut p, "EX-2010");
+    p.get_by_label_contains("Patient unknown here");
+    let archive = id(&mut p, "archive");
+    with_desk(&mut p, |d, _| {
+        let study = &d.query.selected_row().unwrap().study;
+        let (uid, who) = (study.study_instance_uid.clone(), PatientKey::of(study));
+        d.common.open_local(&uid, who, archive);
+    });
+    until(&mut p, "question", |a| desk(a).doubt.is_some());
+    p.run_steps(3);
+    assert!(view(app(&mut p)).is_none());
+    p.get_by_label("Open anyway");
 }

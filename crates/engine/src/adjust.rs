@@ -243,6 +243,18 @@ impl Adjustment {
 pub const CHANGED: &str = "Pixel values changed by hand";
 
 impl FrameHeader {
+    /// What the user did to the image, a line for each. Empty for one as it is in its file, and
+    /// [`CHANGED`] and [`Self::by_hand`] are not among them.
+    pub fn done_to_it(&self) -> Vec<String> {
+        let slab = self.slab.iter().map(|s| s.text());
+        let joined = self
+            .joined
+            .iter()
+            .flat_map(|j| j.words.lines().map(str::to_owned));
+        let edits = self.edits.iter().flat_map(|e| e.lines());
+        slab.chain(joined).chain(edits).collect()
+    }
+
     /// What has to stand behind a length that was measured with its spacing. Begins with a
     /// space, or is empty.
     pub fn about_lengths(&self) -> &'static str {

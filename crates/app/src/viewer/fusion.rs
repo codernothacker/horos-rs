@@ -95,6 +95,14 @@ impl Over {
         }
     }
 
+    /// Why there is no volume.
+    pub fn trouble(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Nothing more will change without the user.
     pub fn settled(&self) -> bool {
         matches!(self.stage, Stage::Ready(_) | Stage::Failed(_))
@@ -141,6 +149,85 @@ pub struct Wanted {
     white: bool,
     by_choice: bool,
     moved: Vec3,
+}
+
+impl PartialEq for Wanted {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.volume, &other.volume)
+            && (self.by_choice, self.moved) == (other.by_choice, other.moved)
+    }
+}
+
+impl std::fmt::Debug for Wanted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("Wanted")
+    }
+}
+
+impl Wanted {
+    pub fn moved_by(&self) -> Option<Vec3> {
+        (self.moved != [0.0; 3]).then_some(self.moved)
+    }
+
+    /// The values at the pixels of an image, not a number where the volume has none. Only
+    /// where the pixels of both are of the same size and direction, and with what speaks
+    /// against it although the user wants it.
+    pub fn values(
+        &self,
+        of: &FrameHeader,
+        size: [u32; 2],
+    ) -> Result<(Vec<f32>, Option<Refusal>), String> {
+        let space = SeriesGeometry {
+            study_uid: of.file.study_uid.clone(),
+            frame_of_reference_uid: of.file.frame_of_reference_uid.clone(),
+            slices: Vec::new(),
+        };
+        let refusal = SpaceRules::default().check(&space, &self.volume.space());
+        let refusal = refusal.err();
+        if let Some(refusal) = refusal.filter(|_| !self.by_choice) {
+            return Err(refusal.to_string());
+        }
+        let plane = of.geometry.ok_or("The place of this image is not known.")?;
+        let grid = self.volume.grid();
+        let first = grid.first_slice();
+        let along = |a: Vec3, b: Vec3| a.iter().zip(b).map(|(a, b)| a * b).sum::<f64>().abs();
+        // A tenth of a pixel at the edge of 500.
+        let same = |a, b| along(a, b) > 1.0 - 2e-8;
+        if !same(plane.row_dir, first.row_dir) || !same(plane.col_dir, first.col_dir) {
+            return Err("The images of the two series lie at an angle to each other.".into());
+        }
+        let differ = super::less::differ;
+        let sizes = differ("The pixels", plane.col_spacing, first.col_spacing)
+            .or_else(|| differ("The pixels", plane.row_spacing, first.row_spacing));
+        if let Some(why) = sizes {
+            return Err(format!("{why}."));
+        }
+        // Where the volume is moved to the right, the image is further left in it.
+        let geometry = moved_plane(&plane, self.moved.map(|v| -v));
+        let slab = crate::mpr::gpu::slab(viewer_mpr::Slab {
+            mode: viewer_mpr::SlabMode::Mean,
+            thickness: 0.0,
+            samples: viewer_mpr::slab_samples(grid, geometry.normal(), 0.0),
+        });
+        let plane = viewer_render::ReslicePlane { geometry, size };
+        let values =
+            viewer_render::reference::reslice(self.volume.volume(), &plane, &slab, f32::NAN);
+        let values: Vec<f32> = values
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|v| v as f32)
+            .collect();
+        if values.iter().all(|v| v.is_nan()) {
+            let whole = [of.width, of.height];
+            if size != whole {
+                // A corner alone, asked for the header only. The rest can be covered.
+                self.values(of, whole)?;
+                return Ok((values, refusal));
+            }
+            return Err(super::less::BEYOND.into());
+        }
+        Ok((values, refusal))
+    }
 }
 
 /// The part of the volume in the plane of one image.
@@ -306,6 +393,10 @@ impl Content {
             }
             _ => return vec![Mark::warning(format!("Loading {name}"))],
         };
+        if self.changes.less.is_some() {
+            // The image says itself what was taken off.
+            return Vec::new();
+        }
         let (Some(slice), Some(look)) = (cell.slice(), &over.look) else {
             return Vec::new();
         };
@@ -313,6 +404,11 @@ impl Content {
             Laid::Shown | Laid::Despite(_) => None,
             Laid::Refused(refusal) => Some(refusal.to_string()),
             Laid::Beyond => Some("it does not reach this image".into()),
+            Laid::NoPlace if shown.frame.header.by_hand => Some(
+                "the pixel size of this image was calibrated by hand, so it does not fit its \
+                 position"
+                    .into(),
+            ),
             Laid::NoPlace => Some("the place of this image is not known".into()),
         };
         if let Some(why) = why.or_else(|| cell.slice_problem()) {
@@ -523,19 +619,33 @@ impl StudyView {
         let Some((tile, refusal, top, base)) = asked else {
             return;
         };
+        let less = self.tiles[tile]
+            .content()
+            .is_some_and(|c| c.less().is_some());
+        let (not_done, anyway, hint) = match less {
+            false => (
+                "laid over",
+                "Lay over anyway",
+                "The images then stay marked as fused by your choice",
+            ),
+            true => (
+                "subtracted from",
+                "Subtract anyway",
+                "The images then stay marked as subtracted by your choice",
+            ),
+        };
         let mut answer = None;
         egui::Modal::new(ui.scope_id().with("fusion")).show(ui.ctx(), |ui| {
             ui.set_max_width(460.0);
             ui.heading("These series may not fit");
             ui.add_space(4.0);
             ui.label(format!(
-                "\"{top}\" was not laid over \"{base}\": {refusal}. What lies on top of each \
+                "\"{top}\" was not {not_done} \"{base}\": {refusal}. What lies on top of each \
                  other in the picture may be at different places in the patient."
             ));
             ui.add_space(8.0);
             ui.horizontal(|ui| {
-                let hint = "The images then stay marked as fused by your choice";
-                if ui.button("Lay over anyway").on_hover_text(hint).clicked() {
+                if ui.button(anyway).on_hover_text(hint).clicked() {
                     answer = Some(true);
                 }
                 if ui.button("Cancel").clicked() || ui.input(|i| i.key_pressed(egui::Key::Escape)) {

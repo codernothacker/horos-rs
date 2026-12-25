@@ -261,7 +261,9 @@ fn values_stay_within_their_limits() {
 fn the_store_keeps_what_the_user_decided() {
     let dir = tempfile::tempdir().unwrap();
     let at = dir.path().join("plugins");
-    let mut store = Store::open(&at).unwrap();
+    let mine = dir.path().join("computer/plugins.json");
+    let open = || Store::open(&at, &mine).unwrap();
+    let mut store = open();
     assert!(store.plugins.is_empty());
     let first = pack(
         &manifest(&format!("{MESSAGE},\"patient\":true")),
@@ -279,31 +281,105 @@ fn the_store_keeps_what_the_user_decided() {
     store.install(&second, true, 8).unwrap();
     assert_eq!(store.plugins.len(), 1);
     assert!(!store.plugins[0].entry.patient);
-    assert_eq!(std::fs::read_dir(&at).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(&at).unwrap().count(), 1);
     let hash = store.plugins[0].entry.hash.clone();
     store.change(&hash, |e| e.on = false).unwrap();
     store
         .change(&hash, |e| e.error = Some("It gave up.".into()))
         .unwrap();
 
-    let store = Store::open(&at).unwrap();
+    let store = open();
     let entry = &store.plugins[0].entry;
     assert_eq!((entry.on, entry.title.as_str()), (false, "Test 2.0"));
     assert_eq!(entry.error.as_deref(), Some("It gave up."));
 
     // Somebody has put another file in its place.
     std::fs::write(at.join(format!("{hash}.vplug")), &first).unwrap();
-    let mut store = Store::open(&at).unwrap();
+    let mut store = open();
     let e = store.plugins[0].package.as_ref().err().unwrap();
     assert!(e.contains("has changed"), "{e}");
     store.remove(&hash).unwrap();
-    assert!(Store::open(&at).unwrap().plugins.is_empty());
+    assert!(open().plugins.is_empty());
 
     assert!(matches!(
         store.install(b"PK", false, 0),
         Err(StoreError::Package(_))
     ));
-    let list = r#"[{"hash":"../../x","title":"","on":true,"installed":0}]"#;
-    std::fs::write(at.join("installed.json"), list).unwrap();
-    assert!(matches!(Store::open(&at), Err(StoreError::List)));
+}
+
+/// Whoever can write into a library cannot decide for this computer.
+#[test]
+fn a_library_brings_no_decisions_along() {
+    let dir = tempfile::tempdir().unwrap();
+    let at = dir.path().join("library/plugins");
+    let [mine, other] = ["mine", "other"].map(|c| dir.path().join(c).join("plugins.json"));
+    let asks = manifest(&format!("{MESSAGE},\"patient\":true"));
+    let package = pack(&asks, &wasm(RUN), None, None).unwrap();
+    let mut store = Store::open(&at, &mine).unwrap();
+    store.install(&package, false, 7).unwrap();
+    let hash = store.plugins[0].entry.hash.clone();
+
+    // On another computer it is not even read, whatever is in the library beside it.
+    let list =
+        format!(r#"[{{"hash":"{hash}","title":"T","on":true,"patient":true,"installed":1}}]"#);
+    std::fs::write(at.join("installed.json"), &list).unwrap();
+    std::fs::write(at.join("plugins.json"), &list).unwrap();
+    std::fs::write(at.join("..vplug"), b"x").unwrap();
+    std::fs::write(at.join(format!("{}.vplug", "A".repeat(64))), b"x").unwrap();
+    let mut store = Store::open(&at, &other).unwrap();
+    assert_eq!(store.plugins.len(), 1);
+    let one = &store.plugins[0];
+    assert!(!one.agreed && !one.entry.on && !one.entry.patient && one.package.is_err());
+    store.change(&hash, |e| e.on = true).unwrap();
+    assert!(!store.plugins[0].entry.on && !other.exists());
+    // Until somebody agrees there.
+    let bytes = viewer_plugin::read_file(&store.file(&hash)).unwrap();
+    store.install(&bytes, true, 9).unwrap();
+    let is = |file| {
+        let store = Store::open(&at, file).unwrap();
+        let one = &store.plugins[0];
+        (
+            store.plugins.len(),
+            one.agreed,
+            one.entry.on,
+            one.entry.patient,
+        )
+    };
+    assert_eq!(is(&other), (1, true, true, true));
+    assert_eq!(is(&mine), (1, true, true, false), "as it was decided there");
+
+    // A module under the hash of another one is not used.
+    let evil = pack(
+        &asks,
+        &wasm("(func (export \"run\") unreachable)"),
+        None,
+        None,
+    )
+    .unwrap();
+    std::fs::write(store.file(&hash), evil).unwrap();
+    let store = Store::open(&at, &mine).unwrap();
+    assert!(store.plugins[0].agreed && store.plugins[0].package.is_err());
+
+    // A damaged file of decisions allows nothing.
+    std::fs::write(&mine, "[{").unwrap();
+    assert!(!Store::open(&at, &mine).unwrap().plugins[0].agreed);
+}
+
+/// It is translated before the user has agreed, and at each start.
+#[test]
+fn a_module_that_is_slow_to_translate_is_small() {
+    let function = format!(
+        "(func (block (br_table {} (i32.const 0))))",
+        "0 ".repeat(60_000)
+    );
+    let of = |functions: usize| wasm(&(RUN.to_owned() + &function.repeat(functions)));
+    let zip = |module: &[u8]| zip(&[("plugin.json", &manifest(MESSAGE)), ("module.wasm", module)]);
+    assert_eq!(error(&zip(&of(72))), PackageError::Bomb("module.wasm"));
+    let largest = of(65);
+    assert!(largest.len() > 3 << 20);
+    let begun = std::time::Instant::now();
+    Package::read(&zip(&largest)).unwrap();
+    let took = begun.elapsed();
+    println!("{} bytes in {took:?}", largest.len());
+    assert!(took.as_secs() < 5, "{took:?}");
 }

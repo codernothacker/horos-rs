@@ -479,6 +479,14 @@ fn load(
     cancel: &CancelToken,
 ) -> Result<Vec<Loaded>> {
     let one = |picture: &Picture| -> Result<Loaded> {
+        if let Some(maker) = &picture.maker {
+            // It looks at the files itself.
+            return match maker.make(source, cancel) {
+                Ok(l) => Ok(Ok(Arc::new(l))),
+                Err(LoadError::Cancelled) => Err(Error::Cancelled),
+                Err(_) => Ok(Err("This image cannot be made")),
+            };
+        }
         match source.decode(&picture.source, cancel) {
             // The page was planned with this patient, and with this spacing.
             Ok(l) if *l.header != *picture.header => Ok(Err("Left out: the file has changed")),

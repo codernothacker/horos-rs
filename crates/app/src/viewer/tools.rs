@@ -7,6 +7,8 @@ use super::order::By;
 use super::{Content, StudyView, ViewContext, ViewRequest};
 use crate::look::widgets::{self, segment};
 use crate::look::{self, DIM, Glyph, search};
+use crate::roi::{Place, derived};
+use crate::tasks::Services;
 use crate::theme;
 use eframe::egui::{
     self, Align2, Area, DragValue, Id, Order as Layer, Response, Role, ScrollArea, Slider,
@@ -15,7 +17,8 @@ use eframe::egui::{
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use viewer_engine::{
-    CancelToken, Channel, Command, Kernel, LARGEST_WEIGHT, LoadedFrame, MOST_SHIFT, find_shift,
+    CancelToken, Channel, Command, Kernel, LARGEST_WEIGHT, Limits, LoadedFrame, MOST_SHIFT,
+    find_shift,
 };
 use viewer_library::SeriesId;
 use viewer_types::{FrameRef, Pixels, Vec3, Window};
@@ -133,7 +136,95 @@ impl StudyView {
             });
             self.series_entries(ui, cx);
         });
+        search::sub(ui, "Save as DICOM", |ui| self.save_entries(ui, cx));
         self.panel_entries(ui);
+    }
+
+    /// `None` when the images are those of the files. Otherwise whether all of the series can
+    /// become a new one.
+    fn can_save(&self) -> Option<bool> {
+        let content = self.active()?;
+        let ready = content.is_changed() || content.slab().is_some();
+        // Images of several series have no frame of reference together.
+        let one = super::marked::Marked::of(content.row.id).is_none();
+        (ready && content.shown().is_some()).then_some(one)
+    }
+
+    fn save_entries(&mut self, ui: &mut Ui, cx: &ViewContext) {
+        let can = self.can_save().filter(|_| self.saving.progress().is_none());
+        for (all, name) in [(false, "This Image"), (true, "All Images of the Series")] {
+            let on = can.is_some_and(|series| series || !all);
+            let button = ui.add_enabled(on, egui::Button::new(name));
+            let button = button
+                .on_hover_text("Derived images in this study, as they are on the screen")
+                .on_disabled_hover_text("The images are not changed, or are being saved");
+            if button.clicked() {
+                self.save_changed(all, cx.services);
+            }
+        }
+    }
+
+    /// The active image as it is on the screen, or all of its series, as a new series.
+    pub fn save_changed(&mut self, all: bool, services: Services) {
+        self.saving.said = None;
+        let Some(content) = self.active() else {
+            return;
+        };
+        let Some(made) = content.remade() else {
+            self.saving.said = Some(Err("The images are not ready yet.".into()));
+            return;
+        };
+        let images = match all {
+            true => (0..made.len()).collect(),
+            false => vec![content.viewport.state().frame],
+        };
+        let place = |i: &usize| {
+            let entry = content.key_images.entry(*i)?;
+            Some(Place {
+                image: entry.image,
+                source: entry.source.clone(),
+            })
+        };
+        let order = derived::Order {
+            study: self.study,
+            title: super::fusion::name(&content.row),
+            places: images.iter().filter_map(place).collect(),
+            view: Some(derived::View {
+                made,
+                images,
+                window: content.viewport.windowing(),
+            }),
+        };
+        self.saving
+            .start(order, services.library.clone(), &services.tasks.bus);
+    }
+
+    pub fn saving(&self) -> &derived::Saving {
+        &self.saving
+    }
+
+    fn saving_card(&mut self, ui: &mut Ui) {
+        ui.set_width(250.0);
+        let mut open = true;
+        head(ui, "Save as DICOM", &mut open);
+        if let Some((done, all)) = self.saving.progress() {
+            ui.label(format!("Image {} of {all}", (done + 1).min(all)));
+            ui.add(egui::ProgressBar::new(done as f32 / all.max(1) as f32));
+            open &= !word(ui, 30.0, "Cancel", "Nothing is saved then").clicked();
+            if !open {
+                self.saving.cancel();
+            }
+            ui.ctx().request_repaint_after_secs(0.1);
+            return;
+        }
+        match &self.saving.said {
+            Some(Ok(text)) => ui.label(text),
+            Some(Err(why)) => ui.colored_label(theme::ERROR, why),
+            None => return,
+        };
+        if !open {
+            self.saving.said = None;
+        }
     }
 
     fn series_entries(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
@@ -279,6 +370,124 @@ impl StudyView {
                 }
             });
         });
+        search::sub(ui, "Subtract a Series", |ui| {
+            self.less_entries(ui, cx.services)
+        });
+    }
+
+    /// Those that can be taken off the images of the active tile.
+    fn less_entries(&mut self, ui: &mut Ui, services: Services) {
+        let now = self.active().filter(|c| c.less().is_some());
+        let now = now.and_then(Content::over).map(|o| o.row.id);
+        let grey = self.active().and_then(Content::has_colours) == Some(false);
+        let all = self.fusable(self.active).into_iter().filter(|_| grey);
+        let all: Vec<_> = all.map(|r| (r.id, super::fusion::name(r))).collect();
+        if all.is_empty() {
+            ui.colored_label(DIM, "There is no other series with several grey images");
+        }
+        for (id, name) in all {
+            if ui.radio(now == Some(id), name).clicked() {
+                self.subtract_series(id, services);
+            }
+        }
+        if now.is_some() && ui.radio(false, "None").clicked() {
+            self.end_fusion(self.active);
+        }
+    }
+
+    /// Takes another series off the images of the active tile, each where it is in the patient.
+    pub fn subtract_series(&mut self, series: SeriesId, services: Services) {
+        self.rois.set_tool(None);
+        self.extra = Some(Panel::Subtract);
+        let there = self.active().and_then(Content::over);
+        if there.is_none_or(|o| o.row.id != series) {
+            // It keeps its place when it lies on top already.
+            self.fuse(self.active, series, services);
+        }
+        if let Some(content) = self.active_mut() {
+            let how = content.less().unwrap_or_default();
+            content.set_less(Some(how));
+        }
+    }
+
+    fn less_card(&mut self, ui: &mut Ui, height: f32) {
+        let Some(content) = self.active() else {
+            return;
+        };
+        let (Some(how), Some(over)) = (content.less(), content.over()) else {
+            return;
+        };
+        let (name, mut new) = (over.name(), Some(how));
+        let hounsfield = content
+            .file_header()
+            .is_some_and(|h| h.unit == viewer_engine::PixelUnit::Hounsfield);
+        let mut place = false;
+        ui.horizontal(|ui| {
+            if segment(ui, height, "Subtract", true).clicked() {
+                new = None;
+            }
+            ui.colored_label(DIM, format!("Less {name}"));
+            ui.add_space(8.0);
+            let mut limited = how.limits.is_some();
+            ui.add_enabled_ui(hounsfield, |ui| {
+                let hint = "Everything that is not between these limits becomes air";
+                let limits = ui.checkbox(&mut limited, "Only between limits");
+                if limits.on_hover_text(hint).clicked() {
+                    new = Some(super::less::How {
+                        limits: limited.then(Limits::default),
+                    });
+                }
+            });
+            let words = "Move\u{2026}";
+            place = word(
+                ui,
+                height,
+                words,
+                "The other series is moved with the 3D Position Panel",
+            )
+            .clicked();
+        });
+        if let Some(limits) = new.as_mut().and_then(|n| n.limits.as_mut()) {
+            ui.horizontal(|ui| {
+                for (name, [least, most]) in [
+                    ("Image", &mut limits.image),
+                    ("Other series", &mut limits.other),
+                    ("Difference", &mut limits.difference),
+                ] {
+                    ui.label(name);
+                    for (v, end) in [(&mut *least, "at least"), (&mut *most, "at most")] {
+                        let field = DragValue::new(v).range(-1024.0..=4000.0).speed(2.0);
+                        let field = field.max_decimals(0).update_while_editing(false);
+                        ui.add(field).on_hover_text(format!("{name}, {end}, HU"));
+                    }
+                    *most = most.max(*least);
+                }
+            });
+            ui.horizontal(|ui| {
+                let mut bone = limits.bone.is_some();
+                if ui.checkbox(&mut bone, "Bone above").clicked() {
+                    limits.bone = bone.then_some(Limits::BONE);
+                }
+                if let Some(v) = &mut limits.bone {
+                    let field = DragValue::new(v).range(-1024.0..=4000.0).speed(2.0);
+                    let field = field.max_decimals(0).update_while_editing(false);
+                    ui.add(field).on_hover_text("Bone of the other series, HU");
+                }
+            });
+        }
+        if new.is_none() {
+            // It was laid on top only for this.
+            self.end_fusion(self.active);
+        } else if new != Some(how)
+            && let Some(content) = self.active_mut()
+        {
+            content.set_less(new);
+        }
+        if place {
+            self.tools.moves_top = true;
+            self.show_position(true);
+        }
+        ui.horizontal(|ui| self.contrast_of_subtraction(ui));
     }
 
     /// The second image is the mask at first, as in Horos.
@@ -469,6 +678,10 @@ impl StudyView {
         let possible = self.active().is_some_and(Content::can_subtract);
         let now = self.active().and_then(Content::subtraction);
         ui.spacing_mut().item_spacing = vec2(6.0, 6.0);
+        if self.active().is_some_and(|c| c.less().is_some()) {
+            self.less_card(ui, HEIGHT);
+            return;
+        }
         ui.horizontal(|ui| {
             ui.add_enabled_ui(possible || now.is_some(), |ui| {
                 if segment(ui, HEIGHT, "Subtract", now.is_some()).clicked() {
@@ -492,6 +705,12 @@ impl StudyView {
             };
             ui.colored_label(DIM, words);
             let Some((_, mut how)) = now else {
+                ui.add_space(8.0);
+                let hint = "Subtract a Series";
+                ui.label(hint);
+                controls::drop_down(ui, HEIGHT, Glyph::Down, hint, |ui| {
+                    self.less_entries(ui, cx.services);
+                });
                 return;
             };
             let before = how;
@@ -629,6 +848,12 @@ impl StudyView {
         if self.tools.editor.is_some() {
             let left = self.floating_card(ui, "own filter", [right, top], stage, |view, ui| {
                 view.editor_card(ui, cx);
+            });
+            right = left.map_or(right, |left| left - 12.0);
+        }
+        if self.saving.progress().is_some() || self.saving.said.is_some() {
+            let left = self.floating_card(ui, "saving", [right, top], stage, |view, ui| {
+                view.saving_card(ui);
             });
             right = left.map_or(right, |left| left - 12.0);
         }

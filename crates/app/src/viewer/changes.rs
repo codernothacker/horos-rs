@@ -2,14 +2,15 @@
 //! filters, another place in the patient. The files stay as they are.
 
 use super::flat::Flat;
+use super::less::{How, SavedLess};
 use super::made::Recipe;
 use super::tile::Content;
 use super::{StudyView, Tile};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use viewer_engine::{
-    Channel, Command, Edits, Focus, FrameHeader, FrameLoader, Kernel, Mask, Series, SeriesGeometry,
-    Subtraction, Tint, WindowChoice, Windowing,
+    Channel, Command, Edits, Focus, FrameHeader, FrameLoader, JoinedHow, Kernel, Mask, Series,
+    SeriesGeometry, Subtraction, Tint, WindowChoice, Windowing,
 };
 use viewer_library::ImageId;
 use viewer_types::{FrameRef, Vec3, Window};
@@ -29,6 +30,8 @@ pub struct Changes {
     pub flat: Option<Flat>,
     /// As soon as the series on top is there.
     pub flatten: bool,
+    /// The series on top is taken off.
+    pub less: Option<How>,
 }
 
 /// It stays in memory while others are shown.
@@ -39,28 +42,38 @@ pub struct MaskImage {
 }
 
 /// What the numbers mean. When this changes, the window of the user has no meaning any more.
+/// SUV or the unit of the file is not among it: that is only how the same values are written.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub(super) struct Meaning {
     gray: Option<Channel>,
     subtracted: bool,
+    joined: Option<JoinedHow>,
     tinted: bool,
-    file_unit: bool,
     without_lut: bool,
-    flat: bool,
 }
 
 impl Meaning {
-    pub fn of(header: &FrameHeader, flat: bool) -> Self {
+    /// Of the image on the screen, which can be that of before a change.
+    fn of(header: &FrameHeader) -> Self {
         let edits = header.edits.as_deref();
         Self {
             gray: edits.and_then(|e| e.gray),
             subtracted: edits.is_some_and(|e| e.mask.is_some()),
+            joined: header.joined.as_ref().map(|j| j.how),
             tinted: edits.is_some_and(|e| e.tint.is_some()),
-            file_unit: edits.is_some_and(|e| e.file_unit),
             without_lut: edits.is_some_and(|e| e.without_lut),
-            flat,
         }
     }
+}
+
+/// The window of values that are not on the screen now.
+#[derive(Clone)]
+pub(super) struct KeptWindow {
+    of: Meaning,
+    choice: WindowChoice,
+    /// What [`WindowChoice::Default`] stood for. It is that of the image which the series was
+    /// opened with, and not of the one on the screen.
+    begins_with: Option<Windowing>,
 }
 
 /// In the files of the program. Images are named by their numbers in the library.
@@ -77,17 +90,19 @@ pub struct SavedChanges {
     moved: Option<Vec3>,
     file_unit: bool,
     flat: bool,
+    less: SavedLess,
 }
 
 impl SavedChanges {
-    /// A window for the values on the screen says nothing about those of the file.
-    pub fn has_own_window(&self) -> bool {
-        self.gray.is_some() || self.tint.is_some() || self.mask.is_some()
-    }
-
-    /// For print and export, which work on the files. `None` when the pixels are not changed.
+    /// In a few words. `None` when the pixels are not changed.
     pub fn told(&self) -> Option<String> {
         let mut all = Vec::new();
+        if self.flat {
+            all.push("flattened fusion");
+        }
+        if self.less.how().is_some() {
+            all.push("subtraction of a series");
+        }
         if self.gray.is_some() || self.tint.is_some() {
             all.push("converted colours");
         }
@@ -98,6 +113,51 @@ impl SavedChanges {
             all.push("filter");
         }
         (!all.is_empty()).then(|| all.join(", "))
+    }
+
+    /// It needs the values of another series.
+    pub fn joins(&self) -> bool {
+        self.flat || self.less.how().is_some()
+    }
+
+    /// The image of the mask, and the only one with the filter.
+    pub fn images(&self) -> [Option<(i64, u32)>; 2] {
+        [self.mask.as_ref().map(|m| m.0), self.filter_only]
+    }
+
+    /// For images away from the screen. `mask` is the number of its image, from 1.
+    pub fn edits(&self, mask: Option<usize>) -> Edits {
+        let good = |v: &f64| v.is_finite();
+        let how = self.mask.as_ref().map(|(_, part, shift)| Subtraction {
+            part: *part,
+            shift: *shift,
+        });
+        let how = how.filter(|h| good(&h.part) && h.shift.iter().all(good));
+        Edits {
+            gray: self.gray.as_deref().and_then(channel),
+            mask: how.zip(mask).map(|(how, image)| Mask { image, how }),
+            tint: self.tint(),
+            filter: self
+                .filter
+                .clone()
+                .filter(|k| k.check().is_ok())
+                .map(Arc::new),
+            moved: self.moved.filter(|m| m.iter().all(good)),
+            without_lut: false,
+            file_unit: self.file_unit,
+        }
+    }
+
+    fn tint(&self) -> Option<Tint> {
+        let (name, center, width) = self.tint.as_ref()?;
+        let fine = center.is_finite() && width.is_finite() && *width > 0.0;
+        fine.then_some(Tint {
+            channel: channel(name)?,
+            window: Window {
+                center: *center,
+                width: *width,
+            },
+        })
     }
 }
 
@@ -127,7 +187,13 @@ impl Content {
                 file_unit: c.file_unit,
             },
             flat: c.flat.clone(),
+            less: self.less_ready(),
         }
+    }
+
+    /// What changes the values of the images on the screen, in words.
+    pub fn told(&self) -> Option<String> {
+        self.save_changes().told()
     }
 
     /// Something of the images on the screen is not as in the files.
@@ -140,6 +206,7 @@ impl Content {
             || c.moved.is_some()
             || c.file_unit
             || c.flat.is_some()
+            || c.less.is_some()
     }
 
     /// Of the file, as far as it is known.
@@ -182,18 +249,32 @@ impl Content {
     /// The user looks at other values, and the window of before would show nothing of them.
     /// Going back brings it back.
     pub(super) fn follow_meaning(&mut self) {
-        let flat = self.changes.flat.is_some();
-        let now = self.shown().map(|(_, f)| Meaning::of(&f.header, flat));
+        let now = self.shown();
+        let now = now.map(|(_, f)| Meaning::of(&f.header));
         let Some(now) = now.filter(|now| Some(*now) != self.meaning) else {
             return;
         };
+        let waits = self.changes.less.is_some() || self.changes.flatten;
+        if self.meaning.is_none() && waits && now.joined.is_none() {
+            // The window of a view that came back is for the image with the other series.
+            return;
+        }
         let choice = self.viewport.state().window;
-        if let Some(old) = self.meaning.replace(now) {
-            self.windows.retain(|w| w.0 != old);
-            self.windows.push((old, choice));
-            self.viewport.forget_window();
-            let kept = self.windows.iter().find(|w| w.0 == now).map(|w| w.1);
-            let command = Command::SetWindow(kept.unwrap_or(WindowChoice::Default));
+        let old = self.meaning.replace(now);
+        if old.is_none() && now.joined.is_some() {
+            self.viewport.change_values(None);
+        }
+        if let Some(old) = old {
+            let kept = self.windows.iter().find(|w| w.of == now);
+            let (choice_then, begins_with) = kept.map(|w| (w.choice, w.begins_with)).unzip();
+            let begins_with = self.viewport.change_values(begins_with.flatten());
+            self.windows.retain(|w| w.of != old);
+            self.windows.push(KeptWindow {
+                of: old,
+                choice,
+                begins_with,
+            });
+            let command = Command::SetWindow(choice_then.unwrap_or(WindowChoice::Default));
             // It needs an image for this, and that one says the window of the series.
             if let Some((_, frame)) = self.shown() {
                 let info = viewer_engine::ImageInfo::of(frame);
@@ -235,6 +316,7 @@ impl Content {
         let Some(source) = self.series.frame_ref(image).cloned() else {
             return;
         };
+        self.changes.less = None;
         let how = self.changes.mask.as_ref().map(|m| m.how);
         self.changes.mask = Some(MaskImage::new(source, how.unwrap_or_default(), loader));
     }
@@ -294,12 +376,14 @@ impl Content {
     pub fn set_flat(&mut self, on: bool) {
         self.changes.flatten = on;
         self.changes.flat = None;
+        self.changes.less = self.changes.less.filter(|_| !on);
         self.flatten_when_ready();
     }
 
     pub(super) fn flatten_when_ready(&mut self) {
         if self.over.is_none() {
             (self.changes.flat, self.changes.flatten) = (None, false);
+            self.changes.less = None;
         }
         if self.changes.flatten
             && self.changes.flat.is_none()
@@ -338,6 +422,7 @@ impl Content {
             moved: c.moved,
             file_unit: c.file_unit,
             flat: c.flatten,
+            less: SavedLess::new(c.less),
         }
     }
 
@@ -356,17 +441,7 @@ impl Content {
         });
         self.changes = Changes {
             gray: saved.gray.as_deref().and_then(channel),
-            tint: saved.tint.as_ref().and_then(|(name, center, width)| {
-                let window = Window {
-                    center: *center,
-                    width: *width,
-                };
-                let fine = good(center) && good(width) && *width > 0.0;
-                fine.then_some(Tint {
-                    channel: channel(name)?,
-                    window,
-                })
-            }),
+            tint: saved.tint(),
             // Its image can be gone, and then the others must not get the filter.
             filter: filter.filter(|_| one != Some(None)).map(Arc::new),
             filter_only: one.flatten(),
@@ -376,6 +451,7 @@ impl Content {
             without_lut: self.changes.without_lut,
             flat: None,
             flatten: saved.flat,
+            less: saved.less.how(),
         };
     }
 }

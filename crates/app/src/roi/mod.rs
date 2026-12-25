@@ -23,7 +23,7 @@ mod commands_tests;
 pub mod copies;
 #[cfg(test)]
 mod copies_tests;
-mod derived;
+pub mod derived;
 mod floating;
 mod growing;
 #[cfg(test)]
@@ -35,6 +35,8 @@ mod icons;
 mod images;
 mod input;
 mod list;
+#[cfg(test)]
+mod many_tests;
 mod menu;
 mod notices;
 mod order;
@@ -42,6 +44,7 @@ mod paint;
 mod panel;
 mod paper;
 mod pixels;
+mod places;
 mod plugins;
 mod settings;
 mod store;
@@ -57,13 +60,17 @@ mod tests;
 mod values;
 mod worker;
 
-pub use by_hand::{Book, adjustment, back_up};
+#[cfg(test)]
+pub use by_hand::Calibration;
+pub use by_hand::{AsOf, Book, adjustment, back_up, revision};
 pub use canvas::Canvas;
+pub use commands::in_menu;
 pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
 pub use input::Under;
 pub use list::WIDTH as LIST_WIDTH;
 pub use paper::{Drawing, InLibrary, Sheet};
+pub use places::left_out;
 pub use settings::Settings;
 pub use worker::Answer;
 
@@ -89,9 +96,7 @@ use store::{Choice, Found, ImageSnapshot, Loaded, RoiSnapshot, SaveFailure, Snap
 use values::{Measured, Pixels};
 use viewer_engine::LoadedFrame;
 use viewer_library::{ImageId, SeriesId, SeriesRow, StudyId};
-#[cfg(test)]
-use viewer_roi::Point;
-use viewer_roi::Roi;
+use viewer_roi::{Point, Roi};
 use viewer_roi_store::Version;
 use viewer_roi_tools::{Clipboard, Document, Editor, ImageKey, Limits, Refusal, RoiId, Tool};
 use worker::{Job, Worker};
@@ -249,6 +254,11 @@ pub struct Rois {
     /// The mouse works on the image, and the values give way.
     pub faded: bool,
     drawings: paint::Drawings,
+    /// Of the labels.
+    places: places::Places,
+    /// Images with too many ROIs for the values of all, by tile, with their number.
+    crowded: Vec<(usize, Place, usize)>,
+    crowded_before: Vec<(usize, Place, usize)>,
     /// Of region growing.
     previews: HashMap<ImageKey, paint::Drawings>,
     form: panel::Form,
@@ -342,6 +352,9 @@ impl Rois {
             plain: false,
             faded: false,
             drawings: paint::Drawings::default(),
+            places: places::Places::default(),
+            crowded: Vec::new(),
+            crowded_before: Vec::new(),
             previews: HashMap::new(),
             form: panel::Form::default(),
             undo_asked: None,
@@ -381,6 +394,8 @@ impl Rois {
             && self.to_reload.is_empty()
             && !self.calibrate.as_ref().is_some_and(|p| p.press)
             && self.ordered > 0
+            && !self.places.is_open()
+            && self.crowded == self.crowded_before
             && self.labels.iter().all(|l| !l.is_waiting())
     }
 
@@ -415,8 +430,8 @@ impl Rois {
         self.left_out > 0 && !self.left_out_accepted && (self.unsaved || self.must_save)
     }
 
-    /// Where a point of the first image of a tile is on the screen, for the tests.
-    #[cfg(test)]
+    /// Where a point of the first image of a tile is on the screen, for tests and
+    /// the flow.
     pub fn to_screen(&self, tile: usize, at: Point) -> Option<egui::Pos2> {
         let on = self.on_screen.iter().find(|c| c.0 == tile)?;
         Some(on.1.to_screen(at))
@@ -715,9 +730,13 @@ impl Rois {
             Some(i) => conflict.choices.get(i).map(|c| c.rois.clone()),
             None => {
                 let mut all: Vec<Found> = Vec::new();
+                // Few have the same number, so few are compared.
+                let mut by: HashMap<u64, Vec<usize>> = HashMap::new();
                 for found in conflict.choices.iter().flat_map(|c| &c.rois) {
                     let same = |f: &Found| f.place == found.place && f.roi == found.roi;
-                    if !all.iter().any(same) {
+                    let alike = by.entry(paper::mark(&found.roi)).or_default();
+                    if !alike.iter().any(|i| same(&all[*i])) {
+                        alike.push(all.len());
                         all.push(found.clone());
                     }
                 }

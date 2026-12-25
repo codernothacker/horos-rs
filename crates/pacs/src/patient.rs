@@ -5,9 +5,10 @@
 
 use std::fmt;
 
+use sha2::{Digest, Sha256};
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
-use viewer_library::{StudyId, StudyRow, display_name};
+use viewer_library::{Library, StudyId, StudyRow, display_name};
 
 use crate::error::{Error, Result};
 use crate::query::{StudyResult, StudySearch};
@@ -42,6 +43,9 @@ pub struct PatientMatch {
     pub id: Agreement,
     pub name: Agreement,
     pub birth_date: Agreement,
+    /// The names differ, but only as one name is written in several ways: `Müller` and
+    /// `Mueller`, or with a middle name or an initial more.
+    pub close: bool,
 }
 
 impl PatientMatch {
@@ -59,13 +63,31 @@ impl PatientMatch {
     /// A name or birth date that was corrected on one side changes nothing about that, but what
     /// has less than two of the three in common may be somebody else.
     pub fn is_same_study(self) -> bool {
-        let all = [self.id, self.name, self.birth_date];
-        !all.contains(&Agreement::Different) || self.common() >= 2
+        !self.differs() || self.common() >= 2
+    }
+
+    /// Something speaks against it being the same patient, beyond the spelling of the name.
+    fn differs(self) -> bool {
+        self.for_study().contains(&Agreement::Different)
+    }
+
+    /// Nothing speaks for or against it.
+    fn is_unknown(self) -> bool {
+        self.for_study() == [Agreement::Missing; 3]
     }
 
     fn common(self) -> usize {
-        let all = [self.id, self.name, self.birth_date];
+        let all = self.for_study();
         all.iter().filter(|a| **a == Agreement::Same).count()
+    }
+
+    fn for_study(self) -> [Agreement; 3] {
+        let name = if self.close {
+            Agreement::Same
+        } else {
+            self.name
+        };
+        [self.id, name, self.birth_date]
     }
 
     /// Why it is not sure. Without values.
@@ -108,6 +130,43 @@ fn compared(a: &str, b: &str) -> Agreement {
     }
 }
 
+/// With `Müller`, `Mueller` and `Muller` the same.
+fn loose(name: &str) -> String {
+    let mut out = fold(name);
+    for (long, short) in [
+        ("æ", "a"),
+        ("ø", "o"),
+        ("œ", "o"),
+        ("ß", "ss"),
+        ("ae", "a"),
+        ("oe", "o"),
+        ("ue", "u"),
+    ] {
+        out = out.replace(long, short);
+    }
+    out
+}
+
+/// Every word of one name is in the other one, there perhaps as an initial.
+fn is_close(a: &str, b: &str) -> bool {
+    let (a, b) = (loose(a), loose(b));
+    let fits = |x: &str, y: &str| {
+        let initial = |s: &str, of: &str| s.chars().count() == 1 && of.starts_with(s);
+        x == y || initial(x, y) || initial(y, x)
+    };
+    let within = |some: &str, all: &str| {
+        let mut left: Vec<&str> = all.split(' ').collect();
+        some.split(' ').all(|word| {
+            let found = left.iter().position(|w| *w == word);
+            let found = found.or_else(|| left.iter().position(|w| fits(w, word)));
+            found.map(|i| left.swap_remove(i)).is_some()
+        })
+    };
+    // An initial alone is not a name.
+    let is_name = |s: &str| s.split(' ').any(|w| w.chars().count() > 1);
+    is_name(&a) && is_name(&b) && (within(&a, &b) || within(&b, &a))
+}
+
 /// Nothing in it may count as a wildcard, beyond one letter.
 fn exact(text: &str) -> String {
     text.replace('*', "?")
@@ -133,6 +192,39 @@ impl PatientKey {
         self.compare(&Self::of(study))
     }
 
+    /// As far as anybody can tell, for studies of the library.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self == other || self.compare(other).is_sure()
+    }
+
+    /// What this patient is remembered by for a study: hashes, as the ID or the name may be
+    /// corrected and the other one stays. Never empty.
+    pub(crate) fn traces(&self, study_uid: &str) -> Vec<String> {
+        let trace = |parts: [&str; 3]| {
+            let mut hash = Sha256::new();
+            for part in parts {
+                hash.update((part.len() as u64).to_le_bytes());
+                hash.update(part);
+            }
+            let hash = hash.finalize();
+            let hash: String = hash[..12].iter().map(|b| format!("{b:02x}")).collect();
+            format!("{study_uid} {hash}")
+        };
+        let (id, name) = (fold(&self.id), loose(&display_name(&self.name)));
+        let born = self.birth_date.trim();
+        let mut out = Vec::new();
+        if !id.is_empty() {
+            out.push(trace([study_uid, "id", &id]));
+        }
+        if !name.is_empty() && !born.is_empty() {
+            out.push(trace([study_uid, &name, born]));
+        }
+        if out.is_empty() {
+            out.push(trace([study_uid, &name, born]));
+        }
+        out
+    }
+
     fn compare(&self, other: &Self) -> PatientMatch {
         // An ID can have signs that are left out of names.
         let id = |s: &str| {
@@ -145,6 +237,7 @@ impl PatientKey {
             id: compared(&id(&self.id), &id(&other.id)),
             name: compared(&name(&self.name), &name(&other.name)),
             birth_date: compared(self.birth_date.trim(), other.birth_date.trim()),
+            close: is_close(&display_name(&self.name), &display_name(&other.name)),
         }
     }
 
@@ -178,16 +271,22 @@ pub struct Filed {
     pub patient: PatientKey,
 }
 
+impl From<&StudyRow> for PatientKey {
+    fn from(row: &StudyRow) -> Self {
+        Self {
+            name: row.patient_name.clone(),
+            id: row.patient_id.clone(),
+            birth_date: row.patient_birth_date.clone(),
+        }
+    }
+}
+
 impl From<&StudyRow> for Filed {
     fn from(row: &StudyRow) -> Self {
         Self {
             study: row.id,
             images: row.image_count,
-            patient: PatientKey {
-                name: row.patient_name.clone(),
-                id: row.patient_id.clone(),
-                birth_date: row.patient_birth_date.clone(),
-            },
+            patient: row.into(),
         }
     }
 }
@@ -199,11 +298,28 @@ pub struct Copies {
     pub images: u32,
     /// The library has another name, ID or birth date for it.
     pub differs: bool,
+    /// The library, or the other side, says nothing at all about the patient.
+    pub unknown: bool,
     /// Somebody else has the same UID there.
     pub other_patient: bool,
 }
 
 impl Copies {
+    /// It can be shown as the study of this patient without a question.
+    pub fn is_sure(&self) -> bool {
+        self.own.is_some() && !self.differs && !self.unknown
+    }
+
+    /// All that the library has with this UID, each as it is without what the user has merged
+    /// into it: that is another study for a node.
+    pub fn filed(library: &Library, study_uid: &str) -> viewer_library::Result<Vec<Filed>> {
+        let mut out = Vec::new();
+        for row in library.studies_by_study_instance_uid(study_uid)? {
+            out.extend(library.separate_study(row.id)?.as_ref().map(Filed::from));
+        }
+        Ok(out)
+    }
+
     /// `filed` are all with the UID. Without a patient it is the one with the most images.
     pub fn of(filed: &[Filed], patient: Option<&PatientKey>) -> Self {
         let compared = filed.iter().map(|f| {
@@ -213,6 +329,7 @@ impl Copies {
                 id,
                 name,
                 birth_date,
+                close: true,
             };
             (f, patient.map_or(as_asked, |p| p.compare(&f.patient)))
         });
@@ -220,9 +337,13 @@ impl Copies {
         let best = own.iter().max_by_key(|(f, m)| (m.common(), f.images));
         Self {
             own: best.map(|(f, _)| f.study),
-            images: best.map_or(0, |(f, _)| f.images),
-            differs: best
-                .is_some_and(|(_, m)| [m.id, m.name, m.birth_date].contains(&Agreement::Different)),
+            // After a correction new images can be filed under another spelling.
+            images: match patient {
+                Some(_) => own.iter().map(|(f, _)| f.images).sum(),
+                None => best.map_or(0, |(f, _)| f.images),
+            },
+            differs: best.is_some_and(|(_, m)| m.differs()),
+            unknown: best.is_some_and(|(_, m)| m.is_unknown()),
             other_patient: !others.is_empty(),
         }
     }
@@ -341,14 +462,83 @@ mod tests {
             let c = Copies::of(list, Some(&who));
             (c.own.map(|s| s.0), c.images, c.differs, c.other_patient)
         };
-        assert_eq!(of(&all), (Some(3), 5, false, true));
+        assert_eq!(of(&all), (Some(3), 55, false, true));
         assert_eq!(of(&all[1..2]), (Some(2), 50, true, false));
         assert_eq!(of(&all[..1]), (None, 0, false, true));
         assert_eq!(of(&[]), (None, 0, false, false));
         // An ID alone can be that of another hospital.
         assert_eq!(of(&[filed(4, 1, "Roe^Richard", "7", "")]).0, None);
         // Nothing is said about it.
-        assert_eq!(of(&[filed(5, 1, "", "", "")]).0, Some(5));
+        let silent = [filed(5, 1, "", "", "")];
+        assert_eq!(of(&silent).0, Some(5));
+        let silent = Copies::of(&silent, Some(&who));
+        assert!(silent.unknown && !silent.is_sure());
+        assert!(Copies::of(&all, Some(&who)).is_sure());
         assert_eq!(Copies::of(&all, None).own, Some(StudyId(1)));
+    }
+
+    /// What happens every day, and is the same patient.
+    #[test]
+    fn a_name_can_be_written_in_several_ways() {
+        let same = |a: [&str; 3], b: [&str; 3]| {
+            let [a, b] = [a, b].map(|[name, id, born]| key(name, id, born));
+            let (one, other) = (a.compare(&b), b.compare(&a));
+            assert_eq!(one.is_same_study(), other.is_same_study());
+            assert_eq!(one.differs(), other.differs());
+            (one.is_same_study(), one.differs())
+        };
+        let born = "19700131";
+        for (a, b) in [
+            // The node leaves the birth date out.
+            (["Müller^Anna", "7", born], ["Mueller^Anna", "7", ""]),
+            (["Muller^Anna", "7", born], ["Mueller^Anna", "7", ""]),
+            (["Doe^Jane^Mary", "7", born], ["Doe^Jane", "7", ""]),
+            (["Doe^Jane^M", "7", ""], ["Doe^Jane^Mary", "7", ""]),
+            (["Doe^Jane", "7", born], ["Doe^J", "", ""]),
+            (["Groß^Søren", "7", ""], ["Gross^Soren", "7", ""]),
+            (["Doe^Jane", "7", born], ["", "7", ""]),
+        ] {
+            assert_eq!(same(a, b), (true, false), "{a:?} {b:?}");
+        }
+        for (a, b) in [
+            // Another name after a wedding, another ID after a merge, a corrected birth date.
+            (["Doe^Jane", "7", born], ["Roe^Jane", "7", born]),
+            (["Doe^Jane", "7", born], ["Doe^Jane", "8", born]),
+            (["Doe^Jane", "7", born], ["Doe^Jane", "7", "19700113"]),
+        ] {
+            assert_eq!(same(a, b), (true, true), "{a:?} {b:?}");
+        }
+        for (a, b) in [
+            (["Doe^Jane", "7", born], ["Roe^Richard", "7", ""]),
+            (["Doe^Jane", "7", born], ["Doe^John", "8", born]),
+            (["Doe^Jane", "7", born], ["J", "8", ""]),
+        ] {
+            assert_eq!(same(a, b), (false, true), "{a:?} {b:?}");
+        }
+        // For what nobody looks at, only the same letters are sure.
+        assert!(
+            !key("Müller^Anna", "7", born)
+                .compare(&key("Mueller^Anna", "7", born))
+                .is_sure()
+        );
+    }
+
+    #[test]
+    fn a_patient_is_known_again_after_a_correction() {
+        let traces = |name, id, born| key(name, id, born).traces("1.2");
+        let known = traces("Müller^Anna", "A-77", "19700131");
+        let again = |other: Vec<String>| other.iter().any(|t| known.contains(t));
+        assert!(again(traces("Mueller^Anna", "8", "19700131")));
+        assert!(again(traces("Roe^Anna", "a-77", "")));
+        assert!(!again(traces("Müller^Anna", "8", "")));
+        assert!(!again(traces("Roe^Richard", "8", "19500101")));
+        assert!(!again(key("Müller^Anna", "A-77", "19700131").traces("1.3")));
+        assert_eq!(traces("", "", "").len(), 1);
+        let all = known.concat().to_lowercase();
+        assert!(
+            !["müller", "anna", "a-77", "1970"]
+                .iter()
+                .any(|w| all.contains(w))
+        );
     }
 }

@@ -5,10 +5,11 @@ use crate::marks::{Mark, Place, Unseen};
 use crate::page::{Layout, Scale, Scaling};
 use crate::paper::{Rect, Surface};
 use crate::text::{Mask, Typesetter};
+use std::borrow::Cow;
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Clut, Corner, FitLine,
-    Fitted, FrameHeader, Identity, ImageInfo, Interpolation, LoadedFrame, Rect as Area,
+    Fitted, FrameHeader, FrameMaker, Identity, ImageInfo, Interpolation, LoadedFrame, Rect as Area,
     ViewTransform, Viewport, Zoom, annotation_lines, color_table, fit_text, header_edge_labels,
     scale_bar,
 };
@@ -37,6 +38,8 @@ pub struct Picture {
     /// As the source of the pixels gives it. The image is left out when that has another one
     /// by the time the page is drawn.
     pub header: Arc<FrameHeader>,
+    /// For an image that is not in a file: makes it, with this header.
+    pub maker: Option<Arc<dyn FrameMaker>>,
     /// Shows this image: window, colours, turns, zoom. Its size must be that on the screen;
     /// with 1 x 1 or less the whole image is shown instead of an enlarged part. For a series,
     /// one with the window of its first image already chosen, see [`Viewport::set_image`].
@@ -208,7 +211,13 @@ pub(crate) fn compose(
     outline(writer, rect);
 
     let size = text_size(rect);
-    let notes = notes(&loaded.header, scale, &view, rect);
+    let notes = notes(
+        &loaded.header,
+        scale,
+        &view,
+        rect,
+        !picture.marks.is_empty(),
+    );
     let drawn = Drawn {
         rect,
         header: &loaded.header,
@@ -270,7 +279,7 @@ pub(crate) fn unseen(
         header,
         view: &view,
         size: text_size(rect),
-        notes: &notes(header, scale, &view, rect),
+        notes: &notes(header, scale, &view, rect, true),
     };
     let marks = Place {
         rect,
@@ -285,7 +294,7 @@ pub(crate) fn unseen(
 }
 
 /// Font size on an image, mm.
-fn text_size(rect: Rect) -> f64 {
+pub(crate) fn text_size(rect: Rect) -> f64 {
     (rect.width.min(rect.height) / 28.0).clamp(1.4, 2.7)
 }
 
@@ -295,7 +304,8 @@ fn notes(
     scale: Scale,
     view: &ViewTransform,
     rect: Rect,
-) -> Vec<&'static str> {
+    marks: bool,
+) -> Vec<Cow<'static, str>> {
     let to_paper = view.pixel_to_screen([rect.width, rect.height]);
     // Anything of the image beyond the edges?
     let [w, h] = [header.width, header.height].map(f64::from);
@@ -312,20 +322,27 @@ fn notes(
         let out = |v: f64, end: f64| v < -half_a_pixel || v > end + half_a_pixel;
         out(*x, rect.width) || out(*y, rect.height)
     });
-    let mut notes = Vec::new();
+    let mut notes: Vec<Cow<'static, str>> = Vec::new();
     match scale {
-        Scale::Unknown => notes.push("Not to scale: size of the pixels unknown"),
-        Scale::TrueAtDetector => notes.push("True size at the detector, not in the patient"),
+        Scale::Unknown => notes.push("Not to scale: size of the pixels unknown".into()),
+        Scale::TrueAtDetector => {
+            notes.push("True size at the detector, not in the patient".into());
+        }
         Scale::True | Scale::Fitted => {}
     }
     if header.by_hand {
-        notes.push("Size of the pixels calibrated by hand");
+        notes.push("Size of the pixels calibrated by hand".into());
     }
     if header.changed {
-        notes.push(viewer_engine::CHANGED);
+        notes.push(viewer_engine::CHANGED.into());
+    }
+    notes.extend(header.done_to_it().into_iter().map(Cow::Owned));
+    let edits = header.edits.as_ref().is_some_and(|e| e.changes_pixels());
+    if marks && (edits || header.joined.is_some()) {
+        notes.push("ROIs measure the values before these changes".into());
     }
     if cut {
-        notes.push("Part of the image");
+        notes.push("Part of the image".into());
     }
     notes
 }
@@ -433,7 +450,7 @@ struct Drawn<'a> {
     /// In mm of paper.
     view: &'a ViewTransform,
     size: f64,
-    notes: &'a [&'static str],
+    notes: &'a [Cow<'static, str>],
 }
 
 /// Tells a side of the patient.
@@ -553,7 +570,7 @@ impl Drawn<'_> {
         }
         let always = self.notes.len();
         let notes = self.notes.iter().map(|note| AnnotationLine {
-            text: (*note).into(),
+            text: note.clone().into_owned(),
             rank: 0,
         });
         lines[2].splice(0..0, notes);

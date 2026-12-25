@@ -11,7 +11,8 @@ Arm64 are attached to the runs of `installer.yml`.
   and parting of studies; takes over a Horos database
 - 2D viewer: several studies side by side, linked scrolling, reference lines, thick slabs, colour
   tables, key images, cine, measurements and ROIs, region growing, brush; convolution filters,
-  subtraction of a mask image, conversion between colour and grey, sorting, navigator, 3D position
+  subtraction of a mask image or of another series, conversion between colour and grey, changed
+  images saved as derived DICOM series, sorting, navigator, 3D position
 - ROIs: groups, filling in those that are missing between slices, volumes; calibration of the pixel
   size by hand; changing pixel values inside ROIs. The files are never changed, and the images say so
 - MPR, curved MPR, PET over CT with SUV, 3D (MIP, volume rendering, surfaces, bone removal,
@@ -25,8 +26,7 @@ Arm64 are attached to the runs of `installer.yml`.
 
 ## What Horos has and this does not
 
-- Subtraction of two CT series
-- Plug-ins of Horos: they are programs for macOS
+Plug-ins of Horos: they are programs for macOS.
 
 ## Known limits
 

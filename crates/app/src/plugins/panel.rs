@@ -2,7 +2,7 @@
 //! came of it.
 
 use super::save::Writer;
-use super::work::{self, Drawn, Order, Scope};
+use super::work::{self, Drawn, Of, Order, Scope};
 use super::{Answer, Item, Place};
 use crate::feature::{FeatureContext, Request};
 use crate::look::widgets::{self, plain};
@@ -12,14 +12,14 @@ use crate::tasks::{Post, Services};
 use crate::viewer::{Preview, StudyView, Subject, floating_style, places_taken, take_place};
 use crate::{roi, theme, toolbar};
 use eframe::egui::{
-    self, Align, Area, ComboBox, Frame, Grid, Id, Layout, Margin, Order as Layer, Rect, RichText,
+    self, Align, Area, ComboBox, FontId, Frame, Id, Layout, Margin, Order as Layer, Rect, RichText,
     ScrollArea, Sense, Slider, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use viewer_engine::LoadedFrame;
-use viewer_library::{SeriesId, StudyId};
+use viewer_library::{Library, SeriesId, StudyId};
 use viewer_plugin::{
     Control, Ended, Gives, Manifest, Module, Output, Package, Parameter, ParameterKind, Table,
     Value, Values, WorksOn,
@@ -30,10 +30,10 @@ use viewer_roi::Roi;
 const WIDTH: f32 = 268.0;
 /// More than the texts at the bottom of an image need.
 const LOW: f32 = 100.0;
+/// Between the card and what is below it: the letter of the side of the body goes there.
+const LETTER: f32 = 34.0;
 /// The preview waits until the user stops moving something.
 const REST: Duration = Duration::from_millis(250);
-/// Rows of a table that are drawn. A file has all of them.
-const ROWS: usize = 500;
 
 /// What work on another thread has to say.
 pub enum Step {
@@ -48,6 +48,7 @@ pub struct Finished {
     rois: Vec<(roi::Place, Roi)>,
     /// The new one, and how many images it has.
     series: Option<(SeriesId, usize)>,
+    note: Option<String>,
 }
 
 pub enum Failure {
@@ -61,8 +62,12 @@ pub enum Failure {
 struct Shown {
     message: Option<String>,
     table: Option<Table>,
+    /// Of its columns, when it was drawn once.
+    widths: Option<Vec<f32>>,
     rois: usize,
     series: Option<(SeriesId, usize)>,
+    /// What people have set about the images that it was computed from.
+    note: Option<String>,
 }
 
 pub struct Panel {
@@ -82,8 +87,10 @@ pub struct Panel {
     free: Option<Rect>,
     /// Texts on the images, which the card does not cover by itself.
     texts: Vec<Rect>,
-    /// What `scope` is about: a series, or the study. `None` when it has to be read again.
-    about: Option<Option<SeriesId>>,
+    /// What `scope` is about. `None` when it has to be read again.
+    about: Option<Of>,
+    /// Of what is set by hand about images, when `scope` was read.
+    revision: u64,
     reading: Option<(Arc<Control>, Arc<AtomicUsize>)>,
     scope: Option<Result<Arc<Scope>, String>>,
 
@@ -141,6 +148,7 @@ impl Panel {
             free: None,
             texts: Vec::new(),
             about: None,
+            revision: 0,
             reading: None,
             scope: None,
             wants_preview: true,
@@ -273,6 +281,11 @@ impl Panel {
         self.shown.as_ref()?.as_ref().ok()?.table.as_ref()
     }
 
+    /// What stands beside the result about sizes and values set by hand.
+    pub fn note(&self) -> Option<&str> {
+        self.shown.as_ref()?.as_ref().ok()?.note.as_deref()
+    }
+
     pub fn new_series(&self) -> Option<SeriesId> {
         let shown = self.shown.as_ref()?.as_ref().ok()?;
         shown.series.map(|s| s.0)
@@ -283,27 +296,36 @@ impl Panel {
         self.shown.as_ref()?.as_ref().ok()?.message.as_deref()
     }
 
+    /// The images have to be read again.
+    #[cfg(test)]
+    pub fn is_stale(&self) -> bool {
+        self.about.is_none()
+    }
+
     #[cfg(test)]
     pub fn running(&self) -> Option<&Arc<Control>> {
         self.running.as_ref()
     }
 
     /// Where the card is.
-    #[cfg(test)]
     pub fn card(&self) -> Option<Rect> {
         self.card
     }
 
-    /// The study has more images now.
-    pub fn images_changed(&mut self, studies: &[StudyId]) {
-        if studies.contains(&self.study) {
+    /// These studies have other images now, or are merged with other ones.
+    pub fn images_changed(&mut self, studies: &[StudyId], library: &Library) {
+        let shown = library.shown_in(self.study);
+        let is_it = |s: &StudyId| *s == self.study || library.shown_in(*s) == shown;
+        if studies.iter().any(is_it) {
             self.about = None;
         }
     }
 
     /// The images of what the plug-in works on, once.
-    fn read(&mut self, series: Option<SeriesId>, services: Services, post: &Post<Answer>) {
-        if self.about == Some(series) || self.running.is_some() || self.wants_run {
+    fn read(&mut self, of: Of, services: Services, post: &Post<Answer>) {
+        let revision = roi::revision(services.library.root());
+        let known = self.about == Some(of) && self.revision == revision;
+        if known || self.running.is_some() {
             return;
         }
         if let Some((control, _)) = self.reading.take() {
@@ -313,14 +335,14 @@ impl Panel {
             control.stop();
         }
         (self.scope, self.previewed) = (None, None);
-        self.about = Some(series);
+        (self.about, self.revision) = (Some(of), revision);
         self.run += 1;
         let (control, done) = (Arc::new(Control::default()), Arc::new(AtomicUsize::new(0)));
         self.reading = Some((Arc::clone(&control), Arc::clone(&done)));
         let (place, run, post) = (self.place, self.run, post.clone());
         let (library, study) = (services.library.clone(), self.study);
         let started = services.tasks.detached("plugin-images", move |_| {
-            let scope = work::scope(&library, study, series, &control, &done);
+            let scope = work::scope(&library, study, of, &control, &done);
             // Another one is being read already.
             if !control.cancel.load(Ordering::Relaxed) {
                 post.send(Answer::Panel(
@@ -340,11 +362,17 @@ impl Panel {
         self.free = view.free_place();
         self.texts = view.text_places();
         self.subject = view.subject();
-        let series = self.subject.as_ref().map(|s| s.series.id);
-        match (self.manifest.works_on, series) {
-            (WorksOn::Study, _) => self.read(None, services, post),
-            (_, Some(series)) => self.read(Some(series), services, post),
-            (_, None) => {}
+        if let Some(subject) = &self.subject {
+            let row = &subject.series;
+            let of = match self.manifest.works_on {
+                _ if row.id.0 < 0 => Of::Marked,
+                // Studies that are merged can be of different patients.
+                WorksOn::Study => {
+                    Of::Study(row.merged_from.as_ref().map_or(self.study, |m| m.study.id))
+                }
+                _ => Of::Series(row.id),
+            };
+            self.read(of, services, post);
         }
         self.follow_preview(view, services, post);
         if !self.new_rois.is_empty() {
@@ -363,7 +391,9 @@ impl Panel {
                 (Err(e), _) => self.shown = Some(Err(format!("The ROIs were not added: {e}"))),
             }
         }
-        if std::mem::take(&mut self.wants_run)
+        // Something may have changed since the click, and then it is read first.
+        if self.scope.is_some()
+            && std::mem::take(&mut self.wants_run)
             && let Some(subject) = &self.subject
         {
             let front = subject.place.clone();
@@ -375,8 +405,8 @@ impl Panel {
 
     /// The same for a tab, which has no images.
     pub(super) fn follow_study(&mut self, services: Services, post: &Post<Answer>) {
-        self.read(None, services, post);
-        if std::mem::take(&mut self.wants_run) {
+        self.read(Of::Study(self.study), services, post);
+        if self.scope.is_some() && std::mem::take(&mut self.wants_run) {
             self.start(None, None, Vec::new(), services, post);
         }
     }
@@ -488,7 +518,7 @@ impl Panel {
         self.run += 1;
         let (place, run, post) = (self.place, self.run, post.clone());
         let library = services.library.clone();
-        let (study, title) = (self.study, self.title());
+        let (study, title) = (scope.study, self.title());
         let images = self.gives_images();
         let started = services.tasks.detached("plugin", move |_| {
             let work = || {
@@ -511,6 +541,7 @@ impl Panel {
                     output: made.output,
                     rois: made.rois,
                     series,
+                    note: made.note,
                 })
             };
             let done = work();
@@ -555,8 +586,10 @@ impl Panel {
                         let shown = Shown {
                             message: done.output.message,
                             table: done.output.table,
+                            widths: None,
                             rois: 0,
                             series: done.series,
+                            note: done.note,
                         };
                         (Ok(shown), None)
                     }
@@ -641,7 +674,7 @@ impl Panel {
             .map(|r| r.top())
             .chain([free.bottom() - self.low]);
         let below = below.filter(|t| *t > usual.y + 160.0);
-        let bottom = below.fold(free.bottom() + 8.0, f32::min) - 8.0;
+        let bottom = below.fold(free.bottom(), f32::min) - LETTER;
         let most = |at: egui::Pos2| {
             (if at.x > usual.x - 40.0 {
                 bottom
@@ -822,6 +855,10 @@ impl Panel {
             }
             _ => {}
         }
+        if let Some(changes) = self.subject.as_ref().and_then(|s| s.changes.as_ref()) {
+            let text = format!("It gets the unfiltered images, without: {changes}");
+            small(ui, &text, INK);
+        }
         if self.gives_images() {
             let text = "The result is a new series. The original stays as it is.";
             small(ui, text, DIM);
@@ -865,7 +902,7 @@ impl Panel {
 
     fn results(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         let title = self.title();
-        let shown = match &self.shown {
+        let shown = match &mut self.shown {
             None => return,
             Some(Err(e)) => {
                 ui.add_space(4.0);
@@ -892,10 +929,14 @@ impl Panel {
             }
         }
         if let Some(table) = &shown.table {
-            draw_table(ui, table);
+            draw_table(ui, table, &mut shown.widths);
             ui.horizontal(|ui| {
                 let text = || {
                     let mark = format!("Made by the plug-in {title}. Not for diagnostic use.");
+                    let mark = match &shown.note {
+                        Some(note) => format!("{mark} {note}"),
+                        None => mark,
+                    };
                     let mark = mark.replace([',', ';', '"'], " ");
                     format!("{mark}\r\n{}", table.csv())
                 };
@@ -912,6 +953,9 @@ impl Panel {
             Some(Err(e)) => small(ui, e, WARN),
             None => {}
         }
+        if let Some(note) = &shown.note {
+            small(ui, note, WARN);
+        }
         small(
             ui,
             &format!("Made by {title}. Not for diagnostic use."),
@@ -925,39 +969,81 @@ fn small(ui: &mut Ui, text: &str, color: egui::Color32) {
     ui.add(egui::Label::new(text).wrap());
 }
 
-fn draw_table(ui: &mut Ui, table: &Table) {
+/// The rows of a table as they are drawn, the headings first.
+struct Lines<'a> {
+    table: &'a Table,
+}
+
+impl Lines<'_> {
+    fn text(&self, line: usize, column: usize) -> String {
+        match line.checked_sub(1) {
+            None => self.table.heading(column),
+            Some(row) => self.table.text(row, column),
+        }
+    }
+
+    fn is_number(&self, line: usize, column: usize) -> bool {
+        // A heading stands as the first row below it.
+        let row = self.table.rows.get(line.saturating_sub(1));
+        let cell = row.and_then(|r| r.get(column));
+        matches!(cell, Some(viewer_plugin::Cell::Number(_)))
+    }
+
+    /// Of all rows, so that the columns stay where they are while the user scrolls. The longest
+    /// texts are measured, and another one with wider letters is cut.
+    fn widths(&self, ui: &Ui) -> Vec<f32> {
+        let columns = 0..self.table.columns.len();
+        let width = |column| {
+            let lines = 0..=self.table.rows.len();
+            let texts = lines.map(|line| self.text(line, column));
+            let longest = texts.max_by_key(|t| t.chars().count());
+            let texts = [longest.unwrap_or_default(), self.text(0, column)];
+            let widths = texts.map(|t| {
+                let words = ui
+                    .painter()
+                    .layout_no_wrap(t, FontId::proportional(SMALL), INK);
+                words.size().x
+            });
+            widths[0].max(widths[1]).ceil() + 2.0
+        };
+        columns.map(width).collect()
+    }
+}
+
+fn draw_table(ui: &mut Ui, table: &Table, widths: &mut Option<Vec<f32>>) {
     let title = RichText::new(&table.title).font(look::text(look::NOTE, Weight::Semi));
     ui.add(egui::Label::new(title).wrap());
+    let lines = Lines { table };
+    let widths = widths.get_or_insert_with(|| lines.widths(ui));
+    let height = ui
+        .text_style_height(&egui::TextStyle::Body)
+        .max(SMALL + 5.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    // Only what is in sight: a table can have 200 000 rows.
     ScrollArea::both()
         .id_salt("table")
         .max_height(260.0)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
-            Grid::new("rows").spacing(vec2(14.0, 4.0)).show(ui, |ui| {
-                for c in 0..table.columns.len() {
-                    let text = RichText::new(table.heading(c)).size(SMALL).color(DIM);
-                    ui.add(egui::Label::new(text).extend());
-                }
-                ui.end_row();
-                for r in 0..table.rows.len().min(ROWS) {
-                    for (c, cell) in table.rows[r].iter().enumerate() {
-                        let text = RichText::new(table.text(r, c)).size(SMALL);
-                        let label = egui::Label::new(text).extend();
-                        if matches!(cell, viewer_plugin::Cell::Number(_)) {
-                            let right = Layout::right_to_left(Align::Center);
-                            ui.with_layout(right, |ui| ui.add(label));
-                        } else {
+        .show_rows(ui, height, table.rows.len() + 1, |ui, seen| {
+            for line in seen {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    for (column, width) in widths.iter().enumerate() {
+                        let color = if line == 0 { DIM } else { INK };
+                        let text = RichText::new(lines.text(line, column));
+                        let label = egui::Label::new(text.size(SMALL).color(color)).truncate();
+                        let layout = match lines.is_number(line, column) {
+                            true => Layout::right_to_left(Align::Center),
+                            false => Layout::left_to_right(Align::Center),
+                        };
+                        ui.allocate_ui_with_layout(vec2(*width, height), layout, |ui| {
+                            ui.set_min_size(vec2(*width, height));
                             ui.add(label);
-                        }
+                        });
                     }
-                    ui.end_row();
-                }
-            });
+                });
+            }
         });
-    if table.rows.len() > ROWS {
-        let text = format!("The first {ROWS} of {} rows", table.rows.len());
-        small(ui, &text, DIM);
-    }
 }
 
 /// The control for one parameter.

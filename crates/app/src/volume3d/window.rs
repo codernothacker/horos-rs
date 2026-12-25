@@ -7,6 +7,7 @@ use crate::browser::date;
 use crate::feature::{Command, Kind, Request};
 use crate::mpr::Loaded;
 use crate::mpr::load::{Answer, Found, Loading, Opened, Study, find, load};
+use crate::roi::AsOf;
 use crate::tasks::{Post, Services};
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
@@ -98,6 +99,8 @@ pub struct Window {
     /// When the volume shows only a part of the series.
     note: Option<String>,
     requests: u64,
+    /// When its volume was asked for.
+    as_of: AsOf,
     /// What is hidden, for a new start of the program. It goes with the window.
     pub cuts_file: PathBuf,
     wake: Arc<dyn Fn() + Send + Sync>,
@@ -169,6 +172,7 @@ impl Window {
             first: First::Mode(Mode::default()),
             note: None,
             requests: 0,
+            as_of: AsOf::now(env.services.library.root()),
             cuts_file: cuts_file(env.services.library.root(), tab),
             wake: Arc::new(env.wake()),
             drawn: false,
@@ -205,6 +209,7 @@ impl Window {
     pub fn reload(&mut self, env: &Env) {
         self.requests += 1;
         self.stage = Stage::Finding;
+        self.as_of = AsOf::now(env.services.library.root());
         self.note = None;
         find(
             env.services,
@@ -247,9 +252,12 @@ impl Window {
         }
     }
 
-    /// For other windows, when it is the whole series.
+    /// For other windows, when it is the whole series, and as the images are now.
     pub fn loaded(&self) -> Option<Loaded> {
         let scene = self.scene().filter(|s| s.note.is_none())?;
+        if !self.as_of.is_current() {
+            return None;
+        }
         let on_gpu = scene.on_gpu.as_ref();
         let on_gpu = on_gpu.filter(|g| g.detail == Detail::Full);
         Some(Loaded {

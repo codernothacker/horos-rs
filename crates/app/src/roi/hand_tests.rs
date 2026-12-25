@@ -247,6 +247,11 @@ fn a_true_size_is_replaced_only_after_a_question() {
         text[0], "Volume 300.00 mm\u{b3} calibrated by hand",
         "{text:?}"
     );
+    let sources = "By hand: the areas, from the size of the pixels that was calibrated by hand. \
+                   From the files: the distances between the images.";
+    assert!(text.iter().any(|t| t == sources), "{text:?}");
+    p.run_steps(3);
+    p.get_by_label(sources);
     rois(&mut p).volume = None;
 
     click(&mut p, "Size of the File");
@@ -515,4 +520,161 @@ fn the_menu_groups_locks_and_makes_unselectable_and_it_is_saved() {
         click(&mut p, title);
         assert!(p.query_by_label(title).is_none());
     }
+}
+
+/// With the right button where nothing is drawn.
+fn open_menu(p: &mut Program, x: f64, y: f64) {
+    let pos = at(p, x, y);
+    p.hover_at(pos);
+    p.step();
+    for pressed in [true, false] {
+        p.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+        p.step();
+    }
+    p.run_steps(3);
+}
+
+#[test]
+fn the_right_button_opens_a_menu_while_a_tool_is_used() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let calibrate = "Calibrate Resolution\u{2026}";
+    rectangle(&mut p);
+    for (key, times) in [(Key::M, 1), (Key::Q, 2), (Key::L, 3)] {
+        take(&mut p, key);
+        let tool = rois(&mut p).tool();
+        assert!(p.query_by_label(calibrate).is_none());
+        open_menu(&mut p, 100.0, 100.0);
+        for entry in [
+            "Copy ROIs",
+            "Paste ROIs",
+            "Delete Selected ROI(s)",
+            "Group Selected ROIs",
+            "Lock Selected ROI(s)",
+            "Make All ROIs Selectable",
+            "Set Pixel Values to\u{2026}",
+        ] {
+            assert!(p.query_by_label(entry).is_some(), "{entry}, {times}");
+        }
+        // It neither draws nor puts the tool away.
+        assert_eq!(rois(&mut p).on_image(0).len(), 1);
+        assert_eq!(rois(&mut p).tool(), tool);
+        p.get_by_label(calibrate).click();
+        p.run_steps(3);
+        assert!(p.query_by_label(calibrate).is_none(), "it stays open");
+        assert!(rois(&mut p).is_calibrating());
+        assert_eq!(rois(&mut p).on_image(0).len(), 1);
+        rois(&mut p).close_panels();
+        p.run_steps(2);
+    }
+
+    // What is chosen is done to the selected one.
+    take(&mut p, Key::M);
+    command(&mut p, |r, _| r.select_on(0, 0));
+    p.run_steps(2);
+    open_menu(&mut p, 100.0, 100.0);
+    p.get_by_label("Lock Selected ROI(s)").click();
+    p.run_steps(3);
+    assert!(last(&mut p).locked);
+    open_menu(&mut p, 100.0, 100.0);
+    p.get_by_label("Unlock Selected ROI(s)").click();
+    p.run_steps(3);
+    open_menu(&mut p, 100.0, 100.0);
+    p.get_by_label("Delete Selected ROI(s)").click();
+    p.run_steps(3);
+    assert!(rois(&mut p).on_image(0).is_empty());
+    // Without a tool the right button is for the images again.
+    rois(&mut p).set_tool(None);
+    p.run_steps(2);
+    open_menu(&mut p, 100.0, 100.0);
+    assert!(p.query_by_label(calibrate).is_none());
+}
+
+#[test]
+fn tables_and_regions_have_panels_that_leave_the_controls_free() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    rectangle(&mut p);
+    for width in [1000.0, 1600.0, 2752.0] {
+        p.set_size(egui::vec2(width, 900.0));
+        rois(&mut p).set_tool(Some(viewer_roi_tools::Tool::Select));
+        p.run_steps(4);
+        // What floats already.
+        let others = crate::viewer::places_taken(&p.ctx);
+        assert!(others.len() > 3);
+        let window = p.ctx.content_rect();
+        let inside = |p: &mut Program, names: &[&str]| {
+            p.run_steps(3);
+            for name in names {
+                let rect = p.get_by_label(name).rect();
+                assert!(window.contains_rect(rect), "{width}: {name} {rect}");
+                let under = others.iter().find(|o| o.intersects(rect));
+                assert!(under.is_none(), "{width}: {name} {rect} over {under:?}");
+            }
+        };
+        let choose = |p: &mut Program, name: &str| {
+            p.get_by_label(name).click();
+            p.run_steps(3);
+        };
+        rois(&mut p).start_table();
+        let all = "All ROIs of the study";
+        inside(&mut p, &[all, "Save\u{2026}", "Close Values as a table"]);
+        choose(&mut p, all);
+        choose(&mut p, "Close Values as a table");
+        assert!(p.query_by_label(all).is_none());
+
+        let region = |a: &App| view(a).unwrap().rois().has_region();
+        rois(&mut p).try_growing(0, [100.0, 100.0], 10.0).unwrap();
+        until(&mut p, "a region", region);
+        inside(&mut p, &["This image", "Make ROIs", "Close Region growing"]);
+        choose(&mut p, "This image");
+        until(&mut p, "a region", region);
+        choose(&mut p, "Close Region growing");
+        assert!(p.query_by_label("Make ROIs").is_none());
+        assert!(!rois(&mut p).has_region());
+    }
+}
+
+/// A window does not take the volume of another one that was made before the size was set.
+#[test]
+fn volumes_from_before_are_not_shared() {
+    use crate::feature::{Command as Do, Kind, Request};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let series = study(&mut p).series_named("Slices").unwrap();
+    app(&mut p).request(Request::To(Kind::Mpr, Do::OpenSeries(series)));
+    until(&mut p, "MPR", |a| a.features.mpr.loaded().len() == 1);
+    let id = view(app(&mut p)).unwrap().study;
+    app(&mut p).open(id, None);
+    rois(&mut p).set_tool(Some(viewer_roi_tools::Tool::Select));
+    calm(&mut p);
+    rois(&mut p).replace_true_size([1.0, 1.0]);
+    calm(&mut p);
+    assert!(app(&mut p).features.mpr.loaded().is_empty());
+    for (tab, command) in [(1, Do::OpenSeries(series)), (2, Do::OpenEndoscopy(series))] {
+        app(&mut p).request(Request::To(Kind::Volume3d, command));
+        until(&mut p, "an answer", |a| {
+            let window = a.features.volume3d.window(tab);
+            window.is_some_and(|w| w.scene().is_some() || w.error().is_some())
+        });
+        let window = app(&mut p).features.volume3d.window(tab).unwrap();
+        let why = window.error().expect("it was not refused");
+        assert!(why.contains("calibrated by hand"), "{why}");
+    }
+    app(&mut p).request(Request::To(Kind::Cpr, Do::OpenSeries(series)));
+    until(&mut p, "an answer", |a| {
+        let window = a.features.cpr.window(1);
+        window.is_some_and(|w| w.scene().is_some() || w.error().is_some())
+    });
+    let window = app(&mut p).features.cpr.window(1).unwrap();
+    assert!(
+        window
+            .error()
+            .is_some_and(|e| e.contains("calibrated by hand"))
+    );
 }

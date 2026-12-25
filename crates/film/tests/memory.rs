@@ -66,6 +66,8 @@ fn none() -> FrameRef {
 struct Mammograms;
 
 const MAMMOGRAM: Image = Image {
+    by_hand: false,
+    changed: false,
     name: "Example^Anna",
     size: [4096, 5120],
     spacing: Some([0.05, 0.05]),
@@ -101,6 +103,7 @@ fn a_row_of_mammograms_does_not_need_all_of_them() {
         source: none(),
         header: Arc::clone(&header),
         viewport: Viewport::new(1, [512.0; 2]),
+        maker: None,
         marks: [].into(),
         withheld: 0,
     });
