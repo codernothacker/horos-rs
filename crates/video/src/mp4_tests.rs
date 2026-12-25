@@ -316,17 +316,71 @@ fn mpeg2_alone() {
     assert_eq!(mpeg2(&film).unwrap().known().unwrap().broken, [(0, 0)]);
 }
 
+/// Bits as text, with the one and the zeros at the end.
+fn bits(s: &str) -> Vec<u8> {
+    let mut s = s.replace(' ', "") + "1";
+    while !s.len().is_multiple_of(8) {
+        s.push('0');
+    }
+    let byte = |i| u8::from_str_radix(&s[i..i + 8], 2).unwrap();
+    (0..s.len()).step_by(8).map(byte).collect()
+}
+
+/// Numbers in the settings of H.264 at the ends of what the standard allows, and beyond.
+#[test]
+fn numbers_out_of_range() {
+    // As the standard writes them (9.1): zeros, and as many bits behind the one.
+    let number = |n: u64| {
+        let zeros = (n + 1).ilog2() as usize;
+        "0".repeat(zeros) + &format!("{:b}", n + 1)
+    };
+    let signed = |n: i64| number(if n > 0 { 2 * n - 1 } else { -2 * n } as u64);
+    let read = |profile: u8, text: &str| {
+        let sps = [&[0, 0, 0, 1, 0x67, profile, 0, 30][..], &bits(text)].concat();
+        let film = [&sps[..], &[0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80]].concat();
+        open(&film, Codec::H264, Container::Elementary)
+            .err()
+            .unwrap()
+    };
+    let damaged = VideoError::Damaged("its settings".into());
+    let most = i64::from(i32::MAX);
+    // High profile; 4:2:0 with 8 bits; the first list for scaling is there, and flat after its
+    // first value; numbers of 4 bits; order type 2; one picture to refer to; 10 x 3 blocks.
+    let rest = "1 011 010 0 0001010 011 1 1 0 0";
+    for (step, fine) in [
+        (-128, true),
+        (127, true),
+        (-129, false),
+        (128, false),
+        (most, false),
+        (-most, false),
+    ] {
+        // Whether the list goes on after the first value is said by that value.
+        let list = signed(step) + &"1".repeat(if (8 + step) % 256 == 0 { 0 } else { 15 });
+        let text = format!("1 010 1 1 0 1 1 {list} 0000000 {rest}");
+        assert_eq!(read(100, &text) != damaged, fine, "{step}");
+    }
+    // Main profile, with numbers of so many bits.
+    let rest = "011 010 0 0001010 011 1 1 0 0";
+    for (more, fine) in [(12, true), (13, false), (u64::from(u32::MAX) - 1, false)] {
+        let text = format!("1 {} {rest}", number(more));
+        assert_eq!(read(77, &text) != damaged, fine, "{more}");
+    }
+}
+
+/// The head of an MP4 file counts them with five and with eight bits.
+#[test]
+fn many_settings() {
+    let set = |kind: u8, n: usize| vec![vec![kind, 77, 0, 30, 0x80]; n];
+    let settings = |sps, pps| h264_settings(&[set(0x67, sps), set(0x68, pps)].concat());
+    let made = settings(31, 255).unwrap();
+    assert_eq!((made[5], made[6 + 31 * 7]), (0xFF, 255));
+    assert!(settings(32, 1).is_err() && settings(1, 256).is_err());
+}
+
 /// H.264 with rows in halves, each with a delimiter in front as it must be.
 #[test]
 fn h264_in_halves() {
-    let bits = |s: &str| -> Vec<u8> {
-        let mut s = s.replace(' ', "") + "1";
-        while !s.len().is_multiple_of(8) {
-            s.push('0');
-        }
-        let byte = |i| u8::from_str_radix(&s[i..i + 8], 2).unwrap();
-        (0..s.len()).step_by(8).map(byte).collect()
-    };
     // Main profile; numbers of 4 bits; order type 2; one picture to refer to;
     // 10 x 3 blocks; may be in halves.
     let sps = bits("1 1 011 010 0 0001010 011 0 1 0 0");
