@@ -103,10 +103,14 @@ fn retrieving_files() {
         };
         let number = object.element(tags::INSTANCE_NUMBER).unwrap();
         let original = slice(3, 1, number.to_int().unwrap());
-        for tag in [tags::PIXEL_DATA, tags::PATIENT_NAME, tags::ROWS] {
+        for tag in [tags::PIXEL_DATA, tags::ROWS] {
             let wanted = original.element(tag).unwrap().to_bytes().unwrap();
             assert_eq!(element(tag), wanted.into_owned());
         }
+        // In a file it has an even length, with a blank at its end.
+        let name = original.element(tags::PATIENT_NAME).unwrap();
+        let name = name.to_bytes().unwrap();
+        assert_eq!(element(tags::PATIENT_NAME).trim_ascii_end(), &name[..]);
     }
     let as_stored = "Accept: multipart/related; type=\"application/dicom\"; transfer-syntax=*\r\n";
     let one = format!("{target}/series/{uid}.1/instances/{uid}.1.2");
