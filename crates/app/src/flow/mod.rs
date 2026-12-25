@@ -121,6 +121,11 @@ pub trait Step {
         false
     }
 
+    /// The window gets another size: one frame waits until the system has made it.
+    fn resizes(&self) -> bool {
+        false
+    }
+
     /// Frames are slow by nature, for example those of thick slabs on a software adapter. The
     /// gaps between them are printed and not judged.
     fn slow_by_nature(&self) -> bool {
@@ -349,6 +354,9 @@ enum Phase {
     Capture,
     Screen(Instant),
 }
+
+/// The longest time without a picture when the window gets another size. As for opening one.
+const RESIZED_MS: f64 = 1000.0;
 
 /// In `flow.txt`, when the program noticed the loss itself and no panic did.
 const HANDED_OVER: &str = "the device is lost, noticed between two frames";
@@ -900,6 +908,10 @@ impl Flow {
             for _ in &record.windows_made_ms {
                 let longest = (0..gaps.len()).max_by(|a, b| gaps[*a].total_cmp(&gaps[*b]));
                 longest.map(|i| gaps.swap_remove(i));
+            }
+            let longest = (0..gaps.len()).max_by(|a, b| gaps[*a].total_cmp(&gaps[*b]));
+            if let Some(i) = longest.filter(|i| step.resizes() && gaps[*i] <= RESIZED_MS) {
+                gaps.swap_remove(i);
             }
             self.gaps.extend(gaps);
         }
