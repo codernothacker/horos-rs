@@ -2,6 +2,7 @@
 //! Horos, and the line below it with what there is to know about the path.
 
 use super::curve::{APART_MM, Curve, FIELD_MM, Layout, On, Tool, WIDTH_MM};
+use super::files::Said;
 use super::icons::Icon;
 use super::save;
 use super::window::Window;
@@ -36,6 +37,7 @@ enum What {
     Reset,
     Path,
     Undo,
+    PathFile,
     File,
     Axis,
     CurvedAxis,
@@ -92,6 +94,7 @@ fn entries(w: &Window) -> Vec<Entry<What>> {
             item(W::Reset, "Reset", Usual, 9, false),
             item(W::Path, "Curved Path", Usual, 18, false),
             item(W::Undo, "Undo", Usual, 11, false),
+            item(W::PathFile, "Path File", Usual, 8, false),
             item(W::File, "DICOM File", Usual, 8, false),
             item(W::Axis, "Axis", Usual, 7, false),
             item(W::CurvedAxis, "CPR Axis", Usual, 6, false),
@@ -146,6 +149,10 @@ pub fn controls(ui: &mut Ui, w: &mut Window, f: &mut Frame, stage: &Stage) {
 
 fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
     let (tab, first) = (w.planes.tab, first(w));
+    if what == What::PathFile {
+        path_file(ui, w, f);
+        return;
+    }
     let curve = &mut w.curve;
     let Some(scene) = w.planes.scene_mut() else {
         return;
@@ -187,6 +194,7 @@ fn tool(ui: &mut Ui, w: &mut Window, f: &mut Frame, what: What) {
         }
         What::Path => path(ui, scene, curve),
         What::Undo => undo(ui, curve),
+        What::PathFile => {}
         What::File => files(ui, scene, curve, f),
         What::Axis => bar::axis(ui, scene),
         What::CurvedAxis => {
@@ -285,6 +293,31 @@ fn mouse_tools(ui: &mut Ui, scene: &mut Scene, curve: &mut Curve) -> Option<(Too
         scene.tool = drag;
     }
     clicked
+}
+
+/// A path is kept for later, or for the same images on another computer.
+fn path_file(ui: &mut Ui, w: &mut Window, f: &Frame) {
+    let hint = "Saves the curved path in a file, or opens one that was made on these images";
+    toolbar::menu(ui, "Path File", Icon::File, hint, true, |ui| {
+        ui.set_width(260.0);
+        let ready = w.scene().is_some_and(|s| s.base.volume.is_some()) && !w.files.is_busy();
+        let (curve, planes, tasks) = (&mut w.curve, &w.planes, f.env.services.tasks);
+        let has_path = ready && curve.path.is_some();
+        let save = ui.add_enabled(has_path, Button::new("Save curved path..."));
+        let save = save.on_disabled_hover_text("As soon as there is a path");
+        if save.clicked() {
+            w.files.save(curve, planes, tasks);
+            ui.close();
+        }
+        let open = Button::new("Open curved path...");
+        if ui.add_enabled(ready, open).clicked() {
+            w.files.open(curve, planes, tasks);
+            ui.close();
+        }
+        let text = "The file has the points of the path and to which series they belong, and no \
+                    name. On other images it is refused.";
+        bar::file_note(ui, text);
+    });
 }
 
 /// The curved picture and the cross sections as derived images.
@@ -596,6 +629,12 @@ pub fn status(ui: &mut Ui, curve: &mut Curve) {
         let say = |ui: &mut Ui, text: &str, color: Color32| {
             ui.label(RichText::new(text).color(color));
         };
+        match &curve.said {
+            Some(Said::Fine(text)) => say(ui, text, theme::TEXT),
+            Some(Said::Other(text)) => say(ui, text, theme::WARN),
+            Some(Said::Failed(text)) => say(ui, text, theme::ERROR),
+            None => {}
+        }
         if let Some(search) = &curve.search {
             ui.add(egui::Spinner::new().size(14.0));
             say(

@@ -1,6 +1,7 @@
 //! The path of a window and everything that is shown along it. No widgets.
 
 use super::curved::Curved;
+use super::files::Said;
 use super::work::{Geometry, Kind, Order, Search, Shape, Trouble};
 use crate::mpr::draw::Drag;
 use crate::mpr::gpu::Pictures;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
 use viewer_cpr::{
-    CrossSection, CurvedSlab, Edit, Measurement, Path, PathEditor, PathError, ViewError,
+    CrossSection, CurvedSlab, Edit, Measurement, Path, PathEditor, PathError, SavedPath, ViewError,
 };
 use viewer_mpr::{Command, SeriesVolume, SlabMode, View, ViewOutput};
 use viewer_render::RenderError;
@@ -20,6 +21,7 @@ use viewer_types::{Vec3, dot};
 const MOST_PIXELS: f64 = 6e6;
 pub const ZOOM: [f64; 2] = [0.2, 40.0];
 pub const WIDTH_MM: RangeInclusive<f64> = 5.0..=300.0;
+const SLAB_MM: RangeInclusive<f64> = 0.0..=1000.0;
 pub const APART_MM: RangeInclusive<f64> = 0.5..=100.0;
 pub const FIELD_MM: RangeInclusive<f64> = 5.0..=300.0;
 /// Names of the cross sections.
@@ -141,6 +143,8 @@ pub struct Curve {
     pub path_error: Option<PathError>,
     /// The last change that was refused.
     pub refused: Option<PathError>,
+    /// About a file, until the path is changed.
+    pub said: Option<Said>,
     /// Places close together, with their position along the path.
     pub line: Vec<(f64, Vec3)>,
     /// Normal, row and column of the view with the first point: the choice for `reference`.
@@ -192,6 +196,7 @@ impl Default for Curve {
             path: None,
             path_error: None,
             refused: None,
+            said: None,
             line: Vec::new(),
             axes: None,
             reference: None,
@@ -271,6 +276,7 @@ impl Curve {
     pub fn edit(&mut self, edit: Edit) -> bool {
         let result = self.editor.apply(edit);
         self.refused = result.err();
+        self.said = None;
         if result.is_err() {
             return false;
         }
@@ -333,6 +339,7 @@ impl Curve {
             self.rebuild();
         }
         self.refused = refused;
+        self.said = None;
         refused.is_none()
     }
 
@@ -357,6 +364,7 @@ impl Curve {
     fn undone(&mut self) {
         self.stop_search();
         self.refused = None;
+        self.said = None;
         self.selected = None;
         self.rebuild();
     }
@@ -685,6 +693,42 @@ impl Curve {
 
     // Saving
 
+    /// The path and how it is seen, for a file.
+    pub fn to_file(&self) -> SavedPath {
+        SavedPath {
+            points: self.points().to_vec(),
+            across: self.reference,
+            turn: self.shape.turn,
+            slab_mm: self.shape.slab.thickness,
+            apart_mm: self.apart_mm,
+            unchecked: self.is_proposed(),
+        }
+    }
+
+    /// The path of a file, as one step to undo. False when it cannot be used.
+    pub fn take_file(&mut self, saved: SavedPath) -> bool {
+        self.stop_search();
+        self.search_error = None;
+        // The direction across the path has to be there before the picture is made.
+        let before = std::mem::replace(&mut self.reference, saved.across);
+        if !self.replace(&saved.points) {
+            self.reference = before;
+            return false;
+        }
+        let half = std::f64::consts::PI;
+        if (-half..=half).contains(&saved.turn) {
+            self.shape.turn = saved.turn;
+        }
+        if SLAB_MM.contains(&saved.slab_mm) {
+            self.shape.slab.thickness = saved.slab_mm;
+        }
+        if APART_MM.contains(&saved.apart_mm) {
+            self.apart_mm = saved.apart_mm;
+        }
+        self.proposed = saved.unchecked.then(|| self.points().to_vec());
+        true
+    }
+
     pub fn save(&self) -> SavedCurve {
         let mode = MODES.iter().position(|m| *m == self.shape.slab.mode);
         SavedCurve {
@@ -719,7 +763,7 @@ impl Curve {
                 width_mm: good(saved.width_mm, WIDTH_MM, start.shape.width_mm),
                 slab: CurvedSlab {
                     mode: MODES.get(saved.slab_mode).copied().unwrap_or_default(),
-                    thickness: good(saved.slab_mm, 0.0..=1000.0, 0.0),
+                    thickness: good(saved.slab_mm, SLAB_MM, 0.0),
                 },
             },
             apart_mm: good(saved.apart_mm, APART_MM, start.apart_mm),

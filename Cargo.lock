@@ -4508,6 +4508,8 @@ dependencies = [
 name = "viewer-cpr"
 version = "0.0.1"
 dependencies = [
+ "serde",
+ "serde_json",
  "thiserror 2.0.24",
  "viewer-mpr",
  "viewer-render",
