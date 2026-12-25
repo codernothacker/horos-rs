@@ -1,6 +1,6 @@
 //! Thousands of ROIs on one image: what is shown of them, and that the work stays small.
 
-use super::places::{MANY, left_out};
+use super::places::{CHOSEN, MANY, left_out};
 use super::tests::{at, button, program, rois, settle, study, take};
 use crate::testing::{Program, texts};
 use eframe::egui::{self, Key, Modifiers, Pos2};
@@ -113,7 +113,8 @@ fn the_note_lies_over_the_rois() {
     let note = shapes.iter().position(|s| is_note(&s.shape)).unwrap();
     let place = shapes[note].shape.visual_bounding_rect();
     let lines = shapes.iter().enumerate().filter(|(_, s)| {
-        let is_line = matches!(&s.shape, egui::Shape::Mesh(m) if m.vertices.len() >= 8 * ALL);
+        let is_line =
+            matches!(&s.shape, egui::Shape::Mesh(m) if m.texture_id != egui::TextureId::default());
         is_line && s.shape.visual_bounding_rect().intersects(place)
     });
     let last = lines.map(|(i, _)| i).max().expect("ROIs where the note is");
@@ -187,7 +188,7 @@ fn thousands_of_rois_do_not_stop_the_window() {
         let most = 7 * MANY * (2 * MANY + 60) + 5_000_000;
         assert!(work(&mut p) <= most);
         settle(&mut p);
-        assert!((MANY..=MANY + 1).contains(&rois(&mut p).labels().len()));
+        assert!((CHOSEN..=CHOSEN + 1).contains(&rois(&mut p).labels().len()));
         p.run_steps(3);
         assert_eq!(work(&mut p), 0);
         // Not with the mouse: it would take one of the labels, which lie over everything.

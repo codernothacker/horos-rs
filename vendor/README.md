@@ -19,6 +19,24 @@ To take a new version of wgpu: look whether `CONTEXT_LOCK_TIMEOUT_SECS` in its
 If not, remove the folder and both `[patch.crates-io]`. The test
 `crates/render/tests/vendored.rs` fails until one of them is done.
 
+## egui-wgpu 0.38.1
+
+From crates.io, by Emil Ernerfeldt and the egui developers, under MIT or Apache-2.0
+(`LICENSE.MIT`, `LICENSE.APACHE`). `[patch.crates-io]` in `Cargo.toml` puts it in the place of
+the original.
+
+Changed:
+
+- `src/winit.rs`, `configure_surface`: when a window gets another size, wgpu waits until the
+  graphics card has nothing to do. When another thread submits work in that moment, wgpu gives
+  an error, and the original ends the program. This one tries again (`src/patient.rs`, new).
+- `src/lib.rs`: has that module.
+
+To take a new version of egui: look whether `configure_surface` in its `src/winit.rs` still calls
+`configure` of the surface alone, and whether `configure_surface` of the new wgpu-core still
+returns `GpuWaitTimeout` after `WaitSucceeded`. If both, copy the new egui-wgpu here and make the
+same changes. If not, remove the folder and its line in `[patch.crates-io]`.
+
 ## Known defects
 
 `cargo deny` looks for them only in packages from crates.io, so not in these copies.

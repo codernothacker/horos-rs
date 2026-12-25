@@ -6,6 +6,7 @@ use crate::tasks::lock;
 use eframe::egui;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use viewer_cpr::Path;
 
 /// Nothing has moved for this long: time for the full picture.
 const QUIET: Duration = Duration::from_millis(150);
@@ -59,6 +60,12 @@ impl Curved {
         let shown = self.made.as_ref().map(|m| &m.order);
         let done = self.running.is_none() && !self.is_behind() && shown == self.wanted.as_ref();
         done || self.failed.is_some()
+    }
+
+    /// What was asked for last is of another path. Nothing is asked for when it cannot be shown.
+    pub fn is_of_another(&self, path: &Arc<Path>) -> bool {
+        let wanted = self.wanted.as_ref();
+        wanted.is_some_and(|w| !Arc::ptr_eq(&w.path, path))
     }
 
     /// The picture on screen is a draft, or that of a path that has moved since.

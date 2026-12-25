@@ -1,4 +1,4 @@
-//! The changed copy of wgpu-hal: see vendor/README.md.
+//! The changed copies of wgpu-hal and egui-wgpu: see vendor/README.md.
 
 use parking_lot::Mutex;
 use std::path::Path;
@@ -30,6 +30,24 @@ fn every_program_has_the_changed_copy() {
             "{file}: wgpu-hal is not the copy in vendor/. What to do is in vendor/README.md"
         );
     }
+}
+
+/// Only the viewer itself has windows.
+#[test]
+fn the_viewer_has_the_changed_copy_for_windows() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let lock = std::fs::read_to_string(root.join("Cargo.lock")).unwrap();
+    let lock = lock.replace("\r\n", "\n");
+    let mut found = lock.split("[[package]]\n");
+    let mut found = found
+        .by_ref()
+        .filter(|p| p.starts_with("name = \"egui-wgpu\"\n"));
+    let ours = found.next().unwrap();
+    assert!(found.next().is_none(), "more than one egui-wgpu");
+    assert!(
+        !ours.contains("source ="),
+        "egui-wgpu is not the copy in vendor/. What to do is in vendor/README.md"
+    );
 }
 
 /// The original gave up after one second, and with that the program.

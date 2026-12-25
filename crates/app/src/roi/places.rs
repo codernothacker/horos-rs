@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use viewer_roi_tools::{ImageKey, RoiId};
 
 /// With more ROIs than this on one image, only the values of selected ones are shown, and of
-/// the one under the pointer. No more than this then either.
+/// the one under the pointer.
 pub const MANY: usize = 200;
+/// No more values than this then. More would cover the image and each other.
+pub const CHOSEN: usize = 20;
 /// The same for all images on the screen together.
 pub const IN_A_FRAME: usize = 2 * MANY;
 /// Boxes that are compared in one frame, after which no other search of the whole image begins.
@@ -18,7 +20,7 @@ const SEARCHED: f32 = 3000.0;
 
 /// What the user reads when values are left out.
 pub fn left_out(rois: usize) -> String {
-    format!("{rois} ROIs: only values of selected ones (up to {MANY}) or under the pointer")
+    format!("{rois} ROIs: only values of selected ones (up to {CHOSEN}) or under the pointer")
 }
 
 /// A box with values that needs a place.
