@@ -906,7 +906,7 @@ impl StudyView {
         content: impl FnOnce(&mut Self, &mut Ui),
     ) -> Option<f32> {
         let size = [stage.all.width() as i32, stage.all.height() as i32];
-        let room = stage.for_panels(stage.all);
+        let room = stage.for_cards(stage.all);
         let id = Id::unique((name, self.id, size));
         let moved_id = id.with("moved");
         let mut moved = ui.data(|d| d.get_temp::<bool>(moved_id)).unwrap_or(false);
@@ -926,6 +926,8 @@ impl StudyView {
             widgets::card(ui, |ui| {
                 // The rest of the card is around it.
                 let most = (room.height() - 32.0).max(80.0);
+                // Not only as high as it was with less in it.
+                ui.set_max_height(most);
                 ScrollArea::vertical()
                     .max_height(most)
                     .show(ui, |ui| content(self, ui));

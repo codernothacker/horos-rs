@@ -6,7 +6,7 @@ use super::tools_tests::{active, go, meet, program, settle, study, written};
 use crate::app::App;
 use crate::testing::*;
 use eframe::egui::{Key, Modifiers, PointerButton, Pos2, Rect, Role, vec2};
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use viewer_engine::{AnnotationField, Clut, Own, OwnColorTable, color_table};
 use viewer_roi_tools::Tool;
@@ -142,7 +142,7 @@ fn a_colour_table_is_made_kept_and_removed() {
 fn an_own_window_is_for_its_unit_only() {
     let _alone = alone();
     let folder = tempfile::tempdir().unwrap();
-    let mut p = program(folder.path(), "EX-4002", &["PET"]);
+    let mut p = program(folder.path(), "EX-3001", &["PET"]);
     go(&mut p, 18);
     let before = active(&mut p).viewport.windowing().unwrap().window;
     study(&mut p).add_window();
@@ -170,6 +170,7 @@ fn an_own_window_is_for_its_unit_only() {
     app(&mut p).with_view(id, |v, s| v.show_series(0, ct, s));
     settle(&mut p);
     assert!(offered(&mut p).is_none());
+    // Its card has become higher by this row.
     click(&mut p, "The window Tumour is deleted");
     assert!(own(&mut p).windows.is_empty());
 }
@@ -201,12 +202,16 @@ fn texts_move_and_the_name_stays() {
     p.run_steps(3);
     click(&mut p, "Place of: Series description");
     assert_eq!(hidden(&p), with_name + 1);
-    p.get_all_by_label("Not shown").last().unwrap().click();
+    p.get_all_by_label("Not shown")
+        .find(|n| n.accesskit_node().role() != Role::Label)
+        .unwrap()
+        .click();
     settle(&mut p);
     assert!(there(&mut p, "Example") && !there(&mut p, "Mixed order"));
     let texts = own(&mut p).texts;
     let layout = texts.layout(Some("CT"));
-    assert_eq!(layout.place(AnnotationField::SeriesDescription), None);
+    let place = layout.place(AnnotationField::SeriesDescription);
+    assert_eq!(place, None, "{texts:?} {:?}", written(&mut p, 0));
     // By hand in the file, too.
     let mut layout = layout.clone();
     layout.top_left.clear();

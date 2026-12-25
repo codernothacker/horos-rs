@@ -727,6 +727,8 @@ impl StudyView {
                     let field = DragValue::new(value).speed(speed).max_decimals(3);
                     ui.add(field.prefix(format!("{name} ")));
                 }
+            });
+            ui.horizontal(|ui| {
                 let hint = "Add this window to the menu for these images";
                 add = word(ui, HEIGHT, "Add", hint).clicked();
                 let hint = "Take the numbers of the image";
@@ -765,8 +767,7 @@ impl StudyView {
         let mut remove = None;
         for (i, w) in cx.settings.own.windows.iter().enumerate() {
             ui.horizontal(|ui| {
-                let name = egui::Label::new(&w.name).truncate();
-                ui.add_sized([110.0, HEIGHT], name);
+                left_label(ui, 110.0, &w.name);
                 let numbers = format!("{} / {} {}", short(w.center), short(w.width), w.unit);
                 ui.colored_label(DIM, format!("{}  {}", w.modality, numbers.trim_end()));
                 let right = egui::Layout::right_to_left(egui::Align::Center);
@@ -857,7 +858,8 @@ impl StudyView {
         });
         ui.colored_label(
             DIM,
-            "Printed images and movies follow. Warnings, the letters of the sides and the scale \
+            "The name of the patient, the numbers of the image, the window and what is said about \
+             the values can be moved, but not taken away. Printed images and movies follow. Warnings, the letters of the sides and the scale \
              are always there.",
         );
         if usual {
@@ -911,6 +913,15 @@ fn said(ui: &mut Ui, trouble: Option<&str>) {
     if let Some(why) = trouble {
         ui.colored_label(theme::WARN, why);
     }
+}
+
+/// As wide as those above and below it.
+fn left_label(ui: &mut Ui, width: f32, text: &str) {
+    let left = egui::Layout::left_to_right(egui::Align::Center);
+    ui.allocate_ui_with_layout(vec2(width, 22.0), left, |ui| {
+        ui.set_min_width(width);
+        ui.add(egui::Label::new(text).truncate());
+    });
 }
 
 fn name_field(ui: &mut Ui, name: &mut String, hint: &str) {
@@ -1087,7 +1098,7 @@ fn fields(ui: &mut Ui, layout: &mut AnnotationLayout) {
             before = corner;
         }
         ui.horizontal(|ui| {
-            ui.add_sized([150.0, 22.0], egui::Label::new(field.name()).truncate());
+            left_label(ui, 168.0, field.name());
             let mut chosen = corner;
             let id = ui.scope_id().with(("corner of", field));
             let list = ComboBox::from_id_salt(id)

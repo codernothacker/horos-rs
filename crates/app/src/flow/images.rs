@@ -47,23 +47,35 @@ fn fused() -> Vec<Box<dyn Step>> {
             name: "pet-and-ct".into(),
         }),
         Box::new(Act {
-            name: "fusion",
+            name: "ct-and-pet",
             begin: |stage, app, _| {
                 let id = stage.view.ok_or("no open study")?;
                 let (ct, pet) = (series(stage, app, "CT")?, series(stage, app, "PET")?);
                 app.with_view(id, |v, s| {
                     v.show_series(0, ct, s);
                     v.show_series(1, pet, s);
-                    v.fuse(0, pet, s);
-                    v.activate(0);
                 });
-                stage.view_mut(app)?.apply_to_all(&Command::GoTo(29));
                 Ok(())
             },
             check: |_, _| Ok(()),
         }),
-        Box::new(Glass("fusion", 0, [0.5, 0.5])),
-        Box::new(Glass("edge", 1, [0.97, 0.4])),
+        Box::new(Act {
+            name: "fusion",
+            begin: |stage, app, _| {
+                let id = stage.view.ok_or("no open study")?;
+                let pet = series(stage, app, "PET")?;
+                app.with_view(id, |v, s| v.fuse(0, pet, s));
+                stage.view_mut(app)?.apply_to_all(&Command::GoTo(29));
+                Ok(())
+            },
+            check: |stage, app| {
+                let on_top = content(stage, app, 0)?.over();
+                let look = on_top.is_some_and(|o| o.look.is_some());
+                expect("a series on top", &[look], &[true])
+            },
+        }),
+        Box::new(Glass("fusion", 0, [0.66, 0.36])),
+        Box::new(Glass("edge", 1, [0.85, 0.5])),
         Box::new(Act {
             name: "opacity-table",
             begin: |stage, app, _| {
@@ -142,7 +154,7 @@ fn gray() -> Vec<Box<dyn Step>> {
     steps.extend(widths(false));
     steps.extend([
         Box::new(Pixels) as Box<dyn Step>,
-        Box::new(Glass("colours", 0, [0.4, 0.5])),
+        Box::new(Glass("colours", 0, [0.4, 0.62])),
         Box::new(Act {
             name: "file-of-horos",
             begin: |stage, app, _| {

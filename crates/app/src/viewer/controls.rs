@@ -102,6 +102,16 @@ impl Stage {
         free.intersect(view)
     }
 
+    /// The same for a high panel, that must not reach the options of the tools above the dock.
+    pub(super) fn for_cards(&self, view: Rect) -> Rect {
+        let free = self.for_panels(view);
+        if self.hidden {
+            return free;
+        }
+        let options = self.options_bottom() - self.card - 6.0;
+        free.with_max_y(free.bottom().min(options))
+    }
+
     /// The strip has its place above that of the pill, which comes and goes.
     fn bottom_of_images(&self) -> f32 {
         if self.strip > 0.0 {

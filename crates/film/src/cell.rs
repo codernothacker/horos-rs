@@ -724,7 +724,7 @@ mod tests {
         own.install();
         let place = |modality: &str, field, patient| {
             let mut header = FrameHeader::default();
-            header.file.modality = Some(modality.into());
+            std::sync::Arc::make_mut(&mut header.file).modality = Some(modality.into());
             fields(&header, patient).place(field).map(|p| p[0])
         };
         assert_eq!(place("CT", AnnotationField::Window, true), Some(3));
