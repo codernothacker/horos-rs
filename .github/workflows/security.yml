@@ -75,7 +75,7 @@ jobs:
       matrix:
         target: [attributes, bounded, codecs, deid, dicom_file, library_import, media,
           net_client, net_server, roi_archive, roi_read, settings, transcode,
-          video_bare, video_ps, video_ts]
+          video_bare, video_ps, video_ts, web]
     name: fuzz ${{ matrix.target }}
     steps:
       - uses: actions/checkout@v7

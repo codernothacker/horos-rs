@@ -1,0 +1,489 @@
+//! Searches that repeat, and the studies of a patient on other nodes, with a made-up archive.
+
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+use super::peer::*;
+use super::*;
+
+/// What the archive says about a study, and what it sends.
+#[derive(Clone)]
+struct Held {
+    study: u32,
+    announced: u32,
+    sends: u32,
+    name: &'static str,
+    id: &'static str,
+    born: &'static str,
+    date: &'static str,
+    kinds: &'static str,
+}
+
+fn held(study: u32, images: u32) -> Held {
+    Held {
+        study,
+        announced: images,
+        sends: images,
+        name: "Doe^Jane",
+        id: "P1",
+        born: "19700131",
+        date: "20260110",
+        kinds: "CT",
+    }
+}
+
+#[derive(Default)]
+struct Archive {
+    held: Mutex<Vec<Held>>,
+    queries: Mutex<Vec<InMemDicomObject>>,
+    gets: Mutex<Vec<String>>,
+    refuse: AtomicBool,
+    /// Between two images.
+    delay: Mutex<Duration>,
+    at_once: AtomicUsize,
+    most_at_once: AtomicUsize,
+}
+
+fn text(object: &InMemDicomObject, tag: Tag) -> String {
+    crate::values::text(object, tag)
+}
+
+impl Archive {
+    fn new(held: &[Held]) -> (Arc<Self>, u16) {
+        let archive = Arc::new(Self {
+            held: Mutex::new(held.to_vec()),
+            ..Self::default()
+        });
+        let own = archive.clone();
+        let port = serve(move |peer| {
+            while let Some((field, context, id)) = peer.request() {
+                match field {
+                    FIND => own.find(peer, context, id),
+                    GET => own.send(peer, context, &id),
+                    _ => return,
+                }
+            }
+        });
+        (archive, port)
+    }
+
+    fn find(&self, peer: &mut Peer, context: u8, id: InMemDicomObject) {
+        let (wanted, name) = (text(&id, tags::PATIENT_ID), text(&id, tags::PATIENT_NAME));
+        self.queries.lock().unwrap().push(id);
+        if self.refuse.load(Ordering::SeqCst) {
+            return peer.respond(context, FIND, 0xA700, None, false);
+        }
+        let rows: Vec<_> = self.held.lock().unwrap().iter().map(row).collect();
+        let suits = |r: &InMemDicomObject| {
+            let start = name.trim_end_matches('*');
+            (wanted.is_empty() || text(r, tags::PATIENT_ID) == wanted)
+                && text(r, tags::PATIENT_NAME).starts_with(start)
+        };
+        let rows: Vec<_> = rows.into_iter().filter(suits).collect();
+        peer.matches(context, &rows);
+        peer.respond(context, FIND, 0, None, false);
+    }
+
+    fn send(&self, peer: &mut Peer, context: u8, id: &InMemDicomObject) {
+        let uid = text(id, tags::STUDY_INSTANCE_UID);
+        self.gets.lock().unwrap().push(uid.clone());
+        let now = self.at_once.fetch_add(1, Ordering::SeqCst) + 1;
+        self.most_at_once.fetch_max(now, Ordering::SeqCst);
+        let held = self.held.lock().unwrap().clone();
+        let held = held.iter().find(|h| study_uid(h.study) == uid).unwrap();
+        for image in 1..=held.sends {
+            std::thread::sleep(*self.delay.lock().unwrap());
+            let mut object = slice(held.study, 1, image);
+            set(&mut object, tags::PATIENT_NAME, VR::PN, held.name);
+            set(&mut object, tags::PATIENT_ID, VR::LO, held.id);
+            set(&mut object, tags::PATIENT_BIRTH_DATE, VR::DA, held.born);
+            if peer.store(&object).is_none() {
+                break;
+            }
+        }
+        self.at_once.fetch_sub(1, Ordering::SeqCst);
+        let counts = [0, held.sends as u16, 0, 0];
+        peer.respond(context, GET, 0, Some(counts), false);
+    }
+
+    fn asked(&self) -> usize {
+        self.queries.lock().unwrap().len()
+    }
+
+    fn sent(&self) -> Vec<String> {
+        self.gets.lock().unwrap().clone()
+    }
+
+    /// Waits until it was asked again so many times.
+    fn rounds(&self, more: usize) {
+        let from = self.asked();
+        wait_for("more queries", || self.asked() >= from + more);
+    }
+}
+
+fn row(h: &Held) -> InMemDicomObject {
+    InMemDicomObject::from_element_iter([
+        DataElement::new(tags::STUDY_DATE, VR::DA, h.date),
+        DataElement::new(tags::STUDY_TIME, VR::TM, format!("10{:02}00", h.study % 60)),
+        DataElement::new(tags::MODALITIES_IN_STUDY, VR::CS, h.kinds),
+        DataElement::new(tags::PATIENT_NAME, VR::PN, h.name),
+        DataElement::new(tags::PATIENT_ID, VR::LO, h.id),
+        DataElement::new(tags::PATIENT_BIRTH_DATE, VR::DA, h.born),
+        DataElement::new(tags::STUDY_INSTANCE_UID, VR::UI, study_uid(h.study)),
+        DataElement::new(
+            tags::NUMBER_OF_STUDY_RELATED_INSTANCES,
+            VR::IS,
+            h.announced.to_string(),
+        ),
+    ])
+}
+
+fn config(nodes: &[NodeId]) -> AutoConfig {
+    AutoConfig {
+        name: "new".into(),
+        enabled: true,
+        nodes: nodes.to_vec(),
+        every: Duration::from_millis(40),
+        retrieve: true,
+        ..AutoConfig::default()
+    }
+}
+
+fn state(side: &Side) -> AutoState {
+    side.service.auto_searches().remove(0).state
+}
+
+fn found(side: &Side, study: u32) -> Option<Found> {
+    let found = state(side).found.into_iter();
+    let mut found = found.filter(|f| f.study.study_instance_uid == study_uid(study));
+    found.next().map(|f| f.state)
+}
+
+#[test]
+fn new_studies_come_once_and_complete_ones_are_left_alone() {
+    let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
+    side.import(&write_study(dir.path(), 1, 2));
+    let (archive, port) = Archive::new(&[held(1, 2), held(2, 3)]);
+    let node = side.node("archive", port, "ARCHIVE");
+    side.service.add_auto(&config(&[node])).unwrap();
+    wait_for("study 2", || found(&side, 2) == Some(Found::Here));
+    archive.rounds(4);
+    // The next day the node has one more.
+    archive.held.lock().unwrap().push(held(3, 1));
+    wait_for("study 3", || found(&side, 3) == Some(Found::Here));
+    archive.rounds(3);
+    assert_eq!(archive.sent(), [study_uid(2), study_uid(3)]);
+    assert_eq!(side.image_count(), 6);
+    // What was here before is not news.
+    assert_eq!(found(&side, 1), None);
+    let state = state(&side);
+    assert_eq!((state.new, state.problem), (2, None));
+    assert_eq!(state.nodes[0].answer, Some((3, QueryEnd::Complete)));
+    let day = text(&archive.queries.lock().unwrap()[0], tags::STUDY_DATE);
+    assert!(day.len() == 9 && day.ends_with('-'), "{day}");
+}
+
+#[test]
+fn listing_fetches_nothing_and_off_asks_nothing() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[held(1, 1)]);
+    let node = side.node("archive", port, "ARCHIVE");
+    let mut listing = config(&[node]);
+    (listing.enabled, listing.retrieve) = (false, false);
+    let id = side.service.add_auto(&listing).unwrap();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((archive.asked(), state(&side).next), (0, None));
+    // Once, by hand.
+    side.service.run_auto_now(id).unwrap();
+    wait_for("the list", || found(&side, 1) == Some(Found::Listed));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(archive.asked(), 1);
+
+    listing.enabled = true;
+    side.service.update_auto(id, &listing).unwrap();
+    archive.rounds(3);
+    assert!(archive.sent().is_empty());
+    side.service.pause_auto(true).unwrap();
+    wait_for("the end", || !state(&side).running);
+    let asked = archive.asked();
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!((archive.asked(), state(&side).next), (asked, None));
+
+    // The pause and the search are still there after a restart.
+    let side = side.restart();
+    assert!(side.service.auto_paused());
+    assert_eq!(side.service.auto_searches()[0].config, listing);
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(archive.asked(), asked);
+    side.service.pause_auto(false).unwrap();
+    archive.rounds(2);
+    side.service.remove_auto(id).unwrap();
+    assert!(side.service.auto_searches().is_empty());
+}
+
+#[test]
+fn a_deleted_study_stays_deleted_also_after_a_restart() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[held(1, 2)]);
+    let node = side.node("archive", port, "ARCHIVE");
+    side.service.add_auto(&config(&[node])).unwrap();
+    wait_for("the study", || found(&side, 1) == Some(Found::Here));
+    archive.rounds(2);
+    let side = side.restart();
+    let studies: Vec<StudyId> = side.studies().iter().map(|s| s.id).collect();
+    side.service.pause_auto(true).unwrap();
+    side.library.delete_studies(&studies).unwrap();
+    side.service.pause_auto(false).unwrap();
+    wait_for("the note", || found(&side, 1) == Some(Found::Removed));
+    archive.rounds(3);
+    assert_eq!(archive.sent().len(), 1);
+    assert_eq!(side.image_count(), 0);
+    // More of it is made: that is new.
+    let more = held(1, 3);
+    archive.held.lock().unwrap()[0] = more;
+    wait_for("all of it", || side.image_count() == 3);
+}
+
+#[test]
+fn a_study_that_is_still_made_is_waited_for() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[held(1, 2)]);
+    let node = side.node("archive", port, "ARCHIVE");
+    let mut slow = config(&[node]);
+    slow.every = Duration::from_secs(60);
+    let id = side.service.add_auto(&slow).unwrap();
+    let round = || {
+        let asked = archive.asked();
+        side.service.run_auto_now(id).unwrap();
+        wait_for("a run", || archive.asked() > asked && !state(&side).running);
+    };
+    wait_for("the first part", || {
+        found(&side, 1) == Some(Found::Here) && !state(&side).running
+    });
+    archive.held.lock().unwrap()[0] = held(1, 3);
+    round();
+    assert_eq!(found(&side, 1), Some(Found::Growing));
+    archive.held.lock().unwrap()[0] = held(1, 5);
+    round();
+    assert_eq!(found(&side, 1), Some(Found::Growing));
+    assert_eq!(archive.sent().len(), 1);
+    round();
+    assert_eq!(found(&side, 1), Some(Found::Here));
+    assert_eq!((archive.sent().len(), side.image_count()), (2, 5));
+}
+
+#[test]
+fn a_study_that_never_comes_as_a_whole_is_given_up() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[Held {
+        sends: 2,
+        ..held(1, 4)
+    }]);
+    let node = side.node("archive", port, "ARCHIVE");
+    let id = side.service.add_auto(&config(&[node])).unwrap();
+    let given_up = Found::Failed {
+        reason: Reason::CountsDisagree,
+        again: None,
+    };
+    wait_for("the last attempt", || found(&side, 1) == Some(given_up));
+    archive.rounds(4);
+    assert_eq!(archive.sent().len(), 5);
+    // By hand it is tried again.
+    side.service.run_auto_now(id).unwrap();
+    wait_for("one more attempt", || archive.sent().len() > 5);
+    wait_for("the last attempt", || found(&side, 1) == Some(given_up));
+    archive.held.lock().unwrap()[0] = held(1, 3);
+    wait_for("the rest", || side.image_count() == 3);
+}
+
+#[test]
+fn a_node_that_fails_is_asked_less_often_and_the_others_go_on() {
+    let side = Side::new();
+    let (bad, bad_port) = Archive::new(&[held(1, 1)]);
+    let (good, good_port) = Archive::new(&[held(2, 1)]);
+    bad.refuse.store(true, Ordering::SeqCst);
+    let nodes = [
+        side.node("bad", bad_port, "BAD"),
+        side.node("good", good_port, "GOOD"),
+    ];
+    let id = side.service.add_auto(&config(&nodes)).unwrap();
+    good.rounds(12);
+    let bad_state = state(&side).nodes[0];
+    assert!(bad_state.failures >= 2, "{bad_state:?}");
+    let failed = QueryEnd::Failed(Reason::Answer(0xA700));
+    assert_eq!(bad_state.answer, Some((0, failed)));
+    // 80, 160, 320 ... against 40 ms.
+    assert!(
+        bad.asked() * 2 < good.asked(),
+        "{} {}",
+        bad.asked(),
+        good.asked()
+    );
+    // By hand it is asked at once, and is well again.
+    bad.refuse.store(false, Ordering::SeqCst);
+    wait_for("a run by hand", || {
+        side.service.run_auto_now(id).unwrap();
+        found(&side, 1) == Some(Found::Here)
+    });
+    wait_for("no failures", || state(&side).nodes[0].failures == 0);
+}
+
+#[test]
+fn runs_never_overlap_and_two_studies_come_at_once() {
+    let side = Side::new();
+    let all: Vec<Held> = (1..=6).map(|s| held(s, 2)).collect();
+    let (archive, port) = Archive::new(&all);
+    *archive.delay.lock().unwrap() = Duration::from_millis(60);
+    let node = side.node("archive", port, "ARCHIVE");
+    let mut first = config(&[node]);
+    first.most = 4;
+    side.service.add_auto(&first).unwrap();
+    for name in ["second", "third"] {
+        let other = AutoConfig {
+            name: name.into(),
+            ..first.clone()
+        };
+        side.service.add_auto(&other).unwrap();
+    }
+    wait_for("all studies", || side.image_count() == 12);
+    assert!(archive.most_at_once.load(Ordering::SeqCst) <= 2);
+    let mut sent = archive.sent();
+    sent.sort();
+    let wanted: Vec<String> = (1..=6).map(study_uid).collect();
+    assert_eq!(sent, wanted, "each study once, for all searches together");
+}
+
+#[test]
+fn a_change_stops_what_runs() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[held(1, 200)]);
+    *archive.delay.lock().unwrap() = Duration::from_millis(50);
+    let node = side.node("archive", port, "ARCHIVE");
+    let mut fetching = config(&[node]);
+    let id = side.service.add_auto(&fetching).unwrap();
+    wait_for("the start", || {
+        matches!(found(&side, 1), Some(Found::Fetching(_)))
+    });
+    fetching.retrieve = false;
+    side.service.update_auto(id, &fetching).unwrap();
+    wait_for("the list", || found(&side, 1) == Some(Found::Listed));
+    wait_for("the end", || archive.at_once.load(Ordering::SeqCst) == 0);
+    assert!(side.image_count() < 200);
+}
+
+#[test]
+fn earlier_studies_of_the_same_patient_come_along() {
+    let side = Side::new();
+    let old = |study, date| Held {
+        date,
+        ..held(study, 1)
+    };
+    let (archive, port) = Archive::new(&[held(9, 1)]);
+    // The earlier ones are not what the search itself finds.
+    let node = side.node("archive", port, "ARCHIVE");
+    let mut with = config(&[node]);
+    with.most = 1;
+    with.every = Duration::from_secs(60);
+    with.earlier = Some(Earlier {
+        count: 2,
+        ..Earlier::default()
+    });
+    archive.held.lock().unwrap().extend([
+        old(1, "20200101"),
+        old(2, "20210101"),
+        old(3, "20220101"),
+        // Not alike, and somebody else with the same ID.
+        Held {
+            kinds: "MR",
+            ..old(4, "20250101")
+        },
+        Held {
+            name: "Roe^Richard",
+            ..old(5, "20250101")
+        },
+    ]);
+    side.service.add_auto(&with).unwrap();
+    wait_for("three studies", || side.image_count() == 3);
+    wait_for("the end", || !state(&side).running);
+    assert_eq!(archive.sent(), [study_uid(9), study_uid(3), study_uid(2)]);
+    let state = state(&side);
+    let of = |s: u32| {
+        let mut all = state.found.iter();
+        all.find(|f| f.study.study_instance_uid == study_uid(s))
+    };
+    assert!(of(3).unwrap().earlier || of(3).unwrap().state == Found::Here);
+}
+
+#[test]
+fn what_makes_no_sense_is_refused() {
+    let side = Side::new();
+    let node = side.node("a", free_port(), "A");
+    let mut quiet = NodeConfig::new("b", "127.0.0.1", free_port(), "B");
+    quiet.for_query = false;
+    let quiet = side.service.add_node(&quiet).unwrap();
+    let refused = |config: &AutoConfig| {
+        assert!(side.service.add_auto(config).is_err());
+    };
+    refused(&config(&[]));
+    refused(&config(&[quiet]));
+    refused(&config(&[NodeId(77)]));
+    let mut off = config(&[node]);
+    off.enabled = false;
+    let id = side.service.add_auto(&off).unwrap();
+    refused(&off);
+    assert!(side.service.update_auto(AutoId(id.0 + 1), &off).is_err());
+    assert!(side.service.run_auto_now(AutoId(id.0 + 1)).is_err());
+    // Its node goes: it says so, and asks nobody.
+    side.service.remove_node(node).unwrap();
+    side.service.run_auto_now(id).unwrap();
+    wait_for("the problem", || state(&side).problem.is_some());
+}
+
+#[test]
+fn studies_of_a_patient_on_other_nodes() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[
+        held(1, 1),
+        Held {
+            born: "",
+            ..held(2, 1)
+        },
+        Held {
+            name: "Roe^Richard",
+            ..held(3, 1)
+        },
+        Held {
+            id: "P2",
+            ..held(4, 1)
+        },
+    ]);
+    let node = side.node("archive", port, "ARCHIVE");
+    let ask = |patient: &PatientKey| {
+        let job = side.service.query_patient(&[node], patient, None).unwrap();
+        let mut out = Vec::new();
+        for event in &job.events {
+            if let QueryEvent::Study(_, study) = event {
+                let last = study.study_instance_uid.rsplit('.').next().unwrap();
+                let number: u32 = last.parse().unwrap();
+                out.push((number, patient.matching(&study).is_sure()));
+            }
+        }
+        out.sort();
+        out
+    };
+    let mut jane = PatientKey {
+        name: "DOE^JANE".into(),
+        id: "P1".into(),
+        birth_date: "19700131".into(),
+    };
+    assert_eq!(ask(&jane), [(1, true), (2, false), (3, false)]);
+    let asked = archive.queries.lock().unwrap().remove(0);
+    assert_eq!(text(&asked, tags::PATIENT_ID), "P1");
+    assert_eq!(text(&asked, tags::PATIENT_NAME), "");
+    // Without an ID by name and birth date, and never sure.
+    (jane.id, jane.name) = (String::new(), "Doe^Jane".into());
+    assert_eq!(ask(&jane), [(1, false), (4, false)]);
+    let asked = archive.queries.lock().unwrap().remove(0);
+    assert_eq!(text(&asked, tags::PATIENT_BIRTH_DATE), "19700131");
+    jane.birth_date.clear();
+    assert!(side.service.query_patient(&[node], &jane, None).is_err());
+}

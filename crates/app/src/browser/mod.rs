@@ -49,6 +49,7 @@ pub use tools::TOOLBAR;
 pub use words::{count, series as series_title, size, study as study_name, time};
 
 use crate::hero::Heroes;
+use crate::pacs::on_demand::Distant;
 use crate::tasks::{Bus, Message, Services};
 use crate::viewer::marked::Marked;
 use crate::viewer::{self, Gfx};
@@ -154,6 +155,8 @@ pub struct BrowserContext<'a> {
     /// Where studies can come from and go to.
     pub sources: Vec<Source>,
     pub activity: Vec<Activity>,
+    /// Studies of the selected patient on other nodes, and what is to be said about them.
+    pub distant: (Vec<Distant>, Option<(String, bool)>),
     /// Which studies have reports.
     pub reports: &'a mut crate::report::States,
     pub importing: Option<&'a Importing>,

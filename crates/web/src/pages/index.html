@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>DICOM Viewer</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="/style.css">
+<script src="/app.js" defer></script>
+</head>
+<body>
+<noscript><p class="note">This page needs JavaScript. It comes from this server only.</p></noscript>
+
+<main id="login" hidden>
+  <form id="login-form" class="card" autocomplete="on">
+    <img src="/icon.svg" alt="" width="48" height="48">
+    <h1>DICOM Viewer</h1>
+    <label>Name<input id="name" autocomplete="username" maxlength="64" required autofocus></label>
+    <label>Password<input id="password" type="password" autocomplete="current-password" maxlength="256" required></label>
+    <p id="login-error" class="error" role="alert"></p>
+    <button class="main">Log In</button>
+    <p class="small">Not for diagnostic use. What you open is written down.</p>
+  </form>
+</main>
+
+<main id="list" hidden>
+  <header>
+    <h1>Studies</h1>
+    <form id="search" role="search">
+      <input id="text" type="search" placeholder="Name, ID, accession number, description" aria-label="Search" maxlength="200">
+      <label>From<input id="from" type="date"></label>
+      <label>To<input id="to" type="date"></label>
+      <label>Modality
+        <select id="modality">
+          <option value="">All</option>
+          <option>CT</option><option>MR</option><option>US</option><option>CR</option><option>DX</option>
+          <option>MG</option><option>XA</option><option>RF</option><option>NM</option><option>PT</option>
+        </select>
+      </label>
+      <button>Search</button>
+    </form>
+    <span id="who"></span>
+    <button id="logout">Log Out</button>
+  </header>
+  <p id="list-note" class="note" role="status"></p>
+  <table>
+    <thead><tr><th>Patient</th><th>Patient ID</th><th>Born</th><th>Study</th><th>Date</th><th>Modality</th><th class="number">Images</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <p class="more"><button id="more" hidden>Show More</button></p>
+</main>
+
+<main id="viewer" hidden>
+  <header>
+    <button id="back" title="Back to the studies (Esc)">&#8592; Studies</button>
+    <div id="about"></div>
+    <button id="download" hidden>Download Study</button>
+  </header>
+  <nav id="series" aria-label="Series"></nav>
+  <section id="stage" tabindex="0" aria-label="Image">
+    <canvas id="canvas"></canvas>
+    <div id="top-left" class="corner"></div>
+    <div id="top-right" class="corner"></div>
+    <div id="bottom-left" class="corner"></div>
+    <div id="bottom-right" class="corner"></div>
+    <div id="side-left" class="corner side"></div>
+    <div id="side-right" class="corner side"></div>
+    <div id="side-top" class="corner side"></div>
+    <div id="side-bottom" class="corner side"></div>
+    <p id="stage-note" role="status"></p>
+    <div id="dock" role="toolbar" aria-label="Tools">
+      <button data-tool="window" title="Drag: brightness and contrast (W)">Window</button>
+      <button data-tool="zoom" title="Drag up and down (Z)">Zoom</button>
+      <button data-tool="move" title="Drag the image (M)">Move</button>
+      <button data-tool="scroll" title="Drag up and down (S)">Scroll</button>
+      <span class="line"></span>
+      <button id="play" title="Play the images (Space)">Play</button>
+      <label id="speed-label"><input id="speed" type="range" min="1" max="60" value="15" aria-label="Images per second"><output id="speed-text">15/s</output></label>
+      <span class="line"></span>
+      <button id="reset" title="First window, whole image (R)">Reset</button>
+    </div>
+  </section>
+</main>
+</body>
+</html>

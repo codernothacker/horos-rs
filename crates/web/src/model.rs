@@ -1,0 +1,134 @@
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use viewer_library::{AlbumId, StudyId, UnixTime};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct AccountId(pub i64);
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WebTls {
+    /// PEM files.
+    pub certificate: PathBuf,
+    pub key: PathBuf,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WebSettings {
+    pub enabled: bool,
+    pub port: u16,
+    /// Also other computers can connect. Without it only this one can.
+    pub others: bool,
+    /// Needed for other computers.
+    pub tls: Option<WebTls>,
+    /// Names of this computer that a browser may ask for, besides its addresses. A request for
+    /// any other name is refused, because it was led here by somebody else.
+    pub names: Vec<String>,
+}
+
+impl Default for WebSettings {
+    /// Off, and for this computer only.
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: 3333,
+            others: false,
+            tls: None,
+            names: Vec::new(),
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WebState {
+    Off,
+    Starting,
+    Running {
+        address: SocketAddr,
+        others: bool,
+        /// SHA-256 of the certificate, to compare with what the browser shows.
+        fingerprint: Option<String>,
+    },
+    Failed(&'static str),
+}
+
+/// Who may log in, without the password.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Account {
+    pub id: AccountId,
+    pub name: String,
+    /// Only studies in one of these. `None` for all studies.
+    pub albums: Option<Vec<AlbumId>>,
+    /// May also take the files, and not only look at pictures.
+    pub files: bool,
+    pub last_login: Option<UnixTime>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct AccountConfig {
+    pub name: String,
+    pub albums: Option<Vec<AlbumId>>,
+    pub files: bool,
+}
+
+macro_rules! actions {
+    ($($name:ident = $code:literal, $text:literal;)*) => {
+        /// What somebody did.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum Action { $($name,)* }
+
+        impl Action {
+            pub(crate) fn code(self) -> i64 {
+                match self { $(Self::$name => $code,)* }
+            }
+
+            pub(crate) fn from_code(code: i64) -> Option<Self> {
+                match code { $($code => Some(Self::$name),)* _ => None }
+            }
+
+            pub fn text(self) -> &'static str {
+                match self { $(Self::$name => $text,)* }
+            }
+        }
+    };
+}
+
+// The numbers are stored. Never change or reuse one.
+actions! {
+    LogIn = 1, "Logged in";
+    LogInFailed = 2, "Log-in failed";
+    LogInHeld = 3, "Log-in held back after failures";
+    LogOut = 4, "Logged out";
+    Search = 5, "Searched the studies";
+    Open = 6, "Opened a study";
+    Download = 7, "Downloaded a study";
+    WebSearch = 8, "DICOMweb search";
+    WebRetrieve = 9, "DICOMweb retrieve";
+    Refused = 10, "Asked for something not allowed";
+}
+
+/// One line of the access log. It names the account and the study, never the patient.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Access {
+    /// The first and the last time of `count` equal ones shortly after each other.
+    pub time: UnixTime,
+    pub until: UnixTime,
+    pub count: u32,
+    /// `None` for a name that there is no account for.
+    pub account: Option<String>,
+    /// Address of the other computer.
+    pub from: String,
+    pub action: Action,
+    pub study: Option<StudyId>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum WebEvent {
+    /// See [`crate::WebServer::state`].
+    State,
+    /// Something new in the access log.
+    Access,
+}

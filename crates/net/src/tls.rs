@@ -172,7 +172,8 @@ impl TlsServer {
         })
     }
 
-    pub(crate) async fn accept(
+    /// The handshake of a connection that came in, within `limit`.
+    pub async fn accept(
         &self,
         tcp: TcpStream,
         limit: Duration,

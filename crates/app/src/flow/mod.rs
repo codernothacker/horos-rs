@@ -18,6 +18,7 @@ mod metadata;
 mod migrate;
 mod movie;
 mod mpr;
+mod network;
 mod pacs;
 mod print;
 mod report;
@@ -477,6 +478,7 @@ impl Flow {
             FlowPart::Browser => browser::steps(),
             FlowPart::Compare => compare::steps(),
             FlowPart::Pacs => pacs::steps(),
+            FlowPart::Network => network::steps(),
             FlowPart::Mpr => mpr::steps(),
             FlowPart::Volume3d => volume3d::steps(),
             FlowPart::Fly => fly::steps(),

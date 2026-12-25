@@ -122,6 +122,7 @@ reasons! {
     /// itself: a node that is overloaded or restarts looks the same, and
     /// objects must not stay unsent for that. The number of tries is limited.
     TlsClosed = 32, "the connection ended after the TLS handshake; the node may refuse the secure connection or require a certificate";
+    ListenerOff = 33, "the node sends with C-MOVE, which needs our listener, and that is not running";
 }
 
 impl Reason {

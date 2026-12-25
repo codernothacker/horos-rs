@@ -904,3 +904,126 @@ fn an_open_listener_is_told_in_every_window() {
     p.run_steps(3);
     assert!(p.query_by_label("Listening on port 11112").is_none());
 }
+
+/// The patient of `make_test_data::network` with one study here, and others on the node.
+fn patient(folder: &Path, port: u16) -> Program {
+    let mut p = with_data(folder, 1, make_test_data::network::make);
+    app(&mut p).report = None;
+    until(&mut p, "service", |a| desk(a).is_open());
+    with_desk(&mut p, |d, _| {
+        let config = node("archive", port);
+        d.common.link.ask(move |service, _| {
+            service.add_node(&config).unwrap();
+        });
+        d.common.read_all();
+    });
+    until(&mut p, "node", |a| desk(a).common.nodes.len() == 1);
+    p
+}
+
+fn archive_of_patient() -> Archive {
+    let files = make_test_data::network::archive().into_iter();
+    let files: Vec<_> = files.map(|f| f.1).collect();
+    Archive::start(&files, Manner::Good)
+}
+
+#[test]
+fn studies_on_other_nodes_are_beside_those_that_are_here() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive_of_patient();
+    let mut p = patient(folder.path(), there.port);
+    let study = study_of(&mut p, "EX-2100");
+    let show = |p: &mut Program| {
+        app(p).settings_mut().browser.view = crate::browser::View::Patients;
+        app(p).browser.select(0, study);
+        until(p, "page", |a| a.browser.page_row().is_some());
+    };
+    show(&mut p);
+    std::thread::sleep(Duration::from_millis(700));
+    p.run_steps(3);
+    // Nobody is asked before a node was chosen for it.
+    assert!(there.asked.lock().unwrap().is_empty());
+    assert!(app(&mut p).features.pacs.distant().0.is_empty());
+
+    let node = id(&mut p, "archive");
+    app(&mut p).settings_mut().pacs.on_demand = vec![node.0];
+    until(&mut p, "answer", |a| {
+        a.features.pacs.distant().0.len() == 2 && desk(a).on_demand.settled()
+    });
+    let asked = there.asked.lock().unwrap().last().unwrap().clone();
+    assert_eq!(
+        asked.get(&(0x10, 0x20)).map(String::as_str),
+        Some("EX-2100")
+    );
+    let distant = app(&mut p).features.pacs.distant().0;
+    assert_eq!(distant[0].date, "20240115");
+    assert!(distant[0].doubts.is_empty());
+    assert_eq!(distant[1].doubts, ["another birth date"]);
+    p.run_steps(3);
+    p.get_by_label_contains("Jan 2024 CT archive, not here");
+    p.get_by_label_contains("Mar 2025 MR archive, doubtful, not here")
+        .click();
+    p.run_steps(3);
+    p.get_by_label_contains("Perhaps of another patient");
+    p.get_by_label("Retrieve and open").click();
+    p.run_steps(2);
+    until(&mut p, "fetched", |a| {
+        !desk(a).retrieves.list.is_empty() && desk(a).retrieves.active() == 0
+    });
+    until(&mut p, "opened", |a| {
+        view(a).is_some_and(StudyView::settled)
+    });
+    // It is here now, but not one of the studies of this patient.
+    let library = app(&mut p).library().unwrap().clone();
+    let own = library.studies_of_patient(study).unwrap();
+    assert_eq!(own.len(), 1);
+    until(&mut p, "gone from the line", |a| {
+        a.features.pacs.distant().0.len() == 1
+    });
+}
+
+#[test]
+fn a_search_repeats_and_fetches_what_is_new() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive_of_patient();
+    let mut p = patient(folder.path(), there.port);
+    tab(&mut p, AUTO);
+    until(&mut p, "searches", |a| desk(a).auto.settled());
+    p.get_by_label_contains("Nothing is searched by itself");
+    p.get_by_label("New").click();
+    p.run_steps(3);
+    // Every study of a node again and again is refused.
+    with_desk(&mut p, |d, _| {
+        let form = d.auto.form.as_mut().unwrap();
+        assert_eq!(form.nodes.len(), 1);
+        assert!(!form.enabled && !form.retrieve);
+        form.name = "New CT".into();
+        form.days = None;
+        d.auto.save(&d.common);
+        assert!(d.auto.wrong().unwrap().contains("every study"));
+        let form = d.auto.form.as_mut().unwrap();
+        form.search.modalities = "CT".into();
+        (form.enabled, form.retrieve) = (true, true);
+        d.auto.save(&d.common);
+    });
+    until(&mut p, "stored", |a| {
+        desk(a).auto.settled() && desk(a).auto.all.len() == 1
+    });
+    p.get_by_label("Search now").click();
+    p.run_steps(2);
+    let here = |a: &App| {
+        let found = &desk(a).auto.all[0].state.found;
+        let here = |f: &&viewer_pacs::AutoStudy| f.state == viewer_pacs::Found::Here;
+        found.iter().filter(here).count()
+    };
+    until(&mut p, "fetched", |a| here(a) == 2);
+    let library = app(&mut p).library().unwrap().clone();
+    let rows = library.studies(&StudyQuery::default()).unwrap().rows;
+    assert_eq!(rows.len(), 3);
+    p.run_steps(3);
+    assert!(p.query_all_by_label_contains("Example, Somebody").count() > 0);
+    with_desk(&mut p, |d, _| d.auto.pause(true, &d.common));
+    until(&mut p, "paused", |a| desk(a).auto.paused);
+    p.run_steps(2);
+    p.get_by_label("All searches are paused.");
+}

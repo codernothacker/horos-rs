@@ -9,13 +9,14 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use dicom_core::Tag;
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
+use serde::{Deserialize, Serialize};
 use tokio::task::spawn_blocking;
 use viewer_library::{StudyId, StudyQuery};
 use viewer_net::{CancellationToken, Query, Status, uid};
 
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
-use crate::service::{PacsService, Shared};
+use crate::service::Shared;
 use crate::values;
 
 /// Conditions that all have to hold. Blank ones do not count.
@@ -24,11 +25,14 @@ use crate::values;
 /// patient name has to begin with the text, words of the description can be
 /// anywhere, and the two numbers have to be equal. Whether upper and lower
 /// case differ is up to the node.
-#[derive(Clone, Default, PartialEq, Eq)]
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct StudySearch {
     /// Last name first. Spaces separate the parts of the name.
     pub patient_name: String,
     pub patient_id: String,
+    /// `YYYYMMDD`.
+    pub birth_date: Option<String>,
     pub accession_number: String,
     pub description: String,
     /// `YYYYMMDD`, included.
@@ -39,6 +43,21 @@ pub struct StudySearch {
     pub modalities: Vec<String>,
     /// Studies from each node. `None` for all.
     pub limit: Option<u32>,
+}
+
+impl StudySearch {
+    /// Nothing in it makes the answer shorter: it asks for the whole archive.
+    pub fn is_everything(&self) -> bool {
+        let any = |text: &str| text.chars().all(|c| c.is_whitespace() || "*?^".contains(c));
+        any(&self.patient_name)
+            && any(&self.patient_id)
+            && any(&self.accession_number)
+            && any(&self.description)
+            && self.birth_date.is_none()
+            && self.date_from.is_none()
+            && self.date_to.is_none()
+            && self.modalities.is_empty()
+    }
 }
 
 impl fmt::Debug for StudySearch {
@@ -145,6 +164,12 @@ impl QueryJob {
     }
 }
 
+impl QueryJob {
+    pub(crate) fn token(&self) -> CancellationToken {
+        self.cancel.clone()
+    }
+}
+
 impl Drop for QueryJob {
     fn drop(&mut self) {
         self.cancel.cancel();
@@ -172,7 +197,7 @@ fn date_range(from: Option<&str>, to: Option<&str>) -> Result<Option<String>> {
     Ok((!from.is_empty() || !to.is_empty()).then(|| format!("{from}-{to}")))
 }
 
-fn study_query(search: &StudySearch) -> Result<Query> {
+pub(crate) fn study_query(search: &StudySearch) -> Result<Query> {
     let mut query = Query::studies();
     let mut add = |tag, value: String| {
         if !value.is_empty() {
@@ -193,6 +218,11 @@ fn study_query(search: &StudySearch) -> Result<Query> {
     add(tags::PATIENT_ID, plain(&search.patient_id));
     add(tags::ACCESSION_NUMBER, plain(&search.accession_number));
     add(tags::STUDY_DESCRIPTION, description);
+    let born = search.birth_date.as_deref();
+    if let Some(born) = born.filter(|b| !b.trim().is_empty()) {
+        date_range(Some(born), None)?;
+        add(tags::PATIENT_BIRTH_DATE, born.trim().to_owned());
+    }
     let dates = date_range(search.date_from.as_deref(), search.date_to.as_deref())?;
     add(tags::STUDY_DATE, dates.unwrap_or_default());
     // Only one value can be asked for. The rows are checked here as well.
@@ -305,17 +335,19 @@ fn local_series(shared: &Shared, study_uid: &str) -> viewer_library::Result<Loca
 }
 
 pub(crate) fn studies(
-    service: &PacsService,
+    shared: &Arc<Shared>,
     nodes: &[NodeId],
     search: &StudySearch,
+    wanted: impl Fn(&StudyResult) -> bool + Send + Sync + 'static,
 ) -> Result<QueryJob> {
+    let also = wanted;
     let query = study_query(search)?;
     let mut wanted: Vec<_> = search.modalities.iter().map(|m| plain(m)).collect();
     wanted.iter_mut().for_each(|m| *m = m.to_uppercase());
-    let shared = service.shared().clone();
-    let read = move || local_studies(&shared);
+    let library = shared.clone();
+    let read = move || local_studies(&library);
     start(
-        service,
+        shared,
         nodes,
         query,
         search.limit,
@@ -329,21 +361,24 @@ pub(crate) fn studies(
             if !wanted.is_empty() && !row.modalities.is_empty() && !row.modalities.iter().any(any) {
                 return Match::Other;
             }
+            if !also(&row) {
+                return Match::Other;
+            }
             row.local = compared(local.get(&row.study_instance_uid), row.image_count);
             Match::Row(Found::Study(Box::new(row)))
         },
     )
 }
 
-pub(crate) fn series(service: &PacsService, node: NodeId, study_uid: &str) -> Result<QueryJob> {
+pub(crate) fn series(shared: &Arc<Shared>, node: NodeId, study_uid: &str) -> Result<QueryJob> {
     if !uid::is_valid(study_uid) {
         return Err(Error::Invalid("this is not a Study Instance UID"));
     }
     let query = Query::series(study_uid);
-    let (shared, study) = (service.shared().clone(), study_uid.to_owned());
+    let (library, study) = (shared.clone(), study_uid.to_owned());
     let study_uid = study.clone();
-    let read = move || local_series(&shared, &study);
-    start(service, &[node], query, None, read, move |object, local| {
+    let read = move || local_series(&library, &study);
+    start(shared, &[node], query, None, read, move |object, local| {
         let Some(mut row) = series_row(object, &study_uid) else {
             return Match::Unusable;
         };
@@ -365,14 +400,13 @@ enum Match {
 }
 
 fn start(
-    service: &PacsService,
+    shared: &Arc<Shared>,
     nodes: &[NodeId],
     query: Query,
     limit: Option<u32>,
     read_local: impl FnOnce() -> viewer_library::Result<Local> + Send + 'static,
     convert: impl Fn(&InMemDicomObject, &Local) -> Match + Send + Sync + 'static,
 ) -> Result<QueryJob> {
-    let shared = service.shared();
     let mut chosen: Vec<Node> = Vec::new();
     for id in nodes {
         let node = shared.db.node(*id)?;
@@ -385,8 +419,9 @@ fn start(
     }
     let (sender, events) = channel();
     let cancel = shared.stop.child_token();
+    let spawner = shared;
     let (convert, shared, token) = (Arc::new(convert), shared.clone(), cancel.clone());
-    service.spawn(async move {
+    spawner.spawn(async move {
         // Rows without the flag are better than none.
         let local = spawn_blocking(read_local).await;
         let local = Arc::new(local.ok().and_then(Result::ok).unwrap_or_default());

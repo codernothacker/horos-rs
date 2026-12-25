@@ -1824,6 +1824,9 @@ impl App {
         let beside = beside.filter(|n| n.is_leaf()).count() > 1;
         let quiet = activity.is_empty() && !beside && self.windows.torn_off.is_empty();
         let name = library.root().file_name().unwrap_or_default();
+        let chosen = &self.settings.pacs.on_demand;
+        let row = self.browser.page_row();
+        self.features.pacs.look_at(row, chosen);
         let mut cx = BrowserContext {
             services: Services {
                 library,
@@ -1840,6 +1843,7 @@ impl App {
             library_name: name.to_string_lossy().into_owned(),
             sources: self.features.pacs.sources(),
             activity,
+            distant: self.features.pacs.distant(),
             importing: self.importing.as_ref(),
             open_studies: self.views.values().map(|v| v.study).collect(),
             keys,
@@ -1996,9 +2000,13 @@ impl App {
             R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
             R::DeviceLost => self.device_lost = true,
             R::To(kind, command) => {
+                let inner = match &command {
+                    Command::ForMail(inner) => inner,
+                    command => command,
+                };
                 if let Command::Print { study, .. }
                 | Command::Movie { study, .. }
-                | Command::Images { study, .. } = &command
+                | Command::Images { study, .. } = inner
                 {
                     // As they are now, not as they were saved last.
                     let view = self.views.values().find(|v| v.study == *study);

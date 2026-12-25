@@ -3,6 +3,7 @@
 use super::split::{self, PADDING};
 use super::{Browser, BrowserContext, dates, table::Reveal, words};
 use crate::look::{self, DIM, INK, Weight, widgets};
+use crate::pacs::distant::{self, Spot};
 use eframe::egui::{self, Color32, Rect, Role, Sense, Ui, WidgetInfo, pos2, vec2};
 use std::collections::HashMap;
 use viewer_library::{StudyFilter, StudyId, StudyRow, display_name};
@@ -74,13 +75,31 @@ impl Browser {
         let name = name.map(|r| display_name(&r.patient_name));
         let name = name.filter(|n| !n.trim().is_empty());
         let body = split::title(ui, rect, name.as_deref().unwrap_or("History"), "History");
+        let away = &cx.distant.0;
+        let times = rows.iter().rev();
+        let times = times.map(|r| (r.study_date.as_str(), r.study_time.as_str()));
+        let mut spots = distant::merge(&times.collect::<Vec<_>>(), away);
+        spots.reverse();
         if shown {
             split::part(ui, body, "history-rows", |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
-                    .show_rows(ui, ROW, rows.len(), |ui, visible| {
-                        for i in visible {
+                    .show_rows(ui, ROW, spots.len(), |ui, visible| {
+                        for spot in &spots[visible] {
+                            let i = match *spot {
+                                // They begin with the oldest there.
+                                Spot::Here(i) => rows.len() - 1 - i,
+                                Spot::Away(i) => {
+                                    let row = away[i].row(ui, ROW);
+                                    if row.double_clicked() {
+                                        distant::fetch(&away[i], cx.services);
+                                    } else if row.clicked() {
+                                        distant::choose(ui, &away[i]);
+                                    }
+                                    continue;
+                                }
+                            };
                             let on = focus == Some(rows[i].id);
                             let row = history_row(ui, &rows[i], color_at(i), on);
                             if row.double_clicked() {
@@ -91,6 +110,8 @@ impl Browser {
                         }
                     });
             });
+            distant::panel(ui, away, cx.services);
+            distant::note(ui, body, cx.distant.1.as_ref());
         }
         self.history = rows;
     }

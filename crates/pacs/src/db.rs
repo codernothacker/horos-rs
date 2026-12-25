@@ -207,6 +207,37 @@ impl Db {
         })
     }
 
+    /// Something with a name of its own, or its default.
+    pub fn stored<T: DeserializeOwned + Default>(&self, name: &str) -> Result<T> {
+        let text: Option<String> = lock(&self.0)
+            .query_row("SELECT value FROM setting WHERE name = ?1", [name], |r| {
+                r.get(0)
+            })
+            .optional()?;
+        text.map_or_else(|| Ok(T::default()), |t| parse(&t))
+    }
+
+    pub fn store<T: Serialize>(&self, name: &str, value: &T) -> Result<()> {
+        let value = json(value)?;
+        self.write(|tx| {
+            tx.execute(
+                "INSERT OR REPLACE INTO setting (name, value) VALUES (?1, ?2)",
+                [name, value.as_str()],
+            )?;
+            Ok(())
+        })
+    }
+
+    /// `YYYYMMDD` of the local day, so many days ago.
+    pub fn local_day(&self, ago: u32) -> Result<String> {
+        let back = format!("-{ago} days");
+        Ok(lock(&self.0).query_row(
+            "SELECT strftime('%Y%m%d', 'now', 'localtime', ?1)",
+            [back],
+            |r| r.get(0),
+        )?)
+    }
+
     // Nodes
 
     pub fn nodes(&self) -> Result<Vec<Node>> {

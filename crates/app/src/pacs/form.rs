@@ -61,6 +61,7 @@ impl SearchForm {
             date_from,
             date_to,
             modalities: words(&self.modalities.to_uppercase()),
+            birth_date: None,
             limit,
         })
     }

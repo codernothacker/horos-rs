@@ -4,7 +4,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use tokio::runtime::{Builder, Runtime};
+use tokio::runtime::{Builder, Handle, Runtime};
 use tokio::sync::{Notify, watch};
 use tokio::task::spawn_blocking;
 use tokio_util::sync::CancellationToken;
@@ -12,12 +12,14 @@ use tokio_util::task::TaskTracker;
 use viewer_library::{ImageId, Library, StudyId};
 use viewer_net::DicomClient;
 
+use crate::auto::{self, Auto, AutoConfig, AutoSearch};
 use crate::db::{Arrival, Db, FILE_NAME, lock, now};
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
-use crate::query::{QueryJob, StudySearch};
+use crate::patient::PatientKey;
+use crate::query::{QueryJob, StudyResult, StudySearch};
 use crate::receive::{Store, UidLocks};
-use crate::retrieve::{RetrieveJob, RetrieveRequest, Tracker};
+use crate::retrieve::{Fetching, RetrieveJob, RetrieveRequest, Tracker};
 use crate::send::Running;
 use crate::{listener, net, query, retrieve, route, send};
 
@@ -39,12 +41,20 @@ pub(crate) struct Shared {
     pub send: Notify,
     pub running: Mutex<Vec<Running>>,
     pub tasks: TaskTracker,
+    handle: Handle,
+    pub fetching: Fetching,
+    pub auto: Auto,
     events: Mutex<Vec<Sender<Event>>>,
 }
 
 impl Shared {
     pub fn emit(&self, event: Event) {
         lock(&self.events).retain(|s| s.send(event).is_ok());
+    }
+
+    /// From any thread.
+    pub fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
+        self.tasks.spawn_on(task, &self.handle);
     }
 
     /// The log must never stop the work.
@@ -117,6 +127,7 @@ impl PacsService {
             .enable_all()
             .build()
             .map_err(Error::Start)?;
+        let auto = Auto::load(&db)?;
         let shared = Arc::new(Shared {
             library,
             db,
@@ -131,6 +142,9 @@ impl PacsService {
             send: Notify::new(),
             running: Mutex::default(),
             tasks: TaskTracker::new(),
+            handle: runtime.handle().clone(),
+            fetching: Fetching::default(),
+            auto,
             events: Mutex::default(),
         });
         let (sender, receiver) = watch::channel(settings);
@@ -139,6 +153,7 @@ impl PacsService {
         tasks.spawn_on(listener::run(shared.clone(), receiver.clone()), on);
         tasks.spawn_on(send::run(shared.clone()), on);
         tasks.spawn_on(route::run(shared.clone()), on);
+        tasks.spawn_on(auto::run(shared.clone()), on);
         tasks.spawn_on(clean_up(shared.clone(), receiver), on);
         Ok(Self {
             shared,
@@ -226,7 +241,7 @@ impl PacsService {
         config.check()?;
         let (sender, receiver) = channel();
         let (shared, node) = (self.shared.clone(), config.clone());
-        self.spawn(async move {
+        self.shared.spawn(async move {
             let result = async {
                 let client = shared.client(&node).await?;
                 let status = client.echo(&shared.stop.child_token()).await;
@@ -252,19 +267,76 @@ impl PacsService {
 
     /// Search studies on several nodes at once.
     pub fn query(&self, nodes: &[NodeId], search: &StudySearch) -> Result<QueryJob> {
-        query::studies(self, nodes, search)
+        query::studies(&self.shared, nodes, search, |_| true)
     }
 
     /// The series of a study on a node.
     pub fn query_series(&self, node: NodeId, study_uid: &str) -> Result<QueryJob> {
-        query::series(self, node, study_uid)
+        query::series(&self.shared, node, study_uid)
     }
 
     /// Fetch a study or series into the library, with the method set for the
     /// node. Fails with [`Error::ListenerOff`] when that is C-MOVE and the
     /// listener is not running.
     pub fn retrieve(&self, node: NodeId, what: &RetrieveRequest) -> Result<RetrieveJob> {
-        retrieve::start(self, node, what)
+        retrieve::start(&self.shared, node, what)
+    }
+
+    /// The studies of a patient on several nodes. Those that surely are of somebody else are
+    /// left out. [`PatientKey::matching`] tells for each how sure it is; the library is not
+    /// changed.
+    pub fn query_patient(
+        &self,
+        nodes: &[NodeId],
+        patient: &PatientKey,
+        limit: Option<u32>,
+    ) -> Result<QueryJob> {
+        let key = patient.clone();
+        let search = patient.search(limit)?;
+        let wanted = move |s: &StudyResult| key.matching(s).is_plausible();
+        query::studies(&self.shared, nodes, &search, wanted)
+    }
+
+    // Searches that repeat
+
+    /// In the order they were made.
+    pub fn auto_searches(&self) -> Vec<AutoSearch> {
+        self.shared.auto.all()
+    }
+
+    pub fn add_auto(&self, config: &AutoConfig) -> Result<AutoId> {
+        self.shared.auto.save(&self.shared, None, config)
+    }
+
+    /// What runs for it is cancelled when something else is asked for now.
+    pub fn update_auto(&self, id: AutoId, config: &AutoConfig) -> Result<()> {
+        let saved = self.shared.auto.save(&self.shared, Some(id), config);
+        saved.map(drop)
+    }
+
+    /// What it has fetched stays in the library.
+    pub fn remove_auto(&self, id: AutoId) -> Result<()> {
+        self.shared.auto.remove(&self.shared, id)
+    }
+
+    pub fn auto_paused(&self) -> bool {
+        self.shared.auto.is_paused()
+    }
+
+    /// Holds all of them, and stops what they are doing. Remembered.
+    pub fn pause_auto(&self, paused: bool) -> Result<()> {
+        self.shared.auto.pause(&self.shared, paused)
+    }
+
+    /// Once and soon, also when it is switched off or everything is paused. After the
+    /// run that is going on, if there is one.
+    pub fn run_auto_now(&self, id: AutoId) -> Result<()> {
+        self.shared.auto.run_now(id)
+    }
+
+    /// The user has seen what it found.
+    pub fn auto_looked(&self, id: AutoId) {
+        self.shared.auto.looked(id);
     }
 
     // Sending
@@ -393,14 +465,9 @@ impl PacsService {
         self.shared.db.activity(limit)
     }
 
+    #[cfg(test)]
     pub(crate) fn shared(&self) -> &Arc<Shared> {
         &self.shared
-    }
-
-    pub(crate) fn spawn(&self, task: impl Future<Output = ()> + Send + 'static) {
-        if let Some(runtime) = &self.runtime {
-            self.shared.tasks.spawn_on(task, runtime.handle());
-        }
     }
 }
 
