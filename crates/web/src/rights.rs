@@ -85,8 +85,9 @@ mod windows {
     };
     use windows_sys::Win32::Security::{
         ACL, DACL_SECURITY_INFORMATION, EqualSid, GetSecurityDescriptorDacl, GetTokenInformation,
-        IsWellKnownSid, OWNER_SECURITY_INFORMATION, PROTECTED_DACL_SECURITY_INFORMATION, PSID,
-        TOKEN_QUERY, TOKEN_USER, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
+        IsWellKnownSid, OBJECT_SECURITY_INFORMATION, OWNER_SECURITY_INFORMATION,
+        PROTECTED_DACL_SECURITY_INFORMATION, PSID, TOKEN_QUERY, TOKEN_USER, TokenUser,
+        WinBuiltinAdministratorsSid, WinLocalSystemSid,
     };
     use windows_sys::Win32::Storage::FileSystem::{GetVolumeInformationW, GetVolumePathNameW};
     use windows_sys::Win32::System::SystemServices::FILE_PERSISTENT_ACLS;
@@ -231,10 +232,16 @@ mod windows {
         // Not inherited from above (P); passed on to files and folders in it (OI, CI).
         let on = if is_folder { "OICI" } else { "" };
         let rights = format!(
-            "D:P(A;{on};FA;;;{})(A;{on};FA;;;SY)(A;{on};FA;;;BA)\0",
+            "D:P(A;{on};FA;;;{})(A;{on};FA;;;SY)(A;{on};FA;;;BA)",
             user.name()?
         );
-        let rights: Vec<u16> = rights.encode_utf16().collect();
+        give(path, &rights)?;
+        set(path, OWNER_SECURITY_INFORMATION, user.sid(), null_mut())
+    }
+
+    /// These rights, in the language of Windows for them, and none from above.
+    pub(super) fn give(path: &Path, rights: &str) -> io::Result<()> {
+        let rights: Vec<u16> = rights.encode_utf16().chain([0]).collect();
         let mut descriptor = null_mut();
         // SAFETY: a text with a zero at its end, and a place for a pointer.
         done(unsafe {
@@ -251,29 +258,35 @@ mod windows {
         done(unsafe {
             GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut by_default)
         })?;
+        let what = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        set(path, what, null_mut(), acl)
+    }
+
+    /// The owner or the list of rights must be valid when `what` names it, and may be null when
+    /// it does not.
+    fn set(
+        path: &Path,
+        what: OBJECT_SECURITY_INFORMATION,
+        owner: PSID,
+        acl: *const ACL,
+    ) -> io::Result<()> {
         let path = wide(path);
-        let set = |what, owner, acl| {
-            // SAFETY: the path ends with a zero; SID and list are valid until the end of the
-            // call, or null where `what` does not name them.
-            let code = unsafe {
-                SetNamedSecurityInfoW(
-                    path.as_ptr(),
-                    SE_FILE_OBJECT,
-                    what,
-                    owner,
-                    null_mut(),
-                    acl,
-                    null(),
-                )
-            };
-            match code {
-                0 => Ok(()),
-                code => Err(io::Error::from_raw_os_error(code as i32)),
-            }
+        // SAFETY: the path ends with a zero; SID and list are valid until the end of the call.
+        let code = unsafe {
+            SetNamedSecurityInfoW(
+                path.as_ptr(),
+                SE_FILE_OBJECT,
+                what,
+                owner,
+                null_mut(),
+                acl,
+                null(),
+            )
         };
-        let list = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
-        set(list, null_mut(), acl)?;
-        set(OWNER_SECURITY_INFORMATION, user.sid(), null_mut())
+        match code {
+            0 => Ok(()),
+            code => Err(io::Error::from_raw_os_error(code as i32)),
+        }
     }
 }
 
@@ -335,13 +348,8 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("disk");
         std::fs::create_dir(&root).unwrap();
-        let only = [
-            root.to_str().unwrap(),
-            "/inheritance:r",
-            "/grant:r",
-            "*S-1-1-0:(OI)(CI)M",
-        ];
-        assert!(run("icacls", &only));
+        // Everybody may read, write, start and delete, also what is in it.
+        super::windows::give(&root, "D:P(A;OICI;0x1301bf;;;WD)").unwrap();
         let folder = folder(&root);
         std::fs::create_dir(&folder).unwrap();
         std::fs::write(folder.join("old"), "a").unwrap();
