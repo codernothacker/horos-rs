@@ -35,6 +35,8 @@ mod icons;
 mod images;
 mod input;
 mod list;
+#[cfg(test)]
+mod many_tests;
 mod menu;
 mod notices;
 mod order;
@@ -42,6 +44,7 @@ mod paint;
 mod panel;
 mod paper;
 mod pixels;
+mod places;
 mod settings;
 mod store;
 pub use store::{SavedRois, images_with_rois, measured};
@@ -64,6 +67,7 @@ pub use images::Place;
 pub use input::Under;
 pub use list::WIDTH as LIST_WIDTH;
 pub use paper::{Drawing, InLibrary, Sheet};
+pub use places::left_out;
 pub use settings::Settings;
 pub use worker::Answer;
 
@@ -247,6 +251,11 @@ pub struct Rois {
     /// The mouse works on the image, and the values give way.
     pub faded: bool,
     drawings: paint::Drawings,
+    /// Of the labels.
+    places: places::Places,
+    /// Images with too many ROIs for the values of all, by tile, with their number.
+    crowded: Vec<(usize, Place, usize)>,
+    crowded_before: Vec<(usize, Place, usize)>,
     /// Of region growing.
     previews: HashMap<ImageKey, paint::Drawings>,
     form: panel::Form,
@@ -340,6 +349,9 @@ impl Rois {
             plain: false,
             faded: false,
             drawings: paint::Drawings::default(),
+            places: places::Places::default(),
+            crowded: Vec::new(),
+            crowded_before: Vec::new(),
             previews: HashMap::new(),
             form: panel::Form::default(),
             undo_asked: None,
@@ -379,6 +391,8 @@ impl Rois {
             && self.to_reload.is_empty()
             && !self.calibrate.as_ref().is_some_and(|p| p.press)
             && self.ordered > 0
+            && !self.places.is_open()
+            && self.crowded == self.crowded_before
             && self.labels.iter().all(|l| !l.is_waiting())
     }
 
@@ -713,9 +727,13 @@ impl Rois {
             Some(i) => conflict.choices.get(i).map(|c| c.rois.clone()),
             None => {
                 let mut all: Vec<Found> = Vec::new();
+                // Few have the same number, so few are compared.
+                let mut by: HashMap<u64, Vec<usize>> = HashMap::new();
                 for found in conflict.choices.iter().flat_map(|c| &c.rois) {
                     let same = |f: &Found| f.place == found.place && f.roi == found.roi;
-                    if !all.iter().any(same) {
+                    let alike = by.entry(paper::mark(&found.roi)).or_default();
+                    if !alike.iter().any(|i| same(&all[*i])) {
+                        alike.push(all.len());
                         all.push(found.clone());
                     }
                 }

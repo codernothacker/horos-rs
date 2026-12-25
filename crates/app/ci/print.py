@@ -58,7 +58,7 @@ def check(what, mm, expected, tolerance):
 
 
 def words(page):
-    """All that can be read on the page, without spaces and in small letters."""
+    """All that can be read on the page, as `plain` text."""
     small = page[::2, ::2].astype(numpy.uint8)
     lines = []
     high = small.shape[0] // 6
@@ -67,7 +67,12 @@ def words(page):
         part = numpy.ascontiguousarray(small[top : top + high + 120, :, ::-1])
         found, _ = READER(part)
         lines += [line[1] for line in found or []]
-    return "\n".join("".join(line.split()).lower() for line in lines)
+    return "\n".join(plain(line) for line in lines)
+
+
+def plain(text):
+    """Without what the reader mixes up: spaces, large letters, and the letter o with a zero."""
+    return "".join(text.split()).lower().replace("o", "0")
 
 
 HAND = "Size of the pixels calibrated by hand"
@@ -89,7 +94,7 @@ for path in sys.argv[1:]:
     share, written, never = EXPECTED.get(pathlib.Path(path).stem, PLAIN)
     text = words(page)
     for note in written + never:
-        there = "".join(note.split()).lower() in text
+        there = plain(note) in text
         print(f"  {'there' if there else 'not there'}: {note}")
         if there != (note in written):
             sys.exit(f"wrong notes, the page says:\n{text}")

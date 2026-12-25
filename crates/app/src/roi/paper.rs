@@ -204,7 +204,7 @@ impl Write for Hash {
     }
 }
 
-fn mark(roi: &Roi) -> u64 {
+pub(super) fn mark(roi: &Roi) -> u64 {
     let Roi {
         shape,
         smooth,
@@ -229,14 +229,29 @@ fn changes(old: &[OnImage], new: &[OnImage]) -> usize {
     if old.len() == new.len() && old.iter().zip(new).all(|(a, b)| same(a, b)) {
         return 0;
     }
-    let mut left: HashMap<(ImageId, u32), Vec<&OnImage>> = HashMap::new();
+    // Most are the very same ones. Of the others few have the same number, so few are compared.
+    let place = |one: &OnImage| (one.0.image, one.0.source.frame);
+    let same_one = |one: &OnImage| (place(one), Arc::as_ptr(one.1));
+    let mut left: HashMap<_, Vec<&OnImage>> = HashMap::new();
     for one in new {
-        let key = (one.0.image, one.0.source.frame);
-        left.entry(key).or_default().push(one);
+        left.entry(same_one(one)).or_default().push(one);
     }
+    let mut others = Vec::new();
     let mut kept = 0;
     for one in old {
-        let here = left.get_mut(&(one.0.image, one.0.source.frame));
+        let here = left.get_mut(&same_one(one));
+        match here.and_then(|here| here.pop_if(|n| same(one, n))) {
+            Some(_) => kept += 1,
+            None => others.push(one),
+        }
+    }
+    let mut alike: HashMap<_, Vec<&OnImage>> = HashMap::new();
+    for one in left.into_values().flatten() {
+        let key = (place(one), mark(one.1));
+        alike.entry(key).or_default().push(one);
+    }
+    for one in others {
+        let here = alike.get_mut(&(place(one), mark(one.1)));
         if let Some(here) = here
             && let Some(i) = here.iter().position(|n| same(one, n))
         {
@@ -469,7 +484,7 @@ impl Rois {
 impl Rois {
     /// On the first image of a tile, as if they had been drawn there. The values of the first
     /// one are moved, in points.
-    pub fn put(&mut self, tile: usize, rois: Vec<Roi>, moved: [f32; 2]) {
+    pub fn put_moved(&mut self, tile: usize, rois: Vec<Roi>, moved: [f32; 2]) {
         let on = self.on_screen.iter().find(|c| c.0 == tile);
         let key = on.expect("an image").1.key;
         let ids = self.document.load(key, rois);

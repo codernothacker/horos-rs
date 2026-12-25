@@ -1,0 +1,185 @@
+//! Thousands of ROIs on one image: what is shown of them, and that the work stays small.
+
+use super::places::{MANY, left_out};
+use super::tests::{at, button, program, rois, settle, study, take};
+use crate::testing::{Program, texts};
+use eframe::egui::{Key, Modifiers, Pos2};
+use viewer_roi::{Mask, Point, Roi, Shape};
+use viewer_roi_tools::{Event, ImageKey, Pointer, View};
+
+const ALL: usize = 5000;
+
+/// Every kind of ROI, small ones, in rows over the whole image.
+fn spread(n: usize) -> Vec<Roi> {
+    let one = |i: usize| {
+        let (x, y) = ((i % 100) as f64 * 1.8 + 5.0, (i / 100) as f64 * 2.0 + 5.0);
+        let p = |a: f64, b: f64| Point::new(x + a, y + b);
+        Roi::new(match i % 8 {
+            0 => Shape::Length {
+                a: p(0.0, 0.0),
+                b: p(3.0, 2.0),
+            },
+            1 => Shape::Rect {
+                a: p(0.0, 0.0),
+                b: p(3.0, 2.0),
+            },
+            2 => Shape::Oval {
+                center: p(1.0, 1.0),
+                rx: 2.0,
+                ry: 1.0,
+            },
+            3 => Shape::ClosedPolygon(vec![p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0), p(0.0, 2.0)]),
+            4 => Shape::OpenPolygon(vec![p(0.0, 0.0), p(2.0, 0.0), p(2.0, 2.0)]),
+            5 => Shape::Brush(Mask::new(x as i32, y as i32, 3, 2, vec![1; 6]).unwrap()),
+            6 => Shape::Point(p(0.0, 0.0)),
+            _ => Shape::Angle {
+                a: p(0.0, 0.0),
+                vertex: p(2.0, 0.0),
+                b: p(2.0, 2.0),
+            },
+        })
+    };
+    (0..n).map(one).collect()
+}
+
+fn on_one_spot(n: usize) -> Vec<Roi> {
+    let oval = Shape::Oval {
+        center: Point::new(60.0, 60.0),
+        rx: 8.0,
+        ry: 6.0,
+    };
+    vec![Roi::new(oval); n]
+}
+
+fn load(p: &mut Program, all: Vec<Roi>) -> ImageKey {
+    let tile = study(p).active_tile();
+    let rois = rois(p);
+    let key = rois.on_screen.iter().find(|c| c.0 == tile).unwrap().1.key;
+    rois.document.load(key, all);
+    p.run_steps(3);
+    settle(p);
+    p.run_steps(3);
+    key
+}
+
+fn says(p: &mut Program, text: &str) -> bool {
+    let rect = p.ctx.content_rect();
+    let all = texts(p, rect).join(" ").replace('\n', " ");
+    all.contains(text)
+}
+
+/// Boxes that were compared for the labels in one frame.
+fn work(p: &mut Program) -> usize {
+    rois(p).places.work = 0;
+    p.step();
+    rois(p).places.work
+}
+
+/// The first of them, with the tool that selects and moves.
+fn drag(p: &mut Program, event: fn(Pointer) -> Event, by: f64) {
+    let rois = rois(p);
+    let canvas = &rois.on_screen[0].1;
+    let facts = rois.images.facts(canvas.key).unwrap();
+    let view = View {
+        image: &facts.info,
+        scale: [100.0; 2],
+    };
+    let first = rois.document.rois(canvas.key).next().unwrap().1;
+    let from = match &first.shape {
+        Shape::Length { a, b } => Point::new((a.x + b.x) / 2.0, (a.y + b.y) / 2.0),
+        _ => Point::new(60.0, 60.0),
+    };
+    let pointer = Pointer {
+        at: Point::new(from.x + by, from.y),
+        modifiers: Default::default(),
+    };
+    rois.editor.handle(&mut rois.document, view, event(pointer));
+}
+
+#[test]
+fn of_many_only_those_that_are_looked_at_have_values() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    take(&mut p, Key::M);
+    p.hover_at(Pos2::ZERO);
+    load(&mut p, on_one_spot(MANY));
+    assert_eq!(rois(&mut p).labels().len(), MANY);
+    assert!(!says(&mut p, &left_out(MANY)));
+    // One more is too many.
+    load(&mut p, on_one_spot(1));
+    assert_eq!(rois(&mut p).labels().len(), 0);
+    assert!(says(&mut p, &left_out(MANY + 1)));
+
+    // The one on top is under the pointer.
+    let pos = at(&mut p, 60.0, 60.0);
+    p.hover_at(pos);
+    p.run_steps(2);
+    settle(&mut p);
+    let top = |p: &mut Program| {
+        let rois = rois(p);
+        let key = rois.on_screen[0].1.key;
+        rois.document.rois(key).next_back().unwrap().0
+    };
+    let id = top(&mut p);
+    let labels: Vec<_> = rois(&mut p).labels().iter().map(|l| l.id).collect();
+    assert_eq!(labels, [Some(id)]);
+    assert!(
+        rois(&mut p).labels()[0]
+            .lines
+            .iter()
+            .any(|l| l.starts_with("Area"))
+    );
+    // Its values stay when it is selected and the pointer is elsewhere.
+    button(&mut p, pos, true, Modifiers::NONE);
+    button(&mut p, pos, false, Modifiers::NONE);
+    p.hover_at(Pos2::ZERO);
+    p.run_steps(2);
+    assert_eq!(rois(&mut p).labels().len(), 1);
+
+    // Without one of them all others have theirs again.
+    p.key_press(Key::Delete);
+    p.run_steps(3);
+    settle(&mut p);
+    p.run_steps(3);
+    assert_eq!(rois(&mut p).labels().len(), MANY);
+    assert!(!says(&mut p, &left_out(MANY + 1)));
+}
+
+#[test]
+fn thousands_of_rois_do_not_stop_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    for all in [on_one_spot(ALL), spread(ALL)] {
+        let mut p = program(&folder.path().join(all.len().to_string()));
+        take(&mut p, Key::M);
+        let key = load(&mut p, all);
+        assert!(says(&mut p, &left_out(ALL)));
+        // All are drawn, and none is measured that nobody looks at.
+        assert!(rois(&mut p).drawings.count() >= ALL * 6 / 8);
+        assert!(rois(&mut p).measured.len() <= 1);
+        // Also when all of them are selected and moved.
+        let ids: Vec<_> = rois(&mut p).document.rois(key).map(|r| r.0).collect();
+        rois(&mut p).editor.select(ids);
+        // Beside the ROIs, and some searches of the whole image.
+        let most = 7 * MANY * (2 * MANY + 60) + 5_000_000;
+        assert!(work(&mut p) <= most);
+        settle(&mut p);
+        assert!((MANY..=MANY + 1).contains(&rois(&mut p).labels().len()));
+        p.run_steps(3);
+        assert_eq!(work(&mut p), 0);
+        // Not with the mouse: it would take one of the labels, which lie over everything.
+        drag(&mut p, Event::Down, 0.0);
+        drag(&mut p, Event::Move, 10.0);
+        assert!(work(&mut p) <= most);
+        drag(&mut p, Event::Up, 10.0);
+        p.step();
+        let edge = |p: &mut Program| rois(p).document.rois(key).next().unwrap().1.shape.handles();
+        let moved = edge(&mut p);
+        // And they can be taken away again.
+        rois(&mut p).undo(true);
+        p.step();
+        assert!((moved[0].x - edge(&mut p)[0].x - 10.0).abs() < 1e-9);
+        p.key_press(Key::Delete);
+        p.run_steps(2);
+        assert_eq!(rois(&mut p).document.rois(key).count(), 0);
+    }
+}

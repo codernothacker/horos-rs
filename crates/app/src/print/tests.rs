@@ -698,7 +698,7 @@ fn rois_are_printed_with_the_texts_of_the_screen() {
     until(&mut p, "image", |a| view(a).unwrap().settled());
     let moved = [31.0, -17.0];
     let v = app(&mut p).view_mut(id).unwrap();
-    v.rois_mut().put(0, crate::roi::all_kinds(), moved);
+    v.rois_mut().put_moved(0, crate::roi::all_kinds(), moved);
     p.run_steps(3);
     until(&mut p, "values", |a| view(a).unwrap().settled());
     let v = view(app(&mut p)).unwrap();
@@ -791,7 +791,7 @@ fn rois_beside_the_enlarged_part_and_hidden_ones_are_announced() {
     let size = v.active().unwrap().viewport.image().unwrap().size;
     let middle = size.map(|n| f64::from(n) / 2.0);
     let rois = vec![at(1.0, 1.0), at(middle[0], middle[1]), at(3.0, 1.0)];
-    v.rois_mut().put(0, rois, [0.0; 2]);
+    v.rois_mut().put_moved(0, rois, [0.0; 2]);
     v.apply(Change::SetZoom(Zoom::Scale(40.0)));
     p.run_steps(3);
     until(&mut p, "image", |a| view(a).unwrap().settled());
@@ -844,7 +844,7 @@ fn with_rois(p: &mut Program) -> (StudyId, crate::viewer::ViewId) {
     let id = view(app(p)).unwrap().id;
     until(p, "image", |a| view(a).unwrap().settled());
     let v = app(p).view_mut(id).unwrap();
-    v.rois_mut().put(0, crate::roi::all_kinds(), [0.0; 2]);
+    v.rois_mut().put_moved(0, crate::roi::all_kinds(), [0.0; 2]);
     p.run_steps(3);
     until(p, "values", |a| view(a).unwrap().settled());
     (study, id)
