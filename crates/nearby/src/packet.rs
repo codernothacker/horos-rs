@@ -113,9 +113,38 @@ pub fn question(id: u16) -> Vec<u8> {
     out
 }
 
-/// Whether `name` can be shown to others, as one label.
+/// Whether `name` can be shown to others, as one label. All of it has to be seen, in the order
+/// in which it is written.
 pub fn is_label(name: &str) -> bool {
-    (1..=63).contains(&name.len()) && !name.chars().any(char::is_control) && name.trim() == name
+    (1..=63).contains(&name.len()) && !name.chars().any(is_unseen) && name.trim() == name
+}
+
+/// Control characters, blanks other than the usual one, and signs that are not shown or that
+/// change the direction of others (Default_Ignorable_Code_Point and Bidi_Control of Unicode).
+fn is_unseen(c: char) -> bool {
+    c.is_control()
+        || (c.is_whitespace() && c != ' ')
+        || matches!(
+            u32::from(c),
+            0xAD | 0x34F
+                | 0x61C
+                | 0x115F..=0x1160
+                | 0x17B4..=0x17B5
+                | 0x180B..=0x180F
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060..=0x206F
+                // The blank of Braille.
+                | 0x2800
+                | 0x3164
+                | 0xFE00..=0xFE0F
+                | 0xFEFF
+                | 0xFFA0
+                | 0xFFF0..=0xFFFB
+                | 0x1BCA0..=0x1BCA3
+                | 0x1D173..=0x1D17A
+                | 0xE0000..=0xE0FFF
+        )
 }
 
 /// What is announced.

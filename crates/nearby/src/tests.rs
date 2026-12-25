@@ -103,17 +103,47 @@ fn damaged_messages() {
 
 #[test]
 fn names() {
-    for name in ["Ward 3", "\u{fc}", &"x".repeat(63)] {
+    for name in [
+        "Ward 3",
+        "\u{fc}",
+        "\u{5e9}\u{5dc}",
+        "\u{75c5}",
+        &"x".repeat(63),
+    ] {
         assert!(is_label(name));
     }
     for name in ["", " x", "x\n", "a\u{0}b", &"x".repeat(64)] {
         assert!(!is_label(name));
+    }
+    // Not to be seen, blank, or turning around what follows.
+    for c in [
+        '\u{200b}',
+        '\u{200d}',
+        '\u{200e}',
+        '\u{202e}',
+        '\u{2066}',
+        '\u{feff}',
+        '\u{ad}',
+        '\u{a0}',
+        '\u{3000}',
+        '\u{2028}',
+        '\u{3164}',
+        '\u{e0041}',
+    ] {
+        assert!(!is_label(&format!("Ward{c}3")), "{c:?}");
     }
     // `at` checks them before it opens anything.
     for (name, made_up) in [("", "h"), ("x", "h.x"), ("x", "")] {
         let own = Ipv4Addr::LOCALHOST;
         assert!(Announcer::start(own, 1, name, made_up).is_err());
     }
+}
+
+#[test]
+fn who_is_heard() {
+    let [here, near, far] = ["127.0.0.1", "192.168.1.7", "8.8.8.8"].map(|a| a.parse().unwrap());
+    assert!(hears(here, here) && !hears(here, near) && !hears(here, far));
+    assert!(hears(near, here) && hears(near, near) && !hears(near, far));
 }
 
 /// On this computer only, and without the group of all.

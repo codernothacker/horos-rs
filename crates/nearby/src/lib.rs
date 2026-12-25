@@ -45,6 +45,15 @@ fn is_near(ip: Ipv4Addr) -> bool {
     ip.is_private() || ip.is_link_local() || ip.is_loopback()
 }
 
+/// Whether somebody at `from` is listened to. What is for this computer only stays there, also
+/// when its port takes messages of a network.
+fn hears(own: Ipv4Addr, from: Ipv4Addr) -> bool {
+    match own.is_loopback() {
+        true => from.is_loopback(),
+        false => is_near(from),
+    }
+}
+
 fn socket(own: Ipv4Addr) -> io::Result<Socket> {
     let socket = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
     if own != Ipv4Addr::UNSPECIFIED {
@@ -140,7 +149,7 @@ fn announce(socket: &UdpSocket, place: Place, service: &Service, stop: &AtomicBo
                 continue;
             }
         };
-        if length > LONGEST || !is_near(*from.ip()) {
+        if length > LONGEST || !hears(place.own, *from.ip()) {
             continue;
         }
         let Some(asked) = packet::asked(&bytes[..length], service) else {
@@ -221,7 +230,10 @@ fn find_at(places: &[Place], time: Duration, stop: &AtomicBool) -> io::Result<Ve
                 let Ok((length, SocketAddr::V4(from))) = socket.recv_from(&mut bytes) else {
                     break;
                 };
-                if length > LONGEST || !is_near(*from.ip()) || from.port() != place.group.port() {
+                if length > LONGEST
+                    || !hears(place.own, *from.ip())
+                    || from.port() != place.group.port()
+                {
                     continue;
                 }
                 for Told { name, port, there } in packet::told(&bytes[..length]) {
