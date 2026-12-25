@@ -4512,6 +4512,7 @@ dependencies = [
  "tokio",
  "tokio-util",
  "tracing",
+ "unicode-normalization",
  "viewer-dicom-core",
  "viewer-library",
  "viewer-net",
