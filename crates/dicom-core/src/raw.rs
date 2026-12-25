@@ -16,6 +16,7 @@ use dicom_dictionary_std::{tags, uids};
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
 
 use crate::file::{DicomFile, MAX_FRAME_BYTES};
+use crate::raw_header::RawPlace;
 
 const PIECE: usize = 1 << 20;
 /// Longest side of a preview.
@@ -173,6 +174,8 @@ pub struct RawAbout<'a> {
     /// `YYYYMMDD` and `HHMMSS` of now.
     pub date: &'a str,
     pub time: &'a str,
+    /// Where the images are, when a description says it. It counts only with all distances.
+    pub place: Option<RawPlace>,
 }
 
 impl RawFormat {
@@ -337,8 +340,20 @@ fn header(
     let distance = format.distance.map(decimal);
     // Images have a place only when all distances are known.
     let position = format.distance.filter(|_| spacing.is_some());
-    let position = position.map(|d| format!("0\\0\\{}", decimal(f64::from(frame) * d)));
-    const AXES: &str = "1\\0\\0\\0\\1\\0";
+    let place = about.place.filter(|_| position.is_some());
+    let position = position.map(|d| {
+        let far = f64::from(frame) * d;
+        let at = match place {
+            Some(p) => [0, 1, 2].map(|i| p.origin[i] + p.step[i] * far),
+            None => [0.0, 0.0, far],
+        };
+        at.map(decimal).join("\\")
+    });
+    let axes = place.map_or([1.0, 0.0, 0.0, 0.0, 1.0, 0.0], |p| {
+        let [[a, b, c], [d, e, f]] = p.axes;
+        [a, b, c, d, e, f]
+    });
+    let axes = axes.map(decimal).join("\\");
     let mut derivation = "Made of a file with nothing but pixel values. Their shape and type were \
                           typed by a person."
         .to_owned();
@@ -352,10 +367,17 @@ fn header(
         }
         (None, None) => " The distances are not known.",
     };
-    derivation += " The sides of the patient are not known";
-    derivation += match position {
-        Some(_) => ": columns are taken to run to the left and rows to the back.",
-        None => ".",
+    derivation += match (place, &position) {
+        (Some(_), _) => " The position in the patient is that of a description beside the file.",
+        (None, Some(_)) => {
+            " The sides of the patient are not known: columns are taken to run to the left and \
+             rows to the back."
+        }
+        (None, None) => " The sides of the patient are not known.",
+    };
+    let (name, reference) = match place {
+        Some(_) => ("Raw", ""),
+        None => ("Raw, sides unknown", SIDES_UNKNOWN),
     };
     let strings: [(Tag, VR, &str); 27] = [
         (tags::SPECIFIC_CHARACTER_SET, VR::CS, "ISO_IR 192"),
@@ -377,7 +399,7 @@ fn header(
         (tags::SERIES_INSTANCE_UID, VR::UI, &uids_.series),
         // As in Horos.
         (tags::SERIES_NUMBER, VR::IS, "101"),
-        (tags::SERIES_DESCRIPTION, VR::LO, "Raw, sides unknown"),
+        (tags::SERIES_DESCRIPTION, VR::LO, name),
         (tags::MODALITY, VR::CS, "OT"),
         (tags::LATERALITY, VR::CS, ""),
         (tags::MANUFACTURER, VR::LO, "Viewer"),
@@ -388,7 +410,7 @@ fn header(
         (tags::CONTENT_TIME, VR::TM, about.time),
         (tags::DERIVATION_DESCRIPTION, VR::ST, &derivation),
         (tags::FRAME_OF_REFERENCE_UID, VR::UI, &uids_.place),
-        (tags::POSITION_REFERENCE_INDICATOR, VR::LO, SIDES_UNKNOWN),
+        (tags::POSITION_REFERENCE_INDICATOR, VR::LO, reference),
         (tags::BURNED_IN_ANNOTATION, VR::CS, "NO"),
     ];
     for (tag, vr, value) in strings {
@@ -437,7 +459,7 @@ fn header(
             (tags::IMAGE_POSITION_PATIENT, position.as_deref()),
             (
                 tags::IMAGE_ORIENTATION_PATIENT,
-                position.as_ref().map(|_| AXES),
+                position.as_ref().map(|_| axes.as_str()),
             ),
         ] {
             if let Some(value) = value {
@@ -525,9 +547,14 @@ fn header(
         sequence(&mut shared, tags::PIXEL_MEASURES_SEQUENCE, vec![measures]);
     }
     if position.is_some() {
-        let mut axes = InMemDicomObject::new_empty();
-        put(&mut axes, tags::IMAGE_ORIENTATION_PATIENT, VR::DS, AXES);
-        sequence(&mut shared, tags::PLANE_ORIENTATION_SEQUENCE, vec![axes]);
+        let mut item = InMemDicomObject::new_empty();
+        put(
+            &mut item,
+            tags::IMAGE_ORIENTATION_PATIENT,
+            VR::DS,
+            axes.as_str(),
+        );
+        sequence(&mut shared, tags::PLANE_ORIENTATION_SEQUENCE, vec![item]);
     }
     let mut kind = InMemDicomObject::new_empty();
     put(&mut kind, tags::FRAME_TYPE, VR::CS, TYPE);

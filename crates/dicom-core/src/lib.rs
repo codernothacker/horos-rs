@@ -23,6 +23,7 @@ mod orientation;
 mod overlay;
 mod pixel;
 mod raw;
+mod raw_header;
 mod stream;
 mod suv;
 mod text;
@@ -45,6 +46,9 @@ pub use pixel::StoredFrame;
 pub use raw::{
     RawAbout, RawError, RawFit, RawFormat, RawKind, RawPreview, SIDES_UNKNOWN, raw_preview,
     raw_to_dicom, sides_are_unknown,
+};
+pub use raw_header::{
+    RAW_HEADER_MAX, RawDescription, RawHeaderError, RawOrder, RawPlace, raw_values,
 };
 pub use stream::EncodedStream;
 pub use suv::{LocalTime, SuvBasis, SuvError, SuvFactor};

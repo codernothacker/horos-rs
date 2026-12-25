@@ -474,6 +474,7 @@ fn guessed_sides_are_told_to_the_plug_in() {
             study_description: "Raw",
             date: "20261225",
             time: "100000",
+            place: None,
         };
         let raw = data.join("raw");
         std::fs::create_dir_all(&raw)?;

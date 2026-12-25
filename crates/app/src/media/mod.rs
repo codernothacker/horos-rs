@@ -5,6 +5,10 @@ mod dialogs;
 pub mod export;
 pub mod export_page;
 pub mod import_page;
+pub mod raw;
+pub mod raw_page;
+#[cfg(test)]
+mod raw_tests;
 mod show;
 #[cfg(test)]
 mod tests;
@@ -21,6 +25,7 @@ use eframe::egui::Ui;
 use export::What;
 use export_page::ExportPage;
 use import_page::ImportPage;
+use raw_page::RawPage;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,6 +46,7 @@ pub enum Answer {
     Looked(u32, Looked),
     Read(u32, Result<Box<Dicomdir>, String>),
     Export(u32, export_page::Step),
+    Raw(u32, raw_page::Step),
     Picked(u32, Purpose, Option<PathBuf>),
 }
 
@@ -57,6 +63,7 @@ pub struct Looked {
 pub enum Page {
     Export(Box<ExportPage>),
     Import(Box<ImportPage>),
+    Raw(Box<RawPage>),
     /// Of the program before it started itself again: why there is nothing.
     Gone(String),
 }
@@ -146,6 +153,30 @@ impl Media {
         show(self.last, cx);
     }
 
+    fn open_raw(&mut self, what: What, cx: &FeatureContext) {
+        let Some(post) = self.post().filter(|_| !what.is_empty()) else {
+            return;
+        };
+        self.last += 1;
+        let page = RawPage::new(self.last, what, post, Arc::clone(&self.writing), cx);
+        self.pages.insert(self.last, Page::Raw(Box::new(page)));
+        show(self.last, cx);
+    }
+
+    fn raws(&self) -> impl Iterator<Item = (&u32, &RawPage)> {
+        self.pages.iter().filter_map(|(n, p)| match p {
+            Page::Raw(page) => Some((n, &**page)),
+            _ => None,
+        })
+    }
+
+    /// Of all exports that run: the tab, and how much is done.
+    fn running(&self) -> impl Iterator<Item = (u32, f32)> {
+        let exports = self.exports().filter_map(|(n, p)| Some((*n, p.part()?)));
+        let raws = self.raws().filter_map(|(n, p)| Some((*n, p.part()?)));
+        exports.chain(raws)
+    }
+
     /// Discs are slow, so not even the first look is on this thread.
     fn look(&mut self, paths: Vec<PathBuf>, cx: &FeatureContext) {
         let Some(post) = self.post().filter(|_| !paths.is_empty()) else {
@@ -232,11 +263,20 @@ impl Media {
                     show(number, cx);
                 }
             }
+            Answer::Raw(number, step) => {
+                let Some(Page::Raw(page)) = self.pages.get_mut(&number) else {
+                    return;
+                };
+                if page.receive(step) && !self.open.contains(&number) {
+                    show(number, cx);
+                }
+            }
             Answer::Picked(number, purpose, path) => {
                 self.picking = false;
-                if let (Some(Page::Export(page)), Some(path)) = (self.pages.get_mut(&number), path)
-                {
-                    page.picked(purpose, &path);
+                match (self.pages.get_mut(&number), path) {
+                    (Some(Page::Export(page)), Some(path)) => page.picked(purpose, &path),
+                    (Some(Page::Raw(page)), Some(path)) => page.picked(&path),
+                    _ => {}
                 }
             }
         }
@@ -275,10 +315,12 @@ impl Feature for Media {
             return;
         };
         for (number, page) in &mut self.pages {
-            let Page::Export(page) = page else {
-                continue;
+            let (folder, purpose) = match page {
+                Page::Export(page) => (page.show.take(), page.wants.take()),
+                Page::Raw(page) => (page.show.take(), page.wants.take()),
+                _ => continue,
             };
-            if let Some(folder) = page.show.take() {
+            if let Some(folder) = folder {
                 let open = self.opener;
                 let started = cx.services.tasks.detached("media-show", move |bus| {
                     if let Err(e) = open(&folder, &mut || {}) {
@@ -289,7 +331,7 @@ impl Feature for Media {
                     cx.services.ask(Request::Trouble(e));
                 }
             }
-            if let Some(purpose) = page.wants.take()
+            if let Some(purpose) = purpose
                 && !std::mem::replace(&mut self.picking, true)
                 && let Err(e) = (self.dialog)(cx.services.tasks, purpose, *number, post.clone())
             {
@@ -309,6 +351,8 @@ impl Feature for Media {
                 }
             }
             Command::ExportSeries(series) => self.open_export(What::Series(series), cx),
+            Command::ExportRaw(studies) => self.open_raw(What::Studies(studies), cx),
+            Command::ExportSeriesRaw(series) => self.open_raw(What::Series(series), cx),
             Command::ReadMedia(paths) => self.look(paths, cx),
             _ => {}
         }
@@ -319,6 +363,7 @@ impl Feature for Media {
         match self.pages.get_mut(&tab) {
             Some(Page::Export(page)) => page.ui(ui, cx),
             Some(Page::Import(page)) => page.ui(ui, cx),
+            Some(Page::Raw(page)) => page.ui(ui, cx),
             other => {
                 let why = match other {
                     Some(Page::Gone(why)) => why.as_str(),
@@ -334,20 +379,22 @@ impl Feature for Media {
     /// An export goes on, and shows its report at the end.
     fn tab_closed(&mut self, tab: u32) {
         self.open.remove(&tab);
-        if !matches!(self.pages.get(&tab), Some(Page::Export(p)) if p.is_running()) {
+        let runs = match self.pages.get(&tab) {
+            Some(Page::Export(page)) => page.is_running(),
+            Some(Page::Raw(page)) => page.is_running(),
+            _ => false,
+        };
+        if !runs {
             self.pages.remove(&tab);
         }
     }
 
     fn activity(&self) -> Vec<Activity> {
-        let exports = self.exports().filter_map(|(number, page)| {
-            let part = page.part()?;
-            Some(Activity {
-                title: "Exporting".into(),
-                detail: format!("{:.0} %", part * 100.0),
-                part: Some(part),
-                tab: Some(FeatureTab(Kind::Media, *number)),
-            })
+        let exports = self.running().map(|(number, part)| Activity {
+            title: "Exporting".into(),
+            detail: format!("{:.0} %", part * 100.0),
+            part: Some(part),
+            tab: Some(FeatureTab(Kind::Media, number)),
         });
         exports.collect()
     }
@@ -359,12 +406,10 @@ impl Feature for Media {
                 self.stop_looking();
             }
         }
-        for (number, page) in self.exports() {
-            if let Some(part) = page.part() {
-                let text = format!("Exporting, {:.0} %", part * 100.0);
-                if ui.button(text).clicked() {
-                    show(*number, cx);
-                }
+        for (number, part) in self.running() {
+            let text = format!("Exporting, {:.0} %", part * 100.0);
+            if ui.button(text).clicked() {
+                show(number, cx);
             }
         }
     }
@@ -373,6 +418,7 @@ impl Feature for Media {
         let fine = |page: &Page| match page {
             Page::Export(page) => page.settled(),
             Page::Import(page) => page.settled(),
+            Page::Raw(page) => page.settled(),
             Page::Gone(_) => true,
         };
         self.looking.is_empty() && self.pages.values().all(fine)
@@ -384,10 +430,13 @@ impl Feature for Media {
         for (_, page) in self.exports() {
             page.cancel();
         }
+        for (_, page) in self.raws() {
+            page.cancel();
+        }
     }
 
     fn closing(&self) -> Option<&'static str> {
-        (Arc::strong_count(&self.writing) > 1 + self.exports().count())
+        (Arc::strong_count(&self.writing) > 1 + self.exports().count() + self.raws().count())
             .then_some("Stopping the export")
     }
 
@@ -404,6 +453,10 @@ impl Feature for Media {
             Page::Import(_) => json!({
                 "tab": tab,
                 "note": "The program has started itself again. Choose the disc or folder once more.",
+            }),
+            Page::Raw(_) => json!({
+                "tab": tab,
+                "note": "The program has started itself again. Begin the export of raw data once more.",
             }),
             Page::Gone(why) => json!({ "tab": tab, "note": why }),
         });
