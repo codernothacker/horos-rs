@@ -40,10 +40,17 @@ pub struct Expected {
     pub place: [u32; 4],
     /// Row by row, 0 to 1, from the reference on the CPU.
     pub pixels: Vec<[f64; 3]>,
+    /// The same, when the values of a fused series are a little smaller or larger, as after
+    /// rounding on a graphics card. Its colours come from a table, where the next entry can
+    /// be further away than any rounding. Empty without a fused series.
+    pub rounded: Vec<Vec<[f64; 3]>>,
     /// The rows, in points from the top, where the faults of a video and the kind of a
     /// thick slab are written. They stay on the screen without annotations too.
     pub notice: Option<[f32; 2]>,
 }
+
+/// Of the width of a window.
+const ROUNDING: f64 = 2e-5;
 
 impl StudyView {
     pub fn record(&self) -> Vec<TileRecord> {
@@ -115,14 +122,28 @@ impl StudyView {
                     _ => lines,
                 };
                 let params = display(&viewport, &frame, table.as_ref(), layer);
-                let params = params.ok_or("nothing to compare")?;
+                let mut params = params.ok_or("nothing to compare")?;
+                let place = [width, height];
+                let render =
+                    |p: &_| viewer_render::reference::render(p, place).map_err(|e| e.to_string());
+                let pixels = render(&params)?;
+                let mut rounded = Vec::new();
+                if fused.is_some() && slice.is_some() {
+                    // Less than a hundredth of an entry of the table.
+                    for by in [-ROUNDING, 2.0 * ROUNDING] {
+                        if let Some(over) = &mut params.overlay {
+                            over.layer.window.center += by * over.layer.window.width;
+                        }
+                        rounded.push(render(&params)?);
+                    }
+                }
                 all.push(Expected {
                     tile: n + 1,
                     image: shown.index + 1,
                     size: [frame.width, frame.height],
                     place: cell.place,
-                    pixels: viewer_render::reference::render(&params, [width, height])
-                        .map_err(|e| e.to_string())?,
+                    pixels,
+                    rounded,
                     notice: cell.notice,
                 });
             }

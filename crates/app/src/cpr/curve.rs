@@ -665,7 +665,10 @@ impl Curve {
         let done = |(arc, p): (&Option<f64>, &Pictures)| {
             !needs_gpu || arc.is_none() || p.is_full() || p.error().is_some()
         };
-        self.sections().iter().zip(&self.cross).all(done) && self.curved.settled()
+        // A path that was found after the last drawing has no picture yet.
+        let path = self.path.as_ref();
+        let old = path.is_some_and(|p| self.curved.is_of_another(p));
+        self.sections().iter().zip(&self.cross).all(done) && !old && self.curved.settled()
     }
 
     pub fn error(&self) -> Option<String> {
