@@ -132,6 +132,14 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     steps.extend([
         tab("auto-again", Kind::Pacs, AUTO),
         Box::new(Do("auto-retrieved", retrieve_all, all_here)) as Box<dyn Step>,
+        Box::new(Do("another-patient", doubt, |app| {
+            Ok(desk(app)?.doubt.is_some())
+        })),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1600.0)),
+        Box::new(Do("another-patient-closed", no_doubt, |app| {
+            Ok(desk(app)?.doubt.is_none())
+        })),
         Box::new(TearOff(1)),
         Box::new(Dock(1)),
         tab("web-off", Kind::Web, WEB),
@@ -358,6 +366,34 @@ fn retrieve_all(app: &mut App) -> Result<(), String> {
             s.update_auto(id, &search.config)?;
             s.run_auto_now(id)
         });
+        Ok(())
+    })
+}
+
+/// As if the node had another birth date for a study that is here: that is asked about.
+fn doubt(app: &mut App) -> Result<(), String> {
+    auto(app, |d| {
+        let search = d.auto.all.first().ok_or("no search")?;
+        let found = search.state.found.first().ok_or("no study")?;
+        let mut who = viewer_pacs::PatientKey::of(&found.study);
+        who.birth_date = "19620304".into();
+        if who.birth_date == found.study.patient_birth_date {
+            return Err("it is the same birth date".into());
+        }
+        let what = viewer_pacs::RetrieveRequest {
+            study_instance_uid: found.study.study_instance_uid.clone(),
+            series_instance_uid: None,
+            expected: None,
+            patient: Some(who),
+        };
+        d.common.open_local(what, found.node);
+        Ok(())
+    })
+}
+
+fn no_doubt(app: &mut App) -> Result<(), String> {
+    auto(app, |d| {
+        d.doubt = None;
         Ok(())
     })
 }

@@ -50,7 +50,7 @@ impl Distant {
             place,
             color: if self.doubts.is_empty() { INK } else { WARN },
             chosen: false,
-            away: true,
+            away: !self.here,
         }
     }
 
@@ -66,9 +66,10 @@ impl Distant {
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         let color = if self.doubts.is_empty() { INK } else { WARN };
         let (title, day) = (self.title(), date(&self.date));
-        let place = match &self.transfer {
-            Some((text, _)) => text.clone(),
-            None => format!("not here, {}", self.place()),
+        let place = match (&self.transfer, self.here) {
+            (Some((text, _)), _) => text.clone(),
+            (None, false) => format!("not here, {}", self.place()),
+            (None, true) => format!("here, {}", self.place()),
         };
         let spoken = format!("History: {title}, {day}, {place}");
         response.widget_info(|| WidgetInfo::labeled(Role::Button, true, &spoken));
@@ -77,8 +78,12 @@ impl Distant {
         }
         let left = rect.left() + 12.0;
         let dot = pos2(left, rect.top() + 11.5);
-        ui.painter()
-            .circle_stroke(dot, 3.5, Stroke::new(1.5, color));
+        match self.here {
+            true => ui.painter().circle_filled(dot, 3.5, color),
+            false => ui
+                .painter()
+                .circle_stroke(dot, 3.5, Stroke::new(1.5, color)),
+        };
         let room = rect.right() - left - 20.0;
         let line = |y: f32, words: &str, size, weight, color| {
             let words = look::widgets::line(ui, words, size, weight, color, room);
@@ -89,6 +94,7 @@ impl Distant {
         let short = match (&self.transfer, self.doubts.is_empty()) {
             (Some((text, _)), _) => text.as_str(),
             (None, true) => "not here",
+            (None, false) if self.here => "doubtful",
             (None, false) => "doubtful, not here",
         };
         let below = format!("{day}  {short}");
@@ -154,21 +160,30 @@ pub fn panel(ui: &Ui, all: &[Distant], services: Services) {
                     };
                     let day = date(&study.date);
                     ui.colored_label(DIM, format!("{day}, on {}{images}", study.node_name));
-                    ui.label("Not in this library yet.");
+                    ui.label(match study.here {
+                        true => "The library has it, but perhaps for another patient.",
+                        false => "Not in this library yet.",
+                    });
                     if let Some(doubt) = study.doubt() {
                         warn(ui, &doubt);
-                        warn(
-                            ui,
-                            "It is not joined with this patient: the library sorts it in by its \
-                             own data.",
-                        );
+                        if !study.here {
+                            warn(
+                                ui,
+                                "It is not joined with this patient: the library sorts it in by \
+                                 its own data.",
+                            );
+                        }
                     }
                     if let Some((text, problem)) = &study.transfer {
                         let color = if *problem { theme::ERROR } else { theme::ACCENT };
                         ui.colored_label(color, text);
                     }
                     ui.add_space(4.0);
-                    if button(ui, "Retrieve and open", true).clicked() {
+                    let open = match study.here {
+                        true => "Compare and open…",
+                        false => "Retrieve and open",
+                    };
+                    if button(ui, open, true).clicked() {
                         fetch(study, services);
                         done = true;
                     }
@@ -206,6 +221,7 @@ mod tests {
             modalities: vec!["CT".into()],
             description: "Chest".into(),
             images: Some(3),
+            here: false,
             doubts: Vec::new(),
             transfer: None,
         }
@@ -244,6 +260,9 @@ mod tests {
         assert_eq!(study.place(), "on Archive, doubtful");
         assert!(study.moment("2020".into(), 0.0).what.ends_with("doubtful"));
         assert!(study.doubt().unwrap().contains("another name"));
-        assert_eq!(study.moment(String::new(), 0.0).color, WARN);
+        let moment = study.moment(String::new(), 0.0);
+        assert_eq!((moment.color, moment.away), (WARN, true));
+        study.here = true;
+        assert!(!study.moment(String::new(), 0.0).away);
     }
 }

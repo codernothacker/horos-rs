@@ -983,6 +983,65 @@ fn studies_on_other_nodes_are_beside_those_that_are_here() {
     });
 }
 
+/// The library has a study of the node with another ID: it stays on the line, with the doubt,
+/// and is fetched again only when somebody wants that.
+#[test]
+fn a_study_that_is_here_with_another_id_stays_on_the_line() {
+    let folder = tempfile::tempdir().unwrap();
+    let there = archive_of_patient();
+    let mut p = patient(folder.path(), there.port);
+    let study = study_of(&mut p, "EX-2100");
+    let has = |b: &[u8], text: &[u8]| b.windows(text.len()).any(|w| w == text);
+    let library = app(&mut p).library().unwrap().clone();
+    let mut paths = Vec::new();
+    for (name, mut file) in make_test_data::network::archive() {
+        if has(&file, b"20240115") {
+            let at = file.windows(7).position(|w| w == b"EX-2100").unwrap();
+            file[at..at + 7].copy_from_slice(b"QQ-9999");
+            let path = folder.path().join(name.replace(['/', '\\'], "-"));
+            std::fs::write(&path, file).unwrap();
+            paths.push(path);
+        }
+    }
+    assert!(!paths.is_empty());
+    let job = library.import(paths, viewer_library::ImportOptions::default());
+    assert_eq!(job.unwrap().wait().unwrap().failed, 0);
+
+    let node = id(&mut p, "archive");
+    app(&mut p).settings_mut().pacs.on_demand = vec![node.0];
+    app(&mut p).settings_mut().browser.view = crate::browser::View::Patients;
+    app(&mut p).browser.select(0, study);
+    until(&mut p, "answer", |a| {
+        a.features.pacs.distant().0.len() == 2 && desk(a).on_demand.settled()
+    });
+    let distant = app(&mut p).features.pacs.distant().0;
+    assert!(distant[0].here);
+    assert_eq!(
+        distant[0].doubts,
+        ["other data of the patient in the library"]
+    );
+    p.run_steps(3);
+    p.get_by_label_contains("Jan 2024 CT archive, doubtful")
+        .click();
+    p.run_steps(3);
+    p.get_by_label("The library has it, but perhaps for another patient.");
+    p.get_by_label("Compare and open…").click();
+    p.run_steps(2);
+    until(&mut p, "question", |a| desk(a).doubt.is_some());
+    p.run_steps(3);
+    assert!(desk(app(&mut p)).retrieves.list.is_empty());
+    p.get_by_label("QQ-9999");
+    p.get_by_label("Retrieve again").click();
+    p.run_steps(2);
+    until(&mut p, "opened", |a| {
+        view(a).is_some_and(StudyView::settled) && desk(a).retrieves.active() == 0
+    });
+    // Now there is one that surely is of this patient.
+    let shown = view(app(&mut p)).unwrap().study;
+    assert_eq!(library.study(shown).unwrap().unwrap().patient_id, "EX-2100");
+    assert_eq!(app(&mut p).features.pacs.distant().0.len(), 1);
+}
+
 #[test]
 fn a_search_repeats_and_fetches_what_is_new() {
     let folder = tempfile::tempdir().unwrap();
@@ -1122,10 +1181,18 @@ fn the_same_uid_of_another_patient_is_not_taken_for_the_study() {
     assert!(desk(app(&mut p)).doubt.is_none() && view(app(&mut p)).is_none());
     with_desk(&mut p, |d, _| {
         let last = d.retrieves.list.last().unwrap().what.clone();
-        let (uid, who) = (last.study_instance_uid, last.patient.unwrap());
-        d.common.open_local(&uid, who, id_of);
+        d.common.open_local(last, id_of);
     });
     until(&mut p, "question", |a| desk(a).doubt.is_some());
+    p.run_steps(3);
+    // The node may have been corrected. This one still says the same.
+    let before = desk(app(&mut p)).retrieves.list.len();
+    p.get_by_label("Retrieve again").click();
+    p.run_steps(2);
+    assert_eq!(desk(app(&mut p)).retrieves.list.len(), before + 1);
+    until(&mut p, "question", |a| {
+        desk(a).doubt.is_some() && desk(a).retrieves.active() == 0
+    });
     p.run_steps(3);
     p.get_by_label("Open anyway").click();
     p.run_steps(2);
@@ -1163,12 +1230,17 @@ fn a_study_without_a_patient_is_not_opened_without_a_word() {
     search(&mut p, true);
     searched(&mut p);
     select(&mut p, "EX-2010");
-    p.get_by_label_contains("Patient unknown here");
+    p.get_by_label_contains("Too little is known here");
     let archive = id(&mut p, "archive");
     with_desk(&mut p, |d, _| {
         let study = &d.query.selected_row().unwrap().study;
-        let (uid, who) = (study.study_instance_uid.clone(), PatientKey::of(study));
-        d.common.open_local(&uid, who, archive);
+        let what = viewer_pacs::RetrieveRequest {
+            study_instance_uid: study.study_instance_uid.clone(),
+            series_instance_uid: None,
+            expected: None,
+            patient: Some(viewer_pacs::PatientKey::of(study)),
+        };
+        d.common.open_local(what, archive);
     });
     until(&mut p, "question", |a| desk(a).doubt.is_some());
     p.run_steps(3);
