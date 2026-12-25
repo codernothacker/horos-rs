@@ -50,6 +50,13 @@ fn close(p: &mut Program) {
     until(p, "closed", |a| view(a).is_none());
 }
 
+/// Those that are printed with nothing left out.
+pub fn printed_kinds() -> Vec<Roi> {
+    let mut all = all_kinds();
+    all.retain(|r| !matches!(r.shape, Shape::Layer(_)));
+    all
+}
+
 pub fn all_kinds() -> Vec<Roi> {
     let p = Point::new;
     let shapes = [

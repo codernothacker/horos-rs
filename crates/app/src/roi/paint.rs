@@ -1033,7 +1033,7 @@ mod tests {
 
     #[test]
     fn a_moved_outline_is_the_one_of_before_elsewhere() {
-        for roi in crate::roi::all_kinds() {
+        for roi in crate::roi::store_tests::all_kinds() {
             let moved = |x, y| Roi {
                 shape: roi.shape.translated(x, y),
                 ..roi.clone()
