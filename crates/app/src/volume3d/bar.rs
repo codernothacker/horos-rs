@@ -16,7 +16,7 @@ use super::window::Window;
 use crate::look::{Glyph, widgets};
 use crate::mpr::bar::{self, item, row};
 use crate::mpr::icons::Icon;
-use crate::mpr::look::{Unit, full_range, presets};
+use crate::mpr::look::{CLUTS, Unit, full_range, presets};
 use crate::theme;
 use crate::toolbar::floating::{self, About, Row, Stage, Way};
 use crate::toolbar::{self, Entry, Place};
@@ -24,6 +24,7 @@ use crate::viewer::icons::Icon::Movie;
 use eframe::egui::{
     self, Button, Checkbox, Color32, DragValue, Key, Label, RichText, Slider, Ui, vec2,
 };
+use std::sync::Arc;
 use viewer_engine::person_name;
 use viewer_flight::Fill;
 use viewer_types::Window as Levels;
@@ -413,7 +414,7 @@ fn fusion(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     let Some(scene) = w.scene_mut() else {
         return;
     };
-    let volume = scene.mode == Mode::Volume;
+    let volume_rendering = scene.mode == Mode::Volume;
     let mut remove = false;
     toolbar::group(ui, "Fusion", |ui| {
         toolbar::rows(ui, |ui| {
@@ -452,21 +453,22 @@ fn fusion(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
                     over.opacity = percent / 100.0;
                 }
             });
-            // In a volume rendering it always grows with the value.
-            if !volume {
-                row(ui, "", NAMES, |ui| {
-                    let kind = match over.look.by_value {
-                        true => "Grows with the value",
-                        false => "Same everywhere",
-                    };
-                    toolbar::popup(ui, "Kind of opacity", kind, MENU, true, |ui| {
+            row(ui, "On top:", NAMES, |ui| {
+                let shown = CLUTS[over.look.clut].name;
+                toolbar::popup(ui, "Series on top", shown, MENU, true, |ui| {
+                    ui.set_width(270.0);
+                    ui.label(RichText::new(&over.name).color(theme::DIM));
+                    let volume = Arc::clone(over.volume());
+                    bar::levels_of(ui, Some(&volume), &mut over.look);
+                    ui.separator();
+                    ui.checkbox(&mut over.own_window, "Dragging changes the window on top");
+                    // In a volume rendering it always grows with the value.
+                    if !volume_rendering {
+                        ui.separator();
                         bar::opacity_kind(ui, &mut over.look, &mut over.opacity);
-                    });
+                    }
                 });
-            }
-            let volume = over.volume().clone();
-            bar::levels_of(ui, Some(&volume), &mut over.look);
-            ui.checkbox(&mut over.own_window, "Dragging changes the window on top");
+            });
         });
     });
     if remove {

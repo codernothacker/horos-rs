@@ -94,6 +94,7 @@ fn a_series_is_laid_over_and_taken_away() {
     // A drag is for the one below, or for the one on top.
     let before = (s_window(&mut p, tab), over(&mut p, tab).look.window);
     scene(&mut p, tab).drag_window(30.0, 0.0);
+    open_menu(&mut p, "Series on top");
     click(&mut p, "Dragging changes the window on top");
     assert!(over(&mut p, tab).own_window);
     let between = s_window(&mut p, tab);

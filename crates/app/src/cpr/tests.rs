@@ -984,7 +984,7 @@ fn a_path_is_kept_in_a_file() {
     }
 
     // Both can be found.
-    tool(&mut p, "Path File");
+    testing::open_menu(&mut p, "Path File");
     assert!(p.query_by_label("Save curved path...").is_some());
     assert!(p.query_by_label("Open curved path...").is_some());
 }
