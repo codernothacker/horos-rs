@@ -347,7 +347,7 @@ impl Browser {
             if std::mem::take(&mut self.open_actions) {
                 Popup::toggle_id(ui.ctx(), Popup::default_response_id(&more));
             }
-            Popup::menu(&more).show(|ui| self.page_menu(ui, cx));
+            Popup::menu(&more).show(|ui| look::search::in_reach(ui, |ui| self.page_menu(ui, cx)));
         });
     }
 
@@ -515,7 +515,7 @@ impl Browser {
         if card.double_clicked() && series.frame_count > 0 && !rois {
             self.open(series.study, Some(series.id), &mut cx.requests);
         }
-        card.context_menu(|ui| self.series_actions(ui, cx));
+        card.context_menu(|ui| look::search::in_reach(ui, |ui| self.series_actions(ui, cx)));
         let card = card.on_hover_cursor(CursorIcon::PointingHand);
         let mut hint = words::series(series);
         if let Some(note) = note {

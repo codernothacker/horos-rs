@@ -141,7 +141,7 @@ impl Browser {
         if std::mem::take(&mut self.open_actions) && button.enabled() {
             Popup::toggle_id(ui.ctx(), Popup::default_response_id(&button));
         }
-        Popup::menu(&button).show(|ui| self.actions(ui, cx));
+        Popup::menu(&button).show(|ui| search::in_reach(ui, |ui| self.actions(ui, cx)));
         ui.colored_label(theme::DIM, text);
         if let Some(text) = self.papers().map(super::Papers::text)
             && selected == 1
@@ -254,7 +254,7 @@ impl Browser {
         }
         if !self.series_selected.is_empty() {
             ui.separator();
-            self.series_actions(ui, cx);
+            search::sub(ui, "Selected series", |ui| self.series_actions(ui, cx));
         }
     }
 

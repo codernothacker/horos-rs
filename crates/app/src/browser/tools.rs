@@ -157,7 +157,8 @@ impl Browser {
             Tool::Marked => return self.marked_tool(ui, some, cx),
             Tool::More => {
                 let more = toolbar::button(ui, "More", Icon::More, false, "More");
-                Popup::menu(&more).show(|ui| self.list_menu(ui, cx));
+                Popup::menu(&more)
+                    .show(|ui| look::search::in_reach(ui, |ui| self.list_menu(ui, cx)));
                 return;
             }
             Tool::Import => (
@@ -226,7 +227,8 @@ impl Browser {
         let button = ui.add_enabled_ui(enabled, |ui| toolbar::button(ui, name, icon, on, hint));
         let button = button.inner;
         if tool == Tool::Import {
-            Popup::menu(&button).show(|ui| self.import_entries(ui, cx));
+            Popup::menu(&button)
+                .show(|ui| look::search::in_reach(ui, |ui| self.import_entries(ui, cx)));
             return;
         }
         if !button.clicked() {
@@ -285,7 +287,7 @@ impl Browser {
             toolbar::button(ui, marked.short(), Icon::Marked(marked), false, hint)
         });
         let button = button.inner;
-        button.context_menu(|ui| self.marked_entries(ui, cx));
+        button.context_menu(|ui| look::search::in_reach(ui, |ui| self.marked_entries(ui, cx)));
         if button.clicked() {
             ui.close();
             self.open_marked(marked, cx);

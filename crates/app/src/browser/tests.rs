@@ -896,6 +896,33 @@ fn deleting_while_an_import_runs_loses_nothing_else() {
     assert_eq!(images_in_list(&mut p), 2 + good_files(400));
 }
 
+/// All packages add to this menu, and a window can be low.
+#[test]
+fn every_entry_of_the_actions_is_in_reach() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    idle(&mut p);
+    let place = (0..3).find(|i| app(&mut p).browser.row(*i).unwrap().patient_id == "EX-0001");
+    select(&mut p, &[place.unwrap()]);
+    p.get_by_label_contains("Coronal, tall pixels").click();
+    p.run_steps(2);
+    for height in [600.0, 420.0] {
+        p.set_size(egui::vec2(1000.0, height));
+        p.run_steps(4);
+        click(&mut p, "Actions");
+        p.run_steps(4);
+        let last = "Selected series";
+        p.get_by_label_contains(last).scroll_to_me();
+        p.run_steps(20);
+        let entry = p.get_by_label_contains(last).rect();
+        let window = p.ctx.content_rect();
+        assert!(window.contains_rect(entry), "{entry:?} in {window:?}");
+        p.key_press(egui::Key::Escape);
+        p.run_steps(4);
+    }
+}
+
 #[test]
 fn a_series_is_deleted_and_the_rest_stays() {
     let folder = tempfile::tempdir().unwrap();
@@ -908,6 +935,7 @@ fn a_series_is_deleted_and_the_rest_stays() {
     p.get_by_label_contains("Coronal, tall pixels").click();
     p.run_steps(2);
     click(&mut p, "Actions");
+    click(&mut p, "Selected series");
     click(&mut p, "Delete this series…");
     idle(&mut p);
     p.get_by_label("Delete 1 series with 12 images?");
@@ -1384,6 +1412,7 @@ fn series_are_opened_and_fused_in_mpr_from_the_list() {
     p.get_by_label_contains(&card(axial)).click();
     p.run_steps(2);
     click(&mut p, "Actions");
+    click(&mut p, "Selected series");
     click(&mut p, "Open in MPR");
     assert_eq!(app(&mut p).feature_window(tab(1)), Some(false));
 
@@ -1393,6 +1422,7 @@ fn series_are_opened_and_fused_in_mpr_from_the_list() {
         .click_modifiers(CTRL);
     p.run_steps(2);
     click(&mut p, "Actions");
+    click(&mut p, "Selected series");
     assert!(p.query_by_label("Open in MPR").is_none());
     p.get_by_label("Fuse in MPR").hover();
     p.run_steps(4);
