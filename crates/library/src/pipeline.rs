@@ -311,7 +311,8 @@ fn find(
         let mut folders = vec![source];
         while let Some(folder) = folders.pop() {
             // The library must not import its own files.
-            if own && folder.starts_with(&shared.library.root) {
+            let made = shared.library.root.join(MADE);
+            if own && folder.starts_with(&shared.library.root) && !folder.starts_with(made) {
                 continue;
             }
             let mut entries = match folder.read_dir() {

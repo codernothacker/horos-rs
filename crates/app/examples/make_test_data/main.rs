@@ -40,7 +40,7 @@ fn main() {
         Some("viewer") => Some(viewer::make(&folder)),
         Some("video") => Some(video::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
-        Some("home") => Some(body::make(&folder)),
+        Some("home" | "data") => Some(body::make(&folder)),
         Some("compare") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
         // The same studies: they have what belongs together, and what does not.

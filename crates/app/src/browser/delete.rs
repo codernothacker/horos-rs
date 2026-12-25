@@ -322,9 +322,10 @@ impl Browser {
         }
     }
 
+    /// Or their files are being replaced: then a window would miss them.
     pub(super) fn deletes(&self, study: StudyId) -> bool {
         let deleting = self.deleting.as_ref();
-        deleting.is_some_and(|d| d.studies.contains(&study))
+        deleting.is_some_and(|d| d.studies.contains(&study)) || self.packs(study)
     }
 
     pub(super) fn go_on_deleting(&mut self, ctx: &egui::Context, cx: &mut BrowserContext) {

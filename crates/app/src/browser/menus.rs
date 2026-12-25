@@ -11,6 +11,27 @@ use std::sync::Arc;
 use viewer_library::{AlbumKind, SeriesId, StudyStatus};
 
 impl Browser {
+    pub(super) fn import_entries(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        // The dialogs of Windows choose either files or a folder.
+        if ui.button("Import Files…").clicked() {
+            cx.requests.push(Request::PickFiles);
+        }
+        if ui.button("Import Folder…").clicked() {
+            cx.requests.push(Request::PickFolder);
+        }
+        self.more_imports(ui);
+    }
+
+    /// What comes from no DICOM file on this computer.
+    pub fn more_imports(&mut self, ui: &mut Ui) {
+        if ui.button("Import Raw Data…").clicked() {
+            self.ask_raw();
+        }
+        if ui.button("Import from URL…").clicked() {
+            self.ask_url();
+        }
+    }
+
     /// Messages about what was done or went wrong.
     pub(super) fn notes_ui(&mut self, ui: &mut Ui) {
         if self.notes.is_empty() {
@@ -197,6 +218,15 @@ impl Browser {
         {
             self.show_merged();
         }
+        let hint = "Without loss. Files that are compressed with loss stay as they are.";
+        for (text, how) in [
+            ("Compress DICOM files…", viewer_media::Recode::Compress),
+            ("Decompress DICOM files…", viewer_media::Recode::Decompress),
+        ] {
+            if ui.button(text).on_hover_text(hint).clicked() {
+                self.ask_pack(how);
+            }
+        }
         search::sub(ui, "Add to album", |ui| {
             let overview = Arc::clone(&self.overview);
             for album in &overview.albums {
@@ -277,6 +307,12 @@ impl Browser {
             ui.separator();
             if ui.button("Create Default Albums").clicked() {
                 self.create_default_albums();
+            }
+            if ui.button("Save Albums…").clicked() {
+                self.ask_save_albums();
+            }
+            if ui.button("Import Albums…").clicked() {
+                self.ask_import_albums();
             }
             ui.separator();
             let all = self.query.album.is_none();

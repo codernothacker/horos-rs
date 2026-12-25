@@ -22,6 +22,7 @@ mod lut;
 mod orientation;
 mod overlay;
 mod pixel;
+mod raw;
 mod stream;
 mod suv;
 mod text;
@@ -41,6 +42,9 @@ pub use image::{
 pub use orientation::ImageSides;
 pub use overlay::Overlay;
 pub use pixel::StoredFrame;
+pub use raw::{
+    RawAbout, RawError, RawFit, RawFormat, RawKind, RawPreview, raw_preview, raw_to_dicom,
+};
 pub use stream::EncodedStream;
 pub use suv::{LocalTime, SuvBasis, SuvError, SuvFactor};
 pub use text::decode_bytes;

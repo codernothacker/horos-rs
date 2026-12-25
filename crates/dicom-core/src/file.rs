@@ -33,7 +33,7 @@ const MAX_FRAMES: u64 = 1 << 20;
 /// Number of frames that is not questioned.
 const FEW_FRAMES: u64 = 1 << 12;
 /// Largest number of encoded bytes read for one frame.
-const MAX_FRAME_BYTES: u64 = 1 << 31;
+pub(crate) const MAX_FRAME_BYTES: u64 = 1 << 31;
 
 /// Header fields that apply to the whole file. Text is `None` when absent or
 /// empty. Everything else is in [`DicomFile::data_set`].

@@ -691,7 +691,7 @@ impl Browser {
             let import = ui.add_enabled_ui(ready, |ui| {
                 widgets::pill(ui, size, Some(Glyph::Import), "Import")
             });
-            Popup::menu(&import.inner).show(|ui| import_entries(ui, cx));
+            Popup::menu(&import.inner).show(|ui| self.import_entries(ui, cx));
         });
     }
 
@@ -810,16 +810,6 @@ fn row_height(size: Size) -> f32 {
     match size {
         Size::Usual => 70.0,
         Size::Small => 56.0,
-    }
-}
-
-pub(super) fn import_entries(ui: &mut Ui, cx: &mut BrowserContext) {
-    // The dialogs of Windows choose either files or a folder.
-    if ui.button("Import Files…").clicked() {
-        cx.requests.push(Request::PickFiles);
-    }
-    if ui.button("Import Folder…").clicked() {
-        cx.requests.push(Request::PickFolder);
     }
 }
 

@@ -84,6 +84,8 @@ pub enum FlowPart {
     Combine,
     /// The start screen with the patients.
     Home,
+    /// What changes how studies and files are kept, and other ways into the library.
+    Data,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -229,6 +231,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
                         "home" => FlowPart::Home,
+                        "data" => FlowPart::Data,
                         other => return Err(format!("unknown part {other}")),
                     };
                     continue;

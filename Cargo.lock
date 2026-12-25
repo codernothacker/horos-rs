@@ -4301,6 +4301,7 @@ dependencies = [
  "viewer-deid",
  "viewer-dicom-core",
  "viewer-engine",
+ "viewer-fetch",
  "viewer-film",
  "viewer-library",
  "viewer-media",
@@ -4365,6 +4366,7 @@ dependencies = [
  "openjp2",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.24",
  "turbojpeg-sys",
  "viewer-types",
@@ -4379,6 +4381,18 @@ dependencies = [
  "thiserror 2.0.24",
  "viewer-dicom-core",
  "viewer-types",
+]
+
+[[package]]
+name = "viewer-fetch"
+version = "0.0.1"
+dependencies = [
+ "rcgen",
+ "rustls",
+ "rustls-native-certs",
+ "tempfile",
+ "thiserror 2.0.24",
+ "zip",
 ]
 
 [[package]]

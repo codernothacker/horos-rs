@@ -62,7 +62,7 @@ pub use error::{Error, Result};
 pub use filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
 pub use health::Loss;
 pub use import::{
-    FileIssue, FileProblem, ImportEvent, ImportJob, ImportMode, ImportOptions, ImportSummary,
+    FileIssue, FileProblem, ImportEvent, ImportJob, ImportMode, ImportOptions, ImportSummary, MADE,
     Received, StopReason, WatchOptions,
 };
 pub use library::Library;

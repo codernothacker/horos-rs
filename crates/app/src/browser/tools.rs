@@ -226,7 +226,7 @@ impl Browser {
         let button = ui.add_enabled_ui(enabled, |ui| toolbar::button(ui, name, icon, on, hint));
         let button = button.inner;
         if tool == Tool::Import {
-            Popup::menu(&button).show(|ui| super::patients::import_entries(ui, cx));
+            Popup::menu(&button).show(|ui| self.import_entries(ui, cx));
             return;
         }
         if !button.clicked() {

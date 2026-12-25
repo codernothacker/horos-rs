@@ -9,6 +9,7 @@ mod browser;
 mod combine;
 mod compare;
 mod cpr;
+mod data;
 mod handover;
 mod home;
 mod media;
@@ -483,6 +484,7 @@ impl Flow {
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Home => home::steps(),
+            FlowPart::Data => data::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

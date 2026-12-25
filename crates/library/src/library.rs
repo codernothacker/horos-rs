@@ -118,6 +118,11 @@ impl Library {
         backup::back_up(&self.inner.root, &*self.inner.fs, age, cancel)
     }
 
+    /// Bytes free on the drive of the library.
+    pub fn available_space(&self) -> Result<u64> {
+        self.inner.available_space()
+    }
+
     pub fn root(&self) -> &Path {
         &self.inner.root
     }

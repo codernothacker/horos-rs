@@ -88,6 +88,10 @@ fn or_none(text: String) -> String {
 }
 
 impl MergeDialog {
+    pub fn agree(&mut self) {
+        self.decided = true;
+    }
+
     pub fn arrived(&mut self, facts: Result<Facts, String>) {
         // "Cancel" is at another place now, so it has to get the focus again.
         self.focused = false;
@@ -373,6 +377,16 @@ impl Browser {
         self.change(move |library| Done::Merged {
             study: into,
             result: merge(library, into, &asked),
+        });
+    }
+
+    /// All that was merged into it. For `--flow`.
+    pub fn take_apart(&mut self, study: StudyId) {
+        self.change(move |library| {
+            let parts = library.parts(study).map_err(|e| e.to_string());
+            let all = |p: Vec<StudyPart>| p.iter().map(|p| p.study.id).collect::<Vec<_>>();
+            let result = parts.and_then(|p| library.unmerge(&all(p)).map_err(|e| e.to_string()));
+            Done::Merged { study, result }
         });
     }
 

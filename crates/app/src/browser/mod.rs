@@ -1,6 +1,7 @@
 //! The study list: albums, search, table, the series of the selected study, and what can be
 //! done with studies.
 
+mod album_file;
 mod albums;
 mod autoclean;
 mod card;
@@ -10,21 +11,24 @@ mod data_tests;
 mod dates;
 mod decide;
 mod delete;
-mod dialog;
+pub mod dialog;
 pub mod filter;
 mod history;
 mod icons;
 mod importing;
+pub mod incoming;
 mod lower;
 mod menus;
 mod merge;
 mod names;
 mod outline;
+mod pack;
 mod page;
 mod papers;
 mod patients;
 #[cfg(test)]
 mod patients_tests;
+mod raw;
 mod selection;
 mod settings;
 mod side;
@@ -35,6 +39,7 @@ mod tests;
 mod thumbnails;
 mod tool_icons;
 mod tools;
+mod url;
 mod words;
 mod work;
 
@@ -64,6 +69,7 @@ use lower::Large;
 use outline::Outline;
 use selection::Selection;
 use std::collections::{BTreeSet, HashMap};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
@@ -90,6 +96,8 @@ pub enum Request {
     PickFiles,
     /// Brings all windows and tabs with studies to the front.
     ShowViewers,
+    /// A folder of [`incoming`].
+    Import(PathBuf),
     CancelImport,
     /// Shows the menu bar, or hides it.
     ShowMenu,
@@ -242,6 +250,11 @@ pub struct Browser {
     scroll_to: Option<Reveal>,
     dialog: Option<Dialog>,
     deleting: Option<Deleting>,
+    /// Files are being compressed or decompressed.
+    packing: Option<pack::Packing>,
+    incoming: Option<incoming::Incoming>,
+    /// For the open dialog.
+    raw_picture: Option<Result<viewer_dicom_core::RawPreview, String>>,
     jobs: Vec<Job>,
     changes: Changes,
     running: usize,
@@ -313,6 +326,9 @@ impl Browser {
             scroll_to: None,
             dialog: None,
             deleting: None,
+            packing: None,
+            incoming: None,
+            raw_picture: None,
             jobs: Vec::new(),
             changes: Changes::default(),
             running: 0,
@@ -462,6 +478,8 @@ impl Browser {
             && self.jobs.is_empty()
             && self.running == 0
             && self.deleting.is_none()
+            && self.packing.is_none()
+            && self.incoming.is_none()
             && !self.locating
             && self.go_to.is_none()
             && !self.preview_due
@@ -488,6 +506,16 @@ impl Browser {
     pub fn trouble(&self) -> Option<&str> {
         let mut errors = self.notes.iter().rev().filter(|n| n.error);
         errors.next().map(|n| n.text.as_str())
+    }
+
+    /// The last message, for `--flow`.
+    pub fn said(&self) -> Option<&str> {
+        self.notes.last().map(|n| n.text.as_str())
+    }
+
+    pub fn album_named(&self, name: &str) -> Option<AlbumId> {
+        let albums = &self.overview.albums;
+        albums.iter().find(|a| a.name == name).map(|a| a.id)
     }
 
     pub fn close_notes(&mut self) {
@@ -798,6 +826,11 @@ impl Browser {
         self.dragged(ui.ctx());
         self.dialogs(ui.ctx(), cx);
         self.go_on_deleting(ui.ctx(), cx);
+        self.go_on_packing(ui.ctx(), cx);
+        if self.incoming.is_some() {
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(100));
+        }
         // What was clicked in this frame starts now, not with the next one.
         self.update(cx.services);
     }
