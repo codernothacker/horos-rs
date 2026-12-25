@@ -21,6 +21,7 @@ pub mod pacs;
 pub mod print;
 pub mod report;
 pub mod roi;
+pub mod tools;
 pub mod video;
 pub mod viewer;
 pub mod volume3d;
@@ -54,6 +55,7 @@ fn main() {
             Some(made.and_then(|n| Ok(n + media::with_rois(&folder)?)))
         }
         Some("report") => Some(report::make(&folder)),
+        Some("tools") => Some(tools::make(&folder)),
         Some("roi") => Some(roi::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,

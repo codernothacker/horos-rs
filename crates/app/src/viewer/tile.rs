@@ -1,14 +1,17 @@
 //! One tile: a series, how it is shown, and what the mouse does to it.
 
 use super::Settings;
-use super::cell::Cell;
+use super::cell::{Cell, Images};
+use super::changes::{Changes, Meaning, SavedChanges};
 use super::cine::Player;
 use super::controls;
 use super::fusion::{Mark, Over, SavedOver};
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
+use super::made::Recipe;
 use super::mouse::{Buttons, Drag};
+use super::order::{By, SavedOrder};
 use super::settings::Annotations;
 use super::slab::Slab;
 use super::text;
@@ -24,8 +27,8 @@ use eframe::egui::{
 use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationLine, Command, CursorHit, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
-    Interpolation, LoadedFrame, Rect as Area, Series, SeriesGeometry, Tiling, ViewState, Viewport,
+    AnnotationLine, Command, CursorHit, Edits, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
+    Interpolation, LoadedFrame, Rect as Area, Series, Tiling, ViewState, Viewport, WindowChoice,
     color_table, probe,
 };
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
@@ -48,6 +51,8 @@ pub struct Kept {
     pub only_keys: bool,
     pub slab: Option<Slab>,
     pub over: Option<SavedOver>,
+    pub changes: SavedChanges,
+    pub order: Option<SavedOrder>,
     /// Screen pixels per point.
     pub scale: f64,
 }
@@ -55,7 +60,7 @@ pub struct Kept {
 /// A series in a tile.
 pub struct Content {
     pub row: SeriesRow,
-    series: Series,
+    pub(super) series: Series,
     /// Its frame is the current one, also when several images are shown.
     pub viewport: Viewport,
     /// Screen pixels per point when it was last drawn, or 0.
@@ -65,6 +70,15 @@ pub struct Content {
     pub(super) slab: Option<Slab>,
     /// Another series on top, see `fusion.rs`.
     pub(super) over: Option<Over>,
+    /// To the values, see `changes.rs`.
+    pub(super) changes: Changes,
+    /// Of the values on the screen, and the windows that others had.
+    pub(super) meaning: Option<Meaning>,
+    pub(super) windows: Vec<(Meaning, WindowChoice)>,
+    /// To be done when all files are read, and whether to go to the first image.
+    pub(super) sort_soon: Option<(By, bool)>,
+    /// ROIs lie on the images.
+    pub(super) has_rois: bool,
     cells: Vec<Cell>,
     /// What the loader was last told. `None` while the tile is not visible.
     focus: Option<Focus>,
@@ -223,6 +237,11 @@ impl Content {
             tiling: Tiling::default(),
             slab: None,
             over: None,
+            changes: Changes::default(),
+            meaning: None,
+            windows: Vec::new(),
+            sort_soon: None,
+            has_rois: false,
             cells: vec![Cell::default()],
             focus: None,
             free: Rect::EVERYTHING,
@@ -250,16 +269,19 @@ impl Content {
             only_keys: self.key_images.only(),
             slab: self.slab,
             over: self.over.as_ref().map(Over::save),
+            changes: self.save_changes(),
+            order: self.key_images.save_order(),
             scale: self.scale,
         }
     }
 
     /// Shows the images in the same way as before they were read again.
-    pub fn restore(&mut self, kept: &Kept) {
+    pub fn restore(&mut self, kept: &Kept, loader: &FrameLoader) {
         let (before, last) = (&kept.viewport, kept.source.as_ref());
         self.set_grid(kept.grid);
         self.tiling.first = kept.first;
         self.slab = kept.slab;
+        self.restore_changes(&kept.changes, loader);
         let at = |i: &usize| self.series.frame_ref(*i);
         let place = (0..self.series.len()).find(|i| last.is_some() && at(i) == last);
         let old = before.state();
@@ -292,10 +314,20 @@ impl Content {
     pub fn renew(&mut self, row: SeriesRow, entries: Vec<FrameEntry>, loader: &FrameLoader) {
         self.row = row;
         self.key_images = self.key_images.renewed(entries);
+        if self.follow_frames(loader)
+            && let Some(by) = self.order().by.filter(|_| !self.order().flipped)
+        {
+            self.sort_soon.get_or_insert((by, false));
+        }
+    }
+
+    /// The images have another order, or there are more. The one on the screen stays there.
+    /// Returns whether something is different.
+    pub(super) fn follow_frames(&mut self, loader: &FrameLoader) -> bool {
         let frames = self.key_images.frames();
         let old = (0..self.series.len()).filter_map(|i| self.series.frame_ref(i));
         if frames.iter().eq(old.clone()) {
-            return;
+            return false;
         }
         let mut now: HashMap<&FrameRef, usize> = HashMap::new();
         for (i, frame) in frames.iter().enumerate() {
@@ -323,6 +355,7 @@ impl Content {
         if self.focus.take().is_some() {
             self.aim();
         }
+        true
     }
 
     /// Takes over what the videos on the screen say about themselves: frames that the file
@@ -499,6 +532,9 @@ impl Content {
         for (i, _) in self.wanted() {
             (i..i + more).for_each(|i| self.series.retry(i));
         }
+        if let Some(mask) = &self.changes.mask {
+            mask.series.retry(0);
+        }
     }
 
     /// Frames to show, with the number of their cell.
@@ -512,7 +548,7 @@ impl Content {
     pub fn state(&self) -> State {
         let frame = self.viewport.state().frame;
         match self.current() {
-            Some(cell) => cell.state(&self.series, frame, self.slab),
+            Some(cell) => cell.state(&self.series, frame, &self.recipe(frame)),
             None => State::Failed("the series has no images".into()),
         }
     }
@@ -525,7 +561,13 @@ impl Content {
         }
         self.wanted()
             .iter()
-            .all(|(i, cell)| done(self.cells[*cell].state(&self.series, *i, self.slab)))
+            .all(|(i, cell)| done(self.cell_state(*cell, *i)))
+            && self.sort_soon.is_none()
+            && self.changes.flatten == self.changes.flat.is_some()
+    }
+
+    fn cell_state(&self, cell: usize, index: usize) -> State {
+        self.cells[cell].state(&self.series, index, &self.recipe(index))
     }
 
     /// The cell of the current image.
@@ -562,15 +604,6 @@ impl Content {
         self.series.headers_done() == self.series.len()
     }
 
-    pub fn geometry(&self) -> Arc<SeriesGeometry> {
-        self.series.geometry()
-    }
-
-    /// Of the current image, if it can be read.
-    pub fn header(&self) -> Option<Arc<FrameHeader>> {
-        self.series.header(self.viewport.state().frame)?.ok()
-    }
-
     /// Of any image, for `--flow`.
     pub fn header_of(&self, index: usize) -> Option<Arc<FrameHeader>> {
         self.series.header(index)?.ok()
@@ -581,7 +614,10 @@ impl Content {
         let (Some(a), Some(b)) = (self.header(), other.header()) else {
             return true;
         };
-        a.file.modality == b.file.modality && a.unit == b.unit && a.color == b.color
+        a.file.modality == b.file.modality
+            && a.unit == b.unit
+            && a.color == b.color
+            && self.meaning.unwrap_or_default() == other.meaning.unwrap_or_default()
     }
 
     /// Cells that show an image, and its index.
@@ -638,7 +674,8 @@ impl Content {
                 image: entry.image,
                 source: entry.source.clone(),
             };
-            let frame = Arc::clone(&shown.frame);
+            // ROIs measure the pixels before a filter or a mask, as in Horos.
+            let frame = Arc::clone(shown.frame.before.as_ref().unwrap_or(&shown.frame));
             let mut canvas = Canvas::new(place, frame, rect, view, size, scale);
             canvas.room = self.free.intersect(rect);
             canvas.texts = cell.written.iter().map(|w| w.1).collect();
@@ -671,9 +708,16 @@ impl Content {
             }
         }
         let playing = self.playing();
-        for (cell, frame) in self.cells.iter_mut().zip(&frames) {
+        self.flatten_when_ready();
+        let recipe = |i: &Option<usize>| i.map(|i| self.recipe(i)).unwrap_or_default();
+        let recipes: Vec<Recipe> = frames.iter().map(recipe).collect();
+        let images = Images {
+            series: &self.series,
+            mask: self.changes.mask.as_ref().map(|m| &m.series),
+        };
+        for ((cell, frame), recipe) in self.cells.iter_mut().zip(&frames).zip(&recipes) {
             match frame {
-                Some(frame) => cell.update(&self.series, *frame, self.slab, gfx, playing, ui),
+                Some(frame) => cell.update(&images, *frame, recipe, gfx, playing, ui),
                 None => cell.clear(),
             }
         }
@@ -682,6 +726,7 @@ impl Content {
             cell.update_slice(wanted.as_ref(), gfx);
         }
         self.count_images();
+        self.follow_meaning();
         // The window for the series comes from the current image, or from another one when that
         // cannot be shown.
         let failed = matches!(self.state(), State::Failed(_));
@@ -787,7 +832,10 @@ impl Content {
         let faults = self.faults(ui, &spots, chip.as_ref().map(|c| c.1.0.height()));
         faults.iter().for_each(|f| placed(f.0, &f.2));
         let more = self.kinds(ui, &spots, &down);
+        // Once it is in the pixels, it is not drawn again.
+        let is_flat = self.changes.flat.is_some();
         for (i, (rect, place)) in places.iter().enumerate() {
+            let over = self.over.as_ref().filter(|_| !is_flat);
             let cell = &mut self.cells[i];
             let fault = faults.iter().filter(|f| f.0 == i).map(|f| f.2.0);
             let kinds = more.iter().filter(|m| m.0 == i).map(|m| m.2.0);
@@ -802,7 +850,7 @@ impl Content {
             }
             let drawn = viewport
                 .as_ref()
-                .is_some_and(|v| cell.paint(ui, *rect, v, self.over.as_ref(), input.gfx));
+                .is_some_and(|v| cell.paint(ui, *rect, v, over, input.gfx));
             if !drawn {
                 ui.painter().rect_filled(*rect, 0.0, theme::IMAGE);
             }
@@ -937,11 +985,28 @@ impl Content {
                 }
             });
             let mut down = *down;
-            for mark in slab.into_iter().chain(self.over_marks(cell_shown)) {
+            let edits = shown.and_then(|o| o.frame.header.edits.as_ref());
+            let edits = edits.map(|e| self.edit_marks(e)).unwrap_or_default();
+            let marks = slab.into_iter().chain(edits);
+            for mark in marks.chain(self.over_marks(cell_shown)) {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
                 down += place.0.height() + 4.0;
                 all.push((cell, mark, place));
             }
+        }
+        all
+    }
+
+    /// What was done to the values, and that ROIs do not take part in it.
+    fn edit_marks(&self, edits: &Edits) -> Vec<Mark> {
+        let mark = |text: String| Mark {
+            hint: format!("{text}\nThe file is not changed. ROIs, MPR and 3D use its values."),
+            text,
+            color: theme::ANNOTATION,
+        };
+        let mut all: Vec<Mark> = edits.lines().into_iter().map(mark).collect();
+        if self.has_rois && edits.changes_pixels() {
+            all.push(mark("ROIs measure the values before these changes".into()));
         }
         all
     }
@@ -1033,6 +1098,7 @@ impl Content {
             if let Some(number) = number.filter(|_| self.key_images.only()) {
                 more.push(line(format!("Image {number} of the series"), 1));
             }
+            more.extend(self.order().text().map(|text| line(text, 1)));
         }
         let painter = ui.painter().with_clip_rect(rect);
         let bar = table_name(viewport).and_then(color_table);
@@ -1062,6 +1128,23 @@ impl Content {
             let value = pixel.and_then(|pixel| probe(&o.frame, pixel));
             let slab = o.frame.header.slab.as_ref();
             let slab = slab.map_or(String::new(), |s| format!(" ({})", s.short_text()));
+            // Both values, so that nobody takes one for the other.
+            let edits = o.frame.header.edits.as_ref().map(|e| e.short_text());
+            let flat = self.changes.flat.is_some().then(|| "flattened".to_owned());
+            let edits = [flat, edits]
+                .into_iter()
+                .flatten()
+                .filter(|t| !t.is_empty());
+            let edits = edits.collect::<Vec<_>>().join(", ");
+            let before = o
+                .frame
+                .before
+                .as_ref()
+                .filter(|_| !edits.is_empty())
+                .zip(pixel);
+            let before = before.and_then(|(f, pixel)| probe(f, pixel));
+            let before = before.map_or(String::new(), |v| format!(" ({edits}), before: {v}"));
+            let slab = format!("{before}{slab}");
             let over = self.over.as_ref().zip(pixel);
             let over = over.and_then(|(o, pixel)| o.probe(cell, pixel));
             let over = over.map_or(String::new(), |v| format!("  {v}"));
@@ -1114,10 +1197,12 @@ impl Content {
         let mut failed = false;
         for (index, cell) in self.wanted() {
             let (rect, number) = (places[cell].0, index + 1);
-            match self.cells[cell].state(&self.series, index, self.slab) {
+            match self.cell_state(cell, index) {
                 State::Shown => {}
                 State::Failed(reason) => {
-                    let title = if self.slab.is_some() {
+                    let title = if self.changes.mask.is_some() && self.slab.is_none() {
+                        format!("No subtraction for image {number} of {count}")
+                    } else if self.slab.is_some() {
                         format!("No thick slab from image {number} of {count} on")
                     } else {
                         format!("Image {number} of {count} cannot be shown")

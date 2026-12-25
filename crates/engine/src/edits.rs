@@ -165,7 +165,7 @@ pub fn in_grey(image: &LoadedFrame, channel: Channel) -> LoadedFrame {
     let Pixels::Rgba8(colors) = &image.frame.pixels else {
         return image.clone();
     };
-    let value = |p: &[u8]| {
+    let value = |p: &[u8; 4]| {
         let [r, g, b] = [p[0], p[1], p[2]].map(f32::from);
         match channel {
             Channel::Red => r,
@@ -175,7 +175,7 @@ pub fn in_grey(image: &LoadedFrame, channel: Channel) -> LoadedFrame {
         }
     };
     let frame = Frame {
-        pixels: Pixels::Gray(colors.chunks_exact(4).map(value).collect()),
+        pixels: Pixels::Gray(colors.as_chunks::<4>().0.iter().map(value).collect()),
         default_window: Some(Window {
             center: 127.5,
             width: 255.0,
@@ -357,11 +357,18 @@ mod tests {
         let Pixels::Rgba8(made_pixels) = &made.frame.pixels else {
             panic!()
         };
-        let green: Vec<u8> = made_pixels.chunks_exact(4).map(|p| p[1]).collect();
+        let green: Vec<u8> = made_pixels
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[1])
+            .collect();
         assert_eq!(green, [0, 0, 51, 255, 255, 0]);
         assert!(
             made_pixels
-                .chunks_exact(4)
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .all(|p| [p[0], p[2], p[3]] == [0, 0, 255])
         );
         assert!(made.header.color && made.range.is_none());

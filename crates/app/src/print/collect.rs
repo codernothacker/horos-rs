@@ -124,6 +124,18 @@ pub fn collect(
                 .into(),
         );
     }
+    let changed = |t: &SavedPicture| t.changes.clone();
+    let changed = match order.what {
+        What::Shown => tiles.iter().flatten().find_map(changed),
+        What::Image => active.and_then(changed),
+        _ => None,
+    };
+    if let Some(changes) = changed {
+        return Err(format!(
+            "The view shows changed images ({changes}), which cannot be printed. Undo this to \
+                    print the images of the files, or print the series."
+        ));
+    }
     if refused {
         return Err(
             "The view shows a thick slab, which cannot be printed. Switch it off to print \
@@ -144,7 +156,10 @@ pub fn collect(
             }
             videos.ask(&entries, source, cancel);
             let count = |e: &FrameEntry| Some(videos.facts.get(&e.source.path)?.frames);
-            let entries = films::with_all_frames(entries, count);
+            let mut entries = films::with_all_frames(entries, count);
+            if let Some(order) = tile.and_then(|t| t.order.as_ref()) {
+                order.arrange(&mut entries);
+            }
             let mut places = places(&entries);
             // Pages of excuses are of no use.
             places.retain(|p| !videos.failed.contains(&entries[*p].source.path));
@@ -202,6 +217,12 @@ pub fn collect(
     }
     if parts.iter().any(|p| p.tile.as_ref().is_some_and(fused)) {
         notes.push("The series is shown without the other one that is fused with it.".into());
+    }
+    let mut changes = parts.iter().filter_map(|p| p.tile?.changes.as_ref());
+    if let Some(changes) = changes.next() {
+        notes.push(format!(
+            "These are the images of the files, without what the view does to them: {changes}."
+        ));
     }
     let mut collected = Collected {
         notes,

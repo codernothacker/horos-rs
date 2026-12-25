@@ -7,7 +7,9 @@
 //! it is understood: unknown fields are ignored, and missing or damaged ones are the default.
 //! Raise [`VERSION`] only when an old field gets another meaning.
 
+use super::changes::SavedChanges;
 use super::fusion::SavedOver;
+use super::order::SavedOrder;
 use super::slab::{SavedSlab, Slab};
 use super::{Kept, StudyView, Tile};
 use crate::tasks::Services;
@@ -96,6 +98,12 @@ struct SavedTile {
     /// Another series on top.
     #[serde(deserialize_with = "lenient")]
     over: Option<SavedOver>,
+    /// What was done to the values.
+    #[serde(deserialize_with = "lenient")]
+    changes: SavedChanges,
+    /// Another order than that of the library. The places of images count by it.
+    #[serde(deserialize_with = "lenient")]
+    sorted: Option<SavedOrder>,
     /// Name of the colour table.
     #[serde(deserialize_with = "lenient")]
     colors: Option<String>,
@@ -206,14 +214,23 @@ impl SavedView {
         let shown = all.filter(|(i, _)| !self.enlarged || *i == self.active);
         let picture = |tile: &SavedTile| SavedPicture {
             series: SeriesId(tile.series),
-            viewport: tile.on_screen(),
+            viewport: match tile.changes.has_own_window() {
+                true => {
+                    let mut viewport = tile.on_screen();
+                    viewport.apply(Command::SetWindow(WindowChoice::Default));
+                    viewport
+                }
+                false => tile.on_screen(),
+            },
             points: tile.points(),
-            seen: tile.seen.fixed(),
+            seen: tile.seen.fixed().filter(|_| !tile.changes.has_own_window()),
             images: tile.images.map(|n| n.clamp(1, MOST)),
             first: tile.first.min(tile.image),
             only_key_images: tile.only_key_images,
             slab: tile.slab.map(SavedSlab::slab),
             fused: tile.over.is_some(),
+            changes: tile.changes.told(),
+            order: tile.sorted.clone(),
         };
         let mut pictures: Vec<_> = shown.map(|(_, t)| t.as_ref().map(picture)).collect();
         let [rows, columns] = self.grid();
@@ -240,6 +257,10 @@ pub struct SavedPicture {
     pub slab: Option<Slab>,
     /// Another series lies on top.
     pub fused: bool,
+    /// What was done to the values, in a few words.
+    pub changes: Option<String>,
+    /// Places of images count by this one.
+    pub order: Option<SavedOrder>,
 }
 
 impl SavedTile {
@@ -269,6 +290,8 @@ impl SavedTile {
             only_key_images: kept.only_keys,
             slab: kept.slab.map(SavedSlab::from),
             over: kept.over.clone(),
+            changes: kept.changes.clone(),
+            sorted: kept.order.clone(),
             colors: match &state.clut {
                 Clut::Gray => None,
                 Clut::Named(name) => Some(name.clone()),
@@ -428,6 +451,8 @@ impl StudyView {
                     only_keys: tile.only_key_images,
                     slab: tile.slab.map(SavedSlab::slab),
                     over: tile.over.clone(),
+                    changes: tile.changes.clone(),
+                    order: tile.sorted.clone(),
                     scale: 0.0,
                     first: tile.first,
                 };

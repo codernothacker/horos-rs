@@ -32,6 +32,8 @@ pub enum Panel {
     Slab,
     Fusion,
     Cine,
+    Filter,
+    Subtract,
     Rois,
 }
 
@@ -55,6 +57,8 @@ pub struct Stage {
     pub one: bool,
     /// The pill above the dock is there.
     pub options: bool,
+    /// How high the strip with the small images is, above that pill.
+    pub strip: f32,
 }
 
 impl Stage {
@@ -78,9 +82,18 @@ impl Stage {
         };
         let free = Rect::from_min_max(
             pos2(left, self.all.top() + edge + control + edge / 2.0 + told),
-            pos2(self.all.right(), self.dock_top() - edge / 2.0),
+            pos2(self.all.right(), self.bottom_of_images()),
         );
         free.intersect(view)
+    }
+
+    /// The strip has its place above that of the pill, which comes and goes.
+    fn bottom_of_images(&self) -> f32 {
+        if self.strip > 0.0 {
+            self.options_bottom() - self.size.segments() - 6.0 - self.strip
+        } else {
+            self.dock_top() - self.size.edge() / 2.0
+        }
     }
 
     fn is_narrow(&self) -> bool {
@@ -104,6 +117,7 @@ impl Stage {
     pub fn text_line(&self, view: Rect) -> f32 {
         match () {
             _ if self.hidden => f32::INFINITY,
+            _ if self.strip > 0.0 => self.bottom_of_images() - 4.0,
             // In the corners of the window, beside the dock.
             _ if self.one => view.bottom() - self.size.edge() + 4.0,
             _ if self.options => self.options_bottom() - self.size.segments() - 10.0,
@@ -115,7 +129,7 @@ impl Stage {
     fn near_dock(&self, shown: bool, panel: Panel) -> Rect {
         let above = match panel {
             _ if !shown => 24.0,
-            Panel::Rois => 170.0,
+            Panel::Rois | Panel::Subtract => 170.0,
             _ => self.size.segments() + 40.0,
         };
         let half = (self.all.width() / 2.0).min(480.0);
@@ -175,7 +189,7 @@ pub fn taken(ctx: &Context) -> Vec<Rect> {
 }
 
 /// Something that floats, with its place from `at` by `pivot`.
-struct Float {
+pub(super) struct Float {
     view: ViewId,
     name: &'static str,
     at: Pos2,
@@ -184,7 +198,7 @@ struct Float {
 }
 
 impl Float {
-    fn show<R>(self, ui: &Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
+    pub(super) fn show<R>(self, ui: &Ui, content: impl FnOnce(&mut Ui) -> R) -> R {
         let ctx = ui.ctx();
         let area = Area::new(Id::unique(("floats", self.view, self.name)))
             .order(Order::Middle)
@@ -207,7 +221,7 @@ impl Float {
 }
 
 impl StudyView {
-    fn float(&self, name: &'static str, at: Pos2, pivot: Align2) -> Float {
+    pub(super) fn float(&self, name: &'static str, at: Pos2, pivot: Align2) -> Float {
         Float {
             view: self.id,
             name,
@@ -251,13 +265,14 @@ impl StudyView {
             noted: 0.0,
             one,
             options: one,
+            strip: self.navigator_height(),
         };
         if stage.is_narrow() {
             let wide = all.width() - 2.0 * stage.size.edge();
             stage.noted = notes_height(ui, &cx.notes, wide, true) + 2.0;
         }
         // Those for the ROIs have two rows, and one image goes on below them.
-        if !one || self.panel(cx) == Panel::Rois {
+        if !one || matches!(self.panel(cx), Panel::Rois | Panel::Subtract) {
             stage.options = self.options_shown(ui.ctx(), &stage, cx);
         }
         stage
@@ -329,6 +344,7 @@ impl StudyView {
             }
             self.note_choice(ui.ctx(), cx);
             self.scout_card(ui, own, stage, cx);
+            self.panels(ui, stage, cx);
         }
         // When it is known where the dock is.
         self.notes(ui, stage, cx);
@@ -648,6 +664,11 @@ impl StudyView {
                 }
                 return;
             }
+            if panel == Panel::Subtract {
+                ui.set_max_width(widest.min(880.0));
+                widgets::card(ui, |ui| self.subtraction_card(ui, cx));
+                return;
+            }
             let margin = Margin::symmetric(if panel_is_text(panel) { 14 } else { 4 }, 4);
             widgets::floating(ui, height / 2.0, margin, |ui| {
                 ui.set_height(height - 8.0);
@@ -664,7 +685,10 @@ impl StudyView {
                     Panel::Cine => {
                         ui.horizontal(|ui| self.cine_group(ui, height - 8.0, cx));
                     }
-                    Panel::Rois => {}
+                    Panel::Filter => {
+                        ui.horizontal(|ui| self.filter_group(ui, height - 8.0, cx));
+                    }
+                    Panel::Subtract | Panel::Rois => {}
                 });
             });
         });
@@ -935,7 +959,13 @@ fn word_button(ui: &mut Ui, height: f32, word: &str, hint: &str) -> egui::Respon
     widgets::tip(response, hint, "")
 }
 
-fn drop_down(ui: &mut Ui, height: f32, glyph: Glyph, name: &str, content: impl FnOnce(&mut Ui)) {
+pub(super) fn drop_down(
+    ui: &mut Ui,
+    height: f32,
+    glyph: Glyph,
+    name: &str,
+    content: impl FnOnce(&mut Ui),
+) {
     let button = plain(ui, height, glyph, false, name, "");
     Popup::menu(&button).show(|ui| {
         let height = ui.ctx().content_rect().height() * 0.7;

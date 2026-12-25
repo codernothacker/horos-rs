@@ -1958,6 +1958,11 @@ impl App {
 
     pub fn request(&mut self, request: feature::Request) {
         use feature::Request as R;
+        if let R::To(_, command) = &request
+            && self.views.values().any(|v| v.changes_before(command))
+        {
+            self.notice = Some(viewer::ORIGINALS.into());
+        }
         match request {
             R::OpenStudy(study, series) => {
                 self.open(study, series);

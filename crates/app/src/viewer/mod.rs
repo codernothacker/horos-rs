@@ -2,9 +2,11 @@
 
 mod arrivals;
 mod cell;
+mod changes;
 mod check;
 mod cine;
 mod controls;
+mod flat;
 pub mod fusion;
 #[cfg(test)]
 mod fusion_tests;
@@ -15,9 +17,12 @@ pub mod icons;
 mod key_images;
 mod keys;
 mod link;
+mod made;
 pub mod marked;
 mod menu;
 mod mouse;
+mod navigator;
+pub mod order;
 mod pair;
 #[cfg(test)]
 mod pair_tests;
@@ -33,7 +38,11 @@ pub(crate) mod tests;
 mod text;
 mod tile;
 mod toolbar;
+mod tools;
+#[cfg(test)]
+mod tools_tests;
 
+pub use changes::ORIGINALS;
 pub use check::TileRecord;
 #[cfg(test)]
 pub use controls::taken as floating_places;
@@ -177,6 +186,8 @@ pub struct StudyView {
     begins_alone: bool,
     /// The mouse is used on an image.
     dragging: bool,
+    /// Filters, subtraction and the panels for them.
+    tools: tools::Tools,
 }
 
 /// What a view needs from the application to draw itself.
@@ -280,6 +291,7 @@ impl StudyView {
             own: egui::Rect::ZERO,
             title_needs: 0.0,
             dragging: false,
+            tools: tools::Tools::default(),
             dropped: None,
             pairing: pair::Pairing::default(),
         };
@@ -492,8 +504,9 @@ impl StudyView {
                         Tile::Failed(row, "It has no images.".into())
                     }
                     Ok(entries) => {
+                        let order = before.as_ref().and_then(|b| b.1.order.as_ref());
                         let only = before.as_ref().is_some_and(|b| b.1.only_keys);
-                        let images = KeyImages::new(entries, only);
+                        let images = KeyImages::arranged(entries, only, order);
                         let mut content = Content::with(row, images, services.loader);
                         content.set_smooth(self.smooth);
                         if marked::Marked::of(content.row.id).is_some() {
@@ -503,7 +516,7 @@ impl StudyView {
                             ));
                         }
                         if let Some((_, kept)) = before {
-                            content.restore(&kept);
+                            content.restore(&kept, services.loader);
                             over = kept.over;
                         }
                         if let Some(at) = jump.and_then(|p| content.index_of(&p)) {
@@ -799,7 +812,9 @@ impl StudyView {
         let mut visible = self.tiles.iter().enumerate();
         let done =
             visible.all(|(i, t)| t.settled() || (!self.is_visible(i) && t.content().is_some()));
-        self.error.is_some() || (read && done && self.pair_settled() && self.rois.settled())
+        let tools = self.tools.settled();
+        self.error.is_some()
+            || (read && done && tools && self.pair_settled() && self.rois.settled())
     }
 
     /// Call after all windows are drawn. A view behind another tab gives its memory back.
@@ -1072,6 +1087,8 @@ impl StudyView {
             }
         }
         self.tick(ui.ctx());
+        self.take_shift();
+        self.use_voi_lut(cx.settings.use_voi_lut);
         // One frame shows all that follows from the input.
         self.follow(cx.settings);
         self.follow_partner(ui, cx);
@@ -1080,6 +1097,7 @@ impl StudyView {
         for (i, ..) in &drawn {
             if let Some(content) = self.tiles[*i].content_mut() {
                 content.learn(cx.services.loader);
+                content.sort_now(cx.services.loader);
                 content.update(ui, cx.gfx);
             }
         }
@@ -1102,8 +1120,10 @@ impl StudyView {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);
             self.partner_marks(i, &mut marks, cx);
+            let has_rois = self.rois.labels().iter().any(|l| l.tile == i);
             if let Some(content) = self.tiles[i].content_mut() {
                 content.marks = marks;
+                content.has_rois = has_rois;
             }
             let input = TileInput {
                 gfx: cx.gfx,

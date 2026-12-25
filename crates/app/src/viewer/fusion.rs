@@ -14,10 +14,10 @@ use eframe::egui::{self, Color32, Pos2, Ui, Vec2};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
-use viewer_engine::{FrameHeader, Refusal, SeriesGeometry, SpaceRules};
+use viewer_engine::{FrameHeader, Refusal, SeriesGeometry, SpaceRules, moved_plane};
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
 use viewer_mpr::{BuildOptions, Job, SeriesFrames, SeriesVolume, View, slice_for};
-use viewer_types::{Frame, FrameRef, PlaneGeometry};
+use viewer_types::{Frame, FrameRef, PlaneGeometry, Vec3};
 
 /// A series over the images of a tile.
 pub struct Over {
@@ -32,6 +32,8 @@ pub struct Over {
     pub own_window: bool,
     /// The user has said that the series fit although the files do not.
     by_choice: bool,
+    /// Moved in the patient by the user, mm.
+    pub moved: Vec3,
     pet_over_ct: bool,
     stage: Stage,
 }
@@ -54,6 +56,7 @@ pub struct SavedOver {
     opacity: Option<f32>,
     own_window: bool,
     by_choice: bool,
+    moved: Vec3,
 }
 
 impl SavedOver {
@@ -76,6 +79,7 @@ impl Over {
             opacity: Some(self.opacity),
             own_window: self.own_window,
             by_choice: self.by_choice,
+            moved: self.moved,
         }
     }
 
@@ -113,6 +117,7 @@ impl Over {
             white: look.outside_is_high(volume.inverted()),
             volume: Arc::clone(volume),
             by_choice: self.by_choice,
+            moved: self.moved,
         })
     }
 }
@@ -129,11 +134,13 @@ pub fn name(row: &SeriesRow) -> String {
 }
 
 /// A volume to be laid over an image.
+#[derive(Clone)]
 pub struct Wanted {
     pub volume: Arc<SeriesVolume>,
     /// Large values are transparent instead of small ones.
     white: bool,
     by_choice: bool,
+    moved: Vec3,
 }
 
 /// The part of the volume in the plane of one image.
@@ -142,7 +149,8 @@ pub struct Slice {
     volume: Arc<SeriesVolume>,
     white: bool,
     by_choice: bool,
-    /// The plane of the image. In the middle of a thick slab.
+    moved: Vec3,
+    /// The plane of the image in the space of the volume. In the middle of a thick slab.
     plane: Option<PlaneGeometry>,
     /// Why the files say that they do not fit.
     refusal: Option<Refusal>,
@@ -181,6 +189,8 @@ impl Slice {
                 *at += (to - *at) / 2.0;
             }
         }
+        // Where the volume is moved to the right, the image is further left in it.
+        let plane = plane.map(|p| moved_plane(&p, wanted.moved.map(|v| -v)));
         let outside = if wanted.white { 1e30 } else { -1e30 };
         let allowed = refusal.is_none() || wanted.by_choice;
         let frame = plane.filter(|_| allowed);
@@ -191,6 +201,7 @@ impl Slice {
             volume: Arc::clone(&wanted.volume),
             white: wanted.white,
             by_choice: wanted.by_choice,
+            moved: wanted.moved,
             plane,
             refusal,
             frame,
@@ -201,6 +212,7 @@ impl Slice {
         Arc::ptr_eq(&self.of, header)
             && Arc::ptr_eq(&self.volume, &wanted.volume)
             && (self.white, self.by_choice) == (wanted.white, wanted.by_choice)
+            && self.moved == wanted.moved
     }
 
     pub fn plane(&self) -> Option<&PlaneGeometry> {
@@ -254,7 +266,8 @@ impl Content {
 
     /// For MPR: the same series, place and window.
     pub fn planes(&self, view: Option<View>) -> Planes {
-        let header = self.header();
+        // It works with the images of the files.
+        let header = self.file_header();
         let middle = header.and_then(|h| {
             let pixel = [h.width, h.height].map(|n| (f64::from(n) - 1.0) / 2.0);
             Some(h.geometry?.pixel_to_patient(pixel[0], pixel[1]))
@@ -264,7 +277,7 @@ impl Content {
             over: self.over.as_ref().map(|o| o.row.id),
             view,
             at: middle,
-            window: self.viewport.windowing(),
+            window: self.viewport.windowing().filter(|_| !self.is_changed()),
             look_on_top: self
                 .over
                 .as_ref()
@@ -312,6 +325,10 @@ impl Content {
         let middle = shown.frame.header.slab.as_ref().filter(|s| s.images > 1);
         let middle = middle.map_or("", |_| ", in the middle of the slab");
         let text = format!("{name} on top, {opacity}{middle}  {window}");
+        let text = match self.is_flat() {
+            true => format!("Flattened: {name} is in the pixels"),
+            false => text,
+        };
         let mut hint = vec![text.clone()];
         hint.extend(notes(volume));
         let hint = hint.join("\n");
@@ -320,6 +337,15 @@ impl Content {
             hint: hint.clone(),
             color: theme::ANNOTATION,
         }];
+        if over.moved != [0.0; 3] {
+            let [x, y, z] = over.moved;
+            let text = format!("{name} moved by hand: X {x:+.2}, Y {y:+.2}, Z {z:+.2} mm");
+            marks.push(Mark {
+                hint: format!("{text}\nMPR does not know of this."),
+                text,
+                color: theme::ANNOTATION,
+            });
+        }
         if let Laid::Despite(refusal) = slice.laid() {
             let text = format!("Fused by user choice: {refusal}");
             marks.push(Mark::warning(text));
@@ -395,6 +421,7 @@ impl StudyView {
             opacity: opacity.unwrap_or(first_opacity(pet_over_ct)),
             own_window: saved.own_window,
             by_choice: saved.by_choice,
+            moved: saved.moved,
             pet_over_ct,
             stage: Stage::Asked(request),
         };

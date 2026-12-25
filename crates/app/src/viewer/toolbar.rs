@@ -45,6 +45,8 @@ pub(super) enum Tool {
     Orientation,
     Fusion,
     ThickSlab,
+    /// Filters, subtraction, colours, order and panels.
+    Change,
     Sync,
     Propagate,
     Browse,
@@ -81,12 +83,15 @@ pub(super) enum InDock {
     Slab,
     Fusion,
     Cine,
+    Filter,
+    Subtract,
+    Navigator,
     Key,
     Volume,
     Do(Tool),
 }
 
-const DOCKED: [Item<InDock>; 24] = {
+const DOCKED: [Item<InDock>; 27] = {
     const fn docked(what: InDock, key: &'static str, name: &'static str, rank: u8) -> Item<InDock> {
         // Those without a rank are only offered.
         let place = if rank > 0 {
@@ -120,6 +125,9 @@ const DOCKED: [Item<InDock>; 24] = {
         docked(D::Cine, "cine", "Cine", 13),
         docked(D::Volume, "volume", "2D/3D", 16),
         docked(D::Key, "key", "Key Image", 10),
+        docked(D::Filter, "filter", "Convolution Filters", 0),
+        docked(D::Subtract, "subtraction", "Subtraction", 0),
+        docked(D::Navigator, "navigator", "Navigator Panel", 0),
         docked(D::Do(Tool::Reset), "reset", "Reset", 0),
         docked(D::Do(Tool::Fit), "fit", "Scale to Fit", 0),
         docked(D::Do(Tool::Actual), "actual", "Actual Size", 0),
@@ -154,7 +162,7 @@ const fn item(what: Tool, key: &'static str, name: &'static str, rank: u8) -> En
     })
 }
 
-const ENTRIES: [Entry<Tool>; 31] = {
+const ENTRIES: [Entry<Tool>; 32] = {
     use Tool as T;
     [
         item(T::Database, "database", "Database", 24),
@@ -168,6 +176,7 @@ const ENTRIES: [Entry<Tool>; 31] = {
         item(T::Orientation, "orientation", "Orientation", 12),
         item(T::Fusion, "fusion", "Fusion", 11),
         item(T::ThickSlab, "thick-slab", "Thick Slab", 10),
+        item(T::Change, "change", "Filters & Series", 10),
         Entry::Space,
         item(T::MovieExport, "movie-export", "Movie Export", 12),
         item(T::Sync, "sync", "Sync", 20),
@@ -340,7 +349,9 @@ impl StudyView {
                 (InDock::Rois, Panel::Rois) => !self.has_own_place(),
                 (InDock::Slab, Panel::Slab)
                 | (InDock::Fusion, Panel::Fusion)
-                | (InDock::Cine, Panel::Cine) => true,
+                | (InDock::Cine, Panel::Cine)
+                | (InDock::Filter, Panel::Filter)
+                | (InDock::Subtract, Panel::Subtract) => true,
                 _ => false,
             };
             Entry::Item(Item { active, ..item })
@@ -403,11 +414,23 @@ impl StudyView {
                     self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
                 }
             }
-            InDock::Slab | InDock::Fusion | InDock::Cine => {
+            InDock::Navigator => {
+                let on = self.tools.navigator_on;
+                let (side, hint) = (size.control(), "Navigator Panel");
+                if widgets::plain(ui, side, Glyph::Film, on, hint, "").clicked() {
+                    self.tools.navigator_on = !on;
+                }
+            }
+            InDock::Slab | InDock::Fusion | InDock::Cine | InDock::Filter | InDock::Subtract => {
                 let (panel, glyph, name, hint) = match item.what {
                     InDock::Slab => (Panel::Slab, Glyph::Slab, "Thick slab", "Tools for a slab"),
                     InDock::Fusion => {
                         (Panel::Fusion, Glyph::Layers, "Fusion", "Tools for a fusion")
+                    }
+                    InDock::Filter => (Panel::Filter, Glyph::Brush, "Filter", "Tools for filters"),
+                    InDock::Subtract => {
+                        let hint = "Tools for a subtraction";
+                        (Panel::Subtract, Glyph::Contrast, "Subtraction", hint)
                     }
                     _ => (Panel::Cine, Glyph::Film, "Cine", "Tools for a cine loop"),
                 };
@@ -531,6 +554,13 @@ impl StudyView {
                 return bar::group(ui, "Thick Slab", |ui| {
                     ui.add_enabled_ui(several, |ui| self.slab_tools(ui));
                 });
+            }
+            Tool::Change => {
+                let hint = "Filters, subtraction, colours and the order of the images";
+                bar::menu(ui, "Filters & Series", Icon::Smooth, hint, false, |ui| {
+                    self.change_entries(ui, cx);
+                });
+                return;
             }
             Tool::Sync => {
                 let hint = "Sync: the other images of the study show the same position";
@@ -759,6 +789,9 @@ impl StudyView {
                 let Some((id, several)) = series else {
                     return;
                 };
+                if self.active().is_some_and(Content::is_changed) {
+                    ui.colored_label(theme::WARN, super::ORIGINALS);
+                }
                 let planes = self.active().map(|c| c.planes(None));
                 let button = Button::new("2D Orthogonal MPR");
                 if let Some(planes) = planes

@@ -1,7 +1,7 @@
 use super::mouse::Buttons;
 use crate::toolbar::Look;
 use serde::{Deserialize, Serialize};
-use viewer_engine::Cine;
+use viewer_engine::{Cine, Kernel};
 
 /// Remembered between starts. A value that is missing in the file gets its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -39,6 +39,10 @@ pub struct Settings {
     pub mouse: Buttons,
     /// The place of the image in the body, in small, when a volume is loaded.
     pub scout: bool,
+    /// Off: the window of the file instead.
+    pub use_voi_lut: bool,
+    /// Own convolution filters.
+    pub filters: Vec<Kernel>,
     /// The tools below the images.
     pub dock: Look,
     /// Nothing floats above the images. Not kept until the next start.
@@ -67,6 +71,8 @@ impl Default for Settings {
             cine_rate: Cine::DEFAULT_RATE,
             mouse: Buttons::default(),
             scout: true,
+            use_voi_lut: true,
+            filters: Vec::new(),
             dock: Look::default(),
             controls_hidden: false,
         }

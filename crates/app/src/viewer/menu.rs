@@ -117,6 +117,8 @@ impl StudyView {
             });
         });
         ui.separator();
+        self.change_entries(ui, cx);
+        ui.separator();
         self.tiling_menus(ui, active, cx);
         ui.separator();
         ui.add_enabled_ui(active, |ui| {

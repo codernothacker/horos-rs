@@ -165,6 +165,9 @@ pub struct LoadedFrame {
     pub overlay_error: Option<String>,
     /// The film that it is a part of.
     pub film: Option<Arc<FilmFacts>>,
+    /// The image as it was before the user changed its pixels, see [`crate::Edits`]. This is
+    /// what ROIs measure.
+    pub before: Option<Arc<LoadedFrame>>,
 }
 
 impl LoadedFrame {
@@ -194,6 +197,7 @@ impl LoadedFrame {
             overlays: Vec::new(),
             overlay_error: None,
             film: None,
+            before: None,
         }
     }
 

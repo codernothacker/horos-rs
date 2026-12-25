@@ -272,7 +272,7 @@ impl Own {
 fn difference(image: Gray, mask: Gray, shift: [i64; 2]) -> Option<f64> {
     let [width, height] = image.size.map(|n| n as i64);
     let step = ((image.values.len() / ROUGH) as f64).sqrt().ceil().max(1.0) as usize;
-    let range = |shift: i64, count: i64| (shift.max(0)..(count + shift.min(0)));
+    let range = |shift: i64, count: i64| shift.max(0)..(count + shift.min(0));
     let mut all = Vec::with_capacity(ROUGH);
     for y in range(shift[1], height).step_by(step) {
         for x in range(shift[0], width).step_by(step) {

@@ -337,7 +337,7 @@ mod tests {
         -33., 3., -6., -15., 17., 8., -7., -4., -13., 17., 6., -5., 19.,
     ];
     const GAUSS: [f32; 30] = [
-        6.46154, 12.78846, 17.48077, 18.48077, 15.46154, 17.17308, 13.75000, 17.09615, 18.28846,
+        6.46154, 12.78846, 17.48077, 18.48077, 15.46154, 17.17308, 13.75, 17.09615, 18.28846,
         18.30769, 17.30769, 16.03846, 14.40385, 16.61539, 17.80769, 18.80769, 18.59616, 16.19231,
         13.03846, 14.11538, 16.88461, 18.07692, 17.07692, 13.53846, 7.50000, 11.11539, 14.32692,
         17.69231, 20.28846, 19.28846,
@@ -381,7 +381,7 @@ mod tests {
         for (name, wanted) in [("Blur 3x3", blur), ("Sharpen 3x3", sharp)] {
             let made = filtered(&image, &known(name), &CancelToken::default()).unwrap();
             let Pixels::Rgba8(made) = made else { panic!() };
-            for (i, p) in made.chunks_exact(4).enumerate() {
+            for (i, p) in made.as_chunks::<4>().0.iter().enumerate() {
                 assert_eq!(p[..3], wanted[i * 3..i * 3 + 3], "{name} {i}");
                 assert_eq!(p[3], pixel(i)[3], "how opaque it is stays");
             }
