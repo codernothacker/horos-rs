@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, OnceLock};
 use viewer_mpr::SeriesVolume;
-use viewer_render::{Camera, CropBox, GpuVolume, Projection, RenderError, VolumeMask};
+use viewer_render::{Camera, CropBox, GpuVolume, RenderError, VolumeMask};
 use viewer_types::{Vec3, dot};
 pub use viewer_volume_edit::Cut;
 use viewer_volume_edit::grow::Criterion;
@@ -41,10 +41,8 @@ impl Seen {
             axes: self.camera.axes()?,
             field: self.camera.field,
             size: self.size,
-            eye: match self.camera.projection {
-                Projection::Perspective { distance } => Some(distance),
-                Projection::Orthographic => None,
-            },
+            // Nothing is drawn or clicked in the picture of one eye of a stereo pair.
+            eye: self.camera.projection.eye().map(|e| e[0]),
         })
     }
 }

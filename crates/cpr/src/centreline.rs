@@ -24,6 +24,9 @@ pub struct CentrelineOptions {
     /// Values that belong to the lumen, lowest and highest. `None` finds them from the
     /// surroundings of the two points.
     pub range: Option<[f32; 2]>,
+    /// The lumen is darker than its surroundings, such as air in the windpipe or in the bowel.
+    /// Only for finding the range.
+    pub dark: bool,
     /// Voxels of the vessel, with all its branches, at most. This limits the time, and the
     /// memory: 15 bytes for each in a solid region and 37 in a sponge (tested: under 60), so
     /// less than 500 MB by default, and 1.5 bits for every voxel of the volume.
@@ -34,6 +37,7 @@ impl Default for CentrelineOptions {
     fn default() -> Self {
         Self {
             range: None,
+            dark: false,
             max_voxels: 8_000_000,
         }
     }
@@ -451,11 +455,12 @@ fn next_darker(values: &[f64], lumen: f64) -> Option<f64> {
 }
 
 /// Limits of the lumen from what is around two points: halfway down to the surroundings, and
-/// as far up.
+/// as far up. A `dark` lumen is found in the negative.
 fn find_range(
     grid: &Grid,
     sampler: &Sampler,
     ends: [Vec3; 2],
+    dark: bool,
 ) -> Result<[f64; 2], CentrelineError> {
     let near = |p: Vec3, reach: f64, count: i32| {
         let mut values = Vec::new();
@@ -467,7 +472,8 @@ fn find_range(
                 step(i / count / count),
             ];
             let at = grid.to_voxel(along(p, d, 1.0));
-            values.extend(sampler.at(at).filter(|v| v.is_finite()));
+            let value = sampler.at(at).filter(|v| v.is_finite());
+            values.extend(value.map(|v| if dark { -v } else { v }));
         }
         values.sort_by(f64::total_cmp);
         values
@@ -491,7 +497,7 @@ fn find_range(
     let low = (faint + around) / 2.0;
     let high = bright + (bright - around) / 2.0;
     if low < faint && low.is_finite() && high.is_finite() {
-        Ok([low, high])
+        Ok(if dark { [-high, -low] } else { [low, high] })
     } else {
         Err(CentrelineError::NotInVessel)
     }
@@ -519,7 +525,7 @@ pub fn find_centreline(
     }
     let range = match options.range {
         Some(r) => r.map(f64::from),
-        None => find_range(&grid, &sampler, [from, to])?,
+        None => find_range(&grid, &sampler, [from, to], options.dark)?,
     };
     let search = Search {
         dims: volume.dims.map(|n| n as usize),

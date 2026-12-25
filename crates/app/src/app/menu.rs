@@ -60,12 +60,13 @@ const KEYS: [(Act, Modifiers, Key); 14] = [
 ];
 
 /// The ways to see a series as a volume.
-const VOLUME: [&str; 5] = [
+const VOLUME: [&str; 6] = [
     "3D MPR",
     "3D Curved-MPR",
     "2D Orthogonal MPR",
     "3D MIP",
     "3D Volume Rendering",
+    "3D Endoscopy",
 ];
 
 /// What the menus are about: the tab in front of the window that they are in.
@@ -561,6 +562,7 @@ impl App {
             (VOLUME[2], Kind::Mpr, Command::OpenPlanes(planes)),
             (VOLUME[3], Kind::Volume3d, Command::OpenSeries(series)),
             (VOLUME[4], Kind::Volume3d, Command::OpenRendering(series)),
+            (VOLUME[5], Kind::Volume3d, Command::OpenEndoscopy(series)),
         ];
         for (text, kind, command) in entries {
             if ui.button(text).clicked() {

@@ -94,7 +94,7 @@ pub struct Window {
     part: Option<usize>,
     saved: Option<SavedScene>,
     /// Without anything saved.
-    pub first: Mode,
+    pub first: First,
     /// When the volume shows only a part of the series.
     note: Option<String>,
     requests: u64,
@@ -114,6 +114,16 @@ pub struct SavedWindow {
     part: Option<usize>,
     #[serde(default)]
     scene: Option<SavedScene>,
+    #[serde(default)]
+    inside: bool,
+}
+
+/// What a window begins with.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum First {
+    Mode(Mode),
+    /// 3D Endoscopy.
+    Inside,
 }
 
 /// `CT 4 Bone`
@@ -156,7 +166,7 @@ impl Window {
             stage: Stage::Finding,
             part: None,
             saved: None,
-            first: Mode::default(),
+            first: First::Mode(Mode::default()),
             note: None,
             requests: 0,
             cuts_file: cuts_file(env.services.library.root(), tab),
@@ -172,6 +182,9 @@ impl Window {
         let mut window = Self::open(saved.tab, SeriesId(saved.series), env);
         window.part = saved.part;
         window.saved = saved.scene;
+        if saved.inside {
+            window.first = First::Inside;
+        }
         window
     }
 
@@ -180,6 +193,7 @@ impl Window {
             tab: self.tab,
             series: self.series.0,
             part: self.part,
+            inside: self.first == First::Inside,
             scene: match &self.stage {
                 Stage::Ready(scene) => Some(scene.save()),
                 // Not there yet, but not forgotten either.
@@ -201,13 +215,20 @@ impl Window {
         );
     }
 
+    fn kind(&self) -> &'static str {
+        match self.first {
+            First::Inside => "Endoscopy",
+            First::Mode(_) => "3D",
+        }
+    }
+
     /// Names the patient, so it is for the tab and not for the title of a window.
     pub fn title(&self) -> String {
         let Some(study) = &self.study else {
-            return "3D".into();
+            return self.kind().into();
         };
         let name = person_name(&study.row.patient_name);
-        let parts = ["3D", name.trim(), &date(&study.row.study_date)].map(str::to_owned);
+        let parts = [self.kind(), name.trim(), &date(&study.row.study_date)].map(str::to_owned);
         let parts: Vec<String> = parts.into_iter().filter(|p| !p.is_empty()).collect();
         parts.join("  ")
     }
@@ -343,7 +364,10 @@ impl Window {
         scene.ids = self.study.as_ref().map(|s| (s.row.id, self.series));
         scene.wake = Arc::clone(&self.wake);
         scene.cuts = Cuts::new(Some(self.cuts_file.clone()));
-        scene.mode = self.first;
+        match self.first {
+            First::Mode(mode) => scene.mode = mode,
+            First::Inside => scene.go_inside(viewer_flight::Fill::Air),
+        }
         if let Some(saved) = self.saved.take() {
             scene.restore(&saved);
         }

@@ -57,9 +57,11 @@ pub enum Glyph {
     Bin,
     Film,
     Plus,
+    Next,
+    Glasses,
 }
 
-const PATHS: [&str; 48] = [
+const PATHS: [&str; 50] = [
     // Back
     "M12 4l-6 6 6 6",
     // Library
@@ -156,6 +158,10 @@ const PATHS: [&str; 48] = [
     "M3 4.5h14v11H3zM6.5 4.5v11M13.5 4.5v11M3 8.2h3.5M3 11.8h3.5M13.5 8.2H17M13.5 11.8H17",
     // Plus
     "M10 4v12M4 10h12",
+    // Next
+    "M8 4l6 6-6 6",
+    // Glasses
+    "M5.8 7a3.2 3.2 0 100 6.4 3.2 3.2 0 000-6.4zM14.2 7a3.2 3.2 0 100 6.4 3.2 3.2 0 000-6.4zM8.8 9.4h2.4",
 ];
 
 /// The lines of one picture, around its middle.
@@ -345,7 +351,7 @@ mod tests {
                 assert!(p.x.abs() <= 9.0 && p.y.abs() <= 9.0, "{path}: {p}");
             }
         }
-        assert_eq!(Glyph::Plus as usize + 1, PATHS.len());
+        assert_eq!(Glyph::Glasses as usize + 1, PATHS.len());
     }
 
     #[test]

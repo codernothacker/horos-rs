@@ -9,6 +9,7 @@ mod browser;
 mod combine;
 mod compare;
 mod cpr;
+mod fly;
 mod handover;
 mod home;
 mod measure;
@@ -172,6 +173,11 @@ impl Stage {
     pub fn view_mut<'a>(&self, app: &'a mut App) -> Result<&'a mut StudyView, String> {
         let view = self.view.and_then(|v| app.view_mut(v));
         view.ok_or_else(|| "no open study".into())
+    }
+
+    /// Since the step began.
+    pub fn elapsed(&self) -> Duration {
+        self.began.elapsed()
     }
 
     /// The open study, or the tab of the feature, shows what it should.
@@ -473,6 +479,7 @@ impl Flow {
             FlowPart::Pacs => pacs::steps(),
             FlowPart::Mpr => mpr::steps(),
             FlowPart::Volume3d => volume3d::steps(),
+            FlowPart::Fly => fly::steps(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),

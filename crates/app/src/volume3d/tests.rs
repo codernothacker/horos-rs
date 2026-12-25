@@ -7,6 +7,7 @@ use super::gpu::{Detail, Shown, display};
 use super::save::{Pixels, with_extension, write_png};
 use super::scene::{Chosen, Marked};
 use super::surface::Parts;
+use super::turning::{Goal, Route};
 use super::*;
 use crate::app::App;
 use crate::mpr::look::Look;
@@ -41,7 +42,7 @@ fn series(p: &mut Program, study: u32, description: &str) -> SeriesId {
     found.flatten().expect("the series is in the library")
 }
 
-fn settled(a: &App) -> bool {
+pub fn settled(a: &App) -> bool {
     a.features.volume3d.settled()
 }
 
@@ -63,7 +64,7 @@ fn window(p: &mut Program, tab: u32) -> &mut Window {
     app(p).features.volume3d.window_mut(tab).expect("a window")
 }
 
-fn scene(p: &mut Program, tab: u32) -> &mut Scene {
+pub fn scene(p: &mut Program, tab: u32) -> &mut Scene {
     window(p, tab).scene_mut().expect("a volume")
 }
 
@@ -76,7 +77,7 @@ fn close(p: &mut Program, tab: u32) {
 }
 
 /// Where a pixel of the picture is in the window. Pixels are points here.
-fn at(scene: &Scene, pixel: [f64; 2]) -> Pos2 {
+pub fn at(scene: &Scene, pixel: [f64; 2]) -> Pos2 {
     pos2(
         scene.place[0] as f32 + pixel[0] as f32 + 0.5,
         scene.place[1] as f32 + pixel[1] as f32 + 0.5,
@@ -406,7 +407,7 @@ fn a_new_start_brings_everything_back() {
 /// prove does not depend on the size, but the time on a software adapter does.
 const SMALL: eframe::egui::Vec2 = vec2(640.0, 560.0);
 
-fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
+pub fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
     let guard = crate::tasks::lock(&testing::GPU);
     let instance =
         wgpu::Instance::new(wgpu::InstanceDescriptor::new_without_display_handle_from_env());
@@ -437,7 +438,7 @@ fn gfx(p: &mut Program, pace: Pace) -> Option<MutexGuard<'static, ()>> {
 }
 
 /// Everything is a draft first, and full pictures come in many pieces, on every adapter.
-const SLOW: Pace = Pace {
+pub const SLOW: Pace = Pace {
     piece: 1 << 20,
     frame: 2 << 20,
     least: 1.0,
@@ -464,7 +465,7 @@ fn screen(p: &mut Program, tab: u32) -> (Vec<u8>, [u32; 2]) {
     (pixels, size)
 }
 
-fn compare(p: &mut Program, tab: u32, what: &str) {
+pub fn compare(p: &mut Program, tab: u32, what: &str) {
     compare_with(p, tab, what, 10);
 }
 
@@ -1870,7 +1871,13 @@ fn a_turning_film_keeps_the_size_of_a_volume_that_fills_the_window() {
     let done = app(&mut p).with_features(|f, cx| {
         let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
         scene.turning.count = 8;
-        scene.film(to.clone(), Format::Png, 1.0, None, &gfx, &cx.services)
+        scene.film(
+            (Goal::File(to.clone(), Format::Png), Route::Turn),
+            1.0,
+            None,
+            &gfx,
+            &cx.services,
+        )
     });
     assert_eq!(done, Some(Ok(())));
     until(&mut p, "the movie", |a| {
@@ -1900,7 +1907,13 @@ fn a_turning_film_has_full_pictures_and_ends_where_it_began() {
         let done = app(p).with_features(|f, cx| {
             let scene = f.volume3d.window_mut(tab).unwrap().scene_mut().unwrap();
             scene.turning.count = 8;
-            scene.film(to.clone(), Format::Png, 1.0, None, &gfx, &cx.services)
+            scene.film(
+                (Goal::File(to.clone(), Format::Png), Route::Turn),
+                1.0,
+                None,
+                &gfx,
+                &cx.services,
+            )
         });
         assert_eq!(done, Some(Ok(())));
     };

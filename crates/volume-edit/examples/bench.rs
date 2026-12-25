@@ -137,10 +137,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 axes: camera.axes()?,
                 field: camera.field,
                 size,
-                eye: match projection {
-                    Projection::Orthographic => None,
-                    Projection::Perspective { distance } => Some(distance),
-                },
+                eye: projection.eye().map(|e| e[0]),
             },
             outline: &outline,
             cut: Cut::RemoveOutside,

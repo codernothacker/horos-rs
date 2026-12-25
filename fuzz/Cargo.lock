@@ -4172,6 +4172,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-flight"
+version = "0.0.1"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror 2.0.24",
+ "viewer-cpr",
+ "viewer-mpr",
+ "viewer-types",
+]
+
+[[package]]
 name = "viewer-fuzz"
 version = "0.0.0"
 dependencies = [
@@ -4233,6 +4245,7 @@ dependencies = [
  "viewer-dicom-core",
  "viewer-engine",
  "viewer-film",
+ "viewer-flight",
  "viewer-fuzz",
  "viewer-library",
  "viewer-media",

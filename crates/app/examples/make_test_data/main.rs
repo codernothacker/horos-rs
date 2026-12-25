@@ -13,6 +13,7 @@ pub mod browser;
 pub mod compare;
 pub mod cpr;
 pub mod dicom;
+pub mod fly;
 pub mod media;
 pub mod metadata;
 pub mod migrate;
@@ -47,6 +48,7 @@ fn main() {
         // The same studies: they have what belongs together, and what does not.
         Some("mpr" | "combine") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),
+        Some("fly") => Some(fly::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),
         Some("metadata") => Some(metadata::make(&folder)),
         Some("print" | "movie") => Some(print::make(&folder)),

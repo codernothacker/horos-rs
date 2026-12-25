@@ -77,8 +77,7 @@ fn srgb_to_linear(c: vec3f) -> vec3f {
     return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045));
 }
 
-@fragment
-fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
+fn shown(position: vec4f) -> vec3f {
     let s = position.xy - params.origin;
     var rgb = params.background.rgb;
     let base = shade_base(base_clut, base_lut, params.base, s);
@@ -87,10 +86,26 @@ fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
         let over = shade_overlay(overlay_clut, overlay_lut, params.overlay, s);
         rgb = mix(rgb, over.rgb, over.a * params.overlay.opacity);
     }
+    return rgb;
+}
+
+fn encoded(rgb: vec3f) -> vec4f {
     // Display values are already in the monitor's code-value space. An sRGB target would
     // encode them a second time, so undo that first.
     if params.srgb_target != 0u {
-        rgb = srgb_to_linear(rgb);
+        return vec4f(srgb_to_linear(rgb), 1.0);
     }
     return vec4f(rgb, 1.0);
+}
+
+@fragment
+fn fs_main(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return encoded(shown(position));
+}
+
+// For one eye behind a coloured glass, which sees only how bright something is. The weights
+// are those of ITU-R BT.601; the reference on the CPU in stereo.rs of the app has them too.
+@fragment
+fn fs_grey(@builtin(position) position: vec4f) -> @location(0) vec4f {
+    return encoded(vec3f(dot(shown(position), vec3f(0.299, 0.587, 0.114))));
 }

@@ -1,18 +1,24 @@
-//! A film in which the volume turns once around, as it is shown in the window.
+//! A film in which the volume turns once around, as it is shown in the window, or of a flight:
+//! as a file, or as a series of the study.
 //!
 //! Every picture is drawn by the window itself, one after the other, and taken over only when
 //! it is full. So the film has what the window has, and never a draft.
 
 use super::eye::Eye;
+use super::fly::KeyState;
 use super::gpu::{Gfx, Wanted};
-use super::save::{Drawing, Pixels};
+use super::save::{About, Drawing, Pixels, Series};
 use super::scene::Scene;
+use crate::feature::Request;
 use crate::movie::{Format, Output, Target, Trouble, encoder};
-use crate::tasks::Services;
+use crate::tasks::{Message, Services};
 use std::path::PathBuf;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, SyncSender, TryRecvError, TrySendError, channel, sync_channel};
+use viewer_dicom_core::DicomFile;
+use viewer_flight::Key;
+use viewer_library::{SeriesId, StudyId};
 
 /// Pictures that wait for being written. Each holds textures.
 const WAITING: usize = 2;
@@ -24,8 +30,12 @@ pub struct Turning {
     pub seconds: f64,
     asking: Option<Receiver<Option<PathBuf>>>,
     format: Format,
+    /// The question is about the flight.
+    of_flight: bool,
+    /// What needs no question.
+    given: Option<(Goal, Route)>,
     film: Option<Film>,
-    job: Option<Receiver<Result<PathBuf, Trouble>>>,
+    job: Option<Receiver<Result<String, Trouble>>>,
     pub said: Option<Result<String, String>>,
 }
 
@@ -36,6 +46,8 @@ impl Default for Turning {
             seconds: 6.0,
             asking: None,
             format: Format::default(),
+            of_flight: false,
+            given: None,
             film: None,
             job: None,
             said: None,
@@ -43,10 +55,34 @@ impl Default for Turning {
     }
 }
 
-struct Film {
-    /// Where the window looked from, and will again.
+/// What changes from picture to picture.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Route {
+    /// Once around.
+    Turn,
+    /// Along the keys of Fly Thru.
+    Flight,
+}
+
+/// Where the pictures go.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Goal {
+    File(PathBuf, Format),
+    /// A new series beside the one that is shown.
+    Study(StudyId, SeriesId),
+}
+
+/// Where the window looked from, and will again.
+struct Before {
     eye: Eye,
-    /// The same, with the size of the first picture. A volume that fills the window would get
+    key: Box<Key<KeyState>>,
+    frame: u32,
+}
+
+struct Film {
+    route: Route,
+    before: Before,
+    /// The eye with the size of the first picture. A volume that fills the window would get
     /// another size from each side.
     held: Eye,
     count: u32,
@@ -55,8 +91,9 @@ struct Film {
     /// None once all of them were.
     to: Option<SyncSender<Box<Drawing>>>,
     next: Option<Box<Drawing>>,
-    /// All pictures are made like the first one.
-    first: Option<Wanted>,
+    /// The picture that was asked for last. If another one is wanted, the user has changed
+    /// something.
+    asked: Option<Wanted>,
     scale: f32,
     patient: Option<String>,
 }
@@ -64,6 +101,11 @@ struct Film {
 impl Turning {
     pub fn is_busy(&self) -> bool {
         self.film.is_some() || self.job.is_some()
+    }
+
+    /// The film begins with the next frame.
+    pub fn give(&mut self, film: (Goal, Route)) {
+        self.given = Some(film);
     }
 
     /// Pictures that are done, and all.
@@ -74,8 +116,13 @@ impl Turning {
 
 impl Scene {
     /// Asks for a file, or for a folder where films cannot be written.
-    pub fn ask_for_film(&mut self, services: &Services) -> Result<(), String> {
+    pub fn ask_for_film(&mut self, route: Route, services: &Services) -> Result<(), String> {
         let turning = &mut self.turning;
+        turning.of_flight = route == Route::Flight;
+        let (title, name) = match route {
+            Route::Turn => ("Save the turning picture", "3d-turning.mp4"),
+            Route::Flight => ("Save the flight", "fly-thru.mp4"),
+        };
         turning.format = match encoder() {
             Ok(()) => Format::Mp4,
             Err(_) => Format::Png,
@@ -86,9 +133,9 @@ impl Scene {
             match turning.format {
                 Format::Mp4 => Box::pin(
                     dialog
-                        .set_title("Save the turning picture")
+                        .set_title(title)
                         .add_filter("MP4", &["mp4"])
-                        .set_file_name("3d-turning.mp4")
+                        .set_file_name(name)
                         .save_file(),
                 ),
                 _ => Box::pin(
@@ -109,20 +156,27 @@ impl Scene {
     }
 
     /// The file that the user has chosen, once.
-    pub fn film_file(&mut self) -> Option<(PathBuf, Format)> {
+    pub fn film_file(&mut self) -> Option<(Goal, Route)> {
+        if let Some(given) = self.turning.given.take() {
+            return Some(given);
+        }
         let picked = self.turning.asking.as_ref()?.try_recv();
         if picked == Err(TryRecvError::Empty) {
             return None;
         }
         self.turning.asking = None;
-        Some((picked.ok()??, self.turning.format))
+        let route = match self.turning.of_flight {
+            true => Route::Flight,
+            false => Route::Turn,
+        };
+        let goal = Goal::File(picked.ok()??, self.turning.format);
+        Some((goal, route))
     }
 
-    /// Begins to turn. The names are written into the pictures when they are given.
+    /// Begins to turn or to fly. The names are written into the pictures when they are given.
     pub fn film(
         &mut self,
-        to: PathBuf,
-        format: Format,
+        (goal, route): (Goal, Route),
         scale: f32,
         patient: Option<&str>,
         gfx: &Arc<Gfx>,
@@ -131,64 +185,125 @@ impl Scene {
         if self.turning.is_busy() {
             return Err("A movie is being made already.".into());
         }
-        let to = match format {
-            Format::Mp4 => super::save::with_extension(&to, "mp4")?,
-            _ => to,
+        let goal = match goal {
+            Goal::File(to, Format::Mp4) => {
+                Goal::File(super::save::with_extension(&to, "mp4")?, Format::Mp4)
+            }
+            goal => goal,
         };
-        let count = self.turning.count.clamp(2, 720);
-        let rate = f64::from(count) / self.turning.seconds.clamp(1.0, 60.0);
+        let turn = self.turning.count.clamp(2, 720);
+        let (count, rate) = match route {
+            Route::Turn => (
+                turn,
+                f64::from(turn) / self.turning.seconds.clamp(1.0, 60.0),
+            ),
+            Route::Flight => (self.fly.flight.count(), self.fly.rate.clamp(0.5, 60.0)),
+        };
+        if count == 0 {
+            return Err("A flight needs two key positions.".into());
+        }
+        self.fly.stop();
         let (sender, drawings) = sync_channel::<Box<Drawing>>(WAITING);
         let (done, job) = channel();
         let (gfx, wake) = (Arc::clone(gfx), Arc::clone(&self.wake));
         let library = services.library.clone();
-        services.tasks.detached("3d-film", move |_| {
-            let target = Target {
-                format,
-                to: &to,
-                names: &crate::movie::Names::Movie,
-                replace: to.exists(),
-                library: library.root(),
+        services.tasks.detached("3d-film", move |bus| {
+            // The window gives no more of them when it was stopped.
+            let next = || -> Result<(Pixels, About), Trouble> {
+                let drawing = drawings.recv().map_err(|_| Trouble::Stopped)?;
+                let pixels = drawing.pixels(&gfx);
+                let pixels = pixels.map_err(|e| Trouble::Failed(e.to_string()))?;
+                wake();
+                Ok((pixels, drawing.about.clone()))
             };
-            let write = || -> Result<PathBuf, Trouble> {
-                let mut output = None;
-                for _ in 0..count {
-                    // The window gives no more of them when it was stopped.
-                    let drawing = drawings.recv().map_err(|_| Trouble::Stopped)?;
-                    let pixels = drawing.pixels(&gfx);
-                    let pixels = pixels.map_err(|e| Trouble::Failed(e.to_string()))?;
-                    let Pixels { rgb, size } = even(pixels);
-                    let output = match &mut output {
-                        Some(output) => output,
-                        None => output.insert(Output::create(&target, size, rate)?),
+            let result = match &goal {
+                Goal::File(to, format) => {
+                    let target = Target {
+                        format: *format,
+                        to,
+                        names: &crate::movie::Names::Movie,
+                        replace: to.exists(),
+                        library: library.root(),
                     };
-                    output.picture(rgb, size)?;
-                    wake();
+                    let write = || -> Result<String, Trouble> {
+                        let mut output = None;
+                        for _ in 0..count {
+                            let Pixels { rgb, size } = even(next()?.0);
+                            let output = match &mut output {
+                                Some(output) => output,
+                                None => output.insert(Output::create(&target, size, rate)?),
+                            };
+                            output.picture(rgb, size)?;
+                        }
+                        output.ok_or(Trouble::Stopped)?.finish()?;
+                        Ok("The movie is saved.".into())
+                    };
+                    write()
                 }
-                output.ok_or(Trouble::Stopped)?.finish()
+                Goal::Study(study, series) => {
+                    let write = || -> Result<String, Trouble> {
+                        let failed = |e: String| Trouble::Failed(e);
+                        let files = library.series_files(*series);
+                        let files = files.map_err(|e| failed(e.to_string()))?;
+                        let file = files.iter().find(|f| f.has_pixels);
+                        let file = file.ok_or(failed("the files of the series are gone".into()))?;
+                        let source = DicomFile::open(&file.path);
+                        let source = source.map_err(|e| failed(e.to_string()))?;
+                        let mut made = Series::new(&library, "Fly Thru").map_err(failed)?;
+                        for _ in 0..count {
+                            let (pixels, about) = next()?;
+                            made.add(&source, &pixels, &about).map_err(failed)?;
+                        }
+                        // Not before all of them are there, so that no part of a flight can be
+                        // taken for the whole.
+                        made.take_in(&library, *study).map_err(failed)?;
+                        Ok("The flight is in the study, in the series \"Fly Thru\".".into())
+                    };
+                    let result = write();
+                    bus.send(Message::Request(Request::LibraryChanged));
+                    bus.send(Message::Request(Request::StudyChanged(*study)));
+                    result
+                }
             };
-            let result = write();
             drop(drawings);
             let _ = done.send(result);
             wake();
         })?;
         self.turning.film = Some(Film {
-            eye: self.eye,
+            route,
+            before: Before {
+                eye: self.eye,
+                key: Box::new(self.key()),
+                frame: self.fly.frame,
+            },
             held: self.eye,
             count,
             done: 0,
             to: Some(sender),
             next: None,
-            first: None,
+            asked: None,
             scale,
             patient: patient.map(str::to_owned),
         });
+        if route == Route::Flight {
+            self.go_to_frame(0);
+        }
         (self.turning.job, self.turning.said) = (Some(job), None);
         Ok(())
     }
 
+    /// As it was before the film.
+    fn go_back(&mut self, before: &Before, route: Route) {
+        if route == Route::Flight {
+            self.show_key(&before.key.pose, &before.key.state);
+            self.fly.frame = before.frame;
+        }
+        self.eye = before.eye;
+    }
+
     pub fn stop_film(&mut self) {
         if let Some(film) = self.turning.film.take() {
-            self.eye = film.eye;
+            self.go_back(&film.before, film.route);
         }
     }
 
@@ -202,7 +317,7 @@ impl Scene {
             let changed = matches!(self.turning.said, Some(Err(_)));
             if !changed {
                 self.turning.said = Some(match result {
-                    Ok(Ok(_)) => Ok("The movie is saved.".into()),
+                    Ok(Ok(said)) => Ok(said),
                     Ok(Err(e @ Trouble::Stopped)) => Ok(e.to_string()),
                     Ok(Err(e)) => Err(format!("The movie is not saved: {e}.")),
                     Err(_) => Err("The movie could not be saved.".into()),
@@ -220,44 +335,39 @@ impl Scene {
             full.then(drawing).flatten().map(Box::new)
         });
         if let Some(drawing) = drawing {
-            let now = self
-                .wanted(gfx)
-                .filter(|_| film.first.is_some() || film.done == 0);
-            let same = match (&film.first, now) {
-                (Some(first), Some(now)) => {
-                    let camera = now.camera;
-                    // Only the direction may be another one.
-                    let field = (camera.field, camera.focus, camera.projection)
-                        == (
-                            first.camera.field,
-                            first.camera.focus,
-                            first.camera.projection,
-                        );
-                    let camera = first.camera;
-                    field && Wanted { camera, ..now } == *first
-                }
-                (None, Some(now)) => {
-                    film.held.hold(&self.body, now.size);
-                    film.first = Some(now);
-                    true
-                }
-                _ => false,
-            };
+            // The first picture is as the window was.
+            let now = self.wanted(gfx);
+            let same = now.is_some() && (film.done == 0 || film.asked == now);
             if !same {
-                self.eye = film.eye;
+                // What the user has done stays.
+                if film.route == Route::Turn {
+                    self.eye = film.before.eye;
+                }
                 let why = "The movie is not saved, because the picture was changed meanwhile.";
                 self.turning.said = Some(Err(why.into()));
                 return;
             }
+            if film.done == 0
+                && let Some(now) = &now
+            {
+                film.held.hold(&self.body, now.size);
+            }
             match film.to.as_ref().map(|to| to.try_send(drawing)) {
                 Some(Ok(())) => {
                     film.done += 1;
-                    let part = f64::from(film.done) / f64::from(film.count);
-                    self.eye = film.held;
-                    self.eye.turn_by(part * std::f64::consts::TAU, &self.body);
                     if film.done == film.count {
-                        self.eye = film.eye;
+                        self.go_back(&film.before, film.route);
                         film.to = None;
+                    } else {
+                        match film.route {
+                            Route::Turn => {
+                                let part = f64::from(film.done) / f64::from(film.count);
+                                self.eye = film.held;
+                                self.eye.turn_by(part * std::f64::consts::TAU, &self.body);
+                            }
+                            Route::Flight => self.go_to_frame(film.done),
+                        }
+                        film.asked = self.wanted(gfx);
                     }
                 }
                 // The writer wakes this window when it has room.

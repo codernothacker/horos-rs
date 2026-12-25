@@ -91,6 +91,17 @@ impl Crop {
         (0..3).all(|i| 0.0 <= self.low[i] && self.low[i] < self.high[i] && self.high[i] <= 1.0)
     }
 
+    /// Between the second and the third of four boxes, as `number` mixes four numbers. One that
+    /// is switched off hides nothing.
+    pub fn between(around: [&Self; 4], number: impl Fn([f64; 4]) -> f64) -> Self {
+        let all = around.map(|c| if c.on { *c } else { Self::whole(false) });
+        Self {
+            on: all[1].on || all[2].on,
+            low: std::array::from_fn(|i| number(all.map(|c| c.low[i])).clamp(0.0, 1.0)),
+            high: std::array::from_fn(|i| number(all.map(|c| c.high[i])).clamp(0.0, 1.0)),
+        }
+    }
+
     /// Columns, rows and slices whose middle is inside.
     pub fn voxels(&self, dims: [u32; 3]) -> [Range<u32>; 3] {
         std::array::from_fn(|i| {

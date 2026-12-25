@@ -55,6 +55,22 @@ pub enum Projection {
     /// Rays from an eye this many mm before the focus. Only what is before the eye is seen,
     /// and the eye may be inside the volume.
     Perspective { distance: f64 },
+    /// One eye of a stereo pair. The eye is beside that of a perspective by `shift` mm to the
+    /// right of the picture, and both look through the same window at the focus: what lies
+    /// there is at the same place for both eyes, and nothing is out of true in height.
+    OffAxis { distance: f64, shift: f64 },
+}
+
+impl Projection {
+    /// How far the eye is before the focus, and to the right of its middle. `None` for
+    /// parallel rays.
+    pub fn eye(self) -> Option<[f64; 2]> {
+        match self {
+            Self::Orthographic => None,
+            Self::Perspective { distance } => Some([distance, 0.0]),
+            Self::OffAxis { distance, shift } => Some([distance, shift]),
+        }
+    }
 }
 
 /// A viewer in patient space: LPS, mm. The picture is never mirrored: its right is
@@ -100,7 +116,9 @@ impl Camera {
         let whole = CropBox::whole(shape);
         let radius = whole.longest() / 2.0;
         let radius = match projection {
-            Projection::Perspective { distance } if distance > radius => {
+            Projection::Perspective { distance } | Projection::OffAxis { distance, .. }
+                if distance > radius =>
+            {
                 radius * distance / (distance * distance - radius * radius).sqrt()
             }
             _ => radius,
@@ -126,10 +144,10 @@ impl Camera {
         let positive = |n: f64| n.is_finite() && n > 0.0;
         let good = self.focus.iter().all(|v| v.is_finite())
             && self.field.iter().all(|&n| positive(n))
-            && match self.projection {
-                Projection::Orthographic => true,
-                Projection::Perspective { distance } => positive(distance),
-            };
+            && self
+                .projection
+                .eye()
+                .is_none_or(|[distance, shift]| positive(distance) && shift.is_finite());
         axes().filter(|_| good).ok_or(RenderError::InvalidRaycast(
             "the camera needs a direction, another direction up, and positive sizes",
         ))
@@ -145,16 +163,23 @@ impl Camera {
         let corner = combine([0.0; 3], [(half[0], right), (half[1], down)]);
         let steps = [right.map(|v| v * pixel[0]), down.map(|v| v * pixel[1])];
         let still = [0.0; 3];
-        Ok(match self.projection {
-            Projection::Orthographic => Rays {
+        Ok(match self.projection.eye() {
+            None => Rays {
                 origin: [combine(self.focus, [(1.0, corner)]), steps[0], steps[1]],
                 direction: [forward, still, still],
             },
-            Projection::Perspective { distance } => Rays {
-                origin: [combine(self.focus, [(-distance, forward)]), still, still],
+            Some([distance, shift]) => Rays {
+                origin: [
+                    combine(self.focus, [(-distance, forward), (shift, right)]),
+                    still,
+                    still,
+                ],
                 // Divided by the distance, for numbers near 1.
                 direction: [
-                    combine(forward, [(1.0 / distance, corner)]),
+                    combine(
+                        forward,
+                        [(1.0 / distance, corner), (-shift / distance, right)],
+                    ),
                     steps[0].map(|v| v / distance),
                     steps[1].map(|v| v / distance),
                 ],
@@ -180,19 +205,34 @@ impl Camera {
     pub fn pixel_of(&self, size: [u32; 2], point: Vec3) -> Result<Option<[f64; 2]>, RenderError> {
         let [right, down, forward] = self.axes()?;
         let d = minus(point, self.focus);
-        let grow = match self.projection {
-            Projection::Orthographic => 1.0,
-            Projection::Perspective { distance } => {
+        let (grow, shift) = match self.projection.eye() {
+            None => (1.0, 0.0),
+            Some([distance, shift]) => {
                 let depth = distance + dot(d, forward);
                 if depth <= distance * 1e-9 {
                     return Ok(None);
                 }
-                distance / depth
+                (distance / depth, shift)
             }
         };
-        let place =
-            |axis, i: usize| (dot(d, axis) * grow / self.field[i] + 0.5) * f64::from(size[i]) - 0.5;
-        Ok(Some([place(right, 0), place(down, 1)]))
+        let place = |at: f64, i: usize| (at / self.field[i] + 0.5) * f64::from(size[i]) - 0.5;
+        Ok(Some([
+            place((dot(d, right) - shift) * grow + shift, 0),
+            place(dot(d, down) * grow, 1),
+        ]))
+    }
+
+    /// This camera for the eye at a distance in mm to the right of its middle, or to the left
+    /// for a negative one. Parallel rays have no eye.
+    pub fn for_eye(&self, shift: f64) -> Self {
+        let projection = match self.projection.eye() {
+            None => self.projection,
+            Some([distance, _]) => Projection::OffAxis { distance, shift },
+        };
+        Self {
+            projection,
+            ..*self
+        }
     }
 
     /// Turned around the focus by angles in radians, as if the front of the patient were
@@ -316,6 +356,10 @@ mod tests {
         for projection in [
             Projection::Orthographic,
             Projection::Perspective { distance: 100.0 },
+            Projection::OffAxis {
+                distance: 100.0,
+                shift: -3.0,
+            },
         ] {
             let camera = camera(ViewFrom::Left, projection)
                 .orbited(0.4, -0.7)
@@ -334,6 +378,95 @@ mod tests {
             Projection::Perspective { distance: 5.0 },
         );
         assert_eq!(camera.pixel_of(size, [10.0, 14.0, 30.0]), Ok(None));
+    }
+
+    /// Against matrices written by hand, as every textbook of computer graphics has them: the
+    /// patient from the front goes into the space of the eye, that through a frustum into a cube
+    /// from -1 to 1, and that onto 200 x 100 pixels.
+    #[test]
+    fn perspective_is_that_of_the_textbooks() {
+        type Matrix = [[f64; 4]; 4];
+        let apply = |m: &Matrix, v: [f64; 4]| -> [f64; 4] {
+            std::array::from_fn(|i| (0..4).map(|k| m[i][k] * v[k]).sum())
+        };
+        let size = [200, 100];
+        // The focus is (10, 20, 30), the eye 50 mm before it, so at y = -30. The window at the
+        // focus is 40 x 20 mm. A near plane 1 mm from the eye has a fiftieth of that.
+        for shift in [0.0, 5.0, -5.0] {
+            let view: Matrix = [
+                [1.0, 0.0, 0.0, -(10.0 + shift)],
+                [0.0, 0.0, 1.0, -30.0],
+                [0.0, -1.0, 0.0, -30.0],
+                [0.0, 0.0, 0.0, 1.0],
+            ];
+            let (left, right) = ((-20.0 - shift) / 50.0, (20.0 - shift) / 50.0);
+            let (low, high) = (-10.0 / 50.0, 10.0 / 50.0);
+            let (near, far) = (1.0, 1000.0);
+            let frustum: Matrix = [
+                [
+                    2.0 * near / (right - left),
+                    0.0,
+                    (right + left) / (right - left),
+                    0.0,
+                ],
+                [
+                    0.0,
+                    2.0 * near / (high - low),
+                    (high + low) / (high - low),
+                    0.0,
+                ],
+                [
+                    0.0,
+                    0.0,
+                    -(far + near) / (far - near),
+                    -2.0 * far * near / (far - near),
+                ],
+                [0.0, 0.0, -1.0, 0.0],
+            ];
+            let camera = camera(
+                ViewFrom::Anterior,
+                Projection::Perspective { distance: 50.0 },
+            );
+            let camera = camera.for_eye(shift);
+            for p in [
+                [10.0, 20.0, 30.0],
+                [25.0, 20.0, 36.0],
+                [3.0, 70.0, 22.0],
+                [12.0, -20.0, 29.0],
+                [-40.0, 400.0, 80.0],
+            ] {
+                let [x, y, _, w] = apply(&frustum, apply(&view, [p[0], p[1], p[2], 1.0]));
+                // Pixel centres are whole numbers, and rows go down.
+                let expected = [(x / w + 1.0) * 100.0 - 0.5, (1.0 - y / w) * 50.0 - 0.5];
+                let found = camera.pixel_of(size, p).unwrap().unwrap();
+                assert!(
+                    close(&found, &expected),
+                    "{shift} {p:?} {found:?} {expected:?}"
+                );
+            }
+        }
+    }
+
+    /// The left and the right eye see a point apart by the distance of the eyes times what lies
+    /// between it and the window, by its distance from the eyes: two similar triangles.
+    #[test]
+    fn eyes_have_the_calculated_disparity() {
+        let (size, eyes) = ([400, 200], 6.0);
+        let both = Projection::Perspective { distance: 100.0 };
+        let camera = camera(ViewFrom::Anterior, both);
+        let [left, right] = [-eyes / 2.0, eyes / 2.0].map(|s| camera.for_eye(s));
+        // Behind the window, on it, and before it. 40 mm are 400 pixels.
+        for (depth, pixels) in [(200.0, 30.0), (100.0, 0.0), (50.0, -60.0), (400.0, 45.0)] {
+            let p = [15.0, 20.0 - 100.0 + depth, 33.0];
+            let [l, r] = [left, right].map(|c| c.pixel_of(size, p).unwrap().unwrap());
+            assert!((r[0] - l[0] - pixels).abs() < 1e-9, "{depth} {l:?} {r:?}");
+            assert!((r[1] - l[1]).abs() < 1e-9);
+        }
+        let parallel = Camera {
+            projection: Projection::Orthographic,
+            ..camera
+        };
+        assert_eq!(parallel.for_eye(3.0), parallel);
     }
 
     #[test]
@@ -370,6 +503,13 @@ mod tests {
             },
             Camera {
                 projection: Projection::Perspective { distance: 0.0 },
+                ..good
+            },
+            Camera {
+                projection: Projection::OffAxis {
+                    distance: 5.0,
+                    shift: f64::NAN,
+                },
                 ..good
             },
         ] {

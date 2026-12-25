@@ -485,7 +485,7 @@ pub(crate) fn pipeline(
         "reslice",
         &source,
         &entries,
-        format.texture_format(),
+        ("fs_main", format.texture_format().into()),
     )
 }
 

@@ -199,6 +199,10 @@ impl Scene<'_> {
         );
         let (from, along, start) = match c.projection {
             Projection::Orthographic => (on_plane, forward, -1e9),
+            Projection::OffAxis { distance, shift } => {
+                let eye = add(add(c.focus, -distance, forward), shift, right);
+                (eye, normal(add(on_plane, -1.0, eye)), 0.0)
+            }
             Projection::Perspective { distance } => {
                 let eye = add(c.focus, -distance, forward);
                 (eye, normal(add(on_plane, -1.0, eye)), 0.0)
@@ -474,6 +478,8 @@ fn cameras(shape: &VolumeShape, size: [u32; 2]) -> Vec<Camera> {
             field: [12.0, 9.0],
             ..fit(ViewFrom::Posterior, near)
         },
+        // One eye of a pair, far to the side, so that a mistake is seen.
+        fit(ViewFrom::Right, near).for_eye(-20.0),
     ]
 }
 
@@ -1030,6 +1036,112 @@ fn a_part_of_a_mask_is_updated() {
     }
     let short = mask.update(device, queue, &none[1..], &[0..1, 0..1, 0..1]);
     assert!(matches!(short, Err(RenderError::BufferSize { .. })));
+}
+
+/// Small balls at known depths, seen by two eyes: how far apart they are in the two pictures is
+/// known from similar triangles, and is in none of the code under test.
+#[test]
+fn balls_have_the_disparity_of_their_depth() {
+    let _ = gpu_or_skip!();
+    let focus = [15.0, 50.0, 40.0];
+    // From the front: behind, in and before the plane of the focus, 30 mm apart in height.
+    let balls = [[0.0, 40.0, 30.0], [0.0, 0.0, 0.0], [0.0, -40.0, -30.0]];
+    let ball = |p: Vec3| {
+        let near = |b: &Vec3| {
+            let d = add(add(p, -1.0, focus), -1.0, *b);
+            inner(d, d).sqrt() < 4.0
+        };
+        if balls.iter().any(near) { 1000.0 } else { 0.0 }
+    };
+    let volume = plain([31, 101, 81], ball);
+    let on_gpu = upload(&volume);
+    let middle = Camera::fit(
+        on_gpu.shape(),
+        ViewFrom::Anterior,
+        Projection::Perspective { distance: 200.0 },
+        [300, 300],
+    );
+    // 100 mm of the plane through the focus are 300 pixels.
+    let camera = Camera {
+        focus,
+        field: [100.0; 2],
+        ..middle
+    };
+    let (size, eyes) = ([300, 300], 20.0);
+    let picture = |shift: f64| {
+        let mode = project(SlabMode::Max);
+        let job = RaycastJob::new(&on_gpu, camera.for_eye(shift), mode, FULL);
+        drawn(raycaster(), &job, size)
+    };
+    let [left, right] = [-eyes / 2.0, eyes / 2.0].map(picture);
+    for (i, b) in balls.into_iter().enumerate() {
+        // The rows of a ball by its height: higher is further up.
+        let depth = 200.0 + b[1];
+        let row = 149.5 - b[2] * 3.0 * 200.0 / depth;
+        let middle = |picture: &[Vec<f64>]| {
+            let (mut sum, mut count) = (0.0, 0.0);
+            for y in (row - 25.0) as usize..(row + 25.0) as usize {
+                for x in 0..300 {
+                    let bright = picture[y * 300 + x][0].max(0.0);
+                    sum += bright * x as f64;
+                    count += bright;
+                }
+            }
+            assert!(count > 1000.0, "ball {i} is not there");
+            sum / count
+        };
+        let found = middle(&right) - middle(&left);
+        let expected = eyes * (depth - 200.0) / depth * 3.0;
+        println!("ball {i}: {found:.2} pixels, calculated {expected:.2}");
+        assert!((found - expected).abs() < 0.3, "{i}: {found} {expected}");
+    }
+}
+
+/// Red comes from the left picture and green and blue from the right, both by their brightness.
+#[test]
+fn glasses_separate_the_eyes() {
+    let (device, queue) = gpu_or_skip!();
+    let size = [4, 3];
+    let flat = |color: [f32; 3]| {
+        let volume = upload(&plain([5, 5, 5], |_| 100.0));
+        let front = ViewFrom::Anterior;
+        let camera = Camera {
+            field: [0.4, 0.3],
+            ..Camera::fit(volume.shape(), front, Projection::Orthographic, size)
+        };
+        let mode = look(&[point(0.0, color, 1.0), point(200.0, color, 1.0)], None);
+        let job = RaycastJob::new(&volume, camera, mode, FULL);
+        let target = raycaster().target(device, &job.mode, size).unwrap();
+        let cast = raycaster().submit_job(device, queue, &job, &target);
+        cast.unwrap();
+        target
+    };
+    let eyes = [[1.0, 0.0, 0.0], [0.2, 0.8, 0.4]].map(flat);
+    let params = eyes.each_ref().map(|t| DisplayParams {
+        base: Layer {
+            image: t.image(),
+            window: Window {
+                center: 0.5,
+                width: 1.0,
+            },
+            voi: VoiFunction::LinearExact,
+            invert: false,
+            clut: None,
+            interpolation: Interpolation::Nearest,
+        },
+        overlay: None,
+        view: ViewTransform::fit(size, 1.0, size.map(f64::from)),
+        background: [0.0; 3],
+    });
+    let [left, right] = &params;
+    let format = wgpu::TextureFormat::Rgba8Unorm;
+    let shown = headless::render_glasses(device, queue, [left, right], size, format).unwrap();
+    // 0.299 of red; 0.299 * 0.2 + 0.587 * 0.8 + 0.114 * 0.4 = 0.575.
+    for p in shown.as_chunks::<4>().0 {
+        for (found, expected) in p.iter().zip([76, 147, 147, 255]) {
+            assert!(found.abs_diff(expected) <= 2, "{p:?}");
+        }
+    }
 }
 
 /// A picture goes to the screen as a layer, pixel for pixel and the right way up.
