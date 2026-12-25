@@ -37,6 +37,7 @@ This folder is a workspace of its own, so the normal build knows nothing of it. 
 | `roi_archive` | ROIs of Horos and OsiriX (`typedstream`, property lists) |
 | `roi_read` | stored ROIs: SR, presentation states, segmentations |
 | `settings` | session, settings, filters and the other files of the program |
+| `plugin` | plug-ins: the package, its manifest, the module while it runs, its result |
 | `video_ts`, `video_ps`, `video_bare` | films: the pictures in transport streams, program streams and without a container, and the MP4 file that Windows gets. Films that are MP4 files go to Windows as they are, so there is no reader of ours |
 | `media` | DICOMDIR; no file outside of the disc may come back |
 

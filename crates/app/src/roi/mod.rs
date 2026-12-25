@@ -42,6 +42,7 @@ mod paint;
 mod panel;
 mod paper;
 mod pixels;
+mod plugins;
 mod settings;
 mod store;
 pub use store::{SavedRois, images_with_rois, measured};

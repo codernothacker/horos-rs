@@ -1,0 +1,25 @@
+[package]
+name = "viewer-plugin"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+viewer-types = { path = "../types" }
+viewer-roi = { path = "../roi" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+# Why this one: see lib.rs. Without `simd`, and without the text format.
+wasmi = { version = "2", default-features = false, features = ["std", "stable", "validate", "auto-dispatch"] }
+zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
+
+[dev-dependencies]
+tempfile = "3"
+# Hostile modules, written as text.
+wat = "1"
