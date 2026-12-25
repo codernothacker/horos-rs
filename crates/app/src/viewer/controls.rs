@@ -321,12 +321,6 @@ impl StudyView {
             let rest = std::time::Duration::from_secs_f64(options.until - now);
             ctx.request_repaint_after(rest);
         }
-        #[cfg(test)]
-        println!(
-            "O {pass} {near} {pointer:?} {down} {used} {} {:?}",
-            options.shown,
-            self.panel(cx)
-        );
         options.pass = pass;
         ctx.data_mut(|d| d.insert_temp(id, options));
         options.shown

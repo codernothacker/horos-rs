@@ -397,8 +397,8 @@ impl Step for Width {
         }
         if there && self.1 < 10 {
             self.1 += 1;
-            // The tools of the dock open below the pointer.
-            let at = ctx.content_rect().center_bottom() - vec2(0.0, 40.0);
+            // The tools of the dock open, and no button is below the pointer.
+            let at = ctx.content_rect().center_bottom() - vec2(0.0, 4.0);
             super::send_events(ctx, vec![egui::Event::PointerMoved(at)]);
             return Ok(false);
         }
