@@ -106,7 +106,7 @@ pub fn steps(restarts: usize) -> Steps {
             },
         }),
         Box::new(Planes {
-            tab: 0,
+            tab: 1,
             refused: true,
         }),
         Box::new(back()),
@@ -191,7 +191,7 @@ pub fn steps(restarts: usize) -> Steps {
         }),
         Box::new(Saved),
         Box::new(Planes {
-            tab: 1,
+            tab: 2,
             refused: false,
         }),
         Box::new(back()),
@@ -349,6 +349,8 @@ impl Step for Planes {
         if self.refused {
             let why = window.error().ok_or("it was not refused")?;
             stage.note = Some(why.clone());
+            // Its failure would end the flow at the next one.
+            app.request(Request::Close(FeatureTab(Kind::Mpr, self.tab)));
             return match why.contains("by hand") {
                 true => Ok(()),
                 false => Err(why),
