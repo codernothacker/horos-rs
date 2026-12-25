@@ -345,11 +345,7 @@ fn header(
         (tags::SERIES_INSTANCE_UID, VR::UI, &uids_.series),
         // As in Horos.
         (tags::SERIES_NUMBER, VR::IS, "101"),
-        (
-            tags::SERIES_DESCRIPTION,
-            VR::LO,
-            "Raw data, sides of the patient not known",
-        ),
+        (tags::SERIES_DESCRIPTION, VR::LO, "Raw, sides unknown"),
         (tags::MODALITY, VR::CS, "OT"),
         (tags::LATERALITY, VR::CS, ""),
         (tags::MANUFACTURER, VR::LO, "Viewer"),

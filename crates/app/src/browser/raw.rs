@@ -151,7 +151,7 @@ impl RawDialog {
             .show(ui, |ui| {
                 ui.horizontal_top(|ui| {
                     ui.vertical(|ui| {
-                        ui.set_width(300.0);
+                        ui.set_width(336.0);
                         self.fields(ui);
                     });
                     ui.add_space(16.0);
@@ -240,7 +240,7 @@ impl RawDialog {
             ("Patient ID", &mut self.id),
             ("Study description", &mut self.description),
         ] {
-            row(ui, name, |ui| input(ui, text, 170.0, ""));
+            row(ui, name, |ui| input(ui, text, 206.0, ""));
         }
     }
 

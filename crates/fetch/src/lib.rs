@@ -61,7 +61,7 @@ pub enum Error {
     WebPage,
     #[error("the answer is empty")]
     Empty,
-    #[error("the answer is larger than {} GB", .0 >> 30)]
+    #[error("the answer is larger than {} GB", .0 / 1_000_000_000)]
     TooLarge(u64),
     #[error("it took too long")]
     TooSlow,
@@ -75,7 +75,7 @@ pub enum Error {
     ZipMethod,
     #[error("the zip file has more files than the limit")]
     ZipFiles,
-    #[error("the zip file unpacks to more than {} GB", .0 >> 30)]
+    #[error("the zip file unpacks to more than {} GB", .0 / 1_000_000_000)]
     ZipTooLarge(u64),
     #[error("there is not enough free space on the drive")]
     DiskFull,
@@ -114,8 +114,8 @@ impl Default for Limits {
     /// Enough for a large study over a slow line.
     fn default() -> Self {
         Self {
-            download: 16 << 30,
-            unpacked: 32 << 30,
+            download: 16_000_000_000,
+            unpacked: 32_000_000_000,
             files: 200_000,
             free: 1 << 30,
             connect: Duration::from_secs(20),
