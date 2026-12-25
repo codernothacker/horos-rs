@@ -391,7 +391,10 @@ impl StudyView {
             let area = Id::unique(("floats", self.id, "options"));
             let open = ui.memory(|m| m.area_rect(area));
             let open = open.filter(|_| stage.options);
-            let dock = ui.data(|d| d.get_temp::<Rect>(dock_id(ui.ctx())));
+            // Not inside of `data`: it would ask the context while that is locked, and wait for
+            // ever when a thread asks for a new frame at this moment.
+            let id = dock_id(ui.ctx());
+            let dock = ui.data(|d| d.get_temp::<Rect>(id));
             // Beside the dock they stay below what is open above it.
             let low = |beside: &f32| {
                 let top = at.y - notes_height(ui, &cx.notes, *beside, false);

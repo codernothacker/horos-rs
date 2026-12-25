@@ -1328,3 +1328,32 @@ fn the_whole_name_is_readable_everywhere() {
         }
     }
 }
+
+/// A thread asks for new frames all the time, as the loader does. The context must never be asked
+/// while it is locked, or both wait for each other.
+#[test]
+fn threads_that_ask_for_frames_do_not_stop_the_window() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p =
+        crate::testing::with_data(folder.path(), 1, crate::testing::make_test_data::roi::make);
+    crate::testing::open(&mut p, "Regions");
+    let ctx = p.ctx.clone();
+    let done = std::sync::atomic::AtomicBool::new(false);
+    std::thread::scope(|threads| {
+        for _ in 0..2 {
+            threads.spawn(|| {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
+                    ctx.request_repaint();
+                }
+            });
+        }
+        // Also when this fails, the threads must end.
+        let run = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            for _ in 0..300 {
+                p.step();
+            }
+        }));
+        done.store(true, std::sync::atomic::Ordering::Relaxed);
+        assert!(run.is_ok(), "the window waits for ever");
+    });
+}
