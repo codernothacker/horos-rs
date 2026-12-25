@@ -4,7 +4,7 @@ use super::measure;
 use crate::tasks::{Post, Services};
 use std::sync::Arc;
 use viewer_engine::{DicomSource, FrameSource};
-use viewer_library::{Library, SeriesId, SeriesRow, StudyRow};
+use viewer_library::{FilesHeld, Library, SeriesId, SeriesRow, StudyRow};
 use viewer_mpr::{
     BuildError, BuildOptions, Frames, Job, SeriesFrames, SeriesVolume, Split, TimeError, TimePlan,
     build_volume,
@@ -16,6 +16,8 @@ pub struct Found {
     pub frames: Vec<FrameRef>,
     /// Missing when the files do not say to which study they belong.
     pub study: Option<Study>,
+    /// Until all of the frames are read.
+    held: Option<FilesHeld>,
     /// The series that the library made of the phases of one DICOM series, in their order.
     /// Empty when this is not one of them.
     pub phases: Vec<Vec<FrameRef>>,
@@ -52,8 +54,10 @@ pub fn find(services: Services, series: SeriesId, tab: u32, request: u64, post: 
 }
 
 fn look_up(library: &Library, id: SeriesId) -> Result<Found, viewer_library::Error> {
+    let held = library.hold_files();
     let frames = library.frames(id)?;
     let mut found = Found {
+        held: Some(held),
         study: None,
         phases: Vec::new(),
         measures: None,
@@ -134,10 +138,12 @@ pub fn load(
     let open = |frames: Vec<FrameRef>| -> Arc<dyn Frames> {
         Arc::new(SeriesFrames::new(services.loader.open(frames)))
     };
+    let held = found.held.take();
     let whole = open(std::mem::take(&mut found.frames));
     let phases: Vec<Arc<dyn Frames>> = found.phases.drain(..).map(open).collect();
     Job::spawn(
         move |cancel, progress| {
+            let _held = held;
             let mut alone = None;
             if !phases.is_empty() {
                 match TimePlan::from_split(phases, options.clone(), cancel, progress) {

@@ -259,6 +259,7 @@ fn replace<W>(
         content::hash(&part).map_err(read)?,
     );
     library.move_in(&part, crate::inner::IMAGES, id)?;
+    library.will_replace(old.file);
     let swapped = library.write(|tx| {
         // Nobody may have changed it meanwhile. That the image is still in the same place is
         // so by the comparison.
@@ -284,8 +285,11 @@ fn replace<W>(
             tx.execute("INSERT OR IGNORE INTO pending (id) VALUES (?1)", [old.file])?;
         }
         Ok(new > 0)
-    })?;
-    Ok(if swapped {
+    });
+    if !matches!(swapped, Ok(true)) {
+        library.was_not_replaced(old.file);
+    }
+    Ok(if swapped? {
         One::Done {
             before: old.size,
             after,

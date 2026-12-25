@@ -56,7 +56,7 @@ impl Step for Do {
     }
 }
 
-fn with<R>(
+pub(super) fn with<R>(
     app: &mut App,
     work: impl FnOnce(&mut Desk, &mut FeatureContext) -> Result<R, String>,
 ) -> Result<R, String> {

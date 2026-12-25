@@ -673,7 +673,10 @@ fn cropping(ui: &mut Ui, scene: &mut Scene) {
 }
 
 fn crop_side(ui: &mut Ui, scene: &mut Scene, side: Side) {
-    let name = crop::name(side, &scene.whole);
+    let mut name = crop::name(side, &scene.whole);
+    if scene.volume.sides_unknown() {
+        name += "?";
+    }
     let at = scene.crop.get(side);
     let mut percent = if side.high { 1.0 - at } else { at } * 100.0;
     ui.horizontal(|ui| {

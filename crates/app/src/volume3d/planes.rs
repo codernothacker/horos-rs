@@ -137,7 +137,12 @@ fn one(ui: &mut Ui, scene: &mut Scene, i: usize, rect: Rect) {
     };
     let inner = rect.shrink(5.0);
     text(inner.left_top(), Align2::LEFT_TOP, side.name());
-    let [left, right, top, bottom] = side.letters();
+    let doubt = scene.volume.sides_unknown();
+    let letters = side.letters().map(|l| match doubt {
+        true => format!("{l}?"),
+        false => l.to_owned(),
+    });
+    let [left, right, top, bottom] = &letters;
     text(inner.left_center(), Align2::LEFT_CENTER, left);
     text(inner.right_center(), Align2::RIGHT_CENTER, right);
     text(inner.center_top(), Align2::CENTER_TOP, top);

@@ -43,7 +43,8 @@ pub use orientation::ImageSides;
 pub use overlay::Overlay;
 pub use pixel::StoredFrame;
 pub use raw::{
-    RawAbout, RawError, RawFit, RawFormat, RawKind, RawPreview, raw_preview, raw_to_dicom,
+    RawAbout, RawError, RawFit, RawFormat, RawKind, RawPreview, SIDES_UNKNOWN, raw_preview,
+    raw_to_dicom, sides_are_unknown,
 };
 pub use stream::EncodedStream;
 pub use suv::{LocalTime, SuvBasis, SuvError, SuvFactor};

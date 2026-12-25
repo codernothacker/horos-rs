@@ -17,8 +17,8 @@ fn format(kind: RawKind) -> RawFormat {
         kind,
         big_endian: false,
         offset: 5,
-        spacing: [0.5, 0.75],
-        distance: 2.5,
+        spacing: Some([0.5, 0.75]),
+        distance: Some(2.5),
     }
 }
 
@@ -120,6 +120,38 @@ fn every_type_in_both_orders() {
 }
 
 #[test]
+fn what_nobody_has_typed_is_not_in_the_files() {
+    let all = [
+        (None, None),
+        (Some([0.5, 0.75]), None),
+        (None, Some(2.5)),
+        (Some([0.5, 0.75]), Some(2.5)),
+    ];
+    for kind in [RawKind::I16, RawKind::F32] {
+        for (spacing, distance) in all {
+            let dir = tempfile::tempdir().unwrap();
+            let format = RawFormat {
+                spacing,
+                distance,
+                ..format(kind)
+            };
+            convert(&format, &file(kind, false), dir.path()).unwrap();
+            let made = DicomFile::open(dir.path().join("0000001.dcm")).unwrap();
+            assert!(sides_are_unknown(&made));
+            let info = made.frame_info(0).unwrap();
+            assert_eq!(info.spacing.map(|s| [s.column, s.row]), spacing);
+            assert_eq!(info.slice_thickness, distance);
+            let whole = spacing.is_some() && distance.is_some();
+            assert_eq!(
+                (info.geometry.is_ok(), info.sides.is_some()),
+                (whole, whole)
+            );
+            assert!(made.decode_frame(0).is_ok());
+        }
+    }
+}
+
+#[test]
 fn preview() {
     // Counted by hand: the second image of 16-bit values runs from 6*5957 to 11*5957.
     let mut raw = Cursor::new(file(RawKind::U16, true));
@@ -187,8 +219,8 @@ fn sizes_that_nobody_can_use() {
     assert!(with(&|f| f.offset = u64::MAX).contains("too short"));
     assert!(with(&|f| f.offset = 6).contains("too short"));
     for distance in [0.0, -1.0, f64::NAN, f64::INFINITY] {
-        assert!(with(&|f| f.distance = distance).contains("distances"));
-        assert!(with(&|f| f.spacing[1] = distance).contains("distances"));
+        assert!(with(&|f| f.distance = Some(distance)).contains("distances"));
+        assert!(with(&|f| f.spacing = Some([1.0, distance])).contains("distances"));
     }
     let fit = RawFormat { frames: 1, ..good }.fit(there as u64).unwrap();
     assert_eq!((fit.room, fit.needed, fit.is_exact()), (2, 53, false));

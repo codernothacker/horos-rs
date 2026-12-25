@@ -12,6 +12,9 @@ use std::sync::mpsc::{Receiver, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// The connection ends without the word that it does, as when somebody cuts it.
+const CUT: &[u8] = b"cut";
+
 /// Gives each answer to one connection, and tells what was asked.
 fn serve(answers: Vec<Vec<u8>>, tls: Option<Arc<ServerConfig>>) -> (SocketAddr, Receiver<String>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -28,7 +31,9 @@ fn serve(answers: Vec<Vec<u8>>, tls: Option<Arc<ServerConfig>>) -> (SocketAddr, 
                     let session = ServerConnection::new(Arc::clone(config)).unwrap();
                     let mut stream = StreamOwned::new(session, tcp);
                     talk(&mut stream, &answer, &sender);
-                    stream.conn.send_close_notify();
+                    if !answer.ends_with(CUT) {
+                        stream.conn.send_close_notify();
+                    }
                     let _ = stream.flush();
                 }
             }
@@ -125,14 +130,13 @@ fn answers() {
     for text in [
         "Content-Length: 5\r\n\r\nhello",
         "content-length:5\r\nContent-Length: 5\r\n\r\nhello and more",
-        "\r\nhello",
         "Transfer-Encoding: chunked\r\n\r\n2\r\nhe\r\n3;x=y\r\nllo\r\n0\r\n\r\n",
         // A length beside it is passed over.
         "Transfer-Encoding: Chunked\r\nContent-Length: 1\r\n\r\n5\r\nhello\r\n0\r\n\r\n",
     ] {
         assert_eq!(answer(&format!("{ok}{text}")).unwrap(), b"hello", "{text}");
     }
-    let before = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\n\r\nhello";
+    let before = "HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello";
     assert_eq!(answer(before).unwrap(), b"hello");
 
     let why = |text: &str| answer(text).unwrap_err();
@@ -175,6 +179,11 @@ fn answers() {
         let text = format!("Transfer-Encoding: chunked\r\n\r\n{chunks}");
         assert!(matches!(more(&text), Error::Http), "{chunks}");
     }
+    // Nobody can tell whether something is missing at the end. A zip file shows it itself.
+    assert!(matches!(more("\r\nhello"), Error::NoLength));
+    assert!(matches!(more("\r\nPK"), Error::NoLength));
+    let zip = "PK\u{3}\u{4} and so on";
+    assert_eq!(answer(&format!("{ok}\r\n{zip}")).unwrap(), zip.as_bytes());
     // Without its last piece it is not whole.
     let cut = "Transfer-Encoding: chunked\r\n\r\n2\r\nhe\r\n";
     assert!(matches!(more(cut), Error::CutOff));
@@ -199,7 +208,7 @@ fn answers() {
 
 #[test]
 fn what_is_asked() {
-    let ok = || b"HTTP/1.1 200 OK\r\n\r\nx".to_vec();
+    let ok = || b"HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\nx".to_vec();
     let (at, asked) = serve(vec![ok(), ok()], None);
     let address = plain(at);
     Asked::new(&address).run().unwrap();
@@ -233,7 +242,7 @@ fn moved(to: &str) -> Vec<u8> {
 
 #[test]
 fn passed_on() {
-    let ok = b"HTTP/1.1 200 OK\r\n\r\nhello".to_vec();
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec();
     let (end, asked) = serve(vec![ok.clone()], None);
     let (at, first) = serve(vec![moved("b/c"), moved(&format!("http://{end}/d"))], None);
     let address = plain(at);
@@ -280,7 +289,7 @@ fn places(host: &str, _: u16) -> io::Result<Vec<Place>> {
 
 #[test]
 fn from_outside_to_inside() {
-    let ok = b"HTTP/1.1 200 OK\r\n\r\nhello".to_vec();
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec();
     let run = |from: &str, to: &[&str]| {
         let mut answers: Vec<_> = to
             .iter()
@@ -334,7 +343,7 @@ fn certificate(name: &str) -> (Arc<ServerConfig>, RootCertStore) {
 
 #[test]
 fn protected() {
-    let ok = b"HTTP/1.1 200 OK\r\n\r\nhello".to_vec();
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec();
     let (config, roots) = certificate("localhost");
     let start = |answer: Vec<u8>| {
         let port = serve(vec![answer], Some(Arc::clone(&config))).0.port();
@@ -350,6 +359,12 @@ fn protected() {
         ..Asked::new(address)
     };
     assert_eq!(ask(&address, &roots).run().unwrap(), b"hello");
+    // Without a length the end is what the server has signed.
+    let bare = "HTTP/1.1 200 OK\r\n\r\nhello";
+    let address = start(bare.into());
+    assert_eq!(ask(&address, &roots).run().unwrap(), b"hello");
+    let address = start([bare.as_bytes(), CUT].concat());
+    assert!(matches!(ask(&address, &roots).run(), Err(Error::CutOff)));
     // Not known to this computer, or for another name.
     let address = start(ok.clone());
     let (_, others) = certificate("localhost");

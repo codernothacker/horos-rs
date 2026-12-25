@@ -47,6 +47,9 @@ pub struct Place {
     pub part: usize,
     pub place: usize,
     pub key_image: bool,
+    /// Whose image it is. Not the study that was ordered when it belongs to one that was merged
+    /// into that.
+    pub study: Option<StudyId>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -94,6 +97,12 @@ pub fn collect(
     let active = order.shown.as_ref().map_or(0, SavedView::active);
     let active = tiles.get(active).and_then(Option::as_ref);
     let mut rows = library.series(order.study).map_err(|e| e.to_string())?;
+    let whose: HashMap<_, _> = library
+        .study_files(order.study)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .map(|f| (f.image, f.study))
+        .collect();
     // Files with ROIs are no images of the patient, their ROIs are drawn on the images.
     rows.retain(|r| !is_roi_series(r));
     let shown = tiles.iter().flatten().map(|t| t.series);
@@ -252,6 +261,7 @@ pub fn collect(
                 part: number,
                 place: *place,
                 key_image: entry.key_image,
+                study: whose.get(&entry.image).copied(),
             };
             let header = match &part.made {
                 None => source.header(&entry.source).map(Arc::new),

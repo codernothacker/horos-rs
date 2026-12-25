@@ -55,6 +55,8 @@ mod rois;
 mod source;
 mod store;
 
+#[cfg(feature = "fuzzing")]
+pub use albums::fuzz_albums;
 pub use albums::{
     AlbumComing, AlbumFile, AlbumStep, AlbumsSaved, add_albums, compare_albums, read_albums,
     save_albums,

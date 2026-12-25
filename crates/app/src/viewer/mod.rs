@@ -1142,9 +1142,12 @@ impl StudyView {
             let mut marks = self.marks(i, point, cx.settings);
             self.partner_marks(i, &mut marks, cx);
             let has_rois = with_rois.contains(&i);
+            // Of the frame before, as the ROIs are drawn over the image.
+            let crowded = self.rois.crowded_before(i);
             if let Some(content) = self.tiles[i].content_mut() {
                 content.marks = marks;
                 content.has_rois = has_rois;
+                content.crowded = crowded;
             }
             let input = TileInput {
                 gfx: cx.gfx,
@@ -1181,7 +1184,7 @@ impl StudyView {
             }
         }
         self.check_status(ui, cx);
-        self.rois.end_paint();
+        self.rois.end_paint(ui.ctx());
         if let Some((tile, series, at)) = dropped {
             self.drop_series(tile, series, at, cx.services);
         }

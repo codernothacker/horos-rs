@@ -4618,8 +4618,10 @@ dependencies = [
  "uuid",
  "viewer-deid",
  "viewer-dicom-core",
+ "viewer-fetch",
  "viewer-library",
  "viewer-media",
+ "viewer-migrate",
  "viewer-net",
  "viewer-plugin",
  "viewer-roi",
@@ -4628,6 +4630,7 @@ dependencies = [
  "viewer-video",
  "viewer-web",
  "wat",
+ "zip",
 ]
 
 [[package]]

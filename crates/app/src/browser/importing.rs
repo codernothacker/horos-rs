@@ -17,6 +17,8 @@ const FOLLOW: Duration = Duration::from_secs(2);
 
 pub struct Importing {
     job: ImportJob,
+    /// Folders that the program has made for it.
+    pub made: Vec<PathBuf>,
     found: u64,
     done: u64,
     scanning: bool,
@@ -33,6 +35,7 @@ pub struct Report {
 
 impl Importing {
     pub fn start(library: &Library, paths: Vec<PathBuf>, tasks: &Tasks) -> Result<Self, String> {
+        let made = super::incoming::among(library.root(), &paths);
         let mut job = library
             .import(paths, ImportOptions::default())
             .map_err(|e| e.to_string())?;
@@ -45,6 +48,7 @@ impl Importing {
         })?;
         Ok(Self {
             job,
+            made,
             found: 0,
             done: 0,
             scanning: true,

@@ -652,7 +652,9 @@ impl Sps {
                         let (mut last, mut next) = (8, 8);
                         for _ in 0..if list < 6 { 16 } else { 64 } {
                             if next != 0 {
-                                next = (last + b.signed()? + 256) % 256;
+                                // Further apart than the standard allows is not a list.
+                                let step = b.signed().filter(|s| (-128..128).contains(s))?;
+                                next = (last + step + 256) % 256;
                             }
                             last = if next == 0 { last } else { next };
                         }
@@ -660,7 +662,7 @@ impl Sps {
                 }
             }
         }
-        let number_bits = b.number()? + 4;
+        let number_bits = b.number()?.checked_add(4).filter(|n| *n <= 16)?;
         match b.number()? {
             0 => {
                 b.number()?;
@@ -681,7 +683,7 @@ impl Sps {
         b.number()?;
         b.number()?;
         let frames_only = b.bits(1)? == 1;
-        (number_bits <= 16).then_some(Self {
+        Some(Self {
             planes,
             number_bits,
             frames_only,

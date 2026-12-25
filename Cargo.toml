@@ -6,6 +6,8 @@ exclude = ["vendor"]
 [workspace.package]
 version = "0.0.1"
 edition = "2024"
+# The same as in rust-toolchain.toml, and no older one.
+rust-version = "1.100.1"
 license = "LGPL-3.0-only"
 publish = false
 

@@ -252,6 +252,7 @@ fn copy(
     folder: PathBuf,
     mut progress: impl FnMut(u32, u32) -> bool,
 ) -> Outcome {
+    let _held = library.hold_files();
     let mut out = Outcome::default();
     let mut files = Vec::new();
     for study in &order.studies {

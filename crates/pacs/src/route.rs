@@ -76,6 +76,7 @@ impl Shared {
     }
 
     fn route_study(&self, id: StudyId) -> Result<()> {
+        let _held = self.library.hold_files();
         let Some(study) = self.library.study(id)? else {
             return Ok(());
         };

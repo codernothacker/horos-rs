@@ -2,11 +2,16 @@
 name = "viewer-migrate"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+# `fuzz_albums`, for the fuzz tests.
+fuzzing = []
 
 [dependencies]
 viewer-library = { path = "../library" }

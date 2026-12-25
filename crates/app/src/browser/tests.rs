@@ -936,6 +936,8 @@ fn a_series_is_deleted_and_the_rest_stays() {
     p.run_steps(2);
     click(&mut p, "Actions");
     click(&mut p, "Selected series");
+    let rect = p.get_by_label("Delete this series…").rect();
+    assert!(p.ctx.content_rect().contains_rect(rect), "{rect:?}");
     click(&mut p, "Delete this series…");
     idle(&mut p);
     p.get_by_label("Delete 1 series with 12 images?");

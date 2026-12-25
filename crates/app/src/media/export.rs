@@ -614,6 +614,7 @@ pub fn run(
     if let Some(Err(why)) = order.mapping.as_ref().map(|m| check_mapping(m, library)) {
         return Outcome::refused(why);
     }
+    let _held = library.hold_files();
     let mut chosen = match collect(library, &order.what) {
         Ok(chosen) => chosen,
         Err(e) => return Outcome::refused(e),

@@ -468,11 +468,16 @@ impl Rois {
         self.calibrate = Some(Panel {
             typed: true,
             size,
+            square: size[0] == size[1],
             series: true,
             agreed: here,
             press: true,
             ..Panel::default()
         });
+    }
+
+    pub fn is_calibrating(&self) -> bool {
+        self.calibrate.is_some()
     }
 
     pub fn take_calibration_back(&mut self) {
@@ -483,12 +488,14 @@ impl Rois {
         self.calibrate = None;
         self.set_pixels = None;
         self.volume = None;
+        self.table = None;
+        self.growing = None;
     }
 
-    /// The first ROI of the first image of a tile.
-    pub fn select_first(&mut self, tile: usize) {
+    /// An ROI of the first image of a tile, from 0.
+    pub fn select_on(&mut self, tile: usize, number: usize) {
         let on = self.on_screen.iter().find(|c| c.0 == tile);
-        let first = on.and_then(|c| self.document.rois(c.1.key).next());
+        let first = on.and_then(|c| self.document.rois(c.1.key).nth(number));
         if let Some(id) = first.map(|r| r.0) {
             self.set_tool(Some(Tool::Select));
             self.editor.select([id]);

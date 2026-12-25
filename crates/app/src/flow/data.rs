@@ -3,10 +3,12 @@
 //! `examples/make_test_data/body.rs`, and files that are made here.
 
 use super::browser::{Begin, Do, End, idle};
+use super::pacs::with;
 use super::{Picture, Stage, Step};
 use crate::app::App;
 use crate::browser::dialog::press;
 use crate::browser::{View, incoming};
+use crate::feature::{Command, Kind, Request};
 use eframe::egui::{self, ViewportCommand, ViewportId, vec2};
 use std::io::{Read, Write};
 use std::net::TcpListener;
@@ -27,8 +29,8 @@ const RAW: RawFormat = RawFormat {
     kind: RawKind::I16,
     big_endian: true,
     offset: 352,
-    spacing: [0.8, 0.8],
-    distance: 1.6,
+    spacing: Some([0.8, 0.8]),
+    distance: Some(1.6),
 };
 
 pub fn steps() -> Vec<Box<dyn Step>> {
@@ -63,6 +65,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         step("merge-decided", agree, idle),
         yes("merged", is_merged),
         step("merged-table", table, idle),
+        step("merged-to-send", send_merged, send_asks),
+        size(1600.0),
+        size(1000.0),
+        step("merged-not-sent", close_send, idle),
         step("merged-studies", show_merged, idle),
         size(1600.0),
         size(1000.0),
@@ -274,7 +280,7 @@ fn open_raw(app: &mut App, dir: &Path) -> Result<(), String> {
 
 fn raw_sizes(app: &mut App) -> Result<(), String> {
     let dialog = app.browser.raw_dialog().ok_or("the question is not open")?;
-    dialog.format = RAW;
+    dialog.type_all(RAW);
     dialog.show(20);
     Ok(())
 }
@@ -396,6 +402,35 @@ fn show_merged(app: &mut App) -> Result<(), String> {
     app.browser.select(place, study);
     app.browser.show_merged();
     Ok(())
+}
+
+/// A node that is not there is enough for the question, and nothing is sent.
+fn send_merged(app: &mut App) -> Result<(), String> {
+    let (_, study) = merged(app)?;
+    with(app, |desk, _| {
+        desk.common.add_example_node();
+        Ok(())
+    })?;
+    app.request(Request::To(Kind::Pacs, Command::SendStudies(vec![study])));
+    Ok(())
+}
+
+fn send_asks(app: &mut App) -> Result<Option<String>, String> {
+    let mixed = with(app, |desk, _| {
+        let asks = desk.send.as_ref().filter(|s| s.found.is_some());
+        Ok(asks.map(|s| s.mixed))
+    })?;
+    match mixed {
+        Some(false) => Err("it does not say that there are two patients".into()),
+        ready => Ok(ready.map(|_| String::new())),
+    }
+}
+
+fn close_send(app: &mut App) -> Result<(), String> {
+    with(app, |desk, _| {
+        desk.send = None;
+        Ok(())
+    })
 }
 
 fn take_apart(app: &mut App) -> Result<(), String> {

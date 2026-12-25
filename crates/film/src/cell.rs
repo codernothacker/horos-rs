@@ -294,7 +294,7 @@ pub(crate) fn unseen(
 }
 
 /// Font size on an image, mm.
-fn text_size(rect: Rect) -> f64 {
+pub(crate) fn text_size(rect: Rect) -> f64 {
     (rect.width.min(rect.height) / 28.0).clamp(1.4, 2.7)
 }
 

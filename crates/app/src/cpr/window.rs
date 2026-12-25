@@ -80,6 +80,12 @@ impl Window {
         self.planes.scene()
     }
 
+    /// What is written on the curved view about its limits. For checks.
+    pub fn marks(&self) -> Vec<String> {
+        let scene = self.scene();
+        scene.map_or(Vec::new(), |s| super::draw::marks(s, &self.curve))
+    }
+
     /// The library has answered. A volume that an MPR window holds is not loaded again.
     pub fn found(
         &mut self,

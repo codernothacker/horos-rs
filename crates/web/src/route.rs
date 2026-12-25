@@ -121,6 +121,8 @@ pub(crate) async fn handle(
         names: &names,
     };
     let admitted = admit(&parts.method, &parts.uri, &parts.headers, &door);
+    // Compressing must not move a file between two steps of the answer.
+    let _held = site.library.hold_files();
     let answer = match admitted.and_then(|()| segments(parts.uri.path())) {
         Err(refusal) => Err(refusal),
         Ok(path) => {

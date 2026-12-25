@@ -241,7 +241,12 @@ impl Heroes {
         let stop = Stop::default();
         let work = Work {
             library: library.clone(),
-            series: series.to_vec(),
+            // The name beside the picture is that of the study, never of another patient.
+            series: series
+                .iter()
+                .filter(|s| s.merged_from.as_ref().is_none_or(|m| !m.other_patient))
+                .cloned()
+                .collect(),
             gpu: self.gpu.clone().filter(|_| whole),
             has_image: self
                 .entries

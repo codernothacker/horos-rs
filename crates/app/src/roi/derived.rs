@@ -14,7 +14,7 @@ use crate::tasks::{Bus, Message};
 use crate::viewer::fusion::Wanted;
 use crate::viewer::less::BEYOND;
 use crate::viewer::remade::Remade;
-use crate::volume3d::save::{Words, begin, finish, new_uid, take_file};
+use crate::volume3d::save::{Words, begin, finish, new_uid, reference_indicator, take_file};
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
@@ -172,7 +172,9 @@ fn save(
             return Err(nothing("it was cancelled".into()));
         }
         for (i, file) in files.iter().enumerate() {
-            take_file(library, file, order.study).map_err(|e| (e, i))?;
+            let of = library.image_file(order.places[i].image);
+            let of = of.map_err(|e| (e.to_string(), i))?.study;
+            take_file(library, file, of).map_err(|e| (e, i))?;
         }
         Ok((files.len(), order.places.len() - files.len()))
     });
@@ -426,8 +428,8 @@ fn place_with(
         let frame = meta.frame_of_reference_uid.clone();
         if let Some(uid) = frame {
             put(obj, tags::FRAME_OF_REFERENCE_UID, VR::UI, uid.into());
-            let nothing = PrimitiveValue::Empty;
-            put(obj, tags::POSITION_REFERENCE_INDICATOR, VR::LO, nothing);
+            let sides = reference_indicator(file);
+            put(obj, tags::POSITION_REFERENCE_INDICATOR, VR::LO, sides);
         }
         return Ok(());
     }

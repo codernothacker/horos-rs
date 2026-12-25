@@ -324,6 +324,12 @@ fn h264_settings(sets: &[Vec<u8>]) -> Result<Vec<u8>> {
     if of(8).next().is_none() || sets.iter().any(|s| s.len() > 0xFFFF) {
         return Err(missing());
     }
+    // There is no room for more, and no more numbers for them in the standard.
+    if of(7).count() > 31 || of(8).count() > 255 {
+        return Err(VideoError::Unsupported(
+            "a film with this many settings".into(),
+        ));
+    }
     let mut out = vec![1, first[1], first[2], first[3], 0xFF];
     out.push(0xE0 | of(7).count() as u8);
     of(7).for_each(|s| with_length(&mut out, s));

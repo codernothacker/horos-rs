@@ -798,7 +798,8 @@ impl Scene {
     }
 
     pub fn letters(&self) -> EdgeLabels {
-        letters(&self.seen()).unwrap_or_default()
+        let letters = letters(&self.seen()).unwrap_or_default();
+        letters.doubted(self.volume.sides_unknown())
     }
 
     /// The kind of the picture on the screen.
@@ -819,9 +820,13 @@ impl Scene {
     }
 
     pub fn side(&self) -> String {
-        match self.endo {
+        let side = match self.endo {
             Some(_) => looks_to(&self.seen()),
-            None => seen_from(&self.seen()).to_string(),
+            None => seen_from(&self.seen()),
+        };
+        match self.volume.sides_unknown() {
+            true => format!("{side}?"),
+            false => side,
         }
     }
 
@@ -977,6 +982,7 @@ impl Scene {
                 Warning::UnknownThickness { .. } => marks.push("Slice thickness unknown"),
                 Warning::Replaced(_) => marks.push("Missing values replaced"),
                 Warning::ChangedValues { .. } => marks.push("Pixel values changed by hand"),
+                Warning::UnknownSides => marks.push("Sides of the patient unknown"),
                 _ => {}
             }
         }
