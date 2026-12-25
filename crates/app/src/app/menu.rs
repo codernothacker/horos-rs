@@ -133,7 +133,8 @@ impl App {
                 } else {
                     self.menu_keys(ui, front);
                 }
-                MenuBar::new().ui(ui, |ui| self.menus(ui, front));
+                // In two lines where the window is very narrow.
+                MenuBar::new().ui(ui, |ui| ui.horizontal_wrapped(|ui| self.menus(ui, front)));
             });
         self.search_ui(ui.ctx(), front);
     }
