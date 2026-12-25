@@ -19,7 +19,7 @@ use viewer_roi_tools::{ImageKey, RoiId};
 
 /// More cannot be told apart in the panel.
 const MOST_BINS: usize = 256;
-const HEIGHT: f32 = 130.0;
+const HEIGHT: f32 = 110.0;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -284,7 +284,7 @@ impl Rois {
                         ui,
                         match hovered.or(chosen) {
                             Some(bin) => of_bin(h, bin, facts),
-                            None => "Point at a bar for its values, click to keep them".into(),
+                            None => "Point at a bar, click to keep it".into(),
                         },
                         theme::TEXT,
                     );
@@ -416,7 +416,7 @@ fn plot(
             let value = value.unwrap_or("outside of the image".into());
             format!("At {}: {value}", short(s.distance))
         }
-        None => "Point at the curve to see the place on the image".into(),
+        None => "Point at the curve for the place".into(),
     };
     told(ui, text, theme::TEXT);
     ui.label(format!(

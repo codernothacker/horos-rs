@@ -7,6 +7,7 @@ use super::viewer::Act;
 use super::{Stage, Step};
 use crate::app::App;
 use crate::roi::GraphKind;
+use crate::timing::Action;
 use eframe::egui;
 use std::path::PathBuf;
 use viewer_engine::Command;
@@ -23,8 +24,40 @@ fn act(
     Box::new(Act { name, begin, check })
 }
 
-fn nothing(_: &mut Stage, _: &mut App) -> Result<(), String> {
-    Ok(())
+/// An image without ROIs, which can be drawn on as soon as it is described.
+struct Image {
+    name: &'static str,
+    index: usize,
+}
+
+impl Step for Image {
+    fn name(&self) -> String {
+        self.name.into()
+    }
+
+    fn action(&self) -> Option<Action> {
+        Some(Action::Image)
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        if self.index == 0 {
+            show(stage, app, "Slices")?;
+        }
+        let view = stage.view_mut(app)?;
+        view.apply(Command::GoTo(self.index));
+        view.rois_mut().set_tool(Some(Tool::Select));
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let rois = stage.view(app).ok_or("no open study")?.rois();
+        Ok(rois.is_described(0) && rois.on_image(0).is_empty() && stage.settled(app))
+    }
 }
 
 pub fn steps() -> Steps {
@@ -34,15 +67,10 @@ pub fn steps() -> Steps {
             layout: Some((1, 1)),
             name: "study".into(),
         }),
-        act(
-            "slices",
-            |stage, app, _| {
-                show(stage, app, "Slices")?;
-                stage.view_mut(app)?.apply(Command::GoTo(0));
-                Ok(())
-            },
-            nothing,
-        ),
+        Box::new(Image {
+            name: "slices",
+            index: 0,
+        }),
         act(
             "an-oval",
             |stage, app, _| {
@@ -119,16 +147,12 @@ pub fn steps() -> Steps {
                 }
             },
         ),
+        Box::new(Image {
+            name: "the-next-image",
+            index: 1,
+        }),
         act(
             "two-brushes",
-            |stage, app, _| {
-                stage.view_mut(app)?.apply(Command::GoTo(1));
-                Ok(())
-            },
-            nothing,
-        ),
-        act(
-            "two-brushes-drawn",
             |stage, app, _| {
                 let rois = stage.view_mut(app)?.rois_mut();
                 rois.draw(0, Tool::Brush, &[[40.0, 40.0], [70.0, 45.0]], false)?;
