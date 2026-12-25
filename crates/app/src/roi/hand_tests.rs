@@ -39,6 +39,12 @@ fn described(p: &mut Program) {
 
 fn click(p: &mut Program, name: &str) {
     p.run_steps(2);
+    let rect = p.get_by_label(name).rect();
+    let free = rois(p).active_canvas().unwrap().room;
+    assert!(
+        free.contains_rect(rect),
+        "{name} at {rect} is not in {free}"
+    );
     p.get_by_label(name).click();
     p.run_steps(3);
 }
@@ -125,6 +131,7 @@ fn a_line_of_known_length_gives_the_size() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     show(&mut p, "No size");
+    take(&mut p, Key::L);
     pull(&mut p, &[(10.0, 80.0), (110.0, 80.0)]);
     assert!(has(&lines(&mut p), "Length 100.0 pixels"));
     rois(&mut p).start_calibration();
@@ -146,6 +153,7 @@ fn a_line_of_known_length_gives_the_size() {
     assert!(has(&text, area), "{text:?}");
 
     // At the detector it is another thing.
+    take(&mut p, Key::L);
     pull(&mut p, &[(10.0, 100.0), (110.0, 100.0)]);
     let panel = rois(&mut p).calibrate.as_mut().unwrap();
     (panel.typed, panel.size, panel.at_detector) = (true, [0.5, 0.5], true);
@@ -284,8 +292,9 @@ fn pixel_values_are_set_and_brought_back_exactly() {
     let [now, _] = values(&mut p);
     let limited = now.iter().zip(&file).filter(|(now, _)| **now == 7.0);
     let within = file.iter().filter(|v| (100.0..=200.0).contains(*v)).count();
+    // Those of the file, but for the one inside: 2 * 20 - 43 + 10.
     let seven = file.iter().filter(|v| **v == 7.0).count();
-    assert_eq!(limited.count(), within + seven);
+    assert_eq!(limited.count(), within + seven - 1);
     click(&mut p, "Undo");
     calm(&mut p);
     let [now, _] = values(&mut p);
@@ -393,7 +402,12 @@ fn content_is_erased_through_the_slices_and_saved_as_a_new_series() {
     // The restored ones are exactly those of the files, and only one is generated.
     command(&mut p, |r, ui| {
         let key = r.active_canvas().unwrap().key;
-        let id = r.document.rois(key).next().unwrap().0;
+        let id = r
+            .document
+            .rois(key)
+            .next()
+            .unwrap_or_else(|| panic!("{key:?} {:?}", r.document.images().collect::<Vec<_>>()))
+            .0;
         r.editor.select([id]);
         r.start_content(ui, true);
     });
@@ -407,7 +421,7 @@ fn a_group_moves_as_one() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());
     rectangle(&mut p);
-    pull(&mut p, &[(59.5, 39.5), (69.5, 44.5)]);
+    pull(&mut p, &[(59.5, 109.5), (69.5, 114.5)]);
     settle(&mut p);
     command(&mut p, |r, _| {
         let key = r.active_canvas().unwrap().key;
@@ -420,7 +434,12 @@ fn a_group_moves_as_one() {
     // The selecting tool.
     rois(&mut p).set_tool(Some(viewer_roi_tools::Tool::Select));
     p.step();
-    pull(&mut p, &[(20.0, 39.5), (30.0, 49.5)]);
+    let ids = rois(&mut p).on_image(0).len();
+    assert_eq!(
+        (ids, rois(&mut p).tool()),
+        (2, Some(viewer_roi_tools::Tool::Select))
+    );
+    pull(&mut p, &[(24.5, 39.5), (28.0, 42.0), (34.5, 49.5)]);
     settle(&mut p);
     let all = rois(&mut p).on_image(0);
     let left: Vec<f64> = all

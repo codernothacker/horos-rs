@@ -45,8 +45,10 @@ impl Rois {
                 });
                 ui.add_space(2.0);
                 let most = (free.height() - 110.0).max(150.0);
+                // Without the second line it would never get higher than it was at first.
                 ScrollArea::vertical()
                     .max_height(most)
+                    .min_scrolled_height(most)
                     .show(ui, |ui| content(ui));
             });
         });

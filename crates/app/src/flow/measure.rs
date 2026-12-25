@@ -203,8 +203,11 @@ pub fn steps(restarts: usize) -> Steps {
 
 /// Each with a picture. Nothing may cover something else.
 fn widths(steps: &mut Steps) {
-    for width in [1600.0, 2752.0, 1000.0] {
-        steps.push(Box::new(Width(width)));
+    for points in [1600.0, 2752.0, 1000.0] {
+        steps.push(Box::new(Width {
+            points,
+            asked: None,
+        }));
     }
 }
 
@@ -252,19 +255,20 @@ fn header(stage: &Stage, app: &App) -> Result<viewer_engine::FrameHeader, String
 }
 
 /// The machines of GitHub have no screen as wide as the widest window, so all is drawn smaller.
-struct Width(f32);
+struct Width {
+    points: f32,
+    /// The size counts in points of the scale that is already in use, so it comes after that.
+    asked: Option<f32>,
+}
 
 impl Step for Width {
     fn name(&self) -> String {
-        format!("width-{:.0}", self.0)
+        format!("width-{:.0}", self.points)
     }
 
     fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
-        let zoom = (1850.0 / self.0).min(1.0);
-        ctx.set_zoom_factor(zoom);
-        let height = if self.0 > 1500.0 { 940.0 / zoom } else { 640.0 };
-        let size = ViewportCommand::InnerSize(vec2(self.0, height.min(1400.0)));
-        ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
+        ctx.set_zoom_factor((1850.0 / self.points).min(1.0));
+        ctx.request_repaint();
         Ok(())
     }
 
@@ -272,11 +276,25 @@ impl Step for Width {
         &mut self,
         stage: &mut Stage,
         app: &mut App,
-        _: &egui::Context,
+        ctx: &egui::Context,
     ) -> Result<bool, String> {
+        let zoom = ctx.zoom_factor();
+        if (zoom - (1850.0 / self.points).min(1.0)).abs() > 1e-3 {
+            return Ok(false);
+        }
+        if self.asked != Some(zoom) {
+            let height = if self.points > 1500.0 {
+                940.0 / zoom
+            } else {
+                640.0
+            };
+            let size = ViewportCommand::InnerSize(vec2(self.points, height));
+            ctx.send_viewport_cmd_to(ViewportId::ROOT, size);
+            self.asked = Some(zoom);
+        }
         let width = app.width_in_points();
         stage.note = Some(format!("{width:.0} points wide"));
-        Ok((width - self.0).abs() < 60.0 && stage.settled(app))
+        Ok((width - self.points).abs() < 60.0 && stage.settled(app))
     }
 }
 
