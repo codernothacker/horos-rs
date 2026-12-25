@@ -445,7 +445,7 @@ impl Step for Many {
             rois.undo(true);
         }
         let right = if self.selected {
-            (100..=201).contains(&labels)
+            (10..=21).contains(&labels)
         } else {
             labels <= 1
         };
