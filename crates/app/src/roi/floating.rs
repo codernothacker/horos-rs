@@ -46,7 +46,8 @@ impl Rois {
             rows.min = (rows.min + 100.0).min(rows.max - 300.0);
             (free.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER)
         };
-        let may = egui::Rect::from_x_y_ranges(window.x_range(), rows);
+        // The small pictures of the series are left of the images.
+        let may = egui::Rect::from_x_y_ranges(images.left()..=window.right(), rows);
         let mut open = true;
         let area = Area::new(id)
             .order(Order::Middle)
