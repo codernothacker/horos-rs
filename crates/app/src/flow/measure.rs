@@ -318,7 +318,7 @@ impl Step for Planes {
         let view = stage.view(app).ok_or("no open study")?;
         let series = view.series_named("Slices").ok_or("no such series")?;
         // What a tab refuses ends the flow.
-        stage.tab = Some(FeatureTab(Kind::Mpr, self.tab)).filter(|_| !self.refused);
+        stage.tab = (!self.refused).then_some(FeatureTab(Kind::Mpr, self.tab));
         let command = feature::Command::OpenSeries(series);
         app.request(Request::To(Kind::Mpr, command));
         Ok(())
@@ -332,8 +332,9 @@ impl Step for Planes {
     ) -> Result<bool, String> {
         let tab = FeatureTab(Kind::Mpr, self.tab);
         let window = app.features.mpr.window(self.tab);
-        if self.refused && window.is_none_or(|w| w.error().is_none()) {
-            return Ok(false);
+        if self.refused {
+            // The images are behind it, so nobody asks whether they are ready.
+            return Ok(window.is_some_and(|w| w.error().is_some()));
         }
         Ok(app.feature_window(tab) == Some(false) && stage.settled(app))
     }
