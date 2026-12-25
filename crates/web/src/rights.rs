@@ -223,7 +223,9 @@ mod windows {
     }
 
     /// This user, the system and administrators may do everything, and nobody else anything.
-    /// The user becomes the owner, as an owner can always change the rights.
+    /// The user becomes the owner, as an owner can always change the rights. That comes second:
+    /// on a disk where users may only change files, an owner can give rights, but needs those
+    /// that are given here to name an owner.
     pub fn limit(path: &Path, is_folder: bool) -> io::Result<()> {
         let user = User::now()?;
         // Not inherited from above (P); passed on to files and folders in it (OI, CI).
@@ -250,25 +252,28 @@ mod windows {
             GetSecurityDescriptorDacl(descriptor.0, &mut present, &mut acl, &mut by_default)
         })?;
         let path = wide(path);
-        let what = OWNER_SECURITY_INFORMATION
-            | DACL_SECURITY_INFORMATION
-            | PROTECTED_DACL_SECURITY_INFORMATION;
-        // SAFETY: the path ends with a zero; SID and list are valid until the end of the call.
-        let code = unsafe {
-            SetNamedSecurityInfoW(
-                path.as_ptr(),
-                SE_FILE_OBJECT,
-                what,
-                user.sid(),
-                null_mut(),
-                acl,
-                null(),
-            )
+        let set = |what, owner, acl| {
+            // SAFETY: the path ends with a zero; SID and list are valid until the end of the
+            // call, or null where `what` does not name them.
+            let code = unsafe {
+                SetNamedSecurityInfoW(
+                    path.as_ptr(),
+                    SE_FILE_OBJECT,
+                    what,
+                    owner,
+                    null_mut(),
+                    acl,
+                    null(),
+                )
+            };
+            match code {
+                0 => Ok(()),
+                code => Err(io::Error::from_raw_os_error(code as i32)),
+            }
         };
-        match code {
-            0 => Ok(()),
-            code => Err(io::Error::from_raw_os_error(code as i32)),
-        }
+        let list = DACL_SECURITY_INFORMATION | PROTECTED_DACL_SECURITY_INFORMATION;
+        set(list, null_mut(), acl)?;
+        set(OWNER_SECURITY_INFORMATION, user.sid(), null_mut())
     }
 }
 
@@ -321,6 +326,36 @@ mod tests {
         // Again, as at every start.
         close(&folder).unwrap();
         assert_eq!(std::fs::read(folder.join("new")).unwrap(), b"a");
+    }
+
+    /// As on a second disk, or beside the folders of Windows: users can change files there, but
+    /// neither their rights nor their owner, except for what is their own.
+    #[test]
+    fn where_users_may_only_change_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("disk");
+        std::fs::create_dir(&root).unwrap();
+        let only = [
+            root.to_str().unwrap(),
+            "/inheritance:r",
+            "/grant:r",
+            "*S-1-1-0:(OI)(CI)M",
+        ];
+        assert!(run("icacls", &only));
+        let folder = folder(&root);
+        std::fs::create_dir(&folder).unwrap();
+        std::fs::write(folder.join("old"), "a").unwrap();
+        for path in [folder.clone(), folder.join("old")] {
+            let rights = rights(&path);
+            assert!(rights.iter().all(|l| l.contains("Everyone")), "{rights:?}");
+        }
+        close(&folder).unwrap();
+        for path in [folder.clone(), folder.join("old")] {
+            let rights = rights(&path);
+            assert_eq!(rights.len(), 3, "{rights:?}");
+            assert!(!rights.iter().any(|l| l.contains("Everyone")), "{rights:?}");
+        }
+        close(&folder).unwrap();
     }
 
     #[test]
