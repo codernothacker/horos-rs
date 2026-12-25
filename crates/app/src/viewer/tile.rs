@@ -87,6 +87,8 @@ pub struct Content {
     pub(super) has_rois: bool,
     /// Images with more ROIs than values can be shown.
     pub(super) crowded: Vec<(Place, usize)>,
+    /// What must be read about the images, painted after the ROIs.
+    above: Vec<Notice>,
     cells: Vec<Cell>,
     /// What the loader was last told. `None` while the tile is not visible.
     focus: Option<Focus>,
@@ -251,6 +253,7 @@ impl Content {
             sort_soon: None,
             has_rois: false,
             crowded: Vec::new(),
+            above: Vec::new(),
             cells: vec![Cell::default()],
             focus: None,
             free: Rect::EVERYTHING,
@@ -918,16 +921,28 @@ impl Content {
         self.status(ui, &places, response);
         if let Some((text, place)) = chip {
             let hint = if short { text } else { "" };
-            refusal(ui, "refusal", text, place, hint);
+            self.above.push(refusal(ui, "refusal", text, place, hint));
         }
         for (cell, text, place) in faults {
-            refusal(ui, ("film", cell), &text, place, "");
+            let place = refusal(ui, ("film", cell), &text, place, "");
+            self.above.push(place);
         }
         for (i, (cell, mark, place)) in more.into_iter().enumerate() {
             self.cells[cell].written.push((mark.text.clone(), place.0));
-            refusal(ui, ("kind", cell, i), &mark.text, place, &mark.hint);
+            let place = refusal(ui, ("kind", cell, i), &mark.text, place, &mark.hint);
+            self.above.push(place);
         }
         self.marks = marks;
+    }
+
+    /// After the ROIs, which would cover it otherwise.
+    pub fn draw_above(&mut self, painter: &Painter) {
+        for (rect, galley) in self.above.drain(..) {
+            painter.rect_filled(rect, theme::RADIUS, Color32::from_black_alpha(190));
+            // Its lines are around its place.
+            let at = rect.center() - galley.rect.center().to_vec2();
+            painter.galley(at, galley, theme::WARN);
+        }
     }
 
     /// Whether the reason was there long enough to be read. Then a few words are enough, and
@@ -1358,18 +1373,21 @@ fn refusal_place(ui: &Ui, rect: Rect, reason: &str, color: Color32, down: f32) -
     (Rect::from_min_size(top, size), galley)
 }
 
-fn refusal(ui: &Ui, id: impl egui::AsIdSalt, reason: &str, (rect, galley): Notice, hint: &str) {
+/// Its place for the mouse. It is painted later, see [`Content::draw_above`].
+fn refusal(
+    ui: &Ui,
+    id: impl egui::AsIdSalt,
+    reason: &str,
+    (rect, galley): Notice,
+    hint: &str,
+) -> Notice {
     let is_short = galley.text() != reason;
     let mark = ui.interact(rect, ui.scope_id().with(id), Sense::hover());
     mark.widget_info(|| WidgetInfo::labeled(Role::Label, true, reason));
-    let painter = ui.painter();
-    painter.rect_filled(rect, theme::RADIUS, Color32::from_black_alpha(190));
-    // Its lines are around its place.
-    let at = rect.center() - galley.rect.center().to_vec2();
-    painter.galley(at, galley, theme::WARN);
     if !hint.is_empty() && (hint != reason || is_short) {
         mark.on_hover_text(hint);
     }
+    (rect, galley)
 }
 
 /// Seconds for a reason why an image does not follow.
