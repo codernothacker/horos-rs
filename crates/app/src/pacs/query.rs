@@ -1,7 +1,7 @@
 //! The tab for searching studies on nodes and fetching them.
 
 use super::form::{SearchForm, is_everything};
-use super::retrieve::{Here, Retrieves};
+use super::retrieve::{Here, Retrieves, open_here};
 use super::service::in_lots;
 use super::widgets::{
     Answered, Column, Sort, button, count, field, header, hint, main_button, named, page, places,
@@ -182,7 +182,7 @@ fn local_text(local: Option<LocalCopy>) -> &'static str {
 }
 
 fn local_color(local: Option<LocalCopy>) -> Color32 {
-    match local.is_some_and(|l| l.complete == Some(false) || l.differs) {
+    match local.is_some_and(|l| l.complete == Some(false) || !l.is_sure()) {
         true => theme::WARN,
         false => theme::ACCENT,
     }
@@ -192,18 +192,22 @@ fn local_color(local: Option<LocalCopy>) -> Color32 {
 fn study_text(study: &StudyResult) -> (&'static str, Color32) {
     match local_text(study.local) {
         "" if study.other_patient => ("Other patient", theme::WARN),
+        _ if study.local.is_some_and(|l| l.unknown) => ("Patient unknown", theme::WARN),
         text => (text, local_color(study.local)),
     }
 }
 
 /// Whether the library names the patient differently.
-fn warning(study: &StudyResult) -> Option<&'static str> {
-    match study.other_patient {
-        true => Some("The library has a study with this UID for another patient"),
-        false if study.local.is_some_and(|l| l.differs) => {
-            Some("The library has another name, ID or birth date for it")
+pub fn warning(study: &StudyResult) -> Option<&'static str> {
+    match study.local {
+        Some(l) if l.unknown => {
+            Some("Patient unknown here: a name, ID and birth date are missing, or on the node")
         }
-        false => None,
+        Some(l) if l.differs => Some("The library has another name, ID or birth date for it"),
+        _ if study.other_patient => {
+            Some("The library has a study with this UID for another patient")
+        }
+        _ => None,
     }
 }
 
@@ -396,6 +400,10 @@ impl Query {
         };
         let local = series.map_or(row.study.local, |s| s.local);
         if let Some(local) = local.filter(|l| open && l.complete == Some(true)) {
+            if !local.is_sure() {
+                let uid = &row.study.study_instance_uid;
+                return common.open_local(uid, PatientKey::of(&row.study), row.node);
+            }
             cx.services.ask(Request::OpenStudy(local.study, None));
             return;
         }
@@ -439,6 +447,7 @@ impl Query {
             images: here.images,
             complete: count.map(|n| n == here.images),
             differs: here.differs,
+            unknown: here.unknown,
         };
         // Two patients can have the same UID.
         let own = |r: &Row| {
@@ -464,6 +473,7 @@ impl Query {
                             images: series.image_count.unwrap_or(1),
                             complete: Some(true),
                             differs: here.differs,
+                            unknown: here.unknown,
                         });
                     }
                 }
@@ -783,7 +793,7 @@ impl Query {
                 ask_series = button(ui, "Show series", !self.series_search.running).clicked();
             });
         });
-        self.transfer(ui, &r, retrieves, cx);
+        self.transfer(ui, &r, common, retrieves, cx);
         if self.series_of.is_none() {
             hint(
                 ui,
@@ -825,7 +835,14 @@ impl Query {
     }
 
     /// How the last retrieve of this study goes.
-    fn transfer(&self, ui: &mut Ui, r: &Row, retrieves: &mut Retrieves, cx: &FeatureContext) {
+    fn transfer(
+        &self,
+        ui: &mut Ui,
+        r: &Row,
+        common: &Common,
+        retrieves: &mut Retrieves,
+        cx: &FeatureContext,
+    ) {
         let uid = &r.study.study_instance_uid;
         let mut list = retrieves.list.iter_mut().rev();
         let last = list.find(|t| t.node == r.node && t.what.study_instance_uid == *uid);
@@ -861,7 +878,8 @@ impl Query {
                 if let Some(here) = last.here
                     && button(ui, "Open what is here", true).clicked()
                 {
-                    cx.services.ask(Request::OpenStudy(here.study, None));
+                    let name = last.node_name.clone();
+                    open_here(&last.what, here, name, cx, &common.post);
                 }
             } else if let Some(text) = warning(&r.study).filter(|_| !last.misfiled) {
                 ui.colored_label(theme::WARN, text);

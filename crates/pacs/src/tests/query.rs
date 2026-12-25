@@ -274,6 +274,7 @@ fn series_of_a_study() {
         images: 3,
         complete: Some(true),
         differs: false,
+        unknown: false,
     };
     assert_eq!((rows[0].local, rows[1].local), (Some(here), None));
     assert!(side.service.query_series(node, "", None).is_err());

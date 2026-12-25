@@ -25,9 +25,17 @@ pub enum Error {
     #[error("the certificate or its key cannot be used")]
     Certificate,
     #[error(
-        "the folder of the library is on a disk where passwords and keys cannot be kept from others"
+        "the library is on a disk that keeps no rights of single users (FAT, exFAT, or some network \
+         drives), so passwords and keys could be read by others. A library on a disk with NTFS \
+         can have a web server"
     )]
     Open,
+    #[error(
+        "the folder \"web\" of the library, or a file in it, belongs to somebody else or leads \
+         elsewhere, so its accounts and passwords are not used. Look at it, and move it away if \
+         it is not yours"
+    )]
+    Foreign,
     #[error("the system gives no random numbers")]
     Random,
     #[error("could not start: {}", .0.kind())]

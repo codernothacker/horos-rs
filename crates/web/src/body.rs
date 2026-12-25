@@ -12,7 +12,9 @@ use http_body::{Body, Frame, SizeHint};
 use hyper::header::{self, HeaderValue};
 use hyper::{Response, StatusCode};
 use tokio::runtime::Handle;
-use tokio::sync::{OwnedSemaphorePermit, mpsc};
+use tokio::sync::mpsc;
+
+use crate::site::Room;
 use tokio::time::timeout;
 
 const PIECE: usize = 64 * 1024;
@@ -20,14 +22,14 @@ const WAITING: usize = 4;
 /// Longest time without progress while a client takes an answer.
 pub(crate) const STALLED: Duration = Duration::from_secs(if cfg!(test) { 2 } else { 60 });
 /// Bytes in a second that a client has to take on the whole. Slower than any network that
-/// images are sent over.
-pub(crate) const SLOWEST: u32 = if cfg!(test) { 4 << 20 } else { 32 << 10 };
+/// images are sent over, after a minute that everybody has.
+pub(crate) const SLOWEST: u32 = if cfg!(test) { 4 << 20 } else { 256 << 10 };
 
 /// Bytes, and the place in memory that they take up until the client has them.
 pub(crate) struct Kept {
     pub bytes: Bytes,
     #[expect(dead_code, reason = "given back when this is dropped")]
-    pub room: Option<OwnedSemaphorePermit>,
+    pub room: Room,
 }
 
 impl<T: Into<Bytes>> From<T> for Kept {
@@ -207,7 +209,7 @@ mod tests {
         let bytes = vec![7; 3 * WAITING * PIECE - 5];
         let mut answer = Answer::Whole(Kept {
             bytes: bytes.clone().into(),
-            room: room.clone().try_acquire_many_owned(3).ok(),
+            room: Some([1, 2].map(|n| room.clone().try_acquire_many_owned(n).unwrap())),
         });
         let mut out = Vec::new();
         while let Some(part) = poll_fn(|cx| Pin::new(&mut answer).poll_frame(cx)).await {

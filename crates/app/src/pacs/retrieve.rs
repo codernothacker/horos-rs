@@ -1,14 +1,14 @@
 //! Studies and series on their way from a node into the library.
 
 use super::service::in_lots;
-use super::{Answer, Common};
+use super::{Answer, Common, doubt};
 use crate::feature::{FeatureContext, Request};
 use crate::tasks::Post;
 use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use viewer_library::{StudyId, UnixTime};
 use viewer_pacs::{
-    Copies, Error, Filed, NodeId, PacsService, Reason, RetrieveCounts, RetrieveEnd, RetrieveEvent,
+    Copies, Error, NodeId, PacsService, Reason, RetrieveCounts, RetrieveEnd, RetrieveEvent,
     RetrieveJob, RetrieveReport, RetrieveRequest,
 };
 
@@ -37,6 +37,8 @@ pub struct Here {
     pub series: u32,
     /// With another name, ID or birth date than on the node.
     pub differs: bool,
+    /// Nothing says whose it is.
+    pub unknown: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -255,7 +257,9 @@ impl Retrieves {
                 if let Some(here) = here.filter(ready)
                     && std::mem::take(&mut r.open)
                 {
-                    cx.services.ask(Request::OpenStudy(here.study, None));
+                    open_here(&r.what, here, r.node_name.clone(), cx, post);
+                } else if r.misfiled && !r.is_running() && std::mem::take(&mut r.open) {
+                    ask(&r.what, r.node_name.clone(), cx, post);
                 }
             }
         }
@@ -317,23 +321,46 @@ fn begin(
     }
 }
 
+/// Shows it, or asks when it may be of somebody else.
+pub fn open_here(
+    what: &RetrieveRequest,
+    here: Here,
+    node_name: String,
+    cx: &FeatureContext,
+    post: &Post<Answer>,
+) {
+    match here.differs || here.unknown {
+        true => ask(what, node_name, cx, post),
+        false => cx.services.ask(Request::OpenStudy(here.study, None)),
+    }
+}
+
+fn ask(what: &RetrieveRequest, node_name: String, cx: &FeatureContext, post: &Post<Answer>) {
+    let (library, post) = (cx.services.library.clone(), post.clone());
+    let uid = what.study_instance_uid.clone();
+    let patient = what.patient.clone().unwrap_or_default();
+    cx.services
+        .tasks
+        .query(move |_| post.send(doubt::look(&library, &uid, patient, node_name)));
+}
+
 /// Asks the library what is there now.
 fn look(number: u32, what: RetrieveRequest, cx: &FeatureContext, post: Post<Answer>) {
     let library = cx.services.library.clone();
     cx.services.tasks.query(move |_| {
         let find = || -> viewer_library::Result<(Option<Here>, bool)> {
-            let rows = library.studies_by_study_instance_uid(&what.study_instance_uid)?;
-            let filed: Vec<Filed> = rows.iter().map(Filed::from).collect();
+            // Another study that is merged into it says nothing about this one.
+            let filed = Copies::filed(&library, &what.study_instance_uid)?;
             let copies = Copies::of(&filed, what.patient.as_ref());
-            let Some(row) = rows.into_iter().find(|r| Some(r.id) == copies.own) else {
+            let row = copies.own.map(|own| library.separate_study(own));
+            let Some(row) = row.transpose()?.flatten() else {
                 return Ok((None, copies.other_patient));
             };
-            // Another study that is merged into it says nothing about this one.
-            let row = library.separate_study(row.id)?.unwrap_or(row);
-            let mut images = row.image_count;
+            let mut images = copies.images;
             if let Some(uid) = &what.series_instance_uid {
                 let series = library.series(row.id)?.into_iter();
-                let own = series.filter(|s| s.series_instance_uids.contains(uid));
+                let own = series
+                    .filter(|s| s.merged_from.is_none() && s.series_instance_uids.contains(uid));
                 images = own.map(|s| s.image_count).sum();
             }
             let here = Here {
@@ -341,6 +368,7 @@ fn look(number: u32, what: RetrieveRequest, cx: &FeatureContext, post: Post<Answ
                 images,
                 series: row.series_count,
                 differs: copies.differs,
+                unknown: copies.unknown,
             };
             Ok((Some(here), copies.other_patient))
         };

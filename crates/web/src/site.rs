@@ -8,7 +8,6 @@ use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use sha2::{Digest, Sha256};
-use tokio::runtime::Handle;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use tokio::task::spawn_blocking;
 use tokio::time::timeout;
@@ -21,6 +20,7 @@ use viewer_types::FrameRef;
 
 use crate::body::Kept;
 use crate::error::Result;
+use crate::journal::{Journal, Line};
 use crate::model::*;
 use crate::parse::{Outcome, Refusal};
 use crate::password::{Stored, random};
@@ -38,11 +38,15 @@ const KEPT: usize = 32;
 const BASIC: Duration = Duration::from_secs(300);
 /// Longest wait for a free thread.
 const QUEUE: Duration = Duration::from_secs(20);
+/// Between two looks for room in memory.
+const LOOK: Duration = Duration::from_millis(50);
 /// Long answers at the same time, of everybody and of one account.
 const LONG: usize = 8;
 const LONG_OF_ONE: usize = 3;
-/// Memory for answers that are being sent, and for making them, in MiB.
+/// Memory for answers that are being sent, and for making them, in MiB: of everybody, and of
+/// one account.
 const ROOM: usize = 1024;
+const ROOM_OF_ONE: usize = 384;
 
 const WRONG: Refusal = Refusal(401, "this name and password do not fit");
 pub(crate) const BUSY: Refusal = Refusal(503, "too much at once; try again");
@@ -53,7 +57,10 @@ pub(crate) const FAILED: Refusal = Refusal(500, "this did not work");
 
 pub(crate) struct Site {
     pub library: Library,
-    pub store: Store,
+    pub store: Arc<Store>,
+    journal: Journal,
+    /// As they are stored, and how often something about them was changed.
+    accounts: Mutex<(u64, HashMap<AccountId, Account>)>,
     pub source: DicomSource,
     pub sessions: Mutex<Sessions>,
     throttle: Mutex<Throttle>,
@@ -66,14 +73,28 @@ pub(crate) struct Site {
     long: Arc<Semaphore>,
     long_of: Mutex<HashMap<AccountId, Arc<Semaphore>>>,
     room: Arc<Semaphore>,
+    room_of: Mutex<HashMap<AccountId, Arc<Semaphore>>>,
     seen: Mutex<HashMap<(AccountId, StudyId), (bool, Instant)>>,
     lists: Mutex<HashMap<SeriesId, (Frames, Instant)>>,
     pub names: RwLock<Vec<String>>,
     begun: Instant,
-    events: Mutex<Vec<Sender<WebEvent>>>,
+    listeners: Arc<Listeners>,
+}
+
+/// Who wants to know what happens.
+#[derive(Default)]
+pub(crate) struct Listeners(Mutex<Vec<Sender<WebEvent>>>);
+
+impl Listeners {
+    pub fn emit(&self, event: WebEvent) {
+        lock(&self.0).retain(|s| s.send(event).is_ok());
+    }
 }
 
 type Frames = Arc<Vec<FrameRef>>;
+
+/// A place in memory, of an account and of everybody.
+pub(crate) type Room = Option<[OwnedSemaphorePermit; 2]>;
 
 /// Leave for one long answer. To be kept until the client has all of it.
 pub(crate) struct Long(#[expect(dead_code)] [OwnedSemaphorePermit; 2]);
@@ -81,11 +102,34 @@ pub(crate) struct Long(#[expect(dead_code)] [OwnedSemaphorePermit; 2]);
 /// A whole series, by its UID: the parts that the library has made of it.
 pub(crate) type SeriesOf = (String, Vec<SeriesRow>);
 
+/// In MiB.
+fn parts(bytes: u64) -> Outcome<Option<u32>> {
+    match bytes >> 20 {
+        0 => Ok(None),
+        parts if parts > ROOM_OF_ONE as u64 => Err(Refusal(413, "this is too much at once")),
+        parts => Ok(Some(parts as u32)),
+    }
+}
+
+fn of_one(
+    all: &Mutex<HashMap<AccountId, Arc<Semaphore>>>,
+    account: AccountId,
+    size: usize,
+) -> Arc<Semaphore> {
+    let mut all = lock(all);
+    let own = all.entry(account);
+    own.or_insert_with(|| Arc::new(Semaphore::new(size)))
+        .clone()
+}
+
 impl Site {
     pub fn new(library: Library, store: Store) -> Result<Self> {
+        let (store, listeners) = (Arc::new(store), Arc::<Listeners>::default());
         Ok(Self {
             library,
+            journal: Journal::start(store.clone(), listeners.clone())?,
             store,
+            accounts: Mutex::default(),
             source: DicomSource::new(true),
             sessions: Mutex::default(),
             throttle: Mutex::default(),
@@ -97,11 +141,12 @@ impl Site {
             long: Arc::new(Semaphore::new(LONG)),
             long_of: Mutex::default(),
             room: Arc::new(Semaphore::new(ROOM)),
+            room_of: Mutex::default(),
             seen: Mutex::default(),
             lists: Mutex::default(),
             names: RwLock::default(),
             begun: Instant::now(),
-            events: Mutex::default(),
+            listeners,
         })
     }
 
@@ -110,32 +155,29 @@ impl Site {
     }
 
     pub fn listen(&self, sender: Sender<WebEvent>) {
-        lock(&self.events).push(sender);
+        lock(&self.listeners.0).push(sender);
     }
 
     pub fn emit(&self, event: WebEvent) {
-        lock(&self.events).retain(|s| s.send(event).is_ok());
+        self.listeners.emit(event);
     }
 
-    /// Fails quietly: the log must never stop the work, and there is no room for it when the
-    /// disk is full.
-    pub fn log(&self, account: Option<&str>, from: IpAddr, action: Action, study: Option<StudyId>) {
-        let from = from.to_canonical().to_string();
-        match self.store.log(account, &from, action, study) {
-            Ok(_) => self.emit(WebEvent::Access),
-            Err(e) => tracing::warn!("could not write the access log: {e}"),
-        }
-    }
-
-    pub fn log_soon(
-        self: &Arc<Self>,
+    /// Waits when a great many lines are not written yet.
+    pub async fn log(
+        &self,
         account: Option<&str>,
         from: IpAddr,
         action: Action,
         study: Option<StudyId>,
     ) {
-        let (site, account) = (self.clone(), account.map(str::to_owned));
-        spawn_blocking(move || site.log(account.as_deref(), from, action, study));
+        let account = account.map(str::to_owned);
+        let line = Line {
+            account,
+            from,
+            action,
+            study,
+        };
+        self.journal.add(line).await;
     }
 
     /// After something about an account was changed.
@@ -145,15 +187,20 @@ impl Site {
     }
 
     pub fn forget_all(&self) {
+        let mut accounts = lock(&self.accounts);
+        accounts.0 += 1;
+        accounts.1.clear();
+        drop(accounts);
         lock(&self.basic).clear();
         lock(&self.seen).clear();
     }
 
+    /// `Err` with the account of this name, if there is one.
     async fn verify(
         self: &Arc<Self>,
         name: &str,
         password: &str,
-    ) -> Outcome<Option<(Account, Stored)>> {
+    ) -> Outcome<Result<(Account, Stored), Option<String>>> {
         let permit = timeout(QUEUE, self.hashing.acquire()).await;
         let _permit = permit.map_err(|_| BUSY)?.map_err(|_| BUSY)?;
         let (site, name, password) = (self.clone(), name.to_owned(), password.to_owned());
@@ -164,7 +211,10 @@ impl Site {
                 None => (None, Stored::nobody()),
             };
             let good = stored.matches(&password);
-            Ok(account.filter(|_| good).map(|a| (a, stored)))
+            Ok(match account {
+                Some(account) if good => Ok((account, stored)),
+                other => Err(other.map(|a| a.name)),
+            })
         });
         checked.await.map_err(|_| FAILED)?
     }
@@ -176,11 +226,24 @@ impl Site {
         now.is_some_and(|now| now.salt == stored.salt && now.hash == stored.hash)
     }
 
-    /// Reads it again each time, so that a change counts at once.
+    /// A change of an account counts at once, see [`Self::forget`].
     pub async fn account(self: &Arc<Self>, id: AccountId) -> Option<Account> {
+        let changes = {
+            let accounts = lock(&self.accounts);
+            if let Some(known) = accounts.1.get(&id) {
+                return Some(known.clone());
+            }
+            accounts.0
+        };
         let site = self.clone();
         let read = spawn_blocking(move || site.store.account(id).ok().flatten());
-        read.await.ok().flatten()
+        let account = read.await.ok().flatten()?;
+        let mut accounts = lock(&self.accounts);
+        // It may have been changed while it was read.
+        if accounts.0 == changes {
+            accounts.1.insert(id, account.clone());
+        }
+        Some(account)
     }
 
     /// A session of the pages after a log-in, unless the password was changed meanwhile.
@@ -216,21 +279,17 @@ impl Site {
         let short: String = fold(name).chars().take(64).collect();
         let attempt = lock(&self.throttle).attempt(&short, from, self.now());
         if let Err(wait) = attempt {
-            self.log_soon(None, from, Action::LogInHeld, None);
+            self.journal.held(from);
             return Ok(Err(wait));
         }
         match self.verify(name, password).await? {
-            Some(found) => {
+            Ok(found) => {
                 lock(&self.throttle).succeeded(&short, from, self.now());
                 Ok(Ok(found))
             }
-            None => {
-                let (site, name) = (self.clone(), name.to_owned());
-                spawn_blocking(move || {
-                    let known = site.store.by_name(&name).ok().flatten();
-                    let known = known.map(|(a, _)| a.name);
-                    site.log(known.as_deref(), from, Action::LogInFailed, None);
-                });
+            Err(known) => {
+                let known = known.as_deref();
+                self.log(known, from, Action::LogInFailed, None).await;
                 Err(WRONG)
             }
         }
@@ -275,7 +334,8 @@ impl Site {
         if !kept.await.map_err(|_| FAILED)? {
             return Err(WRONG);
         }
-        self.log_soon(Some(&account.name), from, Action::LogIn, None);
+        let name = Some(account.name.as_str());
+        self.log(name, from, Action::LogIn, None).await;
         Ok(Ok(account))
     }
 
@@ -296,12 +356,7 @@ impl Site {
 
     /// Waits until this account may have another long answer.
     pub async fn long(&self, account: AccountId) -> Outcome<Long> {
-        let own = {
-            let mut all = lock(&self.long_of);
-            let own = all.entry(account);
-            own.or_insert_with(|| Arc::new(Semaphore::new(LONG_OF_ONE)))
-                .clone()
-        };
+        let own = of_one(&self.long_of, account, LONG_OF_ONE);
         // First its own, so that nobody waits here with one that others could use.
         let own = Self::permit(&own).await?;
         Ok(Long([own, Self::permit(&self.long).await?]))
@@ -314,23 +369,33 @@ impl Site {
 
     // From here on for threads.
 
-    /// Waits for room in memory. Small things do not count.
-    pub fn room(&self, bytes: u64) -> Outcome<Option<OwnedSemaphorePermit>> {
-        let parts = bytes >> 20;
-        if parts > ROOM as u64 {
-            return Err(Refusal(413, "this is too much at once"));
-        }
-        if parts == 0 {
+    /// Room in memory, if there is some now: whoever waited for it here would hold a thread
+    /// that others need. Small things do not count.
+    pub fn room(&self, account: AccountId, bytes: u64) -> Outcome<Room> {
+        let Some(parts) = parts(bytes)? else {
             return Ok(None);
+        };
+        let own = of_one(&self.room_of, account, ROOM_OF_ONE);
+        let own = own.try_acquire_many_owned(parts).map_err(|_| BUSY)?;
+        let all = self.room.clone().try_acquire_many_owned(parts);
+        Ok(Some([own, all.map_err(|_| BUSY)?]))
+    }
+
+    /// As [`Self::room`], for the thread of a long answer, which can wait: there are few of
+    /// them, and they have threads of their own.
+    pub fn wait_for_room(&self, account: AccountId, bytes: u64) -> Outcome<Room> {
+        let since = Instant::now();
+        loop {
+            match self.room(account, bytes) {
+                Err(BUSY) if since.elapsed() < QUEUE => std::thread::sleep(LOOK),
+                room => return room,
+            }
         }
-        let room = self.room.clone().acquire_many_owned(parts as u32);
-        let room = Handle::current().block_on(async { timeout(QUEUE, room).await });
-        room.map_err(|_| BUSY)?.map(Some).map_err(|_| BUSY)
     }
 
     /// Counts these bytes until the client has them.
-    pub fn keep(&self, bytes: Vec<u8>) -> Outcome<Kept> {
-        let room = self.room(bytes.len() as u64)?;
+    pub fn keep(&self, account: AccountId, bytes: Vec<u8>) -> Outcome<Kept> {
+        let room = self.room(account, bytes.len() as u64)?;
         Ok(Kept {
             bytes: bytes.into(),
             room,
@@ -473,7 +538,7 @@ impl Site {
         let uid = match path[..] {
             ["api", _, study, ..] => {
                 let study = StudyId(study.parse().ok()?);
-                return self.library.study(study).ok()?.map(|r| r.id);
+                return self.library.separate_study(study).ok()?.map(|r| r.id);
             }
             ["dicom-web", _, uid, ..] => uid,
             _ => &query.iter().find(|q| q.0 == "studyUID")?.1,
@@ -570,21 +635,51 @@ mod tests {
         assert_eq!(lock(&site.sessions).count(site.now()), 0);
     }
 
-    #[tokio::test(flavor = "multi_thread")]
+    /// Nobody waits for memory on a thread that others need, and one account cannot have it all.
+    #[tokio::test]
     async fn memory_is_shared_out() {
+        const MIB: u64 = 1 << 20;
         let dir = tempfile::tempdir().unwrap();
         let site = site(dir.path());
-        let own = site.clone();
-        let work = spawn_blocking(move || {
-            assert!(own.room((ROOM as u64 + 1) << 20).is_err());
-            assert!(own.room(1000).unwrap().is_none());
-            let all = own.room((ROOM as u64) << 20).unwrap();
-            assert_eq!(own.room.available_permits(), 0);
-            let other = own.clone();
-            let waits = spawn_blocking(move || other.room(1 << 20).is_ok());
-            drop(all);
-            waits
-        });
-        assert!(work.await.unwrap().await.unwrap());
+        let (one, two, three) = (AccountId(1), AccountId(2), AccountId(3));
+        let most = ROOM_OF_ONE as u64 * MIB;
+        assert_eq!(site.room(one, most + MIB).unwrap_err().0, 413);
+        assert!(site.room(one, 1000).unwrap().is_none());
+        let since = Instant::now();
+        let all = site.room(one, most).unwrap();
+        assert_eq!(site.room(one, MIB).unwrap_err(), BUSY);
+        assert!(since.elapsed() < QUEUE / 2);
+        // The others still can work.
+        let other = site.room(two, most).unwrap();
+        assert!(site.room(three, 100 * MIB).unwrap().is_some());
+        assert_eq!(site.room(three, most).unwrap_err(), BUSY);
+        let (own, waits) = (site.clone(), Instant::now());
+        let waiting = std::thread::spawn(move || own.wait_for_room(AccountId(1), MIB).is_ok());
+        drop(all);
+        assert!(waiting.join().unwrap() && waits.elapsed() < QUEUE);
+        drop(other);
+        assert_eq!(site.room.available_permits(), ROOM);
+    }
+
+    /// The account is read from the file once, and again after a change.
+    #[tokio::test]
+    async fn a_change_of_an_account_counts_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let site = site(dir.path());
+        let mut config = AccountConfig {
+            name: "a".into(),
+            albums: None,
+            files: true,
+        };
+        let password = Stored::new("quiet river 42 stones").unwrap();
+        let id = site.store.add_account(&config, &password).unwrap();
+        assert!(site.account(id).await.unwrap().files);
+        config.files = false;
+        site.store.update_account(id, &config).unwrap();
+        site.forget(id);
+        assert!(!site.account(id).await.unwrap().files);
+        site.store.remove_account(id).unwrap();
+        site.forget(id);
+        assert!(site.account(id).await.is_none());
     }
 }

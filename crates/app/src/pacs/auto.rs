@@ -1,6 +1,7 @@
 //! The tab "DICOM Auto Query/Retrieve": searches that repeat, and what they have found.
 
 use super::form::{SearchForm, is_everything};
+use super::query::warning;
 use super::retrieve::Retrieves;
 use super::widgets::{
     Answered, Column, button, count, field, header, hint, main_button, named, page, page_look,
@@ -147,6 +148,7 @@ fn found_text(found: Found) -> (String, Color32) {
             None => (format!("{} images", c.received), theme::ACCENT),
         },
         Found::Here => ("Here".into(), theme::ACCENT),
+        Found::OtherPatient => ("Here for another patient".into(), theme::WARN),
         Found::Removed => ("Deleted here, not fetched again".into(), theme::DIM),
         Found::Failed { reason, again } => {
             let next = match again {
@@ -183,7 +185,7 @@ pub struct Auto {
     saving: bool,
     pub removes: bool,
     /// Study Instance UID.
-    pub selected: Option<String>,
+    pub selected: Option<(String, PatientKey)>,
 }
 
 impl Auto {
@@ -620,14 +622,15 @@ impl Auto {
     ) {
         let chosen = found
             .iter()
-            .find(|f| Some(&f.study.study_instance_uid) == self.selected.as_ref());
+            .find(|f| Some(&key(f)) == self.selected.as_ref());
         let mut open = None;
         egui::Panel::bottom("auto-study")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(0, 6)))
             .show_separator_line(false)
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
-                    let here = chosen.is_some_and(|f| f.state == Found::Here);
+                    let here = |f: &AutoStudy| matches!(f.state, Found::Here | Found::OtherPatient);
+                    let here = chosen.is_some_and(here);
                     let text = if here { "Open" } else { "Retrieve and open" };
                     if button(ui, text, chosen.is_some()).clicked() {
                         open = chosen;
@@ -635,6 +638,9 @@ impl Auto {
                     if let Some(f) = chosen {
                         let about = format!("on {}", common.node_name(f.node));
                         ui.colored_label(theme::DIM, about);
+                        if let Some(text) = warning(&f.study) {
+                            ui.colored_label(theme::WARN, text);
+                        }
                         if f.earlier {
                             ui.colored_label(theme::DIM, "earlier study of a new one");
                         }
@@ -658,7 +664,12 @@ impl Auto {
             .show_rows(ui, theme::ROW, found.len(), |ui, visible| {
                 for f in &found[visible] {
                     let s = &f.study;
-                    let (state, color) = found_text(f.state);
+                    let (state, color) = match f.state {
+                        Found::Here if s.local.is_some_and(|l| !l.is_sure()) => {
+                            ("Here, compare the patient".into(), theme::WARN)
+                        }
+                        state => found_text(state),
+                    };
                     let images = s.image_count.map_or_else(String::new, |n| n.to_string());
                     let mut cells = [
                         time(f.first),
@@ -672,10 +683,10 @@ impl Auto {
                     ]
                     .map(|c| (c, theme::TEXT));
                     cells[7].1 = color;
-                    let on = Some(&s.study_instance_uid) == self.selected.as_ref();
+                    let on = Some(&key(f)) == self.selected.as_ref();
                     let line = row(ui, &COLUMNS, &places, &cells, on, Sense::click());
                     if line.clicked() {
-                        selected = Some(s.study_instance_uid.clone());
+                        selected = Some(key(f));
                     }
                     if line.double_clicked() {
                         open = Some(f);
@@ -689,11 +700,16 @@ impl Auto {
     }
 }
 
+/// Two patients can have the same UID.
+fn key(f: &AutoStudy) -> (String, PatientKey) {
+    (f.study.study_instance_uid.clone(), PatientKey::of(&f.study))
+}
+
 /// Shows it, after fetching it when that is needed.
 fn open_found(f: &AutoStudy, common: &Common, retrieves: &mut Retrieves) {
     let uid = f.study.study_instance_uid.clone();
-    if f.state == Found::Here {
-        return common.open_local(uid, PatientKey::of(&f.study));
+    if matches!(f.state, Found::Here | Found::OtherPatient) {
+        return common.open_local(&uid, PatientKey::of(&f.study), f.node);
     }
     let what = RetrieveRequest {
         study_instance_uid: uid,

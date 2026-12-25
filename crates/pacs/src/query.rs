@@ -78,6 +78,15 @@ pub struct LocalCopy {
     pub complete: Option<bool>,
     /// The library has another name, ID or birth date for it.
     pub differs: bool,
+    /// Nothing says whose it is, there or here.
+    pub unknown: bool,
+}
+
+impl LocalCopy {
+    /// It can be shown as the study of this patient without a question.
+    pub fn is_sure(&self) -> bool {
+        !self.differs && !self.unknown
+    }
 }
 
 /// Missing values are empty strings.
@@ -346,13 +355,13 @@ fn local_series(
     patient: Option<&PatientKey>,
 ) -> viewer_library::Result<Local> {
     let mut out = Local::new();
-    let rows = shared.library.studies_by_study_instance_uid(study_uid)?;
-    let filed: Vec<Filed> = rows.iter().map(Filed::from).collect();
+    let filed = Copies::filed(&shared.library, study_uid)?;
     let copies = Copies::of(&filed, patient);
     let Some(study) = copies.own else {
         return Ok(out);
     };
-    for row in shared.library.series(study)? {
+    let own = shared.library.series(study)?.into_iter();
+    for row in own.filter(|r| r.merged_from.is_none()) {
         let mixed = row.series_instance_uids.len() > 1;
         for uid in row.series_instance_uids {
             let copy = out.entry(uid).or_insert(LocalCopy {
@@ -360,6 +369,7 @@ fn local_series(
                 images: 0,
                 complete: Some(true),
                 differs: copies.differs,
+                unknown: copies.unknown,
             });
             copy.images += row.image_count;
             if mixed {
@@ -408,6 +418,7 @@ pub(crate) fn studies(
                 images: copies.images,
                 complete: row.image_count.map(|n| n == copies.images),
                 differs: copies.differs,
+                unknown: copies.unknown,
             });
             row.other_patient = copies.other_patient;
             Match::Row(Found::Study(Box::new(row)))

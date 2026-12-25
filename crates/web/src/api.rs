@@ -100,7 +100,7 @@ pub(crate) async fn answer(
             let own = account.clone();
             let rows = site.on_thread(move |s| s.studies(&own, &filter, offset, PAGE, None));
             let (rows, more) = rows.await?;
-            asked.log(&account, Action::Search, None);
+            asked.log(&account, Action::Search, None).await;
             let rows: Vec<Study> = rows.into_iter().map(Study::from).collect();
             Ok(json(&serde_json::json!({ "studies": rows, "more": more })))
         }
@@ -112,7 +112,7 @@ pub(crate) async fn answer(
                 Ok((row, series))
             });
             let (row, series) = found.await?;
-            asked.log(&account, Action::Open, Some(row.id));
+            asked.log(&account, Action::Open, Some(row.id)).await;
             let series: Vec<Series> = series.into_iter().map(Series::from).collect();
             Ok(json(&serde_json::json!({
                 "study": Study::from(row),
@@ -133,7 +133,9 @@ pub(crate) async fn answer(
                 rgb.png().ok_or(FAILED)
             });
             let png = png.await?;
-            asked.log(&account, Action::View, Some(StudyId(study)));
+            asked
+                .log(&account, Action::View, Some(StudyId(study)))
+                .await;
             Ok(whole("image/png", png))
         }
         ["studies", study, "series", series, "frames", frame] => {
@@ -146,10 +148,12 @@ pub(crate) async fn answer(
                 let loaded = load(&s.source, frame);
                 let loaded =
                     loaded.ok_or(Refusal(422, "this image cannot be shown in a browser"))?;
-                s.keep(values(&loaded))
+                s.keep(own.id, values(&loaded))
             });
             let bytes = bytes.await?;
-            asked.log(&account, Action::View, Some(StudyId(study)));
+            asked
+                .log(&account, Action::View, Some(StudyId(study)))
+                .await;
             Ok(whole("application/octet-stream", bytes))
         }
         _ => Err(NOT_THERE),
@@ -194,7 +198,9 @@ pub(crate) async fn download(
     });
     let files = files.await?;
     let permit = asked.site.long(account.id).await?;
-    asked.log(&account, Action::Download, Some(StudyId(study)));
+    asked
+        .log(&account, Action::Download, Some(StudyId(study)))
+        .await;
     let body = pieces(move |out| zip(&files, out), permit);
     let mut out = answer_with("application/zip", body);
     // Without the name of the patient.

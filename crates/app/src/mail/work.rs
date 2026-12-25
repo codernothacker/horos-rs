@@ -2,7 +2,7 @@
 
 use crate::pacs::export::{self, Order, Remark};
 use crate::roi::copies::Wanted;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -11,6 +11,7 @@ use std::thread;
 use std::time::{Duration, SystemTime};
 use viewer_deid::Profile;
 use viewer_library::{Library, StudyId};
+use viewer_pacs::PatientKey;
 use zip::write::SimpleFileOptions;
 use zip::{CompressionMethod, ZipWriter};
 
@@ -34,6 +35,8 @@ pub struct Prepared {
     pub what: String,
     /// The patient is named in the files.
     pub identified: bool,
+    /// Whom the files name, when they are whole studies with patient data.
+    pub patients: usize,
     /// What a person has to look at.
     pub warnings: Vec<String>,
 }
@@ -182,10 +185,20 @@ fn as_they_are(
     progress: &mut dyn FnMut(usize, usize) -> bool,
 ) -> Result<Prepared, String> {
     let mut files = Vec::new();
+    let mut patients: Vec<PatientKey> = Vec::new();
+    let mut parts = BTreeSet::new();
     for (n, study) in studies.iter().enumerate() {
         let found = library.study_files(*study);
         let found = found.map_err(|e| format!("A study cannot be read: {e}"))?;
         for (i, file) in found.into_iter().enumerate() {
+            // Studies that somebody has joined can be of different patients.
+            if parts.insert(file.study) {
+                let part = library.separate_study(file.study);
+                let part = part.map_err(|e| format!("A study cannot be read: {e}"))?;
+                let who = part.as_ref().map(PatientKey::from);
+                let new = |p: &PatientKey| !patients.iter().any(|o| o.is_same(p));
+                patients.extend(who.filter(new));
+            }
             let name = format!("study{:03}/{:05}.dcm", n + 1, i + 1);
             files.push((file.path, name));
         }
@@ -200,6 +213,13 @@ fn as_they_are(
         files: vec![target],
         what: about(studies.len(), files.len()),
         identified: true,
+        warnings: match patients.len() {
+            0 | 1 => Vec::new(),
+            n => vec![format!(
+                "The files are of {n} different patients. Whoever gets the message sees all of them."
+            )],
+        },
+        patients: patients.len(),
         ..Prepared::default()
     })
 }

@@ -189,3 +189,33 @@ fn pictures_are_chosen_on_the_page_for_exporting_them() {
     until(&mut p, "closed", |a| a.features.mail.pages.len() == 1);
     assert!(!made.folder.exists());
 }
+
+/// Two studies that somebody has joined by mistake look like one.
+#[test]
+fn a_joined_study_of_two_patients_says_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), takes);
+    let library = app(&mut p).library().unwrap().clone();
+    let rows = library.studies(&StudyQuery::default()).unwrap().rows;
+    let one = &rows[0];
+    let other = rows
+        .iter()
+        .find(|r| r.patient_id != one.patient_id)
+        .unwrap();
+    let alone = work::studies(&library, &[one.id], true, |_, _| true).unwrap();
+    assert_eq!((alone.patients, alone.warnings.len()), (1, 0));
+    work::remove(&alone.folder);
+    library.merge_studies(one.id, &[other.id]).unwrap();
+    app(&mut p).request(ask(vec![one.id], None));
+    until(&mut p, "tab", |a| page(a).is_some());
+    with_page(&mut p, |page, cx| {
+        page.identified = true;
+        page.prepare(&library, cx);
+    });
+    until(&mut p, "files", prepared);
+    p.run_steps(3);
+    p.get_by_label_contains("The files are of 2 different patients");
+    p.get_by_label("Open a new message").click();
+    p.run_steps(3);
+    p.get_by_label_contains("The files name 2 different patients");
+}

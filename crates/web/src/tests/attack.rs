@@ -507,6 +507,38 @@ fn images_and_what_is_not_allowed_are_written_down() {
     });
 }
 
+/// Attempts without an account cost next to nothing, and nobody else notices them.
+#[test]
+fn a_flood_of_log_ins_does_not_hold_up_the_others() {
+    let house = House::new();
+    let ward = house.log_in("ward");
+    let port = house.port;
+    let flood: Vec<_> = (0..8)
+        .map(|n| {
+            std::thread::spawn(move || {
+                let tries = (0..100).map(|i| {
+                    let body = log_in_body("all", &format!("wrong password {n} {i}"));
+                    post(port, "/api/login", "", &body).status
+                });
+                tries.filter(|s| *s == 429).count() as u32
+            })
+        })
+        .collect();
+    for _ in 0..20 {
+        assert_eq!(ward.get("/api/studies").status, 200);
+    }
+    let held: u32 = flood.into_iter().map(|f| f.join().unwrap()).sum();
+    assert!(held > 700, "{held}");
+    let counted = || {
+        let log = house.server.access(1000).unwrap();
+        let held = log.iter().filter(|a| a.action == Action::LogInHeld);
+        let counts: Vec<u32> = held.map(|a| a.count).collect();
+        (counts.len(), counts.iter().sum::<u32>())
+    };
+    // One line with a number.
+    wait_for("the count", || counted() == (1, held));
+}
+
 /// A browser that is asked for a password keeps it and sends it for every site.
 #[test]
 fn a_browser_is_never_asked_for_a_password() {
