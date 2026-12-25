@@ -9,27 +9,37 @@ Arm64 are attached to the runs of `installer.yml`.
 - Study list with patients, a table, albums, smart albums, history, comments and recent studies;
   import from folders and discs, of raw pixel data and from a web address; albums saved to a file
   and read from one, also those of Horos; merging of studies, which can be undone; compressing and
-  decompressing of files without loss; takes over a Horos database
+  decompressing of files without loss; takes over a Horos database; saves the list as text for a
+  spreadsheet
 - 2D viewer: several studies side by side, linked scrolling, reference lines, thick slabs, colour
   tables, key images, cine, measurements and ROIs, region growing, brush; convolution filters, also
   your own; subtraction of a mask image, with its shift found or set by hand, or of another series;
   conversion between colour and grey; sorting and turning round a series; navigator and 3D position
-  panels; changed images saved as derived DICOM series
+  panels; changed images saved as derived DICOM series; magnifying glass
+- How it looks is up to you: hanging protocols, workspaces that bring back what was open for a
+  patient, keys, colour and opacity tables, windows, and the places of the texts on the images
 - ROIs: groups, locking, filling in those that are missing between slices, volumes; calibration of
   the pixel size by hand; changing pixel values inside or outside ROIs, and erasing their content.
-  The files keep their values and sizes, and the images say what was changed
+  The files keep their values and sizes, and the images say what was changed. Histogram, values
+  along a line, layers, the repulsor, merging of brush ROIs; ROI files (`.roi`, `.rois_series`) are
+  read and written
 - MPR, curved MPR, PET over CT with SUV, 3D (MIP, volume rendering, surfaces, bone removal,
-  scissors), endoscopy with a search for the way through a hollow organ, flights along key
-  positions as MP4 or as a series, stereo side by side or in red and cyan, saving of results as
-  DICOM
+  scissors, another series on top), curved paths as files, endoscopy with a search for the way
+  through a hollow organ, flights along key positions as MP4 or as a series, stereo side by side or
+  in red and cyan, saving of results as DICOM
 - PACS: find, retrieve, send, receive, routing rules, TLS, searches that repeat by themselves,
-  earlier studies of a patient from other nodes on demand; the listener is off by default
+  earlier studies of a patient from other nodes on demand; the listener is off by default. Nodes
+  can also be asked over the web (WADO, QIDO-RS), with a login only over https
+- Sharing a library with other computers that run this program, and control by links
+  (`dicom-viewer://`) and by other programs (XML-RPC) on the same computer. All of it is off by
+  default
 - Web server for browsers, and for other programs over DICOMweb, with accounts that can be kept to
   some albums. It is off by default, and other computers get in only when you allow it, with TLS
 - E-mail: opens a draft in your mail program and sends nothing itself. The DICOM files in it are
   de-identified unless you choose otherwise; text that is part of the pictures stays
 - Plug-ins: WebAssembly modules in a sandbox, see `plugins/README.md`
-- Anonymising, export and discs, films as MP4, printing, reports as OpenDocument and PDF
+- Anonymising, export and discs, export as raw data, films as MP4, printing on paper and on DICOM
+  printers, reports as OpenDocument and PDF
 
 Alt shows the menus, and Ctrl K searches them. What belongs to MPR and 3D is in the bars of these
 windows.
@@ -50,14 +60,13 @@ windows.
 
 ## What Horos has and this does not
 
-- Viewer: hanging protocols, saved workspaces, own colour tables and window presets, magnifying
-  glass, choosing which texts are on the images
-- ROIs: histogram and profile of values, saving ROIs as files of Horos, layers, the repulsor,
-  merging of brush ROIs
-- 3D: another series on top in volume rendering, saving a curved path to a file
-- Printing on DICOM printers, export as raw data, export of the study list as text
-- Retrieving with WADO, sharing the database with other computers over Bonjour, control by other
-  programs (XML-RPC, `osirix://` addresses), changing the keys
+- Viewer: true size in mm on the monitor, series in time, shutters, merging and splitting of series
+- ROIs: contours of RTSTRUCT, the tools for axes and perpendicular lines, brush to polygon
+- 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
+- Import of JPEG, TIFF, PDF and NIfTI; several databases; automatic cleaning
+- Answering the searches and retrieves of other DICOM nodes; upload over the web server
+- Changing the metadata of files; other languages than English
+- Sharing with Horos over Bonjour: libraries are shared between copies of this program only
 - Plug-ins of Horos, see above
 
 ## Known limits
@@ -65,7 +74,7 @@ windows.
 - Text written from right to left is not shaped.
 - Without a graphics card 3D works, but full pictures take many seconds.
 - Finishing a report needs LibreOffice, or a PDF made with another word processor.
-- Not tested: paper from a real printer, several monitors with different scaling, films of real
+- Not tested: paper from a real printer, a real DICOM printer, several monitors with different scaling, films of real
   devices in MPEG-2 and HEVC.
 
 ## Crates
@@ -79,10 +88,11 @@ windows.
 - `web`, `fetch`: web server; import from a web address
 - `nearby`, `control`: finding shared libraries on the local network; links and calls of other
   programs
-- `deid`, `media`, `film`, `video`, `report`: anonymising, discs, printing, films, reports
+- `deid`, `media`, `film`, `dicom-print`, `video`, `report`: anonymising, discs, printing, DICOM
+  printers, films, reports
 - `plugin`: sandbox and packages for plug-ins, with examples in `plugins/`
 - `app`: egui desktop application
-- `vendor/`: a changed copy of wgpu-hal, see `vendor/README.md`
+- `vendor/`: changed copies of wgpu-hal and egui-wgpu, see `vendor/README.md`
 
 ## Installer
 
