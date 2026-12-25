@@ -19,6 +19,8 @@ pub struct Importing {
     job: ImportJob,
     /// Folders that the program has made for it.
     pub made: Vec<PathBuf>,
+    /// The user has cancelled it, and not the end of the program.
+    pub given_up: bool,
     found: u64,
     done: u64,
     scanning: bool,
@@ -49,6 +51,7 @@ impl Importing {
         Ok(Self {
             job,
             made,
+            given_up: false,
             found: 0,
             done: 0,
             scanning: true,

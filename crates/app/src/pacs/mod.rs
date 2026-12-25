@@ -43,7 +43,8 @@ use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
 use viewer_library::{Library, StudyId};
 use viewer_pacs::{
-    Activity, JobId, ListenerState, Node, NodeId, PacsService, PatientKey, Rule, SendFile, SendJob,
+    Activity, JobId, ListenerState, Node, NodeId, PacsService, RetrieveRequest, Rule, SendFile,
+    SendJob,
 };
 
 /// The tabs. There is one of each.
@@ -218,11 +219,10 @@ impl Common {
     }
 
     /// Opens a study that a node has and the library too. Asks when it may be of somebody else.
-    fn open_local(&self, uid: &str, patient: PatientKey, node: NodeId) {
+    pub fn open_local(&self, what: RetrieveRequest, node: NodeId) {
         let (library, name) = (self.library.clone(), self.node_name(node));
-        let uid = uid.to_owned();
         self.link
-            .ask(move |_, post| post.send(doubt::look(&library, &uid, patient, name)));
+            .ask(move |_, post| post.send(doubt::look(&library, what, node, name)));
     }
 
     /// Opens a dialog of the system before the next frame.
@@ -349,7 +349,7 @@ impl Desk {
                 if let Some((what, here)) = self.retrieves.receive(number, step, cx, &post) {
                     self.query.arrived(&what, here);
                     if here.images > 0 {
-                        self.on_demand.arrived(&what.study_instance_uid);
+                        self.on_demand.arrived(&what, here);
                     }
                 }
             }
@@ -663,9 +663,15 @@ impl Feature for Pacs {
         match desk.doubt.as_ref().map(|d| d.ui(ui.ctx())) {
             None | Some(doubt::Next::Stay) => {}
             Some(next) => {
-                desk.doubt = None;
-                if let doubt::Next::Open(study) = next {
-                    cx.services.ask(Request::OpenStudy(study, None));
+                let asked = desk.doubt.take();
+                match (next, asked) {
+                    (doubt::Next::Open(study), _) => {
+                        cx.services.ask(Request::OpenStudy(study, None));
+                    }
+                    (doubt::Next::Retrieve, Some(d)) => {
+                        desk.retrieves.start(&desk.common, d.node, d.what, true);
+                    }
+                    _ => {}
                 }
             }
         }

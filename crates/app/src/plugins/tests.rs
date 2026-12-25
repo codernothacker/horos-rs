@@ -584,7 +584,7 @@ fn a_library_from_elsewhere_asks_again() {
             .plugins
             .page
             .as_ref()
-            .is_some_and(|p| !p.choosing)
+            .is_some_and(page::Page::asks)
     });
     p.run_steps(3);
     assert!(plugins(&mut p).offers().is_empty(), "only asked");

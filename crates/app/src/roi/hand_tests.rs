@@ -173,7 +173,7 @@ fn a_line_of_known_length_gives_the_size() {
         library: rois(&mut p).store.library.clone(),
         study: rois(&mut p).store.study,
     };
-    let measured = super::measured(&store.library, store.study, true).unwrap();
+    let measured = super::measured(&store.library, store.study, true, None).unwrap();
     let set = measured.set.unwrap();
     let table = viewer_report::measurement_table(&set, |_| "Image".into(), super::value_of);
     let rows: Vec<String> = table.rows.iter().map(|r| r.join("|")).collect();

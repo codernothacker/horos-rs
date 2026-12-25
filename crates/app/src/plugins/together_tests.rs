@@ -13,7 +13,7 @@ use dicom_dictionary_std::tags;
 use eframe::egui;
 use egui_kittest::kittest::Queryable;
 use std::path::Path;
-use viewer_dicom_core::DicomFile;
+use viewer_dicom_core::{DicomFile, RawAbout, RawFormat, RawKind, raw_to_dicom};
 use viewer_engine::{Kernel, ValueChange, ValuePlace, Work};
 use viewer_library::{SeriesId, SeriesRow, StudyFilter, StudyQuery};
 use viewer_roi_tools::Tool;
@@ -450,4 +450,67 @@ fn a_preview_is_made_of_the_image_before_a_filter() {
     });
     assert_eq!(on_screen(&mut p), file);
     assert_eq!(measured(&mut p), of_file);
+}
+
+/// Images made of raw data have a position, but nobody knows the sides of the body.
+#[test]
+fn guessed_sides_are_told_to_the_plug_in() {
+    let folder = tempfile::tempdir().unwrap();
+    let make = |data: &Path| {
+        let usual = make_test_data::plugins::make(data, SIDE, IMAGES as u32)?;
+        let format = RawFormat {
+            width: 4,
+            height: 4,
+            frames: 3,
+            kind: RawKind::I16,
+            big_endian: false,
+            offset: 0,
+            spacing: Some([1.0, 1.0]),
+            distance: Some(1.0),
+        };
+        let about = RawAbout {
+            patient_name: "Example^Raw",
+            patient_id: "EX-RAW",
+            study_description: "Raw",
+            date: "20261225",
+            time: "100000",
+        };
+        let raw = data.join("raw");
+        std::fs::create_dir_all(&raw)?;
+        let mut n = 0;
+        let mut uid = || {
+            n += 1;
+            Ok(format!("2.25.915{n}"))
+        };
+        let mut file = std::io::Cursor::new(vec![0; 4 * 4 * 3 * 2]);
+        let no = Default::default();
+        raw_to_dicom(&format, &mut file, &about, &raw, &mut uid, &no, &|_| {}).unwrap();
+        Ok(usual + 3)
+    };
+    let mut p = with_data(folder.path(), 2, make);
+    for (name, text) in [
+        ("Guessed", r#""sides_unknown":true"#),
+        ("Known", r#""sides_unknown":false"#),
+        ("Nowhere", r#""position":null"#),
+    ] {
+        let path = made(folder.path(), name, MESSAGE, &asks(text));
+        install(&mut p, &path);
+    }
+    for (patient, answers) in [
+        ("EX-9100", ["no", "yes", "no"]),
+        ("EX-RAW", ["yes", "no", "no"]),
+    ] {
+        app(&mut p).request(Request::ShowStudies);
+        p.run_steps(4);
+        open(&mut p, patient);
+        let rows = [0, 1].map(|i| app(&mut p).browser.row(i).unwrap().clone());
+        let study = rows.iter().find(|r| r.patient_id == patient).unwrap().id;
+        for (name, answer) in ["Guessed", "Known", "Nowhere"].iter().zip(answers) {
+            run_on(&mut p, name, study, true);
+            panel(&mut p).begin();
+            settle(&mut p);
+            assert_eq!(panel(&mut p).error(), None, "{patient} {name}");
+            assert_eq!(message(&mut p).as_deref(), Some(answer), "{patient} {name}");
+        }
+    }
 }

@@ -87,6 +87,8 @@ pub(crate) const SAFE_TEXT: &[&[u8]] = &[
     b"model/stl",
     b"model/obj",
     b"model/mtl",
+    // A guess about left and right must not become a fact.
+    viewer_dicom_core::SIDES_UNKNOWN.as_bytes(),
 ];
 
 /// Equipment text outside the table, kept by Retain Device Identity.

@@ -192,7 +192,7 @@ fn local_color(local: Option<LocalCopy>) -> Color32 {
 fn study_text(study: &StudyResult) -> (&'static str, Color32) {
     match local_text(study.local) {
         "" if study.other_patient => ("Other patient", theme::WARN),
-        _ if study.local.is_some_and(|l| l.unknown) => ("Patient unknown", theme::WARN),
+        _ if study.local.is_some_and(|l| l.unknown) => ("Patient not sure", theme::WARN),
         text => (text, local_color(study.local)),
     }
 }
@@ -201,7 +201,7 @@ fn study_text(study: &StudyResult) -> (&'static str, Color32) {
 pub fn warning(study: &StudyResult) -> Option<&'static str> {
     match study.local {
         Some(l) if l.unknown => {
-            Some("Patient unknown here: a name, ID and birth date are missing, or on the node")
+            Some("Too little is known here, or on the node, to be sure of the patient")
         }
         Some(l) if l.differs => Some("The library has another name, ID or birth date for it"),
         _ if study.other_patient => {
@@ -398,21 +398,20 @@ impl Query {
         let Some(row) = self.selected_row() else {
             return;
         };
-        let local = series.map_or(row.study.local, |s| s.local);
-        if let Some(local) = local.filter(|l| open && l.complete == Some(true)) {
-            if !local.is_sure() {
-                let uid = &row.study.study_instance_uid;
-                return common.open_local(uid, PatientKey::of(&row.study), row.node);
-            }
-            cx.services.ask(Request::OpenStudy(local.study, None));
-            return;
-        }
         let what = RetrieveRequest {
             study_instance_uid: row.study.study_instance_uid.clone(),
             series_instance_uid: series.map(|s| s.series_instance_uid.clone()),
             expected: series.map_or(row.study.image_count, |s| s.image_count),
             patient: Some(PatientKey::of(&row.study)),
         };
+        let local = series.map_or(row.study.local, |s| s.local);
+        if let Some(local) = local.filter(|l| open && l.complete == Some(true)) {
+            if !local.is_sure() {
+                return common.open_local(what, row.node);
+            }
+            cx.services.ask(Request::OpenStudy(local.study, None));
+            return;
+        }
         retrieves.start(common, row.node, what, open);
     }
 
@@ -878,8 +877,8 @@ impl Query {
                 if let Some(here) = last.here
                     && button(ui, "Open what is here", true).clicked()
                 {
-                    let name = last.node_name.clone();
-                    open_here(&last.what, here, name, cx, &common.post);
+                    let node = (last.node, last.node_name.clone());
+                    open_here(&last.what, here, node, cx, &common.post);
                 }
             } else if let Some(text) = warning(&r.study).filter(|_| !last.misfiled) {
                 ui.colored_label(theme::WARN, text);

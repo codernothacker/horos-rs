@@ -9,13 +9,15 @@ use eframe::egui::{
     self, Color32, Frame, Grid, Id, Key, Modal, Modifiers, RichText, ScrollArea, Stroke, Ui,
 };
 use viewer_library::{Library, StudyId, display_name};
-use viewer_pacs::{Copies, Filed, PatientKey};
+use viewer_pacs::{Copies, Filed, NodeId, PatientKey, RetrieveRequest};
 
 /// What the node says about a study, and what the library has with its UID.
 #[derive(Clone, Debug)]
 pub struct Doubt {
+    pub node: NodeId,
     pub node_name: String,
-    pub wanted: PatientKey,
+    /// The study as the node has it, with its patient.
+    pub what: RetrieveRequest,
     pub filed: Vec<Filed>,
 }
 
@@ -25,13 +27,16 @@ pub enum Next {
     Stay,
     Close,
     Open(StudyId),
+    /// The files on the node may have been corrected.
+    Retrieve,
 }
 
 /// On another thread: the study, when it surely is the one of this patient.
-pub fn look(library: &Library, uid: &str, wanted: PatientKey, node_name: String) -> Answer {
-    let Ok(filed) = Copies::filed(library, uid) else {
+pub fn look(library: &Library, what: RetrieveRequest, node: NodeId, node_name: String) -> Answer {
+    let Ok(filed) = Copies::filed(library, &what.study_instance_uid) else {
         return Answer::Trouble("The library cannot be read.".into());
     };
+    let wanted = what.patient.clone().unwrap_or_default();
     let copies = Copies::of(&filed, Some(&wanted));
     match copies.own {
         Some(study) if copies.is_sure() => Answer::Local(study),
@@ -39,8 +44,9 @@ pub fn look(library: &Library, uid: &str, wanted: PatientKey, node_name: String)
             Answer::Trouble("This study is not in the library any more.".into())
         }
         _ => Answer::Doubt(Doubt {
+            node,
             node_name,
-            wanted,
+            what,
             filed,
         }),
     }
@@ -88,11 +94,11 @@ impl Doubt {
         title(ui, "Another patient?");
         warn(
             ui,
-            "The library has this study with other data of the patient than the node names. \
-             Compare them before you open it.",
+            "The library has this study with other data of the patient than the node names, or \
+             with too little to be sure. Compare them before you open it.",
         );
         let mut next = Next::Stay;
-        let node = lines(&self.wanted);
+        let node = lines(&self.what.patient.clone().unwrap_or_default());
         for filed in &self.filed {
             let here = lines(&filed.patient);
             let id = ("doubt", filed.study.0);
@@ -125,10 +131,17 @@ impl Doubt {
                 ui.colored_label(theme::DIM, format!("{images} in the library"));
             });
         }
-        hint(ui, "Nothing is changed in the library.");
-        if button(ui, "Cancel", true).clicked() {
-            next = Next::Close;
-        }
+        hint(ui, "Opening it changes nothing in the library.");
+        ui.horizontal(|ui| {
+            if button(ui, "Cancel", true).clicked() {
+                next = Next::Close;
+            }
+            let again = button(ui, "Retrieve again", true);
+            let why = "For a study that was corrected on the node. What is here stays here.";
+            if again.on_hover_text(why).clicked() {
+                next = Next::Retrieve;
+            }
+        });
         next
     }
 }

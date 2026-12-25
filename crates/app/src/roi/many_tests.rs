@@ -3,7 +3,7 @@
 use super::places::{MANY, left_out};
 use super::tests::{at, button, program, rois, settle, study, take};
 use crate::testing::{Program, texts};
-use eframe::egui::{Key, Modifiers, Pos2};
+use eframe::egui::{self, Key, Modifiers, Pos2};
 use viewer_roi::{Mask, Point, Roi, Shape};
 use viewer_roi_tools::{Event, ImageKey, Pointer, View};
 
@@ -94,6 +94,30 @@ fn drag(p: &mut Program, event: fn(Pointer) -> Event, by: f64) {
         modifiers: Default::default(),
     };
     rois.editor.handle(&mut rois.document, view, event(pointer));
+}
+
+#[test]
+fn the_note_lies_over_the_rois() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let rows = (0..ALL).map(|i| {
+        let (x, y) = ((i % 100) as f64 * 1.8, (i / 100) as f64 * 3.0);
+        let [a, b] = [0.0, 4.0].map(|by| Point::new(x + by, y + by));
+        Roi::new(Shape::Rect { a, b })
+    });
+    load(&mut p, rows.collect());
+    let start = &left_out(ALL)[..20];
+    let shapes = &p.output().shapes;
+    let is_note =
+        |s: &egui::Shape| matches!(s, egui::Shape::Text(t) if t.galley.text().starts_with(start));
+    let note = shapes.iter().position(|s| is_note(&s.shape)).unwrap();
+    let place = shapes[note].shape.visual_bounding_rect();
+    let lines = shapes.iter().enumerate().filter(|(_, s)| {
+        let is_line = matches!(&s.shape, egui::Shape::Path(p) if p.points.len() == 4);
+        is_line && s.shape.visual_bounding_rect().intersects(place)
+    });
+    let last = lines.map(|(i, _)| i).max().expect("ROIs where the note is");
+    assert!(last < note, "{last} {note}");
 }
 
 #[test]

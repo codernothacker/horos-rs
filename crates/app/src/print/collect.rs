@@ -22,6 +22,8 @@ pub enum What {
     /// The image of its active tile.
     Image,
     KeyImages,
+    /// Without those of other patients whose studies are merged into this one.
+    KeyImagesOfPatient,
     Series(SeriesId),
     AllSeries,
 }
@@ -202,9 +204,14 @@ pub fn collect(
                 add(row, Some(tile), &one, false)?;
             }
         }
-        What::KeyImages => {
+        What::KeyImages | What::KeyImagesOfPatient => {
+            let of_all = order.what == What::KeyImages;
+            let theirs = |r: &&SeriesRow| r.merged_from.as_ref().is_some_and(|m| m.other_patient);
             let keys = |e: &[FrameEntry]| (0..e.len()).filter(|i| e[*i].key_image).collect();
-            for row in rows.iter().filter(|r| r.key_image_count > 0) {
+            for row in rows
+                .iter()
+                .filter(|r| r.key_image_count > 0 && (of_all || !theirs(r)))
+            {
                 add(row, tile(row.id), &keys, true)?;
             }
         }

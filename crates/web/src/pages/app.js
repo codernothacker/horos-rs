@@ -12,7 +12,31 @@ class Refused extends Error {
   constructor(status, text) { super(text); this.status = status; }
 }
 
+// For a moment the server can have too much to do. It is asked again for what changes nothing
+// there, less often each time, and not for ever.
+const TRIES = 5;
+const pause = (time, signal) => new Promise((done, refused) => {
+  const over = () => { clearTimeout(timer); refused(new DOMException("", "AbortError")); };
+  const timer = setTimeout(() => { signal?.removeEventListener("abort", over); done(); }, time);
+  if (signal?.aborted) over();
+  else signal?.addEventListener("abort", over, { once: true });
+});
+
 async function ask(path, more = {}) {
+  const own = proof;
+  for (let turn = 1; ; turn++) {
+    try {
+      return await askOnce(path, more);
+    } catch (e) {
+      const again = e.status === 503 && more.body === undefined && turn < TRIES;
+      if (!again) throw e;
+      await pause(300 * 2 ** (turn - 1) * (1 + Math.random() / 2), more.signal);
+      if (proof !== own) throw e;
+    }
+  }
+}
+
+async function askOnce(path, more) {
   let answer;
   try {
     answer = await fetch(path, {

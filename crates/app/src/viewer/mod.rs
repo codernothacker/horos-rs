@@ -1171,6 +1171,9 @@ impl StudyView {
                 self.rois.prepare(&mut canvases);
                 self.rois.paint(ui, i, canvases, &cx.settings.rois);
             }
+            if let Some(content) = self.tiles[i].content_mut() {
+                content.draw_above(ui.painter());
+            }
             let mine = |d: &DraggedSeries| d.0 == self.id;
             if response
                 .dnd_hover_payload::<DraggedSeries>()

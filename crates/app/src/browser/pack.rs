@@ -92,6 +92,11 @@ impl PackDialog {
                      is compressed with loss already stays as it is, and so do locked studies \
                      and files outside of the library folder.",
                 );
+                ui.label(
+                    "The old files go when nothing reads them any more. Until then more room is \
+                     needed: close tabs with prints, films or Meta-Data first when the drive is \
+                     nearly full.",
+                );
                 let open = cx.open_studies.iter().any(|s| self.studies.contains(s));
                 if open {
                     ui.label("Studies that are open are closed first.");

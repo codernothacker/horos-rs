@@ -148,17 +148,36 @@ pub struct SavedRois {
     pub sheet: Sheet,
     /// What is not among them.
     pub notes: Vec<String>,
+    /// How many are on other images than those that were asked for.
+    pub elsewhere: usize,
 }
 
-/// Reads the ROIs for a document, and measures them if that is wanted.
-pub fn measured(library: &Library, study: StudyId, values: bool) -> Result<SavedRois, String> {
+/// Reads the ROIs for a document, and measures them if that is wanted. Only those on the images
+/// that are given, or all.
+pub fn measured(
+    library: &Library,
+    study: StudyId,
+    values: bool,
+    images: Option<&HashSet<ImageId>>,
+) -> Result<SavedRois, String> {
     let store = Store {
         library: library.clone(),
         study,
     };
     let mut loaded = store.load()?;
     let mut notes = std::mem::take(&mut loaded.notes);
-    let choices = std::mem::take(&mut loaded.choices);
+    let mut choices = std::mem::take(&mut loaded.choices);
+    let mut elsewhere = 0;
+    if let Some(images) = images {
+        let all = loaded.rois.len();
+        loaded.rois.retain(|r| images.contains(&r.place.image));
+        loaded.facts.retain(|f| images.contains(&f.0.image));
+        elsewhere = all - loaded.rois.len();
+        for choice in &mut choices {
+            choice.rois.retain(|r| images.contains(&r.place.image));
+        }
+        choices.retain(|c| !c.rois.is_empty());
+    }
     if !choices.is_empty() {
         let numbers: Vec<String> = choices.iter().map(|c| c.rois.len().to_string()).collect();
         notes.push(format!(
@@ -179,6 +198,7 @@ pub fn measured(library: &Library, study: StudyId, values: bool) -> Result<Saved
             set: None,
             sheet,
             notes,
+            elsewhere,
         });
     }
     let mut images: Vec<ImageSnapshot> = Vec::new();
@@ -224,6 +244,7 @@ pub fn measured(library: &Library, study: StudyId, values: bool) -> Result<Saved
         set: Some(set),
         sheet,
         notes,
+        elsewhere,
     })
 }
 

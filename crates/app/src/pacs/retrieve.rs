@@ -37,7 +37,7 @@ pub struct Here {
     pub series: u32,
     /// With another name, ID or birth date than on the node.
     pub differs: bool,
-    /// Nothing says whose it is.
+    /// Too little is said to be sure whose it is.
     pub unknown: bool,
 }
 
@@ -257,9 +257,9 @@ impl Retrieves {
                 if let Some(here) = here.filter(ready)
                     && std::mem::take(&mut r.open)
                 {
-                    open_here(&r.what, here, r.node_name.clone(), cx, post);
+                    open_here(&r.what, here, (r.node, r.node_name.clone()), cx, post);
                 } else if r.misfiled && !r.is_running() && std::mem::take(&mut r.open) {
-                    ask(&r.what, r.node_name.clone(), cx, post);
+                    ask(&r.what, (r.node, r.node_name.clone()), cx, post);
                 }
             }
         }
@@ -325,23 +325,22 @@ fn begin(
 pub fn open_here(
     what: &RetrieveRequest,
     here: Here,
-    node_name: String,
+    node: (NodeId, String),
     cx: &FeatureContext,
     post: &Post<Answer>,
 ) {
     match here.differs || here.unknown {
-        true => ask(what, node_name, cx, post),
+        true => ask(what, node, cx, post),
         false => cx.services.ask(Request::OpenStudy(here.study, None)),
     }
 }
 
-fn ask(what: &RetrieveRequest, node_name: String, cx: &FeatureContext, post: &Post<Answer>) {
+fn ask(what: &RetrieveRequest, node: (NodeId, String), cx: &FeatureContext, post: &Post<Answer>) {
     let (library, post) = (cx.services.library.clone(), post.clone());
-    let uid = what.study_instance_uid.clone();
-    let patient = what.patient.clone().unwrap_or_default();
+    let what = what.clone();
     cx.services
         .tasks
-        .query(move |_| post.send(doubt::look(&library, &uid, patient, node_name)));
+        .query(move |_| post.send(doubt::look(&library, what, node.0, node.1)));
 }
 
 /// Asks the library what is there now.

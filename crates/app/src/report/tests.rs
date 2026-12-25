@@ -432,6 +432,108 @@ fn saved_rois_are_on_the_key_images() {
     until(&mut p, "finished", |a| page(a).done == Some(1));
 }
 
+/// Of merged studies only what is of the patient of the report is in it, with the date of its
+/// study when there are several.
+#[test]
+fn nothing_of_another_patient_is_in_a_report() {
+    use super::work::{Origin, Prepared, Wish, finish_report, new_report, prepare};
+    use crate::testing::make_test_data::report::make_some;
+    let folder = tempfile::tempdir().unwrap();
+    let studies = [
+        (8001, "EX-A", "20260105"),
+        (8002, "EX-A", "20250203"),
+        (8003, "EX-B", "20240307"),
+    ];
+    let mut p = with_data(folder.path(), 3, |data| make_some(data, &studies));
+    let library = app(&mut p).library().unwrap().clone();
+    let rows: Vec<StudyRow> = (0..3)
+        .map(|i| app(&mut p).browser.row(i).unwrap().clone())
+        .collect();
+    let [now, before, other] =
+        studies.map(|(_, _, date)| rows.iter().find(|r| r.study_date == date).unwrap());
+    let key = |study: &StudyRow| {
+        let series = library.series(study.id).unwrap();
+        let series = series.iter().find(|s| s.frame_count > 0).unwrap().id;
+        let entry = library.frame_entries(series).unwrap()[1].clone();
+        let set = library.set_key_image(entry.image, entry.source.frame, true);
+        set.unwrap();
+    };
+    [now, before, other].into_iter().for_each(key);
+    let drafts = Drafts::new(folder.path().join("drafts"));
+    let wish = || Wish {
+        study: now.id,
+        measurements: true,
+        key_images: true,
+        names: true,
+        template: None,
+        replaces: Vec::new(),
+        fonts: Default::default(),
+    };
+    let made = |wish| {
+        let (draft, notes) = new_report(&library, &drafts, wish).unwrap();
+        let text = text_of(&draft.document());
+        (draft, text, notes)
+    };
+    let count = |text: &str, what: &str| text.matches(what).count();
+
+    // Another patient alone.
+    library.merge_studies(now.id, &[other.id]).unwrap();
+    let (draft, text, notes) = made(wish());
+    assert!(text.contains("Pictures/key-image-1.png"), "{text}");
+    assert!(!text.contains("Pictures/key-image-2.png"), "{text}");
+    assert_eq!(count(&text, "Diameter"), 1, "{text}");
+    let said = "Left out, because they are of another patient: 1 key image and 3 ROIs.";
+    assert!(notes.iter().any(|n| n.ends_with(said)), "{notes:?}");
+    drop(draft);
+
+    // And an earlier study of the same one.
+    library.merge_studies(now.id, &[before.id]).unwrap();
+    let (draft, text, notes) = made(wish());
+    assert!(text.contains("Pictures/key-image-2.png"), "{text}");
+    assert!(!text.contains("Pictures/key-image-3.png"), "{text}");
+    assert_eq!(count(&text, "Diameter"), 2, "{text}");
+    for (study, times) in [(now, true), (before, true), (other, false)] {
+        let place = format!("Series 1 of {}, image 2", dates::of(&study.study_date));
+        // In the table, and below the image.
+        assert_eq!(count(&text, &place) >= 2, times, "{place}: {text}");
+    }
+    assert!(notes.iter().any(|n| n.ends_with(said)), "{notes:?}");
+
+    // The finished one refers to no image of the other, and what happens there changes nothing.
+    crate::roi::save_elsewhere(&library, other.id, |rois| rois.truncate(1));
+    let watch = Watch::start(|_, _| {}).unwrap();
+    let draft = watch.add(draft);
+    let mine = folder.path().join("mine.pdf");
+    fs::write(&mine, pdf("EX-A")).unwrap();
+    let cancel = Default::default();
+    let from = Origin::File(&mine);
+    let Ok(Prepared::Ready(mut ready)) = prepare(&library, now.id, &draft, true, from, &cancel)
+    else {
+        panic!("no PDF");
+    };
+    assert_eq!(ready.changed, 0);
+    let done = finish_report(
+        &library,
+        now.id,
+        &draft,
+        &mut ready,
+        "Report",
+        folder.path(),
+    );
+    assert_eq!(done, Ok(1));
+    let files = library.study_files(now.id).unwrap();
+    let report = files.iter().find(|f| work::is_report(f)).unwrap();
+    let bytes = fs::read(&report.path).unwrap();
+    let names = |study: &StudyRow| {
+        let mut own = files.iter().filter(|f| f.study == study.id && f.has_pixels);
+        own.any(|f| {
+            let uid = f.sop_instance_uid.as_ref().unwrap().as_bytes();
+            bytes.windows(uid.len()).any(|w| w == uid)
+        })
+    };
+    assert_eq!([now, before, other].map(names), [true, true, false]);
+}
+
 /// The images of one study cannot be read, and another patient's study is merged into it.
 #[test]
 fn a_report_never_takes_the_patient_of_a_merged_study() {

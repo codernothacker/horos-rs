@@ -26,7 +26,7 @@ const EDGES: usize = 5;
 const STEP: u32 = 5;
 
 /// For full pictures on a software adapter. There are drafts long before.
-pub const FULL_LIMIT: Duration = Duration::from_secs(150);
+pub const FULL_LIMIT: Duration = Duration::from_secs(300);
 
 pub type Steps = Vec<Box<dyn Step>>;
 pub type Work = fn(&mut Scene);

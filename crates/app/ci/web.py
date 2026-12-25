@@ -9,6 +9,7 @@ Called by the flow part "network" while the viewer runs. The studies are those o
 import faulthandler
 import io
 import os
+import re
 import socket
 import ssl
 import sys
@@ -212,6 +213,19 @@ def pages():
         expect(page.locator("#rows tr")).to_have_count(4)
 
         at("searched")
+        # The server has too much to do: the first image is asked for again, and the last one a
+        # limited number of times.
+        busy, tries = {"6": 2, "0": 99}, {"6": 0, "0": 0}
+
+        def crowded(route):
+            frame = route.request.url.rsplit("/", 1)[1]
+            tries[frame] += 1
+            if tries[frame] <= busy[frame]:
+                body = '{"error": "too much at once; try again"}'
+                return route.fulfill(status=503, content_type="application/json", body=body)
+            return route.continue_()
+
+        page.route(re.compile(r"/frames/[06]$"), crowded)
         page.locator("#rows tr", has_text="Study 2100").click()
         page.wait_for_selector("#viewer:not([hidden])")
         expect(page.locator("#bottom-left")).not_to_be_empty()
@@ -222,9 +236,23 @@ def pages():
         first = pixels(page)
         assert first > 0, "the image is black"
         at("the viewer shows an image")
+        assert tries["6"] == 3, tries
+        page.wait_for_timeout(9000)
+        assert tries["0"] == 5, tries
+        page.unroute(re.compile(r"/frames/[06]$"))
+        wrong[:] = [w for w in wrong if "503" not in w]
+        # Somebody goes there: it is tried once more.
+        page.keyboard.press("Home")
+        expect(page.locator("#bottom-left")).to_have_text("Image 1/12")
+        page.wait_for_timeout(500)
+        assert pixels(page) > 0, "the image is not tried again"
+        page.keyboard.press("End")
+        page.wait_for_timeout(500)
+        first = pixels(page)
+        at("busy for a while")
         # Scroll, window, zoom and play.
         page.hover("#canvas")
-        page.mouse.wheel(0, 300)
+        page.mouse.wheel(0, -300)
         page.wait_for_timeout(700)
         page.screenshot(path=f"{PICTURES}-scrolled.png")
         assert pixels(page) != first, "scrolling changes nothing"
@@ -297,7 +325,7 @@ def certificate():
 
 
 # Some calls of the browser have no limit: after this time the script says where it is, and ends.
-faulthandler.dump_traceback_later(200, exit=True)
+faulthandler.dump_traceback_later(220, exit=True)
 verify = certificate() if ADDRESS.startswith("https:") else True
 refused(verify)
 only_here()

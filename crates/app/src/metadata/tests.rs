@@ -254,6 +254,57 @@ fn it_is_saved_as_text_but_never_into_the_library() {
 }
 
 /// The originals with what is in them.
+/// The window knows the places of the files from before.
+#[test]
+fn files_are_read_that_were_compressed_meanwhile() {
+    use std::io;
+    use viewer_media::{Recode, Unsuitable};
+    struct Smaller;
+    impl viewer_library::Recoder<Unsuitable> for Smaller {
+        fn space(&self, from: &std::path::Path) -> io::Result<Result<u64, Unsuitable>> {
+            Recode::Compress.space(from)
+        }
+        fn write(
+            &self,
+            from: &std::path::Path,
+            to: &mut fs::File,
+        ) -> io::Result<Result<(), Unsuitable>> {
+            Recode::Compress.write(from, to)
+        }
+    }
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    open(&mut p, "EX-0001");
+    tool(&mut p, BUTTON);
+    settle(&mut p);
+    let library = app(&mut p).library().unwrap().clone();
+    let study = library.studies(&StudyQuery::default()).unwrap().rows;
+    let study = study.iter().find(|s| s.patient_id == "EX-0001").unwrap().id;
+    let files = library.study_files(study).unwrap();
+    let images: Vec<_> = files.iter().map(|f| f.image).collect();
+    let no = Default::default();
+    let done = library.recode(&images, 0, &Smaller, &no, &|_| {}).unwrap();
+    assert_eq!(done.done, files.len());
+    let series = page(app(&mut p)).series.unwrap();
+    let last = files.iter().rfind(|f| f.series == series).unwrap().image;
+    change(&mut p, |page, _| {
+        page.follows = false;
+        page.go_to(series, last);
+    });
+    settle(&mut p);
+    let read = page(app(&mut p)).read.as_ref().unwrap();
+    assert_eq!((read.0, read.1.as_ref().err()), (last, None));
+    // The old files go with the window.
+    let old = || files.iter().filter(|f| f.path.exists()).count();
+    assert!(old() > 0);
+    app(&mut p).with_features(|f, _| f.meta_data.pages.clear());
+    let begun = std::time::Instant::now();
+    while old() > 0 {
+        assert!(begun.elapsed().as_secs() < 10);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
 fn files_below(folder: &std::path::Path) -> Vec<Vec<u8>> {
     let data = if folder.ends_with("data") {
         folder.to_owned()

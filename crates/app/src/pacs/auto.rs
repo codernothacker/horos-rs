@@ -635,6 +635,15 @@ impl Auto {
                     if button(ui, text, chosen.is_some()).clicked() {
                         open = chosen;
                     }
+                    // The node may have been corrected since.
+                    let again = "The images come once more, and are filed as they are now";
+                    if let Some(f) = chosen.filter(|f| here && !is_surely_here(f))
+                        && button(ui, "Retrieve again", true)
+                            .on_hover_text(again)
+                            .clicked()
+                    {
+                        retrieves.start(common, f.node, request(f), true);
+                    }
                     if let Some(f) = chosen {
                         let about = format!("on {}", common.node_name(f.node));
                         ui.colored_label(theme::DIM, about);
@@ -665,7 +674,7 @@ impl Auto {
                 for f in &found[visible] {
                     let s = &f.study;
                     let (state, color) = match f.state {
-                        Found::Here if s.local.is_some_and(|l| !l.is_sure()) => {
+                        Found::Here if !is_surely_here(f) => {
                             ("Here, compare the patient".into(), theme::WARN)
                         }
                         state => found_text(state),
@@ -705,19 +714,26 @@ fn key(f: &AutoStudy) -> (String, PatientKey) {
     (f.study.study_instance_uid.clone(), PatientKey::of(&f.study))
 }
 
-/// Shows it, after fetching it when that is needed.
-fn open_found(f: &AutoStudy, common: &Common, retrieves: &mut Retrieves) {
-    let uid = f.study.study_instance_uid.clone();
-    if matches!(f.state, Found::Here | Found::OtherPatient) {
-        return common.open_local(&uid, PatientKey::of(&f.study), f.node);
-    }
-    let what = RetrieveRequest {
-        study_instance_uid: uid,
+/// In the library, and without a doubt of this patient.
+fn is_surely_here(f: &AutoStudy) -> bool {
+    f.state == Found::Here && f.study.local.is_none_or(|l| l.is_sure())
+}
+
+fn request(f: &AutoStudy) -> RetrieveRequest {
+    RetrieveRequest {
+        study_instance_uid: f.study.study_instance_uid.clone(),
         series_instance_uid: None,
         expected: f.study.image_count,
         patient: Some(PatientKey::of(&f.study)),
-    };
-    retrieves.start(common, f.node, what, true);
+    }
+}
+
+/// Shows it, after fetching it when that is needed.
+fn open_found(f: &AutoStudy, common: &Common, retrieves: &mut Retrieves) {
+    match f.state {
+        Found::Here | Found::OtherPatient => common.open_local(request(f), f.node),
+        _ => retrieves.start(common, f.node, request(f), true),
+    }
 }
 
 /// A list to choose from, with its name above it.

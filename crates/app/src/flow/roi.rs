@@ -430,6 +430,11 @@ impl Step for Many {
         Ok(stage.settled(app))
     }
 
+    /// The software adapter needs its time for so many lines.
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
         let rois = stage.view_mut(app)?.rois_mut();
         let (all, labels) = (rois.on_image(0).len(), rois.labels().len());
