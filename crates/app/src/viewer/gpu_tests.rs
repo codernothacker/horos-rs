@@ -178,7 +178,7 @@ fn tables_and_overlays_equal_the_reference() {
             .unwrap();
         let over = gpu.gfx.upload_overlay(&loaded, reduce);
         let over = over.result().unwrap().unwrap().unwrap();
-        let colors = gpu.gfx.table(table).unwrap();
+        let colors = gpu.gfx.table(color_table(table).unwrap());
         let params = display(
             &viewport,
             &image,

@@ -22,7 +22,7 @@ use viewer_engine::{
 use viewer_roi_tools::Tool;
 use viewer_types::Pixels;
 
-fn program(folder: &Path, study: &str, series: &[&str]) -> Program {
+pub(super) fn program(folder: &Path, study: &str, series: &[&str]) -> Program {
     let mut p = with_data(folder, data::STUDIES, data::make);
     app(&mut p).report = None;
     open(&mut p, study);
@@ -85,7 +85,7 @@ fn colours(p: &mut Program) -> Vec<u8> {
     }
 }
 
-fn written(p: &mut Program, tile: usize) -> Vec<String> {
+pub(super) fn written(p: &mut Program, tile: usize) -> Vec<String> {
     let cells = study(p).tiles()[tile].content().unwrap().cells();
     let all = cells.iter().flat_map(|c| &c.written);
     all.map(|(text, _)| text.replace('\u{a0}', " ")).collect()
@@ -1165,7 +1165,7 @@ fn the_navigator_goes_to_the_image_that_is_clicked() {
     assert!(p.query_by_label("Go to image 9").is_none());
 }
 
-fn meet(a: Rect, b: Rect) -> bool {
+pub(super) fn meet(a: Rect, b: Rect) -> bool {
     let both = a.intersect(b);
     both.width() > 0.5 && both.height() > 0.5
 }

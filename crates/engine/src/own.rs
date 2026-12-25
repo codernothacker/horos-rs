@@ -199,8 +199,10 @@ impl OwnOpacityTable {
     }
 }
 
+type Formula = fn(f64) -> f64;
+
 /// Those of Horos, by their formulas.
-const STANDARD: [(&str, fn(f64) -> f64); 3] = [
+const STANDARD: [(&str, Formula); 3] = [
     ("Logarithmic Table", |v| (1.0 + 9.0 * v).log10()),
     ("Logarithmic Inverse Table", |v| {
         1.0 - (1.0 + 9.0 * (1.0 - v)).log10()

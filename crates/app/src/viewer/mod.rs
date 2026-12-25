@@ -19,11 +19,15 @@ mod keys;
 pub mod less;
 mod link;
 mod made;
+mod magnifier;
 pub mod marked;
 mod menu;
 mod mouse;
 mod navigator;
 pub mod order;
+mod own;
+#[cfg(test)]
+mod own_tests;
 mod pair;
 #[cfg(test)]
 mod pair_tests;
@@ -56,7 +60,7 @@ pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
 pub use preview::{Preview, Subject};
 pub use session::{SavedPicture, SavedView};
-pub use settings::Settings;
+pub use settings::{Annotations as Level, Settings};
 pub use single::Single;
 pub use text::{image_text, outlined, whole_lines};
 pub use tile::{Content, Kept, State, Tile};
@@ -1139,6 +1143,7 @@ impl StudyView {
         }
         let other = cx.pair.as_ref().filter(|_| partner.is_some());
         title.other = other.map_or(0.0, |p| p.view.title_needs);
+        let mut turned = 0.0;
         for (i, rect, response) in drawn {
             let point = points.get(i).and_then(Option::as_ref);
             let mut marks = self.marks(i, point, cx.settings);
@@ -1171,6 +1176,7 @@ impl StudyView {
                 self.rois.prepare(&mut canvases);
                 self.rois.paint(ui, i, canvases, &cx.settings.rois);
             }
+            turned += self.magnifier(ui, i, rect, &response, &input);
             if let Some(content) = self.tiles[i].content_mut() {
                 content.draw_above(ui.painter());
             }
@@ -1188,6 +1194,7 @@ impl StudyView {
                 dropped = Some((i, d.1, ui.input(|i| i.pointer.interact_pos())));
             }
         }
+        Self::turn_magnifier(ui, turned, cx);
         self.check_status(ui, cx);
         self.rois.end_paint(ui.ctx());
         if let Some((tile, series, at)) = dropped {

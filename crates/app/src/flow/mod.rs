@@ -13,6 +13,7 @@ mod data;
 mod fly;
 mod handover;
 mod home;
+mod images;
 mod measure;
 mod media;
 mod metadata;
@@ -497,6 +498,7 @@ impl Flow {
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),
+            FlowPart::Images => images::steps(),
             FlowPart::Home => home::steps(),
             FlowPart::Data => data::steps(),
             FlowPart::Plugins => plugins::steps(),

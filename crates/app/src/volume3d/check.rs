@@ -65,10 +65,10 @@ impl Scene {
                     voi_function: VoiFunction::Linear,
                     voi_lut: None,
                 };
-                let tables: Vec<Clut> = CLUTS.iter().map(|c| c.table(Opacity::Solid)).collect();
+                let table: Clut = CLUTS[self.look.clut].table(Opacity::Solid);
                 let inverted = self.volume.inverted();
                 let viewport = size.map(f64::from);
-                let params = display(&frame, size, viewport, &self.look, inverted, |i| &tables[i]);
+                let params = display(&frame, size, viewport, &self.look, inverted, |_| &table);
                 reference::render(&params, size).map_err(|e| e.to_string())?
             }
         };

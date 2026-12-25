@@ -1448,6 +1448,10 @@ impl App {
 
     fn use_library(&mut self, library: Library) {
         self.settings = Settings::load(library.root());
+        // It is one list for the whole process, and the tests run beside each other.
+        if !cfg!(test) || self.settings.viewer.own != viewer_engine::Own::default() {
+            self.settings.viewer.own.install();
+        }
         self.text_shown = self.settings.viewer.annotations;
         self.settings.mpr.text = self.text_shown;
         self.use_memory_setting();

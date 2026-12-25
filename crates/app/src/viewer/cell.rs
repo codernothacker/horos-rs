@@ -63,6 +63,8 @@ pub struct Cell {
     upload: Option<Upload>,
     maker: Maker,
     gpu: Arc<Mutex<TileGpu>>,
+    /// For the magnifying glass.
+    pub(super) lens: Arc<Mutex<TileGpu>>,
     images: u64,
     overlay: Option<OverlayImage>,
     /// Its successor, while it is on its way.
@@ -91,6 +93,7 @@ impl Cell {
         self.slice = None;
         // It holds the texture that it drew last.
         self.gpu = Arc::default();
+        self.lens = Arc::default();
         self.on_screen = None;
     }
 
@@ -371,6 +374,18 @@ impl Cell {
         over: Option<&Over>,
         gfx: Option<&Arc<Gfx>>,
     ) -> bool {
+        self.paint_with(&self.gpu, ui, rect, viewport, over, gfx)
+    }
+
+    pub(super) fn paint_with(
+        &self,
+        gpu: &Arc<Mutex<TileGpu>>,
+        ui: &Ui,
+        rect: Rect,
+        viewport: &Viewport,
+        over: Option<&Over>,
+        gfx: Option<&Arc<Gfx>>,
+    ) -> bool {
         let image = self.on_screen.as_ref().zip(gfx);
         let Some((o, gfx, image)) = image.and_then(|(o, gfx)| Some((o, gfx, o.image.as_ref()?)))
         else {
@@ -385,7 +400,7 @@ impl Cell {
                 rect,
                 TilePaint {
                     gfx: Arc::clone(gfx),
-                    gpu: Arc::clone(&self.gpu),
+                    gpu: Arc::clone(gpu),
                     rect,
                     image: image.clone(),
                     image_id: o.id,
@@ -393,7 +408,12 @@ impl Cell {
                     above: self.above(over),
                 },
             ));
-        lock(&self.gpu).error().is_none()
+        lock(gpu).error().is_none()
+    }
+
+    /// Pixels of the image in one of its overlay that is on the screen.
+    pub(super) fn overlay_reduce(&self) -> u32 {
+        self.overlay.as_ref().map_or(1, |o| o.reduce)
     }
 }
 

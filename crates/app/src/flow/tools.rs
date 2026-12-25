@@ -28,7 +28,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
 }
 
 /// Nothing may cover anything at these widths.
-fn widths(panels: bool) -> Vec<Box<dyn Step>> {
+pub fn widths(panels: bool) -> Vec<Box<dyn Step>> {
     let mut all = vec![(Some(1000.0), false)];
     all.extend([1600.0, 2752.0].map(|w| (Some(w), panels)));
     if panels {
@@ -528,13 +528,13 @@ impl Step for Beside {
     }
 }
 
-fn series(stage: &Stage, app: &App, description: &str) -> Result<SeriesId, String> {
+pub fn series(stage: &Stage, app: &App, description: &str) -> Result<SeriesId, String> {
     let view = stage.view(app).ok_or("no open study")?;
     let id = view.series_named(description);
     id.ok_or_else(|| format!("no series {description}"))
 }
 
-fn content<'a>(stage: &Stage, app: &'a App, tile: usize) -> Result<&'a Content, String> {
+pub fn content<'a>(stage: &Stage, app: &'a App, tile: usize) -> Result<&'a Content, String> {
     let view = stage.view(app).ok_or("no open study")?;
     let content = view.tiles().get(tile).and_then(|t| t.content());
     content.ok_or_else(|| "no open series".into())

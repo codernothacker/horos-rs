@@ -8,7 +8,7 @@
 //! it was made, and everything drawn over it has to follow that.
 
 use crate::mpr::coarse::coarser;
-use crate::mpr::look::{CLUTS, Look, Opacity};
+use crate::mpr::look::{CLUTS, Look, MOST_CLUTS, Opacity};
 use crate::tasks::lock;
 use crate::timing;
 use eframe::egui::{self, Rect, ViewportId};
@@ -119,7 +119,7 @@ pub struct Gfx {
     glasses_wanted: AtomicBool,
     target: wgpu::TextureFormat,
     pub caster: Raycaster,
-    cluts: Vec<GpuClut>,
+    cluts: Vec<OnceLock<GpuClut>>,
     pace: Pace,
     /// For projections and for volume rendering.
     speeds: Mutex<[Speed; 2]>,
@@ -228,14 +228,13 @@ impl Gfx {
         wake: Arc<dyn Fn() + Send + Sync>,
     ) -> Result<Arc<Self>, RenderError> {
         let caster = Raycaster::new(device)?.with_pass_limit(pace.piece);
-        let tables = CLUTS.iter().map(|c| c.table(Opacity::Solid));
         Ok(Arc::new(Self {
             renderer: Renderer::new(device, queue, target)?,
             glasses: OnceLock::new(),
             glasses_wanted: AtomicBool::new(false),
             target,
             caster,
-            cluts: tables.map(|t| GpuClut::upload(device, queue, &t)).collect(),
+            cluts: (0..MOST_CLUTS).map(|_| OnceLock::new()).collect(),
             pace,
             speeds: Mutex::new([Speed::START; 2]),
             trials: Mutex::default(),
@@ -287,7 +286,11 @@ impl Gfx {
     }
 
     pub fn clut(&self, i: usize) -> &GpuClut {
-        &self.cluts[i]
+        let made = || {
+            let table = CLUTS[i].table(Opacity::Solid);
+            GpuClut::upload(&self.device, &self.queue, &table)
+        };
+        self.cluts[i].get_or_init(made)
     }
 
     /// What pixels beside the volume get: black, whatever the window.

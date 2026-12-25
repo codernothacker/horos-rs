@@ -61,7 +61,7 @@ fn main() {
             Some(made.and_then(|n| Ok(n + media::with_rois(&folder)?)))
         }
         Some("report") => Some(report::make(&folder)),
-        Some("tools") => Some(tools::make(&folder)),
+        Some("tools" | "images") => Some(tools::make(&folder)),
         Some("roi" | "measure") => Some(roi::make(&folder)),
         Some("migrate") => Some(migrate::make(&folder)),
         _ => None,

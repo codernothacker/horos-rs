@@ -30,10 +30,7 @@ impl Scene {
     /// text on top are not included.
     pub fn expected(&self) -> Result<Vec<Expected>, String> {
         let looks = self.looks().ok_or("nothing is shown")?;
-        let tables = Opacity::ALL.map(|opacity| {
-            let tables = CLUTS.iter().map(|c| c.table(opacity));
-            tables.collect::<Vec<_>>()
-        });
+        let tables = looks.tables(|i, opacity| CLUTS[i].table(opacity));
         let mut all = Vec::new();
         for (view, place) in &self.places {
             let picture = &self.pictures[*view as usize];
@@ -51,7 +48,7 @@ impl Scene {
                 frames.push(plain_frame(layer.plane.size, values));
             }
             let [_, _, width, height] = *place;
-            let clut = |i: usize, opacity: Opacity| -> &Clut { &tables[opacity as usize][i] };
+            let clut = |i: usize, opacity: Opacity| -> &Clut { tables.get(i, opacity) };
             let params = display(&frames, [width, height], &looks, clut);
             let params = params.ok_or("nothing is shown")?;
             all.push(Expected {

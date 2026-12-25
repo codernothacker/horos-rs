@@ -254,6 +254,8 @@ pub struct Rois {
     /// The mouse works on the image, and the values give way.
     pub faded: bool,
     drawings: paint::Drawings,
+    /// Those under the magnifying glass.
+    lens: paint::Drawings,
     /// Of the labels.
     places: places::Places,
     /// Images with too many ROIs for the values of all, by tile, with their number.
@@ -352,6 +354,7 @@ impl Rois {
             plain: false,
             faded: false,
             drawings: paint::Drawings::default(),
+            lens: paint::Drawings::default(),
             places: places::Places::default(),
             crowded: Vec::new(),
             crowded_before: Vec::new(),

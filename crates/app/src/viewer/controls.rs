@@ -744,7 +744,10 @@ impl StudyView {
 
     /// The usual windows by name, the values, and all others with the colours in menus.
     fn contrast(&mut self, ui: &mut Ui, room: f32, height: f32) {
-        let (usual, _) = self.presets();
+        let (mut usual, _) = self.presets();
+        // Who makes a window wants it at hand.
+        let own = viewer_engine::own();
+        usual.sort_by_key(|p| !own.windows.iter().any(|w| w.name == p.name));
         let state = self.active().map(|c| c.viewport.state().window);
         let now = self.active().and_then(|c| c.viewport.windowing());
         let now = now.map(|w| w.window);

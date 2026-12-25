@@ -582,6 +582,26 @@ pub fn opacity_kind(ui: &mut Ui, look: &mut Look, opacity: &mut f32) {
             look.by_value = by_value;
         }
     }
+    // How it grows, for example as in Horos with a logarithm.
+    let now = look.opacity_name();
+    let mut chosen = None;
+    ui.add_enabled_ui(look.by_value, |ui| {
+        ui.menu_button(now.unwrap_or("Linear Table"), |ui| {
+            if ui.radio(now.is_none(), "Linear Table").clicked() {
+                chosen = Some(None);
+            }
+            for (_, name) in viewer_engine::opacity_tables() {
+                if ui.radio(now == Some(name), name).clicked() {
+                    chosen = Some(Some(name));
+                }
+            }
+        })
+        .response
+        .on_hover_text("Opacity table: how it grows from the lowest to the highest colour");
+    });
+    if let Some(name) = chosen {
+        look.set_opacity_table(name);
+    }
 }
 
 /// All colour tables. Returns the clicked one.
@@ -590,7 +610,7 @@ pub fn cluts(ui: &mut Ui, on: impl Fn(usize) -> bool) -> Option<usize> {
     egui::ScrollArea::vertical()
         .max_height(420.0)
         .show(ui, |ui| {
-            for (i, colours) in CLUTS.iter().enumerate() {
+            for (i, colours) in CLUTS.offered() {
                 ui.horizontal(|ui| {
                     sample(ui, i);
                     if ui.add(Button::selectable(on(i), colours.name)).clicked() {

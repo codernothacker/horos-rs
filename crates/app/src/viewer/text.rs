@@ -7,9 +7,9 @@ use eframe::egui::text::{LayoutJob, TextWrapping};
 use eframe::egui::{Align, Align2, Color32, Galley, Painter, Pos2, Rect, Stroke, pos2, vec2};
 use std::sync::Arc;
 use viewer_engine::{
-    AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Corner, FitLine,
-    FrameHeader, Identity, Rect as Area, ViewTransform, Viewport, annotation_field,
-    annotation_lines, fit_text, header_edge_labels, person_name, scale_bar,
+    AnnotationField, AnnotationInput, AnnotationLine, Corner, FitLine, FrameHeader, Identity,
+    Rect as Area, ViewTransform, Viewport, annotation_field, annotation_lines, fit_text,
+    header_edge_labels, person_name, scale_bar,
 };
 
 /// Text that stays readable on any image, white ones too.
@@ -275,18 +275,17 @@ impl ImageText<'_> {
                 Identity::Show
             },
         };
+        let modality = self.header.file.modality.as_deref();
+        let mut layout = self.settings.own.texts.layout(modality);
+        if self.repeated {
+            layout.retain(|f| f.is_fixed() && !f.is_of_series());
+        }
         let [
             mut top_left,
             mut top_right,
             mut bottom_left,
             mut bottom_right,
-        ] = annotation_lines(&AnnotationLayout::default(), &input);
-        if self.repeated {
-            top_right.clear();
-            bottom_right.clear();
-            top_left.retain(|line| line.rank == 0);
-            bottom_left.retain(|line| line.rank == 0);
-        }
+        ] = annotation_lines(&layout, &input);
         if self.settings.graphic_only {
             for corner in [
                 &mut top_left,
