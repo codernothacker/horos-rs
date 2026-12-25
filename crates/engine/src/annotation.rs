@@ -399,6 +399,22 @@ pub struct EdgeLabels {
     pub bottom: String,
 }
 
+impl EdgeLabels {
+    /// For images whose sides are only a guess: each letter with a question mark.
+    pub fn doubted(self, doubt: bool) -> Self {
+        let mark = |text: String| match doubt && !text.is_empty() {
+            true => text + "?",
+            false => text,
+        };
+        Self {
+            left: mark(self.left),
+            right: mark(self.right),
+            top: mark(self.top),
+            bottom: mark(self.bottom),
+        }
+    }
+}
+
 /// Follows flips and rotation, because it is computed from the transform on screen.
 pub fn edge_labels(plane: &PlaneGeometry, view: &ViewTransform) -> EdgeLabels {
     let map = view.screen_to_pixel([0.0; 2]);
@@ -421,8 +437,13 @@ pub fn edge_labels(plane: &PlaneGeometry, view: &ViewTransform) -> EdgeLabels {
 ///
 /// Between two quarter turns the letters of both directions are combined as for a calculated
 /// direction. When the file gives several letters for one direction their shares are not known,
-/// and nothing is shown until the image is turned to an edge again.
+/// and nothing is shown until the image is turned to an edge again. Letters that are only a
+/// guess have a question mark.
 pub fn header_edge_labels(header: &FrameHeader, view: &ViewTransform) -> EdgeLabels {
+    stated_edge_labels(header, view).doubted(header.file.sides_unknown)
+}
+
+fn stated_edge_labels(header: &FrameHeader, view: &ViewTransform) -> EdgeLabels {
     // A direction needs neither a place nor a real spacing.
     let plane = |[row_dir, col_dir]: [Vec3; 2]| PlaneGeometry {
         origin: [0.0; 3],

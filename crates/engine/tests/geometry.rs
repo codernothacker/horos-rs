@@ -378,6 +378,29 @@ fn header(modality: &str, unit: PixelUnit) -> FrameHeader {
 }
 
 #[test]
+fn letters_that_are_a_guess_say_so() {
+    let mut header = header("OT", PixelUnit::Other(String::new()));
+    header.geometry = Some(slice([0.0; 3], AXIAL, [100, 100], 1.0).plane);
+    let view = ViewTransform {
+        center: [0.0; 2],
+        zoom: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+        pixel_aspect: 1.0,
+    };
+    let of = |header: &FrameHeader| {
+        let l = header_edge_labels(header, &view);
+        [l.left, l.right, l.top, l.bottom]
+    };
+    assert_eq!(of(&header), ["R", "L", "A", "P"]);
+    std::sync::Arc::make_mut(&mut header.file).sides_unknown = true;
+    assert_eq!(of(&header), ["R?", "L?", "A?", "P?"]);
+    header.geometry = None;
+    assert_eq!(of(&header), [""; 4]);
+}
+
+#[test]
 fn viewports_follow_with_separate_switches() {
     let ct = axial(20, 0.0, 5.0);
     // Half the pixel size, and an origin moved by 10 mm in x.
