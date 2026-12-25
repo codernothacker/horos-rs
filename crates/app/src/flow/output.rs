@@ -90,6 +90,11 @@ impl Step for Leave {
         "table".into()
     }
 
+    /// Another view of the list, in a wide window.
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
         stage.tab = None;
         app.settings_mut().browser.view = View::Table;
@@ -211,7 +216,7 @@ fn asks_for_list(app: &mut App) -> Result<Option<String>, String> {
     }
 }
 
-/// Three studies with their titles, and the formula is none.
+/// Three studies below the titles, and the formula is none.
 struct Look;
 
 impl Step for Look {

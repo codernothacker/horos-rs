@@ -664,8 +664,8 @@ fn film_is_black_around_the_images_and_its_text_is_white() {
     for (i, area) in [above, below].into_iter().enumerate() {
         let (dark, light) = (part(&dark_dots, area), part(&light_dots, area));
         // Name and study above; the notes and the line of 50 mm below.
-        assert!(dark.iter().any(|c| *c == [255; 3]), "{i}");
-        assert!(light.iter().any(|c| *c == [0; 3]), "{i}");
+        assert!(dark.contains(&[255; 3]), "{i}");
+        assert!(light.contains(&[0; 3]), "{i}");
         // One is the negative of the other.
         for (d, l) in dark.iter().zip(&light) {
             assert!(

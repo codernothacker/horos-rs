@@ -258,7 +258,15 @@ impl RawDescription {
                 line(o, "DirectionToNextImage", &numbers(&place.step));
             }
         } else {
-            line(o, "ImageOrientationPatient", "unknown");
+            let known = self
+                .more
+                .iter()
+                .any(|(name, _)| name == "PositionsOfImages");
+            let text = match known {
+                true => "in the file of PositionsOfImages, for each image",
+                false => "unknown",
+            };
+            line(o, "ImageOrientationPatient", text);
         }
         for (name, text) in &self.more {
             line(o, name, text);

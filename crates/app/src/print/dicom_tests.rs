@@ -77,13 +77,20 @@ fn a_film_is_what_the_preview_shows() {
         let mut dots = Vec::new();
         let (images, cancel) = (Images::default(), Default::default());
         film.render(i, &surface, &images, &mut texts, &cancel, 64, &mut |band| {
-            dots.extend(band.rgb.chunks_exact(3).map(|c| match (c[0], c[1], c[2]) {
-                (r, g, b) if r == g && g == b => r,
-                (r, g, b) => {
-                    let light = f64::from(r) * 0.299 + f64::from(g) * 0.587 + f64::from(b) * 0.114;
-                    light.round() as u8
-                }
-            }));
+            dots.extend(
+                band.rgb
+                    .as_chunks::<3>()
+                    .0
+                    .iter()
+                    .map(|c| match (c[0], c[1], c[2]) {
+                        (r, g, b) if r == g && g == b => r,
+                        (r, g, b) => {
+                            let light =
+                                f64::from(r) * 0.299 + f64::from(g) * 0.587 + f64::from(b) * 0.114;
+                            light.round() as u8
+                        }
+                    }),
+            );
             Ok(())
         })
         .unwrap();

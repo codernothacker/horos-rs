@@ -257,12 +257,9 @@ impl PrintPage {
         };
         page.suggest(cx);
         let print = &cx.settings.print;
-        let last = print.dicom_printers.iter();
-        let last = last
-            .filter(|p| Some(&p.name) == print.dicom.as_ref())
-            .cloned();
-        if let Some(last) = last.last() {
-            page.use_dicom(last);
+        let mut known = print.dicom_printers.iter();
+        if let Some(last) = known.find(|p| Some(&p.name) == print.dicom.as_ref()) {
+            page.use_dicom(last.clone());
         }
         let library = cx.services.library.clone();
         page.work(cx, "print-series", move || {
@@ -1137,7 +1134,7 @@ impl PrintPage {
                         .inner_margin(Margin::symmetric(12, 10))
                         .outer_margin(8),
                 )
-                .exact_size(348.0)
+                .exact_size(362.0)
                 .resizable(false)
                 .show_separator_line(false)
                 .show(ui, |ui| {

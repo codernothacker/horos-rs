@@ -95,6 +95,10 @@ fn the_values_are_those_of_the_images() {
         "DistanceOfImagesInMm = not equal, from 2.000 to 3.000",
     );
     has(&text, "PixelWidthAndHeightInMm = 1 1");
+    has(
+        &text,
+        "ImageOrientationPatient = in the file of PositionsOfImages, for each image",
+    );
     assert!(!text.iter().any(|l| l.starts_with("ElementSpacing")));
     for (i, v) in bytes.as_chunks::<4>().0.iter().enumerate() {
         let (x, y) = (i % 32, i / 32 % 24);
