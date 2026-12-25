@@ -1,7 +1,7 @@
 //! The magnifying glass, own colour and opacity tables, own windows, and the places of the
 //! texts. On the studies of the part "tools".
 
-use super::base::{CloseStudy, OpenStudy, Pixels, only_images};
+use super::base::{CloseStudy, OpenStudy, PIXEL_TOLERANCE, Pixels, compare, only_images};
 use super::tools::{content, series, widths};
 use super::viewer::{Act, expect};
 use super::{Picture, PixelCheck, Stage, Step};
@@ -309,19 +309,12 @@ impl Step for Glass {
         let factor = content(stage, app, self.1)?.lens().map(|l| l.factor);
         let factor = factor.ok_or("no magnifying glass")?;
         let scale = picture.width() as f64 / f64::from(app.width_in_points().max(1.0));
-        let [left, top, width, height] = lens.place.map(|v| v as usize);
+        let [_, _, width, height] = lens.place.map(|v| v as usize);
         // The edge, and how much larger it is.
         let (border, foot) = ((5.0 * scale).ceil() as usize, (24.0 * scale) as usize);
-        let (mut worst, mut compared) = (0, 0);
-        for y in border..height.saturating_sub(foot) {
-            for x in border..width.saturating_sub(border) {
-                let shown = picture.pixels()[(top + y) * picture.width() + left + x];
-                for (s, w) in shown.to_array().iter().zip(lens.pixels[y * width + x]) {
-                    worst = worst.max(s.abs_diff((w * 255.0).round() as u8));
-                }
-                compared += 1;
-            }
-        }
+        let rows = border..height.saturating_sub(foot);
+        let columns = border..width.saturating_sub(border);
+        let (worst, compared) = compare(picture, &lens, rows, columns)?;
         stage.note = Some(format!(
             "{width} x {height} pixels, {factor:.1} times larger"
         ));
@@ -336,7 +329,7 @@ impl Step for Glass {
         if compared == 0 {
             return Err("nothing was compared".into());
         }
-        if worst > 2 {
+        if worst > PIXEL_TOLERANCE {
             return Err(format!("the glass differs by {worst} of 255"));
         }
         Ok(())

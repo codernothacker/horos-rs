@@ -40,10 +40,17 @@ pub struct Expected {
     pub place: [u32; 4],
     /// Row by row, 0 to 1, from the reference on the CPU.
     pub pixels: Vec<[f64; 3]>,
+    /// The same, when the values of a fused series are a little smaller or larger, as after
+    /// rounding on a graphics card. Its colours come from a table, where the next entry can
+    /// be further away than any rounding. Empty without a fused series.
+    pub rounded: Vec<Vec<[f64; 3]>>,
     /// The rows, in points from the top, where the faults of a video and the kind of a
     /// thick slab are written. They stay on the screen without annotations too.
     pub notice: Option<[f32; 2]>,
 }
+
+/// Of the width of a window.
+const ROUNDING: f64 = 2e-5;
 
 impl StudyView {
     pub fn record(&self) -> Vec<TileRecord> {
@@ -94,12 +101,15 @@ impl StudyView {
                     continue;
                 };
                 let reduce = overlay_scale(&viewport);
+                let size = [width, height];
+                let (pixels, rounded) = reference(content, cell, &viewport, reduce, size)?;
                 all.push(Expected {
                     tile: n + 1,
                     image: shown.index + 1,
                     size: [shown.frame.frame.width, shown.frame.frame.height],
                     place: cell.place,
-                    pixels: reference(content, cell, &viewport, reduce, [width, height])?,
+                    pixels,
+                    rounded,
                     notice: cell.notice,
                 });
             }
@@ -117,12 +127,14 @@ impl StudyView {
             let shown = cell.on_screen().ok_or("no image")?;
             let [_, _, width, height] = lens.place;
             let (reduce, size) = (cell.overlay_reduce(), [width, height]);
+            let (pixels, rounded) = reference(content, cell, &lens.viewport, reduce, size)?;
             return Ok(Some(Expected {
                 tile: n + 1,
                 image: shown.index + 1,
                 size: [shown.frame.frame.width, shown.frame.frame.height],
                 place: lens.place,
-                pixels: reference(content, cell, &lens.viewport, reduce, size)?,
+                pixels,
+                rounded,
                 notice: None,
             }));
         }
@@ -130,14 +142,16 @@ impl StudyView {
     }
 }
 
-/// The image of a cell as the CPU draws it.
+type Picture = Vec<[f64; 3]>;
+
+/// The image of a cell as the CPU draws it, and what [`Expected::rounded`] is.
 fn reference(
     content: &Content,
     cell: &Cell,
     viewport: &Viewport,
     reduce: u32,
     size: [u32; 2],
-) -> Result<Vec<[f64; 3]>, String> {
+) -> Result<(Picture, Vec<Picture>), String> {
     let shown = cell.on_screen().ok_or("no image")?;
     let frame: Frame = without_gaps(&shown.frame);
     let table = table_name(viewport).and_then(color_table);
@@ -155,8 +169,21 @@ fn reference(
         _ if slice.is_some() => None,
         _ => lines,
     };
-    let params = display(viewport, &frame, table.as_ref(), layer).ok_or("nothing to compare")?;
-    viewer_render::reference::render(&params, size).map_err(|e| e.to_string())
+    let params = display(viewport, &frame, table.as_ref(), layer);
+    let mut params = params.ok_or("nothing to compare")?;
+    let render = |p: &_| viewer_render::reference::render(p, size).map_err(|e| e.to_string());
+    let pixels = render(&params)?;
+    let mut rounded = Vec::new();
+    if fused.is_some() && slice.is_some() {
+        // Less than a hundredth of an entry of the table.
+        for by in [-ROUNDING, 2.0 * ROUNDING] {
+            if let Some(over) = &mut params.overlay {
+                over.layer.window.center += by * over.layer.window.width;
+            }
+            rounded.push(render(&params)?);
+        }
+    }
+    Ok((pixels, rounded))
 }
 
 impl Content {

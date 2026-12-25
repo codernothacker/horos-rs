@@ -563,10 +563,13 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                 plugins(app, |p| p.choose(path))?;
                 agree(app)
             },
-            |stage, app| {
-                installed(app, 4)?;
-                run(stage, app, "Endless")
-            },
+            |_, app| installed(app, 4),
+        ),
+        // A panel that was just opened does not run anything yet.
+        act(
+            "endless-opened",
+            |stage, app, _| run(stage, app, "Endless"),
+            |_, _| Ok(()),
         ),
         act(
             "endless-runs",

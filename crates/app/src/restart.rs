@@ -233,6 +233,36 @@ fn arguments(old: impl Iterator<Item = OsString>, times: &[u64]) -> Vec<OsString
 mod tests {
     use super::*;
 
+    /// A window gets another size while another thread gives work to the graphics card.
+    #[test]
+    fn a_busy_graphics_card_does_not_end_the_program() {
+        use eframe::egui_wgpu::patient::until_idle;
+        use viewer_render::wgpu::Error;
+        let error = |text: &str| {
+            Some(Error::Validation {
+                source: "source".into(),
+                description: text.to_owned(),
+            })
+        };
+        // The words of wgpu 30.
+        let busy = "In Surface::configure\n  Failed to wait for GPU to come idle before \
+                    reconfiguring the Surface";
+        let mut tries = 0;
+        let last = until_idle(Duration::from_secs(60), || {
+            tries += 1;
+            error(busy).filter(|_| tries < 5)
+        });
+        assert!(last.is_none() && tries == 5);
+        // Anything else is told at once, and nothing is waited for without an end.
+        let mut tries = 0;
+        let last = until_idle(Duration::from_secs(60), || {
+            tries += 1;
+            error("Surface width and height must be within the limits")
+        });
+        assert!(last.is_some() && tries == 1);
+        assert!(until_idle(Duration::from_millis(20), || error(busy)).is_some());
+    }
+
     #[test]
     fn two_restarts_in_five_minutes() {
         assert_eq!(next(&[], 1000), Some(vec![1000]));

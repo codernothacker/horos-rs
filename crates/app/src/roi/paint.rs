@@ -1,7 +1,8 @@
 //! ROIs on the image: outlines, handles, brushes and the values beside them.
 
 use super::images::Facts;
-use super::places::{IN_A_FRAME, MANY, Scene, Wanted};
+use super::places::{CHOSEN, IN_A_FRAME, MANY, Scene, Wanted};
+use super::sheet::{Kept, Sheet};
 use super::values::{self, Pixels};
 use super::{Canvas, Label, Place, Rois, Settings, icons};
 use crate::theme::{self, Symbol};
@@ -325,26 +326,27 @@ pub(super) fn color_of(roi: &Roi) -> Color32 {
     Color32::from_rgb(r, g, b)
 }
 
-/// With more ROIs than this on an image their lines have no soft edges. That is a third of the
-/// triangles, which counts for adapters that are programs.
+/// With more ROIs than this on an image, their lines are one picture.
 const PLAIN: usize = 1000;
 
 /// Draws lines with a dark edge, so that they are seen on white as well.
 struct Pen<'a> {
     painter: &'a Painter,
     /// All lines of an image with very many ROIs.
-    plain: Option<Mesh>,
+    sheet: Option<Sheet>,
 }
 
 impl<'a> Pen<'a> {
     fn new(painter: &'a Painter, rois: usize) -> Self {
-        let plain = (rois > PLAIN).then(Mesh::default);
-        Pen { painter, plain }
+        let place = painter.clip_rect();
+        let sheet = (rois > PLAIN).then(|| Sheet::new(painter.ctx(), place));
+        let sheet = sheet.flatten();
+        Pen { painter, sheet }
     }
 
     fn stroke(&mut self, points: Vec<Pos2>, closed: bool, width: f32, color: Color32) {
         let edge = Color32::from_black_alpha(color.a() / 2);
-        if let Some(mesh) = &mut self.plain {
+        if let Some(sheet) = &mut self.sheet {
             let clip = self.painter.clip_rect().expand(width + 1.5);
             if !Rect::from_points(&points).intersects(clip) {
                 return;
@@ -355,7 +357,7 @@ impl<'a> Pen<'a> {
             for (width, color) in [(width + 1.5, edge), (width, color)] {
                 pieces
                     .clone()
-                    .for_each(|ends| piece(mesh, ends, width, color));
+                    .for_each(|ends| sheet.line(ends, width, color));
             }
             return;
         }
@@ -374,7 +376,7 @@ impl<'a> Pen<'a> {
 
     /// A ring with a dot in it.
     fn point(&mut self, at: Pos2, r: f32, width: f32, color: Color32) {
-        if self.plain.is_some() {
+        if self.sheet.is_some() {
             let corner = |i: u8| at + r * Vec2::angled(f32::from(i) * std::f32::consts::FRAC_PI_4);
             self.stroke((0..8).map(corner).collect(), true, width, color);
             self.stroke(vec![at, at], false, 3.0, color);
@@ -386,27 +388,22 @@ impl<'a> Pen<'a> {
         self.painter.circle_filled(at, 1.5, color);
     }
 
-    fn finish(self) {
-        if let Some(mesh) = self.plain {
-            self.painter.add(mesh);
+    /// A point of a selected ROI.
+    fn handle(&mut self, mesh: &mut Mesh, at: Rect, fill: Color32) {
+        for (rect, color) in [(at.expand(1.0), Color32::BLACK), (at, fill)] {
+            match &mut self.sheet {
+                Some(sheet) => sheet.rect(rect, color),
+                None => mesh.add_colored_rect(rect, color),
+            }
         }
     }
-}
 
-/// A straight piece of a line, as two triangles. It reaches half its width beyond both ends:
-/// corners are closed, and one that has shrunk to a point is still seen.
-fn piece(mesh: &mut Mesh, [a, b]: [Pos2; 2], width: f32, color: Color32) {
-    let along = match a == b {
-        true => vec2(1.0, 0.0),
-        false => (b - a).normalized(),
-    } * (width / 2.0);
-    let (a, b, across) = (a - along, b + along, along.rot90());
-    let n = mesh.vertices.len() as u32;
-    for at in [a + across, b + across, b - across, a - across] {
-        mesh.colored_vertex(at, color);
+    fn finish(self, kept: &mut Option<Kept>) {
+        match self.sheet {
+            Some(sheet) => sheet.show(self.painter, kept),
+            None => *kept = None,
+        }
     }
-    mesh.add_triangle(n, n + 1, n + 2);
-    mesh.add_triangle(n, n + 2, n + 3);
 }
 
 /// An ROI as it is now, also in the middle of a drag.
@@ -422,7 +419,8 @@ impl Rois {
     /// Draws the ROIs of the images of one tile. [`Self::prepare`] comes before.
     pub fn paint(&mut self, ui: &Ui, tile: usize, canvases: Vec<Canvas>, settings: &Settings) {
         let shown = settings.shown || self.tool.is_some();
-        for canvas in canvases.iter().filter(|_| shown) {
+        let mut sheets = std::mem::take(&mut self.sheets);
+        for (n, canvas) in canvases.iter().enumerate().filter(|_| shown) {
             let painter = ui
                 .painter()
                 .with_clip_rect(canvas.rect.intersect(ui.clip_rect()));
@@ -443,8 +441,12 @@ impl Rois {
             for now in &shown {
                 self.outline(ui, &mut pen, canvas, now, many);
             }
-            pen.finish();
-            self.handles(&painter, canvas, &shown);
+            self.handles(&mut pen, canvas, &shown);
+            let mut kept = sheets.remove(&(tile, n));
+            pen.finish(&mut kept);
+            if let Some(kept) = kept {
+                self.sheets_now.insert((tile, n), kept);
+            }
             let preview = self.growing.as_ref().and_then(|g| g.preview(canvas.key));
             if let Some(roi) = preview.cloned()
                 && let Shape::Brush(mask) = &roi.shape
@@ -466,6 +468,7 @@ impl Rois {
                 painter.add(Line::closed_line(corners, Stroke::new(1.0, theme::ACCENT)));
             }
         }
+        self.sheets = sheets;
         self.pointer(ui, &canvases);
         let on = canvases.into_iter().map(|c| (tile, c));
         self.on_screen.extend(on);
@@ -494,7 +497,12 @@ impl Rois {
         for now in &shown {
             self.outline(ui, &mut pen, canvas, now, shown.len() > MANY);
         }
-        pen.finish();
+        let place = (usize::MAX, 0);
+        let mut kept = self.sheets.remove(&place);
+        pen.finish(&mut kept);
+        if let Some(kept) = kept {
+            self.sheets_now.insert(place, kept);
+        }
         std::mem::swap(&mut self.drawings, &mut self.lens);
     }
 
@@ -601,7 +609,8 @@ impl Rois {
     }
 
     /// Of the selected ones, in one mesh: there may be thousands.
-    fn handles(&self, painter: &Painter, canvas: &Canvas, shown: &[Now]) {
+    fn handles(&self, pen: &mut Pen, canvas: &Canvas, shown: &[Now]) {
+        let painter = pen.painter;
         let active = self.editor.active_point(&self.document);
         let mut mesh = Mesh::default();
         for now in shown.iter().filter(|now| now.selected) {
@@ -612,8 +621,7 @@ impl Rois {
                 }
                 let on = now.id.is_some_and(|id| active == Some((id, i)));
                 let fill = if on { theme::WARN } else { Color32::WHITE };
-                mesh.add_colored_rect(handle.expand(1.0), Color32::BLACK);
-                mesh.add_colored_rect(handle, fill);
+                pen.handle(&mut mesh, handle, fill);
             }
         }
         painter.add(mesh);
@@ -639,7 +647,7 @@ impl Rois {
             let is_first = |now: &&&Now| now.id.is_none() || now.id == under;
             let selected = all.iter().filter(|now| now.selected && !is_first(now));
             // What is drawn or pointed at now is never the one that is left out.
-            let selected: Vec<&&Now> = selected.take(MANY).collect();
+            let selected: Vec<&&Now> = selected.take(CHOSEN).collect();
             all.iter()
                 .filter(is_first)
                 .chain(selected)
@@ -835,6 +843,8 @@ impl Rois {
     pub fn begin_paint(&mut self) {
         self.labels.clear();
         self.on_screen.clear();
+        // Those that were not drawn in this frame are given back.
+        self.sheets = std::mem::take(&mut self.sheets_now);
         self.crowded_before = std::mem::take(&mut self.crowded);
     }
 
@@ -1058,22 +1068,6 @@ mod tests {
                 };
                 assert_eq!(shift(&roi, &other), None);
             }
-        }
-    }
-
-    #[test]
-    fn a_piece_without_length_is_still_seen() {
-        let at = pos2(20.0, 30.0);
-        for (end, size) in [
-            (at, vec2(3.0, 3.0)),
-            (at + vec2(0.0, 0.2), vec2(3.0, 3.2)),
-            (at + vec2(10.0, 0.0), vec2(13.0, 3.0)),
-        ] {
-            let mut mesh = Mesh::default();
-            piece(&mut mesh, [at, end], 3.0, Color32::WHITE);
-            let found = mesh.calc_bounds();
-            assert!((found.size() - size).length() < 1e-3, "{found:?}");
-            assert!(found.contains(at) && found.contains(end));
         }
     }
 

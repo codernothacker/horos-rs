@@ -47,6 +47,7 @@ mod pixels;
 mod places;
 mod plugins;
 mod settings;
+mod sheet;
 mod store;
 pub use store::{SavedRois, images_with_rois, measured};
 mod slab;
@@ -256,6 +257,10 @@ pub struct Rois {
     drawings: paint::Drawings,
     /// Those under the magnifying glass.
     lens: paint::Drawings,
+    /// Of images with very many ROIs, by tile and place in it: those of the last frame that were
+    /// not drawn yet, and those of this one.
+    sheets: HashMap<(usize, usize), sheet::Kept>,
+    sheets_now: HashMap<(usize, usize), sheet::Kept>,
     /// Of the labels.
     places: places::Places,
     /// Images with too many ROIs for the values of all, by tile, with their number.
@@ -355,6 +360,8 @@ impl Rois {
             faded: false,
             drawings: paint::Drawings::default(),
             lens: paint::Drawings::default(),
+            sheets: HashMap::new(),
+            sheets_now: HashMap::new(),
             places: places::Places::default(),
             crowded: Vec::new(),
             crowded_before: Vec::new(),
@@ -694,6 +701,8 @@ impl Rois {
         self.uids.clear();
         self.moved_labels.clear();
         self.drawings.clear();
+        self.sheets.clear();
+        self.sheets_now.clear();
         let mut taken = HashSet::new();
         for found in rois {
             let key = self.images.key(&found.place);

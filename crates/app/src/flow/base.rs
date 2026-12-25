@@ -7,7 +7,7 @@ use crate::app::App;
 use crate::browser::View;
 use crate::feature::{FeatureTab, Request};
 use crate::timing::Action;
-use crate::viewer::StudyView;
+use crate::viewer::{Expected, StudyView};
 use eframe::egui::{self, ViewportCommand, ViewportId, pos2, vec2};
 use std::time::Duration;
 use viewer_engine::{Command, Zoom};
@@ -17,7 +17,7 @@ const ROUNDS: u32 = 10;
 /// Studies that are opened one after the other.
 const STUDIES: u32 = 8;
 /// Difference between a captured pixel and the reference, of 255.
-const PIXEL_TOLERANCE: u8 = 1;
+pub const PIXEL_TOLERANCE: u8 = 1;
 
 type Steps = Vec<Box<dyn Step>>;
 
@@ -117,6 +117,8 @@ impl Step for OpenLibrary {
     }
 
     fn done(&mut self, _: &mut Stage, app: &mut App, ctx: &egui::Context) -> Result<bool, String> {
+        // Again, because the settings of the library are read after the start and replace it.
+        app.settings_mut().browser.view = View::Table;
         self.passes += 1;
         // It is shown after its first frame.
         if self.passes == 5 {
@@ -735,6 +737,51 @@ pub fn only_images(app: &mut App, on: bool) {
     }
 }
 
+/// The largest difference of 255 in these rows and columns of an image, and how many pixels
+/// were compared.
+pub fn compare(
+    picture: &egui::ColorImage,
+    area: &Expected,
+    rows: impl Iterator<Item = usize>,
+    columns: std::ops::Range<usize>,
+) -> Result<(u8, usize), String> {
+    let [left, top, width, _] = area.place.map(|v| v as usize);
+    let (mut worst, mut compared, mut entries) = (0, 0, 0);
+    for y in rows {
+        for x in columns.clone() {
+            let shown = picture.pixels()[(top + y) * picture.width() + left + x];
+            let off = |wanted: [f64; 3]| {
+                let shown = shown.to_array().into_iter();
+                let each = shown.zip(wanted);
+                let each = each.map(|(s, w)| s.abs_diff((w * 255.0).round() as u8));
+                each.max().unwrap_or(0)
+            };
+            compared += 1;
+            let mut least = off(area.pixels[y * width + x]);
+            if least > PIXEL_TOLERANCE {
+                for pixels in &area.rounded {
+                    least = least.min(off(pixels[y * width + x]));
+                }
+                entries += usize::from(least <= PIXEL_TOLERANCE);
+            }
+            worst = worst.max(least);
+        }
+    }
+    if entries > 0 {
+        eprintln!(
+            "   tile {}: {entries} pixels took the next colour",
+            area.tile
+        );
+    }
+    // Only where a value lies between two entries, so never many.
+    if entries * 1000 > compared {
+        return Err(format!(
+            "{entries} of {compared} pixels have another colour"
+        ));
+    }
+    Ok((worst, compared))
+}
+
 impl Step for Pixels {
     fn name(&self) -> String {
         "pixels".into()
@@ -773,24 +820,14 @@ impl Step for Pixels {
         // Along the edges are the marks for the active tile and the position.
         let border = (5.0 * scale).ceil() as usize;
         for area in stage.view(app).ok_or("no open study")?.expected()? {
-            let [left, top, width, height] = area.place.map(|v| v as usize);
-            let (mut worst, mut compared) = (0, 0);
+            let [_, _, width, height] = area.place.map(|v| v as usize);
             let notice = area
                 .notice
                 .map(|n| n.map(|y| (f64::from(y) * scale) as usize));
-            for y in border..height.saturating_sub(border) {
-                if notice.is_some_and(|[from, to]| (from..to).contains(&y)) {
-                    continue;
-                }
-                for x in border..width.saturating_sub(border) {
-                    let shown = picture.pixels()[(top + y) * picture.width() + left + x];
-                    let wanted = area.pixels[y * width + x];
-                    compared += 1;
-                    for (s, w) in shown.to_array().iter().zip(wanted) {
-                        worst = worst.max(s.abs_diff((w * 255.0).round() as u8));
-                    }
-                }
-            }
+            let rows = (border..height.saturating_sub(border))
+                .filter(|y| notice.is_none_or(|[from, to]| !(from..to).contains(y)));
+            let columns = border..width.saturating_sub(border);
+            let (worst, compared) = compare(picture, &area, rows, columns)?;
             stage.pixels.push(PixelCheck {
                 tile: area.tile,
                 image: area.image,
