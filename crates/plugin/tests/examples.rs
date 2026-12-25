@@ -4,7 +4,7 @@
 mod build;
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 use viewer_plugin::{
     Cell, Control, Ended, ImageInfo, Images, Input, Job, Limits, Output, Package, RoiInfo,
     SeriesInfo, Value, run,
@@ -15,7 +15,13 @@ use viewer_types::PlaneGeometry;
 const COLUMNS: usize = 37;
 const ROWS: usize = 23;
 
+/// One after the other: on a new machine the first one installs the toolchain of `plugins`, and
+/// several rustup at the same time disturb each other.
+static BUILDS: Mutex<()> = Mutex::new(());
+
 fn package(name: &str) -> Package {
+    // Also after another test has failed in here.
+    let _one = BUILDS.lock().unwrap_or_else(PoisonError::into_inner);
     let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins");
     Package::read(&build::build(&folder.join(name)).unwrap()).unwrap()
 }
