@@ -239,8 +239,8 @@ pub fn encode_rois(rois: &[ArchivedRoi]) -> Result<Vec<u8>, WriteError> {
 pub fn encode_series(images: &[Vec<ArchivedRoi>]) -> Result<Vec<u8>, WriteError> {
     let mut w = Writer::new();
     let mut result = Ok(());
-    w.array(&[images], |w, images| {
-        w.array(images, |w, rois| {
+    w.mutable_array(&[images], |w, images| {
+        w.mutable_array(images, |w, rois| {
             if result.is_ok() {
                 result = list(w, rois);
             }
@@ -255,7 +255,7 @@ fn list(w: &mut Writer, rois: &[ArchivedRoi]) -> Result<(), WriteError> {
         roi.check()?;
     }
     let mut full = false;
-    w.array(rois, |w, roi| {
+    w.mutable_array(rois, |w, roi| {
         full |= w.len() > MAX_FILE;
         if !full {
             w.object(ROI, |w| encode(w, roi));

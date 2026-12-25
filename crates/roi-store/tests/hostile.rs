@@ -511,6 +511,20 @@ fn archives() {
     let error = quick("archive with a false length", long, None);
     assert!(matches!(error, Err(ReadError::Dicom(_))));
 
+    // Small files with large pictures: only the first four, of 64 MB each, are taken.
+    let picture = viewer_roi::Picture::new(4096, 4096, vec![0; 1 << 26]).unwrap();
+    let layer = viewer_roi::Layer::on_pixels(picture.into(), 0, 0);
+    let layer = viewer_roi::Roi::new(viewer_roi::Shape::Layer(layer));
+    let place = viewer_roi::horos::Place::new(None, None);
+    let layer = viewer_roi::horos::ArchivedRoi::from_roi(&layer, place).unwrap();
+    let archive = viewer_roi::horos::encode_rois(&vec![layer; 6]).unwrap();
+    assert!(archive.len() < 1 << 20);
+    let large = quick("large layers", horos(archive, b""), None).unwrap();
+    assert_eq!(
+        (count(&large), large.problems),
+        (4, vec![Problem::TooLarge])
+    );
+
     // An array of entries that are nil, or all the same ROI.
     let count_at = ARCHIVE.windows(3).position(|w| w == b"\x01i\x0f").unwrap() + 2;
     let with = |entry: &[u8], n: u32| {

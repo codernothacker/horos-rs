@@ -90,6 +90,15 @@ impl Shape {
         }
     }
 
+    /// Points that the shape reaches to: its handles, or the corners of a layer. None for a
+    /// brush, see [`Mask::bounds`].
+    pub fn ends(&self) -> Vec<Point> {
+        match self {
+            Shape::Layer(layer) => layer.corners.to_vec(),
+            other => other.handles(),
+        }
+    }
+
     /// Moves one handle. A rectangle keeps the opposite corner, an oval its centre.
     /// `None` if there is no such handle or `to` is not finite.
     pub fn with_handle_moved(&self, index: usize, to: Point) -> Option<Shape> {

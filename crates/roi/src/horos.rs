@@ -604,6 +604,19 @@ pub enum ConvertError {
     Tinted,
 }
 
+impl ConvertError {
+    /// The ROI can be read, and is of a kind that this program does not have. Otherwise it is
+    /// damaged.
+    pub fn is_other_kind(&self) -> bool {
+        matches!(
+            self,
+            ConvertError::UnsupportedKind(_)
+                | ConvertError::Tinted
+                | ConvertError::Picture(PictureError::OtherFormat)
+        )
+    }
+}
+
 impl fmt::Display for ConvertError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {

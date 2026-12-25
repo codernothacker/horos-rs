@@ -14,7 +14,6 @@ const REAL: u8 = 0x83;
 /// Name and version, then those of the superclass, and so on.
 pub(crate) type Class = &'static [(&'static str, i32)];
 
-const ARRAY: Class = &[("NSArray", 0), ("NSObject", 0)];
 const MUTABLE_ARRAY: Class = &[("NSMutableArray", 0), ("NSArray", 0), ("NSObject", 0)];
 const STRING: Class = &[("NSString", 1), ("NSObject", 0)];
 const NUMBER: Class = &[("NSNumber", 0), ("NSValue", 0), ("NSObject", 0)];
@@ -102,16 +101,8 @@ impl Writer {
         self.out.push(NIL);
     }
 
-    pub fn array<T>(&mut self, items: &[T], each: impl FnMut(&mut Self, &T)) {
-        self.items(ARRAY, items, each);
-    }
-
-    pub fn mutable_array<T>(&mut self, items: &[T], each: impl FnMut(&mut Self, &T)) {
-        self.items(MUTABLE_ARRAY, items, each);
-    }
-
-    fn items<T>(&mut self, class: Class, items: &[T], mut each: impl FnMut(&mut Self, &T)) {
-        self.object(class, |w| {
+    pub fn mutable_array<T>(&mut self, items: &[T], mut each: impl FnMut(&mut Self, &T)) {
+        self.object(MUTABLE_ARRAY, |w| {
             w.count(items.len());
             for item in items {
                 each(w, item);

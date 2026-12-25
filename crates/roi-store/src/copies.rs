@@ -17,7 +17,6 @@ use dicom_core::{Tag, VR};
 use dicom_dictionary_std::StandardDataDictionary;
 use viewer_deid::{Error, Identity, Profile, Session};
 use viewer_dicom_core::DicomFile;
-use viewer_roi::horos::ConvertError;
 use viewer_roi::{Channel, Roi, Shape};
 
 use crate::data::{SEGMENTATION, new_uid};
@@ -68,6 +67,9 @@ pub struct Summary {
     pub texts_left_out: usize,
     /// Text ROIs that are not in the copies.
     pub text_rois_left_out: usize,
+    /// Layers, none of which is in the copies: names can be written in their pictures, and nobody
+    /// has looked.
+    pub layers_left_out: usize,
     /// ROIs on images that were not copied.
     pub without_image: usize,
     /// ROIs that could not be read.
@@ -84,6 +86,7 @@ impl Summary {
         self.texts += other.texts;
         self.texts_left_out += other.texts_left_out;
         self.text_rois_left_out += other.text_rois_left_out;
+        self.layers_left_out += other.layers_left_out;
         self.without_image += other.without_image;
         self.unreadable += other.unreadable;
         self.other_kind += other.other_kind;
@@ -363,8 +366,7 @@ impl Maker<'_> {
     ) -> Result<Vec<Made>, String> {
         let (bytes, report) = self.copies.load(file)?;
         let other_kind = |p: &&Problem| {
-            let convert =
-                |e: &RoiError| matches!(e, RoiError::Convert(ConvertError::UnsupportedKind(_)));
+            let convert = |e: &RoiError| matches!(e, RoiError::Convert(e) if e.is_other_kind());
             matches!(p, Problem::Roi { error, .. } if convert(error))
         };
         let lost = |p: &&Problem| {
@@ -502,6 +504,10 @@ impl Maker<'_> {
     /// The ROI as it may be given away.
     fn clean(&mut self, mut entry: RoiEntry, identity: &Identity) -> Option<RoiEntry> {
         let stays = |text: &str| self.texts.contains(text) && !identity.is_in(text);
+        if matches!(entry.roi.shape, Shape::Layer(_)) {
+            self.summary.layers_left_out += 1;
+            return None;
+        }
         // An empty one says nothing.
         if let Shape::Text { text, .. } = &entry.roi.shape
             && !text.trim().is_empty()

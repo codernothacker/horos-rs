@@ -409,7 +409,7 @@ fn newer_or_damaged_private_elements() {
             .flat_map(|i| &i.rois)
             .all(|r| r.fidelity == f)
     };
-    let newer = with(Tag(0x0079, 0x1000), "2 ");
+    let newer = with(Tag(0x0079, 0x1000), "3 ");
     assert!(all(&newer, Fidelity::NewerFormat) && newer.problems.is_empty());
     assert!(newer.version.written_here);
     for json in ["{\"rois\":[", "{\"rois\":[{}]}", "", "\0\0"] {
@@ -417,6 +417,53 @@ fn newer_or_damaged_private_elements() {
         assert!(all(&damaged, Fidelity::PublicOnly));
         assert_eq!(damaged.problems, [Problem::PrivateDamaged]);
     }
+}
+
+/// The picture is in the private element, and its place is there for every program.
+#[test]
+fn a_layer_keeps_its_picture() {
+    let file = ct(1, 40, 30);
+    let rgba: Vec<u8> = (0..5 * 4 * 4).map(|i| (i * 11 % 256) as u8).collect();
+    let picture = viewer_roi::Picture::new(5, 4, rgba).unwrap();
+    let layer = viewer_roi::Layer::on_pixels(picture.into(), 38, 10);
+    let mut roi = Roi::new(Shape::Layer(layer));
+    roi.name = "Cyst Layer".into();
+    let with = set(vec![(&file, 0, vec![roi.clone().into()])]);
+    let saved = save(&with);
+    // A part of it is beside the image.
+    assert_eq!(saved.clipped, [(0, 0)]);
+    let report = load(&saved);
+    assert!(report.problems.is_empty());
+    let back = &report.images[0].rois[0];
+    assert_eq!((&back.roi, back.fidelity), (&roi, Fidelity::Exact));
+    let lines = graphics(&saved.report.bytes);
+    // Columns 38 and 39, rows 10 to 13: here an integer is the corner of a pixel.
+    let place = [38.0, 10.0, 40.0, 10.0, 40.0, 14.0, 38.0, 14.0, 38.0, 10.0];
+    assert_eq!(lines, [("POLYLINE".to_owned(), place.to_vec())]);
+
+    // Earlier programs know only the block without layers.
+    let version = |bytes: &[u8]| {
+        let mut out = String::new();
+        edit(bytes, |obj| out = text_of(obj, Tag(0x0079, 0x1000)));
+        out
+    };
+    assert_eq!(version(&saved.report.bytes), "2");
+    let shape = Shape::Point(p(1.0, 1.0));
+    let without = save(&set(vec![(&file, 0, vec![Roi::new(shape).into()])]));
+    assert_eq!(version(&without.report.bytes), "1");
+
+    let tag = Tag(0x0079, 0x1001);
+    let bad = edit_json(&saved.report.bytes, tag, |j| {
+        j.replace("\"png\":\"iVBOR", "\"png\":\"AAAAA")
+    });
+    let value = PrimitiveValue::U8(bad.into_bytes().into());
+    let bytes = edit(&saved.report.bytes, |obj| put(obj, tag, VR::OB, value));
+    let report = load_with(bytes, &saved);
+    assert!(matches!(
+        report.images[0].rois[0].roi.shape,
+        Shape::ClosedPolygon(_)
+    ));
+    assert_eq!(report.problems, [Problem::PrivateDamaged]);
 }
 
 #[test]

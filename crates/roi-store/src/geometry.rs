@@ -120,6 +120,8 @@ pub(crate) fn graphics(roi: &Roi, columns: u32, rows: u32) -> (Vec<Graphic>, boo
                 }]
             }
         }
+        // Only where it lies.
+        Shape::Layer(layer) => vec![line(&layer.corners, true, region)],
         Shape::Brush(_) => Vec::new(),
     };
     (graphics, clipped)

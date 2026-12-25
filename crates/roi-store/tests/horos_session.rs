@@ -13,7 +13,7 @@ mod session;
 
 use session::*;
 use viewer_dicom_core::DicomFile;
-use viewer_roi::horos::{ConvertError, ImportError, Kind, decode_rois};
+use viewer_roi::horos::{ConvertError, ImportError, Kind, Place, decode_rois};
 use viewer_roi::{Channel, Point, Roi, Shape, Spacing};
 use viewer_roi_store::{Fidelity, Origin, Problem, RoiError, SourceImage, read};
 
@@ -33,7 +33,6 @@ fn unsupported(id: &str) -> Option<Kind> {
     Some(match id {
         "ct_axis" => Kind::Axis,
         "ct_tagt" => Kind::Tagt,
-        "ct_layer" => Kind::Layer,
         _ => return None,
     })
 }
@@ -103,6 +102,21 @@ fn expected(noted: &Noted, session: &Session) -> Shape {
             );
             Shape::Brush(mask.unwrap())
         }
+        // Horos made it of the rectangle and put it beside. Its picture is checked by itself.
+        "layer" => {
+            let theirs = decode_rois(&session.file(&format!("{}.roi", noted.id))).unwrap();
+            let png = theirs[0].as_ref().unwrap().layer_image.clone().unwrap();
+            let picture = viewer_roi::Picture::from_png(&png).unwrap();
+            let corners = &noted.json["points_pixel"];
+            let corners = pairs(corners)
+                .iter()
+                .map(|p| at(p[0], p[1]))
+                .collect::<Vec<_>>();
+            Shape::Layer(viewer_roi::Layer {
+                corners: corners.try_into().unwrap(),
+                picture: picture.into(),
+            })
+        }
         other => panic!("{other}"),
     }
 }
@@ -121,6 +135,14 @@ fn check(roi: &Roi, noted: &Noted, session: &Session) {
                     .collect::<Vec<_>>()
             };
             assert!(painted(a) == painted(&b), "{id}");
+        }
+        (Shape::Layer(a), Shape::Layer(b)) => {
+            assert_eq!(a.corners, b.corners, "{id}");
+            // How much is seen through it depends on more than the picture.
+            assert_eq!(a.picture.size(), b.picture.size(), "{id}");
+            let [w, h] = a.picture.size().map(f64::from);
+            let c = &a.corners;
+            assert_eq!([c[2].x - c[0].x, c[2].y - c[0].y], [w, h], "{id}");
         }
         (a, b) => assert!(*a == b, "{id}: shape"),
     }
@@ -178,6 +200,53 @@ fn archives_of_single_rois() {
         }
     }
     assert_eq!(count, 31);
+}
+
+/// Horos has written these files. Ours for the same ROIs have the same content. Their bytes differ
+/// only where Horos prints more digits of a number than it takes to read it again.
+#[test]
+fn files_are_written_as_horos_does_it() {
+    use viewer_roi::horos::{ArchivedRoi, decode_series, encode_rois, encode_series};
+    fn good(all: Vec<Result<ArchivedRoi, ImportError>>) -> Vec<ArchivedRoi> {
+        all.into_iter().map(Result::unwrap).collect()
+    }
+    let session = session!();
+    let (mut near, mut all) = (0, 0);
+    for (task, _) in TASKS {
+        for noted in session.notes(task) {
+            let theirs = session.file(&format!("{}.roi", noted.id));
+            let rois = good(decode_rois(&theirs).unwrap());
+            let ours = encode_rois(&rois).unwrap();
+            assert_eq!(good(decode_rois(&ours).unwrap()), rois, "{}", noted.id);
+            // Through our own model, which has no place for some of it.
+            if let Ok(roi) = rois[0].to_roi() {
+                let place = Place {
+                    spacing: rois[0].pixel_spacing,
+                    origin: rois[0].image_origin,
+                };
+                let again = ArchivedRoi::from_roi(&roi, place).unwrap();
+                assert_eq!(again.kind, rois[0].kind);
+                let mut wanted = roi.clone();
+                if let Shape::Brush(mask) = &mut wanted.shape {
+                    // Only what is empty at its edges is left out.
+                    *mask = mask.cropped();
+                }
+                assert!(again.to_roi().unwrap() == wanted, "{}", noted.id);
+                assert_eq!(again.points, rois[0].points, "{}", noted.id);
+            }
+            all += 1;
+            near += usize::from(ours.len().abs_diff(theirs.len()) < 200);
+        }
+        let theirs = session.file(&format!("{task}.rois_series"));
+        let mut volumes = decode_series(&theirs).unwrap();
+        assert_eq!(volumes.len(), 1);
+        let images: Vec<_> = volumes.remove(0).into_iter().map(good).collect();
+        let ours = encode_series(&images).unwrap();
+        let back = decode_series(&ours).unwrap().remove(0);
+        assert_eq!(back.into_iter().map(good).collect::<Vec<_>>(), images);
+        println!("{task}: {} images", images.len());
+    }
+    assert_eq!((near, all), (31, 31));
 }
 
 /// The reports in the database of Horos, and what we save of them.

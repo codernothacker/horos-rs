@@ -212,11 +212,11 @@ int main(int argc, char **argv) {
         curve->comments = @"long enough not to be kept in the pointer";
         curve->name = @"curve";
         curve->rect = NSMakeRect(3, 3, 3, 3);
-        save(@"plain_v11.bin", [NSArray arrayWithObjects:triangle(11), disc, picture, curve, nil]);
+        save(@"plain_v11.bin", [NSMutableArray arrayWithObjects:triangle(11), disc, picture, curve, nil]);
         // The files of whole series.
-        save(@"series_v11.bin", [NSArray arrayWithObject:[NSArray arrayWithObjects:
-            [NSArray arrayWithObjects:triangle(11), curve, nil], [NSArray array],
-            [NSArray arrayWithObject:disc], nil]]);
+        save(@"series_v11.bin", [NSMutableArray arrayWithObject:[NSMutableArray arrayWithObjects:
+            [NSMutableArray arrayWithObjects:triangle(11), curve, nil], [NSMutableArray array],
+            [NSMutableArray arrayWithObject:disc], nil]]);
 
         // Not ROIs: every integer width, reals, nested structs.
         save(@"scalars.bin", [NSArray arrayWithObjects:
