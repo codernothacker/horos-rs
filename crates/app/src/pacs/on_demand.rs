@@ -4,7 +4,7 @@
 //! the library: it is marked wherever it is shown, and fetched when somebody opens it. Whether
 //! it is of the same patient is said, not assumed.
 
-use super::retrieve::Retrieves;
+use super::retrieve::{Here, Retrieves};
 use super::service::in_lots;
 use super::{Answer, Common};
 use std::collections::BTreeMap;
@@ -12,7 +12,7 @@ use std::sync::mpsc::channel;
 use std::time::{Duration, Instant};
 use viewer_library::{StudyId, StudyRow};
 use viewer_pacs::{
-    NodeId, PatientKey, QueryEnd, QueryEvent, QueryJob, RetrieveRequest, StudyResult,
+    LocalCopy, NodeId, PatientKey, QueryEnd, QueryEvent, QueryJob, RetrieveRequest, StudyResult,
 };
 
 /// Somebody who goes through the list does not ask for every patient on the way.
@@ -27,7 +27,7 @@ pub enum Step {
     Over,
 }
 
-/// A study that is on a node and not here.
+/// A study that is on a node and not here, or not surely as that of this patient.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Distant {
     pub node: NodeId,
@@ -38,6 +38,8 @@ pub struct Distant {
     pub modalities: Vec<String>,
     pub description: String,
     pub images: Option<u32>,
+    /// The library has it, but perhaps for somebody else.
+    pub here: bool,
     /// Why it may be of somebody else. Empty when ID, name and birth date are the same.
     pub doubts: Vec<&'static str>,
     /// On its way, or why it did not come.
@@ -56,6 +58,16 @@ impl Distant {
     pub fn doubt(&self) -> Option<String> {
         let doubts = self.doubts.join(", ");
         (!doubts.is_empty()).then(|| format!("Perhaps of another patient: it has {doubts}."))
+    }
+}
+
+/// What the library says about a study that it does not surely have for this patient.
+fn apart(study: &StudyResult) -> Option<&'static str> {
+    match study.local {
+        Some(l) if l.differs => Some("other data of the patient in the library"),
+        Some(l) if l.unknown => Some("too little about the patient in the library"),
+        None if study.other_patient => Some("a UID that the library has for another patient"),
+        _ => None,
     }
 }
 
@@ -184,8 +196,8 @@ impl OnDemand {
             return;
         }
         let mut doubts = matching.doubts();
-        if study.other_patient {
-            doubts.push("a UID that the library has for another patient");
+        if let Some(more) = apart(&study) {
+            doubts.push(more);
         }
         let row = Row {
             node,
@@ -203,17 +215,35 @@ impl OnDemand {
     }
 
     /// The library has it now, and the list of the patient shows it, when it is of this one.
-    pub fn arrived(&mut self, uid: &str) {
-        self.rows.retain(|r| r.study.study_instance_uid != uid);
+    pub fn arrived(&mut self, what: &RetrieveRequest, here: Here) {
+        let mut rows = self.rows.iter_mut();
+        let Some(row) = rows.find(|r| r.study.study_instance_uid == what.study_instance_uid) else {
+            return;
+        };
+        let new = row.study.local.is_none();
+        row.study.local = Some(LocalCopy {
+            study: here.study,
+            images: here.images,
+            complete: row.study.image_count.map(|n| n == here.images),
+            differs: here.differs,
+            unknown: here.unknown,
+        });
+        if let Some(more) = apart(&row.study).filter(|_| new) {
+            row.doubts.push(more);
+        }
     }
 
-    /// Those that are not here, the oldest first.
+    /// Those that are not here, the oldest first. Also those that the library has in a way that
+    /// they may be of somebody else.
     pub fn distant(&self, common: &Common, retrieves: &Retrieves) -> Vec<Distant> {
-        let away = |r: &&Row| r.study.local.is_none_or(|l| l.images == 0);
+        let sure = |r: &&Row| {
+            let local = r.study.local.filter(|l| l.images > 0);
+            !local.is_some_and(|l| l.is_sure())
+        };
         let mut all: Vec<_> = self
             .rows
             .iter()
-            .filter(away)
+            .filter(sure)
             .map(|r| {
                 let s = &r.study;
                 let latest = retrieves.latest(r.node, &s.study_instance_uid, None);
@@ -226,6 +256,7 @@ impl OnDemand {
                     modalities: s.modalities.clone(),
                     description: s.description.clone(),
                     images: s.image_count,
+                    here: s.local.is_some_and(|l| l.images > 0),
                     doubts: r.doubts.clone(),
                     transfer: latest.map(|r| r.text()),
                 }
@@ -260,7 +291,7 @@ impl OnDemand {
         !self.running && self.due.is_none()
     }
 
-    /// Fetches one of them and opens it.
+    /// Fetches one of them and opens it. Asks first when the library has it in another way.
     pub fn open(&self, uid: &str, common: &Common, retrieves: &mut Retrieves) {
         let row = self.rows.iter().find(|r| r.study.study_instance_uid == uid);
         if let Some(row) = row {
@@ -270,7 +301,10 @@ impl OnDemand {
                 expected: row.study.image_count,
                 patient: Some(PatientKey::of(&row.study)),
             };
-            retrieves.start(common, row.node, what, true);
+            match row.study.local.is_some_and(|l| l.images > 0) {
+                true => common.open_local(what, row.node),
+                false => retrieves.start(common, row.node, what, true),
+            }
         }
     }
 }

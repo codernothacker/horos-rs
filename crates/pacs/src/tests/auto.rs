@@ -402,6 +402,77 @@ fn another_spelling_is_the_same_study() {
     assert!(local.is_sure() && local.images == 2 && !row.other_patient);
 }
 
+/// Imports these images as if they had come from the archive.
+fn bring(side: &Side, held: &Held, images: std::ops::RangeInclusive<u32>) -> StudyId {
+    let dir = tempfile::tempdir().unwrap();
+    let one = |i: u32| write(dir.path(), &i.to_string(), &image_of(held, i), EXPLICIT);
+    side.import(&images.map(one).collect::<Vec<_>>())
+}
+
+/// Most of the images are here, but with another ID. That is no reason not to fetch them.
+#[test]
+fn what_is_filed_with_another_id_does_not_make_a_study_complete() {
+    let side = Side::new();
+    let own = bring(&side, &held(1, 4), 1..=1);
+    let other = Held {
+        id: "P2",
+        ..held(1, 4)
+    };
+    assert_ne!(bring(&side, &other, 2..=4), own);
+    let (archive, port) = Archive::new(&[held(1, 4)]);
+    let node = side.node("archive", port, "ARCHIVE");
+    side.service.add_auto(&config(&[node])).unwrap();
+    wait_for("the study", || found(&side, 1) == Some(Found::Here));
+    archive.rounds(2);
+    assert_eq!(archive.sent().len(), 1);
+    let row = side.library.study(own).unwrap().unwrap();
+    assert_eq!(row.image_count, 4);
+}
+
+/// The same images under two spellings are not twice as many.
+#[test]
+fn images_that_are_here_twice_count_once() {
+    let side = Side::new();
+    let other = Held {
+        name: "Doe^Jane^Mary",
+        ..held(1, 4)
+    };
+    assert_ne!(
+        bring(&side, &held(1, 4), 1..=2),
+        bring(&side, &other, 1..=2)
+    );
+    let (archive, port) = Archive::new(&[held(1, 4)]);
+    let node = side.node("archive", port, "ARCHIVE");
+    let job = side.service.query(&[node], &StudySearch::default());
+    let row = match job.unwrap().events.recv() {
+        Ok(QueryEvent::Study(_, row)) => *row,
+        other => panic!("{other:?}"),
+    };
+    let local = row.local.unwrap();
+    assert_eq!((local.images, local.complete), (2, Some(false)));
+    side.service.add_auto(&config(&[node])).unwrap();
+    wait_for("the study", || found(&side, 1) == Some(Found::Here));
+    assert_eq!(archive.sent().len(), 1);
+}
+
+/// Everything is here, with another ID: that is said, and nothing is fetched by itself.
+#[test]
+fn a_study_with_another_id_is_listed() {
+    let side = Side::new();
+    let study = bring(&side, &held(1, 2), 1..=2);
+    let (archive, port) = Archive::new(&[Held {
+        id: "P2",
+        ..held(1, 2)
+    }]);
+    let node = side.node("archive", port, "ARCHIVE");
+    side.service.add_auto(&config(&[node])).unwrap();
+    wait_for("the study", || found(&side, 1) == Some(Found::Here));
+    let local = state(&side).found[0].study.local.unwrap();
+    assert_eq!((local.study, local.is_sure()), (study, false));
+    archive.rounds(2);
+    assert_eq!(archive.sent().len(), 0);
+}
+
 /// What the user has joined is still two studies for a node.
 #[test]
 fn a_study_that_was_merged_into_another_one_is_counted_alone() {

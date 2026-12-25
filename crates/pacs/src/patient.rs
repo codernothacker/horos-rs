@@ -3,6 +3,7 @@
 //! Nothing here joins studies: a study that is fetched is sorted in by the library, by its own
 //! rules. This only says how sure it is before that.
 
+use std::collections::HashSet;
 use std::fmt;
 
 use sha2::{Digest, Sha256};
@@ -11,7 +12,7 @@ use unicode_normalization::char::is_combining_mark;
 use viewer_library::{Library, StudyId, StudyRow, display_name};
 
 use crate::error::{Error, Result};
-use crate::query::{StudyResult, StudySearch};
+use crate::query::{LocalCopy, StudyResult, StudySearch};
 
 /// The patient whose studies are looked for, as in the library.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -71,9 +72,17 @@ impl PatientMatch {
         self.for_study().contains(&Agreement::Different)
     }
 
-    /// Nothing speaks for or against it.
-    fn is_unknown(self) -> bool {
-        self.for_study() == [Agreement::Missing; 3]
+    /// The study can be shown as that of this patient without a question: nothing differs, and
+    /// two of ID, name and birth date agree. One alone can be chance, and a name that is only
+    /// written alike says something together with the same ID.
+    pub fn is_sure_study(self) -> bool {
+        let name = match self.close && self.id != Agreement::Same {
+            true => self.name,
+            false => self.for_study()[1],
+        };
+        let all = [self.id, name, self.birth_date];
+        let same = all.iter().filter(|a| **a == Agreement::Same).count();
+        !self.differs() && same >= 2
     }
 
     fn common(self) -> usize {
@@ -151,7 +160,9 @@ fn loose(name: &str) -> String {
 fn is_close(a: &str, b: &str) -> bool {
     let (a, b) = (loose(a), loose(b));
     let fits = |x: &str, y: &str| {
-        let initial = |s: &str, of: &str| s.chars().count() == 1 && of.starts_with(s);
+        // A letter, and one that can begin a word: no digit, and no sign that is a whole word.
+        let letter = |s: &str| s.chars().count() == 1 && s.chars().all(char::is_lowercase);
+        let initial = |s: &str, of: &str| letter(s) && of.starts_with(s);
         x == y || initial(x, y) || initial(y, x)
     };
     let within = |some: &str, all: &str| {
@@ -269,6 +280,43 @@ pub struct Filed {
     pub study: StudyId,
     pub images: u32,
     pub patient: PatientKey,
+    /// The SOP Instance UIDs, where several studies have the same Study Instance UID: they can
+    /// have the same images.
+    pub objects: HashSet<String>,
+}
+
+impl Filed {
+    /// Reads [`Self::objects`] where they are needed.
+    pub(crate) fn compare(library: &Library, all: &mut [Self]) -> viewer_library::Result<()> {
+        if all.len() < 2 {
+            return Ok(());
+        }
+        for one in all {
+            let files = match library.study_files(one.study) {
+                // It was deleted meanwhile.
+                Err(viewer_library::Error::NotFound(_)) => Vec::new(),
+                files => files?,
+            };
+            let own = files.into_iter().filter(|f| f.study == one.study);
+            let name = |f: viewer_library::StoredFile| {
+                let nameless = format!("image {}", f.image.0);
+                f.sop_instance_uid.unwrap_or(nameless)
+            };
+            one.objects = own.map(name).collect();
+        }
+        Ok(())
+    }
+}
+
+/// Images that these have together, each once.
+fn together(all: &[&Filed]) -> u32 {
+    match all {
+        [one] => one.images,
+        all => {
+            let each: HashSet<&String> = all.iter().flat_map(|f| &f.objects).collect();
+            each.len() as u32
+        }
+    }
 }
 
 impl From<&StudyRow> for PatientKey {
@@ -287,6 +335,7 @@ impl From<&StudyRow> for Filed {
             study: row.id,
             images: row.image_count,
             patient: row.into(),
+            objects: HashSet::new(),
         }
     }
 }
@@ -295,10 +344,13 @@ impl From<&StudyRow> for Filed {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Copies {
     pub own: Option<StudyId>,
+    /// Different ones, of all copies that surely are of this patient, or of `own` alone.
     pub images: u32,
+    /// Different ones with this UID, whoever they are of.
+    pub all_images: u32,
     /// The library has another name, ID or birth date for it.
     pub differs: bool,
-    /// The library, or the other side, says nothing at all about the patient.
+    /// Nothing differs, but too little is said, here or there, to be sure of the patient.
     pub unknown: bool,
     /// Somebody else has the same UID there.
     pub other_patient: bool,
@@ -310,6 +362,17 @@ impl Copies {
         self.own.is_some() && !self.differs && !self.unknown
     }
 
+    /// What a list says about it. `count` is what the node has.
+    pub(crate) fn local(&self, count: Option<u32>) -> Option<LocalCopy> {
+        self.own.map(|study| LocalCopy {
+            study,
+            images: self.images,
+            complete: count.map(|n| n == self.images),
+            differs: self.differs,
+            unknown: self.unknown,
+        })
+    }
+
     /// All that the library has with this UID, each as it is without what the user has merged
     /// into it: that is another study for a node.
     pub fn filed(library: &Library, study_uid: &str) -> viewer_library::Result<Vec<Filed>> {
@@ -317,6 +380,7 @@ impl Copies {
         for row in library.studies_by_study_instance_uid(study_uid)? {
             out.extend(library.separate_study(row.id)?.as_ref().map(Filed::from));
         }
+        Filed::compare(library, &mut out)?;
         Ok(out)
     }
 
@@ -334,16 +398,22 @@ impl Copies {
             (f, patient.map_or(as_asked, |p| p.compare(&f.patient)))
         });
         let (own, others): (Vec<_>, Vec<_>) = compared.partition(|(_, m)| m.is_same_study());
-        let best = own.iter().max_by_key(|(f, m)| (m.common(), f.images));
+        let best = own
+            .iter()
+            .max_by_key(|(f, m)| (m.is_sure_study(), m.is_sure(), m.common(), f.images));
+        // After a correction new images can be filed under another spelling. What may be of
+        // somebody else makes nothing complete.
+        let sure = own.iter().filter(|(_, m)| m.is_sure_study());
+        let mut counted: Vec<&Filed> = sure.map(|(f, _)| *f).collect();
+        if patient.is_none() || counted.is_empty() {
+            counted = best.iter().map(|(f, _)| *f).collect();
+        }
         Self {
             own: best.map(|(f, _)| f.study),
-            // After a correction new images can be filed under another spelling.
-            images: match patient {
-                Some(_) => own.iter().map(|(f, _)| f.images).sum(),
-                None => best.map_or(0, |(f, _)| f.images),
-            },
+            images: together(&counted),
+            all_images: together(&filed.iter().collect::<Vec<_>>()),
             differs: best.is_some_and(|(_, m)| m.differs()),
-            unknown: best.is_some_and(|(_, m)| m.is_unknown()),
+            unknown: best.is_some_and(|(_, m)| !m.differs() && !m.is_sure_study()),
             other_patient: !others.is_empty(),
         }
     }
@@ -450,6 +520,7 @@ mod tests {
             study: StudyId(n),
             images,
             patient: key(name, id, born),
+            objects: (0..images).map(|i| format!("{n}.{i}")).collect(),
         };
         let who = key("Doe^Jane", "7", "19700131");
         let all = [
@@ -462,7 +533,7 @@ mod tests {
             let c = Copies::of(list, Some(&who));
             (c.own.map(|s| s.0), c.images, c.differs, c.other_patient)
         };
-        assert_eq!(of(&all), (Some(3), 55, false, true));
+        assert_eq!(of(&all), (Some(3), 5, false, true));
         assert_eq!(of(&all[1..2]), (Some(2), 50, true, false));
         assert_eq!(of(&all[..1]), (None, 0, false, true));
         assert_eq!(of(&[]), (None, 0, false, false));
@@ -474,7 +545,89 @@ mod tests {
         let silent = Copies::of(&silent, Some(&who));
         assert!(silent.unknown && !silent.is_sure());
         assert!(Copies::of(&all, Some(&who)).is_sure());
-        assert_eq!(Copies::of(&all, None).own, Some(StudyId(1)));
+        let any = Copies::of(&all, None);
+        assert_eq!((any.own, any.images), (Some(StudyId(1)), 90));
+    }
+
+    /// `images` from the first number on.
+    fn copy(n: i64, who: [&str; 3], images: std::ops::Range<u32>) -> Filed {
+        Filed {
+            study: StudyId(n),
+            images: images.len() as u32,
+            patient: key(who[0], who[1], who[2]),
+            objects: images.map(|i| format!("1.2.{i}")).collect(),
+        }
+    }
+
+    #[test]
+    fn what_may_be_of_somebody_else_makes_no_study_complete() {
+        let who = ["Doe^Jane", "7", "19700131"];
+        let all = [
+            copy(1, who, 0..10),
+            copy(2, ["Doe^Jane", "8", "19700131"], 10..100),
+        ];
+        let found = Copies::of(&all, Some(&key(who[0], who[1], who[2])));
+        assert_eq!((found.own, found.images), (Some(StudyId(1)), 10));
+        assert_eq!((found.is_sure(), found.all_images), (true, 100));
+    }
+
+    #[test]
+    fn an_image_under_two_spellings_counts_once() {
+        let all = [
+            copy(1, ["Müller^Anna", "7", "19700131"], 0..50),
+            copy(2, ["Mueller^Anna", "7", "19700131"], 0..50),
+        ];
+        let who = key("Müller^Anna", "7", "19700131");
+        let found = Copies::of(&all, Some(&who));
+        assert_eq!((found.own, found.images), (Some(StudyId(1)), 50));
+        // Those that came after the name was corrected.
+        let all = [
+            all[0].clone(),
+            copy(2, ["Mueller^Anna", "7", "19700131"], 40..100),
+        ];
+        assert_eq!(Copies::of(&all, Some(&who)).images, 100);
+    }
+
+    #[test]
+    fn two_things_that_agree_are_enough_and_one_is_not() {
+        let sure = |a: [&str; 3], b: [&str; 3]| {
+            let [a, b] = [a, b].map(|[name, id, born]| key(name, id, born));
+            let (one, other) = (a.compare(&b), b.compare(&a));
+            assert_eq!(one.is_sure_study(), other.is_sure_study());
+            one.is_sure_study()
+        };
+        let born = "19700131";
+        for (a, b) in [
+            // One weak thing, or one alone.
+            (["Smith", "", ""], ["Smith^Anna", "", ""]),
+            (["Doe^J", "7", born], ["Doe^John", "", ""]),
+            (["Li^Su", "7", ""], ["Li^Sue", "", ""]),
+            (["Doe^J", "", born], ["Doe^John", "", born]),
+            (["Doe^Jane", "", ""], ["Doe^Jane", "", ""]),
+            (["Doe^Jane", "7", ""], ["", "7", ""]),
+            (["", "", born], ["", "", born]),
+            (["", "", ""], ["", "", ""]),
+            // A digit is no initial, and something differs.
+            (["Test^1", "7", born], ["Test^12", "7", born]),
+            (["Test^1", "", ""], ["Test^12", "", ""]),
+            (["Doe^Jane", "7", born], ["Doe^Jane", "8", born]),
+            (["Doe^Jane", "7", born], ["Doe^Jane", "7", "19700113"]),
+        ] {
+            assert!(!sure(a, b), "{a:?} {b:?}");
+        }
+        for (a, b) in [
+            // What comes every day needs no question.
+            (["Doe^Jane", "7", born], ["Doe^Jane", "7", born]),
+            (["Doe^Jane", "7", born], ["DOE^JANE^^^", " 7", ""]),
+            (["Doe^Jane", "7", born], ["", "7", born]),
+            (["Doe^Jane", "", born], ["Doe^Jane", "7", born]),
+            (["Müller^Anna", "7", born], ["Mueller^Anna", "7", born]),
+            (["Doe^Jane^Mary", "7", born], ["Doe^Jane^M", "7", ""]),
+            (["Smith", "7", ""], ["Smith^Anna", "7", ""]),
+            (["Test^12", "7", born], ["TEST^12", "7", born]),
+        ] {
+            assert!(sure(a, b), "{a:?} {b:?}");
+        }
     }
 
     /// What happens every day, and is the same patient.

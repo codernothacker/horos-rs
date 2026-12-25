@@ -708,6 +708,8 @@ fn step(study: &StudyResult, known: Option<&Known>, now: i64) -> Step {
         _ if here.is_none() && study.other_patient && known.is_some_and(before) => {
             Step::OtherPatient
         }
+        // It has come as a whole, and a part of it is with another patient.
+        Some(k) if here.is_some() && k.misfiled => Step::OtherPatient,
         // Whoever has removed it does not want what was added to it either.
         _ if done && here.is_none() => Step::Removed,
         _ if attempts >= ATTEMPTS || tries >= MOST_TRIES => Step::GivenUp,
@@ -889,7 +891,9 @@ impl Run {
             };
             (note.seen, note.done) = (now, note.done || step == Step::Here);
             entry.kept.keep(&study, note);
-            if step == Step::Here && before.is_none() {
+            // One that may be of somebody else is said.
+            let sure = study.local.is_some_and(|l| l.is_sure());
+            if step == Step::Here && before.is_none() && sure {
                 continue;
             }
             let failed = |again| Found::Failed {
@@ -948,7 +952,10 @@ impl Run {
         shared.auto.update(self, |entry| {
             let mut found = entry.found.iter_mut();
             match found.find(|f| is_same(&f.study, study)) {
-                Some(found) => found.state = state,
+                Some(found) => {
+                    found.state = state;
+                    found.study.local = study.local.or(found.study.local);
+                }
                 None => entry.found.insert(
                     0,
                     AutoStudy {
@@ -981,9 +988,12 @@ impl Run {
             return false;
         };
         // It may have come meanwhile.
-        let here = copies_here(shared, study).await.images;
+        let copies = copies_here(shared, study).await;
+        let here = copies.images;
         if here > 0 && study.image_count.is_some_and(|n| here >= n) {
-            self.show(shared, node, study, Found::Here, earlier);
+            let mut study = study.clone();
+            study.local = copies.local(study.image_count);
+            self.show(shared, node, &study, Found::Here, earlier);
             return true;
         }
         let what = RetrieveRequest {
@@ -1021,7 +1031,10 @@ impl Run {
             _ => Copies::default(),
         };
         let whole = here.images > 0 && study.image_count.is_none_or(|n| here.images >= n);
-        let misfiled = here.own.is_none() && here.other_patient;
+        // All of it is there, but not all of it is with this patient.
+        let there = here.all_images > here.images
+            && study.image_count.is_some_and(|n| here.all_images >= n);
+        let misfiled = !whole && (there || (here.own.is_none() && here.other_patient));
         let state = shared.auto.update(self, |entry| {
             let mut known = entry.kept.known(study).unwrap_or_default();
             known = known.with_count(study.image_count);
@@ -1052,7 +1065,9 @@ impl Run {
             }
         });
         if let Some(state) = state {
-            self.show(shared, node, study, state, earlier);
+            let mut study = study.clone();
+            study.local = here.local(study.image_count).or(study.local);
+            self.show(shared, node, &study, state, earlier);
         }
         end == RetrieveEnd::Complete && whole
     }
@@ -1304,6 +1319,13 @@ mod tests {
                 assert_eq!(step(&study, Some(&known), now), Step::OtherPatient);
             }
         }
+        // A part of it: again when the node has another number.
+        let misfiled = Known {
+            misfiled: true,
+            ..known(Some(5), false, 0, 0)
+        };
+        let after = |n| step(&there(Some(n), 3), Some(&misfiled), now);
+        assert_eq!((after(5), after(6)), (Step::OtherPatient, Step::Growing));
     }
 
     #[test]

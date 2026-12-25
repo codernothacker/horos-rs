@@ -78,7 +78,7 @@ pub struct LocalCopy {
     pub complete: Option<bool>,
     /// The library has another name, ID or birth date for it.
     pub differs: bool,
-    /// Nothing says whose it is, there or here.
+    /// Too little is said, there or here, to be sure whose it is.
     pub unknown: bool,
 }
 
@@ -346,6 +346,9 @@ fn local_studies(shared: &Shared) -> viewer_library::Result<HashMap<String, Vec<
             out.entry(uid).or_default().push(filed);
         }
     }
+    for same in out.values_mut() {
+        Filed::compare(&shared.library, same)?;
+    }
     Ok(out)
 }
 
@@ -413,13 +416,7 @@ pub(crate) fn studies(
             let filed = local.get(&row.study_instance_uid);
             let copies = filed.map(|f| Copies::of(f, Some(&PatientKey::of(&row))));
             let copies = copies.unwrap_or_default();
-            row.local = copies.own.map(|study| LocalCopy {
-                study,
-                images: copies.images,
-                complete: row.image_count.map(|n| n == copies.images),
-                differs: copies.differs,
-                unknown: copies.unknown,
-            });
+            row.local = copies.local(row.image_count);
             row.other_patient = copies.other_patient;
             Match::Row(Found::Study(Box::new(row)))
         },
