@@ -99,6 +99,26 @@ begin
     Result := Running;
 end;
 
+// Links that the program has registered when the user wanted that. They have a mark; those of
+// other programs stay. The names are those of crates/control/src/order.rs.
+procedure RemoveLink(Scheme: String);
+var
+  Key: String;
+begin
+  Key := 'Software\Classes\' + Scheme;
+  if RegValueExists(HKCU, Key, 'ViewerLink') then
+    RegDeleteKeyIncludingSubkeys(HKCU, Key);
+end;
+
+procedure CurUninstallStepChanged(Step: TUninstallStep);
+begin
+  if Step = usUninstall then begin
+    RemoveLink('dicom-viewer');
+    RemoveLink('horos');
+    RemoveLink('osirix');
+  end;
+end;
+
 function InitializeUninstall(): Boolean;
 begin
   Result := WaitForEnd(UninstallSilent());

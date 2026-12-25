@@ -27,6 +27,8 @@ viewer-migrate = { path = "../../crates/migrate" }
 viewer-fetch = { path = "../../crates/fetch" }
 viewer-plugin = { path = "../../crates/plugin" }
 viewer-report = { path = "../../crates/report" }
+viewer-nearby = { path = "../../crates/nearby" }
+viewer-control = { path = "../../crates/control" }
 viewer-pacs = { path = "../../crates/pacs" }
 viewer-render = { path = "../../crates/render" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }

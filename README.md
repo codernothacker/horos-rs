@@ -77,6 +77,8 @@ windows.
 - `roi`, `roi-tools`, `roi-store`: ROI model, tools and storage
 - `net`, `pacs`: DICOM networking, nodes and rules
 - `web`, `fetch`: web server; import from a web address
+- `nearby`, `control`: finding shared libraries on the local network; links and calls of other
+  programs
 - `deid`, `media`, `film`, `video`, `report`: anonymising, discs, printing, films, reports
 - `plugin`: sandbox and packages for plug-ins, with examples in `plugins/`
 - `app`: egui desktop application

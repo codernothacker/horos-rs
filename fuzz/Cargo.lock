@@ -4506,6 +4506,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
+name = "viewer-control"
+version = "0.0.1"
+dependencies = [
+ "base64",
+ "form_urlencoded",
+ "getrandom 0.4.4",
+ "roxmltree",
+ "subtle",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
 name = "viewer-cpr"
 version = "0.0.1"
 dependencies = [
@@ -4563,6 +4575,7 @@ version = "0.0.1"
 dependencies = [
  "rustls",
  "rustls-native-certs",
+ "sha2",
  "thiserror 2.0.24",
  "zip",
 ]
@@ -4654,6 +4667,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "viewer-control",
  "viewer-cpr",
  "viewer-deid",
  "viewer-dicom-core",
@@ -4666,6 +4680,7 @@ dependencies = [
  "viewer-media",
  "viewer-migrate",
  "viewer-mpr",
+ "viewer-nearby",
  "viewer-pacs",
  "viewer-plugin",
  "viewer-render",
@@ -4744,6 +4759,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-nearby"
+version = "0.0.1"
+dependencies = [
+ "socket2",
+]
+
+[[package]]
 name = "viewer-net"
 version = "0.0.1"
 dependencies = [
@@ -4772,6 +4794,7 @@ version = "0.0.1"
 dependencies = [
  "dicom-core",
  "dicom-dictionary-std",
+ "dicom-json",
  "dicom-object",
  "fs4",
  "rusqlite",
@@ -4779,14 +4802,17 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "thiserror 2.0.24",
  "tokio",
  "tokio-util",
  "tracing",
  "unicode-normalization",
  "viewer-dicom-core",
+ "viewer-fetch",
  "viewer-library",
  "viewer-net",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4938,6 +4964,7 @@ dependencies = [
  "viewer-dicom-core",
  "viewer-engine",
  "viewer-library",
+ "viewer-nearby",
  "viewer-net",
  "viewer-pacs",
  "viewer-types",
