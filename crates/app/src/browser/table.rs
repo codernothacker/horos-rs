@@ -829,7 +829,7 @@ impl Browser {
         if response.double_clicked() && modifiers.is_none() && can_open {
             self.open(study, Some(id), &mut cx.requests);
         }
-        response.context_menu(|ui| self.series_actions(ui, cx));
+        response.context_menu(|ui| look::search::in_reach(ui, |ui| self.series_actions(ui, cx)));
     }
 
     /// Of a study that is open in the list.
@@ -900,7 +900,7 @@ impl Browser {
         if response.double_clicked() && !modifiers.command && !modifiers.shift {
             self.open(study, None, &mut cx.requests);
         }
-        response.context_menu(|ui| self.actions(ui, cx));
+        response.context_menu(|ui| look::search::in_reach(ui, |ui| self.actions(ui, cx)));
     }
 
     // Selection

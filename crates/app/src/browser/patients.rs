@@ -683,7 +683,7 @@ impl Browser {
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = look::GAP;
             let more = widgets::round(ui, size, Glyph::More, false, "More", "");
-            Popup::menu(&more).show(|ui| self.more_menu(ui, cx));
+            Popup::menu(&more).show(|ui| look::search::in_reach(ui, |ui| self.more_menu(ui, cx)));
             if widgets::pill(ui, size, Some(Glyph::Network), "PACS").clicked() {
                 self.query_window(cx);
             }
@@ -691,7 +691,8 @@ impl Browser {
             let import = ui.add_enabled_ui(ready, |ui| {
                 widgets::pill(ui, size, Some(Glyph::Import), "Import")
             });
-            Popup::menu(&import.inner).show(|ui| self.import_entries(ui, cx));
+            Popup::menu(&import.inner)
+                .show(|ui| look::search::in_reach(ui, |ui| self.import_entries(ui, cx)));
         });
     }
 

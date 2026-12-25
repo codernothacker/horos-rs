@@ -245,7 +245,7 @@ impl Browser {
             if cell.double_clicked() && series.frame_count > 0 && !is_roi_series(series) {
                 self.open(series.study, Some(series.id), &mut cx.requests);
             }
-            cell.context_menu(|ui| self.series_actions(ui, cx));
+            cell.context_menu(|ui| look::search::in_reach(ui, |ui| self.series_actions(ui, cx)));
         });
     }
 
@@ -288,7 +288,7 @@ impl Browser {
             if cell.double_clicked() {
                 self.open(series.study, Some(series.id), &mut cx.requests);
             }
-            cell.context_menu(|ui| self.series_actions(ui, cx));
+            cell.context_menu(|ui| look::search::in_reach(ui, |ui| self.series_actions(ui, cx)));
         });
         if let Some(Large {
             state: State::Here(old, single),

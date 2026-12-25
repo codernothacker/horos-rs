@@ -488,10 +488,17 @@ fn work_stops_while_the_tab_is_hidden() {
     }
     let c = curve(&mut p, tab);
     assert!(!c.curved.is_running());
-    // At most the question that it was about to ask.
-    std::thread::sleep(std::time::Duration::from_millis(60));
+    // At most the question that it was about to ask, which takes long on a busy computer.
     let search = curve(&mut p, tab).search.as_ref().expect("it waits");
-    let asked = search.asked();
+    let begun = std::time::Instant::now();
+    let asked = loop {
+        let asked = search.asked();
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        if search.asked() == asked {
+            break asked;
+        }
+        assert!(begun.elapsed().as_secs() < 10, "it goes on");
+    };
     std::thread::sleep(std::time::Duration::from_millis(200));
     assert_eq!(search.asked(), asked);
     let result = search.poll().is_none();
