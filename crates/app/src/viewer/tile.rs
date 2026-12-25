@@ -936,8 +936,19 @@ impl Content {
                     color: if less { theme::WARN } else { theme::ANNOTATION },
                 }
             });
+            let changed = shown.is_some_and(|o| o.frame.header.changed).then(|| Mark {
+                text: viewer_engine::CHANGED.into(),
+                hint: "The file is not changed. \u{201c}Set Pixel Values to\u{201d} in the menu \
+                       \u{201c}ROI\u{201d} brings its values back."
+                    .into(),
+                color: theme::WARN,
+            });
             let mut down = *down;
-            for mark in slab.into_iter().chain(self.over_marks(cell_shown)) {
+            for mark in changed
+                .into_iter()
+                .chain(slab)
+                .chain(self.over_marks(cell_shown))
+            {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
                 down += place.0.height() + 4.0;
                 all.push((cell, mark, place));

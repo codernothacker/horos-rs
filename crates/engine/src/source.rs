@@ -425,6 +425,8 @@ impl DicomSource {
             color: image.photometric.is_color(),
             acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
             slab: None,
+            by_hand: false,
+            changed: false,
         })
     }
 }

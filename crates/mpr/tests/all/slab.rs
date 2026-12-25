@@ -99,6 +99,10 @@ fn images_that_do_not_belong_together_are_refused() {
         ask(&p, 2, 4),
         Err(SlabError::Stack(BuildError::NoGeometry { frame: 3 }))
     ));
+    let mut p = base();
+    p.adjust = Arc::new(|i, h| h.by_hand = i == 3);
+    let by_hand = BuildError::ByHand { frame: 3 };
+    assert_eq!(ask(&p, 2, 4), Err(by_hand.into()));
     // Two phases of the same slices, one after the other.
     let p = thick(&[0.0, 0.0, 2.0, 2.0], Some(2.0));
     assert!(matches!(

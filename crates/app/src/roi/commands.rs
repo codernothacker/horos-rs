@@ -16,7 +16,8 @@ use viewer_roi::{LengthUnit, Roi, SeriesVolume};
 use viewer_roi_store::CsvOptions;
 use viewer_roi_tools::morphology::Operation;
 use viewer_roi_tools::{
-    Clipboard, ImageInfo, ImageKey, Pasted, Placement, Radius, Refusal, RoiId, edit, propagate,
+    Applied, Clipboard, Document, ImageInfo, ImageKey, Pasted, Placement, Radius, Refusal, RoiId,
+    edit, propagate,
 };
 
 /// Which ROIs a table has.
@@ -45,6 +46,9 @@ pub struct Volume {
     name: String,
     /// The state of the document that was asked about last.
     asked: Option<u64>,
+    /// Said beside the value: how it depends on what was made or set by hand.
+    notes: Vec<String>,
+    scale: &'static str,
     /// And the one that the answer is of.
     result: Option<(u64, Result<SeriesVolume, String>)>,
 }
@@ -166,9 +170,10 @@ impl Rois {
             search::sub(ui, "Brush", |ui| self.brush_menu(ui, settings));
         });
         ui.separator();
-        if ui.button("Volume over the series\u{2026}").clicked() {
-            self.start_volume(ui);
-        }
+        search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));
+        search::sub(ui, "Selected ROIs", |ui| self.state_menu(ui));
+        self.image_entries(ui);
+        ui.separator();
         ui.checkbox(&mut settings.list, "List and statistics");
         if ui.button("Save values as a table (CSV)\u{2026}").clicked() {
             self.table = Some(Table::new());
@@ -177,6 +182,123 @@ impl Rois {
         if ui.add_enabled(edits, open).clicked() {
             self.pick_files();
         }
+    }
+
+    /// What belongs to the volume of all ROIs of one name, as in Horos.
+    pub(super) fn volume_menu(&mut self, ui: &mut Ui) {
+        let some = !self.editor.selection().is_empty();
+        let edits = self.can_edit();
+        if ui.button("Compute Volume\u{2026}").clicked() {
+            self.start_volume(ui);
+        }
+        ui.separator();
+        let missing = Button::new("Generate Missing ROIs");
+        if ui
+            .add_enabled(some && edits, missing)
+            .on_hover_text("On the images between those with an ROI of this name")
+            .clicked()
+        {
+            self.start_missing(ui);
+        }
+        let delete = Button::new("Delete Generated ROIs");
+        if ui.add_enabled(edits, delete).clicked() {
+            let ids = self.generated_rois();
+            if ids.is_empty() {
+                self.tell(ui, "There are no generated ROIs in this series.");
+            } else if let Err(why) = edit::remove(&mut self.document, &ids) {
+                self.tell(ui, why.to_string());
+            }
+        }
+        ui.separator();
+        for (text, hint, restore) in [
+            (
+                "Erase Content",
+                "The smallest value of the series in all ROIs of this name. The files stay as \
+                 they are.",
+                false,
+            ),
+            ("Restore Content", "The values of the file in them", true),
+        ] {
+            let button = ui.add_enabled(some && edits, Button::new(text));
+            if button.on_hover_text(hint).clicked() {
+                self.start_content(ui, restore);
+            }
+        }
+    }
+
+    /// Groups, and what can be selected and changed.
+    pub(super) fn state_menu(&mut self, ui: &mut Ui) {
+        let some = !self.editor.selection().is_empty() && self.can_edit();
+        type Change = fn(&mut Document, &[RoiId]) -> Result<Applied, Refusal>;
+        let entries: [(&str, Change); 5] = [
+            ("Group Selected ROIs", edit::group),
+            ("Ungroup Selected ROIs", edit::ungroup),
+            ("Lock Selected ROI(s)", |d, ids| {
+                edit::set_locked(d, ids, true)
+            }),
+            ("Unlock Selected ROI(s)", |d, ids| {
+                edit::set_locked(d, ids, false)
+            }),
+            ("Make Selected ROI(s) Unselectable", |d, ids| {
+                edit::set_selectable(d, ids, false)
+            }),
+        ];
+        for (i, (text, change)) in entries.into_iter().enumerate() {
+            if i == 2 || i == 4 {
+                ui.separator();
+            }
+            if ui.add_enabled(some, Button::new(text)).clicked() {
+                self.edit(ui, |r, ids, _| change(&mut r.document, ids));
+                if i == 4 {
+                    self.editor.select([]);
+                }
+            }
+        }
+        let edits = self.can_edit();
+        let all = Button::new("Make All ROIs Selectable");
+        if ui.add_enabled(edits, all).clicked() {
+            let images = self.document.images();
+            let rois = images.flat_map(|key| self.document.rois(key));
+            let ids = rois.filter(|r| !r.1.selectable).map(|r| r.0);
+            let ids: Vec<RoiId> = ids.collect();
+            if ids.is_empty() {
+                self.tell(ui, "All ROIs can be selected.");
+            } else if let Err(why) = edit::set_selectable(&mut self.document, &ids, true) {
+                self.tell(ui, why.to_string());
+            }
+        }
+    }
+
+    /// What is set about the images themselves.
+    pub(super) fn image_entries(&mut self, ui: &mut Ui) {
+        if ui.button("Set Pixel Values to\u{2026}").clicked() {
+            self.start_pixels();
+        }
+        if ui.button("Calibrate Resolution\u{2026}").clicked() {
+            self.start_calibration();
+        }
+    }
+
+    /// With the right button on an image while a tool for ROIs is used.
+    pub(super) fn context_entries(&mut self, ui: &mut Ui) {
+        let edits = self.can_edit();
+        let some = !self.editor.selection().is_empty();
+        if ui.add_enabled(some, Button::new("Copy ROIs")).clicked() {
+            self.copy(ui);
+        }
+        let paste = edits && self.clipboard.is_some();
+        if ui.add_enabled(paste, Button::new("Paste ROIs")).clicked() {
+            self.paste(ui, Placement::PatientPosition);
+        }
+        let delete = Button::new("Delete Selected ROI(s)");
+        if ui.add_enabled(some && edits, delete).clicked() {
+            self.edit(ui, |r, ids, _| edit::remove(&mut r.document, ids));
+        }
+        ui.separator();
+        self.state_menu(ui);
+        ui.separator();
+        ui.menu_button("ROI Volume", |ui| self.volume_menu(ui));
+        self.image_entries(ui);
     }
 
     pub(super) fn brush_menu(&mut self, ui: &mut Ui, settings: &mut Settings) {
@@ -230,7 +352,7 @@ impl Rois {
         });
     }
 
-    fn tell(&mut self, ui: &Ui, text: impl Into<String>) {
+    pub(super) fn tell(&mut self, ui: &Ui, text: impl Into<String>) {
         let (at, now) = ui.input(|i| (i.pointer.latest_pos(), i.time));
         self.say(text, at.unwrap_or(ui.max_rect().center()), now);
     }
@@ -239,11 +361,7 @@ impl Rois {
     pub(super) fn edit(
         &mut self,
         ui: &Ui,
-        change: impl FnOnce(
-            &mut Self,
-            &[RoiId],
-            &ImageInfo,
-        ) -> Result<viewer_roi_tools::Applied, Refusal>,
+        change: impl FnOnce(&mut Self, &[RoiId], &ImageInfo) -> Result<Applied, Refusal>,
     ) {
         if let Some(why) = self.refusal() {
             self.tell(ui, why);
@@ -501,6 +619,8 @@ impl Rois {
                     series,
                     name,
                     asked: None,
+                    notes: Vec::new(),
+                    scale: "",
                     result: None,
                 });
             }
@@ -540,11 +660,31 @@ impl Rois {
         if !self.know(&keys) {
             return;
         }
-        let plane = |key: &ImageKey| self.images.facts(*key)?.source.geometry;
+        // The images are where their files say, also when their pixels have a size by hand.
+        let mut by_hand = false;
+        let plane = |key: &ImageKey| {
+            let source = &self.images.facts(*key)?.source;
+            let mut plane = source.geometry?;
+            if source.spacing.is_by_hand() {
+                by_hand = true;
+                [plane.col_spacing, plane.row_spacing] = source.spacing.pixel();
+            }
+            Some(plane)
+        };
         let planes: Option<Vec<_>> = keys.iter().map(plane).collect();
+        let generated = rois.iter().filter(|r| r.1.is_generated()).count();
+        let mut notes = Vec::new();
+        if generated > 0 {
+            notes.push(format!(
+                "{} generated between drawn ones.",
+                count(generated, "of these ROIs was", "of these ROIs were")
+            ));
+        }
         let job = planes.map(|planes| Job::Volume(revision, planes, rois));
         if let Some(volume) = &mut self.volume {
             volume.asked = Some(revision);
+            volume.notes = notes;
+            volume.scale = if by_hand { " calibrated by hand" } else { "" };
             if job.is_none() {
                 let why = "not all images of the series have a position in the patient";
                 volume.result = Some((revision, Err(why.into())));
@@ -575,7 +715,7 @@ impl Rois {
             Err(why) => return Some(vec![format!("No volume: {why}.")]),
         };
         let mut out = vec![
-            format!("Volume {}", values::volume(found.mm3)),
+            format!("Volume {}{}", values::volume(found.mm3), volume.scale),
             format!(
                 "{} on {}",
                 count(found.rois, "ROI", "ROIs"),
@@ -586,6 +726,7 @@ impl Rois {
                 found.max_gap_mm
             ),
         ];
+        out.extend(volume.notes.iter().cloned());
         if !found.missing.is_empty() {
             let numbers = found.missing.iter().take(12).map(|i| (i + 1).to_string());
             let mut numbers = numbers.collect::<Vec<_>>().join(", ");
@@ -618,6 +759,9 @@ impl Rois {
         let series = order.and_then(|o| o.series.iter().find(|s| s.id == volume.series));
         let series = series.map_or(String::new(), |s| s.title.clone());
         let text = self.volume_text();
+        let result = volume.result.as_ref().and_then(|r| r.1.as_ref().ok());
+        let missing = result.is_some_and(|r| !r.missing.is_empty()) && self.can_edit();
+        let mut fill = None;
         let mut open = true;
         let window = egui::Window::new("Volume over the series")
             .id(ui.scope_id().with("roi-volume"))
@@ -637,9 +781,17 @@ impl Rois {
                     ui.weak("Volume: \u{2026}");
                 }
             }
+            if missing && ui.button("Generate Missing ROIs").clicked() {
+                fill = Some(volume.name.clone());
+            }
         });
         if !open {
             self.volume = None;
+        } else if let (Some(name), Some((places, _))) =
+            (fill, self.volume.as_ref().and_then(|v| self.volume_rois(v)))
+        {
+            let images = places.iter().map(|p| self.images.key(p)).collect();
+            self.pending = Some(super::pixels::Waiting::Missing(images, name));
         }
     }
 
@@ -803,6 +955,7 @@ impl Rois {
     /// Goes on with what waits for descriptions of images.
     pub(super) fn continue_commands(&mut self) {
         self.end_range();
+        self.end_waiting();
         self.compute_volume();
     }
 
@@ -819,5 +972,7 @@ impl Rois {
         self.range_window(ui);
         self.volume_window(ui);
         self.table_window(ui);
+        self.calibrate_window(ui);
+        self.pixels_window(ui);
     }
 }

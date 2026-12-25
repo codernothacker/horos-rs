@@ -11,6 +11,8 @@ use viewer_roi_store::Measurement;
 
 /// Beside a length that is larger than it was in the patient.
 pub const AT_DETECTOR: &str = "at the detector";
+/// Beside each size that depends on a pixel size which somebody has typed.
+pub const BY_HAND: &str = "calibrated by hand";
 
 /// Statistics of the outline of `of`, and of no other one.
 #[derive(Clone, Debug)]
@@ -48,7 +50,7 @@ pub fn length(value: f64, spacing: Spacing) -> String {
         LengthUnit::Millimetre => {
             // 9.99999 mm is 1 cm, as the digits say.
             let value = (value * 1e4).round() / 1e4;
-            note(format_length_mm(value), spacing.may_be_magnified())
+            note(format_length_mm(value), of_spacing(spacing))
         }
         LengthUnit::Pixel => in_pixels(value),
     }
@@ -56,7 +58,7 @@ pub fn length(value: f64, spacing: Spacing) -> String {
 
 pub fn area(value: f64, spacing: Spacing) -> String {
     match spacing.unit() {
-        LengthUnit::Millimetre => note(area_mm2(value), spacing.may_be_magnified()),
+        LengthUnit::Millimetre => note(area_mm2(value), of_spacing(spacing)),
         LengthUnit::Pixel => in_pixels(value),
     }
 }
@@ -77,16 +79,25 @@ pub fn of_measurement(m: &Measurement) -> String {
     let Some(value) = m.value else {
         return "cannot be measured".into();
     };
-    let magnified = (m.method.as_ref()).is_some_and(|c| c.value == "AT_DETECTOR");
-    match &*m.unit.value {
-        "mm" => note(format_length_mm(value), magnified),
-        "mm2" => note(area_mm2(value), magnified),
+    let method = m.method.as_ref().map_or("", |c| c.value.as_str());
+    let how = [
+        matches!(method, "AT_DETECTOR" | "BY_HAND_DETECTOR"),
+        matches!(method, "BY_HAND" | "BY_HAND_DETECTOR"),
+    ];
+    let text = match &*m.unit.value {
+        "mm" => note(format_length_mm(value), how),
+        "mm2" => note(area_mm2(value), how),
         "{pixels}" => in_pixels(value),
         "deg" => format!("{value:.1}\u{b0}"),
         "1" => number(value),
         "[hnsf'U]" => format!("{} HU", number(value)),
         "g/ml{SUVbw}" => format!("{} SUV", number(value)),
         unit => format!("{} {unit}", number(value)),
+    };
+    match method {
+        "CHANGED_PIXELS" => format!("{text}, of pixel values changed by hand"),
+        "BY_HAND" | "BY_HAND_DETECTOR" if m.unit.value == "deg" => format!("{text} {BY_HAND}"),
+        _ => text,
     }
 }
 
@@ -98,11 +109,17 @@ pub fn volume(mm3: f64) -> String {
     }
 }
 
-fn note(text: String, magnified: bool) -> String {
-    if magnified {
-        format!("{text} {AT_DETECTOR}")
-    } else {
-        text
+/// Whether the size is that at the detector, and whether it was calibrated by hand.
+fn of_spacing(spacing: Spacing) -> [bool; 2] {
+    [spacing.may_be_magnified(), spacing.is_by_hand()]
+}
+
+fn note(text: String, how: [bool; 2]) -> String {
+    match how {
+        [false, false] => text,
+        [true, false] => format!("{text} {AT_DETECTOR}"),
+        [false, true] => format!("{text} {BY_HAND}"),
+        [true, true] => format!("{text} {AT_DETECTOR}, {BY_HAND}"),
     }
 }
 
@@ -151,14 +168,22 @@ pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
                 "Angle"
             };
             match angle_degrees(&roi.shape, spacing) {
-                Some(v) => out.push(format!("{what} {v:.1}\u{b0}")),
+                Some(v) => {
+                    // Pixels that are as wide as high give the angle whatever their size is.
+                    let [col, row] = spacing.pixel();
+                    let by_hand = spacing.is_by_hand() && (col / row - 1.0).abs() > 1e-6;
+                    let how = [false, by_hand];
+                    out.push(note(format!("{what} {v:.1}\u{b0}"), how));
+                }
                 None => out.push(format!("{what}: a side has no length")),
             }
         }
         Shape::Point(p) => {
             let at = [p.x, p.y].map(|v| (v + 0.5).floor());
             out.push(format!("X {} Y {}", at[0], at[1]));
-            if let Some(plane) = &facts.source.geometry {
+            // Its place and a size by hand would contradict each other.
+            let plane = facts.source.geometry.filter(|_| !spacing.is_by_hand());
+            if let Some(plane) = plane {
                 let [x, y, z] = plane.pixel_to_patient(p.x, p.y);
                 out.push(format!("{x:.1}, {y:.1}, {z:.1} mm in the patient"));
             }
@@ -206,9 +231,11 @@ pub fn statistics_in(roi: &Roi, header: &FrameHeader, pixels: Pixels) -> Vec<Str
     let suv = header
         .suv_factor
         .filter(|_| header.unit != PixelUnit::SuvBodyWeight);
+    let changed = header.changed.then(|| viewer_engine::CHANGED.to_owned());
     if matches!(roi.shape, Shape::Point(_)) {
         let mut out = vec![format!("Value {} {unit}", number(stats.mean))];
         out.extend(suv.map(|f| format!("SUV {:.2}", stats.mean * f)));
+        out.extend(changed);
         return out;
     }
     let sd = stats
@@ -227,12 +254,16 @@ pub fn statistics_in(roi: &Roi, header: &FrameHeader, pixels: Pixels) -> Vec<Str
         let [mean, max] = [stats.mean, stats.max].map(|v| v * f);
         format!("SUV mean {mean:.2}  SUV max {max:.2}")
     }));
+    out.extend(changed);
     out
 }
 
 /// Everything beside the ROI.
 pub fn lines(roi: &Roi, facts: &Facts, pixels: Pixels) -> Vec<String> {
     let mut out = geometry(roi, facts);
+    if roi.is_generated() {
+        out.push("Generated between drawn ROIs".into());
+    }
     out.extend(statistics(roi, facts, pixels));
     out
 }
@@ -259,6 +290,12 @@ mod tests {
         let detector = Spacing::of_header(&detector).unwrap();
         assert_eq!(length(5.0, detector), "5.000 mm at the detector");
         assert_eq!(area(500.0, detector), "5.000 cm\u{b2} at the detector");
+        let by_hand = |detector| Spacing::by_hand(0.2, 0.2, detector).unwrap();
+        assert_eq!(length(5.0, by_hand(false)), "5.000 mm calibrated by hand");
+        assert_eq!(
+            area(500.0, by_hand(true)),
+            "5.000 cm\u{b2} at the detector, calibrated by hand"
+        );
     }
 
     #[test]

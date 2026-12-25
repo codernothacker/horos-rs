@@ -36,8 +36,8 @@ mod viewport;
 
 pub use acquisition::AcquisitionInfo;
 pub use adjust::{
-    AdjustedSource, Adjustment, HandSpacing, Place as ValuePlace, Region, ValueChange, Work,
-    with_change,
+    AdjustedSource, Adjustment, CHANGED, HandSpacing, Place as ValuePlace, Region, ValueChange,
+    Work, with_change,
 };
 pub use viewer_types::person_name;
 

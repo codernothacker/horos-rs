@@ -404,6 +404,9 @@ impl Film {
         let true_size = self.layout.scaling == Scaling::TrueSize && !all(Scale::Unknown);
         let text = match () {
             () if !true_size => "Images are not to scale",
+            () if self.on_page(page).any(|(p, _)| p.header.by_hand) => {
+                "True size only as good as the calibration by hand"
+            }
             () if all(Scale::True) => "True size: 1 mm on paper is 1 mm in the patient",
             () if all(Scale::TrueAtDetector) => "True size at the detector, not in the patient",
             () => "True size, except where an image says otherwise",

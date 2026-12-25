@@ -626,6 +626,9 @@ impl App {
         let started = self.tasks.detached("library-open", move |bus| {
             use viewer_library::Error as E;
             let library = open(folder, LIBRARY_WAIT);
+            if let Ok(library) = &library {
+                roi::Book::open(library.root());
+            }
             if let Err(e @ (E::NoRoomForCopy { .. } | E::NoCopy(_))) = &library {
                 bus.send(Message::NoCopy(e.to_string()));
                 return;

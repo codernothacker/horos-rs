@@ -123,7 +123,15 @@ pub struct ValueChange {
 pub fn with_change(all: &[ValueChange], change: ValueChange) -> Vec<ValueChange> {
     let mut all = all.to_vec();
     let restores = change.work == Work::Restore;
-    if restores || matches!(change.work, Work::Set { limits: [None, None], .. }) {
+    if restores
+        || matches!(
+            change.work,
+            Work::Set {
+                limits: [None, None],
+                ..
+            }
+        )
+    {
         all.retain(|c| !change.place.covers(&c.place));
     }
     all.push(change);
@@ -227,6 +235,22 @@ impl Adjustment {
             overlay_error: loaded.overlay_error,
             film: loaded.film,
             ..LoadedFrame::new(frame, Arc::new(header))
+        }
+    }
+}
+
+/// On every picture of an image with other pixel values than its file.
+pub const CHANGED: &str = "Pixel values changed by hand";
+
+impl FrameHeader {
+    /// What has to stand behind a length that was measured with its spacing. Begins with a
+    /// space, or is empty.
+    pub fn about_lengths(&self) -> &'static str {
+        match (self.spacing_at_detector, self.by_hand) {
+            (false, false) => "",
+            (true, false) => " at the detector",
+            (false, true) => " calibrated by hand",
+            (true, true) => " at the detector, calibrated by hand",
         }
     }
 }
@@ -358,13 +382,28 @@ mod tests {
         let one = |place, limits| values(&[set(place, 9.0, limits)]);
         let none = [None, None];
         assert_eq!(one(Place::Everywhere, none), bits([9.0; 6]));
-        assert_eq!(one(Place::Inside(r()), none), bits([1.5, 9.0, 9.0, 9.0, 5.25, -0.0]));
-        assert_eq!(one(Place::Outside(r()), none), bits([9.0, -2.0, 3.0, N, 9.0, 9.0]));
+        assert_eq!(
+            one(Place::Inside(r()), none),
+            bits([1.5, 9.0, 9.0, 9.0, 5.25, -0.0])
+        );
+        assert_eq!(
+            one(Place::Outside(r()), none),
+            bits([9.0, -2.0, 3.0, N, 9.0, 9.0])
+        );
         // Both limits are included.
         let limits = [Some(-2.0), Some(3.0)];
-        assert_eq!(one(Place::Everywhere, limits), bits([9.0, 9.0, 9.0, N, 5.25, 9.0]));
-        assert_eq!(one(Place::Inside(r()), [Some(0.0), None]), bits([1.5, -2.0, 9.0, N, 5.25, -0.0]));
-        assert_eq!(one(Place::Outside(r()), [None, Some(0.0)]), bits([1.5, -2.0, 3.0, N, 5.25, 9.0]));
+        assert_eq!(
+            one(Place::Everywhere, limits),
+            bits([9.0, 9.0, 9.0, N, 5.25, 9.0])
+        );
+        assert_eq!(
+            one(Place::Inside(r()), [Some(0.0), None]),
+            bits([1.5, -2.0, 9.0, N, 5.25, -0.0])
+        );
+        assert_eq!(
+            one(Place::Outside(r()), [None, Some(0.0)]),
+            bits([1.5, -2.0, 3.0, N, 5.25, 9.0])
+        );
     }
 
     #[test]
@@ -401,7 +440,11 @@ mod tests {
     #[test]
     fn colour_by_channel() {
         let pixels = Pixels::Rgba8([10, 200, 30, 255].repeat(6).into());
-        let change = set(Place::Inside(region([1, 0, 0, 0, 0, 0])), 300.0, [Some(20.0), None]);
+        let change = set(
+            Place::Inside(region([1, 0, 0, 0, 0, 0])),
+            300.0,
+            [Some(20.0), None],
+        );
         let adjustment = Adjustment {
             values: [change].into(),
             ..Adjustment::default()
@@ -427,7 +470,10 @@ mod tests {
         let (h, f) = (&loaded.header, &loaded.frame);
         assert!(h.by_hand && h.spacing_at_detector && !h.changed);
         assert_eq!((h.geometry, f.geometry), (None, None));
-        assert_eq!((h.pixel_spacing, f.pixel_spacing), (Some([0.2, 0.3]), Some([0.2, 0.3])));
+        assert_eq!(
+            (h.pixel_spacing, f.pixel_spacing),
+            (Some([0.2, 0.3]), Some([0.2, 0.3]))
+        );
         assert!((h.pixel_aspect - 1.5).abs() < 1e-12);
     }
 }

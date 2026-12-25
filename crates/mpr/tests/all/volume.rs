@@ -386,6 +386,10 @@ fn refuses_what_is_not_one_stack() {
             });
         }
     };
+    // The places of the slices and the size of the pixels would contradict each other.
+    let by_hand = refused(header(|h| h.by_hand = true));
+    assert_eq!(by_hand, BuildError::ByHand { frame: 2 });
+    assert!(by_hand.to_string().contains("Calibrate Resolution"));
     assert_eq!(refused(header(|h| h.width = 13)), mixed(2, "size"));
     assert_eq!(
         refused(header(|h| h.unit = PixelUnit::SuvBodyWeight)),
@@ -401,6 +405,19 @@ fn refuses_what_is_not_one_stack() {
         })),
         mixed(2, "frame of reference")
     );
+}
+
+#[test]
+fn values_changed_by_hand_are_told() {
+    let mut series = Phantom::new([12, 9], axial(&even(6, 5.0)), ramp);
+    series.adjust = Arc::new(|i, h| h.changed = i < 2);
+    let built = series.build().unwrap();
+    let told = Warning::ChangedValues {
+        images: 2,
+        slices: 6,
+    };
+    assert!(built.warnings().contains(&told));
+    assert!(told.to_string().contains("by hand in 2 of 6 images"));
 }
 
 #[test]

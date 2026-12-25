@@ -25,7 +25,7 @@ use viewer_render::{Clut, ReslicePlane, reference};
 use viewer_types::{PlaneGeometry, Vec3, VoiFunction, dot};
 
 /// In the library folder. Files are here only until the library has taken them.
-const FOLDER: &str = "mpr-saving";
+pub const FOLDER: &str = "mpr-saving";
 const LONGEST: f64 = 1024.0;
 pub const MOST: usize = 2000;
 const SAFETY: &str = "(not for diagnostic use)";
@@ -219,10 +219,10 @@ impl Saving {
 }
 
 /// Counts for as long as it lives.
-struct Taking;
+pub struct Taking;
 
 impl Taking {
-    fn begin() -> Self {
+    pub fn begin() -> Self {
         TAKING.fetch_add(1, Ordering::AcqRel);
         Self
     }
@@ -363,7 +363,7 @@ struct Writer<'a> {
 }
 
 /// 1, 2 or 5 with zeros, not less than this.
-fn even(least: f64) -> f64 {
+pub fn even(least: f64) -> f64 {
     let power = 10f64.powf(least.log10().floor());
     let found = [1.0, 2.0, 5.0, 10.0].map(|n| n * power);
     // As it is written, so that whoever reads it has the same number.
@@ -372,7 +372,7 @@ fn even(least: f64) -> f64 {
 }
 
 /// As many digits as a Decimal String has room for.
-fn decimal(value: f64) -> String {
+pub fn decimal(value: f64) -> String {
     for digits in (0..=14).rev() {
         let mut text = format!("{value:.digits$}");
         if text.contains('.') {
@@ -388,7 +388,7 @@ fn decimal(value: f64) -> String {
     format!("{value:.8e}")
 }
 
-fn decimals(values: &[f64]) -> String {
+pub fn decimals(values: &[f64]) -> String {
     let all: Vec<String> = values.iter().map(|v| decimal(*v)).collect();
     all.join("\\")
 }

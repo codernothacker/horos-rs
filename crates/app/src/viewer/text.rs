@@ -604,11 +604,7 @@ impl ImageText<'_> {
             return;
         };
         let length = (bar.pixels / self.scale) as f32;
-        let label = if self.header.spacing_at_detector {
-            format!("{} at the detector", bar.label)
-        } else {
-            bar.label
-        };
+        let label = bar.label + self.header.about_lengths();
         let color = Color32::WHITE;
         let font = look::text(size, Weight::Semi);
         let label = out.painter.layout_no_wrap(label, font, color);
@@ -649,11 +645,7 @@ impl ImageText<'_> {
             return none;
         };
         let length = (bar.pixels / self.scale) as f32;
-        let label = if self.header.spacing_at_detector {
-            format!("{} at the detector", bar.label)
-        } else {
-            bar.label
-        };
+        let label = bar.label + self.header.about_lengths();
         // Above the letter of the side, and above the controls.
         let usual = pos2(rect.center().x, rect.bottom() - 28.0 - raised);
         let place = Rect::from_center_size(usual, vec2(length + 6.0, 12.0));

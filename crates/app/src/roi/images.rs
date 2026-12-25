@@ -7,7 +7,7 @@ use std::sync::Arc;
 use viewer_dicom_core::DicomFile;
 use viewer_engine::{FrameHeader, FrameSource, PixelUnit};
 use viewer_library::ImageId;
-use viewer_roi::{Roi, Spacing};
+use viewer_roi::{LengthUnit, Roi, Spacing};
 use viewer_roi_store::{Header, SourceImage, ValueUnit};
 use viewer_roi_tools::{ImageInfo, ImageKey};
 use viewer_types::FrameRef;
@@ -19,6 +19,36 @@ pub struct Place {
     pub source: FrameRef,
 }
 
+/// What the file itself says about the size of its pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum InFile {
+    /// That in the patient.
+    True([f64; 2]),
+    /// For parts of the image.
+    Ultrasound,
+    AtDetector([f64; 2]),
+    Unknown,
+}
+
+impl InFile {
+    fn of(source: &SourceImage) -> Self {
+        let spacing = source.spacing;
+        match spacing.unit() {
+            _ if !source.us_regions.is_empty() => Self::Ultrasound,
+            LengthUnit::Pixel => Self::Unknown,
+            LengthUnit::Millimetre if spacing.may_be_magnified() => {
+                Self::AtDetector(spacing.pixel())
+            }
+            LengthUnit::Millimetre => Self::True(spacing.pixel()),
+        }
+    }
+
+    /// Whether a size by hand replaces one that is known to be true.
+    pub fn is_true(self) -> bool {
+        matches!(self, Self::True(_) | Self::Ultrasound)
+    }
+}
+
 /// What the header says about a frame, as far as ROIs need it.
 #[derive(Debug)]
 pub struct Facts {
@@ -26,6 +56,8 @@ pub struct Facts {
     pub info: ImageInfo,
     /// Of the values as they are shown.
     pub header: FrameHeader,
+    /// Whatever was calibrated by hand.
+    pub in_file: InFile,
     /// `None` when the file has no Study Instance UID. Then nothing can be saved.
     pub study: Option<Header>,
 }
@@ -46,7 +78,14 @@ impl Facts {
             }
             PixelUnit::Other(_) | PixelUnit::Unspecified => ValueUnit::Unknown,
         };
+        let in_file = InFile::of(&source);
+        if let Some([col, row]) = header.pixel_spacing.filter(|_| header.by_hand) {
+            let size = Spacing::by_hand(col, row, header.spacing_at_detector);
+            source.calibrate(size.ok_or("The size calibrated by hand cannot be used.")?);
+        }
+        source.values_changed = header.changed;
         Ok(Self {
+            in_file,
             info: ImageInfo {
                 key,
                 width: source.columns,
