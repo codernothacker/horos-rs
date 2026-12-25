@@ -56,7 +56,7 @@ pub struct ColumnInfo {
     /// Points, until the user makes it wider or narrower.
     pub width: f32,
     least: f32,
-    text: fn(&StudyRow) -> String,
+    pub text: fn(&StudyRow) -> String,
     /// Of a series, when it has something to say here.
     series: fn(&SeriesRow) -> String,
     right: bool,
