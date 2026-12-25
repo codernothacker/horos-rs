@@ -118,6 +118,9 @@ impl Browser {
         };
         let mut parts = vec![format!("Local Database: {library}"), album];
         parts.extend(conditions(&self.query.filter).into_iter().map(|c| c.1));
+        if self.query.only.is_some() {
+            parts.push("What another program asked for".into());
+        }
         if let Some(total) = self.total {
             let images = self.images.filter(|_| self.counted == self.generation);
             let images = images.map_or_else(String::new, |n| {

@@ -496,10 +496,15 @@ impl Browser {
             _ if self.interval() == Some("Today") => {
                 ("Nothing from today", "\"All\" shows every patient.")
             }
-            _ if self.query.filter != Default::default() || self.query.album.is_some() => (
-                "No study matches",
-                "\"All\" and the crosses above show more.",
-            ),
+            _ if self.query.filter != Default::default()
+                || self.query.album.is_some()
+                || self.query.only.is_some() =>
+            {
+                (
+                    "No study matches",
+                    "\"All\" and the crosses above show more.",
+                )
+            }
             _ => (
                 "The library is empty",
                 "Import a folder, or drop files and folders with DICOM images here.",

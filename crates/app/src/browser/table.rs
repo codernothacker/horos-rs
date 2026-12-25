@@ -413,7 +413,7 @@ impl Browser {
 
     fn empty(&self, ui: &Ui, body: Rect) {
         let (title, detail) = match () {
-            _ if self.query.filter != Default::default() => (
+            _ if self.query.filter != Default::default() || self.query.only.is_some() => (
                 "No study matches",
                 "Conditions are active. They are listed above, and each can be removed there.",
             ),
