@@ -10,6 +10,7 @@
 use super::changes::SavedChanges;
 use super::fusion::SavedOver;
 use super::order::SavedOrder;
+use super::remade::Joined;
 use super::slab::{SavedSlab, Slab};
 use super::{Kept, StudyView, Tile};
 use crate::tasks::Services;
@@ -101,6 +102,9 @@ struct SavedTile {
     /// What was done to the values.
     #[serde(deserialize_with = "lenient")]
     changes: SavedChanges,
+    /// Only for [`SavedPicture`], and only while the program runs.
+    #[serde(skip)]
+    joined: Joined,
     /// Another order than that of the library. The places of images count by it.
     #[serde(deserialize_with = "lenient")]
     sorted: Option<SavedOrder>,
@@ -214,22 +218,16 @@ impl SavedView {
         let shown = all.filter(|(i, _)| !self.enlarged || *i == self.active);
         let picture = |tile: &SavedTile| SavedPicture {
             series: SeriesId(tile.series),
-            viewport: match tile.changes.has_own_window() {
-                true => {
-                    let mut viewport = tile.on_screen();
-                    viewport.apply(Command::SetWindow(WindowChoice::Default));
-                    viewport
-                }
-                false => tile.on_screen(),
-            },
+            viewport: tile.on_screen(),
             points: tile.points(),
-            seen: tile.seen.fixed().filter(|_| !tile.changes.has_own_window()),
+            seen: tile.seen.fixed(),
             images: tile.images.map(|n| n.clamp(1, MOST)),
             first: tile.first.min(tile.image),
             only_key_images: tile.only_key_images,
             slab: tile.slab.map(SavedSlab::slab),
-            fused: tile.over.is_some(),
-            changes: tile.changes.told(),
+            fused: tile.over.is_some() && !tile.changes.joins(),
+            changes: tile.changes.clone(),
+            joined: tile.joined.clone(),
             order: tile.sorted.clone(),
         };
         let mut pictures: Vec<_> = shown.map(|(_, t)| t.as_ref().map(picture)).collect();
@@ -255,10 +253,11 @@ pub struct SavedPicture {
     pub first: usize,
     pub only_key_images: bool,
     pub slab: Option<Slab>,
-    /// Another series lies on top.
+    /// Another series lies on top, and is not in the pixels.
     pub fused: bool,
-    /// What was done to the values, in a few words.
-    pub changes: Option<String>,
+    /// What was done to the values. The window is one for these.
+    pub changes: SavedChanges,
+    pub joined: Joined,
     /// Places of images count by this one.
     pub order: Option<SavedOrder>,
 }
@@ -291,6 +290,7 @@ impl SavedTile {
             slab: kept.slab.map(SavedSlab::from),
             over: kept.over.clone(),
             changes: kept.changes.clone(),
+            joined: kept.joined.clone(),
             sorted: kept.order.clone(),
             colors: match &state.clut {
                 Clut::Gray => None,
@@ -452,9 +452,12 @@ impl StudyView {
                     slab: tile.slab.map(SavedSlab::slab),
                     over: tile.over.clone(),
                     changes: tile.changes.clone(),
+                    joined: Joined::default(),
                     order: tile.sorted.clone(),
                     scale: 0.0,
                     first: tile.first,
+                    meaning: None,
+                    windows: Vec::new(),
                 };
                 self.before.push((request, kept));
             }

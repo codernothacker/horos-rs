@@ -4,8 +4,10 @@ use super::base::{CloseStudy, OpenStudy, Pixels};
 use super::viewer::{Act, expect};
 use super::{Picture, Stage, Step};
 use crate::app::App;
+use crate::feature::{Command as Order, FeatureTab, Kind, Request};
+use crate::movie::Format;
 use crate::viewer::order::By;
-use crate::viewer::{Content, State};
+use crate::viewer::{Content, State, StudyView};
 use eframe::egui::{self, ViewportCommand, ViewportId, vec2};
 use viewer_engine::{Channel, Command, Kernel, Zoom};
 use viewer_library::SeriesId;
@@ -21,6 +23,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     let mut steps = angiogram();
     steps.extend(order());
     steps.extend(pet());
+    steps.extend(legs());
     steps
 }
 
@@ -278,7 +281,14 @@ fn pet() -> Vec<Box<dyn Step>> {
                 view.content_in(1)?.set_flat(false);
                 view.over_in(1, |over| over.moved = [-20.0, 0.0, 0.0])
             },
-            check: |_, _| Ok(()),
+            check: |stage, app| {
+                // The window of before it was flattened, on another image than the first.
+                let [beside, back] = [0, 1].map(|i| {
+                    let content = content(stage, app, i).ok()?;
+                    content.viewport.windowing().map(|w| w.window)
+                });
+                expect("window", &[back], &[beside])
+            },
         }),
         Box::new(Pixels),
         Box::new(Act {
@@ -312,6 +322,210 @@ fn pet() -> Vec<Box<dyn Step>> {
         }),
         Box::new(CloseStudy { then_all: false }),
     ]
+}
+
+/// How the patient has moved between the series, and what the contrast adds, as in
+/// `make_test_data`.
+const STEPPED: [f64; 3] = [3.0, -2.0, 4.0];
+const ENHANCED: f32 = 290.0;
+
+/// One series less another one, and what becomes of the changed images.
+fn legs() -> Vec<Box<dyn Step>> {
+    let mut steps: Vec<Box<dyn Step>> = vec![
+        Box::new(OpenStudy {
+            place: 3,
+            layout: Some((1, 2)),
+            name: "legs".into(),
+        }),
+        Box::new(Act {
+            name: "contrast-twice",
+            begin: |stage, app, _| {
+                app.settings_mut().viewer.annotations = true;
+                let id = stage.view.ok_or("no open study")?;
+                let with = series(stage, app, "With contrast")?;
+                app.with_view(id, |v, s| {
+                    (0..2).for_each(|tile| v.show_series(tile, with, s))
+                });
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "less-the-other-series",
+            begin: |stage, app, _| {
+                let id = stage.view.ok_or("no open study")?;
+                let without = series(stage, app, "Without contrast")?;
+                stage.view_mut(app)?.apply_to_all(&Command::GoTo(9));
+                app.with_view(id, |v, s| {
+                    v.activate(1);
+                    v.subtract_series(without, s);
+                });
+                stage.view_mut(app)?.over_in(1, |over| over.moved = STEPPED)
+            },
+            check: only_vessels,
+        }),
+        Box::new(Pixels),
+    ];
+    steps.extend(widths(false));
+    steps.extend([
+        Box::new(Act {
+            name: "limits-of-horos",
+            begin: |stage, app, _| {
+                let how = crate::viewer::less::How {
+                    limits: Some(viewer_engine::Limits::default()),
+                };
+                stage.view_mut(app)?.content_in(1)?.set_less(Some(how));
+                Ok(())
+            },
+            check: |stage, app| {
+                let Values::Gray(v) = pixels(stage, app, 1)? else {
+                    return Err("the image has colours".into());
+                };
+                expect("a corner", &[v[90 * 128 + 5]], &[viewer_engine::OUTSIDE])?;
+                let vessels = v.iter().filter(|v| **v == ENHANCED).count();
+                expect("vessels", &[vessels > 40], &[true])
+            },
+        }) as Box<dyn Step>,
+        Box::new(Saved(false)),
+        Box::new(Act {
+            name: "the-new-series",
+            begin: |stage, app, _| {
+                let id = stage.view.ok_or("no open study")?;
+                let made = stage.view(app).ok_or("no open study")?;
+                let mut made = made.series_rows().iter();
+                let made = made.rfind(|r| r.description.contains("less CT"));
+                let made = made.ok_or("no new series")?.id;
+                app.with_view(id, |v, s| v.show_series(0, made, s));
+                stage.view_mut(app)?.apply_to_all(&Command::GoTo(9));
+                Ok(())
+            },
+            check: |stage, app| {
+                let count = content(stage, app, 0)?.viewport.frame_count();
+                expect("images", &[count], &[18])
+            },
+        }),
+        Box::new(Beside("printed", FeatureTab(Kind::Print, 1), |view| {
+            Some(Request::To(
+                Kind::Print,
+                Order::Print {
+                    study: view.study,
+                    shown: Some(Box::new(view.save())),
+                },
+            ))
+        })),
+        Box::new(Beside("as-jpeg", FeatureTab(Kind::Movie, 1), |view| {
+            Some(Request::To(Kind::Movie, view.images(Format::Jpeg)?))
+        })),
+    ]);
+    steps
+}
+
+/// The active image, and which values are left in it.
+fn only_vessels(stage: &mut Stage, app: &mut App) -> Result<(), String> {
+    let Values::Gray(v) = pixels(stage, app, 1)? else {
+        return Err("the image has colours".into());
+    };
+    let of = |wanted: f32| v.iter().filter(|v| **v == wanted).count();
+    let (vessels, nothing) = (of(ENHANCED), of(0.0));
+    let outside = v.iter().filter(|v| v.is_nan()).count();
+    stage.note = Some(format!(
+        "{vessels} pixels of vessels, {nothing} without a difference, {outside} not covered"
+    ));
+    expect("all pixels", &[vessels + nothing + outside], &[v.len()])?;
+    expect("vessels", &[vessels > 40], &[true])
+}
+
+/// The series on the screen becomes a new one. The first picture is while it is being saved,
+/// if that takes long enough.
+struct Saved(bool);
+
+impl Step for Saved {
+    fn name(&self) -> String {
+        "saved-as-dicom".into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let id = stage.view.ok_or("no open study")?;
+        app.with_view(id, |v, s| v.save_changed(true, s));
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        let settled = stage.settled(app);
+        let view = stage.view(app).ok_or("no open study")?;
+        let rows = view.series_rows();
+        let there = rows.iter().any(|r| r.description.contains("less CT"));
+        match &view.saving().said {
+            Some(Err(why)) => Err(why.clone()),
+            Some(Ok(_)) => {
+                // The card has to be drawn with it.
+                let drawn = std::mem::replace(&mut self.0, true);
+                Ok(drawn && settled && there)
+            }
+            None => Ok(false),
+        }
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        let view = stage.view(app).ok_or("no open study")?;
+        stage.note = view.saving().said.clone().and_then(Result::ok);
+        Ok(())
+    }
+}
+
+/// The view on another page, made of the files.
+struct Beside(
+    &'static str,
+    FeatureTab,
+    fn(&mut StudyView) -> Option<Request>,
+);
+
+impl Step for Beside {
+    fn name(&self) -> String {
+        self.0.into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let view = *app.open_views().first().ok_or("no open study")?;
+        let view = app.view_mut(view).ok_or("no open study")?;
+        let request = (self.2)(view).ok_or("the viewer has no images")?;
+        // It gives its images back while the other tab is in front.
+        stage.view = None;
+        stage.tab = Some(self.1);
+        app.request(request);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        if app.feature_window(self.1).is_none() || !stage.settled(app) {
+            return Ok(false);
+        }
+        let kind = self.1.0;
+        let done = app.with_features(|f, _| match kind {
+            Kind::Print => {
+                let page = f.print.pages.values().last()?;
+                Some((page.settled(), page.trouble().map(str::to_owned)))
+            }
+            _ => {
+                let page = f.movie.pages.values().last()?;
+                Some((page.settled() && page.count() > 0, None))
+            }
+        });
+        match done.flatten().ok_or("the tab is missing")? {
+            (_, Some(why)) => Err(why),
+            (settled, None) => Ok(settled),
+        }
+    }
 }
 
 fn series(stage: &Stage, app: &App, description: &str) -> Result<SeriesId, String> {

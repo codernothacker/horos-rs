@@ -187,7 +187,7 @@ fn there_is_no_slab_over_missing_images() {
 }
 
 #[test]
-fn a_slab_comes_back_and_is_not_printed_as_single_images() {
+fn a_slab_comes_back_and_is_printed_as_a_slab() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path(), "EX-3000");
     show(&mut p, "Straight");
@@ -222,8 +222,15 @@ fn a_slab_comes_back_and_is_not_printed_as_single_images() {
     };
     use crate::print::collect::What;
     for what in [What::Shown, What::Image] {
-        let refused = collect(what).err().unwrap();
-        assert!(refused.contains("thick slab"), "{refused}");
+        let printed = collect(what).unwrap();
+        let picture = &printed.pictures[0];
+        let words = picture.header.done_to_it();
+        assert!(words[0].starts_with("MinIP of 7 images"), "{words:?}");
+        let made = picture.maker.as_ref().unwrap();
+        let made = made.make(&source, &Default::default()).unwrap();
+        let shown = study(&mut p).active().unwrap().shown().unwrap().1.clone();
+        assert_eq!(made.range, shown.range);
+        assert_eq!(made.header, shown.header);
     }
     let series = study(&mut p).active().unwrap().row.id;
     let printed = collect(What::Series(series)).unwrap();

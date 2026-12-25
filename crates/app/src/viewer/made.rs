@@ -2,6 +2,7 @@
 //! mask, with a filter, with another series in them.
 
 use super::flat::Flat;
+use super::less::Less;
 use super::slab::{self, Slab};
 use eframe::egui::{Context, ViewportId};
 use std::sync::{Arc, OnceLock, Weak};
@@ -20,12 +21,18 @@ pub struct Recipe {
     pub slab: Option<Slab>,
     pub edits: Edits,
     pub flat: Option<Flat>,
+    pub less: Option<Less>,
 }
 
 impl Recipe {
     /// The image of the file is shown.
     pub fn is_empty(&self) -> bool {
-        self.slab.is_none() && self.edits.is_empty() && self.flat.is_none()
+        self.slab.is_none() && self.edits.is_empty() && !self.joins()
+    }
+
+    /// Another series is in the pixels.
+    pub fn joins(&self) -> bool {
+        self.flat.is_some() || self.less.is_some()
     }
 }
 
@@ -163,7 +170,7 @@ impl Maker {
             // The other series brings colours.
             edits.gray = recipe.edits.gray;
         }
-        if facts.is_none() && edits.is_empty() && recipe.flat.is_none() {
+        if facts.is_none() && edits.is_empty() && !recipe.joins() {
             // It is as it is in the file.
             self.now = None;
             return all.swap_remove(0);
@@ -180,15 +187,21 @@ impl Maker {
         // So many values each step looks at for one of the result.
         let filter = edits.filter.as_ref().map_or(0, |k| k.matrix.len());
         let mask = if edits.mask.is_some() { 6 } else { 0 };
-        let flat = if recipe.flat.is_some() { 60 } else { 0 };
+        let flat = if recipe.joins() { 60 } else { 0 };
         let cost = values + one * (filter + mask + flat);
         let (done, cancel) = (Arc::clone(&making.done), making.cancel.clone());
-        let flat = recipe.flat.clone();
+        let (flat, less) = (recipe.flat.clone(), recipe.less.clone());
         let has_mask = recipe.edits.mask.is_some();
         let work = move || {
             let mut frames = frames;
             let mask = has_mask.then(|| frames.pop()).flatten();
-            let made = || make(frames, mask, facts, &edits, flat.as_ref(), &cancel);
+            let what = What {
+                facts,
+                edits: &edits,
+                flat: flat.as_ref(),
+                less: less.as_ref(),
+            };
+            let made = || make(frames, mask, what, &cancel);
             let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(made));
             let _ = done.set(made.unwrap_or(Err(LoadError::Panicked)).map(Arc::new));
         };
@@ -210,15 +223,27 @@ impl Maker {
     }
 }
 
-/// `frames` are those of the slab, or one.
-fn make(
+/// A recipe for one image.
+pub(super) struct What<'a> {
+    pub facts: Option<SlabFacts>,
+    pub edits: &'a Edits,
+    pub flat: Option<&'a Flat>,
+    pub less: Option<&'a Less>,
+}
+
+/// `frames` are those of the slab, or one. This waits.
+pub(super) fn make(
     mut frames: Vec<Arc<LoadedFrame>>,
     mask: Option<Arc<LoadedFrame>>,
-    facts: Option<SlabFacts>,
-    edits: &Edits,
-    flat: Option<&Flat>,
+    what: What,
     cancel: &CancelToken,
 ) -> Result<LoadedFrame, LoadError> {
+    let What {
+        facts,
+        edits,
+        flat,
+        less,
+    } = what;
     let missing = || LoadError::decode("There is no image.");
     let first = Arc::clone(frames.first().ok_or_else(missing)?);
     if let Some(channel) = edits.gray.filter(|_| flat.is_none()) {
@@ -230,13 +255,32 @@ fn make(
     let mut before = first;
     if let Some(facts) = facts {
         let thick = thick_image(&frames, facts, cancel)?;
-        if edits.is_empty() && flat.is_none() {
+        if edits.is_empty() && flat.is_none() && less.is_none() {
             return Ok(thick);
         }
         before = Arc::new(thick);
         frames = vec![Arc::clone(&before)];
     }
     let base = frames.first().ok_or_else(missing)?;
+    let all = edits.clone();
+    let difference;
+    let (base, edits) = match less {
+        None => (base, edits.clone()),
+        Some(less) => {
+            // The place counts for what is taken off.
+            let place = Edits {
+                moved: edits.moved,
+                ..Edits::default()
+            };
+            difference = Arc::new(less.of(&edited(base, None, &place, cancel)?, cancel)?);
+            let others = Edits {
+                moved: None,
+                ..edits.clone()
+            };
+            (&difference, others)
+        }
+    };
+    let edits = &edits;
     let mask = mask.map(|m| match edits.gray.filter(|_| flat.is_none()) {
         Some(channel) => Arc::new(in_grey(&m, channel)),
         None => m,
@@ -266,6 +310,11 @@ fn make(
             made
         }
     };
+    if less.is_some() {
+        // Each step has written only what it did itself.
+        let of_all = Arc::new(all);
+        Arc::make_mut(&mut made.header).edits = (!of_all.is_empty()).then_some(of_all);
+    }
     made.before = Some(before);
     Ok(made)
 }

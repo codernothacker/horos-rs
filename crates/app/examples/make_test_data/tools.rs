@@ -5,13 +5,15 @@
 //!   moved by a known way before it comes.
 //! - 4001 "Order and colours": slices whose instance numbers are not in the order of their
 //!   places, slices across them, pictures with known colours, and images with a VOI LUT.
+//! - 4002 "Legs": CT without and with contrast, between which the patient has moved by a known
+//!   way, and series that do not fit.
 
 use super::dicom::{CT_CLASS, Canvas, DX_CLASS, Dicom, EXPLICIT, Files, item};
 use std::path::Path;
 
 const XA_CLASS: &str = "1.2.840.10008.5.1.4.1.1.12.1";
 const SECONDARY_CLASS: &str = "1.2.840.10008.5.1.4.1.1.7";
-pub const STUDIES: u32 = 3;
+pub const STUDIES: u32 = 4;
 
 pub const FRAMES: u32 = 10;
 /// Pixels to the right and down that the patient has moved from this frame on, from 1.
@@ -28,12 +30,20 @@ pub const APART: f64 = 4.0;
 /// The colour of the large square in the pictures.
 pub const COLOUR: [u8; 3] = [200, 40, 90];
 
+/// The way of the patient before the series with contrast, mm, and what the contrast adds.
+pub const STEPPED: [f64; 3] = [3.0, -2.0, 4.0];
+pub const ENHANCED: f64 = 290.0;
+/// Columns and rows of the legs, and the slices without and with contrast, 2 mm apart.
+pub const LEGS: [usize; 2] = [128, 96];
+pub const LEG_SLICES: [u32; 2] = [24, 20];
+
 pub fn make(folder: &Path) -> std::io::Result<usize> {
     let mut files = Files::new(folder);
     angiogram(&mut files)?;
     order(&mut files)?;
     colours(&mut files)?;
     with_table(&mut files)?;
+    legs(&mut files)?;
     super::mpr::pet(&mut files)?;
     Ok(files.count)
 }
@@ -185,6 +195,69 @@ fn colours(files: &mut Files) -> std::io::Result<()> {
         files.write(&format!("colours/{i}.dcm"), picture.bytes(EXPLICIT))?;
     }
     Ok(())
+}
+
+/// Whole HU at a place of the patient, mm: two legs with bone, and fat around them.
+pub fn leg(x: f64, y: f64, z: f64) -> f64 {
+    let one = |middle: f64| {
+        let [x, y] = [x - middle, y];
+        let bone = x.hypot(y - 0.1 * z);
+        match x.hypot(y * 0.9) {
+            _ if bone < 5.0 => 150.0,
+            _ if bone < 9.0 => 900.0,
+            r if r < 22.0 => 50.0 + (0.7 * x).sin().round() * 4.0,
+            r if r < 27.0 => -100.0,
+            _ => -1000.0,
+        }
+    };
+    one(-30.0).max(one(30.0))
+}
+
+/// The arteries beside the bones.
+pub fn is_artery(x: f64, y: f64) -> bool {
+    [-30.0, 30.0]
+        .iter()
+        .any(|m| (x - m - 12.0).hypot(y - 3.0) < 3.2)
+}
+
+fn legs(files: &mut Files) -> std::io::Result<()> {
+    let [wide, high] = LEGS;
+    let corner = LEGS.map(|n| -(n as f64) / 2.0);
+    let mut series =
+        |number: u32, name: &str, count: u32, apart: f64, medium: bool, frame: &str| {
+            for i in 1..=count {
+                let z = f64::from(i - 1) * apart;
+                let mut c = Canvas::new(wide, high, -1000.0);
+                c.paint(|x, y| {
+                    let [x, y] = [corner[0] + x, corner[1] + y];
+                    if !medium {
+                        return Some(leg(x, y, z) as f32);
+                    }
+                    let [x, y, z] = [x - STEPPED[0], y - STEPPED[1], z - STEPPED[2]];
+                    let more = if is_artery(x, y) { ENHANCED } else { 0.0 };
+                    Some((leg(x, y, z) + more) as f32)
+                });
+                let mut file = Dicom::new(4002, number, i, CT_CLASS, "CT", name)
+                    .patient("Example^Vessels", "EX-4002", "19550303", "O")
+                    .study("20260803", "Legs")
+                    .plane(
+                        [corner[0], corner[1], z],
+                        "1\\0\\0\\0\\1\\0",
+                        [1.0; 2],
+                        apart,
+                    )
+                    .signed(&c, 0.0, 1.0);
+                if !frame.is_empty() {
+                    file = file.set(0x0020, 0x0052, "UI", frame);
+                }
+                files.write(&format!("legs/{number}-{i:02}.dcm"), file.bytes(EXPLICIT))?;
+            }
+            Ok::<_, std::io::Error>(())
+        };
+    series(1, "Without contrast", LEG_SLICES[0], 2.0, false, "")?;
+    series(2, "With contrast", LEG_SLICES[1], 2.0, true, "")?;
+    series(3, "Thick slices", 10, 5.0, false, "")?;
+    series(4, "Other frame", LEG_SLICES[0], 2.0, false, "2.25.4002004")
 }
 
 /// The table is the square root, so that the image is brighter than with the window beside it.

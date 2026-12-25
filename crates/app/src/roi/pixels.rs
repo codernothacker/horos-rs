@@ -592,6 +592,7 @@ impl Rois {
                 study: self.store.study,
                 title: series.title,
                 places: series.places,
+                view: None,
             };
             let library = self.store.library.clone();
             self.saving_series.start(order, library, &self.bus);

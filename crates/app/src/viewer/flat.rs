@@ -1,15 +1,16 @@
 //! "Flatten Fused Image": a fusion as one image with colours, as it was on the screen.
 
-use super::fusion::{Over, Slice, Wanted};
+use super::fusion::{Laid, Over, Slice, Wanted};
 use super::gpu::{Above, Fused, display, table_name, without_gaps};
 use super::tile::Content;
 use crate::mpr::look::{CLUTS, Look};
 use std::fmt;
 use std::sync::Arc;
 use viewer_engine::{
-    Clut as Table, Command, FrameHeader, ImageInfo, LoadError, LoadedFrame, Viewport, WindowChoice,
-    Windowing, color_table,
+    Clut as Table, Command, FrameHeader, ImageInfo, Joined, JoinedHow, LoadError, LoadedFrame,
+    Viewport, WindowChoice, Windowing, color_table,
 };
+use viewer_library::SeriesId;
 use viewer_mpr::Warning;
 use viewer_render::{Clut, plane_pixel_map, reference};
 use viewer_types::{Frame, Pixels, VoiFunction};
@@ -19,6 +20,9 @@ struct Parts {
     look: Look,
     opacity: f32,
     shown: Shades,
+    /// Of the other series.
+    name: String,
+    series: SeriesId,
 }
 
 /// How grey values are drawn.
@@ -100,7 +104,14 @@ impl Flat {
             look: over.look.clone()?,
             opacity: over.opacity,
             shown: Shades::of(&content.viewport),
+            name: over.name(),
+            series: over.row.id,
         })))
+    }
+
+    /// The other series, and how it was moved.
+    pub fn other(&self) -> (SeriesId, &Wanted) {
+        (self.0.series, &self.0.wanted)
     }
 
     /// Lays the other series over the image, one pixel for each of the image. An image that the
@@ -144,8 +155,29 @@ impl Flat {
         let by_hand = warnings
             .iter()
             .any(|w| matches!(w, Warning::ChangedValues { .. }));
+        let name = &parts.name;
+        let why = match slice.laid() {
+            Laid::Shown | Laid::Despite(_) => None,
+            Laid::Refused(refusal) => Some(refusal.to_string()),
+            Laid::Beyond => Some("it does not reach this image".into()),
+            Laid::NoPlace => Some("the place of this image is not known".into()),
+        };
+        let mut words = match why {
+            Some(why) => format!("Flattened: {name} is not in the pixels: {why}"),
+            None => format!("Flattened: {name} is in the pixels"),
+        };
+        if let Some([x, y, z]) = parts.wanted.moved_by() {
+            words += &format!("\n{name} moved by hand: X {x:+.2}, Y {y:+.2}, Z {z:+.2} mm");
+        }
+        if let Laid::Despite(refusal) = slice.laid() {
+            words += &format!("\nFused by user choice: {refusal}");
+        }
         let header = FrameHeader {
             color: true,
+            joined: Some(Joined {
+                how: JoinedHow::Flattened,
+                words: words.into(),
+            }),
             presets: Vec::new(),
             changed: image.header.changed || by_hand,
             ..FrameHeader::clone(&image.header)

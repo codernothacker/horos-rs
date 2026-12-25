@@ -1,5 +1,5 @@
-//! A series whose pixel values were changed by hand, as a new series of derived images in the
-//! same study. Its images have the values that are shown, their place in the patient, and say
+//! A series whose pixel values were changed by hand, or that was changed in a view (filter,
+//! subtraction and the like), as a new series of derived images in the same study. Its images have the values that are shown, their place in the patient, and say
 //! what was done. The images they were made of stay as they are.
 //!
 //! A size that was calibrated by hand is not written: other programs could not tell it from a
@@ -9,23 +9,29 @@ use super::images::Place;
 use crate::feature::Request;
 use crate::films;
 use crate::mpr::save::{FOLDER, Taking, decimal, decimals, even};
+use crate::print::Images;
 use crate::tasks::{Bus, Message};
+use crate::viewer::fusion::Wanted;
+use crate::viewer::less::BEYOND;
+use crate::viewer::remade::Remade;
 use crate::volume3d::save::{Words, begin, finish, new_uid, take_file};
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use viewer_dicom_core::{DicomFile, SpacingSource};
-use viewer_engine::{CancelToken, FrameSource, LoadedFrame, PixelUnit};
-use viewer_library::{Library, StudyId};
-use viewer_types::{Pixels, VoiFunction};
+use viewer_engine::{CancelToken, FrameSource, LoadedFrame, PixelUnit, Windowing, moved_plane};
+use viewer_library::{Library, SeriesId, StudyId};
+use viewer_types::{FrameRef, Pixels, PlaneGeometry, VoiFunction, dot};
 
 const SAFETY: &str = "(not for diagnostic use)";
 const NUMBER: &str = "9500";
+const OF_VIEW: &str = "9600";
 const FAILED: &str = "the program failed unexpectedly";
 
 pub struct Order {
@@ -33,6 +39,17 @@ pub struct Order {
     /// Of the series that it is made of.
     pub title: String,
     pub places: Vec<Place>,
+    /// Images as a view has made them, and not those of the files.
+    pub view: Option<View>,
+}
+
+/// The images of a view.
+pub struct View {
+    pub made: Remade,
+    /// Which of these images belongs to each of the places.
+    pub images: Vec<usize>,
+    /// Of grey images, as they are on the screen.
+    pub window: Option<Windowing>,
 }
 
 #[derive(Default)]
@@ -93,15 +110,23 @@ impl Saving {
         let total = order.places.len();
         let work = move || {
             let made = save(&order, &library, &state);
-            if made.as_ref().map_or_else(|e| e.1 > 0, |n| *n > 0) {
+            if made.as_ref().map_or_else(|e| e.1 > 0, |n| n.0 > 0) {
                 bus.send(Message::Request(Request::LibraryChanged));
                 bus.send(Message::Request(Request::StudyChanged(order.study)));
             }
             let _ = sender.send(match made {
-                Ok(n) => Ok(format!(
-                    "{} in the study, as a new series.",
-                    super::store::count(n, "derived image is", "derived images are")
-                )),
+                Ok((n, beyond)) => {
+                    let count = super::store::count;
+                    let n = count(n, "derived image is", "derived images are");
+                    let mut said = format!("{n} in the study, as a new series.");
+                    if beyond > 0 {
+                        let left = count(beyond, "image is", "images are");
+                        said += &format!(
+                            " {left} left out, because the other series does not reach so far."
+                        );
+                    }
+                    Ok(said)
+                }
                 Err((e, 0)) => Err(format!("Nothing was added to the study: {e}.")),
                 Err((e, n)) => Err(format!("Only {n} images were added to the study: {e}.")),
             });
@@ -125,13 +150,17 @@ impl Saving {
     }
 }
 
-/// First all files beside the library, and then all of them into it. Gives their number, or
-/// what went wrong and how many are there.
-fn save(order: &Order, library: &Library, shared: &Shared) -> Result<usize, (String, usize)> {
+/// First all files beside the library, and then all of them into it. Gives their number and that
+/// of images without the other series, or what went wrong and how many are there.
+fn save(
+    order: &Order,
+    library: &Library,
+    shared: &Shared,
+) -> Result<(usize, usize), (String, usize)> {
     let nothing = |e: String| (e, 0);
     let uid = new_uid().map_err(nothing)?;
     let folder = library.root().join(FOLDER).join(&uid);
-    let result = write(order, &uid, &folder, shared).map_err(nothing);
+    let result = write(order, &uid, &folder, library, shared).map_err(nothing);
     let result = result.and_then(|files| {
         let _taking = Taking::begin();
         if shared.stop.load(Ordering::Acquire) {
@@ -140,7 +169,7 @@ fn save(order: &Order, library: &Library, shared: &Shared) -> Result<usize, (Str
         for (i, file) in files.iter().enumerate() {
             take_file(library, file, order.study).map_err(|e| (e, i))?;
         }
-        Ok(files.len())
+        Ok((files.len(), order.places.len() - files.len()))
     });
     let _ = std::fs::remove_dir_all(&folder);
     result
@@ -150,6 +179,7 @@ fn write(
     order: &Order,
     series: &str,
     folder: &Path,
+    library: &Library,
     shared: &Shared,
 ) -> Result<Vec<PathBuf>, String> {
     let failed = |e: std::io::Error| match e.kind() {
@@ -158,6 +188,13 @@ fn write(
     };
     std::fs::create_dir_all(folder).map_err(failed)?;
     let source = films::source();
+    // A mask, and the images of a slab, are needed more than once.
+    let kept = Images::default();
+    let other = match order.view.as_ref().and_then(|v| v.made.other()) {
+        Some((series, wanted)) => Others::read(library, series, wanted, &kept, shared)?,
+        None => Others::default(),
+    };
+    let mut made_of = MadeOf::default();
     let mut open: Option<(PathBuf, DicomFile)> = None;
     let mut files = Vec::with_capacity(order.places.len());
     for (i, place) in order.places.iter().enumerate() {
@@ -172,8 +209,28 @@ fn write(
         let Some((_, file)) = &open else {
             return Err(unread(()));
         };
-        let loaded = source.decode(&place.source, &CancelToken::default());
-        let loaded = loaded.map_err(|_| unread(()))?;
+        let mut sources = vec![place.source.clone()];
+        let loaded = match &order.view {
+            None => {
+                let loaded = source.decode(&place.source, &CancelToken::default());
+                loaded.map_err(|_| unread(()))?
+            }
+            Some(view) => {
+                let at = view.images.get(i).copied().unwrap_or(usize::MAX);
+                sources = view.made.sources(at);
+                let loaded = view.made.make(&kept, at, &CancelToken::default());
+                let loaded = match loaded.map_err(|e| e.to_string()) {
+                    Err(e) if order.places.len() > 1 && e.contains(BEYOND) => {
+                        shared.done.fetch_add(1, Ordering::Relaxed);
+                        continue;
+                    }
+                    loaded => loaded.map_err(|e| format!("image {} cannot be made: {e}", i + 1))?,
+                };
+                sources.extend(other.beside(loaded.header.geometry.as_ref()));
+                loaded
+            }
+        };
+        let items = sources.iter().filter_map(|s| made_of.item(s));
         let name = folder.join(format!("{i:05}.dcm"));
         let one = One {
             file,
@@ -181,11 +238,16 @@ fn write(
             frame: place.source.frame,
             title: &order.title,
             series,
-            number: i as u32 + 1,
+            number: files.len() as u32 + 1,
+            view: order.view.as_ref(),
+            made_of: items.collect(),
         };
         std::fs::write(&name, one.bytes()?).map_err(failed)?;
         files.push(name);
         shared.done.fetch_add(1, Ordering::Relaxed);
+    }
+    if files.is_empty() {
+        return Err(BEYOND.trim_end_matches('.').to_owned());
     }
     Ok(files)
 }
@@ -197,6 +259,77 @@ struct One<'a> {
     title: &'a str,
     series: &'a str,
     number: u32,
+    view: Option<&'a View>,
+    /// Items for the images that it was made of.
+    made_of: Vec<InMemDicomObject>,
+}
+
+/// The slices of another series whose values are in the images.
+#[derive(Default)]
+struct Others {
+    slices: Vec<(FrameRef, PlaneGeometry)>,
+    /// From one to the next, mm.
+    step: f64,
+    moved: [f64; 3],
+}
+
+impl Others {
+    fn read(
+        library: &Library,
+        series: SeriesId,
+        wanted: &Wanted,
+        source: &dyn FrameSource,
+        shared: &Shared,
+    ) -> Result<Self, String> {
+        let entries = library.frame_entries(series).map_err(|e| e.to_string())?;
+        let mut slices = Vec::with_capacity(entries.len());
+        for entry in entries {
+            if shared.stop.load(Ordering::Acquire) {
+                return Err("it was cancelled".into());
+            }
+            let header = source.header(&entry.source);
+            let header = header.map_err(|_| "an image of the other series cannot be read")?;
+            slices.extend(header.geometry.map(|g| (entry.source, g)));
+        }
+        let grid = wanted.volume.grid();
+        Ok(Self {
+            slices,
+            step: grid.voxel_size_along(grid.first_slice().normal()),
+            moved: wanted.moved_by().unwrap_or_default(),
+        })
+    }
+
+    /// Values between two slices are made of both.
+    fn beside(&self, plane: Option<&PlaneGeometry>) -> Vec<FrameRef> {
+        let Some(plane) = plane else {
+            return Vec::new();
+        };
+        let normal = plane.normal();
+        let away = |other: &PlaneGeometry| {
+            let way = std::array::from_fn(|i| other.origin[i] + self.moved[i] - plane.origin[i]);
+            dot(way, normal).abs()
+        };
+        let near = self
+            .slices
+            .iter()
+            .filter(|s| away(&s.1) < self.step * 0.999);
+        near.map(|s| s.0.clone()).collect()
+    }
+}
+
+/// What the files are called in DICOM. A mask is asked for with every image.
+#[derive(Default)]
+struct MadeOf(HashMap<FrameRef, Option<InMemDicomObject>>);
+
+impl MadeOf {
+    fn item(&mut self, source: &FrameRef) -> Option<InMemDicomObject> {
+        if let Some(known) = self.0.get(source) {
+            return known.clone();
+        }
+        let item = item(source);
+        self.0.insert(source.clone(), item.clone());
+        item
+    }
 }
 
 /// How values become 16 bits.
@@ -325,14 +458,21 @@ impl One<'_> {
                 put(obj_, tags::SUV_TYPE, VR::CS, "BW".into());
             }
         }
-        if let Some(window) = frame.default_window {
+        // As it was on the screen. A table of the file is not in the new one.
+        let shown = self.view.and_then(|v| v.window);
+        let shown = shown.filter(|w| w.function != VoiFunction::Lut);
+        let (window, function) = match shown {
+            Some(w) => (Some(w.window), w.function),
+            None => (frame.default_window, frame.voi_function),
+        };
+        if let Some(window) = window {
             for (tag, value) in [
                 (tags::WINDOW_CENTER, window.center),
                 (tags::WINDOW_WIDTH, window.width),
             ] {
                 put(obj_, tag, VR::DS, decimal(value * factor).into());
             }
-            let function = match frame.voi_function {
+            let function = match function {
                 VoiFunction::Sigmoid => Some("SIGMOID"),
                 VoiFunction::LinearExact => Some("LINEAR_EXACT"),
                 _ => None,
@@ -353,12 +493,18 @@ impl One<'_> {
     /// Everything but the pixels.
     fn object(&self, photometric: &str, more: &str) -> Result<(InMemDicomObject, String), String> {
         let header = &self.loaded.header;
-        let what = if header.changed {
-            "Pixel values changed by hand"
-        } else {
-            "Pixel values of this image as they were, in a series with values changed by hand"
-        };
-        let mut derivation = format!("Not for diagnostic use. {what}.{more}");
+        let mut what = header.done_to_it();
+        if header.changed {
+            what.push("Pixel values changed by hand".into());
+        } else if what.is_empty() {
+            what.push(match self.view {
+                None => "Pixel values of this image as they were, in a series with values \
+                         changed by hand"
+                    .into(),
+                Some(_) => "This image as it was, in a series with changed ones".into(),
+            });
+        }
+        let mut derivation = format!("Not for diagnostic use. {}.{more}", what.join(". "));
         if header.by_hand {
             derivation += " The size of the pixels is that of the original file; a calibration by \
                            hand is not in this one.";
@@ -366,12 +512,28 @@ impl One<'_> {
         if !self.loaded.overlays.is_empty() || self.loaded.overlay_error.is_some() {
             derivation += " The overlays of the original file are not in this one.";
         }
-        let room = 64 - SAFETY.len() - "Changed by hand:  ".len();
-        let title: String = self.title.chars().take(room).collect();
+        let title = match self.view {
+            None => format!("Changed by hand: {}", self.title),
+            // Both have some room, and more where the other one is short.
+            Some(view) => {
+                let (name, title) = (view.made.name(), self.title.trim());
+                let room = 64 - SAFETY.len() - 3;
+                let title: String = title
+                    .chars()
+                    .take(room - name.chars().count().min(26))
+                    .collect();
+                let name: String = name.chars().take(room - title.chars().count()).collect();
+                format!("{}: {title}", name.trim())
+            }
+        };
+        let title: String = title.chars().take(64 - SAFETY.len() - 1).collect();
         let words = Words {
             series: self.series,
-            series_number: NUMBER,
-            description: &format!("Changed by hand: {} {SAFETY}", title.trim()),
+            series_number: match self.view {
+                None => NUMBER,
+                Some(_) => OF_VIEW,
+            },
+            description: &format!("{} {SAFETY}", title.trim()),
             number: self.number,
             image_type: "DERIVED\\SECONDARY",
             modality: self.modality(),
@@ -407,6 +569,7 @@ impl One<'_> {
             .spacing
             .map(|s| (s.source, decimals(&[s.row, s.column])));
         if let Ok(plane) = &info.geometry {
+            let (plane, thickness) = self.placed(plane, info.slice_thickness);
             let directions = [plane.row_dir, plane.col_dir].concat();
             for (tag, values) in [
                 (tags::IMAGE_POSITION_PATIENT, plane.origin.as_slice()),
@@ -415,7 +578,7 @@ impl One<'_> {
             ] {
                 put(obj, tag, VR::DS, decimals(values).into());
             }
-            let thickness = info.slice_thickness.map(decimal);
+            let thickness = thickness.map(decimal);
             let thickness = thickness.map_or(PrimitiveValue::Empty, Into::into);
             put(obj, tags::SLICE_THICKNESS, VR::DS, thickness);
             let frame = meta.frame_of_reference_uid.clone();
@@ -445,29 +608,49 @@ impl One<'_> {
         Ok(())
     }
 
-    /// The image that it was made of.
-    fn made_of(&self, obj: &mut InMemDicomObject) {
-        let meta = self.file.metadata();
-        let (Some(class), Some(uid)) = (&meta.sop_class_uid, &meta.sop_instance_uid) else {
-            return;
+    /// A view can have moved it. A thick slab is in the middle between its first and last image.
+    fn placed(&self, file: &PlaneGeometry, thickness: Option<f64>) -> (PlaneGeometry, Option<f64>) {
+        let header = &self.loaded.header;
+        let moved = header.edits.as_ref().and_then(|e| e.moved);
+        let mut plane = moved_plane(file, moved.unwrap_or_default());
+        let Some(slab) = header.slab.as_ref().filter(|s| s.images > 1) else {
+            return (plane, thickness);
         };
-        let mut item = InMemDicomObject::new_empty();
-        let class = PrimitiveValue::from(class.as_str());
-        put(&mut item, tags::REFERENCED_SOP_CLASS_UID, VR::UI, class);
-        let uid = PrimitiveValue::from(uid.as_str());
-        put(&mut item, tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, uid);
-        if self.file.data_set().get(tags::NUMBER_OF_FRAMES).is_some() {
-            let frame = (self.frame + 1).to_string();
-            put(
-                &mut item,
-                tags::REFERENCED_FRAME_NUMBER,
-                VR::IS,
-                frame.into(),
-            );
+        if let Some(last) = &slab.last {
+            for (at, to) in plane.origin.iter_mut().zip(last.origin) {
+                *at += (to - *at) / 2.0;
+            }
         }
-        let items = DataSetSequence::from(vec![item]);
-        obj.put(DataElement::new(tags::SOURCE_IMAGE_SEQUENCE, VR::SQ, items));
+        (plane, slab.thickness)
     }
+
+    /// The images that it was made of.
+    fn made_of(&self, obj: &mut InMemDicomObject) {
+        if !self.made_of.is_empty() {
+            let items = DataSetSequence::from(self.made_of.clone());
+            obj.put(DataElement::new(tags::SOURCE_IMAGE_SEQUENCE, VR::SQ, items));
+        }
+    }
+}
+
+fn item(source: &FrameRef) -> Option<InMemDicomObject> {
+    let file = DicomFile::open(&source.path).ok()?;
+    let meta = file.metadata();
+    let (class, uid) = (
+        meta.sop_class_uid.as_ref()?,
+        meta.sop_instance_uid.as_ref()?,
+    );
+    let mut item = InMemDicomObject::new_empty();
+    let class = PrimitiveValue::from(class.as_str());
+    put(&mut item, tags::REFERENCED_SOP_CLASS_UID, VR::UI, class);
+    let uid = PrimitiveValue::from(uid.as_str());
+    put(&mut item, tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, uid);
+    if file.data_set().get(tags::NUMBER_OF_FRAMES).is_some() {
+        let frame = (source.frame + 1).to_string();
+        let tag = tags::REFERENCED_FRAME_NUMBER;
+        put(&mut item, tag, VR::IS, frame.into());
+    }
+    Some(item)
 }
 
 fn put(obj: &mut InMemDicomObject, tag: Tag, vr: VR, value: PrimitiveValue) {
