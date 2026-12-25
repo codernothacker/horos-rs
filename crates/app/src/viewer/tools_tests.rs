@@ -1062,6 +1062,21 @@ fn a_flattened_fusion_has_the_colours_of_the_fusion() {
     // Far from the body there is nothing.
     let grey = made[..3].to_vec();
     assert!(grey.iter().all(|v| *v < 20), "{grey:?}");
+    // In a file it has the same colours at the same place, and names what it was made of.
+    let (name, images) = saved(&mut p, false);
+    assert!(name.starts_with("flattened: CT"), "{name}");
+    let [(image, file)] = images.as_slice() else {
+        panic!("{}", images.len())
+    };
+    let Pixels::Rgba8(stored) = &image.frame.pixels else {
+        panic!("colours")
+    };
+    assert!(stored[..] == made[..]);
+    assert_eq!(text(file, tags::PHOTOMETRIC_INTERPRETATION), "RGB");
+    let words = text(file, tags::DERIVATION_DESCRIPTION);
+    assert!(words.contains("Flattened: PT PET"), "{words}");
+    assert!(made_of(file) >= 2);
+    assert_eq!(image.header.geometry.unwrap().origin, plane.origin);
     // And back.
     active(&mut p).set_flat(false);
     settle(&mut p);
