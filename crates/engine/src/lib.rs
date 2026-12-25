@@ -15,6 +15,7 @@
 //! `-0.5..=width - 0.5`. Patient space is DICOM LPS in millimetres.
 
 mod acquisition;
+mod adjust;
 mod annotation;
 mod cine;
 mod color_table;
@@ -34,6 +35,10 @@ mod view;
 mod viewport;
 
 pub use acquisition::AcquisitionInfo;
+pub use adjust::{
+    AdjustedSource, Adjustment, HandSpacing, Place as ValuePlace, Region, ValueChange, Work,
+    with_change,
+};
 pub use viewer_types::person_name;
 
 pub use annotation::{

@@ -426,3 +426,70 @@ fn empty_series() {
     assert!(s.is_empty() && matches!(s.get(0), FrameStatus::OutOfRange));
     assert!(s.geometry().slices.is_empty());
 }
+
+/// What is told about frames changes while they are read, cached and shown twice.
+#[test]
+fn reload_after_a_change_of_what_is_set() {
+    let fake = Arc::new(Fake::default());
+    let value_now = Arc::new(AtomicUsize::new(0));
+    let set = value_now.clone();
+    let source = AdjustedSource::new(Shared(fake.clone()), move |frame, _| {
+        let value = set.load(Ordering::SeqCst) as f32;
+        let work = Work::Set {
+            value,
+            limits: [None, None],
+        };
+        let change = ValueChange {
+            place: ValuePlace::Everywhere,
+            work,
+        };
+        let changes = (frame.frame < 5 && value > 0.0).then_some(change);
+        Adjustment {
+            spacing: None,
+            values: changes.into_iter().collect(),
+        }
+    });
+    let l = FrameLoader::new(Arc::new(source), config(3, 100), || {}).unwrap();
+    let (a, b) = (l.open(files("a", 10)), l.open(files("a", 10)));
+    a.set_focus(Focus::frame(0));
+    until("all", || a.frames_ready() == 10 && a.headers_done() == 10);
+    settle(&l);
+    let (cached, geometry) = (l.stats().cached_bytes, a.geometry());
+
+    // Again and again while the last change is still being read.
+    let some = files("a", 7);
+    for now in 1..=20 {
+        value_now.store(now, Ordering::SeqCst);
+        l.reload(&some[..5]);
+        std::thread::sleep(Duration::from_micros(200 * now as u64));
+    }
+    until("again", || {
+        a.frames_ready() == 10 && a.headers_done() == 10 && b.headers_done() == 10
+    });
+    settle(&l);
+    for i in 0..10 {
+        let expected = if i < 5 { 20.0 } else { i as f32 };
+        assert_eq!(value(&a.get(i)), Some(expected));
+        assert_eq!(a.header(i).unwrap().unwrap().changed, i < 5);
+        assert_eq!(b.header(i).unwrap().unwrap().changed, i < 5);
+    }
+    assert_eq!(l.stats().cached_bytes, cached);
+    assert!(!Arc::ptr_eq(&geometry, &a.geometry()));
+    // Of a series that is closed, and of one that was never open.
+    drop((a, b));
+    l.reload(&files("a", 10));
+    l.reload(&files("other", 3));
+    assert_eq!(l.stats().cached_bytes, 0);
+}
+
+struct Shared(Arc<Fake>);
+
+impl FrameSource for Shared {
+    fn header(&self, frame: &FrameRef) -> Result<FrameHeader, LoadError> {
+        self.0.header(frame)
+    }
+
+    fn decode(&self, frame: &FrameRef, cancel: &CancelToken) -> Result<LoadedFrame, LoadError> {
+        self.0.decode(frame, cancel)
+    }
+}

@@ -72,6 +72,9 @@ fn every_version_decodes() {
         );
         assert_eq!(r.calcium_threshold, if version >= 5 { 90 } else { 0 });
         assert_eq!(r.group_id, if version >= 6 { 12345.5 } else { 0.0 });
+        // The number of the group has a meaning only beside others.
+        let group = (version >= 6).then(|| 12345.5_f64.to_bits());
+        assert_eq!(r.to_roi().unwrap().group, group);
         assert!(r.display_text && r.selectable && !r.aliased);
         assert_eq!(r.locked, version >= 9);
         assert_eq!(r.spline, None);

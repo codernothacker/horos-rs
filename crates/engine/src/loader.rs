@@ -220,6 +220,8 @@ struct Job {
     kind: JobKind,
     started: Instant,
     stalled: bool,
+    /// Its result is about the frame as it was before [`FrameLoader::reload`].
+    outdated: bool,
     cancel: CancelToken,
 }
 
@@ -518,6 +520,47 @@ impl State {
         self.learn_size(id, bytes);
     }
 
+    /// Forgets what is known of a frame. It is read again as if it was new.
+    fn forget(&mut self, id: SlotId) {
+        for job in self.jobs.values_mut().filter(|j| j.slot == id) {
+            job.outdated = true;
+            job.cancel.cancel();
+        }
+        let Some(slot) = self.slot_mut(id) else {
+            return;
+        };
+        let known = slot.header.take().is_some();
+        let pixels = std::mem::replace(&mut slot.pixels, PixelState::Missing);
+        let users = slot.users.clone();
+        if let PixelState::Ready { bytes, .. } = pixels {
+            self.cached_bytes -= bytes;
+        }
+        for (series, _) in users {
+            if let Some(s) = self.series.get_mut(&series) {
+                s.headers_done -= usize::from(known);
+                s.geometry = None;
+                s.header_cursor = 0;
+            }
+        }
+        self.release(id);
+    }
+
+    /// Ends a job without a result.
+    fn give_up(&mut self, id: SlotId, kind: JobKind) {
+        let Some(slot) = self.slot_mut(id) else {
+            return;
+        };
+        match kind {
+            JobKind::Header => slot.header_job = false,
+            JobKind::Decode => slot.decode_job = None,
+        }
+        for (series, _) in slot.users.clone() {
+            if let Some(s) = self.series.get_mut(&series) {
+                s.header_cursor = 0;
+            }
+        }
+    }
+
     fn learn_size(&mut self, id: SlotId, bytes: usize) {
         let users = self.slot(id).map_or(Vec::new(), |s| s.users.clone());
         let mut changed = false;
@@ -614,6 +657,7 @@ impl Shared {
                 kind,
                 started: Instant::now(),
                 stalled: false,
+                outdated: false,
                 cancel: cancel.clone(),
             };
             // Otherwise the watcher already waits for an older job.
@@ -656,8 +700,12 @@ impl Shared {
             };
 
             state = self.lock();
-            state.jobs.remove(&id);
-            finish(&mut state);
+            let outdated = state.jobs.remove(&id).is_some_and(|j| j.outdated);
+            if outdated {
+                state.give_up(slot_id, kind);
+            } else {
+                finish(&mut state);
+            }
             state.release(slot_id);
             drop(state);
             self.work.notify_all();
@@ -807,6 +855,20 @@ impl FrameLoader {
         state.plan();
         state.cancel_unwanted();
         state.trim();
+        drop(state);
+        self.shared.work.notify_all();
+    }
+
+    /// Reads these frames again, because the source now has something else for them. Until they
+    /// are there, open series say that they are loading. Not for files that changed: a source
+    /// can have its own memory of them.
+    pub fn reload<'a>(&self, frames: impl IntoIterator<Item = &'a FrameRef>) {
+        let mut state = self.shared.lock();
+        for frame in frames {
+            if let Some(id) = state.ids.get(frame).copied() {
+                state.forget(id);
+            }
+        }
         drop(state);
         self.shared.work.notify_all();
     }

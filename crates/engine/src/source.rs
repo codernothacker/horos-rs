@@ -107,6 +107,10 @@ pub struct FrameHeader {
     pub acquisition: AcquisitionInfo,
     /// Several images were made into this one. Never set by a [`FrameSource`].
     pub slab: Option<SlabFacts>,
+    /// The spacing was calibrated by hand. Everything that uses it has to say so.
+    pub by_hand: bool,
+    /// Pixel values were changed by hand. The image and all that is made of it have to say so.
+    pub changed: bool,
 }
 
 impl Default for FrameHeader {
@@ -129,6 +133,8 @@ impl Default for FrameHeader {
             color: false,
             acquisition: AcquisitionInfo::default(),
             slab: None,
+            by_hand: false,
+            changed: false,
         }
     }
 }

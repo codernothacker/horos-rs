@@ -562,6 +562,7 @@ fn measured_values_are_readable() {
         spacing: Spacing::PIXELS,
         us_regions: Vec::new(),
         value_unit: ValueUnit::Unknown,
+        values_changed: false,
         geometry: None,
         frame_of_reference_uid: None,
         slice_thickness: None,

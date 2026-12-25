@@ -160,6 +160,8 @@ pub fn thick_image(
         slice_thickness: facts.thickness,
         suv_factor: old.suv_factor.filter(|_| same_factor),
         slab: Some(facts),
+        by_hand: frames.iter().any(|f| f.header.by_hand),
+        changed: frames.iter().any(|f| f.header.changed),
         ..FrameHeader::clone(old)
     };
     let mut loaded = LoadedFrame::new(frame, Arc::new(header));

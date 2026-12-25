@@ -778,6 +778,7 @@ impl Scene {
                 Warning::GapsBetweenSlices { .. } => marks.push("Gaps between slices"),
                 Warning::UnknownThickness { .. } => marks.push("Slice thickness unknown"),
                 Warning::Replaced(_) => marks.push("Missing values replaced"),
+                Warning::ChangedValues { .. } => marks.push("Pixel values changed by hand"),
                 _ => {}
             }
         }

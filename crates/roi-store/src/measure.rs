@@ -23,7 +23,12 @@ pub fn measurements(image: &SourceImage, entry: &RoiEntry) -> Vec<Measurement> {
     let spacing = image.spacing_of(&entry.roi);
     let mut out = geometric(&entry.roi, spacing);
     if let Some(stats) = &entry.stats {
-        out.extend(statistics(stats, &image.value_unit));
+        let how = if image.values_changed {
+            codes::CHANGED_PIXELS
+        } else {
+            codes::PIXEL_CENTRES
+        };
+        out.extend(statistics(stats, &image.value_unit, &how));
     }
     out
 }
@@ -33,14 +38,19 @@ fn geometric(roi: &Roi, spacing: Spacing) -> Vec<Measurement> {
         LengthUnit::Millimetre => (codes::MM, codes::MM2),
         LengthUnit::Pixel => (codes::PIXELS, codes::PIXELS),
     };
-    let magnified = spacing.may_be_magnified().then_some(codes::AT_DETECTOR);
+    let scale = match (spacing.is_by_hand(), spacing.may_be_magnified()) {
+        (true, true) => Some(codes::BY_HAND_AT_DETECTOR),
+        (true, false) => Some(codes::BY_HAND),
+        (false, true) => Some(codes::AT_DETECTOR),
+        (false, false) => None,
+    };
     let make = |quantity, value: Option<f64>, unit: &Code, method: Option<Code>| Measurement {
         quantity,
         // An empty sum is -0, which nobody should have to read.
         value: value.filter(|v| v.is_finite()).map(|v| v + 0.0),
         unit: unit.clone(),
         derivation: None,
-        method: magnified.clone().or(method),
+        method: scale.clone().or(method),
     };
     let area_method = match roi.shape {
         Shape::Oval { .. } => codes::ELLIPSE_AREA,
@@ -62,9 +72,12 @@ fn geometric(roi: &Roi, spacing: Spacing) -> Vec<Measurement> {
                 codes::ANGLE
             };
             let value = angle_degrees(&roi.shape, spacing);
-            // An angle does not change with the magnification.
+            // An angle does not change with the magnification, but it does with the ratio of
+            // the sides of a pixel.
+            let [col, row] = spacing.pixel();
+            let by_hand = spacing.is_by_hand() && (col / row - 1.0).abs() > 1e-6;
             vec![Measurement {
-                method: None,
+                method: scale.clone().filter(|_| by_hand),
                 ..make(quantity, value, &codes::DEGREE, None)
             }]
         }
@@ -80,7 +93,7 @@ fn geometric(roi: &Roi, spacing: Spacing) -> Vec<Measurement> {
     }
 }
 
-fn statistics(stats: &Stats, unit: &ValueUnit) -> Vec<Measurement> {
+fn statistics(stats: &Stats, unit: &ValueUnit, how: &Code) -> Vec<Measurement> {
     let quantity = match unit {
         ValueUnit::Hounsfield => Some(codes::ATTENUATION),
         ValueUnit::SuvBodyWeight => Some(codes::SUV_BW),
@@ -93,7 +106,7 @@ fn statistics(stats: &Stats, unit: &ValueUnit) -> Vec<Measurement> {
         value: value.filter(|v| v.is_finite()),
         unit: unit.unit(),
         derivation: quantity.is_some().then_some(derivation),
-        method: Some(codes::PIXEL_CENTRES),
+        method: Some(how.clone()),
     };
     vec![
         Measurement {
@@ -101,7 +114,7 @@ fn statistics(stats: &Stats, unit: &ValueUnit) -> Vec<Measurement> {
             value: Some(stats.count as f64),
             unit: codes::PIXELS,
             derivation: None,
-            method: Some(codes::PIXEL_CENTRES),
+            method: Some(how.clone()),
         },
         derived(codes::MEAN, Some(stats.mean)),
         derived(codes::SD, stats.sd),

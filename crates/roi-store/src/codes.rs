@@ -31,6 +31,9 @@ macro_rules! codes {
         pub(crate) fn is_known(text: &str) -> bool {
             [$($value, $scheme, $meaning),*].contains(&text)
         }
+
+        // Longer ones do not fit into SH and LO.
+        $(const _: () = assert!($value.len() <= 16 && $meaning.len() <= 64);)*
     };
 }
 
@@ -85,6 +88,9 @@ codes! {
     ELLIPSE_AREA = "ELLIPSE_AREA" "99VROISTORE" "Area of ellipse from its axes";
     PIXEL_AREA = "PIXEL_AREA" "99VROISTORE" "Number of pixels times pixel area";
     AT_DETECTOR = "AT_DETECTOR" "99VROISTORE" "Not corrected for radiographic magnification";
+    BY_HAND = "BY_HAND" "99VROISTORE" "Pixel size calibrated by hand";
+    BY_HAND_AT_DETECTOR = "BY_HAND_DETECTOR" "99VROISTORE" "Calibrated by hand, size at the detector, not in the patient";
+    CHANGED_PIXELS = "CHANGED_PIXELS" "99VROISTORE" "Pixels inside the outline, after values were changed by hand";
     PIXEL_CENTRES = "PIXEL_CENTRES" "99VROISTORE" "Pixels whose centre is inside the outline";
 
     MM = "mm" "UCUM" "mm";
