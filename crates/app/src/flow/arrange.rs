@@ -6,7 +6,7 @@ use super::viewer::Act;
 use super::{Stage, Step};
 use crate::app::App;
 use crate::arrange::{KEYS, PROTOCOLS, WORKSPACES, Wish};
-use crate::feature::{FeatureTab, Kind, Request};
+use crate::feature::{Feature, FeatureTab, Kind, Request};
 use crate::keys;
 use crate::viewer::StudyView;
 use eframe::egui::{Context, Event, Key, Modifiers};
@@ -15,15 +15,6 @@ use viewer_library::StudyId;
 
 const NAME: &str = "Chest with the previous one";
 const WORKSPACE: &str = "Before the meeting";
-
-fn show(name: &'static str, tab: u32) -> Box<dyn Step> {
-    let ask = match tab {
-        PROTOCOLS => |_: &App| Ok(Request::Show(FeatureTab(Kind::Arrange, PROTOCOLS))),
-        WORKSPACES => |_: &App| Ok(Request::Show(FeatureTab(Kind::Arrange, WORKSPACES))),
-        _ => |_: &App| Ok(Request::Show(FeatureTab(Kind::Arrange, KEYS))),
-    };
-    Box::new(ShowTab::new(name, FeatureTab(Kind::Arrange, tab), ask))
-}
 
 fn widths(steps: &mut Vec<Box<dyn Step>>) {
     for width in [1000.0, 1600.0, 2752.0] {
@@ -40,7 +31,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         },
         check: |_, _| Ok(()),
     })];
-    steps.push(show("hanging-protocols", PROTOCOLS));
+    let tab = FeatureTab(Kind::Arrange, PROTOCOLS);
+    steps.push(Box::new(ShowTab::new("hanging-protocols", tab, |_| {
+        Ok(Request::Show(FeatureTab(Kind::Arrange, PROTOCOLS)))
+    })));
     widths(&mut steps);
     steps.push(Box::new(Act {
         name: "opened-by-protocol",
@@ -62,25 +56,20 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         },
         check: |stage, app| expect("image and inverted", &state(stage, app)?, &(14, true)),
     }));
-    steps.push(Box::new(Act {
+    steps.push(Box::new(OnPage {
         name: "save-workspace",
-        begin: |stage, app, _| {
+        tab: WORKSPACES,
+        begin: |stage, app| {
             app.save_workspace_from(stage.view);
             stage.tab = Some(FeatureTab(Kind::Arrange, WORKSPACES));
-            Ok(())
         },
-        check: |_, _| Ok(()),
+        done: |app| app.features.arrange.settled(),
     }));
-    steps.push(Box::new(Act {
+    steps.push(Box::new(OnPage {
         name: "saved-workspace",
-        begin: |_, app, _| {
-            app.features.arrange.wish(Wish::Save(WORKSPACE.into()));
-            Ok(())
-        },
-        check: |_, app| {
-            let there = app.features.arrange.has(WORKSPACE);
-            expect("saved", &there, &true)
-        },
+        tab: WORKSPACES,
+        begin: |_, app| app.features.arrange.wish(Wish::Save(WORKSPACE.into())),
+        done: |app| app.features.arrange.settled() && app.features.arrange.has(WORKSPACE),
     }));
     widths(&mut steps);
     steps.push(Box::new(Act {
@@ -138,9 +127,41 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         // It was inverted.
         check: |stage, app| expect("image and inverted", &state(stage, app)?, &(14, false)),
     }));
-    steps.push(show("keyboard-shortcuts", KEYS));
+    steps.push(Box::new(OnPage {
+        name: "keyboard-shortcuts",
+        tab: KEYS,
+        begin: |stage, app| {
+            (stage.view, stage.tab) = (None, Some(FeatureTab(Kind::Arrange, KEYS)));
+            app.request(Request::Show(FeatureTab(Kind::Arrange, KEYS)));
+        },
+        done: |app| app.features.arrange.settled(),
+    }));
     widths(&mut steps);
     steps
+}
+
+/// On a page. The studies are behind it, and are not drawn.
+struct OnPage {
+    name: &'static str,
+    tab: u32,
+    begin: fn(&mut Stage, &mut App),
+    done: fn(&App) -> bool,
+}
+
+impl Step for OnPage {
+    fn name(&self) -> String {
+        self.name.into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &Context) -> Result<(), String> {
+        (self.begin)(stage, app);
+        Ok(())
+    }
+
+    fn done(&mut self, _: &mut Stage, app: &mut App, _: &Context) -> Result<bool, String> {
+        let page = FeatureTab(Kind::Arrange, self.tab);
+        Ok(app.feature_window(page) == Some(false) && (self.done)(app))
+    }
 }
 
 /// In the place of the study of the other patient.
