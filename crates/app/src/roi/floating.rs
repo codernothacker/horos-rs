@@ -9,9 +9,8 @@ use eframe::egui::{self, Align2, Area, Order, RichText, ScrollArea, Ui, vec2};
 const WIDTH: f32 = 300.0;
 
 impl Rois {
-    /// Beside the left edge of the active image, until it is moved, and never over the controls
-    /// above and below the images. In a narrow window the texts of the image are on the left, so
-    /// it is on the right there. False when it was closed.
+    /// Beside the edge of the active image, until it is moved, and never over the controls above
+    /// and below the images. False when it was closed.
     pub(super) fn floating(
         &self,
         ui: &Ui,
@@ -27,16 +26,28 @@ impl Rois {
         let images = rooms
             .fold(free, |all, room| all.union(room))
             .intersect(window);
-        let may = egui::Rect::from_x_y_ranges(window.x_range(), images.y_range());
         let narrow = images.width() < 900.0;
+        let id = ui.scope_id().with(("roi-floating", name, narrow));
+        let mut rows = images.y_range();
+        // The bar with the properties of ROIs may lie on the images.
+        for wide in viewer::places_taken(ctx) {
+            if wide.width() > 400.0 && wide.top() > images.center().y {
+                rows.max = rows.max.min(wide.top() - 6.0);
+            }
+        }
+        // In a narrow window the texts of the image are on the left, so it is on the right
+        // there, below the name of the patient.
         let (at, pivot) = if narrow {
-            let at = images.right_bottom() - vec2(44.0, 4.0);
+            rows.min = (rows.min + 52.0).min(rows.max - 150.0);
+            let at = egui::pos2(images.right() - 44.0, rows.max);
             (at, Align2::RIGHT_BOTTOM)
         } else {
+            // Below the date and the name of the series.
+            rows.min = (rows.min + 100.0).min(rows.max - 300.0);
             (free.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER)
         };
+        let may = egui::Rect::from_x_y_ranges(window.x_range(), rows);
         let mut open = true;
-        let id = ui.scope_id().with(("roi-floating", name, narrow));
         let area = Area::new(id)
             .order(Order::Middle)
             .pivot(pivot)
@@ -57,7 +68,7 @@ impl Rois {
                     });
                 });
                 ui.add_space(2.0);
-                let most = (images.height() - 66.0).max(150.0);
+                let most = (rows.span() - 66.0).max(150.0);
                 // Without the second line it would never get higher than it was at first.
                 ScrollArea::vertical()
                     .max_height(most)

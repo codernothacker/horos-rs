@@ -324,19 +324,15 @@ impl Step for Planes {
         Ok(())
     }
 
-    fn done(
-        &mut self,
-        stage: &mut Stage,
-        app: &mut App,
-        _: &egui::Context,
-    ) -> Result<bool, String> {
+    fn done(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<bool, String> {
         let tab = FeatureTab(Kind::Mpr, self.tab);
         let window = app.features.mpr.window(self.tab);
         if self.refused {
-            // The images are behind it, so nobody asks whether they are ready.
             return Ok(window.is_some_and(|w| w.error().is_some()));
         }
-        Ok(app.feature_window(tab) == Some(false) && stage.settled(app))
+        // The images are behind it, so nobody asks whether they are ready.
+        let ready = app.features.get(Kind::Mpr).settled();
+        Ok(app.feature_window(tab) == Some(false) && ready)
     }
 
     fn check(

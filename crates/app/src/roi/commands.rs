@@ -762,20 +762,13 @@ impl Rois {
         let result = volume.result.as_ref().and_then(|r| r.1.as_ref().ok());
         let missing = result.is_some_and(|r| !r.missing.is_empty()) && self.can_edit();
         let mut fill = None;
-        let mut open = true;
-        let window = egui::Window::new("Volume over the series")
-            .id(ui.scope_id().with("roi-volume"))
-            .collapsible(false)
-            .resizable(false)
-            .open(&mut open);
-        window.show(ui.ctx(), |ui| {
-            ui.set_width(320.0);
+        let open = self.floating(ui, "volume", "Volume over the series", |ui| {
             ui.label(title);
             ui.weak(format!("Series {series}"));
             ui.separator();
             match text {
                 Some(lines) => lines.iter().for_each(|l| {
-                    ui.label(l);
+                    ui.add(egui::Label::new(l).wrap());
                 }),
                 None => {
                     ui.weak("Volume: \u{2026}");

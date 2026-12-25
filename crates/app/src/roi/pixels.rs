@@ -411,20 +411,24 @@ impl Rois {
             if panel.which == Kind::Named && name.is_none() {
                 panel.which = Kind::All;
             }
-            let named = match name.as_deref() {
-                None => "ROIs named like the selected one".into(),
-                Some("") => "ROIs without a name".into(),
-                Some(name) => format!("ROIs named \u{201c}{name}\u{201d}"),
+            let short = |name: &str| match name.char_indices().nth(16) {
+                Some((end, _)) => format!("{}\u{2026}", &name[..end]),
+                None => name.to_owned(),
             };
-            ui.add_enabled_ui(name.is_some(), |ui| {
-                ui.radio_value(&mut panel.which, Kind::Named, named);
+            let named = match name.as_deref() {
+                None => "Same name".into(),
+                Some("") => "Without a name".into(),
+                Some(name) => format!("\u{201c}{}\u{201d}", short(name)),
+            };
+            ui.horizontal(|ui| {
+                ui.add_enabled_ui(name.is_some(), |ui| {
+                    ui.selectable_value(&mut panel.which, Kind::Named, named)
+                        .on_hover_text("ROIs named like the selected one");
+                });
+                ui.selectable_value(&mut panel.which, Kind::All, "All ROIs");
+                ui.selectable_value(&mut panel.which, Kind::Everything, "All pixels")
+                    .on_hover_text("Without looking at ROIs");
             });
-            ui.radio_value(&mut panel.which, Kind::All, "All ROIs");
-            ui.radio_value(
-                &mut panel.which,
-                Kind::Everything,
-                "All pixels, without ROIs",
-            );
             if panel.which != Kind::Everything {
                 ui.horizontal(|ui| {
                     ui.selectable_value(&mut panel.outside, false, "Inside");
@@ -457,16 +461,16 @@ impl Rois {
                         ui.label("Looking for the smallest\u{2026}");
                     }
                 });
-                let words = ["Only values from", "Only values up to"];
-                for (i, words) in words.into_iter().enumerate() {
-                    ui.horizontal(|ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Only values");
+                    for (i, words) in ["from", "up to"].into_iter().enumerate() {
                         ui.checkbox(&mut panel.limited[i], words);
                         ui.add_enabled_ui(panel.limited[i], |ui| {
                             let field = DragValue::new(&mut panel.limits[i]);
                             ui.add(field.speed(1.0).max_decimals(4));
                         });
-                    });
-                }
+                    }
+                });
                 if whole {
                     told(
                         ui,
@@ -504,10 +508,10 @@ impl Rois {
                 None => {}
             }
             let state = match changed {
-                0 => "The files are never changed.".to_owned(),
+                0 => "The files are not changed.".to_owned(),
                 n => format!(
-                    "{} changed. The files are not, and the changes end with the program.",
-                    count(n, "image of the series is", "images of the series are")
+                    "{} changed until the program ends. The files are not.",
+                    count(n, "image is", "images are")
                 ),
             };
             told(ui, state, theme::DIM);
