@@ -17,6 +17,8 @@ viewer-app: DICOM viewer. Not for diagnostic use.
                      With a DICOMDIR it asks what to import, except in tests
   --address LINK     what a link such as dicom-viewer://?methodName=DisplayStudy&... asks for.
                      Nothing may follow. The program asks before it shows something
+                     Others on this computer can see a command line, so name the study by its
+                     StudyInstanceUID rather than by a patient ID
   --backend NAME     auto (default), dx12, vulkan, metal or gl
   --software         use a software adapter (WARP on Windows, lavapipe on Linux)
   --gpu-info         list adapters, check their rendering against the CPU, and exit

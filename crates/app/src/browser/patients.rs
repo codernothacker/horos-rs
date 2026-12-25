@@ -350,7 +350,8 @@ impl Browser {
         if self.interval().is_some() {
             filter.study_date = None;
         }
-        if self.query.album.is_some() || filter != Default::default() {
+        let only = self.query.only.is_some();
+        if only || self.query.album.is_some() || filter != Default::default() {
             let place = inner(top, rect.bottom()).shrink2(vec2(side - 12.0, 0.0));
             split::part(ui, place, "chips", |ui| {
                 self.active_filters(ui);
@@ -411,6 +412,7 @@ impl Browser {
                         }
                         self.form.set_last(last);
                         self.apply_filter();
+                        self.show_all_again();
                     }
                 }
             }

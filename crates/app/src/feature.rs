@@ -215,7 +215,9 @@ pub enum Request {
     /// The list of studies comes to the front.
     ShowStudies,
     /// The list, with the studies of the patient that the order names.
-    ShowPatient(viewer_control::Order),
+    ShowOnly(Vec<StudyId>),
+    /// Something that the user should know, and that is no trouble.
+    Notice(String),
     /// A message for the user in the status bar. Without patient data.
     Trouble(String),
     /// Opens the tab, or brings it to the front.

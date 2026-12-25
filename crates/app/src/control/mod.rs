@@ -24,7 +24,7 @@ use viewer_pacs::Secret;
 /// The only tab.
 pub const TAB: u32 = 1;
 /// Studies of one patient that are looked through for a series.
-const MOST: u32 = 500;
+const MOST: usize = 500;
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -62,15 +62,23 @@ pub struct Match {
 #[derive(Clone, Debug)]
 enum Show {
     Study(StudyId, Option<SeriesId>),
-    List(Order),
+    List(Vec<StudyId>),
 }
 
 impl Match {
     fn show(&self, cx: &FeatureContext) {
         cx.services.ask(match self.show.clone() {
             Show::Study(study, series) => Request::OpenStudy(study, series),
-            Show::List(order) => Request::ShowPatient(order),
+            Show::List(studies) => Request::ShowOnly(studies),
         });
+    }
+
+    /// Nobody was asked before, so the user is told. Without the name of the patient.
+    fn notice(&self) -> &'static str {
+        match self.show {
+            Show::Study(..) => "Another program on this computer has opened a study here.",
+            Show::List(_) => "Another program on this computer has chosen the studies in the list.",
+        }
     }
 
     fn answer(&self) -> Done {
@@ -149,8 +157,9 @@ pub fn find(library: &Library, order: &Order) -> Result<Match, NotDone> {
             patient_id,
             series_uid,
         } => {
-            let mut rows = search(of_patient(patient_id), Some(MOST))?;
+            let mut rows = search(of_patient(patient_id), None)?;
             rows.retain(|r| r.patient_id.trim() == patient_id);
+            rows.truncate(MOST);
             let mut found = Vec::new();
             for row in rows {
                 let series = library.series(row.id).map_err(failed)?;
@@ -178,7 +187,7 @@ pub fn find(library: &Library, order: &Order) -> Result<Match, NotDone> {
             });
             one_patient(&rows)?;
             Ok(Match {
-                show: Show::List(order.clone()),
+                show: Show::List(rows.iter().map(|r| library.shown_in(r.id)).collect()),
                 studies: rows,
             })
         }
@@ -385,6 +394,7 @@ impl Feature for Control {
                     // Whoever has given up does not get it later.
                     if program.send(Ok(found.answer())).is_ok() {
                         found.show(cx);
+                        cx.services.ask(Request::Notice(found.notice().into()));
                     }
                 }
                 Answer::Links(owners) => self.page.owners = owners,

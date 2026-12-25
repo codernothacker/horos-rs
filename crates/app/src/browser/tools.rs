@@ -464,7 +464,7 @@ impl Browser {
             let album = self.overview.album(id);
             album.map_or_else(String::new, |a| a.name.clone())
         });
-        if active.is_empty() && album.is_none() {
+        if active.is_empty() && album.is_none() && self.query.only.is_none() {
             return;
         }
         ui.add_space(4.0);
@@ -474,6 +474,9 @@ impl Browser {
                 && removable(ui, &format!("Album: {name}"))
             {
                 self.show_album(None);
+            }
+            if self.query.only.is_some() && removable(ui, "What another program asked for") {
+                self.show_all_again();
             }
             if active.is_empty() {
                 return;

@@ -377,7 +377,7 @@ impl Browser {
         if let Ok(filter) = self.form.read()
             && filter != self.query.filter
         {
-            self.query.filter = filter;
+            (self.query.filter, self.query.only) = (filter, None);
             self.read_again(Again::Filter);
         }
     }
@@ -385,23 +385,32 @@ impl Browser {
     pub fn clear_filters(&mut self) {
         self.form = FilterForm::default();
         self.apply_filter();
+        self.show_all_again();
     }
 
-    /// The studies of a patient alone, in all of the library. What it is filtered by is to be
-    /// seen, and can be taken away.
-    pub fn show_patient(&mut self, name: &str, id: &str) {
+    /// These studies and no others, until the user takes that away or looks for something else.
+    pub fn show_only(&mut self, studies: Vec<StudyId>) {
         self.show_album(None);
-        self.form = FilterForm::default();
-        self.form.plain.patient_name = name.replace('^', " ");
-        self.form.plain.patient_id = id.to_owned();
-        self.show_filters = true;
-        self.apply_filter();
+        self.clear_filters();
+        self.query.only = Some(studies);
+        self.read_again(Again::Filter);
+    }
+
+    #[cfg(test)]
+    pub fn only(&self) -> Option<&[StudyId]> {
+        self.query.only.as_deref()
+    }
+
+    pub(super) fn show_all_again(&mut self) {
+        if self.query.only.take().is_some() {
+            self.read_again(Again::Filter);
+        }
     }
 
     /// The studies of an album, or all.
     pub fn show_album(&mut self, album: Option<AlbumId>) {
-        if self.query.album != album {
-            self.query.album = album;
+        if self.query.album != album || self.query.only.is_some() {
+            (self.query.album, self.query.only) = (album, None);
             self.read_again(Again::Filter);
         }
     }

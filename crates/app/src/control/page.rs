@@ -157,8 +157,14 @@ impl Page {
         hint(
             ui,
             "For example in a reporting program or on a web page: \
-             dicom-viewer://?methodName=DisplayStudy&PatientID=1234&AccessionNumber=5678. \
+             dicom-viewer://?methodName=DisplayStudy&StudyInstanceUID=1.2.3.4. \
              Any page can have such a link, so you are asked each time before something is shown.",
+        );
+        hint(
+            ui,
+            "PatientID and AccessionNumber are possible, too. But other programs that you run, \
+             and the history of a browser, can see what is in a link: a StudyInstanceUID tells \
+             them nothing about the patient.",
         );
         for (scheme, owner) in &self.owners {
             let on = match *scheme {
@@ -191,7 +197,9 @@ impl Page {
             ui,
             "Such as DisplayStudy, DisplaySeries, DisplayStudyListByPatientName and \
              DisplayStudyListByPatientId, as in Horos. Other computers and web pages cannot ask. \
-             You are not asked again: whoever has the token may show studies at any time.",
+             You are not asked again, but a notice below tells you each time. The token is as \
+             good as access: whoever has it can show studies here at any time, and learns \
+             which ones there are. Give it only to programs that you trust.",
         );
         field(ui, "Port for programs", &mut form.port, 70.0, "8080");
         match &self.runs {

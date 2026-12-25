@@ -2059,12 +2059,11 @@ impl App {
             R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
             R::SaveSettings => self.save_settings(),
             R::ShowStudies => self.list_in_front(),
-            R::ShowPatient(order) => {
-                if let viewer_control::Order::Patient { name, id } = order {
-                    self.browser.show_patient(&name, &id);
-                    self.list_in_front();
-                }
+            R::ShowOnly(studies) => {
+                self.browser.show_only(studies);
+                self.list_in_front();
             }
+            R::Notice(text) => self.notice = Some(text),
             R::Trouble(text) => self.trouble = Some(text),
             R::Show(tab) => {
                 // It would stay behind the one that covers the screen.

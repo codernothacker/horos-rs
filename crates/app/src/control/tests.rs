@@ -135,6 +135,53 @@ fn a_link_asks_first() {
 }
 
 /// On another thread, as the answer comes when a frame was drawn.
+/// The number of one patient is a part of that of another.
+#[test]
+fn the_list_shows_what_was_meant() {
+    let folder = tempfile::tempdir().unwrap();
+    let data = folder.path().join("numbers");
+    std::fs::create_dir(&data).unwrap();
+    for (name, mut bytes) in make_test_data::pacs::archive() {
+        for (old, new) in [(b"EX-2010 ", b"12      "), (b"EX-2020 ", b"3123    ")] {
+            while let Some(at) = bytes.windows(8).position(|w| w == old) {
+                bytes[at..at + 8].copy_from_slice(new);
+            }
+        }
+        std::fs::write(data.join(name.replace('/', "-")), bytes).unwrap();
+    }
+    let mut p = program(folder.path());
+    let library = app(&mut p).library().unwrap().clone();
+    let job = library.import(vec![data], Default::default()).unwrap();
+    assert_eq!(job.wait().unwrap().failed, 0);
+    let all = rows(&mut p).len();
+    let of = |id: &str| {
+        let rows = library.studies(&StudyQuery::default()).unwrap().rows;
+        let rows = rows.into_iter().filter(|r| r.patient_id == id);
+        rows.map(|r| r.id).collect::<Vec<_>>()
+    };
+    assert!(!of("12").is_empty() && !of("3123").is_empty());
+
+    with(&mut p, |c, cx| {
+        c.page.change(&cx.settings.control).links = true;
+        c.save(cx);
+    });
+    let link = "dicom-viewer://?methodName=DisplayStudyListByPatientId&PatientID=12";
+    app(&mut p).open_link(link);
+    until(&mut p, "question", |a| control(a).question.is_some());
+    p.run_steps(2);
+    p.get_by_label("Show").click();
+    let wanted = of("12").len() as u64;
+    let total = |a: &App| a.browser.total().map(u64::from);
+    until(&mut p, "list", |a| total(a) == Some(wanted));
+    p.run_steps(3);
+    assert_eq!(app(&mut p).browser.only(), Some(&of("12")[..]));
+
+    // It is seen why there are so few, and taken away there.
+    p.get_by_label_contains("What another program asked for")
+        .click();
+    until(&mut p, "all", |a| total(a) == Some(all as u64));
+}
+
 fn call(
     address: SocketAddr,
     token: &str,
@@ -222,6 +269,10 @@ fn a_program_with_the_token() {
     );
     assert!(answer(&mut p, &ask).contains(&uid));
     until(&mut p, "list", |a| a.browser.total().is_some_and(|n| n < 3));
+    // Nobody was asked, so it is said, and without the patient.
+    p.run_steps(2);
+    let said = app(&mut p).notice.clone().unwrap();
+    assert!(said.contains("Another program") && !said.contains(&study.patient_id));
 
     with(&mut p, |c, cx| {
         c.page.change(&cx.settings.control).calls = false;

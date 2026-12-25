@@ -49,7 +49,10 @@ impl Browser {
                 self.select(index, study);
                 self.scroll_to = Some(Reveal::Study(index));
             }
-            None if self.query.album.is_some() || self.query.filter != StudyFilter::default() => {
+            None if self.query.album.is_some()
+                || self.query.only.is_some()
+                || self.query.filter != StudyFilter::default() =>
+            {
                 self.clear_filters();
                 self.show_album(None);
             }
