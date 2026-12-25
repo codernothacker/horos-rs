@@ -118,6 +118,7 @@ async fn client(operation: u8, address: SocketAddr, file: &PathBuf) {
         connect: second,
         association: second,
         response: second,
+        query: second,
         write: second,
         cancel_grace: second,
     };
