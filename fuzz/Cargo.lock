@@ -4611,6 +4611,7 @@ dependencies = [
  "viewer-video",
  "viewer-volume-edit",
  "viewer-web",
+ "zip",
 ]
 
 [[package]]

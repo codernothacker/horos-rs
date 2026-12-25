@@ -41,7 +41,7 @@ fn an_image_with_its_values() {
     assert_eq!(frame.status, 200);
     let body = &frame.body;
     assert_eq!(&body[..4], b"HWF1");
-    assert_eq!(body.len(), 40 + 8 * 8 * 2);
+    assert_eq!(body.len(), 52 + 8 * 8 * 2);
     assert_eq!(body[4..12], [8, 0, 0, 0, 8, 0, 0, 0]);
     let real = |at: usize| f32::from_le_bytes(body[at..at + 4].try_into().unwrap());
     // Pixel n of image i is 7 n + i, less 1024 by its rescale.

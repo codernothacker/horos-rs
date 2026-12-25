@@ -4,12 +4,14 @@ use std::io::Cursor;
 
 use image::codecs::jpeg::JpegEncoder;
 use image::{ExtendedColorType, ImageEncoder};
-use viewer_engine::{CancelToken, DicomSource, FrameSource, LoadedFrame};
+use viewer_engine::{
+    CancelToken, DicomSource, FrameSource, LoadedFrame, ViewTransform, header_edge_labels,
+};
 use viewer_types::{Frame, FrameRef, Pixels, VoiFunction, Window};
 
 /// Larger ones are not sent to a browser. A mammogram has 20 to 30 million pixels.
 const MOST_PIXELS: u64 = 100_000_000;
-const HEADER: usize = 40;
+const HEADER: usize = 52;
 
 /// 8 bits for each colour, without alpha.
 pub(crate) struct Rgb {
@@ -146,11 +148,12 @@ pub(crate) fn shown(loaded: &LoadedFrame, window: Option<(Window, VoiFunction)>)
 
 /// The values themselves for our own viewer, which has the window in the browser.
 ///
-/// 40 bytes, all little-endian: `HWF1`, width, height (u32); kind (0 grey, 1 colour),
+/// 52 bytes, all little-endian: `HWF1`, width, height (u32); kind (0 grey, 1 colour),
 /// function (0 linear, 1 linear exact, 2 sigmoid, 3 a table that is applied already), inverted,
 /// flags (1 compressed with loss, 2 values are rounded) (u8); slope, intercept, centre, width,
-/// height / width of a pixel, frames per second or 0 (f32). Then u16 for each pixel, or three
-/// bytes for a coloured one.
+/// height / width of a pixel, frames per second or 0 (f32); the letters of the left, right, upper
+/// and lower side of the patient, three bytes each with zeros at the end. Then u16 for each pixel,
+/// or three bytes for a coloured one.
 pub(crate) fn values(loaded: &LoadedFrame) -> Vec<u8> {
     let frame = &loaded.frame;
     let window = first_window(loaded);
@@ -205,6 +208,22 @@ pub(crate) fn values(loaded: &LoadedFrame) -> Vec<u8> {
     for v in [slope, intercept, shown[0], shown[1], aspect, rate] {
         out.extend(v.to_le_bytes());
     }
+    let view = ViewTransform {
+        center: [0.0; 2],
+        zoom: 1.0,
+        rotation: 0.0,
+        flip_h: false,
+        flip_v: false,
+        pixel_aspect: loaded.header.pixel_aspect,
+    };
+    let sides = header_edge_labels(&loaded.header, &view);
+    for side in [sides.left, sides.right, sides.top, sides.bottom] {
+        let mut letters = [0; 3];
+        if side.len() <= letters.len() && side.is_ascii() {
+            letters[..side.len()].copy_from_slice(side.as_bytes());
+        }
+        out.extend(letters);
+    }
     debug_assert_eq!(out.len(), HEADER);
     out.append(&mut pixels);
     out
@@ -214,7 +233,7 @@ pub(crate) fn values(loaded: &LoadedFrame) -> Vec<u8> {
 mod tests {
     use super::*;
     use std::sync::Arc;
-    use viewer_engine::FrameHeader;
+    use viewer_engine::{FrameHeader, ImageSides};
 
     fn loaded(values: &[f32], window: Option<Window>) -> LoadedFrame {
         let frame = Frame {
@@ -262,6 +281,19 @@ mod tests {
         }
         // Not a number is not a crash.
         assert_eq!(u16s(&values(&loaded(&[f32::NAN, 1.0], None))).len(), 2);
+    }
+
+    #[test]
+    fn the_sides_of_the_patient_go_along() {
+        let mut image = loaded(&[1.0], None);
+        assert_eq!(values(&image)[40..HEADER], [0; 12]);
+        // A sagittal image: rows run to the back, columns to the feet.
+        let header = FrameHeader {
+            sides: Some(ImageSides::Vectors([[0.0, 1.0, 0.0], [0.0, 0.0, -1.0]])),
+            ..FrameHeader::default()
+        };
+        image.header = Arc::new(header);
+        assert_eq!(&values(&image)[40..HEADER], b"A\0\0P\0\0H\0\0F\0\0");
     }
 
     #[test]

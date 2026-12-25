@@ -12,6 +12,7 @@ import socket
 import ssl
 import sys
 import tempfile
+import time
 import zipfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -21,7 +22,7 @@ import pydicom
 import requests
 from dicomweb_client.api import DICOMwebClient
 from dicomweb_client.session_utils import create_session_from_user_pass
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 ADDRESS, NAME, PASSWORD, PICTURES = sys.argv[1:]
 FOLDER = Path(os.environ.get("VIEWER_WEB_FILES", "."))
@@ -78,7 +79,7 @@ def refused(verify):
 
     for path in ["api/studies", "dicom-web/studies", "api/account"]:
         assert ask(path).status_code in (401, 404), path
-    assert ask("dicom-web/studies", auth=(NAME, "not the password")).status_code == 401
+    assert ask("dicom-web/studies", auth=(NAME, "not the password")).status_code in (401, 429)
     assert ask("", headers={"Host": "elsewhere.example"}).status_code >= 400
     login = {"name": NAME, "password": PASSWORD}
     foreign = {"Origin": "https://elsewhere.example"}
@@ -89,6 +90,13 @@ def refused(verify):
     assert "default-src 'none'" in page.headers["Content-Security-Policy"]
     assert "no-store" in page.headers["Cache-Control"]
     assert not any(h.lower().startswith("access-control") for h in page.headers)
+    # Until the pause after the wrong password is over.
+    for _ in range(60):
+        answer = ask("dicom-web/studies", auth=(NAME, PASSWORD))
+        if answer.status_code != 429:
+            break
+        time.sleep(int(answer.headers["Retry-After"]))
+    assert answer.status_code == 200
     print("everything that has to be refused was refused")
 
 
@@ -106,6 +114,7 @@ def only_here():
 def nothing_covered(page):
     """No control of the viewer lies over another one or over the texts in the corners."""
     names = ["#dock", "#top-left", "#top-right", "#bottom-left", "#bottom-right"]
+    names += ["#side-left", "#side-right", "#side-top", "#side-bottom"]
     boxes = {n: page.locator(n).bounding_box() for n in names}
     boxes = {n: b for n, b in boxes.items() if b and b["width"] and b["height"]}
     assert "#dock" in boxes
@@ -135,7 +144,7 @@ def pages():
     """As a person uses it, with pictures."""
     encrypted = ADDRESS.startswith("https:")
     with sync_playwright() as play:
-        browser = play.chromium.launch(channel=os.environ.get("VIEWER_WEB_BROWSER", "msedge"))
+        browser = play.chromium.launch(channel=os.environ.get("VIEWER_WEB_BROWSER", "msedge") or None)
         context = browser.new_context(ignore_https_errors=encrypted, accept_downloads=True)
         page = context.new_page()
         wrong, elsewhere = [], []
@@ -157,30 +166,37 @@ def pages():
         page.fill("#name", NAME)
         page.fill("#password", "not the password")
         page.click("#login-form button")
-        page.wait_for_function("document.getElementById('login-error').textContent")
-        # That answer is an error in the console of the browser.
-        wrong.clear()
-        page.wait_for_timeout(1500)
+        expect(page.locator("#login-error")).not_to_be_empty()
         page.fill("#password", PASSWORD)
         page.click("#login-form button")
+        # Failed attempts hold up the next one, longer each time.
+        for _ in range(20):
+            page.wait_for_timeout(1500)
+            if page.locator("#list").is_visible():
+                break
+            assert "Try again in" in page.inner_text("#login-error")
+            page.click("#login-form button")
         page.wait_for_selector("#list:not([hidden]) #rows tr")
+        wrong.clear()
         assert page.locator("#rows tr").count() == 4
         shoot("list")
         cookies = context.cookies()
         assert cookies and all(c["httpOnly"] and c["sameSite"] == "Strict" for c in cookies)
-        assert all(c["secure"] == encrypted for c in cookies)
+        assert all(c["secure"] for c in cookies)
         page.fill("#text", "EX-2103")
         page.click("#search button")
-        page.wait_for_function("document.querySelectorAll('#rows tr').length === 1")
+        expect(page.locator("#rows tr")).to_have_count(1)
         page.fill("#text", "")
         page.click("#search button")
-        page.wait_for_function("document.querySelectorAll('#rows tr').length === 4")
+        expect(page.locator("#rows tr")).to_have_count(4)
 
         page.locator("#rows tr", has_text="Study 2100").click()
         page.wait_for_selector("#viewer:not([hidden])")
-        page.wait_for_function("document.getElementById('bottom-left').textContent !== ''")
+        expect(page.locator("#bottom-left")).not_to_be_empty()
         page.wait_for_timeout(1000)
         shoot("viewer")
+        sides = [page.inner_text(f"#side-{s}") for s in ["left", "right", "top", "bottom"]]
+        assert sides == ["R", "L", "A", "P"], sides
         first = pixels(page)
         assert first > 0, "the image is black"
         # Scroll, window, zoom and play.

@@ -78,7 +78,16 @@ pub(crate) fn admit(method: &Method, uri: &Uri, headers: &HeaderMap, door: &Door
         return Err(Refusal(414, "the address is too long"));
     }
     let host = single(headers, &header::HOST)?.ok_or(Refusal(400, "the host is missing"))?;
-    if !is_ours(host, door) {
+    // Some other programs leave the port out. Browsers never do, and it is the name that counts.
+    let browser = [&header::ORIGIN, &HeaderName::from_static("sec-fetch-site")];
+    let bare = host
+        .parse::<Authority>()
+        .is_ok_and(|a| a.host() == a.as_str());
+    let full = match bare && !browser.iter().any(|b| headers.contains_key(*b)) {
+        true => format!("{host}:{}", door.port),
+        false => host.to_owned(),
+    };
+    if !is_ours(&full, door) {
         return Err(Refusal(421, "this computer does not answer for this name"));
     }
     let own = format!("{}://{host}", if door.tls { "https" } else { "http" });
@@ -456,7 +465,9 @@ mod tests {
             "evil.example:3333",
             "127.0.0.1.evil.example:3333",
             "localhost.evil.example:3333",
-            "127.0.0.1",
+            "evil.example",
+            "127.0.0.2",
+            "x@127.0.0.1",
             "127.0.0.1:80",
             "127.0.0.1:",
             "127.0.0.1:99999",
@@ -471,6 +482,12 @@ mod tests {
         ] {
             let got = status(Method::GET, "/", &[("host", bad)]);
             assert_eq!(got, 421, "{bad}");
+        }
+        // Without a port from other programs, but not from a browser.
+        let bare = ("host", "127.0.0.1");
+        assert_eq!(status(Method::GET, "/", &[bare]), 200);
+        for more in [("origin", "http://127.0.0.1"), ("sec-fetch-site", "none")] {
+            assert_eq!(status(Method::GET, "/", &[bare, more]), 421, "{more:?}");
         }
         assert_eq!(status(Method::GET, "/", &[]), 400);
         let twice = [("host", "127.0.0.1:3333"), ("host", "evil.example")];

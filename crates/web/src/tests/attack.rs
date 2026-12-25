@@ -107,7 +107,8 @@ fn other_sites_and_other_names_are_refused() {
     assert_eq!(with(&own, ""), 200);
     // DNS rebinding: a page of somebody else whose name now leads to this computer.
     assert_eq!(with(&format!("rebound.example:{port}"), ""), 421);
-    assert_eq!(with("127.0.0.1", ""), 421);
+    assert_eq!(with("rebound.example", ""), 421);
+    assert_eq!(with("127.0.0.1", "Sec-Fetch-Site: same-origin\r\n"), 421);
     assert_eq!(with(&own, "Origin: http://evil.example\r\n"), 403);
     assert_eq!(with(&own, "Origin: null\r\n"), 403);
 

@@ -176,7 +176,7 @@ function closeStudy() {
   $("series").replaceChildren();
   $("about").textContent = "";
   $("stage-note").textContent = "";
-  for (const id of ["top-left", "top-right", "bottom-left", "bottom-right"]) $(id).textContent = "";
+  for (const id of ["top-left", "top-right", "bottom-left", "bottom-right", "side-left", "side-right", "side-top", "side-bottom"]) $(id).textContent = "";
   draw();
 }
 
@@ -237,19 +237,20 @@ const key = (i) => `${series.id}/${i}`;
 
 function parse(buffer) {
   const data = new DataView(buffer);
-  if (buffer.byteLength < 40 || data.getUint32(0) !== 0x48574631) throw new Error("This is not an image.");
+  if (buffer.byteLength < 52 || data.getUint32(0) !== 0x48574631) throw new Error("This is not an image.");
   const real = (at) => data.getFloat32(at, true);
   const image = {
     width: data.getUint32(4, true), height: data.getUint32(8, true),
     colour: data.getUint8(12) === 1, method: data.getUint8(13), inverted: data.getUint8(14) === 1,
     lossy: (data.getUint8(15) & 1) !== 0,
     slope: real(16), intercept: real(20), center: real(24), span: real(28), aspect: real(32) || 1, rate: real(36),
+    sides: [40, 43, 46, 49].map((at) => String.fromCharCode(...new Uint8Array(buffer, at, 3)).replaceAll("\0", "")),
     bytes: buffer.byteLength,
   };
   const size = image.width * image.height * (image.colour ? 3 : 2);
-  if (buffer.byteLength !== 40 + size) throw new Error("This is not an image.");
+  if (buffer.byteLength !== 52 + size) throw new Error("This is not an image.");
   // All browsers run on little-endian computers.
-  image.pixels = image.colour ? new Uint8Array(buffer, 40) : new Uint16Array(buffer, 40);
+  image.pixels = image.colour ? new Uint8Array(buffer, 52) : new Uint16Array(buffer, 52);
   return image;
 }
 
@@ -388,6 +389,7 @@ function texts(image) {
   lines("top-right", [study.description, series.description, `${day(study.date)} ${time(study.time)}`.trim()]);
   const state = failed.has(key(index)) ? "" : "Loading…";
   lines("bottom-left", [`Image ${index + 1}/${series.frames}`, image ? "" : state, image && image.lossy ? "Compressed with loss" : ""]);
+  ["left", "right", "top", "bottom"].forEach((side, i) => { $(`side-${side}`).textContent = image ? image.sides[i] : ""; });
   let levels = "";
   if (image && !image.colour) levels = image.method === 3 ? "Table of the file" : `W ${short(view.span)}  L ${short(view.center)}`;
   lines("bottom-right", [levels, "Not for diagnostic use"]);
