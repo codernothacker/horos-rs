@@ -611,6 +611,8 @@ struct SwapChain {
     resources: Vec<Direct3D12::ID3D12Resource>,
     /// Handle is freed in [`Self::release_resources()`]
     waitable: Option<Foundation::HANDLE>,
+    /// Not in the original.
+    pace: crate::pace::Pace,
     acquired_count: usize,
     present_mode: wgt::PresentMode,
     format: wgt::TextureFormat,
@@ -1500,9 +1502,12 @@ impl crate::Surface for Surface {
         // For high latency extra buffers seems excessive, so go with a minimum of 3 and beyond that add 1.
         let swap_chain_buffer = (config.maximum_frame_latency + 1).min(16);
 
+        // DXGI keeps its signs when the size changes.
+        let mut pace = crate::pace::Pace::default();
         let swap_chain = match self.swap_chain.write().take() {
             //Note: this path doesn't properly re-initialize all of the things
             Some(sc) => {
+                pace = sc.pace;
                 let raw = unsafe { sc.release_resources() };
                 let result = unsafe {
                     raw.ResizeBuffers(
@@ -1698,6 +1703,7 @@ impl crate::Surface for Surface {
             raw: swap_chain,
             resources,
             waitable,
+            pace,
             acquired_count: 0,
             present_mode: config.present_mode,
             format: config.format,
@@ -1735,7 +1741,11 @@ impl crate::Surface for Surface {
             wgt::Dx12UseFrameLatencyWaitableObject::None
             | wgt::Dx12UseFrameLatencyWaitableObject::DontWait => {}
             wgt::Dx12UseFrameLatencyWaitableObject::Wait => {
-                unsafe { sc.wait(timeout) }?;
+                // Not in the original, which goes on after a timeout as if nothing had happened.
+                let mut pace = sc.pace;
+                let waited = pace.wait(|| unsafe { sc.wait(timeout) });
+                sc.pace = pace;
+                waited?;
             }
         }
 

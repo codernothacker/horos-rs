@@ -12,11 +12,16 @@ Changed:
   up to two minutes (`src/patient.rs`, new). Then the viewer ends as with a lost device, and
   starts again (`crates/app/src/restart.rs`). The original panics after one second. A single call of a driver can take longer than that: compiling a shader, a large upload, or
   anything on a busy computer.
-- `src/lib.rs`: has that module.
+- `src/dx12/mod.rs`: when a frame takes longer than a second, the wait for its end times out, and
+  the original goes on as if it had ended. From then on it always has one frame too many under
+  way, also after the window gets another size. This one waits once more after that
+  (`src/pace.rs`, new).
+- `src/lib.rs`: has both modules.
 
-To take a new version of wgpu: look whether `CONTEXT_LOCK_TIMEOUT_SECS` in its
+To take a new version of wgpu: look whether `acquire_texture` in its `src/dx12/mod.rs` still
+ignores that `wait` gives `false`. If it does, make that change again. Then look whether `CONTEXT_LOCK_TIMEOUT_SECS` in its
 `src/gles/wgl.rs` is still short. If it is, copy the new wgpu-hal here and make the same changes.
-If not, remove the folder and both `[patch.crates-io]`. The test
+If neither is needed any more, remove the folder and both `[patch.crates-io]`. The test
 `crates/render/tests/vendored.rs` fails until one of them is done.
 
 ## egui-wgpu 0.38.1

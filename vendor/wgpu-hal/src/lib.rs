@@ -266,6 +266,10 @@ pub mod vulkan;
 #[cfg(any(gles_with_std, metal))]
 pub mod patient;
 
+/// Not in the original. Only `dx12` uses it; `metal` is here so that it can be tested on a Mac.
+#[cfg(any(dx12, metal))]
+pub mod pace;
+
 pub mod auxil;
 pub mod api {
     #[cfg(dx12)]
