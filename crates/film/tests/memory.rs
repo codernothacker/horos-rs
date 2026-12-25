@@ -66,6 +66,8 @@ fn none() -> FrameRef {
 struct Mammograms;
 
 const MAMMOGRAM: Image = Image {
+    by_hand: false,
+    changed: false,
     name: "Example^Anna",
     size: [4096, 5120],
     spacing: Some([0.05, 0.05]),

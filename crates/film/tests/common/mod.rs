@@ -16,6 +16,10 @@ pub struct Image {
     /// Between columns, between rows.
     pub spacing: Option<[f64; 2]>,
     pub at_detector: bool,
+    /// The size of the pixels is, and has taken the position away.
+    pub by_hand: bool,
+    /// The values of the pixels are.
+    pub changed: bool,
     pub value: fn(u32, u32) -> f32,
 }
 
@@ -26,6 +30,8 @@ impl Default for Image {
             size: [256, 256],
             spacing: Some([0.5, 0.5]),
             at_detector: false,
+            by_hand: false,
+            changed: false,
             value: |_, _| 0.0,
         }
     }
@@ -36,7 +42,7 @@ impl Image {
         let [width, height] = self.size;
         let geometry = self
             .spacing
-            .filter(|_| !self.at_detector)
+            .filter(|_| !self.at_detector && !self.by_hand)
             .map(|[col, row]| PlaneGeometry {
                 origin: [-60.0, -60.0, 12.0],
                 row_dir: [1.0, 0.0, 0.0],
@@ -64,6 +70,8 @@ impl Image {
             geometry,
             pixel_spacing: self.spacing,
             spacing_at_detector: self.at_detector,
+            by_hand: self.by_hand,
+            changed: self.changed,
             pixel_aspect: self.spacing.map_or(1.0, |[c, r]| r / c),
             slice_thickness: Some(5.0),
             unit: PixelUnit::Hounsfield,
