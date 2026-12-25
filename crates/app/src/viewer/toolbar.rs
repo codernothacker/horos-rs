@@ -7,6 +7,7 @@ use super::fusion::Over;
 use super::icons::Icon;
 use super::key_images::KeyImages;
 use super::mouse::MouseTool;
+use super::own::own_names;
 use super::settings::Annotations;
 use super::slab::{Slab, USUAL};
 use super::{Content, LAYOUTS, Settings, StudyView, Tile, ViewContext, ViewRequest, is_shown};
@@ -86,12 +87,13 @@ pub(super) enum InDock {
     Filter,
     Subtract,
     Navigator,
+    Magnifier,
     Key,
     Volume,
     Do(Tool),
 }
 
-const DOCKED: [Item<InDock>; 27] = {
+const DOCKED: [Item<InDock>; 28] = {
     const fn docked(what: InDock, key: &'static str, name: &'static str, rank: u8) -> Item<InDock> {
         // Those without a rank are only offered.
         let place = if rank > 0 {
@@ -127,6 +129,7 @@ const DOCKED: [Item<InDock>; 27] = {
         docked(D::Key, "key", "Key Image", 10),
         docked(D::Filter, "filter", "Convolution Filters", 0),
         docked(D::Subtract, "subtraction", "Subtraction", 0),
+        docked(D::Magnifier, "magnifier", "Magnifying Glass", 0),
         docked(D::Navigator, "navigator", "Navigator Panel", 0),
         docked(D::Do(Tool::Reset), "reset", "Reset", 0),
         docked(D::Do(Tool::Fit), "fit", "Scale to Fit", 0),
@@ -231,11 +234,11 @@ fn in_list(row: &SeriesRow) -> String {
     format!("{} {}", row.modality, series_title(row))
 }
 
-/// Window and colours of the series on top.
-fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
+/// Window and colours of the series on top. Says whether the opacity table is to be edited.
+fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) -> bool {
     let unit = unit_of(volume);
     let Some(look) = &mut over.look else {
-        return;
+        return false;
     };
     numbers(ui, look, &unit, 42.0);
     let hint = "Instead of the window of the images below";
@@ -244,6 +247,7 @@ fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
     ui.checkbox(&mut look.invert, "Inverted");
     ui.separator();
     opacity_kind(ui, look, &mut over.opacity);
+    let edit = ui.button("Opacity Table Editor\u{2026}").clicked();
     ui.separator();
     if let Some(clut) = cluts(ui, |clut| clut == look.clut) {
         look.clut = clut;
@@ -261,6 +265,7 @@ fn look_on_top(ui: &mut Ui, volume: &SeriesVolume, over: &mut Over) {
             look.window = p.window();
         }
     }
+    edit
 }
 
 /// The planes of the patient.
@@ -418,6 +423,13 @@ impl StudyView {
                     self.toggle_cine(ui.ctx(), cx.settings.cine_rate);
                 }
             }
+            InDock::Magnifier => {
+                let on = self.tools.magnifier;
+                let (side, hint) = (size.control(), "Magnifying glass (Z)");
+                if widgets::plain(ui, side, Glyph::Find, on, hint, "").clicked() {
+                    self.magnify(!on);
+                }
+            }
             InDock::Navigator => {
                 let on = self.tools.navigator_on;
                 let (side, hint) = (size.control(), "Navigator Panel");
@@ -521,7 +533,14 @@ impl StudyView {
             }
             Tool::Windows => return self.layout_menu(ui, cx),
             Tool::Series => return self.series_menu(ui, cx),
-            Tool::Annotations => return annotations(ui, cx),
+            Tool::Annotations => {
+                annotations(ui, cx);
+                if ui.button("Texts and Places\u{2026}").clicked() {
+                    self.edit_texts();
+                    ui.close();
+                }
+                return;
+            }
             Tool::Patient => {
                 let wish = bar::group(ui, "Patient", |ui| {
                     let patients = [
@@ -848,6 +867,7 @@ impl StudyView {
         const WIDTH: f32 = 116.0;
         let now = self.active().and_then(Content::over).map(Over::name);
         let mut chosen = None;
+        let mut edit = false;
         bar::rows(ui, |ui| {
             ui.set_min_width(WIDTH);
             let shown = now.as_deref().unwrap_or(OFF);
@@ -877,12 +897,18 @@ impl StudyView {
                     true,
                     |ui| {
                         if let Some((volume, over)) = ready {
-                            look_on_top(ui, &volume, over);
+                            edit = look_on_top(ui, &volume, over);
+                        }
+                        if edit {
+                            ui.close();
                         }
                     },
                 );
             });
         });
+        if edit {
+            self.edit_opacity();
+        }
         if let Some(series) = chosen {
             self.lay_over(series, cx);
         }
@@ -1096,7 +1122,7 @@ impl StudyView {
             egui::ScrollArea::vertical()
                 .max_height(height)
                 .show(ui, |ui| {
-                    for name in color_table_names() {
+                    for name in color_table_names().chain(own_names()) {
                         let (rect, _) = ui.allocate_exact_size(vec2(150.0, 20.0), Sense::hover());
                         let strip =
                             egui::Rect::from_min_size(rect.min + vec2(0.0, 4.0), vec2(48.0, 12.0));
@@ -1110,6 +1136,7 @@ impl StudyView {
                         }
                     }
                 });
+            self.own_colour_entries(ui);
             if chosen.is_some() {
                 ui.close();
             }
@@ -1169,6 +1196,7 @@ impl StudyView {
 
     fn window_menu(&mut self, ui: &mut Ui, width: f32) {
         let mut chosen = None;
+        let mut add = false;
         let (usual, file) = self.presets();
         let state = self.active().map(|c| c.viewport.state().window);
         let now = self.active().and_then(|c| c.viewport.windowing());
@@ -1190,6 +1218,10 @@ impl StudyView {
                     chosen = Some(Command::SetWindow(choice));
                 }
             }
+            if ui.button("Add Current WL/WW\u{2026}").clicked() {
+                add = true;
+                ui.close();
+            }
             let mut number = 0;
             for list in [&usual, &file] {
                 if list.is_empty() {
@@ -1209,6 +1241,9 @@ impl StudyView {
                 }
             }
         });
+        if add {
+            self.add_window();
+        }
         if let Some(command) = chosen {
             self.apply(command);
             ui.close();

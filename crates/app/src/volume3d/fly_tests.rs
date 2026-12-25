@@ -454,7 +454,8 @@ fn the_picture_inside_equals_the_reference() {
         let images = s.picture.shown().unwrap().images();
         let looks = super::gpu::plain();
         let viewport = s.size().map(f64::from);
-        let clut = |i, o| gfx.clut(i, o);
+        let tables = looks.tables(|i, o| gfx.clut(i, o));
+        let clut = |i, o| tables.get(i, o);
         let params = super::gpu::display(&images, images[0].size(), viewport, &looks, clut);
         let params = params.unwrap();
         let format = wgpu::TextureFormat::Rgba8Unorm;

@@ -255,6 +255,8 @@ pub struct Rois {
     /// The mouse works on the image, and the values give way.
     pub faded: bool,
     drawings: paint::Drawings,
+    /// Those under the magnifying glass.
+    lens: paint::Drawings,
     /// Of images with very many ROIs, by tile and place in it: those of the last frame that were
     /// not drawn yet, and those of this one.
     sheets: HashMap<(usize, usize), sheet::Kept>,
@@ -357,6 +359,7 @@ impl Rois {
             plain: false,
             faded: false,
             drawings: paint::Drawings::default(),
+            lens: paint::Drawings::default(),
             sheets: HashMap::new(),
             sheets_now: HashMap::new(),
             places: places::Places::default(),

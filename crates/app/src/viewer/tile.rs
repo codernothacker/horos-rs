@@ -10,6 +10,7 @@ use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
 use super::link::{Changed, Follow, Marks};
 use super::made::Recipe;
+use super::magnifier::Lens;
 use super::mouse::{Buttons, Drag};
 use super::order::{By, SavedOrder};
 use super::remade::Joined;
@@ -105,6 +106,9 @@ pub struct Content {
     /// Of the last step: positive, negative, or 0.
     direction: i32,
     wheel: f32,
+    /// The magnifying glass, and the wheel over it.
+    pub(super) lens: Option<Lens>,
+    pub(super) lens_turn: f32,
     pub(super) dragging: Option<Drag>,
     /// By the user, since the other tiles followed for the last time.
     pub changed: Changed,
@@ -263,6 +267,8 @@ impl Content {
             told: None,
             direction: 0,
             wheel: 0.0,
+            lens: None,
+            lens_turn: 0.0,
             dragging: None,
             changed: Changed::NOTHING,
             follow: None,
@@ -768,7 +774,7 @@ impl Content {
     }
 
     /// Places of the cells in points, and in screen pixels.
-    fn places(&self, rect: Rect, scale: f64) -> Vec<(Rect, Area)> {
+    pub(super) fn places(&self, rect: Rect, scale: f64) -> Vec<(Rect, Area)> {
         let px = |v: f32| (f64::from(v) * scale).round();
         let area = Area {
             x: px(rect.left()),
@@ -1114,6 +1120,7 @@ impl Content {
                 } = event
                     && !modifiers.command
                     && !modifiers.ctrl
+                    && !self.turns_lens(modifiers.shift, delta.x + delta.y)
                 {
                     self.wheel -= match unit {
                         egui::MouseWheelUnit::Point => delta.y / POINTS_PER_SLICE,

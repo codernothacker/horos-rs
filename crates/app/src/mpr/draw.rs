@@ -928,10 +928,7 @@ fn what(scene: &Scene, between: &str) -> Vec<(String, Color32)> {
     }
     if let Some(o) = over.filter(|_| scene.show != Show::Base) {
         let share = if scene.show == Show::Both {
-            format!(
-                "{between}{}",
-                opacity_text(o.opacity, o.layer.look.by_value)
-            )
+            format!("{between}{}", opacity_text(o.opacity, &o.layer.look))
         } else {
             String::new()
         };

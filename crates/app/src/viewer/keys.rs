@@ -4,7 +4,9 @@ use super::{StudyView, ViewContext, ViewRequest};
 use crate::roi::TOOLS;
 use crate::theme;
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
-use viewer_engine::{Command, DisplayUnit, WindowChoice, WindowPreset, Zoom, usual_presets};
+use viewer_engine::{
+    Command, DisplayUnit, WindowChoice, WindowPreset, Zoom, own_windows, usual_presets,
+};
 use viewer_roi_tools::Tool;
 
 #[derive(Clone, Debug)]
@@ -22,6 +24,7 @@ enum Act {
     Tool(Tool),
     Undo,
     Redo,
+    Magnifier,
     Smooth,
     Overlays,
     /// The series after the one of the active tile, or the one before.
@@ -124,6 +127,7 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
                 image(Key::H, Command::FlipHorizontal, "Flip left to right"),
                 image(Key::V, Command::FlipVertical, "Flip top to bottom"),
                 image(Key::R, Command::Reset, "Reset"),
+                plain(&[(Key::Z, Act::Magnifier)], "Magnifying glass"),
                 plain(&[(Key::S, Act::Smooth)], "Smooth pixels"),
                 plain(&[(Key::O, Act::Overlays)], "Overlays"),
                 Shortcut {
@@ -174,7 +178,7 @@ fn shortcuts() -> Vec<(&'static str, Vec<Shortcut>)> {
     ]
 }
 
-const MOUSE: [(&str, &str); 15] = [
+const MOUSE: [(&str, &str); 16] = [
     ("Wheel", "Change the image"),
     (
         "Drag",
@@ -190,6 +194,10 @@ const MOUSE: [(&str, &str); 15] = [
     ("Shift + drag", "Zoom"),
     ("Ctrl or Cmd + Alt + drag", "Rotate the image"),
     ("Ctrl or Cmd + wheel", "Zoom"),
+    (
+        "Shift + wheel",
+        "Under the magnifying glass: more or less magnification",
+    ),
     ("Shift + move", "The same point in all tiles"),
     (
         "Double-click",
@@ -241,7 +249,10 @@ impl StudyView {
         let header = content.shown().map(|(_, f)| &f.header);
         let file = header.map(|h| h.presets.clone());
         let factor = header.and_then(|h| h.suv_factor);
-        let usual = usual_presets(&content.row.modality, factor);
+        let modality = &content.row.modality;
+        let mut usual = usual_presets(modality, factor);
+        let gray = header.filter(|h| !h.color);
+        usual.extend(gray.map_or_else(Vec::new, |h| own_windows(modality, &h.unit, factor)));
         (usual, file.unwrap_or_default())
     }
 
@@ -308,6 +319,7 @@ impl StudyView {
             Act::Tool(tool) => self.rois.set_tool(Some(*tool)),
             Act::Undo => self.undo(true),
             Act::Redo => self.undo(false),
+            Act::Magnifier => self.magnify(!self.tools.magnifier),
             Act::Smooth => self.toggle_smooth(cx),
             Act::Overlays => {
                 cx.settings.overlays = !cx.settings.overlays;

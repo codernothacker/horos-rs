@@ -89,6 +89,8 @@ pub enum FlowPart {
     /// Several images in one: thick slabs and fusion.
     Combine,
     Tools,
+    /// The magnifying glass, and own tables, windows and places of texts.
+    Images,
     /// The start screen with the patients.
     Home,
     /// Repeating searches, studies on other nodes, the web server and e-mail.
@@ -247,6 +249,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
                         "tools" => FlowPart::Tools,
+                        "images" => FlowPart::Images,
                         "home" => FlowPart::Home,
                         "data" => FlowPart::Data,
                         "plugins" => FlowPart::Plugins,

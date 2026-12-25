@@ -415,7 +415,7 @@ impl Content {
         if let Some(why) = why.or_else(|| cell.slice_problem()) {
             return vec![Mark::warning(format!("{name} is not laid over: {why}"))];
         }
-        let opacity = opacity_text(over.opacity, look.by_value);
+        let opacity = opacity_text(over.opacity, look);
         // Level and width stay on the line of their numbers.
         let window = unit_of(volume).window(look.window);
         let window = window.replace(' ', "\u{a0}").replace("\u{a0}WW", " WW");

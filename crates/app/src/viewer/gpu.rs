@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use viewer_engine::{LoadedFrame, ViewState, Viewport, color_table, color_table_names};
+use viewer_engine::{ColorTable, LoadedFrame, ViewState, Viewport, named_color_table};
 use viewer_render::wgpu;
 use viewer_render::{
     Affine2, Clut, DisplayParams, GpuClut, GpuImage, Interpolation, Layer, Overlay, RenderError,
@@ -34,8 +34,9 @@ pub struct Gfx {
     uploads: Sender<(Wanted, Weak<OnceLock<Uploaded>>)>,
     /// The device is lost and nothing can be drawn any more.
     lost: AtomicBool,
-    /// Colour tables that were needed until now.
-    tables: Mutex<BTreeMap<&'static str, GpuClut>>,
+    /// Colour tables that were needed until now, by their address: the user can change the one of
+    /// a name.
+    tables: Mutex<BTreeMap<usize, GpuClut>>,
     /// Those of [`CLUTS`] with transparent low values.
     over_tables: Mutex<BTreeMap<(usize, Opacity), GpuClut>>,
     ctx: egui::Context,
@@ -132,16 +133,10 @@ impl Gfx {
     }
 
     /// Sent to the adapter when it is used for the first time.
-    pub fn table(&self, name: &str) -> Option<GpuClut> {
+    pub fn table(&self, table: &'static ColorTable) -> GpuClut {
+        let made = || GpuClut::upload(&self.device, &self.queue, &Clut(*table));
         let mut tables = lock(&self.tables);
-        if let Some(table) = tables.get(name) {
-            return Some(table.clone());
-        }
-        let name = color_table_names().find(|n| *n == name)?;
-        let table = Clut(*color_table(name)?);
-        let table = GpuClut::upload(&self.device, &self.queue, &table);
-        tables.insert(name, table.clone());
-        Some(table)
+        tables.entry(address(table)).or_insert_with(made).clone()
     }
 
     /// For a series over another one.
@@ -375,7 +370,8 @@ struct Prepared {
     voi: VoiFunction,
     invert: bool,
     nearest: bool,
-    table: Option<&'static str>,
+    /// Its address.
+    table: Option<usize>,
     /// Counts overlays; 0 without one.
     overlay: u64,
     fused: Option<Fused>,
@@ -414,20 +410,28 @@ pub enum OnTop {
     Fused(GpuImage, Box<Fused>, u64),
 }
 
+fn address(table: &'static ColorTable) -> usize {
+    std::ptr::from_ref(table).addr()
+}
+
 /// The table that a viewport asks for, if there is one of this name.
 pub fn table_name(viewport: &Viewport) -> Option<&'static str> {
+    table_of(viewport).map(|t| t.0)
+}
+
+fn table_of(viewport: &Viewport) -> Option<(&'static str, &'static ColorTable)> {
     // Colour images have no window, and no table.
     viewport.windowing()?;
     match &viewport.state().clut {
         viewer_engine::Clut::Gray => None,
-        viewer_engine::Clut::Named(name) => color_table_names().find(|n| n == name),
+        viewer_engine::Clut::Named(name) => named_color_table(name),
     }
 }
 
 impl TilePaint {
     fn encode(&self, gpu: &mut TileGpu, screen: &ScreenDescriptor) -> Result<(), RenderError> {
-        let name = table_name(&self.viewport);
-        let table = name.and_then(|n| self.gfx.table(n));
+        let colors = table_of(&self.viewport).map(|t| t.1);
+        let table = colors.map(|t| self.gfx.table(t));
         let above_table = match &self.above {
             Some(OnTop::Fused(_, fused, _)) => {
                 Some(self.gfx.over_table(fused.look.clut, fused.table))
@@ -459,7 +463,7 @@ impl TilePaint {
             voi: params.base.voi,
             invert: params.base.invert,
             nearest: params.base.interpolation == Interpolation::Nearest,
-            table: name,
+            table: colors.map(address),
             overlay: match &self.above {
                 Some(OnTop::Lines(.., id) | OnTop::Fused(.., id)) => *id,
                 None => 0,

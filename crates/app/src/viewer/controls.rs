@@ -102,6 +102,16 @@ impl Stage {
         free.intersect(view)
     }
 
+    /// The same for a high panel, that must not reach the options of the tools above the dock.
+    pub(super) fn for_cards(&self, view: Rect) -> Rect {
+        let free = self.for_panels(view);
+        if self.hidden {
+            return free;
+        }
+        let options = self.options_bottom() - self.card - 6.0;
+        free.with_max_y(free.bottom().min(options))
+    }
+
     /// The strip has its place above that of the pill, which comes and goes.
     fn bottom_of_images(&self) -> f32 {
         if self.strip > 0.0 {
@@ -744,7 +754,10 @@ impl StudyView {
 
     /// The usual windows by name, the values, and all others with the colours in menus.
     fn contrast(&mut self, ui: &mut Ui, room: f32, height: f32) {
-        let (usual, _) = self.presets();
+        let (mut usual, _) = self.presets();
+        // Who makes a window wants it at hand.
+        let own = viewer_engine::own();
+        usual.sort_by_key(|p| !own.windows.iter().any(|w| w.name == p.name));
         let state = self.active().map(|c| c.viewport.state().window);
         let now = self.active().and_then(|c| c.viewport.windowing());
         let now = now.map(|w| w.window);

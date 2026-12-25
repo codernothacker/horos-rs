@@ -1,6 +1,7 @@
 //! The menus "2D Viewer" and "ROI" of the menu bar, in the order and with the words of Horos.
 //! They do the same as the toolbar and the keys.
 
+use super::own::own_names;
 use super::settings::Annotations;
 use super::toolbar::VIEWS;
 use super::{Content, KeyImages, StudyView, ViewContext, ViewRequest};
@@ -13,7 +14,7 @@ use viewer_engine::{Clut, Command, WindowChoice, Zoom, color_table_names};
 /// Tiles below each other and side by side.
 const TILES: u32 = 4;
 
-fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
+pub(super) fn entry(ui: &mut Ui, text: &str, key: &str) -> bool {
     ui.add(Button::new(text).shortcut_text(search::key(key)))
         .clicked()
 }
@@ -108,6 +109,8 @@ impl StudyView {
         ui.add_enabled_ui(active, |ui| {
             search::sub(ui, "Window Width & Level", |ui| self.window_entries(ui));
             search::sub(ui, "Color Look Up Table", |ui| self.colour_entries(ui));
+            self.opacity_entries(ui);
+            self.magnifier_entries(ui, &mut cx.settings.magnifier);
             let several = self.active().is_some_and(Content::can_be_thick);
             ui.add_enabled_ui(several, |ui| {
                 search::sub(ui, "Thick Slab", |ui| {
@@ -199,7 +202,7 @@ impl StudyView {
         });
     }
 
-    fn annotation_menu(&self, ui: &mut Ui, cx: &mut ViewContext) {
+    fn annotation_menu(&mut self, ui: &mut Ui, cx: &mut ViewContext) {
         let s = &mut *cx.settings;
         search::sub(ui, "Annotations", |ui| {
             let now = s.level();
@@ -213,6 +216,11 @@ impl StudyView {
                 if ui.radio(now == level, text).clicked() {
                     s.set_level(level);
                 }
+            }
+            ui.separator();
+            if entry(ui, "Choose Texts and Places\u{2026}", "") {
+                self.edit_texts();
+                ui.close();
             }
             ui.separator();
             ui.checkbox(&mut s.reference_lines, "Display Cross Reference Lines");
@@ -229,6 +237,10 @@ impl StudyView {
         }
         if entry(ui, "Full Dynamic", "") {
             chosen = Some(Command::SetWindow(WindowChoice::AutoRange));
+        }
+        if entry(ui, "Add Current WL/WW\u{2026}", "") {
+            self.add_window();
+            ui.close();
         }
         let (usual, file) = self.presets();
         let mut number = 0;
@@ -262,7 +274,7 @@ impl StudyView {
             chosen = Some(Clut::Gray);
         }
         ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
-            for name in color_table_names() {
+            for name in color_table_names().chain(own_names()) {
                 let on = matches!(&now, Some(Clut::Named(n)) if n == name);
                 if ui.radio(on, name).clicked() {
                     chosen = Some(Clut::Named(name.into()));
@@ -272,6 +284,7 @@ impl StudyView {
         if let Some(clut) = chosen {
             self.apply(Command::SetClut(clut));
         }
+        self.own_colour_entries(ui);
     }
 
     fn tiling_menus(&mut self, ui: &mut Ui, active: bool, cx: &mut ViewContext) {

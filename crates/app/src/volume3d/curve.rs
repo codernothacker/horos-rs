@@ -535,7 +535,7 @@ mod tests {
     fn colour_tables_replace_colours_only() {
         let mut curve = Curve::of(Preset::MrSurface, WINDOW).unwrap();
         let opacity = curve.opacity().to_vec();
-        for clut in 0..CLUTS.len() {
+        for (clut, _) in CLUTS.offered() {
             curve.use_table(clut);
             assert_eq!(curve.opacity(), opacity);
             assert!(curve.is_usable(), "{clut}");

@@ -652,7 +652,8 @@ fn compare(p: &mut Program, tab: u32) {
         let size = [expected.place[2], expected.place[3]];
         let picture = &s.pictures[expected.view as usize];
         let images = picture.images().unwrap();
-        let params = display(images, size, &looks, |i, opacity| gfx.clut(i, opacity)).unwrap();
+        let tables = looks.tables(|i, opacity| gfx.clut(i, opacity));
+        let params = display(images, size, &looks, |i, o| tables.get(i, o)).unwrap();
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let shown = headless::render(&gfx.device, &gfx.queue, &params, size, format).unwrap();
         let (mut edges, mut bright) = (0, 0);

@@ -474,6 +474,38 @@ impl Rois {
         self.on_screen.extend(on);
     }
 
+    /// The outlines again under the magnifying glass.
+    pub fn paint_lens(&mut self, ui: &Ui, canvas: Canvas, settings: &Settings) {
+        if !settings.shown {
+            return;
+        }
+        let mut canvas = [canvas];
+        self.prepare(&mut canvas);
+        let [canvas] = &canvas;
+        let painter = ui.painter().with_clip_rect(canvas.rect);
+        let shown = self.document.rois(canvas.key);
+        let shown = shown.map(|(id, roi)| Now {
+            id: Some(id),
+            roi: Arc::clone(roi),
+            selected: false,
+            moving: false,
+        });
+        let shown: Vec<Now> = shown.collect();
+        // They are kept for another scale than those of the image.
+        std::mem::swap(&mut self.drawings, &mut self.lens);
+        let mut pen = Pen::new(&painter, shown.len());
+        for now in &shown {
+            self.outline(ui, &mut pen, canvas, now, shown.len() > MANY);
+        }
+        let place = (usize::MAX, 0);
+        let mut kept = self.sheets.remove(&place);
+        pen.finish(&mut kept);
+        if let Some(kept) = kept {
+            self.sheets_now.insert(place, kept);
+        }
+        std::mem::swap(&mut self.drawings, &mut self.lens);
+    }
+
     fn outline(&mut self, ui: &Ui, pen: &mut Pen, canvas: &Canvas, now: &Now, many: bool) {
         let painter = pen.painter;
         let roi = &now.roi;
@@ -802,6 +834,7 @@ impl Rois {
     /// The study is behind another tab.
     pub fn hide(&mut self) {
         self.drawings.clear();
+        self.lens.clear();
         self.labels.clear();
         self.on_screen.clear();
     }
@@ -818,6 +851,7 @@ impl Rois {
     /// After all of them.
     pub fn end_paint(&mut self, ctx: &Context) {
         self.drawings.end_frame();
+        self.lens.end_frame();
         // The note about values that are left out is written before the ROIs.
         if self.places.end_frame() || self.crowded != self.crowded_before {
             ctx.request_repaint();
