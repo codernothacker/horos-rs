@@ -97,6 +97,11 @@ impl Step for Size {
         format!("width-{:.0}", self.0)
     }
 
+    /// Everything is made anew in another size, here without a graphics card.
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
     fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
         let height = if self.0 > 1500.0 { 960.0 } else { 700.0 };
         let size = ViewportCommand::InnerSize(vec2(self.0, height));
