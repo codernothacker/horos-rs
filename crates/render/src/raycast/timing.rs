@@ -113,10 +113,15 @@ fn measure_way(
     };
     let started = Instant::now();
     let text = source(kind, places, way);
-    let (layout, pipeline) = pipeline(device, &text, places, false, format).unwrap();
+    let all = Places {
+        bricks: places,
+        masked: false,
+        top: 0,
+    };
+    let (layout, pipeline) = pipeline(device, &text, all, format).unwrap();
     let made = milliseconds(started);
-    let bindings = (&layout, places, false);
-    let trial = Trial::new(device, queue, kind, volume, bindings, format).unwrap();
+    let (bindings, volumes) = ((&layout, all), (volume, None));
+    let trial = Trial::new(device, queue, kind, volumes, bindings, format).unwrap();
     let time = |pixels| {
         let time = trial
             .time(device, queue, &pipeline, pixels, pixels)
@@ -319,6 +324,17 @@ fn where_the_time_goes() {
             picture(gpu, &caster, &job);
         }
     }
+    for shading in [None, Some(Shading::default())] {
+        eprintln!("the first volume in others, shaded {}", shading.is_some());
+        for volume in volumes.iter().take(4) {
+            let top = Top {
+                volume: &volumes[0],
+                transfer: TransferFunction::faint(),
+            };
+            let job = RaycastJob::new(volume, camera, faint(shading), FULL).with_top(top, FULL);
+            picture(gpu, &caster, &job);
+        }
+    }
 }
 
 /// Too faint to end a ray early.
@@ -378,13 +394,16 @@ fn a_spoiled_trial_costs_little() {
     // As a full window does with the software adapter of Windows: 165 ms for a frame, and a second
     // one waits behind it.
     let kind = quiet.kind_of(&mode).unwrap();
-    let made = quiet.made(&device, &queue, kind, &volume, false).unwrap();
+    let places = Places::of(1, false, None).unwrap();
+    let made = quiet
+        .made(&device, &queue, kind, (&volume, None), places)
+        .unwrap();
     let trial = Trial::new(
         &device,
         &queue,
         kind,
-        &volume,
-        (&made.layout, 1, false),
+        (&volume, None),
+        (&made.layout, places),
         kind.format(),
     )
     .unwrap();

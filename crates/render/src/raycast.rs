@@ -25,7 +25,7 @@ use crate::upload::{CHUNK_BYTES, array_view, element_count, expect_len, extent};
 use crate::volume::MAX_BRICKS;
 use crate::{
     GpuImage, GpuVolume, PASS_SAMPLES, RenderError, SOFTWARE_PASS_SAMPLES, ScalarFormat, SlabMode,
-    support,
+    VolumeShape, support,
 };
 use scene::{combine, inverse, minus};
 use std::ops::Range;
@@ -87,6 +87,18 @@ pub enum RayMode {
     Volume(VolumeLook),
 }
 
+/// Another volume in a volume rendering, for example PET in CT. Both are where their own
+/// geometry says, in the same patient space. It is not shaded, and neither the mask of the first
+/// one nor [`Raycaster::pick`] knows it.
+///
+/// Where both have something, they are mixed as the materials they are: their densities add up,
+/// and each gives as much of the colour as it takes of the light. So the order does not matter.
+#[derive(Clone, Debug)]
+pub struct Top<'a> {
+    pub volume: &'a GpuVolume,
+    pub transfer: TransferFunction,
+}
+
 /// What to compute.
 #[derive(Clone, Debug)]
 pub struct RaycastJob<'a> {
@@ -97,6 +109,8 @@ pub struct RaycastJob<'a> {
     pub mask: Option<&'a VolumeMask>,
     /// The longest distance in mm between samples; see [`Quality::gap`].
     pub gap: f64,
+    /// For volume rendering only: two projections are two pictures, one laid over the other.
+    pub top: Option<Top<'a>>,
 }
 
 impl<'a> RaycastJob<'a> {
@@ -109,8 +123,47 @@ impl<'a> RaycastJob<'a> {
             crop: None,
             mask: None,
             gap: quality.gap * voxel_distance(volume),
+            top: None,
         }
     }
+
+    /// Lays another volume into it, with samples close enough for both. Only volumes that are
+    /// metres apart get fewer samples, because a ray has [`MAX_RAY_SAMPLES`].
+    pub fn with_top(mut self, top: Top<'a>, quality: Quality) -> Self {
+        let longest = reach(self.volume, top.volume);
+        self.gap = (quality.gap * voxel_distance(top.volume))
+            .min(self.gap)
+            .max(longest / f64::from(MAX_RAY_SAMPLES - 2));
+        self.top = Some(top);
+        self
+    }
+
+    /// The longest way of a ray through all of it, mm.
+    pub fn longest(&self) -> f64 {
+        let all = match &self.top {
+            Some(top) => reach(self.volume, top.volume),
+            None => CropBox::whole(&self.volume.shape).longest(),
+        };
+        // The crop box cuts both.
+        self.crop.as_ref().map_or(all, |c| all.min(c.longest()))
+    }
+}
+
+/// The longest way of a ray from one of the volumes to the end of the other, mm.
+fn reach(a: &GpuVolume, b: &GpuVolume) -> f64 {
+    let corners = [a, b].map(|volume| {
+        let CropBox { center, half_axes } = CropBox::whole(&volume.shape);
+        (0..8).map(move |i: usize| {
+            let side = |bit: usize| if i >> bit & 1 == 0 { -1.0 } else { 1.0 };
+            combine(center, [0, 1, 2].map(|k| (side(k), half_axes[k])))
+        })
+    });
+    let corners: Vec<Vec3> = corners.into_iter().flatten().collect();
+    let far = |a: &Vec3, b: &Vec3| dot(minus(*a, *b), minus(*a, *b));
+    let pairs = corners
+        .iter()
+        .flat_map(|a| corners.iter().map(move |b| far(a, b)));
+    pairs.fold(0.0, f64::max).sqrt()
 }
 
 /// Between the closest neighbours, in mm.
@@ -345,6 +398,22 @@ struct Params {
     unmasked: u32,
 }
 
+/// `Top` in raycast_top.wgsl.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct TopParams {
+    from_base: [[f32; 4]; 3],
+    dims: [i32; 3],
+    first: f32,
+    grid: [i32; 3],
+    scale: f32,
+    step: [i32; 3],
+    unused: f32,
+}
+
+/// Of colours and opacity.
+type Table = Vec<[f32; 4]>;
+
 /// The `mode` of the shader for volume rendering; projections have 0 to 2.
 const VOLUME: u32 = 3;
 
@@ -377,33 +446,27 @@ impl RaycastJob<'_> {
                 "the distance between samples must be positive",
             ));
         }
+        if self.top.is_some() && !matches!(self.mode, RayMode::Volume(_)) {
+            return Err(RenderError::InvalidRaycast(
+                "a projection has one volume; lay the picture of the other over it",
+            ));
+        }
         let g = &shape.first_slice;
-        let to_voxel = inverse([
-            g.row_dir.map(|v| v * g.col_spacing),
-            g.col_dir.map(|v| v * g.row_spacing),
-            shape.slice_step,
-        ])?;
+        let to_voxel = inverse(steps(shape))?;
         let turned = |v: Vec3| to_voxel.map(|row| dot(row, v));
 
-        let whole = CropBox::whole(shape);
-        let mut longest = whole.longest();
         // Without a crop box every point is in the middle of it.
         let mut crop = [[0.0; 4]; 3];
         if let Some(cut) = &self.crop {
             let rows = inverse(cut.half_axes)?;
-            longest = longest.min(cut.longest());
             let first = minus(g.origin, cut.center);
-            let axes = [
-                g.row_dir.map(|v| v * g.col_spacing),
-                g.col_dir.map(|v| v * g.row_spacing),
-                shape.slice_step,
-            ];
+            let axes = steps(shape);
             crop = rows.map(|row| {
                 let [x, y, z] = axes.map(|axis| dot(row, axis));
                 [x, y, z, dot(row, first)]
             });
         }
-        let max_count = (longest / self.gap).ceil() + 1.0;
+        let max_count = (self.longest() / self.gap).ceil() + 1.0;
         if max_count.is_nan() || max_count > f64::from(MAX_RAY_SAMPLES) {
             return Err(RenderError::InvalidRaycast(
                 "too many samples; choose a larger distance between them",
@@ -495,8 +558,51 @@ impl RaycastJob<'_> {
             RayMode::Volume(_) => 2,
         };
         // Six more samples for the slope.
-        base + 6 * u32::from(shaded) + u32::from(self.mask.is_some())
+        let first = base + 6 * u32::from(shaded) + u32::from(self.mask.is_some());
+        first + 2 * u32::from(self.top.is_some())
     }
+
+    /// The parameters and the table of the volume on top.
+    fn top_params(&self) -> Result<Option<(TopParams, Table)>, RenderError> {
+        let Some(top) = &self.top else {
+            return Ok(None);
+        };
+        let shape = &top.volume.shape;
+        let to_voxel = inverse(steps(shape))?;
+        let first = minus(
+            self.volume.shape.first_slice.origin,
+            shape.first_slice.origin,
+        );
+        let axes = steps(&self.volume.shape);
+        let from_base = to_voxel.map(|row| {
+            let [x, y, z] = axes.map(|axis| dot(row, axis));
+            [x, y, z, dot(row, first)].map(|v| v as f32)
+        });
+        if !from_base.iter().flatten().all(|v| v.is_finite()) {
+            return Err(RenderError::DegenerateGeometry);
+        }
+        let (table, first, scale) = top.transfer.table();
+        let params = TopParams {
+            from_base,
+            dims: shape.dims.map(|n| n as i32),
+            first,
+            grid: top.volume.bricks.grid.map(|n| n as i32),
+            scale,
+            step: top.volume.bricks.step.map(|n| n as i32),
+            unused: 0.0,
+        };
+        Ok(Some((params, table)))
+    }
+}
+
+/// From a voxel to its neighbours, in patient space.
+fn steps(shape: &VolumeShape) -> [Vec3; 3] {
+    let g = &shape.first_slice;
+    [
+        g.row_dir.map(|v| v * g.col_spacing),
+        g.col_dir.map(|v| v * g.row_spacing),
+        shape.slice_step,
+    ]
 }
 
 /// Output of a [`Raycaster`], for one size and kind of [`RayMode`].
@@ -633,15 +739,73 @@ fn shader(kind: Kind, bricks: u32, masked: bool) -> String {
     source + &fragment(call, kind == Kind::ProjectBits)
 }
 
-/// Textures for the bricks of a volume. Every adapter allows 16, and the mask is one.
-fn places_beside(mask: bool, bricks: usize) -> Result<u32, RenderError> {
-    let places = brick_places(bricks).min(MAX_BRICKS - u32::from(mask));
-    if bricks > places as usize {
-        return Err(RenderError::Unsupported {
-            what: "a mask for a volume in 16 bricks",
-        });
+/// The same for a volume rendering with another volume in it, whose parameters, table and
+/// textures come after everything else.
+fn shader_with_top(places: Places) -> String {
+    let first = places.beside_top();
+    let mut source = shader(Kind::Render, places.bricks, places.masked);
+    source += include_str!("raycast_top.wgsl");
+    source += &format!(
+        "
+        @group(0) @binding({first}) var<uniform> top: Top;
+        @group(0) @binding({}) var<uniform> top_transfer: array<vec4f, 1024>;\n",
+        first + 1
+    );
+    source += &brick_source(places.top, first + 2)
+        .replace("interpolate", "interpolate_top")
+        .replace("params.", "top.")
+        .replace("brick", "top_brick");
+    source.replace("render(position", "render_with_top(position")
+}
+
+/// The textures that a shader has: every adapter allows 16.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Places {
+    /// For the bricks of the volume.
+    bricks: u32,
+    masked: bool,
+    /// For those of the one on top, or 0.
+    top: u32,
+}
+
+impl Places {
+    fn of(bricks: usize, masked: bool, top: Option<usize>) -> Result<Self, RenderError> {
+        let top = top.map_or(0, brick_places);
+        let left = MAX_BRICKS.saturating_sub(u32::from(masked) + top);
+        let places = brick_places(bricks).min(left);
+        if bricks > places as usize {
+            return Err(RenderError::Unsupported {
+                what: match top {
+                    0 => "a mask for a volume in 16 bricks",
+                    _ => "a series on top of a volume that is so large",
+                },
+            });
+        }
+        Ok(Self {
+            bricks: places,
+            masked,
+            top,
+        })
     }
-    Ok(places)
+
+    /// Picking does without the volume on top.
+    fn for_job(job: &RaycastJob, kind: Kind) -> Result<Self, RenderError> {
+        let top = job.top.as_ref().filter(|_| kind == Kind::Render);
+        let top = top.map(|t| t.volume.brick_count());
+        Self::of(job.volume.brick_count(), job.mask.is_some(), top)
+    }
+
+    /// The first binding of the volume on top.
+    fn beside_top(self) -> u32 {
+        self.bricks + 2 + u32::from(self.masked)
+    }
+
+    fn source(self, kind: Kind) -> String {
+        match self.top {
+            0 => shader(kind, self.bricks, self.masked),
+            _ => shader_with_top(self),
+        }
+    }
 }
 
 /// What it took to get a shader ready, and how much of its work fits into one submission.
@@ -666,6 +830,7 @@ struct Made {
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     preparation: Preparation,
+    places: Places,
     limit: Arc<Mutex<Limit>>,
 }
 
@@ -719,9 +884,9 @@ fn fitting(speed: f64, most: u64) -> u64 {
 /// Everything for another trial, while a picture is on its way.
 struct Retrial {
     volume: GpuVolume,
+    top: Option<GpuVolume>,
     kind: Kind,
-    places: u32,
-    masked: bool,
+    places: Places,
     layout: wgpu::BindGroupLayout,
     pipeline: wgpu::RenderPipeline,
     most: u64,
@@ -742,9 +907,10 @@ fn note(trials: &Mutex<Vec<Tried>>, tried: Tried) {
 
 impl Retrial {
     fn run(&self, device: &wgpu::Device, queue: &wgpu::Queue) -> Result<f64, RenderError> {
-        let bindings = (&self.layout, self.places, self.masked);
+        let bindings = (&self.layout, self.places);
         let (kind, format) = (self.kind, self.kind.format());
-        let trial = Trial::new(device, queue, kind, &self.volume, bindings, format)?;
+        let volumes = (&self.volume, self.top.as_ref());
+        let trial = Trial::new(device, queue, kind, volumes, bindings, format)?;
         let tried = trial.speed(device, queue, &self.pipeline, self.most, kind)?;
         note(&self.trials, tried);
         Ok(tried.speed)
@@ -786,6 +952,8 @@ pub struct Raycaster {
     pass_samples: u64,
     /// By kind, then masked, then the logarithm of the places for bricks.
     slots: [Slot; 4 * 2 * PLACES],
+    /// Of volume rendering with another volume: by its places, then as those.
+    with_top: [Slot; PLACES * 2 * PLACES],
     trials: Arc<Mutex<Vec<Tried>>>,
 }
 
@@ -812,6 +980,7 @@ impl Raycaster {
                 _ => PASS_SAMPLES,
             },
             slots: std::array::from_fn(|_| Slot::default()),
+            with_top: std::array::from_fn(|_| Slot::default()),
             trials: Arc::default(),
         }
     }
@@ -888,9 +1057,9 @@ impl Raycaster {
             retrial: (pass_samples < self.pass_samples).then(|| {
                 Arc::new(Retrial {
                     volume: job.volume.clone(),
+                    top: job.top.as_ref().map(|t| t.volume.clone()),
                     kind,
-                    places: made.preparation.bricks,
-                    masked: job.mask.is_some(),
+                    places: made.places,
                     layout: made.layout.clone(),
                     pipeline: made.pipeline.clone(),
                     most: self.pass_samples,
@@ -1003,7 +1172,9 @@ impl Raycaster {
             outside: 0.0,
         };
         let projection = self.kind_of(&projection).ok();
-        self.prepare_kinds(device, queue, volume, masked, projection.as_slice())
+        let places = Places::of(volume.brick_count(), masked, None)?;
+        let volumes = (volume, None);
+        self.prepare_kinds(device, queue, volumes, places, projection.as_slice())
     }
 
     /// The other part of it, for volume rendering and for picking.
@@ -1014,7 +1185,23 @@ impl Raycaster {
         volume: &GpuVolume,
         masked: bool,
     ) -> Result<Vec<Preparation>, RenderError> {
-        self.prepare_kinds(device, queue, volume, masked, &[Kind::Render, Kind::Pick])
+        let places = Places::of(volume.brick_count(), masked, None)?;
+        let kinds = [Kind::Render, Kind::Pick];
+        self.prepare_kinds(device, queue, (volume, None), places, &kinds)
+    }
+
+    /// For volume rendering with another volume in it, see [`Top`].
+    pub fn prepare_with_top(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        volume: &GpuVolume,
+        top: &GpuVolume,
+        masked: bool,
+    ) -> Result<Vec<Preparation>, RenderError> {
+        let places = Places::of(volume.brick_count(), masked, Some(top.brick_count()))?;
+        let volumes = (volume, Some(top));
+        self.prepare_kinds(device, queue, volumes, places, &[Kind::Render])
     }
 
     /// The last measurements of the speed.
@@ -1026,14 +1213,14 @@ impl Raycaster {
         &self,
         device: &wgpu::Device,
         queue: &wgpu::Queue,
-        volume: &GpuVolume,
-        masked: bool,
+        volumes: Volumes,
+        places: Places,
         kinds: &[Kind],
     ) -> Result<Vec<Preparation>, RenderError> {
         kinds
             .iter()
             .map(|&kind| {
-                let made = self.made(device, queue, kind, volume, masked)?;
+                let made = self.made(device, queue, kind, volumes, places)?;
                 let mut preparation = made.preparation;
                 if let Some(speed) = &mut preparation.speed {
                     let limit = *lock(&made.limit);
@@ -1059,16 +1246,27 @@ impl Raycaster {
 
     /// Whether a picture of this kind can start without waiting for its shader.
     pub fn is_ready(&self, volume: &GpuVolume, mode: &RayMode, masked: bool) -> bool {
-        places_beside(masked, volume.brick_count()).is_ok_and(|places| {
+        Places::of(volume.brick_count(), masked, None).is_ok_and(|places| {
             self.kind_of(mode)
-                .is_ok_and(|kind| self.slot(kind, places, masked).made.get().is_some())
+                .is_ok_and(|kind| self.slot(kind, places).made.get().is_some())
         })
     }
 
-    fn slot(&self, kind: Kind, places: u32, masked: bool) -> &Slot {
-        // 15 beside a mask counts as 16.
-        let size = places.next_power_of_two().ilog2() as usize;
-        &self.slots[(kind as usize * 2 + usize::from(masked)) * PLACES + size]
+    /// The same for a volume rendering with another volume in it. A combination that has no
+    /// shader is ready, too: [`Self::start`] says why.
+    pub fn is_ready_with_top(&self, volume: &GpuVolume, top: &GpuVolume, masked: bool) -> bool {
+        Places::of(volume.brick_count(), masked, Some(top.brick_count()))
+            .map_or(true, |p| self.slot(Kind::Render, p).made.get().is_some())
+    }
+
+    fn slot(&self, kind: Kind, places: Places) -> &Slot {
+        // 15 beside a mask counts as 16, and so on: what is beside it is always the same.
+        let size = |places: u32| places.next_power_of_two().ilog2() as usize;
+        let masked = usize::from(places.masked);
+        match places.top {
+            0 => &self.slots[(kind as usize * 2 + masked) * PLACES + size(places.bricks)],
+            n => &self.with_top[(size(n) * 2 + masked) * PLACES + size(places.bricks)],
+        }
     }
 
     fn made(
@@ -1076,11 +1274,10 @@ impl Raycaster {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         kind: Kind,
-        volume: &GpuVolume,
-        masked: bool,
+        volumes: Volumes,
+        places: Places,
     ) -> Result<&Made, RenderError> {
-        let places = places_beside(masked, volume.brick_count())?;
-        let slot = self.slot(kind, places, masked);
+        let slot = self.slot(kind, places);
         if let Some(made) = slot.made.get() {
             return Ok(made);
         }
@@ -1090,22 +1287,9 @@ impl Raycaster {
         }
         let format = kind.format();
         let started = Instant::now();
-        let (layout, pipeline) = pipeline(
-            device,
-            &shader(kind, places, masked),
-            places,
-            masked,
-            format,
-        )?;
+        let (layout, pipeline) = pipeline(device, &places.source(kind), places, format)?;
         let shader = started.elapsed();
-        let trial = Trial::new(
-            device,
-            queue,
-            kind,
-            volume,
-            (&layout, places, masked),
-            format,
-        )?;
+        let trial = Trial::new(device, queue, kind, volumes, (&layout, places), format)?;
         let first_use = trial.first_use(device, queue, &pipeline)?;
         let speed = match kind {
             Kind::Pick => None,
@@ -1119,7 +1303,7 @@ impl Raycaster {
         let pass_samples = speed.map_or(self.pass_samples, |s| fitting(s, self.pass_samples));
         let preparation = Preparation {
             what: kind.name(),
-            bricks: places,
+            bricks: places.bricks,
             shader,
             first_use,
             speed,
@@ -1129,6 +1313,7 @@ impl Raycaster {
             layout,
             pipeline,
             preparation,
+            places,
             limit: Arc::new(Mutex::new(Limit::new(
                 speed.unwrap_or(0.0),
                 self.pass_samples,
@@ -1147,19 +1332,18 @@ impl Raycaster {
         params: &Params,
         table: &[[f32; 4]],
     ) -> Result<(&Made, wgpu::BindGroup), RenderError> {
-        let made = self.made(device, queue, kind, job.volume, job.mask.is_some())?;
-        let places = made.preparation.bricks;
+        let places = Places::for_job(job, kind)?;
+        let top = job.top.as_ref().filter(|_| places.top > 0);
+        let volumes = (job.volume, top.map(|t| t.volume));
+        let made = self.made(device, queue, kind, volumes, places)?;
         let mask = job.mask.map(|m| &m.view);
+        let over = match places.top {
+            0 => None,
+            _ => job.top_params()?,
+        };
         let group = checked(device, "a 3D view", || {
-            group(
-                device,
-                queue,
-                &made.layout,
-                (job.volume, places),
-                mask,
-                params,
-                table,
-            )
+            let uniforms = (params, table, over.as_ref());
+            group(device, queue, &made.layout, volumes, places, mask, uniforms)
         })?;
         Ok((made, group))
     }
@@ -1168,24 +1352,28 @@ impl Raycaster {
 fn pipeline(
     device: &wgpu::Device,
     source: &str,
-    places: u32,
-    masked: bool,
+    places: Places,
     format: wgpu::TextureFormat,
 ) -> Result<Pipeline, RenderError> {
     let mut entries = vec![
         crate::display::uniform_entry(0),
         crate::display::uniform_entry(1),
     ];
-    entries.extend((2..places + 2).map(brick_entry));
-    if masked {
+    entries.extend((2..places.bricks + 2).map(brick_entry));
+    if places.masked {
         entries.push(wgpu::BindGroupLayoutEntry {
             ty: wgpu::BindingType::Texture {
                 sample_type: wgpu::TextureSampleType::Uint,
                 view_dimension: wgpu::TextureViewDimension::D3,
                 multisampled: false,
             },
-            ..brick_entry(places + 2)
+            ..brick_entry(places.bricks + 2)
         });
+    }
+    if places.top > 0 {
+        let first = places.beside_top();
+        entries.extend([first, first + 1].map(crate::display::uniform_entry));
+        entries.extend((first + 2..first + 2 + places.top).map(brick_entry));
     }
     crate::display::fullscreen_pipeline(
         device,
@@ -1196,14 +1384,17 @@ fn pipeline(
     )
 }
 
+/// The one that a picture is of, and the one on top.
+type Volumes<'a> = (&'a GpuVolume, Option<&'a GpuVolume>);
+
 fn group(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
-    (volume, places): (&GpuVolume, u32),
+    (volume, top): Volumes,
+    places: Places,
     mask: Option<&wgpu::TextureView>,
-    params: &Params,
-    table: &[[f32; 4]],
+    (params, table, over): (&Params, &[[f32; 4]], Option<&(TopParams, Table)>),
 ) -> wgpu::BindGroup {
     let buffer = |bytes: &[u8]| {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {
@@ -1217,11 +1408,25 @@ fn group(
     };
     let params = buffer(bytemuck::bytes_of(params));
     let table = buffer(bytemuck::cast_slice(table));
+    let over = over.map(|(params, table)| {
+        [
+            buffer(bytemuck::bytes_of(params)),
+            buffer(bytemuck::cast_slice(table)),
+        ]
+    });
     // Unused places need some texture. The shader never picks them.
-    let views = volume.views.iter().cycle().take(places as usize);
+    let views = volume.views.iter().cycle().take(places.bricks as usize);
+    let above = top.map(|t| t.views.iter().cycle().take(places.top as usize));
     let resources = [params.as_entire_binding(), table.as_entire_binding()]
         .into_iter()
-        .chain(views.chain(mask).map(wgpu::BindingResource::TextureView));
+        .chain(views.chain(mask).map(wgpu::BindingResource::TextureView))
+        .chain(over.iter().flatten().map(wgpu::Buffer::as_entire_binding))
+        .chain(
+            above
+                .into_iter()
+                .flatten()
+                .map(wgpu::BindingResource::TextureView),
+        );
     let entries: Vec<_> = (0..)
         .zip(resources)
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
@@ -1400,8 +1605,8 @@ impl Trial {
         device: &wgpu::Device,
         queue: &wgpu::Queue,
         kind: Kind,
-        volume: &GpuVolume,
-        (layout, places, masked): (&wgpu::BindGroupLayout, u32, bool),
+        (volume, top): Volumes,
+        (layout, places): (&wgpu::BindGroupLayout, Places),
         format: wgpu::TextureFormat,
     ) -> Result<Self, RenderError> {
         let shape = &volume.shape;
@@ -1409,11 +1614,7 @@ impl Trial {
         let sides = whole.half_axes.map(|v| 2.0 * dot(v, v).sqrt());
         let mode = match kind {
             Kind::Render => RayMode::Volume(VolumeLook {
-                transfer: TransferFunction::new(vec![TransferPoint {
-                    value: 0.0,
-                    color: [1.0; 3],
-                    opacity: 1e-6,
-                }])?,
+                transfer: TransferFunction::faint(),
                 shading: Some(Shading::default()),
                 background: [0.0; 3],
             }),
@@ -1438,6 +1639,22 @@ impl Trial {
         job.gap = job.gap.max(whole.longest() / 2048.0);
         let (mut params, table) = job.params([Self::SIZE; 2], None)?;
         params.unmasked = 1;
+        // Its own place does not matter, nor the distance between its voxels.
+        job.top = top.map(|volume| Top {
+            volume,
+            transfer: TransferFunction::faint(),
+        });
+        let mut over = job.top_params()?;
+        if let Some((over, _)) = &mut over {
+            // As if both were in the same place, so that every sample needs both.
+            over.from_base = std::array::from_fn(|i| {
+                let scale = over.dims[i] as f32 / params.dims[i] as f32;
+                let mut row = [0.0; 4];
+                (row[i], row[3]) = (scale, 0.5 * scale - 0.5);
+                row
+            });
+        }
+        let masked = places.masked;
         let samples =
             (sides[2] / job.gap).ceil() as u64 * u64::from(job.cost() + u32::from(masked));
         // Outside the memory budget, as both are small and soon gone.
@@ -1469,16 +1686,10 @@ impl Trial {
                     wgpu::TextureUsages::TEXTURE_BINDING,
                 )
             });
-            let bricks = (volume, places);
-            let group = group(
-                device,
-                queue,
-                layout,
-                bricks,
-                mask.as_ref(),
-                &params,
-                &table,
-            );
+            let volumes = (volume, top);
+            let uniforms = (&params, &table[..], over.as_ref());
+            let mask = mask.as_ref();
+            let group = group(device, queue, layout, volumes, places, mask, uniforms);
             // What waits in the queue must not be counted.
             let index = queue.submit([]);
             (attachment, group, AdapterClock::new(device, queue), index)
@@ -1804,13 +2015,14 @@ mod tests {
     #[test]
     fn shaders_translate_for_direct3d_and_opengl() {
         for kind in [Kind::Project, Kind::ProjectBits, Kind::Render, Kind::Pick] {
-            let sizes = [1, 2, 4, 8, 16];
-            for (bricks, masked) in sizes
-                .into_iter()
-                .flat_map(|n| [(n, false), (n.min(15), true)])
-            {
-                let source = shader(kind, places_beside(masked, bricks).unwrap(), masked);
-                let name = format!("{kind:?} {bricks} {masked}");
+            let sizes = [1, 2, 4, 8, 16].into_iter();
+            let alone = sizes.flat_map(|n| [(n, false, None), (n.min(15), true, None)]);
+            let both = [1, 2, 8].into_iter().flat_map(|n| {
+                [(1, false, n), (4, true, n), (16 - n, false, n)].map(|(b, m, n)| (b, m, Some(n)))
+            });
+            for (bricks, masked, top) in alone.chain(both.filter(|_| kind == Kind::Render)) {
+                let source = Places::of(bricks, masked, top).unwrap().source(kind);
+                let name = format!("{kind:?} {bricks} {masked} {top:?}");
                 let module = naga::front::wgsl::parse_str(&source)
                     .unwrap_or_else(|e| panic!("{name}: {}", e.emit_to_string(&source)));
                 // Nothing optional.
@@ -1869,16 +2081,27 @@ mod tests {
     fn bindings_fit_every_adapter() {
         for bricks in 1..=16 {
             for masked in [false, true] {
-                match places_beside(masked, bricks) {
-                    Ok(places) => {
-                        assert!(places as usize >= bricks && places + u32::from(masked) <= 16);
+                match Places::of(bricks, masked, None) {
+                    Ok(p) => {
+                        assert!(p.bricks as usize >= bricks && p.bricks + u32::from(masked) <= 16);
                     }
                     Err(_) => assert!(masked && bricks == 16),
+                }
+                for top in 1..=16usize {
+                    let all = bricks + usize::from(masked) + top.next_power_of_two();
+                    match Places::of(bricks, masked, Some(top)) {
+                        Ok(p) => {
+                            assert!(p.bricks as usize >= bricks && p.top as usize >= top);
+                            assert!(p.bricks + u32::from(masked) + p.top <= 16);
+                        }
+                        Err(_) => assert!(all > 16, "{bricks} {masked} {top}"),
+                    }
                 }
             }
         }
         assert_eq!(TABLE * size_of::<[f32; 4]>(), 16 << 10);
         assert_eq!(size_of::<Params>() % 16, 0);
+        assert_eq!(size_of::<TopParams>(), 96);
     }
 
     #[test]
