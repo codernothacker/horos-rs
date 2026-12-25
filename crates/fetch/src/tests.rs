@@ -79,6 +79,7 @@ fn no_places(host: &str, port: u16) -> io::Result<Vec<Place>> {
 struct Asked<'a> {
     address: &'a Address,
     login: Option<&'a Login>,
+    ask: Ask<'a>,
     plain: bool,
     limits: Limits,
     cancel: &'a AtomicBool,
@@ -92,6 +93,7 @@ impl<'a> Asked<'a> {
         Self {
             address,
             login: None,
+            ask: Ask::default(),
             plain: true,
             limits: limits(),
             cancel: &NO,
@@ -107,6 +109,7 @@ impl<'a> Asked<'a> {
         let fetch = Fetch {
             address: self.address,
             login: self.login,
+            ask: self.ask,
             plain: self.plain,
             limits: self.limits,
             free: &|| Ok(1 << 30),
@@ -398,6 +401,107 @@ fn protected() {
         ..ask(&address, &roots)
     };
     assert!(refused.run().is_err());
+}
+
+#[test]
+fn a_certificate_that_was_confirmed() {
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec();
+    let made = |answers: Vec<Vec<u8>>| {
+        // For another name: only the certificate itself counts.
+        let (config, _) = certificate("somebody");
+        let (at, asked) = serve(answers, Some(config));
+        let address: Address = format!("https://{at}/").parse().unwrap();
+        (address, asked)
+    };
+    static NO: AtomicBool = AtomicBool::new(false);
+    let look = |address: &Address| certificate_of(address, Duration::from_secs(10), &NO);
+
+    let (address, asked) = made(vec![ok.clone(), ok.clone(), ok.clone()]);
+    let shown = look(&address).unwrap();
+    // Nothing was asked of it.
+    assert!(asked.try_recv().is_err());
+    let pinned = |address, pin| Asked {
+        plain: false,
+        ask: Ask {
+            pin: Some(pin),
+            ..Ask::default()
+        },
+        ..Asked::new(address)
+    };
+    assert_eq!(pinned(&address, shown).run().unwrap(), b"hello");
+    asked.recv().unwrap();
+    // Another certificate gets no request, and so no password.
+    let mut other = shown;
+    other[31] ^= 1;
+    let refused = pinned(&address, other).run();
+    assert!(matches!(refused, Err(Error::Certificate)));
+    assert!(asked.try_recv().is_err());
+
+    // It leads to nobody else, and never out of the protection.
+    let (end, _) = serve(vec![ok], None);
+    let (address, _) = made(vec![Vec::new(), moved(&format!("http://{end}/"))]);
+    let shown = look(&address).unwrap();
+    let refused = pinned(&address, shown).run();
+    assert!(matches!(refused, Err(Error::RedirectNotProtected)));
+    let without = pinned(&plain(end), shown).run();
+    assert!(matches!(without, Err(Error::NotProtected)));
+    assert!(matches!(look(&plain(end)), Err(Error::NotProtected)));
+
+    // Neither a server without TLS nor one that says nothing is waited for.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let silent = format!("https://{}/", listener.local_addr().unwrap());
+    let begun = Instant::now();
+    let nothing = certificate_of(&silent.parse().unwrap(), Duration::from_millis(300), &NO);
+    assert!(matches!(nothing, Err(Error::TooSlow)));
+    assert!(begun.elapsed() < Duration::from_secs(5));
+}
+
+#[test]
+fn what_the_answer_is() {
+    struct Told(Option<About>);
+    impl Write for Told {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            assert!(self.0.is_some());
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+    impl Sink for Told {
+        fn begin(&mut self, about: &About) -> io::Result<()> {
+            self.0 = Some(about.clone());
+            Ok(())
+        }
+    }
+    let text = "HTTP/1.1 200 OK\r\nContent-Type: Multipart/x; boundary=A\r\nWarning: 299 - \"m\"\r\n\
+        Content-Length: 1\r\n\r\nx";
+    let (at, asked) = serve(vec![text.into()], None);
+    let address = plain(at);
+    let fetch = Fetch {
+        address: &address,
+        login: None,
+        ask: Ask {
+            accept: "a/b; c=d",
+            pin: None,
+        },
+        plain: true,
+        limits: limits(),
+        free: &|| Ok(1 << 30),
+        cancel: &AtomicBool::new(false),
+        progress: &|_, _| {},
+    };
+    let mut told = Told(None);
+    fetch
+        .run_with(&mut told, no_places, RootCertStore::empty())
+        .unwrap();
+    let about = told.0.unwrap();
+    assert_eq!(
+        (about.kind.as_str(), about.more),
+        ("Multipart/x; boundary=A", true)
+    );
+    let asked = asked.recv().unwrap();
+    assert!(asked.contains("\r\nAccept: a/b; c=d\r\nAccept-Encoding: identity\r\n"));
 }
 
 /// One byte after the other, without an end.

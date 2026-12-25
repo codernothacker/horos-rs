@@ -49,12 +49,14 @@ mod query;
 mod receive;
 mod retrieve;
 mod route;
+mod secret;
 mod send;
 mod service;
 #[cfg(test)]
 mod tests;
 mod transcode;
 mod values;
+mod wado;
 
 pub use auto::{AutoConfig, AutoNode, AutoSearch, AutoState, AutoStudy, Earlier, Found};
 pub use error::{Error, Reason, Result};
@@ -66,5 +68,6 @@ pub use query::{
 pub use retrieve::{
     RetrieveCounts, RetrieveEnd, RetrieveEvent, RetrieveJob, RetrieveReport, RetrieveRequest,
 };
+pub use secret::Secret;
 pub use service::PacsService;
 pub use transcode::uncompressed;

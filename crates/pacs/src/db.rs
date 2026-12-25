@@ -14,7 +14,7 @@ use crate::error::{Error, Reason, Result};
 use crate::model::*;
 
 pub(crate) const FILE_NAME: &str = "pacs.sqlite";
-const VERSION: i64 = 1;
+const VERSION: i64 = 2;
 
 /// Times are Unix milliseconds. `job_file.state` is a `FileState`.
 const SCHEMA: &str = "
@@ -28,7 +28,8 @@ CREATE TABLE node (
     tls TEXT,
     retrieve TEXT NOT NULL,
     for_query INTEGER NOT NULL,
-    for_send INTEGER NOT NULL
+    for_send INTEGER NOT NULL,
+    web TEXT
 );
 CREATE TABLE rule (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -98,6 +99,9 @@ CREATE TABLE activity (
 CREATE INDEX activity_until ON activity (until);
 ";
 
+/// From the version before to each one after 1.
+const CHANGES: [&str; 1] = ["ALTER TABLE node ADD COLUMN web TEXT"];
+
 /// A panic elsewhere rolls its transaction back, so the state is sound.
 pub(crate) fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
@@ -163,6 +167,13 @@ impl Db {
         if found == 0 {
             let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute_batch(SCHEMA)?;
+            tx.pragma_update(None, "user_version", VERSION)?;
+            tx.commit()?;
+        } else if found < VERSION {
+            let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            for change in CHANGES.iter().skip(found as usize - 1) {
+                tx.execute_batch(change)?;
+            }
             tx.pragma_update(None, "user_version", VERSION)?;
             tx.commit()?;
         }
@@ -243,13 +254,15 @@ impl Db {
     pub fn nodes(&self) -> Result<Vec<Node>> {
         let db = lock(&self.0);
         let mut query = db.prepare_cached(
-            "SELECT id, name, host, port, ae_title, tls, retrieve, for_query, for_send
+            "SELECT id, name, host, port, ae_title, tls, retrieve, for_query, for_send,
+                web
              FROM node ORDER BY name COLLATE NOCASE, id",
         )?;
         let mut rows = query.query([])?;
         let mut out = Vec::new();
         while let Some(r) = rows.next()? {
             let tls: Option<String> = r.get(5)?;
+            let web: Option<String> = r.get(9)?;
             out.push(Node {
                 id: r.get(0)?,
                 config: NodeConfig {
@@ -261,6 +274,7 @@ impl Db {
                     retrieve: parse(&r.get::<_, String>(6)?)?,
                     for_query: r.get(7)?,
                     for_send: r.get(8)?,
+                    web: web.as_deref().map(parse).transpose()?,
                 },
             });
         }
@@ -276,6 +290,7 @@ impl Db {
     pub fn save_node(&self, id: Option<NodeId>, c: &NodeConfig) -> Result<NodeId> {
         let tls = c.tls.as_ref().map(json).transpose()?;
         let retrieve = json(&c.retrieve)?;
+        let web = c.web.as_ref().map(json).transpose()?;
         self.write(|tx| {
             let taken: bool = tx.query_row(
                 "SELECT EXISTS (SELECT 1 FROM node WHERE name = ?1 AND id IS NOT ?2)",
@@ -294,12 +309,14 @@ impl Db {
                 tls,
                 retrieve,
                 c.for_query,
-                c.for_send
+                c.for_send,
+                web
             ];
             if let Some(id) = id {
                 let n = tx.execute(
                     "UPDATE node SET name = ?2, host = ?3, port = ?4, ae_title = ?5, tls = ?6,
-                        retrieve = ?7, for_query = ?8, for_send = ?9 WHERE id = ?1",
+                        retrieve = ?7, for_query = ?8, for_send = ?9, web = ?10
+                        WHERE id = ?1",
                     args,
                 )?;
                 return if n == 0 {
@@ -310,7 +327,7 @@ impl Db {
             }
             tx.execute(
                 "INSERT INTO node (id, name, host, port, ae_title, tls, retrieve, for_query,
-                    for_send) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    for_send, web) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 args,
             )?;
             Ok(NodeId(tx.last_insert_rowid()))

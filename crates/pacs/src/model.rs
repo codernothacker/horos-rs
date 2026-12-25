@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use viewer_library::{ImageId, StudyFilter, StudyId, UnixTime};
 
 use crate::error::{Error, Reason, Result};
+use crate::secret::Secret;
 
 macro_rules! id {
     ($($(#[$doc:meta])* $name:ident)*) => {$(
@@ -62,6 +63,79 @@ pub enum RetrieveMethod {
     /// The node opens a connection to our listener, and has to know our
     /// address under our AE title.
     Move,
+    /// From the web address of the node, a study or series at once (DICOMweb, WADO-RS).
+    WadoRs,
+    /// From the web address of the node, one object after the other (WADO-URI). Which there
+    /// are is asked with C-FIND.
+    WadoUri,
+}
+
+impl RetrieveMethod {
+    /// Needs [`NodeConfig::web`].
+    pub fn is_web(self) -> bool {
+        matches!(self, Self::WadoRs | Self::WadoUri)
+    }
+}
+
+/// The web service of a node.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NodeWeb {
+    /// Of the DICOMweb service, below which `studies` is, or that of WADO-URI. As it was
+    /// typed, without a name and a password.
+    pub address: String,
+    /// Blank when the server asks for none.
+    #[serde(default)]
+    pub user: String,
+    #[serde(default)]
+    pub password: Secret,
+    /// SHA-256 of the certificate that the user has compared and confirmed. `None` trusts
+    /// those of the operating system.
+    #[serde(default)]
+    pub certificate: Option<[u8; 32]>,
+    /// The user has agreed to a connection that anybody on the way can read.
+    #[serde(default)]
+    pub plain: bool,
+    /// Searches go there as well (QIDO-RS). Such a node needs no DICOM connection.
+    #[serde(default)]
+    pub query: bool,
+}
+
+impl NodeWeb {
+    pub fn new(address: impl Into<String>) -> Self {
+        Self {
+            address: address.into(),
+            user: String::new(),
+            password: Secret::default(),
+            certificate: None,
+            plain: false,
+            query: false,
+        }
+    }
+
+    pub(crate) fn check(&self) -> Result<()> {
+        let address: viewer_fetch::Address = match self.address.parse() {
+            Ok(address) => address,
+            Err(viewer_fetch::Error::LoginInAddress) => {
+                return Err(Error::Invalid(
+                    "a name and a password do not belong into the web address, but into their fields",
+                ));
+            }
+            Err(_) => return Err(Error::Invalid("this is not a web address")),
+        };
+        if !address.is_secure() && !self.plain {
+            return Err(Error::Invalid(
+                "a web address without protection has to be allowed first",
+            ));
+        }
+        if !address.is_secure() && self.certificate.is_some() {
+            return Err(Error::Invalid("only https:// has a certificate"));
+        }
+        if self.user.contains(':') || self.user.len() > 256 || self.user.contains(char::is_control)
+        {
+            return Err(Error::Invalid("a user name cannot be this one"));
+        }
+        Ok(())
+    }
 }
 
 /// Certificate files are PEM. Only their paths are stored.
@@ -98,6 +172,7 @@ pub struct NodeConfig {
     pub retrieve: RetrieveMethod,
     pub for_query: bool,
     pub for_send: bool,
+    pub web: Option<NodeWeb>,
 }
 
 impl NodeConfig {
@@ -117,6 +192,7 @@ impl NodeConfig {
             retrieve: RetrieveMethod::default(),
             for_query: true,
             for_send: true,
+            web: None,
         }
     }
 
@@ -128,7 +204,32 @@ impl NodeConfig {
             return Err(Error::Invalid("a node needs a host name or an IP address"));
         }
         check_port(self.port)?;
+        match &self.web {
+            Some(web) => web.check()?,
+            None if self.retrieve.is_web() => {
+                return Err(Error::Invalid("WADO needs the web address of the node"));
+            }
+            None => {}
+        }
+        if self.is_web_only() {
+            return match self.retrieve {
+                RetrieveMethod::WadoRs => Ok(()),
+                _ => Err(Error::Invalid(
+                    "a node that is searched over the web is retrieved from with WADO-RS",
+                )),
+            };
+        }
         check_ae(&self.ae_title)
+    }
+
+    /// Everything goes over the web, and it has no AE title that somebody would know.
+    pub fn is_web_only(&self) -> bool {
+        self.web.as_ref().is_some_and(|w| w.query) && !self.for_send
+    }
+
+    /// Searches go over the web.
+    pub(crate) fn web_query(&self) -> Option<&NodeWeb> {
+        self.web.as_ref().filter(|w| w.query)
     }
 }
 

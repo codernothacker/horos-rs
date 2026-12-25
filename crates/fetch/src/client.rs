@@ -1,18 +1,20 @@
 //! One GET, and where it leads.
 
+#[cfg(feature = "fuzzing")]
 use std::fs::File;
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc::{RecvTimeoutError, channel};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rustls::pki_types::ServerName;
 use rustls::{ClientConfig, ClientConnection, RootCertStore, StreamOwned};
 
 use crate::address::{Address, is_public};
 use crate::line::{LOOK, Line, Patience, why};
+use crate::trust::{Pin, Sha256, pinned};
 use crate::{Error, Limits, Result};
 
 const REDIRECTS: usize = 5;
@@ -43,17 +45,57 @@ pub(crate) struct Place {
     pub at: SocketAddr,
 }
 
-type Resolve = fn(&str, u16) -> io::Result<Vec<Place>>;
+pub(crate) type Resolve = fn(&str, u16) -> io::Result<Vec<Place>>;
 
-fn resolve(host: &str, port: u16) -> io::Result<Vec<Place>> {
+pub(crate) fn resolve(host: &str, port: u16) -> io::Result<Vec<Place>> {
     let all = (host, port).to_socket_addrs()?;
     Ok(all.map(|at| Place { ip: at.ip(), at }).collect())
 }
+
+/// What is said to the server beside the address, and who it has to be.
+#[derive(Clone, Copy)]
+pub struct Ask<'a> {
+    /// Kinds of content, as in a line of HTTP.
+    pub accept: &'a str,
+    /// The certificate that somebody has compared and confirmed, instead of one that the
+    /// system trusts.
+    pub pin: Option<Sha256>,
+}
+
+impl Default for Ask<'_> {
+    fn default() -> Self {
+        Self {
+            accept: "application/dicom, application/zip, */*;q=0.5",
+            pin: None,
+        }
+    }
+}
+
+/// What the server says about its answer.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct About {
+    /// `Content-Type`, as it was written.
+    pub kind: String,
+    /// A warning says that there is more than this (PS3.18, 8.3.4.4).
+    pub more: bool,
+}
+
+/// Takes the content.
+pub trait Sink: Write {
+    /// Before the first byte. An error ends it all.
+    fn begin(&mut self, _: &About) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Sink for std::fs::File {}
+impl Sink for Vec<u8> {}
 
 /// What to fetch, and how.
 pub struct Fetch<'a> {
     pub address: &'a Address,
     pub login: Option<&'a Login>,
+    pub ask: Ask<'a>,
     /// The person has agreed to an address without protection.
     pub plain: bool,
     pub limits: Limits,
@@ -93,8 +135,9 @@ impl<T: Read + Write> Stream for T {}
 
 impl Fetch<'_> {
     /// Writes the answer into `out` and gives its size.
-    pub fn run(&self, out: &mut File) -> Result<u64> {
+    pub fn run(&self, out: &mut dyn Sink) -> Result<u64> {
         let roots = match self.address.secure {
+            _ if self.ask.pin.is_some() => RootCertStore::empty(),
             true => system_roots()?,
             // For a redirect to a protected address.
             false => system_roots().unwrap_or_else(|_| RootCertStore::empty()),
@@ -104,16 +147,22 @@ impl Fetch<'_> {
 
     pub(crate) fn run_with(
         &self,
-        out: &mut File,
+        out: &mut dyn Sink,
         resolve: Resolve,
         roots: RootCertStore,
     ) -> Result<u64> {
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let tls = ClientConfig::builder_with_provider(Arc::new(provider))
-            .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
-            .map_err(|_| Error::Tls)?
-            .with_root_certificates(roots)
-            .with_no_client_auth();
+        if self.ask.accept.bytes().any(|b| b.is_ascii_control()) {
+            return Err(Error::Http);
+        }
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let tls = match self.ask.pin {
+            Some(pin) => pinned(provider, Pin::Is(pin))?,
+            None => ClientConfig::builder_with_provider(provider)
+                .with_protocol_versions(&[&rustls::version::TLS13, &rustls::version::TLS12])
+                .map_err(|_| Error::Tls)?
+                .with_root_certificates(roots)
+                .with_no_client_auth(),
+        };
         let tls = Arc::new(tls);
         let patience = Patience {
             cancel: self.cancel,
@@ -124,13 +173,20 @@ impl Fetch<'_> {
         let mut address = self.address.clone();
         let mut was_public = false;
         for hop in 0..=REDIRECTS {
-            if !address.secure && !self.plain {
+            // Without protection nobody can tell whose certificate it is.
+            if !address.secure && (!self.plain || self.ask.pin.is_some()) {
                 return Err(match hop {
                     0 => Error::NotProtected,
                     _ => Error::RedirectNotProtected,
                 });
             }
-            let (tcp, ip) = self.connect(&address, was_public, resolve, &patience)?;
+            let (tcp, ip) = connect(
+                &address,
+                was_public,
+                resolve,
+                self.limits.connect,
+                &patience,
+            )?;
             was_public |= is_public(ip);
             let line = Line::new(tcp, patience).map_err(|_| Error::NotReached)?;
             let mut stream: Box<dyn Stream + '_> = match address.secure {
@@ -166,56 +222,13 @@ impl Fetch<'_> {
         Err(Error::Redirects)
     }
 
-    /// The name is looked up once, and what is judged is what is connected to.
-    fn connect(
-        &self,
-        address: &Address,
-        was_public: bool,
-        resolve: Resolve,
-        patience: &Patience,
-    ) -> Result<(TcpStream, IpAddr)> {
-        let (sender, answer) = channel();
-        let (host, port, time) = (address.host.clone(), address.port, self.limits.connect);
-        // Neither can be cancelled, so they are left behind instead.
-        let work = move || {
-            let places = match resolve(&host, port) {
-                Ok(places) if !places.is_empty() => places,
-                _ => return Err(Error::NoServer),
-            };
-            if was_public && places.iter().any(|p| !is_public(p.ip)) {
-                return Err(Error::RedirectInside);
-            }
-            for place in places.iter().take(TRIES) {
-                if let Ok(tcp) = TcpStream::connect_timeout(&place.at, time) {
-                    return Ok((tcp, place.ip));
-                }
-            }
-            Err(Error::NotReached)
-        };
-        std::thread::Builder::new()
-            .name("fetch-connect".into())
-            .spawn(move || sender.send(work()))
-            .map_err(Error::Io)?;
-        let until = Instant::now() + time;
-        loop {
-            match answer.recv_timeout(LOOK) {
-                Ok(result) => return result,
-                Err(RecvTimeoutError::Disconnected) => return Err(Error::NotReached),
-                Err(RecvTimeoutError::Timeout) => {}
-            }
-            patience.check().map_err(|e| why(io::Error::other(e)))?;
-            if Instant::now() > until {
-                return Err(Error::NotReached);
-            }
-        }
-    }
-
     fn ask(&self, to: &mut impl Write, address: &Address) -> io::Result<()> {
         let mut text = format!(
-            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Viewer\r\nAccept: application/dicom, \
-             application/zip, */*;q=0.5\r\nAccept-Encoding: identity\r\nConnection: close\r\n",
+            "GET {} HTTP/1.1\r\nHost: {}\r\nUser-Agent: Viewer\r\nAccept: {}\r\n\
+             Accept-Encoding: identity\r\nConnection: close\r\n",
             address.path,
-            address.authority()
+            address.authority(),
+            self.ask.accept,
         );
         if let Some(login) = self.login.filter(|_| address.same_server(self.address)) {
             let both = format!("{}:{}", login.user, login.password);
@@ -231,7 +244,7 @@ impl Fetch<'_> {
         head: &Head,
         secure: bool,
         from: &mut impl BufRead,
-        out: &mut File,
+        out: &mut dyn Sink,
         patience: &Patience,
     ) -> Result<u64> {
         let lower = |name| Ok::<_, Error>(head.get(name)?.map(str::to_ascii_lowercase));
@@ -261,7 +274,13 @@ impl Fetch<'_> {
         if length.is_some_and(|n| n > self.limits.download) {
             return Err(Error::TooLarge(self.limits.download));
         }
-        let mut sink = Sink {
+        let warning = head.lines.iter().filter(|l| l.0 == "warning");
+        let about = About {
+            kind: head.get("content-type")?.unwrap_or_default().to_owned(),
+            more: warning.into_iter().any(|l| l.1.starts_with("299")),
+        };
+        out.begin(&about).map_err(Error::disk)?;
+        let mut sink = Filling {
             fetch: self,
             out,
             patience,
@@ -304,9 +323,53 @@ impl Fetch<'_> {
     }
 }
 
-struct Sink<'a> {
+/// The name is looked up once, and what is judged is what is connected to.
+pub(crate) fn connect(
+    address: &Address,
+    was_public: bool,
+    resolve: Resolve,
+    time: Duration,
+    patience: &Patience,
+) -> Result<(TcpStream, IpAddr)> {
+    let (sender, answer) = channel();
+    let (host, port) = (address.host.clone(), address.port);
+    // Neither can be cancelled, so they are left behind instead.
+    let work = move || {
+        let places = match resolve(&host, port) {
+            Ok(places) if !places.is_empty() => places,
+            _ => return Err(Error::NoServer),
+        };
+        if was_public && places.iter().any(|p| !is_public(p.ip)) {
+            return Err(Error::RedirectInside);
+        }
+        for place in places.iter().take(TRIES) {
+            if let Ok(tcp) = TcpStream::connect_timeout(&place.at, time) {
+                return Ok((tcp, place.ip));
+            }
+        }
+        Err(Error::NotReached)
+    };
+    std::thread::Builder::new()
+        .name("fetch-connect".into())
+        .spawn(move || sender.send(work()))
+        .map_err(Error::Io)?;
+    let until = Instant::now() + time;
+    loop {
+        match answer.recv_timeout(LOOK) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Disconnected) => return Err(Error::NotReached),
+            Err(RecvTimeoutError::Timeout) => {}
+        }
+        patience.check().map_err(|e| why(io::Error::other(e)))?;
+        if Instant::now() > until {
+            return Err(Error::NotReached);
+        }
+    }
+}
+
+struct Filling<'a> {
     fetch: &'a Fetch<'a>,
-    out: &'a mut File,
+    out: &'a mut dyn Sink,
     patience: &'a Patience<'a>,
     length: Option<u64>,
     there: u64,
@@ -316,7 +379,7 @@ struct Sink<'a> {
     first: Vec<u8>,
 }
 
-impl Sink<'_> {
+impl Filling<'_> {
     fn room(&mut self, more: u64) -> Result<()> {
         let free = (self.fetch.free)().map_err(Error::disk)?;
         self.look = self.there + SPACE;
@@ -456,6 +519,7 @@ pub fn fuzz(data: &[u8], out: &mut File) {
     let fetch = Fetch {
         address: &typed,
         login: Some(&login),
+        ask: Ask::default(),
         plain: true,
         limits: Limits {
             download: 1 << 20,

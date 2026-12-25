@@ -11,8 +11,10 @@
 mod address;
 mod client;
 mod line;
+mod multipart;
 #[cfg(test)]
 mod tests;
+mod trust;
 mod unpack;
 
 use std::io;
@@ -21,7 +23,9 @@ use std::time::Duration;
 pub use address::Address;
 #[cfg(feature = "fuzzing")]
 pub use client::fuzz;
-pub use client::{Fetch, Login};
+pub use client::{About, Ask, Fetch, Login, Sink};
+pub use multipart::{Cannot, Parts, Split, boundary};
+pub use trust::{Sha256, certificate_of};
 pub use unpack::{Unpacked, is_zip, unpack};
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;

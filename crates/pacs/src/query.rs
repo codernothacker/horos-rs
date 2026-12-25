@@ -1,4 +1,4 @@
-//! C-FIND on several nodes at once.
+//! Searches on several nodes at once, with C-FIND or over the web.
 
 use std::collections::HashMap;
 use std::fmt;
@@ -19,6 +19,7 @@ use crate::model::*;
 use crate::patient::{Copies, Filed, PatientKey};
 use crate::service::Shared;
 use crate::values;
+use crate::wado::{self, Wanted};
 
 /// Conditions that all have to hold. Blank ones do not count.
 ///
@@ -214,11 +215,12 @@ fn date_range(from: Option<&str>, to: Option<&str>) -> Result<Option<String>> {
     Ok((!from.is_empty() || !to.is_empty()).then(|| format!("{from}-{to}")))
 }
 
-pub(crate) fn study_query(search: &StudySearch) -> Result<Query> {
-    let mut query = Query::studies();
+/// What has to hold, as C-FIND and QIDO-RS both understand it.
+pub(crate) fn study_keys(search: &StudySearch) -> Result<Vec<(Tag, String)>> {
+    let mut keys = Vec::new();
     let mut add = |tag, value: String| {
         if !value.is_empty() {
-            query = std::mem::replace(&mut query, Query::studies()).matching(tag, &value);
+            keys.push((tag, value));
         }
     };
     let mut name = plain(&search.patient_name);
@@ -246,7 +248,35 @@ pub(crate) fn study_query(search: &StudySearch) -> Result<Query> {
     if let [one] = search.modalities.as_slice() {
         add(tags::MODALITIES_IN_STUDY, plain(one).to_uppercase());
     }
-    Ok(query)
+    Ok(keys)
+}
+
+/// The same question in both ways.
+struct Asked {
+    query: Query,
+    wanted: Wanted,
+}
+
+impl Asked {
+    fn studies(keys: Vec<(Tag, String)>) -> Self {
+        let query = keys.iter().fold(Query::studies(), |query, (tag, value)| {
+            query.matching(*tag, value)
+        });
+        Self {
+            query,
+            wanted: Wanted { study: None, keys },
+        }
+    }
+
+    fn series(study_uid: &str) -> Self {
+        Self {
+            query: Query::series(study_uid),
+            wanted: Wanted {
+                study: Some(study_uid.to_owned()),
+                keys: Vec::new(),
+            },
+        }
+    }
 }
 
 fn number(object: &InMemDicomObject, tag: Tag) -> Option<u32> {
@@ -393,7 +423,7 @@ pub(crate) fn studies(
     wanted: impl Fn(&StudyResult) -> bool + Send + Sync + 'static,
 ) -> Result<QueryJob> {
     let also = wanted;
-    let query = study_query(search)?;
+    let query = Asked::studies(study_keys(search)?);
     let mut wanted: Vec<_> = search.modalities.iter().map(|m| plain(m)).collect();
     wanted.iter_mut().for_each(|m| *m = m.to_uppercase());
     let library = shared.clone();
@@ -436,7 +466,7 @@ pub(crate) fn series(
     if !uid::is_valid(study_uid) {
         return Err(Error::Invalid("this is not a Study Instance UID"));
     }
-    let query = Query::series(study_uid);
+    let query = Asked::series(study_uid);
     let (library, study) = (shared.clone(), study_uid.to_owned());
     let study_uid = study.clone();
     let patient = patient.cloned();
@@ -468,7 +498,7 @@ enum Match {
 fn start<L: Default + Send + Sync + 'static>(
     shared: &Arc<Shared>,
     nodes: &[NodeId],
-    query: Query,
+    asked: Asked,
     limit: Option<u32>,
     read_local: impl FnOnce() -> viewer_library::Result<L> + Send + 'static,
     convert: impl Fn(&InMemDicomObject, &L) -> Match + Send + Sync + 'static,
@@ -486,18 +516,19 @@ fn start<L: Default + Send + Sync + 'static>(
     let (sender, events) = channel();
     let cancel = shared.stop.child_token();
     let spawner = shared;
+    let asked = Arc::new(asked);
     let (convert, shared, token) = (Arc::new(convert), shared.clone(), cancel.clone());
     spawner.spawn(async move {
         // Rows without the flag are better than none.
         let local = spawn_blocking(read_local).await;
         let local = Arc::new(local.ok().and_then(Result::ok).unwrap_or_default());
         for node in chosen {
-            let (shared, query) = (shared.clone(), query.clone());
+            let (shared, asked) = (shared.clone(), asked.clone());
             let (convert, local) = (convert.clone(), local.clone());
             let (sender, cancel) = (sender.clone(), token.clone());
             shared.tasks.clone().spawn(async move {
                 let convert = |object: &InMemDicomObject| convert(object, &local);
-                ask(&shared, &node, &query, limit, &convert, &sender, &cancel).await;
+                ask(&shared, &node, &asked, limit, &convert, &sender, &cancel).await;
             });
         }
     });
@@ -507,7 +538,7 @@ fn start<L: Default + Send + Sync + 'static>(
 async fn ask(
     shared: &Arc<Shared>,
     node: &Node,
-    query: &Query,
+    asked: &Asked,
     limit: Option<u32>,
     convert: &(dyn Fn(&InMemDicomObject) -> Match + Send + Sync),
     sender: &Sender<QueryEvent>,
@@ -517,14 +548,13 @@ async fn ask(
     // Also those that are left out, as a node could go on with them for ever.
     let mut seen = 0u32;
     let end = async {
-        let client = shared.client(&node.config).await?;
-        let on_match = |object: InMemDicomObject| {
+        let mut on_match = |object: Option<InMemDicomObject>| {
             seen += 1;
             if seen > MOST_MATCHES {
                 more = true;
                 return ControlFlow::Break(());
             }
-            match convert(&object) {
+            match object.map_or(Match::Unusable, |o| convert(&o)) {
                 Match::Other => {}
                 Match::Unusable => unusable += 1,
                 Match::Row(_) if limit.is_some_and(|l| rows >= l) => {
@@ -544,7 +574,12 @@ async fn ask(
             }
             ControlFlow::Continue(())
         };
-        let status = client.find_each(query, on_match, cancel).await;
+        if let Some(web) = node.config.web_query() {
+            return wado::find_each(web, &asked.wanted, limit, on_match, cancel).await;
+        }
+        let client = shared.client(&node.config).await?;
+        let on_match = |object| on_match(Some(object));
+        let status = client.find_each(&asked.query, on_match, cancel).await;
         status.map_err(|e| Reason::of(&e))
     }
     .await;

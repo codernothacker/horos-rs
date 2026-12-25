@@ -16,6 +16,7 @@ fuzzing = []
 [dependencies]
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rustls-native-certs = "0.8"
+sha2 = "0.10"
 thiserror = "2"
 zip = { version = "9", default-features = false, features = ["deflate-flate2", "deflate-flate2-zlib-rs"] }
 

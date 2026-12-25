@@ -1,4 +1,4 @@
-//! C-GET and C-MOVE of a study or series into the library.
+//! A study or series into the library, with C-GET, C-MOVE or WADO.
 
 use std::collections::HashSet;
 use std::fmt;
@@ -18,6 +18,7 @@ use crate::model::*;
 use crate::patient::PatientKey;
 use crate::receive::{Intake, Source};
 use crate::service::Shared;
+use crate::wado;
 
 /// With C-MOVE the last objects may still be on their way when the node says
 /// that it is done.
@@ -131,6 +132,13 @@ impl Tracker {
         } else {
             self.refused.fetch_add(1, Ordering::Relaxed);
         }
+        self.progress();
+    }
+
+    /// As many objects there are.
+    pub fn announce(&self, total: u32) {
+        self.announced
+            .fetch_max(total.saturating_add(1), Ordering::Relaxed);
         self.progress();
     }
 
@@ -301,6 +309,9 @@ async fn fetch(
     tracker: &Arc<Tracker>,
     cancel: &CancellationToken,
 ) -> Result<Status, Reason> {
+    if node.retrieve.is_web() {
+        return wado::fetch(shared, node, target, tracker, cancel).await;
+    }
     let client = shared.client(node).await?;
     let on_progress = |s| tracker.update(s);
     if node.retrieve == RetrieveMethod::Get {

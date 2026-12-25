@@ -183,6 +183,7 @@ fn fetch(
     Fetch {
         address,
         login,
+        ask: Default::default(),
         plain,
         limits,
         free: &free,

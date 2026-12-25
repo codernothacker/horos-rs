@@ -17,6 +17,7 @@ mod send;
 mod settings;
 mod tls;
 mod transcode;
+mod wado;
 
 use std::net::{SocketAddr, TcpListener};
 use std::path::{Path, PathBuf};

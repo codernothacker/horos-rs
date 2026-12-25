@@ -123,6 +123,11 @@ reasons! {
     /// objects must not stay unsent for that. The number of tries is limited.
     TlsClosed = 32, "the connection ended after the TLS handshake; the node may refuse the secure connection or require a certificate";
     ListenerOff = 33, "the node sends with C-MOVE, which needs our listener, and that is not running";
+    Login = 34, "the web service asks for a user name and a password, or refuses them";
+    NotWeb = 35, "there is no DICOMweb or WADO service at the web address of the node";
+    WebFailed = 36, "the web service answered with an error";
+    NotProtected = 37, "the web service leads to an address without protection, which was refused";
+    OtherObjects = 38, "the web service sent something else than was asked for";
 }
 
 impl Reason {
@@ -139,6 +144,7 @@ impl Reason {
             | Self::Protocol
             | Self::Storage
             | Self::Library
+            | Self::WebFailed
             | Self::DiskFull
             | Self::Internal => true,
             // Out of resources; and processing failure, which this program
@@ -178,6 +184,30 @@ impl Reason {
             E::Storage(e) if is_disk_full(e) => Self::DiskFull,
             E::Storage(_) => Self::Storage,
             _ => Self::Internal,
+        }
+    }
+}
+
+impl From<viewer_fetch::Error> for Reason {
+    fn from(e: viewer_fetch::Error) -> Self {
+        use viewer_fetch::Error as E;
+        match e {
+            E::NoServer | E::NotReached => Self::CannotConnect,
+            E::Certificate => Self::CertificateRefused,
+            E::Tls => Self::TlsFailed,
+            E::Login => Self::Login,
+            E::Status(400 | 404..=406 | 410 | 415 | 501) | E::WebPage | E::Http => Self::NotWeb,
+            E::Status(429 | 503) => Self::NodeBusy,
+            E::Status(_) | E::Redirects => Self::WebFailed,
+            E::NotProtected | E::RedirectNotProtected | E::RedirectInside => Self::NotProtected,
+            E::Empty => Self::NothingFound,
+            E::TooLarge(_) => Self::TooLarge,
+            E::TooSlow => Self::TimedOut,
+            E::CutOff | E::NoLength => Self::ConnectionLost,
+            E::DiskFull => Self::DiskFull,
+            E::Cancelled => Self::Cancelled,
+            E::Io(_) => Self::Storage,
+            _ => Self::InvalidSettings,
         }
     }
 }

@@ -4570,6 +4570,7 @@ dependencies = [
  "rcgen",
  "rustls",
  "rustls-native-certs",
+ "sha2",
  "tempfile",
  "thiserror 2.0.24",
  "zip",
@@ -4704,6 +4705,7 @@ version = "0.0.1"
 dependencies = [
  "dicom-core",
  "dicom-dictionary-std",
+ "dicom-json",
  "dicom-object",
  "dicom-transfer-syntax-registry",
  "dicom-ul",
@@ -4721,8 +4723,10 @@ dependencies = [
  "tracing",
  "unicode-normalization",
  "viewer-dicom-core",
+ "viewer-fetch",
  "viewer-library",
  "viewer-net",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

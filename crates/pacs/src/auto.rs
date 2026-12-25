@@ -27,7 +27,7 @@ use crate::db::{Db, lock, now};
 use crate::error::{Error, Reason, Result};
 use crate::model::*;
 use crate::patient::{Copies, PatientKey};
-use crate::query::{self, QueryEnd, QueryEvent, QueryJob, StudyResult, StudySearch, study_query};
+use crate::query::{self, QueryEnd, QueryEvent, QueryJob, StudyResult, StudySearch, study_keys};
 use crate::retrieve::{self, RetrieveCounts, RetrieveEnd, RetrieveEvent, RetrieveRequest};
 use crate::service::Shared;
 
@@ -149,7 +149,7 @@ impl AutoConfig {
         if self.days.is_some_and(|d| d > 36_500) {
             return wrong("there are too many days");
         }
-        study_query(&self.search).map(drop)
+        study_keys(&self.search).map(drop)
     }
 
     /// Another answer is wanted, so that what runs has to end.

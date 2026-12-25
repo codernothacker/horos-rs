@@ -104,7 +104,8 @@ pub(crate) fn senders(nodes: &[Node], ae_title: &str, address: Option<IpAddr>) -
             _ => 1,
         }
     };
-    let titled = |n: &&Node| n.config.ae_title.trim() == ae_title.trim();
+    // One without a DICOM connection has no title, and so none that somebody could have.
+    let titled = |n: &&Node| !n.config.is_web_only() && n.config.ae_title.trim() == ae_title.trim();
     let best = nodes.iter().filter(titled).map(rank).min();
     let found = nodes.iter().filter(titled);
     found
@@ -122,7 +123,7 @@ pub(crate) enum Taken {
 }
 
 impl Shared {
-    fn take_in(&self, object: &StoredObject, source: &Source) -> Status {
+    pub(crate) fn take_in(&self, object: &StoredObject, source: &Source) -> Status {
         let uid = &object.object.sop_instance_uid;
         let _one = lock(self.uid_locks.of(uid));
         let ids = values::ids(&object.path);

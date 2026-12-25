@@ -21,7 +21,7 @@ use crate::query::{QueryJob, StudyResult, StudySearch};
 use crate::receive::{Store, UidLocks};
 use crate::retrieve::{Fetching, RetrieveJob, RetrieveRequest, Tracker};
 use crate::send::Running;
-use crate::{listener, net, query, retrieve, route, send};
+use crate::{listener, net, query, retrieve, route, send, wado};
 
 /// State used by all tasks.
 pub(crate) struct Shared {
@@ -236,15 +236,22 @@ impl PacsService {
         Ok(())
     }
 
-    /// C-ECHO. The channel gets one answer.
+    /// C-ECHO, and a question to its web service if it has one. The channel gets one answer.
     pub fn test_node(&self, config: &NodeConfig) -> Result<Receiver<Result<(), Reason>>> {
         config.check()?;
         let (sender, receiver) = channel();
         let (shared, node) = (self.shared.clone(), config.clone());
         self.shared.spawn(async move {
             let result = async {
+                let cancel = shared.stop.child_token();
+                if let Some(web) = &node.web {
+                    wado::test(web, &cancel).await?;
+                }
+                if node.is_web_only() {
+                    return Ok(());
+                }
                 let client = shared.client(&node).await?;
-                let status = client.echo(&shared.stop.child_token()).await;
+                let status = client.echo(&cancel).await;
                 match status.map_err(|e| Reason::of(&e))? {
                     viewer_net::Status::SUCCESS => Ok(()),
                     status => Err(Reason::Answer(status.code())),

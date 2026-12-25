@@ -90,6 +90,18 @@ impl FromStr for Address {
     }
 }
 
+/// Everything but the unreserved letters of RFC 3986, 2.3.
+fn encoded(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for b in text.bytes() {
+        match b.is_ascii_alphanumeric() || b"-._~".contains(&b) {
+            true => out.push(b.into()),
+            false => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
 /// Without the fragment, and with what cannot be in a line of HTTP written as `%20`.
 fn path_of(text: &str) -> String {
     let text = text.split('#').next().unwrap_or_default();
@@ -115,6 +127,48 @@ impl Address {
     /// For the question to the person who typed it. Not for a log.
     pub fn server(&self) -> &str {
         &self.host
+    }
+
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Something below this address, as the resources of a service. Each step and each value
+    /// is one, whatever is in it. What the address asks already stays.
+    pub fn below(&self, steps: &[&str], asks: &[(&str, &str)]) -> Result<Self> {
+        let (path, asked) = self.path.split_once('?').unwrap_or((&self.path, ""));
+        let mut path = match steps {
+            [] => path.to_owned(),
+            _ => path.trim_end_matches('/').to_owned(),
+        };
+        for step in steps {
+            // Encoded points would still be read as those that lead upwards.
+            if matches!(*step, "" | "." | "..") {
+                return Err(Error::Address);
+            }
+            path += &format!("/{}", encoded(step));
+        }
+        let mut before = if asked.is_empty() { '?' } else { '&' };
+        if !asked.is_empty() {
+            path += &format!("?{asked}");
+        }
+        for (name, value) in asks {
+            path += &format!("{before}{}={}", encoded(name), encoded(value));
+            before = '&';
+        }
+        match path.len() > LONGEST {
+            true => Err(Error::Address),
+            false => Ok(Self {
+                path,
+                ..self.clone()
+            }),
+        }
+    }
+
+    /// As it can be written down and read again.
+    pub fn text(&self) -> String {
+        let scheme = if self.secure { "https" } else { "http" };
+        format!("{scheme}://{}{}", self.authority(), self.path)
     }
 
     pub(crate) fn authority(&self) -> String {
@@ -316,6 +370,30 @@ mod tests {
         for to in ["mailto:a", "file:///a", "https://u@h", "a\r\nb"] {
             assert!(base.join(to).is_err(), "{to}");
         }
+    }
+
+    #[test]
+    fn below() {
+        let of = |text: &str| text.parse::<Address>().unwrap();
+        let base = of("https://h:8443/dicom-web/");
+        let made = base.below(
+            &["studies", "1.2"],
+            &[("limit", "5"), ("00100010", "a&b=\u{fc}*")],
+        );
+        let made = made.unwrap();
+        assert_eq!(
+            made.text(),
+            "https://h:8443/dicom-web/studies/1.2?limit=5&00100010=a%26b%3D%C3%BC%2A"
+        );
+        assert!(of(&made.text()) == made);
+        let one = base.below(&["a/../b?c#d"], &[]).unwrap();
+        assert_eq!(one.path, "/dicom-web/a%2F..%2Fb%3Fc%23d");
+        assert!(base.below(&[".."], &[]).is_err());
+        let wado = of("http://[::1]/wado?x=1").below(&[], &[("a", "b")]);
+        assert_eq!(wado.unwrap().text(), "http://[::1]/wado?x=1&a=b");
+        let plain = of("h/wado").below(&[], &[("a", "b")]).unwrap();
+        assert_eq!(plain.text(), "https://h/wado?a=b");
+        assert!(base.below(&[&"x".repeat(9000)], &[]).is_err());
     }
 
     #[test]
