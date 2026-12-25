@@ -15,9 +15,14 @@ impl Rois {
             || matches!(self.reading, Reading::Failed(_))
     }
 
-    #[cfg(test)]
+    /// For tests and `--flow`.
     pub fn notes(&self) -> &[String] {
         &self.notes
+    }
+
+    /// For `--flow`.
+    pub fn forget_notes(&mut self) {
+        self.notes.clear();
     }
 
     pub(super) fn left_out_text(&self) -> String {

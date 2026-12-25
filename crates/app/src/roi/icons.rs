@@ -154,6 +154,19 @@ impl Symbol for ToolIcon {
                 painter.add(Shape::closed_line(block, stroke));
                 line(vec![at(-3.5, -1.5), at(2.0, 3.5)]);
             }
+            Tool::Repulsor => {
+                // A line that gives way to a disc.
+                painter.circle_filled(at(-2.5, 0.0), 3.6, color);
+                line(vec![
+                    at(1.5, -7.5),
+                    at(2.0, -5.5),
+                    at(5.0, -3.5),
+                    at(6.5, 0.0),
+                    at(5.0, 3.5),
+                    at(2.0, 5.5),
+                    at(1.5, 7.5),
+                ]);
+            }
         }
     }
 }

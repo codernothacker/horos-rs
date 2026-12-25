@@ -92,6 +92,13 @@ pub fn all_kinds() -> Vec<Roi> {
             at: p(90.0, 20.0),
             text: "Gr\u{f6}\u{df}e & Ort".into(),
         },
+        Shape::Layer(viewer_roi::Layer::on_pixels(
+            viewer_roi::Picture::new(8, 5, (0..160).collect())
+                .unwrap()
+                .into(),
+            130,
+            20,
+        )),
         Shape::Brush(Mask::new(30, 100, 4, 2, vec![0, 1, 1, 0, 1, 1, 1, 1]).unwrap()),
     ];
     let shapes = shapes.into_iter().enumerate();
@@ -169,7 +176,7 @@ fn every_kind_comes_back_as_it_was() {
     assert_eq!(versions(&mut p), 1);
     let before = drawn(&mut p);
     let uids = rois(&mut p).uids.len();
-    assert_eq!((before.len(), uids), (12, 12));
+    assert_eq!((before.len(), uids), (13, 13));
     close(&mut p);
     open(&mut p, "Regions");
     assert_eq!(drawn(&mut p), before);
@@ -183,7 +190,7 @@ fn every_kind_comes_back_as_it_was() {
     line(&mut p, 130.0);
     close(&mut p);
     open(&mut p, "Regions");
-    assert_eq!(drawn(&mut p).len(), 14);
+    assert_eq!(drawn(&mut p).len(), 15);
     assert_eq!(versions(&mut p), 2);
 
     // All deleted is a version, too.
@@ -537,7 +544,7 @@ fn rois_of_all_kinds_make_a_table_with_units() {
     );
     let any = |text: &str| rows.iter().any(|r| r.contains(text));
     assert!(any("Region 5|Image 1|Mean|110") && any("Region 6|Image 1|Area|5.83"));
-    assert!(any("Region 8|Image 1|Area") && any("Region 11|Image 1|Mean"));
+    assert!(any("Region 8|Image 1|Area") && any("Region 12|Image 1|Mean"));
     assert!(!any("pixels") && !any("Total") && !any("NaN"), "{rows:#?}");
 
     // The picture says the same.

@@ -16,6 +16,7 @@ impl Rois {
         if ui.add_enabled(edits, import).clicked() {
             self.pick_files();
         }
+        self.save_entries(ui);
         if ui.button("Save Values as a Table (CSV)…").clicked() {
             self.start_table();
         }
@@ -64,6 +65,7 @@ impl Rois {
         ui.checkbox(&mut settings.shown, "Display ROIs");
         ui.checkbox(&mut settings.values, "Display Info");
         ui.separator();
+        self.graph_entries(ui);
         search::sub(ui, "ROI Volume", |ui| self.volume_menu(ui));
         let propagate = Button::new("Propagate Selected ROI…");
         if ui.add_enabled(some && edits, propagate).clicked() {

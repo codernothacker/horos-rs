@@ -52,6 +52,7 @@ pub use check::{Expected, TileRecord};
 #[cfg(test)]
 pub use controls::taken as floating_places;
 pub use controls::{style as floating_style, take as take_place, taken as places_taken};
+pub use flat::Shades;
 pub use gpu::{Gfx, OVERLAY};
 pub use pair::{Pair, Partner, SavedPair};
 pub use preview::{Preview, Subject};

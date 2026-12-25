@@ -1,6 +1,7 @@
 //! An image on the screen, as the ROI tools see it.
 
 use super::images::Place;
+use crate::viewer::Shades;
 use eframe::egui::{Pos2, Rect, vec2};
 use std::sync::Arc;
 use viewer_engine::{LoadedFrame, ViewTransform};
@@ -20,6 +21,8 @@ pub struct Canvas {
     pub room: Rect,
     /// Where text is written on it, such as the sides, and what floats over it.
     pub texts: Vec<Rect>,
+    /// How its values become grey or colours, for a layer of them.
+    pub shades: Option<Shades>,
     view: ViewTransform,
     /// In screen pixels.
     size: [f64; 2],
@@ -43,6 +46,7 @@ impl Canvas {
             rect,
             room: rect,
             texts: Vec::new(),
+            shades: None,
             view,
             size,
             density,

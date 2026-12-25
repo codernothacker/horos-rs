@@ -509,6 +509,7 @@ fn the_menu_groups_locks_and_makes_unselectable_and_it_is_saved() {
     assert_eq!(state(&mut p), [(true, false, true); 2]);
 
     // The panels are reached there as well.
+    described(&mut p);
     for (entry, title) in [
         ("Calibrate Resolution\u{2026}", "Close Calibrate Resolution"),
         (

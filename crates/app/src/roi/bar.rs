@@ -7,7 +7,7 @@ use eframe::egui::{self, Button, Color32, DragValue, Key, Ui};
 use viewer_roi_tools::{Radius, Tool};
 
 /// All tools with their names and keys, in the order of the bar.
-pub const TOOLS: [(Tool, &str, Key); 14] = [
+pub const TOOLS: [(Tool, &str, Key); 15] = [
     (Tool::Select, "Select and move ROIs", Key::M),
     (Tool::Length, "Length", Key::L),
     (Tool::Arrow, "Arrow", Key::W),
@@ -22,6 +22,8 @@ pub const TOOLS: [(Tool, &str, Key); 14] = [
     (Tool::Text, "Text", Key::T),
     (Tool::Brush, "Brush", Key::B),
     (Tool::Eraser, "Eraser", Key::E),
+    // R in Horos, which is "Reset" here.
+    (Tool::Repulsor, "Repulsor", Key::Z),
 ];
 
 /// How to use a tool.
@@ -44,6 +46,10 @@ fn help(tool: Tool) -> &'static str {
         Tool::Text => "Click, then write in the field above.",
         Tool::Brush => "Paint. Ctrl or Cmd erases.",
         Tool::Eraser => "Erase from brushes. Ctrl or Cmd paints.",
+        Tool::Repulsor => {
+            "Drag near a line, a polygon or a pencil outline to push it away. The further from it \
+             you begin, the larger the circle."
+        }
     }
 }
 

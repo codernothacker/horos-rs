@@ -223,6 +223,7 @@ fn roi_glyph(tool: Roi) -> (Glyph, &'static str) {
         Roi::Text => (Glyph::Text, "Text"),
         Roi::Brush => (Glyph::Brush, "Brush"),
         Roi::Eraser => (Glyph::Close, "Eraser"),
+        Roi::Repulsor => (Glyph::Polygon, "Repulsor"),
     }
 }
 
