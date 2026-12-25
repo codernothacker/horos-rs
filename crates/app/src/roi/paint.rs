@@ -377,8 +377,7 @@ impl<'a> Pen<'a> {
         if self.plain.is_some() {
             let corner = |i: u8| at + r * Vec2::angled(f32::from(i) * std::f32::consts::FRAC_PI_4);
             self.stroke((0..8).map(corner).collect(), true, width, color);
-            let dot = [at - vec2(1.5, 0.0), at + vec2(1.5, 0.0)];
-            self.stroke(dot.to_vec(), false, 3.0, color);
+            self.stroke(vec![at, at], false, 3.0, color);
             return;
         }
         let edge = Stroke::new(width + 1.5, Color32::from_black_alpha(120));
@@ -394,9 +393,14 @@ impl<'a> Pen<'a> {
     }
 }
 
-/// A straight piece of a line, as two triangles.
+/// A straight piece of a line, as two triangles. It reaches half its width beyond both ends:
+/// corners are closed, and one that has shrunk to a point is still seen.
 fn piece(mesh: &mut Mesh, [a, b]: [Pos2; 2], width: f32, color: Color32) {
-    let across = (b - a).normalized().rot90() * width / 2.0;
+    let along = match (b - a).normalized() {
+        Vec2::ZERO => vec2(1.0, 0.0),
+        along => along,
+    } * (width / 2.0);
+    let (a, b, across) = (a - along, b + along, along.rot90());
     let n = mesh.vertices.len() as u32;
     for at in [a + across, b + across, b - across, a - across] {
         mesh.colored_vertex(at, color);
@@ -1025,6 +1029,22 @@ mod tests {
                 };
                 assert_eq!(shift(&roi, &other), None);
             }
+        }
+    }
+
+    #[test]
+    fn a_piece_without_length_is_still_seen() {
+        let at = pos2(20.0, 30.0);
+        for (end, size) in [
+            (at, vec2(3.0, 3.0)),
+            (at + vec2(0.0, 0.2), vec2(3.0, 3.2)),
+            (at + vec2(10.0, 0.0), vec2(13.0, 3.0)),
+        ] {
+            let mut mesh = Mesh::default();
+            piece(&mut mesh, [at, end], 3.0, Color32::WHITE);
+            let found = mesh.calc_bounds();
+            assert!((found.size() - size).length() < 1e-3, "{found:?}");
+            assert!(found.contains(at) && found.contains(end));
         }
     }
 
