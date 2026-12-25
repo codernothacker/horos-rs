@@ -2,7 +2,7 @@
 
 use super::fusion::Laid;
 use super::slab::Slab;
-use super::{State, StudyView};
+use super::{State, StudyView, Tile};
 use crate::app::App;
 use crate::mpr::look::PET as PET_COLOURS;
 use crate::testing::make_test_data::mpr::{self as data, HOT, HOT_SUV, SUV_FACTOR};
@@ -391,4 +391,41 @@ fn windows_of_pet_are_in_suv() {
     let texts = written(&mut p);
     let shown = |t: &String| t == "WL: 2.50 WW: 5.00 SUVbw";
     assert!(texts.iter().any(shown), "{texts:?}");
+}
+
+/// The values of a protocol for PET are SUV, and count only for PET.
+#[test]
+fn a_protocol_begins_with_its_window_in_suv() {
+    use viewer_engine::{Grid, HangingProtocol, LayoutRule, OpeningWindow};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let id = view(app(&mut p)).unwrap().id;
+    let protocol = HangingProtocol {
+        modalities: vec!["PT".into(), "CT".into()],
+        layout: LayoutRule::Grid(Grid::new(2, 2)),
+        window: OpeningWindow::Values {
+            center: 4.0,
+            width: 8.0,
+        },
+        ..HangingProtocol::named("PET first")
+    };
+    app(&mut p).with_view(id, |v, s| v.apply_protocol(&protocol, s));
+    settle(&mut p);
+    let mut seen = Vec::new();
+    for content in study(&mut p).tiles().iter().filter_map(Tile::content) {
+        let window = content.viewport.windowing().unwrap().window;
+        // Values of the file are Bq/ml.
+        let suv = [window.center, window.width].map(|v| v * SUV_FACTOR);
+        let is_it = (suv[0] - 4.0).abs() < 1e-6 && (suv[1] - 8.0).abs() < 1e-6;
+        seen.push((content.row.description.clone(), is_it));
+    }
+    seen.sort();
+    // Without the weight there is no SUV, and the image keeps its own window.
+    let wanted = [
+        ("CT", false),
+        ("PET", true),
+        ("PET moved", true),
+        ("PET no weight", false),
+    ];
+    assert_eq!(seen, wanted.map(|(name, is_it)| (name.to_owned(), is_it)));
 }
