@@ -345,11 +345,13 @@ mod tests {
         // A junction, which nobody needs special rights for.
         let (away, link) = (dir.path().join("away"), dir.path().join("link"));
         std::fs::create_dir(&away).unwrap();
+        // So that changed rights would look different.
+        assert!(run("icacls", &[away.to_str().unwrap(), "/grant", "*S-1-1-0:F"]));
+        let before = rights(&away);
         let (from, to) = (link.to_str().unwrap(), away.to_str().unwrap());
         assert!(run("cmd", &["/c", "mklink", "/J", from, to]));
         assert!(matches!(close(&link), Err(Error::Foreign)));
-        let before = rights(&away);
-        assert!(before.len() != 3 || before.iter().any(|l| l.contains("(I)")));
+        assert_eq!(rights(&away), before);
     }
 }
 

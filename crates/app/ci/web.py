@@ -6,6 +6,7 @@ Called by the flow part "network" while the viewer runs. The studies are those o
 `examples/make_test_data/network.rs`. PICTURES is the beginning of the names of the pictures.
 """
 
+import faulthandler
 import io
 import os
 import socket
@@ -171,6 +172,14 @@ def pages():
                     nothing_covered(page)
                 page.screenshot(path=f"{PICTURES}-{name}-{width}.png")
 
+        # Only the time of day can be put forward. The timers stay those of the browser: with the
+        # clock of Playwright, Edge did not answer any more.
+        page.add_init_script("""(() => {
+          const now = Date.now.bind(Date);
+          let ahead = 0;
+          Date.now = () => now() + ahead;
+          window.putForward = (seconds) => { ahead += seconds * 1000; };
+        })()""")
         page.goto(ADDRESS)
         page.wait_for_selector("#login:not([hidden])")
         shoot("login")
@@ -254,10 +263,10 @@ def pages():
 
         at("downloaded")
         # Nobody is there any more: after half an hour nothing of the patient is left.
-        page.clock.install()
-        page.clock.fast_forward(1700_000)
+        page.evaluate("putForward(1700)")
+        page.wait_for_timeout(16_000)
         assert page.locator("#viewer").is_visible() and pixels(page) > 0
-        page.clock.fast_forward(200_000)
+        page.evaluate("putForward(200)")
         page.wait_for_selector("#login:not([hidden])")
         expect(page.locator("#login-error")).to_contain_text("session has ended")
         assert pixels(page) == 0, "the image is left"
@@ -287,6 +296,8 @@ def certificate():
     return str(file)
 
 
+# Some calls of the browser have no limit: after this time the script says where it is, and ends.
+faulthandler.dump_traceback_later(200, exit=True)
 verify = certificate() if ADDRESS.startswith("https:") else True
 refused(verify)
 only_here()
