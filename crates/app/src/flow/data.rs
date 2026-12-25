@@ -38,33 +38,34 @@ pub fn steps() -> Vec<Box<dyn Step>> {
     let with = |name, begin, end| -> Box<dyn Step> { Box::new(File(name, begin, end)) };
     vec![
         step("patients", patients, large_picture),
-        // Raw data
+        // Raw data. The widths go from wide to narrow, so that what follows is judged in a window
+        // that a computer without a graphics card can paint in time.
         with("raw-first-guess", open_raw, raw_is_seen),
         step("raw-sizes", raw_sizes, raw_is_seen),
-        size(1000.0),
-        size(1600.0),
         size(2752.0),
+        size(1600.0),
+        size(1000.0),
         yes("raw-imported", one_more),
         step("raw-in-library", |app| find(app, "RD0001"), one),
         // A web address
         step("everybody", |app| find(app, ""), large_picture),
         with("url", open_url, idle),
         yes("url-not-protected", idle),
-        size(1000.0),
         size(1600.0),
+        size(1000.0),
         yes("url-imported", one_more),
         // Merging
         step("two-patients", two_patients, large_picture),
         step("merge", ask_merge, idle),
-        size(1000.0),
-        size(1600.0),
         size(2752.0),
+        size(1600.0),
+        size(1000.0),
         step("merge-decided", agree, idle),
         yes("merged", one_less),
         step("merged-table", table, idle),
         step("merged-studies", show_merged, idle),
-        size(1000.0),
         size(1600.0),
+        size(1000.0),
         step("taken-apart", take_apart, one_more),
         // Compressing
         step("one-study", first_study, large_picture),
@@ -72,18 +73,18 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         yes("compressed", packed),
         step("compressed-picture", close, large_picture),
         step("decompress", |app| pack(app, Recode::Decompress), idle),
+        size(1600.0),
         size(1000.0),
         yes("decompressed", packed),
-        size(1600.0),
         step("decompressed-closed", close, large_picture),
         // Albums
         step("default-albums", default_albums, idle),
         with("albums-saved", save_albums, saved),
         step("album-deleted", delete_album, idle),
         with("albums-to-import", import_albums, asks),
-        size(1000.0),
-        size(1600.0),
         size(2752.0),
+        size(1600.0),
+        size(1000.0),
         yes("albums-imported", album_is_back),
         step("drawer", drawer, large_picture),
     ]
