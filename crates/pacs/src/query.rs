@@ -112,6 +112,8 @@ pub struct StudyResult {
     pub local: Option<LocalCopy>,
     /// The library has this UID for somebody else.
     pub other_patient: bool,
+    /// Different images that the library has with this UID, whoever they are of.
+    pub all_images: u32,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -304,6 +306,7 @@ fn study_row(object: &InMemDicomObject) -> Option<StudyResult> {
         image_count: number(object, tags::NUMBER_OF_STUDY_RELATED_INSTANCES),
         local: None,
         other_patient: false,
+        all_images: 0,
     })
 }
 
@@ -418,6 +421,7 @@ pub(crate) fn studies(
             let copies = copies.unwrap_or_default();
             row.local = copies.local(row.image_count);
             row.other_patient = copies.other_patient;
+            row.all_images = copies.all_images;
             Match::Row(Found::Study(Box::new(row)))
         },
     )

@@ -18,6 +18,8 @@ struct Held {
     kinds: &'static str,
     /// It sends the images of this study instead.
     instead: Option<u32>,
+    /// These images have another patient ID in their files.
+    strays: &'static [u32],
     /// Name, ID and birth date in its answers, when they are not those of its files.
     says: Option<[&'static str; 3]>,
     status: u16,
@@ -34,6 +36,7 @@ fn held(study: u32, images: u32) -> Held {
         date: "20260110",
         kinds: "CT",
         instead: None,
+        strays: &[],
         says: None,
         status: 0,
     }
@@ -133,7 +136,12 @@ impl Archive {
 fn image_of(held: &Held, image: u32) -> InMemDicomObject {
     let mut object = slice(held.instead.unwrap_or(held.study), 1, image);
     set(&mut object, tags::PATIENT_NAME, VR::PN, held.name);
-    set(&mut object, tags::PATIENT_ID, VR::LO, held.id);
+    let id = if held.strays.contains(&image) {
+        "P2"
+    } else {
+        held.id
+    };
+    set(&mut object, tags::PATIENT_ID, VR::LO, id);
     set(&mut object, tags::PATIENT_BIRTH_DATE, VR::DA, held.born);
     object
 }
@@ -471,6 +479,100 @@ fn a_study_with_another_id_is_listed() {
     assert_eq!((local.study, local.is_sure()), (study, false));
     archive.rounds(2);
     assert_eq!(archive.sent().len(), 0);
+}
+
+/// The images of a study, of which the second and the fifth have another patient ID.
+fn with_strays(images: u32) -> Held {
+    Held {
+        strays: &[2, 5],
+        ..held(1, images)
+    }
+}
+
+/// Waits until this much was fetched and is here, and looks whether that is all.
+fn settled(side: &Side, archive: &Archive, times: usize, images: u32) {
+    wait_for("the images", || {
+        archive.sent().len() >= times && side.image_count() == images
+    });
+    wait_for("the note", || found(side, 1) == Some(Found::OtherPatient));
+    archive.rounds(4);
+    assert_eq!(found(side, 1), Some(Found::OtherPatient));
+    assert_eq!((archive.sent().len(), side.image_count()), (times, images));
+}
+
+/// A part of a study is filed with another patient, and more of it is made again and again.
+#[test]
+fn what_is_added_to_a_partly_misfiled_study_comes_too() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[with_strays(5)]);
+    let node = side.node("archive", port, "ARCHIVE");
+    side.service.add_auto(&config(&[node])).unwrap();
+    settled(&side, &archive, 1, 5);
+    for (times, images) in [(2, 6), (3, 8), (4, 9)] {
+        archive.held.lock().unwrap()[0] = with_strays(images);
+        settled(&side, &archive, times, images);
+    }
+    let side = side.restart();
+    archive.rounds(3);
+    settled(&side, &archive, 4, 9);
+    // One that never comes is given up, and does not hold up what comes later.
+    archive.held.lock().unwrap()[0].announced = 10;
+    assert_eq!(given_up(&side, &archive), Reason::CountsDisagree);
+    assert_eq!(archive.sent().len(), 9);
+    archive.held.lock().unwrap()[0] = with_strays(11);
+    settled(&side, &archive, 10, 11);
+}
+
+/// Then it is no longer true that all of it is here.
+#[test]
+fn a_partly_misfiled_study_comes_again_when_the_other_copy_was_deleted() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[with_strays(5)]);
+    let node = side.node("archive", port, "ARCHIVE");
+    side.service.add_auto(&config(&[node])).unwrap();
+    settled(&side, &archive, 1, 5);
+    let rows = side.studies();
+    let other = rows.iter().find(|r| r.patient_id == "P2").unwrap();
+    assert_eq!((rows.len(), other.image_count), (2, 2));
+    side.library.delete_studies(&[other.id]).unwrap();
+    // Its files are as they were, and that is said once more.
+    settled(&side, &archive, 2, 5);
+    // The archive has corrected them.
+    let rows = side.studies();
+    let other = rows.iter().find(|r| r.patient_id == "P2").unwrap();
+    side.service.pause_auto(true).unwrap();
+    side.library.delete_studies(&[other.id]).unwrap();
+    archive.held.lock().unwrap()[0] = held(1, 5);
+    side.service.pause_auto(false).unwrap();
+    wait_for("all of it", || found(&side, 1) == Some(Found::Here));
+    archive.rounds(3);
+    assert_eq!((archive.sent().len(), side.image_count()), (3, 5));
+}
+
+/// Another patient has more images with this UID than the archive has of the study.
+#[test]
+fn images_of_somebody_else_do_not_stand_for_those_that_did_not_come() {
+    let side = Side::new();
+    let other = Held {
+        name: "Roe^Richard",
+        id: "P9",
+        born: "19500101",
+        ..held(1, 20)
+    };
+    bring(&side, &other, 11..=20);
+    let (archive, port) = Archive::new(&[Held {
+        sends: 3,
+        ..held(1, 5)
+    }]);
+    let node = side.node("archive", port, "ARCHIVE");
+    let id = side.service.add_auto(&config(&[node])).unwrap();
+    assert_eq!(given_up(&side, &archive), Reason::CountsDisagree);
+    assert_eq!((archive.sent().len(), side.image_count()), (5, 13));
+    archive.held.lock().unwrap()[0] = held(1, 5);
+    side.service.run_auto_now(id).unwrap();
+    wait_for("all of it", || found(&side, 1) == Some(Found::Here));
+    archive.rounds(3);
+    assert_eq!((archive.sent().len(), side.image_count()), (6, 15));
 }
 
 /// What the user has joined is still two studies for a node.

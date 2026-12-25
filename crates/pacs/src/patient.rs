@@ -443,6 +443,7 @@ mod tests {
             image_count: None,
             local: None,
             other_patient: false,
+            all_images: 0,
         }
     }
 
