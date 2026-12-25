@@ -128,6 +128,8 @@ reasons! {
     WebFailed = 36, "the web service answered with an error";
     NotProtected = 37, "the web service leads to an address without protection, which was refused";
     OtherObjects = 38, "the web service sent something else than was asked for";
+    OpenLogin = 39, "a user name and a password are only sent over https://, and the web address of the node begins with http://";
+    OtherServer = 40, "the web service passes on to another server, which was refused";
 }
 
 impl Reason {
@@ -200,6 +202,7 @@ impl From<viewer_fetch::Error> for Reason {
             E::Status(429 | 503) => Self::NodeBusy,
             E::Status(_) | E::Redirects => Self::WebFailed,
             E::NotProtected | E::RedirectNotProtected | E::RedirectInside => Self::NotProtected,
+            E::RedirectElsewhere => Self::OtherServer,
             E::Empty => Self::NothingFound,
             E::TooLarge(_) => Self::TooLarge,
             E::TooSlow => Self::TimedOut,

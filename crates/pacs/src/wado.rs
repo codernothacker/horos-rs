@@ -9,7 +9,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::ops::ControlFlow;
-use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::panic::catch_unwind;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -17,6 +17,7 @@ use std::time::Duration;
 use dicom_core::Tag;
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
+use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 use tempfile::NamedTempFile;
 use tokio::task::spawn_blocking;
 use viewer_dicom_core::DicomFile;
@@ -73,7 +74,10 @@ struct Service {
 
 impl Service {
     fn of(web: &NodeWeb) -> Result<Self, Reason> {
-        let base = web.address.parse().map_err(|_| Reason::InvalidSettings)?;
+        let base: Address = web.address.parse().map_err(|_| Reason::InvalidSettings)?;
+        if web.has_open_login() {
+            return Err(Reason::OpenLogin);
+        }
         let login = match web.user.is_empty() && web.password.is_empty() {
             true => None,
             false => Some(Login {
@@ -106,6 +110,7 @@ impl Service {
                 pin: self.pin,
             },
             plain: self.plain,
+            stays: true,
             limits,
             free,
             cancel,
@@ -196,15 +201,55 @@ fn page(
         }
         done => done?,
     };
-    let rows = catch_unwind(AssertUnwindSafe(|| {
-        let rows: Vec<serde_json::Value> = serde_json::from_slice(&out.bytes).ok()?;
-        let row = |v| dicom_json::from_value::<InMemDicomObject>(v).ok();
-        Some(rows.into_iter().map(row).collect::<Vec<_>>())
-    }));
+    let rows = catch_unwind(|| first_rows(&out.bytes, limit as usize));
     match rows {
-        Ok(Some(rows)) => Ok((rows, out.about.more)),
+        Ok(Some((rows, more))) => Ok((rows, more || out.about.more)),
         _ => Err(Reason::NotWeb),
     }
+}
+
+/// `None` for a row that is no object of DICOM.
+type Rows = Vec<Option<InMemDicomObject>>;
+
+/// The first rows of an answer, and whether it has more of them. One after the other, so that
+/// a server that sends far too many costs no more than what was asked for.
+fn first_rows(json: &[u8], most: usize) -> Option<(Rows, bool)> {
+    struct First<'a> {
+        rows: &'a mut Rows,
+        most: usize,
+        more: &'a mut bool,
+    }
+    impl<'de> Visitor<'de> for First<'_> {
+        type Value = ();
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a list")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut all: A) -> Result<(), A::Error> {
+            while self.rows.len() < self.most {
+                let Some(row) = all.next_element::<serde_json::Value>()? else {
+                    return Ok(());
+                };
+                self.rows.push(dicom_json::from_value(row).ok());
+            }
+            if all.next_element::<IgnoredAny>()?.is_some() {
+                *self.more = true;
+                // Ends the reading. What follows is not looked at.
+                return Err(serde::de::Error::custom("enough"));
+            }
+            Ok(())
+        }
+    }
+    let (mut rows, mut more) = (Vec::new(), false);
+    let mut from = serde_json::Deserializer::from_slice(json);
+    let first = First {
+        rows: &mut rows,
+        most,
+        more: &mut more,
+    };
+    let read = from.deserialize_seq(first).and_then(|()| from.end());
+    (more || read.is_ok()).then_some((rows, more))
 }
 
 fn first_uid(rows: &[Option<InMemDicomObject>], series: bool) -> Option<String> {
@@ -215,14 +260,15 @@ fn first_uid(rows: &[Option<InMemDicomObject>], series: bool) -> Option<String> 
     Some(values::text(rows.first()?.as_ref()?, tag))
 }
 
-/// `on_match` gets `None` for a row that cannot be read.
+/// `on_match` gets `None` for a row that cannot be read. The answer also says whether the
+/// server has more that it did not give.
 pub(crate) async fn find_each(
     web: &NodeWeb,
     wanted: &Wanted,
     limit: Option<u32>,
     mut on_match: impl FnMut(Option<InMemDicomObject>) -> ControlFlow<()> + Send,
     cancel: &CancellationToken,
-) -> Result<Status, Reason> {
+) -> Result<(Status, bool), Reason> {
     let service = Arc::new(Service::of(web)?);
     // One more, to know whether there are more.
     let size = limit.map_or(PAGE, |l| l.saturating_add(1).min(PAGE));
@@ -235,16 +281,19 @@ pub(crate) async fn find_each(
         let count = rows.len() as u32;
         // Some servers do not know "offset" and begin again each time.
         let first = first_uid(&rows, wanted.study.is_some());
-        if count == 0 || !begun.insert(first) {
-            return Ok(Status::SUCCESS);
+        if count == 0 {
+            return Ok((Status::SUCCESS, false));
+        }
+        if !begun.insert(first) {
+            return Ok((Status::SUCCESS, true));
         }
         for row in rows {
             if on_match(row).is_break() {
-                return Ok(Status::CANCEL);
+                return Ok((Status::CANCEL, false));
             }
         }
         if !more && count != size {
-            return Ok(Status::SUCCESS);
+            return Ok((Status::SUCCESS, false));
         }
         offset = offset.saturating_add(count);
     }

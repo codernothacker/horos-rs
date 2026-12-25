@@ -112,6 +112,14 @@ impl NodeWeb {
         }
     }
 
+    /// A name or a password is set, and others on the way to the service could read it. Such a
+    /// login is never sent.
+    pub fn has_open_login(&self) -> bool {
+        let address: Result<viewer_fetch::Address, _> = self.address.parse();
+        let open = address.is_ok_and(|a| !a.is_secure() && !a.is_here());
+        open && !(self.user.is_empty() && self.password.is_empty())
+    }
+
     pub(crate) fn check(&self) -> Result<()> {
         let address: viewer_fetch::Address = match self.address.parse() {
             Ok(address) => address,
@@ -125,6 +133,11 @@ impl NodeWeb {
         if !address.is_secure() && !self.plain {
             return Err(Error::Invalid(
                 "a web address without protection has to be allowed first",
+            ));
+        }
+        if self.has_open_login() {
+            return Err(Error::Invalid(
+                "a user name and a password need a web address with https://",
             ));
         }
         if !address.is_secure() && self.certificate.is_some() {

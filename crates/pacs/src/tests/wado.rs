@@ -224,7 +224,22 @@ fn servers_that_never_end_or_make_no_sense() {
         let (head, body) = json(&format!("[{ROW}]"));
         (format!("{head}\r\nWarning: 299 - \"more\""), body)
     });
-    assert_eq!(again, (1, QueryEnd::Complete));
+    // Whether it has more nobody knows, as it does not go on from where it is told to.
+    assert_eq!(again, (1, QueryEnd::LimitReached));
+    // Neither the number of rows nor the place to go on from means anything to this one. What
+    // comes after the rows that were asked for is not even read.
+    let all = end(|_, _| {
+        json(&format!(
+            "[{}{ROW}] and more",
+            format!("{ROW},").repeat(2000)
+        ))
+    });
+    assert_eq!(all, (300, QueryEnd::LimitReached));
+    let few = end(|target, _| match target.contains("offset") {
+        true => json("[]"),
+        false => json(&format!("[{}{ROW}]", format!("{ROW},").repeat(9))),
+    });
+    assert_eq!(few, (10, QueryEnd::Complete));
     // Always new ones.
     let new = end(|target, _| {
         let offset = target
@@ -561,6 +576,80 @@ fn what_is_kept_of_a_node() {
         let web = c.web.as_mut().unwrap();
         (web.address, web.plain) = ("http://pacs.example/".into(), true);
     });
+}
+
+/// Another server than the one of the node is not even asked.
+#[test]
+fn passed_on_to_another_server() {
+    let side = Side::new();
+    let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+    let seen = asked.clone();
+    let other = web(move |target, _| {
+        seen.lock().unwrap().push(target.to_owned());
+        json("[]")
+    });
+    let end = |address: &str| {
+        let node = add(&side, address, |c| {
+            c.name = format!("n{}", free_port());
+            let web = c.web.as_mut().unwrap();
+            (web.user, web.password) = ("a".into(), Secret::new("b").unwrap());
+        });
+        let job = side.service.query(&[node], &StudySearch::default());
+        match job.unwrap().events.iter().last().unwrap() {
+            QueryEvent::NodeDone { end, .. } => end,
+            _ => panic!(),
+        }
+    };
+    let moved = |to: String| {
+        web(move |target, _| match target.starts_with("/rs/studies") {
+            true => (format!("302 Found\r\nLocation: {to}"), Vec::new()),
+            false => json("[]"),
+        })
+    };
+    let elsewhere = QueryEnd::Failed(Reason::OtherServer);
+    let what = other.replace("/rs", "/other?do=this");
+    for to in [format!("{other}/studies"), what] {
+        assert_eq!(end(&moved(to)), elsewhere);
+    }
+    assert!(asked.lock().unwrap().is_empty());
+    assert_eq!(end(&moved("/new/studies".into())), QueryEnd::Complete);
+}
+
+/// A login leaves this computer only over https://.
+#[test]
+fn a_login_without_protection() {
+    let side = Side::new();
+    let secret = |web: &mut NodeWeb| {
+        web.user = "ward".into();
+        web.password = Secret::new("open sesame").unwrap();
+    };
+    let node = add(&side, "https://192.0.2.1/dicom-web", |c| {
+        secret(c.web.as_mut().unwrap());
+    });
+    let config = side.service.nodes().unwrap()[0].config.clone();
+    let mut open = config.clone();
+    open.web.as_mut().unwrap().address = "http://192.0.2.1/dicom-web".into();
+    let refused = side.service.update_node(node, &open).unwrap_err();
+    assert!(matches!(refused, Error::Invalid(_)));
+    let mut nobody = open.clone();
+    let web = nobody.web.as_mut().unwrap();
+    (web.user, web.password) = (String::new(), Secret::default());
+    side.service.update_node(node, &nobody).unwrap();
+    // On this computer nobody is on the way.
+    let mut here = open;
+    here.web.as_mut().unwrap().address = "http://127.0.0.1:8042/dicom-web".into();
+    side.service.update_node(node, &here).unwrap();
+
+    // One that an earlier version has stored says why it does not work.
+    let db = rusqlite::Connection::open(side.library.root().join(crate::db::FILE_NAME)).unwrap();
+    let sql = "UPDATE node SET web = replace(web, '127.0.0.1:8042', '192.0.2.1')";
+    assert_eq!(db.execute(sql, []).unwrap(), 1);
+    drop(db);
+    let side = side.restart();
+    let job = side.service.query(&[node], &StudySearch::default());
+    let last = job.unwrap().events.iter().last();
+    let failed = QueryEnd::Failed(Reason::OpenLogin);
+    assert!(matches!(last, Some(QueryEvent::NodeDone { end, .. }) if end == failed));
 }
 
 /// The table as the version before this one made it.

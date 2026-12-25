@@ -575,7 +575,10 @@ async fn ask(
             ControlFlow::Continue(())
         };
         if let Some(web) = node.config.web_query() {
-            return wado::find_each(web, &asked.wanted, limit, on_match, cancel).await;
+            let found = wado::find_each(web, &asked.wanted, limit, on_match, cancel).await;
+            let (status, others) = found?;
+            more |= others;
+            return Ok(status);
         }
         let client = shared.client(&node.config).await?;
         let on_match = |object| on_match(Some(object));
