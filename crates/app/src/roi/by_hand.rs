@@ -150,16 +150,22 @@ pub struct Book {
 
 static BOOKS: Mutex<Vec<Arc<Book>>> = Mutex::new(Vec::new());
 
+/// Files that a library uses where they are lie outside its folder: they belong to the library
+/// that was opened last, which is the one that the program shows.
+fn book_of<'a>(books: &'a [Arc<Book>], path: &Path) -> Option<&'a Arc<Book>> {
+    let inside = books.iter().find(|b| path.starts_with(&b.root));
+    inside.or(books.last())
+}
+
 /// What the image of a file becomes. `header` is as the file has it.
 pub fn adjustment(frame: &FrameRef, header: &FrameHeader) -> Adjustment {
     let Some(uid) = &header.file.instance_uid else {
         return Adjustment::default();
     };
     let books = lock(&BOOKS);
-    let Some(book) = books.iter().find(|b| frame.path.starts_with(&b.root)) else {
+    let Some(book) = book_of(&books, &frame.path).map(Arc::clone) else {
         return Adjustment::default();
     };
-    let book = Arc::clone(book);
     drop(books);
     let key = (uid.clone(), frame.frame);
     let spacing = book.calibration(&key).map(|c| HandSpacing {
@@ -188,10 +194,9 @@ impl Book {
     /// That of a library. Read once, when the library is opened.
     pub fn open(root: &Path) -> Arc<Self> {
         let mut books = lock(&BOOKS);
-        if let Some(book) = books.iter().find(|b| b.root == root) {
-            return Arc::clone(book);
-        }
-        let book = Arc::new(Self::read(root));
+        let place = books.iter().position(|b| b.root == root);
+        let book = place.map(|i| books.remove(i));
+        let book = book.unwrap_or_else(|| Arc::new(Self::read(root)));
         books.push(Arc::clone(&book));
         book
     }
@@ -402,5 +407,16 @@ mod tests {
         };
         assert_eq!(of(a.path(), 0).unwrap().spacing, [3.0, 3.0]);
         assert!(of(a.path(), 1).is_none() && of(b.path(), 0).is_none());
+    }
+
+    #[test]
+    fn files_outside_belong_to_the_library_that_was_opened_last() {
+        let read = |root: &str| Arc::new(Book::read(Path::new(root)));
+        let books = [read("/none/a"), read("/none/b")];
+        let of = |path: &str| book_of(&books, Path::new(path)).unwrap().root.clone();
+        assert_eq!(of("/none/a/files/1.dcm"), Path::new("/none/a"));
+        assert_eq!(of("/none/b/files/1.dcm"), Path::new("/none/b"));
+        assert_eq!(of("/elsewhere/1.dcm"), Path::new("/none/b"));
+        assert!(book_of(&[], Path::new("/elsewhere/1.dcm")).is_none());
     }
 }
