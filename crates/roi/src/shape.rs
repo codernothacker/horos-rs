@@ -1,4 +1,4 @@
-use crate::{Mask, fill::ON_ELLIPSE};
+use crate::{Layer, Mask, fill::ON_ELLIPSE};
 
 /// Position on an image: `(column, row)`, integers at pixel centres.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -65,6 +65,8 @@ pub enum Shape {
         tail: Point,
     },
     Brush(Mask),
+    /// Has no handles: it is moved as a whole.
+    Layer(Layer),
 }
 
 impl Shape {
@@ -84,7 +86,7 @@ impl Shape {
             Shape::ClosedPolygon(p) | Shape::OpenPolygon(p) | Shape::Pencil(p) => p.clone(),
             Shape::Point(p) => vec![*p],
             Shape::Text { at, .. } => vec![*at],
-            Shape::Brush(_) => Vec::new(),
+            Shape::Brush(_) | Shape::Layer(_) => Vec::new(),
         }
     }
 
@@ -106,7 +108,7 @@ impl Shape {
             Shape::Oval { center, rx, ry } if index < 4 => {
                 (*rx, *ry) = ((to.x - center.x).abs(), (to.y - center.y).abs());
             }
-            Shape::Oval { .. } => return None,
+            Shape::Oval { .. } | Shape::Layer(_) => return None,
             other => **other.points_mut().get_mut(index)? = to,
         }
         Some(shape)
@@ -166,6 +168,7 @@ impl Shape {
             }
             Shape::OpenPolygon(p) => chain(p, false),
             Shape::ClosedPolygon(p) | Shape::Pencil(p) => chain(p, true),
+            Shape::Layer(layer) => chain(&layer.corners, true),
             Shape::Point(_) | Shape::Text { .. } | Shape::Brush(_) => Vec::new(),
         }
     }
@@ -183,7 +186,7 @@ impl Shape {
                 let (u, v) = ((p.x - center.x) / rx, (p.y - center.y) / ry);
                 u * u + v * v <= ON_ELLIPSE
             }
-            Shape::ClosedPolygon(_) | Shape::Pencil(_) => {
+            Shape::ClosedPolygon(_) | Shape::Pencil(_) | Shape::Layer(_) => {
                 self.segments().iter().fold(false, |inside, &[a, b]| {
                     let (t, u) = if a.y <= b.y { (a, b) } else { (b, a) };
                     let crosses = t.y <= p.y
@@ -210,6 +213,7 @@ impl Shape {
             }
             Shape::Point(p) | Shape::Text { at: p, .. } => vec![p],
             Shape::Oval { center, .. } => vec![center],
+            Shape::Layer(layer) => layer.corners.iter_mut().collect(),
             Shape::Brush(_) => Vec::new(),
         }
     }

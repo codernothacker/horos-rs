@@ -195,6 +195,29 @@ int main(int argc, char **argv) {
         save(@"empty.bin", [NSArray array]);
         save(@"long_v11.bin", [NSArray arrayWithObject:brush(200)]);
 
+        // As Horos has them: the pixels of a brush are NSData, and there is no colour.
+        ROI *disc = brush(5);
+        disc->texture = [NSData dataWithData:disc->texture];
+        disc->comments = @"painted";
+        // One string is written once, so all of these are different.
+        disc->name = @"disc";
+        disc->rect = NSMakeRect(1, 1, 1, 1);
+        ROI *picture = ROIPTS(tLayerROI, 1, 1, 9, 1, 9, 9, 1, 9);
+        picture->layer = [NSData dataWithBytes:"not a real png" length:14];
+        picture->comments = @"cut out";
+        picture->name = @"picture";
+        picture->rect = NSMakeRect(2, 2, 2, 2);
+        ROI *curve = ROIPTS(tOPolygon, 300, 300, 303, 300, 303, 304.125);
+        curve->isSpline = YES;
+        curve->comments = @"long enough not to be kept in the pointer";
+        curve->name = @"curve";
+        curve->rect = NSMakeRect(3, 3, 3, 3);
+        save(@"plain_v11.bin", [NSArray arrayWithObjects:triangle(11), disc, picture, curve, nil]);
+        // The files of whole series.
+        save(@"series_v11.bin", [NSArray arrayWithObject:[NSArray arrayWithObjects:
+            [NSArray arrayWithObjects:triangle(11), curve, nil], [NSArray array],
+            [NSArray arrayWithObject:disc], nil]]);
+
         // Not ROIs: every integer width, reals, nested structs.
         save(@"scalars.bin", [NSArray arrayWithObjects:
             [NSNumber numberWithLongLong:0x1122334455667788LL], [NSNumber numberWithInt:-110],

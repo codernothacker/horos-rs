@@ -13,3 +13,13 @@ Regenerate from `crates/roi` on a Mac:
 
     clang -fno-objc-arc -Wno-deprecated-declarations -framework AppKit \
           tests/fixtures/generate.m -o /tmp/genroi && /tmp/genroi tests/fixtures
+
+`plain_v11.bin` and `series_v11.bin` hold ROIs exactly as Horos archives them, so what
+`viewer_roi::horos` writes for the same ROIs must have the same bytes (`tests/written.rs`).
+
+`read.m` goes the other way: it reads files of ours with `NSUnarchiver`, by the steps of
+`-[ROI initWithCoder:]`, and prints them.
+
+    cargo run -p viewer-roi --example write_horos_files -- /tmp
+    clang -fno-objc-arc -Wno-deprecated-declarations -framework AppKit \
+          tests/fixtures/read.m -o /tmp/readroi && /tmp/readroi /tmp/selected.roi

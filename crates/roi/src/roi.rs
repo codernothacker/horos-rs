@@ -1,9 +1,9 @@
 use crate::spline::{Curve, curve};
 use crate::{
-    Channel, Histogram, HistogramSpec, Hit, HitParams, LengthUnit, Mask, Point, Shape, Spacing,
-    Stats, StatsError, UsSpacingError,
+    Channel, Histogram, HistogramSpec, Hit, HitParams, LengthUnit, Mask, Point, Profile, Shape,
+    Spacing, Stats, StatsError, UsSpacingError,
 };
-use crate::{measure, shape, stats};
+use crate::{measure, profile, shape, stats};
 use std::borrow::Cow;
 use viewer_dicom_core::UsRegion;
 use viewer_types::Frame;
@@ -131,6 +131,16 @@ impl Roi {
         spec: HistogramSpec,
     ) -> Result<Histogram, StatsError> {
         stats::histogram(&self.outline(), frame, channel, spec)
+    }
+
+    /// See [`crate::profile`].
+    pub fn profile(
+        &self,
+        frame: &Frame,
+        channel: Channel,
+        spacing: Spacing,
+    ) -> Result<Profile, StatsError> {
+        profile::profile(&self.outline(), frame, channel, spacing)
     }
 
     /// See [`Spacing::of_us_regions`].

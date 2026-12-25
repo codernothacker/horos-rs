@@ -2,7 +2,7 @@
 
 use viewer_roi::horos::{self, ArchivedRoi, ConvertError, ImportError, Kind, decode_rois};
 use viewer_roi::typedstream::{self, Archive, Value};
-use viewer_roi::{Point, Shape, Spacing, area, length};
+use viewer_roi::{PictureError, Point, Shape, Spacing, area, length};
 
 macro_rules! fixture {
     ($name:literal) => {
@@ -154,7 +154,10 @@ fn every_kind_decodes_and_converts() {
         all[12].layer_image.as_deref(),
         Some(b"not a real png".as_slice())
     );
-    for (i, kind) in [(12, Kind::Layer), (13, Kind::Axis), (14, Kind::Tagt)] {
+    // Its picture is made up.
+    let no_picture = ConvertError::Picture(PictureError::OtherFormat);
+    assert_eq!(shapes[12], Err(no_picture));
+    for (i, kind) in [(13, Kind::Axis), (14, Kind::Tagt)] {
         assert_eq!(shapes[i], Err(ConvertError::UnsupportedKind(kind)));
     }
     assert_eq!(all.len(), 15);
