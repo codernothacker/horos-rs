@@ -351,7 +351,7 @@ mod tests {
                 assert!(p.x.abs() <= 9.0 && p.y.abs() <= 9.0, "{path}: {p}");
             }
         }
-        assert_eq!(Glyph::Plus as usize + 1, PATHS.len());
+        assert_eq!(Glyph::Glasses as usize + 1, PATHS.len());
     }
 
     #[test]
