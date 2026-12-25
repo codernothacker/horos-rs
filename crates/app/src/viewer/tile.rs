@@ -29,8 +29,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationLine, Command, CursorHit, Edits, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
-    Interpolation, JoinedHow, LoadedFrame, Rect as Area, Series, Tiling, ViewState, Viewport,
-    color_table, probe,
+    Interpolation, JoinedHow, LoadedFrame, OpeningWindow, Rect as Area, Series, Tiling, ViewState,
+    Viewport, color_table, probe,
 };
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
 use viewer_types::{FrameRef, Vec3};
@@ -83,6 +83,8 @@ pub struct Content {
     pub(super) windows: Vec<KeptWindow>,
     /// To be done when all files are read, and whether to go to the first image.
     pub(super) sort_soon: Option<(By, bool)>,
+    /// To be used when the image is known.
+    pub(super) window_soon: Option<OpeningWindow>,
     /// ROIs lie on the images.
     pub(super) has_rois: bool,
     /// Images with more ROIs than values can be shown.
@@ -251,6 +253,7 @@ impl Content {
             meaning: None,
             windows: Vec::new(),
             sort_soon: None,
+            window_soon: None,
             has_rois: false,
             crowded: Vec::new(),
             above: Vec::new(),

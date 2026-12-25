@@ -60,13 +60,17 @@ pub fn in_reach(ui: &mut Ui, content: impl FnOnce(&mut Ui)) {
     }
 }
 
-/// For `Button::shortcut_text`.
-pub fn key(keys: impl Into<String>) -> String {
-    let keys = keys.into();
+/// For `Button::shortcut_text`: the usual key, or the one that the user has instead.
+pub fn key(usual: impl Into<String>) -> String {
+    own_key(&crate::keys::instead_of(&usual.into()))
+}
+
+/// The same for a key as it is now.
+pub fn own_key(keys: &str) -> String {
     if LISTED.get() && !keys.is_empty() {
         format!("{KEY}{keys}")
     } else {
-        keys
+        keys.to_owned()
     }
 }
 
@@ -141,6 +145,9 @@ const OTHER_WORDS: &[(&str, &str)] = &[
     ("Navigator Panel", "thumbnails strip overview"),
     ("SUV", "bq pet unit"),
     ("Query", "pacs search find retrieve"),
+    ("Hanging Protocol", "layout default open arrange"),
+    ("Workspace State", "session snapshot restore presentation"),
+    ("Keyboard Shortcuts", "hot keys hotkeys change"),
     ("Plugins Manager", "extension add-on install sandbox"),
 ];
 

@@ -1,3 +1,4 @@
+use super::hanging::Protocols;
 use super::mouse::Buttons;
 use crate::toolbar::Look;
 use serde::{Deserialize, Serialize};
@@ -43,6 +44,8 @@ pub struct Settings {
     pub use_voi_lut: bool,
     /// Own convolution filters.
     pub filters: Vec<Kernel>,
+    /// How studies open.
+    pub protocols: Protocols,
     /// The tools below the images.
     pub dock: Look,
     /// Nothing floats above the images. Not kept until the next start.
@@ -73,6 +76,7 @@ impl Default for Settings {
             scout: true,
             use_voi_lut: true,
             filters: Vec::new(),
+            protocols: Protocols::default(),
             dock: Look::default(),
             controls_hidden: false,
         }

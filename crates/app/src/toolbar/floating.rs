@@ -4,6 +4,7 @@
 //! texts go out of its way, see [`settle`].
 
 use super::{Entry, Item, Look, customize, floating_info, items, open_sheet};
+use crate::keys;
 use crate::look::{self, DIM, Glyph, SMALL, Size, WARN, Weight, text, widgets};
 use crate::overflow;
 use crate::viewer::{floating_style, outlined, take_place};
@@ -138,7 +139,8 @@ impl Stage {
                 self.all.right_bottom() - vec2(170.0, STRIP - 2.0),
                 self.all.right_bottom() - vec2(8.0, 2.0),
             );
-            let words = egui::RichText::new("Show controls (J)").font(text(SMALL, Weight::Medium));
+            let words = egui::RichText::new(keys::told("Show controls (J)"))
+                .font(text(SMALL, Weight::Medium));
             let button = egui::Button::new(words.color(DIM)).frame(false);
             if ui.put(place, button).clicked() {
                 ways.push(Way::Controls);
@@ -548,6 +550,7 @@ pub fn hand<T: Copy, I: crate::theme::Symbol>(
 }
 
 fn in_hand(ui: &mut Ui, icon: impl crate::theme::Symbol, on: bool, hint: &str) -> egui::Response {
+    let hint = &*keys::told(hint);
     if !on {
         return super::told(super::round(ui, icon, false, hint), hint);
     }

@@ -62,6 +62,17 @@ impl OpenWindow {
     }
 }
 
+impl OpenWindow {
+    /// Not larger than the screen that is there now.
+    pub fn fit(&mut self, screen: [f32; 2]) {
+        for (side, most) in self.size.iter_mut().zip(screen) {
+            if most > 200.0 {
+                *side = side.min(most * 0.95);
+            }
+        }
+    }
+}
+
 impl OpenTab {
     pub fn tab(&self) -> Option<FeatureTab> {
         let kind = Kind::ALL.iter().find(|k| name(**k) == self.feature)?;

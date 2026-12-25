@@ -8,6 +8,7 @@ mod menu_tests;
 
 use crate::adapter;
 use crate::args::Args;
+use crate::arrange::workspaces::{Draft, Opened};
 use crate::backup::{Backups, Completion};
 use crate::browser::{Browser, BrowserContext, Importing, Report, Request, Thumbnails};
 use crate::desktop;
@@ -739,17 +740,32 @@ impl App {
         self.restoring = Some(session);
     }
 
-    /// Opens what was open before a restart. What does not exist any more is left out.
+    /// Opens what was open before a restart.
     pub fn restore(&mut self, session: Session) {
+        let mut text =
+            "The graphics device stopped working, so the program started again.".to_owned();
+        if session.import_stopped {
+            text += " A running import was stopped. What it had copied is in the library.";
+        }
+        self.show_session(session);
+        self.notice = Some(text);
+    }
+
+    /// What does not exist any more is left out.
+    fn show_session(&mut self, session: Session) {
         let mut order = Vec::new();
         for mut open in session.studies {
             if let Some(library) = self.library() {
                 open.view.follow_order(library);
             }
             let study = open.view.study();
+            let was_open = study.is_some_and(|study| self.view_of(study).is_some());
             let id = study.and_then(|study| self.open(study, None));
             if let Some(view) = id.and_then(|id| self.views.get_mut(&id.0)) {
                 view.restore(open.view);
+            }
+            if let Some(id) = id.filter(|_| was_open) {
+                self.with_view(id, StudyView::read);
             }
             order.push((id.map(Tab::View), open.own_window));
         }
@@ -791,12 +807,77 @@ impl App {
         }
         let front = session.front.and_then(|i| order.get(i)?.0);
         self.show(front.unwrap_or(Tab::Studies));
-        let mut text =
-            "The graphics device stopped working, so the program started again.".to_owned();
-        if session.import_stopped {
-            text += " A running import was stopped. What it had copied is in the library.";
+    }
+
+    /// The study whose patient a workspace is about, when it is saved from this view.
+    fn study_for_workspace(&self, view: Option<ViewId>) -> Option<&StudyView> {
+        let last = view.or(self.last_view);
+        let known = last.and_then(|id| self.views.get(&id.0));
+        known.or_else(|| self.views.values().next())
+    }
+
+    pub fn save_workspace_from(&mut self, view: Option<ViewId>) {
+        let Some(view) = self.study_for_workspace(view) else {
+            return;
+        };
+        let (study, about) = (view.study, view.title());
+        let s = &self.settings.viewer;
+        let draft = Draft {
+            session: self.session(),
+            study,
+            sync: [s.sync_position, s.sync_window, s.sync_zoom],
+        };
+        self.features.arrange.begin_workspace(draft, about);
+        self.request(feature::Request::Show(FeatureTab(
+            Kind::Arrange,
+            crate::arrange::WORKSPACES,
+        )));
+    }
+
+    /// Everything else with images is closed before, so that no other patient stays beside it.
+    /// Only a study whose ROIs are not saved yet stays until that is decided.
+    fn open_workspace(&mut self, opened: Opened) {
+        let Opened {
+            mut session,
+            sync,
+            notes,
+        } = opened;
+        self.set_full_screen(None);
+        let wanted: Vec<_> = session
+            .studies
+            .iter()
+            .filter_map(|s| s.view.study())
+            .collect();
+        let others = self.views.values().filter(|v| !wanted.contains(&v.study));
+        let others: Vec<ViewId> = others.map(|v| v.id).collect();
+        for view in others {
+            self.view_request(view, ViewRequest::Close);
         }
-        self.notice = Some(text);
+        let docked = self.windows.dock.iter_all_tabs().map(|t| *t.1);
+        let tabs: Vec<Tab> = docked
+            .chain(self.windows.torn_off.iter().copied())
+            .collect();
+        for tab in tabs {
+            if let Tab::Feature(tab @ FeatureTab(Kind::Mpr | Kind::Cpr | Kind::Volume3d, _)) = tab {
+                self.close_feature_tab(tab);
+            }
+        }
+        // Perhaps it was saved at a larger screen.
+        let ctx = self.tasks.bus.ctx();
+        let screen = ctx.input_for(ViewportId::ROOT, |i| i.viewport().monitor_size);
+        let windows = session.studies.iter_mut().map(|s| &mut s.own_window);
+        let windows = windows.chain(session.tabs.iter_mut().map(|t| &mut t.own_window));
+        if let Some(screen) = screen {
+            for window in windows.flatten() {
+                window.fit([screen.x, screen.y]);
+            }
+        }
+        if let Some([position, window, zoom]) = sync {
+            let s = &mut self.settings.viewer;
+            (s.sync_position, s.sync_window, s.sync_zoom) = (position, window, zoom);
+        }
+        self.show_session(session);
+        self.notice = (!notes.is_empty()).then(|| notes.join(" "));
     }
 
     // Commands, used by the widgets, the tests and `--flow`.
@@ -969,7 +1050,8 @@ impl App {
         }
         let id = ViewId(self.next_view);
         self.next_view += 1;
-        let view = StudyView::open(id, study, series, services);
+        let mut view = StudyView::open(id, study, series, services);
+        view.hang_by(&self.settings.viewer.protocols);
         self.views.insert(id.0, view);
         self.windows.show_tab(Tab::View(id));
         Some(id)
@@ -1007,6 +1089,13 @@ impl App {
         }
         match found {
             Ok(Some(study)) => {
+                // The earlier study that a protocol has opened would stay beside another patient.
+                let of_protocol = |v: &ViewId| self.views.get(&v.0).is_some_and(|v| v.came_along());
+                let partner = self.pair_of(id).map(|p| p.other(id));
+                let partner = partner.filter(|p| of_protocol(p) || of_protocol(&id));
+                if let Some(partner) = partner {
+                    self.view_request(partner, ViewRequest::Close);
+                }
                 self.open(study, None);
                 self.view_request(id, ViewRequest::Close);
             }
@@ -1086,9 +1175,32 @@ impl App {
         self.pairs.retain(|p| !p.has(view));
     }
 
+    /// As a hanging protocol wants it. A comparison that the user has begun stays.
+    fn open_previous(&mut self, view: ViewId, study: StudyId) {
+        let open = self.views.contains_key(&view.0);
+        if !open || self.pair_of(view).is_some() || self.view_of(study).is_some() {
+            return;
+        }
+        let front = self.is_in_front(view);
+        if let Some(new) = self.open(study, None) {
+            if let Some(view) = self.views.get_mut(&new.0) {
+                view.come_with_another();
+            }
+            self.link(view, new);
+            if front {
+                self.show(Tab::View(view));
+            }
+        }
+    }
+
     /// Opens a study to be compared with one that is open.
     pub fn open_beside(&mut self, view: ViewId, study: StudyId) -> Option<ViewId> {
         let new = self.open(study, None)?;
+        for id in [view, new] {
+            if let Some(view) = self.views.get_mut(&id.0) {
+                view.without_previous();
+            }
+        }
         self.link(view, new);
         for id in [view, new] {
             if let Some(view) = self.views.get_mut(&id.0) {
@@ -1182,7 +1294,6 @@ impl App {
     }
 
     /// Not behind another tab.
-    #[cfg(test)]
     pub fn is_in_front(&self, view: ViewId) -> bool {
         let tab = Tab::View(view);
         let mut leaves = self.windows.dock.iter_leaves();
@@ -1450,6 +1561,7 @@ impl App {
         self.settings = Settings::load(library.root());
         self.text_shown = self.settings.viewer.annotations;
         self.settings.mpr.text = self.text_shown;
+        crate::keys::use_settings(&self.settings.keys);
         self.use_memory_setting();
         self.browser.use_settings(&self.settings.browser);
         self.thumbnails.set_library(library.clone());
@@ -1834,7 +1946,7 @@ impl App {
         own_window: bool,
         keys: bool,
     ) -> Vec<(ViewId, ViewRequest)> {
-        match tab {
+        crate::keys::drawing(menu::scope(Some(tab)), || match tab {
             Tab::Studies => Vec::new(),
             Tab::View(id) => {
                 let requests =
@@ -1848,7 +1960,7 @@ impl App {
                 });
                 Vec::new()
             }
-        }
+        })
     }
 
     /// The same for the study list. Does nothing while no library is open.
@@ -2048,6 +2160,8 @@ impl App {
             R::Dock(tab) => self.dock_tab(Tab::Feature(tab)),
             R::FullScreen(tab, on) => self.set_full_screen(on.then_some(Tab::Feature(tab))),
             R::DeviceLost => self.device_lost = true,
+            R::OpenPrevious(view, study) => self.open_previous(view, study),
+            R::OpenWorkspace(opened) => self.open_workspace(*opened),
             R::To(kind, command) => {
                 let inner = match &command {
                     Command::ForMail(inner) => inner,
@@ -2380,6 +2494,10 @@ impl App {
             timing::closing("begun");
             if let Some(desk) = &self.desk {
                 desk.close();
+            }
+            if self.features.arrange.is_unsaved() {
+                // Nobody asks for it any more. It is one small file.
+                let _ = self.settings.save(&self.folder);
             }
             self.cancel_import();
             self.completion.stop();

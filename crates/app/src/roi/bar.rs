@@ -2,7 +2,7 @@
 
 use super::icons::{Measure, NoTool, Redo, ToolIcon, Undo};
 use super::{Leaving, Rois, Settings};
-use crate::{theme, toolbar};
+use crate::{keys, theme, toolbar};
 use eframe::egui::{self, Button, Color32, DragValue, Key, Ui};
 use viewer_roi_tools::{Radius, Tool};
 
@@ -60,7 +60,10 @@ impl Rois {
             egui::ScrollArea::vertical().show(ui, |ui| {
                 for (tool, name, key) in TOOLS {
                     let button = Button::selectable(self.tool == Some(tool), name);
-                    if ui.add(button.shortcut_text(key.name())).clicked() {
+                    if ui
+                        .add(button.shortcut_text(keys::instead_of(key.name()).into_owned()))
+                        .clicked()
+                    {
                         self.set_tool(Some(tool));
                         ui.close();
                     }
@@ -79,14 +82,8 @@ impl Rois {
         } else {
             ("the view", true)
         };
-        // The keys do what is written here.
-        let (undo, redo) = if cfg!(target_os = "macos") {
-            ("Cmd+Z", "Cmd+Shift+Z")
-        } else {
-            ("Ctrl+Z", "Ctrl+Shift+Z")
-        };
-        for (name, key, back) in [("Undo", undo, true), ("Redo", redo, false)] {
-            let button = Button::new(format!("{name} on {what}")).shortcut_text(key);
+        for (name, key, back) in [("Undo", "undo", true), ("Redo", "redo", false)] {
+            let button = Button::new(format!("{name} on {what}")).shortcut_text(keys::of(key));
             if ui.add_enabled(enabled, button).clicked() {
                 self.undo_asked = Some(back);
                 ui.close();

@@ -515,7 +515,10 @@ pub fn levels_of(ui: &mut Ui, volume: Option<&Arc<SeriesVolume>>, look: &mut Loo
         });
         row(ui, "CLUT:", NAMES, |ui| {
             toolbar::popup(ui, "CLUT", CLUTS[look.clut].name, MENU, false, |ui| {
-                if ui.checkbox(&mut look.invert, "Invert (I)").clicked() {
+                if ui
+                    .checkbox(&mut look.invert, crate::keys::told("Invert (I)"))
+                    .clicked()
+                {
                     ui.close();
                 }
                 ui.separator();
