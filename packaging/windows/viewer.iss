@@ -99,15 +99,25 @@ begin
     Result := Running;
 end;
 
-// Links that the program has registered when the user wanted that. They have a mark; those of
-// other programs stay. The names are those of crates/control/src/order.rs.
+// Links that the program has registered when the user wanted that. They have a mark, which is
+// the command that Windows starts; see crates/control/src/links.rs. A link stays when its command
+// is another one by now, or that of another copy of the program. The names are those of
+// crates/control/src/order.rs.
 procedure RemoveLink(Scheme: String);
 var
-  Key: String;
+  Key, Mark, Command, Ours: String;
 begin
   Key := 'Software\Classes\' + Scheme;
-  if RegValueExists(HKCU, Key, 'ViewerLink') then
-    RegDeleteKeyIncludingSubkeys(HKCU, Key);
+  Ours := '"' + ExpandConstant('{app}\{#AppExe}') + '"';
+  if not RegQueryStringValue(HKCU, Key, 'ViewerLink', Mark) then
+    Exit;
+  if CompareText(Copy(Mark, 1, Length(Ours)), Ours) <> 0 then
+    Exit;
+  // Without a command, registering was cut short.
+  if RegQueryStringValue(HKCU, Key + '\shell\open\command', '', Command) then
+    if Command <> Mark then
+      Exit;
+  RegDeleteKeyIncludingSubkeys(HKCU, Key);
 end;
 
 procedure CurUninstallStepChanged(Step: TUninstallStep);
