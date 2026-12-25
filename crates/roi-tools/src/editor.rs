@@ -1,5 +1,6 @@
 use crate::edit::{self, by_hand, check, moved, unlocked};
 use crate::image::pixel_size;
+use crate::repulsor;
 use crate::transform::trimmed;
 use crate::{Applied, Change, Document, ImageInfo, ImageKey, Radius, Refusal, RoiId};
 use std::collections::{BTreeSet, HashMap};
@@ -35,6 +36,9 @@ pub enum Tool {
     Brush,
     /// Erases from the selected brushes, else from the topmost one under the pointer.
     Eraser,
+    /// Pushes the outlines of the selected polygons and lines away, or of all when none of them is
+    /// selected.
+    Repulsor,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -241,6 +245,15 @@ enum Gesture {
         /// Empty for a new brush, which is in `Editor::draft`.
         items: Vec<Edited>,
     },
+    Push {
+        at: Point,
+        /// In columns.
+        radius: f64,
+        /// Only these can be pushed. Otherwise all.
+        selected: Option<BTreeSet<RoiId>>,
+        /// Those that the circle has touched.
+        items: Vec<Edited>,
+    },
 }
 
 #[cfg(test)]
@@ -336,7 +349,12 @@ impl Editor {
     ) -> impl Iterator<Item = Shown<'a>> {
         let here = self.gesture.as_ref().filter(|(key, _)| *key == image);
         let edited: &[Edited] = match here {
-            Some((_, Gesture::Move { items, .. } | Gesture::Stroke { items, .. })) => items,
+            Some((
+                _,
+                Gesture::Move { items, .. }
+                | Gesture::Stroke { items, .. }
+                | Gesture::Push { items, .. },
+            )) => items,
             Some((_, Gesture::Handle { item, .. })) => std::slice::from_ref(&**item),
             _ => &[],
         };
@@ -358,6 +376,16 @@ impl Editor {
     pub fn selection_frame(&self, image: ImageKey) -> Option<[Point; 2]> {
         match &self.gesture {
             Some((key, Gesture::Frame { start, end })) if *key == image => Some([*start, *end]),
+            _ => None,
+        }
+    }
+
+    /// Middle of the repulsor while it is used, and its radius in columns and in rows.
+    pub fn repulsor(&self, image: &ImageInfo) -> Option<(Point, [f64; 2])> {
+        match &self.gesture {
+            Some((key, Gesture::Push { at, radius, .. })) if *key == image.key => {
+                Some((*at, [*radius, *radius / repulsor::row_of(image.spacing)]))
+            }
             _ => None,
         }
     }
@@ -437,7 +465,7 @@ impl Editor {
                     Event::Down(_) => self.press(document, view, p),
                     Event::Up(_) => self.release(document, view, Some(p)),
                     Event::DoubleClick(_) => self.double_click(document, view, p),
-                    _ => self.drag(view, p),
+                    _ => self.drag(document, view, p),
                 }
             }
         }
@@ -483,6 +511,7 @@ impl Editor {
         match self.tool {
             Tool::Select => return self.press_select(document, view, p),
             Tool::Brush | Tool::Eraser => return self.press_brush(document, view, p),
+            Tool::Repulsor => return self.press_repulsor(document, view, p.at),
             Tool::Length | Tool::Arrow | Tool::Rect | Tool::Oval | Tool::Point | Tool::Text => {
                 self.start(
                     view,
@@ -648,6 +677,83 @@ impl Editor {
         Outcome::Preview
     }
 
+    fn press_repulsor(&mut self, document: &Document, view: View<'_>, at: Point) -> Outcome {
+        let row = repulsor::row_of(view.image.spacing);
+        let all = || {
+            (document.placed(view.image.key))
+                .filter(|(_, roi, _)| repulsor::takes(roi) && !roi.locked && roi.selectable)
+        };
+        let selected: BTreeSet<RoiId> = all()
+            .map(|(id, ..)| id)
+            .filter(|id| self.selection.contains(id))
+            .collect();
+        let selected = Some(selected).filter(|s| !s.is_empty());
+        let mut nearest = f64::INFINITY;
+        for (id, roi, b) in all() {
+            if selected.as_ref().is_some_and(|s| !s.contains(&id)) {
+                continue;
+            }
+            let x = (b[0] - at.x).max(at.x - b[2]).max(0.0);
+            let y = (b[1] - at.y).max(at.y - b[3]).max(0.0) * row;
+            // Nothing in this box is nearer than what is known.
+            if x.hypot(y) < nearest {
+                let found = repulsor::distance(roi, at, row);
+                nearest = nearest.min(found.unwrap_or(f64::INFINITY));
+            }
+        }
+        if !nearest.is_finite() {
+            return Outcome::Refused(Refusal::NoLine);
+        }
+        let push = Gesture::Push {
+            at,
+            radius: repulsor::radius(nearest, view.image.width),
+            selected,
+            items: Vec::new(),
+        };
+        self.start(view, push);
+        self.push(document, view, at);
+        Outcome::Preview
+    }
+
+    /// Continues with the repulsor.
+    fn push(&mut self, document: &Document, view: View<'_>, to: Point) {
+        let Some((
+            _,
+            Gesture::Push {
+                at,
+                radius,
+                selected,
+                items,
+            },
+        )) = &mut self.gesture
+        else {
+            return;
+        };
+        let row = repulsor::row_of(view.image.spacing);
+        let from = std::mem::replace(at, to);
+        let reach = |a: f64, b: f64, r: f64| (a - b).abs() / 2.0 + r;
+        let middle = Point::new((from.x + to.x) / 2.0, (from.y + to.y) / 2.0);
+        let reach = [
+            reach(from.x, to.x, *radius),
+            reach(from.y, to.y, *radius / row),
+        ];
+        for item in items.iter_mut() {
+            repulsor::push(&mut item.now, from, to, *radius, row);
+        }
+        for (id, roi) in document.near(view.image.key, middle, reach) {
+            let wanted = selected
+                .as_ref()
+                .map_or(roi.selectable, |s| s.contains(&id));
+            if !wanted || roi.locked || !repulsor::takes(roi) || items.iter().any(|i| i.id == id) {
+                continue;
+            }
+            let mut item = Edited::new(id, roi);
+            if repulsor::push(&mut item.now, from, to, *radius, row) {
+                items.push(item);
+            }
+        }
+    }
+
     /// A click after the first one.
     fn click(&mut self, document: &mut Document, view: View<'_>, p: Pointer) -> Outcome {
         let needed = self.needed();
@@ -683,7 +789,7 @@ impl Editor {
 
     // Pointer moved.
 
-    fn drag(&mut self, view: View<'_>, p: Pointer) -> Outcome {
+    fn drag(&mut self, document: &Document, view: View<'_>, p: Pointer) -> Outcome {
         let far = |from: Point| on_screen(view, from, p.at) >= self.settings.drag_distance;
         let spacing = view.image.spacing;
         let size = pixel_size(spacing);
@@ -777,6 +883,7 @@ impl Editor {
                 self.draw(view, p);
             }
             Gesture::Stroke { .. } => self.paint(view, p.at),
+            Gesture::Push { .. } => self.push(document, view, p.at),
         }
         Outcome::Preview
     }
@@ -861,7 +968,7 @@ impl Editor {
     /// `p` is `None` if the position is of no use.
     fn release(&mut self, document: &mut Document, view: View<'_>, p: Option<Pointer>) -> Outcome {
         if let Some(p) = p {
-            self.drag(view, p);
+            self.drag(document, view, p);
         }
         let needed = self.needed();
         match &mut self.gesture {
@@ -953,6 +1060,8 @@ impl Editor {
                 }
                 self.commit(document, items, false)
             }
+            Gesture::Push { items, .. } if items.is_empty() => Outcome::Cancelled,
+            Gesture::Push { items, .. } => self.commit(document, items, true),
             Gesture::Drag { moving: false, .. }
                 if !matches!(self.tool, Tool::Point | Tool::Text) =>
             {

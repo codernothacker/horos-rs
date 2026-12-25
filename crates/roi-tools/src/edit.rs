@@ -1,7 +1,7 @@
 //! Commands that need no pointer. Each one is a single undo step, and changes all ROIs
 //! it is given or none.
 
-use crate::image::pixel_size;
+use crate::image::{MAX_PIXELS, pixel_size};
 use crate::transform::{is_finite, transformed};
 use crate::{
     Affine, Applied, Change, Document, ImageInfo, ImageKey, Radius, Refusal, RoiId, Style,
@@ -9,7 +9,7 @@ use crate::{
 use crate::{grow::Region, morphology};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-use viewer_roi::{Point, Roi, Shape, missing_rois};
+use viewer_roi::{Mask, Point, Roi, Shape, missing_rois};
 
 /// Below this size, in pixels, a new or edited ROI is refused. The limit of Horos.
 const SMALLEST: f64 = 0.2;
@@ -341,6 +341,60 @@ pub fn fill_holes(document: &mut Document, ids: &[RoiId]) -> Result<Applied, Ref
         Shape::Brush(mask) => with_shape(roi, Shape::Brush(morphology::fill_holes(mask))),
         _ => Err(Refusal::NotABrush),
     })
+}
+
+/// "Merge Selected Brush ROIs": the uppermost one gets the pixels of all, and the others are
+/// removed. ROIs of other kinds stay as they are.
+pub fn merge_brushes(document: &mut Document, ids: &[RoiId]) -> Result<Applied, Refusal> {
+    let wanted: BTreeSet<RoiId> = ids.iter().copied().collect();
+    let mut images: Vec<ImageKey> = wanted
+        .iter()
+        .filter_map(|i| document.image_of(*i))
+        .collect();
+    images.dedup();
+    let brushes: Vec<(ImageKey, RoiId, &Mask)> = images
+        .iter()
+        .flat_map(|image| document.rois(*image).map(|(id, roi)| (*image, id, roi)))
+        .filter(|(_, id, _)| wanted.contains(id))
+        .filter_map(|(image, id, roi)| match &roi.shape {
+            Shape::Brush(mask) => Some((image, id, mask)),
+            _ => None,
+        })
+        .collect();
+    let [others @ .., (image, last, _)] = &brushes[..] else {
+        return Err(Refusal::OneBrush);
+    };
+    if others.is_empty() || others.iter().any(|(i, ..)| i != image) {
+        return Err(Refusal::OneBrush);
+    }
+    // Two small ones can be far apart.
+    let edges = brushes.iter().map(|(_, _, mask)| {
+        let (x, y, w, h) = mask.bounds();
+        let (x, y) = (i64::from(x), i64::from(y));
+        [x, y, x + i64::from(w), y + i64::from(h)]
+    });
+    let all = edges.reduce(|a, b| {
+        [
+            a[0].min(b[0]),
+            a[1].min(b[1]),
+            a[2].max(b[2]),
+            a[3].max(b[3]),
+        ]
+    });
+    let [left, top, right, bottom] = all.unwrap_or_default();
+    if (right - left) as u128 * (bottom - top) as u128 > u128::from(MAX_PIXELS) {
+        return Err(Refusal::TooLarge);
+    }
+    let masks = brushes.iter().map(|(_, _, mask)| Mask::clone(mask));
+    let shape = Shape::Brush(Mask::union(masks).cropped());
+    let mut roi = with_shape(unlocked(document, *last)?, shape)?;
+    by_hand(&mut roi);
+    let mut changes = vec![Change::Replace { id: *last, roi }];
+    for (_, id, _) in others {
+        unlocked(document, *id)?;
+        changes.push(Change::Remove { id: *id });
+    }
+    document.apply(changes)
 }
 
 /// Adds a grown region as one brush per slice. `images` are the images of the slices, in
