@@ -4,7 +4,7 @@ use super::base::{Dock, TearOff};
 use super::mpr::{PIXEL_TOLERANCE, Pick, series};
 use super::{Picture, PixelCheck, Stage, Step};
 use crate::app::App;
-use crate::cpr::{Kind as Curved, Layout, Tool, Window, between_edges};
+use crate::cpr::{Kind as Curved, Layout, Said, Tool, Window, between_edges};
 use crate::feature::{Command, FeatureTab, Kind, Request};
 use crate::mpr::Scene;
 use crate::timing::Action;
@@ -105,6 +105,20 @@ pub fn steps() -> Steps {
             },
         }),
         bare("pixels-after-drag", pixels),
+        look("path-saved", 1, save_path, |w, _, stage| {
+            said(w, stage, |s| matches!(s, Said::Fine(_)))
+        }),
+        look("path-opened", 1, open_path, |w, _, stage| {
+            said(w, stage, |s| matches!(s, Said::Fine(_)))?;
+            let length = w.curve.length_mm();
+            stage.note = Some(format!("{length:.2} mm along the centreline"));
+            // One point was dragged by 0.4 mm before.
+            near("the length of the path", length, PI * RADIUS + 2.0 * BEYOND)
+        }),
+        bare("pixels-of-the-opened-path", pixels),
+        look("path-of-other-images", 1, open_other_path, |w, _, stage| {
+            said(w, stage, |s| matches!(s, Said::Failed(_)))
+        }),
         look("automatic-path", 1, automatic, |w, _, stage| {
             if let Some(e) = &w.curve.search_error {
                 return Err(e.clone());
@@ -248,6 +262,43 @@ fn move_point(w: &mut Window, index: usize, to: Vec3) -> Result<(), String> {
         return Ok(());
     }
     Err("the point was refused".into())
+}
+
+fn path_file(stage: &str) -> std::path::PathBuf {
+    let name = format!("flow-{}-{stage}.cprpath", std::process::id());
+    std::env::temp_dir().join(name)
+}
+
+fn save_path(w: &mut Window) -> Result<(), String> {
+    w.files.save_to(path_file("path"), &w.curve, &w.planes)
+}
+
+fn open_path(w: &mut Window) -> Result<(), String> {
+    w.curve.clear();
+    w.files.open_from(&path_file("path"), &w.planes);
+    Ok(())
+}
+
+/// The same path, as if it had been made on images elsewhere.
+fn open_other_path(w: &mut Window) -> Result<(), String> {
+    let (from, to) = (path_file("path"), path_file("other"));
+    let failed = |e: std::io::Error| e.kind().to_string();
+    let text = std::fs::read_to_string(&from).map_err(failed)?;
+    std::fs::write(&to, text.replace("2.25.", "1.2.")).map_err(failed)?;
+    w.files.open_from(&to, &w.planes);
+    let _ = (std::fs::remove_file(from), std::fs::remove_file(to));
+    Ok(())
+}
+
+fn said(w: &Window, stage: &mut Stage, right: fn(&Said) -> bool) -> Result<(), String> {
+    let said = w
+        .curve
+        .said
+        .as_ref()
+        .ok_or("nothing is said about the file")?;
+    let (Said::Fine(text) | Said::Other(text) | Said::Failed(text)) = said;
+    stage.note = Some(text.clone());
+    right(said).then_some(()).ok_or_else(|| text.clone())
 }
 
 fn automatic(w: &mut Window) -> Result<(), String> {

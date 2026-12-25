@@ -70,6 +70,8 @@ pub enum FlowPart {
     Mpr,
     Volume3d,
     Fly,
+    /// Another series on top in the 3D window.
+    Fused3d,
     Cpr,
     Print,
     Media,
@@ -229,6 +231,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "mpr" => FlowPart::Mpr,
                         "volume3d" => FlowPart::Volume3d,
                         "fly" => FlowPart::Fly,
+                        "fused3d" => FlowPart::Fused3d,
                         "cpr" => FlowPart::Cpr,
                         "print" => FlowPart::Print,
                         "media" => FlowPart::Media,

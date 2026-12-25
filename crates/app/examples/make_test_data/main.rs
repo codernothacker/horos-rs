@@ -49,7 +49,7 @@ fn main() {
         Some("pacs") => Some(pacs::make(&folder)),
         Some("network") => Some(network::make(&folder)),
         // The same studies: they have what belongs together, and what does not.
-        Some("mpr" | "combine") => Some(mpr::make(&folder)),
+        Some("mpr" | "combine" | "fused3d") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),
         Some("fly") => Some(fly::make(&folder)),
         Some("cpr") => Some(cpr::make(&folder)),

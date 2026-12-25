@@ -11,6 +11,7 @@ mod compare;
 mod cpr;
 mod data;
 mod fly;
+mod fused3d;
 mod handover;
 mod home;
 mod measure;
@@ -484,6 +485,7 @@ impl Flow {
             FlowPart::Mpr => mpr::steps(),
             FlowPart::Volume3d => volume3d::steps(),
             FlowPart::Fly => fly::steps(),
+            FlowPart::Fused3d => fused3d::steps(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),
