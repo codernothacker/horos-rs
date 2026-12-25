@@ -368,9 +368,15 @@ impl MailPage {
              if this program does not run then. Otherwise they are removed when you close this.",
         );
         if self.asks {
-            let text = "The files name the patient, and e-mail can be read on its way. Do you \
-                        have the right to send them like this, and is there no safer way?";
-            match question(ui, text, "Open the message with patient data") {
+            let who = match made.patients {
+                0 | 1 => "the patient".to_owned(),
+                n => format!("{n} different patients"),
+            };
+            let text = format!(
+                "The files name {who}, and e-mail can be read on its way. Do you \
+                        have the right to send them like this, and is there no safer way?"
+            );
+            match question(ui, &text, "Open the message with patient data") {
                 Answered::Yes => self.open(true, cx),
                 Answered::No => self.asks = false,
                 Answered::NotYet => {}

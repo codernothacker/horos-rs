@@ -21,7 +21,7 @@ use viewer_types::{FrameRef, VoiFunction, Window};
 
 use crate::api::copy;
 use crate::body::{Answer, Kept, answer as answer_with, pieces, whole};
-use crate::model::{Account, Action};
+use crate::model::{Account, AccountId, Action};
 use crate::parse::{self, Accepted, Outcome, Refusal, accept, dates, frames, matches, number, uid};
 use crate::picture::{load, shown};
 use crate::route::Asked;
@@ -34,7 +34,7 @@ const JSON: &str = "application/dicom+json";
 const MOST: usize = 1000;
 const USUAL: usize = 100;
 /// Larger files are only sent as they are.
-const MOST_IN_MEMORY: u64 = 512 << 20;
+const MOST_IN_MEMORY: u64 = 256 << 20;
 
 const NOT_ACCEPTABLE: Refusal = Refusal(406, "this cannot be given in a form that is accepted");
 const NO_FILES: Refusal = Refusal(403, "this account cannot take files");
@@ -319,7 +319,7 @@ async fn studies(asked: &Asked, account: Account) -> Outcome<Response<Answer>> {
         Ok(found(rows, more))
     });
     let rows = rows.await?;
-    asked.log(&account, Action::WebSearch, None);
+    asked.log(&account, Action::WebSearch, None).await;
     Ok(rows)
 }
 
@@ -366,7 +366,7 @@ async fn series(asked: &Asked, account: Account, study: &str) -> Outcome<Respons
         Ok(found(rows, more))
     });
     let rows = rows.await?;
-    asked.log(&account, Action::WebSearch, None);
+    asked.log(&account, Action::WebSearch, None).await;
     Ok(rows)
 }
 
@@ -430,7 +430,7 @@ async fn instances(
         Ok(found(rows, more))
     });
     let rows = rows.await?;
-    asked.log(&account, Action::WebSearch, None);
+    asked.log(&account, Action::WebSearch, None).await;
     Ok(rows)
 }
 
@@ -571,7 +571,7 @@ async fn retrieve(
                 format!("multipart/related; type=\"application/dicom\"; boundary={boundary}");
             let (site, permit) = (asked.site.clone(), asked.site.long(account.id).await?);
             let body = pieces(
-                move |out| parts(&site, &files, syntax, &boundary, out),
+                move |out| parts((&site, account.id), &files, syntax, &boundary, out),
                 permit,
             );
             answer_with(&kind, body)
@@ -606,13 +606,13 @@ async fn retrieve(
             );
             raw_frames(asked, &account, files, list, boundary, &kind).await?
         }
-        ["rendered"] if one => rendered(asked, files, 1, &accepted).await?,
+        ["rendered"] if one => rendered(asked, account.id, files, 1, &accepted).await?,
         ["frames", frame, "rendered"] if one => {
-            rendered(asked, files, number(frame)?, &accepted).await?
+            rendered(asked, account.id, files, number(frame)?, &accepted).await?
         }
         _ => return Err(NOT_THERE),
     };
-    asked.log(&account, Action::WebRetrieve, study);
+    asked.log(&account, Action::WebRetrieve, study).await;
     Ok(out)
 }
 
@@ -623,7 +623,7 @@ fn wrong(what: &'static str) -> io::Error {
 /// Every file as one part. One that cannot be made uncompressed is sent as it is, and its own
 /// header says so: leaving it out would look as if it were not there.
 fn parts(
-    site: &Site,
+    (site, account): (&Site, AccountId),
     files: &[StoredFile],
     syntax: Syntax,
     boundary: &str,
@@ -631,7 +631,9 @@ fn parts(
 ) -> io::Result<()> {
     for file in files {
         let made = match syntax {
-            Syntax::Explicit if file.transfer_syntax_uid != EXPLICIT => explicit(site, file)?,
+            Syntax::Explicit if file.transfer_syntax_uid != EXPLICIT => {
+                explicit(site, account, file)?
+            }
             _ => None,
         };
         let syntax = match made {
@@ -667,7 +669,7 @@ fn uncompressed_size(file: &StoredFile) -> Option<u64> {
 
 /// The file in Explicit VR Little Endian. `None` when it is too large for that, or cannot be
 /// read. An error when there is no memory left.
-fn explicit(site: &Site, file: &StoredFile) -> io::Result<Option<Kept>> {
+fn explicit(site: &Site, account: AccountId, file: &StoredFile) -> io::Result<Option<Kept>> {
     /// A file that is taken apart needs more memory than it is long.
     static ONE: Mutex<()> = Mutex::new(());
     let size = catch_unwind(AssertUnwindSafe(|| uncompressed_size(file)));
@@ -675,7 +677,8 @@ fn explicit(site: &Site, file: &StoredFile) -> io::Result<Option<Kept>> {
     let Some(size) = size else {
         return Ok(None);
     };
-    let room = site.room(size).map_err(|_| wrong("no memory is left"))?;
+    let room = site.wait_for_room(account, size);
+    let room = room.map_err(|_| wrong("no memory is left"))?;
     let _one = lock(&ONE);
     Ok(make_explicit(file).map(|bytes| Kept {
         bytes: bytes.into(),
@@ -831,7 +834,7 @@ async fn raw_frames(
     let end = format!("--{boundary}--\r\n");
     let first = list.first().copied().ok_or(NOT_THERE)?;
     let several = list.len() > 1;
-    let (part, tail) = (head.clone(), end.clone());
+    let (part, tail, id) = (head.clone(), end.clone(), account.id);
     let wanted = list.clone();
     // Whatever can be refused is refused before anything is sent.
     let work = move |site: &Site| {
@@ -845,13 +848,18 @@ async fn raw_frames(
         if !several {
             out.extend(tail.as_bytes());
         }
-        Ok((open, site.keep(out)?))
+        Ok((open, site.keep(id, out)?))
+    };
+    // First this, so that nothing in memory waits for it.
+    let permit = match several {
+        true => Some(asked.site.long(id).await?),
+        false => None,
     };
     let (open, begin) = asked.site.on_thread(work).await?;
-    if !several {
+    let Some(permit) = permit else {
         return Ok(whole(kind, begin));
-    }
-    let (site, permit) = (asked.site.clone(), asked.site.long(account.id).await?);
+    };
+    let site = asked.site.clone();
     let body = pieces(
         move |out| {
             out.write_all(&begin.bytes)?;
@@ -860,9 +868,11 @@ async fn raw_frames(
                 let failed = |Refusal(_, why)| wrong(why);
                 let made = catch_unwind(AssertUnwindSafe(|| decode(&open, *frame)));
                 let made = made.map_err(|_| wrong("a fault in a decoder"))?;
-                let kept = site.keep(made.map_err(failed)?).map_err(failed)?;
+                let bytes = made.map_err(failed)?;
+                let room = site.wait_for_room(id, bytes.len() as u64);
+                let _room = room.map_err(failed)?;
                 out.write_all(head.as_bytes())?;
-                out.write_all(&kept.bytes)?;
+                out.write_all(&bytes)?;
                 out.write_all(b"\r\n")?;
             }
             out.write_all(end.as_bytes())
@@ -930,6 +940,7 @@ fn size(text: &str) -> Outcome<u32> {
 
 async fn rendered(
     asked: &Asked,
+    account: AccountId,
     files: Vec<StoredFile>,
     frame: u32,
     accepted: &[Accepted],
@@ -946,11 +957,20 @@ async fn rendered(
             })
             .next(),
     };
-    draw(asked, files, frame, look, kind.ok_or(NOT_ACCEPTABLE)?).await
+    draw(
+        asked,
+        account,
+        files,
+        frame,
+        look,
+        kind.ok_or(NOT_ACCEPTABLE)?,
+    )
+    .await
 }
 
 async fn draw(
     asked: &Asked,
+    account: AccountId,
     mut files: Vec<StoredFile>,
     frame: u32,
     look: Look,
@@ -975,7 +995,7 @@ async fn draw(
             "image/png" => picture.png(),
             _ => picture.jpeg(),
         };
-        s.keep(bytes.ok_or(FAILED)?)
+        s.keep(account, bytes.ok_or(FAILED)?)
     });
     Ok(whole(kind, made.await?))
 }
@@ -1041,7 +1061,7 @@ pub(crate) async fn wado_uri(asked: &Asked, account: Account) -> Outcome<Respons
                 move |out| {
                     let made = match as_it_is {
                         true => None,
-                        false => explicit(&site, &files[0])?,
+                        false => explicit(&site, account.id, &files[0])?,
                     };
                     match made {
                         Some(kept) => out.write_all(&kept.bytes),
@@ -1052,12 +1072,12 @@ pub(crate) async fn wado_uri(asked: &Asked, account: Account) -> Outcome<Respons
             );
             answer_with("application/dicom", body)
         }
-        "image/png" => draw(asked, files, frame, look, "image/png").await?,
+        "image/png" => draw(asked, account.id, files, frame, look, "image/png").await?,
         "image/jpeg" | "image/jpg" | "" | "*/*" | "image/*" => {
-            draw(asked, files, frame, look, "image/jpeg").await?
+            draw(asked, account.id, files, frame, look, "image/jpeg").await?
         }
         _ => return Err(NOT_ACCEPTABLE),
     };
-    asked.log(&account, Action::WebRetrieve, study);
+    asked.log(&account, Action::WebRetrieve, study).await;
     Ok(out)
 }

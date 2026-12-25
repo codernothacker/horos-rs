@@ -70,22 +70,26 @@ impl Asked {
         [crate::session::IDLE.as_secs(), left.as_secs()]
     }
 
-    pub fn log(&self, account: &Account, action: Action, study: Option<viewer_library::StudyId>) {
+    pub async fn log(
+        &self,
+        account: &Account,
+        action: Action,
+        study: Option<viewer_library::StudyId>,
+    ) {
         let from = self.line.from;
-        self.site.log_soon(Some(&account.name), from, action, study);
+        let name = Some(account.name.as_str());
+        self.site.log(name, from, action, study).await;
     }
 
     /// Writes down what the account may not have. The answer does not tell that it exists.
-    fn noted<T>(&self, account: &Account, answer: Outcome<T>) -> Outcome<T> {
+    async fn noted<T>(&self, account: &Account, answer: Outcome<T>) -> Outcome<T> {
         let refused = answer.as_ref().err();
         if refused.is_some_and(|r| *r == HIDDEN || r.0 == 403) {
-            let (site, account) = (self.site.clone(), account.name.clone());
-            let (from, path) = (self.line.from, self.path.clone());
+            let path = self.path.clone();
             let query = parse::query(&self.parts.uri).unwrap_or_default();
-            tokio::task::spawn_blocking(move || {
-                let study = site.named(&path, &query);
-                site.log(Some(&account), from, Action::Refused, study);
-            });
+            let named = self.site.on_thread(move |s| Ok(s.named(&path, &query)));
+            let study = named.await.ok().flatten();
+            self.log(account, Action::Refused, study).await;
         }
         answer
     }
@@ -165,7 +169,7 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
             let (account, study) = taken.ok_or(NOT_THERE)?;
             let account = asked.site.account(account).await.ok_or(NOT_THERE)?;
             let made = api::download(asked, account.clone(), study).await;
-            asked.noted(&account, made)
+            asked.noted(&account, made).await
         }
         (["api", rest @ ..], post) => {
             let account = asked.session().await;
@@ -173,7 +177,7 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
             match (rest, post) {
                 (["logout"], true) => {
                     lock(&asked.site.sessions).close(&asked.cookie().unwrap_or_default());
-                    asked.log(&account, Action::LogOut, None);
+                    asked.log(&account, Action::LogOut, None).await;
                     let mut out = json(&serde_json::json!({}));
                     let gone = cookie_header(asked.line.tls, "", 0);
                     out.headers_mut().insert(header::SET_COOKIE, gone);
@@ -187,7 +191,7 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
                         false => Err(Refusal(403, "this account cannot take files")),
                     };
                     let allowed = asked.site.on_thread(allowed).await;
-                    asked.noted(&account, allowed)?;
+                    asked.noted(&account, allowed).await?;
                     let cookie = asked.cookie().ok_or(FAILED)?;
                     let now = asked.site.now();
                     let ticket = lock(&asked.site.sessions).ticket(&cookie, study, now);
@@ -196,7 +200,7 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
                 }
                 (rest, false) => {
                     let made = api::answer(asked, account.clone(), rest).await;
-                    asked.noted(&account, made)
+                    asked.noted(&account, made).await
                 }
                 _ => Err(NOT_THERE),
             }
@@ -210,12 +214,12 @@ async fn answer(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
                 return Err(Refusal(405, "storing is not offered"));
             }
             let made = dicomweb::answer(asked, account.clone(), rest).await;
-            asked.noted(&account, made)
+            asked.noted(&account, made).await
         }
         (["wado"], false) => match other_program(asked).await? {
             Ok(account) => {
                 let made = dicomweb::wado_uri(asked, account.clone()).await;
-                asked.noted(&account, made)
+                asked.noted(&account, made).await
             }
             Err(refused) => Ok(refused),
         },
@@ -303,7 +307,7 @@ async fn log_in(asked: &Asked, body: Incoming) -> Outcome<Response<Answer>> {
     let opened = site
         .open_session(account.id, stored, asked.cookie())
         .await?;
-    asked.log(&account, Action::LogIn, None);
+    asked.log(&account, Action::LogIn, None).await;
     let mut out = json(&serde_json::json!({
         "proof": opened.proof,
         "name": account.name,

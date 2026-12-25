@@ -25,8 +25,18 @@ from dicomweb_client.session_utils import create_session_from_user_pass
 from playwright.sync_api import expect, sync_playwright
 
 ADDRESS, NAME, PASSWORD, PICTURES = sys.argv[1:]
+# Also what was said before it is stopped.
+sys.stdout.reconfigure(line_buffering=True)
 FOLDER = Path(os.environ.get("VIEWER_WEB_FILES", "."))
 WIDTHS = [1000, 1600, 2752]
+
+
+STARTED = time.monotonic()
+
+
+def at(what):
+    """Where it is, for the case that it is stopped."""
+    print(f"{time.monotonic() - STARTED:6.1f} s: {what}")
 
 
 def sent():
@@ -180,6 +190,7 @@ def pages():
         page.wait_for_selector("#list:not([hidden]) #rows tr")
         wrong.clear()
         assert page.locator("#rows tr").count() == 4
+        at("logged in")
         shoot("list")
         cookies = context.cookies()
         assert cookies and all(c["httpOnly"] and c["sameSite"] == "Strict" for c in cookies)
@@ -191,6 +202,7 @@ def pages():
         page.click("#search button")
         expect(page.locator("#rows tr")).to_have_count(4)
 
+        at("searched")
         page.locator("#rows tr", has_text="Study 2100").click()
         page.wait_for_selector("#viewer:not([hidden])")
         expect(page.locator("#bottom-left")).not_to_be_empty()
@@ -200,6 +212,7 @@ def pages():
         assert sides == ["R", "L", "A", "P"], sides
         first = pixels(page)
         assert first > 0, "the image is black"
+        at("the viewer shows an image")
         # Scroll, window, zoom and play.
         page.hover("#canvas")
         page.mouse.wheel(0, 300)
@@ -218,6 +231,7 @@ def pages():
             page.wait_for_timeout(700)
             page.screenshot(path=f"{PICTURES}-{tool}.png")
             assert pixels(page) != before, f"{tool} changes nothing"
+        at("scrolled and changed the window")
         page.click("#play")
         seen = set()
         for _ in range(12):
@@ -226,6 +240,7 @@ def pages():
         assert len(seen) > 3, "it does not play"
         page.click("#play")
 
+        at("played")
         with page.expect_download() as loading:
             page.click("#download")
         with tempfile.TemporaryDirectory() as folder:
@@ -237,16 +252,18 @@ def pages():
         assert len(images) == 12, f"{len(images)} files in the download"
         assert all(np.array_equal(i.pixel_array, files[i.SOPInstanceUID].pixel_array) for i in images)
 
+        at("downloaded")
         # Nobody is there any more: after half an hour nothing of the patient is left.
         page.clock.install()
-        page.clock.run_for(1700_000)
+        page.clock.fast_forward(1700_000)
         assert page.locator("#viewer").is_visible() and pixels(page) > 0
-        page.clock.run_for(200_000)
+        page.clock.fast_forward(200_000)
         page.wait_for_selector("#login:not([hidden])")
         expect(page.locator("#login-error")).to_contain_text("session has ended")
         assert pixels(page) == 0, "the image is left"
         text = page.evaluate("document.body.textContent")
         assert not any(w in text for w in ["Study 2100", "EX-21", "Example"]), "names are left"
+        at("the session has ended")
         shoot("ended")
         page.fill("#name", NAME)
         page.fill("#password", PASSWORD)

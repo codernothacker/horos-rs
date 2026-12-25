@@ -27,6 +27,7 @@ mod body;
 mod certificate;
 mod dicomweb;
 mod error;
+mod journal;
 mod model;
 mod parse;
 mod password;

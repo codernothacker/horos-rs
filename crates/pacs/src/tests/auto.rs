@@ -18,6 +18,8 @@ struct Held {
     kinds: &'static str,
     /// It sends the images of this study instead.
     instead: Option<u32>,
+    /// Name, ID and birth date in its answers, when they are not those of its files.
+    says: Option<[&'static str; 3]>,
     status: u16,
 }
 
@@ -32,6 +34,7 @@ fn held(study: u32, images: u32) -> Held {
         date: "20260110",
         kinds: "CT",
         instead: None,
+        says: None,
         status: 0,
     }
 }
@@ -136,13 +139,14 @@ fn image_of(held: &Held, image: u32) -> InMemDicomObject {
 }
 
 fn row(h: &Held) -> InMemDicomObject {
+    let [name, id, born] = h.says.unwrap_or([h.name, h.id, h.born]);
     InMemDicomObject::from_element_iter([
         DataElement::new(tags::STUDY_DATE, VR::DA, h.date),
         DataElement::new(tags::STUDY_TIME, VR::TM, format!("10{:02}00", h.study % 60)),
         DataElement::new(tags::MODALITIES_IN_STUDY, VR::CS, h.kinds),
-        DataElement::new(tags::PATIENT_NAME, VR::PN, h.name),
-        DataElement::new(tags::PATIENT_ID, VR::LO, h.id),
-        DataElement::new(tags::PATIENT_BIRTH_DATE, VR::DA, h.born),
+        DataElement::new(tags::PATIENT_NAME, VR::PN, name),
+        DataElement::new(tags::PATIENT_ID, VR::LO, id),
+        DataElement::new(tags::PATIENT_BIRTH_DATE, VR::DA, born),
         DataElement::new(tags::STUDY_INSTANCE_UID, VR::UI, study_uid(h.study)),
         DataElement::new(
             tags::NUMBER_OF_STUDY_RELATED_INSTANCES,
@@ -349,6 +353,66 @@ fn the_same_uid_with_another_patient_is_another_study() {
     assert_eq!((local.images, local.complete), (2, Some(true)));
     let names: Vec<_> = side.studies().into_iter().map(|r| r.patient_name).collect();
     assert_eq!(names.len(), 2);
+}
+
+/// The files name somebody else than the archive does. Once is enough to know that.
+#[test]
+fn a_study_that_is_filed_under_another_patient_comes_once() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[Held {
+        says: Some(["Roe^Richard", "P9", "19500101"]),
+        ..held(1, 2)
+    }]);
+    let node = side.node("archive", port, "ARCHIVE");
+    let id = side.service.add_auto(&config(&[node])).unwrap();
+    wait_for("the note", || found(&side, 1) == Some(Found::OtherPatient));
+    archive.rounds(3);
+    // Neither when the archive has another number of images, nor by hand or after a restart.
+    archive.held.lock().unwrap()[0].announced = 3;
+    archive.rounds(2);
+    side.service.run_auto_now(id).unwrap();
+    archive.rounds(2);
+    let side = side.restart();
+    archive.rounds(2);
+    wait_for("the note", || found(&side, 1) == Some(Found::OtherPatient));
+    assert_eq!(archive.sent().len(), 1);
+    assert_eq!(side.image_count(), 2);
+}
+
+/// The archive has corrected the name and leaves the birth date out.
+#[test]
+fn another_spelling_is_the_same_study() {
+    let side = Side::new();
+    let (archive, port) = Archive::new(&[Held {
+        name: "Müller^Jane",
+        says: Some(["Mueller^Jane^Mary", "P1", ""]),
+        ..held(1, 2)
+    }]);
+    let node = side.node("archive", port, "ARCHIVE");
+    side.service.add_auto(&config(&[node])).unwrap();
+    wait_for("the study", || found(&side, 1) == Some(Found::Here));
+    archive.rounds(3);
+    assert_eq!(archive.sent().len(), 1);
+    let job = side.service.query(&[node], &StudySearch::default());
+    let row = match job.unwrap().events.recv() {
+        Ok(QueryEvent::Study(_, row)) => *row,
+        other => panic!("{other:?}"),
+    };
+    let local = row.local.unwrap();
+    assert!(local.is_sure() && local.images == 2 && !row.other_patient);
+}
+
+/// What the user has joined is still two studies for a node.
+#[test]
+fn a_study_that_was_merged_into_another_one_is_counted_alone() {
+    let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
+    let one = side.import(&write_study(dir.path(), 1, 2));
+    let other = side.import(&write_study(&dir.path().join("b"), 2, 3));
+    side.library.merge_studies(one, &[other]).unwrap();
+    let rows = Copies::filed(&side.library, &study_uid(1)).unwrap();
+    assert_eq!((rows.len(), rows[0].study, rows[0].images), (1, one, 2));
+    let rows = Copies::filed(&side.library, &study_uid(2)).unwrap();
+    assert_eq!((rows.len(), rows[0].study, rows[0].images), (1, other, 3));
 }
 
 #[test]
