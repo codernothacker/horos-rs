@@ -14,8 +14,8 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use viewer_engine::DicomSource;
 use viewer_library::{
-    AlbumId, DateRange, Library, SeriesId, SeriesRow, StoredFile, StudyFilter, StudyId, StudyQuery,
-    StudyRow,
+    AlbumId, DateRange, FilesHeld, Library, SeriesId, SeriesRow, StoredFile, StudyFilter, StudyId,
+    StudyQuery, StudyRow,
 };
 use viewer_types::FrameRef;
 
@@ -76,7 +76,7 @@ pub(crate) struct Site {
 type Frames = Arc<Vec<FrameRef>>;
 
 /// Leave for one long answer. To be kept until the client has all of it.
-pub(crate) struct Long(#[expect(dead_code)] [OwnedSemaphorePermit; 2]);
+pub(crate) struct Long(#[expect(dead_code)] ([OwnedSemaphorePermit; 2], FilesHeld));
 
 /// A whole series, by its UID: the parts that the library has made of it.
 pub(crate) type SeriesOf = (String, Vec<SeriesRow>);
@@ -304,7 +304,8 @@ impl Site {
         };
         // First its own, so that nobody waits here with one that others could use.
         let own = Self::permit(&own).await?;
-        Ok(Long([own, Self::permit(&self.long).await?]))
+        let held = self.library.hold_files();
+        Ok(Long(([own, Self::permit(&self.long).await?], held)))
     }
 
     async fn permit(from: &Arc<Semaphore>) -> Outcome<OwnedSemaphorePermit> {
@@ -530,6 +531,11 @@ impl Site {
         }
         lists.insert(series, (list.clone(), Instant::now()));
         Ok(list)
+    }
+
+    /// Files have got new places since the list was made.
+    pub fn forget_frames(&self, series: i64) {
+        lock(&self.lists).remove(&SeriesId(series));
     }
 
     pub fn root(&self) -> &Path {

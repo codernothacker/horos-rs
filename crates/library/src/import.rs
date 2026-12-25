@@ -90,7 +90,7 @@ pub enum FileProblem {
 
 impl FileProblem {
     /// Trying again would not help, so the file can be quarantined.
-    pub(crate) fn is_final(self) -> bool {
+    pub fn is_final(self) -> bool {
         !matches!(self, Self::Io(_) | Self::Changed | Self::PathNotUnicode)
     }
 }

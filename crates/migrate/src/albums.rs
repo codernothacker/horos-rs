@@ -15,11 +15,12 @@
 //! here (another Patient ID with the same UID) is not added.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::io::{self, Read, Write};
+use std::io::Read;
 use std::path::Path;
 
 use viewer_library::{
     Album, AlbumId, AlbumKind, DateRange, Library, StudyFilter, StudyId, StudyQuery, StudyRow,
+    write_whole,
 };
 
 use crate::plist::{self, Value};
@@ -380,20 +381,6 @@ fn study(row: &StudyRow, utc: &dyn Fn(&str, &str) -> Option<i64>) -> Value {
         .into_iter()
         .filter_map(|(k, v)| Some((k.to_owned(), Value::Date(v?))));
     Value::Dict(texts.chain(dates).collect())
-}
-
-/// Never half: beside it first, then in its place.
-fn write_whole(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut beside = path.as_os_str().to_owned();
-    beside.push(".part");
-    let beside = Path::new(&beside);
-    let done = std::fs::File::create(beside)
-        .and_then(|mut f| f.write_all(bytes).and_then(|()| f.sync_all()))
-        .and_then(|()| std::fs::rename(beside, path));
-    if done.is_err() {
-        let _ = std::fs::remove_file(beside);
-    }
-    done
 }
 
 /// The rule in the words of Horos. It finds a modality also as a part of another one, as its

@@ -141,7 +141,11 @@ pub(crate) async fn answer(
             let frame: usize = number(frame)?;
             let own = account.clone();
             let bytes = site.on_thread(move |s| {
-                let frames = s.frames(&own, study, series)?;
+                let mut frames = s.frames(&own, study, series)?;
+                if frames.get(frame).is_some_and(|f| !f.path.exists()) {
+                    s.forget_frames(series);
+                    frames = s.frames(&own, study, series)?;
+                }
                 let frame = frames.get(frame).ok_or(NOT_THERE)?;
                 let loaded = load(&s.source, frame);
                 let loaded =
