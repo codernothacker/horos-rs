@@ -458,9 +458,8 @@ impl Window {
     pub fn candidates(&self) -> Vec<(SeriesId, String)> {
         let series = self.study.iter().flat_map(|s| &s.series);
         // The base is of the patient of the study.
-        let several = series.filter(|s| {
-            s.frame_count > 1 && s.id != self.series && other_patient(s).is_none()
-        });
+        let several = series
+            .filter(|s| s.frame_count > 1 && s.id != self.series && other_patient(s).is_none());
         several.map(|s| (s.id, series_name(s))).collect()
     }
 

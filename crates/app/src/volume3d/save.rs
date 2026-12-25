@@ -586,9 +586,7 @@ fn text_in(obj: &InMemDicomObject, tag: Tag) -> Option<String> {
 
 /// Burned In Annotation of an image that is made of others. "NO" only where all of them say so:
 /// where nothing is said, nobody has looked.
-pub fn names_in_pixels<'a>(
-    stated: impl Iterator<Item = Option<&'a str>>,
-) -> Option<&'static str> {
+pub fn names_in_pixels<'a>(stated: impl Iterator<Item = Option<&'a str>>) -> Option<&'static str> {
     let mut all = Some("NO");
     for one in stated {
         match one {

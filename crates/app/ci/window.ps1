@@ -22,6 +22,14 @@ public static class Win {
 "@
 $running = @()
 
+function Test-Window($p) {
+    $place = New-Object Win+Placement
+    $place.Length = [Runtime.InteropServices.Marshal]::SizeOf($place)
+    if ($p.MainWindowHandle -eq 0 -or ![Win]::GetWindowPlacement($p.MainWindowHandle, [ref]$place)) { return $false }
+    $n = $place.Normal
+    ($n.R - $n.L -ge 100) -and ($n.B - $n.T -ge 100)
+}
+
 function Start-Main {
     $p = Start-Process $program $options -PassThru
     $null = $p.Handle
@@ -30,7 +38,8 @@ function Start-Main {
         Start-Sleep -Milliseconds 500
         $p.Refresh()
         if ($p.HasExited) { throw "it ended with $($p.ExitCode)" }
-        if ($p.MainWindowHandle -ne 0) { Start-Sleep 3; return $p }
+        # Until the window is shown, Windows names a helper of winit, which has nearly no size.
+        if (Test-Window $p) { Start-Sleep 3; $p.Refresh(); return $p }
     }
     throw "no window"
 }

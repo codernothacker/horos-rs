@@ -295,7 +295,10 @@ fn sided(files: &mut Files, series: u32, class: &str, name: &str, more: &[(u16, 
     }
 }
 
-const SERIES: [(&str, &str, &[(u16, u16, &str)]); 5] = [
+/// Group, element and value.
+type More = &'static [(u16, u16, &'static str)];
+
+const SERIES: [(&str, &str, More); 5] = [
     (
         "Mammogram R",
         DX_CLASS,
