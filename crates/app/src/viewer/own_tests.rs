@@ -44,6 +44,12 @@ fn name(p: &mut Program, name: &str) {
     p.run_steps(2);
 }
 
+fn find_settings(folder: &std::path::Path) -> std::path::PathBuf {
+    let file = folder.join("library").join("viewer-settings.json");
+    assert!(file.exists());
+    file
+}
+
 fn middle(p: &mut Program) -> Pos2 {
     let [x, y, width, height] = active(p).cells()[0].place.map(|v| v as f32);
     Rect::from_min_size(Pos2::new(x, y), vec2(width, height)).center()
@@ -128,10 +134,11 @@ fn a_colour_table_is_made_kept_and_removed() {
     assert_eq!(active(&mut p).viewport.state().clut, named);
     // Black to white, so the middle is grey.
     assert_eq!(color_table("Mine").unwrap()[128][..3], [128; 3]);
-    let file = std::fs::read_to_string(folder.path().join("library/viewer-settings.json"));
-    if let Ok(file) = file {
-        assert!(file.contains("Mine"), "{file}");
-    }
+    // It is written on another thread.
+    let file = find_settings(folder.path());
+    until(&mut p, "saved", |_| {
+        std::fs::read_to_string(&file).is_ok_and(|text| text.contains("Mine"))
+    });
     click(&mut p, "This own table is deleted");
     settle(&mut p);
     assert!(own(&mut p).colors.is_empty());
