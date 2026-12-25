@@ -506,15 +506,23 @@ fn the_panel_covers_no_other_control() {
     install(&mut p, &path);
     open_study(&mut p);
     run(&mut p, "Half", true);
-    for wide in [1000.0, 1600.0, 2752.0] {
-        p.set_size(egui::vec2(wide, wide * 0.6));
+    // In the low one the panel takes all the height that there is.
+    for (wide, high) in [
+        (1000.0, 560.0),
+        (1000.0, 600.0),
+        (1600.0, 960.0),
+        (2752.0, 1650.0),
+    ] {
+        p.set_size(egui::vec2(wide, high));
         p.run_steps(6);
         settle(&mut p);
         let card = panel(&mut p).card().unwrap();
         assert!(p.ctx.content_rect().contains_rect(card), "{wide}: {card}");
         let button = p.get_by_label("Make series").rect();
         assert!(card.contains_rect(button), "{wide}: {button} is cut off");
-        let texts = view(app(&mut p)).unwrap().text_places();
+        let study = view(app(&mut p)).unwrap();
+        let texts: Vec<egui::Rect> = study.written().map(|w| w.1).collect();
+        assert!(study.written().any(|w| w.0 == "L"), "{wide}: no sides");
         let mut others = crate::viewer::places_taken(&p.ctx);
         assert!(texts.len() > 3, "{texts:?}");
         others.extend(texts);

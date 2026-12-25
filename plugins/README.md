@@ -121,7 +121,7 @@ It is not for diagnostic use, and neither are the results of plug-ins.
 
 The module is interpreted, which is several times slower than a program of its own. In exchange it
 is the same on every computer, and there is no way out of it by way of generated machine code. The
-example `median-filter` needs 7 s for 300 images of 512 x 512 with a radius of 1, and 38 s with a
-radius of 2, measured with four threads on a small Windows machine in December 2026. Work with
-whole rows instead of asking for each pixel whether it is at the edge, and set `parallel` where it
-is right.
+example `median-filter` needs 7 to 14 s for 300 images of 512 x 512 with a radius of 1, and 38 to
+57 s with a radius of 2, measured with four threads on small Windows machines in December 2026.
+Work with whole rows instead of asking for each pixel whether it is at the edge, and set
+`parallel` where it is right.

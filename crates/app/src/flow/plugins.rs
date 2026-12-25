@@ -51,11 +51,28 @@ impl Step for Work {
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        nothing_is_covered(stage, app)?;
         (self.0.check)(stage, app)
     }
 
     fn limit(&self) -> Duration {
         Duration::from_secs(300)
+    }
+}
+
+/// The panel lies over no text of the images, and not over the letters of the sides.
+fn nothing_is_covered(stage: &Stage, app: &mut App) -> Result<(), String> {
+    let card = plugins(app, |p| p.at_work(stage.view).and_then(|p| p.card()))?;
+    let (Some(card), Some(view)) = (card, stage.view(app)) else {
+        return Ok(());
+    };
+    let covered = view.written().find(|w| {
+        let both = w.1.intersect(card);
+        both.width() > 1.0 && both.height() > 1.0
+    });
+    match covered {
+        None => Ok(()),
+        Some(text) => Err(format!("the panel lies over a text at {}", text.1)),
     }
 }
 
@@ -432,6 +449,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             },
         ),
         Box::new(Narrow(1000.0)),
+        act("threshold-1000", nothing, |_, _| Ok(())),
         Box::new(Narrow(1600.0)),
         act(
             "endless",

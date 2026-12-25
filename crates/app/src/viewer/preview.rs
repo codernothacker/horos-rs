@@ -124,9 +124,13 @@ impl StudyView {
 
     /// The texts on the images. The letters at the edges go out of the way by themselves.
     pub fn text_places(&self) -> Vec<egui::Rect> {
-        let shown = self.tiles.iter().filter_map(super::Tile::content);
-        let written = shown.flat_map(|c| c.cells()).flat_map(|c| &c.written);
-        let words = written.filter(|w| w.0.chars().count() > 2);
+        let words = self.written().filter(|w| w.0.chars().count() > 2);
         words.map(|w| w.1).collect()
+    }
+
+    /// All texts on the images with their places.
+    pub fn written(&self) -> impl Iterator<Item = &(String, egui::Rect)> {
+        let shown = self.tiles.iter().filter_map(super::Tile::content);
+        shown.flat_map(|c| c.cells()).flat_map(|c| &c.written)
     }
 }

@@ -30,6 +30,8 @@ use viewer_roi::Roi;
 const WIDTH: f32 = 268.0;
 /// More than the texts at the bottom of an image need.
 const LOW: f32 = 100.0;
+/// Between the card and what is below it: the letter of the side of the body goes there.
+const LETTER: f32 = 34.0;
 /// The preview waits until the user stops moving something.
 const REST: Duration = Duration::from_millis(250);
 /// Rows of a table that are drawn. A file has all of them.
@@ -289,7 +291,6 @@ impl Panel {
     }
 
     /// Where the card is.
-    #[cfg(test)]
     pub fn card(&self) -> Option<Rect> {
         self.card
     }
@@ -641,7 +642,7 @@ impl Panel {
             .map(|r| r.top())
             .chain([free.bottom() - self.low]);
         let below = below.filter(|t| *t > usual.y + 160.0);
-        let bottom = below.fold(free.bottom() + 8.0, f32::min) - 8.0;
+        let bottom = below.fold(free.bottom(), f32::min) - LETTER;
         let most = |at: egui::Pos2| {
             (if at.x > usual.x - 40.0 {
                 bottom
