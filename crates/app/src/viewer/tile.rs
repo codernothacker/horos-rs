@@ -2,7 +2,7 @@
 
 use super::Settings;
 use super::cell::{Cell, Images};
-use super::changes::{Changes, Meaning, SavedChanges};
+use super::changes::{Changes, KeptWindow, Meaning, SavedChanges};
 use super::cine::Player;
 use super::controls;
 use super::fusion::{Mark, Over, SavedOver};
@@ -12,6 +12,7 @@ use super::link::{Changed, Follow, Marks};
 use super::made::Recipe;
 use super::mouse::{Buttons, Drag};
 use super::order::{By, SavedOrder};
+use super::remade::Joined;
 use super::settings::Annotations;
 use super::slab::Slab;
 use super::text;
@@ -28,7 +29,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_engine::{
     AnnotationLine, Command, CursorHit, Edits, Focus, FrameHeader, FrameLoader, Grid, ImageInfo,
-    Interpolation, LoadedFrame, Rect as Area, Series, Tiling, ViewState, Viewport, WindowChoice,
+    Interpolation, JoinedHow, LoadedFrame, Rect as Area, Series, Tiling, ViewState, Viewport,
     color_table, probe,
 };
 use viewer_library::{FrameEntry, SeriesId, SeriesRow};
@@ -52,9 +53,14 @@ pub struct Kept {
     pub slab: Option<Slab>,
     pub over: Option<SavedOver>,
     pub changes: SavedChanges,
+    /// The other series in the pixels, which is too much for the files of the program.
+    pub joined: Joined,
     pub order: Option<SavedOrder>,
     /// Screen pixels per point.
     pub scale: f64,
+    /// Of the values on the screen, and the windows that others had.
+    pub(super) meaning: Option<Meaning>,
+    pub(super) windows: Vec<KeptWindow>,
 }
 
 /// A series in a tile.
@@ -74,7 +80,7 @@ pub struct Content {
     pub(super) changes: Changes,
     /// Of the values on the screen, and the windows that others had.
     pub(super) meaning: Option<Meaning>,
-    pub(super) windows: Vec<(Meaning, WindowChoice)>,
+    pub(super) windows: Vec<KeptWindow>,
     /// To be done when all files are read, and whether to go to the first image.
     pub(super) sort_soon: Option<(By, bool)>,
     /// ROIs lie on the images.
@@ -270,8 +276,14 @@ impl Content {
             slab: self.slab,
             over: self.over.as_ref().map(Over::save),
             changes: self.save_changes(),
+            joined: Joined {
+                flat: self.changes.flat.clone(),
+                less: self.less_ready(),
+            },
             order: self.key_images.save_order(),
             scale: self.scale,
+            meaning: self.meaning,
+            windows: self.windows.clone(),
         }
     }
 
@@ -282,6 +294,8 @@ impl Content {
         self.tiling.first = kept.first;
         self.slab = kept.slab;
         self.restore_changes(&kept.changes, loader);
+        self.meaning = kept.meaning;
+        self.windows.clone_from(&kept.windows);
         let at = |i: &usize| self.series.frame_ref(*i);
         let place = (0..self.series.len()).find(|i| last.is_some() && at(i) == last);
         let old = before.state();
@@ -833,7 +847,7 @@ impl Content {
         faults.iter().for_each(|f| placed(f.0, &f.2));
         let more = self.kinds(ui, &spots, &down);
         // Once it is in the pixels, it is not drawn again.
-        let is_flat = self.changes.flat.is_some();
+        let is_flat = self.changes.flat.is_some() || self.changes.less.is_some();
         for (i, (rect, place)) in places.iter().enumerate() {
             let over = self.over.as_ref().filter(|_| !is_flat);
             let cell = &mut self.cells[i];
@@ -994,7 +1008,18 @@ impl Content {
             let mut down = *down;
             let edits = shown.and_then(|o| o.frame.header.edits.as_ref());
             let edits = edits.map(|e| self.edit_marks(e)).unwrap_or_default();
-            let marks = changed.into_iter().chain(slab).chain(edits);
+            // The marks of the fusion tell a flattened one.
+            let less = shown.and_then(|o| o.frame.header.joined.as_ref());
+            let less = less.filter(|j| j.how != JoinedHow::Flattened);
+            let less = less
+                .into_iter()
+                .flat_map(|j| j.words.lines())
+                .map(|line| Mark {
+                    text: line.to_owned(),
+                    hint: "The files are not changed. ROIs, MPR and 3D use their values.".into(),
+                    color: theme::ANNOTATION,
+                });
+            let marks = changed.into_iter().chain(slab).chain(less).chain(edits);
             for mark in marks.chain(self.over_marks(cell_shown)) {
                 let place = refusal_place(ui, *rect, &mark.text, mark.color, down);
                 down += place.0.height() + 4.0;
@@ -1137,7 +1162,11 @@ impl Content {
             let slab = slab.map_or(String::new(), |s| format!(" ({})", s.short_text()));
             // Both values, so that nobody takes one for the other.
             let edits = o.frame.header.edits.as_ref().map(|e| e.short_text());
-            let flat = self.changes.flat.is_some().then(|| "flattened".to_owned());
+            let less = self.changes.less.is_some();
+            let flat = match self.changes.flat.is_some() {
+                true => Some("flattened".to_owned()),
+                false => less.then(|| "subtracted".to_owned()),
+            };
             let edits = [flat, edits]
                 .into_iter()
                 .flatten()
@@ -1207,7 +1236,9 @@ impl Content {
             match self.cell_state(cell, index) {
                 State::Shown => {}
                 State::Failed(reason) => {
-                    let title = if self.changes.mask.is_some() && self.slab.is_none() {
+                    let c = &self.changes;
+                    let less = c.less.is_some() || (c.mask.is_some() && self.slab.is_none());
+                    let title = if less {
                         format!("No subtraction for image {number} of {count}")
                     } else if self.slab.is_some() {
                         format!("No thick slab from image {number} of {count} on")

@@ -106,6 +106,7 @@ impl Source {
             source: source.clone(),
             header: Arc::clone(&loaded.header),
             viewport,
+            maker: None,
             marks: [].into(),
             withheld: 0,
         };

@@ -59,6 +59,7 @@ fn label(text: &str, around: &[[f64; 2]]) -> Mark {
 
 fn page(layout: Layout, picture: &Picture, marks: Vec<Vec<Mark>>) -> Film {
     let picture = Picture {
+        maker: None,
         marks: marks.into(),
         ..picture.clone()
     };

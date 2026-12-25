@@ -1,5 +1,6 @@
 //! Where frames come from: the [`FrameSource`] trait and its DICOM implementation.
 
+use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
@@ -110,10 +111,30 @@ pub struct FrameHeader {
     pub slab: Option<SlabFacts>,
     /// What the user has done to it. Never set by a [`FrameSource`].
     pub edits: Option<Arc<Edits>>,
+    /// Another series is in its pixels. Never set by a [`FrameSource`].
+    pub joined: Option<Joined>,
     /// The spacing was calibrated by hand. Everything that uses it has to say so.
     pub by_hand: bool,
     /// Pixel values were changed by hand. The image and all that is made of it have to say so.
     pub changed: bool,
+}
+
+/// How another series is in the pixels of an image.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Joined {
+    pub how: JoinedHow,
+    /// As it is written on the image, in one or more lines.
+    pub words: Arc<str>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum JoinedHow {
+    /// Its colours lie over those of the image.
+    Flattened,
+    /// It is taken off.
+    Less,
+    /// Only what lies between limits is left of the difference.
+    LessWithinLimits,
 }
 
 impl Default for FrameHeader {
@@ -137,6 +158,7 @@ impl Default for FrameHeader {
             acquisition: AcquisitionInfo::default(),
             slab: None,
             edits: None,
+            joined: None,
             by_hand: false,
             changed: false,
         }
@@ -298,6 +320,14 @@ impl CancelToken {
     }
 }
 
+/// Makes an image out of those of files, for example one less a mask. For all that has to show
+/// it as the viewer does: paper, movies, new files.
+pub trait FrameMaker: fmt::Debug + Send + Sync {
+    /// Fails when the files are not those any more that it was made for. May block.
+    fn make(&self, files: &dyn FrameSource, cancel: &CancelToken)
+    -> Result<LoadedFrame, LoadError>;
+}
+
 /// Reads frames. Called on worker threads only, several at a time, and may block.
 pub trait FrameSource: Send + Sync + 'static {
     fn header(&self, frame: &FrameRef) -> Result<FrameHeader, LoadError>;
@@ -434,6 +464,7 @@ impl DicomSource {
             acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
             slab: None,
             edits: None,
+            joined: None,
             by_hand: false,
             changed: false,
         })

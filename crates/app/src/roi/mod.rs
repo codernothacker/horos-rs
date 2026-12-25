@@ -23,7 +23,7 @@ mod commands_tests;
 pub mod copies;
 #[cfg(test)]
 mod copies_tests;
-mod derived;
+pub mod derived;
 mod floating;
 mod growing;
 #[cfg(test)]

@@ -133,6 +133,23 @@ impl Edits {
         all
     }
 
+    /// For the name of a series, which has little room.
+    pub fn name(&self) -> String {
+        let mut all = Vec::new();
+        all.extend(self.gray.map(|_| "BW".to_owned()));
+        all.extend(self.mask.map(|Mask { image, how }| {
+            let mut text = format!("less image {image}");
+            if how.shift != [0.0; 2] {
+                text += &format!(" moved {:+} {:+}", how.shift[0], how.shift[1]);
+            }
+            text
+        }));
+        all.extend(self.tint.map(|_| "RGB".to_owned()));
+        all.extend(self.filter.as_ref().map(|f| f.name.clone()));
+        all.extend(self.moved.map(|_| "other place".to_owned()));
+        all.join(", ")
+    }
+
     /// For behind a value of the changed pixels. Empty when they are those of the file.
     pub fn short_text(&self) -> String {
         let mut all = Vec::new();

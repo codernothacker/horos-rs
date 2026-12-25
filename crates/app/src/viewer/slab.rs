@@ -4,7 +4,7 @@ use super::Content;
 use serde::{Deserialize, Serialize};
 use std::ops::RangeInclusive;
 use std::sync::Arc;
-use viewer_engine::{FrameStatus, LoadError, Series, SlabFacts, SlabKind};
+use viewer_engine::{FrameHeader, FrameStatus, LoadError, Series, SlabFacts, SlabKind};
 use viewer_mpr::{slab_facts, slab_reach};
 
 /// Of the memory for images, one in so many parts is for one slab.
@@ -80,12 +80,32 @@ pub(super) fn facts(
     slab: Slab,
     gray: bool,
 ) -> Option<Result<SlabFacts, String>> {
-    let reach = slab_reach(index, slab.images, series.len());
+    let limit = series.cache_bytes() / PART;
+    facts_of(
+        &|i| series.header(i),
+        series.len(),
+        index,
+        slab,
+        gray,
+        limit,
+    )
+}
+
+/// The same of any headers.
+pub(super) fn facts_of(
+    header: &dyn Fn(usize) -> Option<Result<Arc<FrameHeader>, LoadError>>,
+    count: usize,
+    index: usize,
+    slab: Slab,
+    gray: bool,
+    limit: usize,
+) -> Option<Result<SlabFacts, String>> {
+    let reach = slab_reach(index, slab.images, count);
     let nothing = Arc::default();
     let mut headers = vec![nothing; reach.start];
     let mut bytes = 0_usize;
     for i in reach {
-        let header = match series.header(i)? {
+        let header = match header(i)? {
             Ok(header) => header,
             Err(_) if i < index || i - index >= slab.images => Arc::default(),
             Err(e) => return Some(Err(format!("Image {} cannot be read: {e}", i + 1))),
@@ -93,7 +113,6 @@ pub(super) fn facts(
         bytes += header.width as usize * header.height as usize * size_of::<f32>();
         headers.push(header);
     }
-    let limit = series.cache_bytes() / PART;
     if bytes > limit {
         let [needed, limit] = [bytes, limit].map(|b| b >> 20);
         let text = format!(

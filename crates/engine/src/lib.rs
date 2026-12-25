@@ -23,6 +23,7 @@ mod edits;
 mod filter;
 mod fit;
 mod layout;
+mod less;
 mod loader;
 mod order;
 mod pair;
@@ -56,6 +57,7 @@ pub use edits::{Channel, Edits, Mask, Tint, edited, in_grey, moved_plane};
 pub use filter::{Kernel, LARGEST_WEIGHT, filtered};
 pub use fit::{Corner, FitLine, Fitted, fit_text};
 pub use layout::{Grid, Rect, Tiling};
+pub use less::{Limits, OUTSIDE, less_series};
 pub use loader::{Focus, FrameLoader, FrameStatus, LoaderConfig, LoaderStats, Series};
 pub use order::{SortBy, SortKey, sorted};
 pub use pair::{HandMatch, PairSettings, Place, Relation, check_size, follow_pair, pair_lines};
@@ -68,8 +70,8 @@ pub use reference::{
 };
 pub use slab::{SlabFacts, SlabKind, thick_image};
 pub use source::{
-    CancelToken, DicomSource, FileHeader, FilmFacts, FrameHeader, FrameSource, LoadError,
-    LoadedFrame, PixelUnit,
+    CancelToken, DicomSource, FileHeader, FilmFacts, FrameHeader, FrameMaker, FrameSource, Joined,
+    JoinedHow, LoadError, LoadedFrame, PixelUnit,
 };
 pub use spatial::{Refusal, SeriesGeometry, Slice, SpaceRules};
 pub use subtract::{Gray, MOST_SHIFT, Subtraction, find_shift, subtracted, subtraction_window};

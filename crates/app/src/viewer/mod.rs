@@ -16,6 +16,7 @@ mod gpu_tests;
 pub mod icons;
 mod key_images;
 mod keys;
+pub mod less;
 mod link;
 mod made;
 pub mod marked;
@@ -26,6 +27,7 @@ pub mod order;
 mod pair;
 #[cfg(test)]
 mod pair_tests;
+pub mod remade;
 mod scout;
 mod session;
 mod settings;
@@ -188,6 +190,8 @@ pub struct StudyView {
     dragging: bool,
     /// Filters, subtraction and the panels for them.
     tools: tools::Tools,
+    /// Changed images on their way into the study.
+    saving: roi::derived::Saving,
 }
 
 /// What a view needs from the application to draw itself.
@@ -292,6 +296,7 @@ impl StudyView {
             title_needs: 0.0,
             dragging: false,
             tools: tools::Tools::default(),
+            saving: roi::derived::Saving::default(),
             dropped: None,
             pairing: pair::Pairing::default(),
         };
@@ -1089,6 +1094,7 @@ impl StudyView {
         }
         self.tick(ui.ctx());
         self.take_shift();
+        self.saving.logic();
         self.use_voi_lut(cx.settings.use_voi_lut);
         // One frame shows all that follows from the input.
         self.follow(cx.settings);

@@ -412,11 +412,12 @@ impl Viewport {
         self.image = Some(image);
     }
 
-    /// The values of the images are other ones from now on, so the next one that is set says
-    /// which window the series begins with.
-    pub fn forget_window(&mut self) {
-        self.base = None;
+    /// The values of the images are other ones from now on. `begins_with` is the window that a
+    /// series of such values began with, if they were shown before; otherwise the next image
+    /// that is set says it. Returns that of the values until now, for when they come back.
+    pub fn change_values(&mut self, begins_with: Option<Windowing>) -> Option<Windowing> {
         self.image = None;
+        std::mem::replace(&mut self.base, begins_with)
     }
 
     /// Applies a command. Returns whether anything changed. Values that are not finite, and

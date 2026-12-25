@@ -10,7 +10,8 @@ Arm64 are attached to the runs of `installer.yml`.
   folders and discs; takes over a Horos database
 - 2D viewer: several studies side by side, linked scrolling, reference lines, thick slabs, colour
   tables, key images, cine, measurements and ROIs, region growing, brush; convolution filters,
-  subtraction of a mask image, conversion between colour and grey, sorting, navigator
+  subtraction of a mask image or of another series; changed images saved as derived DICOM series,
+  conversion between colour and grey, sorting, navigator
 - MPR, curved MPR, PET over CT with SUV, 3D (MIP, volume rendering, surfaces, bone removal,
   scissors), saving of results as DICOM
 - PACS: find, retrieve, send, receive, routing rules, TLS; the listener is off by default
@@ -18,7 +19,7 @@ Arm64 are attached to the runs of `installer.yml`.
 
 ## What Horos has and this does not
 
-Endoscopy and fly-through, stereo, plug-ins, subtraction of two CT series, calibration of the pixel
+Endoscopy and fly-through, stereo, plug-ins, calibration of the pixel
 size, merging of studies, raw data import, import from a web address, generating missing ROIs,
 groups of ROIs, changing pixels inside ROIs, automatic queries and PACS on demand, saving albums to
 a file, web server, e-mail.

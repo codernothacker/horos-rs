@@ -606,6 +606,7 @@ impl MoviePage {
                 // Its file cannot be read, and the picture will say that.
                 Some(Picture {
                     source: lost.1.clone(),
+                    maker: None,
                     marks: [].into(),
                     withheld: 0,
                     ..any.clone()

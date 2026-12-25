@@ -3,16 +3,22 @@
 
 use super::controls::Panel;
 use super::flat::Shades;
+use super::less::How;
 use super::order::By;
 use super::slab::Slab;
 use super::{Content, StudyView};
 use crate::app::App;
+use crate::print::collect::{Collected, Order, What, collect};
 use crate::testing::make_test_data::{mpr, tools as data};
 use crate::testing::*;
+use dicom_dictionary_std::tags;
 use eframe::egui::{Key, Modifiers, PointerButton, Pos2, Rect, vec2};
 use egui_kittest::kittest::Queryable;
 use std::path::Path;
-use viewer_engine::{Channel, Command, Kernel, SlabKind};
+use viewer_dicom_core::DicomFile;
+use viewer_engine::{
+    CancelToken, Channel, Command, FrameSource, Kernel, Limits, LoadedFrame, SlabKind,
+};
 use viewer_roi_tools::Tool;
 use viewer_types::Pixels;
 
@@ -185,7 +191,7 @@ fn a_filter_changes_the_values_and_says_so() {
     let again: super::SavedView = serde_json::from_str(&text).unwrap();
     assert_eq!(again, saved);
     let told = again.pictures()[0].as_ref().unwrap().changes.clone();
-    assert_eq!(told.as_deref(), Some("filter"));
+    assert_eq!(told.told().as_deref(), Some("filter"));
 }
 
 #[test]
@@ -337,7 +343,7 @@ fn the_vessels_are_left_when_the_mask_is_moved_by_the_known_way() {
         serde_json::from_str(&serde_json::to_string(&saved).unwrap()).unwrap();
     assert_eq!(again, saved);
     let told = again.pictures()[0].as_ref().unwrap().changes.clone();
-    assert_eq!(told.as_deref(), Some("subtraction"));
+    assert_eq!(told.told().as_deref(), Some("subtraction"));
     assert!(active(&mut p).planes(None).window.is_none());
 
     // By hand, a pixel and a tenth of one.
@@ -352,10 +358,58 @@ fn the_vessels_are_left_when_the_mask_is_moved_by_the_known_way() {
     assert_eq!([window.center, window.width], [2100.0, 2200.0]);
 }
 
-/// Neither pages nor the clipboard get a changed picture as if it were an original.
+fn collected(p: &mut Program, what: What) -> Result<Collected, String> {
+    let library = app(p).library().unwrap().clone();
+    let saved = study(p).save();
+    let order = Order {
+        study: saved.study().unwrap(),
+        shown: Some(saved),
+        what,
+        every: 1,
+        same_part: true,
+        smooth: true,
+    };
+    let source = crate::films::source();
+    collect(
+        &library,
+        &source,
+        &order,
+        None,
+        &CancelToken::default(),
+        &mut |_, _| {},
+    )
+}
+
+/// The picture for paper has the pixels, the window and the words of the image on the screen.
+fn is_as_on_the_screen(p: &mut Program, picture: &viewer_film::Picture, words: &[&str]) {
+    let maker = picture.maker.as_ref().expect("a changed image");
+    let made = maker.make(&crate::films::source(), &CancelToken::default());
+    let made = made.unwrap();
+    assert_eq!(*made.header, *picture.header);
+    let windowing = active(p).viewport.windowing();
+    let content = active(p);
+    let shown = content.shown().unwrap().1;
+    let bits = |f: &viewer_engine::LoadedFrame| -> Vec<u32> {
+        match &f.frame.pixels {
+            Pixels::Gray(v) => v.iter().map(|v| v.to_bits()).collect(),
+            Pixels::Rgba8(v) => v.iter().map(|v| u32::from(*v)).collect(),
+        }
+    };
+    assert!(bits(&made) == bits(shown), "{words:?}");
+    assert_eq!(made.header.done_to_it(), shown.header.done_to_it());
+    let viewport = picture
+        .viewport
+        .showing(0, viewer_engine::ImageInfo::of(&made));
+    assert_eq!(viewport.windowing(), windowing, "{words:?}");
+    let said = made.header.done_to_it().join(" / ");
+    for word in words {
+        assert!(said.contains(word), "{word} in {said}");
+    }
+}
+
+/// Paper has the changed image as it is on the screen, and its words.
 #[test]
-fn paper_refuses_changes_and_keeps_the_order() {
-    use crate::print::collect::{Order, What, collect};
+fn paper_has_the_changes_and_the_order_of_the_screen() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path(), "EX-4001", &["Mixed order"]);
     active(&mut p).sort(By::LocationDown);
@@ -363,41 +417,357 @@ fn paper_refuses_changes_and_keeps_the_order() {
     go(&mut p, 2);
     let wanted = instance(&mut p);
     let order_shown = instances(&mut p);
-    let library = app(&mut p).library().unwrap().clone();
-    let source = crate::films::source();
-    let print = |p: &mut Program, what| {
-        let saved = study(p).save();
-        let order = Order {
-            study: saved.study().unwrap(),
-            shown: Some(saved),
-            what,
-            every: 1,
-            same_part: true,
-            smooth: true,
-        };
-        let cancel = Default::default();
-        collect(&library, &source, &order, None, &cancel, &mut |_, _| {})
-    };
-    let one = print(&mut p, What::Image).unwrap();
-    let numbers = |c: &crate::print::collect::Collected| -> Vec<i32> {
+    let one = collected(&mut p, What::Image).unwrap();
+    let numbers = |c: &Collected| -> Vec<i32> {
         let all = c.pictures.iter();
         all.map(|i| i.header.file.instance_number.unwrap())
             .collect()
     };
     assert_eq!(numbers(&one), [wanted]);
+    assert!(one.pictures[0].maker.is_none());
     let row = active(&mut p).row.id;
-    let all = print(&mut p, What::Series(row)).unwrap();
+    let all = collected(&mut p, What::Series(row)).unwrap();
     assert_eq!(numbers(&all), order_shown);
+
+    let id = study(&mut p).id;
     active(&mut p).set_filter(Some(Kernel::sharpen()), false);
     settle(&mut p);
-    let why = print(&mut p, What::Image).unwrap_err();
-    assert!(why.contains("changed images (filter)"), "{why}");
-    let all = print(&mut p, What::Series(row)).unwrap();
-    assert!(
-        all.notes.iter().any(|n| n.contains("filter")),
-        "{:?}",
-        all.notes
+    study(&mut p).apply(Command::DragWindow { dx: 25.0, dy: 7.0 });
+    let one = collected(&mut p, What::Image).unwrap();
+    is_as_on_the_screen(&mut p, &one.pictures[0], &["Filter: "]);
+    let all = collected(&mut p, What::Series(row)).unwrap();
+    assert_eq!(numbers(&all), order_shown);
+    is_as_on_the_screen(&mut p, &all.pictures[1], &["Filter: "]);
+    let noted = |c: &Collected| c.notes.iter().any(|n| n.contains("filter"));
+    assert!(noted(&all), "{:?}", all.notes);
+
+    app(&mut p).with_view(id, |v, s| v.subtract_with(Some(3), s.loader));
+    settle(&mut p);
+    let mut how = active(&mut p).subtraction().unwrap().1;
+    how.shift = [1.25, -2.0];
+    active(&mut p).set_subtraction(how);
+    settle(&mut p);
+    let one = collected(&mut p, What::Image).unwrap();
+    let words = ["less image 4", "+1.25 right, -2.00 down", "Filter: "];
+    is_as_on_the_screen(&mut p, &one.pictures[0], &words);
+
+    active(&mut p).set_colour(Some(Channel::Green));
+    active(&mut p).set_filter(None, false);
+    settle(&mut p);
+    let one = collected(&mut p, What::Image).unwrap();
+    is_as_on_the_screen(&mut p, &one.pictures[0], &["Converted to RGB"]);
+
+    app(&mut p).with_view(id, |v, s| v.subtract_with(None, s.loader));
+    active(&mut p).set_colour(None);
+    let slab = Slab {
+        kind: SlabKind::Max,
+        images: 3,
+    };
+    active(&mut p).set_slab(Some(slab));
+    settle(&mut p);
+    let one = collected(&mut p, What::Image).unwrap();
+    is_as_on_the_screen(&mut p, &one.pictures[0], &["MIP of 3 images"]);
+    let all = collected(&mut p, What::Series(row)).unwrap();
+    assert!(all.pictures[1].maker.is_none());
+    assert!(all.notes.iter().any(|n| n.contains("not the thick slab")));
+}
+
+#[test]
+fn paper_has_a_flattened_fusion() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), "EX-3001", &["CT"]);
+    let pet = study(&mut p).series_named("PET").unwrap();
+    let id = study(&mut p).id;
+    app(&mut p).with_view(id, |v, s| v.fuse(0, pet, s));
+    settle(&mut p);
+    go(&mut p, 30);
+    let why = collected(&mut p, What::Image).unwrap_err();
+    assert!(why.contains("Flatten Fused Image"), "{why}");
+    active(&mut p).set_flat(true);
+    settle(&mut p);
+    let one = collected(&mut p, What::Image).unwrap();
+    is_as_on_the_screen(
+        &mut p,
+        &one.pictures[0],
+        &["Flattened: PT PET is in the pixels"],
     );
+}
+
+/// Saves the active image or series, and gives the images of the new one as our reader has
+/// them, with a text of each file.
+fn saved(p: &mut Program, all: bool) -> (String, Vec<(LoadedFrame, DicomFile)>) {
+    let before: Vec<_> = study(p).series_rows().iter().map(|r| r.id).collect();
+    let id = study(p).id;
+    app(p).with_view(id, |v, s| v.save_changed(all, s));
+    until(p, "a derived series", |a| {
+        let v = view(a).unwrap();
+        v.saving().said.is_some() && v.series_rows().len() > before.len()
+    });
+    study(p).saving().said.clone().unwrap().unwrap();
+    let rows = study(p).series_rows().to_vec();
+    let row = rows.into_iter().find(|r| !before.contains(&r.id)).unwrap();
+    let library = app(p).library().unwrap().clone();
+    if let Ok(to) = std::env::var("KEEP_DERIVED") {
+        // For a look at them, and at what they were made of, with another program.
+        for id in before.iter().chain([&row.id]) {
+            let to = Path::new(&to).join(study(p).study.0.to_string());
+            let to = to.join(format!("{}-{}", row.id.0, id.0));
+            std::fs::create_dir_all(&to).unwrap();
+            for file in library.series_files(*id).unwrap() {
+                std::fs::copy(&file.path, to.join(file.path.file_name().unwrap())).unwrap();
+            }
+        }
+    }
+    let source = viewer_engine::DicomSource::default();
+    let entries = library.frame_entries(row.id).unwrap();
+    let read = entries.into_iter().map(|e| {
+        let loaded = source.decode(&e.source, &CancelToken::default()).unwrap();
+        let file = DicomFile::open(&e.source.path).unwrap();
+        crate::volume3d::save::is_complete(&file);
+        (loaded, file)
+    });
+    (row.description, read.collect())
+}
+
+fn text(file: &DicomFile, tag: dicom_core::Tag) -> String {
+    let element = file.data_set().get(tag).unwrap();
+    element.to_str().unwrap().trim().to_string()
+}
+
+fn made_of(file: &DicomFile) -> usize {
+    let element = file.data_set().get(tags::SOURCE_IMAGE_SEQUENCE).unwrap();
+    element.items().unwrap().len()
+}
+
+fn grey(frame: &LoadedFrame) -> Vec<f32> {
+    match &frame.frame.pixels {
+        Pixels::Gray(v) => v.to_vec(),
+        Pixels::Rgba8(_) => panic!("grey"),
+    }
+}
+
+/// Values worked out here from those of the files, and not read from the screen.
+#[test]
+fn a_changed_series_is_saved_with_its_values_and_places() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), "EX-4001", &["Mixed order"]);
+    active(&mut p).sort(By::LocationUp);
+    settle(&mut p);
+    let mut files = Vec::new();
+    for i in 1..=data::SLICES as usize {
+        go(&mut p, i);
+        files.push(values(&mut p));
+    }
+    let id = study(&mut p).id;
+    app(&mut p).with_view(id, |v, s| v.subtract_with(Some(4), s.loader));
+    active(&mut p).move_to([10.0, 0.0, -2.5]);
+    settle(&mut p);
+    let window = active(&mut p).viewport.windowing().unwrap().window;
+    let (name, images) = saved(&mut p, true);
+    assert!(name.contains("less image 5"), "{name}");
+    assert!(
+        name.contains("not for diagnostic use") && name.contains("CT Mi"),
+        "{name}"
+    );
+    assert_eq!(images.len(), files.len());
+    let mut uids = std::collections::HashSet::new();
+    for (i, (image, file)) in images.iter().enumerate() {
+        let wanted: Vec<f32> = files[i].iter().zip(&files[4]).map(|(a, b)| a - b).collect();
+        assert!(grey(image) == wanted, "{i}");
+        let plane = image.header.geometry.unwrap();
+        let z = i as f64 * data::APART;
+        assert_eq!(plane.origin, [-85.25, -95.25, z - 2.5]);
+        assert_eq!([plane.col_spacing, plane.row_spacing], [1.5; 2]);
+        assert_eq!(image.header.unit, viewer_engine::PixelUnit::Hounsfield);
+        let given = image.frame.default_window.unwrap();
+        assert!(
+            (given.width - window.width).abs() < 1e-3,
+            "{given:?} {window:?}"
+        );
+        assert!(text(file, tags::IMAGE_TYPE).starts_with("DERIVED"));
+        let words = text(file, tags::DERIVATION_DESCRIPTION);
+        for word in [
+            "Not for diagnostic use",
+            "Subtraction: less image 5",
+            "moved by hand",
+        ] {
+            assert!(words.contains(word), "{words}");
+        }
+        assert_eq!(made_of(file), 2);
+        assert!(uids.insert(text(file, tags::SOP_INSTANCE_UID)));
+    }
+    // The files that it was made of are as they were.
+    app(&mut p).with_view(id, |v, s| v.subtract_with(None, s.loader));
+    active(&mut p).move_to([0.0; 3]);
+    go(&mut p, 3);
+    assert_eq!(values(&mut p), files[2]);
+
+    // A thick slab is between its first and last image, and as thick as both and the way.
+    let slab = Slab {
+        kind: SlabKind::Mean,
+        images: 3,
+    };
+    active(&mut p).set_slab(Some(slab));
+    settle(&mut p);
+    let (name, images) = saved(&mut p, false);
+    assert!(name.starts_with("Mean of 3"), "{name}");
+    let [(image, file)] = images.as_slice() else {
+        panic!("{}", images.len())
+    };
+    let mean = (0..files[0].len()).map(|i| {
+        let all = [2, 3, 4].map(|n: usize| f64::from(files[n][i]));
+        all.iter().sum::<f64>() / 3.0
+    });
+    // Thirds are rounded to steps.
+    let step: f64 = text(file, tags::RESCALE_SLOPE).parse().unwrap();
+    assert!(step <= 0.05, "{step}");
+    same(&grey(image), &mean.collect::<Vec<_>>(), step * 0.51);
+    assert_eq!(image.header.geometry.unwrap().origin[2], 3.0 * data::APART);
+    assert_eq!(image.header.slice_thickness, Some(3.0 * data::APART));
+    assert_eq!(made_of(file), 3);
+}
+
+/// CT with contrast, less one without, after the patient has moved.
+#[test]
+fn one_series_is_taken_off_another_one_at_the_same_place() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), "EX-4002", &["With contrast"]);
+    let id = study(&mut p).id;
+    let subtract = |p: &mut Program, name: &str| {
+        let of = study(p).series_named(name).unwrap();
+        app(p).with_view(id, |v, s| v.subtract_series(of, s));
+        settle(p);
+    };
+    go(&mut p, 10);
+    let own = active(&mut p).viewport.windowing();
+    let file = values(&mut p);
+    subtract(&mut p, "Without contrast");
+    says(&mut p, "Subtraction: less CT Without contrast");
+    // Bone beside bone, as long as the way of the patient is not known.
+    let worst = |v: &[f32]| v.iter().fold(0.0_f32, |a, b| a.max(b.abs()));
+    assert!(worst(&values(&mut p)) > 800.0);
+    study(&mut p)
+        .over_in(0, |over| over.moved = data::STEPPED)
+        .unwrap();
+    settle(&mut p);
+    says(&mut p, "moved by hand X +3.00, Y -2.00, Z +4.00 mm");
+    let [wide, high] = data::LEGS;
+    let place = |i: usize| {
+        let [x, y] = [(i % wide) as f64, (i / wide) as f64];
+        let [x, y] = [x - wide as f64 / 2.0, y - high as f64 / 2.0];
+        [x - data::STEPPED[0], y - data::STEPPED[1]]
+    };
+    // The other one ends three columns after the edge of this one, and two rows before.
+    let covered = |i: usize| i % wide >= 3 && i / wide < high - 2;
+    let difference = values(&mut p);
+    let mut arteries = 0;
+    for (i, v) in difference.iter().enumerate() {
+        let [x, y] = place(i);
+        let artery = data::is_artery(x, y);
+        arteries += u32::from(artery);
+        match covered(i) {
+            true => assert_eq!(*v, if artery { 290.0 } else { 0.0 }, "{i}"),
+            false => assert!(v.is_nan(), "{i}: {v}"),
+        }
+    }
+    assert!(arteries > 40);
+
+    // With the limits of Horos: soft tissue 50 and less, and all the rest is air.
+    let limits = Limits {
+        bone: Some(Limits::BONE),
+        ..Limits::default()
+    };
+    let how = How {
+        limits: Some(limits),
+    };
+    active(&mut p).set_less(Some(how));
+    settle(&mut p);
+    says(&mut p, "Only between limits: image 10 to 500");
+    let z = 9.0 * 2.0 - data::STEPPED[2];
+    for (i, v) in values(&mut p)
+        .iter()
+        .enumerate()
+        .filter(|(i, _)| covered(*i))
+    {
+        let [x, y] = place(i);
+        let without = data::leg(x, y, z);
+        let wanted = match () {
+            _ if data::is_artery(x, y) && (-30.0..=100.0).contains(&without) => 290.0,
+            _ if without > 200.0 => without + 500.0,
+            _ => -1000.0,
+        };
+        assert_eq!(f64::from(*v), wanted, "{i}");
+    }
+
+    // It comes back with the view.
+    let saved_view = study(&mut p).save();
+    let written = serde_json::to_string(&saved_view).unwrap();
+    let again: super::SavedView = serde_json::from_str(&written).unwrap();
+    let changes = again.pictures()[0].as_ref().unwrap().changes.clone();
+    assert_eq!(changes.told().as_deref(), Some("subtraction of a series"));
+    let one = collected(&mut p, What::Image).unwrap();
+    is_as_on_the_screen(&mut p, &one.pictures[0], &["less CT Without contrast"]);
+
+    // As a series: the first two images lie before the other one.
+    active(&mut p).set_less(Some(How::default()));
+    settle(&mut p);
+    let (name, images) = saved(&mut p, true);
+    assert!(name.starts_with("less CT Without"), "{name}");
+    let said = study(&mut p).saving().said.clone().unwrap().unwrap();
+    assert!(said.contains("2 images are left out"), "{said}");
+    assert_eq!(images.len(), 18);
+    for (i, (image, file)) in images.iter().enumerate() {
+        let z = (i as f64 + 2.0) * 2.0;
+        assert_eq!(image.header.geometry.unwrap().origin, [-64.0, -48.0, z]);
+        // One slice of each.
+        assert_eq!(made_of(file), 2, "{i}");
+        for (n, v) in grey(image).iter().enumerate().filter(|(n, _)| covered(*n)) {
+            let [x, y] = place(n);
+            assert_eq!(*v, if data::is_artery(x, y) { 290.0 } else { 0.0 });
+        }
+    }
+
+    // MPR takes the new series.
+    let row = study(&mut p).series_rows().to_vec();
+    let row = row.iter().find(|r| r.description == name).unwrap();
+    let library = app(&mut p).library().unwrap().clone();
+    let frames = library.frame_entries(row.id).unwrap();
+    let headers: Vec<_> = frames
+        .iter()
+        .map(|e| {
+            let source = viewer_engine::DicomSource::default();
+            std::sync::Arc::new(source.header(&e.source).unwrap())
+        })
+        .collect();
+    let all: Vec<usize> = (0..headers.len()).collect();
+    let plan = viewer_mpr::StackPlan::new(&headers, &all, &viewer_mpr::BuildOptions::default());
+    assert_eq!(plan.unwrap().grid().dims(), [128, 96, 18]);
+
+    // And back to the image of the file.
+    study(&mut p).end_fusion(0);
+    settle(&mut p);
+    assert_eq!(values(&mut p), file);
+    assert_eq!(active(&mut p).viewport.windowing(), own);
+    // What does not fit is refused, and says why.
+    let refused = |p: &mut Program| match active(p).state() {
+        crate::viewer::State::Failed(why) => why,
+        state => panic!("{state:?}"),
+    };
+    subtract(&mut p, "Thick slices");
+    let why = refused(&mut p);
+    assert!(
+        why.contains("distances between slices differ: 2.00 and 5.00 mm"),
+        "{why}"
+    );
+    let why = {
+        active(&mut p);
+        subtract(&mut p, "Other frame");
+        refused(&mut p)
+    };
+    assert!(!why.is_empty());
+    study(&mut p).accept_fusion(0);
+    settle(&mut p);
+    says(&mut p, "Subtracted by user choice");
 }
 
 #[test]
@@ -696,6 +1066,68 @@ fn a_flattened_fusion_has_the_colours_of_the_fusion() {
     active(&mut p).set_flat(false);
     settle(&mut p);
     values(&mut p);
+}
+
+/// The window that a series began with, and not that of the image on the screen, comes back
+/// when a change is taken back on another image.
+#[test]
+fn the_window_of_before_comes_back_on_every_image() {
+    type Switch = fn(&mut Program, bool);
+    let there_and_back = |p: &mut Program, image: usize, what: &str, switch: Switch| {
+        go(p, 1);
+        let before = active(p).viewport.windowing().unwrap();
+        let state = active(p).viewport.state().window;
+        go(p, image);
+        // Otherwise this test would say nothing.
+        let own = viewer_engine::ImageInfo::of(active(p).shown().unwrap().1);
+        let mut alone = viewer_engine::Viewport::new(1, [100.0; 2]);
+        alone.set_image(own);
+        assert_ne!(alone.windowing(), Some(before), "{what}");
+        for _ in 0..2 {
+            switch(p, true);
+            settle(p);
+            assert!(active(p).is_changed(), "{what}");
+            switch(p, false);
+            settle(p);
+            assert_eq!(active(p).viewport.windowing(), Some(before), "{what}");
+            assert_eq!(active(p).viewport.state().window, state, "{what}");
+        }
+    };
+    let subtract: Switch = |p, on| {
+        let id = study(p).id;
+        app(p).with_view(id, |v, s| v.subtract_with(on.then_some(1), s.loader));
+    };
+    let tint: Switch = |p, on| active(p).set_colour(on.then_some(Channel::Red));
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), "EX-3001", &["CT"]);
+    there_and_back(&mut p, 30, "subtraction", subtract);
+    there_and_back(&mut p, 30, "tint", tint);
+
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), "EX-3001", &["PET"]);
+    // The values stay the same, so the picture does, too.
+    go(&mut p, 1);
+    study(&mut p).apply(Command::DragWindow { dx: 30.0, dy: 9.0 });
+    let chosen = active(&mut p).viewport.windowing();
+    go(&mut p, 9);
+    active(&mut p).in_file_unit(true);
+    settle(&mut p);
+    assert_eq!(active(&mut p).viewport.windowing(), chosen);
+    active(&mut p).in_file_unit(false);
+    settle(&mut p);
+    assert_eq!(active(&mut p).viewport.windowing(), chosen);
+
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), "EX-3001", &["CT"]);
+    let pet = study(&mut p).series_named("PET").unwrap();
+    let id = study(&mut p).id;
+    app(&mut p).with_view(id, |v, s| v.fuse(0, pet, s));
+    settle(&mut p);
+    until(&mut p, "fusion", |a| {
+        let content = view(a).unwrap().active().unwrap();
+        content.cells()[0].slice().is_some() && content.settled()
+    });
+    there_and_back(&mut p, 30, "flattened", |p, on| active(p).set_flat(on));
 }
 
 #[test]

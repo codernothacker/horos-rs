@@ -2,13 +2,14 @@
 
 use crate::films;
 use crate::roi::{Drawing, Sheet, is_roi_series};
+use crate::viewer::remade::{OneOf, Remade};
 use crate::viewer::{SavedPicture, SavedView, marked};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use viewer_engine::{
-    CancelToken, Command, FilmFacts, FrameHeader, FrameSource, ImageInfo, Interpolation, Viewport,
-    WindowChoice, Zoom,
+    CancelToken, Command, FilmFacts, FrameHeader, FrameMaker, FrameSource, ImageInfo,
+    Interpolation, LoadError, LoadedFrame, Viewport, WindowChoice, Zoom,
 };
 use viewer_film::Picture;
 use viewer_library::{FrameEntry, Library, SeriesId, SeriesRow, StudyId};
@@ -74,6 +75,8 @@ struct Part<'a> {
     tile: Option<&'a SavedPicture>,
     entries: Vec<FrameEntry>,
     places: Vec<usize>,
+    /// What the tile does to them.
+    made: Option<Arc<Remade>>,
 }
 
 /// Reads the header of each image. `progress` gets the number of those that are done, and of
@@ -104,13 +107,8 @@ pub fn collect(
         active.into_iter().chain(all).find(|t| t.series == id)
     };
 
-    // Paper has the images of the files. It must not show less than the view without a word.
-    let slab = |t: &&SavedPicture| t.slab.is_some();
-    let refused = match order.what {
-        What::Shown => tiles.iter().flatten().any(|t| slab(&t)),
-        What::Image => active.as_ref().is_some_and(slab),
-        _ => false,
-    };
+    // Two series over each other have two windows and more. There is a picture of them as soon
+    // as the user makes one out of both.
     let fused = |t: &&SavedPicture| t.fused;
     let two = match order.what {
         What::Shown => tiles.iter().flatten().any(|t| fused(&t)),
@@ -119,38 +117,25 @@ pub fn collect(
     };
     if two {
         return Err(
-            "The view shows a fusion of two series, which cannot be printed. End it to print \
-                    the images below, or print the series."
-                .into(),
-        );
-    }
-    let changed = |t: &SavedPicture| t.changes.clone();
-    let changed = match order.what {
-        What::Shown => tiles.iter().flatten().find_map(changed),
-        What::Image => active.and_then(changed),
-        _ => None,
-    };
-    if let Some(changes) = changed {
-        return Err(format!(
-            "The view shows changed images ({changes}), which cannot be printed. Undo this to \
-                    print the images of the files, or print the series."
-        ));
-    }
-    if refused {
-        return Err(
-            "The view shows a thick slab, which cannot be printed. Switch it off to print \
-                    single images, or print the series."
+            "The view shows a fusion of two series. Choose \u{201c}Flatten Fused Image\u{201d} \
+                    there to print it as it is, or print the series."
                 .into(),
         );
     }
 
     let mut parts = Vec::new();
     let mut videos = Videos::default();
+    let as_shown = matches!(order.what, What::Shown | What::Image);
+    let mut unmade: Option<String> = None;
     let mut add =
         |row, tile: Option<_>, places: &dyn Fn(&[FrameEntry]) -> Vec<usize>, all: bool| {
             let row: &SeriesRow = row;
             let entries = marked::frame_entries(library, order.study, row.id)?;
             let mut entries: Vec<FrameEntry> = entries;
+            let mut whole = entries.clone();
+            if let Some(order) = tile.and_then(|t: &SavedPicture| t.order.as_ref()) {
+                order.arrange(&mut whole);
+            }
             if !all && tile.is_some_and(|t: &SavedPicture| t.only_key_images) {
                 entries.retain(|e| e.key_image);
             }
@@ -163,11 +148,26 @@ pub fn collect(
             let mut places = places(&entries);
             // Pages of excuses are of no use.
             places.retain(|p| !videos.failed.contains(&entries[*p].source.path));
+            let made = tile.and_then(|t| {
+                // Of a whole series there are the single images.
+                let slab = t.slab.filter(|_| as_shown);
+                Remade::of(&t.changes, &t.joined, slab, &entries, &whole)
+            });
+            let made = match made {
+                // On the screen the user sees what is meant.
+                Some(Err(why)) if as_shown => return Err(why),
+                Some(Err(why)) => {
+                    unmade.get_or_insert(why);
+                    None
+                }
+                made => made.and_then(Result::ok).map(Arc::new),
+            };
             parts.push(Part {
                 row,
                 tile,
                 entries,
                 places,
+                made,
             });
             Ok::<_, String>(())
         };
@@ -212,16 +212,22 @@ pub fn collect(
 
     let total = parts.iter().map(|p| p.places.len()).sum();
     let mut notes = videos.notes;
-    if parts.iter().any(|p| p.tile.as_ref().is_some_and(slab)) {
+    let thick = |p: &Part| p.tile.is_some_and(|t| t.slab.is_some());
+    if !as_shown && parts.iter().any(thick) {
         notes.push("These are the single images, not the thick slab of the view.".into());
     }
     if parts.iter().any(|p| p.tile.as_ref().is_some_and(fused)) {
         notes.push("The series is shown without the other one that is fused with it.".into());
     }
-    let mut changes = parts.iter().filter_map(|p| p.tile?.changes.as_ref());
-    if let Some(changes) = changes.next() {
+    if let Some(why) = unmade {
         notes.push(format!(
-            "These are the images of the files, without what the view does to them: {changes}."
+            "These are the images of the files, without what the view does to them. {why}"
+        ));
+    }
+    let made = |p: &Part| p.made.as_ref().and(p.tile?.changes.told());
+    if let Some(changes) = parts.iter().find_map(made) {
+        notes.push(format!(
+            "The images are changed as in the view, and say so: {changes}."
         ));
     }
     let mut collected = Collected {
@@ -247,7 +253,11 @@ pub fn collect(
                 place: *place,
                 key_image: entry.key_image,
             };
-            match source.header(&entry.source) {
+            let header = match &part.made {
+                None => source.header(&entry.source).map(Arc::new),
+                Some(made) => made.header(source, *place),
+            };
+            match header {
                 Ok(header) => {
                     // As the first image that can be read asks for.
                     let shared = viewport
@@ -261,8 +271,18 @@ pub fn collect(
                         let way = std::array::from_fn(|i| way[i] * size[i] / points[i]);
                         Some(view?.screen_to_pixel(size).vector(way))
                     };
+                    let thick =
+                        header.slab.is_some() && rois.is_some_and(|r| r.count_on(image, frame) > 0);
+                    // ROIs measure the slab, but nothing that was done to it.
+                    let thick = part.made.as_ref().filter(|_| thick);
+                    let thick = thick.and_then(|m| m.make(source, *place, cancel).ok());
+                    let thick = thick.map(|m| {
+                        let m = Arc::new(m);
+                        Measured(m.before.clone().unwrap_or(m))
+                    });
+                    let values = thick.as_ref().map_or(source, |t| t);
                     let drawings =
-                        rois.map(|r| r.drawings(image, frame, source, cancel, &to_image));
+                        rois.map(|r| r.drawings(image, frame, values, cancel, &to_image));
                     collected.drawings.push(drawings.unwrap_or_default().into());
                     if seen.insert((image, frame)) {
                         rois_here += rois.map_or(0, |r| r.count_on(image, frame));
@@ -270,7 +290,12 @@ pub fn collect(
                     collected.places.push(of_series);
                     collected.pictures.push(Picture {
                         source: entry.source.clone(),
-                        header: Arc::new(header),
+                        header,
+                        maker: part.made.as_ref().map(|made| {
+                            let one: Arc<dyn FrameMaker> =
+                                Arc::new(OneOf(Arc::clone(made), *place));
+                            one
+                        }),
                         viewport,
                         marks: [].into(),
                         withheld: 0,
@@ -287,6 +312,19 @@ pub fn collect(
     }
     collected.elsewhere = rois.map_or(0, Sheet::len) - rois_here;
     Ok(collected)
+}
+
+/// One image, whichever is asked for.
+struct Measured(Arc<LoadedFrame>);
+
+impl FrameSource for Measured {
+    fn header(&self, _: &FrameRef) -> Result<FrameHeader, LoadError> {
+        Ok(FrameHeader::clone(&self.0.header))
+    }
+
+    fn decode(&self, _: &FrameRef, _: &CancelToken) -> Result<LoadedFrame, LoadError> {
+        Ok(LoadedFrame::clone(&self.0))
+    }
 }
 
 #[derive(Default)]
@@ -395,8 +433,11 @@ impl Part<'_> {
 
     /// The window of the first image that can be read, as when the series is opened.
     fn base(&self, source: &dyn FrameSource, viewport: &mut Viewport, cancel: &CancelToken) {
-        let mut images = self.entries.iter().take(3);
-        let first = images.find_map(|e| source.decode(&e.source, cancel).ok());
+        let mut images = self.entries.iter().enumerate().take(3);
+        let first = images.find_map(|(i, e)| match &self.made {
+            None => source.decode(&e.source, cancel).ok(),
+            Some(made) => made.make(source, i, cancel).ok(),
+        });
         if let Some(first) = first {
             viewport.set_image(ImageInfo::of(&first));
         }
