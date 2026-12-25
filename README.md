@@ -6,27 +6,59 @@ Arm64 are attached to the runs of `installer.yml`.
 
 ## What it does
 
-- Study list with patients, a table, albums, smart albums, history and comments; import from
-  folders and discs, of raw pixel data and from a web address; albums saved to a file; joining
-  and parting of studies; takes over a Horos database
+- Study list with patients, a table, albums, smart albums, history, comments and recent studies;
+  import from folders and discs, of raw pixel data and from a web address; albums saved to a file
+  and read from one, also those of Horos; merging of studies, which can be undone; compressing and
+  decompressing of files without loss; takes over a Horos database
 - 2D viewer: several studies side by side, linked scrolling, reference lines, thick slabs, colour
-  tables, key images, cine, measurements and ROIs, region growing, brush; convolution filters,
-  subtraction of a mask image or of another series, conversion between colour and grey, changed
-  images saved as derived DICOM series, sorting, navigator, 3D position
-- ROIs: groups, filling in those that are missing between slices, volumes; calibration of the pixel
-  size by hand; changing pixel values inside ROIs. The files are never changed, and the images say so
+  tables, key images, cine, measurements and ROIs, region growing, brush; convolution filters, also
+  your own; subtraction of a mask image, with its shift found or set by hand, or of another series;
+  conversion between colour and grey; sorting and turning round a series; navigator and 3D position
+  panels; changed images saved as derived DICOM series
+- ROIs: groups, locking, filling in those that are missing between slices, volumes; calibration of
+  the pixel size by hand; changing pixel values inside or outside ROIs, and erasing their content.
+  The files keep their values and sizes, and the images say what was changed
 - MPR, curved MPR, PET over CT with SUV, 3D (MIP, volume rendering, surfaces, bone removal,
-  scissors), endoscopy with flights along a path, stereo, saving of results as DICOM
-- PACS: find, retrieve, send, receive, routing rules, TLS, repeated queries, earlier studies on
-  demand; the listener is off by default
-- Web server with accounts for browsers and DICOMweb, off by default; e-mail opens a draft in the
-  mail program, without patient data unless you choose otherwise
-- Plug-ins as WebAssembly in a sandbox, see `plugins/README.md`; those of Horos cannot run on Windows
+  scissors), endoscopy with a search for the way through a hollow organ, flights along key
+  positions as MP4 or as a series, stereo side by side or in red and cyan, saving of results as
+  DICOM
+- PACS: find, retrieve, send, receive, routing rules, TLS, searches that repeat by themselves,
+  earlier studies of a patient from other nodes on demand; the listener is off by default
+- Web server for browsers, and for other programs over DICOMweb, with accounts that can be kept to
+  some albums. It is off by default, and other computers get in only when you allow it, with TLS
+- E-mail: opens a draft in your mail program and sends nothing itself. The DICOM files in it are
+  de-identified unless you choose otherwise; text that is part of the pictures stays
+- Plug-ins: WebAssembly modules in a sandbox, see `plugins/README.md`
 - Anonymising, export and discs, films as MP4, printing, reports as OpenDocument and PDF
+
+Alt shows the menus, and Ctrl K searches them. What belongs to MPR and 3D is in the bars of these
+windows.
+
+## Different from Horos
+
+- The plug-ins of Horos and OsiriX do not run: they are programs for macOS. The program brings no
+  plug-ins and downloads none; you install them from a file. They cannot read colour images yet.
+- Filters, subtraction and changed pixel values never replace an original. They become a new series
+  when you save them.
+- Merged studies are shown as one, but sent and exported as the original ones, each with its own
+  patient. When the patients seem to differ, you have to confirm that they belong together.
+- Images made of raw data do not say which side of the body is which, so the sides are a guess.
+  Without the distance of the slices there is no MPR and no 3D.
+- The import from a web address takes one DICOM file or one zip file, and asks before it uses an
+  address without https.
+- Nothing can be stored over the web server: STOW-RS is left out.
 
 ## What Horos has and this does not
 
-Plug-ins of Horos: they are programs for macOS.
+- Viewer: hanging protocols, saved workspaces, own colour tables and window presets, magnifying
+  glass, choosing which texts are on the images
+- ROIs: histogram and profile of values, saving ROIs as files of Horos, layers, the repulsor,
+  merging of brush ROIs
+- 3D: another series on top in volume rendering, saving a curved path to a file
+- Printing on DICOM printers, export as raw data, export of the study list as text
+- Retrieving with WADO, sharing the database with other computers over Bonjour, control by other
+  programs (XML-RPC, `osirix://` addresses), changing the keys
+- Plug-ins of Horos, see above
 
 ## Known limits
 
@@ -41,9 +73,10 @@ Plug-ins of Horos: they are programs for macOS.
 - `types`, `dicom-core`: shared types; parsing, codecs, pixel values, SUV
 - `library`, `migrate`: SQLite database and import; taking over a Horos database
 - `engine`, `render`, `volume-edit`, `surface`: loading, cache and sync; wgpu; 3D cuts; meshes
-- `mpr`, `cpr`: planes and curved planes
+- `mpr`, `cpr`, `flight`: planes, curved planes, paths through hollow organs
 - `roi`, `roi-tools`, `roi-store`: ROI model, tools and storage
 - `net`, `pacs`: DICOM networking, nodes and rules
+- `web`, `fetch`: web server; import from a web address
 - `deid`, `media`, `film`, `video`, `report`: anonymising, discs, printing, films, reports
 - `plugin`: sandbox and packages for plug-ins, with examples in `plugins/`
 - `app`: egui desktop application
