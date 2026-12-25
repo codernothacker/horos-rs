@@ -413,6 +413,8 @@ struct TopParams {
 
 /// Of colours and opacity.
 type Table = Vec<[f32; 4]>;
+/// Of the volume on top.
+type Above = (TopParams, Table);
 
 /// The `mode` of the shader for volume rendering; projections have 0 to 2.
 const VOLUME: u32 = 3;
@@ -563,7 +565,7 @@ impl RaycastJob<'_> {
     }
 
     /// The parameters and the table of the volume on top.
-    fn top_params(&self) -> Result<Option<(TopParams, Table)>, RenderError> {
+    fn top_params(&self) -> Result<Option<Above>, RenderError> {
         let Some(top) = &self.top else {
             return Ok(None);
         };
@@ -1394,7 +1396,7 @@ fn group(
     (volume, top): Volumes,
     places: Places,
     mask: Option<&wgpu::TextureView>,
-    (params, table, over): (&Params, &[[f32; 4]], Option<&(TopParams, Table)>),
+    (params, table, over): (&Params, &[[f32; 4]], Option<&Above>),
 ) -> wgpu::BindGroup {
     let buffer = |bytes: &[u8]| {
         let buffer = device.create_buffer(&wgpu::BufferDescriptor {

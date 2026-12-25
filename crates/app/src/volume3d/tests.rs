@@ -3,7 +3,7 @@
 
 use super::crop::{Crop, Side};
 use super::curve::Curve;
-use super::gpu::{Detail, Shown, display};
+use super::gpu::{Detail, Shown, display, plain};
 use super::save::{Pixels, with_extension, write_png};
 use super::scene::{Chosen, Marked};
 use super::surface::Parts;
@@ -60,7 +60,7 @@ fn open(p: &mut Program, study: u32, description: &str) -> u32 {
     tab
 }
 
-fn window(p: &mut Program, tab: u32) -> &mut Window {
+pub fn window(p: &mut Program, tab: u32) -> &mut Window {
     app(p).features.volume3d.window_mut(tab).expect("a window")
 }
 
@@ -68,7 +68,7 @@ pub fn scene(p: &mut Program, tab: u32) -> &mut Scene {
     window(p, tab).scene_mut().expect("a volume")
 }
 
-fn close(p: &mut Program, tab: u32) {
+pub fn close(p: &mut Program, tab: u32) {
     let tab = FeatureTab(Kind::Volume3d, tab);
     app(p).request(Request::Close(tab));
     p.step();
@@ -94,7 +94,7 @@ fn letters(scene: &Scene) -> [String; 4] {
     [l.left, l.right, l.top, l.bottom]
 }
 
-fn click(p: &mut Program, label: &str) {
+pub fn click(p: &mut Program, label: &str) {
     p.get_by_label(label).click();
     // The dock may have got other tools, and is in the middle again one picture later.
     p.run_steps(4);
@@ -448,18 +448,21 @@ pub const SLOW: Pace = Pace {
 };
 
 /// The picture as it is drawn, red, green, blue and alpha of each pixel.
-fn screen(p: &mut Program, tab: u32) -> (Vec<u8>, [u32; 2]) {
+pub fn screen(p: &mut Program, tab: u32) -> (Vec<u8>, [u32; 2]) {
     let gfx = app(p).features.volume3d.gfx.clone().unwrap();
     let s = scene(p, tab);
     let size = s.size();
     let shown = s.picture.shown().unwrap();
-    let look = match s.mode {
-        Mode::Volume => Look::default(),
-        _ => s.look.clone(),
+    let looks = match s.mode {
+        Mode::Volume => plain(),
+        _ => s.looks(&s.picture),
     };
-    let image = shown.image();
+    let images = shown.images();
     let viewport = size.map(f64::from);
-    let params = display(image, image.size(), viewport, &look, false, |i| gfx.clut(i));
+    let params = display(&images, images[0].size(), viewport, &looks, |i, o| {
+        gfx.clut(i, o)
+    })
+    .unwrap();
     let format = wgpu::TextureFormat::Rgba8Unorm;
     let pixels = headless::render(&gfx.device, &gfx.queue, &params, size, format).unwrap();
     (pixels, size)
@@ -696,7 +699,7 @@ fn a_full_adapter_closes_nothing_and_offers_less() {
     until(&mut p, "the coarser volume", settled);
     let s = scene(&mut p, tab);
     assert_eq!((s.detail, s.gpu_error()), (Detail::Coarser, None));
-    assert!(s.marks().contains(&"Half resolution"));
+    assert!(s.marks().contains(&"Half resolution".to_owned()));
     p.step();
     p.step();
     let text = "half the resolution, because";
@@ -987,7 +990,7 @@ fn a_window_that_changes_keeps_its_picture() {
             scaled += 1;
             assert!(
                 s.marks()
-                    .contains(&"Draft: small structures can be missing")
+                    .contains(&"Draft: small structures can be missing".to_owned())
             );
             let rect = eframe::egui::Rect::from_min_size(Pos2::ZERO, {
                 let [w, h] = s.size();
@@ -1130,7 +1133,7 @@ fn a_cut_hides_what_lies_under_the_outline() {
         p.step();
         until(&mut p, "the picture", settled);
         let s = scene(&mut p, tab);
-        assert!(!s.marks().contains(&mark));
+        assert!(!s.marks().iter().any(|m| m == mark));
         let (view, [w, h]) = (s.view(), s.size().map(f64::from));
         // A hook, and an edge that crosses another one.
         let around = [
@@ -1183,7 +1186,7 @@ fn a_cut_hides_what_lies_under_the_outline() {
         p.step();
         until(&mut p, "undo", settled);
         assert_eq!(hidden(&mut p, tab), 0);
-        assert!(!scene(&mut p, tab).marks().contains(&mark));
+        assert!(!scene(&mut p, tab).marks().iter().any(|m| m == mark));
         compare(&mut p, tab, &format!("{mode:?} after undo"));
         p.key_press_modifiers(Modifiers::COMMAND, Key::Y);
         p.step();
@@ -1444,7 +1447,7 @@ fn without_room_for_the_mask_nothing_hidden_is_shown() {
     p.step();
     until(&mut p, "the coarser volume", settled);
     let s = scene(&mut p, tab);
-    assert!(s.marks().contains(&"Cut away: parts are hidden"));
+    assert!(s.marks().contains(&"Cut away: parts are hidden".to_owned()));
     let (middle, corner) = (s.size().map(|n| n as usize / 2), 0);
     let (pixels, [w, _]) = screen(&mut p, tab);
     assert_eq!(
@@ -1744,7 +1747,12 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
     let plain = s.drawing(&gfx, 1.0, None).unwrap();
     let named = s.drawing(&gfx, 1.0, Some("Example Solid")).unwrap();
     assert!(!plain.about.named && named.about.named);
-    assert!(plain.about.marks.contains(&"Not for diagnostic use"));
+    assert!(
+        plain
+            .about
+            .marks
+            .contains(&"Not for diagnostic use".to_owned())
+    );
     assert_eq!(plain.about.directions, Some(["P", "F"].map(str::to_owned)));
     let [plain_pixels, named_pixels] = [&plain, &named].map(|d| d.pixels(&gfx).unwrap());
     assert_eq!(plain_pixels.size, [width, height]);

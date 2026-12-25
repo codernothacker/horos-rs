@@ -8,6 +8,7 @@ use super::scene::{Mode, Scene};
 use super::stereo::How;
 use crate::tasks::{Bus, Message, Services};
 use crate::{feature::Request, theme};
+use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::{FileMetaTableBuilder, InMemDicomObject};
@@ -56,9 +57,94 @@ pub struct About {
     /// To the right and down, as DICOM has it. Empty in a perspective picture, where it is not
     /// the same everywhere.
     pub directions: Option<[String; 2]>,
-    pub marks: Vec<&'static str>,
+    pub marks: Vec<String>,
+    /// The series on top, which the picture is made of too.
+    pub top: Option<Referenced>,
     /// Name of the patient and series are in the pixels.
     pub named: bool,
+}
+
+/// Another series in the library that a picture is made of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Referenced(pub SeriesId);
+
+/// Files of the series that a picture is made of: one image of each.
+pub struct Sources {
+    base: DicomFile,
+    top: Option<DicomFile>,
+    /// The study that the first one itself belongs to.
+    pub study: StudyId,
+}
+
+impl Sources {
+    pub fn open(
+        library: &Library,
+        series: SeriesId,
+        top: Option<Referenced>,
+    ) -> Result<Self, String> {
+        let open = |series: SeriesId| {
+            let files = library.series_files(series).map_err(|e| e.to_string())?;
+            let file = files.iter().find(|f| f.has_pixels);
+            let file = file.ok_or("the files of the series are gone")?;
+            let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
+            Ok::<_, String>((source, file.study))
+        };
+        let (base, study) = open(series)?;
+        let top = top.map(|t| open(t.0)).transpose()?;
+        Ok(Self {
+            base,
+            top: top.map(|t| t.0),
+            study,
+        })
+    }
+}
+
+/// What a picture of one series also has to say when another one is in it.
+fn add_top(obj: &mut InMemDicomObject, base: &DicomFile, top: &DicomFile) {
+    let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
+        obj.put(DataElement::new(tag, vr, value));
+    };
+    if text_of(top, tags::LOSSY_IMAGE_COMPRESSION).as_deref() == Some("01") {
+        put(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01".into());
+    }
+    if text_of(top, tags::BURNED_IN_ANNOTATION).as_deref() == Some("YES") {
+        put(tags::BURNED_IN_ANNOTATION, VR::CS, "YES".into());
+    }
+    if sides_are_unknown(top) {
+        let value = reference_indicator(top);
+        put(tags::POSITION_REFERENCE_INDICATOR, VR::LO, value);
+    }
+    let related = [base, top].into_iter().filter_map(|file| {
+        let mut item = InMemDicomObject::new_empty();
+        for tag in [tags::STUDY_INSTANCE_UID, tags::SERIES_INSTANCE_UID] {
+            let uid = PrimitiveValue::from(text_of(file, tag)?);
+            item.put(DataElement::new(tag, VR::UI, uid));
+        }
+        // Type 2, and there is no code for it.
+        let empty = DataSetSequence::<InMemDicomObject>::empty();
+        let purpose = tags::PURPOSE_OF_REFERENCE_CODE_SEQUENCE;
+        item.put(DataElement::new(purpose, VR::SQ, empty));
+        Some(item)
+    });
+    let related: Vec<_> = related.collect();
+    let related = DataSetSequence::from(related);
+    obj.put(DataElement::new(
+        tags::RELATED_SERIES_SEQUENCE,
+        VR::SQ,
+        related,
+    ));
+    // The side of a paired part, only if it is that of both.
+    if image_laterality(top).is_some_and(|s| Some(s) != image_laterality(base)) {
+        obj.remove_element(tags::IMAGE_LATERALITY);
+    }
+    let side = text_of(top, tags::LATERALITY);
+    if side.is_some() && side != text_of(base, tags::LATERALITY) {
+        obj.put(DataElement::new(
+            tags::LATERALITY,
+            VR::CS,
+            PrimitiveValue::from(""),
+        ));
+    }
 }
 
 /// The pictures of a window in its study.
@@ -117,14 +203,13 @@ impl Scene {
         let size = [each[0] * if beside { 2 } else { 1 }, each[1]];
         let points = vec2(each[0] as f32, each[1] as f32) / scale;
         let rect = Rect::from_min_size(pos2(0.0, 0.0), points);
-        let inverted = self.volume.inverted();
-        let paint = |p: &Picture| p.paint(gfx, rect, &self.look, inverted);
+        let paint = |p: &Picture| p.paint(gfx, rect, self.looks(p));
         let mut paints = vec![paint(&self.picture)?];
         if self.stereo.is_on() {
             paints.push(paint(&self.right.picture)?);
         }
         let mut marks = self.marks();
-        marks.push("Not for diagnostic use");
+        marks.push("Not for diagnostic use".into());
         let ctx = egui::Context::default();
         theme::apply(&ctx);
         let mut textures = Vec::new();
@@ -154,6 +239,7 @@ impl Scene {
         let parallel = self.pixel_mm().is_some() && !self.volume.sides_unknown();
         let directions = parallel.then(|| [letters.right.to_string(), letters.bottom.to_string()]);
         let mode = Mode::of(&self.picture.shown()?.wanted.mode);
+        let (both, top) = self.both().unzip();
         Some(Drawing {
             paints,
             stereo,
@@ -172,7 +258,9 @@ impl Scene {
                     How::RedCyan => ". Stereo: left eye in red, right eye in green and blue",
                 },
                 directions,
-                marks,
+                // Which series they are comes first, as a long text is cut.
+                marks: both.into_iter().chain(marks).collect(),
+                top,
                 named: patient.is_some(),
             },
         })
@@ -220,17 +308,14 @@ impl Scene {
         self.save_with(gfx, services, move |gfx, bus| {
             let pixels = drawing.pixels(gfx).map_err(|e| e.to_string())?;
             let (bytes, of) = {
-                let files = library.series_files(series).map_err(|e| e.to_string())?;
-                let file = files.iter().find(|f| f.has_pixels);
-                let file = file.ok_or("the files of the series are gone")?;
-                let source = DicomFile::open(&file.path).map_err(|e| e.to_string())?;
+                let sources = Sources::open(&library, series, drawing.about.top)?;
                 let series = Named {
                     uid: &uid,
                     number: "9300",
                     description: "3D pictures",
                 };
-                let bytes = capture(&source, &pixels, &drawing.about, &series, number)?;
-                (bytes, file.study)
+                let bytes = capture(&sources, &pixels, &drawing.about, &series, number)?;
+                (bytes, sources.study)
             };
             take_in(&library, &bytes, of)?;
             bus.send(Message::Request(Request::LibraryChanged));
@@ -782,19 +867,14 @@ impl Series {
         })
     }
 
-    pub fn add(
-        &mut self,
-        source: &DicomFile,
-        pixels: &Pixels,
-        about: &About,
-    ) -> Result<(), String> {
+    pub fn add(&mut self, sources: &Sources, pixels: &Pixels, about: &About) -> Result<(), String> {
         let number = self.files.len() as u32 + 1;
         let series = Named {
             uid: &self.uid,
             number: "9301",
             description: self.description,
         };
-        let bytes = capture(source, pixels, about, &series, number)?;
+        let bytes = capture(sources, pixels, about, &series, number)?;
         let path = self.folder.join(format!("{number:05}.dcm"));
         std::fs::write(&path, bytes).map_err(not_written)?;
         self.files.push(path);
@@ -819,10 +899,10 @@ impl Drop for Series {
     }
 }
 
-/// A Secondary Capture file for the study of `source`. It has no pixel spacing, so that no
+/// A Secondary Capture file for the study of the series. It has no pixel spacing, so that no
 /// program offers to measure in it: a length in a projection is not one in the patient.
 pub fn capture(
-    source: &DicomFile,
+    sources: &Sources,
     pixels: &Pixels,
     about: &About,
     series: &Named,
@@ -843,7 +923,10 @@ pub fn capture(
         derivation: &derivation,
         named: about.named,
     };
-    let (mut obj, instance) = begin(source, &words)?;
+    let (mut obj, instance) = begin(&sources.base, &words)?;
+    if let Some(top) = &sources.top {
+        add_top(&mut obj, &sources.base, top);
+    }
     let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
         obj.put(DataElement::new(tag, vr, value));
     };

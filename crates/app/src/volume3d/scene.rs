@@ -7,6 +7,7 @@ use super::cuts::{Action, Connected, Cut, Cuts, Kept, Seen, Target};
 use super::endo::{Endo, Spot, first_wall, looks_to, lumen};
 use super::eye::{Body, Eye, letters, pixel_mm, seen_from, zoom};
 use super::fly::{Fly, SavedFly};
+use super::fusion::{Over, SavedOver};
 use super::gpu::{Detail, Gfx, OnGpu, Picking, Picture, Shown, Wanted};
 use super::planes::Planes;
 use super::save::Saving;
@@ -183,7 +184,11 @@ pub enum Marked {
 pub struct Scene {
     /// Modality and description, without the patient.
     pub name: String,
+    /// Modality and number: nothing that somebody has typed.
+    pub short: String,
     pub volume: Arc<SeriesVolume>,
+    /// Another series on top.
+    pub over: Option<Box<Over>>,
     pub on_gpu: Option<OnGpu>,
     /// The same volume, sent by another window. Only until it is used.
     offered: Option<GpuVolume>,
@@ -250,6 +255,8 @@ impl Scene {
         let look = Look::of(&volume);
         Ok(Self {
             name,
+            short: String::new(),
+            over: None,
             curve: first_curve(&volume, &look)?,
             look: look.clone(),
             on_gpu: None,
@@ -496,6 +503,10 @@ impl Scene {
 
     /// The window of a projection, or the range of the curves.
     pub fn drag_window(&mut self, dx: f64, dy: f64) {
+        if let Some(over) = self.over.as_mut().filter(|o| o.own_window) {
+            over.look.drag(dx, dy);
+            return;
+        }
         match self.mode {
             Mode::Volume => self.curve.drag(dx, dy),
             _ => self.look.drag(dx, dy),
@@ -603,7 +614,13 @@ impl Scene {
             gfx: Arc::clone(on_gpu.gfx()),
             volume: on_gpu.sent()?.volume.clone(),
             number: on_gpu.number,
+            top: self.top_on_gpu(),
         })
+    }
+
+    fn top_on_gpu(&self) -> Option<GpuVolume> {
+        let over = self.over.as_ref()?.on_gpu.as_ref()?;
+        Some(over.sent()?.volume.clone())
     }
 
     /// What the user sees, for an outline or a click.
@@ -713,6 +730,9 @@ impl Scene {
     pub fn send_again(&mut self, detail: Detail) {
         self.detail = detail;
         self.on_gpu = None;
+        if let Some(over) = &mut self.over {
+            over.on_gpu = None;
+        }
         self.picture.clear();
         self.right.picture.clear();
     }
@@ -741,27 +761,35 @@ impl Scene {
 
     /// The picture that belongs to the present state. `None` while something is on its way.
     /// With stereo that of the left eye.
-    pub fn wanted(&self, gfx: &Gfx) -> Option<Wanted> {
+    pub fn wanted(&self, gfx: &Arc<Gfx>) -> Option<Wanted> {
         self.wanted_by(gfx, -1.0)
     }
 
-    pub(super) fn wanted_middle(&self, gfx: &Gfx) -> Option<Wanted> {
+    pub(super) fn wanted_middle(&self, gfx: &Arc<Gfx>) -> Option<Wanted> {
         let on_gpu = self.on_gpu.as_ref()?;
         let outside = gfx.outside(&self.volume, self.look.invert);
-        Some(Wanted {
+        let mode = self.ray_mode(outside).ok()?;
+        let top = self.over.as_ref().and_then(|o| o.wanted(&mode));
+        let mut wanted = Wanted {
             volume: on_gpu.sent()?.volume.clone(),
             number: on_gpu.number,
             camera: self.camera(),
-            mode: self.ray_mode(outside).ok()?,
+            mode,
+            top,
             crop: self.crop_box(),
             mask: self.cuts.mask(on_gpu.number).ok()?,
             size: self.size(),
-        })
+        };
+        // Until its shader is there, the volume alone can be turned. The picture says so.
+        if !gfx.is_ready_with_top(&wanted) {
+            wanted.top = None;
+        }
+        Some(wanted)
     }
 
     /// The shaders for the present kind of picture are there. Until then nothing may be drawn,
     /// because it would wait for them.
-    pub fn is_ready(&self, gfx: &Gfx) -> bool {
+    pub fn is_ready(&self, gfx: &Arc<Gfx>) -> bool {
         self.wanted(gfx).is_some_and(|w| gfx.is_ready(&w))
     }
 
@@ -871,25 +899,34 @@ impl Scene {
                     && self.right_is_settled()
                     && self.glasses_are_there()
                     && self.is_present()
+                    && !self.over_is_missing()
                     && self.cuts_are_shown())
     }
 
     /// What was asked for last is on the screen, perhaps as a draft that is marked as one.
     pub fn answered(&self, needs_gpu: bool) -> bool {
         self.settled(needs_gpu)
-            || !self.cuts.is_busy() && self.is_present() && self.cuts_are_shown()
+            || !self.cuts.is_busy()
+                && self.is_present()
+                && !self.over_is_missing()
+                && self.cuts_are_shown()
     }
 
     /// For the output of `--flow`.
     pub fn state(&self) -> String {
         let on_gpu = self.on_gpu.as_ref().map(OnGpu::state);
+        let over = self.over.as_ref().map(|o| match &o.on_gpu {
+            Some(on_gpu) => format!(", on top {}", on_gpu.state()),
+            None => ", on top not sent".into(),
+        });
         format!(
-            "{:?}, picking {}, cuts at work {}, place {:?}, {}, {}",
+            "{:?}, picking {}, cuts at work {}, place {:?}, {}{}, {}",
             self.mode,
             self.picking.is_some(),
             self.cuts.is_busy(),
             self.place,
             on_gpu.unwrap_or_else(|| "nothing sent".into()),
+            over.unwrap_or_default(),
             self.picture.state()
         )
     }
@@ -922,7 +959,9 @@ impl Scene {
 
     pub fn lost_device(&self) -> bool {
         let picture = self.picture_error();
+        let over = self.over.as_ref().and_then(|o| o.on_gpu.as_ref());
         self.lost
+            || over.and_then(OnGpu::error) == Some(&RenderError::DeviceLost)
             || self.gpu_error() == Some(&RenderError::DeviceLost)
             || picture == Some(RenderError::DeviceLost)
             || self.cuts.mask_error() == Some(&RenderError::DeviceLost)
@@ -934,6 +973,7 @@ impl Scene {
         let warnings = volume.warnings().iter().map(Warning::to_string);
         let more = [no_suv(volume), tilt(volume), self.note.clone()];
         let mut all: Vec<String> = warnings.chain(more.into_iter().flatten()).collect();
+        all.extend(self.notices_of_over());
         for said in [
             &self.cuts.said,
             &self.surface.said,
@@ -961,7 +1001,7 @@ impl Scene {
     }
 
     /// The same in a few words, on the picture.
-    pub fn marks(&self) -> Vec<&'static str> {
+    pub fn marks(&self) -> Vec<String> {
         let mut marks = Vec::new();
         let shown = self.picture.shown();
         match self.spot() {
@@ -973,7 +1013,11 @@ impl Scene {
             marks.push("Cropped: parts are hidden");
         }
         if self.cuts.hides() || shown.is_some_and(|s| s.wanted.mask.is_some()) {
-            marks.push("Cut away: parts are hidden");
+            // The scissor is for the volume, as in Horos.
+            marks.push(match self.over {
+                Some(_) => "Cut away: parts are hidden, but not of the series on top",
+                None => "Cut away: parts are hidden",
+            });
         }
         for warning in self.volume.warnings() {
             match warning {
@@ -994,7 +1038,9 @@ impl Scene {
         if self.picture.shown().is_some_and(draft) {
             marks.push(DRAFT);
         }
-        marks
+        // Whether they belong together matters more than all of that.
+        let own = marks.into_iter().map(str::to_owned);
+        self.marks_of_over().into_iter().chain(own).collect()
     }
 
     // Saving
@@ -1008,6 +1054,7 @@ impl Scene {
             crop: self.crop,
             detail: self.detail,
             endo: self.endo,
+            over: self.save_over(),
             fly: Some(self.save_fly()),
             stereo: self.stereo,
             cuts: match self.cuts.kept {
@@ -1080,6 +1127,9 @@ pub struct SavedScene {
     detail: Detail,
     #[serde(default)]
     endo: Option<Endo>,
+    /// Loaded again by the window.
+    #[serde(default)]
+    pub over: Option<SavedOver>,
     #[serde(default)]
     fly: Option<SavedFly>,
     #[serde(default)]

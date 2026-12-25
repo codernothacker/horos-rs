@@ -337,10 +337,9 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     });
     let painter = ui.painter_at(rect);
     let picture = &scene.picture;
-    let inverted = scene.volume.inverted();
     let paint = |picture: &Picture| {
         let gfx = input.gfx?;
-        picture.paint(gfx, place.rect, &scene.look, inverted)
+        picture.paint(gfx, place.rect, scene.looks(picture))
     };
     // One over the other, each only in the colours of its eye. They begin on black.
     let coloured = scene.stereo.how == How::RedCyan;
@@ -385,7 +384,7 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
             .patient
             .map(|w| who_lines(&painter, w, text_size(rect), rect));
         let mut right = who.unwrap_or_default();
-        right.push(scene.name.clone());
+        right.extend(names(scene, input.gfx.is_some()));
         let marked = scene.marked_text().into_iter().collect();
         let left = vec![title.clone(), zoom];
         corners(&painter, scene, rect, left, right, marked, &mut taken);
@@ -404,6 +403,18 @@ pub fn view(ui: &Ui, scene: &Scene, rect: Rect, response: &Response, input: &Inp
     }
 }
 
+/// Of the series that are to be seen.
+fn names(scene: &Scene, drawn: bool) -> Vec<String> {
+    let mut names = vec![scene.name.clone()];
+    if let Some(over) = &scene.over {
+        names.push(match drawn && scene.over_is_missing() {
+            true => format!("{}: not in the picture yet", over.name),
+            false => format!("{} on top", over.name),
+        });
+    }
+    names
+}
+
 /// What limits the picture. A draft says how much of the full picture is there.
 /// `part` of 1 is done.
 fn draft(part: f32) -> String {
@@ -420,7 +431,7 @@ fn marks_now(scene: &Scene) -> Vec<String> {
     // no button, so they keep the words.
     let marks = scene.marks().into_iter();
     let marks = marks.filter(|m| !m.starts_with("The camera is"));
-    marks.map(words).collect()
+    marks.map(|m| words(&m)).collect()
 }
 
 /// What is written on a picture that is saved. The lines of the crop box and marks of the
@@ -432,7 +443,7 @@ pub fn saved(
     rect: Rect,
     pixels_per_point: f32,
     patient: Option<&str>,
-    marks: &[&str],
+    marks: &[String],
 ) {
     let place = Place {
         rect,
@@ -440,8 +451,11 @@ pub fn saved(
     };
     let title = scene.title();
     let mut right: Vec<String> = patient.map(str::to_owned).into_iter().collect();
-    if patient.is_some() {
-        right.push(scene.name.clone());
+    // Two series are always told apart, without a name by what nobody has typed.
+    match &scene.over {
+        _ if patient.is_some() => right.extend(names(scene, true)),
+        Some(over) => right.extend([scene.short.clone(), format!("{} on top", over.short)]),
+        None => {}
     }
     let mut taken = Vec::new();
     let marked = Vec::new();
@@ -575,6 +589,9 @@ fn corners(
         scene.look.window
     };
     left.insert(1, scene.unit().window(window));
+    if let Some(over) = &scene.over {
+        left.insert(2, over.text(scene.seen_mode()));
+    }
     // Who it is matters most.
     write(&right, Align2::RIGHT_TOP);
     write(&left, Align2::LEFT_TOP);

@@ -155,7 +155,10 @@ fn the_planes_move_the_camera_and_say_where_it_is() {
     let words = "The camera is in a wall, so there is nothing to see.";
     assert!(p.query_by_label(words).is_some());
     let marks = scene(&mut p, tab).marks();
-    assert!(marks.contains(&"The camera is in a wall"), "{marks:?}");
+    assert!(
+        marks.contains(&"The camera is in a wall".to_owned()),
+        "{marks:?}"
+    );
     p.get_by_label("Go to the nearest hollow part").click();
     p.step();
     until(&mut p, "a hollow part", settled);
@@ -448,11 +451,12 @@ fn the_picture_inside_equals_the_reference() {
     until(&mut p, "both pictures", settled);
     let s = scene(&mut p, tab);
     let grey = |s: &Scene| -> Vec<f64> {
-        let image = s.picture.shown().unwrap().image();
-        let look = crate::mpr::look::Look::default();
+        let images = s.picture.shown().unwrap().images();
+        let looks = super::gpu::plain();
         let viewport = s.size().map(f64::from);
-        let clut = |i| gfx.clut(i);
-        let params = super::gpu::display(image, image.size(), viewport, &look, false, clut);
+        let clut = |i, o| gfx.clut(i, o);
+        let params = super::gpu::display(&images, images[0].size(), viewport, &looks, clut);
+        let params = params.unwrap();
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let device = (&gfx.device, &gfx.queue);
         let raw = headless::render(device.0, device.1, &params, s.size(), format).unwrap();
