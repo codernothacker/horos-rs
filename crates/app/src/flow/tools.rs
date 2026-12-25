@@ -582,6 +582,10 @@ fn screen(ctx: &egui::Context) -> Result<egui::Vec2, String> {
 struct Width(Option<f32>, bool, u32);
 
 impl Step for Width {
+    fn resizes(&self) -> bool {
+        true
+    }
+
     fn name(&self) -> String {
         match self.0 {
             Some(width) if self.1 => format!("width-{width:.0}-position"),
