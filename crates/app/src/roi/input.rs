@@ -100,6 +100,9 @@ impl Rois {
                 );
             }
         }
+        for under in tiles {
+            under.response.context_menu(|ui| self.context_entries(ui));
+        }
         self.cursor(ui, tool, tiles);
         taken
     }

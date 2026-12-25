@@ -48,6 +48,10 @@ pub enum Refusal {
     Changed,
     #[error("The drawing was started on another image.")]
     OtherImage,
+    #[error("Select two or more ROIs on one image.")]
+    OneAlone,
+    #[error("No image between these ROIs is without one.")]
+    NothingMissing,
 }
 
 /// What the tools need to know of an image.

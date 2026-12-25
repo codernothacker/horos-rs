@@ -29,6 +29,10 @@ pub enum SpacingOrigin {
     Detector,
     /// A region of (0018,6011).
     Ultrasound,
+    /// Calibrated by hand, with a length that is known in the patient.
+    ByHand,
+    /// Calibrated by hand, and it is the size at the detector.
+    ByHandAtDetector,
 }
 
 /// Pixel size used by the measurements. Results are in `unit` (areas in its square).
@@ -93,6 +97,29 @@ impl Spacing {
         Self::from_origin(spacing.column, spacing.row, origin)
     }
 
+    /// Somebody has said how large a pixel is. Everything that is measured with it has to say
+    /// so.
+    pub fn by_hand(col: f64, row: f64, at_detector: bool) -> Option<Self> {
+        let origin = if at_detector {
+            SpacingOrigin::ByHandAtDetector
+        } else {
+            SpacingOrigin::ByHand
+        };
+        Self::from_origin(col, row, origin)
+    }
+
+    pub fn is_by_hand(&self) -> bool {
+        matches!(
+            self.origin,
+            SpacingOrigin::ByHand | SpacingOrigin::ByHandAtDetector
+        )
+    }
+
+    /// Size of a pixel in the unit of [`Self::unit`]: between columns, between rows.
+    pub fn pixel(&self) -> [f64; 2] {
+        [self.col, self.row]
+    }
+
     pub fn origin(&self) -> SpacingOrigin {
         self.origin
     }
@@ -101,7 +128,10 @@ impl Spacing {
     /// in the patient are then smaller, by the unknown magnification of the X-ray
     /// beam. Say so beside the value.
     pub fn may_be_magnified(&self) -> bool {
-        matches!(self.origin, SpacingOrigin::Frame | SpacingOrigin::Detector)
+        matches!(
+            self.origin,
+            SpacingOrigin::Frame | SpacingOrigin::Detector | SpacingOrigin::ByHandAtDetector
+        )
     }
 
     pub fn unit(&self) -> LengthUnit {
@@ -116,6 +146,22 @@ impl Spacing {
         let (x, y) = self.vector(segment);
         x.hypot(y)
     }
+}
+
+/// "Calibrate Resolution": the pixel size with which `line` is `mm` long, between columns and
+/// between rows. The ratio of both stays as in `before`. `None` for a line without a length or
+/// a length that is none.
+///
+/// Horos divides by the length in pixels as if they were square, so there a line that is not
+/// horizontal gets another length than the typed one when they are not. Here the line always
+/// has it.
+pub fn calibrated(line: [Point; 2], mm: f64, before: Spacing) -> Option<[f64; 2]> {
+    let aspect = before.row / before.col;
+    let (dx, dy) = (line[1].x - line[0].x, line[1].y - line[0].y);
+    let pixels = dx.hypot(dy * aspect);
+    let ok = |v: &f64| v.is_finite() && *v > 0.0;
+    let col = Some(mm / pixels).filter(|v| ok(v) && ok(&mm) && pixels >= 1.0)?;
+    Some([col, col * aspect]).filter(|s| s.iter().all(ok))
 }
 
 /// Length of a line or arrow, or along an open polygon (without the closing gap).

@@ -222,12 +222,10 @@ pub fn edited(
     }
     if let Some(Mask { how, .. }) = &edits.mask {
         let missing = || LoadError::decode("The mask cannot be read.");
-        let values = subtracted(
-            grey(&frame)?,
-            grey(&mask.ok_or_else(missing)?.frame)?,
-            how,
-            cancel,
-        )?;
+        let mask = mask.ok_or_else(missing)?;
+        // Its values are in every pixel of the result.
+        header.changed |= mask.header.changed;
+        let values = subtracted(grey(&frame)?, grey(&mask.frame)?, how, cancel)?;
         frame.default_window = subtraction_window(&values);
         frame.voi_function = VoiFunction::LinearExact;
         frame.voi_lut = None;
@@ -409,6 +407,20 @@ mod tests {
             ["Subtraction: less image 2", "Filter: Lowpass"]
         );
         assert!(edited(&a, None, &edits, &CancelToken::default()).is_err());
+
+        // Values that were set by hand stay known, whichever of the two images has them.
+        let by_hand = |image: &LoadedFrame| {
+            let mut image = image.clone();
+            Arc::make_mut(&mut image.header).changed = true;
+            image
+        };
+        let changed = |a: &LoadedFrame, mask: &LoadedFrame| {
+            let made = edited(a, Some(mask), &edits, &CancelToken::default());
+            made.unwrap().header.changed
+        };
+        assert!(!changed(&a, &mask));
+        assert!(changed(&by_hand(&a), &mask));
+        assert!(changed(&a, &by_hand(&mask)));
     }
 
     #[test]

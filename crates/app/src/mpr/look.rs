@@ -288,6 +288,7 @@ pub fn short_notes(volume: &SeriesVolume) -> Vec<&'static str> {
             Warning::GapsBetweenSlices { .. } => "Gaps between slices",
             Warning::UnknownThickness { .. } => "Slice thickness unknown",
             Warning::Replaced(_) => "Missing values replaced",
+            Warning::ChangedValues { .. } => "Pixel values changed by hand",
             _ => continue,
         };
         if !notes.contains(&note) {

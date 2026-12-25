@@ -110,6 +110,10 @@ pub struct FrameHeader {
     pub slab: Option<SlabFacts>,
     /// What the user has done to it. Never set by a [`FrameSource`].
     pub edits: Option<Arc<Edits>>,
+    /// The spacing was calibrated by hand. Everything that uses it has to say so.
+    pub by_hand: bool,
+    /// Pixel values were changed by hand. The image and all that is made of it have to say so.
+    pub changed: bool,
 }
 
 impl Default for FrameHeader {
@@ -133,6 +137,8 @@ impl Default for FrameHeader {
             acquisition: AcquisitionInfo::default(),
             slab: None,
             edits: None,
+            by_hand: false,
+            changed: false,
         }
     }
 }
@@ -428,6 +434,8 @@ impl DicomSource {
             acquisition: AcquisitionInfo::read(open.file.data_set(), frame),
             slab: None,
             edits: None,
+            by_hand: false,
+            changed: false,
         })
     }
 }

@@ -37,6 +37,9 @@ pub(crate) struct Entry {
     thickness: f32,
     locked: bool,
     selectable: bool,
+    /// Files of earlier versions do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    group: Option<u64>,
 }
 
 type Pair = [f64; 2];
@@ -212,6 +215,7 @@ impl Entry {
             thickness: roi.thickness,
             locked: roi.locked,
             selectable: roi.selectable,
+            group: roi.group,
         }
     }
 
@@ -226,6 +230,7 @@ impl Entry {
             thickness: self.thickness,
             locked: self.locked,
             selectable: self.selectable,
+            group: self.group,
         })
     }
 }

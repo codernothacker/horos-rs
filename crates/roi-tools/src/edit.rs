@@ -7,8 +7,9 @@ use crate::{
     Affine, Applied, Change, Document, ImageInfo, ImageKey, Radius, Refusal, RoiId, Style,
 };
 use crate::{grow::Region, morphology};
+use std::collections::BTreeMap;
 use std::sync::Arc;
-use viewer_roi::{Point, Roi, Shape};
+use viewer_roi::{Point, Roi, Shape, missing_rois};
 
 /// Below this size, in pixels, a new or edited ROI is refused. The limit of Horos.
 const SMALLEST: f64 = 0.2;
@@ -58,10 +59,145 @@ fn change_all(
     let changes = ids
         .iter()
         .map(|&id| {
-            let roi = change(unlocked(document, id)?)?;
+            let old = unlocked(document, id)?;
+            let mut roi = change(old)?;
+            if roi.shape != old.shape {
+                by_hand(&mut roi);
+            }
             Ok(Change::Replace { id, roi })
         })
         .collect::<Result<Vec<_>, Refusal>>()?;
+    document.apply(changes)
+}
+
+/// What was made by the program and then changed is the work of the user, and is not taken away
+/// with the generated ones.
+pub(crate) fn by_hand(roi: &mut Roi) {
+    if roi.is_generated() {
+        roi.comments.clear();
+    }
+}
+
+/// Changes what has nothing to do with the outline, so also in locked ROIs.
+fn set_all(
+    document: &mut Document,
+    ids: impl IntoIterator<Item = RoiId>,
+    change: impl Fn(&mut Roi),
+) -> Result<Applied, Refusal> {
+    let changes = ids.into_iter().map(|id| {
+        let mut roi = Roi::clone(document.get(id).ok_or(Refusal::NoSuchRoi)?);
+        change(&mut roi);
+        Ok(Change::Replace { id, roi })
+    });
+    let changes = changes.collect::<Result<Vec<_>, Refusal>>()?;
+    document.apply(changes)
+}
+
+/// Makes one group of ROIs. Those of each image are a group of their own, and one alone is
+/// none. Groups that they were in are taken over as a whole.
+pub fn group(document: &mut Document, ids: &[RoiId]) -> Result<Applied, Refusal> {
+    let mut images = BTreeMap::<ImageKey, Vec<RoiId>>::new();
+    for id in document.with_groups(ids.iter().copied()) {
+        let image = document.image_of(id).ok_or(Refusal::NoSuchRoi)?;
+        images.entry(image).or_default().push(id);
+    }
+    images.retain(|_, ids| ids.len() > 1);
+    if images.is_empty() {
+        return Err(Refusal::OneAlone);
+    }
+    let groups: BTreeMap<RoiId, u64> = (images.into_values())
+        .zip(document.free_group()..)
+        .flat_map(|(ids, group)| ids.into_iter().map(move |id| (id, group)))
+        .collect();
+    let changes: Vec<_> = groups
+        .into_iter()
+        .filter_map(|(id, group)| {
+            let roi = Roi {
+                group: Some(group),
+                ..Roi::clone(document.get(id)?)
+            };
+            Some(Change::Replace { id, roi })
+        })
+        .collect();
+    document.apply(changes)
+}
+
+/// Dissolves the groups of these ROIs.
+pub fn ungroup(document: &mut Document, ids: &[RoiId]) -> Result<Applied, Refusal> {
+    let mut all = document.with_groups(ids.iter().copied());
+    // Also those that cannot be selected now.
+    let groups: Vec<_> = all
+        .iter()
+        .filter_map(|id| Some((document.image_of(*id)?, document.get(*id)?.group?)))
+        .collect();
+    for (image, group) in groups {
+        let members = document.rois(image);
+        all.extend(members.filter(|m| m.1.group == Some(group)).map(|m| m.0));
+    }
+    set_all(document, all, |roi| roi.group = None)
+}
+
+pub fn set_locked(document: &mut Document, ids: &[RoiId], on: bool) -> Result<Applied, Refusal> {
+    set_all(document, ids.iter().copied(), |roi| roi.locked = on)
+}
+
+/// What cannot be selected is only there to be seen.
+pub fn set_selectable(
+    document: &mut Document,
+    ids: &[RoiId],
+    on: bool,
+) -> Result<Applied, Refusal> {
+    set_all(document, ids.iter().copied(), |roi| roi.selectable = on)
+}
+
+/// The generated ROIs of these images with this name, or all of them. Locked ones stay.
+pub fn generated(document: &Document, images: &[ImageKey], name: Option<&str>) -> Vec<RoiId> {
+    let all = images.iter().flat_map(|image| document.rois(*image));
+    let wanted =
+        |roi: &Roi| roi.is_generated() && !roi.locked && name.is_none_or(|name| roi.name == name);
+    all.filter(|(_, roi)| wanted(roi)).map(|m| m.0).collect()
+}
+
+/// One image of a series, for [`generate_missing`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Slice {
+    pub image: ImageKey,
+    /// Along the normal of the slices, in mm, or the number of the image when that is not
+    /// known.
+    pub position: f64,
+}
+
+/// "Generate Missing ROIs": between ROIs of this name, on the images that have none. What was
+/// generated with this name before is replaced. One undo step.
+pub fn generate_missing(
+    document: &mut Document,
+    slices: &[Slice],
+    name: &str,
+    size: [u32; 2],
+) -> Result<Applied, Refusal> {
+    let images: Vec<ImageKey> = slices.iter().map(|s| s.image).collect();
+    let old = generated(document, &images, Some(name));
+    let positions: Vec<f64> = slices.iter().map(|s| s.position).collect();
+    let mut given: Vec<(usize, &Roi)> = Vec::new();
+    for (i, image) in images.iter().enumerate() {
+        let named = document
+            .rois(*image)
+            .filter(|(id, roi)| roi.name == name && roi.has_area() && !old.contains(id));
+        given.extend(named.map(|(_, roi)| (i, &**roi)));
+    }
+    if given.is_empty() {
+        return Err(Refusal::NoArea);
+    }
+    let made = missing_rois(&positions, &given, size);
+    if made.is_empty() {
+        return Err(Refusal::NothingMissing);
+    }
+    let made = made.into_iter().map(|(slice, roi)| Change::Add {
+        image: images[slice],
+        roi,
+    });
+    let old = old.into_iter().map(|id| Change::Remove { id });
+    let changes: Vec<_> = old.chain(made).collect();
     document.apply(changes)
 }
 

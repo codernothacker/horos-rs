@@ -359,6 +359,10 @@ impl Random {
             thickness: (self.unit() * 9.0) as f32,
             locked: self.below(2) == 0,
             selectable: self.below(2) == 0,
+            // The bits of a time, as Horos has them.
+            group: kind
+                .is_multiple_of(3)
+                .then(|| (774_000_000.25 + kind as f64).to_bits()),
         }
     }
 }

@@ -1,4 +1,4 @@
-use crate::edit::{self, check, moved, unlocked};
+use crate::edit::{self, by_hand, check, moved, unlocked};
 use crate::image::pixel_size;
 use crate::transform::{bounds, trimmed};
 use crate::{Applied, Change, Document, ImageInfo, ImageKey, Radius, Refusal, RoiId};
@@ -563,14 +563,16 @@ impl Editor {
             }
             _ => {}
         }
+        // A group is one thing.
+        let group = document.with_groups([id]);
         if p.modifiers.shift && selected {
-            self.selection.remove(&id);
+            self.selection.retain(|id| !group.contains(id));
             return Outcome::Selection;
         }
         if !p.modifiers.shift && !selected {
             self.selection.clear();
         }
-        self.selection.insert(id);
+        self.selection.extend(group);
         let items = document
             .rois(view.image.key)
             .filter(|(i, roi)| self.selection.contains(i) && !roi.locked)
@@ -886,7 +888,8 @@ impl Editor {
                 let found = document
                     .rois(image)
                     .filter(|(_, roi)| roi.selectable && within(roi));
-                self.selection.extend(found.map(|(id, _)| id));
+                let found = document.with_groups(found.map(|(id, _)| id));
+                self.selection.extend(found);
                 Outcome::Selection
             }
             Gesture::Move {
@@ -902,7 +905,7 @@ impl Editor {
                     return self.commit(document, items, false);
                 }
                 if let Some(id) = only {
-                    self.selection = [id].into();
+                    self.selection = document.with_groups([id]);
                 }
                 Outcome::Selection
             }
@@ -967,9 +970,15 @@ impl Editor {
     fn commit(&mut self, document: &mut Document, items: Vec<Edited>, checked: bool) -> Outcome {
         let mut changes = Vec::new();
         for Edited {
-            id, original, now, ..
+            id,
+            original,
+            mut now,
+            ..
         } in items
         {
+            if now.shape != original.shape {
+                by_hand(&mut now);
+            }
             match unlocked(document, id) {
                 Ok(roi) if Arc::ptr_eq(roi, &original) => {}
                 Ok(_) => return Outcome::Refused(Refusal::Changed),
@@ -1042,7 +1051,8 @@ impl Editor {
             return outcome(edit::remove_point(document, id, index));
         }
         // On all images, as they are one selection.
-        let selected = self.selection.iter();
+        let selected = document.with_groups(self.selection.iter().copied());
+        let selected = selected.iter();
         let there: Vec<_> = selected
             .filter_map(|id| Some((*id, document.get(*id)?.locked)))
             .collect();

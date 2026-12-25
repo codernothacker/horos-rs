@@ -61,6 +61,59 @@ impl Mask {
         self.index(col, row).is_some_and(|i| self.data[i] != 0)
     }
 
+    /// Every pixel that is in one of them.
+    pub fn union(masks: impl IntoIterator<Item = Mask>) -> Self {
+        let mut all = Mask::empty();
+        for mask in masks {
+            let (x, y) = (i64::from(mask.x), i64::from(mask.y));
+            let edges = |m: &Mask| {
+                let (x, y) = (i64::from(m.x), i64::from(m.y));
+                [x, y, x + i64::from(m.width), y + i64::from(m.height)]
+            };
+            if mask.data.is_empty() {
+                continue;
+            }
+            if all.data.is_empty() {
+                all = mask;
+                continue;
+            }
+            all.grow(edges(&mask));
+            for (j, line) in mask.data.chunks_exact(mask.width as usize).enumerate() {
+                for (i, _) in line.iter().enumerate().filter(|(_, v)| **v != 0) {
+                    if let Some(at) = all.index(x + i as i64, y + j as i64) {
+                        all.data[at] = 0xFF;
+                    }
+                }
+            }
+        }
+        all
+    }
+
+    /// Without empty rows and columns at its border, and with 255 for every pixel.
+    pub fn cropped(&self) -> Self {
+        let on = |v: &u8| *v != 0;
+        let rows = || self.data.chunks_exact((self.width as usize).max(1));
+        let Some(top) = rows().position(|r| r.iter().any(on)) else {
+            return Mask::empty();
+        };
+        let bottom =
+            self.height as usize - rows().rev().position(|r| r.iter().any(on)).unwrap_or(0);
+        let left = rows().filter_map(|r| r.iter().position(on)).min();
+        let right = rows().filter_map(|r| r.iter().rposition(on)).max();
+        let (Some(left), Some(right)) = (left, right) else {
+            return Mask::empty();
+        };
+        let kept = rows().take(bottom).skip(top);
+        let data = kept.flat_map(|r| r[left..=right].iter().map(|v| if on(v) { 0xFF } else { 0 }));
+        Mask {
+            x: self.x.saturating_add(left as i32),
+            y: self.y.saturating_add(top as i32),
+            width: (right - left + 1) as u32,
+            height: (bottom - top) as u32,
+            data: data.collect(),
+        }
+    }
+
     pub(crate) fn translate(&mut self, dx: i32, dy: i32) {
         self.x = self.x.saturating_add(dx);
         self.y = self.y.saturating_add(dy);
@@ -180,10 +233,23 @@ impl Mask {
                 Some((x0, y0, x1, y1)) => (x0.min(c0), y0.min(r), x1.max(c1), y1.max(r + 1)),
             })
         });
-        if new == old {
+        if let Some((x0, y0, x1, y1)) = new {
+            self.grow([x0, y0, x1, y1]);
+        }
+    }
+
+    /// Makes room for left, top, right and bottom. It never gets smaller.
+    fn grow(&mut self, [x0, y0, x1, y1]: [i64; 4]) {
+        let (x, y) = (i64::from(self.x), i64::from(self.y));
+        let (right, bottom) = (x + i64::from(self.width), y + i64::from(self.height));
+        let (x0, y0, x1, y1) = if self.data.is_empty() {
+            (x0, y0, x1, y1)
+        } else {
+            (x0.min(x), y0.min(y), x1.max(right), y1.max(bottom))
+        };
+        if !self.data.is_empty() && (x0, y0, x1, y1) == (x, y, right, bottom) {
             return;
         }
-        let Some((x0, y0, x1, y1)) = new else { return };
         let (Ok(x), Ok(y), Ok(w), Ok(h)) = (
             i32::try_from(x0),
             i32::try_from(y0),

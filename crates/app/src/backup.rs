@@ -56,6 +56,7 @@ impl Backups {
             // Both go when the work is done, the library first.
             let _running = running;
             let _ = library.back_up(age, &cancel);
+            crate::roi::back_up(library.root());
             drop(library);
         });
     }

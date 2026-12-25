@@ -318,6 +318,12 @@ fn notes(
         Scale::TrueAtDetector => notes.push("True size at the detector, not in the patient"),
         Scale::True | Scale::Fitted => {}
     }
+    if header.by_hand {
+        notes.push("Size of the pixels calibrated by hand");
+    }
+    if header.changed {
+        notes.push(viewer_engine::CHANGED);
+    }
     if cut {
         notes.push("Part of the image");
     }
@@ -469,11 +475,7 @@ impl Drawn<'_> {
     /// The scale bar, its length and text.
     fn bar(&self) -> Option<(f64, String)> {
         let bar = scale_bar(known(self.header)?, self.view, self.rect.width / 3.0)?;
-        let label = if self.header.spacing_at_detector {
-            format!("{} at the detector", bar.label)
-        } else {
-            bar.label
-        };
+        let label = bar.label + self.header.about_lengths();
         Some((bar.pixels, label))
     }
 

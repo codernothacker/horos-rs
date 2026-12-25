@@ -10,6 +10,7 @@ use viewer_engine::{
     Clut as Table, Command, FrameHeader, ImageInfo, LoadError, LoadedFrame, Viewport, WindowChoice,
     Windowing, color_table,
 };
+use viewer_mpr::Warning;
 use viewer_render::{Clut, plane_pixel_map, reference};
 use viewer_types::{Frame, Pixels, VoiFunction};
 
@@ -139,9 +140,14 @@ impl Flat {
             voi_lut: None,
             ..base
         };
+        let warnings = parts.wanted.volume.warnings();
+        let by_hand = warnings
+            .iter()
+            .any(|w| matches!(w, Warning::ChangedValues { .. }));
         let header = FrameHeader {
             color: true,
             presets: Vec::new(),
+            changed: image.header.changed || by_hand,
             ..FrameHeader::clone(&image.header)
         };
         let mut made = LoadedFrame::new(frame, Arc::new(header));

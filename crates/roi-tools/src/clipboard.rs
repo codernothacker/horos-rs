@@ -1,5 +1,7 @@
+use crate::edit::by_hand;
 use crate::transform::{bounds, transformed};
 use crate::{Affine, Change, Document, ImageInfo, ImageKey, Refusal, RoiId, image::pixel_size};
+use std::collections::HashMap;
 use std::sync::Arc;
 use viewer_roi::{Roi, Shape};
 
@@ -76,6 +78,9 @@ impl Clipboard {
         let mut out = Pasted::default();
         let mut changes = Vec::new();
         let mut placed = Vec::new();
+        // Copies are groups of their own.
+        let mut free = document.free_group();
+        let mut groups = HashMap::new();
         for target in targets {
             let map = self.map(target, placement);
             for (n, roi) in self.rois.iter().enumerate() {
@@ -87,8 +92,15 @@ impl Clipboard {
                     Err(e) => Err(e),
                 };
                 match moved {
-                    Ok((roi, converted)) => {
+                    Ok((mut roi, converted)) => {
                         let image = target.key;
+                        roi.group = roi.group.map(|old| {
+                            *groups.entry((image, old)).or_insert_with(|| {
+                                free += 1;
+                                free - 1
+                            })
+                        });
+                        by_hand(&mut roi);
                         placed.push((image, converted));
                         changes.push(Change::Add { image, roi });
                     }

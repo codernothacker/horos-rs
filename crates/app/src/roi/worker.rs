@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use viewer_engine::{CancelToken, FrameSource, LoadedFrame};
-use viewer_library::ImageId;
+use viewer_library::{ImageId, SeriesId};
 use viewer_roi::{Channel, Roi, SeriesVolume, volume_over_series};
 use viewer_roi_store::{CsvOptions, Version};
 use viewer_roi_tools::{ImageKey, RoiId};
@@ -37,6 +37,8 @@ pub enum Answer {
     Grown(u64, Result<Box<growing::Found>, String>),
     /// Of this revision of the document.
     Volume(u64, Result<SeriesVolume, String>),
+    /// The smallest value of a series, `None` when it cannot be read.
+    Least(SeriesId, Option<f32>),
     TablePath(Option<PathBuf>),
     /// How many ROIs were written.
     Table(Result<usize, String>),

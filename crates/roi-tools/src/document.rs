@@ -1,5 +1,5 @@
 use crate::Refusal;
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::sync::Arc;
 use viewer_roi::{Point, Roi, Shape};
 
@@ -114,6 +114,31 @@ impl Document {
     /// The images with at least one ROI.
     pub fn images(&self) -> impl Iterator<Item = ImageKey> {
         self.images.keys().copied()
+    }
+
+    /// These ROIs, and the others of their groups that can be selected.
+    pub fn with_groups(&self, ids: impl IntoIterator<Item = RoiId>) -> BTreeSet<RoiId> {
+        let mut all: BTreeSet<RoiId> = ids.into_iter().collect();
+        let groups: BTreeSet<(ImageKey, u64)> = all
+            .iter()
+            .filter_map(|id| Some((self.image_of(*id)?, self.get(*id)?.group?)))
+            .collect();
+        for (image, group) in groups {
+            let members = self.rois(image);
+            let members = members.filter(|(_, r)| r.selectable && r.group == Some(group));
+            all.extend(members.map(|(id, _)| id));
+        }
+        all
+    }
+
+    /// A number that no group has.
+    pub(crate) fn free_group(&self) -> u64 {
+        // Those of Horos are the bits of a number and far larger. After the largest comes 1.
+        let used: BTreeSet<u64> = (self.images.values().flatten())
+            .filter_map(|(_, roi)| roi.group)
+            .collect();
+        let small = used.range(..1 << 52).next_back();
+        small.map_or(1, |g| g + 1)
     }
 
     /// Changes with every edit, undo and redo.
