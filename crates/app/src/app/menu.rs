@@ -505,8 +505,15 @@ impl App {
             self.show_network(pacs::SETTINGS);
         }
         ui.separator();
+        if ui.button("Shared Libraries…").clicked() {
+            self.show_network(pacs::SHARED);
+        }
         if ui.button("Web Server…").clicked() {
             let tab = FeatureTab(Kind::Web, web::TAB);
+            self.ask(feature::Request::Show(tab));
+        }
+        if ui.button("Links and Other Programs…").clicked() {
+            let tab = FeatureTab(Kind::Control, crate::control::TAB);
             self.ask(feature::Request::Show(tab));
         }
         ui.separator();

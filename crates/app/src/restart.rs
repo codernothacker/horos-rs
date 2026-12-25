@@ -219,7 +219,7 @@ fn arguments(old: impl Iterator<Item = OsString>, times: &[u64]) -> Vec<OsString
         }
         let value = args::WITH_VALUE.iter().any(|a| arg == **a);
         let value = value.then(|| old.next()).flatten();
-        if arg != "--import" && arg != "--gpu-stuck" && arg != FLAG {
+        if arg != "--import" && arg != "--address" && arg != "--gpu-stuck" && arg != FLAG {
             new.push(arg);
             new.extend(value);
         }

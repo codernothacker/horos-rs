@@ -1271,3 +1271,101 @@ fn a_study_without_a_patient_is_not_opened_without_a_word() {
     assert!(view(app(&mut p)).is_none());
     p.get_by_label("Open anyway");
 }
+
+/// Another viewer whose web server shares its library, with one account.
+fn sharing(folder: &Path) -> (viewer_web::WebServer, u16) {
+    let data = folder.join("shared-data");
+    std::fs::create_dir_all(&data).unwrap();
+    for (name, bytes) in make_test_data::pacs::archive() {
+        std::fs::write(data.join(name.replace('/', "-")), bytes).unwrap();
+    }
+    let library = Library::open(folder.join("shared")).unwrap();
+    let options = viewer_library::ImportOptions::default();
+    library.import(vec![data], options).unwrap().wait();
+    let server = viewer_web::WebServer::open(library).unwrap();
+    let account = viewer_web::AccountConfig {
+        name: "friend".into(),
+        albums: None,
+        files: true,
+    };
+    server.add_account(&account, "seven quiet lamps").unwrap();
+    let own = folder.join("shared-certificate");
+    std::fs::create_dir(&own).unwrap();
+    let port = free_port();
+    let settings = viewer_web::WebSettings {
+        enabled: true,
+        port,
+        tls: Some(viewer_web::create_certificate(&own, &[]).unwrap()),
+        ..Default::default()
+    };
+    server.set_settings(&settings).unwrap();
+    let began = Instant::now();
+    while !matches!(server.state(), viewer_web::WebState::Running { .. }) {
+        assert!(began.elapsed() < Duration::from_secs(20));
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    (server, port)
+}
+
+#[test]
+fn the_library_of_another_viewer() {
+    let folder = tempfile::tempdir().unwrap();
+    let (server, port) = sharing(folder.path());
+    let mut p = program(folder.path(), &[]);
+    tab(&mut p, SHARED);
+    p.get_by_label("Find on the network");
+    let settled = |a: &App| desk(a).shared.settled();
+    with_desk(&mut p, |d, _| {
+        d.shared.typed = format!("127.0.0.1:{port}");
+    });
+    p.run_steps(2);
+    p.get_by_label("Go on").click();
+    p.step();
+    until(&mut p, "certificate", settled);
+    let shown = match server.state() {
+        viewer_web::WebState::Running { fingerprint, .. } => fingerprint.unwrap(),
+        state => panic!("{state:?}"),
+    };
+    p.get_by_label(&shown);
+    // No password is asked for before the fingerprint was compared.
+    assert!(p.query_by_label("Password").is_none());
+    p.get_by_label("It is the same fingerprint").click();
+    p.run_steps(2);
+    p.get_by_label("Password");
+    let fill = |p: &mut Program, password: &str| {
+        with_desk(p, |d, _| {
+            let form = d.shared.form.as_mut().unwrap();
+            (form.name, form.user) = ("Ward 3".into(), "friend".into());
+            form.password = password.into();
+        });
+        p.run_steps(2);
+        p.get_by_label("Connect").click();
+        p.step();
+        until(p, "login", settled);
+    };
+    fill(&mut p, "not the right one");
+    assert!(desk(app(&mut p)).common.nodes.is_empty());
+    p.get_by_label_contains("The library did not let us in");
+    fill(&mut p, "seven quiet lamps");
+    until(&mut p, "node", |a| desk(a).common.nodes.len() == 1);
+    assert!(desk(app(&mut p)).shared.form.is_none());
+
+    p.get_by_label("Show its studies").click();
+    p.run_steps(3);
+    until(&mut p, "studies", |a| desk(a).query.rows.len() == 3);
+    searched(&mut p);
+    let node = id(&mut p, "Ward 3");
+    let ended = desk(app(&mut p)).query.ended(node).unwrap().end;
+    assert_eq!(ended, QueryEnd::Complete);
+    // It is protected, so nothing warns of it.
+    assert!(p.query_by_label("not encrypted").is_none());
+    select(&mut p, "EX-2010");
+    with_desk(&mut p, |d, cx| {
+        d.query.fetch(None, false, &d.common, &mut d.retrieves, cx);
+    });
+    until(&mut p, "retrieved", |a| desk(a).retrieves.active() == 0);
+    let library = app(&mut p).library().unwrap().clone();
+    let study = study_of(&mut p, "EX-2010");
+    assert_eq!(library.study(study).unwrap().unwrap().image_count, 12);
+    drop(server);
+}

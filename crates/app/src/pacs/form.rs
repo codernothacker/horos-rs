@@ -3,8 +3,8 @@
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::path::PathBuf;
 use viewer_pacs::{
-    ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeTls, RetrieveMethod, StudySearch,
-    TimeWindow, TlsIdentity,
+    ListenerSettings, ListenerTls, NodeConfig, NodeId, NodeTls, NodeWeb, RetrieveMethod, Secret,
+    StudySearch, TimeWindow, TlsIdentity,
 };
 
 /// Conditions of a search, as typed.
@@ -112,6 +112,81 @@ fn port(text: &str) -> Result<u16, String> {
     }
 }
 
+/// Somebody on the way can read what is searched for or retrieved.
+pub fn is_plain(c: &NodeConfig) -> bool {
+    let web = c.web.as_ref().filter(|w| w.query || c.retrieve.is_web());
+    let open = web.is_some_and(|w| {
+        let address: Result<viewer_fetch::Address, _> = w.address.parse();
+        !address.is_ok_and(|a| a.is_secure())
+    });
+    open || (!c.is_web_only() && c.tls.is_none())
+}
+
+/// The web service of a node as typed.
+#[derive(Clone, Default, PartialEq)]
+pub struct WebForm {
+    pub address: String,
+    pub user: String,
+    /// Typed now. Nothing means the one that is stored.
+    pub password: String,
+    stored: Secret,
+    /// The server that the stored one is for. Another one never gets it.
+    server: Option<(String, u16)>,
+    /// Compared and confirmed by the user.
+    pub certificate: Option<[u8; 32]>,
+    pub plain: bool,
+    pub query: bool,
+}
+
+fn server(address: &str) -> Option<(String, u16)> {
+    let address: viewer_fetch::Address = address.parse().ok()?;
+    Some((address.server().to_owned(), address.port()))
+}
+
+impl WebForm {
+    fn of(web: &NodeWeb) -> Self {
+        Self {
+            address: web.address.clone(),
+            user: web.user.clone(),
+            password: String::new(),
+            stored: web.password.clone(),
+            server: server(&web.address),
+            certificate: web.certificate,
+            plain: web.plain,
+            query: web.query,
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        let address: Result<viewer_fetch::Address, _> = self.address.parse();
+        address.is_ok_and(|a| !a.is_secure())
+    }
+
+    /// A password is stored, and would be used.
+    pub fn has_password(&self) -> bool {
+        !self.stored.is_empty() && self.server == server(&self.address)
+    }
+
+    fn read(&self) -> Result<NodeWeb, String> {
+        let password = match self.password.is_empty() {
+            false => Secret::new(&self.password).ok_or("Windows cannot keep the password.")?,
+            true if self.has_password() => self.stored.clone(),
+            true if !self.stored.is_empty() && !self.user.trim().is_empty() => {
+                return Err("Type the password again, as the web address is another one.".into());
+            }
+            true => Secret::default(),
+        };
+        Ok(NodeWeb {
+            address: self.address.trim().into(),
+            user: self.user.trim().into(),
+            password,
+            certificate: self.certificate.filter(|_| !self.is_open()),
+            plain: self.plain && self.is_open(),
+            query: self.query,
+        })
+    }
+}
+
 /// A node as typed.
 #[derive(Clone, PartialEq)]
 pub struct NodeForm {
@@ -129,6 +204,7 @@ pub struct NodeForm {
     pub retrieve: RetrieveMethod,
     pub for_query: bool,
     pub for_send: bool,
+    pub web: WebForm,
 }
 
 impl NodeForm {
@@ -147,6 +223,7 @@ impl NodeForm {
             retrieve: RetrieveMethod::default(),
             for_query: true,
             for_send: true,
+            web: WebForm::default(),
         }
     }
 
@@ -166,10 +243,27 @@ impl NodeForm {
             retrieve: c.retrieve,
             for_query: c.for_query,
             for_send: c.for_send,
+            web: c.web.as_ref().map(WebForm::of).unwrap_or_default(),
         }
     }
 
+    /// Only the web address is needed: it is not sent to, and searched over the web.
+    pub fn is_web_only(&self) -> bool {
+        self.for_query
+            && !self.for_send
+            && self.web.query
+            && self.retrieve == RetrieveMethod::WadoRs
+    }
+
     pub fn read(&self) -> Result<NodeConfig, String> {
+        if self.is_web_only() {
+            let place = server(&self.web.address);
+            let (host, port) = place.ok_or("The web address of the node is not complete.")?;
+            let mut config = NodeConfig::new(self.name.trim(), host, port, "");
+            (config.retrieve, config.for_send) = (self.retrieve, false);
+            config.web = Some(self.web.read()?);
+            return Ok(config);
+        }
         let tls = match self.encrypted {
             false => None,
             true => Some(NodeTls {
@@ -188,6 +282,13 @@ impl NodeForm {
         config.retrieve = self.retrieve;
         config.for_query = self.for_query;
         config.for_send = self.for_send;
+        if self.for_query && self.retrieve.is_web() {
+            let mut web = self.web.read()?;
+            web.query &= self.retrieve == RetrieveMethod::WadoRs;
+            config.web = Some(web);
+        } else if self.retrieve.is_web() {
+            config.retrieve = RetrieveMethod::default();
+        }
         Ok(config)
     }
 }
@@ -489,5 +590,60 @@ mod tests {
         ] {
             assert!(window(from, to).is_err());
         }
+    }
+
+    #[test]
+    fn a_password_stays_with_its_server() {
+        let mut config = NodeConfig::new("Archive", "h", 104, "ARCHIVE");
+        config.retrieve = RetrieveMethod::WadoRs;
+        config.web = Some(NodeWeb {
+            user: "viewer".into(),
+            password: Secret::new("a secret word").unwrap(),
+            ..NodeWeb::new("https://one.example/dicom-web")
+        });
+        let form = NodeForm::of(NodeId(3), &config);
+        assert_eq!(form.read(), Ok(config.clone()));
+        let at = |address: &str| {
+            let mut form = form.clone();
+            form.web.address = address.into();
+            form
+        };
+        // Another service of the same server.
+        assert!(at("https://one.example/other").read().is_ok());
+        for other in ["https://two.example/dicom-web", "https://one.example:8443/"] {
+            assert!(at(other).read().is_err(), "{other}");
+        }
+        let mut again = at("https://two.example/dicom-web");
+        again.web.password = "another word".into();
+        let password = again.read().unwrap().web.unwrap().password;
+        assert_eq!(password.open().as_deref(), Some("another word"));
+
+        // Without protection only when the user says so, and that is to be seen.
+        assert!(!is_plain(&NodeConfig {
+            tls: Some(NodeTls::default()),
+            ..config.clone()
+        }));
+        config.web.as_mut().unwrap().address = "http://one.example/dicom-web".into();
+        config.tls = Some(NodeTls::default());
+        assert!(is_plain(&config));
+    }
+
+    #[test]
+    fn a_node_of_the_web_alone_needs_no_dicom() {
+        let mut form = NodeForm::empty();
+        form.name = "Cloud".into();
+        form.retrieve = RetrieveMethod::WadoRs;
+        form.for_send = false;
+        form.web.query = true;
+        assert!(form.read().is_err());
+        form.web.address = "https://cloud.example/dicom-web".into();
+        let config = form.read().unwrap();
+        assert!(config.is_web_only() && !is_plain(&config));
+        assert_eq!((config.host.as_str(), config.port), ("cloud.example", 443));
+        // With another method the address of DICOM is needed again.
+        form.retrieve = RetrieveMethod::Get;
+        form.host = "cloud.example".into();
+        form.ae_title = "CLOUD".into();
+        assert!(form.read().unwrap().web.is_none());
     }
 }

@@ -13,6 +13,7 @@ workspace = true
 viewer-types = { path = "../types" }
 viewer-engine = { path = "../engine" }
 viewer-library = { path = "../library" }
+viewer-control = { path = "../control" }
 viewer-deid = { path = "../deid" }
 viewer-mpr = { path = "../mpr" }
 viewer-cpr = { path = "../cpr" }
@@ -29,6 +30,7 @@ viewer-migrate = { path = "../migrate" }
 viewer-fetch = { path = "../fetch" }
 viewer-film = { path = "../film" }
 viewer-report = { path = "../report" }
+viewer-nearby = { path = "../nearby" }
 viewer-pacs = { path = "../pacs" }
 viewer-web = { path = "../web" }
 viewer-plugin = { path = "../plugin" }

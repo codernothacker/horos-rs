@@ -4,13 +4,15 @@ use super::auto::node_choice;
 use super::files::Purpose;
 use super::form::{ListenerForm, NodeForm, Reach, listener_text, must_ask};
 use super::rules::Rules;
+use super::shared::{Check, fingerprint};
 use super::widgets::{
     Answered, button, field, hint, main_button, named, page, question, title, warn,
 };
 use super::{Answer, Common};
 use crate::feature::{FeatureContext, Request};
 use crate::theme;
-use eframe::egui::{self, Align, ComboBox, Frame, Layout, ScrollArea, Ui, vec2};
+use crate::web::secret;
+use eframe::egui::{self, Align, ComboBox, Frame, Layout, RichText, ScrollArea, Ui, vec2};
 use std::path::Path;
 use viewer_pacs::{ListenerState, Node, NodeId, Reason, RetrieveMethod, Settings};
 
@@ -21,6 +23,8 @@ pub enum Step {
     /// Of the test with this number.
     Tested(u32, Result<(), Reason>),
     Listener(Result<(), String>),
+    /// What the web service of the node shows.
+    Certificate(u32, Result<[u8; 32], String>),
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -40,6 +44,8 @@ pub struct Nodes {
     pub test: Test,
     tests: u32,
     pub removes: bool,
+    /// The certificate of its web service.
+    pub check: Check,
     /// The listener in the fields. None until the settings are known.
     pub listener: Option<ListenerForm>,
     listener_stored: Option<ListenerForm>,
@@ -60,6 +66,7 @@ impl Default for Nodes {
             test: Test::Not,
             tests: 0,
             removes: false,
+            check: Check::default(),
             listener: None,
             listener_stored: None,
             listener_wrong: None,
@@ -71,7 +78,7 @@ impl Default for Nodes {
 }
 
 /// What can be done when a connection test has failed. Reasons may be added later.
-fn advice(why: Reason) -> &'static str {
+pub fn advice(why: Reason) -> &'static str {
     match why {
         Reason::CannotConnect | Reason::TimedOut => {
             "Check the address and port, and whether a firewall is between."
@@ -90,7 +97,76 @@ fn advice(why: Reason) -> &'static str {
         Reason::TlsFailed | Reason::ConnectionLost | Reason::Protocol => {
             "Check whether the node expects an encrypted connection on this port."
         }
+        Reason::Login => "Check the user name and the password, and what the account may do.",
+        Reason::NotWeb => {
+            "Check the web address. It ends where the word studies would follow, or for WADO-URI with the service itself."
+        }
+        Reason::NotProtected => "Ask for its address with https://.",
         _ => "",
+    }
+}
+
+/// Address, account and certificate of the web service that studies are retrieved from.
+fn web_service(ui: &mut Ui, f: &mut NodeForm, check: &mut Check, common: &Common) {
+    let rs = f.retrieve == RetrieveMethod::WadoRs;
+    let w = &mut f.web;
+    let before = w.address.clone();
+    let example = match rs {
+        true => "https://192.0.2.10/dicom-web",
+        false => "https://192.0.2.10/wado",
+    };
+    field(ui, "Web address", &mut w.address, 420.0, example);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
+        field(ui, "User name", &mut w.user, 150.0, "none");
+        let example = if w.has_password() { "as it is" } else { "none" };
+        secret(ui, "Password", &mut w.password, example);
+    });
+    if rs {
+        ui.checkbox(&mut w.query, "Search over the web too (QIDO-RS)");
+    } else {
+        hint(
+            ui,
+            "WADO-URI gives one image at a time. Which ones there are is asked with a DICOM query.",
+        );
+    }
+    if w.address != before {
+        // Both were about another address.
+        w.certificate = None;
+        w.plain = false;
+        check.forget();
+    }
+    if w.is_open() {
+        let text = "Allow this connection, although it is not encrypted";
+        ui.checkbox(&mut w.plain, text);
+        hint(
+            ui,
+            "Names, images and the password can be read by others on the way to this node.",
+        );
+        return;
+    }
+    match &w.certificate {
+        Some(print) => {
+            ui.label("Only the certificate with this fingerprint is trusted (SHA-256)");
+            ui.label(RichText::new(fingerprint(print)).monospace());
+        }
+        None => hint(ui, "Certificates that this computer trusts are accepted."),
+    }
+    ui.horizontal_wrapped(|ui| {
+        let ready = !check.asks && !w.address.trim().is_empty();
+        if button(ui, "Look at its certificate…", ready).clicked() {
+            check.start(&w.address, common.post.clone(), |number, seen| {
+                Answer::Page(Step::Certificate(number, seen))
+            });
+        }
+        if w.certificate.is_some() && button(ui, "Do not pin it", true).clicked() {
+            w.certificate = None;
+        }
+    });
+    check.ui(ui, w.certificate.as_ref());
+    if let Some(print) = check.agreed() {
+        w.certificate = Some(print);
+        check.forget();
     }
 }
 
@@ -102,6 +178,7 @@ impl Nodes {
         self.stored = self.form.clone();
         self.wrong = None;
         self.removes = false;
+        self.check.forget();
         self.forget_test();
     }
 
@@ -244,6 +321,7 @@ impl Nodes {
                     Err(e) => self.wrong = Some(e),
                 }
             }
+            Step::Certificate(number, seen) => self.check.receive(number, seen),
             Step::Tested(number, result) => {
                 if number == self.tests {
                     self.test = Test::Done(result);
@@ -275,6 +353,7 @@ impl Nodes {
 
     pub fn settled(&self) -> bool {
         !self.saving
+            && !self.check.asks
             && !self.listener_saving
             && self.test != Test::Running
             && self.listener.is_some()
@@ -340,7 +419,7 @@ impl Nodes {
                 if ui.add(button).clicked() {
                     self.edit(Some(node));
                 }
-                if node.config.tls.is_none() {
+                if super::form::is_plain(&node.config) {
                     ui.horizontal(|ui| {
                         ui.add_space(6.0);
                         theme::chip(ui, "not encrypted", theme::WARN);
@@ -363,9 +442,11 @@ impl Nodes {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
             field(ui, "Name", &mut f.name, 150.0, "Archive");
-            field(ui, "Host or IP address", &mut f.host, 180.0, "192.0.2.10");
-            field(ui, "Port", &mut f.port, 60.0, "104");
-            field(ui, "AE title", &mut f.ae_title, 130.0, "ARCHIVE");
+            if !f.is_web_only() {
+                field(ui, "Host or IP address", &mut f.host, 180.0, "192.0.2.10");
+                field(ui, "Port", &mut f.port, 60.0, "104");
+                field(ui, "AE title", &mut f.ae_title, 130.0, "ARCHIVE");
+            }
         });
         ui.horizontal_wrapped(|ui| {
             ui.checkbox(&mut f.for_query, "Search and retrieve");
@@ -376,6 +457,12 @@ impl Nodes {
                 ui.label("Retrieve with");
                 ui.radio_value(&mut f.retrieve, RetrieveMethod::Get, "C-GET");
                 ui.radio_value(&mut f.retrieve, RetrieveMethod::Move, "C-MOVE");
+                ui.radio_value(
+                    &mut f.retrieve,
+                    RetrieveMethod::WadoRs,
+                    "WADO-RS (DICOMweb)",
+                );
+                ui.radio_value(&mut f.retrieve, RetrieveMethod::WadoUri, "WADO-URI");
             });
             match f.retrieve {
                 RetrieveMethod::Get => hint(
@@ -392,7 +479,14 @@ impl Nodes {
                         warn(ui, "The listener is not running, so nothing can arrive.");
                     }
                 }
+                RetrieveMethod::WadoRs | RetrieveMethod::WadoUri => {
+                    web_service(ui, f, &mut self.check, common);
+                }
             }
+        }
+        if f.is_web_only() {
+            self.node_buttons(ui, common, &before);
+            return;
         }
         ui.checkbox(&mut f.encrypted, "Encrypted connection (TLS)");
         if f.encrypted {
@@ -431,7 +525,11 @@ impl Nodes {
                 "Names and images can be read and changed by others on the way to this node.",
             );
         }
-        if self.form != before {
+        self.node_buttons(ui, common, &before);
+    }
+
+    fn node_buttons(&mut self, ui: &mut Ui, common: &Common, before: &NodeForm) {
+        if self.form != *before {
             // It was about another node.
             self.forget_test();
         }

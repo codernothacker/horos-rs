@@ -13,7 +13,7 @@ use eframe::egui::{
 use std::cell::Cell;
 use std::path::PathBuf;
 use viewer_library::AlbumId;
-use viewer_web::{AccountConfig, AccountId, WebSettings, WebState, WebTls, own_address};
+use viewer_web::{AccountConfig, AccountId, Announced, WebSettings, WebState, WebTls, own_address};
 
 /// The settings as typed.
 #[derive(Clone, Debug, PartialEq)]
@@ -24,6 +24,9 @@ pub struct Form {
     pub certificate: String,
     pub key: String,
     pub names: String,
+    /// Other viewers on the network can find the library, under this name.
+    pub announce: bool,
+    pub shown_as: String,
 }
 
 impl Form {
@@ -36,6 +39,8 @@ impl Form {
             certificate: shown(s.tls.as_ref().map(|t| &t.certificate)),
             key: shown(s.tls.as_ref().map(|t| &t.key)),
             names: s.names.join(", "),
+            announce: s.announce,
+            shown_as: s.shown_as.clone(),
         }
     }
 
@@ -62,6 +67,8 @@ impl Form {
             others: self.others,
             tls,
             names: names.filter(|n| !n.is_empty()).map(str::to_owned).collect(),
+            announce: self.announce && self.enabled,
+            shown_as: self.shown_as.trim().into(),
         })
     }
 }
@@ -361,6 +368,9 @@ impl Page {
                 self.make_certificate(link);
             }
         }
+        if f.enabled && !f.certificate.is_empty() {
+            announcing(ui, &mut f, news);
+        }
         let changed = self.stored.as_ref() != Some(&f);
         let mut save = false;
         ui.horizontal_wrapped(|ui| {
@@ -536,7 +546,35 @@ impl Page {
     }
 }
 
-fn secret(ui: &mut Ui, name: &str, text: &mut String, example: &str) {
+/// "Bonjour" of Horos, with our own web server behind it.
+fn announcing(ui: &mut Ui, f: &mut Form, news: &News) {
+    let text = "Let other viewers on the network find this library";
+    ui.checkbox(&mut f.announce, text);
+    if !f.announce {
+        return;
+    }
+    let name = "Name that they see";
+    field(ui, name, &mut f.shown_as, 260.0, "made up when it is empty");
+    hint(
+        ui,
+        "Everybody on the network can read this name, so take none of a person. Finding the \
+         library lets nobody in: that needs an account that may take the DICOM files, and the \
+         fingerprint above, which the other side compares once.",
+    );
+    match news.announced {
+        Announced::No => {}
+        Announced::Yes if !f.others => hint(ui, "Only programs on this computer are told."),
+        Announced::Yes => drop(ui.colored_label(theme::ACCENT, "Others can find it now.")),
+        Announced::Failed => warn(
+            ui,
+            "It cannot be announced here: this is not the network of a house, or another \
+             program is in the way. Others can still type the address.",
+        ),
+    }
+}
+
+/// A field for a password.
+pub fn secret(ui: &mut Ui, name: &str, text: &mut String, example: &str) {
     ui.vertical(|ui| {
         ui.spacing_mut().item_spacing.y = 2.0;
         let label = ui.label(RichText::new(name).size(theme::SMALL).color(theme::DIM));

@@ -761,7 +761,7 @@ pub fn node_choice(ui: &mut Ui, nodes: &mut Vec<NodeId>, common: &Common) {
                 nodes.push(node.id);
             }
         }
-        if node.config.tls.is_none() {
+        if super::form::is_plain(&node.config) {
             theme::chip(ui, "not encrypted", theme::WARN)
                 .on_hover_text("Names and images can be read on the way to this node.");
         }

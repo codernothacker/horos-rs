@@ -47,7 +47,7 @@ fn main() {
         Some("home" | "data") => Some(body::make(&folder)),
         Some("compare") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
-        Some("network") => Some(network::make(&folder)),
+        Some("network" | "share") => Some(network::make(&folder)),
         // The same studies: they have what belongs together, and what does not.
         Some("mpr" | "combine") => Some(mpr::make(&folder)),
         Some("volume3d") => Some(volume3d::make(&folder)),

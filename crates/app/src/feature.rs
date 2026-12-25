@@ -69,6 +69,7 @@ features! {
     Web, web: crate::web::Web;
     Mail, mail: crate::mail::Mail;
     Plugins, plugins: crate::plugins::Plugins;
+    Control, control: crate::control::Control;
     // REGISTER: features with tabs.
     #[cfg(test)]
     Probe, probe: crate::testing::Probe;
@@ -213,6 +214,8 @@ pub enum Request {
     SaveSettings,
     /// The list of studies comes to the front.
     ShowStudies,
+    /// The list, with the studies of the patient that the order names.
+    ShowPatient(viewer_control::Order),
     /// A message for the user in the status bar. Without patient data.
     Trouble(String),
     /// Opens the tab, or brings it to the front.
@@ -286,6 +289,12 @@ pub enum Command {
     FetchDistant(String),
     /// De-identified copies in a folder.
     Anonymize(Vec<StudyId>),
+    /// What a link asks for. For the control by other programs.
+    Link(viewer_control::Order),
+    /// Lists what a node has. For PACS.
+    Browse(viewer_pacs::NodeId),
+    /// Puts a node into the fields of its page. For PACS.
+    EditNode(viewer_pacs::NodeId),
     /// To this node, after a question.
     SendTo(viewer_pacs::NodeId, Vec<StudyId>),
     /// With `shown`, printing can begin with what a view has on the screen.

@@ -29,11 +29,11 @@ const NAME: &str = "ward";
 const PASSWORD: &str = "seven quiet lamps";
 const PORT: u16 = 21114;
 
-type Begin = fn(&mut App) -> Result<(), String>;
-type Done = fn(&mut App) -> Result<bool, String>;
+pub type Begin = fn(&mut App) -> Result<(), String>;
+pub type Done = fn(&mut App) -> Result<bool, String>;
 
 /// A step that is one command.
-struct Do(&'static str, Begin, Done);
+pub struct Do(pub &'static str, pub Begin, pub Done);
 
 impl Step for Do {
     fn name(&self) -> String {

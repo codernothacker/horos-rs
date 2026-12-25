@@ -74,6 +74,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
     let paths = Paths {
         open: args.open.clone(),
         import: args.import.clone(),
+        link: args.address.clone(),
     };
     // Otherwise the folder has no name that others can find. The library makes it too.
     let _ = std::fs::create_dir_all(&folder);
@@ -89,6 +90,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
     let place_file = place::file(args.unattended());
     if args.unattended() {
         crate::plugins::unattended();
+        crate::control::unattended();
     }
     // After a lost device the session knows it, also what was changed since the start.
     let last = place_file.as_deref().and_then(Place::load);
@@ -135,6 +137,7 @@ pub fn run(args: &Args) -> Result<u8, String> {
                 let mut app = App::new(&cc.egui_ctx, folder, Vec::new())?;
                 app.import_at_start(paths.import, unattended);
                 app.open_paths(paths.open);
+                app.link = paths.link;
                 app.set_desk(desk);
                 let mut shell = Shell::new(cc, app, session, flow, for_shell)?;
                 shell.main = place_file.zip(desktop::main_window());
@@ -483,6 +486,8 @@ pub struct App {
     text_shown: bool,
     /// The last one with problems, after it was closed.
     closed_report: Option<Report>,
+    /// An address that Windows gave to the program. It waits for the library.
+    link: Option<String>,
     /// Paths to import as soon as that is possible.
     import_next: Vec<PathBuf>,
     /// Chosen by the user, and perhaps with a DICOMDIR.
@@ -572,6 +577,7 @@ impl App {
             show_report: false,
             text_shown: true,
             closed_report: None,
+            link: None,
             import_next: import,
             media_next: Vec::new(),
             open_next: Vec::new(),
@@ -836,8 +842,24 @@ impl App {
         self.desk = desk;
     }
 
+    /// What a link asks for is looked up, and the user is asked.
+    pub fn open_link(&mut self, link: &str) {
+        match viewer_control::address(link) {
+            Ok(order) => self.request(feature::Request::To(Kind::Control, Command::Link(order))),
+            Err(_) => {
+                let text = "A link was not understood, so nothing was opened.";
+                self.trouble = Some(text.into());
+            }
+        }
+    }
+
     /// Another start of the program has ended in favour of this one.
     fn take_handed_over(&mut self) {
+        if matches!(self.shelf, Shelf::Open(_))
+            && let Some(link) = self.link.take()
+        {
+            self.open_link(&link);
+        }
         let arrived: Vec<Paths> = match &self.desk {
             Some(desk) if self.closing.is_none() => desk.inbox.try_iter().collect(),
             _ => return,
@@ -851,6 +873,7 @@ impl App {
             }
             self.open_paths(paths.open);
             self.import_chosen(paths.import);
+            self.link = paths.link.or(self.link.take());
         }
         let ctx = self.tasks.bus.ctx();
         ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::Minimized(false));
@@ -1569,6 +1592,7 @@ impl App {
                 .show_separator_line(true)
                 .show(ui, |ui| self.status_bar(ui));
         }
+        self.with_features(|features, cx| features.control.ask_ui(ui, cx));
         if self.copy_notice.is_some() {
             egui::Panel::bottom("copy-notice")
                 .frame(theme::bar(false))
@@ -2035,6 +2059,12 @@ impl App {
             R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
             R::SaveSettings => self.save_settings(),
             R::ShowStudies => self.list_in_front(),
+            R::ShowPatient(order) => {
+                if let viewer_control::Order::Patient { name, id } = order {
+                    self.browser.show_patient(&name, &id);
+                    self.list_in_front();
+                }
+            }
             R::Trouble(text) => self.trouble = Some(text),
             R::Show(tab) => {
                 // It would stay behind the one that covers the screen.

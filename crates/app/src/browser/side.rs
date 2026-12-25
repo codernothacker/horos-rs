@@ -16,6 +16,8 @@ pub struct Source {
     pub name: String,
     pub address: String,
     pub for_send: bool,
+    /// The library of another viewer, which can be looked through.
+    pub shared: bool,
 }
 
 /// Work that takes a while, without names of patients.
@@ -133,7 +135,10 @@ impl Browser {
                 self.say(text, true);
             }
         }
-        if shown.clicked() {
+        if shown.clicked() && source.shared {
+            let command = Command::Browse(source.node);
+            cx.services.ask(feature::Request::To(Kind::Pacs, command));
+        } else if shown.clicked() {
             let text = "This is a DICOM destination node: you cannot browse its content. You can \
                         only drag & drop studies on it.";
             self.say(text, false);

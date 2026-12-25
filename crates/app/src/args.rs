@@ -15,6 +15,8 @@ viewer-app: DICOM viewer. Not for diagnostic use.
   --library DIR      folder of the study library (default: in the user's local app data)
   --import PATH      import a file or folder at the start; may be repeated.
                      With a DICOMDIR it asks what to import, except in tests
+  --address LINK     what a link such as dicom-viewer://?methodName=DisplayStudy&... asks for.
+                     Nothing may follow. The program asks before it shows something
   --backend NAME     auto (default), dx12, vulkan, metal or gl
   --software         use a software adapter (WARP on Windows, lavapipe on Linux)
   --gpu-info         list adapters, check their rendering against the CPU, and exit
@@ -23,7 +25,7 @@ Tests:
   --flow DIR         run through import, open, scroll, layouts and windows without a person,
                      save a picture of each step and flow.json in DIR, and exit
   --flow-part NAME   which steps: base (default), viewer, browser, compare, restart, roi,
-                     measure, pacs, network, mpr, combine, tools, volume3d, fly, cpr, print,
+                     measure, pacs, network, share, mpr, combine, tools, volume3d, fly, cpr, print,
                      media, report, migrate, metadata, movie, video, home, data or
                      plugins. Each has its own data, see examples/make_test_data.
                      Or script: the steps of a file
@@ -91,6 +93,8 @@ pub enum FlowPart {
     Home,
     /// Repeating searches, studies on other nodes, the web server and e-mail.
     Network,
+    /// Libraries of other viewers, links and other programs.
+    Share,
     /// What changes how studies and files are kept, and other ways into the library.
     Data,
     Plugins,
@@ -103,6 +107,8 @@ pub struct Args {
     pub import: Vec<PathBuf>,
     /// To be imported and shown.
     pub open: Vec<PathBuf>,
+    /// Of a link, given by Windows. It can be from anybody.
+    pub address: Option<String>,
     pub flow: Option<PathBuf>,
     pub flow_part: FlowPart,
     pub flow_script: Option<PathBuf>,
@@ -134,8 +140,9 @@ pub fn is_option(arg: &OsStr) -> bool {
 }
 
 /// Options that are followed by a value.
-pub const WITH_VALUE: [&str; 11] = [
+pub const WITH_VALUE: [&str; 12] = [
     "--library",
+    "--address",
     "--import",
     "--flow",
     "--flow-part",
@@ -154,6 +161,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
         library: None,
         import: Vec::new(),
         open: Vec::new(),
+        address: None,
         flow: None,
         flow_part: FlowPart::Base,
         flow_script: None,
@@ -189,6 +197,11 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
             "--gpu-stuck" => args.stuck = true,
             "--prototype" => args.mode = Mode::Prototype,
             "--library" => args.library = Some(path()?.into()),
+            "--address" => {
+                let link = viewer_control::links::only_address([path()?].into_iter().chain(input));
+                args.address = Some(link.ok_or("the link is not one address")?);
+                break;
+            }
             "--import" => args.import.push(path()?.into()),
             "--flow" => args.flow = Some(path()?.into()),
             "--flow-script" => args.flow_script = Some(path()?.into()),
@@ -226,6 +239,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "compare" => FlowPart::Compare,
                         "pacs" => FlowPart::Pacs,
                         "network" => FlowPart::Network,
+                        "share" => FlowPart::Share,
                         "mpr" => FlowPart::Mpr,
                         "volume3d" => FlowPart::Volume3d,
                         "fly" => FlowPart::Fly,
@@ -290,6 +304,18 @@ mod tests {
         let paths = ["a", "-b", "--software"].map(PathBuf::from);
         assert_eq!((a.open, a.software), (paths.into(), false));
         assert!(parse([OsString::new()].into_iter()).is_err());
+    }
+
+    #[test]
+    fn a_link_is_the_last() {
+        let a = run("--library l --address horos://?methodName=x").unwrap();
+        assert_eq!(a.address.as_deref(), Some("horos://?methodName=x"));
+        assert_eq!(a.library, Some(PathBuf::from("l")));
+        // As when somebody puts a quotation mark into a link.
+        for more in ["--import x", "x", "--", "--address y"] {
+            assert!(run(&format!("--address horos://? {more}")).is_err());
+        }
+        assert!(run("--address --import x").is_err());
     }
 
     #[test]

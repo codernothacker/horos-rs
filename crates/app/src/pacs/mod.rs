@@ -18,6 +18,7 @@ mod retrieve;
 mod rules;
 mod send;
 mod service;
+pub mod shared;
 #[cfg(test)]
 mod tests;
 mod transfers;
@@ -53,6 +54,7 @@ pub const TRANSFERS: u32 = 2;
 pub const SETTINGS: u32 = 3;
 pub const EXPORT: u32 = 4;
 pub const AUTO: u32 = 5;
+pub const SHARED: u32 = 6;
 
 /// While images arrive, the study list and open studies are read again this often.
 const FOLLOW: Duration = Duration::from_secs(2);
@@ -104,6 +106,7 @@ pub enum Answer {
     Doubt(doubt::Doubt),
     Retrieve(u32, retrieve::Step),
     Page(nodes::Step),
+    Shared(shared::Step),
     Send(u32, send::Step),
     Export(export_page::Step),
     Picked(Purpose, Option<PathBuf>),
@@ -144,7 +147,7 @@ impl Common {
     /// Connections to it are not encrypted.
     fn is_plain(&self, node: NodeId) -> bool {
         let found = self.nodes.iter().find(|n| n.id == node);
-        found.is_some_and(|n| n.config.tls.is_none())
+        found.is_some_and(|n| form::is_plain(&n.config))
     }
 
     /// Asks the service for a change. Its events tell about the result.
@@ -248,6 +251,7 @@ pub struct Desk {
     pub auto: auto::Auto,
     pub on_demand: on_demand::OnDemand,
     pub nodes: nodes::Nodes,
+    pub shared: shared::Shared,
     pub send: Option<Send>,
     pub doubt: Option<doubt::Doubt>,
     dialogs: u32,
@@ -293,6 +297,7 @@ impl Desk {
             auto: auto::Auto::default(),
             on_demand: on_demand::OnDemand::default(),
             nodes: nodes::Nodes::default(),
+            shared: shared::Shared::default(),
             send: None,
             doubt: None,
             dialogs: 0,
@@ -363,6 +368,7 @@ impl Desk {
                     self.auto.read(common);
                 }
             }
+            Answer::Shared(step) => self.shared.receive(step, common),
             Answer::Send(number, step) => self.sending(number, step, cx),
             Answer::Export(step) => self.export.receive(step, common, cx),
             Answer::Picked(purpose, path) => {
@@ -433,6 +439,7 @@ impl Desk {
             TRANSFERS => self.transfers.settled(),
             SETTINGS => self.nodes.settled(),
             AUTO => self.auto.settled(),
+            SHARED => self.shared.settled(),
             _ => self.export.settled(),
         };
         let dialog = |s: &Send| s.found.is_some() && !s.busy;
@@ -457,10 +464,14 @@ impl Pacs {
         let source = |n: &viewer_pacs::Node| Source {
             node: n.id,
             name: n.config.name.clone(),
-            address: format!(
-                "{} at {}:{}",
-                n.config.ae_title, n.config.host, n.config.port
-            ),
+            address: match n.config.is_web_only() {
+                true => format!("Shared library at {}:{}", n.config.host, n.config.port),
+                false => format!(
+                    "{} at {}:{}",
+                    n.config.ae_title, n.config.host, n.config.port
+                ),
+            },
+            shared: n.config.is_web_only(),
             for_send: n.config.for_send,
         };
         nodes.map(source).collect()
@@ -507,6 +518,7 @@ impl Feature for Pacs {
             TRANSFERS => "Transfers",
             SETTINGS => "Nodes and listener",
             AUTO => "DICOM Auto Query/Retrieve",
+            SHARED => "Shared Libraries",
             _ => "De-identified copies",
         }
         .into()
@@ -551,6 +563,19 @@ impl Feature for Pacs {
                 if let Some(desk) = &mut self.desk {
                     let retrieves = &mut desk.retrieves;
                     desk.on_demand.open(&uid, &desk.common, retrieves);
+                }
+                return;
+            }
+            Command::Browse(node) => {
+                if let Some(desk) = &mut self.desk {
+                    desk.query.browse(node, &desk.common, cx);
+                }
+                return show(cx, QUERY);
+            }
+            Command::EditNode(node) => {
+                if let Some(desk) = &mut self.desk {
+                    let node = desk.common.nodes.iter().find(|n| n.id == node);
+                    desk.nodes.edit(node);
                 }
                 return;
             }
@@ -602,6 +627,7 @@ impl Feature for Pacs {
             TRANSFERS => desk.transfers.ui(ui, common, &mut desk.retrieves, cx),
             SETTINGS => desk.nodes.ui(ui, common, cx),
             AUTO => desk.auto.ui(ui, common, &mut desk.retrieves, cx),
+            SHARED => desk.shared.ui(ui, common, cx),
             _ => desk.export.ui(ui, common, cx),
         }
     }
@@ -623,6 +649,7 @@ impl Feature for Pacs {
                 ("Query and retrieve", QUERY),
                 ("Auto Query/Retrieve", AUTO),
                 ("Transfers and activity", TRANSFERS),
+                ("Shared Libraries", SHARED),
                 ("Nodes and listener", SETTINGS),
             ] {
                 if ui.button(name).clicked() {
@@ -735,6 +762,7 @@ impl Feature for Pacs {
             desk.query.cancel();
             desk.on_demand = Default::default();
             desk.export.cancel();
+            desk.shared.cancel();
             desk.common.link.stop();
         }
     }

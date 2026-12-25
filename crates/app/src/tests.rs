@@ -927,6 +927,7 @@ fn another_start_opens_its_paths_here() {
     let paths = |open: Vec<PathBuf>| Paths {
         open,
         import: Vec::new(),
+        link: None,
     };
     let hand_over = |paths: Paths| {
         let began = Instant::now();

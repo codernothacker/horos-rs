@@ -296,6 +296,16 @@ impl Query {
         nodes.map(|n| n.id).collect()
     }
 
+    /// Lists what one node has, as far as the limit goes. The other nodes are no longer chosen,
+    /// which is to be seen.
+    pub fn browse(&mut self, node: NodeId, common: &Common, cx: &mut FeatureContext) {
+        let others = common.nodes.iter().filter(|n| n.id != node);
+        cx.settings.pacs.nodes_left_out = others.map(|n| n.id.0).collect();
+        cx.services.ask(Request::SaveSettings);
+        self.form = SearchForm::default();
+        self.search(common, cx, true);
+    }
+
     /// Searches, or asks first when there is no condition. `sure` is the answer to that.
     pub fn search(&mut self, common: &Common, cx: &FeatureContext, sure: bool) {
         self.asks = false;
@@ -652,7 +662,7 @@ impl Query {
                 }
                 cx.services.ask(Request::SaveSettings);
             }
-            if node.config.tls.is_none() {
+            if super::form::is_plain(&node.config) {
                 theme::chip(ui, "not encrypted", theme::WARN)
                     .on_hover_text("Names and images can be read on the way to this node.");
             }

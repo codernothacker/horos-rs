@@ -386,6 +386,17 @@ impl Browser {
         self.apply_filter();
     }
 
+    /// The studies of a patient alone, in all of the library. What it is filtered by is to be
+    /// seen, and can be taken away.
+    pub fn show_patient(&mut self, name: &str, id: &str) {
+        self.show_album(None);
+        self.form = FilterForm::default();
+        self.form.plain.patient_name = name.replace('^', " ");
+        self.form.plain.patient_id = id.to_owned();
+        self.show_filters = true;
+        self.apply_filter();
+    }
+
     /// The studies of an album, or all.
     pub fn show_album(&mut self, album: Option<AlbumId>) {
         if self.query.album != album {

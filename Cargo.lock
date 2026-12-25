@@ -4473,6 +4473,7 @@ dependencies = [
  "serde",
  "serde_json",
  "tempfile",
+ "viewer-control",
  "viewer-cpr",
  "viewer-deid",
  "viewer-dicom-core",
@@ -4484,6 +4485,7 @@ dependencies = [
  "viewer-media",
  "viewer-migrate",
  "viewer-mpr",
+ "viewer-nearby",
  "viewer-net",
  "viewer-pacs",
  "viewer-plugin",
@@ -4513,6 +4515,7 @@ dependencies = [
  "getrandom 0.4.4",
  "roxmltree",
  "subtle",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]

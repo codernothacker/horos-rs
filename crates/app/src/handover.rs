@@ -3,7 +3,7 @@
 //!
 //! The two talk through a named pipe that only the same user can open. What comes in is not
 //! trusted all the same: it can only be a limited number of complete paths, and what is there
-//! goes through the import like everything else.
+//! goes through the import like everything else. A link, which is of kind 2, is asked about.
 //!
 //! The request is `VIEWER1\n`, the number of paths, and for each its kind, its length in bytes
 //! and the bytes. The answer is one byte. Numbers have four bytes, the last ones first.
@@ -23,6 +23,7 @@ const MOST_PATHS: usize = 1000;
 const MOST_BYTES: usize = 256 << 10;
 /// The longest path of Windows.
 const LONGEST: usize = 32_767 * 2;
+const LONGEST_LINK: usize = 4096;
 /// The other program answers from a thread of its own, also while it is busy.
 const ANSWER: Duration = Duration::from_secs(5);
 /// How long two programs that start at the same moment sort out which one stays.
@@ -39,6 +40,8 @@ pub struct Paths {
     /// To be imported and shown.
     pub open: Vec<PathBuf>,
     pub import: Vec<PathBuf>,
+    /// The address of a link, as Windows gave it.
+    pub link: Option<String>,
 }
 
 impl Paths {
@@ -47,7 +50,8 @@ impl Paths {
         let mut bytes = MAGIC.to_vec();
         let all = self.open.iter().map(|p| (0, p));
         let all: Vec<_> = all.chain(self.import.iter().map(|p| (1, p))).collect();
-        bytes.extend((all.len() as u32).to_le_bytes());
+        let number = all.len() + usize::from(self.link.is_some());
+        bytes.extend((number as u32).to_le_bytes());
         for (kind, path) in &all {
             let path = transport::to_bytes(path);
             if path.len() > LONGEST {
@@ -56,6 +60,14 @@ impl Paths {
             bytes.push(*kind);
             bytes.extend((path.len() as u32).to_le_bytes());
             bytes.extend(path);
+        }
+        if let Some(link) = &self.link {
+            if link.len() > LONGEST_LINK {
+                return None;
+            }
+            bytes.push(2);
+            bytes.extend((link.len() as u32).to_le_bytes());
+            bytes.extend(link.as_bytes());
         }
         (all.len() <= MOST_PATHS && bytes.len() <= MOST_BYTES).then_some(bytes)
     }
@@ -76,6 +88,13 @@ impl Paths {
             let length = read_number(&mut from).filter(|n| *n <= LONGEST)?;
             let mut bytes = vec![0; length];
             from.read_exact(&mut bytes).ok()?;
+            if kind == [2] {
+                let link = String::from_utf8(bytes).ok()?;
+                if link.len() > LONGEST_LINK || paths.link.replace(link).is_some() {
+                    return None;
+                }
+                continue;
+            }
             let path = transport::from_bytes(&bytes).filter(|p| is_usable(p))?;
             match kind {
                 [0] => paths.open.push(path),
@@ -154,6 +173,7 @@ pub fn begin(library: &Path, paths: &Paths) -> Result<Start, String> {
     let paths = Paths {
         open: complete(&paths.open)?,
         import: complete(&paths.import)?,
+        link: paths.link.clone(),
     };
     let Some(address) = Address::of(library) else {
         return Ok(Start::Alone(None));
@@ -590,6 +610,7 @@ mod tests {
         Paths {
             open: list(open),
             import: list(import),
+            link: None,
         }
     }
 
@@ -622,7 +643,7 @@ mod tests {
         assert!(changed(0, b"V").is_some());
         assert!(changed(0, b"X").is_none());
         let most = u32::MAX.to_le_bytes();
-        for (at, wrong) in [(8, &most[..]), (12, &[2]), (13, &most[..])] {
+        for (at, wrong) in [(8, &most[..]), (12, &[3]), (13, &most[..])] {
             assert!(changed(at, wrong).is_none(), "{at}");
         }
         let device = if cfg!(windows) {
@@ -646,6 +667,24 @@ mod tests {
             };
             assert_eq!(paths.to_bytes(), None);
         }
+    }
+
+    #[test]
+    fn a_link_arrives_as_it_was() {
+        let link = |text: &str| Paths {
+            link: Some(text.into()),
+            ..Paths::default()
+        };
+        let sent = link("horos://?methodName=DisplayStudy&PatientID=M%C3%BC \u{fc}");
+        let mut bytes = sent.to_bytes().unwrap();
+        assert_eq!(Paths::read(&bytes[..]), Some(sent));
+        assert_eq!(link(&"x".repeat(LONGEST_LINK + 1)).to_bytes(), None);
+        // Two of them, or something that is no text.
+        let one = bytes.split_off(12);
+        let two = [&bytes[..8], &[2, 0, 0, 0], &one, &one].concat();
+        assert_eq!(Paths::read(&two[..]), None);
+        let wrong = [&bytes[..], &[2, 1, 0, 0, 0, 0xff]].concat();
+        assert_eq!(Paths::read(&wrong[..]), None);
     }
 
     fn alone(library: &Path, paths: &Paths) -> Desk {

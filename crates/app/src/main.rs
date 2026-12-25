@@ -9,6 +9,7 @@ mod args;
 mod backup;
 mod bench;
 mod browser;
+mod control;
 mod cpr;
 mod desktop;
 mod feature;

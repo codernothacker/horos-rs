@@ -12,14 +12,14 @@ use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind, Request
 use crate::tasks::{Post, Tasks};
 use crate::theme;
 use eframe::egui::Ui;
-pub use page::{AccountForm, Form, Page, addresses};
+pub use page::{AccountForm, Form, Page, addresses, secret};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 use viewer_library::{Album, Library};
-use viewer_web::{Access, Account, WebEvent, WebServer, WebSettings, WebState, WebTls};
+use viewer_web::{Access, Account, Announced, WebEvent, WebServer, WebSettings, WebState, WebTls};
 
 /// The only tab.
 pub const TAB: u32 = 1;
@@ -39,6 +39,7 @@ pub enum Purpose {
 pub struct News {
     pub settings: WebSettings,
     pub state: WebState,
+    pub announced: Announced,
     pub accounts: Vec<Account>,
     pub access: Vec<Access>,
     pub sessions: usize,
@@ -86,6 +87,7 @@ fn news(server: &WebServer, library: &Library) -> Answer {
     Answer::News(Box::new(News {
         settings: server.settings(),
         state: server.state(),
+        announced: server.announced(),
         accounts: server.accounts().unwrap_or_default(),
         access: server.access(LOG).unwrap_or_default(),
         sessions: server.sessions(),
