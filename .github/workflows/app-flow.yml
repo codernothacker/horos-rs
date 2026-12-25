@@ -94,8 +94,8 @@ jobs:
       - name: Length of the printed lines
         if: matrix.part == 'print'
         run: |
-          python -m pip install --quiet pymupdf==1.26.4 numpy==2.3.3
-          python crates/app/ci/print.py out/flow/ruler.pdf out/flow/printed.pdf out/flow/printed-across.pdf
+          python -m pip install --quiet pymupdf==1.26.4 numpy==2.3.3 rapidocr-onnxruntime==1.4.4
+          python crates/app/ci/print.py out/flow/ruler.pdf out/flow/printed.pdf out/flow/printed-across.pdf out/flow/by-hand.pdf out/flow/changed.pdf
       - name: What the parts of a frame cost with software DX12
         if: always() && matrix.part == 'base'
         shell: pwsh

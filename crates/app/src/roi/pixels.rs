@@ -159,6 +159,21 @@ impl Rois {
         }
     }
 
+    /// "Set Pixel Values to..." for all ROIs with the name of the selected one, without the
+    /// panel.
+    pub fn set_values_inside(&mut self, value: f32) -> Result<(), String> {
+        let (_, images) = self.active_series().ok_or("the series is not known")?;
+        let name = self.selected_name().ok_or("no ROI is selected")?;
+        let limits = [None; 2];
+        self.wait_for(Waiting::Set(Order {
+            images,
+            which: Which::Named(name),
+            outside: false,
+            work: Work::Set { value, limits },
+        }));
+        Ok(())
+    }
+
     pub fn generated_rois(&mut self) -> Vec<RoiId> {
         let images = self.active_series().map(|s| s.1).unwrap_or_default();
         let name = self.selected_name();

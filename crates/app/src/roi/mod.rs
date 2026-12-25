@@ -56,8 +56,9 @@ mod tests;
 mod values;
 mod worker;
 
-pub use by_hand::{Book, adjustment, back_up};
+pub use by_hand::{AsOf, Book, adjustment, back_up};
 pub use canvas::Canvas;
+pub use commands::in_menu;
 pub use horos_file::{is_horos_file, refused_without_image};
 pub use images::Place;
 pub use input::Under;
@@ -88,9 +89,7 @@ use store::{Choice, Found, ImageSnapshot, Loaded, RoiSnapshot, SaveFailure, Snap
 use values::{Measured, Pixels};
 use viewer_engine::LoadedFrame;
 use viewer_library::{ImageId, SeriesId, SeriesRow, StudyId};
-#[cfg(test)]
-use viewer_roi::Point;
-use viewer_roi::Roi;
+use viewer_roi::{Point, Roi};
 use viewer_roi_store::Version;
 use viewer_roi_tools::{Clipboard, Document, Editor, ImageKey, Limits, Refusal, RoiId, Tool};
 use worker::{Job, Worker};
@@ -414,8 +413,8 @@ impl Rois {
         self.left_out > 0 && !self.left_out_accepted && (self.unsaved || self.must_save)
     }
 
-    /// Where a point of the first image of a tile is on the screen, for the tests.
-    #[cfg(test)]
+    /// Where a point of the first image of a tile is on the screen, for tests and
+    /// the flow.
     pub fn to_screen(&self, tile: usize, at: Point) -> Option<egui::Pos2> {
         let on = self.on_screen.iter().find(|c| c.0 == tile)?;
         Some(on.1.to_screen(at))

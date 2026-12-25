@@ -95,6 +95,14 @@ impl Over {
         }
     }
 
+    /// Why there is no volume.
+    pub fn trouble(&self) -> Option<&str> {
+        match &self.stage {
+            Stage::Failed(why) => Some(why),
+            _ => None,
+        }
+    }
+
     /// Nothing more will change without the user.
     pub fn settled(&self) -> bool {
         matches!(self.stage, Stage::Ready(_) | Stage::Failed(_))
@@ -313,6 +321,11 @@ impl Content {
             Laid::Shown | Laid::Despite(_) => None,
             Laid::Refused(refusal) => Some(refusal.to_string()),
             Laid::Beyond => Some("it does not reach this image".into()),
+            Laid::NoPlace if shown.frame.header.by_hand => Some(
+                "the pixel size of this image was calibrated by hand, so it does not fit its \
+                 position"
+                    .into(),
+            ),
             Laid::NoPlace => Some("the place of this image is not known".into()),
         };
         if let Some(why) = why.or_else(|| cell.slice_problem()) {

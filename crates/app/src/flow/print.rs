@@ -10,6 +10,7 @@ use crate::feature::{Command, FeatureContext, FeatureTab, Kind, Request};
 use crate::print::What;
 use crate::print::page::{PrintPage, Report, Target};
 use crate::print::printer::PerSheet;
+use crate::roi::Rois;
 use crate::timing::Action;
 use eframe::egui;
 use std::path::{Path, PathBuf};
@@ -164,6 +165,96 @@ impl Step for Measure {
     }
 }
 
+/// As the button of the viewer does, for the study with the lines.
+fn shown(app: &App) -> Result<Request, String> {
+    // With the file of its ROIs there are two.
+    let study = study(app, 2).or_else(|_| study(app, 1))?;
+    let view = app.view_of(study).and_then(|id| app.view(id));
+    let view = view.ok_or("the study is not open")?;
+    let command = Command::Print {
+        study,
+        shown: Some(Box::new(view.save())),
+    };
+    Ok(Request::To(Kind::Print, command))
+}
+
+type Change = fn(&mut Rois) -> Result<(), String>;
+
+/// Something is set by hand in the study with the lines, which `ci/print.py` finds on the paper
+/// again.
+struct Hand {
+    name: &'static str,
+    begin: Option<Change>,
+    /// A text beside an ROI afterwards.
+    says: &'static str,
+}
+
+impl Step for Hand {
+    fn name(&self) -> String {
+        self.name.into()
+    }
+
+    fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
+        let study = study(app, 2).or_else(|_| study(app, 1))?;
+        // To the front.
+        stage.view = app.open(study, None);
+        stage.tab = None;
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        _: &egui::Context,
+    ) -> Result<bool, String> {
+        if !stage.settled(app) || !app.pictures_ready() {
+            return Ok(false);
+        }
+        let rois = stage.view_mut(app)?.rois_mut();
+        if rois.tool().is_none() {
+            rois.set_tool(Some(Tool::Select));
+            return Ok(false);
+        }
+        if !rois.is_described(0) {
+            return Ok(false);
+        }
+        if let Some(begin) = self.begin.take() {
+            begin(rois)?;
+            return Ok(false);
+        }
+        let lines = rois.labels().iter().flat_map(|l| &l.lines);
+        let said = lines.into_iter().any(|l| l.contains(self.says));
+        Ok(said && !rois.is_unsaved())
+    }
+
+    fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
+        stage.note = Some(self.says.into());
+        stage.view_mut(app)?.rois_mut().set_tool(None);
+        (stage.view, stage.tab) = (None, None);
+        Ok(())
+    }
+}
+
+/// The page with what [`Hand`] has done, in true size.
+fn by_hand(names: [&'static str; 3], tab: u32, save: Work, done: Done) -> [Box<dyn Step>; 3] {
+    let [open, page, file] = names;
+    [
+        Box::new(ShowTab::new(open, FeatureTab(Kind::Print, tab), shown)),
+        step(
+            page,
+            tab,
+            |page, _, _| {
+                (page.form.rows, page.form.columns) = (1, 1);
+                page.form.true_size = true;
+                Ok(())
+            },
+            |page, _| Ok(page.pages() == 1),
+        ),
+        step(file, tab, save, done),
+    ]
+}
+
 /// All pages were written, and everything on them.
 fn complete(page: &PrintPage, pages: usize) -> Result<bool, String> {
     match &page.report {
@@ -234,18 +325,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             |page, dir| Ok(complete(page, 1)? && begun(&dir.join("pages.pdf"))),
         ),
         Box::new(Measure),
-        Box::new(ShowTab::new("ruler", tab(2), |app| {
-            // As the button of the viewer does.
-            // With the file of its ROIs there are two.
-            let study = study(app, 2).or_else(|_| study(app, 1))?;
-            let view = app.view_of(study).and_then(|id| app.view(id));
-            let view = view.ok_or("the study is not open")?;
-            let command = Command::Print {
-                study,
-                shown: Some(Box::new(view.save())),
-            };
-            Ok(Request::To(Kind::Print, command))
-        })),
+        Box::new(ShowTab::new("ruler", tab(2), shown)),
         step(
             "true-size",
             2,
@@ -332,6 +412,50 @@ pub fn steps() -> Vec<Box<dyn Step>> {
             |page, dir| Ok(complete(page, 1)? && begun(&dir.join("printed-across.pdf"))),
         ));
     }
+    // 0.4 and 0.64 mm in place of 0.5 and 0.8 mm: all is a fifth shorter.
+    steps.push(Box::new(Hand {
+        name: "calibrated-by-hand",
+        begin: Some(|rois| {
+            rois.replace_true_size([0.4, 0.64]);
+            Ok(())
+        }),
+        says: "Length 8.000 cm calibrated by hand",
+    }));
+    steps.extend(by_hand(
+        ["print-by-hand", "true-size-by-hand", "save-by-hand"],
+        3,
+        |page, cx, dir| {
+            page.save_to(dir.join("by-hand.pdf"), cx);
+            Ok(())
+        },
+        |page, dir| Ok(complete(page, 1)? && begun(&dir.join("by-hand.pdf"))),
+    ));
+    steps.push(Box::new(Hand {
+        name: "size-of-the-file-again",
+        begin: Some(|rois| {
+            rois.take_calibration_back();
+            Ok(())
+        }),
+        says: VALUES[0],
+    }));
+    // The area is black before.
+    steps.push(Box::new(Hand {
+        name: "values-changed",
+        begin: Some(|rois| {
+            rois.select_on(0, 1);
+            rois.set_values_inside(600.0)
+        }),
+        says: viewer_engine::CHANGED,
+    }));
+    steps.extend(by_hand(
+        ["print-changed", "true-size-changed", "save-changed"],
+        4,
+        |page, cx, dir| {
+            page.save_to(dir.join("changed.pdf"), cx);
+            Ok(())
+        },
+        |page, dir| Ok(complete(page, 1)? && begun(&dir.join("changed.pdf"))),
+    ));
     steps
 }
 

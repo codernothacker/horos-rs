@@ -6,8 +6,12 @@ use super::viewer::Act;
 use super::{Stage, Step};
 use crate::app::App;
 use crate::feature::{self, FeatureTab, Kind, Request};
+use crate::viewer::State;
+use crate::viewer::fusion::Laid;
+use crate::viewer::slab::Slab;
 use eframe::egui::{self, ViewportCommand, ViewportId, vec2};
 use viewer_engine::Command;
+use viewer_library::SeriesId;
 use viewer_roi_tools::Tool;
 
 type Steps = Vec<Box<dyn Step>>;
@@ -83,16 +87,19 @@ pub fn steps(restarts: usize) -> Steps {
     widths(&mut steps);
     let more: Steps = vec![
         Box::new(Act {
-            name: "a-true-size-is-asked-about",
+            name: "slices",
             begin: |stage, app, _| {
                 show(stage, app, "Slices")?;
                 let rois = stage.view_mut(app)?.rois_mut();
+                rois.close_panels();
                 rois.set_tool(Some(Tool::Select));
-                rois.start_calibration();
                 Ok(())
             },
             check: |_, _| Ok(()),
         }),
+        // What follows asks about the true size.
+        Box::new(Menu { chosen: false }),
+        Box::new(Menu { chosen: true }),
         Box::new(Act {
             name: "true-size-replaced",
             begin: |stage, app, _| {
@@ -105,10 +112,7 @@ pub fn steps(restarts: usize) -> Steps {
                 false => Err("not calibrated".into()),
             },
         }),
-        Box::new(Planes {
-            tab: 1,
-            refused: true,
-        }),
+        Box::new(refused("no-mpr-with-a-size-by-hand", Kind::Mpr, 1)),
         Box::new(back()),
         Box::new(Act {
             name: "size-of-the-file-again",
@@ -161,9 +165,28 @@ pub fn steps(restarts: usize) -> Steps {
             name: "volume",
             begin: |stage, app, ctx| {
                 let rois = stage.view_mut(app)?.rois_mut();
-                rois.select_first(0);
+                rois.select_on(0, 0);
                 rois.start_volume(&ui(ctx));
                 Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "values-as-a-table",
+            begin: |stage, app, _| {
+                let rois = stage.view_mut(app)?.rois_mut();
+                rois.close_panels();
+                rois.start_table();
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "region-growing",
+            begin: |stage, app, _| {
+                let rois = stage.view_mut(app)?.rois_mut();
+                rois.close_panels();
+                rois.try_growing(0, [60.0, 90.0], 10.0)
             },
             check: |_, _| Ok(()),
         }),
@@ -190,11 +213,115 @@ pub fn steps(restarts: usize) -> Steps {
             check: |_, _| Ok(()),
         }),
         Box::new(Saved),
-        Box::new(Planes {
-            tab: 2,
-            refused: false,
+        Box::new(changed("mpr-of-changed-values", Kind::Mpr, 2)),
+        Box::new(changed("3d-of-changed-values", Kind::Volume3d, 1)),
+        Box::new(Volume {
+            command: feature::Command::OpenEndoscopy,
+            ..changed("endoscopy-of-changed-values", Kind::Volume3d, 2)
         }),
+        Box::new(changed("curved-from-changed-values", Kind::Cpr, 1)),
         Box::new(back()),
+        Box::new(Act {
+            name: "slices-again",
+            begin: |stage, app, _| show(stage, app, "Slices"),
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "true-size-replaced-again",
+            begin: |stage, app, _| {
+                let rois = stage.view_mut(app)?.rois_mut();
+                rois.replace_true_size([1.0, 1.0]);
+                Ok(())
+            },
+            check: |stage, app| match header(stage, app)?.by_hand {
+                true => Ok(()),
+                false => Err("not calibrated".into()),
+            },
+        }),
+        // The windows with the volume of the files are still open.
+        Box::new(refused("no-3d-with-a-size-by-hand", Kind::Volume3d, 3)),
+        Box::new(Volume {
+            command: feature::Command::OpenEndoscopy,
+            ..refused("no-endoscopy-with-a-size-by-hand", Kind::Volume3d, 4)
+        }),
+        Box::new(refused("no-curved-with-a-size-by-hand", Kind::Cpr, 2)),
+        Box::new(back()),
+        Box::new(Act {
+            name: "no-slab-with-a-size-by-hand",
+            begin: |stage, app, _| {
+                let view = stage.view_mut(app)?;
+                view.rois_mut().close_panels();
+                view.apply(Command::GoTo(0));
+                let kind = viewer_engine::SlabKind::Max;
+                view.slab_in(0, Some(Slab { kind, images: 3 }))
+            },
+            check: |stage, app| {
+                let view = stage.view(app).ok_or("no open study")?;
+                match view.tiles()[0].content().map(|c| c.state()) {
+                    Some(State::Failed(why)) if why.contains("calibrated by hand") => Ok(()),
+                    state => Err(format!("{state:?}")),
+                }
+            },
+        }),
+        Box::new(Act {
+            name: "no-fusion-on-a-size-by-hand",
+            begin: |stage, app, _| {
+                stage.view_mut(app)?.slab_in(0, None)?;
+                fuse(stage, app, |s| s.contains("Changed by hand"))
+            },
+            check: |stage, app| {
+                let view = stage.view(app).ok_or("no open study")?;
+                let cells = view.tiles()[0].content().map(|c| c.cells());
+                let slice = cells.and_then(|c| c.first()?.slice()).ok_or("no fusion")?;
+                match slice.laid() {
+                    Laid::NoPlace => Ok(()),
+                    laid => Err(format!("{laid:?}")),
+                }
+            },
+        }),
+        Box::new(Act {
+            name: "derived-series-again",
+            begin: |stage, app, _| {
+                stage.view_mut(app)?.end_fusion(0);
+                let new = named(stage, app, |s| s.contains("Changed by hand"))?;
+                let id = stage.view.ok_or("no open study")?;
+                app.with_view(id, |v, s| v.show_series(0, new, s));
+                Ok(())
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "no-fusion-of-a-size-by-hand",
+            begin: |stage, app, _| fuse(stage, app, |s| s == "Slices"),
+            check: |stage, app| {
+                let view = stage.view(app).ok_or("no open study")?;
+                let over = view.tiles()[0].content().and_then(|c| c.over());
+                match over.and_then(|o| o.trouble()) {
+                    Some(why) if why.contains("calibrated by hand") => Ok(()),
+                    other => Err(format!("not refused: {other:?}")),
+                }
+            },
+        }),
+        Box::new(Act {
+            name: "slices-at-the-end",
+            begin: |stage, app, _| {
+                stage.view_mut(app)?.end_fusion(0);
+                show(stage, app, "Slices")
+            },
+            check: |_, _| Ok(()),
+        }),
+        Box::new(Act {
+            name: "size-of-the-file-at-the-end",
+            begin: |stage, app, _| {
+                let rois = stage.view_mut(app)?.rois_mut();
+                rois.take_calibration_back();
+                Ok(())
+            },
+            check: |stage, app| match header(stage, app)?.by_hand {
+                false => Ok(()),
+                true => Err("still calibrated".into()),
+            },
+        }),
         Box::new(Lose),
     ];
     steps.extend(more);
@@ -298,41 +425,166 @@ impl Step for Width {
     }
 }
 
-/// MPR of the series with positions.
-struct Planes {
-    tab: u32,
-    refused: bool,
+/// The menu of the right button on an image while a tool for ROIs is used, and what is chosen
+/// there. All with the mouse.
+struct Menu {
+    chosen: bool,
 }
 
-impl Step for Planes {
+impl Step for Menu {
     fn name(&self) -> String {
-        let name = if self.refused {
-            "no-mpr-with-a-size-by-hand"
+        let name = if self.chosen {
+            "a-true-size-is-asked-about"
         } else {
-            "mpr-of-changed-values"
+            "menu-of-the-right-button"
         };
         name.into()
     }
 
+    fn begin(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<(), String> {
+        let (pos, button) = if self.chosen {
+            let at = ctx.data(|d| d.get_temp::<egui::Pos2>(crate::roi::in_menu()));
+            let at = at.ok_or("the menu has no such entry")?;
+            (at, egui::PointerButton::Primary)
+        } else {
+            ctx.data_mut(|d| d.remove::<egui::Pos2>(crate::roi::in_menu()));
+            let at = viewer_roi::Point::new(60.0, 60.0);
+            let at = stage.view(app).and_then(|v| v.rois().to_screen(0, at));
+            (at.ok_or("no image")?, egui::PointerButton::Secondary)
+        };
+        let press = |pressed| egui::Event::PointerButton {
+            pos,
+            button,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let events = vec![egui::Event::PointerMoved(pos), press(true), press(false)];
+        super::send_events(ctx, events);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<bool, String> {
+        let open = egui::Popup::is_any_open(ctx);
+        let entry = ctx.data(|d| d.get_temp::<egui::Pos2>(crate::roi::in_menu()));
+        let panel = stage.view_mut(app)?.rois_mut().is_calibrating();
+        Ok(if self.chosen {
+            !open && panel && stage.settled(app)
+        } else {
+            open && entry.is_some() && !panel
+        })
+    }
+}
+
+/// A window that needs a volume of the slices.
+struct Volume {
+    name: &'static str,
+    kind: Kind,
+    /// Its tab, counted from 1 in each kind.
+    tab: u32,
+    command: fn(SeriesId) -> feature::Command,
+    refused: bool,
+}
+
+/// What has to say that the values were changed.
+fn changed(name: &'static str, kind: Kind, tab: u32) -> Volume {
+    Volume {
+        name,
+        kind,
+        tab,
+        command: feature::Command::OpenSeries,
+        refused: false,
+    }
+}
+
+/// What the size by hand forbids.
+fn refused(name: &'static str, kind: Kind, tab: u32) -> Volume {
+    Volume {
+        refused: true,
+        ..changed(name, kind, tab)
+    }
+}
+
+impl Volume {
+    fn error(&self, app: &App) -> Option<String> {
+        let f = &app.features;
+        match self.kind {
+            Kind::Mpr => f.mpr.window(self.tab)?.error(),
+            Kind::Volume3d => f.volume3d.window(self.tab)?.error(),
+            _ => f.cpr.window(self.tab)?.error(),
+        }
+    }
+
+    /// What is written on its picture.
+    fn marks(&self, app: &App) -> Option<Vec<String>> {
+        let f = &app.features;
+        Some(match self.kind {
+            Kind::Mpr => {
+                let scene = f.mpr.window(self.tab)?.scene()?;
+                scene.marks(viewer_mpr::View::Axial)
+            }
+            Kind::Volume3d => {
+                let marks = f.volume3d.window(self.tab)?.scene()?.marks();
+                marks.into_iter().map(str::to_owned).collect()
+            }
+            _ => f.cpr.window(self.tab)?.marks(),
+        })
+    }
+}
+
+impl Step for Volume {
+    fn name(&self) -> String {
+        self.name.into()
+    }
+
+    fn slow_by_nature(&self) -> bool {
+        true
+    }
+
+    fn limit(&self) -> std::time::Duration {
+        super::volume3d::FULL_LIMIT
+    }
+
     fn begin(&mut self, stage: &mut Stage, app: &mut App, _: &egui::Context) -> Result<(), String> {
-        let view = stage.view(app).ok_or("no open study")?;
-        let series = view.series_named("Slices").ok_or("no such series")?;
+        let series = named(stage, app, |s| s == "Slices")?;
         // What a tab refuses ends the flow.
-        stage.tab = (!self.refused).then_some(FeatureTab(Kind::Mpr, self.tab));
-        let command = feature::Command::OpenSeries(series);
-        app.request(Request::To(Kind::Mpr, command));
+        stage.tab = (!self.refused).then_some(FeatureTab(self.kind, self.tab));
+        app.request(Request::To(self.kind, (self.command)(series)));
         Ok(())
     }
 
     fn done(&mut self, _: &mut Stage, app: &mut App, _: &egui::Context) -> Result<bool, String> {
-        let tab = FeatureTab(Kind::Mpr, self.tab);
-        let window = app.features.mpr.window(self.tab);
         if self.refused {
-            return Ok(window.is_some_and(|w| w.error().is_some()));
+            return Ok(self.error(app).is_some());
         }
+        let tab = FeatureTab(self.kind, self.tab);
         // The images are behind it, so nobody asks whether they are ready.
-        let ready = app.features.get(Kind::Mpr).settled();
-        Ok(app.feature_window(tab) == Some(false) && ready)
+        let ready = app.features.get(self.kind).settled();
+        if app.feature_window(tab) != Some(false) || !ready {
+            return Ok(false);
+        }
+        if self.kind == Kind::Cpr {
+            let window = app.features.cpr.window_mut(self.tab);
+            let window = window.ok_or("no window")?;
+            if window.curve.points().is_empty() {
+                // Through the slices, from one corner to the other.
+                let ends = [[-30.0, -40.0, 4.0], [0.0, 10.0, 9.0], [35.0, 40.0, 14.0]];
+                return match window.curve.replace(&ends) {
+                    true => Ok(false),
+                    false => Err("the path was refused".into()),
+                };
+            }
+        }
+        Ok(true)
     }
 
     fn check(
@@ -341,26 +593,36 @@ impl Step for Planes {
         app: &mut App,
         _: &[super::Picture],
     ) -> Result<(), String> {
-        let window = app.features.mpr.window(self.tab).ok_or("no MPR window")?;
         if self.refused {
-            let why = window.error().ok_or("it was not refused")?;
+            let why = self.error(app).ok_or("it was not refused")?;
             stage.note = Some(why.clone());
             // Its failure would end the flow at the next one.
-            app.request(Request::Close(FeatureTab(Kind::Mpr, self.tab)));
-            return match why.contains("by hand") {
+            app.request(Request::Close(FeatureTab(self.kind, self.tab)));
+            return match why.contains("calibrated by hand") {
                 true => Ok(()),
                 false => Err(why),
             };
         }
-        let marks = window
-            .scene()
-            .ok_or("no volume")?
-            .marks(viewer_mpr::View::Axial);
+        let marks = self.marks(app).ok_or("no volume")?;
         match marks.iter().any(|m| m == viewer_engine::CHANGED) {
             true => Ok(()),
             false => Err(format!("only {marks:?} is said")),
         }
     }
+}
+
+fn named(stage: &Stage, app: &App, is: fn(&str) -> bool) -> Result<SeriesId, String> {
+    let view = stage.view(app).ok_or("no open study")?;
+    let row = view.series_rows().iter().find(|s| is(&s.description));
+    Ok(row.ok_or("no such series")?.id)
+}
+
+/// Over the images of the only tile.
+fn fuse(stage: &Stage, app: &mut App, over: fn(&str) -> bool) -> Result<(), String> {
+    let series = named(stage, app, over)?;
+    let id = stage.view.ok_or("no open study")?;
+    app.with_view(id, |v, s| v.fuse(0, series, s));
+    Ok(())
 }
 
 /// To the images again.

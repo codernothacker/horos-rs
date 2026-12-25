@@ -4,7 +4,7 @@ use super::Rois;
 use crate::look::widgets;
 use crate::theme;
 use crate::viewer;
-use eframe::egui::{self, Align2, Area, Order, RichText, ScrollArea, Ui, vec2};
+use eframe::egui::{self, Align, Align2, Area, Order, RichText, ScrollArea, Ui, vec2};
 
 const WIDTH: f32 = 300.0;
 
@@ -14,6 +14,18 @@ impl Rois {
     pub(super) fn floating(
         &self,
         ui: &Ui,
+        name: &'static str,
+        title: &str,
+        content: impl FnOnce(&mut Ui),
+    ) -> bool {
+        self.floating_on(ui, Align::Min, name, title, content)
+    }
+
+    /// At first on this side of the image.
+    pub(super) fn floating_on(
+        &self,
+        ui: &Ui,
+        side: Align,
         name: &'static str,
         title: &str,
         content: impl FnOnce(&mut Ui),
@@ -44,7 +56,10 @@ impl Rois {
         } else {
             // Below the date and the name of the series.
             rows.min = (rows.min + 100.0).min(rows.max - 300.0);
-            (free.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER)
+            match side {
+                Align::Max => (free.right_center() - vec2(26.0, 0.0), Align2::RIGHT_CENTER),
+                _ => (free.left_center() + vec2(26.0, 0.0), Align2::LEFT_CENTER),
+            }
         };
         // The small pictures of the series are left of the images.
         let may = egui::Rect::from_x_y_ranges(images.left()..=window.right(), rows);

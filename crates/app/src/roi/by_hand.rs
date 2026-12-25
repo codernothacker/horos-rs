@@ -190,6 +190,23 @@ pub fn back_up(root: &Path) {
     }
 }
 
+/// The moment at which something was made of the images, such as a volume.
+pub struct AsOf(Arc<Book>, u64);
+
+impl AsOf {
+    /// In the library with this folder.
+    pub fn now(root: &Path) -> Self {
+        let book = Book::open(root);
+        let revision = book.revision();
+        Self(book, revision)
+    }
+
+    /// Whether nothing was set by hand since then.
+    pub fn is_current(&self) -> bool {
+        self.0.revision() == self.1
+    }
+}
+
 impl Book {
     /// That of a library. Read once, when the library is opened.
     pub fn open(root: &Path) -> Arc<Self> {
