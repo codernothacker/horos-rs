@@ -61,6 +61,8 @@ pub enum Error {
     Redirects,
     #[error("the server passes on to an address without protection. That was refused")]
     RedirectNotProtected,
+    #[error("the server passes on to another server. That was refused")]
+    RedirectElsewhere,
     #[error("a public server passes on into the private network. That was refused")]
     RedirectInside,
     #[error("the answer is a web page and not images. Perhaps the server asks to log in")]

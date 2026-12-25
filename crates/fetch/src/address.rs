@@ -182,6 +182,12 @@ impl Address {
         }
     }
 
+    /// The server is this computer: nothing that is sent to it leaves it.
+    pub fn is_here(&self) -> bool {
+        let ip: Option<IpAddr> = self.host.parse().ok();
+        self.host == "localhost" || ip.is_some_and(|ip| ip.is_loopback())
+    }
+
     pub(crate) fn same_server(&self, other: &Self) -> bool {
         (self.secure, &self.host, self.port) == (other.secure, &other.host, other.port)
     }
@@ -285,6 +291,27 @@ fn public6(ip: Ipv6Addr) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn on_this_computer() {
+        let here = |text: &str| text.parse::<Address>().unwrap().is_here();
+        for text in [
+            "http://127.0.0.1/",
+            "http://LocalHost:8042/x",
+            "http://[::1]:1/",
+        ] {
+            assert!(here(text), "{text}");
+        }
+        for text in [
+            "http://127.0.0.1.example/",
+            "http://localhost.example/",
+            "http://192.168.0.1/",
+            "http://0.0.0.0/",
+            "http://[::2]/",
+        ] {
+            assert!(!here(text), "{text}");
+        }
+    }
 
     fn parts(text: &str) -> (bool, String, u16, String) {
         let a: Address = text.parse().unwrap();

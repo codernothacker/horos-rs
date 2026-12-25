@@ -98,6 +98,8 @@ pub struct Fetch<'a> {
     pub ask: Ask<'a>,
     /// The person has agreed to an address without protection.
     pub plain: bool,
+    /// Only this server is asked, with the same protection and port, wherever it passes on to.
+    pub stays: bool,
     pub limits: Limits,
     /// Bytes free on the drive of the file.
     pub free: &'a dyn Fn() -> io::Result<u64>,
@@ -211,6 +213,9 @@ impl Fetch<'_> {
                     let next = address.join(to)?;
                     if address.secure && !next.secure {
                         return Err(Error::RedirectNotProtected);
+                    }
+                    if self.stays && !next.same_server(self.address) {
+                        return Err(Error::RedirectElsewhere);
                     }
                     address = next;
                 }
@@ -521,6 +526,7 @@ pub fn fuzz(data: &[u8], out: &mut File) {
         login: Some(&login),
         ask: Ask::default(),
         plain: true,
+        stays: false,
         limits: Limits {
             download: 1 << 20,
             ..Limits::default()

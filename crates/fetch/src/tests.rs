@@ -81,6 +81,7 @@ struct Asked<'a> {
     login: Option<&'a Login>,
     ask: Ask<'a>,
     plain: bool,
+    stays: bool,
     limits: Limits,
     cancel: &'a AtomicBool,
     resolve: fn(&str, u16) -> io::Result<Vec<Place>>,
@@ -95,6 +96,7 @@ impl<'a> Asked<'a> {
             login: None,
             ask: Ask::default(),
             plain: true,
+            stays: false,
             limits: limits(),
             cancel: &NO,
             resolve: no_places,
@@ -111,6 +113,7 @@ impl<'a> Asked<'a> {
             login: self.login,
             ask: self.ask,
             plain: self.plain,
+            stays: self.stays,
             limits: self.limits,
             free: &|| Ok(1 << 30),
             cancel: self.cancel,
@@ -273,6 +276,33 @@ fn passed_on() {
     ));
     let (at, _) = serve(vec![moved("file:///etc/passwd")], None);
     assert!(matches!(Asked::new(&plain(at)).run(), Err(Error::Scheme)));
+}
+
+/// What asks a node goes to the node alone.
+#[test]
+fn passed_on_within_one_server() {
+    let ok = b"HTTP/1.1 200 OK\r\nContent-Length: 5\r\n\r\nhello".to_vec();
+    let run = |to: &str| {
+        let (at, _) = serve(vec![moved(to), ok.clone()], None);
+        let address = plain(at);
+        let ask = Asked {
+            stays: true,
+            ..Asked::new(&address)
+        };
+        ask.run()
+    };
+    assert_eq!(run("/b?c").unwrap(), b"hello");
+    let (other, asked) = serve(vec![ok.clone()], None);
+    let port = other.port();
+    // Another port, another name of the same computer, and another protection.
+    for to in [
+        format!("http://{other}/"),
+        format!("http://localhost:{port}/"),
+        format!("https://{other}/"),
+    ] {
+        assert!(matches!(run(&to), Err(Error::RedirectElsewhere)), "{to}");
+    }
+    assert!(asked.try_recv().is_err());
 }
 
 /// Where the names of the test below lead.
@@ -486,6 +516,7 @@ fn what_the_answer_is() {
             pin: None,
         },
         plain: true,
+        stays: false,
         limits: limits(),
         free: &|| Ok(1 << 30),
         cancel: &AtomicBool::new(false),

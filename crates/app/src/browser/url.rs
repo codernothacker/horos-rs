@@ -185,6 +185,7 @@ fn fetch(
         login,
         ask: Default::default(),
         plain,
+        stays: false,
         limits,
         free: &free,
         cancel: &progress.cancel,
