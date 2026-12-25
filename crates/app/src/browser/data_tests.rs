@@ -303,11 +303,6 @@ fn where_a_user_of_horos_looks() {
     select(&mut p, &[0, 1]);
     show_menu_bar(&mut p);
     open_menu(&mut p, "File");
-    entry_with_menu(&mut p, "Albums");
-    p.run_steps(4);
-    for name in ["Save Albums…", "Import Albums…"] {
-        p.get_by_label(name);
-    }
     entry_with_menu(&mut p, "Import");
     p.run_steps(4);
     for name in ["Import Raw Data…", "Import from URL…"] {
@@ -315,11 +310,16 @@ fn where_a_user_of_horos_looks() {
     }
     entry_with_menu(&mut p, "Selected Exam");
     p.run_steps(4);
-    for name in [
-        "Merge Selected Studies…",
-        "Compress DICOM files…",
-        "Decompress DICOM files…",
-    ] {
+    p.get_by_label("Merge Selected Studies…");
+    entry_with_menu(&mut p, "DICOM files");
+    p.run_steps(4);
+    for name in ["Compress DICOM files…", "Decompress DICOM files…"] {
+        p.get_by_label(name);
+    }
+    // Last, because the entry there begins with "Import" too.
+    entry_with_menu(&mut p, "Albums");
+    p.run_steps(4);
+    for name in ["Save Albums…", "Import Albums…"] {
         p.get_by_label(name);
     }
 }

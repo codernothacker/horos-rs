@@ -218,15 +218,17 @@ impl Browser {
         {
             self.show_merged();
         }
-        let hint = "Without loss. Files that are compressed with loss stay as they are.";
-        for (text, how) in [
-            ("Compress DICOM files…", viewer_media::Recode::Compress),
-            ("Decompress DICOM files…", viewer_media::Recode::Decompress),
-        ] {
-            if ui.button(text).on_hover_text(hint).clicked() {
-                self.ask_pack(how);
+        search::sub(ui, "DICOM files", |ui| {
+            let hint = "Without loss. Files that are compressed with loss stay as they are.";
+            for (text, how) in [
+                ("Compress DICOM files…", viewer_media::Recode::Compress),
+                ("Decompress DICOM files…", viewer_media::Recode::Decompress),
+            ] {
+                if ui.button(text).on_hover_text(hint).clicked() {
+                    self.ask_pack(how);
+                }
             }
-        }
+        });
         search::sub(ui, "Add to album", |ui| {
             let overview = Arc::clone(&self.overview);
             for album in &overview.albums {
