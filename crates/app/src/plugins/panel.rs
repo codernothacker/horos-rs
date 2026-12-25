@@ -983,7 +983,8 @@ impl Lines<'_> {
     }
 
     fn is_number(&self, line: usize, column: usize) -> bool {
-        let row = line.checked_sub(1).and_then(|r| self.table.rows.get(r));
+        // A heading stands as the first row below it.
+        let row = self.table.rows.get(line.saturating_sub(1));
         let cell = row.and_then(|r| r.get(column));
         matches!(cell, Some(viewer_plugin::Cell::Number(_)))
     }

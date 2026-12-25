@@ -333,7 +333,7 @@ fn what_is_set_by_hand_is_told_to_the_plug_in_and_with_its_results() {
     }
 
     assert_eq!(answers(&mut p, "Size "), "yes");
-    p.get_by_label("Size of the pixels calibrated by hand of the image.");
+    p.get_by_label("Size of the pixels calibrated by hand.");
     assert_eq!(answers(&mut p, "Value "), "no");
     run(&mut p, "Sizes", true);
     panel(&mut p).begin();

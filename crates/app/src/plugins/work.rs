@@ -219,13 +219,13 @@ impl ByHand {
     /// For what is computed from them. In the words of the images themselves.
     pub fn note(self) -> Option<String> {
         let count = |n: usize| match self.images {
-            1 => "of the image".to_owned(),
-            all => format!("in {n} of {all} images"),
+            1 => String::new(),
+            all => format!(" in {n} of {all} images"),
         };
-        let values = (self.values > 0).then(|| format!("{CHANGED} {}.", count(self.values)));
+        let values = (self.values > 0).then(|| format!("{CHANGED}{}.", count(self.values)));
         let sizes = (self.sizes > 0).then(|| {
             format!(
-                "Size of the pixels calibrated by hand {}.",
+                "Size of the pixels calibrated by hand{}.",
                 count(self.sizes)
             )
         });
