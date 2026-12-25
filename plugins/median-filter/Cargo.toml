@@ -1,0 +1,13 @@
+[package]
+name = "median-filter"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+doctest = false
+
+[dependencies]
+viewer-plugin-guest = { path = "../guest" }

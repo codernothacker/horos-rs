@@ -30,6 +30,7 @@ viewer-film = { path = "../film" }
 viewer-report = { path = "../report" }
 viewer-pacs = { path = "../pacs" }
 viewer-web = { path = "../web" }
+viewer-plugin = { path = "../plugin" }
 viewer-render = { path = "../render" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 # Without the x11 and wayland features, so the app builds on Windows and macOS only.
@@ -95,3 +96,5 @@ egui_kittest = "0.38"
 rusqlite = { version = "0.41", features = ["bundled"] }
 # Servers for the tests of PACS.
 viewer-net = { path = "../net" }
+# Small plug-ins, written as text.
+wat = "1"

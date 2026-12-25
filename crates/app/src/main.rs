@@ -30,6 +30,7 @@ mod opening;
 mod overflow;
 mod pacs;
 mod place;
+mod plugins;
 mod print;
 mod prototype;
 mod report;

@@ -1,0 +1,21 @@
+{
+  "interface": 1,
+  "id": "example.series-table",
+  "name": "Table of Series",
+  "version": "1.0.0",
+  "author": "Example of this program",
+  "description": "One row for each series of the study: what it is, how large its pixels are, how much of the body it covers, and the values of its middle image.",
+  "kind": "database",
+  "works_on": "study",
+  "gives": ["table"],
+  "memory_mb": 256,
+  "seconds": 120,
+  "parameters": [
+    {
+      "id": "values",
+      "name": "Values of the middle image",
+      "hint": "Reads one image of each series",
+      "kind": { "switch": { "default": true } }
+    }
+  ]
+}

@@ -1,0 +1,22 @@
+{
+  "interface": 1,
+  "id": "example.median-filter",
+  "name": "Median Filter",
+  "version": "1.0.0",
+  "author": "Example of this program",
+  "description": "Each pixel becomes the median of the pixels around it. This takes away noise and keeps edges, but also small things such as thin vessels. At the edge the last pixels are repeated.",
+  "kind": "imageFilter",
+  "works_on": "series",
+  "gives": ["images"],
+  "memory_mb": 64,
+  "seconds": 1200,
+  "parallel": true,
+  "parameters": [
+    {
+      "id": "radius",
+      "name": "Radius",
+      "hint": "1 takes 3 x 3 pixels, 2 takes 5 x 5, 3 takes 7 x 7",
+      "kind": { "number": { "default": 1, "min": 1, "max": 3, "unit": "px" } }
+    }
+  ]
+}

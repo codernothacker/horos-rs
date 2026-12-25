@@ -21,6 +21,7 @@ mod movie;
 mod mpr;
 mod network;
 mod pacs;
+mod plugins;
 mod print;
 mod report;
 mod restart;
@@ -498,6 +499,7 @@ impl Flow {
             FlowPart::Tools => tools::steps(),
             FlowPart::Home => home::steps(),
             FlowPart::Data => data::steps(),
+            FlowPart::Plugins => plugins::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

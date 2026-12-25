@@ -1247,7 +1247,6 @@ impl App {
     }
 
     /// The command search is open.
-    #[cfg(test)]
     pub fn searches(&self) -> bool {
         self.search.is_some()
     }
@@ -1367,6 +1366,15 @@ impl App {
         self.features.movie.look_at_rois(rois, settings);
         let front = |id: ViewId| views.get(&id.0).and_then(StudyView::front);
         self.features.meta_data.follow(front);
+        // Lent out, because it works with the views.
+        let mut plugins = std::mem::take(&mut self.features.plugins);
+        for id in plugins.views() {
+            self.with_view(id, |view, services| plugins.with_view(view, services));
+            if self.view(id).is_none() {
+                plugins.view_gone(id);
+            }
+        }
+        self.features.plugins = plugins;
         self.with_features(|features, cx| {
             features.cpr.know(&features.mpr);
             features.volume3d.know(&features.mpr);
@@ -1805,6 +1813,7 @@ impl App {
             Tab::View(id) => {
                 let requests =
                     self.with_drawn_view(id, own_window, keys, |view, cx| view.ui(ui, cx));
+                self.with_features(|features, cx| features.plugins.float(ui, id, cx));
                 requests.into_iter().map(|r| (id, r)).collect()
             }
             Tab::Feature(tab) => {
@@ -1920,6 +1929,7 @@ impl App {
             full_screen,
             pair: partner,
             others: self.views.values().map(|v| (v.id, v.title())).collect(),
+            plugins: self.features.plugins.offers(),
             requests: Vec::new(),
         };
         work(&mut view, &mut cx);

@@ -7,7 +7,7 @@ use crate::feature::{self, Command, FeatureTab, Kind, Planes};
 use crate::look::search::{self, Answer, Search};
 use crate::tasks::Message;
 use crate::viewer::{StudyView, ViewContext, ViewId, ViewRequest};
-use crate::{mail, metadata, movie, pacs, theme, toolbar, web};
+use crate::{mail, metadata, movie, pacs, plugins, theme, toolbar, web};
 use eframe::egui::{
     self, Button, Key, KeyboardShortcut, Margin, MenuBar, Modifiers, Ui, ViewportCommand,
     ViewportId,
@@ -135,7 +135,8 @@ impl App {
                 } else {
                     self.menu_keys(ui, front);
                 }
-                MenuBar::new().ui(ui, |ui| self.menus(ui, front));
+                // In two lines where the window is very narrow.
+                MenuBar::new().ui(ui, |ui| ui.horizontal_wrapped(|ui| self.menus(ui, front)));
             });
         self.search_ui(ui.ctx(), front);
     }
@@ -237,6 +238,16 @@ impl App {
         ui.add_enabled_ui(view, |ui| {
             search::sub(ui, "ROI", |ui| {
                 self.in_view(front, |view, cx| view.roi_menu(ui, cx));
+            });
+        });
+        search::sub(ui, "Plugins", |ui| {
+            let study = match self.about(front)[..] {
+                [study] => Some(study),
+                _ => None,
+            };
+            let offers = self.features.plugins.offers();
+            self.with_features(|_, cx| {
+                plugins::entries(ui, cx.services, &offers, study, front.view);
             });
         });
         search::sub(ui, "Recent Studies", |ui| {
