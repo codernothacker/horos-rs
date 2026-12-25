@@ -1,0 +1,400 @@
+//! What changes how studies and files are kept: with clicks, in the whole program.
+
+use super::tests::{click, enabled, files, idle, key, library, select, small, study, total};
+use crate::roi;
+use crate::testing::*;
+use eframe::egui::{self, Key, Modifiers};
+use egui_kittest::kittest::Queryable;
+use viewer_library::StudyId;
+
+const NONE: Modifiers = Modifiers::NONE;
+
+fn ask_merge(p: &mut Program) {
+    app(p).browser.ask_merge();
+    idle(p);
+}
+
+#[test]
+fn studies_of_two_patients_are_merged_only_after_a_decision() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 4);
+    let before: Vec<StudyId> = (0..4).map(|i| study(&mut p, i)).collect();
+    let names: Vec<String> = (0..2)
+        .map(|i| app(&mut p).browser.row(i).unwrap().patient_name.clone())
+        .collect();
+    let kept = files(&folder.path().join("library"));
+    select(&mut p, &[0, 1]);
+    ask_merge(&mut p);
+    p.get_by_label("These studies may be of different patients");
+    // Both are seen beside each other.
+    p.get_by_label("Not the same: name and ID. Compare them here.");
+    let places: Vec<egui::Rect> = names
+        .iter()
+        .map(|n| {
+            let shown = viewer_library::display_name(n);
+            let all: Vec<_> = p.query_all_by_label(&shown).map(|n| n.rect()).collect();
+            *all.last().unwrap()
+        })
+        .collect();
+    assert!((places[0].center().y - places[1].center().y).abs() < 3.0);
+    // Enter does not merge, and without the tick nobody can.
+    assert!(p.get_by_label("Cancel").is_focused());
+    assert!(!enabled(&p, "Merge in spite of the differences"));
+    key(&mut p, NONE, Key::Enter);
+    assert_eq!(total(&mut p), 4);
+    ask_merge(&mut p);
+    click(&mut p, "Study 2");
+    click(
+        &mut p,
+        "I have compared the patients, and these studies belong together",
+    );
+    click(&mut p, "Merge in spite of the differences");
+    assert_eq!(total(&mut p), 3);
+    let lib = library(&mut p);
+    // They stand there in the order in which they came into the library.
+    let (first, second) = (before[0].min(before[1]), before[0].max(before[1]));
+    assert_eq!(lib.shown_in(first), second);
+    let row = lib.study(second).unwrap().unwrap();
+    assert!(row.merged_patients && row.merged_count == 1);
+    // Also where there is room for the first words only.
+    let series = lib.series(second).unwrap();
+    let titles: Vec<String> = series.iter().map(super::words::series).collect();
+    let marked = titles.iter().filter(|t| t.starts_with("OTHER PATIENT "));
+    assert_eq!((marked.count(), titles.len()), (1, 2), "{titles:?}");
+    assert_eq!(files(&folder.path().join("library")), kept);
+
+    // It is seen in the list, and can be taken apart.
+    let index = (0..3)
+        .find(|i| study(&mut p, *i) == second)
+        .expect("in the list");
+    select(&mut p, &[index]);
+    app(&mut p).browser.show_merged();
+    idle(&mut p);
+    p.get_by_label("Merged Studies");
+    p.get_by_label_contains("Another patient");
+    click(&mut p, "Take out");
+    assert_eq!(total(&mut p), 4);
+    let after: Vec<StudyId> = (0..4).map(|i| study(&mut p, i)).collect();
+    assert_eq!(after, before);
+}
+
+#[test]
+fn a_question_about_studies_that_changed_merges_nothing() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    let ids: Vec<StudyId> = (0..3).map(|i| study(&mut p, i)).collect();
+    select(&mut p, &[0, 1]);
+    ask_merge(&mut p);
+    // Another window merges one of them meanwhile: it now has a third patient.
+    library(&mut p).merge_studies(ids[1], &[ids[2]]).unwrap();
+    click(
+        &mut p,
+        "I have compared the patients, and these studies belong together",
+    );
+    click(&mut p, "Merge in spite of the differences");
+    idle(&mut p);
+    let lib = library(&mut p);
+    assert_eq!(lib.shown_in(ids[0]), ids[0]);
+    assert!(
+        p.query_by_label_contains("the studies have changed")
+            .is_some()
+    );
+}
+
+/// Regions on a merged study are kept with the study of their images, so they are still
+/// there when it is taken apart.
+#[test]
+fn regions_stay_with_the_study_of_their_images() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    let ids: Vec<StudyId> = (0..2).map(|i| study(&mut p, i)).collect();
+    let lib = library(&mut p);
+    lib.merge_studies(ids[0], &[ids[1]]).unwrap();
+    let saved = roi::save_one_on_every_image(&lib, ids[0]);
+    assert_eq!(saved, 2);
+    assert_eq!(roi::saved_regions(&lib, ids[0]), 2);
+    let own = |study| {
+        let mut own = lib.study_files(study).unwrap();
+        own.retain(|f| f.study == study && !f.has_pixels);
+        own.len()
+    };
+    assert_eq!((own(ids[0]), own(ids[1])), (1, 1));
+    lib.unmerge(&[ids[1]]).unwrap();
+    assert_eq!(roi::saved_regions(&lib, ids[0]), 1);
+    assert_eq!(roi::saved_regions(&lib, ids[1]), 1);
+}
+
+/// Until so many studies are there, and nothing goes on.
+fn all_in(p: &mut Program, studies: u32) {
+    until(p, "everything is imported", |a| {
+        a.browser.idle() && a.importing().is_none() && a.browser.total() == Some(studies)
+    });
+}
+
+fn incoming(folder: &std::path::Path) -> usize {
+    let folder = folder.join("library").join(viewer_library::MADE);
+    folder.read_dir().map_or(0, Iterator::count)
+}
+
+#[test]
+fn compressed_and_back_with_clicks() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    let id = study(&mut p, 0);
+    let lib = library(&mut p);
+    let syntax = || lib.study_files(id).unwrap()[0].transfer_syntax_uid.clone();
+    let before = syntax();
+    select(&mut p, &[0]);
+    for how in [
+        viewer_media::Recode::Compress,
+        viewer_media::Recode::Decompress,
+    ] {
+        app(&mut p).browser.ask_pack(how);
+        p.run_steps(3);
+        assert!(p.get_by_label("Cancel").is_focused());
+        let (button, done) = match how {
+            viewer_media::Recode::Compress => ("Compress 1 study", "1 file was compressed"),
+            viewer_media::Recode::Decompress => ("Decompress 1 study", "1 file was decompressed"),
+        };
+        click(&mut p, button);
+        idle(&mut p);
+        let said = app(&mut p).browser.packing_said().unwrap();
+        assert!(said.starts_with(done), "{said}");
+        match how {
+            // JPEG 2000 without loss.
+            viewer_media::Recode::Compress => assert_eq!(syntax(), "1.2.840.10008.1.2.4.90"),
+            viewer_media::Recode::Decompress => assert_eq!(syntax(), before),
+        }
+        click(&mut p, "Close");
+    }
+}
+
+#[test]
+fn albums_through_a_file() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    let ids: Vec<StudyId> = (0..3).map(|i| study(&mut p, i)).collect();
+    let file = folder.path().join("DatabaseAlbums.albums");
+    app(&mut p)
+        .browser
+        .create_album("Teaching", ids[..2].to_vec());
+    idle(&mut p);
+    app(&mut p).browser.save_albums(file.clone());
+    idle(&mut p);
+    let said = app(&mut p).browser.said().unwrap().to_owned();
+    assert!(said.contains("names of the patients"), "{said}");
+    let album = app(&mut p).browser.album_named("Teaching").unwrap();
+    app(&mut p).browser.delete_album(album);
+    idle(&mut p);
+    app(&mut p).browser.import_albums(file.clone());
+    idle(&mut p);
+    p.get_by_label("New album with 2 studies");
+    // Nothing is added before the answer.
+    assert_eq!(library(&mut p).albums().unwrap().len(), 0);
+    click(&mut p, "Add 1 album");
+    idle(&mut p);
+    assert!(app(&mut p).browser.album_named("Teaching").is_some());
+    app(&mut p).browser.import_albums(file.clone());
+    idle(&mut p);
+    p.get_by_label("Everything that can be added is there already.");
+    click(&mut p, "Close");
+    std::fs::write(&file, "no albums").unwrap();
+    app(&mut p).browser.import_albums(file);
+    idle(&mut p);
+    p.get_by_label_contains("The file cannot be used");
+}
+
+#[test]
+fn raw_data_with_a_look_at_it_first() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 1);
+    let file = folder.path().join("a.raw");
+    // Three images of 40 by 30, one byte each, behind ten others.
+    let bytes: Vec<u8> = (0..10 + 3 * 1200).map(|i| (i % 251) as u8).collect();
+    std::fs::write(&file, &bytes).unwrap();
+    app(&mut p).browser.open_raw(file.clone());
+    idle(&mut p);
+    p.get_by_label_contains("Something is too large");
+    assert!(!enabled(&p, "Import 1 image"));
+    let dialog = app(&mut p).browser.raw_dialog().unwrap();
+    (dialog.format.width, dialog.format.height) = (40, 30);
+    dialog.format.kind = viewer_dicom_core::RawKind::U8;
+    dialog.name = "Example^Raw".into();
+    idle(&mut p);
+    click(&mut p, "Use 3 images");
+    click(&mut p, "Skip 10 bytes at the beginning");
+    p.get_by_label_contains("fit the 3610 bytes of the file exactly");
+    p.get_by_label("Preview");
+    click(&mut p, "Import 3 images");
+    all_in(&mut p, 2);
+    let row = (0..2).map(|i| app(&mut p).browser.row(i).unwrap().clone());
+    let row = row.into_iter().find(|r| r.patient_name == "Example^Raw");
+    let row = row.unwrap();
+    assert_eq!((row.image_count, row.patient_id.as_str()), (3, "RD0001"));
+    until(&mut p, "nothing is left", |_| incoming(folder.path()) == 0);
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+}
+
+/// The program ended after the files were made, and before they were imported, or while they
+/// were made.
+#[test]
+fn what_was_made_is_imported_by_the_next_start() {
+    let folder = tempfile::tempdir().unwrap();
+    let place = folder.path().join("library").join(viewer_library::MADE);
+    for name in ["2.25.1", "2.25.2.part"] {
+        make_test_data::browser::make_some(&place.join(name), 2).unwrap();
+    }
+    let mut p = start(folder.path().join("library"), Vec::new());
+    until(&mut p, "the library", |a| a.library().is_some());
+    p.run_steps(3);
+    all_in(&mut p, 2);
+    until(&mut p, "nothing is left", |_| incoming(folder.path()) == 0);
+}
+
+#[test]
+fn from_a_web_address() {
+    use std::io::{Read, Write};
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 1);
+    let more = folder.path().join("more");
+    make_test_data::browser::make_some(&more, 3).unwrap();
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    for file in files(&more) {
+        let name = format!("../{}", file.file_name().unwrap().to_str().unwrap());
+        zip.start_file(name, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(&std::fs::read(file).unwrap()).unwrap();
+    }
+    let zip = zip.finish().unwrap().into_inner();
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for answer in ["404 Not Found", "200 OK"] {
+            let (mut tcp, _) = listener.accept().unwrap();
+            let _ = tcp.read(&mut [0; 4096]);
+            let head = format!("HTTP/1.1 {answer}\r\nContent-Length: {}\r\n\r\n", zip.len());
+            let _ = tcp.write_all(head.as_bytes());
+            let _ = tcp.write_all(&zip);
+        }
+    });
+    app(&mut p).browser.ask_url();
+    p.run_steps(3);
+    assert!(!enabled(&p, "Fetch"));
+    let dialog = app(&mut p).browser.url_dialog().unwrap();
+    dialog.address = format!("http://127.0.0.1:{port}/study?patient=EX-SECRET");
+    p.run_steps(2);
+    // Enter at the question does not send anything.
+    click(&mut p, "Fetch");
+    p.get_by_label("Fetch without protection?");
+    assert!(p.get_by_label("Cancel").is_focused());
+    key(&mut p, NONE, Key::Enter);
+    click(&mut p, "Fetch");
+    click(&mut p, "Fetch without protection");
+    idle(&mut p);
+    p.get_by_label("Nothing was imported: the server answered with the error 404.");
+    assert_eq!(incoming(folder.path()), 0);
+    click(&mut p, "Fetch");
+    click(&mut p, "Fetch without protection");
+    all_in(&mut p, 3);
+    // Neither here nor in the folder of the library is the address kept.
+    let said = app(&mut p).browser.said().unwrap_or_default().to_owned();
+    assert!(!said.contains("SECRET"));
+}
+
+#[test]
+fn where_a_user_of_horos_looks() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 2);
+    select(&mut p, &[0, 1]);
+    show_menu_bar(&mut p);
+    open_menu(&mut p, "File");
+    entry_with_menu(&mut p, "Import");
+    p.run_steps(4);
+    for name in ["Import Raw Data…", "Import from URL…"] {
+        p.get_by_label(name);
+    }
+    entry_with_menu(&mut p, "Selected Exam");
+    p.run_steps(4);
+    p.get_by_label("Merge Selected Studies…");
+    entry_with_menu(&mut p, "DICOM files");
+    p.run_steps(4);
+    for name in ["Compress DICOM files…", "Decompress DICOM files…"] {
+        p.get_by_label(name);
+    }
+    // Last, because the entry there begins with "Import" too.
+    entry_with_menu(&mut p, "Albums");
+    p.run_steps(4);
+    for name in ["Save Albums…", "Import Albums…"] {
+        p.get_by_label(name);
+    }
+}
+
+/// The patient has an older study, so the row stays. The merged study must not stay selected
+/// with it.
+#[test]
+fn a_merged_study_does_not_stay_selected_on_the_page_of_patients() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 3);
+    app(&mut p).settings_mut().browser.view = super::View::Patients;
+    p.run_steps(3);
+    idle(&mut p);
+    let raw = folder.path().join("a.raw");
+    std::fs::write(&raw, [7; 64]).unwrap();
+    let format = viewer_dicom_core::RawFormat {
+        width: 8,
+        height: 8,
+        frames: 1,
+        kind: viewer_dicom_core::RawKind::U8,
+        big_endian: false,
+        offset: 0,
+        spacing: [1.0, 1.0],
+        distance: 1.0,
+    };
+    let mut n = 0;
+    let mut uid = || {
+        n += 1;
+        Ok(format!("2.25.815{n}"))
+    };
+    let more = folder.path().join("more");
+    for date in ["19990101", "20010101"] {
+        let about = viewer_dicom_core::RawAbout {
+            patient_name: "Example^Twice",
+            patient_id: "TWICE",
+            study_description: date,
+            date,
+            time: "120000",
+        };
+        let more = more.join(date);
+        std::fs::create_dir_all(&more).unwrap();
+        let mut file = std::fs::File::open(&raw).unwrap();
+        let no = Default::default();
+        viewer_dicom_core::raw_to_dicom(&format, &mut file, &about, &more, &mut uid, &no, &|_| {})
+            .unwrap();
+    }
+    app(&mut p).import(vec![more]);
+    until(&mut p, "import", |a| a.report.is_some());
+    app(&mut p).report = None;
+    idle(&mut p);
+    assert_eq!(total(&mut p), 4, "patients");
+    let lib = library(&mut p);
+    let rows: Vec<_> = (0..4)
+        .map(|i| app(&mut p).browser.row(i).unwrap().clone())
+        .collect();
+    let first = rows
+        .iter()
+        .find(|r| r.patient_id == "TWICE")
+        .unwrap()
+        .clone();
+    assert_eq!(first.study_date, "20010101");
+    assert_eq!(lib.studies_of_patient(first.id).unwrap().len(), 2);
+
+    let place = (0..4).find(|i| study(&mut p, *i) == first.id).unwrap();
+    let other = (place + 1) % 4;
+    let into = study(&mut p, other);
+    select(&mut p, &[place, other]);
+    lib.merge_studies(into, &[first.id]).unwrap();
+    app(&mut p).browser.refresh();
+    idle(&mut p);
+    assert_eq!(total(&mut p), 4, "patients");
+    assert_eq!(app(&mut p).browser.selected(), [into]);
+}

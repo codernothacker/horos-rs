@@ -327,7 +327,11 @@ fn compared(local: Option<&LocalCopy>, count: Option<u32>) -> Option<LocalCopy> 
 /// By Study Instance UID. Several patients can have the same one.
 fn local_studies(shared: &Shared) -> viewer_library::Result<HashMap<String, Vec<Filed>>> {
     let mut out: HashMap<String, Vec<Filed>> = HashMap::new();
-    for row in shared.library.studies(&StudyQuery::default())?.rows {
+    let all = StudyQuery {
+        separate: true,
+        ..StudyQuery::default()
+    };
+    for row in shared.library.studies(&all)?.rows {
         let filed = Filed::from(&row);
         if let Some(uid) = row.study_instance_uid {
             out.entry(uid).or_default().push(filed);

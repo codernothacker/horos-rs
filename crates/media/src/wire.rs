@@ -80,6 +80,9 @@ pub(crate) fn head<R: Read + Seek>(source: R, len: u64) -> Result<Head, BoundedE
     }
 }
 
+/// Where in [`new_head`] the elements begin that the length of the group counts.
+pub(crate) const GROUP_AT: usize = 144;
+
 /// A preamble and a file meta group.
 pub(crate) fn new_head(class: &str, instance: &str, syntax: &str) -> Vec<u8> {
     let mut group = Vec::new();

@@ -12,6 +12,7 @@ mod attrs;
 pub mod bounded;
 mod codec;
 mod elements;
+mod encode;
 mod error;
 mod file;
 mod image;
@@ -21,6 +22,7 @@ mod lut;
 mod orientation;
 mod overlay;
 mod pixel;
+mod raw;
 mod stream;
 mod suv;
 mod text;
@@ -30,6 +32,7 @@ mod volume;
 pub use codec::is_video;
 pub use dicom_object;
 pub use elements::{Element, Elements, Fault, Kind as ElementKind, MAX_ROWS};
+pub use encode::encode_jpeg_2000;
 pub use error::{DicomError, Result};
 pub use file::{DicomFile, Metadata};
 pub use image::{
@@ -39,6 +42,9 @@ pub use image::{
 pub use orientation::ImageSides;
 pub use overlay::Overlay;
 pub use pixel::StoredFrame;
+pub use raw::{
+    RawAbout, RawError, RawFit, RawFormat, RawKind, RawPreview, raw_preview, raw_to_dicom,
+};
 pub use stream::EncodedStream;
 pub use suv::{LocalTime, SuvBasis, SuvError, SuvFactor};
 pub use text::decode_bytes;

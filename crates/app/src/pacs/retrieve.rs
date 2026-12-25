@@ -328,6 +328,8 @@ fn look(number: u32, what: RetrieveRequest, cx: &FeatureContext, post: Post<Answ
             let Some(row) = rows.into_iter().find(|r| Some(r.id) == copies.own) else {
                 return Ok((None, copies.other_patient));
             };
+            // Another study that is merged into it says nothing about this one.
+            let row = library.separate_study(row.id)?.unwrap_or(row);
             let mut images = row.image_count;
             if let Some(uid) = &what.series_instance_uid {
                 let series = library.series(row.id)?.into_iter();

@@ -142,6 +142,20 @@ pub fn new_report(
     let row = library.study(wish.study).map_err(text)?;
     let row = row.ok_or("The study is not in the library any more.")?;
     let mut notes = Vec::new();
+    if row.merged_count > 0 {
+        let whose = match row.merged_patients {
+            true => " At least one of them is of ANOTHER PATIENT.",
+            false => "",
+        };
+        let what = match row.merged_count {
+            1 => "Another study is".into(),
+            n => format!("{n} other studies are"),
+        };
+        notes.push(format!(
+            "{what} merged into this one.{whose} The report names the patient and the data of the \
+             study they were merged into. Key images and measurements can come from all of them."
+        ));
+    }
     let template = match &wish.template {
         None => default_template().map_err(text)?,
         Some(path) => {
@@ -585,7 +599,9 @@ pub fn finish_report(
     draft.finish(ready.copy, uid, &bytes).map_err(text)?;
     take_in(library, &mut draft, uid, folder)?;
     let found = library.files_by_sop_instance_uid(uid).map_err(text)?;
-    let found = found.iter().find(|f| f.study == study);
+    let found = found
+        .iter()
+        .find(|f| f.study == study || library.shown_in(f.study) == study);
     let found = found.and_then(|f| DicomFile::open(&f.path).ok());
     if found.as_ref().and_then(pdf_of).as_ref() != Some(&*ready.pdf) {
         return Err(

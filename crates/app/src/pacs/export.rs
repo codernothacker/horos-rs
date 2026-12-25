@@ -255,8 +255,8 @@ fn copy(
     let mut out = Outcome::default();
     let mut files = Vec::new();
     for study in &order.studies {
-        match library.study_files(*study) {
-            Ok(found) => files.push((*study, found)),
+        match library.files_by_study(*study) {
+            Ok(found) => files.extend(found),
             Err(e) => {
                 out.stopped = Some(format!("A study cannot be read: {e}"));
                 out.folder = Some(folder);

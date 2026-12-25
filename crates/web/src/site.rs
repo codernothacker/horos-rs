@@ -14,7 +14,8 @@ use tokio::task::spawn_blocking;
 use tokio::time::timeout;
 use viewer_engine::DicomSource;
 use viewer_library::{
-    AlbumId, DateRange, Library, SeriesId, SeriesRow, StudyFilter, StudyId, StudyQuery, StudyRow,
+    AlbumId, DateRange, Library, SeriesId, SeriesRow, StoredFile, StudyFilter, StudyId, StudyQuery,
+    StudyRow,
 };
 use viewer_types::FrameRef;
 
@@ -347,6 +348,8 @@ impl Site {
                 filter: filter.clone(),
                 album,
                 limit: Some(first as u32),
+                // See `Self::study`.
+                separate: true,
                 ..StudyQuery::default()
             };
             match self.library.studies(&query) {
@@ -434,9 +437,13 @@ impl Site {
     }
 
     /// The answer is the same for a study that is not there and one that is not allowed.
+    ///
+    /// Here every study stands for itself, also when the user has merged it into another one:
+    /// that one can be in an album of the account while this one is not, and they can be of
+    /// different patients.
     pub fn study(&self, account: &Account, id: i64) -> Outcome<StudyRow> {
-        let row = self.library.study(StudyId(id)).map_err(|_| FAILED)?;
-        let row = row.ok_or(NOT_THERE)?;
+        let row = self.library.separate_study(StudyId(id));
+        let row = row.map_err(|_| FAILED)?.ok_or(NOT_THERE)?;
         self.may_see(account, &row)?.then_some(row).ok_or(HIDDEN)
     }
 
@@ -447,6 +454,8 @@ impl Site {
         let hidden = !rows.is_empty();
         let mut out = Vec::new();
         for row in rows {
+            let row = self.library.separate_study(row.id);
+            let row = row.map_err(|_| FAILED)?.ok_or(NOT_THERE)?;
             if self.may_see(account, &row)? {
                 out.push(row);
             }
@@ -474,7 +483,16 @@ impl Site {
     }
 
     pub fn series(&self, study: StudyId) -> Outcome<Vec<SeriesRow>> {
-        self.library.series(study).map_err(|_| FAILED)
+        let mut rows = self.library.series(study).map_err(|_| FAILED)?;
+        rows.retain(|r| r.merged_from.is_none());
+        Ok(rows)
+    }
+
+    /// Without those of studies that were merged into it.
+    pub fn files(&self, study: StudyId) -> Outcome<Vec<StoredFile>> {
+        let mut files = self.library.study_files(study).map_err(|_| FAILED)?;
+        files.retain(|f| f.study == study);
+        Ok(files)
     }
 
     /// With the parts of a series together again.

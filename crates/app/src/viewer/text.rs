@@ -9,7 +9,7 @@ use std::sync::Arc;
 use viewer_engine::{
     AnnotationField, AnnotationInput, AnnotationLayout, AnnotationLine, Corner, FitLine,
     FrameHeader, Identity, Rect as Area, ViewTransform, Viewport, annotation_field,
-    annotation_lines, fit_text, header_edge_labels, scale_bar,
+    annotation_lines, fit_text, header_edge_labels, person_name, scale_bar,
 };
 
 /// Text that stays readable on any image, white ones too.
@@ -74,6 +74,7 @@ pub fn is_tiny(free: Rect) -> bool {
 }
 
 /// What the images say about their study when they say little.
+#[derive(Clone)]
 pub struct Title {
     /// The date in words, or "Today".
     pub title: String,
@@ -85,9 +86,37 @@ pub struct Title {
     /// What the date and the name of the other study need beside each other. When one has to
     /// write them below each other, both do, so that their texts are level.
     pub other: f32,
+    /// Of merged studies: each image says itself which study and whose it is.
+    pub by_image: bool,
 }
 
 impl Title {
+    fn of(&self, header: &FrameHeader) -> Self {
+        let text = |v: &Option<String>| v.as_deref().unwrap_or_default().trim().to_owned();
+        let file = &header.file;
+        let day = text(&file.study_date);
+        let title = match look::day_title(&day) {
+            none if none.is_empty() => "No study date".into(),
+            title => title,
+        };
+        let name = match person_name(&text(&file.patient_name)) {
+            none if none.trim().is_empty() => "No name".into(),
+            name => name,
+        };
+        let about = [
+            text(&file.patient_id),
+            look::day(&text(&file.patient_birth_date)),
+            text(&file.patient_sex),
+        ];
+        let about: Vec<String> = about.into_iter().filter(|p| !p.is_empty()).collect();
+        Self {
+            title,
+            day: look::day(&day),
+            who: self.who.as_ref().map(|_| (name, about.join(", "))),
+            ..self.clone()
+        }
+    }
+
     /// What the date and the name need beside each other where a tile is so wide.
     pub fn needs(&self, painter: &Painter, width: f32) -> f32 {
         let (large, body) = sizes(width);
@@ -178,6 +207,8 @@ impl ImageText<'_> {
             return Vec::new();
         };
         if let Some(title) = self.title {
+            let own = title.by_image.then(|| title.of(self.header));
+            let title = own.as_ref().unwrap_or(title);
             return self.simple(painter, rect, title, &view);
         }
         let rect = self.free;

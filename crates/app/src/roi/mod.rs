@@ -69,7 +69,7 @@ pub use worker::Answer;
 #[cfg(test)]
 pub use paper::save_elsewhere;
 #[cfg(test)]
-pub use store_tests::all_kinds;
+pub use store_tests::{all_kinds, save_one_on_every_image, saved_regions};
 
 pub use bar::TOOLS;
 

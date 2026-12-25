@@ -457,7 +457,7 @@ fn files_of(
     all: &[SeriesOf],
     series: Option<&str>,
 ) -> Outcome<Vec<(StoredFile, String)>> {
-    let files = site.library.study_files(study.id).map_err(|_| FAILED)?;
+    let files = site.files(study.id)?;
     let mut out = Vec::new();
     for file in files {
         let holds = |s: &&SeriesOf| s.1.iter().any(|r| r.id == file.series);

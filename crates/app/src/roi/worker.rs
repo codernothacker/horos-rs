@@ -196,6 +196,6 @@ pub fn save(
     snapshot.before.clone_from(&versions.before);
     snapshot.images.retain(|i| !i.rois.is_empty());
     let saved = store.save(&snapshot)?;
-    versions.before = vec![saved.version.clone()];
+    versions.before = saved.versions.clone();
     Ok(saved)
 }

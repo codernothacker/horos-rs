@@ -448,6 +448,7 @@ impl PacsService {
             let time = now();
             let files = self.shared.library.study_files(*study)?.into_iter();
             let arrivals: Vec<_> = files
+                .filter(|f| f.study == *study)
                 .filter_map(|f| f.sop_instance_uid)
                 .filter(|uid| !received.contains(uid.as_str()))
                 .map(|sop_uid| Arrival {

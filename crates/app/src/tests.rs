@@ -131,7 +131,12 @@ fn an_older_library_is_only_upgraded_with_a_copy_or_an_answer() {
     let older = || {
         let db = rusqlite::Connection::open(root.join("library.sqlite")).unwrap();
         db.execute_batch(
-            "ALTER TABLE study DROP COLUMN performing;
+            "DROP INDEX study_merged_into;
+             DROP INDEX study_merged_root;
+             ALTER TABLE study DROP COLUMN merged_into;
+             ALTER TABLE study DROP COLUMN merged_root;
+             ALTER TABLE study DROP COLUMN merged_at;
+             ALTER TABLE study DROP COLUMN performing;
              ALTER TABLE study DROP COLUMN study_id;
              DROP TABLE space_measure;
              PRAGMA user_version = 4;",

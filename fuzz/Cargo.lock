@@ -4521,6 +4521,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-fetch"
+version = "0.0.1"
+dependencies = [
+ "rustls",
+ "rustls-native-certs",
+ "thiserror 2.0.24",
+ "zip",
+]
+
+[[package]]
 name = "viewer-film"
 version = "0.0.1"
 dependencies = [
@@ -4606,6 +4616,7 @@ dependencies = [
  "viewer-deid",
  "viewer-dicom-core",
  "viewer-engine",
+ "viewer-fetch",
  "viewer-film",
  "viewer-flight",
  "viewer-fuzz",
@@ -4668,6 +4679,7 @@ version = "0.0.1"
 dependencies = [
  "fs4",
  "rusqlite",
+ "serde_json",
  "sha2",
  "thiserror 2.0.24",
  "unicode-normalization",

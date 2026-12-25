@@ -39,9 +39,15 @@ fn old(folder: &Path, from: i64) -> PathBuf {
         Dicom::new(2, 1, 1).write(&outside);
         version_1(folder, &outside.canonicalize().unwrap())
     } else {
-        version_2(folder)
+        let root = version_2(folder);
+        let mut db = rusqlite::Connection::open(root.join("library.sqlite")).unwrap();
+        migrate_with(&mut db, &MIGRATIONS[..from as usize]).unwrap();
+        root
     }
 }
+
+/// The oldest, one between, and the one that was released last.
+const OLD: [i64; 3] = [1, 2, NOW - 1];
 
 fn comments(library: &Library) -> Vec<String> {
     let rows = library.studies(&StudyQuery::default()).unwrap().rows;
@@ -50,7 +56,7 @@ fn comments(library: &Library) -> Vec<String> {
 
 #[test]
 fn an_older_database_is_copied_first() {
-    for from in [1, 2] {
+    for from in OLD {
         let dir = tempfile::tempdir().unwrap();
         let root = old(dir.path(), from);
         // One of an upgrade before this one.
@@ -92,7 +98,7 @@ fn an_older_database_is_copied_first() {
 
 #[test]
 fn without_room_nothing_is_upgraded_until_the_user_wants_it() {
-    for from in [1, 2] {
+    for from in OLD {
         let dir = tempfile::tempdir().unwrap();
         let root = old(dir.path(), from);
         for _ in 0..2 {
@@ -144,10 +150,16 @@ fn opening_child() {
 
 #[test]
 fn killed_while_opening() {
+    for from in [2, NOW - 1] {
+        killed_while_upgrading(from);
+    }
+}
+
+fn killed_while_upgrading(from: i64) {
     let (mut before, mut after) = (0, 0);
     for step in 0.. {
         let dir = tempfile::tempdir().unwrap();
-        let root = version_2(dir.path());
+        let root = old(dir.path(), from);
         let child = Command::new(std::env::current_exe().unwrap())
             .args(["--exact", "tests::upgrade::opening_child", "--ignored"])
             .env("VIEWER_OPENING_ROOT", &root)
@@ -155,16 +167,16 @@ fn killed_while_opening() {
             .output();
         let ended = child.unwrap().status.success();
         match version(&root) {
-            2 => before += 1,
+            v if v == from => before += 1,
             NOW => {
                 // Never without the copy.
-                copy_of(&root, 2);
+                copy_of(&root, from);
                 after += 1;
             }
             other => panic!("version {other}"),
         }
         let library = Library::open(&root).unwrap();
-        copy_of(&root, 2);
+        copy_of(&root, from);
         assert_eq!(comments(&library), ["old comment", "old comment"]);
         assert_consistent(&library);
         if ended {

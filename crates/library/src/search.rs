@@ -6,6 +6,7 @@
 //! Copyright The Ruthos contributors, LGPL-3.0-only. Changed: folded text,
 //! more conditions, paging with a total, and stored smart filters.
 
+use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use rusqlite::types::Value;
@@ -13,34 +14,74 @@ use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
 use crate::error::Result;
 use crate::filter::{DateRange, StudyFilter, StudyPage, StudyQuery, StudySort};
+use crate::merge;
 use crate::model::*;
 use crate::text::{date, fold_words};
 
 /// Of a study `s`, see `StudyRow::date_added`.
 const ADDED: &str = "ifnull(s.original_added, s.date_added)";
 
-/// Horos has four comments. The others came here as notes, see `Library::set_note`.
+/// Horos has four comments. The others came here as notes, see `Library::set_note`. Of merged
+/// studies only those of the first, so written in another way than what `of_all` looks for.
 const MORE_COMMENTS: [&str; 3] = [
-    "ifnull((SELECT text FROM study_note WHERE study = s.id AND title = 'Comment 2'
+    "ifnull((SELECT text FROM study_note WHERE s.id = study AND title = 'Comment 2'
         ORDER BY id LIMIT 1), '')",
-    "ifnull((SELECT text FROM study_note WHERE study = s.id AND title = 'Comment 3'
+    "ifnull((SELECT text FROM study_note WHERE s.id = study AND title = 'Comment 3'
         ORDER BY id LIMIT 1), '')",
-    "ifnull((SELECT text FROM study_note WHERE study = s.id AND title = 'Comment 4'
+    "ifnull((SELECT text FROM study_note WHERE s.id = study AND title = 'Comment 4'
         ORDER BY id LIMIT 1), '')",
 ];
 
 /// Those that the study was put into by hand, by name.
 const ALBUMS: &str = "ifnull((SELECT group_concat(name, ', ') FROM
-    (SELECT a.name AS name FROM album_study m JOIN album a ON a.id = m.album
+    (SELECT DISTINCT a.name AS name FROM album_study m JOIN album a ON a.id = m.album
      WHERE m.study = s.id AND a.filter IS NULL ORDER BY a.name COLLATE NOCASE)), '')";
 
+/// The study `s` and what is merged into it, see merge.rs.
+const MEMBERS: &str = "IN (SELECT m.id FROM study m WHERE m.id = s.id OR m.merged_root = s.id)";
+
+/// An expression about the images and the like of a study, for all that is shown in it.
+fn of_all(sql: &str) -> String {
+    sql.replace("study = s.id", &format!("study {MEMBERS}"))
+}
+
 struct Conditions {
+    /// About one study.
     sql: Vec<String>,
+    /// About what is shown, which can be several studies.
+    shown: Vec<String>,
     args: Vec<Value>,
     one_of_each_patient: bool,
+    /// Whether there are merged studies, and they are to be shown as one.
+    merged: bool,
 }
 
 impl Conditions {
+    fn new(db: &Connection, one_of_each_patient: bool, separate: bool) -> Result<Self> {
+        Ok(Self {
+            sql: Vec::new(),
+            shown: Vec::new(),
+            args: Vec::new(),
+            one_of_each_patient,
+            merged: !separate && merge::any(db)?,
+        })
+    }
+
+    /// What was asked for until now has to be true of one and the same study, which can be any
+    /// of those that are shown as one.
+    fn end_group(&mut self) {
+        if self.merged && !self.sql.is_empty() {
+            let sql = self.sql.join(" AND ");
+            self.shown.push(format!(
+                "s.id IN (SELECT ifnull(s.merged_root, s.id) FROM study s
+                    JOIN patient p ON p.id = s.patient WHERE {sql})"
+            ));
+        } else {
+            self.shown.append(&mut self.sql);
+        }
+        self.sql.clear();
+    }
+
     /// Add an argument and return its placeholder.
     fn arg(&mut self, value: impl Into<Value>) -> String {
         self.args.push(value.into());
@@ -58,10 +99,13 @@ impl Conditions {
         }
     }
 
+    /// The condition is about `m`. It is true when it is for any that are shown as one.
     fn flag(&mut self, wanted: Option<bool>, condition: &str) {
+        let one = if self.merged { MEMBERS } else { "= s.id" };
+        let sql = format!("EXISTS (SELECT 1 FROM study m WHERE m.id {one} AND {condition})");
         match wanted {
-            Some(true) => self.sql.push(format!("({condition})")),
-            Some(false) => self.sql.push(format!("NOT ({condition})")),
+            Some(true) => self.shown.push(sql),
+            Some(false) => self.shown.push(format!("NOT {sql}")),
             None => {}
         }
     }
@@ -140,19 +184,21 @@ impl Conditions {
         ] {
             if let Some(count) = count {
                 let arg = self.arg(now - i64::from(count) * unit);
-                self.sql.push(format!("ifnull({column} >= {arg}, 0)"));
+                self.shown.push(format!("ifnull({column} >= {arg}, 0)"));
             }
         }
         if !f.statuses.is_empty() {
             let list: Vec<_> = f.statuses.iter().map(|s| (*s as i64).to_string()).collect();
-            self.sql.push(format!("s.status IN ({})", list.join(", ")));
+            self.shown
+                .push(format!("s.status IN ({})", list.join(", ")));
         }
-        self.flag(f.has_comment, "s.comment <> ''");
-        self.flag(f.locked, "s.locked <> 0");
+        self.flag(f.has_comment, "m.comment <> ''");
+        self.flag(f.locked, "m.locked <> 0");
         self.flag(
             f.has_key_images,
-            "EXISTS (SELECT 1 FROM image i JOIN key_image k ON k.image = i.id WHERE i.study = s.id)",
+            "EXISTS (SELECT 1 FROM image i JOIN key_image k ON k.image = i.id WHERE i.study = m.id)",
         );
+        self.end_group();
     }
 
     /// `None` when the album lists nothing.
@@ -167,14 +213,20 @@ impl Conditions {
             AlbumKind::Smart(filter) => self.filter(filter, now),
             AlbumKind::Unreadable => return None,
         }
+        self.end_group();
         Some(())
     }
 
     fn from(&self) -> String {
         let mut sql = "FROM study s JOIN patient p ON p.id = s.patient".to_owned();
-        if !self.sql.is_empty() {
+        let own = self.merged.then_some("s.merged_root IS NULL");
+        let all: Vec<&str> = own
+            .into_iter()
+            .chain(self.shown.iter().map(String::as_str))
+            .collect();
+        if !all.is_empty() {
             sql += " WHERE ";
-            sql += &self.sql.join(" AND ");
+            sql += &all.join(" AND ");
         }
         if self.one_of_each_patient {
             sql = format!(
@@ -236,11 +288,7 @@ pub(crate) fn count_album(
     kind: &AlbumKind,
     now: UnixTime,
 ) -> Result<u32> {
-    let mut c = Conditions {
-        sql: Vec::new(),
-        args: Vec::new(),
-        one_of_each_patient: false,
-    };
+    let mut c = Conditions::new(db, false, false)?;
     if c.album(kind, id, now).is_none() {
         return Ok(0);
     }
@@ -250,11 +298,7 @@ pub(crate) fn count_album(
 
 /// What the filter and the album of a query ask for. `None` when the album lists nothing.
 fn conditions(db: &Connection, query: &StudyQuery, now: UnixTime) -> Result<Option<Conditions>> {
-    let mut c = Conditions {
-        sql: Vec::new(),
-        args: Vec::new(),
-        one_of_each_patient: query.one_of_each_patient,
-    };
+    let mut c = Conditions::new(db, query.one_of_each_patient, query.separate)?;
     c.filter(&query.filter, now);
     if let Some(id) = query.album {
         let filter: Option<Option<String>> = db
@@ -285,7 +329,7 @@ pub(crate) fn frames_of(db: &Connection, studies: &[StudyId]) -> Result<u64> {
     let mut query =
         db.prepare_cached("SELECT ifnull(sum(frames), 0) FROM image WHERE study = ?1")?;
     let mut all = 0;
-    for study in studies {
+    for study in &merge::with_members(db, studies)? {
         let frames: i64 = query.query_row([study], |r| r.get(0))?;
         all += frames.unsigned_abs();
     }
@@ -296,10 +340,12 @@ pub(crate) fn frames_of(db: &Connection, studies: &[StudyId]) -> Result<u64> {
 /// whose they are, so then it is alone.
 pub(crate) fn of_patient(db: &Connection, study_id: StudyId) -> Result<Vec<StudyRow>> {
     let mut query = db.prepare_cached(
-        "SELECT s.id FROM study t JOIN patient p ON p.id = t.patient
+        // Of merged ones what is shown, once.
+        "SELECT DISTINCT r.id FROM study t JOIN patient p ON p.id = t.patient
             JOIN study s ON s.patient = p.id AND (s.id = t.id OR p.name_fold || p.id_fold <> '')
+            JOIN study r ON r.id = CASE s.id WHEN t.id THEN t.id ELSE ifnull(s.merged_root, s.id) END
          WHERE t.id = ?1
-         ORDER BY s.date DESC, s.time DESC, s.id DESC",
+         ORDER BY r.date DESC, r.time DESC, r.id DESC",
     )?;
     let ids = query.query_map([study_id], |r| r.get(0))?;
     let ids: Vec<StudyId> = ids.collect::<rusqlite::Result<_>>()?;
@@ -325,8 +371,9 @@ pub(crate) fn namesakes(db: &Connection, patients: &[PatientId]) -> Result<Vec<P
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-fn order_of(query: &StudyQuery) -> String {
+fn order_of(query: &StudyQuery, merged: bool) -> String {
     let (key, blank) = sort_key(query.sort);
+    let key = if merged { of_all(key) } else { key.into() };
     let direction = if query.descending { "DESC" } else { "ASC" };
     let none_last = if blank {
         format!("{key} = ''")
@@ -353,7 +400,11 @@ pub(crate) fn other_patient(
     let Some(c) = conditions(db, query, now)? else {
         return Ok(None);
     };
-    let sql = format!("SELECT s.id, s.patient {} {}", c.from(), order_of(query));
+    let sql = format!(
+        "SELECT s.id, s.patient {} {}",
+        c.from(),
+        order_of(query, c.merged)
+    );
     let mut rows = db.prepare(&sql)?;
     let rows = rows.query_map(params_from_iter(&c.args), |r| Ok((r.get(0)?, r.get(1)?)))?;
     let rows: Vec<(StudyId, PatientId)> = rows.collect::<rusqlite::Result<_>>()?;
@@ -385,7 +436,7 @@ pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Res
     let sql = format!(
         "SELECT s.id {} {} LIMIT {} OFFSET {}",
         c.from(),
-        order_of(query),
+        order_of(query, c.merged),
         query.limit.map_or(-1, i64::from),
         query.offset
     );
@@ -395,16 +446,63 @@ pub(crate) fn studies(db: &Connection, query: &StudyQuery, now: UnixTime) -> Res
         .collect::<rusqlite::Result<_>>()?;
     let mut rows = Vec::with_capacity(ids.len());
     for id in ids {
-        rows.extend(study(db, id)?);
+        rows.extend(if c.merged {
+            study(db, id)?
+        } else {
+            separate(db, id)?
+        });
     }
     Ok(StudyPage { rows, total })
 }
 
+/// With what is merged into it.
 pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
     static SQL: LazyLock<String> = LazyLock::new(|| {
-        let [two, three, four] = MORE_COMMENTS;
-        format!(
-            "SELECT s.id, s.uid, p.id, p.name, p.patient_id, p.birth_date, p.sex, s.date, s.time,
+        of_all(&ROW).replace(
+            "study = ?1",
+            "study IN (SELECT id FROM study WHERE id = ?1 OR merged_root = ?1)",
+        )
+    });
+    let Some(mut row) = separate(db, id)? else {
+        return Ok(None);
+    };
+    if !merge::has_parts(db, id)? {
+        return Ok(Some(row));
+    }
+    let mut query = db.prepare_cached(&SQL)?;
+    row = query.query_row([id], study_row)?;
+    let mut query = db.prepare_cached(
+        "SELECT m.modalities, m.locked, m.patient <> r.patient FROM study m
+         JOIN study r ON r.id = m.merged_root WHERE m.merged_root = ?1",
+    )?;
+    let parts = query.query_map([id], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, bool>(1)?,
+            r.get::<_, bool>(2)?,
+        ))
+    })?;
+    let mut kinds: BTreeSet<String> = row.modalities.drain(..).collect();
+    for part in parts {
+        let (modalities, locked, other) = part?;
+        kinds.extend(split(&modalities));
+        row.locked |= locked;
+        row.merged_patients |= other;
+        row.merged_count += 1;
+    }
+    row.modalities = kinds.into_iter().collect();
+    Ok(Some(row))
+}
+
+fn split(modalities: &str) -> impl Iterator<Item = String> {
+    let all = modalities.split('\\').filter(|m| !m.is_empty());
+    all.map(Into::into)
+}
+
+static ROW: LazyLock<String> = LazyLock::new(|| {
+    let [two, three, four] = MORE_COMMENTS;
+    format!(
+        "SELECT s.id, s.uid, p.id, p.name, p.patient_id, p.birth_date, p.sex, s.date, s.time,
             s.description, s.accession, s.referring, s.institution, s.modalities,
             ifnull(s.original_added, s.date_added),
             s.date_opened, s.status, s.comment, s.locked,
@@ -418,9 +516,12 @@ pub(crate) fn study(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
             (SELECT count(*) AS images, ifnull(sum(frames), 0) AS frames
              FROM image WHERE study = ?1) c
          WHERE s.id = ?1"
-        )
-    });
-    let mut query = db.prepare_cached(&SQL)?;
+    )
+});
+
+/// Without what is merged into it.
+pub(crate) fn separate(db: &Connection, id: StudyId) -> Result<Option<StudyRow>> {
+    let mut query = db.prepare_cached(&ROW)?;
     Ok(query.query_row([id], study_row).optional()?)
 }
 
@@ -455,11 +556,7 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         accession_number: r.get(10)?,
         referring_physician: r.get(11)?,
         institution: r.get(12)?,
-        modalities: modalities
-            .split('\\')
-            .filter(|m| !m.is_empty())
-            .map(Into::into)
-            .collect(),
+        modalities: split(&modalities).collect(),
         date_added: r.get(14)?,
         date_opened: r.get(15)?,
         status: StudyStatus::ALL
@@ -478,5 +575,7 @@ fn study_row(r: &Row) -> rusqlite::Result<StudyRow> {
         study_id: r.get(26)?,
         albums: r.get(27)?,
         more_comments: [r.get(28)?, r.get(29)?, r.get(30)?],
+        merged_count: 0,
+        merged_patients: false,
     })
 }

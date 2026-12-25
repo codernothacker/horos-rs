@@ -1,11 +1,14 @@
 //! Measurements in the patient, which belong to a study and to no image.
 
+use std::collections::HashSet;
+
 use rusqlite::params;
 
 use crate::error::{Error, Result};
 use crate::inner::now;
 use crate::library::Library;
 use crate::model::{SpaceMeasure, StudyId};
+use crate::{merge, parse};
 
 fn is_valid(m: &SpaceMeasure) -> bool {
     (1..=3).contains(&m.points.len())
@@ -26,7 +29,8 @@ impl Library {
         let db = self.inner.read();
         let mut query = db.prepare_cached(
             "SELECT uid, space, points, slab, phase FROM space_measure
-             WHERE study = ?1 ORDER BY date, id",
+             WHERE study IN (SELECT id FROM study WHERE id = ?1 OR merged_root = ?1)
+             ORDER BY date, id",
         )?;
         let rows = query.query_map([study], |r| {
             Ok(SpaceMeasure {
@@ -52,6 +56,7 @@ impl Library {
         if !put.iter().all(is_valid) {
             return Err(Error::NotFound("place of a measurement"));
         }
+        let owners = self.owners(study, put)?;
         self.inner.write(|tx| {
             let known = "SELECT EXISTS (SELECT 1 FROM study WHERE id = ?1)";
             if !tx.query_row(known, [study], |r| r.get(0))? {
@@ -59,11 +64,12 @@ impl Library {
             }
             for uid in remove {
                 tx.execute(
-                    "DELETE FROM space_measure WHERE uid = ?1 AND study = ?2",
+                    "DELETE FROM space_measure WHERE uid = ?1 AND study IN
+                        (SELECT id FROM study WHERE id = ?2 OR merged_root = ?2)",
                     params![uid, study],
                 )?;
             }
-            for m in put {
+            for (m, study) in put.iter().zip(&owners) {
                 let values = m.points.iter().flatten();
                 let points: Vec<u8> = values.flat_map(|v| v.to_le_bytes()).collect();
                 tx.execute(
@@ -76,5 +82,31 @@ impl Library {
             }
             Ok(())
         })
+    }
+
+    /// The study that each belongs to. Of merged ones it is that whose images have the
+    /// coordinate system, so that it stays with them when they are parted again.
+    fn owners(&self, study: StudyId, put: &[SpaceMeasure]) -> Result<Vec<StudyId>> {
+        let files = {
+            let db = self.inner.read();
+            if put.is_empty() || !merge::has_parts(&db, study)? {
+                return Ok(vec![study; put.len()]);
+            }
+            drop(db);
+            self.study_files(study)?
+        };
+        // One image of each series is enough.
+        let mut seen = HashSet::new();
+        let mut found: Vec<(StudyId, String)> = Vec::new();
+        for file in files.iter().filter(|f| f.has_pixels) {
+            if put.iter().all(|m| found.iter().any(|f| f.1 == m.space)) {
+                break;
+            }
+            if seen.insert(file.series) {
+                found.push((file.study, parse::space(&file.path)));
+            }
+        }
+        let owner = |m: &SpaceMeasure| found.iter().find(|f| f.1 == m.space).map(|f| f.0);
+        Ok(put.iter().map(|m| owner(m).unwrap_or(study)).collect())
     }
 }

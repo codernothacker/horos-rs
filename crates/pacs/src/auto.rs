@@ -1104,7 +1104,10 @@ async fn images_here(shared: &Arc<Shared>, study: &StudyResult) -> u32 {
     let (uid, who) = (study.study_instance_uid.clone(), PatientKey::of(study));
     let look = spawn_blocking(move || {
         let rows = library.studies_by_study_instance_uid(&uid).ok()?;
-        let filed: Vec<Filed> = rows.iter().map(Filed::from).collect();
+        // Without studies that are merged into it: those are other ones for the node.
+        let rows = rows.iter().map(|r| library.separate_study(r.id));
+        let rows: Vec<_> = rows.collect::<Result<_, _>>().ok()?;
+        let filed: Vec<Filed> = rows.iter().flatten().map(Filed::from).collect();
         Some(Copies::of(&filed, Some(&who)).images)
     });
     look.await.ok().flatten().unwrap_or(0)

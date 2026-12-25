@@ -294,12 +294,20 @@ impl Browser {
         if row.locked {
             parts.push("locked".into());
         }
+        if row.merged_count > 0 {
+            let words = super::table::merged_words(row.merged_count, false);
+            parts.push(words.trim_start_matches(", ").to_owned());
+        }
         parts.retain(|p| !p.is_empty());
         if row.conflict_count > 0 {
             parts.push("files need a decision".into());
-            return (parts.join(", "), WARN);
         }
-        (parts.join(", "), DIM)
+        if row.merged_patients {
+            // First, because a narrow window has no room for all of it.
+            parts.insert(0, "Different patients merged".into());
+        }
+        let warned = row.conflict_count > 0 || row.merged_patients;
+        (parts.join(", "), if warned { WARN } else { DIM })
     }
 
     fn buttons(&mut self, ui: &mut Ui, row: &StudyRow, size: Size, cx: &mut BrowserContext) {

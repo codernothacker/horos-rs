@@ -9,6 +9,7 @@ mod browser;
 mod combine;
 mod compare;
 mod cpr;
+mod data;
 mod fly;
 mod handover;
 mod home;
@@ -496,6 +497,7 @@ impl Flow {
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),
             FlowPart::Home => home::steps(),
+            FlowPart::Data => data::steps(),
         });
         let writer = Writer::start(dir.to_owned()).map_err(|e| e.to_string())?;
         Ok(Self {

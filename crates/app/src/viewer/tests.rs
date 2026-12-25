@@ -536,6 +536,7 @@ fn corner_text_never_meets() {
         }),
         color: crate::look::NOW,
         other: 0.0,
+        by_image: false,
     };
     let levels = [false, true].map(|hide| [false, true].map(|simple| (hide, simple)));
     for (hide_identity, simple) in levels.into_iter().flatten() {

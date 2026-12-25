@@ -13,7 +13,7 @@ use crate::inner::{ATTACHMENTS, CONFLICTS, IMAGES, Lock, QUARANTINE, now, stored
 use crate::model::*;
 use crate::parse::{self, Parsed};
 use crate::store::{self, Existing, Stored, Touched};
-use crate::{compare, conflict, content};
+use crate::{compare, conflict, content, merge};
 
 /// Complete, and about to take the place of the old one.
 const NEW: &str = "library.new.sqlite";
@@ -356,6 +356,7 @@ impl Work<'_> {
                 tx.execute("DELETE FROM attachment WHERE id = ?1", [id])?;
             }
         }
+        merge::restore(tx, self.root)?;
         store::drop_empty(tx)?;
         studies
             .into_iter()

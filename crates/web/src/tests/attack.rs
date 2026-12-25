@@ -290,6 +290,61 @@ fn an_account_sees_only_its_albums() {
     assert_eq!(list["studies"].as_array().unwrap().len(), 0);
 }
 
+/// The user sees merged studies as one. An account of the web server that may see one of them
+/// gets nothing of the other, which is of another patient here.
+#[test]
+fn a_merged_study_does_not_open_the_other_one() {
+    let house = House::new();
+    let (own, other) = (house.id(2), house.id(1));
+    let (own_series, other_series) = (house.series(2), house.series(1));
+    let before = house.log_in("ward").get(&format!("/api/studies/{}", own.0));
+    house.library.merge_studies(own, &[other]).unwrap();
+    assert_eq!(house.library.series(own).unwrap().len(), 2);
+
+    let ward = house.log_in("ward");
+    let list = ward.get("/api/studies").json();
+    let list = list["studies"].as_array().unwrap();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["id"].as_i64(), Some(own.0));
+    let found = ward.get("/api/studies?text=ID1").json();
+    assert_eq!(found["studies"].as_array().unwrap().len(), 0);
+    // Also no number of images, and no kind of series, that comes from the other one.
+    let after = ward.get(&format!("/api/studies/{}", own.0));
+    assert_eq!((after.status, after.text()), (200, before.text()));
+    for study in [own.0, other.0] {
+        let target = format!("/api/studies/{study}/series/{other_series}");
+        for what in ["frames/0", "picture"] {
+            assert_eq!(ward.get(&format!("{target}/{what}")).status, 404);
+        }
+    }
+    let target = format!("/api/studies/{}/series/{own_series}/frames/0", own.0);
+    assert_eq!(ward.get(&target).status, 200);
+    assert_eq!(ward.get(&format!("/api/studies/{}", other.0)).status, 404);
+
+    let (mine, uid) = (study_uid(2), study_uid(1));
+    for target in [
+        format!("/dicom-web/studies/{uid}/metadata"),
+        format!("/dicom-web/studies/{mine}/series/{uid}.1/metadata"),
+        format!("/dicom-web/studies/{mine}/series/{uid}.1/instances/{uid}.1.1/rendered"),
+        format!("/wado?requestType=WADO&studyUID={mine}&seriesUID={uid}.1&objectUID={uid}.1.1"),
+    ] {
+        assert_eq!(house.dicomweb("ward", &target, "").status, 404, "{target}");
+    }
+    let series = format!("/dicom-web/studies/{mine}/series");
+    let series = house.dicomweb("ward", &series, "").json();
+    assert_eq!(series.as_array().unwrap().len(), 1);
+    let images = format!("/dicom-web/studies/{mine}/metadata");
+    let images = house.dicomweb("ward", &images, "").json();
+    assert_eq!(images.as_array().unwrap().len(), 2);
+
+    // Who may see both finds both, each under its own patient.
+    let all = house.log_in("all").get("/api/studies").json();
+    assert_eq!(all["studies"].as_array().unwrap().len(), 3);
+    let theirs = format!("/dicom-web/studies/{uid}/metadata");
+    let theirs = house.dicomweb("all", &theirs, "").json();
+    assert_eq!(theirs.as_array().unwrap().len(), 2);
+}
+
 #[test]
 fn paths_and_values_from_outside_lead_nowhere() {
     let house = House::new();

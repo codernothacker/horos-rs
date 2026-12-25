@@ -113,6 +113,10 @@ pub struct StudyQuery {
     /// Of each patient only the latest study among those that match. Studies that name nobody
     /// all stay, as nobody knows whose they are.
     pub one_of_each_patient: bool,
+    /// Every study for itself, also those that are shown in another one, see
+    /// [`crate::Library::merge_studies`]. For looking up what the files say, for example to
+    /// answer another program.
+    pub separate: bool,
 }
 
 impl Default for StudyQuery {
@@ -126,6 +130,7 @@ impl Default for StudyQuery {
             offset: 0,
             limit: None,
             one_of_each_patient: false,
+            separate: false,
         }
     }
 }

@@ -800,7 +800,11 @@ pub fn take_in(library: &Library, bytes: &[u8], study: StudyId) -> Result<(), St
 pub fn take_file(library: &Library, path: &Path, study: StudyId) -> Result<(), String> {
     let received = library.import_received(path).map_err(|e| e.to_string());
     match received? {
-        Received::Imported { study: there, .. } if there == study => Ok(()),
+        Received::Imported { study: there, .. }
+            if there == study || library.shown_in(there) == study =>
+        {
+            Ok(())
+        }
         Received::Imported { .. } => {
             Err("the library has put it into another study, because the patient differs".into())
         }

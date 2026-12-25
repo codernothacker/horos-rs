@@ -207,6 +207,15 @@ pub(crate) fn later_values(path: &Path) -> [String; 2] {
     std::panic::catch_unwind(read).unwrap_or_default()
 }
 
+/// The Frame of Reference UID, empty when there is none.
+pub(crate) fn space(path: &Path) -> String {
+    let read = || match DicomFile::open(path) {
+        Ok(file) => value(file.data_set(), Tag(0x0020, 0x0052)),
+        Err(_) => String::new(),
+    };
+    std::panic::catch_unwind(read).unwrap_or_default()
+}
+
 fn value(set: &InMemDicomObject, tag: Tag) -> String {
     let element = set.get(tag);
     let text = element.and_then(|e| e.to_str().ok());

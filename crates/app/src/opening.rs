@@ -23,7 +23,7 @@ pub fn only_study(
     let mut uids = BTreeSet::new();
     let mut waiting: Vec<PathBuf> = paths.to_vec();
     while let Some(path) = waiting.pop() {
-        if studies.len() > 1 || Instant::now() > until {
+        if Instant::now() > until {
             return None;
         }
         if let Ok(folder) = path.read_dir() {
@@ -40,6 +40,11 @@ pub fn only_study(
             studies.extend(found.iter().map(|s| s.id.0));
         }
     }
+    // Merged ones are opened as they are shown.
+    let studies: BTreeSet<i64> = studies
+        .into_iter()
+        .map(|s| library.shown_in(StudyId(s)).0)
+        .collect();
     let mut studies = studies.into_iter();
     let first = studies.next().map(StudyId);
     first.filter(|_| studies.next().is_none())

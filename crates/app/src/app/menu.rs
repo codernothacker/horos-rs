@@ -444,6 +444,7 @@ impl App {
             {
                 self.browser_request(Request::PickFolder);
             }
+            self.in_browser(|browser, _| browser.more_imports(ui));
         });
         search::sub(ui, "Export", |ui| {
             self.entry(ui, "Export to DICOM Network Node…", Act::Send, front);

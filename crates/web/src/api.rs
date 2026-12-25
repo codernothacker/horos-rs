@@ -190,8 +190,7 @@ pub(crate) async fn download(
     let own = account.clone();
     let files = asked.site.on_thread(move |s| {
         let study = s.study(&own, study)?;
-        let files = s.library.study_files(study.id);
-        files.map_err(|_| FAILED)
+        s.files(study.id)
     });
     let files = files.await?;
     let permit = asked.site.long(account.id).await?;

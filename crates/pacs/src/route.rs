@@ -85,6 +85,8 @@ impl Shared {
             Err(viewer_library::Error::NotFound(_)) => return Ok(()),
             files => files?,
         };
+        // Those of studies that are merged into it arrive under their own.
+        let files: Vec<_> = files.into_iter().filter(|f| f.study == id).collect();
         let present: HashSet<&str> = files
             .iter()
             .filter_map(|f| f.sop_instance_uid.as_deref())
@@ -168,6 +170,7 @@ impl Shared {
         let finds = |filter: StudyFilter| -> Result<bool> {
             let query = StudyQuery {
                 filter,
+                separate: true,
                 ..Default::default()
             };
             let page = self.library.studies(&query)?;
