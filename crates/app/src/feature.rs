@@ -11,6 +11,7 @@ use crate::look::search;
 use crate::mpr::look::SavedLook;
 use crate::settings::Settings;
 use crate::tasks::Services;
+use crate::viewer::fusion::other_patient;
 use crate::viewer::{SavedView, ViewId};
 use crate::{mail, metadata, movie};
 use eframe::egui::{Button, Ui, ViewportId};
@@ -361,7 +362,9 @@ pub fn series_entries(ui: &mut Ui, services: Services, series: &[SeriesRow]) {
             }
         }
         [a, b] => {
-            let possible = a.frame_count > 1 && b.frame_count > 1;
+            // MPR refuses those of two studies itself.
+            let one = a.study != b.study || other_patient(a) == other_patient(b);
+            let possible = one && a.frame_count > 1 && b.frame_count > 1;
             ui.add_enabled_ui(possible, |ui| {
                 search::sub(ui, "Fuse in MPR", |ui| {
                     for (base, over) in [(a, b), (b, a)] {

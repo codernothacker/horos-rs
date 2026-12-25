@@ -1835,10 +1835,11 @@ fn pictures_are_saved_with_letters_and_warnings_and_names_only_by_choice() {
             assert!(about.contains("Not for diagnostic use"), "{about}");
             // Nobody can measure in it.
             assert_eq!(text(tags::PIXEL_SPACING), None);
-            found.push(text(tags::BURNED_IN_ANNOTATION).unwrap());
+            found.push(text(tags::BURNED_IN_ANNOTATION).unwrap_or_default());
         }
         found.sort();
-        assert_eq!(found, if named { vec!["NO", "YES"] } else { vec!["NO"] });
+        // The images do not say whether there are names in them.
+        assert_eq!(found, if named { vec!["", "YES"] } else { vec![""] });
     }
 }
 

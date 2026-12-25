@@ -1,6 +1,7 @@
 //! A series whose pixel values were changed by hand, or that was changed in a view (filter,
-//! subtraction and the like), as a new series of derived images in the same study. Its images have the values that are shown, their place in the patient, and say
-//! what was done. The images they were made of stay as they are.
+//! subtraction and the like), as a new series of derived images in the same study. Its images
+//! have the values that are shown, their place in the patient, and say what was done. The
+//! images they were made of stay as they are.
 //!
 //! A size that was calibrated by hand is not written: other programs could not tell it from a
 //! true one. The new files have the size of the original ones, and say so.
@@ -14,19 +15,22 @@ use crate::tasks::{Bus, Message};
 use crate::viewer::fusion::Wanted;
 use crate::viewer::less::BEYOND;
 use crate::viewer::remade::Remade;
-use crate::volume3d::save::{Words, begin, finish, new_uid, reference_indicator, take_file};
+use crate::volume3d::save::{
+    Words, begin, finish, names_in_pixels, new_uid, patient_orientation, put_named,
+    reference_indicator, take_file, text_of,
+};
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
 use dicom_object::InMemDicomObject;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use viewer_dicom_core::{DicomFile, SpacingSource};
 use viewer_engine::{CancelToken, FrameSource, LoadedFrame, PixelUnit, Windowing, moved_plane};
-use viewer_library::{Library, SeriesId, StudyId};
+use viewer_library::{ImageId, Library, SeriesId, StudyId};
 use viewer_types::{FrameRef, Pixels, PlaneGeometry, VoiFunction, dot};
 
 const SAFETY: &str = "(not for diagnostic use)";
@@ -113,7 +117,9 @@ impl Saving {
         let shared = Arc::new(Shared::default());
         let (state, bus) = (Arc::clone(&shared), bus.clone());
         let total = order.places.len();
+        let held = library.hold_files();
         let work = move || {
+            let _held = held;
             let made = save(&order, &library, &state);
             if made.as_ref().map_or_else(|e| e.1 > 0, |n| n.0 > 0) {
                 bus.send(Message::Request(Request::LibraryChanged));
@@ -163,6 +169,7 @@ fn save(
     shared: &Shared,
 ) -> Result<(usize, usize), (String, usize)> {
     let nothing = |e: String| (e, 0);
+    of_one_patient(order, library).map_err(nothing)?;
     let uid = new_uid().map_err(nothing)?;
     let folder = library.root().join(FOLDER).join(&uid);
     let result = write(order, &uid, &folder, library, shared).map_err(nothing);
@@ -171,8 +178,8 @@ fn save(
         if shared.stop.load(Ordering::Acquire) {
             return Err(nothing("it was cancelled".into()));
         }
-        for (i, file) in files.iter().enumerate() {
-            let of = library.image_file(order.places[i].image);
+        for (i, (file, image)) in files.iter().enumerate() {
+            let of = library.image_file(*image);
             let of = of.map_err(|e| (e.to_string(), i))?.study;
             take_file(library, file, of).map_err(|e| (e, i))?;
         }
@@ -182,13 +189,52 @@ fn save(
     result
 }
 
+/// Whatever was shown and chosen before: the images and all that is put into them are of one
+/// patient.
+fn of_one_patient(order: &Order, library: &Library) -> Result<(), String> {
+    let unknown = || "an image is not in the study any more".to_owned();
+    let failed = |e: viewer_library::Error| e.to_string();
+    let files = library.study_files(order.study).map_err(failed)?;
+    let studies: HashMap<&Path, StudyId> =
+        files.iter().map(|f| (f.path.as_path(), f.study)).collect();
+    let mut of = HashSet::new();
+    for (i, place) in order.places.iter().enumerate() {
+        of.insert(library.image_file(place.image).map_err(failed)?.study);
+        let Some(view) = &order.view else {
+            continue;
+        };
+        let at = *view.images.get(i).ok_or_else(unknown)?;
+        for source in view.made.sources(at) {
+            let known = studies.get(source.path.as_path());
+            of.insert(*known.ok_or_else(unknown)?);
+        }
+    }
+    if let Some((series, _)) = order.view.as_ref().and_then(|v| v.made.other()) {
+        let files = library.series_files(series).map_err(failed)?;
+        if files.is_empty() {
+            return Err("the other series is not in the library any more".into());
+        }
+        of.extend(files.iter().map(|f| f.study));
+    }
+    let mut patients = HashSet::new();
+    for study in of {
+        let row = library.separate_study(study).map_err(failed)?;
+        patients.insert(row.ok_or_else(unknown)?.patient);
+    }
+    match patients.len() {
+        0 | 1 => Ok(()),
+        _ => Err("the images are of two patients, who must not come into one series".into()),
+    }
+}
+
+/// Each file with the image that it was made of first.
 fn write(
     order: &Order,
     series: &str,
     folder: &Path,
     library: &Library,
     shared: &Shared,
-) -> Result<Vec<PathBuf>, String> {
+) -> Result<Vec<(PathBuf, ImageId)>, String> {
     let failed = |e: std::io::Error| match e.kind() {
         std::io::ErrorKind::StorageFull => "the disk is full".to_owned(),
         kind => format!("the files cannot be written: {kind}"),
@@ -237,7 +283,9 @@ fn write(
                 loaded
             }
         };
-        let items = sources.iter().filter_map(|s| made_of.item(s));
+        let about: Vec<_> = sources.iter().map(|s| made_of.about(s)).collect();
+        let named = names_in_pixels(about.iter().map(|a| a.named.as_deref()));
+        let items = about.into_iter().filter_map(|a| a.item);
         let name = folder.join(format!("{i:05}.dcm"));
         let one = One {
             file,
@@ -248,9 +296,10 @@ fn write(
             number: files.len() as u32 + 1,
             view: order.view.as_ref(),
             made_of: items.collect(),
+            named,
         };
         std::fs::write(&name, one.bytes()?).map_err(failed)?;
-        files.push(name);
+        files.push((name, place.image));
         shared.done.fetch_add(1, Ordering::Relaxed);
     }
     if files.is_empty() {
@@ -269,6 +318,8 @@ struct One<'a> {
     view: Option<&'a View>,
     /// Items for the images that it was made of.
     made_of: Vec<InMemDicomObject>,
+    /// Burned In Annotation of all of them.
+    named: Option<&'static str>,
 }
 
 /// The slices of another series whose values are in the images.
@@ -326,16 +377,19 @@ impl Others {
 
 /// What the files are called in DICOM. A mask is asked for with every image.
 #[derive(Default)]
-struct MadeOf(HashMap<FrameRef, Option<InMemDicomObject>>);
+struct MadeOf(HashMap<FrameRef, About>);
+
+#[derive(Clone, Default)]
+struct About {
+    item: Option<InMemDicomObject>,
+    /// Its Burned In Annotation.
+    named: Option<String>,
+}
 
 impl MadeOf {
-    fn item(&mut self, source: &FrameRef) -> Option<InMemDicomObject> {
-        if let Some(known) = self.0.get(source) {
-            return known.clone();
-        }
-        let item = item(source);
-        self.0.insert(source.clone(), item.clone());
-        item
+    fn about(&mut self, source: &FrameRef) -> About {
+        let known = self.0.entry(source.clone());
+        known.or_insert_with(|| about(source)).clone()
     }
 }
 
@@ -434,12 +488,8 @@ fn place_with(
         return Ok(());
     }
     // Has to be there where no other element tells the directions.
-    put(
-        obj,
-        tags::PATIENT_ORIENTATION,
-        VR::CS,
-        PrimitiveValue::Empty,
-    );
+    let sides = patient_orientation(file, frame);
+    put(obj, tags::PATIENT_ORIENTATION, VR::CS, sides);
     match spacing {
         Some((SpacingSource::PixelSpacing, size)) => {
             put(obj, tags::PIXEL_SPACING, VR::DS, size.into());
@@ -622,6 +672,7 @@ impl One<'_> {
         let placed = |plane: &_, thickness| self.placed(plane, thickness);
         place_with(self.file, self.frame, placed, out)?;
         self.made_of(out);
+        put_named(out, self.named);
         Ok((obj, instance))
     }
 
@@ -650,8 +701,17 @@ impl One<'_> {
     }
 }
 
-fn item(source: &FrameRef) -> Option<InMemDicomObject> {
-    let file = DicomFile::open(&source.path).ok()?;
+fn about(source: &FrameRef) -> About {
+    let Ok(file) = DicomFile::open(&source.path) else {
+        return About::default();
+    };
+    About {
+        item: item(&file, source.frame),
+        named: text_of(&file, tags::BURNED_IN_ANNOTATION),
+    }
+}
+
+fn item(file: &DicomFile, frame: u32) -> Option<InMemDicomObject> {
     let meta = file.metadata();
     let (class, uid) = (
         meta.sop_class_uid.as_ref()?,
@@ -663,7 +723,7 @@ fn item(source: &FrameRef) -> Option<InMemDicomObject> {
     let uid = PrimitiveValue::from(uid.as_str());
     put(&mut item, tags::REFERENCED_SOP_INSTANCE_UID, VR::UI, uid);
     if file.data_set().get(tags::NUMBER_OF_FRAMES).is_some() {
-        let frame = (source.frame + 1).to_string();
+        let frame = (frame + 1).to_string();
         let tag = tags::REFERENCED_FRAME_NUMBER;
         put(&mut item, tag, VR::IS, frame.into());
     }

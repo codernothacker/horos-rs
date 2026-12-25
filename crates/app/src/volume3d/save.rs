@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::mpsc::{Receiver, channel};
-use viewer_dicom_core::{DicomFile, SIDES_UNKNOWN, sides_are_unknown};
+use viewer_dicom_core::{DicomFile, ImageSides, SIDES_UNKNOWN, sides_are_unknown};
 use viewer_library::{Library, Received, SeriesId, StudyId};
 use viewer_render::{RenderError, headless};
 
@@ -491,14 +491,9 @@ fn cut(text: &str, most: usize) -> String {
 /// A Secondary Capture object for the study of `source` with everything but the pixels and what
 /// describes them, and its UID.
 pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, String), String> {
-    let from = source.data_set();
     let study = source.metadata().study_instance_uid.clone();
     let study = study.ok_or("the study has no Study Instance UID")?;
-    let text = |tag: Tag| {
-        let value = from.get(tag)?.to_str().ok()?;
-        let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
-        (!value.is_empty()).then(|| value.to_owned())
-    };
+    let text = |tag: Tag| text_of(source, tag);
     let mut obj = InMemDicomObject::new_empty();
     let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
         obj.put(DataElement::new(tag, vr, value));
@@ -518,9 +513,8 @@ pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, Str
         now.format("%H%M%S").to_string(),
     );
     let instance = new_uid()?;
-    let named = if words.named { "YES" } else { "NO" };
     let (description, derivation) = (cut(words.description, 64), cut(words.derivation, 1024));
-    let all: [(Tag, VR, &str); 23] = [
+    let all: [(Tag, VR, &str); 22] = [
         (tags::SOP_CLASS_UID, VR::UI, SECONDARY_CAPTURE),
         (tags::SOP_INSTANCE_UID, VR::UI, &instance),
         (tags::STUDY_INSTANCE_UID, VR::UI, &study),
@@ -530,7 +524,6 @@ pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, Str
         (tags::MODALITY, VR::CS, words.modality),
         (tags::SERIES_DESCRIPTION, VR::LO, &description),
         (tags::DERIVATION_DESCRIPTION, VR::ST, &derivation),
-        (tags::BURNED_IN_ANNOTATION, VR::CS, named),
         (tags::INSTANCE_CREATION_DATE, VR::DA, &date),
         (tags::INSTANCE_CREATION_TIME, VR::TM, &time),
         (tags::SERIES_DATE, VR::DA, &date),
@@ -565,7 +558,96 @@ pub fn begin(source: &DicomFile, words: &Words) -> Result<(InMemDicomObject, Str
     if text(tags::LOSSY_IMAGE_COMPRESSION).as_deref() == Some("01") {
         put(tags::LOSSY_IMAGE_COMPRESSION, VR::CS, "01".into());
     }
+    if let Some(side) = text(tags::LATERALITY) {
+        put(tags::LATERALITY, VR::CS, side.into());
+    }
+    if let Some(side) = image_laterality(source) {
+        put(tags::IMAGE_LATERALITY, VR::CS, side.into());
+    }
+    let stated = text(tags::BURNED_IN_ANNOTATION);
+    let named = match words.named {
+        true => Some("YES"),
+        false => names_in_pixels([stated.as_deref()].into_iter()),
+    };
+    put_named(&mut obj, named);
     Ok((obj, instance))
+}
+
+/// `None` also for one without letters.
+pub fn text_of(file: &DicomFile, tag: Tag) -> Option<String> {
+    text_in(file.data_set(), tag)
+}
+
+fn text_in(obj: &InMemDicomObject, tag: Tag) -> Option<String> {
+    let value = obj.get(tag)?.to_str().ok()?;
+    let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+    (!value.is_empty()).then(|| value.to_owned())
+}
+
+/// Burned In Annotation of an image that is made of others. "NO" only where all of them say so:
+/// where nothing is said, nobody has looked.
+pub fn names_in_pixels<'a>(
+    stated: impl Iterator<Item = Option<&'a str>>,
+) -> Option<&'static str> {
+    let mut all = Some("NO");
+    for one in stated {
+        match one {
+            Some("YES") => return Some("YES"),
+            Some("NO") => {}
+            _ => all = None,
+        }
+    }
+    all
+}
+
+pub fn put_named(obj: &mut InMemDicomObject, named: Option<&str>) {
+    let tag = tags::BURNED_IN_ANNOTATION;
+    match named {
+        Some(named) => {
+            obj.put(DataElement::new(tag, VR::CS, PrimitiveValue::from(named)));
+        }
+        None => {
+            obj.remove_element(tag);
+        }
+    }
+}
+
+/// The side of a paired part of the body. Files with several frames have it beside each of
+/// them; it counts when it is the same for all.
+fn image_laterality(source: &DicomFile) -> Option<String> {
+    let root = source.data_set();
+    if let Some(side) = text_in(root, tags::IMAGE_LATERALITY) {
+        return Some(side);
+    }
+    let items = |obj: &InMemDicomObject, tag: Tag| -> Vec<InMemDicomObject> {
+        let items = obj.get(tag).and_then(|e| e.items());
+        items.map(<[_]>::to_vec).unwrap_or_default()
+    };
+    let mut sides = [
+        tags::SHARED_FUNCTIONAL_GROUPS_SEQUENCE,
+        tags::PER_FRAME_FUNCTIONAL_GROUPS_SEQUENCE,
+    ]
+    .into_iter()
+    .flat_map(|groups| items(root, groups))
+    .flat_map(|group| items(&group, tags::FRAME_ANATOMY_SEQUENCE))
+    .filter_map(|anatomy| text_in(&anatomy, tags::FRAME_LATERALITY));
+    let first = sides.next()?;
+    sides.all(|s| s == first).then_some(first)
+}
+
+/// Which way the rows and columns point, for a file whose pixels lie as in the source. All files
+/// that are made of one image have them so, also when the view is turned.
+pub fn patient_orientation(source: &DicomFile, frame: u32) -> PrimitiveValue {
+    let stated = text_of(source, tags::PATIENT_ORIENTATION).or_else(|| {
+        match source.frame_info(frame).ok()?.sides? {
+            ImageSides::Letters(letters) => Some(letters.join("\\")),
+            ImageSides::Vectors(_) => None,
+        }
+    });
+    let Some(stated) = stated else {
+        return PrimitiveValue::Empty;
+    };
+    PrimitiveValue::Strs(stated.split('\\').map(|s| s.trim().to_owned()).collect())
 }
 
 /// What a derived file has to say about the place of its pixels: nothing, or that the sides of

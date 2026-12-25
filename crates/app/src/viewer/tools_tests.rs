@@ -43,7 +43,7 @@ fn program(folder: &Path, study: &str, series: &[&str]) -> Program {
     p
 }
 
-fn study(p: &mut Program) -> &mut StudyView {
+pub(super) fn study(p: &mut Program) -> &mut StudyView {
     let a = app(p);
     let id = view(a).unwrap().id;
     a.view_mut(id).unwrap()
@@ -53,18 +53,18 @@ fn study_of(p: &mut Program) -> &mut StudyView {
     study(p)
 }
 
-fn active(p: &mut Program) -> &mut Content {
+pub(super) fn active(p: &mut Program) -> &mut Content {
     study(p).active_mut().unwrap()
 }
 
-fn settle(p: &mut Program) {
+pub(super) fn settle(p: &mut Program) {
     p.run_steps(3);
     until(p, "view", |a: &App| view(a).is_some_and(StudyView::settled));
     p.run_steps(3);
     until(p, "view", |a: &App| view(a).is_some_and(StudyView::settled));
 }
 
-fn go(p: &mut Program, image: usize) {
+pub(super) fn go(p: &mut Program, image: usize) {
     study(p).apply(Command::GoTo(image - 1));
     settle(p);
 }
@@ -495,7 +495,7 @@ fn paper_has_a_flattened_fusion() {
 
 /// Saves the active image or series, and gives the images of the new one as our reader has
 /// them, with a text of each file.
-fn saved(p: &mut Program, all: bool) -> (String, Vec<(LoadedFrame, DicomFile)>) {
+pub(super) fn saved(p: &mut Program, all: bool) -> (String, Vec<(LoadedFrame, DicomFile)>) {
     let before: Vec<_> = study(p).series_rows().iter().map(|r| r.id).collect();
     let id = study(p).id;
     app(p).with_view(id, |v, s| v.save_changed(all, s));
@@ -529,7 +529,7 @@ fn saved(p: &mut Program, all: bool) -> (String, Vec<(LoadedFrame, DicomFile)>) 
     (row.description, read.collect())
 }
 
-fn text(file: &DicomFile, tag: dicom_core::Tag) -> String {
+pub(super) fn text(file: &DicomFile, tag: dicom_core::Tag) -> String {
     let element = file.data_set().get(tag).unwrap();
     element.to_str().unwrap().trim().to_string()
 }

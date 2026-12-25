@@ -1,6 +1,7 @@
 //! Fusion: another series laid over the images of a tile, for example PET on CT.
 
 use super::cell::Cell;
+use super::marked::Marked;
 use super::tile::{Content, Tile};
 use super::{Answer, StudyView, is_shown};
 use crate::feature::Planes;
@@ -15,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::sync::{Arc, Weak};
 use viewer_engine::{FrameHeader, Refusal, SeriesGeometry, SpaceRules, moved_plane};
-use viewer_library::{FrameEntry, SeriesId, SeriesRow};
+use viewer_library::{FrameEntry, PatientId, SeriesId, SeriesRow};
 use viewer_mpr::{BuildOptions, Job, SeriesFrames, SeriesVolume, View, slice_for};
 use viewer_types::{Frame, FrameRef, PlaneGeometry, Vec3};
 
@@ -470,6 +471,13 @@ impl Content {
 /// Volumes that are laid over images, shared by the tiles.
 pub type Volumes = HashMap<SeriesId, Weak<SeriesVolume>>;
 
+/// Of the images, when that is not the patient of the study that they are shown in. Values of
+/// two patients never come into one image, whatever the user says.
+pub fn other_patient(row: &SeriesRow) -> Option<PatientId> {
+    let from = row.merged_from.as_ref().filter(|m| m.other_patient);
+    from.map(|m| m.study.patient)
+}
+
 /// A series that was dropped on another one.
 pub struct Dropped {
     tile: usize,
@@ -480,15 +488,27 @@ pub struct Dropped {
 }
 
 impl StudyView {
-    /// Series that can be laid over those of a tile.
+    /// Series that can be laid over those of a tile. Only those of the same patient.
     pub fn fusable(&self, tile: usize) -> Vec<&SeriesRow> {
         let base = self.tiles.get(tile).and_then(Tile::content);
-        let Some(base) = base.map(|c| c.row.id) else {
+        let Some(base) = base.map(|c| &c.row) else {
             return Vec::new();
         };
-        let all = self.series.iter();
-        all.filter(|s| s.id != base && s.frame_count > 1 && is_shown(s))
-            .collect()
+        let mut all = self.series.iter();
+        let patient = match Marked::of(base.id) {
+            None => other_patient(base),
+            Some((_, Some(within))) => match all.find(|s| s.id == within) {
+                Some(row) => other_patient(row),
+                None => return Vec::new(),
+            },
+            // Its images can be of all of them.
+            Some((_, None)) if all.any(|s| other_patient(s).is_some()) => return Vec::new(),
+            Some((_, None)) => None,
+        };
+        let fits = |s: &&SeriesRow| {
+            s.id != base.id && s.frame_count > 1 && is_shown(s) && other_patient(s) == patient
+        };
+        self.series.iter().filter(fits).collect()
     }
 
     pub fn fuse(&mut self, tile: usize, series: SeriesId, services: Services) {
@@ -597,7 +617,8 @@ impl StudyView {
             else {
                 continue;
             };
-            let now = self.series.iter().find(|s| s.id == id);
+            let mut fits = self.fusable(tile).into_iter();
+            let now = fits.find(|s| s.id == id);
             if now.is_some_and(|s| s.frame_count == count) {
                 continue;
             }

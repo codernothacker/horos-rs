@@ -7,7 +7,9 @@ use super::work::ByHand;
 use crate::mpr::save::{decimal, decimals, even};
 use crate::roi::{Place, derived};
 use crate::tasks::lock;
-use crate::volume3d::save::{Words, begin, finish, new_uid, reference_indicator, take_file};
+use crate::volume3d::save::{
+    Words, begin, finish, new_uid, patient_orientation, reference_indicator, take_file,
+};
 use dicom_core::value::DataSetSequence;
 use dicom_core::{DataElement, PrimitiveValue, Tag, VR};
 use dicom_dictionary_std::tags;
@@ -158,16 +160,6 @@ impl Writer {
             obj.put(DataElement::new(tag, vr, value));
         };
         put(tags::IMAGE_COMMENTS, VR::LT, derivation.as_str().into());
-        // The side of the body, and a name in the pixels, stay what they were.
-        for tag in [
-            tags::LATERALITY,
-            tags::IMAGE_LATERALITY,
-            tags::BURNED_IN_ANNOTATION,
-        ] {
-            if let Some(value) = text(tag) {
-                put(tag, VR::CS, value.into());
-            }
-        }
         let [columns, rows] = [header.width, header.height].map(u16::try_from);
         let (Ok(columns), Ok(rows)) = (columns, rows) else {
             return Err("the image is too large".into());
@@ -180,10 +172,6 @@ impl Writer {
         let of_file = header.by_hand;
         if of_file {
             derived::place(source, header.frame, &mut obj)?;
-            if let Some(ways) = text(tags::PATIENT_ORIENTATION) {
-                let ways = PrimitiveValue::from(ways);
-                obj.put(DataElement::new(tags::PATIENT_ORIENTATION, VR::CS, ways));
-            }
         }
         let mut put = |tag: Tag, vr: VR, value: PrimitiveValue| {
             obj.put(DataElement::new(tag, vr, value));
@@ -207,8 +195,7 @@ impl Writer {
             let thickness = thickness.map_or(PrimitiveValue::Empty, PrimitiveValue::from);
             put(tags::SLICE_THICKNESS, VR::DS, thickness);
         } else if !of_file {
-            let ways = text(tags::PATIENT_ORIENTATION);
-            let ways = ways.map_or(PrimitiveValue::Empty, PrimitiveValue::from);
+            let ways = patient_orientation(source, header.frame);
             put(tags::PATIENT_ORIENTATION, VR::CS, ways);
             if let Some([x, y]) = header.pixel_spacing {
                 let tag = match header.spacing_at_detector {

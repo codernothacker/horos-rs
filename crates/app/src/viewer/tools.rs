@@ -178,17 +178,17 @@ impl StudyView {
             true => (0..made.len()).collect(),
             false => vec![content.viewport.state().frame],
         };
-        let place = |i: &usize| {
-            let entry = content.key_images.entry(*i)?;
-            Some(Place {
-                image: entry.image,
-                source: entry.source.clone(),
-            })
+        let place = |i: usize| {
+            let entry = content.key_images.entry(i)?;
+            let (image, source) = (entry.image, entry.source.clone());
+            Some((Place { image, source }, i))
         };
+        // Each place with its image.
+        let (places, images) = Vec::into_iter(images).filter_map(place).unzip();
         let order = derived::Order {
             study: self.study,
             title: super::fusion::name(&content.row),
-            places: images.iter().filter_map(place).collect(),
+            places,
             view: Some(derived::View {
                 made,
                 images,

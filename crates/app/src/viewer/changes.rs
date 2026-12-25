@@ -306,14 +306,18 @@ impl Content {
     /// All images have to be of one kind and size, which is known when they are read.
     pub fn can_subtract(&self) -> bool {
         let color = self.has_colours().unwrap_or(true) && self.changes.gray.is_none();
-        self.viewport.frame_count() > 1
-            && !color
-            && super::marked::Marked::of(self.row.id).is_none()
+        self.viewport.frame_count() > 1 && !color && !self.is_collected()
+    }
+
+    /// From several series, which can be of several patients. None of them is taken off another.
+    fn is_collected(&self) -> bool {
+        super::marked::Marked::of(self.row.id).is_some()
     }
 
     /// The current image, or the second one of the series at first, as in Horos.
     pub fn set_mask(&mut self, image: usize, loader: &FrameLoader) {
-        let Some(source) = self.series.frame_ref(image).cloned() else {
+        let source = self.series.frame_ref(image).cloned();
+        let Some(source) = source.filter(|_| !self.is_collected()) else {
             return;
         };
         self.changes.less = None;
@@ -436,7 +440,7 @@ impl Content {
                 part: *part,
                 shift: *shift,
             };
-            let fine = good(part) && shift.iter().all(good);
+            let fine = !self.is_collected() && good(part) && shift.iter().all(good);
             fine.then_some(MaskImage::new(source(*image)?, how, loader))
         });
         self.changes = Changes {

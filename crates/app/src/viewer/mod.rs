@@ -27,6 +27,8 @@ pub mod order;
 mod pair;
 #[cfg(test)]
 mod pair_tests;
+#[cfg(test)]
+mod patients_tests;
 mod preview;
 pub mod remade;
 mod scout;

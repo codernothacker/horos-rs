@@ -12,6 +12,7 @@ use crate::browser::date;
 use crate::feature::Planes as FirstPlanes;
 use crate::roi::AsOf;
 use crate::tasks::{Post, Services};
+use crate::viewer::fusion::other_patient;
 use eframe::egui::ViewportId;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -303,7 +304,11 @@ impl Window {
         if let Adding::Finding(series, wanted) = self.adding
             && wanted == request
         {
+            let patient = |s: &Option<Study>| s.as_ref().map(|s| s.row.patient);
             self.adding = match found {
+                Ok(found) if patient(&found.study) != patient(&self.study) => {
+                    Adding::Failed("The two series are of different patients.".into())
+                }
                 Ok(mut found) => {
                     // One phase cannot stand for all, and a film over a still base is not
                     // offered.
@@ -452,7 +457,10 @@ impl Window {
     /// Series that may be laid over the base.
     pub fn candidates(&self) -> Vec<(SeriesId, String)> {
         let series = self.study.iter().flat_map(|s| &s.series);
-        let several = series.filter(|s| s.frame_count > 1 && s.id != self.series);
+        // The base is of the patient of the study.
+        let several = series.filter(|s| {
+            s.frame_count > 1 && s.id != self.series && other_patient(s).is_none()
+        });
         several.map(|s| (s.id, series_name(s))).collect()
     }
 
