@@ -71,9 +71,12 @@ enum Answer {
     /// All is read or changed, and what went wrong. Without a store nothing can be installed.
     Store(Option<Box<Store>>, Result<(), String>),
     /// A file that the user has chosen, or none.
-    File(Option<Result<Box<(Vec<u8>, Package)>, String>>),
-    Panel(Place, u64, panel::Step),
+    File(Option<File>),
+    Panel(Place, u64, Box<panel::Step>),
 }
+
+/// The bytes of a package, and what is in it, or why it is none.
+type File = Result<Box<(Vec<u8>, Package)>, String>;
 
 /// Asks for a file with a plug-in.
 type Dialog = fn(&Tasks, Post<Answer>) -> Result<(), String>;
@@ -135,7 +138,7 @@ fn dialog(tasks: &Tasks, post: Post<Answer>) -> Result<(), String> {
     })
 }
 
-fn read(path: PathBuf) -> Result<Box<(Vec<u8>, Package)>, String> {
+fn read(path: PathBuf) -> File {
     let bytes = viewer_plugin::read_file(&path);
     let bytes = bytes.map_err(|e| format!("The file cannot be read: {}.", e.kind()))?;
     match Package::read(&bytes) {
@@ -164,7 +167,11 @@ fn save_dialog(
         let text = format!("\u{feff}{text}");
         let saved = crate::settings::write_whole(file.path(), text.as_bytes());
         let saved = saved.map_err(|e| format!("The table was not saved: {}.", e.kind()));
-        post.send(Answer::Panel(place, run, panel::Step::TableSaved(saved)));
+        post.send(Answer::Panel(
+            place,
+            run,
+            Box::new(panel::Step::TableSaved(saved)),
+        ));
     })
 }
 
@@ -442,7 +449,7 @@ impl Feature for Plugins {
                     let note = self
                         .panel(place)
                         .filter(|p| p.waits_for(run))
-                        .and_then(|p| p.receive(step, cx.services));
+                        .and_then(|p| p.receive(*step, cx.services));
                     if let Some((hash, error)) = note {
                         self.changes.push_back(Change::Note(hash, error));
                     }

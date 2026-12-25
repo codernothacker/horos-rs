@@ -110,11 +110,16 @@ impl Writer {
             n + 1
         );
         let modality = about.modality.as_deref().unwrap_or("OT");
-        let inverted = source_is_inverted(source);
+        let text = |tag: Tag| {
+            let value = source.data_set().get(tag)?.to_str().ok()?;
+            let value = value.trim_matches(|c: char| c == '\0' || c.is_whitespace());
+            (!value.is_empty()).then(|| value.to_owned())
+        };
+        let inverted = text(tags::PHOTOMETRIC_INTERPRETATION).as_deref() == Some("MONOCHROME1");
         let words = Words {
             series: &self.series,
             series_number: "9500",
-            description: &format!("{} {SAFETY}", self.title),
+            description: &description(&self.title),
             number: n as u32 + 1,
             image_type: "DERIVED\\SECONDARY",
             modality,
@@ -131,6 +136,16 @@ impl Writer {
             obj.put(DataElement::new(tag, vr, value));
         };
         put(tags::IMAGE_COMMENTS, VR::LT, derivation.as_str().into());
+        // The side of the body, and a name in the pixels, stay what they were.
+        for tag in [
+            tags::LATERALITY,
+            tags::IMAGE_LATERALITY,
+            tags::BURNED_IN_ANNOTATION,
+        ] {
+            if let Some(value) = text(tag) {
+                put(tag, VR::CS, value.into());
+            }
+        }
         let [columns, rows] = [header.width, header.height].map(u16::try_from);
         let (Ok(columns), Ok(rows)) = (columns, rows) else {
             return Err("the image is too large".into());
@@ -157,7 +172,9 @@ impl Writer {
             let thickness = thickness.map_or(PrimitiveValue::Empty, PrimitiveValue::from);
             put(tags::SLICE_THICKNESS, VR::DS, thickness);
         } else {
-            put(tags::PATIENT_ORIENTATION, VR::CS, PrimitiveValue::Empty);
+            let ways = text(tags::PATIENT_ORIENTATION);
+            let ways = ways.map_or(PrimitiveValue::Empty, PrimitiveValue::from);
+            put(tags::PATIENT_ORIENTATION, VR::CS, ways);
             if let Some([x, y]) = header.pixel_spacing {
                 let tag = match header.spacing_at_detector {
                     true => tags::IMAGER_PIXEL_SPACING,
@@ -269,9 +286,11 @@ fn item(elements: &[(Tag, VR, &str)]) -> InMemDicomObject {
     item
 }
 
-fn source_is_inverted(source: &DicomFile) -> bool {
-    let photometric = source.data_set().get(tags::PHOTOMETRIC_INTERPRETATION);
-    photometric.is_some_and(|e| e.to_str().is_ok_and(|v| v.trim() == "MONOCHROME1"))
+/// Not more than 64 letters, and the warning is always there. The whole name is in the
+/// description of the derivation.
+fn description(title: &str) -> String {
+    let title: String = title.chars().take(63 - SAFETY.len()).collect();
+    format!("{} {SAFETY}", title.trim_end())
 }
 
 fn failed(e: &std::io::Error) -> String {
@@ -347,6 +366,16 @@ mod tests {
             pairs.map(|b| f64::from(i16::from_le_bytes(*b)) * stored.slope + stored.intercept);
         let values = values.collect();
         (stored, values)
+    }
+
+    #[test]
+    fn a_long_name_leaves_room_for_the_warning() {
+        let long = description(&"Name ".repeat(12));
+        assert!(
+            long.len() <= 64 && long.ends_with(" (not for diagnostic use)"),
+            "{long}"
+        );
+        assert_eq!(description("Half 1.5"), "Half 1.5 (not for diagnostic use)");
     }
 
     #[test]

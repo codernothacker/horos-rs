@@ -1,6 +1,6 @@
 //! "Plugins Manager": what is installed, what each one may do, and how to get another one.
 
-use super::{Change, Item};
+use super::{Change, File, Item};
 use crate::look::{self, Weight};
 use crate::pacs::widgets::{
     Answered, button, hint, main_button, page, page_look, part, question, title, warn,
@@ -13,7 +13,7 @@ use viewer_plugin::{Gives, Manifest, Package, WorksOn};
 const WIDTH: f32 = 860.0;
 
 const ABOUT: &str = "Plug-ins add functions to this program. The plug-ins of Horos and OsiriX are \
-     bundles for macOS and can not run on Windows, so this program has a kind of its own: a file \
+     bundles for macOS and cannot run on Windows, so this program has a kind of its own: a file \
      with a WebAssembly module, which computes in a sandbox. It has no access to files, network, \
      clock or other programs, and gets only the images that you use it on.";
 const NO_DOWNLOAD: &str = "This program never looks for plug-ins and never downloads one. You \
@@ -91,7 +91,7 @@ fn hash_line(ui: &mut Ui, hash: &str) {
 }
 
 impl Page {
-    pub fn file(&mut self, file: Option<Result<Box<(Vec<u8>, Package)>, String>>) {
+    pub fn file(&mut self, file: Option<File>) {
         self.choosing = false;
         self.said = None;
         match file {

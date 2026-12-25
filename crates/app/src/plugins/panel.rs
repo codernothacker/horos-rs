@@ -78,6 +78,8 @@ pub struct Panel {
 
     subject: Option<Subject>,
     free: Option<Rect>,
+    /// Texts on the images, which the card does not cover by itself.
+    texts: Vec<Rect>,
     /// What `scope` is about: a series, or the study. `None` when it has to be read again.
     about: Option<Option<SeriesId>>,
     reading: Option<(Arc<Control>, Arc<AtomicUsize>)>,
@@ -100,7 +102,10 @@ pub struct Panel {
     pub table_said: Option<Result<(), String>>,
     /// Where the user has moved the card, from its usual place.
     moved: Vec2,
+    dragged: bool,
     card: Option<Rect>,
+    /// Height of the buttons below its list.
+    foot: f32,
     ended: bool,
 }
 
@@ -126,6 +131,7 @@ impl Panel {
             changed: Instant::now(),
             subject: None,
             free: None,
+            texts: Vec::new(),
             about: None,
             reading: None,
             scope: None,
@@ -141,7 +147,9 @@ impl Panel {
             wants_file: None,
             table_said: None,
             moved: Vec2::ZERO,
+            dragged: false,
             card: None,
+            foot: 40.0,
             ended: false,
         }
     }
@@ -304,7 +312,11 @@ impl Panel {
             let scope = work::scope(&library, study, series, &control, &done);
             // Another one is being read already.
             if !control.cancel.load(Ordering::Relaxed) {
-                post.send(Answer::Panel(place, run, Step::Scope(scope.map(Arc::new))));
+                post.send(Answer::Panel(
+                    place,
+                    run,
+                    Box::new(Step::Scope(scope.map(Arc::new))),
+                ));
             }
         });
         if let Err(e) = started {
@@ -315,6 +327,7 @@ impl Panel {
     /// Before each frame, for the panel over the images of a window.
     pub(super) fn follow(&mut self, view: &mut StudyView, services: Services, post: &Post<Answer>) {
         self.free = view.free_place();
+        self.texts = view.text_places();
         self.subject = view.subject();
         let series = self.subject.as_ref().map(|s| s.series.id);
         match (self.manifest.works_on, series) {
@@ -385,6 +398,7 @@ impl Panel {
                 self.previewed = None;
             }
         }
+        view.keep_preview();
         if !wanted || made {
             if !wanted && let Some(control) = self.previewing.take() {
                 control.stop();
@@ -423,7 +437,7 @@ impl Panel {
         self.previewing = Some(Arc::clone(&control));
         let started = services.tasks.detached("plugin-preview", move |_| {
             let made = work::go(order, None, &control).map(|(_, image)| image);
-            post.send(Answer::Panel(place, run, Step::Preview(made)));
+            post.send(Answer::Panel(place, run, Box::new(Step::Preview(made))));
         });
         if let Err(e) = started {
             (self.previewing, self.preview_error) = (None, Some(e));
@@ -486,7 +500,7 @@ impl Panel {
                 })
             };
             let done = work();
-            post.send(Answer::Panel(place, run, Step::Done(done)));
+            post.send(Answer::Panel(place, run, Box::new(Step::Done(done))));
         });
         if let Err(e) = started {
             (self.running, self.shown) = (None, Some(Err(e)));
@@ -577,12 +591,21 @@ impl Panel {
         let free = free.intersect(ctx.content_rect()).shrink(8.0);
         let width = WIDTH + 36.0;
         let size = self.card.map_or(vec2(width, 200.0), |c| c.size());
-        let usual = pos2(free.right() - width, free.top());
+        let mut usual = pos2(free.right() - width, free.top());
         let column = Rect::from_min_max(usual, free.right_bottom());
-        // What else is there, for example the place in the body, is not to be covered.
+        // What else is there, such as the name or the place in the body, is not to be covered.
         let others = places_taken(ctx).into_iter();
-        let others = others.filter(|r| Some(*r) != self.card && r.intersects(column));
-        let below = others.map(|r| r.top()).filter(|t| *t > free.top() + 160.0);
+        let others = others.filter(|r| Some(*r) != self.card);
+        let others = others.chain(self.texts.iter().copied());
+        let mut others: Vec<Rect> = others.filter(|r| r.intersects(column)).collect();
+        others.sort_by(|a, b| a.top().total_cmp(&b.top()));
+        for other in &others {
+            if other.top() < usual.y + 12.0 {
+                usual.y = usual.y.max(other.bottom() + 8.0);
+            }
+        }
+        let below = others.iter().map(|r| r.top());
+        let below = below.filter(|t| *t > usual.y + 160.0);
         let bottom = below.fold(free.bottom() + 8.0, f32::min) - 8.0;
         let most = |at: egui::Pos2| {
             (if at.x > usual.x - 40.0 {
@@ -593,9 +616,13 @@ impl Panel {
         };
         let mut at = usual + self.moved;
         at.x = at.x.clamp(free.left(), usual.x.max(free.left()));
-        let lowest = free.bottom() - size.y.min(free.height());
+        let lowest = free.bottom() - size.y.min(free.bottom() - usual.y);
         at.y = at.y.clamp(free.top(), lowest.max(free.top()));
-        self.moved = at - usual;
+        // What does not move because of an edge is not caught up later. When only the room
+        // changes, it goes back to where it was as soon as it can.
+        if std::mem::take(&mut self.dragged) {
+            self.moved = at - usual;
+        }
         let height = most(at).max(140.0);
         let area = Area::new(Id::unique(("plug-in", self.place)))
             .order(Layer::Middle)
@@ -606,14 +633,20 @@ impl Panel {
             .enabled(ui.is_enabled())
             .show(ctx, |ui| {
                 floating_style(ui);
+                // An area has only the size of the frame before, and a list in it never grows.
+                ui.set_max_size(vec2(width, height));
                 widgets::card(ui, |ui| {
                     ui.set_width(WIDTH);
                     self.head(ui);
-                    let rest = height - (ui.cursor().top() - at.y) - 14.0;
+                    // The button is always in sight.
+                    let rest = height - (ui.cursor().top() - at.y) - 14.0 - self.foot;
                     ScrollArea::vertical()
                         .max_height(rest.max(60.0))
                         .auto_shrink([false, true])
                         .show(ui, |ui| self.content(ui, cx));
+                    let top = ui.cursor().top();
+                    self.buttons(ui);
+                    self.foot = ui.cursor().top() - top;
                 });
             });
         let card = area.response.rect;
@@ -636,6 +669,7 @@ impl Panel {
             let at = rect.left_center() - vec2(0.0, words.size().y / 2.0);
             ui.painter().galley(at, words, INK);
             self.moved += response.drag_delta();
+            self.dragged |= response.dragged();
             response.on_hover_cursor(egui::CursorIcon::Grab);
             if plain(ui, height, Glyph::Close, false, "Close the plug-in", "").clicked() {
                 self.end();
@@ -656,7 +690,10 @@ impl Panel {
                     ui.set_width(width);
                     ScrollArea::vertical()
                         .auto_shrink([false, true])
-                        .show(ui, |ui| self.content(ui, cx));
+                        .show(ui, |ui| {
+                            self.content(ui, cx);
+                            self.buttons(ui);
+                        });
                 });
             });
         });
@@ -666,7 +703,9 @@ impl Panel {
         ui.spacing_mut().item_spacing = vec2(8.0, 6.0);
         let by = format!("by {}, not checked by us", self.manifest.author);
         small(ui, &by, DIM);
-        if !self.manifest.description.is_empty() {
+        if self.shown.is_some() {
+            self.results(ui, cx);
+        } else if !self.manifest.description.is_empty() {
             small(ui, &self.manifest.description, INK);
         }
         ui.add_space(4.0);
@@ -692,8 +731,6 @@ impl Panel {
         self.about_preview(ui);
         ui.add_space(4.0);
         self.about_images(ui);
-        self.buttons(ui);
-        self.results(ui, cx);
     }
 
     fn about_preview(&mut self, ui: &mut Ui) {
@@ -762,7 +799,9 @@ impl Panel {
             } else {
                 "Run"
             };
-            if main_button(ui, words, self.is_ready()).clicked() {
+            let ready = self.is_ready();
+            let button = ui.horizontal(|ui| main_button(ui, words, ready)).inner;
+            if button.clicked() {
                 self.begin();
                 ui.ctx().request_repaint();
             }

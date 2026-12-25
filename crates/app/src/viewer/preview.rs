@@ -96,6 +96,11 @@ impl StudyView {
     /// Shows it wherever its original is on the screen.
     pub fn set_preview(&mut self, preview: Option<Preview>) {
         self.plugins.preview = preview.map(Arc::new);
+        self.keep_preview();
+    }
+
+    /// Also in tiles that are new since then, for example when the study was read again.
+    pub fn keep_preview(&mut self) {
         let preview = &self.plugins.preview;
         for content in self.tiles.iter_mut().filter_map(super::Tile::content_mut) {
             content.set_preview(preview);
@@ -115,5 +120,13 @@ impl StudyView {
     /// The place where the window of a plug-in can float.
     pub fn free_place(&self) -> Option<egui::Rect> {
         self.plugins.free
+    }
+
+    /// The texts on the images. The letters at the edges go out of the way by themselves.
+    pub fn text_places(&self) -> Vec<egui::Rect> {
+        let shown = self.tiles.iter().filter_map(super::Tile::content);
+        let written = shown.flat_map(|c| c.cells()).flat_map(|c| &c.written);
+        let words = written.filter(|w| w.0.chars().count() > 2);
+        words.map(|w| w.1).collect()
     }
 }

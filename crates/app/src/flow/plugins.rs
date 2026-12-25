@@ -359,7 +359,10 @@ pub fn steps() -> Vec<Box<dyn Step>> {
                 })?;
                 go(stage, app)
             },
-            series_is_right,
+            |stage, app| {
+                preview_is_right(stage, app)?;
+                series_is_right(stage, app)
+            },
         ),
         act(
             "new-series",
@@ -455,7 +458,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         act(
             "search",
             |_, _, ctx| {
-                let mut events = key(Key::K, Modifiers::CTRL).to_vec();
+                let mut events = key(Key::K, Modifiers::CTRL | Modifiers::COMMAND).to_vec();
                 events.push(Event::Text("median".into()));
                 super::send_events(ctx, events);
                 Ok(())

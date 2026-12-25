@@ -78,7 +78,7 @@ const WHO: &str = r#"
 
 const ROI: &str = r#"
   (data (i32.const 0) "{\"rois\":[{\"image\":0,\"name\":\"Found\",\"shape\":{\"oval\":{\"center\":[20,30],\"radii\":[5,8]}}}]}")
-  (func (export "run") (call $output (i32.const 0) (i32.const 86)))
+  (func (export "run") (call $output (i32.const 0) (i32.const 87)))
 "#;
 
 const TABLE: &str = r#"
@@ -135,6 +135,13 @@ fn settle(p: &mut Program) {
         a.features.plugins.settled() && view(a).is_none_or(StudyView::settled)
     });
     p.run_steps(4);
+}
+
+/// The manager is in front of the list.
+fn open_study(p: &mut Program) {
+    app(p).request(Request::ShowStudies);
+    p.run_steps(4);
+    open(p, "EX-9100");
 }
 
 /// Through the page, with the button.
@@ -203,7 +210,7 @@ fn the_manager_installs_after_a_question_and_keeps_decisions() {
     let mut p = program(folder.path());
     manager(&mut p);
     p.get_by_label("No plug-in is installed.");
-    p.get_by_label_contains("can not run on Windows");
+    p.get_by_label_contains("cannot run on Windows");
     p.get_by_label_contains("never downloads one");
 
     // A question first, with who made it and what it may do.
@@ -261,7 +268,7 @@ fn a_filter_has_a_preview_and_makes_a_new_series() {
         let path = made(folder.path(), name, kind, functions);
         install(&mut p, &path);
     }
-    open(&mut p, "EX-9100");
+    open_study(&mut p);
     let before = files(&folder.path().join("library/files"));
     let study = view(app(&mut p)).unwrap();
     let old = study.active().unwrap().row.id;
@@ -301,6 +308,7 @@ fn a_filter_has_a_preview_and_makes_a_new_series() {
     run(&mut p, "Half", true);
     p.get_by_label("Make series").click();
     settle(&mut p);
+    assert_eq!(panel(&mut p).error(), None);
     let new = panel(&mut p).new_series().expect("a new series");
     let after = values(app(&mut p), new);
     assert_eq!(after.len(), IMAGES);
@@ -343,7 +351,7 @@ fn an_endless_plug_in_is_ended_and_the_manager_says_so() {
     let mut p = program(folder.path());
     let path = made(folder.path(), "Endless", MESSAGE, ENDLESS);
     install(&mut p, &path);
-    open(&mut p, "EX-9100");
+    open_study(&mut p);
     run(&mut p, "Endless", true);
     p.get_by_label("Run").click();
     settle(&mut p);
@@ -388,7 +396,7 @@ fn the_patient_is_only_told_when_the_user_allowed_it() {
         plugins(&mut p).agree(allowed);
         settle(&mut p);
     }
-    open(&mut p, "EX-9100");
+    open_study(&mut p);
     for (name, answer) in [("NotAsked", "no"), ("NotAllowed", "no"), ("Allowed", "yes")] {
         run(&mut p, name, true);
         panel(&mut p).begin();
@@ -404,7 +412,7 @@ fn rois_are_added_with_the_name_of_the_plug_in_and_can_be_undone() {
     let more = r#""kind":"roiTool","works_on":"image","gives":["rois"]"#;
     let path = made(folder.path(), "Finder", more, ROI);
     install(&mut p, &path);
-    open(&mut p, "EX-9100");
+    open_study(&mut p);
     run(&mut p, "Finder", true);
     panel(&mut p).begin();
     settle(&mut p);
@@ -456,7 +464,7 @@ fn the_menus_have_the_groups_of_horos_and_the_search_finds_a_plug_in() {
     let mut p = program(folder.path());
     let path = made(folder.path(), "Half", FILTER, HALF);
     install(&mut p, &path);
-    open(&mut p, "EX-9100");
+    open_study(&mut p);
     open_menu(&mut p, "Plugins");
     for group in ["Image Filters", "ROI Tools", "Database", "Others"] {
         assert!(
@@ -483,7 +491,7 @@ fn the_panel_covers_no_other_control() {
     let mut p = program(folder.path());
     let path = made(folder.path(), "Half", FILTER, HALF);
     install(&mut p, &path);
-    open(&mut p, "EX-9100");
+    open_study(&mut p);
     run(&mut p, "Half", true);
     for wide in [1000.0, 1600.0, 2752.0] {
         p.set_size(egui::vec2(wide, wide * 0.6));
@@ -491,7 +499,12 @@ fn the_panel_covers_no_other_control() {
         settle(&mut p);
         let card = panel(&mut p).card().unwrap();
         assert!(p.ctx.content_rect().contains_rect(card), "{wide}: {card}");
-        let others = crate::viewer::places_taken(&p.ctx);
+        let button = p.get_by_label("Make series").rect();
+        assert!(card.contains_rect(button), "{wide}: {button} is cut off");
+        let texts = view(app(&mut p)).unwrap().text_places();
+        let mut others = crate::viewer::places_taken(&p.ctx);
+        assert!(texts.len() > 3, "{texts:?}");
+        others.extend(texts);
         for other in others.iter().filter(|r| **r != card) {
             let over = other.intersect(card);
             let covers = over.width() > 1.0 && over.height() > 1.0;

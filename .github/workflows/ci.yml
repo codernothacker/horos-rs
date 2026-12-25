@@ -38,6 +38,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --workspace --all-targets -- -D warnings
+      # The examples of plug-ins have a workspace and a toolchain with WebAssembly of their own.
+      - run: cargo fmt --all --check && cargo clippy --locked --target wasm32-unknown-unknown -- -D warnings
+        working-directory: plugins
       # The fuzz targets run once a week only: their lock files must not fall behind until then.
       - name: Lock files of the fuzz targets
         shell: bash

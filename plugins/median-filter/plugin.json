@@ -16,7 +16,7 @@
       "id": "radius",
       "name": "Radius",
       "hint": "1 takes 3 x 3 pixels, 2 takes 5 x 5, 3 takes 7 x 7",
-      "kind": { "number": { "default": 1, "min": 1, "max": 3, "unit": "pixels" } }
+      "kind": { "number": { "default": 1, "min": 1, "max": 3, "unit": "px" } }
     }
   ]
 }
