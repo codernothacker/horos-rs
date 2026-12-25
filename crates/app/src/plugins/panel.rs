@@ -874,8 +874,10 @@ impl Panel {
             ui.add(egui::Label::new(text).wrap());
         }
         if shown.rois > 0 {
-            let what = if shown.rois == 1 { "ROI" } else { "ROIs" };
-            let text = format!("{} {what} added. Ctrl Z takes them back.", shown.rois);
+            let text = match shown.rois {
+                1 => "1 ROI added. Ctrl Z takes it back.".to_owned(),
+                n => format!("{n} ROIs added. Ctrl Z takes them back."),
+            };
             small(ui, &text, INK);
         }
         if let Some((series, images)) = shown.series {

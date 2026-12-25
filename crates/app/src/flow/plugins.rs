@@ -7,7 +7,7 @@ use super::browser::Narrow;
 use super::viewer::Act;
 use super::{Picture, Stage, Step};
 use crate::app::App;
-use crate::feature::{Command, FeatureTab, Kind, Request};
+use crate::feature::{Command, Feature, FeatureTab, Kind, Request};
 use crate::films;
 use crate::plugins::{Panel, Plugins};
 use eframe::egui::{self, Event, Key, Modifiers};
@@ -44,7 +44,10 @@ impl Step for Work {
         app: &mut App,
         _: &egui::Context,
     ) -> Result<bool, String> {
-        Ok(stage.settled(app) && app.views_settled() && app.pictures_ready())
+        // A study behind another tab has given its images back, and is not waited for.
+        let views = stage.view.is_none() || app.views_settled();
+        let work = plugins(app, |p| p.settled())?;
+        Ok(stage.settled(app) && views && work && app.pictures_ready())
     }
 
     fn check(&mut self, stage: &mut Stage, app: &mut App, _: &[Picture]) -> Result<(), String> {
@@ -458,9 +461,16 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         act(
             "search",
             |_, _, ctx| {
-                let mut events = key(Key::K, Modifiers::CTRL | Modifiers::COMMAND).to_vec();
-                events.push(Event::Text("median".into()));
-                super::send_events(ctx, events);
+                let events = key(Key::K, Modifiers::CTRL | Modifiers::COMMAND);
+                super::send_events(ctx, events.to_vec());
+                Ok(())
+            },
+            |_, app| app.searches().then_some(()).ok_or("no search".into()),
+        ),
+        act(
+            "search-median",
+            |_, _, ctx| {
+                super::send_events(ctx, vec![Event::Text("median".into())]);
                 Ok(())
             },
             |_, app| app.searches().then_some(()).ok_or("no search".into()),
