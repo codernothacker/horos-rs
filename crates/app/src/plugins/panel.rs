@@ -12,7 +12,7 @@ use crate::tasks::{Post, Services};
 use crate::viewer::{Preview, StudyView, Subject, floating_style, places_taken, take_place};
 use crate::{roi, theme, toolbar};
 use eframe::egui::{
-    self, Align, Area, ComboBox, Frame, Grid, Id, Layout, Margin, Order as Layer, Rect, RichText,
+    self, Align, Area, ComboBox, FontId, Frame, Id, Layout, Margin, Order as Layer, Rect, RichText,
     ScrollArea, Sense, Slider, TextEdit, Ui, Vec2, WidgetInfo, pos2, vec2,
 };
 use std::sync::Arc;
@@ -34,8 +34,6 @@ const LOW: f32 = 100.0;
 const LETTER: f32 = 34.0;
 /// The preview waits until the user stops moving something.
 const REST: Duration = Duration::from_millis(250);
-/// Rows of a table that are drawn. A file has all of them.
-const ROWS: usize = 500;
 
 /// What work on another thread has to say.
 pub enum Step {
@@ -64,6 +62,8 @@ pub enum Failure {
 struct Shown {
     message: Option<String>,
     table: Option<Table>,
+    /// Of its columns, when it was drawn once.
+    widths: Option<Vec<f32>>,
     rois: usize,
     series: Option<(SeriesId, usize)>,
     /// What people have set about the images that it was computed from.
@@ -325,7 +325,7 @@ impl Panel {
     fn read(&mut self, of: Of, services: Services, post: &Post<Answer>) {
         let revision = roi::revision(services.library.root());
         let known = self.about == Some(of) && self.revision == revision;
-        if known || self.running.is_some() || self.wants_run {
+        if known || self.running.is_some() {
             return;
         }
         if let Some((control, _)) = self.reading.take() {
@@ -391,7 +391,9 @@ impl Panel {
                 (Err(e), _) => self.shown = Some(Err(format!("The ROIs were not added: {e}"))),
             }
         }
-        if std::mem::take(&mut self.wants_run)
+        // Something may have changed since the click, and then it is read first.
+        if self.scope.is_some()
+            && std::mem::take(&mut self.wants_run)
             && let Some(subject) = &self.subject
         {
             let front = subject.place.clone();
@@ -404,7 +406,7 @@ impl Panel {
     /// The same for a tab, which has no images.
     pub(super) fn follow_study(&mut self, services: Services, post: &Post<Answer>) {
         self.read(Of::Study(self.study), services, post);
-        if std::mem::take(&mut self.wants_run) {
+        if self.scope.is_some() && std::mem::take(&mut self.wants_run) {
             self.start(None, None, Vec::new(), services, post);
         }
     }
@@ -584,6 +586,7 @@ impl Panel {
                         let shown = Shown {
                             message: done.output.message,
                             table: done.output.table,
+                            widths: None,
                             rois: 0,
                             series: done.series,
                             note: done.note,
@@ -899,7 +902,7 @@ impl Panel {
 
     fn results(&mut self, ui: &mut Ui, cx: &mut FeatureContext) {
         let title = self.title();
-        let shown = match &self.shown {
+        let shown = match &mut self.shown {
             None => return,
             Some(Err(e)) => {
                 ui.add_space(4.0);
@@ -926,7 +929,7 @@ impl Panel {
             }
         }
         if let Some(table) = &shown.table {
-            draw_table(ui, table);
+            draw_table(ui, table, &mut shown.widths);
             ui.horizontal(|ui| {
                 let text = || {
                     let mark = format!("Made by the plug-in {title}. Not for diagnostic use.");
@@ -966,39 +969,80 @@ fn small(ui: &mut Ui, text: &str, color: egui::Color32) {
     ui.add(egui::Label::new(text).wrap());
 }
 
-fn draw_table(ui: &mut Ui, table: &Table) {
+/// The rows of a table as they are drawn, the headings first.
+struct Lines<'a> {
+    table: &'a Table,
+}
+
+impl Lines<'_> {
+    fn text(&self, line: usize, column: usize) -> String {
+        match line.checked_sub(1) {
+            None => self.table.heading(column),
+            Some(row) => self.table.text(row, column),
+        }
+    }
+
+    fn is_number(&self, line: usize, column: usize) -> bool {
+        let row = line.checked_sub(1).and_then(|r| self.table.rows.get(r));
+        let cell = row.and_then(|r| r.get(column));
+        matches!(cell, Some(viewer_plugin::Cell::Number(_)))
+    }
+
+    /// Of all rows, so that the columns stay where they are while the user scrolls. The longest
+    /// texts are measured, and another one with wider letters is cut.
+    fn widths(&self, ui: &Ui) -> Vec<f32> {
+        let columns = 0..self.table.columns.len();
+        let width = |column| {
+            let lines = 0..=self.table.rows.len();
+            let texts = lines.map(|line| self.text(line, column));
+            let longest = texts.max_by_key(|t| t.chars().count());
+            let texts = [longest.unwrap_or_default(), self.text(0, column)];
+            let widths = texts.map(|t| {
+                let words = ui
+                    .painter()
+                    .layout_no_wrap(t, FontId::proportional(SMALL), INK);
+                words.size().x
+            });
+            widths[0].max(widths[1]).ceil() + 2.0
+        };
+        columns.map(width).collect()
+    }
+}
+
+fn draw_table(ui: &mut Ui, table: &Table, widths: &mut Option<Vec<f32>>) {
     let title = RichText::new(&table.title).font(look::text(look::NOTE, Weight::Semi));
     ui.add(egui::Label::new(title).wrap());
+    let lines = Lines { table };
+    let widths = widths.get_or_insert_with(|| lines.widths(ui));
+    let height = ui
+        .text_style_height(&egui::TextStyle::Body)
+        .max(SMALL + 5.0);
+    ui.spacing_mut().item_spacing.y = 2.0;
+    // Only what is in sight: a table can have 200 000 rows.
     ScrollArea::both()
         .id_salt("table")
         .max_height(260.0)
         .auto_shrink([false, true])
-        .show(ui, |ui| {
-            Grid::new("rows").spacing(vec2(14.0, 4.0)).show(ui, |ui| {
-                for c in 0..table.columns.len() {
-                    let text = RichText::new(table.heading(c)).size(SMALL).color(DIM);
-                    ui.add(egui::Label::new(text).extend());
-                }
-                ui.end_row();
-                for r in 0..table.rows.len().min(ROWS) {
-                    for (c, cell) in table.rows[r].iter().enumerate() {
-                        let text = RichText::new(table.text(r, c)).size(SMALL);
-                        let label = egui::Label::new(text).extend();
-                        if matches!(cell, viewer_plugin::Cell::Number(_)) {
-                            let right = Layout::right_to_left(Align::Center);
-                            ui.with_layout(right, |ui| ui.add(label));
-                        } else {
+        .show_rows(ui, height, table.rows.len() + 1, |ui, seen| {
+            for line in seen {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 14.0;
+                    for (column, width) in widths.iter().enumerate() {
+                        let color = if line == 0 { DIM } else { INK };
+                        let text = RichText::new(lines.text(line, column));
+                        let label = egui::Label::new(text.size(SMALL).color(color)).truncate();
+                        let layout = match lines.is_number(line, column) {
+                            true => Layout::right_to_left(Align::Center),
+                            false => Layout::left_to_right(Align::Center),
+                        };
+                        ui.allocate_ui_with_layout(vec2(*width, height), layout, |ui| {
+                            ui.set_min_size(vec2(*width, height));
                             ui.add(label);
-                        }
+                        });
                     }
-                    ui.end_row();
-                }
-            });
+                });
+            }
         });
-    if table.rows.len() > ROWS {
-        let text = format!("The first {ROWS} of {} rows", table.rows.len());
-        small(ui, &text, DIM);
-    }
 }
 
 /// The control for one parameter.

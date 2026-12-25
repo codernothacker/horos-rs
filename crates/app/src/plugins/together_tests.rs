@@ -219,7 +219,7 @@ fn a_panel_learns_that_studies_were_merged() {
     let known = |of| {
         let (control, done) = Default::default();
         let scope = work::scope(&library, of, work::Of::Study(of), &control, &done).unwrap();
-        (scope.patient.id.clone(), scope.known.clone())
+        (scope.patient.id.clone(), scope.private.known.clone())
     };
     let own = |id: &str, names: &[&str]| {
         let names: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
@@ -346,8 +346,7 @@ fn what_is_set_by_hand_is_told_to_the_plug_in_and_with_its_results() {
     let none: Vec<_> = (0..IMAGES).map(|n| (key(n), None)).collect();
     book.calibrate(none).unwrap();
     book.set_values(vec![(key(1), [].into())]);
-    p.run_steps(1);
-    settle(&mut p);
+    // At once: it reads the images again before it runs.
     panel(&mut p).begin();
     settle(&mut p);
     let copied = self::copied(&mut p);

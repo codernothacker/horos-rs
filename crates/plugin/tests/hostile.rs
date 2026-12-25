@@ -41,6 +41,53 @@ fn endless_loops_are_ended() {
     }
 }
 
+/// Reading does not count, but only once for each image.
+#[test]
+fn slow_reading_does_not_make_time() {
+    struct Slow;
+    impl viewer_plugin::Images for Slow {
+        fn read(&self, _: usize) -> Result<Arc<[f32]>, String> {
+            std::thread::sleep(Duration::from_millis(300));
+            Ok(vec![0.0; 48].into())
+        }
+        fn mask(&self, _: usize) -> Option<Vec<u8>> {
+            None
+        }
+        fn write(&self, _: usize, _: Vec<f32>) -> Result<(), String> {
+            Ok(())
+        }
+    }
+    let manifest = Arc::new(Manifest::read(&manifest(IMAGES)).unwrap());
+    let go = |images: usize, body: &str| {
+        let module = Module::new(&wasm(&format!("(func (export \"run\") {body})")), &manifest);
+        let job = Job {
+            manifest: Arc::clone(&manifest),
+            input: input(images),
+            images: Arc::new(Slow),
+            limits: Limits {
+                seconds: 1,
+                threads: 1,
+            },
+        };
+        let begun = Instant::now();
+        let end = run(&module.unwrap(), job, &Arc::new(Control::default()));
+        (end, begun.elapsed())
+    };
+    let read =
+        |n: usize| format!("(call $frame_read (i32.const {n}) (i32.const 0) (i32.const 48))");
+    let write =
+        |n: usize| format!("(call $frame_write (i32.const {n}) (i32.const 0) (i32.const 48))");
+    // 1.8 s of reading, and hardly any of its own.
+    let all: String = (0..6).map(|n| read(n) + &write(n)).collect();
+    let (end, took) = go(6, &all);
+    assert!(end.is_ok() && took > Duration::from_millis(1700), "{end:?}");
+    // Ten images again and again: 3 s for the first time, 1 s of its own, and the last one.
+    let again: String = (0..10).map(read).collect();
+    let (end, took) = go(10, &format!("(loop $l {again} (br $l))"));
+    assert_eq!(end, Err(Ended::TooLong(1)));
+    assert!(took < Duration::from_millis(5500), "{took:?}");
+}
+
 #[test]
 fn the_user_can_stop_it() {
     let manifest = Arc::new(Manifest::read(&manifest(MESSAGE)).unwrap());

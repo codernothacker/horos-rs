@@ -28,6 +28,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 use viewer_library::{Library, StudyId};
 use viewer_plugin::{Entry, Gives, Kind as Group, Package, Store, Values, WorksOn};
@@ -50,6 +51,9 @@ pub struct Offer {
 #[derive(Clone)]
 pub struct Item {
     pub entry: Entry,
+    /// The user has agreed to it on this computer.
+    pub agreed: bool,
+    pub file: PathBuf,
     pub package: Result<Package, String>,
 }
 
@@ -252,10 +256,12 @@ impl Plugins {
         let (post, library) = (post.clone(), cx.services.library.clone());
         let started = cx.services.tasks.detached("plugins", move |_| {
             save::clean(&library);
-            let store = Store::open(&folder(&library));
+            let store = decisions(&library).and_then(|decisions| {
+                Store::open(&folder(&library), &decisions).map_err(|e| e.to_string())
+            });
             let (store, result) = match store {
                 Ok(store) => (Some(Box::new(store)), Ok(())),
-                Err(e) => (None, Err(e.to_string())),
+                Err(e) => (None, Err(e)),
             };
             post.send(Answer::Store(store, result));
         });
@@ -290,6 +296,8 @@ impl Plugins {
         if let Some(store) = &store {
             let item = |p: &viewer_plugin::Installed| Item {
                 entry: p.entry.clone(),
+                agreed: p.agreed,
+                file: store.file(&p.entry.hash),
                 package: p.package.clone(),
             };
             let mut items: Vec<Item> = store.plugins.iter().map(item).collect();
@@ -428,6 +436,22 @@ fn folder(library: &Library) -> PathBuf {
     library.root().join("plugins")
 }
 
+/// Set for a program that a script drives, such as `--flow`.
+static UNATTENDED: AtomicBool = AtomicBool::new(false);
+
+/// What the script agrees to must not count for the user of this computer.
+pub fn unattended() {
+    UNATTENDED.store(true, Ordering::Relaxed);
+}
+
+/// What the user has agreed to. Not in the library, which others can bring or write into.
+fn decisions(library: &Library) -> Result<PathBuf, String> {
+    if cfg!(test) || UNATTENDED.load(Ordering::Relaxed) {
+        return Ok(library.root().join("viewer-plugins-of-a-script.json"));
+    }
+    Ok(crate::settings::computer_folder()?.join("viewer-plugins.json"))
+}
+
 impl Feature for Plugins {
     fn name(&self) -> &'static str {
         "Plugins"
@@ -482,6 +506,14 @@ impl Feature for Plugins {
                     .insert(panel.hash().to_owned(), panel.values().clone());
             }
             if let Some(page) = &mut self.page {
+                if let Some(path) = page.wants_look.take() {
+                    let post = post.clone();
+                    let read = move |_: &_| post.send(Answer::File(Some(read(path))));
+                    match cx.services.tasks.detached("plugins", read) {
+                        Ok(()) => page.choosing = true,
+                        Err(e) => page.said = Some(Err(e)),
+                    }
+                }
                 if std::mem::take(&mut page.wants_file) {
                     match (self.dialog)(cx.services.tasks, post.clone()) {
                         Ok(()) => page.choosing = true,

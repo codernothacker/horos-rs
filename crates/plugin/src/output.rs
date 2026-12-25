@@ -4,17 +4,22 @@
 use crate::check::{clean, clean_lines};
 use crate::input::ImageInfo;
 use crate::{Gives, Manifest};
-use serde::Deserialize;
+use serde::de::{Error, SeqAccess, Visitor};
+use serde::{Deserialize, Deserializer};
+use std::fmt;
+use std::marker::PhantomData;
 use viewer_roi::{Mask, Point, Roi, Shape};
 
 /// Of the JSON text.
-pub const LONGEST: usize = 32 << 20;
+pub const LONGEST: usize = 8 << 20;
 const ROIS: usize = 5000;
+/// Together with those that are there. More cannot be read by anybody, and slow the window down.
+pub const ROIS_OF_AN_IMAGE: usize = 200;
 const POINTS: usize = 20_000;
 /// All ROIs together.
 const ALL_POINTS: usize = 500_000;
 /// Pixels of all masks together, a byte for each.
-const ALL_MASKS: usize = 512 << 20;
+const ALL_MASKS: usize = 128 << 20;
 const COLUMNS: usize = 40;
 const CELLS: usize = 200_000;
 const LONGEST_NAME: usize = 64;
@@ -69,7 +74,7 @@ fn wrong<T>(what: impl Into<String>) -> Result<T, OutputError> {
 #[serde(deny_unknown_fields)]
 struct Raw {
     #[serde(default)]
-    rois: Vec<RawRoi>,
+    rois: Few<RawRoi, ROIS>,
     table: Option<RawTable>,
     message: Option<String>,
 }
@@ -87,6 +92,74 @@ struct RawRoi {
     shape: RawShape,
 }
 
+type Points = Few<[f64; 2], POINTS>;
+
+/// A list that is refused as soon as it is too long, before it takes much memory.
+struct Few<T, const MOST: usize>(Vec<T>);
+
+impl<T, const MOST: usize> Default for Few<T, MOST> {
+    fn default() -> Self {
+        Self(Vec::new())
+    }
+}
+
+impl<'de, T: Deserialize<'de>, const MOST: usize> Deserialize<'de> for Few<T, MOST> {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Reader<T, const MOST: usize>(PhantomData<T>);
+        impl<'de, T: Deserialize<'de>, const MOST: usize> Visitor<'de> for Reader<T, MOST> {
+            type Value = Vec<T>;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                write!(f, "a list of at most {MOST}")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Vec<T>, A::Error> {
+                let mut out = Vec::new();
+                while let Some(one) = list.next_element()? {
+                    if out.len() == MOST {
+                        return Err(A::Error::custom(format!("a list has more than {MOST}")));
+                    }
+                    out.push(one);
+                }
+                Ok(out)
+            }
+        }
+        from.deserialize_seq(Reader::<T, MOST>(PhantomData))
+            .map(Self)
+    }
+}
+
+/// The same for the cells of all rows together.
+struct Rows(Vec<Vec<RawCell>>);
+
+impl<'de> Deserialize<'de> for Rows {
+    fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+        struct Reader;
+        impl<'de> Visitor<'de> for Reader {
+            type Value = Rows;
+
+            fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+                f.write_str("rows with cells")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut list: A) -> Result<Rows, A::Error> {
+                let (mut out, mut cells) = (Vec::new(), 0);
+                while let Some(row) = list.next_element::<Few<RawCell, COLUMNS>>()? {
+                    // An empty row takes memory, too.
+                    cells += row.0.len().max(1);
+                    if cells > CELLS {
+                        let why = format!("its table has more than {CELLS} cells");
+                        return Err(A::Error::custom(why));
+                    }
+                    out.push(row.0);
+                }
+                Ok(Rows(out))
+            }
+        }
+        from.deserialize_seq(Reader)
+    }
+}
+
 /// Points are column and row. Whole numbers are the centres of pixels.
 #[derive(Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -99,10 +172,10 @@ enum RawShape {
         radii: [f64; 2],
     },
     /// Closed, with straight sides.
-    Polygon(Vec<[f64; 2]>),
+    Polygon(Points),
     /// Closed, with a smooth curve through the points.
-    Curve(Vec<[f64; 2]>),
-    OpenPolygon(Vec<[f64; 2]>),
+    Curve(Points),
+    OpenPolygon(Points),
     /// Pixels row by row: so many outside, so many inside, and so on.
     Mask {
         column: u32,
@@ -118,8 +191,8 @@ enum RawShape {
 struct RawTable {
     #[serde(default)]
     title: String,
-    columns: Vec<RawColumn>,
-    rows: Vec<Vec<RawCell>>,
+    columns: Few<RawColumn, COLUMNS>,
+    rows: Rows,
 }
 
 #[derive(Deserialize)]
@@ -149,7 +222,7 @@ impl Output {
         let raw: Raw = serde_json::from_slice(json)
             .map_err(|e| OutputError(clean(&format!("its result cannot be read: {e}"), 300)))?;
         let given = [
-            (!raw.rois.is_empty(), Gives::Rois, "ROIs"),
+            (!raw.rois.0.is_empty(), Gives::Rois, "ROIs"),
             (raw.table.is_some(), Gives::Table, "a table"),
             (raw.message.is_some(), Gives::Message, "a message"),
         ];
@@ -159,17 +232,23 @@ impl Output {
             }
         }
         Ok(Self {
-            rois: rois(raw.rois, images)?,
+            rois: rois(raw.rois.0, images)?,
             table: raw.table.map(table).transpose()?,
             message: raw.message.map(|m| clean_lines(&m, LONGEST_MESSAGE)),
         })
     }
 }
 
+/// Why the ROIs of an image are refused.
+pub fn too_many(image: usize) -> String {
+    format!(
+        "image {} would have more than {ROIS_OF_AN_IMAGE} ROIs",
+        image + 1
+    )
+}
+
 fn rois(raw: Vec<RawRoi>, images: &[ImageInfo]) -> Result<Vec<NewRoi>, OutputError> {
-    if raw.len() > ROIS {
-        return wrong(format!("it gave more than {ROIS} ROIs"));
-    }
+    let mut on_image = vec![0; images.len()];
     let (mut points, mut pixels) = (0, 0);
     let mut out = Vec::with_capacity(raw.len());
     for (n, r) in raw.into_iter().enumerate() {
@@ -177,6 +256,10 @@ fn rois(raw: Vec<RawRoi>, images: &[ImageInfo]) -> Result<Vec<NewRoi>, OutputErr
         let Some(image) = images.get(r.image) else {
             return wrong(format!("ROI {n} is on an image that does not exist"));
         };
+        on_image[r.image] += 1;
+        if on_image[r.image] > ROIS_OF_AN_IMAGE {
+            return wrong(too_many(r.image));
+        }
         let shape = shape(r.shape, image, &mut points, &mut pixels)
             .map_err(|e| OutputError(format!("ROI {n}: {}", e.0)))?;
         let (shape, smooth) = shape;
@@ -217,7 +300,7 @@ fn shape(
     };
     let mut many = |raw: Vec<[f64; 2]>, least: usize| {
         *points += raw.len();
-        if raw.len() < least || raw.len() > POINTS || *points > ALL_POINTS {
+        if raw.len() < least || *points > ALL_POINTS {
             return wrong("it has too few or too many points");
         }
         raw.into_iter().map(point).collect::<Result<Vec<_>, _>>()
@@ -242,9 +325,9 @@ fn shape(
             }
             (Shape::Oval { center, rx, ry }, false)
         }
-        RawShape::Polygon(p) => (Shape::ClosedPolygon(many(p, 3)?), false),
-        RawShape::Curve(p) => (Shape::ClosedPolygon(many(p, 3)?), true),
-        RawShape::OpenPolygon(p) => (Shape::OpenPolygon(many(p, 2)?), false),
+        RawShape::Polygon(p) => (Shape::ClosedPolygon(many(p.0, 3)?), false),
+        RawShape::Curve(p) => (Shape::ClosedPolygon(many(p.0, 3)?), true),
+        RawShape::OpenPolygon(p) => (Shape::OpenPolygon(many(p.0, 2)?), false),
         RawShape::Mask {
             column,
             row,
@@ -285,13 +368,11 @@ fn shape(
 }
 
 fn table(raw: RawTable) -> Result<Table, OutputError> {
-    if raw.columns.is_empty() || raw.columns.len() > COLUMNS {
-        return wrong(format!("its table has no column or more than {COLUMNS}"));
+    let (columns, rows) = (raw.columns.0, raw.rows.0);
+    if columns.is_empty() {
+        return wrong("its table has no column");
     }
-    if raw.rows.len().saturating_mul(raw.columns.len()) > CELLS {
-        return wrong(format!("its table has more than {CELLS} cells"));
-    }
-    if raw.rows.iter().any(|r| r.len() != raw.columns.len()) {
+    if rows.iter().any(|r| r.len() != columns.len()) {
         return wrong("the rows of its table are not as long as its columns");
     }
     let column = |c: RawColumn| Column {
@@ -309,8 +390,8 @@ fn table(raw: RawTable) -> Result<Table, OutputError> {
     let row = |r: Vec<RawCell>| r.into_iter().map(cell).collect();
     Ok(Table {
         title: clean(&raw.title, LONGEST_NAME),
-        columns: raw.columns.into_iter().map(column).collect(),
-        rows: raw.rows.into_iter().map(row).collect::<Result<_, _>>()?,
+        columns: columns.into_iter().map(column).collect(),
+        rows: rows.into_iter().map(row).collect::<Result<_, _>>()?,
     })
 }
 
@@ -333,12 +414,18 @@ impl Table {
     }
 
     /// For a spreadsheet. A text that a spreadsheet would take for a formula begins with an
-    /// apostrophe.
+    /// apostrophe. Some separate cells with a semicolon, and a text must not begin a new cell
+    /// there, so it has none, and no tab.
     pub fn csv(&self) -> String {
         let quote = |text: String, is_text: bool| {
-            let formula = is_text && text.starts_with(['=', '+', '-', '@']);
+            let text = text.replace([';', '\t'], ",");
+            // The wide ones are taken for the same signs.
+            let signs = [
+                '=', '+', '-', '@', '\u{ff1d}', '\u{ff0b}', '\u{ff0d}', '\u{ff20}',
+            ];
+            let formula = is_text && text.starts_with(signs);
             let text = if formula { format!("'{text}") } else { text };
-            match text.contains([',', ';', '"', '\n']) {
+            match text.contains([',', '"', '\n', '\r']) {
                 true => format!("\"{}\"", text.replace('"', "\"\"")),
                 false => text,
             }
@@ -430,9 +517,57 @@ mod tests {
         }
         let e = read(r#"{"rois":[{"image":1,"shape":{"point":[0,0]}}]}"#).unwrap_err();
         assert!(e.contains("does not exist"), "{e}");
-        let many = vec![r#"{"image":0,"shape":{"point":[0,0]}}"#; ROIS + 1].join(",");
-        let e = read(&format!(r#"{{"rois":[{many}]}}"#)).unwrap_err();
-        assert!(e.contains("more than"), "{e}");
+        let many = |n| {
+            let all = vec![r#"{"image":0,"shape":{"point":[0,0]}}"#; n].join(",");
+            read(&format!(r#"{{"rois":[{all}]}}"#))
+        };
+        assert_eq!(many(200).unwrap().rois.len(), 200);
+        let e = many(201).unwrap_err();
+        assert_eq!(e, "image 1 would have more than 200 ROIs");
+        let e = many(ROIS + 1).unwrap_err();
+        assert!(e.contains("a list has more than 5000"), "{e}");
+    }
+
+    /// Two bytes of text became 24 of memory, before anything was counted.
+    #[test]
+    fn lists_are_counted_while_they_are_read() {
+        let table = |rows: &str| {
+            let columns = r#"[{"name":"a"}]"#;
+            read(&format!(
+                r#"{{"table":{{"columns":{columns},"rows":[{rows}]}}}}"#
+            ))
+        };
+        let long = "0,".repeat(2 << 20) + "0";
+        let e = table(&format!("[{long}]")).unwrap_err();
+        assert!(e.contains("more than 40"), "{e}");
+        let e = table(&("[],".repeat(CELLS) + "[]")).unwrap_err();
+        assert!(e.contains("more than 200000 cells"), "{e}");
+        let rows = "[0],".repeat(CELLS - 1) + "[0]";
+        assert_eq!(table(&rows).unwrap().table.unwrap().rows.len(), CELLS);
+        let points = "[0,0],".repeat(POINTS) + "[0,0]";
+        let e = roi(&format!(r#"{{"polygon":[{points}]}}"#)).unwrap_err();
+        assert!(e.contains("more than 20000"), "{e}");
+    }
+
+    #[test]
+    fn no_text_becomes_a_formula_in_a_spreadsheet() {
+        let csv = |text: &str| {
+            let rows = format!(r#"[["{text}"]]"#);
+            let json = format!(r#"{{"table":{{"columns":[{{"name":"{text}"}}],"rows":{rows}}}}}"#);
+            read(&json).unwrap().table.unwrap().csv()
+        };
+        let both = |t: &str| format!("{t}\r\n{t}\r\n");
+        assert_eq!(
+            csv("x;=cmd|' /C calc'!A0"),
+            both("\"x,=cmd|' /C calc'!A0\"")
+        );
+        assert_eq!(csv("x\\t=1+1"), both("x =1+1"));
+        for sign in [
+            "=", "+", "-", "@", "\u{ff1d}", "\u{ff0b}", "\u{ff0d}", "\u{ff20}",
+        ] {
+            assert_eq!(csv(&format!("{sign}1")), both(&format!("'{sign}1")));
+            assert_eq!(csv(&format!(";{sign}1")), both(&format!("\",{sign}1\"")));
+        }
     }
 
     #[test]

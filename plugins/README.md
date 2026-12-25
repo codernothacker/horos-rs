@@ -25,7 +25,11 @@ In the program: Plugins > Plugins Manager > Install from a file. The program nev
 plug-ins, and nobody but their authors has checked them.
 
 The file is a zip file with `plugin.json`, `module.wasm`, and if you like `LICENSE.txt` and
-`README.txt`. Anything else in it is refused.
+`README.txt`. Anything else in it is refused. The module may have 4 MB and the file 5 MB.
+
+The file is kept in the folder of the library. What the user has agreed to, such as switching it on
+or letting it see names, is kept on the computer: on another one with the same library the plug-in
+does nothing until somebody agrees there.
 
 To begin your own, copy one of the folders, change the name in `Cargo.toml` and everything in
 `plugin.json`, and add the folder to `members` in `plugins/Cargo.toml`. In another language that
@@ -43,7 +47,7 @@ makes WebAssembly, put `module.wasm` beside `plugin.json`, without a `Cargo.toml
 | `gives`       | Any of `images`, `rois`, `table`, `message`. Other results are refused.             |
 | `patient`     | `true` if it needs the name, ID, birth date and sex. The user is asked.             |
 | `memory_mb`   | The most memory it may use, up to 1024; 256 if it is missing                        |
-| `seconds`     | The longest it may run, up to 3600; 120 if it is missing                            |
+| `seconds`     | The longest it may run, up to 3600, all parts together; 120 if it is missing        |
 | `parallel`    | `true` if each image is computed on its own. Several instances then share the work. |
 | `parameters`  | What the user can set. The program makes the controls.                              |
 
@@ -82,7 +86,9 @@ The crate `guest` has everything for Rust. In short:
   of the original, without NaN and infinity. For a preview that is one image. With `parallel` each
   instance gets a part. You may read any image.
 - `input.mask(n)` has a 1 for each pixel inside an ROI, by the same rule as the program itself.
-- Tables, ROIs and a message go into an `Output`, which is given once.
+- Tables, ROIs and a message go into an `Output`, which is given once, as JSON of at most 8 MB. A
+  table has at most 40 columns and 200 000 cells. An image can have 200 ROIs, with those that are
+  there, and a run can give 5000.
 - `progress(0.5)` moves the bar. `fail("...")` ends with a sentence for the user, for example when
   there is no ROI.
 
@@ -117,9 +123,10 @@ from the module `viewer_v1`. All numbers are `i32`, places are in its own memory
 - It ends a plug-in that needs more memory or time than it may, that reads or writes outside its
   memory, or that gives a result with a wrong size or a number that is not finite. The user sees why,
   and nothing of the result is kept.
-- Names of series and ROIs are given without the words of the patient's name and ID, unless the
-  user has allowed the plug-in to see them. Whoever writes a report into the pixels of an image
-  puts it where a plug-in can read it: this cannot be recognised.
+- Names of series and ROIs are given without the patient's name, ID and accession number, and
+  without the day of birth in numbers, unless the user has allowed the plug-in to see them. Names
+  are also found with one wrong letter. This is not complete: a nickname, a name with two mistakes
+  or a birth date with a written month stays, and so does a report in the pixels of an image.
 
 It is not for diagnostic use, and neither are the results of plug-ins.
 

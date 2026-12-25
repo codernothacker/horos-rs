@@ -87,6 +87,9 @@ pub fn run(args: &Args) -> Result<u8, String> {
     };
     let session = Session::take(&folder).filter(|_| !args.restarted.is_empty());
     let place_file = place::file(args.unattended());
+    if args.unattended() {
+        crate::plugins::unattended();
+    }
     // After a lost device the session knows it, also what was changed since the start.
     let last = place_file.as_deref().and_then(Place::load);
     let last = last.filter(|_| session.is_none());

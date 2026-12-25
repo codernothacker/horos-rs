@@ -6,8 +6,8 @@ use crate::run::{Control, Ended, Images};
 use crate::{INTERFACE, Manifest, Output, check, output};
 use std::collections::VecDeque;
 use std::fmt;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use wasmi::errors::{HostError, LimiterError};
@@ -137,15 +137,79 @@ pub(crate) struct Part {
     pub number: usize,
     pub manifest: Arc<Manifest>,
     pub memory: usize,
-    pub seconds: u32,
+    /// The same one for all parts.
+    pub clock: Arc<Clock>,
+}
+
+/// The time of a run, however many parts it has.
+pub(crate) struct Clock {
+    seconds: u32,
+    time: Mutex<Time>,
+}
+
+struct Time {
+    end: Instant,
+    /// Images that were read before.
+    seen: Vec<bool>,
+    /// Threads that read or write an image, and since when there is one.
+    busy: usize,
+    since: Instant,
+}
+
+impl Clock {
+    pub fn new(seconds: u32, images: usize) -> Self {
+        let now = Instant::now();
+        let time = Mutex::new(Time {
+            end: now + Duration::from_secs(u64::from(seconds)),
+            seen: vec![false; images],
+            busy: 0,
+            since: now,
+        });
+        Self { seconds, time }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Time> {
+        self.time.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    fn is_over(&self) -> bool {
+        let now = Instant::now();
+        let time = self.lock();
+        let stands = if time.busy > 0 {
+            now - time.since
+        } else {
+            Duration::ZERO
+        };
+        now >= time.end + stands
+    }
+
+    /// Work of the program, which is not the plug-in's fault. The time stands still while there
+    /// is any, once for all threads.
+    fn aside<T>(&self, work: impl FnOnce() -> T) -> T {
+        let mut time = self.lock();
+        if time.busy == 0 {
+            time.since = Instant::now();
+        }
+        time.busy += 1;
+        drop(time);
+        let out = work();
+        let mut time = self.lock();
+        time.busy -= 1;
+        if time.busy == 0 {
+            let took = time.since.elapsed();
+            time.end += took;
+        }
+        out
+    }
+
+    /// Whether it is the first time.
+    fn is_new(&self, image: usize) -> bool {
+        !std::mem::replace(&mut self.lock().seen[image], true)
+    }
 }
 
 struct State {
     part: Part,
-    /// Reading an image for the first time does not count, because that is not the plug-in's
-    /// fault. It can happen only once for each image.
-    deadline: Instant,
-    seen: Vec<bool>,
     kept: VecDeque<(usize, Arc<[f32]>)>,
     written: Vec<bool>,
     output: Option<Output>,
@@ -224,18 +288,20 @@ impl State {
         if self.part.control.cancel.load(Ordering::Relaxed) {
             return Some(Ended::Cancelled);
         }
-        (Instant::now() >= self.deadline).then_some(Ended::TooLong(self.part.seconds))
+        let clock = &self.part.clock;
+        clock.is_over().then_some(Ended::TooLong(clock.seconds))
     }
 
     fn values(&mut self, image: usize) -> Answer<Arc<[f32]>> {
         if let Some((_, values)) = self.kept.iter().find(|k| k.0 == image) {
             return Ok(Arc::clone(values));
         }
-        let begun = Instant::now();
-        let read = self.part.images.read(image);
-        if !std::mem::replace(&mut self.seen[image], true) {
-            self.deadline += begun.elapsed();
-        }
+        let read = || self.part.images.read(image);
+        // Only the first time, or a plug-in could go on for ever by reading.
+        let read = match self.part.clock.is_new(image) {
+            true => self.part.clock.aside(read),
+            false => read(),
+        };
         let values = match read {
             Ok(values) => values,
             Err(e) => return self.stop(Ended::Unreadable(e)),
@@ -366,9 +432,10 @@ fn frame_write(mut caller: Host, image: i32, from: i32, count: i32) -> Answer {
     let done = state.written.iter().filter(|w| **w).count() as f32;
     let (control, number) = (Arc::clone(&state.part.control), state.part.number);
     control.report(number, done / state.written.len() as f32);
-    let begun = Instant::now();
-    let kept = state.part.images.write(n, values);
-    state.deadline += begun.elapsed();
+    let kept = state
+        .part
+        .clock
+        .aside(|| state.part.images.write(n, values));
     match kept {
         Ok(()) => Ok(()),
         Err(e) => state.stop(Ended::Unwritable(e)),
@@ -426,8 +493,6 @@ pub(crate) fn part(module: &Module, part: Part) -> Result<Output, Ended> {
     let engine = module.0.engine();
     let [first, end] = part.write;
     let state = State {
-        deadline: Instant::now() + Duration::from_secs(u64::from(part.seconds)),
-        seen: vec![false; part.infos.len()],
         kept: VecDeque::new(),
         written: vec![false; end - first],
         output: None,
@@ -499,4 +564,36 @@ fn why(store: &mut Store<State>, e: &wasmi::Error) -> Ended {
         }
         _ => "it could not be started",
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All parts of a run have one clock, which stands still while images are read, and that
+    /// once however many threads read.
+    #[test]
+    fn the_time_is_for_the_whole_run() {
+        let clock = Clock::new(1, 2);
+        let end = clock.lock().end;
+        assert!(clock.is_new(1) && !clock.is_new(1) && clock.is_new(0));
+        let work = || clock.aside(|| std::thread::sleep(Duration::from_millis(300)));
+        std::thread::scope(|s| {
+            for _ in 0..4 {
+                s.spawn(work);
+            }
+        });
+        let more = clock.lock().end - end;
+        let range = Duration::from_millis(299)..Duration::from_millis(900);
+        assert!(range.contains(&more), "{more:?}");
+        assert!(!clock.is_over());
+        // It is not over while something is read, and counts on from there.
+        clock.aside(|| {
+            std::thread::sleep(Duration::from_millis(1100));
+            assert!(!clock.is_over());
+        });
+        assert!(!clock.is_over());
+        std::thread::sleep(Duration::from_millis(1050));
+        assert!(clock.is_over());
+    }
 }

@@ -475,6 +475,119 @@ fn a_table_over_a_study_needs_no_window_with_images() {
     assert_eq!(copied.as_deref(), Some(expected));
 }
 
+/// Of 8000 rows only those in sight are drawn.
+#[test]
+fn a_long_table_does_not_slow_the_window_down() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let rows = vec!["[7]"; 8000].join(",");
+    let json =
+        format!(r#"{{"table":{{"title":"Long","columns":[{{"name":"N"}}],"rows":[{rows}]}}}}"#);
+    let path = made(folder.path(), "Long", TABLES, &gives(&json));
+    install(&mut p, &path);
+    run(&mut p, "Long", false);
+    panel(&mut p).begin();
+    settle(&mut p);
+    assert_eq!(panel(&mut p).table().unwrap().rows.len(), 8000);
+    let drawn = p.query_all_by_label("7").count();
+    assert!((5..60).contains(&drawn), "{drawn} rows are drawn");
+}
+
+/// A module whose only work is to give this result.
+fn gives(json: &str) -> String {
+    let data = json.replace('"', "\\\"");
+    let length = json.len();
+    format!(
+        r#"(data (i32.const 0) "{data}")
+           (func (export "run") (call $output (i32.const 0) (i32.const {length})))"#
+    )
+}
+
+const TABLES: &str = r#""kind":"database","works_on":"study","gives":["table"]"#;
+
+#[test]
+fn an_image_does_not_get_more_rois_with_each_run() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let one = r#"{"image":0,"shape":{"point":[9,9]}}"#;
+    let json = format!(r#"{{"rois":[{}]}}"#, vec![one; 120].join(","));
+    let more = r#""kind":"roiTool","works_on":"image","gives":["rois"]"#;
+    let path = made(folder.path(), "Many", more, &gives(&json));
+    install(&mut p, &path);
+    open_study(&mut p);
+    run(&mut p, "Many", true);
+    panel(&mut p).begin();
+    settle(&mut p);
+    assert_eq!(panel(&mut p).error(), None);
+    panel(&mut p).begin();
+    settle(&mut p);
+    let why = panel(&mut p).error().unwrap().to_owned();
+    let expected = "The result of the plug-in is not used: image 1 would have more than 200 ROIs.";
+    assert_eq!(why, expected);
+    assert_eq!(view(app(&mut p)).unwrap().rois().on_image(0).len(), 120);
+}
+
+/// The library is opened on another computer, which has no decisions about it.
+#[test]
+fn a_library_from_elsewhere_asks_again() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let asks = format!("{MESSAGE},\"patient\":true");
+    let path = made(folder.path(), "Who", &asks, WHO);
+    manager(&mut p);
+    plugins(&mut p).choose(path);
+    plugins(&mut p).agree(true);
+    settle(&mut p);
+    assert_eq!(plugins(&mut p).offers().len(), 1);
+    drop(p);
+    let decisions = folder
+        .path()
+        .join("library/viewer-plugins-of-a-script.json");
+    std::fs::remove_file(decisions).unwrap();
+
+    let mut p = start(folder.path().join("library"), Vec::new());
+    until(&mut p, "start", |a| a.library_open());
+    settle(&mut p);
+    assert!(plugins(&mut p).offers().is_empty());
+    manager(&mut p);
+    p.get_by_label_contains("It was installed on another computer");
+    p.get_by_label("Look at it\u{2026}").click();
+    until(&mut p, "file", |a| {
+        a.features
+            .plugins
+            .page
+            .as_ref()
+            .is_some_and(|p| !p.choosing)
+    });
+    p.run_steps(3);
+    assert!(plugins(&mut p).offers().is_empty(), "only asked");
+    p.get_by_label_contains("It asks for the name, ID");
+    p.get_by_label("Install").click();
+    settle(&mut p);
+    assert_eq!(plugins(&mut p).offers().len(), 1);
+    let one = &plugins(&mut p).installed()[0];
+    assert!(one.agreed && !one.entry.patient, "not allowed this time");
+}
+
+#[test]
+fn another_plug_in_with_the_same_name_is_told() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    let path = made(folder.path(), "Half", FILTER, HALF);
+    install(&mut p, &path);
+    let text = format!("(module {IMPORTS} (memory (export \"memory\") 1) {HALF})");
+    let module = wat::parse_str(text).unwrap();
+    let manifest = format!(
+        r#"{{"interface":1,"id":"other","name":"HAL-F","version":"2","author":"Else",{FILTER}}}"#
+    );
+    let package = viewer_plugin::pack(manifest.as_bytes(), &module, None, None).unwrap();
+    let path = folder.path().join("other.vplug");
+    std::fs::write(&path, package).unwrap();
+    plugins(&mut p).choose(path);
+    p.run_steps(3);
+    p.get_by_label_contains("Half 1.5 by Test has the same name and is another plug-in");
+}
+
 #[test]
 fn the_menus_have_the_groups_of_horos_and_the_search_finds_a_plug_in() {
     let folder = tempfile::tempdir().unwrap();

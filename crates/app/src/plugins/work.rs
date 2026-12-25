@@ -10,7 +10,7 @@ use viewer_engine::{CHANGED, CancelToken, FrameHeader, FrameSource, LoadedFrame}
 use viewer_library::{Library, SeriesId, SeriesRow, StudyId, StudyRow};
 use viewer_plugin::{
     Control, Ended, ImageInfo, Images, Input, Job, Limits, Manifest, Module, Output, Patient,
-    RoiInfo, SeriesInfo, Values, WorksOn, scrub,
+    ROIS_OF_AN_IMAGE, RoiInfo, SeriesInfo, Values, WorksOn, scrub, too_many,
 };
 use viewer_roi::{Roi, Shape};
 use viewer_types::Pixels;
@@ -27,16 +27,26 @@ pub struct Scope {
     infos: Vec<ImageInfo>,
     pub(super) series: Vec<SeriesInfo>,
     pub(super) patient: Patient,
-    /// Names and IDs that must not be in any text: also those of studies merged with this one,
-    /// which can be of another patient.
-    pub(super) known: Vec<String>,
+    pub(super) private: Private,
 }
 
 impl Scope {
     fn scrub(&self, text: &str) -> String {
-        let known: Vec<&str> = self.known.iter().map(String::as_str).collect();
-        scrub(text, &known)
+        fn all(of: &[String]) -> Vec<&str> {
+            of.iter().map(String::as_str).collect()
+        }
+        scrub(text, &all(&self.private.known), &all(&self.private.born))
     }
+}
+
+/// What must not be in any text for a plug-in: also that of studies merged with this one,
+/// which can be of another patient.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Private {
+    /// Names, IDs and accession numbers.
+    pub known: Vec<String>,
+    /// Days of birth.
+    pub born: Vec<String>,
 }
 
 /// What a plug-in works on.
@@ -49,8 +59,8 @@ pub enum Of {
     Marked,
 }
 
-/// Names and IDs of all patients whose images are shown together with this study.
-fn names(library: &Library, study: StudyId) -> Result<Vec<String>, String> {
+/// Of all patients whose images are shown together with this study.
+fn private(library: &Library, study: StudyId) -> Result<Private, String> {
     let shown = library.shown_in(study);
     let mut studies: Vec<StudyRow> = Vec::new();
     let one = library.separate_study(shown).map_err(|e| e.to_string())?;
@@ -60,15 +70,19 @@ fn names(library: &Library, study: StudyId) -> Result<Vec<String>, String> {
         studies.push(part.study);
         parts.extend(part.parts);
     }
-    let mut names = Vec::new();
-    for study in studies {
-        for text in [study.patient_name, study.patient_id] {
-            if !text.is_empty() && !names.contains(&text) {
-                names.push(text);
-            }
+    let mut out = Private::default();
+    let add = |to: &mut Vec<String>, text: String| {
+        if !text.is_empty() && !to.contains(&text) {
+            to.push(text);
         }
+    };
+    for study in studies {
+        add(&mut out.known, study.patient_name);
+        add(&mut out.known, study.patient_id);
+        add(&mut out.known, study.accession_number);
+        add(&mut out.born, study.patient_birth_date);
     }
-    Ok(names)
+    Ok(out)
 }
 
 /// `study` is the one that is shown, with all that is merged into it.
@@ -97,7 +111,7 @@ pub fn scope(
     let from = all.iter().find(wanted).ok_or("There are no images.")?;
     let row = from.merged_from.as_ref().map_or(&shown, |m| &m.study);
     let mut out = Scope {
-        known: names(library, study)?,
+        private: private(library, study)?,
         study: owner(from),
         places: Vec::new(),
         headers: Vec::new(),
@@ -364,6 +378,11 @@ pub fn go(
         });
         drawn.push((image, roi));
     }
+    // Those that are there count as well, or each run would add as many again.
+    let mut on_image = vec![0; images.len()];
+    for (image, _) in &drawn {
+        on_image[*image] += 1;
+    }
     let infos: Vec<ImageInfo> = images.iter().map(|n| scope.infos[*n].clone()).collect();
     let write = match current.filter(|_| preview) {
         Some(n) => [n, n + 1],
@@ -408,6 +427,12 @@ pub fn go(
         images: Arc::new(source),
     };
     let mut output = viewer_plugin::run(&module, job, control)?;
+    for new in &output.rois {
+        on_image[new.image] += 1;
+        if on_image[new.image] > ROIS_OF_AN_IMAGE {
+            return Err(Ended::Wrong(too_many(new.image)));
+        }
+    }
     let marked = |new: viewer_plugin::NewRoi| {
         let mut roi = new.roi;
         // On the image, and in the files with ROIs.

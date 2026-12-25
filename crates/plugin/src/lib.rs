@@ -47,7 +47,7 @@ pub use manifest::{
     Choice, Gives, INTERFACE, Kind, Manifest, ManifestError, Parameter, ParameterKind, Value,
     Values, WorksOn,
 };
-pub use output::{Cell, Column, NewRoi, Output, OutputError, Table};
+pub use output::{Cell, Column, NewRoi, Output, OutputError, ROIS_OF_AN_IMAGE, Table, too_many};
 pub use package::{Package, PackageError, pack};
 pub use run::{Control, Ended, Images, Job, Limits, run};
 pub use sandbox::{HOST, Module, ModuleError};

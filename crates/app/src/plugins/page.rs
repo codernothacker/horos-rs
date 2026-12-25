@@ -7,6 +7,7 @@ use crate::pacs::widgets::{
 };
 use crate::theme;
 use eframe::egui::{Align, Layout, RichText, ScrollArea, Ui};
+use std::path::PathBuf;
 use viewer_plugin::{Gives, Manifest, Package, WorksOn};
 
 /// Lines do not get longer than can be read.
@@ -39,6 +40,8 @@ pub struct Page {
     /// What to say when the change has been made.
     saying: Option<String>,
     pub wants_file: bool,
+    /// One that lies in the library is to be read, and then the user is asked.
+    pub wants_look: Option<PathBuf>,
     /// The dialog of the system is open.
     pub choosing: bool,
     pub changes: Vec<Change>,
@@ -68,6 +71,35 @@ fn limits(manifest: &Manifest) -> String {
         memory_mb, seconds, ..
     } = manifest;
     format!("At most {memory_mb} MB of memory and {seconds} s for a run")
+}
+
+/// What could be taken for one that is installed.
+fn mistaken(manifest: &Manifest, items: &[Item]) -> Vec<String> {
+    let name = |m: &Manifest| -> String {
+        let letters = m.name.chars().filter(|c| c.is_alphanumeric());
+        letters.flat_map(char::to_lowercase).collect()
+    };
+    let mut out = Vec::new();
+    for item in items {
+        let Ok(old) = item.package.as_ref().map(|p| &p.manifest) else {
+            continue;
+        };
+        let title = &item.entry.title;
+        if old.id != manifest.id && name(old) == name(manifest) {
+            out.push(format!(
+                "{title} by {} has the same name and is another plug-in: this is no new version \
+                 of it. Both will be there.",
+                old.author
+            ));
+        }
+        if old.id == manifest.id && old.author != manifest.author {
+            out.push(format!(
+                "{title} says that it is by {}, and this one names another author.",
+                old.author
+            ));
+        }
+    }
+    out
 }
 
 /// Name, version and author, and what it says about itself.
@@ -205,6 +237,9 @@ impl Page {
                 };
                 ui.label(text);
             }
+            for text in mistaken(manifest, items) {
+                warn(ui, &text);
+            }
             ui.add_space(6.0);
             if manifest.patient {
                 warn(
@@ -251,7 +286,31 @@ impl Page {
         }
     }
 
+    /// Of a library that comes from another computer.
+    fn unknown(&mut self, ui: &mut Ui, item: &Item) {
+        let hash = &item.entry.hash;
+        ui.push_id(hash, |ui| {
+            part().show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                title(ui, &item.entry.title);
+                ui.label(
+                    "It was installed on another computer that uses this library. Here it does \
+                     nothing until you have agreed to it.",
+                );
+                hash_line(ui, hash);
+                ui.add_space(4.0);
+                let free = self.offered.is_none() && !self.choosing;
+                if button(ui, "Look at it\u{2026}", free).clicked() {
+                    self.wants_look = Some(item.file.clone());
+                }
+            });
+        });
+    }
+
     fn one(&mut self, ui: &mut Ui, item: &Item) {
+        if !item.agreed {
+            return self.unknown(ui, item);
+        }
         let entry = &item.entry;
         ui.push_id(&entry.hash, |ui| {
             part().show(ui, |ui| {

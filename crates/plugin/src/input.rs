@@ -157,22 +157,153 @@ impl VolumeInfo {
     }
 }
 
-/// Takes the words of a name and the ID of a patient out of a text that somebody has typed.
-pub fn scrub(text: &str, patient: &[&str]) -> String {
-    let words = |t: &str| -> Vec<String> {
-        let words = t.split(|c: char| !c.is_alphanumeric());
+/// How a word may have been written: small letters without marks, with `ae` for `ä` and with `a`.
+fn plain(word: &str) -> [String; 2] {
+    let one = |long: bool| {
+        let mut out = String::new();
+        for c in word.chars().flat_map(char::to_lowercase) {
+            let base = match c {
+                'ä' | 'æ' if long => "ae",
+                'ö' | 'ø' | 'œ' if long => "oe",
+                'ü' if long => "ue",
+                'å' if long => "aa",
+                'à'..='å' | 'æ' | 'ā' | 'ă' | 'ą' => "a",
+                'ç' | 'ć' | 'ĉ' | 'ċ' | 'č' => "c",
+                'ď' | 'đ' | 'ð' => "d",
+                'è'..='ë' | 'ē' | 'ĕ' | 'ė' | 'ę' | 'ě' => "e",
+                'ĝ' | 'ğ' | 'ġ' | 'ģ' => "g",
+                'ì'..='ï' | 'ĩ' | 'ī' | 'ĭ' | 'į' | 'ı' => "i",
+                'ĺ' | 'ļ' | 'ľ' | 'ł' => "l",
+                'ñ' | 'ń' | 'ņ' | 'ň' => "n",
+                'ò'..='ö' | 'ø' | 'œ' | 'ō' | 'ŏ' | 'ő' => "o",
+                'ŕ' | 'ŗ' | 'ř' => "r",
+                'ś' | 'ŝ' | 'ş' | 'š' | 'ș' => "s",
+                'ß' => "ss",
+                'ţ' | 'ť' | 'ț' => "t",
+                'ù'..='ü' | 'ũ' | 'ū' | 'ŭ' | 'ů' | 'ű' | 'ų' => "u",
+                'ý' | 'ÿ' => "y",
+                'ź' | 'ż' | 'ž' => "z",
+                // A mark that stands alone behind its letter.
+                '\u{300}'..='\u{36f}' => "",
+                c => {
+                    out.push(c);
+                    continue;
+                }
+            };
+            out.push_str(base);
+        }
+        out
+    };
+    [one(false), one(true)]
+}
+
+/// One letter more, less or another one, or two that have changed places.
+fn is_near(a: &str, b: &str) -> bool {
+    let (a, b): (Vec<char>, Vec<char>) = (a.chars().collect(), b.chars().collect());
+    // Short words, and numbers, are too often near each other.
+    let long = |w: &[char]| w.len() >= 5 && w.iter().all(|c| c.is_alphabetic());
+    if !long(&a) || !long(&b) || a.len().abs_diff(b.len()) > 1 {
+        return false;
+    }
+    let same = a.iter().zip(&b).take_while(|(a, b)| a == b).count();
+    let (x, y) = (&a[same..], &b[same..]);
+    let turned = x.len() >= 2 && y.len() >= 2 && (x[0], x[1]) == (y[1], y[0]) && x[2..] == y[2..];
+    let next = |v: &[char]| v.get(1..).unwrap_or_default().to_vec();
+    turned || next(x) == next(y) || next(x) == y || x == next(y)
+}
+
+/// Whether these numbers, as they stand, are this day, in any usual order.
+fn is_day(parts: [&str; 3], day: [u32; 3]) -> bool {
+    let [y, m, d] = day;
+    let Ok(parts) = parts
+        .map(str::parse::<u32>)
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()
+    else {
+        return false;
+    };
+    let is_year = |v: u32| v == y || v == y % 100;
+    is_year(parts[0]) && parts[1..] == [m, d]
+        || is_year(parts[2]) && (parts[..2] == [m, d] || parts[..2] == [d, m])
+}
+
+/// The day of a birth in the numbers of a text, with stars in its place.
+fn without_days(text: &str, days: &[[u32; 3]]) -> String {
+    // Numbers, and what is between them.
+    let mut parts: Vec<(bool, String)> = Vec::new();
+    for c in text.chars() {
+        let digit = c.is_ascii_digit();
+        match parts.last_mut() {
+            Some((d, part)) if *d == digit => part.push(c),
+            _ => parts.push((digit, c.into())),
+        }
+    }
+    let is_gap = |t: &str| t.chars().count() <= 3 && !t.chars().any(char::is_alphabetic);
+    for n in 0..parts.len() {
+        if !parts[n].0 {
+            continue;
+        }
+        let one = parts[n].1.clone();
+        let written = |[y, m, d]: &[u32; 3]| {
+            let (long, short) = (format!("{y:04}"), format!("{:02}", y % 100));
+            let (m, d) = (format!("{m:02}"), format!("{d:02}"));
+            let has = |y: &str| {
+                [
+                    format!("{y}{m}{d}"),
+                    format!("{d}{m}{y}"),
+                    format!("{m}{d}{y}"),
+                ]
+            };
+            has(&long).iter().any(|w| one.contains(w)) || has(&short).contains(&one)
+        };
+        if days.iter().any(written) {
+            parts[n].1 = "*".into();
+            continue;
+        }
+        if n + 4 < parts.len() && is_gap(&parts[n + 1].1) && is_gap(&parts[n + 3].1) {
+            let numbers = [n, n + 2, n + 4].map(|n| parts[n].1.as_str());
+            if days.iter().any(|day| is_day(numbers, *day)) {
+                for n in [n, n + 2, n + 4] {
+                    parts[n].1 = "*".into();
+                }
+            }
+        }
+    }
+    parts.into_iter().map(|p| p.1).collect()
+}
+
+/// Takes what says whose images these are out of a text that somebody has typed: `known` are
+/// names and numbers, and `born` the days of birth as `YYYYMMDD`. Names are also found without
+/// their marks, and with one wrong letter.
+pub fn scrub(text: &str, known: &[&str], born: &[&str]) -> String {
+    let day = |t: &&str| {
+        let number = |from: usize, to: usize| t.get(from..to)?.parse().ok();
+        let digits = t.len() == 8 && t.bytes().all(|b| b.is_ascii_digit());
+        digits.then_some([number(0, 4)?, number(4, 6)?, number(6, 8)?])
+    };
+    let days: Vec<[u32; 3]> = born.iter().filter_map(day).collect();
+    let text = without_days(text, &days);
+    // Also a mark that stands behind its letter.
+    let in_word = |c: char| c.is_alphanumeric() || ('\u{300}'..='\u{36f}').contains(&c);
+    let words = |t: &str| {
+        let words = t.split(|c: char| !in_word(c));
         words
             .filter(|w| w.chars().count() > 1)
-            .map(str::to_lowercase)
-            .collect()
+            .flat_map(plain)
+            .collect::<Vec<_>>()
     };
-    let known: Vec<String> = patient.iter().flat_map(|p| words(p)).collect();
+    let mut known: Vec<String> = known.iter().flat_map(|p| words(p)).collect();
+    known.sort();
+    known.dedup();
     let mut out = String::new();
     let mut word = String::new();
     let end = |word: &mut String, out: &mut String| {
-        let low = word.to_lowercase();
+        let low = plain(word);
         // Also when somebody has written both names, or a number, without a space between.
-        let found = |k: &String| low == *k || k.chars().count() > 3 && low.contains(k.as_str());
+        let is_in = |k: &String, w: &String| {
+            w == k || k.chars().count() > 3 && w.contains(k.as_str()) || is_near(w, k)
+        };
+        let found = |k: &String| low.iter().any(|w| is_in(k, w));
         match known.iter().any(found) {
             true => out.push('*'),
             false => out.push_str(word),
@@ -180,7 +311,7 @@ pub fn scrub(text: &str, patient: &[&str]) -> String {
         word.clear();
     };
     for c in text.chars() {
-        if c.is_alphanumeric() {
+        if in_word(c) {
             word.push(c);
         } else {
             end(&mut word, &mut out);
@@ -233,12 +364,52 @@ mod tests {
     #[test]
     fn names_do_not_reach_a_plug_in_in_other_texts() {
         let patient = ["Example^Maria Li", "EX-20418"];
-        let scrub = |t| scrub(t, &patient);
+        let scrub = |t: &str| scrub(t, &patient, &["19600317"]);
         assert_eq!(scrub("Lesion MARIA, liver"), "Lesion *, liver");
         assert_eq!(scrub("Li 3"), "* 3");
         assert_eq!(scrub("ExampleMaria"), "*");
         assert_eq!(scrub("20418/b"), "*/b");
         assert_eq!(scrub("Axial 1.25"), "Axial 1.25");
-        assert_eq!(super::scrub("Axial", &["", "^"]), "Axial");
+        assert_eq!(super::scrub("Axial", &["", "^"], &["", "x"]), "Axial");
+        // One wrong letter.
+        for near in ["Exampel", "Exmple", "Examplee", "Ezample"] {
+            assert_eq!(scrub(near), "*", "{near}");
+        }
+        assert_eq!(scrub("Examination samples"), "Examination samples");
+        // The day of birth, however it is written.
+        for day in [
+            "19600317",
+            "17031960",
+            "03171960",
+            "170360",
+            "600317",
+            "x19600317001",
+        ] {
+            assert!(!scrub(day).contains("60"), "{day}: {}", scrub(day));
+        }
+        for day in [
+            "17.03.1960",
+            "17.3.60",
+            "3/17/1960",
+            "1960-03-17",
+            "17 / 3 / 1960",
+        ] {
+            let text = scrub(&format!("born {day}, liver"));
+            assert!(!text.contains(|c: char| c.is_ascii_digit()), "{text}");
+            assert!(text.ends_with(", liver"), "{text}");
+        }
+        assert_eq!(scrub("17.03.2020 1960"), "17.03.2020 1960");
+        // Other ways to write a letter.
+        let name = |t| super::scrub(t, &["Müßner^Zoë"], &[]);
+        for same in [
+            "Müßner",
+            "Muessner",
+            "MUSSNER",
+            "Mu\u{308}ssner",
+            "Zoe",
+            "ZOË",
+        ] {
+            assert_eq!(name(same), "*", "{same}");
+        }
     }
 }
