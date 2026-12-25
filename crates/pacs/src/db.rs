@@ -983,17 +983,18 @@ mod tests {
         let path = dir.path().join(FILE_NAME);
         Db::open(&path).unwrap();
         let raw = Connection::open(&path).unwrap();
-        raw.pragma_update(None, "user_version", 2).unwrap();
+        raw.pragma_update(None, "user_version", VERSION + 1)
+            .unwrap();
         drop(raw);
         assert!(matches!(
             Db::open(&path),
-            Err(Error::NewerVersion { found: 2, known: 1 })
+            Err(Error::NewerVersion { found: 3, known: 2 })
         ));
     }
 
     #[test]
     fn reasons_and_kinds_survive_the_database() {
-        for code in 0..=31 {
+        for code in 0..=38 {
             assert_eq!(Reason::from_code(code).code(), code);
         }
         for r in [Reason::Answer(0xA700), Reason::Answer(0)] {

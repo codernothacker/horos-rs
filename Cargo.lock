@@ -4505,6 +4505,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "viewer-control"
+version = "0.0.1"
+dependencies = [
+ "base64",
+ "form_urlencoded",
+ "getrandom 0.4.4",
+ "roxmltree",
+ "subtle",
+]
+
+[[package]]
 name = "viewer-cpr"
 version = "0.0.1"
 dependencies = [
@@ -4672,6 +4683,13 @@ dependencies = [
  "viewer-engine",
  "viewer-render",
  "viewer-types",
+]
+
+[[package]]
+name = "viewer-nearby"
+version = "0.0.1"
+dependencies = [
+ "socket2",
 ]
 
 [[package]]
@@ -4891,7 +4909,9 @@ dependencies = [
  "unicode-normalization",
  "viewer-dicom-core",
  "viewer-engine",
+ "viewer-fetch",
  "viewer-library",
+ "viewer-nearby",
  "viewer-net",
  "viewer-pacs",
  "viewer-types",
