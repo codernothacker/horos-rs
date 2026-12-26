@@ -46,6 +46,9 @@ pub enum Scene {
         /// Another study and its series beside this one, linked with it.
         #[serde(default)]
         beside: Option<[String; 2]>,
+        /// The other study has a window of its own.
+        #[serde(default)]
+        apart: bool,
         /// A series over the one in the first tile.
         #[serde(default)]
         over: Option<String>,

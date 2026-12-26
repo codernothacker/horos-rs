@@ -944,7 +944,13 @@ fn open(stage: &mut Stage, app: &mut App, scene: &Scene) -> Result<(), String> {
 /// Puts the other series into their tiles, and the other study beside this one. Tells whether
 /// all of them are there.
 fn fill(stage: &mut Stage, app: &mut App, scene: &Scene) -> Result<bool, String> {
-    let Scene::Tiles { series, beside, .. } = scene else {
+    let Scene::Tiles {
+        series,
+        beside,
+        apart,
+        ..
+    } = scene
+    else {
         return Ok(true);
     };
     let view = stage.view.ok_or("no open study")?;
@@ -977,6 +983,10 @@ fn fill(stage: &mut Stage, app: &mut App, scene: &Scene) -> Result<bool, String>
         if shown != Some(id) || app.view(other).is_some_and(|v| v.tiles().len() != 1) {
             app.set_layout(other, 1, 1);
             app.with_view(other, |v, services| v.show_series(0, id, services));
+            return Ok(false);
+        }
+        if *apart && !app.is_torn_off(other) {
+            app.tear_off(other);
             return Ok(false);
         }
     }
