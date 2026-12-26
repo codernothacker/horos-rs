@@ -120,6 +120,7 @@ fn result_text(result: ActivityResult) -> (&'static str, Color32) {
 pub fn details(a: &Activity) -> String {
     let c = &a.counts;
     let ok = match a.kind {
+        ActivityKind::Answer if c.ok == 0 && a.reason.is_some() => String::new(),
         ActivityKind::Query | ActivityKind::Answer => count(c.ok as usize, "result", "results"),
         ActivityKind::Test => String::new(),
         _ => count(c.ok as usize, "object", "objects"),
@@ -535,5 +536,9 @@ mod tests {
         a.kind = ActivityKind::Test;
         a.counts = ActivityCounts::default();
         assert_eq!(details(&a), "the disk is full");
+        a.kind = ActivityKind::Answer;
+        assert_eq!(details(&a), "the disk is full");
+        (a.counts.ok, a.reason) = (2, None);
+        assert_eq!(details(&a), "2 results");
     }
 }

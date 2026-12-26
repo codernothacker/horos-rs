@@ -131,7 +131,7 @@ reasons! {
     OpenLogin = 39, "a user name and a password are only sent over https://, and the web address of the node begins with http://";
     OtherServer = 40, "the web service passes on to another server, which was refused";
     /// The other way round: about what a node asked here.
-    UnknownNode = 41, "somebody who is not among the nodes, or has another address than its node, asked and got no answer";
+    UnknownNode = 41, "refused: no node with this AE title and address";
     UnknownDestination = 42, "the node asked to send to an AE title that is not among the nodes that are sent to, or that several have";
     TooMuchAsked = 43, "the node asked for more than is answered at a time";
     NotAnswered = 44, "the node asked for something that could not be answered";

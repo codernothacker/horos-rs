@@ -275,7 +275,7 @@ pub struct ServedEvent {
 
 /// What can be searched and retrieved. All calls may block, and come from several threads.
 pub trait Archive: Send + Sync + 'static {
-    /// Whether this peer is answered at all. Asked for each association.
+    /// Whether this peer is answered at all. Asked for each association and each request.
     fn knows(&self, caller: &Caller) -> bool;
 
     /// Hand over the matches of a search until there are no more, `found` breaks off or `stop`
@@ -509,6 +509,13 @@ impl Answering {
         let question = match identifier {
             Some(object) => Question::read(root, &object, what != Served::Find),
             None => Err(Status::CANNOT_UNDERSTAND),
+        };
+        // An association may last, and the node may have been taken out of the list.
+        let (archive, by) = (self.archive.clone(), caller.clone());
+        let known = blocking(move || archive.knows(&by)).await;
+        let question = match known {
+            Ok(true) => question,
+            _ => Err(Status::NOT_AUTHORIZED),
         };
         let slots = match what {
             Served::Find => &self.finds,

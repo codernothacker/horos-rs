@@ -53,6 +53,8 @@ pub struct Nodes {
     listener_saving: bool,
     /// The user has to agree to this text before others can reach the listener.
     pub asks: Option<String>,
+    /// The question is new, and may be below what is on screen.
+    show_question: bool,
     pub rules: Rules,
 }
 
@@ -72,6 +74,7 @@ impl Default for Nodes {
             listener_wrong: None,
             listener_saving: false,
             asks: None,
+            show_question: false,
             rules: Rules::default(),
         }
     }
@@ -274,6 +277,7 @@ impl Nodes {
         self.listener_wrong = None;
         if must_ask(&common.settings.listener, &listener) && !sure {
             self.asks = Some(listener_text(&listener));
+            self.show_question = true;
             return;
         }
         let settings = Settings {
@@ -709,6 +713,11 @@ impl Nodes {
                 Answered::Yes => self.save_listener(common, true),
                 Answered::No => self.asks = None,
                 Answered::NotYet => {}
+            }
+            if std::mem::take(&mut self.show_question) {
+                // At once: buttons that move away are hard to hit.
+                let now = egui::style::ScrollAnimation::none();
+                ui.scroll_to_cursor_animation(Some(Align::Max), now);
             }
         }
     }

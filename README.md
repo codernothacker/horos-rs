@@ -29,7 +29,8 @@ Arm64 are attached to the runs of `installer.yml`.
   in red and cyan, saving of results as DICOM
 - PACS: find, retrieve, send, receive, routing rules, TLS, searches that repeat by themselves,
   earlier studies of a patient from other nodes on demand; the listener is off by default. Nodes
-  can also be asked over the web (WADO, QIDO-RS), with a login only over https
+  can also be asked over the web (WADO, QIDO-RS), with a login only over https. The nodes in your
+  list can search and fetch from here (C-FIND, C-MOVE, C-GET), when you switch that on
 - Sharing a library with other computers that run this program, and control by links
   (`dicom-viewer://`) and by other programs (XML-RPC) on the same computer. All of it is off by
   default
@@ -56,6 +57,8 @@ windows.
   Without the distance of the slices there is no MPR and no 3D.
 - The import from a web address takes one DICOM file or one zip file, and asks before it uses an
   address without https.
+- Only nodes in your list are answered when they search here, each from its own address, and images
+  are moved only to nodes in the list. Horos answers everybody who reaches it.
 - Nothing can be stored over the web server: STOW-RS is left out.
 
 ## What Horos has and this does not
@@ -64,7 +67,7 @@ windows.
 - ROIs: contours of RTSTRUCT, the tools for axes and perpendicular lines, brush to polygon
 - 3D: lengths and named points, volumes of ROIs, volumes in time, a second surface
 - Import of JPEG, TIFF, PDF and NIfTI; several databases; automatic cleaning
-- Answering the searches and retrieves of other DICOM nodes; upload over the web server
+- Upload over the web server
 - Changing the metadata of files; other languages than English
 - Sharing with Horos over Bonjour: libraries are shared between copies of this program only
 - Plug-ins of Horos, see above

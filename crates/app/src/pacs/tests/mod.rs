@@ -688,7 +688,8 @@ fn the_listener_is_off_and_opens_to_others_only_after_a_question() {
     // Another change takes the question away, and so does "Cancel".
     fill(&mut p, &|l| l.callers = "CT1".into());
     p.get_by_label("Save settings of this viewer").click();
-    p.run_steps(2);
+    // The page goes to the question in the frame after it.
+    p.run_steps(3);
     p.get_by_label("Cancel").click();
     p.run_steps(3);
     assert!(desk(app(&mut p)).nodes.asks.is_none() && is_here(&mut p));

@@ -21,8 +21,7 @@ fn main() {
     // for its own modules beside it and not in its folder.
     let modules: String = names.iter().map(|n| format!("pub mod {n};\n")).collect();
     let names = names.join(", ");
-    let out =
-        format!("#[path = {source:?}]\nmod program {{\n{modules}}}\nuse program::{{{names}}};\n");
+    let out = format!("#[path = {source:?}]\nmod program {{\n{modules}}}\nuse program::{{{names}}};\n");
     let target = Path::new(&env::var_os("OUT_DIR").unwrap()).join("modules.rs");
     fs::write(target, out).unwrap();
 }

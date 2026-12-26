@@ -17,6 +17,9 @@ use viewer_net::*;
 struct Made {
     /// AE titles that are answered.
     known: Vec<&'static str>,
+    /// Forgets them when it was asked so often.
+    forgets: Option<usize>,
+    asked: AtomicUsize,
     /// Matches for every search. `None` searches until it is stopped.
     matches: Option<usize>,
     /// Everything else than the first match comes only after this.
@@ -31,7 +34,10 @@ struct Made {
 
 impl Archive for Made {
     fn knows(&self, caller: &Caller) -> bool {
-        self.known.contains(&caller.ae_title.as_str()) && caller.address.ip().is_loopback()
+        let asked = self.asked.fetch_add(1, Ordering::SeqCst);
+        self.forgets.is_none_or(|n| asked < n)
+            && self.known.contains(&caller.ae_title.as_str())
+            && caller.address.ip().is_loopback()
     }
 
     fn find(
@@ -193,6 +199,26 @@ async fn strangers_get_no_answer() {
 }
 
 #[tokio::test]
+async fn who_is_no_longer_known_gets_no_answer_on_an_old_connection() {
+    let t = setup(
+        Made {
+            known: known(),
+            matches: Some(3),
+            forgets: Some(1),
+            ..Made::default()
+        },
+        |_| {},
+    )
+    .await;
+    let found = t.client().find(&Query::studies(), &token()).await.unwrap();
+    assert_eq!(
+        (found.matches.len(), found.status),
+        (0, Status::NOT_AUTHORIZED)
+    );
+    assert!(t.archive.questions.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
 async fn who_may_ask_may_not_send_by_that() {
     let t = setup(
         Made {
@@ -207,7 +233,7 @@ async fn who_may_ask_may_not_send_by_that() {
     let file = write_file(t.dir.path(), CT, 1, ELE, 8);
     let report = t
         .client()
-        .store(&[file.clone()], None, |_| {}, &token())
+        .store(std::slice::from_ref(&file), None, |_| {}, &token())
         .await
         .unwrap();
     assert_eq!(report.items[0].outcome, StoreOutcome::NotAccepted);
@@ -224,7 +250,7 @@ async fn who_may_ask_may_not_send_by_that() {
     .await;
     let report = t
         .client()
-        .store(&[file], None, |_| {}, &token())
+        .store(std::slice::from_ref(&file), None, |_| {}, &token())
         .await
         .unwrap();
     assert_eq!(report.items[0].outcome, StoreOutcome::NotAccepted);
