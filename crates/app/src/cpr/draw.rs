@@ -8,6 +8,7 @@ use crate::mpr::look::reading;
 use crate::mpr::scene::Scene;
 use crate::theme;
 use crate::toolbar::floating::settle;
+use crate::viewer::whole_lines;
 use eframe::egui::{
     self, Align2, Color32, CursorIcon, Painter, PointerButton, Pos2, Rect, Response, Role, Sense,
     Shape, Stroke, Ui, WidgetInfo, pos2, vec2,
@@ -209,6 +210,26 @@ fn points_mouse(
     }
 }
 
+/// The point of the path that is under the pointer.
+fn point_near(points: &[Pos2], pointer: Pos2) -> Option<usize> {
+    let far = points.iter().map(|p| p.distance(pointer)).enumerate();
+    let near = far.filter(|(_, d)| *d <= NEAR_POINT);
+    near.min_by(|a, b| a.1.total_cmp(&b.1)).map(|n| n.0)
+}
+
+/// The direction across the path at one of its points, so that its number is not on the path.
+fn beside_path(points: &[Pos2], i: usize) -> egui::Vec2 {
+    let before = points[i.saturating_sub(1)];
+    let after = points[(i + 1).min(points.len() - 1)];
+    let along = (after - before).normalized();
+    if along == egui::Vec2::ZERO {
+        return vec2(1.0, -1.0).normalized();
+    }
+    let across = vec2(-along.y, along.x);
+    // Above it, where the hand is not.
+    if across.y > 0.0 { -across } else { across }
+}
+
 /// The path on a plane: a full line where it lies in the plane, a dashed one elsewhere.
 pub fn on_plane(ui: &Ui, scene: &Scene, curve: &Curve, out: &ViewOutput, rect: Rect) {
     let place = Place {
@@ -262,6 +283,18 @@ pub fn on_plane(ui: &Ui, scene: &Scene, curve: &Curve, out: &ViewOutput, rect: R
             image_text(&painter, beside, Align2::CENTER_CENTER, name, 11.0, SECTION);
         }
     }
+    let held = match curve.grab {
+        Some(Grab::Point(view, i, _)) if view == out.view => Some(i),
+        _ => None,
+    };
+    let pointer = ui.input(|i| i.pointer.hover_pos());
+    let pointer = pointer.filter(|at| rect.contains(*at) && curve.grab.is_none());
+    let all: Vec<Pos2> = curve
+        .points()
+        .iter()
+        .map(|p| projected(out, place, reach, *p).0)
+        .collect();
+    let named = held.or_else(|| point_near(&all, pointer?));
     for (i, p) in curve.points().iter().enumerate() {
         let (at, inside) = projected(out, place, reach, *p);
         let color = if curve.selected == Some(i) {
@@ -275,11 +308,26 @@ pub fn on_plane(ui: &Ui, scene: &Scene, curve: &Curve, out: &ViewOutput, rect: R
         } else {
             painter.circle_stroke(at, 3.0, Stroke::new(1.0, color.gamma_multiply(0.7)));
         }
-        if curve.points().len() <= 40 {
-            let text = (i + 1).to_string();
-            let beside = at + vec2(6.0, -6.0);
-            image_text(&painter, beside, Align2::LEFT_BOTTOM, &text, 11.0, color);
-        }
+    }
+    // All numbers at once would cover the vessel and the texts.
+    if let Some(i) = named {
+        let away = beside_path(&all, i) * 16.0;
+        let there = Rect::from_center_size(all[i] + away, vec2(18.0, 14.0));
+        let there = settle(there, rect, false, &[]);
+        let text = (i + 1).to_string();
+        let color = if curve.selected == Some(i) {
+            Color32::WHITE
+        } else {
+            PATH
+        };
+        image_text(
+            &painter,
+            there.center(),
+            Align2::CENTER_CENTER,
+            &text,
+            12.0,
+            color,
+        );
     }
     if let Some(p) = curve.search_from {
         let at = projected(out, place, reach, p).0;
@@ -753,15 +801,6 @@ pub fn curved(
     if curve.axis {
         along(&painter, curve, made, &map);
     }
-    for m in curve.measures.iter().chain(&curve.measuring) {
-        if curve.is_on(m, None) {
-            let mut m = m.clone();
-            if curve.grab == Some(Grab::Measure) && curve.measuring.as_ref() == Some(&m) {
-                [m.from, m.to] = snap(made, &map, m.from, m.to);
-            }
-            measure(&painter, curve, &m, |p| map.point(p));
-        }
-    }
     let mut taken = input.taken.clone();
     taken.retain(|t| t.intersects(rect));
     // It goes with the position, so it is the first and the texts go out of its way.
@@ -780,6 +819,16 @@ pub fn curved(
         );
     }
     warnings(&painter, rect, &marks, &mut taken);
+    // Last, so that their texts go out of the way of the letters and the names.
+    for m in curve.measures.iter().chain(&curve.measuring) {
+        if curve.is_on(m, None) {
+            let mut m = m.clone();
+            if curve.grab == Some(Grab::Measure) && curve.measuring.as_ref() == Some(&m) {
+                [m.from, m.to] = snap(made, &map, m.from, m.to);
+            }
+            measure(&painter, curve, &m, |p| map.point(p), &mut taken);
+        }
+    }
 }
 
 /// At the right below the name, because the vessel is in the middle, and the ruler, whose label
@@ -1052,7 +1101,13 @@ fn letters(
     }
 }
 
-fn measure(painter: &Painter, curve: &Curve, m: &Measure, at: impl Fn([f64; 2]) -> Pos2) {
+fn measure(
+    painter: &Painter,
+    curve: &Curve,
+    m: &Measure,
+    at: impl Fn([f64; 2]) -> Pos2,
+    taken: &mut Vec<Rect>,
+) {
     let Some(length) = curve.length_of(m) else {
         return;
     };
@@ -1073,7 +1128,7 @@ fn measure(painter: &Painter, curve: &Curve, m: &Measure, at: impl Fn([f64; 2]) 
     } else {
         "Not true here"
     };
-    // Beside the lower end, and inside the picture.
+    // Beside the lower end, inside the picture, and on no letter and no other text.
     let rect = painter.clip_rect().shrink(4.0);
     let end = if a.y > b.y { a } else { b };
     let size = painter
@@ -1082,8 +1137,22 @@ fn measure(painter: &Painter, curve: &Curve, m: &Measure, at: impl Fn([f64; 2]) 
     let x = (end.x + 8.0).min(rect.right() - size.x).max(rect.left());
     let y = (end.y + 5.0).min(rect.bottom() - size.y).max(rect.top());
     let behind = Rect::from_min_size(pos2(x, y), size).expand(2.0);
+    let behind = clear_of(behind, painter.clip_rect(), taken);
     painter.rect_filled(behind, theme::RADIUS, Color32::from_black_alpha(170));
-    image_text(painter, pos2(x, y), Align2::LEFT_TOP, text, 12.0, color);
+    let at = behind.shrink(2.0).min;
+    image_text(painter, at, Align2::LEFT_TOP, text, 12.0, color);
+    taken.push(behind);
+}
+
+/// The nearest place for a text, below or above, that meets nothing.
+fn clear_of(text: Rect, image: Rect, taken: &[Rect]) -> Rect {
+    let free =
+        |r: &Rect| image.contains_rect(*r) && !taken.iter().any(|t| t.shrink(0.5).intersects(*r));
+    let tries = [false, true].map(|up| settle(text, image, up, taken));
+    let far = |r: &Rect| r.min.distance(text.min);
+    let found = tries.into_iter().filter(free);
+    let found = found.min_by(|a, b| far(a).total_cmp(&far(b)));
+    found.unwrap_or(text)
 }
 
 fn values(scene: &Scene, point: Option<Vec3>) -> Vec<(String, Color32)> {
@@ -1354,25 +1423,22 @@ pub fn section(
     };
     let at = |mm: [f64; 2]| place.point(section_pixel(out, mm));
     let middle = at([0.0; 2]);
+    let mut taken = input.taken.clone();
+    taken.retain(|t| t.intersects(rect));
+    let labels = out.labels.clone().doubted(scene.sides_unknown());
+    let sides = section_letters(&painter, &labels, rect, &mut taken);
     // The cut of the straightened view.
     if which == 1 && curve.shape.kind == Kind::Straightened {
         let stroke = Stroke::new(1.0, SECTION.gamma_multiply(0.7));
         let length = (rect.width() * 0.12).min(24.0);
-        let inner = rect.shrink(22.0);
-        painter.hline(inner.left()..=inner.left() + length, middle.y, stroke);
-        painter.hline(inner.right() - length..=inner.right(), middle.y, stroke);
+        let (left, right) = (sides[0].right() + 3.0, sides[1].left() - 3.0);
+        // Not into the vessel in a narrow one.
+        let length = length.min((right - left) / 4.0).max(0.0);
+        painter.hline(left..=left + length, middle.y, stroke);
+        painter.hline(right - length..=right, middle.y, stroke);
     }
     for d in [vec2(3.5, 0.0), vec2(0.0, 3.5)] {
         painter.line_segment([middle - d, middle + d], Stroke::new(1.0, PATH));
-    }
-    let mut taken = input.taken.clone();
-    taken.retain(|t| t.intersects(rect));
-    let labels = out.labels.clone().doubted(scene.sides_unknown());
-    planes::letters(&painter, &labels, rect, &mut taken);
-    for m in curve.measures.iter().chain(&curve.measuring) {
-        if curve.is_on(m, Some(which)) {
-            measure(&painter, curve, m, at);
-        }
     }
     if input.text {
         // The letters for the directions need the room of a small view.
@@ -1381,16 +1447,16 @@ pub fn section(
         } else {
             title
         };
-        let mut lines = vec![(title, SECTION)];
-        let room = Rect::from_min_size(rect.min, vec2(rect.width() * 2.0 - 16.0, rect.height()));
+        let title = [(title, SECTION)];
+        let corner = (Align2::LEFT_TOP, 10.5);
+        planes::write(&painter, rect, &title, corner.0, corner.1, &mut taken);
         if let Some(who) = input.patient {
-            // As much as is above the letter at the side; the curved view has all of it.
-            let count = ((rect.height() / 2.0 - 17.0) / 13.5).max(1.0) as usize;
-            let who = planes::who_lines(&painter, who, 10.5, room);
-            let who = who.into_iter().take(count - 1);
-            lines.extend(who.map(|w| (w, theme::ANNOTATION)));
+            // From below the letter above to the letter at the side.
+            let free = sides[0].top() - sides[2].bottom();
+            let lines = section_who(&painter, who, rect.width() - 2.0 * planes::MARGIN, free);
+            let lines: Vec<_> = lines.into_iter().map(|w| (w, theme::ANNOTATION)).collect();
+            planes::write(&painter, rect, &lines, corner.0, corner.1, &mut taken);
         }
-        planes::write(&painter, rect, &lines, Align2::LEFT_TOP, 10.5, &mut taken);
         let pointer = response.hover_pos().map(|p| place.pixel(p));
         let point = pointer.map(|[c, r]| out.plane.pixel_to_patient(c, r));
         let lines = values(scene, point);
@@ -1402,8 +1468,64 @@ pub fn section(
             10.5,
             &mut taken,
         );
-        planes::bar(&painter, out, rect.shrink(6.0), place, 10.5);
+        let bar = planes::bar(&painter, out, rect.shrink(6.0), place, 10.5);
+        taken.extend(bar);
     }
+    for m in curve.measures.iter().chain(&curve.measuring) {
+        if curve.is_on(m, Some(which)) {
+            measure(&painter, curve, m, at, &mut taken);
+        }
+    }
+}
+
+/// The directions round a small picture, without a ground, which would cover the vessel. Gives
+/// the places of those at the left, the right and above.
+fn section_letters(
+    painter: &Painter,
+    labels: &EdgeLabels,
+    rect: Rect,
+    taken: &mut Vec<Rect>,
+) -> [Rect; 3] {
+    let size = if rect.width() < 260.0 { 12.0 } else { 14.0 };
+    let inner = rect.shrink(5.0);
+    let letters = [
+        (&labels.left, Align2::LEFT_CENTER),
+        (&labels.right, Align2::RIGHT_CENTER),
+        (&labels.top, Align2::CENTER_TOP),
+        (&labels.bottom, Align2::CENTER_BOTTOM),
+    ];
+    let places = letters.map(|(text, align)| {
+        let at = align.pos_in_rect(&inner);
+        let galley = painter.layout_no_wrap(text.clone(), theme::font(size), theme::ANNOTATION);
+        let there = align.anchor_size(at, galley.size());
+        let there = settle(there, rect, align != Align2::CENTER_TOP, taken);
+        let at = align.pos_in_rect(&there);
+        image_text(painter, at, align, text, size, theme::ANNOTATION);
+        taken.push(there);
+        there
+    });
+    [places[0], places[1], places[2]]
+}
+
+/// Whose cross section it is, in the lines that are free. The whole name goes before all else.
+/// Where it has no room it is cut with a sign: half a name could be that of somebody else.
+fn section_who(painter: &Painter, who: &[String; 3], width: f32, height: f32) -> Vec<String> {
+    const SIZE: f32 = 10.5;
+    let most = (height / (SIZE + 3.0)).max(0.0) as usize;
+    let whole = |text: &str| whole_lines(painter, text, SIZE, width);
+    let mut lines = whole(&who[0]);
+    if lines.len() > most {
+        let cut = planes::cut(painter, &who[0], SIZE, width);
+        return (most > 0).then_some(cut).into_iter().collect();
+    }
+    for more in &who[1..] {
+        let more = whole(more);
+        if lines.len() + more.len() > most {
+            break;
+        }
+        lines.extend(more);
+    }
+    lines
 }
 
 /// Makes the pictures of the cross sections for this frame.
@@ -1425,6 +1547,73 @@ pub fn update_sections(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_name_is_whole_or_says_that_it_is_cut() {
+        egui::__run_test_ui(|ui| {
+            let painter = ui.painter();
+            let who = |name: &str| [name, "EX-5000", "6 Jun 1960, O"].map(str::to_owned);
+            for name in [
+                "Example, Curved",
+                "Example-Longer, Curved Middle Names",
+                "Ng, A",
+            ] {
+                for width in [60.0, 86.0, 140.0, 400.0] {
+                    for height in [5.0, 15.0, 29.0, 45.0, 120.0] {
+                        let lines = section_who(painter, &who(name), width, height);
+                        assert!(lines.len() as f32 * 13.5 <= height, "{lines:?}");
+                        let all = lines.join(" ");
+                        let bare = |s: &str| s.replace(' ', "");
+                        let whole = bare(&all).starts_with(&bare(name));
+                        let marked = lines.len() == 1 && all.ends_with('…');
+                        assert!(lines.is_empty() || whole || marked, "{name}: {lines:?}");
+                    }
+                }
+            }
+            // One line is enough for the usual one.
+            let lines = section_who(painter, &who("Example, Curved"), 140.0, 15.0);
+            assert_eq!(lines, ["Example, Curved"]);
+        });
+    }
+
+    #[test]
+    fn lengths_do_not_cover_the_letters() {
+        egui::__run_test_ui(|ui| {
+            for side in [102.0, 150.0, 260.0] {
+                let rect = Rect::from_min_size(pos2(600.0, 300.0), vec2(side, side));
+                let painter = ui.painter_at(rect);
+                let labels = EdgeLabels {
+                    left: "PRF".into(),
+                    right: "ALH".into(),
+                    top: "FL".into(),
+                    bottom: "HR".into(),
+                };
+                let mut taken = Vec::new();
+                section_letters(&painter, &labels, rect, &mut taken);
+                assert_eq!(taken.len(), 4);
+                // As the length of a line across the middle.
+                let text = Rect::from_min_size(rect.center() + vec2(-8.0, 5.0), vec2(80.0, 16.0));
+                let there = clear_of(text, rect, &taken);
+                assert!(rect.contains_rect(there), "{side}: {there:?}");
+                let free = taken.iter().all(|t| !t.shrink(0.5).intersects(there));
+                assert!(free, "{side}: {there:?} covers a letter");
+            }
+        });
+    }
+
+    #[test]
+    fn only_the_point_under_the_pointer_has_its_number_beside_the_path() {
+        let points = [pos2(0.0, 0.0), pos2(30.0, 0.0), pos2(60.0, 30.0)];
+        assert_eq!(point_near(&points, pos2(33.0, 2.0)), Some(1));
+        assert_eq!(point_near(&points, pos2(45.0, 14.0)), None);
+        for i in 0..points.len() {
+            let away = points[i] + beside_path(&points, i) * 16.0;
+            for w in points.windows(2) {
+                assert!(planes::distance(away, w[0], w[1]) > 12.0, "point {i}");
+            }
+        }
+        assert!(beside_path(&points[..1], 0).length() > 0.9);
+    }
 
     #[test]
     fn letters_of_a_row() {

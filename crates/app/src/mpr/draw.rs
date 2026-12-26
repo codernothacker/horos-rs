@@ -869,8 +869,12 @@ fn half(rect: Rect) -> f32 {
 }
 
 /// A description that leaves room for the other corner.
-pub fn shortened(painter: &Painter, name: &str, size: f32, rect: Rect) -> String {
-    let room = half(rect);
+fn shortened(painter: &Painter, name: &str, size: f32, rect: Rect) -> String {
+    cut(painter, name, size, half(rect))
+}
+
+/// All of it when it is not wider than `room`, else its beginning with a sign that it is cut.
+pub fn cut(painter: &Painter, name: &str, size: f32, room: f32) -> String {
     let fits = |text: &str| {
         let galley = painter.layout_no_wrap(text.to_owned(), font(size), theme::ANNOTATION);
         galley.size().x <= room
@@ -1114,7 +1118,14 @@ fn values(
     lines
 }
 
-pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size: f32) {
+/// Draws a scale and gives its place.
+pub fn bar(
+    painter: &Painter,
+    out: &ViewOutput,
+    inner: Rect,
+    place: Place,
+    size: f32,
+) -> Option<Rect> {
     let view = ViewTransform {
         center: [0.0; 2],
         zoom: 1.0,
@@ -1124,9 +1135,7 @@ pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size:
         pixel_aspect: 1.0,
     };
     let spacing = [out.plane.col_spacing, out.plane.row_spacing];
-    let Some(bar) = scale_bar(spacing, &view, f64::from(out.size[0]) / 4.0) else {
-        return;
-    };
+    let bar = scale_bar(spacing, &view, f64::from(out.size[0]) / 4.0)?;
     let length = bar.pixels as f32 / place.scale;
     let end = pos2(inner.right(), inner.bottom() - 2.0);
     let start = end - vec2(length, 0.0);
@@ -1140,6 +1149,9 @@ pub fn bar(painter: &Painter, out: &ViewOutput, inner: Rect, place: Place, size:
     let at = end - vec2(0.0, 7.0);
     let align = Align2::RIGHT_BOTTOM;
     image_text(painter, at, align, &bar.label, size, theme::ANNOTATION);
+    let words = painter.layout_no_wrap(bar.label, font(size), theme::ANNOTATION);
+    let words = align.anchor_size(at, words.size());
+    Some(words.union(Rect::from_two_pos(start, end)))
 }
 
 /// What limits the picture, in the middle where nobody overlooks it.
