@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 /// After this time the same picture is given to the system again, if the window is drawn at all.
 /// It costs next to nothing, and helps when the system has lost the last one.
-const AGAIN: Duration = Duration::from_secs(1);
+pub const AGAIN: Duration = Duration::from_secs(1);
 
 /// What a window shows.
 #[derive(Default)]

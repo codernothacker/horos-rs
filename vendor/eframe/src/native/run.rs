@@ -92,6 +92,9 @@ struct WinitAppWrapper<T: WinitApp> {
     /// Windows we asked to redraw, and when to give up waiting for their `RedrawRequested`.
     windows_redraw_deadlines: HashMap<WindowId, Instant>,
 
+    /// Added for the viewer.
+    pace: crate::pace::Pace<WindowId>,
+
     winit_app: T,
     return_result: Result<(), crate::Error>,
     run_and_return: bool,
@@ -106,6 +109,7 @@ impl<T: WinitApp> WinitAppWrapper<T> {
         Self {
             windows_next_repaint_times: HashMap::default(),
             windows_redraw_deadlines: HashMap::default(),
+            pace: Default::default(),
             winit_app,
             return_result: Ok(()),
             run_and_return,
@@ -385,6 +389,8 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
                             } else {
                                 when
                             };
+                            // Changed for the viewer.
+                            let when = self.pace.at(&window_id, when);
                             Ok(EventResult::RepaintAt(window_id, when))
                         } else {
                             Ok(EventResult::Wait)
@@ -437,11 +443,34 @@ impl<T: WinitApp> ApplicationHandler<UserEvent> for WinitAppWrapper<T> {
         event_loop_context::with_event_loop_context(event_loop, move || {
             let event_result = match event {
                 winit::event::WindowEvent::RedrawRequested => {
-                    self.windows_redraw_deadlines.remove(&window_id);
+                    // Changed for the viewer: nobody here has asked, so the system has lost
+                    // what the window showed.
+                    if self.windows_redraw_deadlines.remove(&window_id).is_none() {
+                        self.winit_app.forget_shown(window_id);
+                    }
+                    self.pace.begins(window_id, Instant::now());
                     self.winit_app
                         .run_ui_and_paint(event_loop, window_id, PassMode::Full)
                 }
-                _ => self.winit_app.window_event(event_loop, window_id, event),
+                _ => {
+                    // Changed for the viewer: after these the window may be empty.
+                    use winit::event::WindowEvent as Event;
+                    if matches!(
+                        event,
+                        Event::Focused(_)
+                            | Event::Occluded(_)
+                            | Event::Moved(_)
+                            | Event::Resized(_)
+                            | Event::ScaleFactorChanged { .. }
+                            | Event::ThemeChanged(_)
+                    ) {
+                        self.winit_app.forget_shown(window_id);
+                    }
+                    if matches!(event, Event::Destroyed) {
+                        self.pace.gone(&window_id);
+                    }
+                    self.winit_app.window_event(event_loop, window_id, event)
+                }
             };
 
             self.handle_event_result(event_loop, event_result);

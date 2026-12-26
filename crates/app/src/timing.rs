@@ -353,6 +353,27 @@ mod tests {
     }
 
     #[test]
+    fn only_frames_of_the_program_itself_wait() {
+        use eframe::pace::{BETWEEN, Pace};
+        let (mut pace, start) = (Pace::default(), Instant::now());
+        let ms = |n| start + Duration::from_millis(n);
+        assert_eq!(pace.at(&1, ms(0)), ms(0));
+        pace.begins(1, ms(0));
+        assert_eq!(pace.at(&1, ms(1)), ms(0) + BETWEEN);
+        assert_eq!(pace.at(&1, ms(50)), ms(50), "later is not made earlier");
+        assert_eq!(pace.at(&2, ms(1)), ms(1), "another window");
+
+        // A program that wants the next frame as soon as one begins.
+        let (mut now, mut frames) = (ms(0), 0);
+        while now < ms(1000) {
+            pace.begins(1, now);
+            now = pace.at(&1, now);
+            frames += 1;
+        }
+        assert_eq!(frames, 250);
+    }
+
+    #[test]
     fn only_frames_with_something_new_are_drawn() {
         const RED: Color32 = Color32::RED;
         let window = Window {

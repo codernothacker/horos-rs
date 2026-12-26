@@ -789,6 +789,13 @@ impl Painter {
         }
     }
 
+    /// Added for the viewer: the next frame of the window is drawn, even if nothing in it is new.
+    pub fn forget_shown(&mut self, viewport_id: ViewportId) {
+        if let Some(surface) = self.surfaces.get_mut(&viewport_id) {
+            surface.shown.forget();
+        }
+    }
+
     /// Returns two things:
     ///
     /// The approximate number of seconds spent on vsync-waiting (if any),
@@ -928,6 +935,10 @@ impl Painter {
             for id in textures_delta.free.drain() {
                 renderer.free_texture(&id);
             }
+            drop(renderer);
+            // One more that is drawn, should the system have lost this one without a word.
+            self.context
+                .request_repaint_after_for(crate::unchanged::AGAIN, viewport_id);
             return vsync_sec;
         }
         surface_state.shown.forget();

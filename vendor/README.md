@@ -47,6 +47,25 @@ To take a new version of egui: look first whether it still draws every frame. Th
 returns `GpuWaitTimeout` after `WaitSucceeded`. If both, copy the new egui-wgpu here and make the
 same changes. If not, remove the folder and its line in `[patch.crates-io]`.
 
+## eframe 0.38.1
+
+From crates.io, by Emil Ernerfeldt and the egui developers, under MIT or Apache-2.0
+(`LICENSE.MIT`, `LICENSE.APACHE`). `[patch.crates-io]` in `Cargo.toml` puts it in the place of
+the original.
+
+Changed, because of the frames that the changed egui-wgpu does not draw:
+
+- `src/native/run.rs`, `src/native/winit_integration.rs`, `src/native/wgpu_integration.rs`: when
+  the system asks for a redraw, or after a window was moved, covered, focused or changed in size,
+  the next frame is drawn even if nothing in it is new. The system may have lost the last one.
+- `src/native/run.rs`: frames that the program asks for by itself begin at least 4 ms after each
+  other (`src/pace.rs`, new). A frame that is not drawn waits for nothing, and a program that asks
+  again and again would keep the processor busy. Frames for the mouse and the keyboard never wait.
+- `src/lib.rs`: has that module.
+
+To take a new version of egui: when egui-wgpu needs its change no longer, remove this folder too
+and its line in `[patch.crates-io]`. If not, copy the new eframe here and make the same changes.
+
 ## Known defects
 
 `cargo deny` looks for them only in packages from crates.io, so not in these copies.

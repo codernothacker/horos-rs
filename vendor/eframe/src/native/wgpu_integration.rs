@@ -415,6 +415,15 @@ impl WinitApp for WgpuWinitApp<'_> {
             .flatten()
     }
 
+    fn forget_shown(&mut self, window_id: WindowId) {
+        if let Some(running) = &self.running {
+            let mut shared = running.shared.borrow_mut();
+            if let Some(id) = shared.viewport_from_window.get(&window_id).copied() {
+                shared.painter.forget_shown(id);
+            }
+        }
+    }
+
     fn window_id_from_viewport_id(&self, id: ViewportId) -> Option<WindowId> {
         Some(
             self.running
