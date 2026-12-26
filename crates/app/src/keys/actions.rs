@@ -595,6 +595,15 @@ const FIXED: &[(Scope, &str, Line)] = &[
         Scope::Volume3d,
         "3D",
         (
+            "3d.cut",
+            "Scissor: hide outside the outline, hide inside, show inside",
+            &[(NONE, Key::Enter), (NONE, Key::Delete), (NONE, Key::Tab)],
+        ),
+    ),
+    (
+        Scope::Volume3d,
+        "3D",
+        (
             "3d.arrows",
             "Turn, or fly inside of a vessel",
             &[

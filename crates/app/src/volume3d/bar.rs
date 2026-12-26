@@ -1115,20 +1115,28 @@ fn scissor(ui: &mut Ui, scene: &mut Scene) {
     if scene.outline.is_none() {
         dim(ui, "Draw around a part of the picture.");
     } else {
-        for (text, cut, hint) in [
-            (
-                "Hide inside",
-                Cut::RemoveInside,
-                "Through the whole depth (Enter)",
-            ),
+        for (text, key, cut, hint) in [
             (
                 "Hide outside",
+                "Enter",
                 Cut::RemoveOutside,
                 "Also what is beside the picture",
             ),
-            ("Show inside", Cut::RestoreInside, "What was hidden there"),
+            (
+                "Hide inside",
+                "Delete",
+                Cut::RemoveInside,
+                "Through the whole depth",
+            ),
+            (
+                "Show inside",
+                "Tab",
+                Cut::RestoreInside,
+                "What was hidden there",
+            ),
         ] {
-            if ui.button(text).on_hover_text(hint).clicked() {
+            let button = egui::Button::new(text).shortcut_text(key);
+            if ui.add(button).on_hover_text(hint).clicked() {
                 scene.cut_outline(cut);
             }
         }

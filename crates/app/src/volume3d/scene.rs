@@ -241,6 +241,10 @@ pub struct Scene {
     pub cuts: Cuts,
     pub cutting: Cutting,
     pub outline: Option<Outline>,
+    /// To be done with it after the cut that is being made.
+    next_cut: Option<Cut>,
+    /// The keys were for a button or a field in the frame before.
+    pub(super) typed: bool,
     pub surface: Surface,
     /// For the next surface.
     pub how: How,
@@ -320,6 +324,8 @@ impl Scene {
                 spare_others: true,
             },
             outline: None,
+            next_cut: None,
+            typed: false,
             surface: Surface::default(),
             how: How {
                 value: match volume.unit() {
@@ -703,6 +709,8 @@ impl Scene {
     /// Uses the outline and takes it away.
     pub fn cut_outline(&mut self, cut: Cut) {
         if self.cuts.is_busy() {
+            // A key is quicker than the cut before.
+            self.next_cut = self.outline.is_some().then_some(cut);
             return;
         }
         let Some(outline) = self.outline.take() else {
@@ -781,6 +789,11 @@ impl Scene {
         }
         let (target, wake) = (self.target(), Arc::clone(&self.wake));
         self.cuts.logic(&self.volume, target, wake);
+        if !self.cuts.is_busy()
+            && let Some(cut) = self.next_cut.take()
+        {
+            self.cut_outline(cut);
+        }
         if let Some(at) = self.cuts.found.take() {
             let value = self.volume.sample(at).map(|s| reading(&s));
             self.marked = Some(Marked::Point(at, value.unwrap_or_default()));

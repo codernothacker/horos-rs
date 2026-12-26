@@ -69,6 +69,7 @@ pub fn window(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     w.drawn = true;
     let salt = ("volume3d", w.tab);
     let id = floating::id(bar::NAME, w.tab);
+    tab_is_for_the_scissor(ui, w, f);
     if f.keys && !ui.ctx().egui_wants_keyboard_input() && !bar::escape(ui, id) {
         keys(ui, w, f);
     }
@@ -233,6 +234,23 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
     if pressed(Key::R) > 0 {
         scene.reset();
     }
+    // As in Horos: Enter keeps what is inside, Delete takes it away, and Tab brings it back.
+    if scene.outline.is_some() {
+        let delete = pressed(Key::Delete) + pressed(Key::Backspace);
+        let tab = pressed(Key::Tab);
+        for (count, cut) in [
+            (pressed(Key::Enter), Cut::RemoveOutside),
+            (delete, Cut::RemoveInside),
+            (tab, Cut::RestoreInside),
+        ] {
+            if count > 0 {
+                scene.cut_outline(cut);
+            }
+        }
+        if pressed(Key::Escape) > 0 {
+            scene.outline = None;
+        }
+    }
     let with = |key| of_3d(Modifiers::COMMAND, key);
     let (undo, redo) = (with(Key::Z) > 0, with(Key::Y) > 0);
     // What the panel at the side shows is what is undone.
@@ -249,14 +267,6 @@ fn keys(ui: &Ui, w: &mut Window, f: &mut Frame) {
         scene.cut(Action::Undo);
     } else if redo && scene.cuts.state.redo > 0 {
         scene.cut(Action::Redo);
-    }
-    if scene.outline.is_some() {
-        if pressed(Key::Enter) > 0 {
-            scene.cut_outline(Cut::RemoveInside);
-        }
-        if pressed(Key::Escape) > 0 {
-            scene.outline = None;
-        }
     }
     if scene.tool.measures() && pressed(Key::Escape) > 0 {
         scene.stop_measuring();
@@ -494,6 +504,24 @@ fn stage(ui: &mut Ui, w: &mut Window, f: &mut Frame) {
     if let Some(part) = picked {
         w.pick(part, &f.env);
     }
+}
+
+/// Tab has chosen the next button already when this window is drawn. With an outline it means
+/// the outline, unless somebody was at a button or in a field before.
+fn tab_is_for_the_scissor(ui: &Ui, w: &mut Window, f: &Frame) {
+    let Some(scene) = w.scene_mut() else {
+        return;
+    };
+    let tab = ui.input(|i| i.key_pressed(Key::Tab));
+    if f.keys && scene.outline.is_some() && !scene.typed && tab {
+        ui.memory_mut(|m| {
+            m.move_focus(egui::FocusDirection::None);
+            if let Some(focused) = m.focused() {
+                m.surrender_focus(focused);
+            }
+        });
+    }
+    scene.typed = ui.ctx().egui_wants_keyboard_input();
 }
 
 pub fn memory(ui: &mut Ui, f: &mut Frame) {

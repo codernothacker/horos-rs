@@ -1239,7 +1239,7 @@ fn a_cut_hides_what_lies_under_the_outline() {
         assert_eq!(s.view(), view, "nothing was turned");
         let outline = s.outline.as_ref().expect("an outline").points.clone();
         assert!(outline.len() >= 6, "{}", outline.len());
-        p.key_press(Key::Enter);
+        p.key_press(Key::Delete);
         p.step();
         until(&mut p, "the cut", settled);
         p.step();
@@ -1284,6 +1284,55 @@ fn a_cut_hides_what_lies_under_the_outline() {
         tool(&mut p, "Show everything");
         until(&mut p, "everything", settled);
         assert_eq!(hidden(&mut p, tab), 0);
+    }
+}
+
+/// The keys of the scissor are those of Horos, and the buttons name them.
+#[test]
+fn keys_of_the_scissor() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    p.set_size(vec2(1000.0, 800.0));
+    let tab = open(&mut p, 4000, "Straight");
+    let [middle, side] = [[0.0, 0.0, 70.0], [40.0, 0.0, 70.0]];
+    let outline = |p: &mut Program| {
+        let s = scene(p, tab);
+        s.tool = super::scene::Tool::Scissor;
+        let [x, y] = pixel_of(s, middle);
+        let points = [[-20.0, -20.0], [20.0, -20.0], [20.0, 20.0], [-20.0, 20.0]];
+        s.outline = Some(super::scene::Outline {
+            seen: s.view(),
+            points: points.map(|q| [x + q[0], y + q[1]]).to_vec(),
+        });
+        p.run_steps(3);
+    };
+    let shown = |p: &mut Program, key: Key| {
+        until(p, "the cut", |a| {
+            let window = a.features.volume3d.window(tab).and_then(|w| w.scene());
+            window.is_some_and(|s| !s.cuts.is_busy())
+        });
+        let s = scene(p, tab);
+        assert!(s.outline.is_none(), "{key:?}: {:?}", s.cuts.said);
+        let grid = *s.volume.grid();
+        [middle, side].map(|at| {
+            let voxel = grid.to_voxel(at).map(|v| v.round() as u32);
+            s.cuts.edit().expect("cuts").is_shown(voxel)
+        })
+    };
+    for (key, name, after) in [
+        (Key::Delete, "Delete", [false, true]),
+        (Key::Tab, "Tab", [true, true]),
+        (Key::Backspace, "Delete", [false, true]),
+        (Key::Enter, "Enter", [false, false]),
+        (Key::Tab, "Tab", [true, false]),
+    ] {
+        outline(&mut p);
+        assert!(p.query_all_by_label_contains(name).count() > 0, "{name}");
+        p.key_press(key);
+        p.run_steps(3);
+        assert_eq!(shown(&mut p, key), after, "{key:?}");
+        // Tab goes to no button, which Enter would then press.
+        assert_eq!(p.ctx.memory(|m| m.focused()), None);
     }
 }
 
