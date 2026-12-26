@@ -1235,13 +1235,17 @@ fn copies_are_only_finished_after_a_look() {
     pick(&mut p, Purpose::ExportFolder, &out);
     // The link to the patients is not written unless asked for, and then with a warning.
     assert!(!desk(app(&mut p)).export.link);
-    p.get_by_label("Also write a file that links the copies to the patients")
-        .click();
-    p.run_steps(2);
+    let link = |p: &mut Program| {
+        let name = "Also write a file that links the copies to the patients";
+        p.get_by_label(name).scroll_to_me();
+        p.run_steps(20);
+        p.get_by_label(name).click();
+        // The warning comes into sight by itself.
+        p.run_steps(20);
+    };
+    link(&mut p);
     p.get_by_label_contains("This file undoes the de-identification");
-    p.get_by_label("Also write a file that links the copies to the patients")
-        .click();
-    p.run_steps(2);
+    link(&mut p);
     start(&mut p);
     p.get_by_label_contains("Not finished yet");
     p.get_by_label_contains("study001/series001/00001.dcm");
@@ -1257,6 +1261,87 @@ fn copies_are_only_finished_after_a_look() {
     p.get_by_label_contains("Text that is burned into the pixels is not removed");
     let names: Vec<_> = std::fs::read_dir(&out).unwrap().collect();
     assert_eq!(names.len(), 1);
+}
+
+#[test]
+fn copies_get_names_of_the_user_and_come_back() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    p.set_size(egui::vec2(1400.0, 1600.0));
+    let studies = ["EX-2000", "EX-2001"].map(|id| study_of(&mut p, id));
+    let before = app(&mut p).library().unwrap().studies(&Default::default());
+    let before = before.unwrap().total;
+    let command = Command::Anonymize(studies.to_vec());
+    app(&mut p).request(Request::To(Kind::Pacs, command));
+    p.run_steps(3);
+    p.get_by_label("Give the patients names and IDs of your choice")
+        .click();
+    p.run_steps(2);
+    until(&mut p, "patients", |a| desk(a).export.settled());
+    p.run_steps(2);
+    for n in 1..=2 {
+        p.get_by_label(&format!("New ID of patient {n}"));
+    }
+    // The same patient, so refused before anything is written.
+    with_desk(&mut p, |d, _| {
+        d.export.names.patients[1].id = "EX-2000".into()
+    });
+    let out = folder.path().join("out");
+    std::fs::create_dir(&out).unwrap();
+    with_desk(&mut p, |d, _| d.export.picked(Purpose::ExportFolder, &out));
+    p.run_steps(2);
+    p.get_by_label("Make the copies").click();
+    p.run_steps(2);
+    p.get_by_label_contains("Line 2: this is the name or ID of a patient");
+    assert_eq!(std::fs::read_dir(&out).unwrap().count(), 0);
+
+    p.get_by_label("Number them").click();
+    p.get_by_label("Import the copies into the library afterwards")
+        .click();
+    p.run_steps(2);
+    p.get_by_label("Make the copies").click();
+    p.run_steps(2);
+    until(&mut p, "export", |a| desk(a).export.settled());
+    with_desk(&mut p, |d, cx| {
+        assert!(!d.export.may_finish());
+        d.export.looked = true;
+        d.export.finish(&d.common, cx);
+    });
+    let found = |a: &App| {
+        let all = a.library().unwrap().studies(&Default::default()).unwrap();
+        let mine = all
+            .rows
+            .iter()
+            .filter(|r| r.patient_id.starts_with("Case "));
+        (all.total, mine.count())
+    };
+    until(&mut p, "import", |a| found(a) == (before + 2, 2));
+}
+
+#[test]
+fn choices_for_copies_are_kept_by_name() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[]);
+    let study = study_of(&mut p, "EX-2000");
+    app(&mut p).request(Request::To(Kind::Pacs, Command::Anonymize(vec![study])));
+    p.run_steps(4);
+    p.get_by_label("Age, sex, size and weight").click();
+    p.run_steps(2);
+    p.get_by_label("Name of the choices").focus();
+    p.run_steps(2);
+    p.event(egui::Event::Text("Trial".into()));
+    p.run_steps(2);
+    p.get_by_label("Save these choices").click();
+    p.run_steps(2);
+    assert_eq!(app(&mut p).settings_mut().pacs.copies[0].name, "Trial");
+    for (choice, kept) in [("The basic profile", false), ("Trial", true)] {
+        p.get_by_label("Saved choices").click();
+        p.run_steps(3);
+        p.get_by_label(choice).click();
+        p.run_steps(3);
+        let export = &desk(app(&mut p)).export;
+        assert_eq!(export.profile.retain_patient_characteristics, kept);
+    }
 }
 
 #[test]

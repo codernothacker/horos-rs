@@ -9,6 +9,7 @@ pub mod conditions;
 pub mod distant;
 pub mod doubt;
 pub mod export;
+mod export_names;
 pub mod export_page;
 mod files;
 mod form;
@@ -75,6 +76,8 @@ pub struct Settings {
     pub last_sent: Option<Destination>,
     /// Nodes that the user has allowed to be asked for the patient of a study.
     pub patient_nodes: Vec<Destination>,
+    /// Choices for de-identified copies.
+    pub copies: Vec<export_names::Saved>,
 }
 
 /// A node as it was when something was sent to it. Its number alone could mean another one by
@@ -107,6 +110,7 @@ impl Default for Settings {
             on_demand: Vec::new(),
             last_sent: None,
             patient_nodes: Vec::new(),
+            copies: Vec::new(),
         }
     }
 }

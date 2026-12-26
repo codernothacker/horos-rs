@@ -6,11 +6,11 @@ use std::path::Path;
 use dicom_core::{Tag, VR};
 use dicom_dictionary_std::tags;
 
-use crate::clean::{Cleaner, blank_document, put};
+use crate::clean::{Cleaner, blank_document, patient_key, put};
 use crate::data::{self, Element, PIXEL_DATA, Reader, Syntax, Value, find, trim};
 use crate::error::{Error, Result};
 use crate::known::{self, Known};
-use crate::mapping::{Mapping, new_uid};
+use crate::mapping::{Mapping, NewPatient, new_uid};
 use crate::profile::{Dates, Profile};
 use crate::table::EDITION;
 
@@ -130,12 +130,23 @@ impl Session {
     /// Write a de-identified copy of `source` to `target`, which must not
     /// exist yet. After an error there is no target file.
     pub fn deidentify_file(&mut self, source: &Path, target: &Path) -> Result<Report> {
+        self.deidentify_file_as(source, target, None)
+    }
+
+    /// The same, and the copy calls the patient as the user wants. Refused when that repeats
+    /// a name, number or birth date that identifies somebody in the source.
+    pub fn deidentify_file_as(
+        &mut self,
+        source: &Path,
+        target: &Path,
+        new: Option<&NewPatient>,
+    ) -> Result<Report> {
         if target.symlink_metadata().is_ok() {
             return Err(Error::TargetExists);
         }
         let bytes = read_file(source)?;
         let mut inflated = Vec::new();
-        let copy = self.copy(&bytes, &mut inflated)?;
+        let copy = self.copy(&bytes, &mut inflated, new)?;
         write_new(target, false, &|out| copy.write(out))?;
         Ok(copy.report)
     }
@@ -143,15 +154,24 @@ impl Session {
     /// As [`Self::deidentify_file`], in memory.
     pub fn deidentify_bytes(&mut self, source: &[u8]) -> Result<(Vec<u8>, Report)> {
         let mut inflated = Vec::new();
-        let copy = self.copy(source, &mut inflated)?;
+        let copy = self.copy(source, &mut inflated, None)?;
         let mut out = Vec::new();
         copy.write(&mut out)?;
         Ok((out, copy.report))
     }
 
-    fn copy<'a>(&mut self, bytes: &'a [u8], inflated: &'a mut Vec<u8>) -> Result<Copy<'a>> {
+    fn copy<'a>(
+        &mut self,
+        bytes: &'a [u8],
+        inflated: &'a mut Vec<u8>,
+        new: Option<&NewPatient>,
+    ) -> Result<Copy<'a>> {
         let source = Source::read(bytes, inflated)?;
         let set = source.set;
+        if let Some(new) = new {
+            self.check_new(new, &source.known, &set)?;
+            self.mapping.choose(patient_key(&set), new)?;
+        }
         let text = |set: &[Element], tag| find(set, tag).map_or(String::new(), uid_text);
         let or_meta = |value: String, tag| match value.is_empty() {
             true => text(&source.meta, tag),
@@ -234,6 +254,26 @@ impl Session {
                 transfer_syntax_uid: source.transfer_syntax,
             },
         })
+    }
+
+    /// Also short ones, which are not looked for in other text.
+    fn check_new(&self, new: &NewPatient, known: &Known, set: &[Element]) -> Result<()> {
+        let old = [
+            tags::PATIENT_ID,
+            tags::PATIENT_NAME,
+            tags::PATIENT_BIRTH_DATE,
+        ];
+        let old = old.map(|tag| find(set, tag).map_or(&[][..], |e| trim(e.bytes())));
+        for text in [new.name(), new.id()] {
+            let bytes = text.as_bytes();
+            let same = old
+                .iter()
+                .any(|o| !o.is_empty() && o.eq_ignore_ascii_case(bytes));
+            if same || known.is_in_text(bytes, 0) {
+                return Err(Error::NewNameTells);
+            }
+        }
+        Ok(())
     }
 
     /// Refuse what the profile does not allow and collect the warnings.

@@ -41,6 +41,9 @@ pub enum Error {
          the file may be damaged"
     )]
     IdentityLeft { tag: Tag },
+    /// The user has chosen what the copies call the patient.
+    #[error("the new name or ID says who the patient is; choose another one")]
+    NewNameTells,
     #[error("the target file already exists")]
     TargetExists,
     #[error("no value can be chosen for {tag}: {reason}")]

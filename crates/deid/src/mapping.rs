@@ -1,7 +1,9 @@
 //! What the originals were replaced with. This is identifying data.
 
-use std::collections::HashMap;
-use std::fmt::Write as _;
+use std::collections::{BTreeSet, HashMap};
+use std::fmt::{self, Write as _};
+
+use dicom_dictionary_std::tags;
 
 use crate::error::{Error, Result};
 
@@ -10,8 +12,10 @@ pub(crate) const MAX_SHIFT_DAYS: i64 = 3650;
 
 #[derive(Clone, Debug)]
 pub(crate) struct Patient {
-    /// Stands for both the ID and the name.
+    /// Stands for the ID, and for the name if that has no other one.
     pub pseudonym: String,
+    /// Chosen by the user.
+    pub name: Option<String>,
     /// Negative: dates move back.
     pub shift_days: i64,
 }
@@ -20,6 +24,57 @@ pub(crate) struct Patient {
 pub(crate) struct Mapping {
     uids: HashMap<Vec<u8>, String>,
     patients: HashMap<Vec<u8>, Patient>,
+    /// Everything that the user has chosen, as two patients can have the same ID.
+    chosen: BTreeSet<(Vec<u8>, String, String)>,
+}
+
+impl Patient {
+    pub fn name(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.pseudonym)
+    }
+}
+
+/// What the copies call a patient, instead of a code made by chance.
+#[derive(Clone, PartialEq, Eq)]
+pub struct NewPatient {
+    name: String,
+    id: String,
+}
+
+/// Without the values, as a user can type anything.
+impl fmt::Debug for NewPatient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("NewPatient(..)")
+    }
+}
+
+impl NewPatient {
+    /// Without a name it is the ID. Whether they say who the patient is can only be seen with
+    /// the files, see [`crate::Session::deidentify_file_as`].
+    pub fn new(name: &str, id: &str) -> Result<Self> {
+        let (name, id) = (name.trim(), id.trim());
+        let refuse = |tag, reason| Err(Error::Replacement { tag, reason });
+        let plain = |s: &str| !s.chars().any(|c| c.is_control() || matches!(c, '\\' | '='));
+        if id.is_empty() || id.len() > 64 || !id.is_ascii() || !plain(id) {
+            let reason = "an ID has 1 to 64 plain letters, digits and signs";
+            return refuse(tags::PATIENT_ID, reason);
+        }
+        if name.chars().count() > 64 || !plain(name) {
+            return refuse(tags::PATIENT_NAME, "a name has up to 64 letters");
+        }
+        Ok(Self {
+            name: if name.is_empty() { id } else { name }.to_owned(),
+            id: id.to_owned(),
+        })
+    }
+
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
 }
 
 fn random<const N: usize>() -> Result<[u8; N]> {
@@ -44,6 +99,7 @@ fn new_patient() -> Result<Patient> {
     let days = u64::from_le_bytes(random()?) % MAX_SHIFT_DAYS as u64;
     Ok(Patient {
         pseudonym: format!("DEID-{}", String::from_iter(code)),
+        name: None,
         shift_days: -1 - days as i64,
     })
 }
@@ -69,7 +125,20 @@ impl Mapping {
 
     pub fn is_pseudonym(&self, value: &[u8]) -> bool {
         let mut patients = self.patients.values();
-        patients.any(|p| p.pseudonym.as_bytes() == value)
+        patients.any(|p| p.pseudonym.as_bytes() == value || p.name().as_bytes() == value)
+    }
+
+    /// From now on the copies call the patient like this. Dates still move by the same days.
+    pub fn choose(&mut self, key: Vec<u8>, new: &NewPatient) -> Result<()> {
+        let mut patient = self.patient(key.clone())?;
+        if patient.pseudonym != new.id || patient.name() != new.name {
+            patient.pseudonym.clone_from(&new.id);
+            patient.name = Some(new.name.clone());
+            let entry = (key.clone(), new.id.clone(), new.name.clone());
+            self.chosen.insert(entry);
+            self.patients.insert(key, patient);
+        }
+        Ok(())
     }
 
     /// One line per entry; originals in hexadecimal because their encoding is
@@ -79,7 +148,12 @@ impl Mapping {
         for (original, new) in &self.uids {
             lines.push(format!("uid\t{}\t{new}", hex(original)));
         }
-        for (key, p) in &self.patients {
+        for (key, id, name) in &self.chosen {
+            let days = self.patients.get(key).map_or(-1, |p| p.shift_days);
+            let (key, id, name) = (hex(key), hex(id.as_bytes()), hex(name.as_bytes()));
+            lines.push(format!("chosen\t{key}\t{id}\t{name}\t{days}"));
+        }
+        for (key, p) in self.patients.iter().filter(|p| p.1.name.is_none()) {
             lines.push(format!(
                 "patient\t{}\t{}\t{}",
                 hex(key),
@@ -121,9 +195,26 @@ impl Mapping {
                 }
                 let patient = Patient {
                     pseudonym: (*pseudonym).to_owned(),
+                    name: None,
                     shift_days,
                 };
                 self.patients.insert(unhex(key)?, patient);
+            }
+            ["chosen", key, id, name, days] => {
+                let text = |hex| String::from_utf8(unhex(hex)?).ok();
+                let new = NewPatient::new(&text(name)?, &text(id)?).ok()?;
+                let shift_days = days.parse().ok()?;
+                if !(-MAX_SHIFT_DAYS..0).contains(&shift_days) {
+                    return None;
+                }
+                let key = unhex(key)?;
+                let patient = Patient {
+                    pseudonym: new.id.clone(),
+                    name: Some(new.name.clone()),
+                    shift_days,
+                };
+                self.chosen.insert((key.clone(), new.id, new.name));
+                self.patients.insert(key, patient);
             }
             _ => return None,
         }

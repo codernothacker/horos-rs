@@ -440,3 +440,50 @@ fn read_only_folder_stays_empty() {
     assert!(matches!(result, Err(Error::Io { .. })));
     assert_eq!(locked.read_dir().unwrap().count(), 0);
 }
+
+#[test]
+fn a_new_name_is_used_and_must_not_tell_who_it_is() {
+    use viewer_deid::NewPatient;
+    let folder = tempfile::tempdir().unwrap();
+    let source = folder.path().join("source");
+    std::fs::write(&source, image("1.2.3.101", "1.2.3.102").bytes()).unwrap();
+    let mut session = Session::new(Profile::default());
+    let mut copy = |to: &str, name: &str, id: &str| {
+        let new = NewPatient::new(name, id).unwrap();
+        session.deidentify_file_as(&source, &folder.path().join(to), Some(&new))
+    };
+    copy("a", "Größe^Zwölf", "Case 12").unwrap();
+    let seen = DicomFile::open(folder.path().join("a")).unwrap();
+    assert_eq!(seen.metadata().patient_id.as_deref(), Some("Case 12"));
+    assert_eq!(seen.metadata().patient_name.as_deref(), Some("Größe^Zwölf"));
+    for (name, id) in [
+        ("Case", "secret77"),
+        ("Case", "X-Secret77-1"),
+        ("Harry", "Case 1"),
+        ("Hidden, H.", "Case 1"),
+    ] {
+        assert!(
+            matches!(copy("b", name, id), Err(Error::NewNameTells)),
+            "{name} {id}"
+        );
+        assert!(!folder.path().join("b").exists());
+    }
+    // Later copies with the saved link are of the same patient.
+    let link = folder.path().join("link");
+    session.save_mapping(&link).unwrap();
+    let mut later = Session::with_mapping(Profile::default(), &link).unwrap();
+    later
+        .deidentify_file(&source, &folder.path().join("c"))
+        .unwrap();
+    let (a, c) = (see(&folder.path().join("a")), see(&folder.path().join("c")));
+    assert_eq!((a.patient, a.study), (c.patient, c.study));
+    for (name, id) in [
+        ("x", ""),
+        ("x", "a\\b"),
+        ("a=b", "x"),
+        ("x", "é"),
+        ("x", &"1".repeat(65)),
+    ] {
+        assert!(NewPatient::new(name, id).is_err());
+    }
+}
