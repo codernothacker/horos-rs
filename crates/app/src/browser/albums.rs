@@ -335,7 +335,7 @@ impl Browser {
 
     /// A smart album from what the list is filtered by now.
     pub fn save_filter_as_album(&mut self) {
-        let filter = self.query.filter.clone();
+        let filter = self.active_filter();
         self.edit_smart_album(None, "", &filter);
     }
 

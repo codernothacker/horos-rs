@@ -1793,6 +1793,7 @@ impl App {
         self.browser.use_settings(&self.settings.browser);
         self.thumbnails.set_library(library.clone());
         self.heroes.forget();
+        library.set_comment_rule(self.settings.browser.comments.rule());
         // Made or fetched before the program ended.
         self.import(crate::browser::incoming::left_over(library.root()));
         self.shelf = Shelf::Open(library);
@@ -2534,6 +2535,11 @@ impl App {
         let list = |s: &Settings| (s.browser.view, s.browser.sort, s.browser.descending);
         if list(new) != list(&old) {
             self.browser.use_settings(&self.settings.browser);
+        }
+        if self.settings.browser.comments != old.browser.comments
+            && let Some(library) = self.library()
+        {
+            library.set_comment_rule(self.settings.browser.comments.rule());
         }
         if self.settings.program != old.program {
             self.use_memory_setting();

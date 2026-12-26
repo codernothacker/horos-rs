@@ -9,6 +9,8 @@ pub mod table;
 #[cfg(test)]
 mod tests;
 
+use crate::browser::filter::removable;
+use crate::browser::{COMMENT_FIELDS, Comments};
 use crate::pacs::widgets::{button, hint, main_button, title};
 use crate::settings::Settings;
 use crate::settings::file::{self, Group, MOST, Read};
@@ -247,6 +249,10 @@ impl Preferences {
             shown.search.clear();
             shown.section = section;
         }
+    }
+
+    pub fn close(&mut self) {
+        self.shown = None;
     }
 
     /// What was done, or why not, when nothing is on its way.
@@ -689,6 +695,7 @@ fn row(ui: &mut Ui, entry: &Entry, settings: &mut Settings, width: f32) -> bool 
                 combo.response
             }
             What::Color(field) => ui.color_edit_button_rgb(field(settings)),
+            What::Fields(field) => fields_ui(ui, field(settings)),
             What::Page(_) => {
                 let open = button(ui, "Open\u{2026}", true);
                 go = open.clicked();
@@ -706,6 +713,54 @@ fn row(ui: &mut Ui, entry: &Entry, settings: &mut Settings, width: f32) -> bool 
         }
     });
     go
+}
+
+/// Up to four fields, each with a button that takes it away, and below them a list of others.
+fn fields_ui(ui: &mut Ui, fields: &mut Vec<String>) -> egui::Response {
+    ui.vertical(|ui| {
+        ui.set_width(CONTROLS - 60.0);
+        let mut gone = None;
+        for (i, field) in fields.iter().enumerate() {
+            if removable(ui, &Comments::name(field)) {
+                gone = Some(i);
+            }
+        }
+        if let Some(i) = gone {
+            fields.remove(i);
+        }
+        if fields.len() >= Comments::MOST {
+            return ui.label(RichText::new("No more than four").color(theme::DIM));
+        }
+        let mut add = None;
+        let combo = ComboBox::from_id_salt("comment-fields")
+            .selected_text("Add a field\u{2026}")
+            .width(200.0)
+            .show_ui(ui, |ui| {
+                for (field, name) in COMMENT_FIELDS {
+                    let there = fields.iter().any(|f| f == field);
+                    if !there && ui.selectable_label(false, name).clicked() {
+                        add = Some(field.to_owned());
+                    }
+                }
+            });
+        let id = ui.scope_id().with("other field");
+        let mut typed: String = ui.data(|d| d.get_temp(id)).unwrap_or_default();
+        let other = egui::TextEdit::singleline(&mut typed)
+            .hint_text("Another one, as 0018,0015")
+            .desired_width(192.0)
+            .align(egui::Align2::LEFT_CENTER)
+            .min_size(vec2(0.0, theme::CONTROL));
+        let other = ui.add(other);
+        let enter = other.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if let Some(field) = Comments::field(&typed).filter(|_| enter) {
+            add = Some(field);
+            typed.clear();
+        }
+        ui.data_mut(|d| d.insert_temp(id, typed));
+        fields.extend(add.filter(|f| !fields.contains(f)));
+        combo.response
+    })
+    .inner
 }
 
 impl Change {

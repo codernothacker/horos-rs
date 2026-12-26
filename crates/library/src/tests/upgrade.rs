@@ -186,3 +186,55 @@ fn killed_while_upgrading(from: i64) {
     println!("{before} times before the upgrade, {after} after it");
     assert!(before > 10 && after > 0);
 }
+
+/// What the version before knew: nobody is joined, and comments made of files leave alone what
+/// is there, also an empty one that somebody may have made empty.
+#[test]
+fn persons_and_comments_after_the_upgrade() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = old(dir.path(), NOW - 1);
+    // With the keys that these studies have when they are imported.
+    let new = Setup::new();
+    for study in [1, 2] {
+        let image = Dicom::new(study, 1, 1);
+        image.write(&new.source().join(format!("{study}.dcm")));
+    }
+    assert_eq!(new.import().imported, 2);
+    let from = new.library.root().join("library.sqlite");
+    let db = rusqlite::Connection::open(root.join("library.sqlite")).unwrap();
+    let sql = format!(
+        "ATTACH '{}' AS new;
+         UPDATE patient SET key = (SELECT key FROM new.patient n WHERE n.patient_id = 'ID' || patient.id);
+         UPDATE study SET key = (SELECT n.key FROM new.study n JOIN new.patient p ON p.id = n.patient
+             WHERE p.patient_id = 'ID' || study.id);
+         UPDATE study SET comment = '' WHERE id = 2;",
+        from.display()
+    );
+    db.execute_batch(&sql).unwrap();
+    drop(db);
+    let library = Library::open(&root).unwrap();
+    assert_eq!(before_upgrades(&root).len(), 1);
+    let rows = library.studies(&StudyQuery::default()).unwrap().rows;
+    assert!(rows.iter().all(|r| r.other_spellings == 0));
+    library.set_comment_rule(crate::CommentRule {
+        fields: vec![(0x0018, 0x0015)],
+        study: true,
+        series: true,
+    });
+    let more = dir.path().join("more");
+    std::fs::create_dir(&more).unwrap();
+    for study in [1, 2] {
+        let image = Dicom::new(study, 1, 2).set(0x0018, 0x0015, "CS", "HEAD");
+        image.write(&more.join(format!("{study}.dcm")));
+    }
+    let done = super::import(&library, more, crate::ImportMode::Copy);
+    assert_eq!(done.imported, 2);
+    let mut now = comments(&library);
+    now.sort();
+    assert_eq!(now, ["", "old comment"]);
+    drop(library);
+    // The release before refuses it, and the copy is for that one.
+    let mut db = rusqlite::Connection::open(root.join("library.sqlite")).unwrap();
+    let refused = migrate_with(&mut db, &MIGRATIONS[..NOW as usize - 1]).unwrap_err();
+    assert!(refused.to_string().contains("newer version"), "{refused}");
+}

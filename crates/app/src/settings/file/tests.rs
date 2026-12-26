@@ -151,6 +151,7 @@ fn only_named_settings_are_written() {
     // The only settings with a text that is free or not there yet. None of them can hold a
     // password, a key, or a place of this computer.
     let mut known: Vec<&str> = vec![
+        ".browser.comments.fields",
         ".browser.list_columns",
         ".browser.sort",
         ".browser.toolbar.items",

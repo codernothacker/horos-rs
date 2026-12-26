@@ -225,3 +225,27 @@ fn reset_asks_and_leaves_what_belongs_to_the_network() {
     now.browser.view = wanted.browser.view;
     assert_eq!(now, wanted);
 }
+
+#[test]
+fn fields_for_comments_are_chosen_and_typed() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = with_studies(folder.path());
+    app(&mut p).report = None;
+    app(&mut p).preferences.search("comments of these fields");
+    p.run_steps(3);
+    let fields = |p: &mut Program| app(p).settings_mut().browser.comments.fields.clone();
+    let typed = |p: &mut Program, text: &str| {
+        let hint = "Another one, as 0018,0015";
+        p.get_by(|n| n.placeholder() == Some(hint)).focus();
+        p.step();
+        p.get_by(|n| n.placeholder() == Some(hint)).type_text(text);
+        p.step();
+        p.key_press(egui::Key::Enter);
+        p.run_steps(3);
+    };
+    typed(&mut p, "(0018,0015)");
+    assert_eq!(fields(&mut p), ["0018,0015"]);
+    // Of the file and not of what it is about, or no field at all.
+    typed(&mut p, "0002,0016");
+    assert_eq!(fields(&mut p), ["0018,0015"]);
+}

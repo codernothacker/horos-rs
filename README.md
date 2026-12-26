@@ -45,6 +45,8 @@ Arm64 are attached to the runs of `installer.yml`.
   one of them
 - One window for the settings (Ctrl ,) with a search. They can be saved to a file and loaded from
   one, which shows what would change before it does. Nodes, accounts and passwords are never in it
+- Studies of one patient under several names or IDs can be treated as one patient, and separated
+  again. The search can find names that sound alike, and comments can be made of DICOM fields
 
 Alt shows the menus, and Ctrl K searches them. What belongs to MPR and 3D is in the bars of these
 windows.
@@ -57,6 +59,9 @@ windows.
   when you save them.
 - Merged studies are shown as one, but sent and exported as the original ones, each with its own
   patient. When the patients seem to differ, you have to confirm that they belong together.
+- Patients with different names or IDs are never joined by the program. It proposes those that may
+  be the same, and you compare and confirm. The files keep their names, and a search by another
+  node finds a study by the name in its files only.
 - Images made of raw data do not say which side of the body is which, so the sides are a guess.
   Without the distance of the slices there is no MPR and no 3D.
 - Pictures, PDF and NIfTI files say nothing reliable about the patient, so you state or choose the

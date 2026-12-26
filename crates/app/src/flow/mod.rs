@@ -27,6 +27,7 @@ mod mpr;
 mod network;
 mod output;
 mod pacs;
+mod persons;
 mod plugins;
 mod print;
 mod regions;
@@ -523,6 +524,7 @@ impl Flow {
             FlowPart::Formats => formats::steps(),
             FlowPart::Databases => databases::steps(),
             FlowPart::Settings => settings::steps(),
+            FlowPart::Persons => persons::steps(),
             FlowPart::Plugins => plugins::steps(),
             FlowPart::Output => output::steps(),
             FlowPart::Arrange => arrange::steps(),

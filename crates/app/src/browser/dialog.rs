@@ -11,6 +11,7 @@ use super::list_file::ListDialog;
 use super::merge::{MergeDialog, PartsDialog};
 use super::pack::PackDialog;
 use super::papers::PapersDialog;
+use super::persons::PersonsDialog;
 use super::raw::RawDialog;
 use super::url::UrlDialog;
 use super::{Browser, BrowserContext};
@@ -28,6 +29,7 @@ pub enum Dialog {
     Papers(PapersDialog),
     Merge(MergeDialog),
     Parts(PartsDialog),
+    Persons(PersonsDialog),
     Pack(PackDialog),
     Raw(Box<RawDialog>),
     Formats(Box<FormatsDialog>),
@@ -47,7 +49,8 @@ impl Dialog {
             | Self::Url(_)
             | Self::Pack(_)
             | Self::Papers(_)
-            | Self::Parts(_) => 560.0,
+            | Self::Parts(_)
+            | Self::Persons(_) => 560.0,
             Self::Merge(_) | Self::Raw(_) | Self::Formats(_) => 720.0,
             Self::Smart(_) => 640.0,
             Self::Clean(_) => 680.0,
@@ -196,6 +199,7 @@ impl Browser {
                     Dialog::Papers(d) => d.ui(ui, self, cx),
                     Dialog::Merge(d) => d.ui(ui, self),
                     Dialog::Parts(d) => d.ui(ui, self),
+                    Dialog::Persons(d) => d.ui(ui, self),
                     Dialog::Pack(d) => d.ui(ui, self, cx),
                     Dialog::Raw(d) => d.ui(ui, self),
                     Dialog::Formats(d) => d.ui(ui, self),
@@ -229,8 +233,10 @@ impl Browser {
 
     /// Ticks what has to be ticked first. For `--flow`.
     pub fn agree(&mut self) {
-        if let Some(Dialog::Merge(d)) = &mut self.dialog {
-            d.agree();
+        match &mut self.dialog {
+            Some(Dialog::Merge(d)) => d.agree(),
+            Some(Dialog::Persons(d)) => d.agree(),
+            _ => {}
         }
     }
 

@@ -120,7 +120,7 @@ impl Browser {
             Some(a) => format!("Smart Album selected: {}", a.name),
         };
         let mut parts = vec![format!("Local Database: {library}"), album];
-        parts.extend(conditions(&self.query.filter).into_iter().map(|c| c.1));
+        parts.extend(conditions(&self.active_filter()).into_iter().map(|c| c.1));
         if self.query.only.is_some() {
             parts.push("What another program asked for".into());
         }
@@ -219,6 +219,11 @@ impl Browser {
         let merge = merge.on_disabled_hover_text("Select two or more studies");
         if merge.on_hover_text(hint).clicked() {
             self.ask_merge();
+        }
+        let hint = "For studies with another spelling or ID. The files stay as they are.";
+        let same = ui.button("Same Patient under Another Name…");
+        if same.on_hover_text(hint).clicked() {
+            self.ask_persons();
         }
         if studies.len() == 1 && self.merged().is_some() && ui.button("Merged Studies…").clicked()
         {

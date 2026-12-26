@@ -90,6 +90,13 @@ pub fn facts(row: &StudyRow) -> Vec<String> {
         "O" => facts.push("other sex".into()),
         sex => facts.push(format!("sex {sex}")),
     }
+    if row.other_spellings > 0 {
+        let n = row.other_spellings.into();
+        facts.push(format!(
+            "and {}",
+            words::count(n, "other name", "other names")
+        ));
+    }
     facts
 }
 
@@ -157,6 +164,7 @@ impl Browser {
     /// The query as the view needs it.
     pub(super) fn asked(&self) -> StudyQuery {
         let mut query = self.query.clone();
+        query.filter = self.active_filter();
         if self.view == View::Patients {
             query.one_of_each_patient = true;
             (query.sort, query.descending) = (StudySort::StudyDate, true);
@@ -351,9 +359,13 @@ impl Browser {
             split::part(ui, place, "drawer", |ui| self.side(ui, cx));
             return;
         }
-        // What is left out must be seen. The words above say the interval themselves.
-        let mut filter = self.query.filter.clone();
-        filter.text.clear();
+        // What is left out, or found beyond the words, must be seen. The words above say the
+        // interval themselves.
+        let mut filter = self.active_filter();
+        if !filter.sounds_alike {
+            // It is in the box above.
+            filter.text.clear();
+        }
         if self.interval().is_some() {
             filter.study_date = None;
         }

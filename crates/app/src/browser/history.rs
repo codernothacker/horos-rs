@@ -17,6 +17,11 @@ impl Browser {
         self.finding = Some(study);
     }
 
+    /// Studies in the list of the patient. For the tests and `--flow`.
+    pub fn history_len(&self) -> usize {
+        self.history.len()
+    }
+
     /// The colour of a study among all of the patient who is selected, the newest first. The
     /// same beside its line in the list.
     pub(super) fn color_of(&self, study: StudyId) -> Option<Color32> {
@@ -104,7 +109,10 @@ impl Browser {
                                 }
                             };
                             let on = focus == Some(rows[i].id);
-                            let row = history_row(ui, &rows[i], color_at(i), on);
+                            // Of a patient with several names: whose files these are.
+                            let own = &rows[i].patient_name;
+                            let own = (*own != rows[0].patient_name).then(|| display_name(own));
+                            let row = history_row(ui, &rows[i], own, color_at(i), on);
                             if row.double_clicked() {
                                 self.open(rows[i].id, None, &mut cx.requests);
                             } else if row.clicked() && !on {
@@ -153,12 +161,22 @@ fn color_at(place: usize) -> Color32 {
     look::STUDIES.get(place).copied().unwrap_or(look::REST)
 }
 
-fn history_row(ui: &mut Ui, row: &StudyRow, color: Color32, on: bool) -> egui::Response {
+fn history_row(
+    ui: &mut Ui,
+    row: &StudyRow,
+    name: Option<String>,
+    color: Color32,
+    on: bool,
+) -> egui::Response {
     let size = vec2(ui.available_width(), ROW);
     let (rect, response) = ui.allocate_exact_size(size, Sense::click());
     let title = match row.description.trim() {
         "" => "unknown",
         text => text,
+    };
+    let title = match name {
+        Some(name) => format!("{name}: {title}"),
+        None => title.to_owned(),
     };
     let modality = row.modalities.join(", ");
     let date = dates::taken(&row.study_date, &row.study_time);
@@ -190,7 +208,7 @@ fn history_row(ui: &mut Ui, row: &StudyRow, color: Color32, on: bool) -> egui::R
     let fits = small(&date) + small(&shown) + 2.0 * PADDING <= inner.width();
     let shown = if fits { shown } else { String::new() };
     for (y, left, right, bold) in [
-        (top, title, modality.as_str(), true),
+        (top, title.as_str(), modality.as_str(), true),
         (bottom, date.as_str(), shown.as_str(), false),
     ] {
         two_ends(ui, inner, y, left, right, bold);

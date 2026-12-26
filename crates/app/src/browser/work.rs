@@ -107,6 +107,13 @@ pub enum Done {
         study: StudyId,
         result: std::result::Result<(), String>,
     },
+    /// For the question whether patients are one.
+    Persons {
+        ticket: u64,
+        result: std::result::Result<super::persons::Persons, String>,
+    },
+    /// Patients are one now, or alone again, or why not.
+    Joined(std::result::Result<(), String>),
     /// Files were compressed or decompressed, or why not.
     Packed(std::result::Result<RecodeReport<Unsuitable>, String>),
     /// What a file with albums would add. `None` when none was chosen.
@@ -372,6 +379,14 @@ impl Browser {
                 }
             }
             Done::Merged { study, result } => self.merged_now(study, result),
+            Done::Persons { ticket, result } => {
+                if ticket == self.ticket
+                    && let Some(Dialog::Persons(p)) = &mut self.dialog
+                {
+                    p.arrived(result);
+                }
+            }
+            Done::Joined(result) => self.joined_now(result),
             Done::Packed(report) => self.packed(report),
             Done::AlbumsRead(coming) => self.albums_read(coming),
             Done::AlbumsSaved(done) => self.albums_saved(done),

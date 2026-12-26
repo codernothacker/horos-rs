@@ -2,7 +2,7 @@
 //! that need more than a line have a page of their own, and the window leads there.
 
 use super::Page;
-use crate::browser::View;
+use crate::browser::{Comments, View};
 use crate::movie::{Format, Height};
 use crate::mpr::bar::Arrangement;
 use crate::print::printer::SIZES;
@@ -98,6 +98,8 @@ pub enum What {
     Maybe(Maybe),
     Choice(Choice),
     Color(fn(&mut Settings) -> &mut [f32; 3]),
+    /// Fields of DICOM files, see [`Comments`].
+    Fields(fn(&mut Settings) -> &mut Vec<String>),
     Page(Page),
 }
 
@@ -231,6 +233,15 @@ pub static ENTRIES: &[Entry] = &[
         browser.clean.free_gigabytes, [1, 100_000], 20, " GB", "never"),
     switch!(List, "Never propose studies with a comment", "clean up autoclean delete", "",
         browser.clean.keep_commented),
+    switch!(List, "Find patient names that sound alike", "soundex search spelling phonetic",
+        "Meier finds Mayer and Maier too.", browser.sounds_alike),
+    entry(Section::List, "Make comments of these fields", "autofill automatic comments tags",
+        "When files are imported. A comment that somebody has written stays.",
+        What::Fields(|s| &mut s.browser.comments.fields)),
+    switch!(List, "Comments made of fields for studies", "autofill automatic", "",
+        browser.comments.studies),
+    switch!(List, "Comments made of fields for series", "autofill automatic", "",
+        browser.comments.series),
     entry(Section::Images, "Text on the images", "annotations corners name", "",
         What::Choice(Choice {
             names: &["None", "Graphics only", "Simple", "Basic (no name)", "Full (patient name)"],
@@ -370,6 +381,14 @@ impl Entry {
                 let color = field(&mut settings.clone()).map(|v| (v * 255.0).round() as u8);
                 format!("#{:02X}{:02X}{:02X}", color[0], color[1], color[2])
             }
+            What::Fields(field) => {
+                let fields = field(&mut settings.clone()).clone();
+                let names: Vec<_> = fields.iter().map(|f| Comments::name(f)).collect();
+                match names.is_empty() {
+                    true => "none".into(),
+                    false => names.join(" / "),
+                }
+            }
             What::Page(_) => String::new(),
         }
     }
@@ -385,6 +404,7 @@ impl Entry {
             What::Maybe(m) => (m.set)(settings, (m.get)(usual)),
             What::Choice(c) => (c.set)(settings, (c.get)(usual)),
             What::Color(field) => *field(settings) = *field(&mut usual.clone()),
+            What::Fields(field) => *field(settings) = field(&mut usual.clone()).clone(),
             What::Page(_) => {}
         }
     }
@@ -416,6 +436,7 @@ impl Entry {
                     };
                 }
             }
+            What::Fields(field) => Comments::tidy(field(settings)),
             What::Switch(_) | What::Choice(_) | What::Page(_) => {}
         }
     }
@@ -453,6 +474,7 @@ impl Entry {
             What::Color(field) => (0..3)
                 .map(|i| with(&|s| field(s)[i] = (field(s)[i] + 0.5) % 1.0))
                 .collect(),
+            What::Fields(field) => vec![with(&|s| field(s).push("0018,0015".into()))],
             What::Page(_) => Vec::new(),
         }
     }

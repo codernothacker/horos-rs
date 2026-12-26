@@ -45,6 +45,7 @@ fn main() {
         Some("viewer") => Some(viewer::make(&folder)),
         Some("video") => Some(video::make(&folder)),
         Some("browser") => Some(browser::make(&folder)),
+        Some("persons") => Some(browser::make_persons(&folder)),
         Some("home" | "data" | "formats" | "databases" | "settings") => Some(body::make(&folder)),
         Some("compare" | "arrange") => Some(compare::make(&folder)),
         Some("pacs") => Some(pacs::make(&folder)),
