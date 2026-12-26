@@ -32,6 +32,22 @@ const MORE_COMMENTS: [&str; 3] = [
         ORDER BY id LIMIT 1), '')",
 ];
 
+/// What a word of a search may be in as well, see `StudyFilter::all_texts`. The costly ones last.
+const MORE_TEXTS: &[fn(&str) -> String] = &[
+    // Only the whole word, or the letter C would find every CT.
+    |arg| format!("instr(s.modalities, '\\' || upper({arg}) || '\\') > 0"),
+    |arg| format!("holds(s.referring, {arg})"),
+    |arg| format!("holds(s.performing, {arg})"),
+    |arg| format!("holds(s.institution, {arg})"),
+    |arg| format!("holds(s.study_id, {arg})"),
+    |arg| {
+        format!(
+            "EXISTS (SELECT 1 FROM study_note n WHERE n.study = s.id
+                AND n.title IN ('Comment 2', 'Comment 3', 'Comment 4') AND holds(n.text, {arg}))"
+        )
+    },
+];
+
 /// Those that the study was put into by hand, by name.
 const ALBUMS: &str = "ifnull((SELECT group_concat(name, ', ') FROM
     (SELECT DISTINCT a.name AS name FROM album_study m JOIN album a ON a.id = m.album
@@ -88,7 +104,14 @@ impl Conditions {
         format!("?{}", self.args.len())
     }
 
-    fn words(&mut self, text: &str, columns: &[&str], sounds: Option<&str>) {
+    /// `more` makes other conditions of the argument for a word.
+    fn words(
+        &mut self,
+        text: &str,
+        columns: &[&str],
+        sounds: Option<&str>,
+        more: &[fn(&str) -> String],
+    ) {
         for word in fold_words(text).split(' ').filter(|w| !w.is_empty()) {
             let arg = self.arg(word.to_owned());
             let mut any: Vec<_> = columns
@@ -99,6 +122,7 @@ impl Conditions {
                 let arg = self.arg(code);
                 any.push(format!("sounds_like({name}, {arg})"));
             }
+            any.extend(more.iter().map(|m| m(&arg)));
             self.sql.push(format!("({})", any.join(" OR ")));
         }
     }
@@ -125,12 +149,13 @@ impl Conditions {
             &f.text,
             &[NAME, ID, ACCESSION, DESCRIPTION, COMMENT],
             sounds,
+            if f.all_texts { MORE_TEXTS } else { &[] },
         );
-        self.words(&f.patient_name, &[NAME], sounds);
-        self.words(&f.patient_id, &[ID], None);
-        self.words(&f.accession_number, &[ACCESSION], None);
-        self.words(&f.description, &[DESCRIPTION], None);
-        self.words(&f.comment, &[COMMENT], None);
+        self.words(&f.patient_name, &[NAME], sounds, &[]);
+        self.words(&f.patient_id, &[ID], None, &[]);
+        self.words(&f.accession_number, &[ACCESSION], None, &[]);
+        self.words(&f.description, &[DESCRIPTION], None, &[]);
+        self.words(&f.comment, &[COMMENT], None, &[]);
         if !f.modalities.is_empty() {
             let any: Vec<_> = f
                 .modalities
@@ -409,6 +434,39 @@ fn order_of(query: &StudyQuery, merged: bool) -> String {
         String::new()
     };
     format!("ORDER BY {none_last}, {key} {direction}, {time}s.id {direction}")
+}
+
+/// See `Library::first_named`.
+pub(crate) fn first_named(
+    db: &Connection,
+    query: &StudyQuery,
+    typed: &str,
+    now: UnixTime,
+) -> Result<Option<(u32, StudyId)>> {
+    let mut name = fold_words(typed);
+    let Some(c) = conditions(db, query, now)?.filter(|_| !name.is_empty()) else {
+        return Ok(None);
+    };
+    if typed.ends_with(' ') {
+        name.push(' ');
+    }
+    let sql = format!(
+        "SELECT s.id, p.name_fold {} {}",
+        c.from(),
+        order_of(query, c.merged)
+    );
+    let mut found = db.prepare(&sql)?;
+    let mut found = found.query(params_from_iter(&c.args))?;
+    let mut place = 0;
+    while let Some(row) = found.next()? {
+        // A single name is whole with the space, too.
+        let own = row.get_ref(1)?.as_str().map_err(rusqlite::Error::from)?;
+        if own.starts_with(&name) || own == name.trim_end() {
+            return Ok(Some((place, row.get(0)?)));
+        }
+        place += 1;
+    }
+    Ok(None)
 }
 
 /// See `Library::other_patient`.

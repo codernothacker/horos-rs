@@ -2,7 +2,7 @@
 //! that need more than a line have a page of their own, and the window leads there.
 
 use super::Page;
-use crate::browser::{Comments, View};
+use crate::browser::{Comments, RowSize, View};
 use crate::movie::{Format, Height};
 use crate::mpr::bar::Arrangement;
 use crate::print::printer::SIZES;
@@ -241,6 +241,8 @@ pub static ENTRIES: &[Entry] = &[
     page!(Program, "Databases", "library folder locations", "", Databases),
     choice!(List, "The list begins with", "patients table view", "",
         &["Patients", "Table of all studies"], [View::Patients, View::Table], browser.view),
+    choice!(List, "Height of the lines", "database text font size small regular large rows", "",
+        &RowSize::NAMES, RowSize::ALL, browser.rows),
     switch!(List, "Albums and sources beside the table", "drawer", "", browser.albums),
     switch!(List, "Other studies of the patient beside the table", "history drawer", "",
         browser.panes.show_history),
@@ -256,6 +258,9 @@ pub static ENTRIES: &[Entry] = &[
         browser.clean.keep_commented),
     switch!(List, "Find patient names that sound alike", "soundex search spelling phonetic",
         "Meier finds Mayer and Maier too.", browser.sounds_alike),
+    switch!(List, "Hide the names in the table of studies", "patient name demonstration",
+        "In the table and in the history beside it. The Patients view, menus, questions and opened \
+         studies still show them.", browser.hide_names),
     entry(Section::List, "Make comments of these fields", "autofill automatic comments tags",
         "When files are imported. A comment that somebody has written stays.",
         What::Fields(|s| &mut s.browser.comments.fields)),
@@ -400,6 +405,8 @@ pub static ENTRIES: &[Entry] = &[
     switch!(Reports, "Table with the measurements", "roi values", "", report.measurements),
     switch!(Reports, "Key images with the ROIs", "pictures", "", report.key_images),
     switch!(Reports, "Names of the ROIs on the key images", "texts", "", report.names),
+    switch!(Reports, "Open the draft at once when a study has only one", "word libreoffice edit",
+        "The Report button of the toolbar opens it in the program for such files.", report.direct),
     choice!(Export, "Films are saved as", "movie video mp4", "",
         &["MP4 (H.264)", "PNG images"], FILMS, movie.format),
     choice!(Export, "Size of films", "movie height rows", "",

@@ -59,6 +59,7 @@ mod table;
 pub use dicom_core::Tag;
 pub use error::{Error, Result};
 pub use identity::Identity;
+pub use mapping::NewPatient;
 pub use profile::{Dates, Profile};
 pub use session::{Report, Session, Warning};
 pub use table::EDITION;

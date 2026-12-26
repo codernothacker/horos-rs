@@ -192,6 +192,7 @@ fn searches_are_kept_under_their_names() {
         name: name.into(),
         search: all_conditions(),
         days: Some(7),
+        until: Some(1),
         nodes: Some(vec![node]),
     };
     side.service.save_search(&saved("ward")).unwrap();
@@ -199,6 +200,7 @@ fn searches_are_kept_under_their_names() {
     // The same name for a reader.
     let other = SavedSearch {
         days: None,
+        until: None,
         ..saved("WARD")
     };
     side.service.save_search(&other).unwrap();

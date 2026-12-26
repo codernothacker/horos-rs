@@ -244,6 +244,7 @@ fn copies(
         rois: Wanted::default(),
         folder: folder.into(),
         mapping: None,
+        names: Default::default(),
     };
     let outcome = export::run(library, &order, |done, all| {
         progress(done as usize, all as usize)

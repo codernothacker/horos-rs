@@ -9,6 +9,7 @@ pub mod conditions;
 pub mod distant;
 pub mod doubt;
 pub mod export;
+mod export_names;
 pub mod export_page;
 mod files;
 mod form;
@@ -33,6 +34,7 @@ use eframe::egui::{Ui, ViewportId};
 pub use files::Purpose;
 pub use form::Reach;
 pub use nodes::Test;
+pub use query::Row as QueryRow;
 pub use retrieve::State as RetrieveState;
 use send::Next;
 pub use send::{Send, When};
@@ -43,7 +45,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::mpsc::Receiver;
 use std::time::{Duration, Instant};
-use viewer_library::{Library, StudyId};
+use viewer_library::{Library, SeriesId, StudyId};
 use viewer_pacs::{
     Activity, JobId, ListenerState, Node, NodeId, PacsService, RetrieveRequest, Rule, SavedSearch,
     SendFile, SendJob,
@@ -71,6 +73,34 @@ pub struct Settings {
     /// Numbers of the nodes that are asked for other studies of the selected patient: "PACS
     /// On-Demand". None is asked before somebody chooses it.
     pub on_demand: Vec<i64>,
+    /// Where images were sent last, which the dialog for sending begins with.
+    pub last_sent: Option<Destination>,
+    /// Nodes that the user has allowed to be asked for the patient of a study.
+    pub patient_nodes: Vec<Destination>,
+    /// Choices for de-identified copies.
+    pub copies: Vec<export_names::Saved>,
+}
+
+/// A node as it was when something was sent to it. Its number alone could mean another one by
+/// now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Destination {
+    node: i64,
+    host: String,
+    port: u16,
+    ae_title: String,
+}
+
+impl Destination {
+    fn of(node: &Node) -> Self {
+        let c = &node.config;
+        Self {
+            node: node.id.0,
+            host: c.host.clone(),
+            port: c.port,
+            ae_title: c.ae_title.clone(),
+        }
+    }
 }
 
 impl Default for Settings {
@@ -79,6 +109,9 @@ impl Default for Settings {
             limit: Some(500),
             nodes_left_out: Vec::new(),
             on_demand: Vec::new(),
+            last_sent: None,
+            patient_nodes: Vec::new(),
+            copies: Vec::new(),
         }
     }
 }
@@ -363,6 +396,7 @@ impl Desk {
                         self.on_demand.arrived(&what, here);
                     }
                 }
+                self.retrieves.go_on(common);
             }
             Answer::Page(step) => {
                 // Removing a node takes its rules and jobs with it.
@@ -388,7 +422,7 @@ impl Desk {
         }
     }
 
-    fn sending(&mut self, number: u32, step: send::Step, cx: &FeatureContext) {
+    fn sending(&mut self, number: u32, step: send::Step, cx: &mut FeatureContext) {
         let Some(dialog) = self.send.as_mut().filter(|d| d.number() == number) else {
             return;
         };
@@ -401,7 +435,12 @@ impl Desk {
                 if let Some(note) = note {
                     cx.services.ask(Request::Trouble(note));
                 }
+                let sent = dialog.destination.take();
                 self.send = None;
+                if sent.is_some() && sent != cx.settings.pacs.last_sent {
+                    cx.settings.pacs.last_sent = sent;
+                    cx.services.ask(Request::SaveSettings);
+                }
                 self.transfers.read_jobs(&self.common);
                 show(cx, TRANSFERS);
             }
@@ -439,6 +478,15 @@ impl Desk {
         }
     }
 
+    /// The same dialog, for some series and not for whole studies.
+    pub fn open_series(&mut self, series: Vec<(StudyId, SeriesId)>, cx: &FeatureContext) {
+        if !series.is_empty() && self.send.as_ref().is_none_or(|s| !s.busy) {
+            self.dialogs += 1;
+            let send = Send::of_series(self.dialogs, series, &self.common, cx);
+            self.send = Some(send);
+        }
+    }
+
     /// The same dialog, with a routing rule instead of a node.
     pub fn open_rule(&mut self, studies: Vec<StudyId>, cx: &FeatureContext) {
         self.open_send(studies, None, cx);
@@ -466,6 +514,11 @@ impl Desk {
             && self.send.as_ref().is_none_or(dialog)
             && self.tabs.iter().all(fine)
     }
+}
+
+fn cannot_send(cx: &FeatureContext) {
+    let text = "Nothing can be sent, because the PACS service is not running.";
+    cx.services.ask(Request::Trouble(text.into()));
 }
 
 impl Pacs {
@@ -578,6 +631,12 @@ impl Feature for Pacs {
                 return show(cx, EXPORT);
             }
             Command::SendStudies(studies) | Command::ApplyRule(studies) => (studies, None),
+            Command::SendSeries(series) => {
+                return match &mut self.desk {
+                    Some(desk) if desk.is_open() => desk.open_series(series, cx),
+                    _ => cannot_send(cx),
+                };
+            }
             Command::FetchDistant(uid) => {
                 if let Some(desk) = &mut self.desk {
                     let retrieves = &mut desk.retrieves;
@@ -588,6 +647,12 @@ impl Feature for Pacs {
             Command::Browse(node) => {
                 if let Some(desk) = &mut self.desk {
                     desk.query.browse(node, &desk.common, cx);
+                }
+                return show(cx, QUERY);
+            }
+            Command::QueryPatient(patient) => {
+                if let Some(desk) = &mut self.desk {
+                    desk.query.look_for(patient, &desk.common, cx);
                 }
                 return show(cx, QUERY);
             }
@@ -604,10 +669,7 @@ impl Feature for Pacs {
         match &mut self.desk {
             Some(desk) if desk.is_open() && by_rule => desk.open_rule(studies, cx),
             Some(desk) if desk.is_open() => desk.open_send(studies, node, cx),
-            _ => {
-                let text = "Nothing can be sent, because the PACS service is not running.";
-                cx.services.ask(Request::Trouble(text.into()));
-            }
+            _ => cannot_send(cx),
         }
     }
 

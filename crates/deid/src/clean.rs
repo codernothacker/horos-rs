@@ -250,9 +250,10 @@ impl<'s> Cleaner<'s> {
         Ok(Self {
             profile,
             mapping,
-            patient,
             known,
-            unicode: profile.replacements().any(|(_, v)| !v.is_ascii()),
+            unicode: !patient.name().is_ascii()
+                || profile.replacements().any(|(_, v)| !v.is_ascii()),
+            patient,
         })
     }
 
@@ -350,7 +351,7 @@ impl<'s> Cleaner<'s> {
             return Ok(Some(Element::text(e.tag, e.vr, id.pseudonym)));
         }
         if e.tag == tags::PATIENT_NAME {
-            let name = self.patient.pseudonym.clone();
+            let name = self.patient.name().to_owned();
             return Ok(Some(Element::text(e.tag, e.vr, name)));
         }
         let mut action = action(e.tag, self.profile);

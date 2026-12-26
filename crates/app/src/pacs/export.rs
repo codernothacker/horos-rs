@@ -8,7 +8,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
-use viewer_deid::{Dates, Error, Profile, Session, Warning};
+use viewer_deid::{Dates, Error, NewPatient, Profile, Session, Warning};
 use viewer_library::{Library, SeriesId, StoredFile, StudyId};
 use viewer_roi_store::{RoiCopies, Summary};
 
@@ -25,6 +25,8 @@ pub struct Order {
     pub folder: PathBuf,
     /// Where to write what links the copies to the patients. Only when the user wants it.
     pub mapping: Option<PathBuf>,
+    /// What the copies call the patients. Those that are not here get a code.
+    pub names: HashMap<StudyId, NewPatient>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -100,7 +102,8 @@ fn name(study: u32, series: u32, file: u32) -> String {
 /// What is taken out and what stays with these choices, for the user.
 pub fn effects(p: &Profile) -> (Vec<&'static str>, Vec<&'static str>) {
     let mut removed = vec![
-        "Name, ID and birth date of the patient. Name and ID are replaced by a made-up code.",
+        "Name, ID and birth date of the patient. Name and ID are replaced by a made-up code, \
+         or by what you type for them.",
         "Accession number, physicians, institution, addresses and telephone numbers",
         "Descriptions of study and series, comments, reasons and other free text",
         "Private attributes of the manufacturers",
@@ -310,7 +313,8 @@ fn copy(
                     break 'all;
                 }
             };
-            match session.deidentify_file(&file.path, &target) {
+            let new = order.names.get(study);
+            match session.deidentify_file_as(&file.path, &target, new) {
                 Ok(report) => {
                     out.written += 1;
                     if let Some(uid) = &file.sop_instance_uid {
@@ -437,6 +441,7 @@ mod tests {
             rois: copies::Wanted::default(),
             folder: folder.to_owned(),
             mapping: None,
+            names: HashMap::new(),
         }
     }
 
@@ -498,6 +503,40 @@ mod tests {
         let again = run(&library, &order(&studies, &to), |_, _| true);
         assert_ne!(again.folder.unwrap(), folder);
         assert_eq!(files(&finished).len(), 7);
+    }
+
+    #[test]
+    fn copies_have_the_names_that_were_chosen() {
+        let dir = tempfile::tempdir().unwrap();
+        let (library, studies) = library(dir.path());
+        let mut order = order(&studies, &dir.path().join("out"));
+        let new = |name, id| NewPatient::new(name, id).unwrap();
+        order.names.insert(studies[0], new("Übung^Eins", "Case 12"));
+        let out = run(&library, &order, |_, _| true);
+        let copies = files(&out.folder.unwrap());
+        let (one, two): (Vec<_>, Vec<_>) = copies
+            .iter()
+            .map(|f| viewer_dicom_core::DicomFile::open(f).unwrap())
+            .partition(|f| f.metadata().patient_id.as_deref() == Some("Case 12"));
+        assert!(!one.is_empty() && !two.is_empty());
+        for file in &one {
+            let name = file.metadata().patient_name.clone().unwrap();
+            assert_eq!(name, "Übung^Eins");
+        }
+        // The other patient gets a code.
+        for file in &two {
+            let id = file.metadata().patient_id.clone().unwrap();
+            assert!(id.starts_with("DEID-"));
+        }
+
+        // The ID of the patient is not taken for a new one: no copy, and it is said.
+        order.names.insert(studies[0], new("Case", "ex-2000"));
+        let out = run(&library, &order, |_, _| true);
+        let refused = |i: &&Item| i.text().contains("says who the patient is");
+        assert_eq!(out.items.iter().filter(refused).count(), one.len());
+        for copy in files(&out.folder.unwrap()) {
+            assert!(!contains(&fs::read(copy).unwrap(), "ex-2000"));
+        }
     }
 
     #[test]

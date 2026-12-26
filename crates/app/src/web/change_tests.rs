@@ -298,6 +298,7 @@ fn a_file_with_settings_has_nothing_of_the_network() {
         name: "marksearch".into(),
         search: search.clone(),
         days: None,
+        until: None,
         nodes: Some(vec![node]),
     };
     service.save_search(&saved).unwrap();

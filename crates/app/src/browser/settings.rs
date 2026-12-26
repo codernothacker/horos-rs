@@ -1,8 +1,9 @@
+use super::fit::RowSize;
 use super::patients::View;
 use super::split::Panes;
 use super::table::Column;
 use serde::{Deserialize, Serialize};
-use viewer_library::{AutocleanPolicy, CommentRule, StudySort};
+use viewer_library::{AlbumId, AutocleanPolicy, CommentRule, StudySort};
 
 /// A column of the list, as wide as the user has made it.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -18,6 +19,14 @@ impl From<Column> for Shown {
     }
 }
 
+/// How somebody has sorted an album last, as Horos remembers it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AlbumOrder {
+    pub album: AlbumId,
+    pub sort: StudySort,
+    pub descending: bool,
+}
+
 /// Remembered between starts. A value that is missing in the file gets its default.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -30,6 +39,11 @@ pub struct Settings {
     pub columns: Vec<Shown>,
     pub sort: StudySort,
     pub descending: bool,
+    /// Albums with an order of their own. The others have the one above.
+    pub album_orders: Vec<AlbumOrder>,
+    pub rows: RowSize,
+    /// The table and the history beside it do not show how the patients are called.
+    pub hide_names: bool,
     pub panes: Panes,
     pub toolbar: crate::toolbar::Look,
     /// Albums, sources and activity at the left.
@@ -47,6 +61,9 @@ impl Default for Settings {
             columns: Vec::new(),
             sort: StudySort::PatientName,
             descending: false,
+            album_orders: Vec::new(),
+            rows: RowSize::default(),
+            hide_names: false,
             panes: Panes::default(),
             toolbar: Default::default(),
             albums: true,

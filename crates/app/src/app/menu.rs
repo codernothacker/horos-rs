@@ -42,6 +42,7 @@ enum Act {
     Print,
     Report,
     Query,
+    QueryPatient,
     Minimize,
     CloseAll,
     SaveWorkspace,
@@ -413,6 +414,7 @@ impl App {
                 Some(view) => view.front().is_some(),
                 None => open && studies() == 1,
             },
+            Act::QueryPatient => open && studies() == 1,
             Act::Print | Act::Report | Act::Documents | Act::Jpeg | Act::Png | Act::Tiff => {
                 open && studies() == 1
             }
@@ -446,6 +448,10 @@ impl App {
             }
             Act::Import => self.browser_request(Request::PickFiles),
             Act::Settings => self.show_settings(front.own_window),
+            Act::Send if front.is_list() => {
+                let command = self.browser.sending();
+                self.ask(to(Kind::Pacs, command));
+            }
             Act::Send => self.ask(to(Kind::Pacs, Command::SendStudies(studies))),
             Act::Route => self.ask(to(Kind::Pacs, Command::ApplyRule(studies))),
             Act::ShareWeb => self.ask(to(Kind::Web, Command::ShareStudies(studies))),
@@ -538,6 +544,19 @@ impl App {
                 }
             }
             Act::Query => self.show_network(pacs::QUERY),
+            Act::QueryPatient => {
+                if let [study] = studies[..]
+                    && let Some(library) = self.library()
+                    && let Ok(Some(row)) = library.study(study)
+                {
+                    let patient = viewer_pacs::PatientKey {
+                        name: row.patient_name,
+                        id: row.patient_id,
+                        birth_date: row.patient_birth_date,
+                    };
+                    self.ask(to(Kind::Pacs, Command::QueryPatient(patient)));
+                }
+            }
             Act::CloseWindow => match front.tab {
                 Some(Tab::View(id)) => self.view_request(id, ViewRequest::Close),
                 Some(Tab::Feature(tab)) => self.close_feature_tab(tab),
@@ -705,6 +724,7 @@ impl App {
         self.entry(ui, "Share with a Web Account…", Act::ShareWeb, front);
         ui.separator();
         self.entry(ui, "Query / Retrieve Window…", Act::Query, front);
+        self.entry(ui, feature::QUERY_PATIENT, Act::QueryPatient, front);
         if ui.button("DICOM Auto Query/Retrieve…").clicked() {
             self.show_network(pacs::AUTO);
         }

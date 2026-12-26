@@ -378,6 +378,7 @@ impl Browser {
                         count: None,
                         on: self.query.album.is_none(),
                         bold: true,
+                        size: self.rows,
                     };
                     let all = row.ui(ui, &icons::Drive);
                     if all.clicked() {
@@ -416,6 +417,7 @@ impl Browser {
             count: Some(album.study_count),
             on: shown,
             bold: false,
+            size: self.rows,
         };
         let row = row.ui(ui, &icons::Album(!manual));
         if row.dnd_hover_payload::<DraggedStudies>().is_some() {

@@ -2,10 +2,11 @@
 //! drawn. Columns, their order and widths are those of Horos.
 
 use super::albums::DraggedStudies;
+use super::fit::RowSize;
 use super::menus::columns_menu;
 use super::outline::Line;
 use super::settings::Shown;
-use super::split::{self, PADDING, ROW};
+use super::split::{self, PADDING};
 use super::work::Done;
 use super::{Browser, BrowserContext, PAGE, Request, View, dates, icons, words};
 use crate::look::{self, DIM, INK, Weight, widgets};
@@ -55,11 +56,11 @@ pub struct ColumnInfo {
     sort: Option<StudySort>,
     /// Points, until the user makes it wider or narrower.
     pub width: f32,
-    least: f32,
+    pub(super) least: f32,
     pub text: fn(&StudyRow) -> String,
     /// Of a series, when it has something to say here.
     series: fn(&SeriesRow) -> String,
-    right: bool,
+    pub(super) right: bool,
 }
 
 impl Column {
@@ -94,7 +95,7 @@ impl Column {
     ];
     /// Horos shows all it has. Here it is as many of them as there is room for, and these
     /// come first.
-    const RANKS: [Self; 24] = [
+    pub(super) const RANKS: [Self; 24] = [
         Self::Name,
         Self::StudyDate,
         Self::Modality,
@@ -120,37 +121,6 @@ impl Column {
         Self::Comment3,
         Self::Comment4,
     ];
-
-    /// The least width with which it is still worth to be shown without being asked for.
-    fn tight(self) -> f32 {
-        match self {
-            Self::Name => 172.0,
-            Self::Description => 105.0,
-            _ => self.info().width,
-        }
-    }
-
-    /// What is shown until the user chooses something else.
-    fn fitting(room: f32) -> Vec<Shown> {
-        let mut spare = room;
-        let fits = |c: &Self| {
-            spare -= c.tight();
-            spare >= 0.0 || *c == Self::Name
-        };
-        let mut chosen: Vec<Self> = Self::RANKS.into_iter().take_while(fits).collect();
-        chosen.sort_by_key(|c| Self::ALL.iter().position(|a| a == c));
-        let mut spare = (room - chosen.iter().map(|c| c.tight()).sum::<f32>()).max(0.0);
-        let shown = |column: Self| {
-            let (tight, full) = (column.tight(), column.info().width);
-            let more = (full - tight).min(spare);
-            spare -= more;
-            Shown {
-                column,
-                width: tight + more,
-            }
-        };
-        chosen.into_iter().map(shown).collect()
-    }
 
     pub fn info(self) -> ColumnInfo {
         let column = |title, sort, width, least, text| ColumnInfo {
@@ -377,15 +347,17 @@ pub fn more_columns() -> Vec<Shown> {
 }
 
 /// Room for the colour of a study and the triangle that opens it.
-const INDENT: f32 = 26.0;
+pub(super) const INDENT: f32 = 26.0;
 /// All but the name, which is what one looks for.
 const VALUE: Color32 = Color32::from_rgb(0xdc, 0xe1, 0xe8);
 
 impl Browser {
     pub(super) fn table(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
+        self.in_place.list_had_keys = ui.memory(|m| m.has_focus(focus_id()));
         self.columns = if cx.settings.columns.is_empty() {
             let bar = ui.spacing().scroll.allocated_width();
-            Column::fitting(ui.available_width() - bar)
+            self.fit_columns(ui);
+            self.fit.columns(ui.available_width() - bar)
         } else {
             cx.settings.columns.clone()
         };
@@ -403,8 +375,9 @@ impl Browser {
             if total == 0 {
                 self.empty(ui, body);
             } else {
-                self.focus_area(ui, body, total, ROW, cx);
-                offset = self.rows(ui, total, width, &places, cx);
+                self.focus_area(ui, body, total, self.rows.height(), cx);
+                offset = self.lines(ui, total, width, &places, cx);
+                self.jump_note(ui, body);
             }
         }
         // After the rows, so that it moves sideways together with them.
@@ -434,7 +407,7 @@ impl Browser {
     }
 
     /// Returns how far the rows are scrolled sideways.
-    fn rows(
+    fn lines(
         &mut self,
         ui: &mut Ui,
         total: u32,
@@ -443,6 +416,7 @@ impl Browser {
         cx: &mut BrowserContext,
     ) -> f32 {
         let height = ui.available_height();
+        let row_height = self.rows.height();
         let mut area = egui::ScrollArea::both().auto_shrink([false, false]);
         if let Some(reveal) = self.scroll_to.take() {
             let line = match reveal {
@@ -453,44 +427,45 @@ impl Browser {
             let id = ui.make_persistent_id(egui::IdSalt::new("rows"));
             let offset =
                 egui::scroll_area::State::load(ui.ctx(), id).map_or(0.0, |s| s.clamped_offset().y);
-            let top = line as f32 * ROW;
+            let top = line as f32 * row_height;
             // The bar at the bottom lies over the last line.
-            let least = top + ROW + ui.spacing().scroll.allocated_width() - height;
+            let least = top + row_height + ui.spacing().scroll.allocated_width() - height;
             area = area.vertical_scroll_offset(offset.clamp(least.max(0.0).min(top), top));
         }
         let patient = self.focused_patient();
         let now = chrono::Utc::now().timestamp();
         let lines = self.outline.lines(total);
         let mut room = ui.available_width();
-        if lines as f32 * ROW > height {
+        if lines as f32 * row_height > height {
             room -= ui.spacing().scroll.allocated_width();
         }
         // Rows end where the list ends, also when the columns end before.
         let width = width.max(room);
-        let shown = area
-            .id_salt("rows")
-            .show_rows(ui, ROW, lines as usize, |ui, visible| {
-                let studies = visible.clone().filter_map(|l| {
-                    let (Line::Study(i) | Line::Series(i, _)) = self.outline.at(l as u32);
-                    Some(i.min(total.checked_sub(1)?))
-                });
-                let studies: Vec<u32> = studies.collect();
-                let ends = studies.first().zip(studies.last());
-                self.visible = ends.map_or((0, 0), |(a, b)| (*a, *b));
-                for line in visible {
-                    let line = line as u32;
-                    let row = RowInput {
-                        line,
-                        width,
-                        places,
-                        now,
-                    };
-                    match self.outline.at(line) {
-                        Line::Study(index) => self.study_row(ui, index, &row, patient, cx),
-                        Line::Series(index, part) => self.series_row(ui, index, part, &row, cx),
+        let shown =
+            area.id_salt("rows")
+                .show_rows(ui, row_height, lines as usize, |ui, visible| {
+                    let studies = visible.clone().filter_map(|l| {
+                        let (Line::Study(i) | Line::Series(i, _)) = self.outline.at(l as u32);
+                        Some(i.min(total.checked_sub(1)?))
+                    });
+                    let studies: Vec<u32> = studies.collect();
+                    let ends = studies.first().zip(studies.last());
+                    self.visible = ends.map_or((0, 0), |(a, b)| (*a, *b));
+                    for line in visible {
+                        let line = line as u32;
+                        let row = RowInput {
+                            line,
+                            width,
+                            places,
+                            now,
+                            size: self.rows,
+                        };
+                        match self.outline.at(line) {
+                            Line::Study(index) => self.study_row(ui, index, &row, patient, cx),
+                            Line::Series(index, part) => self.series_row(ui, index, part, &row, cx),
+                        }
                     }
-                }
-            });
+                });
         self.arrive();
         shown.state.clamped_offset().x
     }
@@ -517,7 +492,7 @@ impl Browser {
         // Where a column ends is seen when somebody could move it.
         let with_ends = ui.rect_contains_pointer(rect);
         let whole = ui.interact(rect, ui.scope_id().with("header"), Sense::CLICK);
-        whole.context_menu(|ui| columns_menu(ui, &self.columns, cx));
+        whole.context_menu(|ui| columns_menu(ui, &self.columns, &self.fit, cx));
         let painter = ui.painter_at(rect);
         let mut dropped = None;
         for Place {
@@ -540,7 +515,7 @@ impl Browser {
                 }
                 None => WidgetInfo::labeled(Role::Label, true, info.title),
             });
-            response.context_menu(|ui| columns_menu(ui, &self.columns, cx));
+            response.context_menu(|ui| columns_menu(ui, &self.columns, &self.fit, cx));
             let sorted = info.sort == Some(self.query.sort) && *column != Column::Age;
             let marked = sorted || response.has_focus();
             let color = if marked || (response.hovered() && info.sort.is_some()) {
@@ -552,6 +527,9 @@ impl Browser {
             let room = width - 2.0 * PADDING - arrow;
             let galley = widgets::line(ui, info.title, 12.0, Weight::Medium, color, room);
             let text = galley.size();
+            if galley.elided {
+                response.clone().on_hover_text(info.title);
+            }
             let start = if info.right {
                 cell.right() - PADDING - text.x - arrow
             } else {
@@ -577,7 +555,7 @@ impl Browser {
                 && let Some(sort) = info.sort
             {
                 self.sort(sort);
-                (cx.settings.sort, cx.settings.descending) = (sort, self.query.descending);
+                self.save_order(cx.settings);
                 cx.requests.push(Request::SaveSettings);
             }
             if *column != Column::Name
@@ -623,7 +601,7 @@ impl Browser {
                 changed = true;
             }
             if edge.double_clicked() {
-                shown.width = p.info.width;
+                shown.width = self.fit.width(p.column).min(WIDEST);
                 changed = true;
             }
             if edge.drag_stopped() || edge.double_clicked() {
@@ -664,6 +642,7 @@ impl Browser {
         let report = cx.reports.of(row);
         let cell = |p: &Place| match p.column {
             Column::Report => report.to_owned(),
+            Column::Name if self.names_hidden => NAME_HIDDEN.to_owned(),
             _ => (p.info.text)(row),
         };
         let cells: Vec<String> = input.places.iter().map(cell).collect();
@@ -734,7 +713,7 @@ impl Browser {
                 Column::Name => (Weight::Semi, INK),
                 _ => (Weight::Medium, if selected { INK } else { VALUE }),
             };
-            let galley = widgets::line(ui, text, look::SMALL, weight, color, cell.width());
+            let galley = widgets::line(ui, text, input.size.text(), weight, color, cell.width());
             draw_text(ui, galley, cell, place.info.right, color);
         }
         // Over the row, because they lie on it.
@@ -772,9 +751,17 @@ impl Browser {
                 check.on_hover_text("A locked study cannot be deleted");
             }
         }
+        let cells: Vec<(Column, Rect)> = input
+            .places
+            .iter()
+            .filter_map(|p| Some((p.column, input.cell(ui, rect, p)?)))
+            .collect();
         if !handled {
+            let was_alone = self.is_alone(study);
             self.row_input(ui, &response, index, study, cx);
+            self.second_click(ui, &response, study, was_alone, &cells);
         }
+        self.in_place_ui(ui, study, &cells);
     }
 
     fn series_row(
@@ -805,6 +792,7 @@ impl Browser {
             WidgetInfo::selected(Role::Button, true, on, text)
         });
         split::ground(ui, rect, on, response.hovered());
+        let small = input.size.text() - 1.0;
         for (text, place) in cells.iter().zip(input.places) {
             let Some(cell) = input.cell(ui, rect, place) else {
                 continue;
@@ -815,7 +803,7 @@ impl Browser {
             }
             let known = *text != UNKNOWN;
             let color = if known { VALUE } else { DIM };
-            let galley = widgets::line(ui, text, 12.0, Weight::Medium, color, cell.width());
+            let galley = widgets::line(ui, text, small, Weight::Medium, color, cell.width());
             draw_text(ui, galley, cell, place.info.right, color);
         }
         let modifiers = ui.input(|i| i.modifiers);
@@ -1008,19 +996,24 @@ impl Browser {
         // Keys belong to a button or menu that has the focus. The search field keeps its own
         // too, but one can type, go down and open.
         let elsewhere = focus.is_some_and(|f| f != focus_id()) && !typing;
-        if !cx.keys || elsewhere || self.dialog.is_some() || Popup::is_any_open(ui.ctx()) {
+        // Such as the one for sending, which is not one of the list.
+        let covered = ui.memory(|m| m.top_modal_layer().is_some());
+        let covered = covered || self.dialog.is_some() || Popup::is_any_open(ui.ctx());
+        if !cx.keys || elsewhere || covered || self.in_place.is_writing() {
             return;
         }
         let page = (body.height() / row).max(2.0) as u32 - 1;
         self.move_keys(ui, total, page, typing);
         let pressed = |modifiers, key| ui.input_mut(|i| i.consume_key(modifiers, key));
-        if let Some((_, study)) = self.selection.focus()
-            && pressed(Modifiers::NONE, Key::Enter)
-        {
-            self.open(study, self.on_series, &mut cx.requests);
+        if (self.selection.focus().is_some() || typing) && pressed(Modifiers::NONE, Key::Enter) {
+            self.open_selection();
         }
         if typing {
             return;
+        }
+        self.letters(ui);
+        if self.view == View::Table && pressed(Modifiers::NONE, Key::F2) {
+            self.write_comment();
         }
         if pressed(Modifiers::COMMAND, Key::A) {
             self.select_all();
@@ -1029,7 +1022,11 @@ impl Browser {
             if pressed(Modifiers::COMMAND, Key::Space) {
                 self.toggle(index, study);
             } else if pressed(Modifiers::NONE, Key::Space) {
-                self.select(index, study);
+                // As in Horos, once it is selected.
+                match self.selection.ids() == [study] {
+                    true => self.toggle_play(),
+                    false => self.select(index, study),
+                }
             }
         }
         if self.view == View::Patients {
@@ -1051,7 +1048,8 @@ impl Browser {
                 }
             }
         }
-        if pressed(Modifiers::NONE, Key::Delete) {
+        // Both, as in Horos. It asks before anything is deleted.
+        if pressed(Modifiers::NONE, Key::Delete) || pressed(Modifiers::NONE, Key::Backspace) {
             match self.on_series {
                 Some(_) => self.ask_delete_series(),
                 None => self.ask_delete(),
@@ -1131,7 +1129,9 @@ impl Browser {
     }
 }
 
-fn focus_id() -> egui::Id {
+pub(super) const NAME_HIDDEN: &str = "Name hidden";
+
+pub(super) fn focus_id() -> egui::Id {
     egui::Id::unique("list-of-studies")
 }
 
@@ -1141,12 +1141,13 @@ struct RowInput<'a> {
     width: f32,
     places: &'a [Place],
     now: i64,
+    size: RowSize,
 }
 
 impl RowInput<'_> {
     /// The whole line, and an answer to the mouse on the part that can be seen.
     fn allocate(&self, ui: &mut Ui) -> (Rect, egui::Response) {
-        let (_, rect) = ui.allocate_space(vec2(self.width, ROW));
+        let (_, rect) = ui.allocate_space(vec2(self.width, self.size.height()));
         let seen = rect.intersect(ui.clip_rect());
         // The table has the focus of the keyboard, not every row.
         let id = ui.scope_id().with(("line", self.line));
@@ -1155,7 +1156,7 @@ impl RowInput<'_> {
 
     fn cell(&self, ui: &Ui, row: Rect, place: &Place) -> Option<Rect> {
         let at = pos2(row.left() + place.left, row.top());
-        let cell = Rect::from_min_size(at, vec2(place.width, ROW));
+        let cell = Rect::from_min_size(at, vec2(place.width, self.size.height()));
         ui.is_rect_visible(cell).then_some(cell)
     }
 }
@@ -1188,6 +1189,7 @@ pub(super) fn merged_words(n: u32, patients: bool) -> String {
 
 #[cfg(test)]
 mod tests {
+    use super::super::fit::Fit;
     use super::*;
 
     #[test]
@@ -1212,9 +1214,9 @@ mod tests {
     #[test]
     fn as_many_columns_as_there_is_room_for() {
         use Column as C;
-        let columns = |room| Column::fitting(room);
+        let columns = |room| Fit::default().columns(room);
         let width = |s: &[Shown]| s.iter().map(|s| s.width).sum::<f32>();
-        for room in (C::Name.tight() as i32..2200).step_by(7) {
+        for room in (172..2200).step_by(7) {
             let shown = columns(room as f32);
             assert!(width(&shown) <= room as f32 && shown[0].column == C::Name);
         }

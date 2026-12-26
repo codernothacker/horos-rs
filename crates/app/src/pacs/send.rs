@@ -1,15 +1,19 @@
 //! The dialog for sending studies. Nothing is sent before the button that names the node and
 //! the number of studies.
+//!
+//! As in Horos it begins with the node that was used last. Horos keeps the place in its list,
+//! already when a node is only looked at, and takes the first one when there are fewer now.
+//! Here it is the node of a send that was started, and none when that one has changed.
 
 use super::form::window;
 use super::rules::by_hand_text;
 use super::widgets::{button, count, field, hint, main_button, title, warn};
-use super::{Answer, Common, SETTINGS, show};
+use super::{Answer, Common, Destination, SETTINGS, show};
 use crate::feature::FeatureContext;
 use crate::theme;
 use eframe::egui::{self, Color32, ComboBox, Frame, Id, Key, Modal, Modifiers, Stroke, Ui};
 use std::time::Duration;
-use viewer_library::StudyId;
+use viewer_library::{SeriesId, StudyId};
 use viewer_pacs::{Applied, Content, Contents, NodeId, RuleId, Schedule};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +34,9 @@ pub enum Next {
 
 pub struct Send {
     pub studies: Vec<StudyId>,
-    /// Studies that are still there, and their files.
+    /// Only these of them. Empty for whole studies.
+    pub series: Vec<(StudyId, SeriesId)>,
+    /// Studies, or series, that are still there, and their files.
     pub found: Option<(usize, u64)>,
     /// One of them was merged from studies of different patients.
     pub mixed: bool,
@@ -38,6 +44,10 @@ pub struct Send {
     pub contents: Option<Option<Contents>>,
     pub what: Content,
     pub node: Option<NodeId>,
+    /// The one that was used last, when it was chosen for that.
+    last: Option<NodeId>,
+    /// The node of the job that is being stored.
+    pub destination: Option<Destination>,
     /// As a rule says, and not to the node.
     pub by_rule: bool,
     pub rule: Option<RuleId>,
@@ -85,6 +95,7 @@ impl Send {
         studies.dedup();
         let (library, post) = (cx.services.library.clone(), common.post.clone());
         let asked = studies.clone();
+        let this = Self::empty(number, studies, common, cx);
         cx.services.tasks.query(move |_| {
             let rows = asked
                 .iter()
@@ -100,19 +111,58 @@ impl Send {
             let contents = Contents::of(&library, &asked).ok();
             post.send(Answer::Send(number, Step::Contents(contents)));
         });
-        // With several nodes the user says which one: a wrong one could be another hospital.
+        this
+    }
+
+    pub fn of_series(
+        number: u32,
+        mut series: Vec<(StudyId, SeriesId)>,
+        common: &Common,
+        cx: &FeatureContext,
+    ) -> Self {
+        series.sort();
+        series.dedup();
+        let mut studies: Vec<StudyId> = series.iter().map(|s| s.0).collect();
+        studies.dedup();
+        let (library, post) = (cx.services.library.clone(), common.post.clone());
+        let (asked, of) = (series.clone(), studies.clone());
+        cx.services.tasks.query(move |_| {
+            let row = |study: &StudyId| library.study(*study).ok().flatten();
+            let mixed = of.iter().filter_map(row).any(|r| r.merged_patients);
+            let rows = of.iter().filter_map(|s| library.series(*s).ok()).flatten();
+            let rows = rows.filter(|r| asked.iter().any(|a| a.1 == r.id));
+            let files: Vec<u32> = rows.map(|r| r.image_count).collect();
+            let sum = files.iter().map(|n| u64::from(*n)).sum();
+            post.send(Answer::Send(number, Step::Found(files.len(), sum, mixed)));
+            // Which ROIs belong to them is only in the reports.
+            let contents = Contents::of_series(&library, &asked).ok();
+            post.send(Answer::Send(number, Step::Contents(contents)));
+        });
+        Self {
+            series,
+            ..Self::empty(number, studies, common, cx)
+        }
+    }
+
+    fn empty(number: u32, studies: Vec<StudyId>, common: &Common, cx: &FeatureContext) -> Self {
         let mut nodes = common.nodes.iter().filter(|n| n.config.for_send);
-        let only = nodes
-            .next()
-            .map(|n| n.id)
-            .filter(|_| nodes.next().is_none());
+        let last = cx.settings.pacs.last_sent.as_ref();
+        let known = last.and_then(|last| nodes.clone().find(|n| Destination::of(n) == *last));
+        let known = known.map(|n| n.id);
+        // When the last one is gone or another one now, the user says where it goes. A wrong
+        // node could be another hospital.
+        let only = nodes.next().filter(|_| last.is_none());
+        let only = only.filter(|_| nodes.next().is_none()).map(|n| n.id);
         Self {
             studies,
+            series: Vec::new(),
             found: None,
             mixed: false,
             contents: None,
             what: Content::default(),
-            node: only,
+            node: known.or(only),
+            last: known,
+            destination: None,
             by_rule: false,
             rule: None,
             when: When::Now,
@@ -137,9 +187,15 @@ impl Send {
     fn files(&self) -> u64 {
         match (&self.contents, self.found) {
             (Some(Some(contents)), _) => contents.images(self.what).len() as u64,
-            (_, Some((_, files))) if self.what == Content::default() => files,
+            // Of series it is not known yet which ROIs go along.
+            (_, Some((_, files))) if self.what == Content::default() && !self.is_part() => files,
             _ => 0,
         }
+    }
+
+    /// Some series, and not whole studies.
+    fn is_part(&self) -> bool {
+        !self.series.is_empty()
     }
 
     /// What is not certain about the ROIs, because files cannot be read.
@@ -148,7 +204,7 @@ impl Send {
             return None;
         };
         let Some(contents) = contents else {
-            let all = self.what == Content::default();
+            let all = self.what == Content::default() && !self.is_part();
             let text = "The studies could not be looked through for key images and ROIs.";
             return (!all).then(|| text.into());
         };
@@ -201,9 +257,15 @@ impl Send {
             }
         };
         (self.wrong, self.busy) = (None, true);
+        let to = common.nodes.iter().find(|n| n.id == node);
+        self.destination = to.map(Destination::of);
         let (studies, what, number) = (self.studies.clone(), self.what, self.number);
+        let series = self.series.clone();
         common.link.ask(move |service, post| {
-            let job = service.send_studies(&studies, what, node, when);
+            let job = match series.is_empty() {
+                true => service.send_studies(&studies, what, node, when),
+                false => service.send_series(&series, what, node, when),
+            };
             let job = job.map(|_| None).map_err(|e| e.to_string());
             post.send(Answer::Send(number, Step::Queued(job)));
         });
@@ -254,20 +316,39 @@ impl Send {
 
     fn content(&mut self, ui: &mut Ui, common: &Common, cx: &mut FeatureContext) -> Next {
         ui.spacing_mut().item_spacing.y = 8.0;
-        let n = self.found.map_or(self.studies.len(), |f| f.0);
-        let studies = count(n, "study", "studies");
+        let part = self.is_part();
+        let studies = match part {
+            false => {
+                let n = self.found.map_or(self.studies.len(), |f| f.0);
+                count(n, "study", "studies")
+            }
+            true => {
+                let n = self.found.map_or(self.series.len(), |f| f.0);
+                count(n, "series", "series")
+            }
+        };
         title(ui, &format!("Send {studies}"));
         if self.found.is_some() && !self.by_rule {
             let files = count(self.files() as usize, "file", "files");
             ui.colored_label(theme::DIM, files);
         }
-        if self.mixed {
+        if part {
+            hint(
+                ui,
+                "Only these series are sent, and not the rest of the study.",
+            );
+        }
+        if self.mixed && part {
+            let text = "Different patients are merged here. Each series is sent with its own \
+                        patient and date.";
+            warn(ui, text);
+        } else if self.mixed {
             let text = "Different patients are merged here, and the original studies are sent, each \
                         with its own patient and date.";
             warn(ui, text);
         }
         let (mut close, mut export) = (false, false);
-        if self.by_rule || !common.rules.is_empty() {
+        if !part && (self.by_rule || !common.rules.is_empty()) {
             ui.horizontal_wrapped(|ui| {
                 ui.radio_value(&mut self.by_rule, false, "To a node");
                 ui.radio_value(&mut self.by_rule, true, "By a routing rule");
@@ -302,14 +383,19 @@ impl Send {
                 false => self.files() > 0,
             };
             let ready = !to.is_empty() && !self.busy && some;
-            if main_button(ui, &text, ready).clicked() {
+            let send = main_button(ui, &text, ready);
+            if send.clicked() && !is_left_over(&send) {
                 self.send(common);
             }
         });
         ui.separator();
         ui.horizontal_wrapped(|ui| {
             hint(ui, "To give images away without the patient:");
-            if button(ui, "De-identified copies…", !self.busy).clicked() {
+            let copies = match part {
+                true => "De-identified copies of the whole study…",
+                false => "De-identified copies…",
+            };
+            if button(ui, copies, !self.busy).clicked() {
                 export = true;
             }
         });
@@ -343,6 +429,9 @@ impl Send {
                     &format!("{} at {}, port {}", c.ae_title, c.host, c.port),
                 );
             }
+            if self.last == Some(node) {
+                hint(ui, "This node was used last.");
+            }
             warn_plain(ui, common, node);
         }
         ui.horizontal_wrapped(|ui| {
@@ -353,6 +442,9 @@ impl Send {
         let what = self.what;
         let nothing = matches!(&self.contents, Some(Some(c)) if c.images(what).is_empty());
         match (what.key_images, what.rois) {
+            (true, _) if nothing && self.is_part() => {
+                warn(ui, "These series have no key images.");
+            }
             (true, _) if nothing => warn(ui, "These studies have no key images."),
             (true, true) => hint(
                 ui,
@@ -421,6 +513,13 @@ impl Send {
         }
         false
     }
+}
+
+/// The click belongs to what opened the dialog: the second one of a double click, or a key that
+/// is still held.
+fn is_left_over(button: &egui::Response) -> bool {
+    let held = |e: &egui::Event| matches!(e, egui::Event::Key { repeat: true, .. });
+    button.double_clicked() || button.ctx.input(|i| i.events.iter().any(held))
 }
 
 fn warn_plain(ui: &mut Ui, common: &Common, node: NodeId) {

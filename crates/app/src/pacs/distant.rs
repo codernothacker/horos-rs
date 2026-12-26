@@ -99,7 +99,7 @@ impl Distant {
         };
         let below = format!("{day}  {short}");
         let color = if self.doubts.is_empty() { DIM } else { WARN };
-        line(rect.top() + 19.0, &below, 12.0, Weight::Medium, color);
+        line(rect.top() + high / 2.0, &below, 12.0, Weight::Medium, color);
         response
     }
 }

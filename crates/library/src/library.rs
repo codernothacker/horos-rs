@@ -251,6 +251,12 @@ impl Library {
         search::other_patient(&self.inner.read(), query, study, below, now())
     }
 
+    /// The first study in the list of the query whose patient has a name that begins like this,
+    /// without looking at case and accents, and its place on all pages.
+    pub fn first_named(&self, query: &StudyQuery, typed: &str) -> Result<Option<(u32, StudyId)>> {
+        search::first_named(&self.inner.read(), query, typed, now())
+    }
+
     /// Images of all studies that the query finds, on all pages. It looks at every image, so it
     /// takes longer than a page of the list. Other queries go on in between.
     pub fn count_frames(&self, query: &StudyQuery) -> Result<u64> {

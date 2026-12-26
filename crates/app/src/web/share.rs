@@ -2,7 +2,8 @@
 
 use super::page::{AccountForm, Page};
 use super::{Answer, Link, News};
-use crate::pacs::widgets::{button, count, field, hint, main_button, title};
+use crate::browser::{date_example, read_date};
+use crate::pacs::widgets::{button, count, date_field, hint, main_button, title};
 use crate::theme;
 use chrono::{Days, Local, NaiveDate, NaiveTime, TimeZone};
 use eframe::egui::{Label, Ui};
@@ -38,12 +39,13 @@ pub fn name(library: &Library, study: StudyId) -> Option<String> {
 
 /// The moment after the last day, in the time of this computer.
 pub fn end_of(day: &str) -> Result<Option<UnixTime>, String> {
-    let day = day.trim();
-    if day.is_empty() {
+    let wrong = || format!("The last day is a date like {}.", date_example());
+    let Some(day) = read_date(day).map_err(|_| wrong())? else {
         return Ok(None);
-    }
-    let wrong = "The last day is a date like 2026-12-31.";
-    let read = NaiveDate::parse_from_str(day, "%Y-%m-%d").map_err(|_| wrong)?;
+    };
+    let wrong = |_| wrong();
+    let read = NaiveDate::parse_from_str(&day, "%Y%m%d").map_err(wrong)?;
+    let wrong = "This last day is too far away.";
     let next = read.checked_add_days(Days::new(1)).ok_or(wrong)?;
     // Where the clocks change at midnight, that hour may not be there.
     let mut hours = (0..4).filter_map(|h| NaiveTime::from_hms_opt(h, 0, 0));
@@ -139,13 +141,7 @@ impl Page {
         }
         ui.add_space(4.0);
         let example = "no end";
-        field(
-            ui,
-            "Shared until this day",
-            &mut share.last_day,
-            120.0,
-            example,
-        );
+        date_field(ui, "Shared until this day", &mut share.last_day, example);
         hint(
             ui,
             "They see the images that are here now. Share a study again when more have come.",

@@ -1615,6 +1615,11 @@ impl App {
         self.thumbnails.settled() && self.browser.large_settled() && !self.heroes.is_busy()
     }
 
+    #[cfg(test)]
+    pub fn settings(&self) -> &Settings {
+        &self.settings
+    }
+
     pub fn settings_mut(&mut self) -> &mut Settings {
         &mut self.settings
     }
@@ -2585,7 +2590,10 @@ impl App {
         if new.keys != old.keys {
             crate::keys::use_settings(&new.keys);
         }
-        let list = |s: &Settings| (s.browser.view, s.browser.sort, s.browser.descending);
+        let list = |s: &Settings| {
+            let s = &s.browser;
+            (s.view, s.sort, s.descending, s.album_orders.clone())
+        };
         if list(new) != list(&old) {
             self.browser.use_settings(&self.settings.browser);
         }
@@ -2918,6 +2926,13 @@ impl App {
                 view.leave(Leaving::Program);
             }
         }
+        if let Shelf::Open(library) = &self.shelf {
+            self.browser.save_writing(Services {
+                library,
+                tasks: &self.tasks,
+                loader: &self.loader,
+            });
+        }
         // It is to have the ROIs too, however long they took.
         if self.copying.is_none() && !self.is_leaving_rois() {
             self.copying = Some(Instant::now());
@@ -2948,6 +2963,9 @@ impl App {
             busy.push("Saving ROIs and comments");
         }
         if waited < feature {
+            if !changes && self.browser.is_saving_text() {
+                busy.push("Saving a comment");
+            }
             if self.completion.is_running() {
                 busy.push("Reading the files of a study");
             }

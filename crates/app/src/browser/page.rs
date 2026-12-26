@@ -315,9 +315,14 @@ impl Browser {
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.spacing_mut().item_spacing.x = look::GAP;
             let free = !self.deletes(row.id);
-            let open = ui.add_enabled_ui(free, |ui| widgets::main_button(ui, size, "Open"));
+            let several = self.selected().len();
+            let words = match several {
+                0 | 1 => "Open".to_owned(),
+                n => format!("Open {}", words::studies(n)),
+            };
+            let open = ui.add_enabled_ui(free, |ui| widgets::main_button(ui, size, &words));
             if open.inner.clicked() {
-                self.open(row.id, self.on_series, &mut cx.requests);
+                self.open_selection();
             }
             let earlier = self.earlier.filter(|e| free && e.0 == row.id);
             let earlier = earlier.and_then(|e| self.history.iter().find(|r| r.id == e.1));
@@ -337,7 +342,6 @@ impl Browser {
                     cx.requests.push(Request::Compare(row.id, earlier.id));
                 }
             }
-            let several = self.selected().len();
             let more = if several > 1 {
                 let words = format!("{several} studies selected");
                 widgets::pill(ui, size, Some(Glyph::More), &words)

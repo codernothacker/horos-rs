@@ -1,6 +1,7 @@
 //! What can be done with the selected studies and series, and the bar that offers it.
 
 use super::filter::conditions;
+use super::fit::{Fit, RowSize};
 use super::settings::Shown;
 use super::table::Column;
 use super::{Browser, BrowserContext, Request, icons, split, words};
@@ -119,11 +120,8 @@ impl Browser {
             Some(a) if a.kind == AlbumKind::Manual => format!("Album selected: {}", a.name),
             Some(a) => format!("Smart Album selected: {}", a.name),
         };
-        let mut parts = vec![format!("Local Database: {library}"), album];
-        parts.extend(conditions(&self.active_filter()).into_iter().map(|c| c.1));
-        if self.query.only.is_some() {
-            parts.push("What another program asked for".into());
-        }
+        let mut parts = Vec::new();
+        // First, as the end is cut in a narrow window.
         if let Some(total) = self.total {
             let images = self.images.filter(|_| self.counted == self.generation);
             let images = images.map_or_else(String::new, |n| {
@@ -134,6 +132,12 @@ impl Browser {
                 words::studies(total as usize)
             ));
         }
+        parts.push(album);
+        parts.extend(conditions(&self.active_filter()).into_iter().map(|c| c.1));
+        if self.query.only.is_some() {
+            parts.push("What another program asked for".into());
+        }
+        parts.push(format!("Local Database: {library}"));
         parts.join(" / ")
     }
 
@@ -183,12 +187,7 @@ impl Browser {
             ui.label("Nothing selected");
             return;
         }
-        if let Some((_, study)) = self.selection.focus() {
-            let open = egui::Button::new("Open").shortcut_text(search::key("Enter"));
-            if ui.add(open).clicked() {
-                self.open(study, None, &mut cx.requests);
-            }
-        }
+        self.open_entries(ui, &studies);
         self.marked_entries(ui, cx);
         feature::study_entries(ui, cx.services, &studies);
         search::sub(ui, "Status", |ui| {
@@ -229,6 +228,7 @@ impl Browser {
         {
             self.show_merged();
         }
+        self.query_entry(ui, &studies, cx);
         search::sub(ui, "DICOM files", |ui| {
             let hint = "Without loss. Files that are compressed with loss stay as they are.";
             for (text, how) in [
@@ -353,7 +353,9 @@ impl Browser {
         if ui.add(settings).clicked() {
             cx.requests.push(Request::Settings);
         }
-        search::sub(ui, "Columns", |ui| columns_menu(ui, &self.columns, cx));
+        search::sub(ui, "Columns", |ui| {
+            columns_menu(ui, &self.columns, &self.fit, cx)
+        });
         if ui.button("Save Database List As…").clicked() {
             self.ask_save_list();
         }
@@ -397,28 +399,45 @@ impl Browser {
 }
 
 /// With the columns that are shown now.
-pub(super) fn columns_menu(ui: &mut Ui, now: &[Shown], cx: &mut BrowserContext) {
+pub(super) fn columns_menu(ui: &mut Ui, now: &[Shown], fit: &Fit, cx: &mut BrowserContext) {
     let mut shown = now.to_vec();
     let mut changed = false;
-    for column in Column::ALL {
-        let mut on = column == Column::Name || shown.iter().any(|s| s.column == column);
-        // The name stays, so that every row says whose study it is.
-        let free = column != Column::Name;
-        let check = egui::Checkbox::new(&mut on, column.info().title);
-        if ui.add_enabled(free, check).changed() {
-            if on {
-                shown.push(column.into());
-            } else {
-                shown.retain(|s| s.column != column);
+    // What is below the columns has its place in a low window too.
+    let room = (ui.ctx().content_rect().height() - 220.0).max(120.0);
+    egui::ScrollArea::vertical()
+        .max_height(room)
+        .show(ui, |ui| {
+            for column in Column::ALL {
+                let mut on = column == Column::Name || shown.iter().any(|s| s.column == column);
+                // The name stays, so that every row says whose study it is.
+                let free = column != Column::Name;
+                let check = egui::Checkbox::new(&mut on, column.info().title);
+                if ui.add_enabled(free, check).changed() {
+                    if on {
+                        let width = fit.width(column);
+                        shown.push(Shown { column, width });
+                    } else {
+                        shown.retain(|s| s.column != column);
+                    }
+                    changed = true;
+                }
             }
-            changed = true;
-        }
-    }
+        });
     ui.separator();
     if ui.button("As in the beginning").clicked() {
         shown.clear();
         changed = true;
     }
+    ui.separator();
+    ui.label("Height of the lines");
+    ui.horizontal(|ui| {
+        for (size, name) in RowSize::ALL.into_iter().zip(RowSize::NAMES) {
+            if ui.radio(cx.settings.rows == size, name).clicked() {
+                cx.settings.rows = size;
+                cx.requests.push(Request::SaveSettings);
+            }
+        }
+    });
     if changed {
         cx.settings.columns = shown;
         cx.requests.push(Request::SaveSettings);

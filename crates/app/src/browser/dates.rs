@@ -9,6 +9,21 @@ struct Form {
     time: String,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// As if the system wrote dates in this form.
+    pub static WRITTEN: std::cell::Cell<Option<&'static str>> = const { std::cell::Cell::new(None) };
+}
+
+/// That of dates.
+fn date_form() -> &'static str {
+    #[cfg(test)]
+    if let Some(form) = WRITTEN.get() {
+        return form;
+    }
+    &form().date
+}
+
 /// In the letters of Windows, such as `M/d/yyyy` and `h:mm tt`.
 fn form() -> &'static Form {
     static FORM: OnceLock<Form> = OnceLock::new();
@@ -19,7 +34,7 @@ fn form() -> &'static Form {
         };
         let [date, time] = of_system();
         Form {
-            date: known(date, "yyyy-MM-dd"),
+            date: full_year(&known(date, "yyyy-MM-dd")),
             time: known(time, "HH:mm"),
         }
     })
@@ -45,6 +60,27 @@ fn of_system() -> [Option<String>; 2] {
 #[cfg(not(windows))]
 fn of_system() -> [Option<String>; 2] {
     [None, None]
+}
+
+/// A form with all four digits of the year, since a date of birth must be clear.
+pub fn full_year(picture: &str) -> String {
+    let mut out = String::new();
+    let mut quoted = false;
+    let mut last = ' ';
+    for c in picture.chars() {
+        if c == '\'' {
+            quoted = !quoted;
+        }
+        if c == 'y' && !quoted {
+            if last != 'y' {
+                out += "yyyy";
+            }
+        } else {
+            out.push(c);
+        }
+        last = if quoted { ' ' } else { c };
+    }
+    out
 }
 
 /// Writes a time in a form of Windows. Letters in quotation marks are text.
@@ -97,13 +133,132 @@ fn time_of(value: &str) -> Option<NaiveTime> {
 /// `YYYYMMDD`; anything else as it is.
 pub fn day(value: &str) -> String {
     match day_of(value) {
-        Some(day) => write(&form().date, &day.into()),
+        Some(day) => write(date_form(), &day.into()),
         None => value.to_owned(),
     }
 }
 
+/// In which nobody takes the month for the day: `5 Mar 2026`. Anything else as it is.
+pub fn clear(value: &str) -> String {
+    match day_of(value) {
+        Some(day) => write("d MMM yyyy", &day.into()),
+        None => value.to_owned(),
+    }
+}
+
+/// How a date can be typed, in the form of the system. The day shows what is what.
+pub fn example() -> String {
+    day("20260131")
+}
+
+/// `YYYYMMDD` as it can stand in a field: in the form of the system, when it can be read there.
+pub fn in_field(value: &str) -> String {
+    let own = day(value);
+    match (read(&own), day_of(value)) {
+        (Ok(Some(same)), _) if same == value => own,
+        (_, Some(day)) => day.format("%Y-%m-%d").to_string(),
+        _ => value.to_owned(),
+    }
+}
+
+const MONTHS: [&str; 12] = [
+    "january",
+    "february",
+    "march",
+    "april",
+    "may",
+    "june",
+    "july",
+    "august",
+    "september",
+    "october",
+    "november",
+    "december",
+];
+
+/// `YYYYMMDD` of what somebody has typed: in the order of the system, with the year first, or
+/// with the name of the month. None for nothing. Other orders are refused, also when only one
+/// reading is possible: the next date would be read the other way around.
+pub fn read(text: &str) -> Result<Option<String>, String> {
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(None);
+    }
+    match typed(date_form(), text) {
+        Some(day) => Ok(Some(day.format("%Y%m%d").to_string())),
+        None => {
+            let (own, sure) = (example(), "2026-01-31");
+            let also = match own == sure {
+                true => String::new(),
+                false => format!("{own} or "),
+            };
+            Err(format!("A date is not complete. Write it as {also}{sure}"))
+        }
+    }
+}
+
+fn typed(form: &str, text: &str) -> Option<NaiveDate> {
+    let number = |t: &str| (t.len() <= 4).then(|| t.parse::<u32>().ok()).flatten();
+    let date = |year: &str, month: u32, day: &str| {
+        // With two digits it could be 1926 or 2026.
+        let year = number(year).filter(|_| year.len() == 4)?;
+        let day = number(day).filter(|_| day.len() <= 2)?;
+        NaiveDate::from_ymd_opt(i32::try_from(year).ok()?, month, day)
+    };
+    if text.len() == 8 && text.bytes().all(|b| b.is_ascii_digit()) {
+        return NaiveDate::parse_from_str(text, "%Y%m%d").ok();
+    }
+    let good = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '/' | '-' | ' ' | ',');
+    if !text.chars().all(good) {
+        return None;
+    }
+    let parts = text.split(['.', '/', '-', ' ', ',']);
+    let parts: Vec<&str> = parts.filter(|p| !p.is_empty()).collect();
+    let [a, b, c] = parts[..] else {
+        return None;
+    };
+    let named = |t: &str| {
+        let t = t.to_ascii_lowercase();
+        let mut months = MONTHS.iter();
+        let found = months.position(|m| t.len() >= 3 && m.starts_with(&t))?;
+        Some(found as u32 + 1)
+    };
+    if let Some(at) = parts.iter().position(|p| named(p).is_some()) {
+        let month = named(parts[at])?;
+        let others = [[b, c], [a, c], [a, b]][at];
+        let [year, day] = match others[0].len() {
+            4 => others,
+            _ => [others[1], others[0]],
+        };
+        return date(year, month, day);
+    }
+    if a.len() == 4 {
+        return date(a, number(b)?, c);
+    }
+    let unquoted: String = form.split('\'').step_by(2).collect();
+    let mut places = ['y', 'M', 'd'].map(|letter| (unquoted.find(letter), letter));
+    if places.iter().any(|p| p.0.is_none()) {
+        return None;
+    }
+    places.sort();
+    let of = |letter| {
+        let at = places.iter().position(|p| p.1 == letter);
+        [a, b, c][at.unwrap_or(0)]
+    };
+    let month = number(of('M')).filter(|_| of('M').len() <= 2)?;
+    date(of('y'), month, of('d'))
+}
+
+/// The name of a field for a date, with what was understood of the text in it.
+pub fn label(name: &str, text: &str) -> String {
+    match read(text) {
+        Ok(Some(day)) => format!("{name}: {}", clear(&day)),
+        _ => name.to_owned(),
+    }
+}
+
 fn day_and_time(at: &NaiveDateTime) -> String {
-    format!("{} {}", write(&form().date, at), write(&form().time, at))
+    format!("{} {}", write(date_form(), at), write(&form().time, at))
 }
 
 /// `YYYYMMDD` with `HHMMSS`, which may be missing.
@@ -265,6 +420,79 @@ mod tests {
         ] {
             assert_eq!(write(form, &at), text);
         }
+    }
+
+    #[test]
+    fn typed_dates_follow_the_order_of_the_system() {
+        const US: &str = "M/d/yyyy";
+        const DE: &str = "dd.MM.yyyy";
+        const ISO: &str = "yyyy-MM-dd";
+        for (form, text, date) in [
+            (US, "1/2/2026", "20260102"),
+            (DE, "1.2.2026", "20260201"),
+            (DE, "01/02/2026", "20260201"),
+            (US, " 12/31/1959 ", "19591231"),
+            // The year in front stands for the same everywhere.
+            (US, "2026-02-01", "20260201"),
+            (DE, "2026-2-1", "20260201"),
+            (DE, "20260201", "20260201"),
+            (ISO, "2026/02/01", "20260201"),
+            ("d. MMM yyyy", "5. Mar 2026", "20260305"),
+            (US, "5 march 2026", "20260305"),
+            (US, "Mar 5, 2026", "20260305"),
+            (ISO, "2026 Mar 5", "20260305"),
+            ("d 'de' M 'de' yyyy", "5/3/2026", "20260305"),
+        ] {
+            let read = typed(form, text).map(|d| d.format("%Y%m%d").to_string());
+            assert_eq!(read.as_deref(), Some(date), "{form} {text}");
+        }
+        for (form, text) in [
+            // Read the other way around it would be a date.
+            (US, "31/12/2025"),
+            (DE, "12/31/2025"),
+            (ISO, "31.12.2025"),
+            (US, "1/2/26"),
+            (DE, "1.2.59"),
+            (US, "2/30/2026"),
+            (US, "1/2"),
+            (US, "1/2/2026/3"),
+            (US, "1/2/20260"),
+            (US, "Ma 5 2026"),
+            (US, "5 Mar 26"),
+            ("d/M", "1/2/2026"),
+            (US, "+1/2/2026"),
+            (US, "١/2/2026"),
+        ] {
+            assert_eq!(typed(form, text), None, "{form} {text}");
+        }
+    }
+
+    #[test]
+    fn what_the_list_shows_can_be_typed() {
+        for form in [
+            "M/d/yyyy",
+            "dd.MM.yyyy",
+            "d-M-yyyy",
+            "yyyy/MM/dd",
+            "dd MMM yyyy",
+        ] {
+            WRITTEN.set(Some(form));
+            for date in ["19591231", "20260203", "20261112"] {
+                assert_eq!(read(&day(date)), Ok(Some(date.into())), "{form}");
+                assert_eq!(read(&clear(date)), Ok(Some(date.into())), "{form}");
+            }
+            let wrong = read("yesterday").unwrap_err();
+            assert!(wrong.contains(&example()) && wrong.contains("2026-01-31"));
+            assert_eq!(read(&example()), Ok(Some("20260131".into())));
+        }
+        WRITTEN.set(Some("M/d/yyyy"));
+        assert_eq!(label("From", "2/3/2026"), "From: 3 Feb 2026");
+        assert_eq!(
+            (label("From", "2/3"), label("From", "")),
+            ("From".into(), "From".into())
+        );
+        WRITTEN.set(None);
+        assert_eq!(full_year("dd.MM.yy"), "dd.MM.yyyy");
     }
 
     #[test]

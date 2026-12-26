@@ -22,6 +22,9 @@ pub struct SavedSearch {
     pub search: StudySearch,
     /// Studies of so many days before the day of the search, and later ones. 0 begins today.
     pub days: Option<u32>,
+    /// With `days`: the last of them, also counted back from the day of the search. Versions
+    /// that do not know it search until today.
+    pub until: Option<u32>,
     /// Which nodes to ask. `None` for those that are chosen then.
     pub nodes: Option<Vec<NodeId>>,
 }
@@ -52,6 +55,9 @@ pub(crate) fn save(db: &Db, search: &SavedSearch) -> Result<()> {
     }
     if search.days.is_some_and(|d| d > 36_500) {
         return Err(Error::Invalid("there are too many days"));
+    }
+    if search.until > search.days {
+        return Err(Error::Invalid("the first day is after the last one"));
     }
     study_keys(&search.search)?;
     let search = SavedSearch {

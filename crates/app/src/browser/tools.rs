@@ -28,14 +28,17 @@ enum Tool {
     Modality,
     Search,
     Sources,
+    MetaData,
+    Movie,
+    Mail,
     More,
 }
 
 /// Name of the toolbar, for its sheet.
 pub const TOOLBAR: &str = "studies";
 
-/// What Horos has as well, but this program not, is not here: e-mail and the 4D viewer.
-fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
+/// The 4D viewer of Horos is the button "2D Viewer" here.
+fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 20] {
     let item = |what, key, name, place, rank, active| {
         Entry::Item(Item {
             what,
@@ -81,11 +84,29 @@ fn entries(filtered: [bool; 3]) -> [Entry<Tool>; 17] {
         ),
         item(T::Search, "search", "Search", Place::Usual, 20, search),
         offered(T::Sources, "sources", "Albums & Sources"),
+        offered(T::MetaData, "meta-data", "Meta-Data"),
+        offered(T::Movie, "movie", "Movie"),
+        offered(T::Mail, "mail", "E-mail"),
         offered(T::More, "more", "More"),
     ]
 }
 
+/// Where the words of a search are looked for.
+const SEARCHED: &str = "Patient name and ID, accession number, description, comments, physicians, \
+    institution, study ID, and modality as a whole word";
+
 impl Browser {
+    /// What is sent to a node: the lines of series can be what is selected.
+    pub fn sending(&self) -> Command {
+        match (self.on_series, self.selection.focus()) {
+            (Some(_), Some((_, study))) => {
+                let series = self.series_selected.iter().map(|s| (study, *s));
+                Command::SendSeries(series.collect())
+            }
+            _ => Command::SendStudies(self.selected()),
+        }
+    }
+
     pub(super) fn tool_bar(&mut self, ui: &mut Ui, cx: &mut BrowserContext) {
         egui::Panel::top("list-tools")
             .frame(egui::Frame::new().inner_margin(egui::Margin::symmetric(8, 6)))
@@ -150,7 +171,6 @@ impl Browser {
 
     fn tool(&mut self, ui: &mut Ui, tool: Tool, cx: &mut BrowserContext) {
         let some = !self.selected().is_empty();
-        let one = self.selection.focus().is_some() && some;
         let (name, icon, enabled, hint) = match tool {
             Tool::Interval => return self.interval_tool(ui),
             Tool::Modality => return self.modality_tool(ui),
@@ -210,7 +230,12 @@ impl Browser {
                 !cx.open_studies.is_empty(),
                 "Bring Viewers windows to the front",
             ),
-            Tool::Viewer => ("2D Viewer", Icon::Viewer, one, "View selected study/series"),
+            Tool::Viewer => (
+                "2D Viewer",
+                Icon::Viewer,
+                some,
+                "View selected study/series",
+            ),
             Tool::Report => (
                 "Report",
                 Icon::Report,
@@ -222,6 +247,25 @@ impl Browser {
                 Icon::Sources,
                 true,
                 "Albums, Sources and Activity",
+            ),
+            Tool::MetaData => (
+                "Meta-Data",
+                Icon::MetaData,
+                self.selected().len() == 1,
+                "Show what the files of the selected study say",
+            ),
+            Tool::Movie => (
+                "Movie",
+                Icon::Movie,
+                self.shown_series().is_some_and(|s| s.frame_count > 0),
+                "Save the series of the large picture as a movie",
+            ),
+            Tool::Mail => (
+                "E-mail",
+                Icon::Mail,
+                some,
+                "Send pictures of the selected studies by e-mail, without patient data unless you \
+                 want it",
             ),
         };
         let on = tool == Tool::Sources && cx.settings.albums;
@@ -240,14 +284,14 @@ impl Browser {
             Tool::Export => self.export(cx),
             Tool::Query => self.query_window(cx),
             Tool::Send => {
-                let command = Command::SendStudies(self.selected());
+                let command = self.sending();
                 cx.services.ask(feature::Request::To(Kind::Pacs, command));
             }
             Tool::Anonymize => self.anonymize(cx),
             Tool::Burn => self.burn(cx),
             Tool::Delete => self.delete_selection(),
             Tool::Viewers => cx.requests.push(Request::ShowViewers),
-            Tool::Viewer => self.open_selection(cx),
+            Tool::Viewer => self.open_selection(),
             Tool::Report => {
                 if let [study] = self.selected()[..] {
                     let command = Command::Reports(study);
@@ -258,6 +302,17 @@ impl Browser {
                 cx.settings.albums ^= true;
                 cx.requests.push(Request::SaveSettings);
             }
+            Tool::MetaData => {
+                if let [study] = self.selected()[..] {
+                    cx.services.ask(crate::metadata::ask(study, None));
+                }
+            }
+            Tool::Movie => {
+                if let Some(row) = self.shown_series() {
+                    cx.services.ask(crate::movie::ask(row.study, row.id));
+                }
+            }
+            Tool::Mail => cx.services.ask(crate::mail::ask(self.selected(), None)),
             Tool::Import
             | Tool::Interval
             | Tool::Modality
@@ -355,12 +410,6 @@ impl Browser {
         }
     }
 
-    pub(super) fn open_selection(&mut self, cx: &mut BrowserContext) {
-        if let Some((_, study)) = self.selection.focus() {
-            self.open(study, self.on_series, &mut cx.requests);
-        }
-    }
-
     /// In the list of patients the field is what looks for something. Tells whether it did not
     /// have the keys yet.
     pub fn go_to_search(&mut self, ctx: &egui::Context) -> bool {
@@ -446,6 +495,7 @@ impl Browser {
             if field.changed() {
                 self.search(&text);
             }
+            field.on_hover_text(SEARCHED);
             ui.add_enabled_ui(!text.is_empty(), |ui| {
                 if toolbar::cell(ui, theme::Close, false, "Clear search").clicked() {
                     self.search("");

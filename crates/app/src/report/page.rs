@@ -12,7 +12,7 @@ use eframe::egui::{
     self, CollapsingHeader, Frame, Grid, Image, RichText, ScrollArea, Sense, TextureHandle,
     TextureOptions, Ui, vec2,
 };
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use viewer_library::{StudyId, StudyRow, display_name};
@@ -96,6 +96,8 @@ pub struct ReportPage {
     pub picked: Option<PathBuf>,
     finishing: Option<Finishing>,
     question: Option<Question>,
+    /// The only draft is wanted, see [`Settings::direct`].
+    pub direct: bool,
     /// The version that was finished last.
     pub done: Option<u32>,
 }
@@ -136,6 +138,7 @@ impl ReportPage {
             picked: None,
             finishing: None,
             question: None,
+            direct: false,
             done: None,
         }
     }
@@ -666,6 +669,17 @@ impl ReportPage {
 const CLOSED: &str = "There is a lock file, so the document may still be open in another program. \
                       Is it saved and closed?";
 
+const OURS: &str = "The one of this program";
+
+/// With its folder where another one has the same name.
+fn template_name(path: &Path, all: &[PathBuf]) -> String {
+    let same = all.iter().filter(|t| t.file_name() == path.file_name());
+    match path.file_name() {
+        Some(name) if same.count() < 2 => name.to_string_lossy().into_owned(),
+        _ => path.display().to_string(),
+    }
+}
+
 /// What a new one gets, and the button for it.
 fn new_report(
     ui: &mut Ui,
@@ -685,15 +699,42 @@ fn new_report(
         let text = "Names of the ROIs and texts on the key images";
         ui.checkbox(&mut settings.names, text);
     });
+    // One that was chosen before there was a list.
+    if let Some(one) = &settings.template
+        && !settings.templates.contains(one)
+    {
+        settings.templates.push(one.clone());
+    }
     ui.horizontal_wrapped(|ui| {
-        let name = settings.template.as_ref().and_then(|t| t.file_name());
-        let name = name.map(|n| n.to_string_lossy().into_owned());
-        let name = name.unwrap_or_else(|| "the one of this program".into());
-        ui.label(format!("Template: {name}"));
-        if button(ui, "Choose a template…", true).clicked() {
+        let label = ui.label("Template");
+        let name = |t: &Option<PathBuf>| match t {
+            None => OURS.to_owned(),
+            Some(path) => template_name(path, &settings.templates),
+        };
+        let mut chosen = settings.template.clone();
+        egui::ComboBox::from_id_salt("template")
+            .selected_text(name(&chosen))
+            .width(220.0)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut chosen, None, OURS);
+                for path in &settings.templates {
+                    let this = Some(path.clone());
+                    let text = name(&this);
+                    ui.selectable_value(&mut chosen, this, text);
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        settings.template = chosen;
+        if button(ui, "Add a template…", true).clicked() {
             wanted.push(Wanted::Template);
         }
-        if settings.template.is_some() && button(ui, "Use ours", true).clicked() {
+        if let Some(one) = settings.template.clone()
+            && button(ui, "Take it off the list", true)
+                .on_hover_text("The file stays where it is.")
+                .clicked()
+        {
+            settings.templates.retain(|t| *t != one);
             settings.template = None;
         }
     });

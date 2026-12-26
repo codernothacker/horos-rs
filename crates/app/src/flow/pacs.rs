@@ -327,6 +327,71 @@ fn with_archive(steps: &mut Vec<Box<dyn Step>>, archive: &Archive) {
             }
         },
     ));
+    // All studies of one patient, after a question for the node.
+    steps.push(step(
+        "patient-question",
+        |_, cx| {
+            let study = study(cx, "EX-2010")?;
+            let row = cx
+                .services
+                .library
+                .study(study)
+                .map_err(|e| e.to_string())?;
+            let row = row.ok_or("the study is gone")?;
+            let patient = viewer_pacs::PatientKey {
+                name: row.patient_name,
+                id: row.patient_id,
+                birth_date: row.patient_birth_date,
+            };
+            let command = Command::QueryPatient(patient);
+            cx.services.ask(Request::To(Kind::Pacs, command));
+            Ok(())
+        },
+        |d, _| match d.query.asks_patient {
+            true if !d.query.rows.is_empty() => Err("it did not wait for the answer".into()),
+            asks => Ok(asks),
+        },
+    ));
+    steps.push(step(
+        "patient-studies",
+        |d, cx| {
+            d.query.ask_for_patient(&d.common, cx);
+            Ok(())
+        },
+        |d, _| {
+            if d.query.is_running() {
+                return Ok(false);
+            }
+            let same =
+                |r: &crate::pacs::QueryRow| r.study.patient_id == "EX-2010" && r.doubts.is_empty();
+            match !d.query.rows.is_empty() && d.query.rows.iter().all(same) {
+                true => Ok(true),
+                false => Err("not only the studies of the patient".into()),
+            }
+        },
+    ));
+    steps.push(step(
+        "query-all-again",
+        |d, cx| {
+            d.query.form = Default::default();
+            d.query.search(&d.common, cx, true);
+            Ok(())
+        },
+        |d, _| Ok(!d.query.is_running() && d.query.rows.len() > 1),
+    ));
+    steps.push(step(
+        "retrieve-several",
+        |d, _| {
+            d.query.select_all();
+            d.query.fetch_selected(&d.common, &mut d.retrieves, true);
+            Ok(())
+        },
+        |d, _| {
+            let ended = d.retrieves.list.iter().all(|r| !r.is_running());
+            let here = d.query.rows.iter().all(|r| r.study.local.is_some());
+            Ok(ended && here)
+        },
+    ));
 }
 
 fn rows(d: &Desk, wanted: usize) -> Result<bool, String> {
@@ -472,9 +537,16 @@ fn copies(steps: &mut Vec<Box<dyn Step>>) {
             d.export
                 .choose(vec![study(cx, "EX-2000")?, study(cx, "EX-2001")?]);
             d.export.picked(Purpose::ExportFolder, &target);
+            d.export.names.own = true;
             Ok(())
         },
-        |d, _| Ok(d.export.outcome.is_none()),
+        |d, _| {
+            let known = d.export.names.patients.len() == 2;
+            if known {
+                d.export.names.number_them();
+            }
+            Ok(known && d.export.outcome.is_none())
+        },
     ));
     steps.push(step(
         "copies-to-look-at",

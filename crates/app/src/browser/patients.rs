@@ -365,6 +365,7 @@ impl Browser {
         if !filter.sounds_alike {
             // It is in the box above.
             filter.text.clear();
+            filter.all_texts = false;
         }
         if self.interval().is_some() {
             filter.study_date = None;
@@ -393,6 +394,7 @@ impl Browser {
                     let row = row_height(size);
                     self.focus_area(ui, body, total, row, cx);
                     self.patient_rows(ui, total, size, cx);
+                    self.jump_note(ui, body);
                 }
             }
         });

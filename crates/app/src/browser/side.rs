@@ -1,7 +1,8 @@
 //! The left side: albums, sources, and what goes on.
 
 use super::albums::DraggedStudies;
-use super::split::{self, PADDING, ROW, divider, part};
+use super::fit::RowSize;
+use super::split::{self, PADDING, divider, part};
 use super::{Browser, BrowserContext, Request};
 use crate::feature::{self, Command, FeatureTab, Kind};
 use crate::look::{self, DIM, INK, Weight, widgets};
@@ -93,6 +94,7 @@ impl Browser {
                         count: None,
                         on: true,
                         bold: true,
+                        size: self.rows,
                     };
                     let shown = row.ui(ui, &super::icons::Drive);
                     if shown.clicked() {
@@ -107,6 +109,7 @@ impl Browser {
                             count: None,
                             on: false,
                             bold: false,
+                            size: self.rows,
                         };
                         let shown = row.ui(ui, &super::icons::Drive);
                         if shown.clicked() {
@@ -129,6 +132,7 @@ impl Browser {
             count: None,
             on: false,
             bold: false,
+            size: self.rows,
         };
         let shown = row.ui(ui, &super::icons::Node);
         if shown.dnd_hover_payload::<DraggedStudies>().is_some() {
@@ -230,11 +234,12 @@ pub struct Row<'a> {
     pub count: Option<u32>,
     pub on: bool,
     pub bold: bool,
+    pub size: RowSize,
 }
 
 impl Row<'_> {
     pub fn ui(self, ui: &mut Ui, icon: &dyn Symbol) -> egui::Response {
-        let size = vec2(ui.available_width(), ROW);
+        let size = vec2(ui.available_width(), self.size.height());
         let (rect, response) = ui.allocate_exact_size(size, Sense::click());
         response.widget_info(|| WidgetInfo::selected(Role::Button, true, self.on, &self.spoken));
         split::ground(ui, rect, self.on, response.hovered());
@@ -255,7 +260,7 @@ impl Row<'_> {
             true => Weight::Semi,
             false => Weight::Medium,
         };
-        let name = widgets::line(ui, self.text, look::SMALL, weight, INK, room);
+        let name = widgets::line(ui, self.text, self.size.text(), weight, INK, room);
         let at = pos2(left, middle - name.size().y / 2.0);
         painter.galley(at, name, INK);
         response
