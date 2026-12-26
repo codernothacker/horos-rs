@@ -162,6 +162,17 @@ pub fn shows_pixels(shape: &Shape) -> bool {
     has_pixels(shape) && !matches!(shape, Shape::OpenPolygon(_))
 }
 
+/// Width and height of what is as wide as its box, along the rows and columns of the image.
+fn sides(shape: &Shape, spacing: Spacing) -> Option<[f64; 2]> {
+    let [x, y] = match *shape {
+        Shape::Rect { a, b } => [a.x - b.x, a.y - b.y],
+        Shape::Oval { rx, ry, .. } => [2.0 * rx, 2.0 * ry],
+        _ => return None,
+    };
+    let [column, row] = spacing.pixel();
+    Some([(x * column).abs(), (y * row).abs()])
+}
+
 /// Length, angle and area.
 pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
     let (spacing, why) = facts.spacing_of(roi);
@@ -215,6 +226,11 @@ pub fn geometry(roi: &Roi, facts: &Facts) -> Vec<String> {
             let closed = !matches!(roi.shape, Shape::OpenPolygon(_));
             if let Some(v) = roi.area(spacing).filter(|_| closed) {
                 out.push(format!("Area {}", area(v, spacing)));
+            }
+            if let Some([width, height]) = sides(&roi.shape, spacing) {
+                let [width, height] = [width, height].map(|v| length(v, spacing));
+                out.push(format!("Width {width}"));
+                out.push(format!("Height {height}"));
             }
             if let Some(v) = roi.perimeter(spacing) {
                 out.push(format!("Perimeter {}", length(v, spacing)));
@@ -291,6 +307,24 @@ pub fn lines(roi: &Roi, facts: &Facts, pixels: Pixels) -> Vec<String> {
 mod tests {
     use super::*;
     use viewer_roi::Point;
+
+    /// Pixels that are three times as high as wide, and corners in any order.
+    #[test]
+    fn rectangles_and_ovals_have_a_width_and_a_height() {
+        let spacing = Spacing::millimetres(0.5, 1.5).unwrap();
+        let rect = Shape::Rect {
+            a: Point::new(30.0, 4.0),
+            b: Point::new(10.0, 8.0),
+        };
+        assert_eq!(sides(&rect, spacing), Some([10.0, 6.0]));
+        let oval = Shape::Oval {
+            center: Point::new(5.0, 5.0),
+            rx: 4.0,
+            ry: 2.0,
+        };
+        assert_eq!(sides(&oval, spacing), Some([4.0, 6.0]));
+        assert_eq!(sides(&Shape::Pencil(Vec::new()), spacing), None);
+    }
 
     #[test]
     fn units_and_doubts_are_always_written() {
