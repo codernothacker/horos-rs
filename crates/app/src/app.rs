@@ -1851,6 +1851,12 @@ impl App {
         if self.closing.is_some() {
             let what = self.busy().join(", ");
             theme::notice(ui, ui.max_rect(), "Closing", &what, theme::DIM);
+            // Its tab is not drawn any more. A window of its own still is.
+            let mut views = self.views.values().filter(|v| v.asks()).map(|v| v.id);
+            let asks = views.find(|id| !self.windows.torn_off.contains(&Tab::View(*id)));
+            if let Some(id) = asks {
+                self.with_view(id, |v, services| v.leaving_questions(ui, services));
+            }
             return;
         }
         let covering = self.full_screen.map(|f| f.0);
@@ -2120,6 +2126,8 @@ impl App {
                     .is_none_or(|v| v.leave(Leaving::Tab))
                 {
                     self.close_view(id);
+                } else if self.views.get(&id.0).is_some_and(StudyView::asks) {
+                    self.show(Tab::View(id));
                 }
             }
             ViewRequest::LibraryChanged => self.browser.refresh(),
@@ -2501,7 +2509,7 @@ impl App {
         while !self.is_leaving_rois() && !self.busy().is_empty() && started.elapsed() < wait {
             std::thread::sleep(Duration::from_millis(5));
         }
-        let asks = self.views.values().find(|v| v.rois().asks()).map(|v| v.id);
+        let asks = self.views.values().find(|v| v.asks()).map(|v| v.id);
         if let Some(id) = asks {
             self.show(Tab::View(id));
         }
@@ -2518,7 +2526,7 @@ impl App {
     }
 
     fn is_leaving_rois(&self) -> bool {
-        self.views.values().any(|v| v.rois().is_leaving())
+        self.views.values().any(StudyView::is_leaving)
     }
 
     fn begin_close(&mut self) {
@@ -2559,7 +2567,7 @@ impl App {
         }
         if self.is_leaving_rois() {
             // It ends in any case: with a new version, or with a question.
-            busy.push("Saving ROIs");
+            busy.push("Saving ROIs and comments");
         }
         if waited < FEATURE_GRACE {
             if self.completion.is_running() {

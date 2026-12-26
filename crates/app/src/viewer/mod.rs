@@ -30,6 +30,8 @@ mod monitor;
 mod mouse;
 mod navigator;
 mod notes;
+#[cfg(test)]
+mod notes_tests;
 pub mod order;
 mod own;
 #[cfg(test)]
@@ -101,7 +103,7 @@ use tile::TileInput;
 use toolbar::settings_menu;
 use viewer_engine::person_name;
 use viewer_engine::{Command, CursorHit, Grid, Rect as Area, Refusal, Zoom};
-use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow, StudyId, StudyRow};
+use viewer_library::{FrameEntry, ImageId, SeriesId, SeriesRow, StudyId, StudyRow, StudyStatus};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct ViewId(pub u32);
@@ -143,7 +145,9 @@ pub enum Answer {
     /// Marks were written, or not.
     KeyImages(Arc<KeyChange>, Result<(), String>),
     /// Status or comments were written, or not.
-    Noted(notes::Noted, Result<(), String>),
+    Status(StudyStatus, Result<(), String>),
+    /// The comments as they are stored now, and why not all of them were.
+    Commented(u64, Box<notes::Texts>, Result<(), String>),
     Comments(u64, Result<Box<notes::Texts>, String>),
     /// Studies that can be compared with this one.
     Earlier(u64, Result<Vec<StudyRow>, String>),
@@ -209,6 +213,7 @@ pub struct StudyView {
     before_phases: Option<SavedView>,
     true_size: true_size::TrueSize,
     comments: Option<notes::Sheet>,
+    held: Option<notes::Held>,
     /// Many key images are to be marked or not.
     marking: Option<key_images::Question>,
     /// Series are to be put together or divided, see `arranged.rs`.
@@ -216,6 +221,8 @@ pub struct StudyView {
     parts_asked: Option<u64>,
     /// The series that this request is for begins with its last image.
     from_the_end: Option<u64>,
+    /// The user came to this one by scrolling, and it begins with its first image.
+    steps_on: Option<u64>,
     /// The small picture of the body.
     scout: Option<scout::Scout>,
     /// The last one of [`Self::panel`].
@@ -344,6 +351,8 @@ impl StudyView {
             arranging: None,
             parts_asked: None,
             from_the_end: None,
+            steps_on: None,
+            held: None,
             scout: None,
             last_panel: None,
             begins_alone: false,
@@ -434,7 +443,10 @@ impl StudyView {
             Answer::Frames(request, frames) => self.frames_arrived(request, frames, services),
             Answer::Arrived(request, result) => self.arrived(request, result, services),
             Answer::KeyImages(change, result) => self.key_written(&change, result),
-            Answer::Noted(what, result) => self.noted(what, result),
+            Answer::Status(status, result) => self.status_written(status, result),
+            Answer::Commented(request, stored, result) => {
+                self.comments_written(request, *stored, result);
+            }
             Answer::Comments(request, texts) => self.comments_arrived(request, texts),
             Answer::Earlier(request, rows) => self.pairing.earlier_arrived(request, rows),
             Answer::Previous(request, study) => self.previous_found(request, study, services),
@@ -531,6 +543,8 @@ impl StudyView {
         let before = before.map(|i| self.before.swap_remove(i));
         let jump = self.jump.take_if(|j| j.0 == request).map(|j| j.1);
         let from_the_end = self.from_the_end.take_if(|r| *r == request).is_some();
+        let steps_on = self.steps_on.take_if(|r| *r == request).is_some();
+        let has_a_place = from_the_end || steps_on || jump.is_some();
         let mut again = None;
         let mut new = None;
         for (i, tile) in self.tiles.iter_mut().enumerate() {
@@ -559,6 +573,7 @@ impl StudyView {
                             ));
                         }
                         if before.is_none() {
+                            content.middle_soon = !has_a_place && content.may_begin_inside();
                             new = Some((content.row.id, i));
                         }
                         if let Some((_, kept)) = before {
@@ -843,12 +858,8 @@ impl StudyView {
 
     /// Before each frame, also behind another tab. Returns what can be closed now.
     pub fn logic(&mut self, ctx: &egui::Context, services: Services) -> Option<Leaving> {
-        self.rois.logic(ctx, services)
-    }
-
-    /// Whether nothing is lost when the view is closed. Otherwise it is being saved.
-    pub fn leave(&mut self, leaving: Leaving) -> bool {
-        self.rois.leave(leaving)
+        let rois = self.rois.logic(ctx, services);
+        self.leave_comments(rois)
     }
 
     pub fn tiles(&self) -> &[Tile] {
@@ -947,11 +958,10 @@ impl StudyView {
             self.controls(ui, stage, cx);
         });
         self.rois.windows(ui);
-        self.rois.leaving_question(ui);
         self.fusion_question(ui);
         self.help_window(ui, cx);
         self.measuring(ui, cx);
-        self.comment_sheet(ui, cx);
+        self.leaving_questions(ui, cx.services);
         self.marking_question(ui, cx.services);
         self.arrange_sheet(ui, cx.services);
         self.matrix(ui, cx);

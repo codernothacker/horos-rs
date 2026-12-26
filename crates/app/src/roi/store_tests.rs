@@ -450,6 +450,24 @@ fn the_end_of_the_program_saves_first() {
 }
 
 #[test]
+fn the_program_asks_when_saving_fails() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path());
+    line(&mut p, 50.0);
+    let place = library(&mut p).root().join("roi-saving");
+    std::fs::write(&place, b"in the way").unwrap();
+    crate::tests::close_main_window(&mut p);
+    until(&mut p, "question", |a| view(a).unwrap().rois().asks());
+    p.run_steps(2);
+    p.get_by_label("Close without saving");
+    std::fs::remove_file(&place).unwrap();
+    p.get_by_label("Try again").click();
+    p.step();
+    until(&mut p, "saved", |a| !view(a).unwrap().rois().is_leaving());
+    assert_eq!(versions(&mut p), 1);
+}
+
+#[test]
 fn the_window_closes_when_all_is_saved() {
     let folder = tempfile::tempdir().unwrap();
     let mut p = program(folder.path());

@@ -1,5 +1,6 @@
 //! Studies open as a hanging protocol says, and the user can choose another one.
 
+use super::arranged::is_own;
 use super::{Answer, Content, StudyView, Tile, ViewContext, is_shown_first};
 use crate::arrange;
 use crate::feature::{FeatureTab, Kind, Request};
@@ -10,11 +11,11 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::sync::Arc;
 use viewer_engine::{
-    Command, DisplayUnit, Grid, HangingProtocol, OpeningWindow, Previous, SeriesSummary,
-    StudySummary, WindowChoice, fitting_protocols, hang, select_protocol,
+    Command, DisplayUnit, Grid, HangingProtocol, OpeningWindow, Previous, SeriesGeometry,
+    SeriesSummary, Slice, StudySummary, WindowChoice, fitting_protocols, hang, select_protocol,
 };
 use viewer_library::{PatientDifference, SeriesId, SeriesRow, StudyId, StudyRow};
-use viewer_types::Window;
+use viewer_types::{Vec3, Window};
 
 /// More are not read from a file.
 const MOST: usize = 500;
@@ -231,6 +232,7 @@ impl StudyView {
         }
         for content in self.tiles.iter_mut().filter_map(Tile::content_mut) {
             content.begin_with_window();
+            content.begin_inside();
         }
     }
 
@@ -265,6 +267,28 @@ impl StudyView {
     }
 }
 
+/// All images lie one behind the other in one direction, and none at the place of another.
+fn is_volume(geometry: &SeriesGeometry) -> bool {
+    let mut slices = geometry.slices.iter();
+    let Some(first) = slices.next().and_then(Option::as_ref) else {
+        return false;
+    };
+    let normal = first.normal();
+    let along = |a: Vec3, b: Vec3| a.iter().zip(&b).map(|(a, b)| a * b).sum::<f64>();
+    let height = |s: &Slice| along(s.plane.origin, normal);
+    let mut before = height(first);
+    let mut steps = slices.map(|slice| {
+        let slice = slice.as_ref()?;
+        let step = height(slice) - before;
+        before += step;
+        (along(slice.normal(), normal) > 0.999).then_some(step)
+    });
+    let Some(Some(way)) = steps.next() else {
+        return false;
+    };
+    way.abs() > 1e-3 && steps.all(|s| s.is_some_and(|s| s * way.signum() > 1e-3))
+}
+
 /// The latest earlier study of certainly the same patient that is as wanted. `all` begins with
 /// the latest.
 fn choose_previous(previous: Previous, now: &StudyRow, all: &[StudyRow]) -> Option<StudyId> {
@@ -285,6 +309,31 @@ impl Content {
     /// The image is there, and its window is still that of the file.
     pub(super) fn gets_window(&self) -> bool {
         self.window_soon.is_some() && self.viewport.image().is_some()
+    }
+
+    /// Nothing says which image is to be seen first.
+    pub(super) fn may_begin_inside(&self) -> bool {
+        let several = self.viewport.frame_count() > 2;
+        several && self.row.key_image_count == 0 && !is_own(self.row.id)
+    }
+
+    /// A volume often begins with images of nothing but air or zeros. Such a series is opened
+    /// at its middle.
+    fn begin_inside(&mut self) {
+        if !self.middle_soon {
+            return;
+        }
+        let Some(image) = self.viewport.image() else {
+            return;
+        };
+        if image.range.is_none_or(|[least, most]| least != most) {
+            self.middle_soon = false;
+        } else if self.is_placed() {
+            self.middle_soon = false;
+            if self.phase_count().is_none() && is_volume(&self.series.geometry()) {
+                self.go(self.viewport.frame_count() / 2, None);
+            }
+        }
     }
 
     /// Values in SUV need the header of the image.

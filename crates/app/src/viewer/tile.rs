@@ -10,7 +10,7 @@ use super::flat::Shades;
 use super::fusion::{Mark, Over, SavedOver};
 use super::gpu::{Gfx, table_name};
 use super::key_images::KeyImages;
-use super::link::{Changed, FOLLOWS, Follow, Marks};
+use super::link::{Changed, Follow, Marks, in_short};
 use super::made::Recipe;
 use super::magnifier::Lens;
 use super::mouse::{Buttons, Drag, Scrolling};
@@ -94,6 +94,8 @@ pub struct Content {
     pub(super) sort_soon: Option<(By, bool)>,
     /// To be used when the image is known.
     pub(super) window_soon: Option<OpeningWindow>,
+    /// To begin in the middle, if the first image turns out to be empty.
+    pub(super) middle_soon: bool,
     /// ROIs lie on the images.
     pub(super) has_rois: bool,
     /// Images with more ROIs than values can be shown.
@@ -284,6 +286,7 @@ impl Content {
             windows: Vec::new(),
             sort_soon: None,
             window_soon: None,
+            middle_soon: false,
             has_rois: false,
             crowded: Vec::new(),
             above: Vec::new(),
@@ -478,6 +481,7 @@ impl Content {
     pub fn apply(&mut self, command: Command) {
         if matches!(command, Command::GoTo(_) | Command::Scroll(_)) {
             self.stop();
+            self.middle_soon = false;
         }
         let before = self.viewport.state().clone();
         self.apply_alone(command);
@@ -529,6 +533,7 @@ impl Content {
 
     /// `ahead` says where the next images are, if it is not in the direction of this step.
     pub fn go(&mut self, frame: usize, ahead: Option<i32>) {
+        self.middle_soon = false;
         let before = self.viewport.state().clone();
         self.viewport.apply_unrecorded(Command::GoTo(frame));
         // Also when nothing changed, for a viewport that was just put in here.
@@ -936,11 +941,7 @@ impl Content {
         // In a very small tile all of it would lie on the texts.
         let short = told || refused.is_some_and(|(_, at)| text::is_tiny(at));
         let chip = refused.map(|(text, rect)| {
-            let shown = match text.split_once(',') {
-                _ if !short => text,
-                Some((words, _)) if text.starts_with(FOLLOWS) => words,
-                _ => "Not linked",
-            };
+            let shown = if short { in_short(text) } else { text };
             (text, refusal_place(ui, rect, shown, theme::WARN, 0.0))
         });
         // How far down the next one goes, for each cell.

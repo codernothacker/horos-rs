@@ -128,6 +128,20 @@ pub struct Follow {
 
 pub const FOLLOWS: &str = "Follows ";
 
+/// Of several [`Marks::refused`]. A tile that does not follow at all comes before one that only
+/// follows in another way.
+pub fn most_important<'a>(refused: impl Iterator<Item = &'a str>) -> Option<&'a str> {
+    refused.min_by_key(|text| text.starts_with(FOLLOWS))
+}
+
+/// Of [`Marks::refused`], for where there is little room.
+pub fn in_short(refused: &str) -> &str {
+    match refused.split_once(',') {
+        Some((words, _)) if refused.starts_with(FOLLOWS) => words,
+        _ => "Not linked",
+    }
+}
+
 /// On top of a tile.
 #[derive(Debug, Default)]
 pub struct Marks {

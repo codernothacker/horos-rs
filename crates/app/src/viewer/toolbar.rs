@@ -6,6 +6,7 @@ use super::controls::Panel;
 use super::fusion::Over;
 use super::icons::Icon;
 use super::key_images::KeyImages;
+use super::link::{in_short, most_important};
 use super::mouse::MouseTool;
 use super::own::own_names;
 use super::settings::Annotations;
@@ -303,10 +304,10 @@ const AS_IN_FILE: &str = "Default WL & WW";
 const FULL_RANGE: &str = "Full dynamic";
 
 impl StudyView {
-    /// Why a tile does not follow, for when the images have no text.
+    /// Why a tile does not follow, or how, for when the images have no text.
     fn refused(&self) -> Option<&str> {
         let contents = self.tiles.iter().filter_map(Tile::content);
-        contents.filter_map(|c| c.marks.refused.as_deref()).next()
+        most_important(contents.filter_map(|c| c.marks.refused.as_deref()))
     }
 
     pub(super) fn is_noted(&self, settings: &Settings) -> bool {
@@ -317,7 +318,7 @@ impl StudyView {
     /// Why a tile does not follow, and ROIs that are not saved.
     pub(super) fn warnings(&mut self, ui: &mut Ui, cx: &ViewContext) {
         if let Some(refused) = self.refused().filter(|_| !cx.settings.annotations) {
-            theme::chip(ui, "Not linked", theme::WARN).on_hover_text(refused);
+            theme::chip(ui, in_short(refused), theme::WARN).on_hover_text(refused);
         }
         self.rois.unsaved_mark(ui);
     }

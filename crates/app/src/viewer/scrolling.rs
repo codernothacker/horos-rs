@@ -51,7 +51,11 @@ impl StudyView {
         {
             self.show_series(tile, next, services);
             if let Some(Tile::Waiting(request, _)) = self.tiles.get(tile) {
-                self.from_the_end = (!forward).then_some(*request);
+                let request = Some(*request);
+                match forward {
+                    true => self.steps_on = request,
+                    false => self.from_the_end = request,
+                }
             }
         } else if let Some(content) = self.tiles[tile].content_mut() {
             content.step(by, how.round);

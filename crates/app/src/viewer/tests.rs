@@ -217,18 +217,21 @@ fn images(p: &mut Program) -> Vec<usize> {
 }
 
 /// Of 12 axial slices from z = 10 to z = 120, numbered to the head and to the feet. Every pixel
-/// has the value z.
+/// has the value z, but the last one.
 pub(crate) fn opposite(folder: &std::path::Path) -> std::io::Result<usize> {
     use make_test_data::dicom::{CT_CLASS, Canvas, Dicom, EXPLICIT, Files};
     let mut files = Files::new(folder);
     for (series, name) in [(1, "To the head"), (2, "To the feet")] {
         for i in 1..=12_u32 {
             let z = f64::from(if series == 1 { i } else { 13 - i }) * 10.0;
+            let mut picture = Canvas::new(32, 32, z as f32);
+            // Not empty, or the series would be opened at its middle.
+            picture.square(31, 31, 1, z as f32 + 1.0);
             let image = Dicom::new(190, series, i, CT_CLASS, "CT", name)
                 .patient("Example^Opposite", "EX-0190", "19700101", "O")
                 .study("20260402", "Opposite")
                 .plane([-31.0, -31.0, z], "1\\0\\0\\0\\1\\0", [2.0, 2.0], 10.0)
-                .signed(&Canvas::new(32, 32, z as f32), -1024.0, 1.0);
+                .signed(&picture, -1024.0, 1.0);
             files.write(&format!("{series}-{i:02}.dcm"), image.bytes(EXPLICIT))?;
         }
     }
