@@ -2568,6 +2568,8 @@ impl App {
             Page::Keys => show(Kind::Arrange, arrange::KEYS),
             Page::Protocols => show(Kind::Arrange, arrange::PROTOCOLS),
             Page::Nodes => show(Kind::Pacs, pacs::SETTINGS),
+            Page::Rules => show(Kind::Pacs, pacs::RULES),
+            Page::FilmPrinters => show(Kind::Print, crate::print::PRINTERS),
             Page::Auto => show(Kind::Pacs, pacs::AUTO),
             Page::Shared => show(Kind::Pacs, pacs::SHARED),
             Page::Web => show(Kind::Web, web::TAB),

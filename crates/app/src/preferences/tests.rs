@@ -46,7 +46,7 @@ fn words_find_settings() {
         found.map(|e| e.name).collect()
     };
     assert_eq!(found("hotkeys"), ["Keyboard shortcuts"]);
-    assert_eq!(found("AE title"), ["Nodes and listener"]);
+    assert_eq!(found("AE title"), ["Film printers", "Nodes and listener"]);
     assert_eq!(found("magnifier SIZE"), ["Size of the magnifying glass"]);
     assert_eq!(found("autoclean").len(), 4);
     assert_eq!(found("plug-in"), ["Plug-ins"]);

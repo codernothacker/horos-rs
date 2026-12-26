@@ -58,6 +58,8 @@ pub const SETTINGS: u32 = 3;
 pub const EXPORT: u32 = 4;
 pub const AUTO: u32 = 5;
 pub const SHARED: u32 = 6;
+/// The rules of [`SETTINGS`] on a page of their own.
+pub const RULES: u32 = 7;
 
 /// While images arrive, the study list and open studies are read again this often.
 const FOLLOW: Duration = Duration::from_secs(2);
@@ -503,7 +505,7 @@ impl Desk {
         let fine = |tab: &u32| match *tab {
             QUERY => !self.query.is_running() && self.retrieves.active() == 0,
             TRANSFERS => self.transfers.settled(),
-            SETTINGS => self.nodes.settled(),
+            SETTINGS | RULES => self.nodes.settled(),
             AUTO => self.auto.settled(),
             SHARED => self.shared.settled(),
             _ => self.export.settled(),
@@ -588,6 +590,7 @@ impl Feature for Pacs {
             QUERY => "Query",
             TRANSFERS => "Transfers",
             SETTINGS => "Nodes and listener",
+            RULES => "Rules for sending on",
             AUTO => "DICOM Auto Query/Retrieve",
             SHARED => "Shared Libraries",
             _ => "De-identified copies",
@@ -708,6 +711,7 @@ impl Feature for Pacs {
             QUERY => desk.query.ui(ui, common, &mut desk.retrieves, cx),
             TRANSFERS => desk.transfers.ui(ui, common, &mut desk.retrieves, cx),
             SETTINGS => desk.nodes.ui(ui, common, cx),
+            RULES => desk.nodes.rules_page(ui, common, cx),
             AUTO => desk.auto.ui(ui, common, &mut desk.retrieves, cx),
             SHARED => desk.shared.ui(ui, common, cx),
             _ => desk.export.ui(ui, common, cx),
@@ -750,6 +754,7 @@ impl Feature for Pacs {
                 ("Transfers and activity", TRANSFERS),
                 ("Shared Libraries", SHARED),
                 ("Nodes and listener", SETTINGS),
+                ("Rules for sending on", RULES),
             ] {
                 if ui.button(name).clicked() {
                     show(cx, tab);

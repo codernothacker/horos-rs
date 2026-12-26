@@ -2224,3 +2224,26 @@ fn nodes_with_similar_names_are_told_apart_by_their_titles() {
         assert!(node.accesskit_node().is_disabled(), "{button}");
     }
 }
+
+#[test]
+fn all_nodes_are_seen_together_and_the_rules_have_a_page() {
+    use super::nodes::cells;
+    let mut far = node("far", 11112);
+    far.retrieve = viewer_pacs::RetrieveMethod::Move;
+    assert_eq!(cells(&far), ["far", "127.0.0.1", "11112", "FAR", "C-MOVE"]);
+    far.for_query = false;
+    assert_eq!(cells(&far)[4], "only sending");
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = program(folder.path(), &[node("near", 4242), far]);
+    tab(&mut p, SETTINGS);
+    p.run_steps(3);
+    p.get_by_label("far").click();
+    p.run_steps(2);
+    let form = |p: &mut Program| with_desk(p, |d, _| d.nodes.form.port.clone());
+    assert_eq!(form(&mut p), "11112");
+    tab(&mut p, RULES);
+    p.run_steps(3);
+    // At once, without scrolling.
+    let rules = p.get_by_label_contains("New rule").rect();
+    assert!(rules.top() < 300.0, "{rules:?}");
+}
