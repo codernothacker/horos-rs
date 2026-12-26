@@ -19,6 +19,7 @@
 //! quarantine/<id>.dcm   files that could not be imported
 //! ```
 
+use std::cell::Cell;
 use std::collections::{BTreeSet, HashSet};
 use std::fs::{File, TryLockError};
 use std::io;
@@ -60,6 +61,20 @@ fn shard(root: &Path, kind: &str, id: FileId) -> PathBuf {
 pub(crate) fn stored_path(root: &Path, kind: &str, id: FileId) -> PathBuf {
     let ending = if kind == ATTACHMENTS { "bin" } else { "dcm" };
     shard(root, kind, id).join(format!("{:010x}.{ending}", id.0))
+}
+
+thread_local! {
+    static QUESTIONS: Cell<u64> = const { Cell::new(0) };
+}
+
+/// How often this thread has asked a database, or waited for its turn. A window that asks stands
+/// still while many files are imported, so its thread should not.
+pub fn questions_of_this_thread() -> u64 {
+    QUESTIONS.get()
+}
+
+fn count_question() {
+    QUESTIONS.set(QUESTIONS.get() + 1);
 }
 
 /// A panic elsewhere rolls its transaction back, so the state is sound.
@@ -446,6 +461,7 @@ impl Inner {
     }
 
     pub fn read(&self) -> MutexGuard<'_, Connection> {
+        count_question();
         lock(&self.reader)
     }
 
@@ -454,6 +470,7 @@ impl Inner {
         if self.loss.is_some() {
             return Err(Error::ReadOnly);
         }
+        count_question();
         let mut db = lock(&self.db);
         let before = db.total_changes();
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;

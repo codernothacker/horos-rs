@@ -463,8 +463,9 @@ impl Rois {
         self.tool
     }
 
-    /// Nothing is on its way that would change what is on the screen.
-    pub fn settled(&self) -> bool {
+    /// Nothing is on its way that would change what is on the screen, but for
+    /// [`Self::counts_pixels`].
+    pub fn answered(&self) -> bool {
         !matches!(self.reading, Reading::Runs)
             && self.waiting.is_none()
             && self.pending.is_none()
@@ -481,7 +482,11 @@ impl Rois {
             && self.ordered > 0
             && !self.places.is_open()
             && self.crowded == self.crowded_before
-            && self.labels.iter().all(|l| !l.is_waiting())
+    }
+
+    /// Beside an ROI it is said that its values are still to come.
+    pub fn counts_pixels(&self) -> bool {
+        self.labels.iter().any(Label::is_waiting)
     }
 
     /// The images that have ROIs now, saved or not. `None` until they have been read.

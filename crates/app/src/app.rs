@@ -1874,6 +1874,12 @@ impl App {
             Message::View(id, answer) => {
                 self.with_view(id, |view, services| view.receive(answer, services));
             }
+            Message::Arrived(studies) => {
+                let views = self.views.values().filter(|v| studies.contains(&v.study));
+                for view in views.map(|v| v.id).collect::<Vec<_>>() {
+                    self.with_view(view, StudyView::follow_arrivals);
+                }
+            }
             Message::Request(request) => self.request(request),
             Message::Import(event) => {
                 if let ImportEvent::Imported(images) = &event {
@@ -1901,9 +1907,7 @@ impl App {
                         _ => self.add_report(report),
                     }
                     self.browser.refresh();
-                    for study in studies {
-                        self.on_views_of(study, StudyView::follow_arrivals);
-                    }
+                    self.images_arrived(studies);
                 }
             }
             Message::Opened(study, report) => {
@@ -2469,7 +2473,7 @@ impl App {
                     self.with_view(view, StudyView::follow_arrivals);
                 }
             }
-            R::ImagesArrived(study) => self.on_views_of(study, StudyView::follow_arrivals),
+            R::ImagesArrived(study) => self.images_arrived(vec![study]),
             R::SaveSettings => self.save_settings(),
             R::ShowStudies => self.list_in_front(),
             R::ShowOnly(studies) => {
@@ -2522,6 +2526,23 @@ impl App {
             self.features.plugins.images_changed(&[study], library);
         }
         self.on_views_of(study, StudyView::read);
+    }
+
+    /// The views of these studies show what is new. In which study each one is shown is asked in
+    /// the background: an import can bring thousands, and the window goes on meanwhile.
+    fn images_arrived(&mut self, mut studies: Vec<StudyId>) {
+        let Shelf::Open(library) = &self.shelf else {
+            return;
+        };
+        if self.views.is_empty() || studies.is_empty() {
+            return;
+        }
+        let library = library.clone();
+        self.tasks.query(move |bus| {
+            let shown: Vec<StudyId> = studies.iter().map(|s| library.shown_in(*s)).collect();
+            studies.extend(shown);
+            bus.send(Message::Arrived(studies));
+        });
     }
 
     fn on_views_of(&mut self, study: StudyId, work: impl Fn(&mut StudyView, Services)) {

@@ -2035,3 +2035,27 @@ fn a_wide_list_shows_the_whole_titles() {
         assert!(room >= text.size().x, "{title}: {room}");
     }
 }
+
+/// The step of `--flow` that types a name, with the data of the flow.
+#[test]
+fn the_flow_types_a_name_that_only_one_patient_has() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = small(folder.path(), 250);
+    let first = study(&mut p, 0);
+    click_row(&mut p, 0, NONE);
+    idle(&mut p);
+    let (at, name) = crate::flow::browser::name_to_type(&app(&mut p).browser).unwrap();
+    // What all have in common leads to the first of them.
+    p.event(egui::Event::Text("Example".into()));
+    p.run_steps(2);
+    idle(&mut p);
+    assert_eq!(app(&mut p).browser.selected(), [first]);
+    p.run_steps(80);
+    for letter in name.chars() {
+        p.event(egui::Event::Text(letter.into()));
+    }
+    p.run_steps(2);
+    idle(&mut p);
+    assert!(at > 0);
+    assert_eq!(app(&mut p).browser.focus_place(), Some(at));
+}

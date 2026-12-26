@@ -190,23 +190,24 @@ impl Mask {
 
     /// Number of pixel edges between inside and outside: `(horizontal, vertical)`.
     pub(crate) fn border_edges(&self) -> (usize, usize) {
+        let wide = (self.width as usize).max(1);
+        // Whole rows at once: it is counted again with every movement of a brush.
+        let differ = |a: &[u8], b: &[u8]| -> usize {
+            let pairs = a.iter().zip(b);
+            pairs
+                .map(|(a, b)| usize::from((*a != 0) != (*b != 0)))
+                .sum()
+        };
+        let nothing = vec![0; wide];
         let (mut h, mut v) = (0, 0);
-        for row in 0..i64::from(self.height) {
-            for col in 0..i64::from(self.width) {
-                let (c, r) = (col + i64::from(self.x), row + i64::from(self.y));
-                if self.contains(c, r) {
-                    h += [r - 1, r + 1]
-                        .iter()
-                        .filter(|&&r| !self.contains(c, r))
-                        .count();
-                    v += [c - 1, c + 1]
-                        .iter()
-                        .filter(|&&c| !self.contains(c, r))
-                        .count();
-                }
-            }
+        let mut above = &nothing[..];
+        for row in self.data.chunks_exact(wide) {
+            h += differ(above, row);
+            v += differ(row, &row[1..]);
+            v += usize::from(row[0] != 0) + usize::from(row[wide - 1] != 0);
+            above = row;
         }
-        (h, v)
+        (h + differ(above, &nothing), v)
     }
 
     fn index(&self, col: i64, row: i64) -> Option<usize> {

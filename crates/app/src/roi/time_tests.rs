@@ -536,7 +536,7 @@ fn a_press_waits_for_the_phases() {
     press(&mut p, false);
     p.run_steps(3);
     assert_eq!(changed(&mut p, &files), [[0; 2]; 0]);
-    assert!(!rois(&mut p).settled());
+    assert!(!rois(&mut p).answered());
     p.get_by_label("Reading the images\u{2026}");
     rois(&mut p).phases.insert(id, phases);
     p.run_steps(3);

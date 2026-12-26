@@ -7,7 +7,7 @@
 mod arrange;
 mod base;
 mod beat3d;
-mod browser;
+pub(crate) mod browser;
 mod combine;
 mod compare;
 mod contours;
@@ -217,10 +217,11 @@ impl Stage {
         self.view(app).is_none_or(StudyView::settled) && feature.unwrap_or(true)
     }
 
-    /// It shows the result of the last input, perhaps not in its best quality yet.
+    /// It shows the result of the last input, perhaps not in its best quality yet, or with values
+    /// of an ROI that are still said to come. A step ends when they are there.
     fn answered(&self, app: &App) -> bool {
         let feature = self.tab.map(|t| app.features.get(t.0).answered());
-        self.view(app).is_none_or(StudyView::settled) && feature.unwrap_or(true)
+        self.view(app).is_none_or(StudyView::answered) && feature.unwrap_or(true)
     }
 
     /// The native window of the open study or tab, if it has one.
