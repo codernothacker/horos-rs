@@ -16,8 +16,8 @@ use std::time::Duration;
 use viewer_mpr::View;
 use viewer_types::Vec3;
 
-const THREE: u32 = 2;
-const PLANES: u32 = 2;
+const THREE: u32 = 1;
+const PLANES: u32 = 1;
 const PHASES: usize = 5;
 
 /// Where the ball is, from the numbers of the data.
@@ -28,6 +28,7 @@ fn ball(phase: usize) -> Vec3 {
 pub fn steps() -> Steps {
     let size = |wide| -> Box<dyn Step> { Box::new(Size(wide)) };
     let mut all: Steps = vec![
+        size(1000.0),
         Box::new(Pick("EX-4601")),
         Box::new(Ask),
         Box::new(AllPhases),
@@ -56,7 +57,12 @@ pub fn steps() -> Steps {
     ] {
         all.push(Box::new(MprMovie { name, route }));
     }
-    all.extend([size(1600.0), size(2752.0), size(1000.0)]);
+    all.extend([
+        size(1600.0),
+        Box::new(MovieMenu),
+        size(2752.0),
+        size(1000.0),
+    ]);
     all
 }
 
@@ -258,6 +264,38 @@ impl Step for PhasesMovie {
         let said = scene(app, THREE)?.turning.said.clone();
         said.ok_or("nothing was said")??;
         has_pictures(stage, "beat-3d", PHASES)
+    }
+}
+
+/// "Movie Export" of MPR, opened with the mouse in a window of 1600 points.
+struct MovieMenu;
+
+impl Step for MovieMenu {
+    fn name(&self) -> String {
+        "movie-export-menu".into()
+    }
+
+    fn begin(&mut self, _: &mut Stage, _: &mut App, ctx: &egui::Context) -> Result<(), String> {
+        // The bar is in the middle of the lower edge, and no wider than all its tools.
+        let pos = ctx.content_rect().center_bottom() + egui::vec2(415.0, -52.0);
+        let button = |pressed| egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Primary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        };
+        let moved = egui::Event::PointerMoved(pos);
+        super::send_events(ctx, vec![moved, button(true), button(false)]);
+        Ok(())
+    }
+
+    fn done(
+        &mut self,
+        stage: &mut Stage,
+        app: &mut App,
+        ctx: &egui::Context,
+    ) -> Result<bool, String> {
+        Ok(egui::Popup::is_any_open(ctx) && stage.settled(app))
     }
 }
 

@@ -8,6 +8,8 @@
 //! graphics card that is busy with one of them for two seconds. How large they may be is measured
 //! with the heaviest rays when a shader is made: see [`Preparation`].
 
+#[cfg(test)]
+mod counting;
 pub(crate) mod scene;
 mod solid;
 #[cfg(test)]
@@ -853,11 +855,14 @@ impl Places {
     }
 
     fn source(self, kind: Kind) -> String {
-        match self.top {
+        let source = match self.top {
             _ if self.solids => shader_with_solids(kind, self),
             0 => shader(kind, self.bricks, self.masked),
             _ => shader_with_top(self),
-        }
+        };
+        #[cfg(test)]
+        let source = counting::counted(source);
+        source
     }
 }
 

@@ -525,10 +525,9 @@ impl Flow {
             FlowPart::Volume3d => volume3d::steps(),
             FlowPart::Fly => fly::steps(),
             FlowPart::Fused3d => fused3d::steps(),
-            FlowPart::Space3d => space3d::steps()
-                .into_iter()
-                .chain(beat3d::steps())
-                .collect(),
+            FlowPart::Space3d => space3d::steps(),
+            FlowPart::Bodies3d => space3d::bodies(),
+            FlowPart::Beat3d => beat3d::steps(),
             FlowPart::Cpr => cpr::steps(),
             FlowPart::Print => print::steps(),
             FlowPart::Media => media::steps(),

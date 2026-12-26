@@ -421,7 +421,7 @@ fn path(app: &mut App, _: &mut Stage) -> Result<(), String> {
 }
 
 /// From the menu of the program, which prints what is in front.
-struct HandOn(Kind, To);
+pub(super) struct HandOn(pub Kind, pub To);
 
 impl Step for HandOn {
     fn name(&self) -> String {

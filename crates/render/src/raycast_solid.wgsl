@@ -37,6 +37,10 @@ fn to_body(v: vec3f) -> vec3f {
     return vec3f(dot(solids.from_base[0], at), dot(solids.from_base[1], at), dot(solids.from_base[2], at));
 }
 
+fn body_voxel(i: vec3i) -> vec4f {
+    return textureLoad(bodies, i, 0);
+}
+
 // How deep a place is inside of each body: above 0. Every body ends before its texture does.
 fn bodies_at(b: vec3f) -> vec4f {
     let lo = floor(b);
@@ -44,14 +48,44 @@ fn bodies_at(b: vec3f) -> vec4f {
     if any(i < vec3i(0)) || any(i + 1 >= solids.dims) {
         return vec4f(-0.5);
     }
+    // Written out, because the software adapter of Windows takes long for a loop with choices.
     let f = b - lo;
-    var sum = vec4f(0.0);
-    for (var c = 0; c < 8; c++) {
-        let side = vec3i(c & 1, (c >> 1u) & 1, (c >> 2u) & 1);
-        let w = select(1.0 - f, f, side == vec3i(1));
-        sum += w.x * w.y * w.z * textureLoad(bodies, i + side, 0);
-    }
+    let g = 1.0 - f;
+    var sum = g.x * g.y * g.z * body_voxel(i);
+    sum += f.x * g.y * g.z * body_voxel(i + vec3i(1, 0, 0));
+    sum += g.x * f.y * g.z * body_voxel(i + vec3i(0, 1, 0));
+    sum += f.x * f.y * g.z * body_voxel(i + vec3i(1, 1, 0));
+    sum += g.x * g.y * f.z * body_voxel(i + vec3i(0, 0, 1));
+    sum += f.x * g.y * f.z * body_voxel(i + vec3i(1, 0, 1));
+    sum += g.x * f.y * f.z * body_voxel(i + vec3i(0, 1, 1));
+    sum += f.x * f.y * f.z * body_voxel(i + vec3i(1, 1, 1));
     return sum - 0.5;
+}
+
+// The samples of a ray that can be inside of a body: from the first one to before the second.
+fn among_bodies(ray: Ray) -> vec2i {
+    if !any(vec4<bool>(
+        solids.colors[0].a > 0.0,
+        solids.colors[1].a > 0.0,
+        solids.colors[2].a > 0.0,
+        solids.colors[3].a > 0.0,
+    )) || ray.count == 0 {
+        return vec2i(0);
+    }
+    let start = to_body(ray.start);
+    let part = clip(
+        start,
+        to_body(ray.start + ray.move_by) - start,
+        vec3f(0.0),
+        vec3f(solids.dims - 1),
+        vec2f(ray.enter, ray.enter + ray.gap * f32(ray.count)),
+    );
+    if part.y < part.x {
+        return vec2i(0);
+    }
+    // One more at both ends, whatever is rounded. There is no body so near to the edge.
+    let ends = (part - ray.enter) / ray.gap - 0.5;
+    return clamp(vec2i(floor(ends)) + vec2i(-1, 3), vec2i(0), vec2i(ray.count));
 }
 
 // As `shade`, also for a body, whose light is that of all surfaces.
@@ -95,44 +129,57 @@ fn walk(p: vec2f, seek: bool) -> Walk {
     // Outside of everything: where the crop box cuts a body, one sees its flat inside.
     var body_before = vec4f(-0.5);
     var surface_before = vec2f(-1.0);
-    for (var j = 0; j < ray.count; j++) {
+    let body_seen = vec4<bool>(
+        solids.colors[0].a > 0.0,
+        solids.colors[1].a > 0.0,
+        solids.colors[2].a > 0.0,
+        solids.colors[3].a > 0.0,
+    );
+    let surface_seen = vec2<bool>(solids.colors[4].a > 0.0, solids.colors[5].a > 0.0);
+    let among = among_bodies(ray);
+    // The volume is read for itself, for its surfaces, and for the value at what is looked for.
+    let reads = solids.alone == 0u || any(surface_seen) || seek;
+    let ends = select(among, vec2i(0, ray.count), reads);
+    var met = array<f32, 6>();
+    for (var j = ends.x; j < ends.y; j++) {
         let t = distance_of(ray, j);
         let v = ray.start + t * ray.move_by;
         // Hiding parts of the volume leaves the bodies.
-        let there = !hidden(v);
+        var there = false;
         var x = 0.0;
-        if there {
-            x = sample_volume(v);
+        if reads {
+            there = !hidden(v);
+            if there {
+                x = sample_volume(v);
+            }
         }
         var body = vec4f(-0.5);
-        if solids.bodies != 0u {
+        if j >= among.x && j < among.y {
             body = bodies_at(to_body(v));
         }
         let surface = select(vec2f(-1.0), x - solids.values, there);
+        var own = vec4f(0.0);
+        if there && solids.alone == 0u {
+            own = classify(x);
+            if own.a > 0.0 {
+                own.a = over(own.a, ray.gap);
+            }
+        }
         // What the ray went through since the sample before, the nearest first, and then the
-        // material of this one.
-        var met = array<f32, 6>(2.0, 2.0, 2.0, 2.0, 2.0, 2.0);
-        var any_met = false;
-        for (var i = 0; i < 6; i++) {
-            if solids.colors[i].a <= 0.0 {
-                continue;
-            }
-            var a = 0.0;
-            var z = 0.0;
-            if i < SURFACE {
-                a = body_before[i];
-                z = body[i];
-            } else {
-                a = surface_before[i - SURFACE];
-                z = surface[i - SURFACE];
-            }
-            if (a < 0.0) != (z < 0.0) {
-                met[i] = a / (a - z);
-                any_met = true;
-            }
+        // material of this one. Nearly everywhere there is nothing.
+        let bodies_met = body_seen & ((body_before < vec4f(0.0)) != (body < vec4f(0.0)));
+        let surfaces_met = surface_seen & ((surface_before < vec2f(0.0)) != (surface < vec2f(0.0)));
+        let any_met = any(bodies_met) || any(surfaces_met);
+        if any_met {
+            let b = select(vec4f(2.0), body_before / (body_before - body), bodies_met);
+            let s = select(vec2f(2.0), surface_before / (surface_before - surface), surfaces_met);
+            met = array<f32, 6>(b.x, b.y, b.z, b.w, s.x, s.y);
         }
         body_before = body;
         surface_before = surface;
+        if !any_met && own.a <= 0.0 {
+            continue;
+        }
         for (var k = 0; k < 7; k++) {
             var what = MATERIAL;
             var first = 1.5;
@@ -144,7 +191,7 @@ fn walk(p: vec2f, seek: bool) -> Walk {
                     }
                 }
             }
-            var material = vec4f(0.0);
+            var material = own;
             var place = t;
             if what != MATERIAL {
                 met[what] = 2.0;
@@ -152,9 +199,6 @@ fn walk(p: vec2f, seek: bool) -> Walk {
                 if j > 0 {
                     place = t - (1.0 - first) * ray.gap;
                 }
-            } else if there && solids.alone == 0u {
-                material = classify(x);
-                material.a = over(material.a, ray.gap);
             }
             if material.a > 0.0 {
                 if !seek {

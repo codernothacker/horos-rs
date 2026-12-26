@@ -1,12 +1,14 @@
-//! Measuring in the 3D window. Data: `examples/make_test_data/space.rs`. How far the two balls
+//! Measuring in the 3D window, and the volumes of ROIs there. Data: `examples/make_test_data/space.rs`. How far the two balls
 //! are apart follows from the numbers there alone.
 
 use super::base::OpenStudy;
 use super::fly::Size;
+use super::handout::HandOn;
 use super::volume3d::{Do, FULL_LIMIT, Pick, Save, Steps, Work, open, scene};
 use super::{Picture, Stage, Step};
 use crate::app::App;
 use crate::feature::{FeatureTab, Kind};
+use crate::made::To;
 use crate::mpr::measure::value;
 use crate::volume3d::{Mode, Scene, Tool};
 use eframe::egui;
@@ -20,24 +22,31 @@ const BALL_A: Vec3 = [-35.0, -20.0, 36.0];
 const BALL_B: Vec3 = [32.0, 25.0, 96.0];
 const RADIUS: f64 = 11.0;
 
+fn look(name: &str, work: Work) -> Box<dyn Step> {
+    let name = name.to_owned();
+    Box::new(Do {
+        name,
+        tab: TAB,
+        work,
+    })
+}
+
+type Check = fn(&Scene) -> Result<(), String>;
+
+fn click(name: &'static str, tool: Tool, at: Vec3, check: Check) -> Box<dyn Step> {
+    Box::new(Click {
+        name,
+        tool,
+        at,
+        check,
+    })
+}
+
+fn size(wide: f32) -> Box<dyn Step> {
+    Box::new(Size(wide))
+}
+
 pub fn steps() -> Steps {
-    let look = |name: &str, work: Work| -> Box<dyn Step> {
-        let name = name.to_owned();
-        Box::new(Do {
-            name,
-            tab: TAB,
-            work,
-        })
-    };
-    let click = |name, tool, at, check| -> Box<dyn Step> {
-        Box::new(Click {
-            name,
-            tool,
-            at,
-            check,
-        })
-    };
-    let size = |wide| -> Box<dyn Step> { Box::new(Size(wide)) };
     vec![
         size(1000.0),
         Box::new(Pick("EX-4600")),
@@ -91,7 +100,20 @@ pub fn steps() -> Steps {
         size(1600.0),
         size(2752.0),
         size(1000.0),
+        Box::new(HandOn(Kind::Mpr, To::Paper)),
+        size(1600.0),
+    ]
+}
+
+/// Outlines around both balls, as volumes in the 3D window.
+pub fn bodies() -> Steps {
+    vec![
+        size(1000.0),
         Box::new(Pick("EX-4600")),
+        open("bones", TAB, "Bones"),
+        look("bone-is-seen", |s| bone(s, 400.0, 20.0)),
+        click("first-end", Tool::Length, BALL_A, |_| Ok(())),
+        click("length", Tool::Length, BALL_B, |s| last(s).map(|_| ())),
         Box::new(OpenStudy {
             place: 0,
             layout: Some((1, 1)),
@@ -126,6 +148,13 @@ pub fn steps() -> Steps {
         size(2752.0),
         size(1000.0),
         look("bodies-in-mip", |s| s.mode = Mode::Mip),
+        look("bodies-in-glass", |s| {
+            s.bodies.alone = false;
+            // The tissue around them is just seen.
+            bone(s, 390.0, 740.0);
+        }),
+        Box::new(HandOn(Kind::Volume3d, To::Paper)),
+        size(1600.0),
     ]
 }
 
@@ -305,6 +334,8 @@ impl Step for Shapes {
             s.measures.naming = Some((last, name.into()));
             s.end_naming();
         }
+        // The one that is printed.
+        s.active = View::Axial;
         Ok(())
     }
 
@@ -358,7 +389,7 @@ struct Click {
     name: &'static str,
     tool: Tool,
     at: Vec3,
-    check: fn(&Scene) -> Result<(), String>,
+    check: Check,
 }
 
 impl Step for Click {
