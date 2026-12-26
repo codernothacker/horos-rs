@@ -74,7 +74,7 @@ jobs:
       fail-fast: false
       matrix:
         target: [albums, attributes, bounded, codecs, deid, dicom_file, fetch_http, fetch_zip,
-          library_import, media, net_answers, net_client, net_server, plugin, roi_archive, roi_read,
+          library_import, media, net_answers, net_client, net_server, nodes, plugin, roi_archive, roi_read,
           settings, transcode,
           video_bare, video_ps, video_ts, web]
     name: fuzz ${{ matrix.target }}

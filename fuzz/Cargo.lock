@@ -4652,6 +4652,7 @@ dependencies = [
  "viewer-media",
  "viewer-migrate",
  "viewer-net",
+ "viewer-pacs",
  "viewer-plugin",
  "viewer-roi",
  "viewer-roi-store",
@@ -4828,7 +4829,9 @@ dependencies = [
  "viewer-dicom-core",
  "viewer-fetch",
  "viewer-library",
+ "viewer-media",
  "viewer-net",
+ "viewer-roi-store",
  "windows-sys 0.61.2",
 ]
 

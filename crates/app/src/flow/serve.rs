@@ -1,4 +1,5 @@
-//! Steps for answering the searches and retrieves of nodes. Data: those of the part "pacs".
+//! Steps for answering the searches and retrieves of nodes, and for what can be sent to them.
+//! Data: those of the part "pacs", and a study with ROIs.
 //!
 //! Who asks is DCMTK: `findscu`, `movescu` and `getscu` in the folder that `VIEWER_FLOW_DCMTK`
 //! names. Without it only the settings are shown.
@@ -260,6 +261,262 @@ fn step(
     Box::new(Do(name, Box::new(begin), Box::new(done)))
 }
 
+/// Nobody listens there: what is sent waits.
+const NOBODY: u16 = 21120;
+/// Three images, with ROIs of Horos on the first one and of this program on the second.
+const REGIONS: &str = "EX-7003";
+
+fn note_is(app: &App, text: &str) -> Result<bool, String> {
+    match &desk(app)?.nodes.list_note {
+        None => Ok(false),
+        Some((said, false)) if said.starts_with(text) => Ok(true),
+        Some((said, _)) => Err(said.clone()),
+    }
+}
+
+/// A list that somebody else has written: one node that is here, one that is new, and one that
+/// is none.
+fn other_list(app: &App) -> Result<PathBuf, String> {
+    let nodes = desk(app)?.common.nodes.iter().map(|n| n.config.clone());
+    let mut nodes: Vec<_> = nodes.take(1).collect();
+    nodes.push(viewer_pacs::NodeConfig::new(
+        "Ward",
+        "127.0.0.1",
+        NOBODY,
+        "WARD",
+    ));
+    let text = viewer_pacs::write_nodes(&nodes);
+    let text = text.replacen("\"nodes\": [", "\"nodes\": [{\"name\": \"Nowhere\"},", 1);
+    let path = app.folder().join("ward.json");
+    std::fs::write(&path, text).map_err(|e| e.to_string())?;
+    Ok(path)
+}
+
+fn open_dialog(
+    app: &mut App,
+    make: fn(Vec<viewer_library::StudyId>) -> crate::feature::Command,
+) -> Result<(), String> {
+    let studies = super::pacs::with(app, |_, cx| {
+        let library = &cx.services.library;
+        let study = super::pacs::study(cx, REGIONS)?;
+        let frames = library.series(study).map_err(|e| e.to_string())?;
+        let first = frames.iter().find(|s| s.modality == "CT");
+        let first = first.ok_or("the images are missing")?;
+        let frames = library.frame_entries(first.id).map_err(|e| e.to_string())?;
+        let second = frames.get(1).ok_or("an image is missing")?.image;
+        let key = library.set_key_image(second, 0, true);
+        key.map_err(|e| e.to_string())?;
+        Ok(vec![study, super::pacs::study(cx, PATIENT)?])
+    })?;
+    app.request(Request::To(Kind::Pacs, make(studies)));
+    Ok(())
+}
+
+fn dialog_ready(app: &mut App) -> Result<bool, String> {
+    let dialog = desk(app)?.send.as_ref();
+    Ok(dialog.is_some_and(|s| s.found == Some((2, 12)) && s.contents.is_some()))
+}
+
+/// The newest job has this many files.
+fn waits(app: &mut App, jobs: usize, files: u32) -> Result<bool, String> {
+    let d = desk(app)?;
+    if let Some(wrong) = d.send.as_ref().and_then(|s| s.wrong.clone()) {
+        return Err(wrong);
+    }
+    if d.send.is_some() || d.transfers.jobs.len() != jobs {
+        return Ok(false);
+    }
+    match d.transfers.jobs.iter().any(|j| j.counts.total() == files) {
+        true => Ok(true),
+        false => Err("another number of files is sent".into()),
+    }
+}
+
+/// Where the form of the rule is, after the page has another width.
+fn show_rule(app: &mut App) -> Result<(), String> {
+    with(app, |d| {
+        d.nodes.rules.scroll = true;
+        Ok(())
+    })
+}
+
+fn sending() -> Vec<Box<dyn Step>> {
+    use crate::feature::Command;
+    vec![
+        step(
+            "node-settings",
+            |app| {
+                with(app, |d| {
+                    d.nodes.edit(None);
+                    let f = &mut d.nodes.form;
+                    f.name = "Backup".into();
+                    f.host = "127.0.0.1".into();
+                    f.port = NOBODY.to_string();
+                    f.ae_title = "BACKUP".into();
+                    f.send_as = viewer_pacs::SendFormat::Jpeg2000;
+                    f.answer = "600".into();
+                    f.character_set = Some("ISO_IR 144".into());
+                    d.nodes.save(&d.common);
+                    Ok(())
+                })
+            },
+            |app| {
+                let d = desk(app)?;
+                match d.nodes.wrong() {
+                    Some(why) => Err(why.into()),
+                    None => Ok(d.nodes.more && d.common.nodes.len() == 2),
+                }
+            },
+        ),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1600.0)),
+        step(
+            "nodes-saved",
+            |app| {
+                let path = app.folder().join("nodes.json");
+                with(app, |d| {
+                    d.nodes.write_list(&path, &d.common);
+                    Ok(())
+                })
+            },
+            |app| note_is(app, "2 nodes are in the file"),
+        ),
+        step(
+            "nodes-question",
+            |app| {
+                let path = other_list(app)?;
+                with(app, |d| {
+                    d.nodes.read_list(&path, &d.common);
+                    Ok(())
+                })
+            },
+            |app| {
+                let d = desk(app)?;
+                match (&d.nodes.list, d.common.nodes.len()) {
+                    (_, 3) => Err("a node was added without an answer".into()),
+                    (list, _) => Ok(list.is_some()),
+                }
+            },
+        ),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1600.0)),
+        step(
+            "nodes-added",
+            |app| {
+                with(app, |d| {
+                    d.nodes.add_list(&d.common);
+                    Ok(())
+                })
+            },
+            |app| Ok(note_is(app, "1 node is added")? && desk(app)?.common.nodes.len() == 3),
+        ),
+        step(
+            "rule",
+            |app| {
+                with(app, |d| {
+                    let node = d.common.nodes.iter().find(|n| n.config.name == "Backup");
+                    let node = node.ok_or("the node is missing")?.id;
+                    d.nodes.rules.begin(&d.common);
+                    let form = d.nodes.rules.form.as_mut().ok_or("no form")?;
+                    form.name = "Backup of CT".into();
+                    form.node = Some(node);
+                    form.filter.plain.modalities = vec!["CT".into()];
+                    form.earlier = Some(viewer_pacs::Earlier::default());
+                    Ok(())
+                })
+            },
+            |_| Ok(true),
+        ),
+        Box::new(Narrow(1000.0)),
+        step("rule-1000", show_rule, |_| Ok(true)),
+        Box::new(Narrow(1600.0)),
+        step("rule-1600", show_rule, |_| Ok(true)),
+        step(
+            "rule-stored",
+            |app| {
+                with(app, |d| {
+                    let form = d.nodes.rules.form.as_ref().ok_or("no form")?;
+                    let config = form.read()?;
+                    d.common.change("The rule cannot be stored", move |s| {
+                        s.add_rule(&config).map(drop)
+                    });
+                    d.common.read_rules();
+                    d.nodes.rules.form = None;
+                    Ok(())
+                })
+            },
+            |app| Ok(desk(app)?.common.rules.len() == 1),
+        ),
+        step(
+            "send",
+            |app| open_dialog(app, Command::SendStudies),
+            dialog_ready,
+        ),
+        step(
+            "send-key-images",
+            |app| {
+                with(app, |d| {
+                    let node = d.common.nodes.iter().find(|n| n.config.name == "Backup");
+                    let dialog = d.send.as_mut().ok_or("the dialog is missing")?;
+                    dialog.node = node.map(|n| n.id);
+                    dialog.what.key_images = true;
+                    dialog.when = crate::pacs::When::Later;
+                    Ok(())
+                })
+            },
+            |_| Ok(true),
+        ),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1600.0)),
+        step(
+            "key-images-wait",
+            |app| {
+                with(app, |d| {
+                    let dialog = d.send.as_mut().ok_or("the dialog is missing")?;
+                    dialog.send(&d.common);
+                    Ok(())
+                })
+            },
+            // The image, its report, and the mask of the brush.
+            |app| waits(app, 1, 3),
+        ),
+        step(
+            "rule-by-hand",
+            |app| open_dialog(app, Command::ApplyRule),
+            dialog_ready,
+        ),
+        Box::new(Narrow(1000.0)),
+        Box::new(Narrow(1600.0)),
+        step(
+            "rule-applied",
+            |app| {
+                with(app, |d| {
+                    let dialog = d.send.as_mut().ok_or("the dialog is missing")?;
+                    dialog.send(&d.common);
+                    Ok(())
+                })
+            },
+            |app| waits(app, 3, 6),
+        ),
+        step(
+            "cancelled",
+            |app| {
+                with(app, |d| {
+                    let jobs: Vec<_> = d.transfers.jobs.iter().map(|j| j.id).collect();
+                    for job in jobs {
+                        d.transfers.cancel(job, &d.common);
+                    }
+                    Ok(())
+                })
+            },
+            |app| {
+                let mut jobs = desk(app)?.transfers.jobs.iter();
+                Ok(jobs.all(|j| j.counts.is_finished()))
+            },
+        ),
+    ]
+}
+
 pub fn steps() -> Vec<Box<dyn Step>> {
     let mut steps = vec![
         tab("nodes", SETTINGS),
@@ -271,6 +528,7 @@ pub fn steps() -> Vec<Box<dyn Step>> {
         Box::new(Narrow(1000.0)),
         Box::new(Narrow(1600.0)),
     ];
+    steps.extend(sending());
     let Some(tools) = std::env::var_os("VIEWER_FLOW_DCMTK").map(PathBuf::from) else {
         println!("no DCMTK is given, so nobody asks");
         return steps;

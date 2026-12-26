@@ -47,7 +47,11 @@ fn main() {
         Some("browser") => Some(browser::make(&folder)),
         Some("home" | "data") => Some(body::make(&folder)),
         Some("compare" | "arrange") => Some(compare::make(&folder)),
-        Some("pacs" | "serve") => Some(pacs::make(&folder)),
+        Some("pacs") => Some(pacs::make(&folder)),
+        Some("serve") => {
+            let made = pacs::make(&folder);
+            Some(made.and_then(|n| Ok(n + media::with_rois(&folder)?)))
+        }
         Some("network" | "share") => Some(network::make(&folder)),
         // The same studies: they have what belongs together, and what does not.
         Some("mpr" | "combine" | "fused3d") => Some(mpr::make(&folder)),

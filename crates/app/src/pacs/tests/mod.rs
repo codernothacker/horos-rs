@@ -1410,3 +1410,169 @@ fn the_library_of_another_viewer() {
     assert_eq!(library.study(study).unwrap().unwrap().image_count, 12);
     drop(server);
 }
+
+/// The study in `media::with_rois`, with a key image: its second one, with a report and a mask.
+fn with_regions(folder: &Path, p: &mut Program) -> StudyId {
+    make_test_data::media::with_rois(folder).unwrap();
+    let library = app(p).library().unwrap().clone();
+    let job = library.import(vec![folder.to_owned()], Default::default());
+    job.unwrap().wait().unwrap();
+    app(p).request(Request::LibraryChanged);
+    let study = study_of(p, "EX-7003");
+    let series = library.series(study).unwrap();
+    let images = series.iter().find(|s| s.modality == "CT").unwrap().id;
+    let second = library.frame_entries(images).unwrap()[1].image;
+    library.set_key_image(second, 0, true).unwrap();
+    study
+}
+
+fn dialog(p: &mut Program, command: Command) {
+    app(p).request(Request::To(Kind::Pacs, command));
+    p.run_steps(3);
+    until(p, "dialog", |a| {
+        let send = desk(a).send.as_ref();
+        send.is_some_and(|s| s.found.is_some() && s.contents.is_some())
+    });
+    // The dialog is centred with the size of the frame before.
+    p.run_steps(4);
+}
+
+#[test]
+fn key_images_are_sent_with_and_without_rois() {
+    let (folder, data) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let other = Other::start(None);
+    let mut p = program(folder.path(), &[other.node("Ward")]);
+    let study = with_regions(data.path(), &mut p);
+    let sent = |a: &App, jobs: usize| {
+        let all = &desk(a).transfers.jobs;
+        all.len() == jobs && all.iter().all(|j| j.counts.is_complete())
+    };
+    let command = Command::SendStudies(vec![study]);
+    dialog(&mut p, command.clone());
+    p.get_by_label("Send 1 study to Ward");
+    p.get_by_label("Only key images").click();
+    p.run_steps(2);
+    p.get_by_label("With the ROIs").click();
+    p.run_steps(2);
+    p.get_by_label("1 file");
+    p.get_by_label("Send key images of 1 study to Ward").click();
+    p.run_steps(2);
+    until(&mut p, "sent", |a| sent(a, 1));
+    assert_eq!(other.images(), 1);
+
+    dialog(&mut p, command);
+    p.get_by_label("Only key images").click();
+    p.run_steps(2);
+    p.get_by_label("3 files");
+    p.get_by_label("Send key images of 1 study to Ward").click();
+    p.run_steps(2);
+    until(&mut p, "sent", |a| sent(a, 2));
+    assert_eq!(other.images(), 3);
+
+    // Without key images nothing can be sent.
+    let without = study_of(&mut p, "EX-2000");
+    dialog(&mut p, Command::SendStudies(vec![without]));
+    p.get_by_label("Only key images").click();
+    p.run_steps(2);
+    p.get_by_label("These studies have no key images.");
+    let send = "Send key images of 1 study to Ward";
+    let send = p.get_by_role_and_label(egui::accesskit::Role::Button, send);
+    assert!(send.accesskit_node().is_disabled());
+}
+
+#[test]
+fn a_rule_is_applied_to_the_selection() {
+    let folder = tempfile::tempdir().unwrap();
+    let other = Other::start(None);
+    let mut p = program(folder.path(), &[other.node("Ward")]);
+    let studies = vec![study_of(&mut p, "EX-2000"), study_of(&mut p, "EX-2001")];
+    dialog(&mut p, Command::ApplyRule(studies.clone()));
+    p.get_by_label("There is no routing rule yet.");
+    p.get_by_label("Cancel").click();
+    p.run_steps(2);
+
+    let node = id(&mut p, "Ward");
+    with_desk(&mut p, |d, _| {
+        let rule = viewer_pacs::RuleConfig {
+            name: "Backup".into(),
+            enabled: false,
+            node,
+            filter: viewer_library::StudyFilter {
+                modalities: vec!["CT".into()],
+                ..Default::default()
+            },
+            trigger: viewer_pacs::Trigger::Received,
+            images_only: false,
+            schedule: viewer_pacs::Schedule::Now,
+            earlier: None,
+        };
+        let store = move |s: &PacsService| s.add_rule(&rule).map(drop);
+        d.common.change("not stored", store);
+        d.common.read_rules();
+    });
+    until(&mut p, "rule", |a| desk(a).common.rules.len() == 1);
+    dialog(&mut p, Command::ApplyRule(studies.clone()));
+    p.get_by_label("Every study with CT is sent to Ward at once.");
+    p.get_by_label("Send 2 studies by “Backup”").click();
+    p.run_steps(2);
+    until(&mut p, "sent", |a| {
+        let jobs = &desk(a).transfers.jobs;
+        jobs.len() == 1 && jobs[0].counts.is_complete()
+    });
+    assert_eq!(other.images(), 6);
+    // What was left out is told.
+    until(&mut p, "note", |a| a.trouble.is_some());
+    let told = app(&mut p).trouble.clone().unwrap();
+    assert!(
+        told.contains("1 study does not match the conditions"),
+        "{told}"
+    );
+
+    dialog(&mut p, Command::ApplyRule(studies[1..].to_vec()));
+    with_desk(&mut p, |d, _| d.send.as_mut().unwrap().send(&d.common));
+    until(&mut p, "answer", |a| {
+        desk(a).send.as_ref().is_some_and(|s| s.wrong.is_some())
+    });
+    assert_eq!(other.images(), 6);
+}
+
+#[test]
+fn a_list_of_nodes_goes_to_another_computer() {
+    let (one, two) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let path = two.path().join("nodes.json");
+    let mut p = program(one.path(), &[node("Ward", 4242), node("Archive", 4243)]);
+    tab(&mut p, SETTINGS);
+    with_desk(&mut p, |d, _| {
+        d.nodes.picked(Purpose::NodeList, &path, &d.common);
+    });
+    p.run_steps(2);
+    until(&mut p, "written", |a| desk(a).nodes.settled());
+    p.run_steps(2);
+    p.get_by_label("2 nodes are in the file, without passwords and certificates.");
+
+    let mut p = program(two.path(), &[node("Archive", 1)]);
+    tab(&mut p, SETTINGS);
+    let read = |p: &mut Program, path: &Path| {
+        with_desk(p, |d, _| d.nodes.picked(Purpose::NewNodes, path, &d.common));
+        p.run_steps(2);
+        until(p, "read", |a| desk(a).nodes.settled());
+        p.run_steps(2);
+    };
+    read(&mut p, &path);
+    let text = "Add 1 new node? 1 entry has a name that is in the list already";
+    p.get_by_label_contains(text);
+    assert_eq!(desk(app(&mut p)).common.nodes.len(), 1);
+    p.get_by_label("Add them").click();
+    p.run_steps(2);
+    until(&mut p, "added", |a| desk(a).common.nodes.len() == 2);
+    let ward = id(&mut p, "Ward");
+    let nodes = &desk(app(&mut p)).common.nodes;
+    let of = |n: &NodeId| nodes.iter().find(|x| x.id == *n).unwrap().config.port;
+    assert_eq!(of(&ward), 4242);
+    assert!(nodes.iter().any(|n| n.config.port == 1));
+    read(&mut p, &path);
+    p.get_by_label("The file has no node that is new here.");
+    std::fs::write(&path, "{").unwrap();
+    read(&mut p, &path);
+    p.get_by_label_contains("this is not a list of nodes");
+}

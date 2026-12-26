@@ -3,9 +3,7 @@
 use super::Common;
 use super::auto::earlier_choice;
 use super::form::window;
-use super::widgets::{
-    Answered, button, count, field, hint, main_button, named, question, title, warn,
-};
+use super::widgets::{Answered, button, field, hint, main_button, named, question, title, warn};
 use crate::browser::filter::FilterForm;
 use crate::theme;
 use eframe::egui::{Align, ComboBox, Ui, vec2};
@@ -44,7 +42,7 @@ impl Default for RuleForm {
 }
 
 impl RuleForm {
-    fn read(&self) -> Result<RuleConfig, String> {
+    pub fn read(&self) -> Result<RuleConfig, String> {
         let name = self.name.trim();
         if name.is_empty() {
             return Err("A rule needs a name.".into());
@@ -69,7 +67,7 @@ impl RuleForm {
 pub struct Rules {
     pub form: Option<RuleForm>,
     /// The form was opened, and may lie below what can be seen.
-    scroll: bool,
+    pub scroll: bool,
     wrong: Option<String>,
     /// What the user has to agree to: a new rule, or an old one that is switched on.
     pub asks: Option<(Option<RuleId>, Box<RuleConfig>)>,
@@ -127,8 +125,12 @@ fn text(rule: &RuleConfig, node: &str, trigger: &str) -> String {
                 (false, true) => " with the same description",
                 (true, true) => " with the same modality or description",
             };
-            let studies = count(e.count as usize, "earlier study", "earlier studies");
-            format!(" Up to {studies} of the same patient{like} go along.")
+            let studies = match e.count {
+                1 => "The last earlier study".to_owned(),
+                n => format!("Up to {n} earlier studies"),
+            };
+            let goes = if e.count == 1 { "goes" } else { "go" };
+            format!(" {studies} of the same patient{like} {goes} along.")
         }
     };
     format!("{which}{trigger}{what} {is} sent to {node} {when}.{earlier}")
@@ -265,7 +267,9 @@ impl Rules {
             add = main_button(ui, "Add rule", self.asks.is_none()).clicked();
             let discard = button(ui, "Discard", true);
             if std::mem::take(&mut self.scroll) {
-                discard.scroll_to_me(Some(Align::BOTTOM));
+                // At once, so that nothing moves away under the pointer.
+                let now = eframe::egui::style::ScrollAnimation::none();
+                discard.scroll_to_me_animation(Some(Align::BOTTOM), now);
             }
             cancel = discard.clicked();
         });
@@ -311,8 +315,8 @@ mod tests {
         });
         assert_eq!(
             by_hand_text(&rule, "Archive"),
-            "Every study is sent to Archive at once. Up to 1 earlier study of the same patient \
-             with the same modality go along."
+            "Every study is sent to Archive at once. The last earlier study of the same patient \
+             with the same modality goes along."
         );
         rule.filter.patient_name = "Doe".into();
         let text = rule_text(&rule, "Archive");

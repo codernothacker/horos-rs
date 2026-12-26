@@ -34,7 +34,7 @@ pub use form::Reach;
 pub use nodes::Test;
 pub use retrieve::State as RetrieveState;
 use send::Next;
-pub use send::Send;
+pub use send::{Send, When};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use service::{Changes, Link};
@@ -176,7 +176,7 @@ impl Common {
         });
     }
 
-    fn read_rules(&self) {
+    pub fn read_rules(&self) {
         self.link.ask(|service, post| match service.rules() {
             Ok(rules) => post.send(Answer::Rules(rules)),
             Err(e) => post.send(Answer::Trouble(format!("The rules cannot be read: {e}."))),

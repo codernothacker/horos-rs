@@ -245,3 +245,69 @@ fn a_damaged_list_adds_nothing_wrong() {
         assert_eq!(of(&nodes), (1, 1), "{to}");
     }
 }
+
+/// With a program that shares no code with this one:
+/// `PYNETDICOM_PYTHON=… cargo test -p viewer-pacs -- --ignored pynetdicom`
+#[test]
+#[ignore = "needs a Python with pynetdicom"]
+fn pynetdicom_takes_and_answers_as_it_is_set() {
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::process::{Command, Stdio};
+
+    let (side, dir) = (Side::new(), tempfile::tempdir().unwrap());
+    // The second is too small to get smaller.
+    let study = side.import(&[
+        write(dir.path(), "large", &large_slice(), EXPLICIT),
+        write(dir.path(), "small", &slice(1, 1, 2), EXPLICIT),
+        write(dir.path(), "sr", &report(1, 2, 1), EXPLICIT),
+    ]);
+    let port = free_port();
+    let script = concat!(env!("CARGO_MANIFEST_DIR"), "/src/tests/pynetdicom_takes.py");
+    let mut takes = Command::new(std::env::var("PYNETDICOM_PYTHON").unwrap())
+        .args(["-I", script])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    writeln!(takes.stdin.take().unwrap(), "{port} 3").unwrap();
+    let mut said = BufReader::new(takes.stdout.take().unwrap());
+    let mut ready = String::new();
+    said.read_line(&mut ready).unwrap();
+    assert_eq!(ready.trim(), "ready");
+
+    let mut config = NodeConfig::new("taker", "127.0.0.1", port, "TAKER");
+    config.options.send_as = SendFormat::Jpeg2000;
+    config.options.character_set = Some("ISO_IR 144".into());
+    let node = side.service.add_node(&config).unwrap();
+    let job = side.service.send_study(study, node, Schedule::Now).unwrap();
+    assert!(side.finished(job).counts.is_complete());
+    let search = StudySearch {
+        patient_name: "Иванов".into(),
+        ..Default::default()
+    };
+    let query = side.service.query(&[node], &search).unwrap();
+    let names: Vec<_> = query
+        .events
+        .iter()
+        .filter_map(|event| match event {
+            QueryEvent::Study(_, study) => Some(study.patient_name.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(names, ["Иванов^Пётр"]);
+
+    let mut rest = String::new();
+    said.read_to_string(&mut rest).unwrap();
+    assert!(takes.wait().unwrap().success());
+    let came = |image: String, syntax: &str| format!("{image} {syntax}");
+    // The letters one by one, as the code page numbers them.
+    let mut expected = vec!["ISO_IR 144 b8d2d0ddded22a Иванов*".to_owned()];
+    let mut objects = vec![
+        came(sop_uid(1, 1, 1), JPEG_2000),
+        came(sop_uid(1, 1, 2), EXPLICIT),
+        came(sop_uid(1, 2, 1), IMPLICIT),
+    ];
+    objects.sort();
+    expected.extend(objects);
+    assert_eq!(rest.lines().collect::<Vec<_>>(), expected);
+}

@@ -192,10 +192,9 @@ fn earlier_studies_go_along_once() {
     let id = side.service.add_rule(&config).unwrap();
     let side = side.restart();
     assert_eq!(side.service.rules().unwrap()[0].config, config);
-    let paths = [dated(dir.path(), 7, "20240601", "CT", mine)];
-    side.import(&paths);
+    let new = side.import(&[dated(dir.path(), 7, "20240601", "CT", mine)]);
     wait_for("both", || sink.count() == 2);
-    side.import(&paths);
+    side.service.note_imported(&[new]).unwrap();
     settle(&side);
     let sent = || {
         let mut uids = sink.uids.lock().unwrap().clone();
@@ -261,7 +260,7 @@ fn a_rule_is_applied_by_hand() {
     // When it is switched on, it does not send them once more by itself.
     config.enabled = true;
     side.service.update_rule(id, &config).unwrap();
-    side.import(&write_study(dir.path(), 1, 2));
+    side.service.note_imported(&[one]).unwrap();
     settle(&side);
     assert_eq!(sink.count(), 4);
 

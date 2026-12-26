@@ -60,6 +60,7 @@ fn main() {
     films(&mut out);
     web(&mut out);
     albums(&mut out);
+    nodes(&mut out);
     fetched(&mut out);
     plugins(&mut out);
     out.choice(
@@ -752,6 +753,24 @@ fn albums(out: &mut Out) {
     out.put(
         "albums",
         include_bytes!("../../crates/migrate/tests/fixtures/plistlib.bin"),
+    );
+}
+
+/// Lists of nodes as `viewer_pacs` writes them.
+fn nodes(out: &mut Out) {
+    use viewer_pacs::{NodeConfig, NodeTls, NodeWeb, RetrieveMethod, SendFormat};
+    let mut one = NodeConfig::new("Archive", "192.0.2.1", 11112, "ARCHIVE");
+    one.tls = Some(NodeTls::default());
+    one.options.send_as = SendFormat::Jpeg2000;
+    one.options.character_set = Some("ISO_IR 100".into());
+    let mut two = NodeConfig::new("Web", "192.0.2.2", 104, "WEB");
+    two.retrieve = RetrieveMethod::WadoRs;
+    two.web = Some(NodeWeb::new("https://192.0.2.2/dicom-web"));
+    let text = viewer_pacs::write_nodes([&one, &two]);
+    out.put("nodes", text.as_bytes());
+    out.put(
+        "nodes",
+        br#"{"format":"dicom-nodes","version":1,"nodes":[{"name":"A","host":"192.0.2.1","ae_title":"A"},{}]}"#,
     );
 }
 

@@ -22,6 +22,7 @@ viewer-fetch = { path = "../crates/fetch", features = ["fuzzing"] }
 viewer-library = { path = "../crates/library" }
 viewer-migrate = { path = "../crates/migrate", features = ["fuzzing"] }
 viewer-net = { path = "../crates/net" }
+viewer-pacs = { path = "../crates/pacs" }
 viewer-roi = { path = "../crates/roi" }
 viewer-roi-store = { path = "../crates/roi-store" }
 viewer-types = { path = "../crates/types" }
@@ -162,6 +163,11 @@ test = false
 [[bin]]
 name = "albums"
 path = "targets/albums.rs"
+test = false
+
+[[bin]]
+name = "nodes"
+path = "targets/nodes.rs"
 test = false
 
 [[bin]]

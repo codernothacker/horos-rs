@@ -17,8 +17,8 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::Path;
 use viewer_pacs::{
-    CHARACTER_SETS, ListenerState, MOST_LIST_BYTES, Node, NodeId, NodeList, Reason, RetrieveMethod,
-    SendFormat, Settings, read_nodes, write_nodes,
+    CHARACTER_SETS, ListenerState, MOST_LIST_BYTES, Node, NodeConfig, NodeId, NodeList, Reason,
+    RetrieveMethod, SendFormat, Settings, read_nodes, write_nodes,
 };
 
 pub enum Step {
@@ -66,6 +66,8 @@ pub struct Nodes {
     /// The question is new, and may be below what is on screen.
     show_question: bool,
     pub rules: Rules,
+    /// The settings that few nodes need are shown.
+    pub more: bool,
     /// Nodes of a file, before the user has agreed.
     pub list: Option<NodeList>,
     /// What came of a file with nodes, and whether it went wrong.
@@ -91,6 +93,7 @@ impl Default for Nodes {
             asks: None,
             show_question: false,
             rules: Rules::default(),
+            more: false,
             list: None,
             list_note: None,
             list_busy: false,
@@ -201,6 +204,7 @@ impl Nodes {
     pub fn edit(&mut self, node: Option<&Node>) {
         self.form = node.map_or_else(NodeForm::empty, |n| NodeForm::of(n.id, &n.config));
         self.stored = self.form.clone();
+        self.more = self.form.has_options();
         self.wrong = None;
         self.removes = false;
         self.check.forget();
@@ -354,14 +358,14 @@ impl Nodes {
                 )),
                 Err(e) => Err(format!("The list was not written: {e}.")),
             }),
-            Step::ListRead(Ok(list)) => match new_nodes(&list, common) {
+            Step::ListRead(Ok(list)) => match new_nodes(&list, common).len() {
                 0 => self.list_step(Err("The file has no node that is new here.".into())),
                 _ => (self.list, self.list_busy) = (Some(list), false),
             },
             Step::ListRead(Err(e)) => self.list_step(Err(format!("Nothing is added: {e}."))),
             Step::ListAdded(added) => self.list_step(match added {
                 Ok(n) => Ok(format!(
-                    "{} added. Test the connection of each.",
+                    "{} added. Test the connection before you need it.",
                     count(n, "node is", "nodes are")
                 )),
                 Err(e) => Err(format!("Not all nodes were added: {e}.")),
@@ -638,7 +642,7 @@ impl Nodes {
                 "Names and images can be read and changed by others on the way to this node.",
             );
         }
-        more_settings(ui, &mut self.form);
+        more_settings(ui, &mut self.form, &mut self.more);
         self.node_buttons(ui, common, &before);
     }
 
@@ -846,38 +850,38 @@ impl Nodes {
 }
 
 /// The nodes of a file with a name that none here has.
-fn new_nodes(list: &NodeList, common: &Common) -> usize {
+fn new_nodes<'a>(list: &'a NodeList, common: &'a Common) -> Vec<&'a NodeConfig> {
     let here = common.nodes.iter().map(|n| n.config.name.as_str());
     let mut names: BTreeSet<&str> = here.collect();
     let new = list.nodes.iter().filter(|n| names.insert(&n.name));
-    new.count()
+    new.collect()
 }
 
 /// What happens when they are added.
 fn list_text(list: &NodeList, common: &Common) -> String {
     let new = new_nodes(list, common);
-    let mut text = format!("{} added.", count(new, "node is", "nodes are"));
-    let same = list.nodes.len() - new;
+    let nodes = count(new.len(), "new node", "new nodes");
+    let mut text = format!("Add {nodes}?");
+    let same = list.nodes.len() - new.len();
     if same > 0 {
         let entries = count(same, "entry has", "entries have");
-        text += &format!(" {entries} a name that is in the list already, and nothing changes.");
+        text += &format!(" {entries} a name that is in the list already, and stays out.");
     }
     if list.unusable > 0 {
         let entries = count(list.unusable as usize, "entry is", "entries are");
         text += &format!(" {entries} not usable.");
     }
-    let plain = list.nodes.iter().filter(|n| super::form::is_plain(n));
-    match plain.count() {
+    match new.iter().filter(|n| super::form::is_plain(n)).count() {
         0 => {}
         n => {
-            let nodes = count(n, "node of the file has", "nodes of the file have");
+            let nodes = count(n, "new node has", "new nodes have");
             text += &format!(
                 " {nodes} no encrypted connection: names and images can be read on the way."
             );
         }
     }
     if common.settings.listener.answers {
-        text += " They may search here and fetch images at once.";
+        text += " New nodes may search here and fetch images at once.";
     }
     text + " Passwords and certificates are not in the file."
 }
@@ -912,13 +916,9 @@ fn character_set(set: Option<&str>) -> &str {
 }
 
 /// What few nodes need.
-fn more_settings(ui: &mut Ui, f: &mut NodeForm) {
-    let title = match f.has_options() {
-        true => "More settings (changed)",
-        false => "More settings",
-    };
-    let part = egui::CollapsingHeader::new(title).id_salt("node-more");
-    part.show(ui, |ui| {
+fn more_settings(ui: &mut Ui, f: &mut NodeForm, open: &mut bool) {
+    let part = egui::CollapsingHeader::new("More settings").open(Some(*open));
+    let part = part.show(ui, |ui| {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = vec2(10.0, 6.0);
             named(ui, "Send images", |ui| {
@@ -963,6 +963,7 @@ fn more_settings(ui: &mut Ui, f: &mut NodeForm) {
              and what is compressed already are not compressed again.",
         );
     });
+    *open ^= part.header_response.clicked();
 }
 
 /// Which nodes are asked for other studies of the patient who is selected.

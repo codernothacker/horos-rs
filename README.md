@@ -30,7 +30,9 @@ Arm64 are attached to the runs of `installer.yml`.
 - PACS: find, retrieve, send, receive, routing rules, TLS, searches that repeat by themselves,
   earlier studies of a patient from other nodes on demand; the listener is off by default. Nodes
   can also be asked over the web (WADO, QIDO-RS), with a login only over https. The nodes in your
-  list can search and fetch from here (C-FIND, C-MOVE, C-GET), when you switch that on
+  list can search and fetch from here (C-FIND, C-MOVE, C-GET), when you switch that on. You can
+  send everything or only the key images, with ROIs or without, apply a routing rule by hand, let
+  earlier studies go along with a routed one, and keep the list of nodes as a file
 - Sharing a library with other computers that run this program, and control by links
   (`dicom-viewer://`) and by other programs (XML-RPC) on the same computer. All of it is off by
   default
@@ -59,6 +61,8 @@ windows.
   address without https.
 - Only nodes in your list are answered when they search here, each from its own address, and images
   are moved only to nodes in the list. Horos answers everybody who reaches it.
+- The file with the list of nodes has no passwords and no paths of certificates in it. Horos writes
+  passwords into its own.
 - Nothing can be stored over the web server: STOW-RS is left out.
 
 ## What Horos has and this does not
