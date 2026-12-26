@@ -320,9 +320,10 @@ impl eframe::App for Shell {
         let Some(app) = &mut self.app else {
             return;
         };
+        let ctx = ui.ctx().clone();
         timing::timed("ui", || app.ui(ui));
         if let Some(flow) = &mut self.flow {
-            flow.drawn(app);
+            flow.drawn(app, &ctx);
         }
     }
 
@@ -1558,6 +1559,11 @@ impl App {
     /// For the steps of `--flow`.
     pub fn gpu(&self) -> Option<&RenderState> {
         self.gpu.as_ref()
+    }
+
+    /// So that images are read again when their series is opened again, for the flow.
+    pub fn forget_images(&self) {
+        self.loader.forget_closed();
     }
 
     pub fn open_views(&self) -> Vec<ViewId> {

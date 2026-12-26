@@ -47,6 +47,7 @@ mod serve;
 mod settings;
 mod share;
 mod shutter;
+mod smooth;
 mod space3d;
 mod tools;
 mod video;
@@ -98,6 +99,7 @@ fn send_events(ctx: &egui::Context, events: Vec<egui::Event>) {
 pub fn add_events(ctx: &egui::Context, input: &mut egui::RawInput) {
     let events = ctx.data_mut(|d| d.remove_temp::<Vec<egui::Event>>(events_id()));
     input.events.extend(events.unwrap_or_default());
+    smooth::add_events(ctx, input);
 }
 
 /// One thing that the flow does. The first four functions are called in this order.
@@ -117,6 +119,9 @@ pub trait Step {
         app: &mut App,
         ctx: &egui::Context,
     ) -> Result<bool, String>;
+
+    /// All widgets of a frame are done, and nothing is sent to the adapter yet.
+    fn drawn(&mut self, _: &mut Stage, _: &App, _: &egui::Context) {}
 
     /// Looks at the result and its pictures.
     fn check(&mut self, _: &mut Stage, _: &mut App, _: &[Picture]) -> Result<(), String> {
@@ -172,6 +177,10 @@ pub struct Stage {
     pub imported: Option<[u64; 3]>,
     /// Steps to add at the end.
     pub more: Vec<Box<dyn Step>>,
+    /// Frames are only drawn when the program wants them, as without the flow.
+    pub measuring: bool,
+    /// For the steps in `smooth`: what was put back as it was, and for which time.
+    pub reset_for: Option<(String, usize)>,
     began: Instant,
     /// Passes of the own windows when the step began.
     window_passes: u64,
@@ -189,6 +198,8 @@ impl Stage {
             pixels: Vec::new(),
             imported: None,
             more: Vec::new(),
+            measuring: false,
+            reset_for: None,
             began: Instant::now(),
             window_passes: 0,
             inputs: Inputs::default(),
@@ -546,6 +557,7 @@ impl Flow {
             FlowPart::Pet => pet::steps(),
             FlowPart::Documents => documents::steps(),
             FlowPart::Grow => grow::steps(),
+            FlowPart::Smooth => smooth::steps(args.flow_script.as_deref())?,
             FlowPart::Script => script::steps(args.flow_script.as_deref())?,
             FlowPart::Combine => combine::steps(),
             FlowPart::Tools => tools::steps(),
@@ -612,9 +624,12 @@ impl Flow {
     }
 
     /// All windows were drawn, but not sent to the adapter yet.
-    pub fn drawn(&mut self, app: &App) {
+    pub fn drawn(&mut self, app: &App, ctx: &egui::Context) {
         self.passes += 1;
         self.drawn = true;
+        if let Some(step) = self.steps.front_mut() {
+            step.drawn(&mut self.stage, app, ctx);
+        }
         let shown = self.stage.answered(app) && app.browser.settled();
         self.stage.inputs.drawn(shown);
         if self.stage.lose_while_drawing
@@ -631,7 +646,9 @@ impl Flow {
             return;
         }
         self.shared.live();
-        ctx.request_repaint_of(ViewportId::ROOT);
+        if !self.stage.measuring {
+            ctx.request_repaint_of(ViewportId::ROOT);
+        }
         if let Some(last) = self.last_tick.take() {
             self.gap += last.elapsed().as_secs_f64() * 1e3;
         }
@@ -749,7 +766,8 @@ impl Flow {
         app: &mut App,
         ctx: &egui::Context,
     ) -> Result<bool, String> {
-        if !step.hidden() {
+        // It asks for another frame as well.
+        if !step.hidden() && !self.stage.measuring {
             // Another window may cover this one, and pictures are wanted all the same.
             ctx.send_viewport_cmd_to(ViewportId::ROOT, ViewportCommand::RequestPaintWhileHidden);
         }
@@ -931,6 +949,8 @@ impl Flow {
 
     fn next(&mut self, step: &dyn Step) -> Result<(), String> {
         let mut record = std::mem::take(&mut self.record);
+        // Its check may have said something as well.
+        record.note = record.note.or(self.stage.note.take());
         // Those of the pictures as well.
         for (what, ms) in timing::take_longest() {
             let longest = record.longest_ms.entry(what).or_default();

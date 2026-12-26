@@ -455,6 +455,11 @@ pub struct Pictures {
 }
 
 impl Pictures {
+    /// Every so many samples through the slab were taken for the picture on the screen.
+    pub fn every(&self) -> Option<u32> {
+        self.shown.as_ref().map(|s| s.every)
+    }
+
     pub fn is(&self, wanted: &Wanted) -> bool {
         self.shown.as_ref().is_some_and(|s| s.wanted == *wanted)
     }
@@ -730,6 +735,7 @@ impl Paint {
         if gpu.prepared.as_ref() == Some(&wanted) && gpu.error.is_none() {
             return Ok(());
         }
+        timing::note_new_picture();
         gpu.prepared = None;
         let gfx = &self.gfx;
         let size = self.images.first().map_or([1, 1], GpuImage::size);

@@ -263,6 +263,8 @@ pub struct Browser {
     asked_place: bool,
     error: Option<String>,
     scroll_to: Option<Reveal>,
+    /// How far the rows were scrolled down when they were last drawn, in points.
+    offset: f32,
     dialog: Option<Dialog>,
     deleting: Option<Deleting>,
     /// Files are being compressed or decompressed.
@@ -342,6 +344,7 @@ impl Browser {
             asked_place: false,
             error: None,
             scroll_to: None,
+            offset: 0.0,
             dialog: None,
             deleting: None,
             packing: None,
@@ -609,6 +612,11 @@ impl Browser {
 
     pub fn set_filters_visible(&mut self, visible: bool) {
         self.show_filters = visible;
+    }
+
+    /// What is searched for, and how far the list is scrolled down, for `--flow`.
+    pub fn position(&self) -> (&str, f32) {
+        (&self.form.plain.text, self.offset)
     }
 
     pub fn query_ms(&self) -> f64 {

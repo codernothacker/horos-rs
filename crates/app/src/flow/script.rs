@@ -579,7 +579,7 @@ impl Work {
 }
 
 /// Closes what is open.
-fn leave(stage: &mut Stage, app: &mut App) {
+pub fn leave(stage: &mut Stage, app: &mut App) {
     if let Some(tab) = stage.tab.take() {
         app.request(Request::Close(tab));
     }
@@ -589,7 +589,7 @@ fn leave(stage: &mut Stage, app: &mut App) {
     }
 }
 
-fn find_study(app: &App, uid: &str) -> Result<StudyId, String> {
+pub fn find_study(app: &App, uid: &str) -> Result<StudyId, String> {
     let library = app.library().ok_or("no library")?;
     let found = library.studies_by_study_instance_uid(uid);
     let found = found.map_err(|e| e.to_string())?;
@@ -600,7 +600,7 @@ fn find_study(app: &App, uid: &str) -> Result<StudyId, String> {
 }
 
 /// The largest part, when the library has split it.
-fn find_series(app: &App, uid: &str) -> Result<SeriesRow, String> {
+pub fn find_series(app: &App, uid: &str) -> Result<SeriesRow, String> {
     let library = app.library().ok_or("no library")?;
     let image = library.files_by_sop_instance_uid(uid);
     let part = image.ok().and_then(|files| files.first().map(|f| f.series));

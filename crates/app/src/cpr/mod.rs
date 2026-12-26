@@ -31,7 +31,7 @@ pub use check::between_edges;
 pub use curve::{Layout, Measure, Tool};
 pub use files::Said;
 pub use window::Window;
-pub use work::Kind;
+pub use work::{Kind, Order};
 
 use crate::adapter;
 use crate::feature::{Command, Feature, FeatureContext, FeatureTab, Kind as FeatureKind, Request};

@@ -1165,7 +1165,7 @@ fn same_roi(document: &Document, id: RoiId, roi: &Arc<Roi>) -> bool {
 }
 
 impl Label {
-    fn is_waiting(&self) -> bool {
+    pub fn is_waiting(&self) -> bool {
         self.lines.iter().any(|l| l.ends_with('\u{2026}'))
     }
 }

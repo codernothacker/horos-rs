@@ -60,6 +60,55 @@ pub fn take_longest() -> Vec<(&'static str, f64)> {
     std::mem::take(&mut *LONGEST.lock().unwrap_or_else(PoisonError::into_inner))
 }
 
+/// Pictures that were prepared for the adapter because something in them had changed.
+static NEW_PICTURES: AtomicU64 = AtomicU64::new(0);
+
+/// A tile or a view is drawn differently from now on.
+pub fn note_new_picture() {
+    NEW_PICTURES.fetch_add(1, Ordering::Relaxed);
+}
+
+/// Since the last call.
+pub fn take_new_pictures() -> u64 {
+    NEW_PICTURES.swap(0, Ordering::Relaxed)
+}
+
+/// Bytes of the main memory that belong to this program alone, as the system counts them.
+#[cfg(windows)]
+pub fn memory() -> Option<u64> {
+    use windows_sys::Win32::System::ProcessStatus::{
+        GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS, PROCESS_MEMORY_COUNTERS_EX,
+    };
+    use windows_sys::Win32::System::Threading::GetCurrentProcess;
+    let mut found = PROCESS_MEMORY_COUNTERS_EX::default();
+    let size = size_of::<PROCESS_MEMORY_COUNTERS_EX>() as u32;
+    let place = (&raw mut found).cast::<PROCESS_MEMORY_COUNTERS>();
+    // SAFETY: the handle is always that of this program, and the place has the size it says.
+    let known = unsafe { GetProcessMemoryInfo(GetCurrentProcess(), place, size) };
+    (known != 0).then_some(found.PrivateUsage as u64)
+}
+
+#[cfg(target_os = "macos")]
+pub fn memory() -> Option<u64> {
+    /// After the identifier, which takes the place of two numbers, and seven others.
+    const FOOTPRINT: usize = 9;
+    /// `RUSAGE_INFO_V0`
+    const VERSION: i32 = 0;
+    unsafe extern "C" {
+        fn proc_pid_rusage(pid: i32, version: i32, place: *mut u64) -> i32;
+    }
+    let mut found = [0_u64; 32];
+    let pid = std::process::id() as i32;
+    // SAFETY: a call of the C library, whose first version writes 96 bytes.
+    let failed = unsafe { proc_pid_rusage(pid, VERSION, found.as_mut_ptr()) };
+    (failed == 0).then_some(found[FOOTPRINT])
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
+pub fn memory() -> Option<u64> {
+    None
+}
+
 /// For how long this thread has really run on a processor, in milliseconds. Windows counts in
 /// steps of 16 ms.
 #[cfg(windows)]
@@ -265,6 +314,18 @@ impl std::fmt::Display for Summary {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(any(windows, target_os = "macos"))]
+    fn memory_that_is_used_is_counted() {
+        let before = memory().unwrap();
+        let used = vec![1_u8; 200 << 20];
+        let after = memory().unwrap();
+        assert!(std::hint::black_box(&used)[used.len() - 1] == 1);
+        // Other tests give memory back meanwhile.
+        assert!(after > before + (100 << 20), "{before} {after}");
+        assert!(after < 1 << 36, "{after}");
+    }
 
     /// A frame that computes and one that waits for something are told apart.
     #[test]

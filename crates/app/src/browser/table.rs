@@ -492,7 +492,9 @@ impl Browser {
                 }
             });
         self.arrive();
-        shown.state.clamped_offset().x
+        let offset = shown.state.clamped_offset();
+        self.offset = offset.y;
+        offset.x
     }
 
     /// The patient of the study with the focus, whose other studies are marked.

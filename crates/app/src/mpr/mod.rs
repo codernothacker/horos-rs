@@ -117,6 +117,11 @@ pub struct Mpr {
 }
 
 impl Mpr {
+    /// Number of the newest tab.
+    pub fn last(&self) -> u32 {
+        self.last
+    }
+
     pub fn window(&self, tab: u32) -> Option<&Window> {
         self.windows.get(&tab)
     }

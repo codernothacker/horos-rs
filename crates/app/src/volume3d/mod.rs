@@ -62,10 +62,12 @@ pub use crop::Side;
 pub use cuts::{Action, Cut};
 #[cfg(test)]
 pub use fusion::Adding;
+pub use gpu::Wanted;
 pub use save::{Pixels, with_extension, write_beside, write_png};
 pub use scene::{Mode, Outline, Panel, Scene, Tool};
 pub use stereo::How;
 pub use turning::{Goal, Route, ask_file};
+pub use viewer_render::FULL;
 pub use window::{Stage, Window};
 
 use crate::adapter;
@@ -152,6 +154,11 @@ fn set_priority(polite: bool) {
 }
 
 impl Volume3d {
+    /// Number of the newest tab.
+    pub fn last(&self) -> u32 {
+        self.last
+    }
+
     pub fn window(&self, tab: u32) -> Option<&Window> {
         self.windows.get(&tab)
     }

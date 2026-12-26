@@ -32,8 +32,10 @@ Tests:
                      formats, databases, settings, persons, plugins, output, handout, arrange or
                      phases.
                      Each has its own data, see examples/make_test_data.
-                     Or script: the steps of a file
-  --flow-script FILE with --flow-part script: steps for any studies, see src/flow/script.rs
+                     Or script: the steps of a file, or smooth: how smooth they are, also with
+                     a file
+  --flow-script FILE with --flow-part script or smooth: steps for any studies, see
+                     src/flow/script.rs and src/flow/smooth/script.rs
   --flow-screens     with --flow, also save the windows as they are on the screen, with
                      their title bars, as NAME.screen.png (Windows only)
   --flow-limit SECS  give up after this time with exit code 3 (default 900)
@@ -107,6 +109,8 @@ pub enum FlowPart {
     Documents,
     /// Growing and changing pixels in all phases of a series.
     Grow,
+    /// How smooth it is, by the steps of a file.
+    Smooth,
     /// The steps of a file.
     Script,
     /// Several images in one: thick slabs and fusion.
@@ -302,6 +306,7 @@ pub fn parse(mut input: impl Iterator<Item = OsString>) -> Result<Args, String> 
                         "pet" => FlowPart::Pet,
                         "documents" => FlowPart::Documents,
                         "grow" => FlowPart::Grow,
+                        "smooth" => FlowPart::Smooth,
                         "script" => FlowPart::Script,
                         "combine" => FlowPart::Combine,
                         "tools" => FlowPart::Tools,

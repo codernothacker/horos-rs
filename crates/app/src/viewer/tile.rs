@@ -712,6 +712,11 @@ impl Content {
         self.series.headers_done() == self.series.len()
     }
 
+    /// Images that are still to be decoded, for `--flow`.
+    pub fn frames_wait(&self) -> usize {
+        self.series.frames_wait()
+    }
+
     /// Of any image, for `--flow`.
     pub fn header_of(&self, index: usize) -> Option<Arc<FrameHeader>> {
         self.series.header(index)?.ok()

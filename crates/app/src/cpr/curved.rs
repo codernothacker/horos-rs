@@ -74,6 +74,11 @@ impl Curved {
         made.is_some_and(|m| m.draft || Some(&m.order) != self.wanted.as_ref())
     }
 
+    /// What was asked for last.
+    pub fn wanted(&self) -> Option<&Order> {
+        self.wanted.as_ref()
+    }
+
     #[cfg(test)]
     pub fn is_running(&self) -> bool {
         self.running.is_some()

@@ -487,6 +487,7 @@ impl TilePaint {
         if gpu.prepared.as_ref() == Some(&wanted) && gpu.error.is_none() {
             return Ok(());
         }
+        timing::note_new_picture();
         gpu.prepared = None;
         let gfx = &self.gfx;
         let slot = gpu
