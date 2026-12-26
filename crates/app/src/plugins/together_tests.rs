@@ -516,3 +516,38 @@ fn guessed_sides_are_told_to_the_plug_in() {
         }
     }
 }
+
+/// Each batch of an import is told to an open panel. The database is asked in the background.
+#[test]
+fn a_panel_does_not_ask_on_the_windows_thread_during_an_import() {
+    let folder = tempfile::tempdir().unwrap();
+    let mut p = two(folder.path());
+    let library = library(&mut p);
+    let (first, second) = (study_of(&library, "EX-9100"), study_of(&library, "EX-9101"));
+    let study = r#""kind":"database","works_on":"study","gives":["table"]"#;
+    let path = made(folder.path(), "Sizes", study, TABLE);
+    install(&mut p, &path);
+    run_on(&mut p, "Sizes", first, false);
+    let imported = |p: &mut Program| {
+        let before = viewer_library::questions_of_this_thread();
+        app(p).with_features(|f, cx| f.get_mut(Kind::Plugins).imported(&[second], cx));
+        assert_eq!(viewer_library::questions_of_this_thread(), before);
+        // The questions are asked one after the other, so that one has been answered.
+        let (answered, wait) = std::sync::mpsc::channel();
+        let told = move |_: &_| answered.send(()).unwrap();
+        app(p).with_features(|_, cx| cx.services.tasks.query(told));
+        wait.recv().unwrap();
+        p.step();
+    };
+    let runs = panel(&mut p).run_number();
+    imported(&mut p);
+    settle(&mut p);
+    assert_eq!(panel(&mut p).run_number(), runs, "of another study");
+    library.merge_studies(first, &[second]).unwrap();
+    imported(&mut p);
+    until(&mut p, "read again", |a| {
+        let last = a.features.plugins.tabs.values().last();
+        last.unwrap().run_number() > runs
+    });
+    settle(&mut p);
+}
